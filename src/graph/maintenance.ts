@@ -935,14 +935,15 @@ async function publishCandidate(input: CandidatePublicationInput): Promise<Candi
     nodes: counts!.nodes, edges: counts!.edges,
     build: { finishedAt: currentDate(options).toISOString(), ...(input.overlay ? { overlayFiles: input.overlay.files } : {}) },
   };
+  const auditedBase = input.overlay ? {
+    canonicalDbPath: realpathSync.native(join(paths.location.directory, input.overlay.base)),
+    size: input.overlay.identity.size, digest: input.overlay.identity.digest,
+  } : undefined;
   const database = input.overlay
     ? publishGraphOverlay(paths.location, input.candidatePath, input.overlay.base, data)
     : publishGraph(paths.location, input.candidatePath, data);
   paths.database = database;
-  recordAuditedDatabase(realpathSync.native(database), candidate.identity.size, candidate.identity.digest, input.overlay ? {
-    canonicalDbPath: join(paths.location.directory, input.overlay.base),
-    size: input.overlay.identity.size, digest: input.overlay.identity.digest,
-  } : undefined);
+  recordAuditedDatabase(realpathSync.native(database), candidate.identity.size, candidate.identity.digest, auditedBase);
   collectGraphGarbage(paths.location);
   enforceIndexCap(paths.location);
   await options.__internal?.afterPublish?.(database);
@@ -1055,6 +1056,7 @@ function acquireMaintenanceLock(paths: MaintenancePaths, _options: InternalMaint
 
 export interface WarmGraphArtifact {
   path: string;
+  canonicalPath: string;
   size: number;
   digest: string;
   assertCurrent(): void;
@@ -1068,8 +1070,8 @@ export function pinWarmGraphArtifact(path: string, base?: WarmGraphArtifact): Wa
   const stat = lstatSync(path);
   if (!before.isFile()) throw new Error("The published graph is not a regular file.");
   const identity = captureDatabaseIdentity(path);
-  const artifact = holdWarmGraphArtifact(canonical, identity, before);
-  if (!holdsAuditedBytes(canonical, stat, base?.path)) {
+  const artifact = holdWarmGraphArtifact(path, canonical, identity, before);
+  if (!holdsAuditedBytes(canonical, stat, base?.canonicalPath)) {
     const db = openSqlite(path, { readOnly: true, immutable: true });
     try {
       if (!hasV5GraphSchema(db) || overlayBase(db) !== (base && basename(base.path))) {
@@ -1085,9 +1087,13 @@ export function pinWarmGraphArtifact(path: string, base?: WarmGraphArtifact): Wa
   return artifact;
 }
 
-function holdWarmGraphArtifact(path: string, identity: DatabaseIdentity, stamp = lstatSync(path, { bigint: true })): WarmGraphArtifact {
+function holdWarmGraphArtifact(
+  path: string, canonicalPath: string, identity: DatabaseIdentity, stamp = lstatSync(path, { bigint: true }),
+): WarmGraphArtifact {
+  // Keep the pointer spelling for name and identity checks. Only audit records
+  // use native realpaths, whose directory case may differ on Windows.
   return {
-    path, size: identity.size, digest: identity.digest,
+    path, canonicalPath, size: identity.size, digest: identity.digest,
     assertCurrent() {
       assertClearSidecars(path);
       const now = lstatSync(path, { bigint: true });
@@ -1098,6 +1104,17 @@ function holdWarmGraphArtifact(path: string, identity: DatabaseIdentity, stamp =
       }
     },
   };
+}
+
+/** The current pointer must name the same files the resident session opened. */
+export function assertWarmGraphPublication(location: GraphLocation, base: WarmGraphArtifact, live: WarmGraphArtifact): void {
+  const pointer = readGraphPointer(location);
+  if (!pointer || join(location.directory, pointer.base) !== base.path
+    || join(location.directory, pointer.overlay ?? pointer.base) !== live.path) {
+    throw new Error("The graph was published by another writer.");
+  }
+  base.assertCurrent();
+  if (live !== base) live.assertCurrent();
 }
 
 interface NativeWarmPublication {
@@ -1176,10 +1193,11 @@ export async function publishNativeWarmOverlay(input: NativeWarmPublication): Pr
     build: { finishedAt: new Date().toISOString(), overlayFiles: result.shadowedFiles },
   }));
   const publishedAt = performance.now();
-  recordAuditedDatabase(realpathSync.native(file), identity.size, identity.digest, {
-    canonicalDbPath: base.path, size: base.size, digest: base.digest,
+  const canonical = realpathSync.native(file);
+  recordAuditedDatabase(canonical, identity.size, identity.digest, {
+    canonicalDbPath: base.canonicalPath, size: base.size, digest: base.digest,
   });
-  return { artifact: holdWarmGraphArtifact(file, identity), publishedAt };
+  return { artifact: holdWarmGraphArtifact(file, canonical, identity), publishedAt };
 }
 
 /**
