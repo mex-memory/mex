@@ -333,7 +333,11 @@ func TestSearchRescuesHonourFiltersAndScope(t *testing.T) {
 	f.agent = "codex"
 	zero := 0
 	one := 1
-	for cmd, want := range map[string]bool{"rg -t ts get_user_by_id": false, "rg --glob '*.ts' get_user_by_id": false, "rg -n get_user_by_id": true} {
+	for cmd, want := range map[string]bool{
+		"rg -t ts get_user_by_id": false, "rg --glob '*.ts' get_user_by_id": false, "rg -n get_user_by_id": true,
+		"rg -n -t go get_user_by_id": true, "rg -n --glob '*.go' get_user_by_id pkg": true, "grep -rn --include=*.go get_user_by_id .": true,
+		"grep -rn --exclude-dir=pkg get_user_by_id .": false,
+	} {
 		tool := contract.Tool{Name: contract.ToolShell, RawName: "shell", Input: contract.ToolInput{Command: cmd}, Output: &contract.ToolOutput{Text: "", OK: false, ExitCode: &one}}
 		if out := send(tool); (out != "") != want {
 			t.Fatal(cmd, out)
