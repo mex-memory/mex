@@ -93,7 +93,11 @@ export function captureGraphCoverage(root: string, limits: CoverageCacheLimits =
         }
       } finally { directory.closeSync(); }
       if (!stamping) return fs.readdirSync(path, { withFileTypes: true });
-      if (before !== containedStamp(root, canonicalRoot, rel)) throw new Error("Directory changed");
+      // Containment was proven just above. A directory replaced since then
+      // fails its stamp, as a changed ancestor fails its own in the final
+      // pass, so the later checks need no realpath (most of the walk's cost
+      // on Windows), the same argument as the read-time verification below.
+      if (before !== lstatStamp(resolve(root, rel))) throw new Error("Directory changed");
       directories.set(rel, before);
       return result;
     } catch (error) {
@@ -105,7 +109,7 @@ export function captureGraphCoverage(root: string, limits: CoverageCacheLimits =
     const histogram = unindexedExtensionHistogram(root, GRAPH_COVERAGE_LIMITS, { ...fs, readdirSync });
     if (failed || (stamping && directories.size === 0)) return "null";
     const stamped = stamping ? [...directories].map(([path, stamp]) => ({ path, stamp })) : [];
-    if (!stamped.every((entry) => containedStamp(root, canonicalRoot, entry.path) === entry.stamp)) return "null";
+    if (!stamped.every((entry) => lstatStamp(resolve(root, entry.path)) === entry.stamp)) return "null";
     const cache: CoverageCache = { version: 1, policy: policy(root), histogram, directories: stamped };
     const raw = JSON.stringify(cache);
     return Buffer.byteLength(raw) <= limits.bytes ? raw : JSON.stringify({ ...cache, directories: [] });
