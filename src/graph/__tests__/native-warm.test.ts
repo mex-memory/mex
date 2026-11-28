@@ -1,15 +1,16 @@
 import { execFileSync } from "node:child_process";
-import { appendFileSync, mkdtempSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as audit from "../audit-record.js";
 import { openGraphDatabase } from "../db/database.js";
-import { rebuildGraph, refreshGraph } from "../maintenance.js";
+import { assertWarmGraphPublication, pinWarmGraphArtifact, rebuildGraph, refreshGraph } from "../maintenance.js";
 import { graphEngineBinary } from "../native-engine.js";
 import { NativeGraphServer } from "../native-serve.js";
 import { writeGraphState } from "../jobs.js";
 import { NativeWarmCheckout } from "../native-warm.js";
-import { currentGraphPath, graphLocation, readGraphPointer } from "../storage.js";
+import { currentGraphPath, graphLocation, graphTemporary, publishGraph, readGraphPointer } from "../storage.js";
 import { openWarmCheckout, type WarmGraphCheckout } from "../warm.js";
 import { WarmRegistry } from "../warm-registry.js";
 import { verifyGraph } from "../verify.js";
@@ -33,7 +34,9 @@ afterEach(() => {
 async function fixture(): Promise<string> {
   scratch = mkdtempSync(join(tmpdir(), "mex-native-warm-"));
   const root = mkdtempSync(join(scratch, "repo-"));
-  vi.stubEnv("MEX_HOME", join(scratch, "home"));
+  const home = join(scratch, "MixedCaseHome");
+  mkdirSync(home);
+  vi.stubEnv("MEX_HOME", home);
   vi.stubEnv("MEX_GRAPH_ENGINE", engine);
   vi.stubEnv("MEX_GRAPH_ENGINE_LANGUAGES", "typescript");
   vi.stubEnv("MEX_GRAPH_STORAGE", "v5");
@@ -54,7 +57,67 @@ function callTargets(root: string): unknown[] {
   } finally { db.close(); }
 }
 
+it("checks the pointer using its own spelling even when the native realpath differs", () => {
+  scratch = mkdtempSync(join(tmpdir(), "mex-warm-pointer-"));
+  const location = {
+    root: scratch, directory: join(scratch, "index"), recordDirectory: scratch,
+    projectId: "fixture", key: "fixture",
+  };
+  const data = { head: null, files: 0, nodes: 0, edges: 0, build: {} };
+  const temporary = graphTemporary(location);
+  writeFileSync(temporary, "audited fixture bytes");
+  const base = publishGraph(location, temporary, data);
+  const canonical = join(scratch, "INDEX", basename(base));
+  const nativeRealpath = realpathSync.native;
+  vi.spyOn(realpathSync, "native").mockImplementation(path => path === base ? canonical : nativeRealpath(path));
+  vi.spyOn(audit, "holdsAuditedBytes").mockReturnValue(true);
+  const pin = pinWarmGraphArtifact(base);
+  expect(() => assertWarmGraphPublication(location, pin, pin)).not.toThrow();
+
+  const foreign = graphTemporary(location);
+  copyFileSync(base, foreign);
+  appendFileSync(base, "replacement bytes");
+  expect(() => assertWarmGraphPublication(location, pin, pin)).toThrow("The published graph changed");
+  publishGraph(location, foreign, data);
+  expect(() => assertWarmGraphPublication(location, pin, pin)).toThrow("The graph was published by another writer.");
+});
+
 describe.skipIf(!engine)("native warm checkout", () => {
+  it("publishes consecutive edits in a mixed-case home and goes cold after a foreign publication", async () => {
+    const root = await fixture();
+    const location = graphLocation(root);
+    const pointer = readGraphPointer(location)!;
+    const base = join(location.directory, pointer.base);
+    if (process.platform === "win32") {
+      expect(realpathSync.native(base)).not.toBe(base);
+      expect(realpathSync.native(base).toLowerCase()).toBe(base.toLowerCase());
+    }
+    const file = join(root, "leaf.ts");
+    appendFileSync(file, "// standalone edit\n");
+    expect((await refreshGraph(root)).refresh).toMatchObject({ publication: "delta" });
+    const overlay = realpathSync.native(currentGraphPath(root));
+    expect(audit.holdsAuditedBytes(overlay, statSync(overlay), realpathSync.native(base))).toBe(true);
+
+    checkout = await openWarmCheckout(root);
+    expect(checkout).toBeInstanceOf(NativeWarmCheckout);
+    const pid = (checkout as NativeWarmCheckout).pid;
+    for (const suffix of ["first", "second"]) {
+      appendFileSync(file, `// ${suffix} warm edit\n`);
+      expect(await checkout.edit(["leaf.ts"])).toMatchObject({ status: "published" });
+      expect((checkout as NativeWarmCheckout).pid).toBe(pid);
+    }
+
+    await rebuildGraph(root);
+    const foreign = readGraphPointer(location);
+    expect(foreign).toMatchObject({ base: expect.any(String), overlay: null });
+    expect(foreign?.base).not.toBe(pointer.base);
+    appendFileSync(file, "// after foreign publication\n");
+    expect(await checkout.edit(["leaf.ts"])).toMatchObject({
+      status: "cold", reason: "The graph was published by another writer.",
+    });
+    expect(readGraphPointer(location)).toEqual(foreign);
+  });
+
   it("publishes a rename and its dependent call, then continues on the same resident process", async () => {
     const root = await fixture();
     const location = graphLocation(root);

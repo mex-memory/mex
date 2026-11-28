@@ -8,7 +8,7 @@ import { ENGINE_GRAPH_SCHEMA_VERSION, hasV5GraphSchema, v5Rows, v5SourceObservat
 import { captureNativeGraphSource, nativeGraphSourcePaths, preciseSourceIdentity } from "./engine-impl.js";
 import { graphEngineLanguageFamily, graphEngineLanguages, graphStorageV5 } from "./engine-languages.js";
 import { detectLanguage } from "./extraction/grammars.js";
-import { pinWarmGraphArtifact, publishNativeWarmOverlay, type WarmGraphArtifact } from "./maintenance.js";
+import { assertWarmGraphPublication, pinWarmGraphArtifact, publishNativeWarmOverlay, type WarmGraphArtifact } from "./maintenance.js";
 import { discoverGraphConfigSources, graphManifestDiffersOnlyByConfig, graphManifestFromSources, type GraphManifest } from "./manifest.js";
 import { nativeCoverageMetadata, nativeEngineConfigs, nativeEngineLanguageIds, prepareNativeGraphBuild, type NativeGraphFile } from "./native-build.js";
 import { graphEngineBinary, graphEngineVersion, type EngineRequestConfig, type GraphEngineBuildMetadata } from "./native-engine.js";
@@ -18,7 +18,7 @@ import { overlayTooLarge } from "./overlay-write.js";
 import { flushGraphPhaseTimings, recordGraphPhase } from "./phase-timing.js";
 import { computeSourceCorpusDigest, gitProvenanceChanged, readGraphGitProvenance, type GraphGitProvenance } from "./snapshot.js";
 import { graphWalkObservations, withSourceMemo } from "./source-memo.js";
-import { acquireGraphWriter, collectGraphGarbage, discardGraphTemporary, graphTemporary, readGraphPointer, type GraphLocation, type GraphPointer } from "./storage.js";
+import { acquireGraphWriter, collectGraphGarbage, discardGraphTemporary, graphTemporary, type GraphLocation, type GraphPointer } from "./storage.js";
 import { BASIC_RESOLUTION } from "./types.js";
 import type { WarmEditResult, WarmGraphCheckout } from "./warm.js";
 
@@ -223,13 +223,7 @@ export class NativeWarmCheckout implements WarmGraphCheckout {
         const assertCurrent = () => {
           if (this.closed || !this.server.live) throw new Error("The resident graph engine closed during the edit.");
           writer!.assertOwned();
-          const pointer = readGraphPointer(this.location);
-          if (!pointer || join(this.location.directory, pointer.base) !== this.base.path
-            || join(this.location.directory, pointer.overlay ?? pointer.base) !== this.live.path) {
-            throw new Error("The graph was published by another writer.");
-          }
-          this.base.assertCurrent();
-          if (this.live !== this.base) this.live.assertCurrent();
+          assertWarmGraphPublication(this.location, this.base, this.live);
         };
         assertCurrent();
         const paths = editPaths(root, reported);

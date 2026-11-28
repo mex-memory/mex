@@ -326,6 +326,12 @@ versions. `configs`, `languages`, `factsCache`, `observationRoot`, and `limits`
 have the same meanings as for refresh. The startup request has no candidate
 path. After the `start\n` barrier, stdout sends a `ready` frame with usage.
 
+Node uses the graph storage directory's spelling for the base, overlay,
+edit output and accepted overlay. The engine checks that these artifacts
+are siblings. Node checks the exact pointer names and the pinned file
+identities before publishing. Audit records use native realpaths, which
+may return a different spelling on Windows.
+
 An edit is one JSONL frame with a caller-chosen integer `id` and a new
 absolute `output` path beside the base. `files` contains upserts with exact
 content hashes and the same optional stat and staging fields as refresh.
