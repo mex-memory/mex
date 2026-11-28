@@ -169,7 +169,11 @@ function superviseCandidate(options: GraphCandidateProcessOptions, request: Grap
     let child: ChildProcess;
     try {
       child = spawn(process.execPath, [...heap.args, options.__internal?.entrypoint ?? candidateEntrypoint()], {
-        cwd: options.projectRoot,
+        // The worker reads only absolute paths. Its own workspace is a short
+        // folder MEX owns; a checkout can pass Windows' 260-character limit on
+        // a child's working folder, and that spawn fails with an unhandled
+        // socket error.
+        cwd: request.workspace,
         env: { ...process.env, ...phaseTimingsWorkerEnv(), MEX_TELEMETRY: "0", DO_NOT_TRACK: "1" },
         // FD 4 is a lifeline. A watchdog in the child observes EOF even while
         // its main thread is inside synchronous extraction or SQLite work.

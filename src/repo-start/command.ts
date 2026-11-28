@@ -362,7 +362,8 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
       }
       // The code map, last: it finishes here on a small repo and in the background on a big one.
       // Queued only when this build has the kind (graph-03), so a build without it shows no step.
-      if (git) {
+      // A folder without git gets one too: the map reads files, not history.
+      {
         await import("../record/job-kinds.js");
         const [{ jobKind }, { queueJob }] = await Promise.all([import("../record/jobs.js"), import("../record/background.js")]);
         if (jobKind("graph-build")) {

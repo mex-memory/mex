@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../src/hooks/shim/binary.js", async original => ({ ...await original<typeof import("../src/hooks/shim/binary.js")>(), selfTestBinary: () => ({ ok: true, version: "0.9.0-beta.1.1" }) }));
-import { formatStatus, readStatus, statusProblems } from "../src/status.js";
+import { formatStatus, readCodeMap, readStatus, statusProblems } from "../src/status.js";
 import { installAgents } from "../src/install/index.js";
 import { openRecord } from "../src/record/index.js";
 import { setCaptureEnabled, setCheckoutEnabled } from "../src/controls/index.js";
@@ -186,4 +186,16 @@ it("uses the existing reference-price budget for an estimated usage share", () =
   expect(view.modelUse).toMatchObject({ runs: 1, capPercent: 3, estimated: true });
   expect(view.modelUse!.percent).toBeCloseTo(100 * 1_000_000 / 360_000_000);
   expect(formatStatus(view)).toContain("0.3% of your usage (estimate)");
+});
+
+it("doctor shows the code map line, and a queued map job reads as building without an inspection", async () => {
+  const f = fixture(), writer = openRecord({ home: f.home, isNetwork: () => false });
+  writer.db.prepare("INSERT INTO jobs(id,project_id,kind,state,created_at,updated_at) VALUES('map',?,'graph-build','queued',?,?)").run(f.projectId, "2026-11-17T09:00:00Z", "2026-11-17T09:00:00Z");
+  writer.close();
+  const codeMap = await readCodeMap(f.options);
+  expect(codeMap).toEqual({ state: "building", detail: "building in the background (mex jobs)" });
+  const view = readStatus(f.options);
+  expect(formatStatus(view, { doctor: true, now, codeMap })).toContain("\n\n! Code map: building in the background (mex jobs)\n");
+  expect(formatStatus(view, { doctor: true, now, codeMap: { state: "fresh", detail: "built and fresh" } })).toContain("✓ Code map: built and fresh");
+  expect(formatStatus(view, { now })).not.toContain("Code map");
 });

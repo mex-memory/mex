@@ -1,4 +1,4 @@
-import { graphEngineFallbackMessage, graphEngineRuntimeLabel } from "../graph/engine-languages.js";
+import { graphEngineFallbackMessage, graphEngineRuntimeLabel, graphMapsNoSources } from "../graph/engine-languages.js";
 import { GRAPH_ENGINE_MEMORY_LIMIT, graphEngineMemoryDiagnostic } from "../graph/engine-memory.js";
 import { DiagramRepository } from "../statechart/repository.js";
 import { readAgentLoggingPolicy, setAgentLoggingPolicy } from "../logging/policy.js";
@@ -1537,7 +1537,7 @@ function projectGraphHealthStatus(
     status: status.status === "fresh" && status.parseHealth.failed === 0 && status.engineMemoryLimitMb === undefined
       ? "healthy"
       : "degraded",
-    summary: graphHealthSummary(status) + (status.engineRuntime ? ` Graph engine used ${graphEngineRuntimeLabel(status.engineRuntime)}.` : ""),
+    summary: graphHealthSummary(status) + graphEngineSummary(status),
     diagnostics: status.diagnostics.slice(0, HUB_LIMITS.maxDiagnosticCount).map((diagnostic) => {
       const projected = projectGraphDiagnostic(diagnostic);
       if (diagnostic.code === "GRAPH_ENGINE_FALLBACK" && status.engineFallback) {
@@ -1577,6 +1577,11 @@ function recommendedGraphOperation(
   if (allowed.includes("graph_refresh")) return "graph_refresh";
   if (allowed.includes("graph_rebuild")) return "graph_rebuild";
   return null;
+}
+
+function graphEngineSummary(status: GraphStatus): string {
+  if (graphMapsNoSources(status)) return " No supported source files, so no graph engine was needed.";
+  return status.engineRuntime ? ` Graph engine used ${graphEngineRuntimeLabel(status.engineRuntime)}.` : "";
 }
 
 function graphHealthSummary(status: GraphStatus): string {
