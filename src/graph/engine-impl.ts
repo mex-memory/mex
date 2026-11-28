@@ -533,9 +533,11 @@ class GraphEngineImpl implements GraphEngine {
    */
   private recordUnchangedRefresh(store: GraphStore, snapshot: GraphSnapshot, git: GraphGitProvenance): void {
     const coverage = captureGraphCoverage(this.rootDir);
-    const advanceHead = snapshot.indexedHead !== git.head
-      // Never record a head that moved while this refresh ran.
-      && readGraphGitProvenance(this.rootDir).head === git.head;
+    let advanceHead = false;
+    if (!git.unreadable && snapshot.indexedHead !== git.head) {
+      const current = readGraphGitProvenance(this.rootDir);
+      advanceHead = !current.unreadable && !gitProvenanceChanged(git, current);
+    }
     store.transaction(() => {
       store.setMetadata(GRAPH_COVERAGE_METADATA_KEY, coverage);
       if (!advanceHead) return;
@@ -807,6 +809,7 @@ function unchangedGraphSnapshot(
   if (store.getMetadata("manifest_hash") !== manifest.manifestHash) return null;
   const snapshot = parseGraphSnapshot(store.getMetadata(GRAPH_SNAPSHOT_METADATA_KEY));
   return snapshot?.manifestHash === manifest.manifestHash
+    && !git.unreadable
     && snapshot.indexedBranch === git.branch
     && sourceCorpusMatchesFileRecords(currentCorpus, store.getAllFileRecords())
     ? snapshot
@@ -835,6 +838,7 @@ export function refreshWouldPublishNothing(
   try {
     const store = new GraphStore(db);
     const git = readGraphGitProvenance(root);
+    if (git.unreadable) return false;
     const v5 = readsV5Graph(db);
     if (options.sourcesInspected) {
       // A fresh or degraded inspection of these exact bytes already found the

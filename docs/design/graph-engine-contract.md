@@ -155,7 +155,10 @@ from the audited snapshot if the root and full-width file identity match.
 It can also reuse `walkObservation` after checking the recorded directory
 identities and applying the current ignore rules.
 Node rechecks the complete captured corpus, exact config and Git refs before
-publishing.
+publishing. The working-tree status scan starts after synchronous capture.
+Node retries an incomplete Git read once. Only comparable ref observations
+can establish a branch or HEAD change. An unavailable working-tree status is
+diagnosed separately from source or config drift.
 The optional `buildMetadata` carries exact Git, manifest, corpus and coverage
 provenance for publication. The contract 3 field `buildMetadata.compilerVersion`
 and schema v5 column `snapshot.compiler_version` carry the engine identity

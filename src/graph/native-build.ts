@@ -69,12 +69,11 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
   const languages = graphEngineLanguages();
   if (languages.length === 0) return undefined;
   const git = readGraphGitProvenance(root);
-  const observedAt = new Date().toISOString();
+  if (git.unreadable) return undefined;
   const owned = (path: string) => languages.includes(graphEngineLanguageFamily(detectLanguage(path)));
   const location = graphLocation(root);
   const spool = new GraphSourceSpool(location.directory, true, basename(graphTemporary(location)) + ".sources-");
   const repoInspection = new AbortController();
-  const fullRepo = inspectRepoState(root, observedAt, { signal: repoInspection.signal });
   const staged = new Set<string>();
   let handedOff = false;
   try {
@@ -90,13 +89,23 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
     if (corpus.files.length === 0 || corpus.files.some(file => !owned(file.relPath))) return undefined;
 
     const paths = old ? [...staged].slice(0, 4) : [];
-    const repo = paths.length === 0 ? fullRepo : Promise.race([
-      fullRepo,
-      // A dirty path makes the worktree dirty. A clean subset still needs the
-      // complete status, for example after switching to a different commit.
-      inspectRepoState(root, observedAt, { paths, signal: repoInspection.signal })
-        .then(status => status.complete && status.state.dirty ? status : fullRepo),
-    ]).finally(() => repoInspection.abort());
+    let repo: ReturnType<typeof inspectRepoState> | undefined;
+    const inspectCapturedRepo = () => {
+      if (repo) return repo;
+      // Start the timed children when inspection can await them. Source
+      // capture and config discovery can block the loop past their deadline.
+      const observedAt = new Date().toISOString();
+      const signal = repoInspection.signal;
+      const fullRepo = inspectRepoState(root, observedAt, { signal });
+      repo = paths.length === 0 ? fullRepo : Promise.race([
+        fullRepo,
+        // A dirty path makes the worktree dirty. A clean subset still needs
+        // the complete status, for example after switching commits.
+        inspectRepoState(root, observedAt, { paths, signal })
+          .then(status => status.complete && status.state.dirty ? status : fullRepo),
+      ]).finally(() => repoInspection.abort());
+      return repo;
+    };
     const configs = timeGraphPhase("native.config", () => discoverGraphConfigSources(root));
     const walkObservation = timeGraphPhase("native.saveWalk", () => {
       const walks = graphWalkObservations(root);
@@ -141,7 +150,7 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
         }]);
       }
       const now = readGraphGitProvenance(root);
-      if (git.unreadable || now.unreadable || gitProvenanceChanged(git, now)) {
+      if (gitProvenanceChanged(git, now)) {
         throw new GraphSourceStagingError([{
           filePath: ".git/HEAD", operation: "discover", message: "Git branch or HEAD changed during graph construction.",
         }]);
@@ -245,7 +254,7 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
         });
       },
       observation: {
-        repo, manifest,
+        repo: inspectCapturedRepo, manifest,
         live: {
           complete: true,
           hashes: new Map(files.map(file => [file.path, file.contentHash])),
