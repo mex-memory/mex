@@ -79,9 +79,9 @@ func spanPattern(ev contract.Event, tool contract.Tool) (string, string, bool) {
 		}
 		pattern = shellparse.SearchPattern(tool.Input.Command)
 		cwd := shellparse.SearchCwd(tool.Input.Command, ev.Cwd)
-		var filtered bool
-		scope, filtered = shellSearchScope(tool.Input.Command, pattern, cwd)
-		if filtered {
+		// searchPaths applies the filters; one that can't be read abstains here.
+		var readable bool
+		if scope, _, readable = shellSearchScope(tool.Input.Command, pattern, cwd); !readable {
 			return "", "", false
 		}
 	default:
