@@ -204,31 +204,35 @@ export function gitProvenanceChanged(before: GraphGitProvenance, after: GraphGit
   return before.branch !== after.branch || before.head !== after.head;
 }
 
-function runGit(rootDir: string, args: readonly string[]): { status: number | null; stdout: string } {
+function runGit(rootDir: string, args: readonly string[]): { status: number | null; stdout: string; stderr: string } {
   const result = spawnSync("git", ["--no-optional-locks", "-C", rootDir, ...args], {
     encoding: "utf8",
-    stdio: ["ignore", "pipe", "ignore"],
+    stdio: ["ignore", "pipe", "pipe"],
+    env: { ...process.env, LC_ALL: "C" },
     timeout: 5_000,
     maxBuffer: 64 * 1024,
     windowsHide: true,
   });
-  if (result.error || result.status === null) return { status: null, stdout: "" };
-  return { status: result.status, stdout: typeof result.stdout === "string" ? result.stdout.trim() : "" };
+  if (result.error || result.status === null) return { status: null, stdout: "", stderr: "" };
+  return { status: result.status, stdout: result.stdout.replace(/\r?\n$/u, ""), stderr: result.stderr };
 }
 
 function readGitRefsOnce(rootDir: string): GraphGitProvenance {
-  // Exit 0: on a branch. Exit 1: detached. Anything else: not a repository.
+  const unreadable: GraphGitProvenance = { branch: null, head: null, unreadable: true };
   const symbolic = runGit(rootDir, ["symbolic-ref", "-q", "HEAD"]);
-  if (symbolic.status === null) return { branch: null, head: null, unreadable: true };
-  if (symbolic.status !== 0 && symbolic.status !== 1) return { branch: null, head: null };
-  const branch = symbolic.status === 0 && symbolic.stdout.startsWith("refs/heads/")
-    ? symbolic.stdout.slice("refs/heads/".length) || null
-    : null;
+  if (symbolic.status === 128 && symbolic.stderr.startsWith("fatal: not a git repository")) {
+    return { branch: null, head: null };
+  }
+  if (symbolic.status !== 0 && symbolic.status !== 1) return unreadable;
+  if (symbolic.status === 1 && (symbolic.stdout !== "" || symbolic.stderr !== "")) return unreadable;
+  const branch = symbolic.status === 0 ? /^refs\/heads\/(.+)$/u.exec(symbolic.stdout)?.[1] : null;
+  if (branch === undefined) return unreadable;
   // Exit 0: a commit. Exit 1 with -q: an unborn HEAD.
   const commit = runGit(rootDir, ["rev-parse", "-q", "--verify", "HEAD^{commit}"]);
-  if (commit.status === null) return { branch: null, head: null, unreadable: true };
-  const head = commit.status === 0 && /^[a-f0-9]{40,64}$/u.test(commit.stdout) ? commit.stdout : null;
-  return { branch, head };
+  if (commit.status === 0 && /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u.test(commit.stdout)) {
+    return { branch, head: commit.stdout };
+  }
+  return commit.status === 1 && branch !== null && commit.stderr === "" ? { branch, head: null } : unreadable;
 }
 
 function countParseHealth(sources: readonly GraphSnapshotSource[]): GraphSnapshotParseHealth {

@@ -263,7 +263,7 @@ export class NativeWarmCheckout implements WarmGraphCheckout {
                   phases.engine += verified.wallMs;
                   if (!verified.matches) return false;
                   const now = this.readGitProvenance();
-                  if (now.unreadable || gitProvenanceChanged(git, now)) return false;
+                  if (gitProvenanceChanged(git, now)) return false;
                 }
                 return true;
               },

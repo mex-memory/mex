@@ -57,12 +57,14 @@ function printStores(stores: ReturnType<typeof whatMexStores>, current: string):
 }
 
 function printStatus(status: GraphStatus): void {
+  const repoUnavailable = status.diagnostics.some(diagnostic => diagnostic.code === "GRAPH_REPO_STATE_UNAVAILABLE");
   const branch = status.currentRepo.branch ?? "detached/no branch";
   const head = status.currentRepo.head?.slice(0, 12) ?? "no HEAD";
   const changes = status.changes;
   console.log(`Graph status: ${status.status}`);
   if (status.engineRuntime) console.log(`Graph engine: ${graphEngineRuntimeLabel(status.engineRuntime)}`);
-  console.log(`Repository: ${branch} @ ${head}${status.currentRepo.dirty ? " (dirty)" : ""}`);
+  console.log(repoUnavailable ? "Repository: Git state unavailable"
+    : `Repository: ${branch} @ ${head}${status.currentRepo.dirty ? " (dirty)" : ""}`);
   if (status.inspected === false) {
     console.log("Last successful index: not inspected");
     console.log("Sources: not inspected");
