@@ -2123,14 +2123,17 @@ export function captureNativeGraphSource(root: string, path: string): Discovered
  * Run `task` over `items` with the read concurrency, one window at a time,
  * and yield each window's settled results in input order. At most one window
  * of results is held, and an in-order consumer sees the same first failure
- * as a sequential loop.
+ * as a sequential loop. A window of twice the concurrency keeps every read
+ * busy; on novu a 512-file window read no faster and doubled peak RSS, since
+ * the held sources and stats survived into V8's old space.
  */
 async function* settledWindows<T>(
   items: readonly string[], task: (item: string) => Promise<T>,
 ): AsyncGenerator<Array<[string, { value: T } | { error: unknown }]>> {
   const concurrency = processGraphSizing().readConcurrency;
-  for (let start = 0; start < items.length; start += DISCOVERY_READ_WINDOW) {
-    const window = items.slice(start, start + DISCOVERY_READ_WINDOW);
+  const size = 2 * concurrency;
+  for (let start = 0; start < items.length; start += size) {
+    const window = items.slice(start, start + size);
     const results = new Array<{ value: T } | { error: unknown }>(window.length);
     let next = 0;
     const worker = async (): Promise<void> => {
