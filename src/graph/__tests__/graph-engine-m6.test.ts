@@ -56,6 +56,22 @@ it("shows a Health warning when there is no usable engine for a Python-only chec
   expect(log).toHaveBeenCalledWith(expect.stringMatching(/^WARNING GRAPH_ENGINE_FALLBACK: .*no mex-graph binary was found/u));
 });
 
+it.each([
+  ["an empty checkout", {}],
+  ["a checkout with only unsupported languages", { "main.go": "package main\n\nfunc main() {}\n" }],
+])("names no engine and no fallback for %s", async (_name, files: Record<string, string>) => {
+  const root = mkdtempSync(join(tmpdir(), "mex-m6-none-"));
+  temporaries.push(root);
+  vi.stubEnv("MEX_HOME", join(root, ".home"));
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
+  expect((await rebuildGraph(root)).filesIndexed).toBe(0);
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  await runGraphStatus({ root });
+  const lines = log.mock.calls.map(call => String(call[0]));
+  expect(lines).toContain("Graph engine: none needed (no supported source files)");
+  expect(lines.join("\n")).not.toMatch(/Node tree-sitter|GRAPH_ENGINE_FALLBACK/u);
+});
+
 it.skipIf(!existsSync(wasi) || process.platform === "win32")("uses WASI after a blocked native executable and refreshes in one shot", async () => {
   const root = fixture();
   const blocked = join(root, "blocked-mex-graph");

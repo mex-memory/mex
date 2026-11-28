@@ -3,7 +3,7 @@
 // reads load, can fold the choice in without loading the engine client.
 
 import type { GraphEngineFallback } from "./engine.js";
-import type { GraphEngineRuntime } from "../team/contracts/graph.js";
+import type { GraphEngineRuntime, GraphStatus } from "../team/contracts/graph.js";
 import type { Language } from "./types.js";
 
 /** A comma-separated override for the engine's default language families. */
@@ -66,6 +66,24 @@ export function graphEngineRuntimeLabel(runtime: GraphEngineRuntime): string {
     case "wasi": return "WASI (Rust)";
     case "node": return "Node tree-sitter";
   }
+}
+
+type EngineStatus = Pick<GraphStatus, "status" | "indexedAt" | "engineRuntime" | "engineFallback" | "inspected" | "parseHealth">;
+
+/**
+ * A published map with no supported source file ran no extractor at all.
+ * Its recorded runtime is the Node default, and naming it would read like a
+ * fallback, which it is not.
+ */
+export function graphMapsNoSources(status: EngineStatus): boolean {
+  return status.status !== "missing" && status.indexedAt !== null && status.inspected !== false
+    && status.parseHealth.total === 0 && !status.engineFallback;
+}
+
+/** What a status screen calls the engine; undefined when it has nothing to say. */
+export function graphEngineStatusLabel(status: EngineStatus): string | undefined {
+  if (graphMapsNoSources(status)) return "none needed (no supported source files)";
+  return status.engineRuntime ? graphEngineRuntimeLabel(status.engineRuntime) : undefined;
 }
 
 /** Persisted fallback reasons contain only owned messages and bounded engine codes. */
