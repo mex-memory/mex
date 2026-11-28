@@ -10,17 +10,14 @@ npm run gates:test
 
 The release profile follows the features included in that release:
 
-| Gate | beta.1 | beta.2 and final |
-| --- | --- | --- |
-| Knowledge bench | required | required |
-| Saved-session replay | later | required |
-| Hook timing | required | required |
-| Three-repo upgrade | required | required |
-
-Graph accuracy, the compiler call graph, and "an overlay matches a fresh
-build" are not rows here. Graph-04 measured the first two
-(`docs/design/graph-engine-baseline.md`). The suite checks the third
-(`src/graph/__tests__/languages-storage.test.ts`).
+| Gate | beta.1 | beta.2 | final |
+| --- | --- | --- | --- |
+| Knowledge bench | required | required | required |
+| Saved-session replay | later | required | required |
+| Hook timing | required | required | required |
+| Three-repo upgrade | required | required | required |
+| Compiler call graph | later | later | required |
+| Overlay replay | later | later | required |
 
 Later adapters remain visibly **not built** until implemented. Missing
 required adapters block release. An implemented gate that fails blocks every
@@ -28,6 +25,28 @@ profile, even if its feature was scheduled later. An unavailable required
 tool also blocks. Dirty checkouts cannot provide release evidence.
 
 ## Current adapters
+
+**Compiler call graph and overlay replay.** Both gates become required at
+0.9.0 and its release candidates. The release workflow prepares their
+artifacts for the final profile. With those artifacts present locally, beta
+profiles can run the graph gates as well.
+
+The call graph gate uses the TypeScript language service as its answer key
+and the built Go hook to query the graph. Both pinned checkouts, Hono and
+zod, must pass the benchmark's F1 and precision comparison against careful
+grep. The overlay gate uses the same pinned Hono tip and runs 30 first-parent
+edits and 17 synthetic edits. Every step compares the one-shot refresh and
+resident edit graphs with an independent cold rebuild. Both arms must
+publish overlays and all 94 comparisons must agree.
+
+Run `npm run build:node`, build the native engine with
+`cargo build --locked --release` from `native/engine`, and build the hook
+with `go build -trimpath -o bin/mex-hook ./cmd/mex-hook` from `native`
+(use `bin/mex-hook.exe` on Windows). Bundle `refresh-replay.ts` to
+`dist/graph-refresh-replay.mjs` using the esbuild options in the release
+workflow. `MEX_GRAPH_ENGINE` and `MEX_HOOK_BINARY` can select other
+locations. The first run fetches the pins into `MEX_GATE_CACHE` and later
+runs reuse the verified shallow history. The report records check counts.
 
 Hook timing runs the real Go no-op process test, with its existing 17 ms p95
 budget and 3 ms allowance above the bare-process p95 on a slow host. It
@@ -137,7 +156,7 @@ checkouts, and successful producer jobs. Missing or malformed evidence fails
 closed. The full test suite remains in the existing Linux CI jobs.
 
 For tagged runs, package version and tag must match. beta.1 and beta.2 tags
-select their own scope; RC and final tags require all seven gates. A manual
+select their own scope. RC and final tags require all six gates. A manual
 profile cannot reduce a tagged release's requirements. This workflow does not
 publish a package: the release procedure must require a green `release-gates`
 check on the tagged commit before publication.

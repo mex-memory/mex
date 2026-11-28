@@ -33,7 +33,8 @@ jobs:
     runs-on: ${{ matrix.os }}
     # The upgrade gate checks out novu (about 7,000 files) several times; on
     # Windows that alone takes about 15 minutes.
-    timeout-minutes: 50
+    # Final adds both overlay arms and a cold rebuild for each Hono replay edit.
+    timeout-minutes: ${{ inputs.release == 'final' && 90 || 50 }}
     strategy:
       fail-fast: false
       matrix:
@@ -55,6 +56,9 @@ jobs:
           "npm_config_cache=$(Join-Path $env:RUNNER_TEMP 'npm-cache')" >> $env:GITHUB_ENV
           "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build')" >> $env:GITHUB_ENV
           "GOMODCACHE=$(Join-Path $env:RUNNER_TEMP 'go-mod')" >> $env:GITHUB_ENV
+          "CARGO_HOME=$(Join-Path $env:RUNNER_TEMP 'cargo')" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'cargo-target')" >> $env:GITHUB_ENV
+          "MEX_GRAPH_ENGINE=$(Join-Path $env:RUNNER_TEMP 'cargo-target/release/mex-graph.exe')" >> $env:GITHUB_ENV
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
@@ -65,6 +69,7 @@ jobs:
           go-version-file: native/go.mod
           cache-dependency-path: native/go.sum
       - run: npm ci
+      - run: npm run build:node
       - run: go mod download
         working-directory: native
       - run: npm run gates:test
@@ -74,7 +79,41 @@ jobs:
         with:
           path: ${{ runner.temp }}/mex-gate-cache/upgrade/*.git
           key: upgrade-subjects-${{ runner.os }}-${{ hashFiles('scripts/gates/upgrade-corpus/manifest.json') }}
-      - name: Run seven free gates
+      - uses: actions/cache@v4
+        if: inputs.release == 'final'
+        with:
+          path: |
+            ${{ env.CARGO_HOME || '~/.cargo' }}/registry
+            ${{ env.CARGO_HOME || '~/.cargo' }}/git
+            ${{ env.CARGO_TARGET_DIR || 'native/engine/target' }}
+          key: rust-graph-release-${{ runner.os }}-${{ hashFiles('native/engine/Cargo.lock', 'native/engine/rust-toolchain.toml') }}
+          restore-keys: rust-graph-release-${{ runner.os }}-
+      - name: Build the release graph engine
+        if: inputs.release == 'final'
+        working-directory: native/engine
+        run: cargo build --locked --release
+      - name: Build the Go graph reader
+        if: inputs.release == 'final'
+        working-directory: native
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: go build -trimpath -o "bin/mex-hook$([ "$RUNNER_OS" = Windows ] && echo .exe)" ./cmd/mex-hook
+      - name: Bundle overlay replay
+        if: inputs.release == 'final'
+        shell: bash
+        run: >-
+          npm exec --offline -- esbuild scripts/graph-engine-bench/refresh-replay.ts
+          --bundle --platform=node --format=esm --packages=external
+          --banner:js="import { createRequire as __mexRequire } from 'node:module'; const require = __mexRequire(import.meta.url);"
+          --outfile=dist/graph-refresh-replay.mjs
+      - name: Restore graph gate subjects
+        if: inputs.release == 'final'
+        uses: actions/cache@v4
+        with:
+          path: ${{ runner.temp }}/mex-gate-cache/graph/*.git
+          key: graph-subjects-${{ runner.os }}-${{ hashFiles('scripts/gates/graph.mjs') }}
+      - name: Run release gates
         env:
           MEX_GATE_CACHE: ${{ runner.temp }}/mex-gate-cache
         run: npm run gates -- --report test-results/gates/${{ runner.os }}.json
