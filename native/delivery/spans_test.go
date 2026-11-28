@@ -24,15 +24,15 @@ func TestSearchSpanGrepFilters(t *testing.T) {
 		}{
 			{"*.ts", "web", true},
 			{"**/*.ts", "web", true},
-			{"src/**/*.ts", "web", true},
+			{"src/**/*.ts", "web", false},
 			{"{a,b}.ts", "web", true},
-			{"{src/a,lib/b}.ts", "web", true},
+			{"{web/src/a,lib/b}.ts", "web", true},
 			{"{**/a,b}.ts", "web", true},
 			{"web/**/*.ts", ".", true},
-			{"web/**/*.ts", "web", false},
+			{"web/**/*.ts", "web", true},
 			{"src/*.ts", "web/src", false},
 			{"/{a,b}.ts", "web", false},
-			{"src/[!b].ts", "web", true},
+			{"web/src/[!b].ts", "web", true},
 			{"!src/", "web", false},
 			{"!*.py", "web", true},
 			{"*.TS", "web", false},
@@ -41,7 +41,7 @@ func TestSearchSpanGrepFilters(t *testing.T) {
 			{"type:py", "web", false},
 			{"type:unknown", "web", false},
 			{"*.ts", "web/src/a.ts", true},
-			{"src/**/*.ts", "", true},
+			{"web/**/*.ts", "", true},
 		} {
 			t.Run(tc.filter+"/"+tc.root+"/"+sep, func(t *testing.T) {
 				tool := grep(`\bcompose\b`, strings.ReplaceAll("web/src/a.ts", "/", sep))
@@ -50,10 +50,46 @@ func TestSearchSpanGrepFilters(t *testing.T) {
 					tool.Input.Path = strings.ReplaceAll(filepath.ToSlash(filepath.Join(f.root, tc.root)), "/", sep)
 				}
 				ev := f.event(contract.PostToolBatch, tool)
-				ev.Cwd = filepath.Join(f.root, "web")
 				got := StudySpans(ev, f.env())
 				if (len(got) == 1) != tc.want {
 					t.Fatalf("got %d spans, want delivery %t", len(got), tc.want)
+				}
+			})
+		}
+	}
+}
+
+func TestSearchSpanGrepGlobRoot(t *testing.T) {
+	f := rescueFixture(t)
+	const definition = "src/middleware/combine/index.ts"
+	const other = "src/middleware/cache/index.test.ts"
+	plantIndex(t, f, map[string][]plantedSymbol{definition: {{"compose", "function", 1, 3}}})
+	indexedSource(t, f, definition, "function compose() {\n return sharedPool;\n}\n")
+	f.file(other, "// compose is used here\n")
+	for _, sep := range []string{"/", `\`} {
+		for _, tc := range []struct {
+			name, filter, root, cwd, output string
+			want                            int
+		}{
+			{"glob from path", "middleware/**/*.ts", "src", "", "No files found", 0},
+			{"glob from checkout cwd", "src/middleware/**/*.ts", "src", "", definition + "\n" + other, 1},
+			{"glob from subfolder cwd", "middleware/**/*.ts", "middleware", "src", definition, 1},
+			{"checkout prefix from subfolder cwd", "src/middleware/**/*.ts", "middleware", "src", "No files found", 0},
+			{"outside search path", "src/middleware/**/*.ts", "src/middleware/cache", "", other, 0},
+			{"explicit file", "src/middleware/**/*.ts", definition, "", definition, 1},
+		} {
+			t.Run(tc.name+"/"+sep, func(t *testing.T) {
+				tool := grep("compose", strings.ReplaceAll(tc.output, "/", sep))
+				tool.Input.Filter = tc.filter
+				// Use native paths on Unix and exercise both spellings on Windows.
+				tool.Input.Path = tc.root
+				if filepath.Separator == '\\' {
+					tool.Input.Path = strings.ReplaceAll(tc.root, "/", sep)
+				}
+				ev := f.event(contract.PostToolBatch, tool)
+				ev.Cwd = filepath.Join(f.root, tc.cwd)
+				if got := len(StudySpans(ev, f.env())); got != tc.want {
+					t.Fatalf("got %d spans, want %d", got, tc.want)
 				}
 			})
 		}
