@@ -31,6 +31,28 @@ fn owner<'a>(facts: &'a FileFacts, def: &Def) -> &'a Def {
 }
 
 #[test]
+fn variable_functions_expose_their_callable_signatures() {
+    for (source, signature) in [
+        ("const f = (a: A) => a;", "(a: A)"),
+        (
+            "export const f = async <T>(x: T): Promise<T> => x;",
+            "async <T>(x: T): Promise<T>",
+        ),
+        ("const f = function (a) { return a; };", "(a)"),
+        ("let f = x => x;", "(x)"),
+    ] {
+        let facts = extract("signature.ts", source);
+        let f = one(&facts, "f");
+        assert_eq!(f.signature, signature, "{source}");
+        assert_eq!(
+            f.ordinal_identity(&facts.path),
+            "signature.ts\0function\0f\0function-variable"
+        );
+        assert_eq!(f.body_hash, Some(body_hash(&[source], 1, 1)));
+    }
+}
+
+#[test]
 fn overloads_have_one_id_and_sketch_the_original_disjoint_spans() {
     let source = concat!(
         "/** Strings. */\r\n",

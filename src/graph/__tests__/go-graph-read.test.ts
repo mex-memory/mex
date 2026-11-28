@@ -39,15 +39,23 @@ export function twice(): number {
 export function lonely(): number {
   return 0;
 }
+
+export function invoke(callback: (radius: number) => number): number {
+  return unit() + callback(1);
+}
 `;
 
-const USE = `import { area } from "./shapes";
+const USE = `import { area, invoke } from "./shapes";
 
 export function report(): string {
   return String(area(2));
 }
 
 export const handlers = [area];
+
+export function submit(): number {
+  return invoke(area);
+}
 `;
 
 const TEST = `import { area, twice } from "../src/shapes";
@@ -112,6 +120,19 @@ describe.skipIf(!enabled)("graph reads in Go", () => {
     const sites = answer.sites!.map((site) => `${site.in.name}:${site.kind}`).sort();
     expect(sites).toContain("unit:call");
     expect(sites).toContain("report:call");
+  });
+
+  it("keeps cross-file callback arguments out of direct calls", () => {
+    const callees = ask("callees", "invoke");
+    expect(callees.sites).toEqual([
+      expect.objectContaining({ path: "src/shapes.ts", line: 18, kind: "call", in: expect.objectContaining({ name: "unit" }) }),
+    ]);
+    const callers = ask("callers", "area");
+    expect(callers.sites).toContainEqual(expect.objectContaining({
+      path: "src/use.ts", line: 10, kind: "value", in: expect.objectContaining({ name: "submit" }),
+    }));
+    expect(callers.sites?.map((site) => site.in.name)).not.toContain("invoke");
+    expect(renderGraphAnswer(callers)).toContain("  src/use.ts:10  passed as a value in submit");
   });
 
   it("answers callees, impact two levels up, and tests by how they reach the symbol", () => {

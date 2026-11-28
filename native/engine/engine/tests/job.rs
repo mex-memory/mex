@@ -114,10 +114,10 @@ fn lists_only_the_shipped_adapters() {
         ("python", "0.21.0", &[".py"][..], 1),
         ("rust", "0.20.4", &[".rs"][..], 1),
         ("csharp", "0.23.5", &[".cs"][..], 1),
-        ("javascript", "0.25.0", &[".js", ".mjs", ".cjs"][..], 2),
-        ("jsx", "0.25.0", &[".jsx"][..], 2),
-        ("typescript", "0.23.2", &[".ts", ".mts", ".cts"][..], 2),
-        ("tsx", "0.23.2", &[".tsx"][..], 2),
+        ("javascript", "0.25.0", &[".js", ".mjs", ".cjs"][..], 3),
+        ("jsx", "0.25.0", &[".jsx"][..], 3),
+        ("typescript", "0.23.2", &[".ts", ".mts", ".cts"][..], 3),
+        ("tsx", "0.23.2", &[".tsx"][..], 3),
     ];
     assert_eq!(entries.len(), expected.len());
     for (entry, (id, version, extensions, adapter)) in entries.iter().zip(expected) {
