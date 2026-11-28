@@ -41,6 +41,7 @@ func searchPaths(ev contract.Event, tool contract.Tool, scope string) func(strin
 	}
 	filter := tool.Input.Filter
 	matches := func(string) bool { return true }
+	cwdGlob := false
 	switch {
 	case filter == "":
 	case strings.HasPrefix(filter, "type:"):
@@ -48,6 +49,7 @@ func searchPaths(ev contract.Event, tool contract.Tool, scope string) func(strin
 		matches = func(rel string) bool { return slices.Contains(exts, path.Ext(rel)) }
 	default:
 		matches = grepGlob(filter)
+		cwdGlob = tool.Name == contract.ToolSearch && !strings.HasPrefix(filter, "!") && strings.Contains(filter, "/")
 		// An including glob overrides the type in ripgrep. An excluding glob
 		// still leaves the type in force on files it didn't exclude.
 		if strings.HasPrefix(filter, "!") && len(tool.RawInput) > 0 {
@@ -65,31 +67,41 @@ func searchPaths(ev contract.Event, tool contract.Tool, scope string) func(strin
 			}
 		}
 	}
+	if cwdGlob && ev.Cwd == "" {
+		return func(string) bool { return false }
+	}
 	if scope == "" && filter != "" {
 		scope = ev.Cwd
 	}
 	if scope == "" {
 		return matches
 	}
-	if !filepath.IsAbs(scope) {
-		scope = shellparse.Resolve(ev.Cwd, scope)
-	}
-	real, err := place.RealPath(scope)
-	if err != nil {
+	scoped, ok := checkoutPath(ev, scope)
+	if !ok {
 		return func(string) bool { return false }
 	}
-	if filepath.Clean(real) == filepath.Clean(ev.Checkout) {
+	if scoped == "" && !cwdGlob {
 		return matches
 	}
-	scoped, ok := place.RelativeToCheckout(ev.Checkout, real)
-	return func(rel string) bool {
+	fromCwd := scoped
+	if cwdGlob && scope != ev.Cwd {
+		fromCwd, ok = checkoutPath(ev, ev.Cwd)
 		if !ok {
+			return func(string) bool { return false }
+		}
+	}
+	return func(rel string) bool {
+		rest, inside := pathFromDirectory(rel, scoped)
+		if rel == scoped {
+			rest, inside = path.Base(rel), true
+		}
+		if !inside {
 			return false
 		}
-		if rel == scoped {
-			return matches(path.Base(rel))
+		if cwdGlob {
+			// Grep's path limits the search, while cwd anchors a slash glob.
+			rest, inside = pathFromDirectory(rel, fromCwd)
 		}
-		rest, inside := strings.CutPrefix(rel, scoped+"/")
 		return inside && matches(rest)
 	}
 }
@@ -587,6 +599,13 @@ func checkoutPath(ev contract.Event, p string) (string, bool) {
 	return place.RelativeToCheckout(ev.Checkout, real)
 }
 
+func pathFromDirectory(rel, dir string) (string, bool) {
+	if dir == "" {
+		return rel, true
+	}
+	return strings.CutPrefix(rel, dir+"/")
+}
+
 // paths admits checkout-relative definitions the shell search covered.
 func (f *shellFilters) paths(ev contract.Event, cwd, scope string) func(string) bool {
 	if scope == "" {
@@ -612,11 +631,8 @@ func (f *shellFilters) paths(ev contract.Event, cwd, scope string) func(string) 
 			return f.grepAdmits(rest)
 		}
 		// Ripgrep matches globs against the path from cwd, whatever the root.
-		p, inside := rel, cwdInside
-		if inside && fromCwd != "" {
-			p, inside = strings.CutPrefix(rel, fromCwd+"/")
-		}
-		if !inside {
+		p, inside := pathFromDirectory(rel, fromCwd)
+		if !cwdInside || !inside {
 			if f.cwdGlob {
 				return false
 			}
