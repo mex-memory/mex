@@ -1,12 +1,64 @@
 package delivery
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 
 	"github.com/mex-memory/mex/native/internal/contract"
 	"github.com/mex-memory/mex/native/record"
 )
+
+func TestSearchSpanGrepFilters(t *testing.T) {
+	f := rescueFixture(t)
+	plantIndex(t, f, map[string][]plantedSymbol{"web/src/a.ts": {{"compose", "function", 1, 3}}})
+	indexedSource(t, f, "web/src/a.ts", "function compose() {\n return sharedPool;\n}\n")
+	separators := []string{"/"}
+	if filepath.Separator != '/' {
+		separators = append(separators, string(filepath.Separator))
+	}
+	for _, sep := range separators {
+		for _, tc := range []struct {
+			filter, root string
+			want         bool
+		}{
+			{"*.ts", "web", true},
+			{"**/*.ts", "web", true},
+			{"src/**/*.ts", "web", true},
+			{"{a,b}.ts", "web", true},
+			{"{src/a,lib/b}.ts", "web", true},
+			{"{**/a,b}.ts", "web", true},
+			{"web/**/*.ts", ".", true},
+			{"web/**/*.ts", "web", false},
+			{"src/*.ts", "web/src", false},
+			{"/{a,b}.ts", "web", false},
+			{"src/[!b].ts", "web", true},
+			{"!src/", "web", false},
+			{"!*.py", "web", true},
+			{"*.TS", "web", false},
+			{"*.js", "web", false},
+			{"type:ts", "web", true},
+			{"type:py", "web", false},
+			{"type:unknown", "web", false},
+			{"*.ts", "web/src/a.ts", true},
+			{"src/**/*.ts", "", true},
+		} {
+			t.Run(tc.filter+"/"+tc.root+"/"+sep, func(t *testing.T) {
+				tool := grep(`\bcompose\b`, strings.ReplaceAll("web/src/a.ts", "/", sep))
+				tool.Input.Filter = tc.filter
+				if tc.root != "" {
+					tool.Input.Path = strings.ReplaceAll(filepath.ToSlash(filepath.Join(f.root, tc.root)), "/", sep)
+				}
+				ev := f.event(contract.PostToolBatch, tool)
+				ev.Cwd = filepath.Join(f.root, "web")
+				got := StudySpans(ev, f.env())
+				if (len(got) == 1) != tc.want {
+					t.Fatalf("got %d spans, want delivery %t", len(got), tc.want)
+				}
+			})
+		}
+	}
+}
 
 func spanFixture(t *testing.T) (*fixture, string) {
 	f := rescueFixture(t)

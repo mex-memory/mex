@@ -345,6 +345,27 @@ func TestSearchRescuesHonourFiltersAndScope(t *testing.T) {
 	}
 }
 
+func TestFilteredSearchRescuesKeepOnlyAdmittedDefinitions(t *testing.T) {
+	f := rescueFixture(t)
+	plantIndex(t, f, map[string][]plantedSymbol{
+		"src/users.ts": {{"getUserById", "function", 3, 9}},
+		"src/users.py": {{"getUserById", "function", 2, 8}},
+		"src/other.ts": nil,
+	})
+	for _, output := range []string{"No matches found", "Found 1 file\n" + filepath.Join("src", "other.ts")} {
+		t.Run(output, func(t *testing.T) {
+			tool := grep("getUserById", output)
+			tool.Input.Path = filepath.Join(f.root, "src")
+			tool.Input.Filter = "type:ts"
+			f.session += "x"
+			out := sendWith(t, f.event(contract.PostToolBatch, tool), rescueEnv(f, "on"))
+			if !strings.Contains(out, "src/users.ts:3") || strings.Contains(out, "src/users.py") {
+				t.Fatalf("want only the TypeScript definition, got %q", out)
+			}
+		})
+	}
+}
+
 func TestEmptySearchRescueStaysInsideItsScope(t *testing.T) {
 	f := rescueFixture(t)
 	plantIndex(t, f, map[string][]plantedSymbol{"web/ast.ts": {{"NumericLiteral", "interface", 5, 9}}, "internal/printer/printer.go": {{"numeric_literal", "function", 2, 4}}})
