@@ -116,7 +116,10 @@ The build manifest includes the extractor, resolver, grammar, corpus policy
 and config identities. The compiler-era manifest differs, so old snapshots
 are stale and explicit maintenance rebuilds their facts before they can
 serve reads. TypeScript and JavaScript keep their ordinal node ids on
-the engine.
+the engine. ECMAScript extractor version 3 captures the initializer's
+parameter list, type parameters, async modifier and written return type
+in the signature of a function bound to a variable. Body hashes and
+sketches still come from the declaration's source.
 
 ### Memory limits
 
@@ -213,7 +216,10 @@ base from a v4 graph. For v5, the Go hook attaches at most one read-only
 base and applies the overlay's file ownership rules. Its queries use the
 integer keys and export symbol IDs as `kind:hex`. A row in
 `unresolved_calls` with one call candidate contributes a through-call to
-that symbol.
+that symbol. Callback-synthesis rows describe inferred invocation of a
+parameter and carry the argument's location. The Go reader excludes them
+from callers, callees, impact, tests and inter-file call counts. The
+separate value-reference row reports where the function was passed.
 
 Basic call and import hints use the existing `resolutionMethod: "basic"`
 and `confidence: 0` edge fields. Schema v4 stores the method text and

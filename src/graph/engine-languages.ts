@@ -13,7 +13,7 @@ const ENGINE_LANGUAGES = ["csharp", "javascript", "python", "rust", "typescript"
 export const TREE_SITTER_EXTRACTOR_VERSION = "tree-sitter-v5";
 /** Bumped when the engine's rows for a language change. */
 const ENGINE_EXTRACTOR_VERSION = "v1";
-const ENGINE_ECMASCRIPT_EXTRACTOR_VERSION = "v2";
+const ENGINE_ECMASCRIPT_EXTRACTOR_VERSION = "v3";
 
 export function graphEngineLanguages(env: NodeJS.ProcessEnv = process.env): string[] {
   const override = env[GRAPH_ENGINE_LANGUAGES_ENV];

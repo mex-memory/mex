@@ -142,6 +142,28 @@ func v5SiteNames(sites []Site) []string {
 	return names
 }
 
+func TestV5CallbackArgumentIsNotADirectCall(t *testing.T) {
+	// entry.ts passes help to run. run invokes its parameter, so the
+	// synthesized edge is owned by service.ts but line 30 is in entry.ts.
+	s := openV5Fixture(t, false, `
+INSERT INTO provenances VALUES (2,'callback-synthesis');
+INSERT INTO edges(source,kind,target,line,col,site_file,provenance,confidence,method,detail_kind,argument,sequence)
+	VALUES (3,7,42,30,4,2,2,0.85,1,5,0,10), (11,15,42,30,4,NULL,1,1,1,NULL,NULL,11);
+`, "")
+	run, help := v5FixtureID("method", 3), v5FixtureID("function", 42)
+	callees, err := s.Callees(run)
+	if err != nil || len(callees) != 0 {
+		t.Fatalf("Callees(run) = %+v, %v", callees, err)
+	}
+	callers, err := s.Callers(help)
+	if err != nil || !slices.Equal(v5SiteNames(callers), []string{"local:9:call:false", "main:30:value:false"}) {
+		t.Fatalf("Callers(help) = %+v, %v", callers, err)
+	}
+	if callers[1].Path != "src/entry.ts" {
+		t.Fatalf("argument site = %+v", callers[1])
+	}
+}
+
 func TestV5Store(t *testing.T) {
 	s := openV5Fixture(t, false, "", "")
 	runID, mainID := v5FixtureID("method", 3), v5FixtureID("function", 11)
