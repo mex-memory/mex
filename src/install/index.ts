@@ -20,6 +20,8 @@ import { nativeUninstallPaths, restoreNativeFiles } from "../knowledge/native-jo
 import { previewLegacyNativeFiles, restoreLegacyNativeFiles } from "../knowledge/native-write.js";
 import { journaledMarkers, restoreFolderMarkers } from "../repo-start/folder.js";
 import { compactSettingFiles, undoManagedCompaction } from "../compaction/control.js";
+import { stopBackground, type BackgroundProcess } from "../record/background-stop.js";
+import { backgroundSettings } from "../record/background.js";
 
 const PREFIX = "file-v1:";
 const MAX_CHANGES = 512;
@@ -225,7 +227,11 @@ export async function installAgents(options: InstallOptions = {}): Promise<Insta
   if (options.dryRun) return planAndApply();
   const writer = openRecord(location);
   try {
-    return await withContainedArtifactLock(writer.location.home, "install", ".install.lock", () => planAndApply(writer));
+    return await withContainedArtifactLock(writer.location.home, "install", ".install.lock", () => {
+      const installed = planAndApply(writer);
+      if (installed.agents.length) writer.db.prepare("DELETE FROM settings WHERE scope='background' AND key='uninstalled'").run();
+      return installed;
+    });
   } finally { writer.close(); }
 }
 
@@ -296,14 +302,15 @@ export function restoreChange(row: InstallRow): void {
   replaceFile(row.path, current, before);
 }
 
-export async function uninstallAgents(options: LocationOptions & { purge?: boolean } = {}): Promise<UninstallResult> {
+export async function uninstallAgents(options: LocationOptions & { purge?: boolean; backgroundProcess?: BackgroundProcess } = {}): Promise<UninstallResult> {
   const location = recordLocation({ ...options, create: false });
   const result: UninstallResult = { restored: [], conflicts: [], purged: false };
   if (!existsSync(location.record)) return result;
   const writer = openRecord({ ...options, home: location.home });
   try {
-    await withContainedArtifactLock(location.home, "install", ".install.lock", () => {
-      writer.db.prepare("UPDATE background SET request='exit' WHERE id=1 AND owner IS NOT NULL").run();
+    await withContainedArtifactLock(location.home, "install", ".install.lock", async () => {
+      const stopConflict = await stopBackground(writer, backgroundSettings(writer).leaseMs, options.backgroundProcess);
+      if (stopConflict) { result.conflicts.push(stopConflict); return; }
       const compaction = undoManagedCompaction(writer);
       result.restored.push(...compaction.restored);
       result.conflicts.push(...compaction.conflicts);
@@ -336,11 +343,6 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
       if (!result.conflicts.length) clearObservations(writer.db);
       writeRecovery(writer);
       if (options.purge && !result.conflicts.length) {
-        const running = writer.db.prepare("SELECT pid FROM background WHERE owner IS NOT NULL").get();
-        if (running?.pid) {
-          try { process.kill(Number(running.pid), 0); result.conflicts.push("Background process is stopping; retry --purge after it exits."); }
-          catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") result.conflicts.push("Cannot confirm the background process has stopped."); }
-        }
         const models = writer.db.prepare("SELECT DISTINCT pid FROM model_batches WHERE state IN ('queued','running')").all();
         for (const model of models) {
           try { process.kill(Number(model.pid), 0); result.conflicts.push("Model work is active; retry --purge after it finishes."); break; }
