@@ -2,6 +2,7 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { recordLocation, moveProjectData, type LocationOptions, type RecordLocation } from "./location.js";
 import { projectIdentity, realPath, type ProjectIdentity, type GitRunner } from "./project.js";
 import { HOOKS_SCHEMA_VERSION, RECORD_SCHEMA_VERSION, recordMigrations, type Migration } from "./schema.js";
@@ -186,11 +187,15 @@ export class RecordWriter {
 }
 
 /** A command explicitly opens its writable record; existing commands are not changed by this module. */
-export function openRecord(options: LocationOptions & { projectPath?: string; git?: GitRunner; busyTimeoutMs?: number } = {}): RecordWriter {
+export function openRecord(options: LocationOptions & {
+  projectPath?: string; git?: GitRunner; busyTimeoutMs?: number; existingOnly?: boolean;
+} = {}): RecordWriter {
   const timeout = options.busyTimeoutMs ?? WRITER_TIMEOUT_MS;
   if (!Number.isSafeInteger(timeout) || timeout < 0 || timeout > WRITER_TIMEOUT_MS) throw new Error("Invalid record writer timeout");
-  const location = recordLocation(options);
-  const db = database(location.record);
+  const location = recordLocation(options.existingOnly ? { ...options, create: false } : options);
+  // mode=rw closes the gap between detecting an existing record and opening it
+  // after another process purges it.
+  const db = database(options.existingOnly ? `${pathToFileURL(location.record).href}?mode=rw` : location.record);
   try {
     db.exec(`PRAGMA busy_timeout=${timeout}`);
     if (schemaVersion(db) > RECORD_SCHEMA_VERSION) throw newer("record.db", schemaVersion(db));

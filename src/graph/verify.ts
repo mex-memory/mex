@@ -35,7 +35,9 @@ function rowsOf(db: ReturnType<typeof openSqlite>): Map<string, string> {
     .map((row) => [row.path, JSON.stringify([row.digest, row.content_hash, row.parse_status, row.coverage])]));
 }
 
-export async function verifyGraph(root: string, options: { now?: Date; afterBuild?: (candidate: string) => void } = {}): Promise<GraphVerifyOutcome> {
+export async function verifyGraph(root: string, options: {
+  now?: Date; afterBuild?: (candidate: string) => void; signal?: AbortSignal; beforeSave?: () => void;
+} = {}): Promise<GraphVerifyOutcome> {
   const location = graphLocation(root);
   const status = await inspectGraphStatus({ projectRoot: root });
   // Only a graph that describes the files as they are can be compared with a build of them.
@@ -65,7 +67,7 @@ export async function verifyGraph(root: string, options: { now?: Date; afterBuil
         const capture = await prepareNativeGraphBuild(root);
         if (!capture) return false;
         try {
-          await capture.build(candidate, {});
+          await capture.build(candidate, { signal: options.signal });
           capture.assertInputsUnchanged();
           return true;
         } finally { capture.dispose(); }
@@ -76,7 +78,7 @@ export async function verifyGraph(root: string, options: { now?: Date; afterBuil
       }
     } else {
       const { runGraphCandidateProcess } = await import("./candidate-process.js");
-      await runGraphCandidateProcess({ projectRoot: root, candidatePath: candidate, operation: "rebuild",
+      await runGraphCandidateProcess({ projectRoot: root, candidatePath: candidate, operation: "rebuild", signal: options.signal,
         onUsage: (usage) => { workerUsage = usage; } });
     }
     options.afterBuild?.(candidate);
@@ -92,6 +94,8 @@ export async function verifyGraph(root: string, options: { now?: Date; afterBuil
       .sort();
     const checkedAt = (options.now ?? new Date()).toISOString();
     const schemaVersion = native ? 5 : 4;
+    options.signal?.throwIfAborted();
+    options.beforeSave?.();
     if (differing.length > 0) {
       writeGraphState(location.directory, { version: 1, warm: "off", checkedAt, schemaVersion, checkout: root, differing: differing.slice(0, 200) });
       return { status: "differ", files: built.size, differing };

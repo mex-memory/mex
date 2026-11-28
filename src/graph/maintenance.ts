@@ -174,6 +174,8 @@ interface GraphMaintenanceInternalHooks {
 /** Internal execution policy; the CLI retains its existing in-process default. */
 export type GraphMaintenanceExecutionOptions = GraphMaintenanceOptions & {
   candidateExecution?: "process";
+  /** A background runner rechecks its shutdown request before publishing. */
+  beforePublish?: () => void;
 };
 
 type InternalMaintenanceOptions = GraphMaintenanceExecutionOptions & {
@@ -943,6 +945,7 @@ async function publishCandidate(input: CandidatePublicationInput): Promise<Candi
     canonicalDbPath: realpathSync.native(join(paths.location.directory, input.overlay.base)),
     size: input.overlay.identity.size, digest: input.overlay.identity.digest,
   } : undefined;
+  options.beforePublish?.();
   const database = input.overlay
     ? publishGraphOverlay(paths.location, input.candidatePath, input.overlay.base, data)
     : publishGraph(paths.location, input.candidatePath, data);
@@ -995,6 +998,7 @@ async function publishOverlay(input: CandidatePublicationInput, base: string): P
   progress(options, "publish", "Publishing the validated graph pointer.");
   if (plan.files.length === 0 && !plan.whole) {
     input.assertInputsUnchanged?.();
+    options.beforePublish?.();
     publishGraphPointer(paths.location, base, null, data);
     paths.database = basePath;
   } else {
@@ -1004,6 +1008,7 @@ async function publishOverlay(input: CandidatePublicationInput, base: string): P
       if (failed) return undefined;
       finalizeGraph(overlay);
       input.assertInputsUnchanged?.();
+      options.beforePublish?.();
       paths.database = publishGraphOverlay(paths.location, overlay, base, data);
     } finally { discardGraphTemporary(overlay); }
     // The candidate the overlay came from passed the full audit, and base plus

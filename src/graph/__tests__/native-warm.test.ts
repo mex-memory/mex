@@ -190,7 +190,7 @@ describe.skipIf(!engine)("native warm checkout", () => {
     await registry.run();
     expect(open).toHaveBeenCalledWith(engine, location.directory, expect.objectContaining({
       limits: expect.objectContaining({ memoryMb: 512 }),
-    }));
+    }), undefined);
     expect(registry.warmCheckouts).toBe(1);
     expect(readGraphPointer(location)?.overlay).toBeTruthy();
     expect(await verifyGraph(root)).toEqual({ status: "match", files: 2 });

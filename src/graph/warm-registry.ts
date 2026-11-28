@@ -46,6 +46,8 @@ export interface WarmHost {
   /** Test seam: open a checkout. */
   open?(root: string): Promise<WarmGraphCheckout> | WarmGraphCheckout;
   clock?(): number;
+  signal?: AbortSignal;
+  beforePublish?(): void;
 }
 
 interface Waiting { projectId: string; lastEditAt: number }
@@ -157,8 +159,9 @@ export class WarmRegistry {
       const state = readGraphState(location.directory);
       if (state?.warm === "off" && await checkDisabled(location, state)) { this.wait(root, projectId, now); return; }
       try {
+        this.host.signal?.throwIfAborted();
         const checkout = await (this.host.open?.(root)
-          ?? import("./warm.js").then(({ openWarmCheckout }) => openWarmCheckout(root, this.settings.capMb)));
+          ?? import("./warm.js").then(({ openWarmCheckout }) => openWarmCheckout(root, this.settings.capMb, this.host)));
         entry = { checkout, projectId };
         this.warm.set(root, entry);
         this.host.log?.(`warm: ${root}`);
