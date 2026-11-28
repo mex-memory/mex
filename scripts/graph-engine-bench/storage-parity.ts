@@ -17,7 +17,7 @@ import { isDeepStrictEqual } from "node:util";
 import { RepositoryGraphPort } from "../../src/graph/application-adapter.js";
 import { openSqlite } from "../../src/graph/db/sqlite.js";
 import { collectGraphGarbage, currentGraphPath, graphLocation, readGraphPointer } from "../../src/graph/storage.js";
-import { treeRssKb } from "./process-tree.mjs";
+import { processTreeSampler, sampleProcessTree } from "./process-tree.mjs";
 
 const MiB = 1024 * 1024;
 // Leave room for a write between samples on a nearly full volume.
@@ -85,6 +85,8 @@ function command(root: string, args: string[], measure = false): Promise<{ stdou
     let stdout = "";
     let stderr = "";
     let peakKb = 0;
+    const memory = processTreeSampler(child.pid, ({ treeKb }) => { peakKb = Math.max(peakKb, treeKb); });
+    if (measure && !detached) memory.sample();
     let failure: unknown;
     function kill() {
       if (!child.pid) return;
@@ -92,7 +94,7 @@ function command(root: string, args: string[], measure = false): Promise<{ stdou
     }
     const tick = setInterval(() => {
       try { diskCheck(); } catch (error) { failure = error; kill(); }
-      if (measure && child.pid) peakKb = Math.max(peakKb, treeRssKb(child.pid));
+      if (measure) memory.sample();
     }, 100);
     const deadline = setTimeout(() => { failure = new Error("Benchmark command timed out."); kill(); }, 300_000);
     child.stdout.on("data", data => { stdout += String(data); });
@@ -101,6 +103,7 @@ function command(root: string, args: string[], measure = false): Promise<{ stdou
     child.on("close", code => {
       clearInterval(tick);
       clearTimeout(deadline);
+      memory.stop();
       if (failure || code !== 0) {
         reject(failure ?? new Error(`${args.join(" ")} exited ${code}: ${(stderr || stdout).slice(-2000)}`));
         return;
@@ -340,7 +343,10 @@ async function compare(name: Name) {
   } finally { rmSync(scratch, { recursive: true, force: true }); }
 }
 
-if (!treeRssKb(process.pid)) throw new Error("Whole-process-tree memory sampling requires access to ps.");
+if (!(await sampleProcessTree(process.pid)).treeKb) {
+  const tool = process.platform === "win32" ? "Win32_Process via PowerShell" : "ps";
+  throw new Error(`Whole-process-tree memory sampling requires access to ${tool}.`);
+}
 process.env.MEX_TELEMETRY = "0";
 process.env.MEX_OFFLINE = "1";
 process.env.DO_NOT_TRACK = "1";
