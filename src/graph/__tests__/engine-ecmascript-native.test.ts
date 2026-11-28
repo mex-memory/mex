@@ -9,7 +9,7 @@ import { RepositoryGraphPort } from "../application-adapter.js";
 import { runGraphStatus } from "../cli-status.js";
 import { createGraphEngine } from "../index.js";
 import { corpusExtractorVersion, CORPUS_EXTRACTOR_VERSION, discoverGraphConfigSources, graphManifest } from "../manifest.js";
-import { GRAPH_ENGINE_ENV, GRAPH_ENGINE_LANGUAGES_ENV, graphEngineBinary } from "../native-engine.js";
+import { GRAPH_ENGINE_CONTRACT, GRAPH_ENGINE_ENV, GRAPH_ENGINE_LANGUAGES_ENV, graphEngineBinary } from "../native-engine.js";
 import { ensureGraphCurrent, rebuildGraph, refreshGraph } from "../maintenance.js";
 import { inspectGraphStatus, inspectGraphStatusWithFreshObservation } from "../status.js";
 import { GRAPH_SNAPSHOT_METADATA_KEY } from "../snapshot.js";
@@ -253,7 +253,7 @@ function failedEngine(root: string): string {
   const path = join(root, "failed-engine");
   writeFileSync(path, `#!/bin/sh
 if [ "$1" = version ]; then
-  echo '{"version":"0.1.0","contract":3}'
+  echo '{"version":"0.1.0","contract":${GRAPH_ENGINE_CONTRACT}}'
   exit 0
 fi
 echo '{"type":"error","code":"graph_write_failed","message":"internal diagnostics"}'
@@ -298,7 +298,7 @@ function memoryLimitedEngine(root: string, retryBinary?: string) {
 const fs = require("node:fs");
 const [mode, flag, requestPath] = process.argv.slice(2);
 if (mode === "version") {
-  console.log(JSON.stringify({ version: "0.1.0", contract: 3 }));
+  console.log(JSON.stringify({ version: "0.1.0", contract: ${GRAPH_ENGINE_CONTRACT} }));
   process.exit(0);
 }
 const request = JSON.parse(fs.readFileSync(requestPath, "utf8"));

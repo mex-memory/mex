@@ -5,7 +5,7 @@
 
 /// Version of the interface between Node and the engine. Incompatible wire
 /// changes bump it. Node refuses an engine with a different version.
-pub const CONTRACT_VERSION: u32 = 3;
+pub const CONTRACT_VERSION: u32 = 4;
 
 pub mod id;
 

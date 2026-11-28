@@ -1,14 +1,14 @@
-# Graph engine contract (version 3)
+# Graph engine contract (version 4)
 
 How Node runs `mex-graph`, the Rust graph engine (OSS-73). Node keeps discovery, the maintenance envelope (lease, candidate, validate, publish by pointer), jobs and the CLI. The engine parses, extracts and resolves graph rows. `build` writes a complete schema v5 candidate. `refresh` and `serve` write v5 overlays. `stage` streams rows for Node's schema v4 writer.
 
-`CONTRACT_VERSION` in `native/engine/core/src/lib.rs` and Node's `GRAPH_ENGINE_CONTRACT` in `src/graph/native-engine.ts` must both be 3. Incompatible changes bump both. Node refuses an engine whose version differs.
+`CONTRACT_VERSION` in `native/engine/core/src/lib.rs` and Node's `GRAPH_ENGINE_CONTRACT` in `src/graph/native-engine.ts` must both be 4. Incompatible changes bump both. Node refuses an engine whose version differs.
 
 ## Modes
 
 | Command | Does | Lifetime |
 |---|---|---|
-| `mex-graph version` | Prints `{"engine":"mex-graph","version":"…","contract":3}` | exits |
+| `mex-graph version` | Prints `{"engine":"mex-graph","version":"…","contract":4}` | exits |
 | `mex-graph languages` | Prints the language registry: id, level, extensions, grammar version, adapter version | exits |
 | `mex-graph build --request <file>` | Builds a candidate graph from scratch | one job |
 | `mex-graph stage --request <file>` | Streams extracted and resolved rows for Node's schema v4 writer | one job |
@@ -59,7 +59,7 @@ The lease is published with complete owner data in one filesystem operation.
 
 ```json
 {
-  "contract": 3,
+  "contract": 4,
   "mode": "build",
   "root": "/abs/path/to/checkout",
   "files": [{ "path": "src/app.py", "size": 1234 }],
@@ -146,11 +146,18 @@ publication. `mex graph status` and Health show
 
 When all indexed languages are engine-owned and schema v5 is selected,
 Node uses `build` for rebuild and `refresh` over a compatible v5 base. It
-supplies `sourceDirectory` and private `staged` basenames for captured source
-text, with `contentHash`, `modifiedAt` and `extractorVersion` from contained
-discovery. A refresh can omit the staged basename for files whose hashes it
-already proved. The child verifies the expected hash whenever it reads
-source for extraction or full-text indexing. A standalone request without
+writes the captured source text into one private pack file and supplies its
+`sourceDirectory`, the pack's basename as `sourcePack`, and for each captured
+file `staged: [offset, length]`, the byte range of its UTF-8 text in the pack,
+with `contentHash`, `modifiedAt` and `extractorVersion` from contained
+discovery. The pack name is letters, digits, `-` and `_` followed by `.pack`,
+and must resolve inside `sourceDirectory`. A range is at most 4 MiB. One pack
+replaced one file per source in contract 4: on Windows each staged file cost a
+create, an on-access scan, two path resolutions and an open. A refresh can omit
+the range for files whose hashes it already proved; the engine then reads the
+checkout. The child verifies the expected hash whenever it reads source for
+extraction or full-text indexing, so a range never yields bytes Node did not
+hash. A standalone request without
 captured hashes reads and hashes its sources before consulting the cache.
 The optional `observationRoot`, `sourceIdentity` and `utf8Size` carry Node's
 checkout-local stat observations. A later maintenance job can reuse a hash
@@ -163,9 +170,10 @@ Node retries an incomplete Git read once. Only comparable ref observations
 can establish a branch or HEAD change. An unavailable working-tree status is
 diagnosed separately from source or config drift.
 The optional `buildMetadata` carries exact Git, manifest, corpus and coverage
-provenance for publication. The contract 3 field `buildMetadata.compilerVersion`
+provenance for publication. The field `buildMetadata.compilerVersion`
 and schema v5 column `snapshot.compiler_version` carry the engine identity
-`mex-graph-contract-3`. The engine stores the metadata relationally and adds the
+`mex-graph-contract-3`. It names the rows the engine writes, which contract 4
+did not change, so contract 3 graphs remain refresh bases. The engine stores the metadata relationally and adds the
 health counts from the files it wrote. It writes all declarations, including
 framework routes, before writing edges and unresolved references in a base.
 A standalone engine benchmark may omit the publication fields. Node retains
@@ -239,7 +247,7 @@ coverage.
 ```json
 {"type":"progress","phase":"parse","done":1024,"total":1454}
 {"type":"result","files":1454,"nodes":15516,"edges":34653,"coverageGaps":2,"usage":{"wallMs":1500,"cpuMs":2130,"peakRssMb":310}}
-{"type":"error","code":"graph_contract_mismatch","message":"the request is contract 1, this engine is 3"}
+{"type":"error","code":"graph_contract_mismatch","message":"the request is contract 1, this engine is 4"}
 ```
 
 - `build` and `refresh` report `progress` while writing the candidate and record per-file coverage gaps there. `stage` reports each file as described below.
@@ -341,7 +349,7 @@ may return a different spelling on Windows.
 An edit is one JSONL frame with a caller-chosen integer `id` and a new
 absolute `output` path beside the base. `files` contains upserts with exact
 content hashes and the same optional stat and staging fields as refresh.
-`sourceDirectory` names a private source spool when upserts use `staged`.
+`sourceDirectory` and `sourcePack` name a private source pack when upserts use `staged` ranges.
 `deleted` contains tombstoned paths. A rename is a deletion and an upsert.
 Paths are unique and repository-relative. An omitted `configs` field keeps
 the previous exact configuration. `buildMetadata` and `walkObservation`
@@ -380,5 +388,5 @@ or stdin EOF ends the session and discards any unpublished candidate. An
 sends Node through normal refresh recovery. Phase timings also include
 `engine.serve.open` and `engine.serve.verify`.
 
-The contract stays at version 3. Serve implements the reserved mode and adds
-its own frames. The existing build, refresh, and stage messages are unchanged.
+Serve implements the reserved mode and adds its own frames. Contract 4 changed
+only how staged sources are named, in requests and edit frames alike.

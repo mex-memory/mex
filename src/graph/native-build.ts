@@ -31,6 +31,7 @@ export interface NativeGraphInputs {
   configs: EngineRequestConfig[];
   buildMetadata: GraphEngineBuildMetadata;
   sourceDirectory: string;
+  sourcePack?: string;
   walkObservation?: string;
 }
 
@@ -123,7 +124,7 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
       return {
         path: file.relPath, size: file.size, modifiedAt: file.modifiedAt,
         contentHash: file.contentHash, sourceIdentity: file.identity, utf8Size: file.utf8Size,
-        ...(staged.has(file.relPath) ? { staged: spool.capturedName(file.relPath) } : {}),
+        ...(staged.has(file.relPath) ? { staged: spool.capturedRange(file.relPath) } : {}),
         extractorVersion: engineFileExtractorVersion(detectLanguage(file.relPath)),
       };
     });
@@ -163,7 +164,8 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
       return {
         files, configs: nativeEngineConfigs(languages, configs),
         buildMetadata: { ...metadata, coverage: nativeCoverageMetadata(coverage) },
-        sourceDirectory: spool.directory, ...(walkObservation ? { walkObservation } : {}),
+        sourceDirectory: spool.directory, ...(staged.size ? { sourcePack: GraphSourceSpool.packName } : {}),
+        ...(walkObservation ? { walkObservation } : {}),
       };
     };
     const runCandidate = async (candidate: string, options: GraphMaintenanceOptions, refresh?: { base: string; overlay?: string; changed: string[] }) => {

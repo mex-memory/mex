@@ -5,10 +5,10 @@
 //! the candidate first.
 
 use std::borrow::Cow;
-use std::io::{BufRead, ErrorKind, Read, Write};
+use std::io::{BufRead, ErrorKind, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, OnceLock, mpsc};
+use std::sync::{Arc, Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
 use mex_graph_core::CONTRACT_VERSION;
@@ -56,9 +56,19 @@ pub struct Request {
     pub limits: RequestLimits,
     pub(super) build_metadata: Option<BuildMetadata>,
     pub(super) source_directory: Option<PathBuf>,
+    /// One file in `source_directory` holding every staged source, so a
+    /// build opens one file rather than one per source.
+    #[serde(default)]
+    pub(super) source_pack: Option<String>,
+    #[serde(skip)]
+    pub(super) pack: SourcePack,
     pub(super) observation_root: Option<String>,
     pub(super) walk_observation: Option<String>,
 }
+
+/// The source pack, opened once per job and shared by the extraction threads.
+#[derive(Clone, Debug, Default)]
+pub(super) struct SourcePack(Arc<OnceLock<Result<Mutex<std::fs::File>, &'static str>>>);
 
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(untagged)]
@@ -75,7 +85,8 @@ pub struct RequestFile {
     pub size: u64,
     pub(super) modified_at: Option<f64>,
     pub(super) extractor_version: Option<String>,
-    pub(super) staged: Option<String>,
+    /// Byte offset and length of this source in the request's source pack.
+    pub(super) staged: Option<[u64; 2]>,
     pub(super) content_hash: Option<String>,
     pub(super) source_identity: Option<String>,
     pub(super) utf8_size: Option<u32>,
@@ -545,7 +556,7 @@ pub(super) fn extract_files<'a>(
             |&file| match request_adapter(&file.path, &request.languages) {
                 Some(adapter) => Ok((file, adapter, OnceLock::new())),
                 None => {
-                    request.source_path(root, file)?;
+                    request.check_source(root, file)?;
                     Err("no adapter yet")
                 }
             },
@@ -775,10 +786,7 @@ fn extract(
             reextracted: false,
         });
     }
-    let (text, size, hash) = timing::measure("worker.read", || {
-        let canonical = request.source_path(root, file)?;
-        read_source(&canonical, file)
-    })?;
+    let (text, size, hash) = timing::measure("worker.read", || request.read_source(root, file))?;
     if let Some(facts) = cached(cache.as_deref_mut(), &hash) {
         return Ok(Extracted {
             size,
@@ -833,26 +841,37 @@ impl Request {
         self.output.as_deref().expect("database job has an output")
     }
 
-    pub(super) fn source_path(
+    /// The exact bytes of one requested source, checked against its hash.
+    pub(super) fn read_source(
         &self,
         root: &Path,
         file: &RequestFile,
-    ) -> Result<PathBuf, &'static str> {
-        let (directory, path) = match (&self.source_directory, &file.staged) {
-            (Some(directory), Some(staged))
-                if directory.is_absolute()
-                    && staged.ends_with(".source")
-                    && staged.strip_suffix(".source").is_some_and(|id| {
-                        !id.is_empty() && id.bytes().all(|byte| byte.is_ascii_digit())
-                    }) =>
-            {
-                (directory.as_path(), directory.join(staged))
-            }
-            (_, None) if !Path::new(&file.path).is_absolute() => (root, root.join(&file.path)),
-            _ => return Err("invalid staged source path"),
+    ) -> Result<(String, u64, [u8; 32]), &'static str> {
+        let bytes = match file.staged {
+            Some(range) => self.packed_bytes(range)?,
+            None => read_bounded(&self.live_path(root, file)?)?,
         };
-        let canonical = path.canonicalize().map_err(|_| "missing")?;
-        let parent = directory.canonicalize().map_err(|_| "missing")?;
+        decode_source(bytes, file)
+    }
+
+    /// A skipped file still reports why it is unavailable.
+    pub(super) fn check_source(&self, root: &Path, file: &RequestFile) -> Result<(), &'static str> {
+        match file.staged {
+            Some([_, length]) if length > MAX_SOURCE_BYTES => Err("too big"),
+            Some(_) => self.pack().map(drop),
+            None => self.live_path(root, file).map(drop),
+        }
+    }
+
+    fn live_path(&self, root: &Path, file: &RequestFile) -> Result<PathBuf, &'static str> {
+        if Path::new(&file.path).is_absolute() {
+            return Err("invalid staged source path");
+        }
+        let canonical = root
+            .join(&file.path)
+            .canonicalize()
+            .map_err(|_| "missing")?;
+        let parent = root.canonicalize().map_err(|_| "missing")?;
         if !canonical.starts_with(parent) {
             return Err("outside the repository");
         }
@@ -861,13 +880,56 @@ impl Request {
         }
         Ok(canonical)
     }
+
+    fn pack(&self) -> Result<&Mutex<std::fs::File>, &'static str> {
+        self.pack
+            .0
+            .get_or_init(|| {
+                let (Some(directory), Some(name)) = (&self.source_directory, &self.source_pack)
+                else {
+                    return Err("invalid staged source path");
+                };
+                let valid = name.strip_suffix(".pack").is_some_and(|stem| {
+                    !stem.is_empty()
+                        && stem.bytes().all(|byte| {
+                            byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'
+                        })
+                });
+                if !directory.is_absolute() || !valid {
+                    return Err("invalid staged source path");
+                }
+                let canonical = directory.join(name).canonicalize().map_err(|_| "missing")?;
+                let parent = directory.canonicalize().map_err(|_| "missing")?;
+                if !canonical.starts_with(parent) {
+                    return Err("outside the repository");
+                }
+                if !canonical.is_file() {
+                    return Err("missing");
+                }
+                std::fs::File::open(canonical)
+                    .map(Mutex::new)
+                    .map_err(|_| "read failed")
+            })
+            .as_ref()
+            .map_err(|reason| *reason)
+    }
+
+    fn packed_bytes(&self, [offset, length]: [u64; 2]) -> Result<Vec<u8>, &'static str> {
+        if length > MAX_SOURCE_BYTES {
+            return Err("too big");
+        }
+        let mut bytes = vec![0; length as usize];
+        let mut pack = self.pack()?.lock().map_err(|_| "read failed")?;
+        pack.seek(SeekFrom::Start(offset))
+            .and_then(|_| pack.read_exact(&mut bytes))
+            .map_err(|_| "read failed")?;
+        Ok(bytes)
+    }
 }
 
-pub(super) fn read_source(
-    canonical: &Path,
-    file: &RequestFile,
-) -> Result<(String, u64, [u8; 32]), &'static str> {
-    const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
+const MAX_SOURCE_BYTES: u64 = 4 * 1024 * 1024;
+
+fn read_bounded(canonical: &Path) -> Result<Vec<u8>, &'static str> {
     let handle = std::fs::File::open(canonical).map_err(|error| match error.kind() {
         ErrorKind::NotFound => "missing",
         _ => "read failed",
@@ -877,10 +939,18 @@ pub(super) fn read_source(
         .take(MAX_SOURCE_BYTES + 1)
         .read_to_end(&mut bytes)
         .map_err(|_| "read failed")?;
-    let size = bytes.len() as u64;
-    if size > MAX_SOURCE_BYTES {
+    if bytes.len() as u64 > MAX_SOURCE_BYTES {
         return Err("too big");
     }
+    Ok(bytes)
+}
+
+/// Decode source bytes and prove they are the bytes Node hashed.
+fn decode_source(
+    bytes: Vec<u8>,
+    file: &RequestFile,
+) -> Result<(String, u64, [u8; 32]), &'static str> {
+    let size = bytes.len() as u64;
     let raw_hash = file
         .content_hash
         .is_none()

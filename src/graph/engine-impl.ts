@@ -17,11 +17,13 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  readSync,
   realpath,
   realpathSync,
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
   type BigIntStats,
 } from "node:fs";
 import { lstat as lstatAsync, open as openAsync } from "node:fs/promises";
@@ -175,11 +177,21 @@ export interface GraphSourceFileAccess {
  * operation's bounded source budget allows (see source-memo), and only the
  * rest is written to disk; either way a read returns exactly the staged
  * bytes.
+ *
+ * Bytes on disk go into one pack file in the private workspace, appended
+ * through a descriptor this process holds open. One file per source cost a
+ * create, a scan by on-access antivirus, an open per read and a delete for
+ * every source, which dominated Windows builds. Every read, here and in the
+ * engine, still proves the bytes by their SHA-256.
  */
 export class GraphSourceSpool {
+  /** Basename of the pack inside {@link directory}. */
+  static readonly packName = "sources.pack";
   readonly directory: string;
-  private readonly entries = new Map<string, string>();
+  private readonly entries = new Map<string, readonly [offset: number, length: number]>();
   private readonly held = new Map<string, string>();
+  private pack: number | null = null;
+  private packBytes = 0;
   private disposed = false;
 
   constructor(parentDirectory = tmpdir(), private readonly diskOnly = false, prefix = "mex-graph-stage-") {
@@ -193,70 +205,63 @@ export class GraphSourceSpool {
       this.held.set(relPath, source);
       return;
     }
-    const stagedPath = join(this.directory, `${String(this.entries.size).padStart(8, "0")}.source`);
-    writeFileSync(stagedPath, source, { encoding: "utf8", flag: "wx", mode: 0o600 });
-    this.entries.set(relPath, stagedPath);
+    this.pack ??= openSync(join(this.directory, GraphSourceSpool.packName), "wx+", 0o600);
+    const bytes = Buffer.from(source, "utf8");
+    let written = 0;
+    while (written < bytes.length) {
+      written += writeSync(this.pack, bytes, written, bytes.length - written, this.packBytes + written);
+    }
+    this.entries.set(relPath, [this.packBytes, bytes.length]);
+    this.packBytes += bytes.length;
   }
 
-  /** Private basename passed to an engine job reading its captured input. */
-  capturedName(path: string): string {
+  /** Where an engine job finds this path's captured bytes in the pack. */
+  capturedRange(path: string): [offset: number, length: number] {
     const entry = this.entries.get(path);
     if (!entry || this.disposed) throw new Error("The immutable graph source spool is unavailable.");
-    return basename(entry);
+    return [entry[0], entry[1]];
   }
 
   read(file: DiscoveredFile): string {
     const held = this.disposed ? undefined : this.held.get(file.relPath);
     if (held !== undefined) return held;
-    const stagedPath = this.entries.get(file.relPath);
-    if (this.disposed || !stagedPath) {
+    const entry = this.entries.get(file.relPath);
+    if (this.disposed || !entry || this.pack === null) {
       throw new GraphSourceStagingError([{
         filePath: file.relPath,
         operation: "read",
         message: "The immutable graph source spool is unavailable.",
       }]);
     }
-    let fd: number | null = null;
     try {
-      const before = lstatSync(stagedPath);
-      if (!before.isFile()
-        || before.isSymbolicLink()
-        || !Number.isSafeInteger(before.size)
-        || before.size < 0
-        || before.size > GRAPH_CORPUS_LIMITS.maxSourceFileBytes) {
-        throw new Error("The immutable staged source is not a bounded regular file.");
+      const [offset, length] = entry;
+      if (length > GRAPH_CORPUS_LIMITS.maxSourceFileBytes) {
+        throw new Error("The immutable staged source is not bounded.");
       }
-      const noFollow = "O_NOFOLLOW" in constants ? constants.O_NOFOLLOW : 0;
-      fd = openSync(stagedPath, constants.O_RDONLY | noFollow);
-      const opened = fstatSync(fd);
-      if (!opened.isFile() || !sameFileIdentity(before, opened)) {
-        throw new Error("The immutable staged source changed before it could be opened.");
+      const bytes = Buffer.allocUnsafe(length);
+      let read = 0;
+      while (read < length) {
+        const count = readSync(this.pack, bytes, read, length - read, offset + read);
+        if (count === 0) throw new Error("The immutable staged source is truncated.");
+        read += count;
       }
-      const source = readFileSync(fd, "utf8");
-      const after = fstatSync(fd);
-      const pathAfter = lstatSync(stagedPath);
-      if (!sameFileIdentity(opened, after)
-        || !pathAfter.isFile()
-        || pathAfter.isSymbolicLink()
-        || !sameFileIdentity(opened, pathAfter)) {
-        throw new Error("The immutable staged source changed while it was being read.");
-      }
-      const bytes = Buffer.byteLength(source, "utf8");
-      if (bytes > GRAPH_CORPUS_LIMITS.maxSourceFileBytes || sha256(source) !== file.contentHash) {
+      const source = bytes.toString("utf8");
+      if (sha256(source) !== file.contentHash) {
         throw new Error("The immutable staged source failed its content check.");
       }
       return source;
     } catch (error) {
-      if (error instanceof GraphSourceStagingError) throw error;
       throw new GraphSourceStagingError([sourceStagingFailure(file.relPath, "read", error)]);
-    } finally {
-      if (fd !== null) closeSync(fd);
     }
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    try {
+      if (this.pack !== null) closeSync(this.pack);
+    } catch { /* The workspace is removed next either way. */ }
+    this.pack = null;
     try {
       rmSync(this.directory, { recursive: true, force: true });
     } catch {
