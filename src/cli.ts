@@ -1236,7 +1236,7 @@ program.command("status", { hidden: true })
   .option("--json", "Print the same status as an object")
   .action(async (options: { json?: boolean }) => {
     const { runStatus } = await import("./status.js");
-    runStatus(options);
+    await runStatus(options);
   });
 
 program
@@ -1248,7 +1248,7 @@ program
     try {
       const { runDoctor, runStatusDoctor } = await import("./doctor.js");
       if (options.legacy) await runDoctor(loadConfig());
-      else runStatusDoctor(options);
+      else await runStatusDoctor(options);
     } catch (err) {
       console.error((err as Error).message);
       process.exitCode = 1;
