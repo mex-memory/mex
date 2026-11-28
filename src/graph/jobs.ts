@@ -17,6 +17,8 @@
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
 import { registerJobKind } from "../record/jobs.js";
+import { backgroundUninstalled } from "../record/background-stop.js";
+import type { RecordWriter } from "../record/index.js";
 
 export interface GraphJobParams { checkout: string }
 
@@ -73,17 +75,25 @@ export function graphBuildProgress(update: { phase: string; completed?: number; 
 
 function plural(n: number, word: string): string { return `${n.toLocaleString("en-US")} ${word}${n === 1 ? "" : "s"}`; }
 
+function checkShutdown(writer: RecordWriter, signal: AbortSignal | undefined): void {
+  if (!signal) return;
+  signal.throwIfAborted();
+  if (backgroundUninstalled(writer)) throw new Error("MEX is uninstalling.");
+}
+
 registerJobKind<GraphJobParams, { runs: number }>({
   name: "graph-build",
   label: "Code map",
   scope: "project",
   // A build publishes a new file and moves a pointer; running it twice is harmless.
   sideEffects: "idempotent",
-  async runBatch({ params, checkpoint, progress }) {
+  async runBatch({ params, checkpoint, progress, writer, signal }) {
     const { ensureGraphCurrent } = await import("./maintenance.js");
     let last = 0;
     const result = await ensureGraphCurrent(params.checkout, {
       candidateExecution: "process",
+      signal,
+      beforePublish: signal && (() => checkShutdown(writer, signal)),
       onProgress: progress ? (update) => {
         // The jobs table keeps one line; parse counts at most once a second.
         const now = Date.now();
@@ -94,6 +104,7 @@ registerJobKind<GraphJobParams, { runs: number }>({
       } : undefined,
     });
     const { upgradeEntryChecks } = await import("../knowledge/check-upgrade.js");
+    checkShutdown(writer, signal);
     const upgrade = upgradeEntryChecks({ projectPath: params.checkout });
     const skipped = result.skipped ?? [];
     const parts = [result.operation === "unchanged"
@@ -120,11 +131,14 @@ registerJobKind<GraphJobParams, { runs: number }>({
   scope: "project",
   // A refresh publishes a new file and moves a pointer; running it twice is harmless.
   sideEffects: "idempotent",
-  async runBatch({ params, checkpoint }) {
+  async runBatch({ params, checkpoint, writer, signal }) {
     const { ensureGraphCurrent } = await import("./maintenance.js");
-    const result = await ensureGraphCurrent(params.checkout, { candidateExecution: "process" });
+    const result = await ensureGraphCurrent(params.checkout, { candidateExecution: "process", signal,
+      beforePublish: signal && (() => checkShutdown(writer, signal)),
+    });
     // The graph is ready: entries that link code by file hash get fingerprints.
     const { upgradeEntryChecks } = await import("../knowledge/check-upgrade.js");
+    checkShutdown(writer, signal);
     upgradeEntryChecks({ projectPath: params.checkout });
     return {
       checkpoint: { runs: (checkpoint?.runs ?? 0) + 1 },
@@ -140,9 +154,9 @@ registerJobKind<GraphJobParams, { runs: number }>({
   label: "Graph check",
   scope: "project",
   sideEffects: "idempotent",
-  async runBatch({ params, checkpoint }) {
+  async runBatch({ params, checkpoint, writer, signal }) {
     const { verifyGraph } = await import("./verify.js");
-    const outcome = await verifyGraph(params.checkout);
+    const outcome = await verifyGraph(params.checkout, { signal, beforeSave: () => checkShutdown(writer, signal) });
     return {
       checkpoint: { runs: (checkpoint?.runs ?? 0) + 1 },
       done: true,

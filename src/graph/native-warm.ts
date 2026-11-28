@@ -137,11 +137,13 @@ export class NativeWarmCheckout implements WarmGraphCheckout {
     private configs: EngineRequestConfig[],
     private metadata: GraphEngineBuildMetadata,
     private proof: TreeProof | undefined,
+    private readonly beforePublish: (() => void) | undefined,
   ) {
     this.requiredShadows = this.shadowsFor(files);
   }
 
-  static async open(location: GraphLocation, pointer: GraphPointer, memoryMb: number): Promise<NativeWarmCheckout | undefined> {
+  static async open(location: GraphLocation, pointer: GraphPointer, memoryMb: number,
+    options: { signal?: AbortSignal; beforePublish?: () => void } = {}): Promise<NativeWarmCheckout | undefined> {
     const root = location.root;
     const basePath = join(location.directory, pointer.base);
     const livePath = join(location.directory, pointer.overlay ?? pointer.base);
@@ -190,8 +192,8 @@ export class NativeWarmCheckout implements WarmGraphCheckout {
           ...(pointer.overlay ? { overlay: livePath } : {}),
           factsCache: join(location.directory, "facts"),
           limits: { memoryMb, deadlineMs: 24 * 60 * 60_000 },
-        });
-        return new NativeWarmCheckout(location, server, key, base, baseFiles, live, files, languages, configs, metadata, proof);
+        }, options.signal);
+        return new NativeWarmCheckout(location, server, key, base, baseFiles, live, files, languages, configs, metadata, proof, options.beforePublish);
       });
     } catch (error) {
       if (reserved) active.delete(key);
@@ -222,6 +224,7 @@ export class NativeWarmCheckout implements WarmGraphCheckout {
         writer = acquireGraphWriter(this.location);
         const assertCurrent = () => {
           if (this.closed || !this.server.live) throw new Error("The resident graph engine closed during the edit.");
+          this.beforePublish?.();
           writer!.assertOwned();
           assertWarmGraphPublication(this.location, this.base, this.live);
         };

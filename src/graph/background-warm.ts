@@ -9,6 +9,7 @@ import type { EnqueueOptions, EnqueueResult } from "../record/jobs.js";
 import { recordBuildUsage } from "../record/build-usage.js";
 import type { WarmRegistry } from "./warm-registry.js";
 import { GRAPH_VERIFY_INTERVAL_MS, readGraphState } from "./jobs.js";
+import { backgroundUninstalled } from "../record/background-stop.js";
 
 type Queue = (writer: RecordWriter, options: EnqueueOptions) => EnqueueResult;
 
@@ -18,7 +19,9 @@ export class BackgroundGraph {
   private wake: (() => void) | undefined;
   private lastChecks = -Infinity;
 
-  constructor(private readonly writer: RecordWriter, private readonly queue: Queue, private readonly log: (line: string) => void) {
+  constructor(private readonly writer: RecordWriter, private readonly queue: Queue, private readonly log: (line: string) => void,
+    private readonly shutdown?: AbortSignal) {
+    shutdown?.addEventListener("abort", () => this.wake?.(), { once: true });
     // An edit touches `index-pending`; waking on it saves up to a poll interval.
     try {
       this.watcher = watch(writer.location.directory, { persistent: false }, (_event, name) => {
@@ -41,6 +44,7 @@ export class BackgroundGraph {
   /** Run warm edits and queue refreshes for checkouts that cooled. */
   async run(now = Date.now()): Promise<void> {
     if (this.registry?.busy) await this.registry.run();
+    if (this.shutdown?.aborted) return;
     if (now - this.lastChecks >= 60 * 60_000) {
       this.lastChecks = now;
       try { this.queueDueChecks(now); } catch { /* the next pass retries */ }
@@ -54,6 +58,7 @@ export class BackgroundGraph {
 
   /** Sleep up to `ms`, waking early when an edit arrives. */
   sleep(ms: number): Promise<void> {
+    if (this.shutdown?.aborted) return Promise.resolve();
     return new Promise((resolve) => {
       const timer = setTimeout(done, ms);
       function done(): void { clearTimeout(timer); resolve(); }
@@ -70,6 +75,10 @@ export class BackgroundGraph {
     if (this.registry) return this.registry;
     const { WarmRegistry } = await import("./warm-registry.js");
     this.registry = new WarmRegistry({
+      signal: this.shutdown,
+      beforePublish: this.shutdown && (() => {
+        if (backgroundUninstalled(this.writer)) throw new Error("MEX is uninstalling.");
+      }),
       queueRefresh: (projectId, checkout) => {
         try { this.queue(this.writer, { kind: "graph-refresh", projectId, params: { checkout } }); } catch { /* the next cooling retries */ }
       },

@@ -52,6 +52,7 @@ export interface JobRow {
 
 export interface BatchContext<P = unknown, C = unknown> {
   job: JobRow; params: P; checkpoint: C | undefined; writer: RecordWriter;
+  signal?: AbortSignal;
   /** An explicit command may skip an idle delay, never consent or model admission. Not persisted. */
   immediate?: boolean;
   /**
@@ -318,6 +319,7 @@ export interface RunOptions {
   immediate?: boolean;
   /** Live progress of the batch, as the job reports it. */
   onProgress?: (job: JobRow, text: string) => void;
+  signal?: AbortSignal;
 }
 const PROGRESS_WRITE_MS = 1_000;
 
@@ -349,6 +351,7 @@ function finishCancellation(writer: RecordWriter, job: JobRow, kind: JobKind): J
  * job's own failure; storage errors propagate to the runner, which stops safely.
  */
 export async function runOneBatch(writer: RecordWriter, self: string, options: RunOptions = {}): Promise<BatchOutcome> {
+  if (options.signal?.aborted) return "idle";
   const job = claim(writer, self, options.only);
   if (!job) return "idle";
   const kind = kinds.get(job.kind)!;
@@ -370,7 +373,7 @@ export async function runOneBatch(writer: RecordWriter, self: string, options: R
   let usage: "jobs.completed" | "jobs.failed" | undefined;
   try {
     result = await withModelJob({ jobId: job.id, batch: job.batch, projectId: job.project_id, recordHome: writer.location.home }, () => kind.runBatch({
-      job, writer, progress, immediate: options.immediate,
+      job, writer, progress, immediate: options.immediate, signal: options.signal,
       params: JSON.parse(job.params || "{}"),
       checkpoint: job.checkpoint === null ? undefined : JSON.parse(job.checkpoint),
     }));
@@ -382,6 +385,10 @@ export async function runOneBatch(writer: RecordWriter, self: string, options: R
     const current = getJob(writer.db, job.id);
     // Taken over while this batch ran (this runner was presumed dead): discard the batch.
     if (!current || current.owner !== self || current.state !== "running") return;
+    if (options.signal?.aborted) {
+      setState(writer.db, current, "queued", { progress: null });
+      return;
+    }
     if (current.request === "cancel" && kind.cancel) return current;
     if (modelHold) {
       if (current.request === "cancel") setState(writer.db, current, "cancelled", { reason: null });

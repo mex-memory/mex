@@ -89,10 +89,14 @@ export class NativeGraphServer {
     });
   }
 
-  static async open(binary: string, directory: string, request: ServeRequest): Promise<NativeGraphServer> {
+  static async open(binary: string, directory: string, request: ServeRequest, signal?: AbortSignal): Promise<NativeGraphServer> {
+    signal?.throwIfAborted();
     const requestPath = join(directory, `mex-graph-serve-${process.pid}-${randomBytes(8).toString("hex")}.json`);
     writeEngineRequest(requestPath, request);
     const server = new NativeGraphServer(spawnGraphEngine(binary, "serve", requestPath), requestPath);
+    const abort = () => server.close();
+    signal?.addEventListener("abort", abort, { once: true });
+    server.child.once("close", () => signal?.removeEventListener("abort", abort));
     await server.send("start\n", "ready");
     rmSync(requestPath, { force: true });
     return server;
