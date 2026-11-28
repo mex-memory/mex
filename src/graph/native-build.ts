@@ -81,7 +81,7 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
     const observationRoot = createHash("sha256").update(realpathSync.native(root)).digest("hex");
     const old = base ? refreshBaseHashes(base) : undefined;
     const observed = previous && old ? timeGraphPhase("native.priorSources", () => readSourceObservations(previous, root, observationRoot)) : undefined;
-    const corpus = timeGraphPhase("native.capture", () => discoverGraphBuildSources(root, (path, source, hash) => {
+    const corpus = await timeGraphPhaseAsync("native.capture", () => discoverGraphBuildSources(root, (path, source, hash) => {
       if (owned(path) && old?.get(path) !== hash) {
         staged.add(path);
         spool.stage(path, source);

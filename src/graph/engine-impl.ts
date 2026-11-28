@@ -26,7 +26,7 @@ import {
   writeSync,
   type BigIntStats,
 } from "node:fs";
-import { lstat as lstatAsync, open as openAsync } from "node:fs/promises";
+import { lstat as lstatAsync, open as openAsync, realpath as nativeRealpathAsync } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSameResolvedPath, toPosix } from "../paths.js";
@@ -2019,13 +2019,38 @@ export function nativeGraphSourcePaths(root: string): string[] {
 
 function nativeSourceReader(root: string) {
   const canonicalRoot = realpathSync.native(root);
+  const contained = (absolute: string, canonical: string, message: string) => {
+    if (!isContainedPath(root, absolute) || !isContainedPath(canonicalRoot, canonical)) throw sourceContainmentError(message);
+    return canonical;
+  };
   const sourcePath = (path: string) => {
     const absolute = resolve(root, path);
-    const canonical = realpathSync.native(absolute);
-    if (!isContainedPath(root, absolute) || !isContainedPath(canonicalRoot, canonical)) {
-      throw sourceContainmentError("Resolved source path escapes the repository root.");
+    return contained(absolute, realpathSync.native(absolute), "Resolved source path escapes the repository root.");
+  };
+  const sourcePathAsync = async (path: string) => {
+    const absolute = resolve(root, path);
+    return contained(absolute, await nativeRealpathAsync(absolute), "Resolved source path escapes the repository root.");
+  };
+  const observedFile = (canonical: string, before: BigIntStats) => {
+    if (!before.isFile()) throw sourceContainmentError("Resolved source path is not a stable regular file.");
+    if (before.size > GRAPH_CORPUS_LIMITS.maxSourceFileBytes) {
+      throw new GraphCorpusLimitError("maxSourceFileBytes", Number(before.size));
     }
-    return canonical;
+    return { canonical, before, identity: preciseSourceIdentity(before) };
+  };
+  type Observed = ReturnType<typeof observedFile>;
+  const opened = (identity: string, stats: BigIntStats) => {
+    if (preciseSourceIdentity(stats) !== identity) throw sourceContainmentError("Source changed before it opened.");
+  };
+  // After the read, the descriptor, the path and its full resolution must all
+  // still name the observed file: the cached directory resolution is older.
+  const finished = (observed: Observed, source: string, after: BigIntStats, resolved: string, pathAfter: BigIntStats) => {
+    if (preciseSourceIdentity(after) !== observed.identity || !isSameResolvedPath(resolved, observed.canonical)
+      || preciseSourceIdentity(pathAfter) !== observed.identity) {
+      throw sourceContainmentError("Source changed while being read.");
+    }
+    assertTextSource(source);
+    return source;
   };
   const stat = (path: string, directories?: Map<string, string>) => {
     let canonical: string;
@@ -2034,10 +2059,7 @@ function nativeSourceReader(root: string) {
       const dir = dirname(absolute);
       let resolved = directories.get(dir);
       if (!resolved) {
-        resolved = realpathSync.native(dir);
-        if (!isContainedPath(root, dir) || !isContainedPath(canonicalRoot, resolved)) {
-          throw sourceContainmentError("Resolved source directory escapes the repository root.");
-        }
+        resolved = contained(dir, realpathSync.native(dir), "Resolved source directory escapes the repository root.");
         directories.set(dir, resolved);
       }
       canonical = join(resolved, basename(absolute));
@@ -2047,28 +2069,43 @@ function nativeSourceReader(root: string) {
       canonical = sourcePath(path);
       before = lstatSync(canonical, { bigint: true });
     }
-    if (!before.isFile()) throw sourceContainmentError("Resolved source path is not a stable regular file.");
-    if (before.size > GRAPH_CORPUS_LIMITS.maxSourceFileBytes) {
-      throw new GraphCorpusLimitError("maxSourceFileBytes", Number(before.size));
+    return observedFile(canonical, before);
+  };
+  const statAsync = async (path: string, directories: Map<string, Promise<string>>) => {
+    const absolute = resolve(root, path);
+    const dir = dirname(absolute);
+    let resolved = directories.get(dir);
+    if (!resolved) {
+      resolved = nativeRealpathAsync(dir).then(real => contained(dir, real, "Resolved source directory escapes the repository root."));
+      directories.set(dir, resolved);
     }
-    return { canonical, before, identity: preciseSourceIdentity(before) };
+    let canonical = join(await resolved, basename(absolute));
+    let before = await lstatAsync(canonical, { bigint: true });
+    if (before.isSymbolicLink()) {
+      canonical = await sourcePathAsync(path);
+      before = await lstatAsync(canonical, { bigint: true });
+    }
+    return observedFile(canonical, before);
   };
   const read = (path: string, observed = stat(path)) => {
-    const { canonical, identity } = observed;
-    const fd = openSync(canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const fd = openSync(observed.canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
-      if (preciseSourceIdentity(fstatSync(fd, { bigint: true })) !== identity) throw sourceContainmentError("Source changed before it opened.");
+      opened(observed.identity, fstatSync(fd, { bigint: true }));
       const source = readFileSync(fd, "utf8");
       const after = fstatSync(fd, { bigint: true });
-      if (preciseSourceIdentity(after) !== identity || !isSameResolvedPath(sourcePath(path), canonical)
-        || preciseSourceIdentity(lstatSync(canonical, { bigint: true })) !== identity) {
-        throw sourceContainmentError("Source changed while being read.");
-      }
-      assertTextSource(source);
-      return source;
+      return finished(observed, source, after, sourcePath(path), lstatSync(observed.canonical, { bigint: true }));
     } finally { closeSync(fd); }
   };
-  return { stat, read };
+  const readAsync = async (path: string, observed: Observed) => {
+    const handle = await openAsync(observed.canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      opened(observed.identity, await handle.stat({ bigint: true }));
+      const source = await handle.readFile("utf8");
+      const after = await handle.stat({ bigint: true });
+      return finished(observed, source, after, await sourcePathAsync(path), await lstatAsync(observed.canonical, { bigint: true }));
+    } finally { await handle.close(); }
+  };
+  return { stat, read, statAsync, readAsync };
 }
 
 /** Same contained exact-byte capture for a reported edit as for a refresh. */
@@ -2082,47 +2119,73 @@ export function captureNativeGraphSource(root: string, path: string): Discovered
   };
 }
 
-/** Capture one private source observation for a native maintenance run. */
-export function discoverGraphBuildSources(
+/**
+ * Capture one private source observation for a native maintenance run.
+ *
+ * Reads overlap, a window at a time, and results apply in path order, so the
+ * files, hashes, staging order, skips and limits match a sequential walk.
+ * The caller is often a background process serving jobs and heartbeats, so
+ * the capture waits on the file system instead of holding its event loop.
+ */
+export async function discoverGraphBuildSources(
   root: string,
   stage: (path: string, source: string, contentHash: string) => void,
   previous?: ReadonlyMap<string, NativeSourceObservation>,
-): { files: Array<DiscoveredFile & NativeSourceObservation>; skipped: GraphSkippedSourceFile[]; assertUnchanged(): void } {
+): Promise<{ files: Array<DiscoveredFile & NativeSourceObservation>; skipped: GraphSkippedSourceFile[]; assertUnchanged(): void }> {
   const paths = () => nativeGraphSourcePaths(root);
-  const { stat, read } = nativeSourceReader(root);
+  const { stat, read, statAsync, readAsync } = nativeSourceReader(root);
   let listed: string[];
   try { listed = paths(); }
   catch (error) { throw new GraphSourceStagingError([sourceStagingFailure(".", "discover", error)]); }
   const files: Array<DiscoveredFile & NativeSourceObservation> = [];
   const skipped: GraphSkippedSourceFile[] = [];
   const proofs = new Map<string, { canonical: string; identity: string; hash: string; precise: boolean }>();
-  const directories = new Map<string, string>();
+  const directories = new Map<string, Promise<string>>();
   let sourceBytes = 0;
   const skip = (path: string, error: unknown) => unavailableFileReason(error) ? unavailableSourceFile(path, error)
     : isPerFileCorpusLimitError(error) ? skippedSourceFile(path, error) : undefined;
-  for (const path of listed) {
-    try {
-      const observed = stat(path, directories);
-      const { canonical, before, identity } = observed;
-      const old = previous?.get(path);
-      let observation: NativeSourceObservation;
-      const precise = before.ino !== 0n && before.ctimeNs % 1_000_000n !== 0n;
-      // Coarse timestamps cannot distinguish writes in the same tick. Keep
-      // exact-byte reads for those files and for all changed or unknown stamps.
-      if (old?.identity === identity && precise) {
-        observation = old;
-      } else {
-        const source = read(path, observed);
-        observation = { contentHash: sha256(source), identity, utf8Size: Buffer.byteLength(source, "utf8") };
-        stage(path, source, observation.contentHash);
+  const capture = async (path: string) => {
+    const observed = await statAsync(path, directories);
+    const { before, identity } = observed;
+    const old = previous?.get(path);
+    const precise = before.ino !== 0n && before.ctimeNs % 1_000_000n !== 0n;
+    // Coarse timestamps cannot distinguish writes in the same tick. Keep
+    // exact-byte reads for those files and for all changed or unknown stamps.
+    const reused = old?.identity === identity && precise ? old : undefined;
+    return { observed, precise, reused, source: reused ? undefined : await readAsync(path, observed) };
+  };
+  const concurrency = processGraphSizing().readConcurrency;
+  for (let start = 0; start < listed.length; start += DISCOVERY_READ_WINDOW) {
+    const window = listed.slice(start, start + DISCOVERY_READ_WINDOW);
+    const results = new Array<{ value?: Awaited<ReturnType<typeof capture>>; error?: unknown }>(window.length);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < window.length) {
+        const index = next++;
+        try { results[index] = { value: await capture(window[index]!) }; }
+        catch (error) { results[index] = { error }; }
       }
-      sourceBytes = addGraphCorpusBytes(sourceBytes, observation.utf8Size, "source");
-      files.push({ relPath: path, ...observation, size: Number(before.size), modifiedAt: Number(before.mtimeNs) / 1e6 });
-      proofs.set(path, { canonical, identity, hash: observation.contentHash, precise });
-    } catch (error) {
-      const omitted = skip(path, error);
-      if (!omitted) throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)]);
-      skipped.push(omitted);
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, window.length) }, worker));
+    for (const [index, path] of window.entries()) {
+      try {
+        const result = results[index]!;
+        if (!result.value) throw result.error;
+        const { observed: { canonical, before, identity }, precise, reused, source } = result.value;
+        let observation: NativeSourceObservation;
+        if (reused) observation = reused;
+        else {
+          observation = { contentHash: sha256(source!), identity, utf8Size: Buffer.byteLength(source!, "utf8") };
+          stage(path, source!, observation.contentHash);
+        }
+        sourceBytes = addGraphCorpusBytes(sourceBytes, observation.utf8Size, "source");
+        files.push({ relPath: path, ...observation, size: Number(before.size), modifiedAt: Number(before.mtimeNs) / 1e6 });
+        proofs.set(path, { canonical, identity, hash: observation.contentHash, precise });
+      } catch (error) {
+        const omitted = skip(path, error);
+        if (!omitted) throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)]);
+        skipped.push(omitted);
+      }
     }
   }
   const skippedByPath = new Map(skipped.map(file => [file.filePath, file.reason]));
