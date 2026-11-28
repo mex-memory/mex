@@ -2868,8 +2868,10 @@ export async function inspectRepoState(
     const deadline = AbortSignal.timeout(5_000);
     const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
     try {
+      // `-C` names the checkout. A child's working folder must fit Windows'
+      // 260-character limit, and a spawn that fails on it raises an
+      // unhandled socket error instead of rejecting.
       const { stdout } = await execFileAsync("git", args, {
-        cwd: projectRoot,
         env,
         encoding: "utf8",
         signal,
@@ -2898,6 +2900,18 @@ export async function inspectRepoState(
       if (!signal.aborted && isRecord(error) && error.code === 128
         && typeof error.stderr === "string" && error.stderr.startsWith("fatal: not a git repository")) {
         return { state: emptyRepoState(observedAt), complete: true, diagnostics: [] };
+      }
+      // Git for Windows cannot enter a folder past the 260-character limit, so
+      // it never sees a repository there. The project identity already falls
+      // back to a folder for the same reason; freshness then rests on the
+      // source hashes alone, as for any folder without Git.
+      if (!signal.aborted && isRecord(error) && error.code === 128 && typeof error.stderr === "string"
+        && /^fatal: cannot change to .*: Filename too long\s*$/su.test(error.stderr)) {
+        return {
+          state: emptyRepoState(observedAt), complete: true,
+          diagnostics: [{ code: "GRAPH_REPO_PATH_TOO_LONG", severity: "info",
+            message: "Git cannot open a folder path this long, so MEX reads it as a folder without Git." }],
+        };
       }
       message = deadline.aborted ? "Git status timed out." : errorMessage(error);
     }
