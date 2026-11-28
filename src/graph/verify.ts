@@ -66,7 +66,7 @@ export async function verifyGraph(root: string, options: { now?: Date; afterBuil
         if (!capture) return false;
         try {
           await capture.build(candidate, {});
-          capture.assertInputsUnchanged();
+          await capture.assertInputsUnchanged();
           return true;
         } finally { capture.dispose(); }
       }));

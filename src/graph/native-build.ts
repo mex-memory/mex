@@ -60,7 +60,7 @@ export interface NativeGraphBuild {
   editInputs(): NativeGraphInputs;
   observation: GraphMaintenanceInputs;
   readonly filesReextracted: number | undefined;
-  assertInputsUnchanged(): void;
+  assertInputsUnchanged(): Promise<void>;
   dispose(): void;
 }
 
@@ -141,8 +141,8 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
         path: file.filePath, reason: file.reason === "corpus-limit" ? "too big" : file.reason,
       })),
     };
-    const assertInputsUnchanged = () => {
-      corpus.assertUnchanged();
+    const assertInputsUnchanged = async () => {
+      await corpus.assertUnchanged();
       const current = discoverGraphConfigSources(root);
       if (current.size !== configs.size || [...current].some(([path, source]) => configs.get(path) !== source)
         || graphManifestFromSources(root, current, ENGINE_GRAPH_SCHEMA_VERSION).manifestHash !== manifest.manifestHash) {

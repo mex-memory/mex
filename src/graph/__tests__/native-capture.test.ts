@@ -82,9 +82,16 @@ describe("native source capture", () => {
     expect(staged).toEqual(sorted);
     expect(corpus.files.map(file => [file.relPath, file.contentHash])).toEqual(sorted.map(([path, source]) => [path, sha256(source)]));
     expect(corpus.skipped.map(file => file.filePath)).toEqual(["src/huge.ts"]);
-    expect(() => corpus.assertUnchanged()).not.toThrow();
+    let verifyYielded = false;
+    setImmediate(() => { verifyYielded = true; });
+    await expect(corpus.assertUnchanged()).resolves.toBeUndefined();
+    expect(verifyYielded).toBe(true);
     write(root, "src/m0/f0000.ts", "export const changed = true;\n");
-    expect(() => corpus.assertUnchanged()).toThrow(GraphSourceStagingError);
+    await expect(corpus.assertUnchanged()).rejects.toThrow(GraphSourceStagingError);
+    write(root, "src/m0/f0000.ts", expected.get("src/m0/f0000.ts")!);
+    write(root, "src/huge.ts", "export const small = 1;\n");
+    // A skipped file that became readable is a change too.
+    await expect(corpus.assertUnchanged()).rejects.toThrow(GraphSourceStagingError);
   });
 
   it("reuses a precise prior observation without reading the file again", async () => {

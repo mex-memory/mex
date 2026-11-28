@@ -2120,6 +2120,32 @@ export function captureNativeGraphSource(root: string, path: string): Discovered
 }
 
 /**
+ * Run `task` over `items` with the read concurrency, one window at a time,
+ * and yield each window's settled results in input order. At most one window
+ * of results is held, and an in-order consumer sees the same first failure
+ * as a sequential loop.
+ */
+async function* settledWindows<T>(
+  items: readonly string[], task: (item: string) => Promise<T>,
+): AsyncGenerator<Array<[string, { value: T } | { error: unknown }]>> {
+  const concurrency = processGraphSizing().readConcurrency;
+  for (let start = 0; start < items.length; start += DISCOVERY_READ_WINDOW) {
+    const window = items.slice(start, start + DISCOVERY_READ_WINDOW);
+    const results = new Array<{ value: T } | { error: unknown }>(window.length);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < window.length) {
+        const index = next++;
+        try { results[index] = { value: await task(window[index]!) }; }
+        catch (error) { results[index] = { error }; }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, window.length) }, worker));
+    yield window.map((item, index) => [item, results[index]!]);
+  }
+}
+
+/**
  * Capture one private source observation for a native maintenance run.
  *
  * Reads overlap, a window at a time, and results apply in path order, so the
@@ -2131,9 +2157,9 @@ export async function discoverGraphBuildSources(
   root: string,
   stage: (path: string, source: string, contentHash: string) => void,
   previous?: ReadonlyMap<string, NativeSourceObservation>,
-): Promise<{ files: Array<DiscoveredFile & NativeSourceObservation>; skipped: GraphSkippedSourceFile[]; assertUnchanged(): void }> {
+): Promise<{ files: Array<DiscoveredFile & NativeSourceObservation>; skipped: GraphSkippedSourceFile[]; assertUnchanged(): Promise<void> }> {
   const paths = () => nativeGraphSourcePaths(root);
-  const { stat, read, statAsync, readAsync } = nativeSourceReader(root);
+  const { statAsync, readAsync } = nativeSourceReader(root);
   let listed: string[];
   try { listed = paths(); }
   catch (error) { throw new GraphSourceStagingError([sourceStagingFailure(".", "discover", error)]); }
@@ -2154,23 +2180,10 @@ export async function discoverGraphBuildSources(
     const reused = old?.identity === identity && precise ? old : undefined;
     return { observed, precise, reused, source: reused ? undefined : await readAsync(path, observed) };
   };
-  const concurrency = processGraphSizing().readConcurrency;
-  for (let start = 0; start < listed.length; start += DISCOVERY_READ_WINDOW) {
-    const window = listed.slice(start, start + DISCOVERY_READ_WINDOW);
-    const results = new Array<{ value?: Awaited<ReturnType<typeof capture>>; error?: unknown }>(window.length);
-    let next = 0;
-    const worker = async (): Promise<void> => {
-      while (next < window.length) {
-        const index = next++;
-        try { results[index] = { value: await capture(window[index]!) }; }
-        catch (error) { results[index] = { error }; }
-      }
-    };
-    await Promise.all(Array.from({ length: Math.min(concurrency, window.length) }, worker));
-    for (const [index, path] of window.entries()) {
+  for await (const window of settledWindows(listed, capture)) {
+    for (const [path, result] of window) {
       try {
-        const result = results[index]!;
-        if (!result.value) throw result.error;
+        if ("error" in result) throw result.error;
         const { observed: { canonical, before, identity }, precise, reused, source } = result.value;
         let observation: NativeSourceObservation;
         if (reused) observation = reused;
@@ -2191,25 +2204,29 @@ export async function discoverGraphBuildSources(
   const skippedByPath = new Map(skipped.map(file => [file.filePath, file.reason]));
   return {
     files, skipped,
-    assertUnchanged() {
+    async assertUnchanged() {
       const current = paths();
       if (current.length !== listed.length || current.some((path, index) => path !== listed[index])) {
         throw new GraphSourceStagingError([{ filePath: ".", operation: "discover", message: "The source corpus changed during graph construction." }]);
       }
-      const verifiedDirectories = new Map<string, string>();
-      for (const path of current) {
-        try {
-          const proof = proofs.get(path);
-          if (!proof) {
-            try { read(path); }
-            catch (error) { if (skip(path, error)?.reason === skippedByPath.get(path)) continue; }
-          } else {
-            const observed = stat(path, verifiedDirectories);
-            if (isSameResolvedPath(observed.canonical, proof.canonical) && observed.identity === proof.identity
-              && (proof.precise || sha256(read(path, observed)) === proof.hash)) continue;
-          }
-          throw new Error("Source identity changed during graph construction.");
-        } catch (error) { throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)]); }
+      const verifiedDirectories = new Map<string, Promise<string>>();
+      const unchanged = async (path: string): Promise<boolean> => {
+        const proof = proofs.get(path);
+        if (!proof) {
+          try { await readAsync(path, await statAsync(path, verifiedDirectories)); }
+          catch (error) { if (skip(path, error)?.reason === skippedByPath.get(path)) return true; }
+          return false;
+        }
+        const observed = await statAsync(path, verifiedDirectories);
+        return isSameResolvedPath(observed.canonical, proof.canonical) && observed.identity === proof.identity
+          && (proof.precise || sha256(await readAsync(path, observed)) === proof.hash);
+      };
+      for await (const window of settledWindows(current, unchanged)) {
+        for (const [path, result] of window) {
+          if ("value" in result && result.value) continue;
+          const error = "error" in result ? result.error : new Error("Source identity changed during graph construction.");
+          throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)]);
+        }
       }
     },
   };
