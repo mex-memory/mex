@@ -67,10 +67,6 @@ func spanPattern(ev contract.Event, tool contract.Tool) (string, string, bool) {
 	pattern, scope := tool.Input.Pattern, tool.Input.Path
 	switch tool.Name {
 	case contract.ToolSearch:
-		// A type/glob filter can exclude the indexed answer: abstain conservatively.
-		if tool.Input.Filter != "" {
-			return "", "", false
-		}
 	case contract.ToolShell:
 		if len(tool.Input.Command) > 8192 || shellparse.SearchSegment(tool.Input.Command) == "" {
 			return "", "", false
@@ -180,11 +176,11 @@ func StudySpans(ev contract.Event, env Environment) []SpanAnswer {
 			continue
 		}
 		hit := hits[0]
-		signature := symbolSignature(ev.Checkout, hit)
-		if !wordIn(signature, name) {
+		if !searchPaths(ev, tool, scope)(hit.Path) || !onDisk(ev.Checkout, hit.Path) {
 			continue
 		}
-		if !onDisk(ev.Checkout, hit.Path) || !withinScope(ev.Checkout, scope, hit.Path) {
+		signature := symbolSignature(ev.Checkout, hit)
+		if !wordIn(signature, name) {
 			continue
 		}
 		body := readSymbol(ev.Checkout, hit, spanCharacters*4)
