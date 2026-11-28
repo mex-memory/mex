@@ -5,6 +5,8 @@ export const GATES = Object.freeze([
   { id: 'replay', label: 'Saved-session replay', from: 'beta.2' },
   { id: 'hook-timing', label: 'Hook timing', from: 'beta.1' },
   { id: 'upgrade', label: 'Three-repo upgrade', from: 'beta.1' },
+  { id: 'call-graph', label: 'Compiler call graph', from: 'final' },
+  { id: 'overlay', label: 'Overlay replay', from: 'final' },
 ].map(Object.freeze));
 
 export const REASONS = Object.freeze({
