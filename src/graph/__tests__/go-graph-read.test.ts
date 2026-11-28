@@ -93,8 +93,8 @@ describe.skipIf(!enabled)("graph reads in Go", () => {
     writer.close();
     await buildIndex({ root: checkout, projectId, recordDirectory: records, workers: 0 });
 
-    hook = join(root, `mex-hook${exe}`);
-    await promisify(execFile)("go", ["build", "-o", hook, "./cmd/mex-hook"], {
+    hook = process.env.MEX_HOOK_BINARY ?? join(root, `mex-hook${exe}`);
+    if (!process.env.MEX_HOOK_BINARY) await promisify(execFile)("go", ["build", "-o", hook, "./cmd/mex-hook"], {
       cwd: resolve("native"), env: { ...process.env, CGO_ENABLED: "0" }, timeout: 240_000, windowsHide: true,
     });
   }, 300_000);
