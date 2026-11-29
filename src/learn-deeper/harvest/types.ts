@@ -136,5 +136,5 @@ export interface HarvestDeps {
   /** Skip or close during preparation. */
   signal?: AbortSignal;
   /** How many pull requests of this walk have been read, once the total is known. */
-  onProgress?: (progress: { done: number; total: number }) => void;
+  onProgress?: (progress: { done: number; total: number; reading?: "reviews" | "past fixes" | "docs" }) => void;
 }

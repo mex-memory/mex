@@ -369,7 +369,7 @@ describe("harvest", () => {
     expect(thread(candidates, 3)).toMatchObject({ code: { anchor: "  return stable(label);" }, weights: { actedOn: true } });
     expect(thread(candidates, 4)).toMatchObject({ code: { before: { path: "src/old-name.ts" }, after: { path: "src/new-name.ts" } }, weights: { actedOn: true } });
     expect(thread(candidates, 5)).toBeUndefined();
-    expect(gaps).toContain("Privacy checks withheld 1 code regions or hunks.");
+    expect(gaps).toContain("Privacy checks withheld 1 code region or hunk.");
     expect(gaps.some(gap => gap.includes("threads unread"))).toBe(false);
   }, GIT_FIXTURE_TIMEOUT);
 
@@ -456,7 +456,7 @@ describe("harvest", () => {
     expect(first.candidates.length).toBeGreaterThan(0);
     expect(first.spent).toBeLessThanOrEqual(budget);
     expect(first.spent).toBe(projectHarvestSpend(first.cursor.run!.evidence, "claude"));
-    expect(first.gaps).toContain("Learning reached its estimated token budget.");
+    expect(first.gaps).toContain("Learning reached its request budget.");
     const second = await drain(options(bounds), deps, first.cursor);
     expect([...first.batches, ...second.batches].reduce((sum, batch) => sum + batch.descriptions.plain, 0)).toBe(2);
     const joined = [...first.candidates, ...second.candidates].map(candidate => candidate.id);

@@ -11,19 +11,20 @@ import { openHooksReadOnly, openRecord, openRecordReadOnly, type CheckoutRow, ty
 import { ownerPid, processAlive, requestJob, type JobRow } from "../record/jobs.js";
 import { refreshOwnUsage, usageWindows } from "../record/own-usage.js";
 import { detectCaller } from "../repo-start/caller.js";
-import { confirmAnalysis, type AnalysisAnswer, type AnalysisChoice } from "../repo-start/analysis-screen.js";
+import { presentAnalysisOffer, renderReviewProgress, type AnalysisAgentRow, type AnalysisAnswer, type AnalysisChoice } from "../repo-start/analysis-screen.js";
 import { readKey } from "../repo-start/keys.js";
-import { listNames, MARGIN, Rich, RICH_MIN_COLUMNS } from "../repo-start/rich.js";
-import { screenMode, wrap } from "../repo-start/screen.js";
-import { select, selectSkipped, TerminalBlock } from "../repo-start/select.js";
+import { Rich, RICH_MIN_COLUMNS } from "../repo-start/rich.js";
+import { screenMode } from "../repo-start/screen.js";
+import { TerminalBlock } from "../repo-start/select.js";
 import { basename } from "node:path";
 import { ForgeClient, hostToken, SourceError, Stopped } from "./forge.js";
 import { origin, PinnedTree, repoPath, revision } from "./git.js";
 import { hosts } from "./hosts.js";
-import { DEEP_ANALYSIS, estimateMinutes, LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
+import { estimateMinutes, LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
   reviewWindow, type LearningPlan } from "./plan.js";
-import { censusLine, estimateCensus } from "./harvest/estimate.js";
+import { censusLine, censusPhrase, estimateCensus } from "./harvest/estimate.js";
 import { procedureEstimate } from "./procedures.js";
+import { mergeGapLines } from "./harvest/evidence.js";
 import { previewHarvest, planHarvest } from "./harvest/index.js";
 import { harvestClient, savedCursor } from "./pipeline.js";
 
@@ -127,13 +128,52 @@ function slowLoginNotice(host: string): string {
   return `Fetching slowly without a ${github ? "GitHub" : "GitLab"} login. Sign in with \`${github ? "gh" : "glab"} auth login\` to speed it up.`;
 }
 
-function readingLine(rich: Rich | undefined, progress?: { done: number; total: number }): string {
-  const count = progress && progress.total > 0
-    ? ` · ${progress.done.toLocaleString("en-US")} of ${progress.total.toLocaleString("en-US")} pull requests`
-    : "";
-  const detail = `reading review history${count}`;
-  if (!rich) return `Deep analysis: ${detail} · [s] skip`;
-  return `${MARGIN}${rich.bold("Deep analysis:")} ${rich.dim(detail)} · ${rich.paint("orange", "[s]")} skip`;
+/** Agents with a model runner that this beta does not offer for deep analysis. */
+const LATER_AGENTS = ["cursor", "antigravity", "gemini", "copilot", "opencode", "kiro", "devin"] as const;
+export const COMING_SOON = "Deep analysis with Cursor, Antigravity, Gemini CLI, Copilot CLI, OpenCode, Kiro and Devin is coming soon. It isn't in this beta yet.";
+
+export function comingSoonAgent(id: string): boolean {
+  return (LATER_AGENTS as readonly string[]).includes(id);
+}
+
+function planCost(id: "claude" | "codex"): string {
+  // The CLI uses the signed-in account. It does not say whether that account is an API key.
+  return id === "codex" ? "uses your ChatGPT plan" : "uses your Claude plan";
+}
+
+/** Selectable rows are Claude Code and Codex. An installed one that cannot run stays, greyed. */
+export function analysisRows(statuses: readonly AgentStatus[]): AnalysisAgentRow[] {
+  const offer = statuses.filter(status => (status.id === "claude-code" || status.id === "codex") && status.installed);
+  const runnable = offer.filter(status => status.runner.ok).sort((a, b) => b.sessions7d - a.sessions7d);
+  const most = runnable[0] && runnable[0].sessions7d > 0 && (runnable.length < 2 || runnable[0].sessions7d > runnable[1]!.sessions7d)
+    ? runnable[0].id : undefined;
+  const order = [...runnable, ...offer.filter(status => !status.runner.ok)];
+  return order.map(status => {
+    const cost = planCost(status.id === "codex" ? "codex" : "claude");
+    return {
+      id: status.id, name: status.name, cost: status.runner.ok ? cost : "",
+      disabled: !status.runner.ok,
+      note: status.runner.ok ? `${cost}${status.id === most ? " · you use it most" : ""}` : status.runner.reason,
+    };
+  });
+}
+
+/** Two or three short sentences. "newest N of M" only when the read stopped short of the pull requests it found. */
+export function offerIntroduction(name: string, pulls: number, read: number, other: readonly string[]): string {
+  const whose = `${name}'${name.endsWith("s") ? "" : "s"}`;
+  const extra = other.length ? `, plus ${new Intl.ListFormat("en").format(other)}` : "";
+  const partial = pulls > 0 && read > 0 && read < pulls;
+  const lead = partial
+    ? `MEX read the newest ${count(read)} of ${whose} ${count(pulls)} pull requests, with their reviews and discussions${extra}.`
+    : pulls > 0
+      ? `MEX read ${whose} ${counted(read > 0 ? read : pulls, "pull request", "pull requests")}, with ${(read > 0 ? read : pulls) === 1 ? "its" : "their"} reviews and discussions${extra}.`
+      : `MEX read ${whose} history${extra}.`;
+  return `${lead} Deep analysis turns them into the rules your team keeps repeating. It runs in the background with your agent, so you can keep working.`;
+}
+
+export function partialReadLine(read: number, found: number): string | undefined {
+  if (read > 0 && read < found) return `Read the newest ${count(read)} of ${count(found)} pull requests; the rest is read in later weekly runs.`;
+  return undefined;
 }
 
 function analysisChoice(answer: AnalysisAnswer): AnalysisChoice {
@@ -188,40 +228,6 @@ export function setAnalysisAgent(value: string, projectPath?: string): string {
   }
   saveAgent(agent, project?.projectId ?? "global");
   return agent.name;
-}
-
-export async function pickAnalysisAgent(statuses: AgentStatus[], options: {
-  rich?: Rich; write: Print; preferred?: string; read?: () => Promise<string>;
-}): Promise<RunnableAgent | "skip" | null> {
-  const available = runnableAgents(statuses);
-  const unavailable = statuses.filter(status => status.installed && !status.runner.ok);
-  const missing = statuses.filter(status => !status.installed);
-  const { rich, write, read } = options;
-  const title = "Which agent should run it?";
-  const also = missing.length ? `MEX also supports ${missing.length} more ${missing.length === 1 ? "agent" : "agents"}: ${listNames(missing.map(status => status.name))}` : undefined;
-  const chosen = await select([...available, ...unavailable].map(status => ({
-    value: status,
-    label: status.name,
-    note: status.runner.ok
-      ? `${status.runner.models}${status === available[0] && status.sessions7d > 0 ? " · you use it most" : ""}`
-      : status.runner.reason,
-    disabled: !status.runner.ok,
-  })), {
-    title: [rich ? `${MARGIN}${rich.bold(title)}` : title],
-    footer: also ? rich?.text([also], true) ?? [also] : [],
-    rich: rich ?? null,
-    focus: available.findIndex(status => status.id === options.preferred),
-    skip: "skip",
-    ...(read ? { read } : {}),
-    ...(rich ? {} : { write: text => { for (const line of text.trimEnd().split("\n")) write(line); } }),
-  });
-  // Closing the list is not a skip: nothing is saved, and the next mex offers again.
-  if (chosen === selectSkipped) return "skip";
-  if (chosen) {
-    write(rich ? `${MARGIN}${rich.bold(title)}  ${rich.paint("ok", "✓")} ${chosen.name}` : `${title} ${chosen.name}`);
-    write("");
-  }
-  return available.find(status => status === chosen) ?? null;
 }
 
 function preferredFolders(project: string, checkout: string): string[] {
@@ -282,7 +288,9 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     // An injected confirm or key reader is the test asking to see the offer.
     if (process.env.MEX_SETUP_BACKGROUND_AGENTS === "0" && !options.confirm && !options.read && !options.dryRun) return;
     const agents = detectAgents();
-    const available = runnableAgents(agents);
+    if (options.agent && comingSoonAgent(options.agent)) { write(COMING_SOON); return; }
+    // Gemini CLI and Copilot CLI have runners, but this beta offers only Claude Code and Codex.
+    const available = runnableAgents(agents).filter(status => status.id === "claude-code" || status.id === "codex");
     const preferred = options.agent ?? configuredAgent(reader, projectId);
     let selected = available.find(status => status.id === preferred) ?? available[0];
     if (!options.dryRun && options.agent && selected?.id !== options.agent) {
@@ -294,14 +302,14 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     if (!options.dryRun && (!selected || !nativeBinary())) {
       write(selected
         ? "Deep analysis later: MEX's native checker isn't installed. Reinstall MEX, then run `mex learn`."
-        : "Deep analysis runs through an agent's command-line tool. Install Claude Code, Codex, Copilot CLI or Gemini CLI, then run `mex learn`.");
+        : "Deep analysis runs through an agent's command-line tool. Install Claude Code or Codex, then run `mex learn`.");
       if (!selected) for (const status of agents) {
-        if (status.installed && !status.runner.ok) write(`${status.name}: ${status.runner.reason}.`);
+        if ((status.id === "claude-code" || status.id === "codex") && status.installed && !status.runner.ok) write(`${status.name}: ${status.runner.reason}.`);
       }
       return;
     }
     // A preview without an installed runner uses Codex, which has measured learning runs.
-    let agent: LearningPlan["agent"] = selected?.id ?? "codex";
+    let agent: LearningPlan["agent"] = selected?.id === "claude-code" ? "claude-code" : "codex";
     const head = await revision(root);
     const tree = head && await PinnedTree.open(root, head);
     if (!head || !tree) { write("Deep analysis later: the current Git revision couldn't be read."); return; }
@@ -313,12 +321,18 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const screen = options.screenWrite ?? write;
     const live = options.rich ? options.block ?? (process.stdout.isTTY ? new TerminalBlock() : undefined) : undefined;
     let shown = false;
-    const showProgress = (progress?: { done: number; total: number }) => {
-      const line = readingLine(options.rich, progress);
-      if (live) { live.draw([line]); return; }
+    let seenPulls = 0;
+    let foundPulls = 0;
+    let readingNow: "reviews" | "past fixes" | "docs" | undefined;
+    const showProgress = (progress?: { done: number; total: number; reading?: "reviews" | "past fixes" | "docs" }) => {
+      if (progress?.reading) readingNow = progress.reading;
+      if (progress && progress.total > 0) { foundPulls = progress.total; seenPulls = progress.done; }
+      const view = progress ? { ...progress, reading: readingNow } : readingNow ? { reading: readingNow } : undefined;
+      if (live && options.rich) { live.draw(renderReviewProgress(view, { rich: options.rich })); return; }
       if (shown) return;
       shown = true;
-      screen(line);
+      // Plain mode stays one line, so the count is not redrawn onto it.
+      screen(renderReviewProgress(undefined, {})[0]!);
     };
     // The login notice has to be on screen before the slow read, not only on the confirm screen.
     if (forge.anonymous) screen(slowLoginNotice(repo.host));
@@ -329,7 +343,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       while (!prepFinished && !prep.signal.aborted) {
         const key = await readPrep();
         if (prepFinished || prep.signal.aborted) return;
-        if (key === "s" || key === "S") { prepChoice = "skip"; prep.abort(); return; }
+        // Skip belongs on the offer. Esc and Ctrl+C still close with no decision.
         if (key === "quit") { prepChoice = "closed"; prep.abort(); return; }
       }
     })() : undefined;
@@ -380,7 +394,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       return {
         estimate: hasSources ? Math.max(1, current.estimate + extra) : 0,
         ceiling: hasSources ? Math.max(1, current.ceiling + quoteCeiling(extra)) : 0,
-        gaps: current.gaps.map(gap => gap.slice(0, 180)).slice(0, 12),
+        gaps: mergeGapLines(current.gaps).map(gap => gap.slice(0, 180)).slice(0, 12),
       };
     };
     let { estimate, ceiling, gaps } = forecast();
@@ -413,71 +427,81 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       ...(docs ? [counted(docs, "contributor doc", "contributor docs")] : []),
       ...(closedIssues ? [counted(closedIssues, "closed issue", "closed issues")] : []),
     ];
-    const inventory = pulls ? [counted(pulls, "pull request with its reviews and discussions", "pull requests with their reviews and discussions"), ...otherSources] : otherSources;
-    const introduction = `MEX can read ${name}'${name.endsWith("s") ? "" : "s"} history and learn the rules your team keeps repeating${pulls ? " in reviews" : ""}${inventory.length ? `: ${new Intl.ListFormat("en").format(inventory)}` : ""}. It runs in the background through your agent, so you can keep working.`;
+    const found = foundPulls || pulls;
+    const introduction = offerIntroduction(name, found, seenPulls, otherSources);
     const screenWrite = options.screenWrite ?? write;
-    const showChoice = !options.agent && !options.confirm;
-    if (showChoice) {
-      const rich = options.rich;
-      const intro = rich ? [...rich.section(DEEP_ANALYSIS.toUpperCase()), ...rich.text([introduction]), ""]
-        : [DEEP_ANALYSIS, ...wrap(introduction, screenMode().width, 0), ""];
-      for (const line of intro) screenWrite(line);
-      const picked = await pickAnalysisAgent(agents, {
-        rich, write: screenWrite, preferred, ...(options.read ? { read: options.read } : {}),
+    const rows = analysisRows(agents);
+    const reprice = (id: LearningPlan["agent"]) => {
+      if (id === agent) return;
+      agent = id;
+      current = inventoryFor(agent);
+      ({ estimate, ceiling, gaps } = forecast());
+    };
+    const detailRows = (): ReadonlyArray<readonly [string, string]> => {
+      const foundCount = foundPulls || pulls;
+      const caveat = partialReadLine(seenPulls, foundCount);
+      const reads = caveat ?? `${(pulls ? [`${counted(pulls, "pull request", "pull requests")} (reviews, discussions, descriptions)`, ...otherSources] : otherSources).join(", ")} · last 18 months`;
+      const minutes = estimateMinutes(estimate);
+      const duration = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+      return [
+        ["What it reads", reads],
+        ["What it found", censusPhrase(census)],
+        ["Agent", `${agentName(agent)} · ${planCost(agent === "codex" ? "codex" : "claude")}`],
+        ["Time", `about ${duration} (estimated) · in the background`],
+        ["Rules", "each is checked against the code, then goes live in your sessions as a trial · ones agents keep ignoring are dropped · nothing is shared"],
+        ["Afterwards", options.weekly !== false
+          ? "looks for new reviews every 7–14 days when idle, within 3% of your plan · `mex learn --no-weekly` for this run only"
+          : "weekly refresh is off for this run"],
+        ["Stop it", "`mex cancel` at any time"],
+      ];
+    };
+    refreshUsageForQuote();
+    const noticeLines = (): string[] => {
+      const lines: string[] = [];
+      if (forge.anonymous) lines.push(slowLoginNotice(repo.host));
+      if (access.visibility === "private") lines.push("Review and doc excerpts from this private repo will be sent to your selected agent account. Start only if your organization allows it.");
+      const runner = modelAgent(agent === "codex" ? "codex" : "claude-code");
+      const windows = usageWindows(reader).filter(item => item.agent === runner && Date.parse(item.observed_at) <= Date.now()).map(item => ({
+        usedPercent: item.used_percent, status: item.status as PlanWindow["status"], resetsAt: item.resets_at,
+      }));
+      if (planWindow(windows, Date.now()).blocked) lines.push("Your agent's usage window needs to reset before model work can start.");
+      return lines;
+    };
+    let choice: AnalysisChoice;
+    if (options.confirm) {
+      const notices = noticeLines();
+      choice = analysisChoice(await options.confirm([introduction, ...notices], detailRows().map(([label, value]) => `${label}: ${value}`)));
+    } else {
+      const preferredId = selected?.id ?? preferred;
+      const picked = await presentAnalysisOffer({
+        rich: options.rich, write: screenWrite, introduction, notices: noticeLines, rows, comingSoon: COMING_SOON,
+        focus: Math.max(0, rows.findIndex(row => row.id === preferredId)),
+        details: index => { reprice(rows[index]!.id === "codex" ? "codex" : "claude-code"); return detailRows(); },
+        onFocus: index => { reprice(rows[index]!.id === "codex" ? "codex" : "claude-code"); },
+        ...(options.block ? { block: options.block } : {}),
+        ...(options.read ? { read: options.read } : {}),
       });
-      if (picked === "skip" || !picked) {
-        decline(picked === "skip" ? "skip" : "closed", projectId, write);
+      if (picked.choice !== "start") {
+        decline(picked.choice, projectId, write);
         return;
       }
-      selected = picked;
-      saveAgent(picked, projectId);
-      const chosen = picked.id;
-      if (chosen !== agent) {
-        agent = chosen;
-        current = inventoryFor(agent);
-        ({ estimate, ceiling, gaps } = forecast());
-      }
+      const chosen = rows[picked.index]!;
+      const status = agents.find(item => item.id === chosen.id);
+      if (!status || !status.runner.ok) { decline("closed", projectId, write); return; }
+      selected = status as RunnableAgent;
+      reprice(status.id === "codex" ? "codex" : "claude-code");
+      saveAgent(status, projectId);
+      choice = "start";
+    }
+    if (choice !== "start") {
+      decline(choice, projectId, write);
+      return;
     }
     const setup = options.modelSetup ?? "mixed";
     plan = Plan.parse({ checkout: root, head, origin: repo, source: access.source, visibility: access.visibility, agent,
       setup, ...window, preferred: preferredFolders(projectId, root), pulls: [], docs: [], sessions: [], refresh: options.weekly !== false,
       gaps, estimate, ceiling, harvest: current,
       ...(procedures ? { procedures: true } : {}) });
-    refreshUsageForQuote();
-    const minutes = estimateMinutes(estimate);
-    const runner = modelAgent(agent);
-    const nameOfAgent = agentName(agent);
-    const models = selected?.runner.ok ? selected.runner.models : "";
-    const notices: string[] = [];
-    if (forge.anonymous) notices.push(slowLoginNotice(repo.host));
-    if (plan.visibility === "private") notices.push("Review and doc excerpts from this private repo will be sent to your selected agent account. Start only if your organization allows it.");
-    const windows = usageWindows(reader).filter(item => item.agent === runner && Date.parse(item.observed_at) <= Date.now()).map(item => ({
-      usedPercent: item.used_percent, status: item.status as PlanWindow["status"], resetsAt: item.resets_at,
-    }));
-    if (planWindow(windows, Date.now()).blocked) notices.push("Your agent's usage window needs to reset before model work can start.");
-    const duration = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
-    const details = [
-      ["What it reads", `${(pulls ? [`${counted(pulls, "pull request", "pull requests")} (reviews, discussions, descriptions)`, ...otherSources] : otherSources).join(", ")} · last 18 months`],
-      ["What it found", censusLine(census)],
-      ["Agent", `${nameOfAgent} · ${models}`],
-      ["Time", `about ${duration} (estimated) · in the background`],
-      ["Rules", "each is checked against the code, then goes live in your sessions as a trial · ones agents keep ignoring are dropped · nothing is shared"],
-      ["Afterwards", plan.refresh
-        ? "looks for new reviews every 7–14 days when idle, within 3% of your plan · `mex learn --no-weekly` for this run only"
-        : "weekly refresh is off for this run"],
-      ["Stop it", "`mex cancel` at any time"],
-      ...gaps.map(gap => ["Source gap", gap] as const),
-    ] as const;
-    const choice = analysisChoice(await (options.confirm
-      ? options.confirm([introduction, ...notices], details.map(([label, value]) => `${label}: ${value}`))
-      : confirmAnalysis({ rich: options.rich, write: screenWrite, introduction: showChoice ? undefined : introduction,
-        agent: showChoice ? undefined : nameOfAgent, showTitle: !showChoice, notices, details,
-        ...(options.block ? { block: options.block } : {}),
-        ...(options.read ? { read: options.read } : {}) })));
-    if (choice !== "start") {
-      decline(choice, projectId, write);
-      return;
-    }
   } catch (error) {
     write(`Deep analysis later: ${error instanceof SourceError ? error.message : "the quote could not be prepared."} Run \`${LEARN_COMMAND}\` to try again.`);
     return;
@@ -545,6 +569,10 @@ export async function runLearnCommand(options: { raiseCeiling?: boolean; modelSe
     if (!interactive) { console.log("Run `mex learn --raise-ceiling` in a terminal to review and approve a new limit."); return; }
     await raiseCeiling(project.root, project.projectId, console.log);
   } else {
+    if (options.agent !== undefined && comingSoonAgent(options.agent)) {
+      console.log(COMING_SOON);
+      return;
+    }
     if (options.agent !== undefined) {
       if (options.dryRun) throw new Error("Set the agent without --dry-run, or use the existing setting for a preview.");
       const name = setAnalysisAgent(options.agent, project.root);

@@ -184,6 +184,10 @@ async function choose<T>(
 
   if (block) write("\x1b[?25l");
   if (block && !settings.columns) process.stdout.on("resize", draw);
+  // Stay in raw mode for the whole menu. Leaving it between keys drops a split arrow.
+  const ownRaw = !settings.read && input.isTTY === true && typeof input.setRawMode === "function";
+  const wasRaw = ownRaw ? input.isRaw === true : false;
+  if (ownRaw && !wasRaw) input.setRawMode(true);
   try {
     for (;;) {
       draw();
@@ -230,6 +234,7 @@ async function choose<T>(
       }
     }
   } finally {
+    if (ownRaw && !wasRaw) input.setRawMode(false);
     if (block) {
       process.stdout.removeListener("resize", draw);
       try { block.clear(); } finally { write("\x1b[?25h"); }

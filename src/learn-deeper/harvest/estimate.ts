@@ -59,6 +59,13 @@ export function censusLine(census: Census): string {
   return "We found little written guidance in this window.";
 }
 
+/** The offer's short "what it found" phrase. The dry run keeps {@link censusLine}. */
+export function censusPhrase(census: Census): string {
+  const line = censusLine(census);
+  if (line.startsWith("Most of the rule language")) return "rule language in contributor docs";
+  return line.replace(/^We found /u, "").replace(/\.$/u, "");
+}
+
 export function packDocumentSources(docs: readonly Candidate[]): Candidate[][] {
   const byFile = new Map<string, Candidate[]>();
   for (const doc of docs) if (doc.path) {

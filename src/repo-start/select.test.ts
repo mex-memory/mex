@@ -1,6 +1,7 @@
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
+import { readKey } from "./keys.js";
 import { Rich, visible } from "./rich.js";
 import { multiSelect, select, selectSkipped, selectSkippedRest, TerminalBlock, terminalRows } from "./select.js";
 
@@ -29,6 +30,40 @@ const choices = [
 ];
 
 describe("terminal selectors", () => {
+  it("moves down and back up when both arrows arrive together", async () => {
+    const tty = terminal();
+    const answer = select(choices, tty);
+    await tty.press("\x1b[B\x1b[A");
+    await tty.press("\r");
+    expect(await answer).toBe("first");
+  });
+
+  it.each(["\x1b[B\x1b[A", "\x1bOB\x1bOA", "\x1b[1;1B\x1b[1;1A"])("reads Windows and modified arrows in one chunk (%j)", async (sequence) => {
+    const tty = terminal();
+    const answer = select(choices, tty);
+    await tty.press(sequence);
+    await tty.press("\r");
+    expect(await answer).toBe("first");
+  });
+
+  it("reads the next arrow after a cancelled half escape sequence", async () => {
+    const tty = terminal();
+    const abort = new AbortController();
+    const pending = readKey(tty.input, abort.signal);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    tty.input.write("\x1b[");
+    await new Promise<void>(resolve => setImmediate(resolve));
+    abort.abort();
+    expect(await pending).toBe("quit");
+    const answer = select(choices, tty);
+    await tty.press("\x1b[B");
+    await tty.press("\x1b[A");
+    await tty.press("\x1bOB");
+    await tty.press("\x1bOA");
+    await tty.press("\r");
+    expect(await answer).toBe("first");
+  });
+
   it("moves past disabled rows and selects on Enter", async () => {
     const tty = terminal();
     const answer = select(choices.map(option => ({ ...option, note: `Note for ${option.label}` })), tty);

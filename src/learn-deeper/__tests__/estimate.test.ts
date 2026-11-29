@@ -49,7 +49,7 @@ it("harvests the same candidates when the budget binds under the calibrated Code
   const before = await harvestBatch(plan, undefined, { tree });
   const after = await harvestBatch(calibrated, undefined, { tree });
   expect(before.done).toBe(true);
-  expect(before.gaps).toContain("Learning reached its estimated token budget.");
+  expect(before.gaps).toContain("Learning reached its request budget.");
   expect(before.candidates.map(candidate => candidate.id)).toEqual([`doc:${adr}#considered-options`, `doc:${adr}#decision`]);
   expect(after).toEqual(before);
 });

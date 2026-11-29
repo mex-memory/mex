@@ -6,7 +6,7 @@ import { quoteCeiling } from "../plan.js";
 import { Reviewers } from "../reviewers.js";
 import { repository, type SourceWindow } from "../source.js";
 import { addHarvestEvidence, censusFor, DEFAULT_HARVEST_BUDGET, emptyHarvestEvidence, estimateCensus, estimateHarvest, forecastCounts, projectHarvestSpend } from "./estimate.js";
-import { Gaps, rankCandidates, safeRaw } from "./evidence.js";
+import { Gaps, mergeGapLines, rankCandidates, safeRaw } from "./evidence.js";
 import { templateLines } from "./description.js";
 import { Familiarity } from "./familiarity.js";
 import { changeCandidates, changes, discussions, observeAuthors, PREVIEW_WIDTH_CAP, PREVIEW_WIDTH_START, readyThreads, revertDiscussion, reviewedFiles, ReviewRead, search, warmChanges, type ForgeItem } from "./forge.js";
@@ -40,7 +40,7 @@ export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, curso
   }
   const census = censusFor(candidates, tree);
   const { total: estimate, ceiling } = estimateCensus(census, plan.agent);
-  return { ...plan, census, estimate, ceiling, gaps: [...gaps] };
+  return { ...plan, census, estimate, ceiling, gaps: mergeGapLines([...gaps]) };
 }
 
 const priming = new WeakMap<object, Promise<void>>();
@@ -53,6 +53,8 @@ const SEARCHES_PER_BATCH = 6;
 // allowance covers the searches and detail reads of a long window, with room for permission checks and blobs.
 const DEFAULT_REQUEST_BUDGET = 512;
 const FORGE_BUDGET_GAP = "Learning reached its forge request budget.";
+/** The read stopped at its own allowance. This is that stop, not a model token bill. */
+const REQUEST_BUDGET_GAP = "Learning reached its request budget.";
 const SECOND = 1000;
 const localSources = ["revert", "cause", "adr", "doc"] as const;
 const forgeSource = (source: HarvestSource): source is ForgeSource => source === "merged" || source === "closed" || source === "issue";
@@ -266,7 +268,23 @@ async function searchPages(client: NonNullable<ReturnType<typeof clientFor>>, re
   }
 }
 
-async function fill(plan: HarvestPlan, cursor: HarvestCursor, scan: HarvestScan, client: ReturnType<typeof clientFor>, gaps: Gaps): Promise<void> {
+/**
+ * Pull requests already seen on a search page, keyed by the plan.
+ * The scan object is cloned between batches, so a WeakMap on the scan would reset the counter.
+ * Only the live fill passes `notify`; the lookahead copy must not record pages or the bar jumps.
+ */
+const seenPulls = new Map<string, Set<string>>();
+
+function rememberPulls(planId: string, source: ForgeSource, points: readonly { id: string }[]): boolean {
+  if (source !== "merged" && source !== "closed") return false;
+  const seen = seenPulls.get(planId);
+  if (!seen) return false;
+  const before = seen.size;
+  for (const point of points) seen.add(`${source}:${point.id}`);
+  return seen.size !== before;
+}
+
+async function fill(plan: HarvestPlan, cursor: HarvestCursor, scan: HarvestScan, client: ReturnType<typeof clientFor>, gaps: Gaps, notify?: () => void): Promise<void> {
   const pending = active(scan, plan).filter((lane): lane is HarvestLane & { source: ForgeSource } =>
     forgeSource(lane.source) && !lane.ready.length && lane.remaining.length > 0).slice(0, SEARCHES_PER_BATCH);
   if (!client) {
@@ -286,6 +304,8 @@ async function fill(plan: HarvestPlan, cursor: HarvestCursor, scan: HarvestScan,
   for (const [i, lane] of pending.entries()) {
     const page = pages[i]!;
     const { points, next, count } = replies[i]!;
+    // Count the page before a split discards it. Completed bands stay at 0 until a window is kept.
+    if (notify && rememberPulls(plan.id, lane.source, points)) notify();
     // GitHub Search does not sort by close or merge time. Split crowded
     // windows before consuming the first page, preserving newest-first order.
     const halves = next && divide(page);
@@ -355,25 +375,32 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   next.run = run;
   const already = projectHarvestSpend(run.evidence, plan.agent);
   const scan = next[plan.mode] = scanFor(plan, next);
+  if (!seenPulls.has(plan.id)) seenPulls.set(plan.id, new Set());
   const descriptions = { decisions: 0, plain: 0 };
   const gaps = new Gaps();
   if (already === 0) for (const gap of plan.gaps) gaps.messages.add(gap);
   const candidates: Candidate[] = [];
   let spent = already;
   let budgetStopped = false;
-  const report = () => {
-    const read = (scan.completed.merged ?? 0) + (scan.completed.closed ?? 0);
+  let reading: "reviews" | "past fixes" | "docs" | undefined;
+  const report = (nextReading?: typeof reading) => {
+    if (nextReading) reading = nextReading;
+    const noted = seenPulls.get(plan.id)?.size ?? 0;
+    const completed = (scan.completed.merged ?? 0) + (scan.completed.closed ?? 0);
     const total = (scan.totals.merged ?? 0) + (scan.totals.closed ?? 0);
-    if (total > 0) deps.onProgress?.({ done: read, total });
+    const done = Math.min(total, Math.max(noted, completed));
+    if (total > 0) deps.onProgress?.({ done, total, ...(reading ? { reading } : {}) });
   };
   const result = (): HarvestBatch => {
     report();
+    const done = budgetStopped || !scanHasWork(scan, plan) && matchesWindow(scan, plan);
+    if (done) seenPulls.delete(plan.id);
     return { candidates: candidates.sort(rankCandidates), cursor: next,
-      spentEstimate: spent - already, gaps: gaps.list(), descriptions, done: budgetStopped || !scanHasWork(scan, plan) && matchesWindow(scan, plan) };
+      spentEstimate: spent - already, gaps: gaps.list(), descriptions, done };
   };
   const minimumNext = projectHarvestSpend(addHarvestEvidence(run.evidence, { text: "" }), plan.agent);
   if (scanHasWork(scan, plan) && minimumNext > plan.budget) {
-    gaps.messages.add("Learning reached its estimated token budget.");
+    gaps.messages.add(REQUEST_BUDGET_GAP);
     budgetStopped = true;
     return result();
   }
@@ -499,7 +526,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     const evidence = addHarvestEvidence(run.evidence, candidate);
     const estimate = projectHarvestSpend(evidence, plan.agent);
     if (estimate > plan.budget) {
-      gaps.messages.add("Learning reached its estimated token budget.");
+      gaps.messages.add(REQUEST_BUDGET_GAP);
       budgetStopped = true;
       break;
     }
@@ -532,7 +559,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     while (pulled < (deps.changeRows?.width ?? FORGE_PER_BATCH)) {
       if (!scan.partial.some(open) && laneNeedsSearch(scan, plan)) {
         if (groups.length) break;
-        await fill(plan, next, scan, client, gaps);
+        await fill(plan, next, scan, client, gaps, () => report("reviews"));
       }
       if (deps.signal?.aborted) throw new Stopped();
       const group = take(scan, plan);
@@ -553,6 +580,10 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
         if (budgetStopped) { restore(groups.slice(i)); break; }
         started = i;
         scan.partial = groups[i]!;
+        const kind = groups[i]!.some(item => item.source === "revert" || item.source === "cause") ? "past fixes" as const
+          : groups[i]!.some(item => documentSource(item.source)) ? "docs" as const
+          : groups[i]!.some(item => item.source === "merged" || item.source === "closed") ? "reviews" as const : undefined;
+        if (kind) report(kind);
         await consume(groups[i]!);
       }
     } catch (error) {
@@ -563,7 +594,12 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     }
     return result();
   }
-  if (!scan.partial.some(open)) await fill(plan, next, scan, client, gaps);
-  await consume(take(scan, plan));
+  if (!scan.partial.some(open)) await fill(plan, next, scan, client, gaps, () => report("reviews"));
+  const work = take(scan, plan);
+  const kind = work.some(item => item.source === "revert" || item.source === "cause") ? "past fixes" as const
+    : work.some(item => documentSource(item.source)) ? "docs" as const
+    : work.some(item => item.source === "merged" || item.source === "closed") ? "reviews" as const : undefined;
+  if (kind) report(kind);
+  await consume(work);
   return result();
 }

@@ -3,47 +3,169 @@
  * answer, a letter or number picks one. Raw mode where the terminal has it, so no Enter
  * is needed after a letter; a line otherwise. Ctrl+C and a closed input read as "quit",
  * which every caller treats as skipping, never as consent.
+ *
+ * The parser is ours, not Node's keypress decoder. That decoder is one generator for the
+ * stream: removing the listener inside a chunk drops the rest of the chunk, and aborting
+ * on a half sequence (`Esc` `[`) leaves the generator there, so the next arrow is lost.
  */
-import { createInterface, emitKeypressEvents } from "node:readline";
+import { createInterface } from "node:readline";
+import { StringDecoder } from "node:string_decoder";
 
 export type Key = "enter" | "quit" | string;
+
+const ESC = "\u001b";
+/** Lone Esc is Esc only after this, so a slow arrow sequence is not read as a close. */
+const ESC_DELAY_MS = 500;
+const ARROWS: Record<string, Key> = { A: "up", B: "down", C: "right", D: "left" };
+
+interface KeyState {
+  decoder: StringDecoder;
+  buffer: string;
+  queue: Key[];
+  timer?: ReturnType<typeof setTimeout>;
+  waiter?: (key: Key) => void;
+}
+
+const states = new WeakMap<NodeJS.ReadStream, KeyState>();
+
+function clearTimer(state: KeyState): void {
+  if (state.timer) clearTimeout(state.timer);
+  state.timer = undefined;
+}
+
+/** Drop a half-read sequence so the next screen starts clean. */
+function reset(state: KeyState): void {
+  clearTimer(state);
+  state.decoder = new StringDecoder("utf8");
+  state.buffer = "";
+  state.queue.length = 0;
+}
+
+function deliver(state: KeyState, key: Key): void {
+  const waiter = state.waiter;
+  if (!waiter) { state.queue.push(key); return; }
+  state.waiter = undefined;
+  waiter(key);
+}
+
+/** One complete key, or undefined when the buffer is only a prefix of a sequence. */
+function take(buffer: string): { used: number; key?: Key } | undefined {
+  if (!buffer) return undefined;
+  const first = buffer[0]!;
+  if (first === "\u0003" || first === "\u0004") return { used: 1, key: "quit" };
+  if (first === "\r") return { used: buffer[1] === "\n" ? 2 : 1, key: "enter" };
+  if (first === "\n") return { used: 1, key: "enter" };
+  if (first === "\t") return { used: 1, key: "tab" };
+  if (first === " ") return { used: 1, key: "space" };
+  if (first !== ESC) {
+    const code = buffer.codePointAt(0)!;
+    const char = String.fromCodePoint(code);
+    if (char >= " " && char !== "\u007f") return { used: char.length, key: char };
+    return { used: char.length };
+  }
+  if (buffer.length < 2) return undefined;
+  const second = buffer[1]!;
+  if (second === "[") return takeCsi(buffer);
+  if (second === "O") return takeSs3(buffer);
+  // Alt+key and other two-byte sequences are not choices. A second Esc stays, so it can start an arrow.
+  if (second === ESC) return { used: 1, key: "quit" };
+  return { used: 2 };
+}
+
+function takeCsi(buffer: string): { used: number; key?: Key } | undefined {
+  let i = 2;
+  while (i < buffer.length) {
+    const code = buffer.charCodeAt(i);
+    if (code >= 0x30 && code <= 0x3f) { i++; continue; }
+    if (code >= 0x20 && code <= 0x2f) { i++; continue; }
+    if (code >= 0x40 && code <= 0x7e) {
+      const key = ARROWS[buffer[i]!];
+      return { used: i + 1, ...(key ? { key } : {}) };
+    }
+    // A new Esc inside a broken sequence starts over.
+    return { used: 1, key: "quit" };
+  }
+  return undefined;
+}
+
+function takeSs3(buffer: string): { used: number; key?: Key } | undefined {
+  if (buffer.length < 3) return undefined;
+  const key = ARROWS[buffer[2]!];
+  return { used: 3, ...(key ? { key } : {}) };
+}
+
+function pump(state: KeyState): void {
+  for (;;) {
+    const next = take(state.buffer);
+    if (!next) break;
+    state.buffer = state.buffer.slice(next.used);
+    if (next.key) deliver(state, next.key);
+  }
+  // A corrupted prefix must not sit forever and swallow the next arrow.
+  if (state.buffer.length > 64) state.buffer = "";
+  clearTimer(state);
+  if (state.buffer !== ESC) return;
+  state.timer = setTimeout(() => {
+    state.timer = undefined;
+    if (state.buffer !== ESC) return;
+    state.buffer = "";
+    deliver(state, "quit");
+  }, ESC_DELAY_MS);
+}
+
+function attach(input: NodeJS.ReadStream): KeyState {
+  const existing = states.get(input);
+  if (existing) return existing;
+  const state: KeyState = { decoder: new StringDecoder("utf8"), buffer: "", queue: [] };
+  input.on("data", (chunk: Buffer | string) => {
+    state.buffer += state.decoder.write(chunk);
+    pump(state);
+  });
+  input.once("end", () => deliver(state, "quit"));
+  states.set(input, state);
+  return state;
+}
+
+function nextKey(state: KeyState, input: NodeJS.ReadStream, signal?: AbortSignal): Promise<Key> {
+  if (signal?.aborted) { reset(state); return Promise.resolve("quit"); }
+  if (input.readableEnded && !state.queue.length) return Promise.resolve("quit");
+  if (state.queue.length) return Promise.resolve(state.queue.shift()!);
+  return new Promise((resolve, reject) => {
+    let settled = false;
+    const finish = (key: Key) => {
+      if (settled) return;
+      settled = true;
+      state.waiter = undefined;
+      input.removeListener("error", onError);
+      signal?.removeEventListener("abort", onAbort);
+      resolve(key);
+    };
+    const onAbort = () => { reset(state); finish("quit"); };
+    const onError = (error: Error) => {
+      if (settled) return;
+      settled = true;
+      state.waiter = undefined;
+      signal?.removeEventListener("abort", onAbort);
+      reject(error);
+    };
+    state.waiter = finish;
+    input.on("error", onError);
+    signal?.addEventListener("abort", onAbort, { once: true });
+    if (signal?.aborted) onAbort();
+    else input.resume();
+  });
+}
 
 /** `signal` stops waiting (it reads as "quit") and gives the terminal back, so a finished watch never holds the process. */
 export async function readKey(input: NodeJS.ReadStream = process.stdin, signal?: AbortSignal): Promise<Key> {
   if (signal?.aborted) return "quit";
   if (!input.isTTY || typeof input.setRawMode !== "function") return readLine(input, signal);
-  emitKeypressEvents(input);
-  const wasRaw = input.isRaw;
-  try {
-    input.setRawMode(true);
-    return await new Promise<Key>((resolve, reject) => {
-      const cleanup = () => {
-        input.removeListener("keypress", onKey);
-        input.removeListener("end", onEnd);
-        input.removeListener("error", onError);
-        signal?.removeEventListener("abort", onAbort);
-      };
-      const done = (key: Key) => { cleanup(); resolve(key); };
-      const onAbort = () => done("quit");
-      const onEnd = () => done("quit");
-      const onError = (error: Error) => { cleanup(); reject(error); };
-      const onKey = (text: string | undefined, key: { name?: string; ctrl?: boolean } | undefined) => {
-        if (key?.ctrl && (key.name === "c" || key.name === "d")) return done("quit");
-        if (key?.name === "return" || key?.name === "enter") return done("enter");
-        if (key?.name === "escape") return done("quit");
-        if (key?.name === "up" || key?.name === "down" || key?.name === "tab") return done(key.name);
-        if (key?.name === "space" || text === " ") return done("space");
-        if (text && text.length === 1 && text >= " ") return done(text);
-      };
-      input.on("keypress", onKey);
-      input.once("end", onEnd);
-      input.once("error", onError);
-      signal?.addEventListener("abort", onAbort, { once: true });
-      if (input.readableEnded || signal?.aborted) done("quit");
-      else input.resume();
-    });
-  } finally {
-    input.setRawMode(wasRaw ?? false);
+  const state = attach(input);
+  const wasRaw = input.isRaw === true;
+  if (!wasRaw) input.setRawMode(true);
+  try { return await nextKey(state, input, signal); }
+  finally {
+    if (!wasRaw) input.setRawMode(false);
     input.pause();
   }
 }

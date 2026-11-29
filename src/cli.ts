@@ -1125,7 +1125,7 @@ program
 program
   .command("learn")
   .description("Learn rules from past reviews, fixes and contributor docs after you start it")
-  .option("--agent <id>", "Choose claude-code, codex, copilot, gemini, cursor, antigravity, opencode, kiro or devin")
+  .option("--agent <id>", "Choose claude-code or codex")
   .option("--model-setup <setup>", "Choose mixed or best-only")
   .option("--raise-ceiling", "Review a higher token ceiling for a waiting learning job")
   .option("--dry-run", "Read the source inventory and show the estimate without starting a job")

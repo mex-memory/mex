@@ -10,7 +10,9 @@ import * as launcher from "../../hooks/shim/launcher.js";
 import * as background from "../../record/background.js";
 import { openRecord, openRecordReadOnly } from "../../record/index.js";
 import * as forge from "../forge.js";
-import { offerLearning } from "../offer.js";
+import { analysisRows, comingSoonAgent, COMING_SOON, offerIntroduction, offerLearning, partialReadLine } from "../offer.js";
+import { Gaps, mergeGapLines } from "../harvest/evidence.js";
+import type { AgentStatus } from "../../model-runner/agents.js";
 import { Rich } from "../../repo-start/rich.js";
 import { TerminalBlock } from "../../repo-start/select.js";
 import * as record from "../../record/index.js";
@@ -96,14 +98,19 @@ it("prints the normal estimate and measured source counts through the non-intera
   const offer = vi.fn();
   await offerLearning({ root, projectId, write: offer, interactive: true, explicit: true, confirm });
   expect(offer.mock.calls.flat()).toEqual([
-    "Deep analysis: reading review history · [s] skip",
+    "Deep analysis: reading review history",
     "Deep analysis not started · `mex learn` starts it any time",
   ]);
   expect(confirm).toHaveBeenCalledTimes(1);
   const [quote, details] = confirm.mock.calls[0]!;
-  expect(quote[0]).toContain("5 pull requests with their reviews and discussions");
+  expect(quote[0]).not.toContain("can read");
+  expect(quote[0]).toContain("MEX read repo's 5 pull requests, with their reviews and discussions, plus 1 contributor doc and 10 closed issues.");
+  expect(quote[0]).toContain("Deep analysis turns them into the rules your team keeps repeating.");
+  expect(quote[0]).not.toContain("newest");
   expect(details.join("\n")).not.toMatch(/Usage:|tokens of your plan|token ceiling|% of your recorded/u);
-  expect(details).toContain("What it found: Most of the rule language we counted was in contributor docs.");
+  expect(details).toContain("What it found: rule language in contributor docs");
+  expect(details).toContain("Agent: Codex · uses your ChatGPT plan");
+  expect(details.join("\n")).not.toMatch(/Source gap|Opus|Haiku|gpt-/u);
   expect(details).toContain("What it reads: 5 pull requests (reviews, discussions, descriptions), 1 contributor doc, 10 closed issues · last 18 months");
   expect(details.some(line => line.startsWith("Time:"))).toBe(true);
   expect(details.some(line => line.startsWith("Afterwards:"))).toBe(true);
@@ -118,7 +125,7 @@ it("prints the normal estimate and measured source counts through the non-intera
   } finally { process.chdir(original); }
   const preview = log.mock.calls.flat();
   expect(preview).toEqual([
-    "Deep analysis: reading review history · [s] skip",
+    "Deep analysis: reading review history",
     "Deep analysis dry run. Read review history and local Git history. Spent no tokens.",
     "Most of the rule language we counted was in contributor docs.",
     expect.stringMatching(/^Estimate [\d,]+ tokens · ceiling [\d,]+ tokens\.$/u),
@@ -143,12 +150,12 @@ it("reports the same source gap in the offer and preview, even without a local r
   const offer = vi.fn();
   await offerLearning({ root, projectId, write: offer, interactive: true, explicit: true, confirm });
   expect(offer.mock.calls.flat()).toEqual([
-    "Deep analysis: reading review history · [s] skip",
+    "Deep analysis: reading review history",
     "Deep analysis not started · `mex learn` starts it any time",
   ]);
   expect(confirm).toHaveBeenCalledTimes(1);
   const gap = "Source gap: Review history requires an authenticated GitHub source.";
-  expect(confirm.mock.calls[0]?.[1]).toContain(gap);
+  expect(confirm.mock.calls[0]?.[1].join("\n")).not.toContain("Source gap");
 
   vi.mocked(agents.detectAgents).mockReturnValue([]);
   vi.stubEnv("MEX_HOOK_BINARY", join(base, "absent"));
@@ -156,7 +163,7 @@ it("reports the same source gap in the offer and preview, even without a local r
   await offerLearning({ root, projectId, write, interactive: false, dryRun: true, explicit: true, confirm });
   expect(confirm).toHaveBeenCalledTimes(1);
   expect(write.mock.calls.flat()).toEqual([
-    "Deep analysis: reading review history · [s] skip",
+    "Deep analysis: reading review history",
     "Deep analysis dry run. Read local Git history. Spent no tokens.",
     "The estimate assumes Codex because no supported model runner is installed.",
     expect.stringMatching(/^(We found|Most of)/u),
@@ -167,7 +174,7 @@ it("reports the same source gap in the offer and preview, even without a local r
   assertNoLearningSaved();
 });
 
-const READING = "Deep analysis: reading review history · [s] skip";
+const READING = "Deep analysis: reading review history";
 const SKIPPED = "Deep analysis skipped · nothing spent · `mex learn` starts it any time";
 const SKIPPED_LATER = "Deep analysis: skipped · `mex learn` starts it any time";
 const SKIPPED_FOR_NOW = "Deep analysis skipped for now · `mex learn` starts it any time";
@@ -211,7 +218,8 @@ it("s and S skip from the offer, in rich and plain, and no other key starts it",
       screenWrite: line => screen.push(line), ...(block ? { block } : {}), read: async () => key,
     });
     expect(write.mock.calls.flat()).toEqual([SKIPPED]);
-    expect(stripVTControlCharacters(screen.join("\n"))).toContain("[Enter] start (recommended)   [s] skip   [d] details");
+    expect(stripVTControlCharacters(screen.join("\n"))).toContain("[Enter] start (recommended)   [d] details   [s] skip");
+    expect(stripVTControlCharacters(screen.join("\n"))).not.toContain("Which agent should run it?");
     expect(stripVTControlCharacters(screen.join("\n"))).toContain("recommended");
     expect(stripVTControlCharacters(screen.join("\n"))).not.toMatch(/tokens of your plan|token ceiling|% of your/u);
   }
@@ -347,28 +355,64 @@ it("prints that review history is being read before a request completes", async 
   await offerLearning({ root, projectId, write: line => lines.push(line), interactive: true, explicit: true, confirm: async () => false });
   expect(lines.filter(line => line.includes("reading review history"))).toEqual([READING]);
   expect(lines.join("\n")).not.toMatch(/\d+ of [\d,]+ pull requests/u);
+  expect(lines.join("\n")).not.toContain("[s]");
 });
 
-it("redraws the rich reading line with how many pull requests are done", async () => {
+it("draws the review read as a deep analysis block and moves the counter as pages are read", async () => {
   git("remote", "add", "origin", "https://github.com/example/memory.git");
   const drawn: string[] = [];
   const block = new TerminalBlock(line => drawn.push(line));
-  let seen = false;
+  let pulls = 0;
+  let movedDuringSearch = false;
+  const seenCount = () => {
+    const text = stripVTControlCharacters(drawn.join("\n"));
+    return [...text.matchAll(/(\d[\d,]*) of [\d,]+ pull requests/gu)]
+      .reduce((max, match) => Math.max(max, Number(match[1]!.replaceAll(",", ""))), 0);
+  };
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    if (!seen) {
-      seen = true;
-      const text = stripVTControlCharacters(drawn.join("\n"));
-      expect(text).toContain("reading review history");
-      expect(text).toContain("[s]");
-      expect(text).not.toMatch(/\d+ of [\d,]+ pull requests/u);
-    }
-    return githubResponse(url, init);
+    if (url === "https://api.github.com/repos/example/memory") return Response.json({ full_name: "example/memory", private: false });
+    if (url !== "https://api.github.com/graphql") throw new Error(`Unexpected forge request ${url}`);
+    const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, string | null> };
+    const preview = query.includes("on PullRequest");
+    if (preview) pulls++;
+    const counted = new Set<string>();
+    return Response.json({ data: Object.fromEntries(Object.entries(variables).flatMap(([key, term]) => {
+      if (!term) return [];
+      const lane = term.includes("is:issue") ? "issue" : term.includes("is:merged") ? "merged" : "closed";
+      const range = /(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\.\.(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)/u.exec(term);
+      // A couple of splits is enough to prove the counter moves before a window is kept.
+      const wide = !!range && Date.parse(range[2]!) - Date.parse(range[1]!) > 30 * 86_400_000;
+      if (preview && wide && seenCount() > 0) movedDuringSearch = true;
+      const at = range?.[1] ?? "2026-01-01T00:00:00Z";
+      const number = 100 + pulls * 10 + (lane === "closed" ? 1 : 0);
+      const node = lane === "merged"
+        ? { number, mergedAt: at, authorAssociation: "NONE", author: { __typename: "User" }, reviewThreads: { totalCount: 0 }, comments: { totalCount: 0 }, reviews: { totalCount: 0 } }
+        : { number, closedAt: at, comments: { totalCount: 0 }, reviews: { totalCount: 0 } };
+      const issueCount = !preview && counted.has(lane) ? 0 : lane === "merged" ? 3 : lane === "closed" ? 2 : 0;
+      counted.add(lane);
+      return [[`s${key.slice(1)}`, {
+        issueCount, pageInfo: { hasNextPage: preview && wide, endCursor: preview && wide ? `p${pulls}` : null },
+        ...(preview && lane !== "issue" ? { nodes: [node] } : {}),
+      }]];
+    })) });
   }));
+  let opened = false;
   await offerLearning({
     root, projectId, write: () => {}, interactive: true, explicit: true, rich: new Rich(), block,
-    confirm: async () => false,
+    confirm: async () => { opened = true; return false; },
   });
-  expect(stripVTControlCharacters(drawn.join("\n"))).toMatch(/reading review history · \d+ of [\d,]+ pull requests/u);
+  const text = stripVTControlCharacters(drawn.join("\n")).replace(/\s+/g, " ");
+  expect(opened).toBe(true);
+  expect(text).toContain("DEEP ANALYSIS");
+  expect(text).toContain("nothing is sent to an agent yet");
+  expect(text).toContain("▱");
+  expect(text).toContain("▰");
+  expect(text).not.toContain("[s]");
+  expect(movedDuringSearch).toBe(true);
+  const counts = [...text.matchAll(/(\d[\d,]*) of [\d,]+ pull requests/gu)].map(match => Number(match[1]!.replaceAll(",", "")));
+  expect(counts).toContain(0);
+  expect(Math.max(...counts)).toBeGreaterThan(0);
+  expect(counts.slice(1).every((count, i) => count >= counts[i]!)).toBe(true);
 });
 
 it("says a login would be faster before the slow read, and again on the confirm screen", async () => {
@@ -387,21 +431,24 @@ it("says a login would be faster before the slow read, and again on the confirm 
   expect(confirm.mock.calls[0]?.[0]?.join("\n")).toContain(notice);
 });
 
-it("s during preparation saves the skip, aborts the read and queues nothing", async () => {
+it("s during preparation does not skip, and the read still reaches the offer", async () => {
   git("remote", "add", "origin", "https://github.com/example/memory.git");
-  let aborted = false;
-  vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => new Promise((_resolve, reject) => {
-    const stop = () => { aborted = true; reject(new DOMException("The operation was aborted.", "AbortError")); };
-    if (init?.signal?.aborted) { stop(); return; }
-    init?.signal?.addEventListener("abort", stop, { once: true });
-  })));
-  const confirm = vi.fn(async () => true);
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => githubResponse(url, init)));
+  let reads = 0;
+  const confirm = vi.fn(async () => false);
   const write = vi.fn();
-  await offerLearning({ root, projectId, write, interactive: true, explicit: true, confirm, prepareRead: async () => "s" });
-  expect(aborted).toBe(true);
-  expect(write.mock.calls.flat()).toEqual([READING, SKIPPED]);
-  expect(skipValue()).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
-  expect(confirm).not.toHaveBeenCalled();
+  await offerLearning({
+    root, projectId, write, interactive: true, explicit: true, confirm,
+    prepareRead: () => {
+      reads++;
+      return reads === 1 ? Promise.resolve("s") : new Promise(() => {});
+    },
+  });
+  expect(reads).toBeGreaterThan(1);
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(skipValue()).toBeUndefined();
+  expect(write.mock.calls.flat()[0]).toBe(READING);
+  expect(write.mock.calls.flat().join("\n")).not.toContain("[s]");
   const reader = openRecordReadOnly()!;
   try { expect(reader.get("SELECT count(*) AS n FROM jobs")).toEqual({ n: 0 }); }
   finally { reader.close(); }
@@ -445,4 +492,146 @@ it("Enter during preparation does not start deep analysis", async () => {
   try { expect(reader.get("SELECT count(*) AS n FROM jobs")).toEqual({ n: 0 }); }
   finally { reader.close(); }
   expect(background.ensureBackground).not.toHaveBeenCalled();
+});
+
+it("says how many pull requests were read, and merges repeated gaps", () => {
+  expect(offerIntroduction("novu", 4790, 1200, ["5 reverted fixes", "84 contributor docs"])).toBe(
+    "MEX read the newest 1,200 of novu's 4,790 pull requests, with their reviews and discussions, plus 5 reverted fixes and 84 contributor docs. Deep analysis turns them into the rules your team keeps repeating. It runs in the background with your agent, so you can keep working.",
+  );
+  expect(offerIntroduction("repos", 4, 4, [])).toBe(
+    "MEX read repos' 4 pull requests, with their reviews and discussions. Deep analysis turns them into the rules your team keeps repeating. It runs in the background with your agent, so you can keep working.",
+  );
+  expect(offerIntroduction("repo", 5, 0, ["1 contributor doc"])).not.toContain("newest");
+  expect(partialReadLine(1200, 4790)).toBe("Read the newest 1,200 of 4,790 pull requests; the rest is read in later weekly runs.");
+  expect(partialReadLine(5, 5)).toBeUndefined();
+  const one = new Gaps();
+  one.withheld(false);
+  one.withheld(true);
+  expect(one.list()).toEqual([
+    "Privacy checks withheld 1 source text.",
+    "Privacy checks withheld 1 code region or hunk.",
+  ]);
+  const more = new Gaps();
+  more.withheld(false);
+  more.withheld(false);
+  expect(mergeGapLines([...one.list(), ...more.list(), "Learning reached its request budget."])).toEqual([
+    "Learning reached its request budget.",
+    "Privacy checks withheld 3 source texts and 1 code region.",
+  ]);
+  expect(mergeGapLines(["Privacy checks withheld 1 code region or hunk."])).toEqual([
+    "Privacy checks withheld 1 code region or hunk.",
+  ]);
+  expect(mergeGapLines([
+    "Privacy checks withheld 1 code region or hunk.",
+    "Privacy checks withheld 2 code regions or hunks.",
+  ])).toEqual(["Privacy checks withheld 3 code regions or hunks."]);
+});
+
+function listedAgent(id: AgentStatus["id"], name: string, sessions: number, ok = true, reason = "not signed in"): AgentStatus {
+  return {
+    id, name, installed: true, cli: "tool", hooks: "supported", sessions7d: sessions,
+    runner: ok
+      ? { ok: true, best: null, cheap: null, usage: "reported", models: "Opus writes the rules, Haiku checks them" }
+      : { ok: false, reason },
+  };
+}
+
+it("offers only Claude Code and Codex, then confirms before anything starts", async () => {
+  addRemote();
+  vi.mocked(agents.detectAgents).mockReturnValue([
+    listedAgent("claude-code", "Claude Code", 4),
+    listedAgent("codex", "Codex", 1),
+    listedAgent("cursor", "Cursor", 9, false, "can't be limited to reading yet: its hooks can still run commands"),
+    listedAgent("gemini", "Gemini CLI", 3),
+  ]);
+  const screen: string[] = [];
+  const keys = ["d", "down", "d", "enter", "s", "d", "x", "b", "enter", "quit", "enter", "enter"];
+  const write = vi.fn();
+  await offerLearning({
+    root, projectId, write, interactive: true, explicit: true,
+    screenWrite: line => screen.push(line), read: async () => keys.shift() ?? "quit",
+  });
+  const text = screen.join("\n");
+  const flat = text.replace(/\s+/g, " ");
+  expect(text).toContain("[Enter] start (recommended)   [d] details   [s] skip");
+  expect(text).toContain("you use it most");
+  expect(text).toContain("uses your Claude plan");
+  expect(text).toContain("uses your ChatGPT plan");
+  expect(text).toContain("What it reads:");
+  expect(text).toContain("What it found:");
+  expect(text).not.toContain("Source gap");
+  expect(text).not.toContain("Opus");
+  expect(text).not.toContain("gpt-");
+  expect(text).not.toContain("MEX also supports");
+  expect(flat).toContain(COMING_SOON);
+  expect(text).not.toContain("Cursor  (");
+  const question = text.lastIndexOf("Start deep analysis with Codex?");
+  expect(question).toBeGreaterThan(0);
+  const confirm = text.slice(question);
+  expect(confirm.replace(/\s+/g, " ")).toContain("It uses your ChatGPT plan and runs in the background.");
+  expect(confirm).toContain("[Enter] start   [b] go back");
+  expect(confirm).not.toContain("[s]");
+  expect(confirm).not.toContain("[d]");
+  expect(keys).toEqual([]);
+  expect(write.mock.calls.flat().join("\n")).toMatch(/Deep analysis: (started with Codex|queued)/u);
+  const reader = openRecordReadOnly()!;
+  try { expect(reader.setting(projectId, "learning.agent")).toBe("codex"); }
+  finally { reader.close(); }
+});
+
+it("goes back from the confirm without starting, and Esc on the list saves nothing", async () => {
+  addRemote();
+  const screen: string[] = [];
+  const keys = ["enter", "b", "enter", "quit", "quit"];
+  const write = vi.fn();
+  await offerLearning({
+    root, projectId, write, interactive: true, explicit: true,
+    screenWrite: line => screen.push(line), read: async () => keys.shift() ?? "quit",
+  });
+  const text = screen.join("\n");
+  expect(text).toContain("Start deep analysis with Codex?");
+  expect(text.lastIndexOf("[Enter] start (recommended)")).toBeGreaterThan(text.indexOf("Start deep analysis with Codex?"));
+  expect(keys).toEqual([]);
+  expect(write.mock.calls.flat()).toEqual([NOT_STARTED]);
+  expect(skipValue()).toBeUndefined();
+  const reader = openRecordReadOnly()!;
+  try { expect(reader.get("SELECT count(*) AS n FROM jobs")).toEqual({ n: 0 }); }
+  finally { reader.close(); }
+  expect(background.ensureBackground).not.toHaveBeenCalled();
+});
+
+it("says deep analysis is coming soon for an agent this beta does not run", async () => {
+  expect(comingSoonAgent("cursor")).toBe(true);
+  expect(comingSoonAgent("gemini")).toBe(true);
+  expect(comingSoonAgent("copilot")).toBe(true);
+  expect(comingSoonAgent("codex")).toBe(false);
+  expect(analysisRows([
+    listedAgent("claude-code", "Claude Code", 1),
+    listedAgent("codex", "Codex", 0, false, "sign in to Codex"),
+    listedAgent("cursor", "Cursor", 4, false, "can't be limited to reading yet"),
+    listedAgent("gemini", "Gemini CLI", 2),
+  ]).map(row => row.disabled ? `${row.name} ${row.note}` : `${row.name} ${row.note}`)).toEqual([
+    "Claude Code uses your Claude plan · you use it most",
+    "Codex sign in to Codex",
+  ]);
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  const error = vi.spyOn(console, "error").mockImplementation(() => {});
+  const { program } = await import("../../cli.js");
+  const original = process.cwd();
+  const code = process.exitCode;
+  try {
+    process.chdir(root);
+    await program.parseAsync(["learn", "--agent", "cursor"], { from: "user" });
+    expect(log.mock.calls.flat()).toEqual([COMING_SOON]);
+    expect(error).not.toHaveBeenCalled();
+    const reader = openRecordReadOnly()!;
+    try { expect(reader.setting(projectId, "learning.agent")).toBeUndefined(); }
+    finally { reader.close(); }
+    log.mockClear();
+    await program.parseAsync(["learn", "--agent", "gemini"], { from: "user" });
+    expect(log.mock.calls.flat()).toEqual([COMING_SOON]);
+  } finally {
+    process.chdir(original);
+    process.exitCode = code;
+  }
 });

@@ -6,8 +6,7 @@ exports[`explains the learning review list, refresh, preview and project trials 
 Learn rules from past reviews, fixes and contributor docs after you start it
 
 Options:
-  --agent <id>           Choose claude-code, codex, copilot, gemini, cursor,
-                         antigravity, opencode, kiro or devin
+  --agent <id>           Choose claude-code or codex
   --model-setup <setup>  Choose mixed or best-only
   --raise-ceiling        Review a higher token ceiling for a waiting learning
                          job

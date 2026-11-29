@@ -23,7 +23,7 @@ import { readActivity, readOutcome } from "../learn-deeper/activity.js";
 import { readBoundedTextFile } from "../knowledge/files.js";
 import type { RuleScan } from "../knowledge/rule-files.js";
 import type { NativeAgent } from "../knowledge/agents-in-use.js";
-import { detectAgents } from "../model-runner/agents.js";
+import { detectAgents, type AgentStatus } from "../model-runner/agents.js";
 import type { PluginAgent } from "../install/index.js";
 import type { Agent } from "../install/settings.js";
 import type { FinishJob } from "./finish.js";
@@ -102,16 +102,17 @@ interface HookSummary {
   /** The hooks are the Node fallback, which only fails open: nothing reaches an agent. */
   off?: boolean;
 }
+/** Hook status for the Agents row. Deep-analysis limits are not hook problems, so a runner that cannot read is left off. */
+export function agentHookLines(statuses: readonly Pick<AgentStatus, "id" | "name" | "installed" | "hooks" | "runner">[], hooked: readonly string[]): string[] {
+  return statuses.filter(status => status.installed && status.runner.ok && !hooked.includes(status.id))
+    .map(status => `${status.name} · deep analysis only${status.hooks === "none" ? " · MEX hooks don't support it yet" : " · run mex install to add hooks"}`);
+}
+
 async function installHooks(env: NodeJS.ProcessEnv): Promise<HookSummary> {
   try {
     const { installAgents, AGENT_NAMES } = await import("../install/index.js");
     const result = await installAgents();
-    const details = detectAgents({ env, includeSessions: false })
-      .filter(status => status.installed && (!status.runner.ok || !result.agents.some(agent => agent === status.id)))
-      .map(status => {
-        if (!status.runner.ok) return `${status.name} · ${status.runner.reason}`;
-        return `${status.name} · deep analysis only${status.hooks === "none" ? " · MEX hooks don't support it yet" : " · run mex install to add hooks"}`;
-      });
+    const details = agentHookLines(detectAgents({ env, includeSessions: false }), result.agents);
     if (!result.agents.length) return { note: "Agents: no hooks installed. Run `mex install` after opening a supported agent.", notices: [], details };
     const where = result.agents.map(agent => AGENT_NAMES[agent]);
     const off = result.runner === "node";

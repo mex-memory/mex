@@ -3,9 +3,9 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { confirmAnalysis, renderAnalysisActivity } from "../analysis-screen.js";
+import { presentAnalysisOffer, renderAnalysisActivity, renderReviewProgress, type AnalysisAgentRow } from "../analysis-screen.js";
 import { questionsStep, terminalAsker } from "../deeper-steps.js";
-import { pickAnalysisAgent } from "../../learn-deeper/offer.js";
+import { agentHookLines } from "../command.js";
 import type { AgentStatus } from "../../model-runner/agents.js";
 import { recordLocation } from "../../record/location.js";
 import type { CodeFactsFile } from "../history/job.js";
@@ -13,48 +13,79 @@ import { readAnswers } from "../questions/answers.js";
 import { Rich } from "../rich.js";
 import { TerminalBlock } from "../select.js";
 
+const ROWS: AnalysisAgentRow[] = [
+  { id: "claude-code", name: "Claude Code", note: "uses your Claude plan · you use it most", cost: "uses your Claude plan" },
+  { id: "codex", name: "Codex", note: "uses your ChatGPT plan", cost: "uses your ChatGPT plan" },
+];
+const LATER = "Deep analysis with Cursor, Antigravity, Gemini CLI, Copilot CLI, OpenCode, Kiro and Devin is coming soon. It isn't in this beta yet.";
+
 describe("deep analysis screens", () => {
-  it("opens and hides the rich quote in place, and Escape closes without a decision", async () => {
+  it("opens details on the list and Escape closes without a decision", async () => {
     const lines: string[] = [];
-    const block = new TerminalBlock(text => lines.push(text), () => 80);
-    const keys = ["d", "h", "quit"];
-    const approved = await confirmAnalysis({
+    const block = new TerminalBlock(text => lines.push(text), () => 100);
+    const keys = ["d", "d", "quit"];
+    const approved = await presentAnalysisOffer({
       rich: new Rich(), block, write: line => lines.push(line), read: async () => keys.shift()!,
-      introduction: "MEX can read the repo's history.", details: [["Time", "about 4 min (estimated) · in the background"]],
+      introduction: "MEX read the repo's history.", rows: ROWS, comingSoon: LATER,
+      details: () => [["Time", "about 4 min (estimated) · in the background"], ["What it found", "team decisions in pull request discussions"]],
     });
-    expect(approved).toBe("closed");
-    expect(stripVTControlCharacters(lines.join("\n"))).toMatch(/\[Enter\] start \(recommended\) {3}\[s\] skip {3}\[d\] details[\s\S]+Time\s+about 4 min \(estimated\)[\s\S]+\[Enter\] start \(recommended\) {3}\[s\] skip {3}\[h\] hide details/u);
+    expect(approved).toEqual({ choice: "closed" });
+    const text = stripVTControlCharacters(lines.join("\n"));
+    const flat = text.replace(/\s+/g, " ");
+    expect(text).toContain("[Enter] start (recommended)   [d] details   [s] skip");
+    expect(text).not.toContain("[h] hide");
+    expect(text).not.toContain("Source gap");
+    expect(text).toContain("Time");
+    expect(text).toContain("about 4 min (estimated)");
+    expect(text).toContain("team decisions in pull request discussions");
+    expect(flat).toContain(LATER);
     expect(lines.join("")).toContain(new Rich().dim("(recommended)"));
-    expect(stripVTControlCharacters(lines.join("\n"))).toContain("recommended");
     expect(lines.join("")).toContain("\x1b[0J");
   });
 
-  it("gives the same detail and consent to a plain terminal", async () => {
+  it("gives the same list and confirm to a plain terminal", async () => {
     const lines: string[] = [];
-    const keys = ["d", "enter"];
-    expect(await confirmAnalysis({
+    const keys = ["down", "d", "enter", "enter"];
+    expect(await presentAnalysisOffer({
       write: line => lines.push(line), read: async () => keys.shift()!,
-      details: [["Stop it", "`mex cancel` at any time"]],
-    })).toBe("start");
-    expect(lines).toContain("[Enter] start (recommended)   [s] skip   [d] details");
+      introduction: "MEX read the repo's history.", rows: ROWS, comingSoon: LATER,
+      details: () => [["Stop it", "`mex cancel` at any time"]],
+    })).toEqual({ choice: "start", index: 1 });
+    expect(lines).toContain("[Enter] start (recommended)   [d] details   [s] skip");
     expect(lines).toContain("Stop it: `mex cancel` at any time");
-    expect(lines).toContain("[Enter] start (recommended)   [s] skip   [h] hide details");
-    expect(lines.join("\n")).toContain("recommended");
+    expect(lines.join("\n").replace(/\s+/g, " ")).toContain("Start deep analysis with Codex? It uses your ChatGPT plan and runs in the background.");
+    expect(lines).toContain("[Enter] start   [b] go back");
     expect(lines.join("")).not.toContain("\x1b");
+    expect(keys).toEqual([]);
   });
 
-  it("skips on s or S, and no other key starts the job", async () => {
-    const offer = (read: () => Promise<string>) => confirmAnalysis({
-      write: () => undefined, read, details: [["Time", "about 4 min (estimated) · in the background"]],
+  it("starts only from the confirm, and skip or close on the list saves no choice", async () => {
+    const offer = (read: () => Promise<string>) => presentAnalysisOffer({
+      write: () => undefined, read, introduction: "MEX read the repo's history.", rows: ROWS, comingSoon: LATER,
+      details: () => [["Time", "about 4 min (estimated)"]],
     });
-    expect(await offer(async () => "s")).toBe("skip");
-    expect(await offer(async () => "S")).toBe("skip");
-    const keys = ["x", "space", "enter"];
-    expect(await offer(async () => keys.shift()!)).toBe("start");
-    expect(keys).toEqual([]);
-    const ignored = ["x", " ", "quit"];
-    expect(await offer(async () => ignored.shift()!)).toBe("closed");
-    expect(ignored).toEqual([]);
+    expect(await offer(async () => "s")).toEqual({ choice: "skip" });
+    expect(await offer(async () => "S")).toEqual({ choice: "skip" });
+    expect(await offer(async () => "quit")).toEqual({ choice: "closed" });
+    const started = ["enter", "x", "s", "d", "enter"];
+    expect(await offer(async () => started.shift()!)).toEqual({ choice: "start", index: 0 });
+    expect(started).toEqual([]);
+    const back = ["down", "enter", "b", "up", "enter", "quit", "quit"];
+    expect(await offer(async () => back.shift()!)).toEqual({ choice: "closed" });
+    expect(back).toEqual([]);
+  });
+
+  it("draws the review read with a bar and keeps plain mode to one line", () => {
+    const rich = renderReviewProgress({ done: 1200, total: 4790, reading: "reviews" }, { rich: new Rich(), now: 0 });
+    const text = rich.map(stripVTControlCharacters).join("\n").replace(/\s+/g, " ");
+    expect(text).toContain("DEEP ANALYSIS");
+    expect(text).toContain("nothing is sent to an agent yet");
+    expect(text).toContain("1,200 of 4,790 pull requests");
+    expect(text).toContain("reviews");
+    expect(text).toContain("▰");
+    expect(text).toContain("▱");
+    expect(text).not.toContain("[s]");
+    expect(renderReviewProgress(undefined, {})).toEqual(["Deep analysis: reading review history"]);
   });
 
   it("draws live stages, the active call and three recent results", () => {
@@ -81,28 +112,15 @@ describe("deep analysis screens", () => {
     ]);
   });
 
-  it("ranks runnable agents, shows disabled reasons and names the missing agents", async () => {
-    const runner = { ok: true, best: null, cheap: null, usage: "reported", models: "Writer and checker" } as const;
+  it("keeps deep-analysis limits off the Agents row and leaves hook status", () => {
+    const runner = { ok: true as const, best: null, cheap: null, usage: "reported" as const, models: "unused" };
     const agents: AgentStatus[] = [
-      { id: "claude-code", name: "Claude Code", installed: true, cli: "claude", hooks: "supported", runner, sessions7d: 2 },
-      { id: "codex", name: "Codex", installed: true, cli: "codex", hooks: "supported", runner, sessions7d: 5 },
-      { id: "gemini", name: "Gemini CLI", installed: true, cli: "gemini", hooks: "none", runner: { ok: false, reason: "unavailable in this build" }, sessions7d: 0 },
-      { id: "kiro", name: "Kiro", installed: false, cli: null, hooks: "none", runner: { ok: false, reason: "CLI absent" }, sessions7d: 0 },
+      { id: "cursor", name: "Cursor", installed: true, cli: "agent", hooks: "none", sessions7d: 0, runner: { ok: false, reason: "can't be limited to reading yet: its hooks can still run commands" } },
+      { id: "antigravity", name: "Antigravity", installed: true, cli: "agy", hooks: "none", sessions7d: 0, runner: { ok: false, reason: "its print mode loses output when run in the background (an open Antigravity bug)" } },
+      { id: "codex", name: "Codex", installed: true, cli: "codex", hooks: "supported", sessions7d: 1, runner },
+      { id: "claude-code", name: "Claude Code", installed: true, cli: "claude", hooks: "supported", sessions7d: 1, runner },
     ];
-    const lines: string[] = [];
-    expect(await pickAnalysisAgent(agents, { write: line => lines.push(line), read: async () => "enter" })).toBe(agents[1]);
-    expect(lines.join("\n")).toMatch(/1\. Codex.*you use it most[\s\S]+2\. Claude Code[\s\S]+Gemini CLI.*unavailable in this build[\s\S]+supports 1 more agent: Kiro[\s\S]+\[s\] skip/u);
-  });
-
-  it("skips the agent list from the visible skip key", async () => {
-    const runner = { ok: true, best: null, cheap: null, usage: "reported", models: "Writer and checker" } as const;
-    const agents: AgentStatus[] = [
-      { id: "codex", name: "Codex", installed: true, cli: "codex", hooks: "supported", runner, sessions7d: 1 },
-    ];
-    const lines: string[] = [];
-    expect(await pickAnalysisAgent(agents, { write: line => lines.push(line), read: async () => "S" })).toBe("skip");
-    expect(lines.join("\n")).toContain("[s] skip");
-    expect(lines.join("\n")).not.toContain("Which agent should run it? Codex");
+    expect(agentHookLines(agents, ["claude-code"])).toEqual(["Codex · deep analysis only · run mex install to add hooks"]);
   });
 });
 

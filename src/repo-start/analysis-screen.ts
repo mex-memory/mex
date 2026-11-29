@@ -1,7 +1,7 @@
 import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
 import { readKey } from "./keys.js";
-import { MARGIN, pad, Rich, wrapText } from "./rich.js";
+import { MARGIN, pad, Rich, visible, wrapText } from "./rich.js";
 import { screenMode, wrap } from "./screen.js";
 import { TerminalBlock } from "./select.js";
 import { DEEP_STAGES, type DeepActivity } from "../learn-deeper/activity.js";
@@ -9,60 +9,144 @@ import { DEEP_STAGES, type DeepActivity } from "../learn-deeper/activity.js";
 type Print = (line: string) => void;
 type Detail = readonly [label: string, value: string];
 
-/** Enter starts paid work, s skips it, and Esc, Ctrl+C or a closed input decide nothing. */
+/** Enter on the confirm screen starts paid work. Skip is only on the list. Esc and Ctrl+C decide nothing there. */
 export type AnalysisChoice = "start" | "skip" | "closed";
 /** `true` starts and `false` closes, so an older confirm function keeps its meaning. */
 export type AnalysisAnswer = AnalysisChoice | boolean;
 
-export async function confirmAnalysis(options: {
+export interface AnalysisAgentRow {
+  id: string;
+  name: string;
+  /** Shown on the row: a plan, or why this installed agent cannot run. */
+  note: string;
+  /** "uses your Claude plan" or "uses your ChatGPT plan". Empty when the row cannot run. */
+  cost: string;
+  disabled?: boolean;
+}
+
+export type AnalysisPick = { choice: "start"; index: number } | { choice: "skip" } | { choice: "closed" };
+
+const LIST_KEYS = "[Enter] start (recommended)   [d] details   [s] skip";
+const CONFIRM_KEYS = "[Enter] start   [b] go back";
+
+function listKeys(rich: Rich | undefined): string {
+  if (!rich) return LIST_KEYS;
+  // Enter is the prominent key. "(recommended)" is quiet, like "suggested". Skip is quieter than Enter.
+  return `${MARGIN}${rich.paint("orange", "[Enter]")} ${rich.bold("start")} ${rich.dim("(recommended)")}   ${rich.paint("orange", "[d]")} details   ${rich.dim("[s] skip")}`;
+}
+
+function confirmKeys(rich: Rich | undefined): string {
+  if (!rich) return CONFIRM_KEYS;
+  return `${MARGIN}${rich.paint("orange", "[Enter]")} ${rich.bold("start")}   ${rich.paint("orange", "[b]")} go back`;
+}
+
+/**
+ * Screen A is the agent list. Enter opens screen B, a short confirm. Only Enter on B starts the job.
+ * `b` and Esc on B return to A with the same agent focused. Ctrl+C is the same key as Esc here, so it
+ * also returns to A; a second one on A closes with no decision.
+ */
+export async function presentAnalysisOffer(options: {
   rich?: Rich;
   write: Print;
   width?: number;
-  introduction?: string;
-  agent?: string;
-  showTitle?: boolean;
-  notices?: readonly string[];
-  details: readonly Detail[];
+  introduction: string;
+  notices?: readonly string[] | (() => readonly string[]);
+  rows: readonly AnalysisAgentRow[];
+  focus?: number;
+  details: (index: number) => readonly Detail[];
+  comingSoon: string;
   read?: () => Promise<string>;
   block?: TerminalBlock;
-}): Promise<AnalysisChoice> {
-  const { rich, write, introduction, agent, notices = [], details } = options;
+  onFocus?: (index: number) => void;
+}): Promise<AnalysisPick> {
+  const { rich, write, introduction, rows, comingSoon } = options;
+  const notices = () => typeof options.notices === "function" ? options.notices() : options.notices ?? [];
   const read = options.read ?? (() => readKey());
-  const plainWidth = options.width ?? screenMode().width;
-  if (rich) {
-    if (options.showTitle !== false) for (const line of rich.section("DEEP ANALYSIS")) write(line);
-    if (introduction) for (const line of rich.text([introduction])) write(line);
-    if (agent) for (const line of rich.text([agent])) write(line);
-    for (const line of rich.text(notices.map(line => rich.codeTint(line)), true)) write(line);
-    if (introduction || notices.length) write("");
-  } else {
-    const lines = [options.showTitle !== false ? "Deep analysis" : undefined, introduction, agent, ...notices];
-    for (const line of lines) if (line) for (const part of wrap(line, plainWidth, 2)) write(part);
-  }
+  const plainWidth = options.width ?? screenMode().width ?? 80;
+  const columns = options.width ?? process.stdout.columns ?? 100;
+  const enabled = rows.flatMap((row, i) => row.disabled ? [] : [i]);
+  if (!enabled.length) return { choice: "closed" };
+  const startAt = options.focus === undefined ? -1 : enabled.indexOf(options.focus);
+  let position = startAt >= 0 ? startAt : 0;
+  let phase: "list" | "confirm" = "list";
+  let open = false;
   const block = rich ? options.block ?? new TerminalBlock() : undefined;
-  const table = () => details.flatMap(([label, value]) => {
+  const labelWidth = Math.max(...rows.map(row => visible(row.name)));
+  const table = (index: number) => options.details(index).flatMap(([label, value]) => {
     if (!rich) return wrap(`${label}: ${value}`, plainWidth, 2);
-    const width = Math.max(20, Math.min(100, options.width ?? process.stdout.columns ?? 100) - MARGIN.length - 18);
+    const width = Math.max(20, Math.min(100, columns) - MARGIN.length - 18);
     const text = label === "Afterwards" || label === "Stop it" ? rich.commands(value) : rich.codeTint(value);
     return wrapText(text, width).map((line, i) => `${MARGIN}${rich.dim(pad(i ? "" : label, 17))}${line}`);
   });
-  let open = false;
-  try {
-    for (;;) {
-      const keys: ReadonlyArray<readonly [string, string, string?]> = [["Enter", "start", "(recommended)"], ["s", "skip"], open ? ["h", "hide details"] : ["d", "details"]];
-      const plain = keys.map(([key, label, note]) => `[${key}] ${label}${note ? ` ${note}` : ""}`).join("   ");
-      const lines = [...(open ? [...table(), ""] : []), rich?.keys(keys) ?? plain];
+  const agentLines = (focus: number) => rows.flatMap((row, i) => {
+    const focused = i === focus;
+    if (rich) {
+      const pointer = focused ? rich.paint("orange", "›") : " ";
+      const label = row.disabled ? rich.paint("muted", row.name) : focused ? rich.bold(row.name) : row.name;
+      const note = row.disabled ? rich.paint("muted", row.note) : rich.dim(row.note);
+      const text = `${pad(label, labelWidth)}  ${note}`;
+      return wrapText(text, Math.max(12, Math.min(100, columns - 1) - MARGIN.length - 2))
+        .map((line, n) => n ? `${MARGIN}  ${line}` : `${MARGIN}${pointer} ${line}`);
+    }
+    const marker = focused ? ">" : " ";
+    const number = String(row.disabled ? "-" : i + 1);
+    return [`${marker} ${number}. ${row.name}  (${row.note})`];
+  });
+  const draw = () => {
+    const focus = enabled[position]!;
+    options.onFocus?.(focus);
+    const row = rows[focus]!;
+    if (phase === "confirm") {
+      const question = `Start deep analysis with ${row.name}? It ${row.cost} and runs in the background.`;
+      const lines = rich
+        ? [...rich.text([question]), "", confirmKeys(rich)]
+        : [...wrap(question, plainWidth, 0), "", CONFIRM_KEYS];
       if (block) block.draw(lines);
       else for (const line of lines) write(line);
-      const key = await read();
-      // Only Enter starts the job. Any other key either skips, closes, or is ignored.
-      if (key === "enter") return "start";
-      if (key === "s" || key === "S") return "skip";
-      if (key === "quit") return "closed";
-      if (key === "d") open = true;
-      if (key === "h") open = false;
+      return;
     }
-  } finally { block?.clear(); }
+    const later = rich ? rich.text([comingSoon], true) : wrap(comingSoon, plainWidth, 0);
+    const hint = rich ? `${MARGIN}${rich.dim("↑↓ moves between agents")}` : "↑↓ moves between agents.";
+    const lines = [
+      ...(rich ? [...rich.section("DEEP ANALYSIS"), ...rich.text([introduction]), ...rich.text(notices().map(line => rich.codeTint(line)), true)]
+        : ["Deep analysis", ...wrap(introduction, plainWidth, 0), ...notices().flatMap(line => wrap(line, plainWidth, 0))]),
+      "",
+      ...agentLines(focus),
+      "",
+      ...later,
+      ...(open ? ["", ...table(focus)] : []),
+      "",
+      listKeys(rich),
+      hint,
+    ];
+    if (block) block.draw(lines);
+    else for (const line of lines) write(line);
+  };
+  const ownRaw = !options.read && process.stdin.isTTY === true && typeof process.stdin.setRawMode === "function";
+  const wasRaw = ownRaw ? process.stdin.isRaw === true : false;
+  if (ownRaw && !wasRaw) process.stdin.setRawMode(true);
+  if (block && process.stdout.isTTY) process.stdout.write("\x1b[?25l");
+  try {
+    for (;;) {
+      draw();
+      const key = await read();
+      if (phase === "confirm") {
+        // Only Enter here queues the job. Esc and Ctrl+C both arrive as "quit", so both go back.
+        if (key === "enter") return { choice: "start", index: enabled[position]! };
+        if (key === "b" || key === "quit") phase = "list";
+        continue;
+      }
+      if (key === "enter") { phase = "confirm"; continue; }
+      if (key === "s" || key === "S") return { choice: "skip" };
+      if (key === "quit") return { choice: "closed" };
+      if (key === "d") open = !open;
+      else if (key === "up" || key === "down") position = (position + (key === "up" ? enabled.length - 1 : 1)) % enabled.length;
+    }
+  } finally {
+    if (ownRaw && !wasRaw) process.stdin.setRawMode(false);
+    block?.clear();
+    if (block && process.stdout.isTTY) process.stdout.write("\x1b[?25h");
+  }
 }
 
 export const WATCH_HINT = "Any key: keep it running in the background · `mex cancel`: stop it";
@@ -77,6 +161,30 @@ export function activityCount(activity: DeepActivity): string {
     : `${activity.done === undefined ? "" : `${count(activity.done)} of `}${count(activity.total)}`;
   const unit = activity.total !== undefined && activity.unit === "sources" ? "" : activity.unit;
   return amount && `${amount}${unit ? ` ${clean(unit)}` : ""}`;
+}
+
+export function renderReviewProgress(progress: { done?: number; total?: number; reading?: "reviews" | "past fixes" | "docs" } | undefined, options: {
+  rich?: Rich; now?: number;
+} = {}): string[] {
+  const { rich } = options;
+  const now = options.now ?? Date.now();
+  const total = progress?.total && progress.total > 0 ? progress.total : 0;
+  const done = total ? Math.max(0, Math.min(total, progress?.done ?? 0)) : 0;
+  const reading = progress?.reading ? ` · ${progress.reading}` : "";
+  if (!rich) {
+    const countPart = total ? ` · ${count(done)} of ${count(total)} pull requests` : "";
+    return [`Deep analysis: reading review history${countPart}${reading}`];
+  }
+  const spin = SPINNER[Math.floor(now / 250) % SPINNER.length]!;
+  const barLength = total ? Math.max(0, Math.min(12, Math.round(12 * done / total))) : 0;
+  const bar = total ? `${rich.cmd("▰".repeat(barLength))}${rich.dim("▱".repeat(12 - barLength))}  ` : "";
+  const countText = total ? `${count(done)} of ${count(total)} pull requests` : "reading pull requests";
+  return [
+    ...rich.section("DEEP ANALYSIS"),
+    ...rich.text(["MEX is reading this repo's review history on GitHub. This step is free, and nothing is sent to an agent yet."]),
+    "",
+    `${MARGIN}${rich.cmd(spin)} ${bar}${rich.bold(countText)}${reading ? rich.dim(reading) : ""}`,
+  ];
 }
 
 export function renderAnalysisActivity(root: string, activity: DeepActivity, options: {

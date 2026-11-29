@@ -39,10 +39,39 @@ export class Gaps {
   }
 
   list(): string[] {
+    const texts = this.privateText;
+    const regions = this.privateRegions;
     return [...this.messages,
-      ...(this.privateText ? [`Privacy checks withheld ${this.privateText} source texts.`] : []),
-      ...(this.privateRegions ? [`Privacy checks withheld ${this.privateRegions} code regions or hunks.`] : [])];
+      ...(texts ? [`Privacy checks withheld ${texts} source ${texts === 1 ? "text" : "texts"}.`] : []),
+      ...(regions ? [`Privacy checks withheld ${regions} code ${regions === 1 ? "region or hunk" : "regions or hunks"}.`] : [])];
   }
+}
+
+const withheldText = /^Privacy checks withheld (\d+) source texts?\.?$/u;
+const withheldRegion = /^Privacy checks withheld (\d+) code regions?(?: or hunks?)?\.?$/u;
+
+/** One privacy line, with the counts added, so a long read does not repeat itself. */
+export function mergeGapLines(gaps: readonly string[]): string[] {
+  let texts = 0, regions = 0;
+  const rest: string[] = [];
+  const textLines: string[] = [];
+  const regionLines: string[] = [];
+  for (const gap of gaps) {
+    const text = withheldText.exec(gap);
+    const region = withheldRegion.exec(gap);
+    if (text) { texts += Number(text[1]); textLines.push(gap); }
+    else if (region) { regions += Number(region[1]); regionLines.push(gap); }
+    else if (!rest.includes(gap)) rest.push(gap);
+  }
+  // Both kinds become one line, and that line drops "or hunks". One kind keeps its own wording.
+  if (texts && regions) {
+    const textPart = `${texts} source ${texts === 1 ? "text" : "texts"}`;
+    const regionPart = `${regions} code ${regions === 1 ? "region" : "regions"}`;
+    return [...rest, `Privacy checks withheld ${textPart} and ${regionPart}.`];
+  }
+  if (textLines.length > 1) return [...rest, `Privacy checks withheld ${texts} source ${texts === 1 ? "text" : "texts"}.`];
+  if (regionLines.length > 1) return [...rest, `Privacy checks withheld ${regions} code ${regions === 1 ? "region or hunk" : "regions or hunks"}.`];
+  return [...rest, ...textLines, ...regionLines];
 }
 
 export function safeRaw(raw: string): string | undefined {
