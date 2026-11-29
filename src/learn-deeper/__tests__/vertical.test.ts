@@ -30,6 +30,7 @@ import { createLearnKind, writerModel } from "../job.js";
 import { chooseAgent, offerLearning } from "../offer.js";
 import { LEARN_KIND, Plan } from "../plan.js";
 import { CURSOR_KEY, reviewRows } from "../pipeline.js";
+import { CHECKOUT_CHANGED } from "../screen-read.js";
 import { sourceDigest } from "../source.js";
 import { DAY_MS, nextWeeklyAt, queueDueWeekly, saveWeeklySchedule, WEEKLY_KIND, weeklySchedule, weeklyWakeDue } from "../weekly-schedule.js";
 
@@ -111,7 +112,10 @@ it("joins the unfinished job and keeps its pinned docs across a branch switch", 
   registerJobKind(createLearnKind({ model }));
   const writer = openRecord();
   try {
-    expect(await advance(writer, jobRow(writer))).toMatchObject({ state: "done", results: 1 });
+    const done = await advance(writer, jobRow(writer));
+    // The branch moved after the quote, so the job reads that history again and says so.
+    expect(done).toMatchObject({ state: "done with gaps", results: 1 });
+    expect(state(done).gaps).toContain(CHECKOUT_CHANGED);
     expect(model.mock.calls.map(([request]) => request.purpose)).toEqual([LEARN_KIND, LEARN_KIND]);
     expect(git("status", "--porcelain")).toBe("");
   } finally { writer.close(); }

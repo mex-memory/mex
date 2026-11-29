@@ -123,7 +123,10 @@ export interface HarvestDeps {
   knownPaths?: ReadonlySet<string>;
   /** Verified team membership keyed by lower-case login. CODEOWNERS alone cannot establish it. */
   teams?: ReadonlyMap<string, readonly string[]>;
+  /** Skip code locations and reviewer familiarity. Weekly planning sets this. The offer leaves it off and keeps the walk. */
   censusOnly?: boolean;
+  /** The offer already finished this walk. Keep the cursor, and do not fetch another group. */
+  quoteDone?: boolean;
   /** Authenticated preview: independent pages share a pace and a cache. The job's own batches do not. */
   pace?: { run<T>(task: () => Promise<T>, signal?: AbortSignal, heavy?: boolean): Promise<T> };
   requestCache?: Map<string, Promise<Record<string, unknown>>>;

@@ -148,7 +148,14 @@ function setState(db: DatabaseSync, job: JobRow, to: JobState, fields: Partial<J
   return next;
 }
 
-export interface EnqueueOptions { kind: string; projectId?: string | null; params?: unknown; tokensEstimate?: number; }
+export interface EnqueueOptions {
+  kind: string;
+  projectId?: string | null;
+  params?: unknown;
+  tokensEstimate?: number;
+  /** Runs inside the insert transaction, before any other process can claim the new job. Not called when one is already open. */
+  seed?: (db: DatabaseSync, job: JobRow) => void;
+}
 export type EnqueueResult = { job: JobRow; existing: boolean };
 /**
  * Queue a job. A project job whose kind already has an unfinished job for that project
@@ -171,7 +178,9 @@ export function enqueueJob(writer: RecordWriter, options: EnqueueOptions): Enque
     writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,progress,checkpoint,tokens_used,tokens_estimate,created_at,updated_at,params)
       VALUES(?,?,?,'queued',NULL,NULL,0,?,?,?,?)`).run(id, projectId, kind.name, options.tokensEstimate ?? null, ts, ts,
       JSON.stringify(options.params ?? {}));
-    return { job: getJob(writer.db, id)!, existing: false };
+    const job = getJob(writer.db, id)!;
+    options.seed?.(writer.db, job);
+    return { job, existing: false };
   });
 }
 

@@ -243,6 +243,8 @@ it.each(["offline", "expired login"] as const)("pauses inside GitHub harvest whe
   const writer = openRecord();
   try {
     const job = jobRow(writer);
+    // The quote already holds this history. Drop it so this harvest is the one that reaches GitHub.
+    writer.db.prepare("DELETE FROM settings WHERE key LIKE ?").run(`learning.deep.v2.${job.id}.screen%`);
     const waiting = await advance(writer, job);
     const message = failure === "offline" ? /could not be reached/iu : /sign in/iu;
     expect(waiting).toMatchObject({ state: "waiting", batch: job.batch, failures: 0, results: 0, owner: null });
