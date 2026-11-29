@@ -13,6 +13,7 @@ import { openRecord, openRecordReadOnly } from "../../record/index.js";
 import * as forge from "../forge.js";
 import { analysisRows, comingSoonAgent, COMING_SOON, offerIntroduction, offerLearning, partialReadLine } from "../offer.js";
 import { Gaps, groupLeftOut, leftOutLines, mergeGapLines } from "../harvest/evidence.js";
+import * as harvest from "../harvest/index.js";
 import type { AgentStatus } from "../../model-runner/agents.js";
 import { Rich } from "../../repo-start/rich.js";
 import { TerminalBlock } from "../../repo-start/select.js";
@@ -208,6 +209,32 @@ it("uses the same grouped block when a checkout has nothing to learn", async () 
   expect(text).toContain("What MEX left out");
   expect(text).toContain("review history without a signed-in GitHub source");
   expect(text).not.toContain("Source gap");
+  assertNoLearningSaved();
+});
+
+it("prints an unmapped gap under Other and the dry run still finishes", async () => {
+  git("remote", "add", "origin", "https://gitlab.com/example/memory.git");
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    expect(decodeURIComponent(url)).toBe("https://gitlab.com/api/v4/projects/example/memory");
+    return Response.json({ path_with_namespace: "example/memory", visibility: "public" });
+  }));
+  const unknown = "A source gap with no group.";
+  const previewHarvest = harvest.previewHarvest;
+  vi.spyOn(harvest, "previewHarvest").mockImplementation(async (plan, deps, cursor, capture) => {
+    const result = await previewHarvest(plan, deps, cursor, capture);
+    return { ...result, gaps: [...result.gaps, unknown, unknown] };
+  });
+  const write = vi.fn();
+  const rich = new Rich();
+  await offerLearning({ root, projectId, write, interactive: false, dryRun: true, explicit: true, rich });
+  const lines = write.mock.calls.flat().map(String);
+  const plain = lines.map(line => stripVTControlCharacters(line));
+  const other = `  ${"Other".padEnd(16)}${unknown}`;
+  expect(plain).toContain("Deep analysis dry run. Read local Git history. Spent no tokens.");
+  expect(plain).toContain(`  ${"Not read".padEnd(16)}review history without a signed-in GitHub source`);
+  expect(plain.filter(line => line === other)).toEqual([other]);
+  expect(plain.join("\n")).not.toContain("the quote could not be prepared");
+  expect(lines.find(line => stripVTControlCharacters(line) === other)).toContain(rich.dim("Other".padEnd(16)));
   assertNoLearningSaved();
 });
 
@@ -622,7 +649,26 @@ it("groups dry-run gaps by meaning, sums repeats, and prints nothing when nothin
   expect(coloured.map(line => stripVTControlCharacters(line))).toEqual(plain);
   expect(plain.join("")).not.toContain("\x1b");
   expect(coloured[1]).toContain(rich.dim("Couldn't check".padEnd(16)));
-  expect(() => groupLeftOut(["A source gap with no group."])).toThrow(/A source gap with no group/);
+});
+
+it("keeps an unknown gap line under Other, once", () => {
+  const unknown = "A source gap with no group.";
+  expect(groupLeftOut([
+    unknown,
+    "Learning reached its request budget.",
+    unknown,
+    "Another line nobody grouped.",
+  ])).toEqual([
+    { label: "Stopped early", text: "the request budget ran out; the rest is read in later weekly runs" },
+    { label: "Other", text: `${unknown} · Another line nobody grouped.` },
+  ]);
+  const rich = new Rich();
+  const plain = leftOutLines([unknown, unknown]);
+  const coloured = leftOutLines([unknown, unknown], label => rich.dim(label));
+  expect(coloured.map(line => stripVTControlCharacters(line))).toEqual(plain);
+  expect(plain).toEqual(["What MEX left out", row("Other", unknown)]);
+  expect(plain.join("")).not.toContain("\x1b");
+  expect(coloured[1]).toContain(rich.dim("Other".padEnd(16)));
 });
 
 function harvestGapMessages(): string[] {
@@ -659,8 +705,14 @@ it("maps every harvest gap message, so a new one cannot disappear", () => {
   expect(messages).toContain("Local history was limited to the newest 2000 commits.");
   expect(messages).toContain("The thread page limit left 2000 review threads unread.");
   expect(messages).toContain("Review threads on changes the team later reverted were left out.");
-  for (const message of messages) expect(() => groupLeftOut([message]), message).not.toThrow();
-  expect(() => groupLeftOut(["A source gap with no group."])).toThrow(/no group/i);
+  for (const message of messages) {
+    const rows = groupLeftOut([message]);
+    expect(rows.length, message).toBeGreaterThan(0);
+    expect(rows, message).not.toContainEqual({ label: "Other", text: message });
+  }
+  expect(groupLeftOut(["A source gap with no group."])).toEqual([
+    { label: "Other", text: "A source gap with no group." },
+  ]);
 });
 
 function listedAgent(id: AgentStatus["id"], name: string, sessions: number, ok = true, reason = "not signed in"): AgentStatus {

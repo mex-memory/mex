@@ -24,7 +24,7 @@ import { estimateMinutes, LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
   reviewWindow, type LearningPlan } from "./plan.js";
 import { censusLine, censusPhrase, estimateCensus } from "./harvest/estimate.js";
 import { procedureEstimate } from "./procedures.js";
-import { leftOutLines, mergeGapLines, UnmappedGap } from "./harvest/evidence.js";
+import { leftOutLines, mergeGapLines } from "./harvest/evidence.js";
 import { previewHarvest, planHarvest, type HarvestCapture } from "./harvest/index.js";
 import { harvestClient, savedCursor } from "./pipeline.js";
 import { saveScreenRead } from "./screen-read.js";
@@ -525,7 +525,6 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       gaps, estimate, ceiling, harvest: current,
       ...(procedures ? { procedures: true } : {}) });
   } catch (error) {
-    if (error instanceof UnmappedGap) throw error;
     write(`Deep analysis later: ${error instanceof SourceError ? error.message : "the quote could not be prepared."} Run \`${LEARN_COMMAND}\` to try again.`);
     return;
   } finally { reader.close(); }

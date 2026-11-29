@@ -75,14 +75,6 @@ export function mergeGapLines(gaps: readonly string[]): string[] {
   return [...rest, ...textLines, ...regionLines];
 }
 
-/** A harvest gap line that the dry-run groups do not know. It must not be dropped. */
-export class UnmappedGap extends Error {
-  constructor(gap: string) {
-    super(`No group for source gap: ${gap}`);
-    this.name = "UnmappedGap";
-  }
-}
-
 const LEFT_OUT_GROUPS = [
   { id: "not-read", label: "Not read" },
   { id: "cut-short", label: "Cut short" },
@@ -97,8 +89,9 @@ const FORGE_STOP = "the forge request budget ran out; the rest is read in later 
 const counted = (n: number) => n.toLocaleString("en-US");
 
 /**
- * Every harvest gap line, beside the short dry-run phrase for its group.
- * A line that matches nothing throws, so a new message cannot vanish from the dry run.
+ * Harvest gap lines, beside the short dry-run phrase for each group.
+ * A line that matches nothing is shown under Other, so a gap from outside this table
+ * still appears and the dry run still finishes.
  */
 const GAP_GROUPS: readonly { match: RegExp; group: LeftOutGroup; text: string | ((count: number) => string); sum?: boolean }[] = [
   { match: /^Local history was limited to the newest ([\d,]+) commits\.$/u, group: "not-read",
@@ -177,24 +170,26 @@ function privacyPhrase(texts: number, regions: number): string {
   return `${parts.join(" and ")}, by the privacy check`;
 }
 
-/** One row per group that has something. The same phrase is kept once. Counts of the same kind are added. */
+/** One row per group that has something. The same phrase is kept once. Counts of the same kind are added. An unmatched line keeps its text under Other. */
 export function groupLeftOut(gaps: readonly string[]): LeftOutRow[] {
   if (!gaps.length) return [];
   let texts = 0, regions = 0;
   const hits = GAP_GROUPS.map(() => ({ seen: false, count: 0 }));
+  const other: string[] = [];
   for (const gap of gaps) {
     const privacy = privacyCounts(gap);
     if (privacy) { texts += privacy.texts; regions += privacy.regions; continue; }
     const index = GAP_GROUPS.findIndex(rule => rule.match.test(gap));
     const rule = index >= 0 ? GAP_GROUPS[index] : undefined;
-    if (!rule) throw new UnmappedGap(gap);
+    // A display table must not stop the dry run. Outside lines, a stored plan, and another forge still have to show.
+    if (!rule) { if (!other.includes(gap)) other.push(gap); continue; }
     const hit = hits[index]!;
     hit.seen = true;
     if (typeof rule.text !== "function") continue;
     const amount = Number(rule.match.exec(gap)?.[1]?.replaceAll(",", "") ?? 0);
     hit.count = rule.sum ? hit.count + amount : Math.max(hit.count, amount);
   }
-  return LEFT_OUT_GROUPS.flatMap(group => {
+  const rows: LeftOutRow[] = LEFT_OUT_GROUPS.flatMap(group => {
     const phrases: string[] = [];
     if (group.id === "held-back" && (texts || regions)) phrases.push(privacyPhrase(texts, regions));
     for (const [index, rule] of GAP_GROUPS.entries()) {
@@ -204,6 +199,8 @@ export function groupLeftOut(gaps: readonly string[]): LeftOutRow[] {
     }
     return phrases.length ? [{ label: group.label, text: phrases.join(" · ") }] : [];
   });
+  if (other.length) rows.push({ label: "Other", text: other.join(" · ") });
+  return rows;
 }
 
 const LEFT_OUT_LABEL = 16;
