@@ -233,11 +233,13 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
           const gaps = recountGap ? [...next.gaps, "The weekly pattern recount could not be queued."] : next.gaps;
           return { checkpoint: { gaps, weeklyPlan: next }, progress: "Weekly sources selected" };
         }
-        if (!plan?.harvest) return finishGap("This run needs a new quote. Run mex learn to use the current pipeline.");
+        // An old plan, or a checkpoint this version cannot read, cannot continue. The person starts a new run.
+        const restart = "This run can't continue. Run mex learn to start it again.";
+        if (!plan?.harvest) return finishGap(restart);
         const tree = await PinnedTree.open(plan.checkout, plan.head);
         if (!tree) return finishGap("The approved Git revision is no longer readable in this checkout.");
         const decoded = PipelineState.safeParse(state.v2);
-        if (state.v2 && !decoded.success) return finishGap("This run needs a new quote. Run mex learn to use the current pipeline.");
+        if (state.v2 && !decoded.success) return finishGap(restart);
         const v2 = decoded.success ? decoded.data : initialState(savedCursor(writer, project));
         let active = plan;
         if (v2.phase === "harvest") {
@@ -248,7 +250,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
           if (!isDeepStrictEqual(access.source, active.source) || access.visibility !== active.visibility) {
             if (renamed && isDeepStrictEqual(access.source, renamed) && access.visibility === active.visibility && renamed.host === active.origin.host) {
               active = { ...active, source: access.source, origin: { ...active.origin, slug: access.source.slug } };
-            } else return finishGap("Source access changed. Run mex learn for a new quote.");
+            } else return finishGap("Source access changed. Run mex learn to start it again.");
           }
         }
         const gaps = new Set(state.gaps);

@@ -557,7 +557,8 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
   } finally { writer.close(); }
 }
 
-async function raiseCeiling(root: string, project: string, write: Print): Promise<void> {
+async function raiseCeiling(root: string, project: string, write: Print,
+  approve?: (lines: readonly string[], details: readonly string[]) => Promise<boolean>): Promise<void> {
   const reader = openRecordReadOnly();
   let job: JobRow | undefined;
   try { job = reader && latestJob(reader, project); } finally { reader?.close(); }
@@ -575,12 +576,14 @@ async function raiseCeiling(root: string, project: string, write: Print): Promis
     ? quoteCeiling(Math.ceil(harvestCeiling / 1.5) + (plan.procedures ? procedureEstimate(plan.agent) : 0))
     : quoteCeiling(plan.estimate);
   const ceiling = Math.max(spent, plan.ceiling) + increment;
-  if (!await askEnter([`Raise the learning ceiling from ${count(plan.ceiling)} to ${count(ceiling)} tokens?`,
-    `This job has already used or reserved ${count(spent)} tokens. It will continue from its saved batch.`], [], write)) return;
+  const lines = [`Raise the learning ceiling from ${count(plan.ceiling)} to ${count(ceiling)} tokens?`,
+    `This job has already used or reserved ${count(spent)} tokens. It will continue from its saved batch.`];
+  // Tests pass approve so this never reads the terminal. Enter here resumes paid work.
+  if (!(approve ? await approve(lines, []) : await askEnter(lines, [], write))) return;
   await import("./job.js");
   const current = openRecord();
   try {
-    if (current.checkout(root)?.project_id !== project) throw new Error("The checkout registration changed. Review a new quote.");
+    if (current.checkout(root)?.project_id !== project) throw new Error(`The checkout registration changed. Run \`${LEARN_COMMAND}\` to start it again.`);
     const params = JSON.stringify({ ...plan, ceiling });
     const resumed = requestJob(current, job.id, "resume", { state: "waiting", params: job.params, reason: CEILING_WAIT }, params);
     if (resumed.state !== "queued" || resumed.params !== params) throw new Error("The learning job changed. Review a new ceiling.");
@@ -590,7 +593,11 @@ async function raiseCeiling(root: string, project: string, write: Print): Promis
   } finally { current.close(); }
 }
 
-export async function runLearnCommand(options: { raiseCeiling?: boolean; modelSetup?: string; dryRun?: boolean; sessions?: boolean; weekly?: boolean; agent?: string }): Promise<void> {
+export async function runLearnCommand(options: {
+  raiseCeiling?: boolean; modelSetup?: string; dryRun?: boolean; sessions?: boolean; weekly?: boolean; agent?: string;
+  /** Tests: answer the ceiling question without reading the terminal. */
+  approveCeiling?: (lines: readonly string[], details: readonly string[]) => Promise<boolean>;
+}): Promise<void> {
   const project = knowledgeProject({ projectPath: process.cwd() });
   const person = detectCaller() === "person";
   const interactive = !options.dryRun && person;
@@ -600,9 +607,9 @@ export async function runLearnCommand(options: { raiseCeiling?: boolean; modelSe
     if (!reader?.get("SELECT 1 FROM checkouts WHERE path=? AND project_id=?", project.root, project.projectId)) throw new Error("Run `mex` here to register this repo first.");
   } finally { reader?.close(); }
   if (options.raiseCeiling) {
-    if (options.dryRun || options.sessions !== undefined || options.weekly === false || options.agent) throw new Error("Use --raise-ceiling by itself to resume the existing quote.");
-    if (!interactive) { console.log("Run `mex learn --raise-ceiling` in a terminal to review and approve a new limit."); return; }
-    await raiseCeiling(project.root, project.projectId, console.log);
+    if (options.dryRun || options.sessions !== undefined || options.weekly === false || options.agent) throw new Error("Use --raise-ceiling by itself to approve a higher token ceiling for the waiting job.");
+    if (!interactive && !options.approveCeiling) { console.log("Run `mex learn --raise-ceiling` in a terminal to review and approve a new limit."); return; }
+    await raiseCeiling(project.root, project.projectId, console.log, options.approveCeiling);
   } else {
     if (options.agent !== undefined && comingSoonAgent(options.agent)) {
       console.log(COMING_SOON);

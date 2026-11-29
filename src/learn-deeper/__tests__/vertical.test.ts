@@ -26,10 +26,11 @@ import { ZERO } from "../../record/usage.js";
 import { runRepoStart } from "../../repo-start/command.js";
 import { approvedCoverage, coverageKey, noteKey, readTeamCoverage, type SourceRef } from "../coverage.js";
 import { ForgeClient } from "../forge.js";
+import { hosts } from "../hosts.js";
 import { createLearnKind, writerModel } from "../job.js";
 import { chooseAgent, offerLearning } from "../offer.js";
 import { LEARN_KIND, Plan } from "../plan.js";
-import { CURSOR_KEY, reviewRows } from "../pipeline.js";
+import { CURSOR_KEY, initialState, reviewRows } from "../pipeline.js";
 import { CHECKOUT_CHANGED } from "../screen-read.js";
 import { sourceDigest } from "../source.js";
 import { DAY_MS, nextWeeklyAt, queueDueWeekly, saveWeeklySchedule, WEEKLY_KIND, weeklySchedule, weeklyWakeDue } from "../weekly-schedule.js";
@@ -609,3 +610,95 @@ it("keeps the weekly gate inside automatic admission and preserves the schedule 
     expect(notes(writer, job)).toEqual([]);
   } finally { writer.close(); }
 }, 60_000);
+
+function savedPlan(checkout: string, head: string, harvest?: Record<string, unknown>) {
+  return Plan.parse({
+    checkout, head, origin: original, source: original, visibility: "private",
+    agent: "codex", setup: "mixed", since: "2025-01-01T00:00:00.000Z", until: "2026-11-01T00:00:00.000Z",
+    preferred: [], pulls: [], docs: [], gaps: [], estimate: 100, ceiling: 150,
+    ...(harvest ? { harvest } : {}),
+  });
+}
+
+async function finishSaved(writer: ReturnType<typeof openWeekly>, params: unknown, checkpoint?: unknown) {
+  const project = writer.checkout(repo)!.project_id;
+  const { job } = enqueueJob(writer, { kind: LEARN_KIND, projectId: project, params });
+  if (checkpoint !== undefined) writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify(checkpoint), job.id);
+  expect(await runOneBatch(writer, ownerId("foreground"), only(job)), job.id).toBe("ran");
+  const row = writer.db.prepare("SELECT state,reason FROM jobs WHERE id=?").get(job.id) as { state: string; reason: string | null };
+  const stored = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary: string } | undefined;
+  const listed = listJobs({ all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never }, 20, { terminal: true, details: true })
+    .find(item => item.id === job.id);
+  return { state: row.state, reason: row.reason, stored: stored?.summary, summary: listed?.summary, details: listed?.details };
+}
+
+it("stops an outdated run without calling it a quote", async () => {
+  const restart = "This run can't continue. Run mex learn to start it again.";
+  const model = vi.fn<typeof runModel>(async () => { throw new Error("no model"); });
+  registerJobKind(createLearnKind({ model, client: async plan => new ForgeClient(plan.origin, "forge-fixture-token", async () => {
+    throw new Error("The fixture should not call the forge.");
+  }) }));
+  const writer = openWeekly();
+  try {
+    const checkout = writer.checkout(repo)!;
+    const head = git("rev-parse", "HEAD");
+    const missing = await finishSaved(writer, savedPlan(checkout.path, head));
+    const unread = await finishSaved(writer, savedPlan(checkout.path, head, { ceiling: 1 }), { gaps: [], v2: { version: 1 } });
+    for (const done of [missing, unread]) {
+      expect(done.state, String(done.reason)).toBe("done with gaps");
+      expect(done.stored).toBe(restart);
+      expect(done.summary).toBe(restart);
+    }
+    expect(restart).not.toMatch(/\bquote\b/iu);
+    expect(model).not.toHaveBeenCalled();
+  } finally { writer.close(); }
+});
+
+it("stops when source access changes, without calling it a quote", async () => {
+  const changed = "Source access changed. Run mex learn to start it again.";
+  const model = vi.fn<typeof runModel>(async () => { throw new Error("no model"); });
+  registerJobKind(createLearnKind({ model, client: async plan => new ForgeClient(plan.origin, "forge-fixture-token", async () => {
+    throw new Error("The fixture should not call the forge.");
+  }) }));
+  vi.spyOn(hosts["github.com"], "access").mockResolvedValue({
+    source: { host: "github.com", slug: "example/other" }, visibility: "public",
+  });
+  const writer = openWeekly();
+  try {
+    const checkout = writer.checkout(repo)!;
+    const done = await finishSaved(writer, savedPlan(checkout.path, git("rev-parse", "HEAD"), { ceiling: 1 }),
+      { gaps: [], v2: initialState() });
+    expect(done.state, String(done.reason)).toBe("done with gaps");
+    expect(done.stored).toBe(changed);
+    expect(done.details).toEqual([changed]);
+    expect(`${done.summary ?? ""}\n${(done.details ?? []).join("\n")}`).not.toMatch(/\bquote\b/iu);
+    expect(model).not.toHaveBeenCalled();
+  } finally { writer.close(); }
+});
+
+it("stops weekly learning when source access changes, without asking for a quote", async () => {
+  const changed = "Source access changed. Run mex learn before weekly learning continues.";
+  const head = git("rev-parse", "HEAD");
+  const fetch = mockGithub({ head: () => head });
+  const model = vi.fn<typeof runModel>(async () => { throw new Error("no model"); });
+  registerJobKind(createLearnKind({
+    model, now: () => Date.now(),
+    client: async () => new ForgeClient(original, "forge-fixture-token", fetch),
+  }, true));
+  vi.spyOn(hosts["github.com"], "access").mockResolvedValue({
+    source: { host: "github.com", slug: "example/other" }, visibility: "public",
+  });
+  const writer = openWeekly();
+  try {
+    const job = due(writer, head, Date.now());
+    const done = await advance(writer, job);
+    expect(done.state, String(done.reason)).toBe("done with gaps");
+    const stored = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary: string };
+    expect(stored.summary).toBe(changed);
+    const listed = listJobs({ all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never }, 20, { terminal: true, details: true })
+      .find(item => item.id === job.id);
+    expect(listed?.summary).toBe(changed);
+    expect(changed).not.toMatch(/\bquote\b/iu);
+    expect(model).not.toHaveBeenCalled();
+  } finally { writer.close(); }
+});

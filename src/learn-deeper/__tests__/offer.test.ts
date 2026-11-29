@@ -11,7 +11,11 @@ import * as launcher from "../../hooks/shim/launcher.js";
 import * as background from "../../record/background.js";
 import { openRecord, openRecordReadOnly } from "../../record/index.js";
 import * as forge from "../forge.js";
-import { analysisRows, comingSoonAgent, COMING_SOON, OFFER_NOT_PREPARED, offerIntroduction, offerLearning, partialReadLine } from "../offer.js";
+import { CEILING_WAIT } from "../../model-runner/consent.js";
+import { enqueueJob } from "../../record/jobs.js";
+import "../job.js"; // Registers the learning job so the ceiling tests can queue one.
+import { LEARN_KIND, Plan } from "../plan.js";
+import { analysisRows, comingSoonAgent, COMING_SOON, OFFER_NOT_PREPARED, offerIntroduction, offerLearning, partialReadLine, runLearnCommand } from "../offer.js";
 import { Gaps, groupLeftOut, leftOutLines, mergeGapLines } from "../harvest/evidence.js";
 import * as harvest from "../harvest/index.js";
 import type { AgentStatus } from "../../model-runner/agents.js";
@@ -824,4 +828,84 @@ it("says deep analysis is coming soon for an agent this beta does not run", asyn
     process.chdir(original);
     process.exitCode = code;
   }
+});
+
+const ALONE = "Use --raise-ceiling by itself to approve a higher token ceiling for the waiting job.";
+const START_AGAIN = "The checkout registration changed. Run `mex learn` to start it again.";
+
+async function inRepo(run: () => Promise<void>): Promise<void> {
+  const cwd = process.cwd();
+  process.chdir(root);
+  try { await run(); } finally { process.chdir(cwd); }
+}
+
+function queueCeilingWait(): string {
+  const head = git("rev-parse", "HEAD").trim();
+  const origin = { host: "github.com" as const, slug: "example/memory" };
+  const params = Plan.parse({
+    checkout: root, head, origin, source: origin, visibility: "public", agent: "codex", setup: "mixed",
+    since: "2026-01-01T00:00:00.000Z", until: "2026-11-01T00:00:00.000Z",
+    preferred: [], pulls: [], docs: [], gaps: [], estimate: 100, ceiling: 150,
+  });
+  const writer = openRecord();
+  try {
+    const { job } = enqueueJob(writer, { kind: LEARN_KIND, projectId, params });
+    writer.db.prepare("UPDATE jobs SET state='waiting', reason=? WHERE id=?").run(CEILING_WAIT, job.id);
+    return job.id;
+  } finally { writer.close(); }
+}
+
+it("rejects extra flags on --raise-ceiling without calling the waiting job a quote", async () => {
+  await inRepo(async () => {
+    await expect(runLearnCommand({ raiseCeiling: true, dryRun: true })).rejects.toThrow(ALONE);
+    await expect(runLearnCommand({ raiseCeiling: true, sessions: true })).rejects.toThrow(ALONE);
+    await expect(runLearnCommand({ raiseCeiling: true, weekly: false })).rejects.toThrow(ALONE);
+    await expect(runLearnCommand({ raiseCeiling: true, agent: "codex" })).rejects.toThrow(ALONE);
+  });
+  expect(ALONE).not.toMatch(/\bquote\b/iu);
+  const reader = openRecordReadOnly()!;
+  try { expect(reader.get("SELECT count(*) AS n FROM jobs")).toEqual({ n: 0 }); }
+  finally { reader.close(); }
+  expect(background.ensureBackground).not.toHaveBeenCalled();
+});
+
+it("shows the ceiling question, and tells you to start again when the checkout changes", async () => {
+  const id = queueCeilingWait();
+  const seen: string[] = [];
+  await inRepo(async () => {
+    await runLearnCommand({
+      raiseCeiling: true,
+      approveCeiling: async (lines, details) => {
+        seen.push(...lines);
+        expect(details).toEqual([]);
+        return false;
+      },
+    });
+  });
+  expect(seen.join("\n")).toContain("Raise the learning ceiling");
+  expect(seen.join("\n")).toContain("tokens");
+  expect(seen.join("\n")).not.toMatch(/\bquote\b/iu);
+  const waiting = openRecord();
+  try {
+    expect(waiting.db.prepare("SELECT state,reason FROM jobs WHERE id=?").get(id)).toEqual({ state: "waiting", reason: CEILING_WAIT });
+  } finally { waiting.close(); }
+  expect(background.ensureBackground).not.toHaveBeenCalled();
+
+  await inRepo(async () => {
+    await expect(runLearnCommand({
+      raiseCeiling: true,
+      approveCeiling: async () => {
+        const writer = openRecord();
+        try { writer.db.prepare("DELETE FROM checkouts WHERE path=?").run(root); }
+        finally { writer.close(); }
+        return true;
+      },
+    })).rejects.toThrow(START_AGAIN);
+  });
+  expect(START_AGAIN).not.toMatch(/\bquote\b/iu);
+  const unchanged = openRecord();
+  try {
+    expect(unchanged.db.prepare("SELECT state,reason FROM jobs WHERE id=?").get(id)).toEqual({ state: "waiting", reason: CEILING_WAIT });
+  } finally { unchanged.close(); }
+  expect(background.ensureBackground).not.toHaveBeenCalled();
 });

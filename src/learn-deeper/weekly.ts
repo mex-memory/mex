@@ -52,7 +52,7 @@ export async function planWeekly(client: ForgeClient, schedule: WeeklySchedule, 
   cursor: HarvestCursor | undefined, issues: boolean): Promise<LearningPlan> {
   const access = await hosts[schedule.origin.host].access(client);
   if (!isDeepStrictEqual(access.source, schedule.source) || access.visibility !== schedule.visibility) {
-    throw new RefreshDeferred("Source access changed. Run mex learn to review a new quote before weekly learning continues.");
+    throw new RefreshDeferred("Source access changed. Run mex learn before weekly learning continues.");
   }
   const bounds = reviewWindow(new Date(now));
   const start = Math.min(Date.parse(schedule.since), Date.parse(cursor?.weekly?.window.since ?? schedule.since), now - 1);
