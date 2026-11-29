@@ -49,6 +49,7 @@ export class Gaps {
 
 const withheldText = /^Privacy checks withheld (\d+) source texts?\.?$/u;
 const withheldRegion = /^Privacy checks withheld (\d+) code regions?(?: or hunks?)?\.?$/u;
+const withheldBoth = /^Privacy checks withheld (\d+) source texts? and (\d+) code regions?\.?$/u;
 
 /** One privacy line, with the counts added, so a long read does not repeat itself. */
 export function mergeGapLines(gaps: readonly string[]): string[] {
@@ -72,6 +73,149 @@ export function mergeGapLines(gaps: readonly string[]): string[] {
   if (textLines.length > 1) return [...rest, `Privacy checks withheld ${texts} source ${texts === 1 ? "text" : "texts"}.`];
   if (regionLines.length > 1) return [...rest, `Privacy checks withheld ${regions} code ${regions === 1 ? "region or hunk" : "regions or hunks"}.`];
   return [...rest, ...textLines, ...regionLines];
+}
+
+/** A harvest gap line that the dry-run groups do not know. It must not be dropped. */
+export class UnmappedGap extends Error {
+  constructor(gap: string) {
+    super(`No group for source gap: ${gap}`);
+    this.name = "UnmappedGap";
+  }
+}
+
+const LEFT_OUT_GROUPS = [
+  { id: "not-read", label: "Not read" },
+  { id: "cut-short", label: "Cut short" },
+  { id: "held-back", label: "Held back" },
+  { id: "couldnt-check", label: "Couldn't check" },
+  { id: "stopped-early", label: "Stopped early" },
+] as const;
+type LeftOutGroup = typeof LEFT_OUT_GROUPS[number]["id"];
+
+const REQUEST_STOP = "the request budget ran out; the rest is read in later weekly runs";
+const FORGE_STOP = "the forge request budget ran out; the rest is read in later weekly runs";
+const counted = (n: number) => n.toLocaleString("en-US");
+
+/**
+ * Every harvest gap line, beside the short dry-run phrase for its group.
+ * A line that matches nothing throws, so a new message cannot vanish from the dry run.
+ */
+const GAP_GROUPS: readonly { match: RegExp; group: LeftOutGroup; text: string | ((count: number) => string); sum?: boolean }[] = [
+  { match: /^Local history was limited to the newest ([\d,]+) commits\.$/u, group: "not-read",
+    text: count => `history before the newest ${counted(count)} commits` },
+  { match: /^Review threads on changes the team later reverted were left out\.$/u, group: "not-read",
+    text: "threads on changes the team later reverted" },
+  { match: /^Review history requires an authenticated GitHub source\.$/u, group: "not-read",
+    text: "review history without a signed-in GitHub source" },
+  { match: /^GitHub search can expose at most 1,000 changes at the same timestamp\.$/u, group: "not-read",
+    text: "changes past the 1,000 GitHub can list at one time" },
+  { match: /^Some changes were no longer readable at the inventoried time\.$/u, group: "not-read",
+    text: "changes that were no longer readable" },
+  { match: /^Some discussion comments or reviews exceeded the page limit\.$/u, group: "cut-short",
+    text: "long discussions" },
+  { match: /^Some thread replies exceeded the reply limit\.$/u, group: "cut-short",
+    text: "long reply chains" },
+  { match: /^Some changed paths exceeded the file page limit\.$/u, group: "cut-short",
+    text: "pull requests with many changed files" },
+  { match: /^The thread page limit left (\d+) review threads unread\.$/u, group: "cut-short", sum: true,
+    text: count => `${counted(count)} review ${count === 1 ? "thread" : "threads"} past the page limit` },
+  { match: /^Some review hunks exceeded the size limit\.$/u, group: "cut-short", text: "long review hunks" },
+  { match: /^Some long decision sections were excerpted\.$/u, group: "cut-short", text: "long decision records" },
+  { match: /^Some contributor documents were missing or exceeded the read limit\.$/u, group: "cut-short",
+    text: "contributor documents that were missing or too long" },
+  { match: /^Some code regions exceeded the local read limit\.$/u, group: "cut-short",
+    text: "code regions past the local read limit" },
+  { match: /^Some closed changes exceeded the label page limit\.$/u, group: "cut-short",
+    text: "labels on changes with a long list" },
+  { match: /^Some authors' write access could not be verified\.$/u, group: "couldnt-check",
+    text: "write access for some authors" },
+  { match: /^Some author permissions exceeded the lookup limit\.$/u, group: "couldnt-check",
+    text: "write access past the lookup limit" },
+  { match: /^Some reverts had no recorded reason\.$/u, group: "couldnt-check",
+    text: "the reason for some reverts" },
+  { match: /^Some reviewed files could not be read from GitHub\.$/u, group: "couldnt-check",
+    text: "some reviewed files on GitHub" },
+  { match: /^Some left-side review bases could not be recovered\.$/u, group: "couldnt-check",
+    text: "the earlier side of some review hunks" },
+  { match: /^Some left-side review bases did not match the recorded hunk\.$/u, group: "couldnt-check",
+    text: "some review hunks against their earlier side" },
+  { match: /^Some merged review anchors could not be located uniquely\.$/u, group: "couldnt-check",
+    text: "where some review comments sit after the merge" },
+  { match: /^Some merged review files were unavailable and had no unique rename\.$/u, group: "couldnt-check",
+    text: "a renamed file for some merged reviews" },
+  { match: /^Some reviews had no readable merge commit\.$/u, group: "couldnt-check",
+    text: "a merge commit for some reviews" },
+  { match: /^Some cause-naming commits had no readable production code region\.$/u, group: "couldnt-check",
+    text: "the code a past fix changed" },
+  { match: /^Some re-lands had no readable contrast on a common path\.$/u, group: "couldnt-check",
+    text: "what a re-land changed on a shared path" },
+  { match: /^Some closed changes had no verifiable closing actor\.$/u, group: "couldnt-check",
+    text: "who closed some changes" },
+  { match: /^Learning reached its request budget\.$/u, group: "stopped-early", text: REQUEST_STOP },
+  { match: /^Learning reached its forge request budget\.$/u, group: "stopped-early", text: FORGE_STOP },
+  { match: /^Some reviewed files exceeded the forge request budget\.$/u, group: "stopped-early", text: FORGE_STOP },
+  { match: /^Local history could not be read within the work limit\.$/u, group: "stopped-early",
+    text: "the local history read hit its work limit" },
+];
+
+export interface LeftOutRow { label: string; text: string }
+
+function privacyCounts(gap: string): { texts: number; regions: number } | undefined {
+  const both = withheldBoth.exec(gap);
+  if (both) return { texts: Number(both[1]), regions: Number(both[2]) };
+  const text = withheldText.exec(gap);
+  if (text) return { texts: Number(text[1]), regions: 0 };
+  const region = withheldRegion.exec(gap);
+  if (region) return { texts: 0, regions: Number(region[1]) };
+  return undefined;
+}
+
+function privacyPhrase(texts: number, regions: number): string {
+  const parts: string[] = [];
+  if (texts) parts.push(`${counted(texts)} ${texts === 1 ? "text" : "texts"}`);
+  if (regions) parts.push(`${counted(regions)} code ${regions === 1 ? "region" : "regions"}`);
+  return `${parts.join(" and ")}, by the privacy check`;
+}
+
+/** One row per group that has something. The same phrase is kept once. Counts of the same kind are added. */
+export function groupLeftOut(gaps: readonly string[]): LeftOutRow[] {
+  if (!gaps.length) return [];
+  let texts = 0, regions = 0;
+  const hits = GAP_GROUPS.map(() => ({ seen: false, count: 0 }));
+  for (const gap of gaps) {
+    const privacy = privacyCounts(gap);
+    if (privacy) { texts += privacy.texts; regions += privacy.regions; continue; }
+    const index = GAP_GROUPS.findIndex(rule => rule.match.test(gap));
+    const rule = index >= 0 ? GAP_GROUPS[index] : undefined;
+    if (!rule) throw new UnmappedGap(gap);
+    const hit = hits[index]!;
+    hit.seen = true;
+    if (typeof rule.text !== "function") continue;
+    const amount = Number(rule.match.exec(gap)?.[1]?.replaceAll(",", "") ?? 0);
+    hit.count = rule.sum ? hit.count + amount : Math.max(hit.count, amount);
+  }
+  return LEFT_OUT_GROUPS.flatMap(group => {
+    const phrases: string[] = [];
+    if (group.id === "held-back" && (texts || regions)) phrases.push(privacyPhrase(texts, regions));
+    for (const [index, rule] of GAP_GROUPS.entries()) {
+      if (rule.group !== group.id || !hits[index]!.seen) continue;
+      const phrase = typeof rule.text === "function" ? rule.text(hits[index]!.count) : rule.text;
+      if (!phrases.includes(phrase)) phrases.push(phrase);
+    }
+    return phrases.length ? [{ label: group.label, text: phrases.join(" · ") }] : [];
+  });
+}
+
+const LEFT_OUT_LABEL = 16;
+
+/** Plain lines, or the same lines with the labels passed through `dim` on a rich screen. Nothing when nothing was left out. */
+export function leftOutLines(gaps: readonly string[], dim?: (label: string) => string): string[] {
+  const rows = groupLeftOut(gaps);
+  if (!rows.length) return [];
+  return ["What MEX left out", ...rows.map(row => {
+    const label = row.label.padEnd(LEFT_OUT_LABEL);
+    return `  ${dim ? dim(label) : label}${row.text}`;
+  })];
 }
 
 export function safeRaw(raw: string): string | undefined {

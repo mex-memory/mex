@@ -1,7 +1,7 @@
 import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
-import { readKey } from "./keys.js";
+import { guardPaidKeys, PAID_KEY_GUARD_MS, readKey } from "./keys.js";
 import { Rich, visible } from "./rich.js";
 import { multiSelect, select, selectSkipped, selectSkippedRest, TerminalBlock, terminalRows } from "./select.js";
 
@@ -170,6 +170,24 @@ describe("terminal selectors", () => {
     const plain = ["s", "enter"];
     expect(await select(choices, { rich: null, write, read: async () => plain.shift()! })).toBe("first");
     expect(plain).toEqual([]);
+  });
+
+  it("drops a queued Enter and an Enter during the paid-key guard", async () => {
+    const tty = terminal();
+    const first = readKey(tty.input);
+    await tty.press("\r\r");
+    expect(await first).toBe("enter");
+    guardPaidKeys(tty.input);
+    let settled = false;
+    const second = readKey(tty.input).then(key => { settled = true; return key; });
+    await new Promise(resolve => setTimeout(resolve, 50));
+    await tty.press("\r");
+    await new Promise(resolve => setTimeout(resolve, 20));
+    expect(settled).toBe(false);
+    await new Promise(resolve => setTimeout(resolve, PAID_KEY_GUARD_MS));
+    expect(settled).toBe(false);
+    await tty.press("\r");
+    expect(await second).toBe("enter");
   });
 
   it("restores the cursor if reading a key fails", async () => {

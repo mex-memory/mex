@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { readKey } from "./keys.js";
+import { guardPaidKeys, readKey } from "./keys.js";
 import { MARGIN, pad, Rich, visible, wrapText } from "./rich.js";
 import { screenMode, wrap } from "./screen.js";
 import { TerminalBlock } from "./select.js";
@@ -56,12 +56,15 @@ export async function presentAnalysisOffer(options: {
   details: (index: number) => readonly Detail[];
   comingSoon: string;
   read?: () => Promise<string>;
+  /** Tests: the terminal the real key reader uses, instead of stdin. */
+  input?: NodeJS.ReadStream;
   block?: TerminalBlock;
   onFocus?: (index: number) => void;
 }): Promise<AnalysisPick> {
   const { rich, write, introduction, rows, comingSoon } = options;
   const notices = () => typeof options.notices === "function" ? options.notices() : options.notices ?? [];
-  const read = options.read ?? (() => readKey());
+  const input = options.input ?? process.stdin;
+  const read = options.read ?? (() => readKey(input));
   const plainWidth = options.width ?? screenMode().width ?? 80;
   const columns = options.width ?? process.stdout.columns ?? 100;
   const enabled = rows.flatMap((row, i) => row.disabled ? [] : [i]);
@@ -70,12 +73,14 @@ export async function presentAnalysisOffer(options: {
   let position = startAt >= 0 ? startAt : 0;
   let phase: "list" | "confirm" = "list";
   let open = false;
+  // The confirm's Enter starts paid work. Arm once, after that screen is drawn, so a second Enter from the list cannot confirm.
+  let armGuard = false;
   const block = rich ? options.block ?? new TerminalBlock() : undefined;
   const labelWidth = Math.max(...rows.map(row => visible(row.name)));
   const table = (index: number) => options.details(index).flatMap(([label, value]) => {
     if (!rich) return wrap(`${label}: ${value}`, plainWidth, 2);
     const width = Math.max(20, Math.min(100, columns) - MARGIN.length - 18);
-    const text = label === "Afterwards" || label === "Stop it" ? rich.commands(value) : rich.codeTint(value);
+    const text = label === "Stop it" ? rich.commands(value) : rich.codeTint(value);
     return wrapText(text, width).map((line, i) => `${MARGIN}${rich.dim(pad(i ? "" : label, 17))}${line}`);
   });
   const agentLines = (focus: number) => rows.flatMap((row, i) => {
@@ -122,13 +127,17 @@ export async function presentAnalysisOffer(options: {
     if (block) block.draw(lines);
     else for (const line of lines) write(line);
   };
-  const ownRaw = !options.read && process.stdin.isTTY === true && typeof process.stdin.setRawMode === "function";
-  const wasRaw = ownRaw ? process.stdin.isRaw === true : false;
-  if (ownRaw && !wasRaw) process.stdin.setRawMode(true);
+  const ownRaw = !options.read && input.isTTY === true && typeof input.setRawMode === "function";
+  const wasRaw = ownRaw ? input.isRaw === true : false;
+  if (ownRaw && !wasRaw) input.setRawMode(true);
   if (block && process.stdout.isTTY) process.stdout.write("\x1b[?25l");
   try {
     for (;;) {
       draw();
+      if (armGuard) {
+        armGuard = false;
+        if (!options.read) guardPaidKeys(input);
+      }
       const key = await read();
       if (phase === "confirm") {
         // Only Enter here queues the job. Esc and Ctrl+C both arrive as "quit", so both go back.
@@ -136,14 +145,14 @@ export async function presentAnalysisOffer(options: {
         if (key === "b" || key === "quit") phase = "list";
         continue;
       }
-      if (key === "enter") { phase = "confirm"; continue; }
+      if (key === "enter") { phase = "confirm"; armGuard = true; continue; }
       if (key === "s" || key === "S") return { choice: "skip" };
       if (key === "quit") return { choice: "closed" };
       if (key === "d") open = !open;
       else if (key === "up" || key === "down") position = (position + (key === "up" ? enabled.length - 1 : 1)) % enabled.length;
     }
   } finally {
-    if (ownRaw && !wasRaw) process.stdin.setRawMode(false);
+    if (ownRaw && !wasRaw) input.setRawMode(false);
     block?.clear();
     if (block && process.stdout.isTTY) process.stdout.write("\x1b[?25h");
   }
@@ -163,8 +172,21 @@ export function activityCount(activity: DeepActivity): string {
   return amount && `${amount}${unit ? ` ${clean(unit)}` : ""}`;
 }
 
+const BAR_CELLS = 12;
+const BAR_EIGHTH = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
+
+/** Eighths, so the first cell moves before a full twelfth of the pull requests are read. */
+function reviewBar(done: number, total: number, rich: Rich): string {
+  const steps = done <= 0 ? 0 : Math.min(BAR_CELLS * 8, Math.ceil(BAR_CELLS * 8 * done / total));
+  const cells = Math.floor(steps / 8);
+  const eighth = steps % 8;
+  const filled = `${"▰".repeat(cells)}${BAR_EIGHTH[eighth] ?? ""}`;
+  const empty = "▱".repeat(BAR_CELLS - cells - (eighth ? 1 : 0));
+  return `${filled ? rich.cmd(filled) : ""}${empty ? rich.dim(empty) : ""}  `;
+}
+
 export function renderReviewProgress(progress: { done?: number; total?: number; reading?: "reviews" | "past fixes" | "docs" } | undefined, options: {
-  rich?: Rich; now?: number;
+  rich?: Rich; now?: number; host?: string;
 } = {}): string[] {
   const { rich } = options;
   const now = options.now ?? Date.now();
@@ -176,12 +198,12 @@ export function renderReviewProgress(progress: { done?: number; total?: number; 
     return [`Deep analysis: reading review history${countPart}${reading}`];
   }
   const spin = SPINNER[Math.floor(now / 250) % SPINNER.length]!;
-  const barLength = total ? Math.max(0, Math.min(12, Math.round(12 * done / total))) : 0;
-  const bar = total ? `${rich.cmd("▰".repeat(barLength))}${rich.dim("▱".repeat(12 - barLength))}  ` : "";
+  const bar = total ? reviewBar(done, total, rich) : "";
   const countText = total ? `${count(done)} of ${count(total)} pull requests` : "reading pull requests";
+  const host = options.host === "gitlab.com" ? "GitLab" : "GitHub";
   return [
     ...rich.section("DEEP ANALYSIS"),
-    ...rich.text(["MEX is reading this repo's review history on GitHub. This step is free, and nothing is sent to an agent yet."]),
+    ...rich.text([`MEX is reading this repo's review history on ${host}. This step is free, and nothing is sent to an agent yet.`]),
     "",
     `${MARGIN}${rich.cmd(spin)} ${bar}${rich.bold(countText)}${reading ? rich.dim(reading) : ""}`,
   ];

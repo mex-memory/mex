@@ -2,8 +2,10 @@ import { describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
-import { presentAnalysisOffer, renderAnalysisActivity, renderReviewProgress, type AnalysisAgentRow } from "../analysis-screen.js";
+import { presentAnalysisOffer, renderAnalysisActivity, renderReviewProgress, type AnalysisAgentRow, type AnalysisPick } from "../analysis-screen.js";
+import { PAID_KEY_GUARD_MS } from "../keys.js";
 import { questionsStep, terminalAsker } from "../deeper-steps.js";
 import { agentHookLines } from "../command.js";
 import type { AgentStatus } from "../../model-runner/agents.js";
@@ -80,12 +82,22 @@ describe("deep analysis screens", () => {
     const text = rich.map(stripVTControlCharacters).join("\n").replace(/\s+/g, " ");
     expect(text).toContain("DEEP ANALYSIS");
     expect(text).toContain("nothing is sent to an agent yet");
+    expect(text).toContain("review history on GitHub");
     expect(text).toContain("1,200 of 4,790 pull requests");
     expect(text).toContain("reviews");
     expect(text).toContain("▰");
     expect(text).toContain("▱");
     expect(text).not.toContain("[s]");
     expect(renderReviewProgress(undefined, {})).toEqual(["Deep analysis: reading review history"]);
+    const early = renderReviewProgress({ done: 1, total: 4790 }, { rich: new Rich(), now: 0 }).map(stripVTControlCharacters).join("");
+    expect(early).toMatch(/[▏▎▍▌▋▊▉▰]/u);
+    expect(early).toContain("1 of 4,790 pull requests");
+    const untouched = renderReviewProgress({ done: 0, total: 4790 }, { rich: new Rich(), now: 0 }).map(stripVTControlCharacters).join("");
+    expect(untouched).not.toMatch(/[▏▎▍▌▋▊▉▰]/u);
+    expect(untouched).toContain("▱");
+    const gitlab = renderReviewProgress({ done: 1, total: 20 }, { rich: new Rich(), host: "gitlab.com" }).map(stripVTControlCharacters).join("\n");
+    expect(gitlab).toContain("review history on GitLab");
+    expect(gitlab).not.toContain("GitHub");
   });
 
   it("draws live stages, the active call and three recent results", () => {
@@ -121,6 +133,69 @@ describe("deep analysis screens", () => {
       { id: "claude-code", name: "Claude Code", installed: true, cli: "claude", hooks: "supported", sessions7d: 1, runner },
     ];
     expect(agentHookLines(agents, ["claude-code"])).toEqual(["Codex · deep analysis only · run mex install to add hooks"]);
+  });
+});
+
+function keyTerminal() {
+  const input = Object.assign(new PassThrough(), {
+    isTTY: true,
+    isRaw: false,
+    setRawMode(raw: boolean) { this.isRaw = raw; return this; },
+  }) as PassThrough & { isTTY: boolean; isRaw: boolean; setRawMode: (raw: boolean) => unknown };
+  return {
+    input: input as unknown as NodeJS.ReadStream,
+    write: () => undefined,
+    async press(key: string) {
+      await new Promise<void>(resolve => setImmediate(resolve));
+      input.write(key);
+    },
+    end() { input.end(); },
+  };
+}
+
+const wait = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
+
+describe("typed-ahead keys on the confirm", () => {
+  async function offer(press: (key: string) => Promise<void>, input: NodeJS.ReadStream) {
+    let choice: AnalysisPick | undefined;
+    const pending = presentAnalysisOffer({
+      write: () => undefined, input, introduction: "MEX read the repo's history.", rows: ROWS, comingSoon: LATER,
+      details: () => [["Time", "about 4 min (estimated)"]],
+    }).then(value => { choice = value; return value; });
+    return { pending, chosen: () => choice, press };
+  }
+
+  it.each(["\r\r", "\r\n\r\n"])("does not start the job when Enter arrives twice in one chunk (%j)", async (chunk) => {
+    const tty = keyTerminal();
+    const { pending, chosen } = await offer(tty.press.bind(tty), tty.input);
+    try {
+      await tty.press(chunk);
+      await wait(PAID_KEY_GUARD_MS + 40);
+      expect(chosen()).toBeUndefined();
+      await tty.press("\r");
+      await expect(pending).resolves.toEqual({ choice: "start", index: 0 });
+    } finally {
+      tty.end();
+      await Promise.race([pending, wait(500)]);
+    }
+  });
+
+  it("does not start the job when the second Enter is 50 ms later, and a later Enter does", async () => {
+    const tty = keyTerminal();
+    const { pending, chosen } = await offer(tty.press.bind(tty), tty.input);
+    try {
+      await tty.press("\x1b[B\x1b[A\x1b[B");
+      await tty.press("\r");
+      await wait(50);
+      await tty.press("\r");
+      await wait(PAID_KEY_GUARD_MS + 40);
+      expect(chosen()).toBeUndefined();
+      await tty.press("\r");
+      await expect(pending).resolves.toEqual({ choice: "start", index: 1 });
+    } finally {
+      tty.end();
+      await Promise.race([pending, wait(500)]);
+    }
   });
 });
 

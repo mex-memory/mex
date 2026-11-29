@@ -23,6 +23,9 @@ interface KeyState {
   buffer: string;
   queue: Key[];
   timer?: ReturnType<typeof setTimeout>;
+  /** Keys that arrive before this are not choices. A confirm screen sets it so a typed-ahead Enter cannot start paid work. */
+  ignoreUntil: number;
+  guardTimer?: ReturnType<typeof setTimeout>;
   waiter?: (key: Key) => void;
 }
 
@@ -33,9 +36,16 @@ function clearTimer(state: KeyState): void {
   state.timer = undefined;
 }
 
+function clearGuard(state: KeyState): void {
+  if (state.guardTimer) clearTimeout(state.guardTimer);
+  state.guardTimer = undefined;
+}
+
 /** Drop a half-read sequence so the next screen starts clean. */
 function reset(state: KeyState): void {
   clearTimer(state);
+  clearGuard(state);
+  state.ignoreUntil = 0;
   state.decoder = new StringDecoder("utf8");
   state.buffer = "";
   state.queue.length = 0;
@@ -95,19 +105,22 @@ function takeSs3(buffer: string): { used: number; key?: Key } | undefined {
 }
 
 function pump(state: KeyState): void {
+  const quiet = state.ignoreUntil > Date.now();
   for (;;) {
     const next = take(state.buffer);
     if (!next) break;
     state.buffer = state.buffer.slice(next.used);
-    if (next.key) deliver(state, next.key);
+    if (next.key && !quiet) deliver(state, next.key);
   }
   // A corrupted prefix must not sit forever and swallow the next arrow.
   if (state.buffer.length > 64) state.buffer = "";
+  // The guard timer owns the buffer until it fires. Clearing it here would accept a typed-ahead Enter.
+  if (quiet) return;
   clearTimer(state);
   if (state.buffer !== ESC) return;
   state.timer = setTimeout(() => {
     state.timer = undefined;
-    if (state.buffer !== ESC) return;
+    if (state.buffer !== ESC || state.ignoreUntil > Date.now()) return;
     state.buffer = "";
     deliver(state, "quit");
   }, ESC_DELAY_MS);
@@ -116,7 +129,7 @@ function pump(state: KeyState): void {
 function attach(input: NodeJS.ReadStream): KeyState {
   const existing = states.get(input);
   if (existing) return existing;
-  const state: KeyState = { decoder: new StringDecoder("utf8"), buffer: "", queue: [] };
+  const state: KeyState = { decoder: new StringDecoder("utf8"), buffer: "", queue: [], ignoreUntil: 0 };
   input.on("data", (chunk: Buffer | string) => {
     state.buffer += state.decoder.write(chunk);
     pump(state);
@@ -154,6 +167,33 @@ function nextKey(state: KeyState, input: NodeJS.ReadStream, signal?: AbortSignal
     if (signal?.aborted) onAbort();
     else input.resume();
   });
+}
+
+/** How long a paid confirm ignores keys after it is drawn. Long enough that a second Enter still in flight cannot start the job. */
+export const PAID_KEY_GUARD_MS = 300;
+
+/**
+ * For a screen whose Enter starts paid work. Drops keys already queued or sitting in the buffer,
+ * and ignores keys that arrive before the guard ends, so one typed on the previous screen cannot confirm.
+ */
+export function guardPaidKeys(input: NodeJS.ReadStream = process.stdin, ms = PAID_KEY_GUARD_MS): void {
+  if (!input.isTTY || typeof input.setRawMode !== "function") return;
+  const state = attach(input);
+  clearTimer(state);
+  clearGuard(state);
+  state.queue.length = 0;
+  state.buffer = "";
+  state.decoder = new StringDecoder("utf8");
+  state.ignoreUntil = Date.now() + ms;
+  const timer = setTimeout(() => {
+    if (state.guardTimer !== timer) return;
+    state.guardTimer = undefined;
+    state.buffer = "";
+    state.decoder = new StringDecoder("utf8");
+    state.ignoreUntil = 0;
+  }, ms);
+  state.guardTimer = timer;
+  timer.unref?.();
 }
 
 /** `signal` stops waiting (it reads as "quit") and gives the terminal back, so a finished watch never holds the process. */

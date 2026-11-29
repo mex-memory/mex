@@ -12,7 +12,7 @@ import { ownerPid, processAlive, requestJob, type JobRow } from "../record/jobs.
 import { refreshOwnUsage, usageWindows } from "../record/own-usage.js";
 import { detectCaller } from "../repo-start/caller.js";
 import { presentAnalysisOffer, renderReviewProgress, type AnalysisAgentRow, type AnalysisAnswer, type AnalysisChoice } from "../repo-start/analysis-screen.js";
-import { readKey } from "../repo-start/keys.js";
+import { guardPaidKeys, readKey } from "../repo-start/keys.js";
 import { Rich, RICH_MIN_COLUMNS } from "../repo-start/rich.js";
 import { screenMode } from "../repo-start/screen.js";
 import { TerminalBlock } from "../repo-start/select.js";
@@ -24,7 +24,7 @@ import { estimateMinutes, LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
   reviewWindow, type LearningPlan } from "./plan.js";
 import { censusLine, censusPhrase, estimateCensus } from "./harvest/estimate.js";
 import { procedureEstimate } from "./procedures.js";
-import { mergeGapLines } from "./harvest/evidence.js";
+import { leftOutLines, mergeGapLines, UnmappedGap } from "./harvest/evidence.js";
 import { previewHarvest, planHarvest } from "./harvest/index.js";
 import { harvestClient, savedCursor } from "./pipeline.js";
 
@@ -59,13 +59,31 @@ const counted = (n: number, singular: string, plural: string) => `${count(n)} ${
 /** EOF and Ctrl+C close the offer without authorizing it. An Enter answer is explicit. */
 async function askEnter(lines: readonly string[], details: readonly string[], write: Print): Promise<boolean> {
   for (const line of lines) write(line);
+  const prompt = details.length ? "[Enter] Start  [d] Details " : "[Enter] Approve ";
+  // Enter here resumes paid work, the same as the confirm screen, so a typed-ahead key must not count.
+  if (process.stdin.isTTY && typeof process.stdin.setRawMode === "function") {
+    write(prompt.trimEnd());
+    guardPaidKeys(process.stdin);
+    for (;;) {
+      const key = await readKey(process.stdin);
+      if (key === "quit") return false;
+      if (key === "enter" || key === "y" || key === "Y" || key === "space") return true;
+      if (key === "d" && details.length) {
+        for (const line of details) write(line);
+        write(prompt.trimEnd());
+        guardPaidKeys(process.stdin);
+        continue;
+      }
+      return false;
+    }
+  }
   const reader = createInterface({ input: process.stdin, output: process.stdout });
   try {
     while (true) {
       const answer = await new Promise<string | undefined>(resolve => {
         const closed = () => resolve(undefined);
         reader.once("close", closed);
-        reader.question(details.length ? "[Enter] Start  [d] Details " : "[Enter] Approve ", value => {
+        reader.question(prompt, value => {
           reader.removeListener("close", closed); resolve(value);
         });
       });
@@ -319,7 +337,8 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     let prepChoice: AnalysisChoice | undefined;
     let prepFinished = false;
     const screen = options.screenWrite ?? write;
-    const live = options.rich ? options.block ?? (process.stdout.isTTY ? new TerminalBlock() : undefined) : undefined;
+    // A dry run stays one plain progress line. Rich is only for the gap labels.
+    const live = options.rich && !options.dryRun ? options.block ?? (process.stdout.isTTY ? new TerminalBlock() : undefined) : undefined;
     let shown = false;
     let seenPulls = 0;
     let foundPulls = 0;
@@ -328,7 +347,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       if (progress?.reading) readingNow = progress.reading;
       if (progress && progress.total > 0) { foundPulls = progress.total; seenPulls = progress.done; }
       const view = progress ? { ...progress, reading: readingNow } : readingNow ? { reading: readingNow } : undefined;
-      if (live && options.rich) { live.draw(renderReviewProgress(view, { rich: options.rich })); return; }
+      if (live && options.rich) { live.draw(renderReviewProgress(view, { rich: options.rich, host: repo.host })); return; }
       if (shown) return;
       shown = true;
       // Plain mode stays one line, so the count is not redrawn onto it.
@@ -405,19 +424,19 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const sources = [
       `Counted ${counted(pulls, "merged or closed pull request", "merged or closed pull requests")}, ${counted(fixes, "revert or past fix", "reverts and past fixes")}, and ${counted(docs, "doc or decision record", "docs and decision records")}.`,
       ...(issues ? [`Counted ${counted(closedIssues, "closed issue", "closed issues")} for the issues trial.`] : []),
-      ...gaps.map(gap => `Source gap: ${gap}`),
     ];
+    const dimLabel = options.rich ? (label: string) => options.rich!.dim(label) : undefined;
     if (options.dryRun) {
       write(current.inventory.bands.length
         ? "Deep analysis dry run. Read review history and local Git history. Spent no tokens."
         : "Deep analysis dry run. Read local Git history. Spent no tokens.");
       if (!selected && hasSources) write("The estimate assumes Codex because no supported model runner is installed.");
-      for (const line of [quote[0]!, estimateLine, ...quote.slice(1), ...sources]) write(line);
+      for (const line of [quote[0]!, estimateLine, ...quote.slice(1), ...sources, ...leftOutLines(current.gaps, dimLabel)]) write(line);
       return;
     }
     if (!hasSources) {
       write("Deep analysis found no sources to learn from here · $0, nothing started.");
-      for (const line of [...quote, ...sources]) write(line);
+      for (const line of [...quote, ...sources, ...leftOutLines(current.gaps, dimLabel)]) write(line);
       return;
     }
     const name = basename(root);
@@ -449,9 +468,6 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
         ["Agent", `${agentName(agent)} · ${planCost(agent === "codex" ? "codex" : "claude")}`],
         ["Time", `about ${duration} (estimated) · in the background`],
         ["Rules", "each is checked against the code, then goes live in your sessions as a trial · ones agents keep ignoring are dropped · nothing is shared"],
-        ["Afterwards", options.weekly !== false
-          ? "looks for new reviews every 7–14 days when idle, within 3% of your plan · `mex learn --no-weekly` for this run only"
-          : "weekly refresh is off for this run"],
         ["Stop it", "`mex cancel` at any time"],
       ];
     };
@@ -503,6 +519,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       gaps, estimate, ceiling, harvest: current,
       ...(procedures ? { procedures: true } : {}) });
   } catch (error) {
+    if (error instanceof UnmappedGap) throw error;
     write(`Deep analysis later: ${error instanceof SourceError ? error.message : "the quote could not be prepared."} Run \`${LEARN_COMMAND}\` to try again.`);
     return;
   } finally { reader.close(); }
@@ -558,7 +575,8 @@ async function raiseCeiling(root: string, project: string, write: Print): Promis
 
 export async function runLearnCommand(options: { raiseCeiling?: boolean; modelSetup?: string; dryRun?: boolean; sessions?: boolean; weekly?: boolean; agent?: string }): Promise<void> {
   const project = knowledgeProject({ projectPath: process.cwd() });
-  const interactive = !options.dryRun && detectCaller() === "person";
+  const person = detectCaller() === "person";
+  const interactive = !options.dryRun && person;
   if (options.modelSetup !== undefined && !["mixed", "best-only"].includes(options.modelSetup)) throw new Error("Use --model-setup mixed or --model-setup best-only.");
   const reader = openRecordReadOnly();
   try {
@@ -579,7 +597,7 @@ export async function runLearnCommand(options: { raiseCeiling?: boolean; modelSe
       if (!interactive) console.log(`Deep analysis agent set to ${name} for this repo.`);
     }
     const mode = screenMode();
-    const rich = interactive && !mode.plain && !mode.ascii && (mode.width ?? 100) >= RICH_MIN_COLUMNS ? new Rich(process.env, Math.min(mode.width ?? 100, 100)) : undefined;
+    const rich = person && !mode.plain && !mode.ascii && (mode.width ?? 100) >= RICH_MIN_COLUMNS ? new Rich(process.env, Math.min(mode.width ?? 100, 100)) : undefined;
     await offerLearning({ root: project.root, projectId: project.projectId, write: console.log, interactive, rich, agent: options.agent,
       modelSetup: options.modelSetup as ModelSetup | undefined, explicit: true, dryRun: options.dryRun, sessions: options.sessions, weekly: options.weekly });
   }

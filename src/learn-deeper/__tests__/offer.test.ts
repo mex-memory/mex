@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, realpathSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, writeFileSync } from "node:fs";
 import { stripVTControlCharacters } from "node:util";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
 import * as agents from "../../model-runner/agents.js";
 import { setCheckoutEnabled } from "../../controls/index.js";
@@ -11,7 +12,7 @@ import * as background from "../../record/background.js";
 import { openRecord, openRecordReadOnly } from "../../record/index.js";
 import * as forge from "../forge.js";
 import { analysisRows, comingSoonAgent, COMING_SOON, offerIntroduction, offerLearning, partialReadLine } from "../offer.js";
-import { Gaps, mergeGapLines } from "../harvest/evidence.js";
+import { Gaps, groupLeftOut, leftOutLines, mergeGapLines } from "../harvest/evidence.js";
 import type { AgentStatus } from "../../model-runner/agents.js";
 import { Rich } from "../../repo-start/rich.js";
 import { TerminalBlock } from "../../repo-start/select.js";
@@ -113,7 +114,8 @@ it("prints the normal estimate and measured source counts through the non-intera
   expect(details.join("\n")).not.toMatch(/Source gap|Opus|Haiku|gpt-/u);
   expect(details).toContain("What it reads: 5 pull requests (reviews, discussions, descriptions), 1 contributor doc, 10 closed issues · last 18 months");
   expect(details.some(line => line.startsWith("Time:"))).toBe(true);
-  expect(details.some(line => line.startsWith("Afterwards:"))).toBe(true);
+  expect(details.some(line => line.startsWith("Afterwards:"))).toBe(false);
+  expect(details.join("\n")).not.toMatch(/7–14 days|--no-weekly/u);
   expect(details.some(line => line.startsWith("Stop it:"))).toBe(true);
 
   const log = vi.spyOn(console, "log").mockImplementation(() => {});
@@ -146,31 +148,65 @@ it("reports the same source gap in the offer and preview, even without a local r
     expect(decodeURIComponent(url)).toBe("https://gitlab.com/api/v4/projects/example/memory");
     return Response.json({ path_with_namespace: "example/memory", visibility: "public" });
   }));
+  const drawn: string[] = [];
+  const block = new TerminalBlock(text => drawn.push(text));
   const confirm = vi.fn(async (_quote: readonly string[], _details: readonly string[]) => false);
   const offer = vi.fn();
-  await offerLearning({ root, projectId, write: offer, interactive: true, explicit: true, confirm });
+  await offerLearning({
+    root, projectId, write: offer, interactive: true, explicit: true, confirm, rich: new Rich(), block,
+  });
   expect(offer.mock.calls.flat()).toEqual([
-    "Deep analysis: reading review history",
     "Deep analysis not started · `mex learn` starts it any time",
   ]);
+  const read = stripVTControlCharacters(drawn.join("\n"));
+  expect(read).toContain("review history on GitLab");
+  expect(read).not.toContain("GitHub");
   expect(confirm).toHaveBeenCalledTimes(1);
-  const gap = "Source gap: Review history requires an authenticated GitHub source.";
   expect(confirm.mock.calls[0]?.[1].join("\n")).not.toContain("Source gap");
+  expect(confirm.mock.calls[0]?.[1].join("\n")).not.toContain("Afterwards");
 
   vi.mocked(agents.detectAgents).mockReturnValue([]);
   vi.stubEnv("MEX_HOOK_BINARY", join(base, "absent"));
   const write = vi.fn();
-  await offerLearning({ root, projectId, write, interactive: false, dryRun: true, explicit: true, confirm });
+  const rich = new Rich();
+  await offerLearning({ root, projectId, write, interactive: false, dryRun: true, explicit: true, confirm, rich });
   expect(confirm).toHaveBeenCalledTimes(1);
-  expect(write.mock.calls.flat()).toEqual([
+  const lines = write.mock.calls.flat().map(String);
+  const plain = lines.map(line => stripVTControlCharacters(line));
+  const gapRow = `  ${"Not read".padEnd(16)}review history without a signed-in GitHub source`;
+  expect(plain).toEqual([
     "Deep analysis: reading review history",
     "Deep analysis dry run. Read local Git history. Spent no tokens.",
     "The estimate assumes Codex because no supported model runner is installed.",
     expect.stringMatching(/^(We found|Most of)/u),
     expect.stringMatching(/^Estimate [\d,]+ tokens · ceiling [\d,]+ tokens\.$/u),
     "Counted 0 merged or closed pull requests, 0 reverts and past fixes, and 1 doc or decision record.",
-    gap,
+    "What MEX left out",
+    gapRow,
   ]);
+  expect(lines.some(line => line.includes("\x1b"))).toBe(true);
+  expect(lines.find(line => stripVTControlCharacters(line) === gapRow)).toContain(rich.dim("Not read".padEnd(16)));
+  expect(plain.join("\n")).not.toContain("Source gap");
+  assertNoLearningSaved();
+});
+
+it("uses the same grouped block when a checkout has nothing to learn", async () => {
+  git("rm", "-q", "CONTRIBUTING.md");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Remove the guide");
+  git("remote", "add", "origin", "https://gitlab.com/example/memory.git");
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    expect(decodeURIComponent(url)).toBe("https://gitlab.com/api/v4/projects/example/memory");
+    return Response.json({ path_with_namespace: "example/memory", visibility: "public" });
+  }));
+  const confirm = vi.fn(async () => false);
+  const write = vi.fn();
+  await offerLearning({ root, projectId, write, interactive: true, explicit: true, confirm });
+  expect(confirm).not.toHaveBeenCalled();
+  const text = write.mock.calls.flat().join("\n");
+  expect(text).toContain("Deep analysis found no sources to learn from here");
+  expect(text).toContain("What MEX left out");
+  expect(text).toContain("review history without a signed-in GitHub source");
+  expect(text).not.toContain("Source gap");
   assertNoLearningSaved();
 });
 
@@ -405,6 +441,7 @@ it("draws the review read as a deep analysis block and moves the counter as page
   expect(opened).toBe(true);
   expect(text).toContain("DEEP ANALYSIS");
   expect(text).toContain("nothing is sent to an agent yet");
+  expect(text).toContain("review history on GitHub");
   expect(text).toContain("▱");
   expect(text).toContain("▰");
   expect(text).not.toContain("[s]");
@@ -525,6 +562,104 @@ it("says how many pull requests were read, and merges repeated gaps", () => {
     "Privacy checks withheld 1 code region or hunk.",
     "Privacy checks withheld 2 code regions or hunks.",
   ])).toEqual(["Privacy checks withheld 3 code regions or hunks."]);
+});
+
+const row = (label: string, text: string) => `  ${label.padEnd(16)}${text}`;
+
+it("groups dry-run gaps by meaning, sums repeats, and prints nothing when nothing was left out", () => {
+  expect(leftOutLines([])).toEqual([]);
+  expect(groupLeftOut([])).toEqual([]);
+  expect(leftOutLines([
+    "Privacy checks withheld 1 source text.",
+    "Privacy checks withheld 2 source texts.",
+  ])).toEqual([
+    "What MEX left out",
+    row("Held back", "3 texts, by the privacy check"),
+  ]);
+  expect(leftOutLines(mergeGapLines([
+    "Privacy checks withheld 1 source text.",
+    "Privacy checks withheld 1 code region or hunk.",
+    "Privacy checks withheld 2 source texts.",
+  ]))).toEqual([
+    "What MEX left out",
+    row("Held back", "3 texts and 1 code region, by the privacy check"),
+  ]);
+  expect(groupLeftOut([
+    "Some discussion comments or reviews exceeded the page limit.",
+    "Some discussion comments or reviews exceeded the page limit.",
+  ])).toEqual([{ label: "Cut short", text: "long discussions" }]);
+  expect(groupLeftOut([
+    "The thread page limit left 4 review threads unread.",
+    "The thread page limit left 7 review threads unread.",
+  ])).toEqual([{ label: "Cut short", text: "11 review threads past the page limit" }]);
+  expect(leftOutLines([
+    "Learning reached its request budget.",
+    "Privacy checks withheld 2 source texts.",
+    "Privacy checks withheld 1 source text.",
+    "Privacy checks withheld 1 code region or hunk.",
+    "Local history was limited to the newest 2000 commits.",
+    "Review threads on changes the team later reverted were left out.",
+    "Some discussion comments or reviews exceeded the page limit.",
+    "Some thread replies exceeded the reply limit.",
+    "Some changed paths exceeded the file page limit.",
+    "Some authors' write access could not be verified.",
+    "Some reverts had no recorded reason.",
+    "Learning reached its forge request budget.",
+    "Some reviewed files exceeded the forge request budget.",
+  ])).toEqual([
+    "What MEX left out",
+    row("Not read", "history before the newest 2,000 commits · threads on changes the team later reverted"),
+    row("Cut short", "long discussions · long reply chains · pull requests with many changed files"),
+    row("Held back", "3 texts and 1 code region, by the privacy check"),
+    row("Couldn't check", "write access for some authors · the reason for some reverts"),
+    row("Stopped early", "the request budget ran out; the rest is read in later weekly runs · the forge request budget ran out; the rest is read in later weekly runs"),
+  ]);
+  const rich = new Rich();
+  const gaps = ["Some reverts had no recorded reason."];
+  const plain = leftOutLines(gaps);
+  const coloured = leftOutLines(gaps, label => rich.dim(label));
+  expect(coloured.map(line => stripVTControlCharacters(line))).toEqual(plain);
+  expect(plain.join("")).not.toContain("\x1b");
+  expect(coloured[1]).toContain(rich.dim("Couldn't check".padEnd(16)));
+  expect(() => groupLeftOut(["A source gap with no group."])).toThrow(/A source gap with no group/);
+});
+
+function harvestGapMessages(): string[] {
+  const root = fileURLToPath(new URL("../harvest/", import.meta.url));
+  const files = readdirSync(root).filter(name => name.endsWith(".ts")).map(name => join(root, name));
+  const messages: string[] = [];
+  for (const file of files) {
+    const source = readFileSync(file, "utf8");
+    const constants = new Map<string, string>();
+    for (const match of source.matchAll(/^(?:export )?const ([A-Z][A-Z0-9_]*) = "([^"\\]*)";/gm)) constants.set(match[1]!, match[2]!);
+    for (const match of source.matchAll(/\.messages\.add\(([\s\S]*?)\)/g)) {
+      const arg = match[1]!;
+      const quoted = [...arg.matchAll(/"([^"\\]*)"/g)].map(item => item[1]!);
+      const templates = [...arg.matchAll(/`([^`]*)`/g)].map(item => item[1]!.replace(/\$\{[^}]+\}/g, "2000"));
+      messages.push(...quoted, ...templates);
+      if (quoted.length || templates.length) continue;
+      // `gap` only forwards a line already recorded. Any other name must be a string constant in this file.
+      const names = [...arg.matchAll(/\b([A-Za-z_][A-Za-z0-9_]*)\b/g)].map(item => item[1]!).filter(name => name !== "gap");
+      if (!names.length) continue;
+      for (const name of names) {
+        const value = constants.get(name);
+        if (!value) throw new Error(`${file} passes ${name} to a gap with no string in that file`);
+        messages.push(value);
+      }
+    }
+  }
+  return [...new Set(messages)];
+}
+
+it("maps every harvest gap message, so a new one cannot disappear", () => {
+  const messages = harvestGapMessages();
+  expect(messages.length).toBeGreaterThan(20);
+  expect(messages).toContain("Review history requires an authenticated GitHub source.");
+  expect(messages).toContain("Local history was limited to the newest 2000 commits.");
+  expect(messages).toContain("The thread page limit left 2000 review threads unread.");
+  expect(messages).toContain("Review threads on changes the team later reverted were left out.");
+  for (const message of messages) expect(() => groupLeftOut([message]), message).not.toThrow();
+  expect(() => groupLeftOut(["A source gap with no group."])).toThrow(/no group/i);
 });
 
 function listedAgent(id: AgentStatus["id"], name: string, sessions: number, ok = true, reason = "not signed in"): AgentStatus {
