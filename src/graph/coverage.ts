@@ -13,13 +13,26 @@ import { isSupportedSourceFile } from "./extraction/grammars.js";
 export const GRAPH_COVERAGE_METADATA_KEY = "unindexed_source_coverage";
 export const COVERAGE_CACHE_LIMITS = Object.freeze({ directories: 2048, entries: 100_000, bytes: 512 * 1024 });
 export const V5_COVERAGE_CACHE_LIMITS = Object.freeze({ ...COVERAGE_CACHE_LIMITS, directories: 4096 });
-export type CoverageCacheLimits = { directories: number; entries: number; bytes: number };
+export type CoverageCacheLimits = {
+  directories: number;
+  entries: number;
+  bytes: number;
+  /** Wall-clock nanoseconds since the epoch. Tests set this; production uses the real clock. */
+  now?: bigint;
+};
+/**
+ * NTFS directory times advance on a tick of about 15.6 ms, so a change in that
+ * tick leaves mtime and ctime unchanged. 100 ms covers the tick and a short
+ * scheduling delay. A stamp inside the window, or in the future, cannot prove
+ * the directory was quiet.
+ */
+export const COVERAGE_STAMP_RACE_MARGIN_NS = 100_000_000n;
 type DirectoryStamp = { path: string; stamp: string };
 export interface CoverageCache {
   version: 1;
   policy: string;
   histogram: GraphCoverageHistogram;
-  /** Empty when the build could not afford to stamp the tree (too many directories or entries). */
+  /** Empty when the tree was too large to stamp, or a directory time was too recent to trust. */
   directories: DirectoryStamp[];
 }
 
@@ -37,18 +50,32 @@ export interface GraphCoverageObservation {
   verified: boolean;
 }
 
-/** Stamp only what directory entry changes move. Capture-time containment is checked separately. */
-function lstatStamp(absolute: string): string {
+function directoryStats(absolute: string): fs.BigIntStats {
   const stats = fs.lstatSync(absolute, { bigint: true });
   if (!stats.isDirectory() || stats.isSymbolicLink()) throw new Error("Not a coverage directory");
+  return stats;
+}
+
+function formatStamp(stats: fs.BigIntStats): string {
   return [stats.dev, stats.ino, stats.mtimeNs, stats.ctimeNs].join(":");
 }
 
-function containedStamp(root: string, canonicalRoot: string, path: string): string {
+/** Later than the capture start minus the race margin, so it cannot vouch for itself. */
+function stampIsRacy(stats: fs.BigIntStats, nowNs: bigint): boolean {
+  const newestTrusted = nowNs - COVERAGE_STAMP_RACE_MARGIN_NS;
+  return stats.mtimeNs > newestTrusted || stats.ctimeNs > newestTrusted;
+}
+
+/** Stamp only what directory entry changes move. Capture-time containment is checked separately. */
+function lstatStamp(absolute: string): string {
+  return formatStamp(directoryStats(absolute));
+}
+
+function containedStats(root: string, canonicalRoot: string, path: string): fs.BigIntStats {
   const absolute = resolve(root, path);
   const rel = relative(canonicalRoot, fs.realpathSync.native(absolute));
   if (isAbsolute(rel) || rel === ".." || rel.startsWith(`..${process.platform === "win32" ? "\\" : "/"}`)) throw new Error("Outside coverage root");
-  return lstatStamp(absolute);
+  return directoryStats(absolute);
 }
 
 function policy(root: string): string {
@@ -63,8 +90,13 @@ function policy(root: string): string {
  * discovery has just walked the same tree) but stops stamping, so the counts
  * stay available as a last-build observation instead of disappearing on the
  * large repositories where they matter most.
+ *
+ * A directory whose mtime or ctime is later than the capture start minus the
+ * race margin, including a future stamp, cannot vouch for itself. The counts
+ * are kept and no stamps are stored.
  */
 export function captureGraphCoverage(root: string, limits: CoverageCacheLimits = COVERAGE_CACHE_LIMITS): string {
+  const nowNs = limits.now ?? BigInt(Date.now()) * 1_000_000n;
   const directories = new Map<string, string>();
   let entries = 0;
   let failed = false;
@@ -81,7 +113,12 @@ export function captureGraphCoverage(root: string, limits: CoverageCacheLimits =
         stamping = false;
         return fs.readdirSync(path, { withFileTypes: true });
       }
-      const before = containedStamp(root, canonicalRoot, rel);
+      const stats = containedStats(root, canonicalRoot, rel);
+      if (stampIsRacy(stats, nowNs)) {
+        stamping = false;
+        return fs.readdirSync(path, { withFileTypes: true });
+      }
+      const before = formatStamp(stats);
       // Glob requests Dirents. Stream the directory so even one huge directory
       // cannot allocate an unbounded readdir array before the limit is checked.
       const result: fs.Dirent[] = [];

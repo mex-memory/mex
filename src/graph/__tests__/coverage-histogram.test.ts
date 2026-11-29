@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import {
-  captureGraphCoverage, COVERAGE_CACHE_LIMITS, readGraphCoverage, readGraphCoverageObservation,
+  captureGraphCoverage, COVERAGE_CACHE_LIMITS, COVERAGE_STAMP_RACE_MARGIN_NS, readGraphCoverage,
+  readGraphCoverageObservation, type CoverageCacheLimits,
 } from "../coverage.js";
 import type { SqliteDatabase } from "../db/sqlite.js";
 import {
@@ -126,12 +127,54 @@ function cachedDb(raw: string): SqliteDatabase {
   return { prepare: () => ({ get: () => ({ value: raw }) }) } as unknown as SqliteDatabase;
 }
 
+/**
+ * Wall clock past every fixture stamp. utimes cannot age ctime on Windows, and
+ * a stamp can sit one tick ahead of Date.now(), so the gap is the race margin
+ * plus a minute.
+ */
+function trustedNow(): bigint {
+  return BigInt(Date.now()) * 1_000_000n + COVERAGE_STAMP_RACE_MARGIN_NS + 60_000_000_000n;
+}
+
+function captureTrusted(root: string, limits: CoverageCacheLimits = COVERAGE_CACHE_LIMITS): string {
+  return captureGraphCoverage(root, { ...limits, now: trustedNow() });
+}
+
+/** Latest mtime or ctime under `root`, the clock a same-tick capture has to refuse. */
+function newestDirectoryStamp(root: string): bigint {
+  let newest = 0n;
+  const visit = (directory: string): void => {
+    const stats = fs.lstatSync(directory, { bigint: true });
+    const stamp = stats.mtimeNs > stats.ctimeNs ? stats.mtimeNs : stats.ctimeNs;
+    if (stamp > newest) newest = stamp;
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (entry.isDirectory()) visit(join(directory, entry.name));
+    }
+  };
+  visit(root);
+  return newest;
+}
+
 describe("build-time coverage cache", () => {
+  it("does not trust a directory stamp from the same clock tick as the capture", () => {
+    const root = temporaryRoot();
+    source(root, "src/App.vue", "<template />");
+    const stamp = newestDirectoryStamp(root);
+    // Equal to the stamp, and one nanosecond before it (a future stamp).
+    for (const now of [stamp, stamp - 1n]) {
+      const raw = captureGraphCoverage(root, { ...COVERAGE_CACHE_LIMITS, now });
+      expect(JSON.parse(raw)).toMatchObject({ directories: [], histogram: { total: 1 } });
+      expect(readGraphCoverage(cachedDb(raw), root, true)).toBeNull();
+      expect(readGraphCoverageObservation(cachedDb(raw), root, { graphCurrent: true, verify: "always" }))
+        .toMatchObject({ verified: false, histogram: { total: 1, entries: [{ extension: ".vue", files: 1 }] } });
+    }
+  });
+
   it("counts 600 candidates exactly in a 30k-file tree", () => {
     const root = temporaryRoot();
     for (let i = 0; i < 30_000; i++) source(root, `data/${i}.txt`, "");
     for (let i = 0; i < 600; i++) source(root, `src/${i}.go`, "package main");
-    const raw = captureGraphCoverage(root);
+    const raw = captureTrusted(root);
     expect(readGraphCoverage(cachedDb(raw), root, true)).toMatchObject({ total: 600, truncated: false });
     // Large fixture cleanup belongs to this test's explicit runtime budget.
     roots.splice(roots.indexOf(root), 1);
@@ -141,7 +184,7 @@ describe("build-time coverage cache", () => {
   it("reuses metadata without any directory discovery on reads", () => {
     const root = temporaryRoot();
     source(root, "src/main.go", "package main");
-    const raw = captureGraphCoverage(root);
+    const raw = captureTrusted(root);
     const spy = vi.spyOn(fs, "opendirSync").mockImplementation(() => { throw new Error("read-time walk"); });
     try {
       for (let i = 0; i < 3; i++) expect(readGraphCoverage(cachedDb(raw), root, true)?.total).toBe(1);
@@ -151,13 +194,19 @@ describe("build-time coverage cache", () => {
   it("invalidates nested additions, new directories and deletions even without supported-source drift", () => {
     const root = temporaryRoot();
     source(root, "src/main.go", "package main");
-    let raw = captureGraphCoverage(root);
+    // The capture clock sits on the directory stamp, so a same-tick edit stays
+    // unverified even when it leaves mtime and ctime unchanged.
+    const capture = (): string => captureGraphCoverage(root, { ...COVERAGE_CACHE_LIMITS, now: newestDirectoryStamp(root) });
+    let raw = capture();
+    expect(JSON.parse(raw)).toMatchObject({ directories: [] });
     source(root, "src/added.vue", "<template />");
     expect(readGraphCoverage(cachedDb(raw), root, true)).toBeNull();
-    raw = captureGraphCoverage(root);
+    raw = capture();
+    expect(JSON.parse(raw)).toMatchObject({ directories: [] });
     source(root, "new/deep/added.go", "package main");
     expect(readGraphCoverage(cachedDb(raw), root, true)).toBeNull();
-    raw = captureGraphCoverage(root);
+    raw = capture();
+    expect(JSON.parse(raw)).toMatchObject({ directories: [] });
     rmSync(join(root, "src/main.go"));
     expect(readGraphCoverage(cachedDb(raw), root, true)).toBeNull();
   });
@@ -175,7 +224,7 @@ describe("build-time coverage cache", () => {
   it("returns unknown when a directory cannot be observed", () => {
     const root = temporaryRoot();
     const denied = vi.spyOn(fs, "opendirSync").mockImplementation(() => { throw new Error("denied"); });
-    try { expect(captureGraphCoverage(root)).toBe("null"); } finally { denied.mockRestore(); }
+    try { expect(captureTrusted(root)).toBe("null"); } finally { denied.mockRestore(); }
   });
 
   it("keeps build-time counts, unstamped, once the entry or directory budget is crossed", () => {
@@ -187,10 +236,10 @@ describe("build-time coverage cache", () => {
       readSync: () => ({ name: "entry" }), closeSync: () => {},
     }) as unknown as fs.Dir);
     let raw: string;
-    try { raw = captureGraphCoverage(root); } finally { huge.mockRestore(); }
+    try { raw = captureTrusted(root); } finally { huge.mockRestore(); }
     expect(JSON.parse(raw)).toMatchObject({ directories: [], histogram: { total: 3, truncated: false } });
 
-    raw = captureGraphCoverage(root, { ...COVERAGE_CACHE_LIMITS, directories: 2 });
+    raw = captureTrusted(root, { ...COVERAGE_CACHE_LIMITS, directories: 2 });
     expect(JSON.parse(raw)).toMatchObject({ directories: [], histogram: { total: 3, truncated: false } });
     const observation = readGraphCoverageObservation(cachedDb(raw), root, { graphCurrent: true, verify: "always" });
     // Counts past the budget can never verify, but they are not discarded.
@@ -202,7 +251,12 @@ describe("build-time coverage cache", () => {
     const root = temporaryRoot();
     source(root, "src/App.vue", "<template />");
     source(root, "README.md", "# readme");
-    const raw = captureGraphCoverage(root);
+    // mtime an hour back, so the rename cannot land on the same timestamp.
+    // ctime stays recent; captureTrusted places the clock past it.
+    const past = new Date(Date.now() - 3_600_000);
+    fs.utimesSync(root, past, past);
+    fs.utimesSync(join(root, "src"), past, past);
+    const raw = captureTrusted(root);
     expect(readGraphCoverageObservation(cachedDb(raw), root, { graphCurrent: true, verify: "always" }))
       .toMatchObject({ verified: true, histogram: { total: 1 } });
     // An editor's atomic save: write a temporary file, then rename it over the original.
@@ -217,7 +271,7 @@ describe("build-time coverage cache", () => {
   it("verifies stamps with lstat alone, never realpath, on reads", () => {
     const root = temporaryRoot();
     source(root, "src/deep/main.go", "package main");
-    const raw = captureGraphCoverage(root);
+    const raw = captureTrusted(root);
     const realpath = vi.spyOn(fs, "realpathSync").mockImplementation(() => { throw new Error("read-time realpath"); });
     try {
       expect(readGraphCoverage(cachedDb(raw), root, true)?.total).toBe(1);
@@ -231,7 +285,7 @@ describe("build-time coverage cache", () => {
     let raw: string;
     let resolutions: number;
     try {
-      raw = captureGraphCoverage(root);
+      raw = captureTrusted(root);
       resolutions = native.mock.calls.length;
     } finally { native.mockRestore(); }
     const stamped = (JSON.parse(raw) as { directories: unknown[] }).directories.length;
@@ -251,13 +305,13 @@ describe("build-time coverage cache", () => {
       }
       return directory;
     });
-    try { expect(captureGraphCoverage(root)).toBe("null"); } finally { swap.mockRestore(); }
+    try { expect(captureTrusted(root)).toBe("null"); } finally { swap.mockRestore(); }
   });
 
   it("skips directory stamps entirely when nothing would be reported", () => {
     const root = temporaryRoot();
     source(root, "src/api.ts", "export const api = 1;");
-    const raw = captureGraphCoverage(root);
+    const raw = captureTrusted(root);
     const lstat = vi.spyOn(fs, "lstatSync");
     try {
       expect(readGraphCoverageObservation(cachedDb(raw), root, { graphCurrent: true, verify: "when-reported" }))
