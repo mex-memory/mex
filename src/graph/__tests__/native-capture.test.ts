@@ -58,7 +58,10 @@ describe("the disk source spool", () => {
   });
 });
 
-describe("native source capture", () => {
+describe.each([
+  ["overlapped", true],
+  ["sequential", false],
+])("native source capture, %s", (_mode, overlap) => {
   it("captures in path order without holding the event loop", async () => {
     const root = temporaryRoot();
     const expected = new Map<string, string>();
@@ -75,7 +78,7 @@ describe("native source capture", () => {
     const corpus = await discoverGraphBuildSources(root, (path, source, hash) => {
       expect(hash).toBe(sha256(source));
       staged.push([path, source]);
-    });
+    }, undefined, overlap);
     // A synchronous walk would finish before any queued immediate could run.
     expect(yielded).toBe(true);
     const sorted = [...expected].sort(([a], [b]) => (a < b ? -1 : 1));
@@ -98,10 +101,10 @@ describe("native source capture", () => {
     const root = temporaryRoot();
     write(root, "src/a.ts", "export const a = 1;\n");
     write(root, "src/b.ts", "export const b = 1;\n");
-    const first = await discoverGraphBuildSources(root, () => {});
+    const first = await discoverGraphBuildSources(root, () => {}, undefined, overlap);
     const previous = new Map(first.files.map(({ relPath, contentHash, identity, utf8Size }) => [relPath, { contentHash, identity, utf8Size }]));
     const staged: string[] = [];
-    const second = await discoverGraphBuildSources(root, path => staged.push(path), previous);
+    const second = await discoverGraphBuildSources(root, path => staged.push(path), previous, overlap);
     expect(second.files.map(file => file.contentHash)).toEqual(first.files.map(file => file.contentHash));
     // Coarse-clock file systems keep reading; precise ones reuse the hash.
     const precise = first.files.every(file => {

@@ -2120,21 +2120,52 @@ export function captureNativeGraphSource(root: string, path: string): Discovered
 }
 
 /**
- * Run `task` over `items` with the read concurrency, one window at a time,
- * and yield each window's settled results in input order. At most one window
- * of results is held, and an in-order consumer sees the same first failure
- * as a sequential loop. A window of twice the concurrency keeps every read
- * busy; on novu a 512-file window read no faster and doubled peak RSS, since
- * the held sources and stats survived into V8's old space.
+ * Whether native capture overlaps its file-system calls. On Windows each open
+ * waits on path resolution and on-access scanning, and overlapping them made
+ * novu's capture four times faster. On Linux each call returns in
+ * microseconds and a thread-pool round trip costs more than the call: the
+ * overlapped capture took 2.5 s on django where the sequential one took 0.9 s.
  */
-async function* settledWindows<T>(
-  items: readonly string[], task: (item: string) => Promise<T>,
-): AsyncGenerator<Array<[string, { value: T } | { error: unknown }]>> {
+const OVERLAP_SOURCE_READS = process.platform === "win32";
+/** A sequential capture yields to the event loop after this many files or milliseconds. */
+const SEQUENTIAL_SLICE = { files: 64, ms: 20 } as const;
+
+type Settled<T> = { value: T } | { error: unknown };
+
+/**
+ * Run a task over `items` and yield settled results in input order, a batch
+ * at a time, so an in-order consumer sees the same first failure as a
+ * sequential loop. Overlapped, it runs `task` with the read concurrency over
+ * windows of twice the concurrency; on novu a 512-file window read no faster
+ * and doubled peak RSS, since the held sources and stats survived into V8's
+ * old space. Sequential, it runs `taskSync` and yields to the event loop
+ * between short slices.
+ */
+async function* settledBatches<T>(
+  items: readonly string[], overlap: boolean,
+  task: (item: string) => Promise<T>, taskSync: (item: string) => T,
+): AsyncGenerator<Array<[string, Settled<T>]>> {
+  if (!overlap) {
+    let batch: Array<[string, Settled<T>]> = [];
+    let started = performance.now();
+    for (const item of items) {
+      try { batch.push([item, { value: taskSync(item) }]); }
+      catch (error) { batch.push([item, { error }]); }
+      if (batch.length >= SEQUENTIAL_SLICE.files || performance.now() - started >= SEQUENTIAL_SLICE.ms) {
+        yield batch;
+        batch = [];
+        await new Promise(resolveImmediate => setImmediate(resolveImmediate));
+        started = performance.now();
+      }
+    }
+    if (batch.length > 0) yield batch;
+    return;
+  }
   const concurrency = processGraphSizing().readConcurrency;
   const size = 2 * concurrency;
   for (let start = 0; start < items.length; start += size) {
     const window = items.slice(start, start + size);
-    const results = new Array<{ value: T } | { error: unknown }>(window.length);
+    const results = new Array<Settled<T>>(window.length);
     let next = 0;
     const worker = async (): Promise<void> => {
       while (next < window.length) {
@@ -2151,18 +2182,19 @@ async function* settledWindows<T>(
 /**
  * Capture one private source observation for a native maintenance run.
  *
- * Reads overlap, a window at a time, and results apply in path order, so the
- * files, hashes, staging order, skips and limits match a sequential walk.
- * The caller is often a background process serving jobs and heartbeats, so
- * the capture waits on the file system instead of holding its event loop.
+ * Results apply in path order, so the files, hashes, staging order, skips and
+ * limits match a sequential walk whether or not the reads overlap. The caller
+ * is often a background process serving jobs and heartbeats, so the capture
+ * and its later check never hold that process's event loop for long.
  */
 export async function discoverGraphBuildSources(
   root: string,
   stage: (path: string, source: string, contentHash: string) => void,
   previous?: ReadonlyMap<string, NativeSourceObservation>,
+  overlap = OVERLAP_SOURCE_READS,
 ): Promise<{ files: Array<DiscoveredFile & NativeSourceObservation>; skipped: GraphSkippedSourceFile[]; assertUnchanged(): Promise<void> }> {
   const paths = () => nativeGraphSourcePaths(root);
-  const { statAsync, readAsync } = nativeSourceReader(root);
+  const { stat, read, statAsync, readAsync } = nativeSourceReader(root);
   let listed: string[];
   try { listed = paths(); }
   catch (error) { throw new GraphSourceStagingError([sourceStagingFailure(".", "discover", error)]); }
@@ -2170,21 +2202,29 @@ export async function discoverGraphBuildSources(
   const skipped: GraphSkippedSourceFile[] = [];
   const proofs = new Map<string, { canonical: string; identity: string; hash: string; precise: boolean }>();
   const directories = new Map<string, Promise<string>>();
+  const directoriesSync = new Map<string, string>();
   let sourceBytes = 0;
   const skip = (path: string, error: unknown) => unavailableFileReason(error) ? unavailableSourceFile(path, error)
     : isPerFileCorpusLimitError(error) ? skippedSourceFile(path, error) : undefined;
-  const capture = async (path: string) => {
-    const observed = await statAsync(path, directories);
-    const { before, identity } = observed;
+  const reuse = (path: string, { before, identity }: { before: BigIntStats; identity: string }) => {
     const old = previous?.get(path);
     const precise = before.ino !== 0n && before.ctimeNs % 1_000_000n !== 0n;
     // Coarse timestamps cannot distinguish writes in the same tick. Keep
     // exact-byte reads for those files and for all changed or unknown stamps.
-    const reused = old?.identity === identity && precise ? old : undefined;
-    return { observed, precise, reused, source: reused ? undefined : await readAsync(path, observed) };
+    return { precise, reused: old?.identity === identity && precise ? old : undefined };
   };
-  for await (const window of settledWindows(listed, capture)) {
-    for (const [path, result] of window) {
+  const capture = async (path: string) => {
+    const observed = await statAsync(path, directories);
+    const decided = reuse(path, observed);
+    return { observed, ...decided, source: decided.reused ? undefined : await readAsync(path, observed) };
+  };
+  const captureSync = (path: string) => {
+    const observed = stat(path, directoriesSync);
+    const decided = reuse(path, observed);
+    return { observed, ...decided, source: decided.reused ? undefined : read(path, observed) };
+  };
+  for await (const batch of settledBatches(listed, overlap, capture, captureSync)) {
+    for (const [path, result] of batch) {
       try {
         if ("error" in result) throw result.error;
         const { observed: { canonical, before, identity }, precise, reused, source } = result.value;
@@ -2212,20 +2252,32 @@ export async function discoverGraphBuildSources(
       if (current.length !== listed.length || current.some((path, index) => path !== listed[index])) {
         throw new GraphSourceStagingError([{ filePath: ".", operation: "discover", message: "The source corpus changed during graph construction." }]);
       }
-      const verifiedDirectories = new Map<string, Promise<string>>();
+      const verified = new Map<string, Promise<string>>();
+      const verifiedSync = new Map<string, string>();
       const unchanged = async (path: string): Promise<boolean> => {
         const proof = proofs.get(path);
         if (!proof) {
-          try { await readAsync(path, await statAsync(path, verifiedDirectories)); }
+          try { await readAsync(path, await statAsync(path, verified)); }
           catch (error) { if (skip(path, error)?.reason === skippedByPath.get(path)) return true; }
           return false;
         }
-        const observed = await statAsync(path, verifiedDirectories);
+        const observed = await statAsync(path, verified);
         return isSameResolvedPath(observed.canonical, proof.canonical) && observed.identity === proof.identity
           && (proof.precise || sha256(await readAsync(path, observed)) === proof.hash);
       };
-      for await (const window of settledWindows(current, unchanged)) {
-        for (const [path, result] of window) {
+      const unchangedSync = (path: string): boolean => {
+        const proof = proofs.get(path);
+        if (!proof) {
+          try { read(path, stat(path, verifiedSync)); }
+          catch (error) { if (skip(path, error)?.reason === skippedByPath.get(path)) return true; }
+          return false;
+        }
+        const observed = stat(path, verifiedSync);
+        return isSameResolvedPath(observed.canonical, proof.canonical) && observed.identity === proof.identity
+          && (proof.precise || sha256(read(path, observed)) === proof.hash);
+      };
+      for await (const batch of settledBatches(current, overlap, unchanged, unchangedSync)) {
+        for (const [path, result] of batch) {
           if ("value" in result && result.value) continue;
           const error = "error" in result ? result.error : new Error("Source identity changed during graph construction.");
           throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)]);
