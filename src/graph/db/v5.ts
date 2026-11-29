@@ -463,11 +463,12 @@ UNION ALL SELECT 'graph_snapshot_v1', json_object(
   'parseHealth', json_object('total', source_count, 'ok', source_count - partial_count - failed_count,
                              'partial', partial_count, 'failed', failed_count)
 ), indexed_at FROM main.snapshot
+-- json() keeps these arrays as JSON: newer SQLite drops the JSON subtype at a scalar subquery.
 UNION ALL SELECT 'unindexed_source_coverage', coalesce((
   SELECT json_object('version', 1, 'policy', lower(hex(policy)), 'histogram', json_object(
     'total', total, 'truncated', json(CASE truncated WHEN 1 THEN 'true' ELSE 'false' END),
-    'entries', (SELECT json_group_array(json_object('extension', extension, 'files', files)) FROM (SELECT * FROM main.coverage_extensions ORDER BY files DESC, extension))),
-    'directories', (SELECT json_group_array(json_object('path', path, 'stamp', stamp)) FROM main.coverage_directories))
+    'entries', json((SELECT json_group_array(json_object('extension', extension, 'files', files)) FROM (SELECT * FROM main.coverage_extensions ORDER BY files DESC, extension)))),
+    'directories', json((SELECT json_group_array(json_object('path', path, 'stamp', stamp)) FROM main.coverage_directories)))
   FROM main.coverage_summary
 ), 'null'), indexed_at FROM main.snapshot;
 `;
