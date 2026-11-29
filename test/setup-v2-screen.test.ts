@@ -17,7 +17,7 @@ for (const [key, value] of Object.entries({ MEX_BACKGROUND: "0", MEX_INSTALL_AUT
 
 const { runRepoStart } = await import("../src/repo-start/command.js");
 const { openRecord, openRecordReadOnly } = await import("../src/record/index.js");
-const { readSetupSteps } = await import("../src/repo-start/steps.js");
+const { readSetupSteps, setupFailureDetail } = await import("../src/repo-start/steps.js");
 const { readAnswers } = await import("../src/repo-start/questions/answers.js");
 const { recordLocation } = await import("../src/record/location.js");
 const { readNotes } = await import("../src/knowledge/personal-store.js");
@@ -81,7 +81,7 @@ afterAll(() => { vi.unstubAllEnvs(); rmSync(base, { recursive: true, force: true
 describe("the setup screen's states", () => {
   it("small repo: the code map finishes on screen, and with no reviews learn deeper costs $0 and starts nothing", async () => {
     const { text, steps } = await setup(FIXTURES.small!(), { answer: enter });
-    expect(steps.map(step => [step.kind, step.state])).toEqual([["file-index", "done"], ["code-facts", "done"], ["graph-build", "done"]]);
+    expect(steps.map(step => [step.kind, step.state]), setupFailureDetail(steps)).toEqual([["file-index", "done"], ["code-facts", "done"], ["graph-build", "done"]]);
     expect(text).toContain("Code map built:");
     expect(text).toContain("no GitHub or GitLab remote, so no pull requests or reviews");
     expect(text).toContain("1 commit, so no reverted fixes");
@@ -101,7 +101,7 @@ describe("the setup screen's states", () => {
     const folder = join(base, "fixtures", "plain-folder"); mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, "notes.txt"), "hi\n");
     writeFileSync(join(folder, "app.ts"), "export function leaf() { return 1; }\nexport function caller() { return leaf(); }\n");
     const { text, steps } = await setup(folder, { folder: true, answer: enter });
-    expect(steps.map(step => [step.kind, step.state])).toEqual([["file-index", "done"], ["graph-build", "done"]]);
+    expect(steps.map(step => [step.kind, step.state]), setupFailureDetail(steps)).toEqual([["file-index", "done"], ["graph-build", "done"]]);
     expect(text).toContain("Code map built:");
     expect(text).not.toMatch(/Deep analysis|QUESTION/u);
   }, 60_000);
