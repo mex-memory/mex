@@ -1,4 +1,4 @@
-import { setTimeout as sleep } from "node:timers/promises";
+import { setTimeout as delay } from "node:timers/promises";
 import { hasSecret, stripHidden } from "../knowledge/gates.js";
 import { command, repoPath, type PinnedTree } from "./git.js";
 import type { Reviewers } from "./reviewers.js";
@@ -10,16 +10,41 @@ export const MAX_REVIEW_FILES = 8;
 
 export type FetchProblem = "login" | "offline" | "rate-limit" | "unavailable" | "moved" | "limit";
 export class SourceError extends Error {
-  constructor(readonly problem: FetchProblem, readonly retryAt?: number) {
+  /** This attempt can be repeated. The error that leaves the client is not retryable. */
+  readonly retryable: boolean;
+  /** A GraphQL batch the host dropped. The harvest splits it; one row becomes offline. */
+  readonly dropped: boolean;
+  constructor(readonly problem: FetchProblem, readonly retryAt?: number, options?: { retryable?: boolean; dropped?: boolean }) {
     super({ login: "Sign in to the source host before learning can continue.", offline: "The source host could not be reached.",
       "rate-limit": "The source host's request limit needs to reset.", unavailable: "The source host returned incomplete repository data.",
       moved: "The repository moved.", limit: "The source host could not finish that query." }[problem]);
+    this.retryable = options?.retryable ?? false;
+    this.dropped = options?.dropped ?? false;
   }
 }
 
 /** The person skipped or closed while review history was still being read. Not a source failure. */
 export class Stopped extends Error {
   constructor() { super("Stopped."); this.name = "Stopped"; }
+}
+
+const wait = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
+
+/** Wait, but stop at once when the person skips or closes. Shared with the read pace. */
+export async function abortableDelay(ms: number, signal?: AbortSignal, sleep: (ms: number) => Promise<void> = wait): Promise<void> {
+  if (!(ms > 0)) return;
+  if (signal?.aborted) throw new Stopped();
+  let rejectAbort: (error: Stopped) => void = () => {};
+  const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
+  const onAbort = () => rejectAbort(new Stopped());
+  signal?.addEventListener("abort", onAbort, { once: true });
+  try { await Promise.race([sleep(ms), aborted]); }
+  finally { signal?.removeEventListener("abort", onAbort); }
+}
+
+function jitter(ms: number): number {
+  const spread = Math.floor(ms / 5);
+  return ms - spread + Math.floor(Math.random() * (spread * 2 + 1));
 }
 
 export interface Pull { number: number; at: string; }
@@ -54,6 +79,28 @@ function queryLimit(error: unknown): boolean {
   const message = typeof row?.message === "string" ? row.message : "";
   return type === "TIMEOUT" || type === "RESOURCE_LIMITS"
     || /\b(?:timeout|resource limit|node limit)\b/iu.test(message);
+}
+
+/** A 200 whose errors are a server glitch, not a query we can shrink. */
+function serverGlitch(error: unknown): boolean {
+  const message = object(error)?.message;
+  return typeof message === "string" && /\bsomething went wrong\b/iu.test(message);
+}
+
+/**
+ * HarvestChanges and HarvestSearch are the queries the harvest already halves.
+ * A gateway timeout on one of those, when it asks for more than one row, is that split.
+ * Anything else is a transport blip: retry it, then report the host as unreachable.
+ */
+function splittableGateway(body: string | undefined): boolean {
+  if (body === undefined) return false;
+  let query = "";
+  try { query = String((JSON.parse(body) as { query?: unknown }).query ?? ""); } catch { return false; }
+  if (!/\bquery Harvest(?:Changes|Search)\b/u.test(query)) return false;
+  const pulls = query.match(/pullRequest\(number:/gu)?.length ?? 0;
+  const issues = query.match(/\bissue\(number:/gu)?.length ?? 0;
+  const searches = query.match(/\bsearch\(type:/gu)?.length ?? 0;
+  return pulls + issues > 1 || searches > 1;
 }
 
 // GitHub's associations can include read-only access. Use them only when the permission check is unavailable.
@@ -100,6 +147,17 @@ export async function hostToken(root: string, repo: Repository, env = process.en
 export interface Page { value: unknown; more: boolean; }
 
 const MAX_API_REDIRECTS = 3;
+// Hono's REST pages returned in under a second (29 Nov). Eight seconds still ends a hung socket.
+const REST_TIMEOUT_MS = 8_000;
+// A 20-pull page came back 504 after 11.7s; the slowest successful search was 4.7s. At 12 pull requests the
+// slowest page was 2.7s. Twenty seconds lets GitHub's own cutoff arrive, so a wide query can be split,
+// and still ends a socket that never replies.
+const GRAPHQL_TIMEOUT_MS = 20_000;
+// Three attempts. The waits sit between them: about 1s, then about 3s. A further try would wait about 8s,
+// which only delays the same offline error once the host has already missed three times.
+const TRANSIENT_BACKOFF_MS = [1_000, 3_000];
+// A query GitHub will not finish is tried once more, then halved. Repeating the same size through the long waits does not help.
+const LIMIT_BACKOFF_MS = [400];
 
 /** Only fixed HTTPS origins. A same-host API redirect is followed a few times. Anything else is a moved repository, with no location in the error. */
 export class ForgeClient {
@@ -116,24 +174,57 @@ export class ForgeClient {
   redirectCount(): number { return this.redirects; }
 
   async get(path: string, optional = false): Promise<Page | undefined> {
-    return this.read(path, optional);
+    return this.retry(() => this.once(path, optional));
   }
 
   async graphql(query: string, variables: Record<string, unknown>): Promise<Record<string, unknown>> {
     if (this.anonymous || this.repo.host !== "github.com") throw new SourceError("login");
-    const response = object((await this.read("/graphql", false, JSON.stringify({ query, variables })))?.value);
-    const data = object(response?.data);
-    const errors = Array.isArray(response?.errors) ? response.errors : [];
-    if (errors.some(queryLimit)) throw new SourceError("limit");
-    if (!data || errors.length > 0) throw new SourceError("unavailable");
-    return data;
+    const body = JSON.stringify({ query, variables });
+    return this.retry(async () => {
+      const response = object((await this.once("/graphql", false, body))?.value);
+      const data = object(response?.data);
+      const errors = Array.isArray(response?.errors) ? response.errors : [];
+      // A timeout here is the split signal. A server glitch is only worth repeating.
+      if (errors.some(queryLimit)) throw new SourceError("limit", undefined, { retryable: true });
+      if (errors.some(serverGlitch)) throw new SourceError("offline", undefined, { retryable: true });
+      if (!data || errors.length > 0) throw new SourceError("unavailable");
+      return data;
+    });
   }
 
-  private async read(path: string, optional: boolean, body?: string): Promise<Page | undefined> {
+  /**
+   * Repeat a transport blip a few times. A query GitHub will not finish is repeated once, then
+   * left as `limit` so the harvest can halve it. Retries stay inside this call: the harvest
+   * counts one request, and a later success does not move a checkpoint twice.
+   */
+  private async retry<T>(run: () => Promise<T>): Promise<T> {
+    let last: SourceError | undefined;
+    for (let attempt = 0; ; attempt++) {
+      try { return await run(); }
+      catch (error) {
+        if (error instanceof Stopped || this.signal?.aborted) throw error instanceof Stopped ? error : new Stopped();
+        if (!(error instanceof SourceError) || !error.retryable) throw error;
+        const wait = (error.problem === "limit" ? LIMIT_BACKOFF_MS : TRANSIENT_BACKOFF_MS)[attempt];
+        if (wait === undefined) { last = error; break; }
+        last = error;
+        await abortableDelay(jitter(wait), this.signal);
+      }
+    }
+    if (last?.problem === "limit") throw new SourceError("limit", undefined, { dropped: last.dropped });
+    throw new SourceError("offline");
+  }
+
+  private gateway(body: string | undefined): SourceError {
+    // A wide HarvestChanges or HarvestSearch can be halved. One row, and every other route, is a blip.
+    if (splittableGateway(body)) return new SourceError("limit", undefined, { retryable: true, dropped: true });
+    return new SourceError("offline", undefined, { retryable: true });
+  }
+
+  private async once(path: string, optional: boolean, body?: string): Promise<Page | undefined> {
     if (!path.startsWith("/") || path.startsWith("//")) throw new SourceError("unavailable");
     const github = this.repo.host === "github.com";
     const base = github ? "https://api.github.com" : "https://gitlab.com/api/v4";
-    if (!this.token) await sleep(Math.max(0, this.nextRequest - Date.now()));
+    if (!this.token) await delay(Math.max(0, this.nextRequest - Date.now()));
     this.nextRequest = Date.now() + this.anonymousDelayMs;
     const headers: Record<string, string> = github
       ? { Accept: "application/vnd.github+json", "X-GitHub-Api-Version": "2022-11-28" }
@@ -143,17 +234,15 @@ export class ForgeClient {
     const api = new URL(base);
     let url = base + path;
     let response!: Response;
-    // GitHub itself stops a GraphQL query at about 10s and returns a timeout we can split.
-    // The client deadline has to be longer than that, or a large but valid query is cut off first.
-    const timed = AbortSignal.timeout(body !== undefined ? 20_000 : 8_000);
+    const timed = AbortSignal.timeout(body !== undefined ? GRAPHQL_TIMEOUT_MS : REST_TIMEOUT_MS);
     const signal = this.signal ? AbortSignal.any([timed, this.signal]) : timed;
     for (let followed = 0; ; ) {
       try { response = await this.request(url, { headers, ...(body === undefined ? {} : { method: "POST", body }), redirect: "manual", signal }); }
       catch (error) {
         if (this.signal?.aborted) throw error instanceof Stopped ? error : new Stopped();
-        // A GraphQL query that hits the client deadline is the same failure as GitHub's own query timeout.
-        if (body !== undefined && timed.aborted) throw new SourceError("limit");
-        throw new SourceError("offline");
+        // The deadline fired before GitHub answered. A wide query is split; anything else is retried.
+        if (timed.aborted) throw this.gateway(body);
+        throw new SourceError("offline", undefined, { retryable: true });
       }
       if (response.status < 300 || response.status >= 400) break;
       const location = response.headers.get("location");
@@ -175,6 +264,7 @@ export class ForgeClient {
       }
       if (optional && (response.status === 403 || response.status === 404 || this.anonymous && response.status === 401)) return undefined;
       if (response.status === 401 || response.status === 403 || response.status === 404) throw new SourceError("login");
+      if (response.status === 502 || response.status === 503 || response.status === 504) throw this.gateway(body);
       throw new SourceError(response.status >= 500 ? "offline" : "unavailable");
     }
     const reader = response.body?.getReader();
@@ -191,7 +281,10 @@ export class ForgeClient {
       }
     } catch (error) {
       if (this.signal?.aborted) throw error instanceof Stopped ? error : new Stopped();
-      throw error instanceof SourceError ? error : new SourceError("offline");
+      if (error instanceof SourceError) throw error;
+      // The headers arrived and then the socket died. Same recovery as a dropped fetch.
+      if (timed.aborted) throw this.gateway(body);
+      throw new SourceError("offline", undefined, { retryable: true });
     }
     finally { reader.releaseLock(); }
     let value: unknown;

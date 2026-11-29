@@ -148,15 +148,19 @@ afterAll(() => {
 const CHOSEN = "We chose one adapter name rather than two.";
 
 function forge({ paging = false, weekly = false, issue = false, reverts = false, textOnly = false, fork = false, mergedCount = 1, deep = false,
-  merged: mergedRow = {}, closed: closedRow = {}, permissions = {}, hold, onQuery, refuseOver }: {
+  merged: mergedRow = {}, closed: closedRow = {}, permissions = {}, hold, onQuery, refuseOver, gatewayOver, dropOnce }: {
     paging?: boolean; deep?: boolean; weekly?: boolean; issue?: boolean; reverts?: boolean; textOnly?: boolean; fork?: boolean; mergedCount?: number;
     merged?: object; closed?: object; permissions?: Record<string, string | null>; hold?: () => Promise<void>;
     onQuery?: (query: string, variables: Record<string, string>) => void;
     /** A HarvestChanges query with more pull requests than this answers with a timeout or a resource limit. */
     refuseOver?: number;
+    /** A HarvestChanges query with more pull requests than this answers HTTP 504. */
+    gatewayOver?: number;
+    /** The first HarvestChanges fetch fails once, the way a dropped connection does. */
+    dropOnce?: boolean;
   } = {}) {
   const captures: string[] = [];
-  let limitRefusals = 0;
+  let limitRefusals = 0, gateways = 0, dropped = false;
   const data = JSON.parse(raw.replaceAll("OID_ORIGINAL", original).replaceAll("OID_MERGE", merge));
   if (fork) {
     data.merged.headRepository = forkFixture.headRepository;
@@ -213,6 +217,17 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     const { query, variables }: { query: string; variables: Record<string, string> } = JSON.parse(String(init?.body));
     captures.push(query.split("(")[0]!);
     onQuery?.(query, variables);
+    if (dropOnce && query.includes("HarvestChanges(") && !dropped) {
+      dropped = true;
+      throw new TypeError("fetch failed");
+    }
+    if (gatewayOver !== undefined && query.includes("HarvestChanges(")) {
+      const count = [...query.matchAll(/pullRequest\(number:/gu)].length;
+      if (count > gatewayOver) {
+        gateways++;
+        return new Response("gateway timeout", { status: 504 });
+      }
+    }
     if (refuseOver !== undefined && query.includes("HarvestChanges(")) {
       const count = [...query.matchAll(/pullRequest\(number:/gu)].length;
       if (count > refuseOver) {
@@ -272,7 +287,7 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     }));
     return Response.json({ data: { repository } });
   });
-  return { client: new ForgeClient(source, "fixture-token", request, 0), captures, limitRefusals: () => limitRefusals };
+  return { client: new ForgeClient(source, "fixture-token", request, 0), captures, request, limitRefusals: () => limitRefusals, gateways: () => gateways };
 }
 
 function options(overrides: Partial<HarvestOptions> = {}): HarvestOptions {
@@ -882,6 +897,36 @@ describe("PR descriptions", () => {
     expect(pulls(limitedWatch.changes.filter(batch => batch.length <= 4))).toEqual(pulls(serialWatch.changes));
     const stuck = forge({ textOnly: true, mergedCount: 4, refuseOver: 0 });
     await expect(previewHarvest(structuredClone(plan), { client: stuck.client, tree: pinned })).rejects.toMatchObject({ problem: "limit" });
+    const gatewayWatch = asked();
+    const gateway = forge({ textOnly: true, paging: true, mergedCount: 12, gatewayOver: 4, onQuery: gatewayWatch.onQuery });
+    const recovered = await previewHarvest(structuredClone(plan), { client: gateway.client, tree: pinned });
+    expect(gateway.gateways()).toBeGreaterThan(0);
+    expect(recovered.census).toEqual(serial.census);
+    expect(recovered.gaps).toEqual(serial.gaps);
+    expect(pulls(gatewayWatch.changes.filter(batch => batch.length <= 4))).toEqual(pulls(serialWatch.changes));
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("counts a retried read once and keeps the same checkpoint", async () => {
+    const clean = forge({ textOnly: true, mergedCount: 2 });
+    const first = await drain(options(), clean);
+    const flaky = forge({ textOnly: true, mergedCount: 2, dropOnce: true });
+    const again = await drain(options(), flaky);
+    expect(flaky.request.mock.calls.length).toBe(clean.request.mock.calls.length + 1);
+    expect(again.cursor.run?.requests).toBe(first.cursor.run?.requests);
+    expect(again.candidates.map(candidate => candidate.id).sort()).toEqual(first.candidates.map(candidate => candidate.id).sort());
+    expect(again.cursor.sources).toEqual(first.cursor.sources);
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("retries one dropped pull request and then reports the host as unreachable", async () => {
+    const dropped = forge({ textOnly: true, mergedCount: 1, gatewayOver: 0 });
+    const plan = await planHarvest(options(), { client: dropped.client, tree: pinned });
+    await expect(previewHarvest(plan, { client: dropped.client, tree: pinned })).rejects.toMatchObject({ problem: "offline" });
+    const bodies = dropped.request.mock.calls
+      .map(call => String((call[1] as RequestInit | undefined)?.body ?? ""))
+      .filter(body => body.includes("HarvestChanges("));
+    const counts = new Map<string, number>();
+    for (const body of bodies) counts.set(body, (counts.get(body) ?? 0) + 1);
+    expect(Math.max(...counts.values())).toBe(3);
   }, GIT_FIXTURE_TIMEOUT);
 
   it("reads a few review pages at once and never more than four", async () => {

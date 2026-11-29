@@ -8,6 +8,13 @@ import { MAX_BLOB, oid, reviewRegions, type ReadReviewedFile, type RegionReader 
 import type { Candidate, DiscussionLine, ForgeSource, HarvestDeps, HarvestPlan, HarvestPoint, SearchPage } from "./types.js";
 
 const THREAD_PAGE = 12;
+/**
+ * Preview HarvestChanges width. On Hono, with two GraphQL reads in flight, pages of 8–12 pull
+ * requests returned in 0.6–2.7s and none were gateway timeouts. A cap of 16 was no faster, and
+ * the gather step then asked for 18. Start at 8, halve when a query is too big, grow by one up to 12.
+ */
+export const PREVIEW_WIDTH_START = 8;
+export const PREVIEW_WIDTH_CAP = 12;
 // Beyond this a change is mostly a bot's remarks.
 const THREAD_PAGES = 5;
 const COMMENT_PAGE = 12;
@@ -288,6 +295,18 @@ function addDiscussionGaps(row: Raw, gaps: Gaps): void {
 
 const changeKey = (item: ForgeItem) => `${item.source}:${item.point.id}`;
 
+function shrinkPreviewWidth(client: Client): void {
+  const cache = client.changeRows;
+  if (cache?.width === undefined) return;
+  cache.width = Math.max(1, Math.floor(cache.width / 2));
+}
+
+function growPreviewWidth(client: Client, items: number): void {
+  const cache = client.changeRows;
+  if (cache?.width === undefined || items < cache.width) return;
+  cache.width = Math.min(PREVIEW_WIDTH_CAP, cache.width + 1);
+}
+
 function changeFields(items: ForgeItem[]): string {
   return items.map(({ source, point }, i) => {
     const number = Number(point.id);
@@ -310,13 +329,19 @@ async function queryRows(client: Client, items: ForgeItem[]): Promise<Map<string
   return new Map(items.map((item, index) => [changeKey(item), object(data[`p${index}`]) ?? null]));
 }
 
-/** One query for these rows. A timeout or resource limit splits the query and tries each half. */
+/** One query for these rows. A timeout or resource limit splits the query and tries each half. The client has already repeated that query once. */
 async function storeRows(client: Client, store: Map<string, Raw | null>, items: ForgeItem[]): Promise<void> {
   try {
     const fetched = await queryRows(client, items);
     for (const item of items) store.set(changeKey(item), fetched.get(changeKey(item)) ?? null);
+    growPreviewWidth(client, items.length);
   } catch (error) {
-    if (!(error instanceof SourceError) || error.problem !== "limit" || items.length < 2) throw error;
+    if (!(error instanceof SourceError) || error.problem !== "limit" || items.length < 2) {
+      // A gateway drop on one row was already retried. The host is unreachable, not a query we can shrink.
+      if (error instanceof SourceError && error.dropped && items.length < 2) throw new SourceError("offline");
+      throw error;
+    }
+    shrinkPreviewWidth(client);
     const mid = Math.ceil(items.length / 2);
     await storeRows(client, store, items.slice(0, mid));
     await storeRows(client, store, items.slice(mid));

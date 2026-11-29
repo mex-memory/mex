@@ -63,6 +63,37 @@ it("backs off on 403 and 429 using retry-after, and on the reset time when it is
   expect(calls).toBe(2);
 });
 
+it("keeps at most two heavy reads in flight while light reads use the spare slots", async () => {
+  vi.useFakeTimers();
+  const pace = readPace(false, sleep);
+  let heavy = 0, maxHeavy = 0, active = 0, max = 0;
+  const tasks = [
+    ...Array.from({ length: 6 }, () => pace.run(async () => {
+      heavy++;
+      active++;
+      maxHeavy = Math.max(maxHeavy, heavy, pace.heavyInFlight());
+      max = Math.max(max, active);
+      await sleep(50);
+      heavy--;
+      active--;
+    }, undefined, true)),
+    ...Array.from({ length: 4 }, () => pace.run(async () => {
+      active++;
+      max = Math.max(max, active);
+      await sleep(50);
+      active--;
+    })),
+  ];
+  const pending = Promise.all(tasks);
+  await vi.runAllTimersAsync();
+  await pending;
+  expect(maxHeavy).toBe(2);
+  expect(max).toBeGreaterThan(2);
+  expect(max).toBeLessThanOrEqual(4);
+  expect(pace.inFlight()).toBe(0);
+  expect(pace.heavyInFlight()).toBe(0);
+});
+
 it("stops a rate-limit wait when the read is aborted", async () => {
   vi.useFakeTimers();
   const pace = requestPace(4, sleep, () => Date.now());
