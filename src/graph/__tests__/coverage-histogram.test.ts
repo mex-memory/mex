@@ -326,7 +326,8 @@ describe("build-time coverage cache", () => {
     let swapped = false;
     const swap = vi.spyOn(fs, "opendirSync").mockImplementation((path, options) => {
       const directory = opendir(path, options);
-      if (!swapped && String(path).endsWith("b")) {
+      // The exact path: a random temp root can itself end in "b".
+      if (!swapped && String(path) === join(root, "a", "b")) {
         swapped = true;
         renameSync(join(root, "a/b"), join(root, "a/old"));
         source(root, "a/b/main.go", "package main");
