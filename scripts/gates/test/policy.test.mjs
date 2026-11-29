@@ -17,11 +17,23 @@ test('beta.1 requires its features and preserves visibly not-built later gates',
   assert.deepEqual(GATES.filter((gate) => required(gate, 'beta.1')).map((gate) => gate.id), ['knowledge', 'hook-timing', 'upgrade']);
   const report = await beta();
   assert.equal(releaseReady(report), true);
-  assert.equal(report.gates.length, 4);
-  assert.deepEqual(report.gates.filter((gate) => !gate.required).map((gate) => gate.status), ['not-built']);
+  assert.equal(report.gates.length, 6);
+  assert.deepEqual(report.gates.filter((gate) => !gate.required).map((gate) => gate.status), ['not-built', 'not-built', 'not-built']);
   assert.match(table(report), /Saved-session replay\s+later\s+not built/);
   assert.equal(releaseReady(await runGates({ root: '.', release: 'beta.2', source, adapters })), false);
   assert.ok(GATES.every((gate) => required(gate, 'final')));
+});
+
+test('call graph and overlay are required from final', async () => {
+  const reportFor = (release, extra) => runGates({ root: '.', release, source, adapters: {
+    ...adapters, replay: async () => pass, ...extra,
+  } });
+  assert.equal(releaseReady(await reportFor('beta.2')), true);
+  assert.equal(releaseReady(await reportFor('final')), false);
+  for (const id of ['call-graph', 'overlay']) {
+    assert.equal(releaseReady(await reportFor('final', { [id]: async () => pass })), false);
+  }
+  assert.equal(releaseReady(await reportFor('final', { 'call-graph': async () => pass, overlay: async () => pass })), true);
 });
 
 test('missing required adapters and failed later checks block release', async () => {

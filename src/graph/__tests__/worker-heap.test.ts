@@ -1,4 +1,4 @@
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { runGraphCandidateProcess } from "../candidate-process.js";
@@ -31,10 +31,13 @@ it("passes the heap flag to an actual worker and records the used heap on a fata
   try {
     mkdirSync(join(root, ".mex"));
     const entrypoint = join(root, "worker.cjs");
-    writeFileSync(entrypoint, `require('node:fs').writeFileSync('heap.json', JSON.stringify(process.execArgv));
+    const heapPath = join(root, "heap.json");
+    writeFileSync(entrypoint, `const { realpathSync, writeFileSync } = require('node:fs');
+      writeFileSync(${JSON.stringify(heapPath)}, JSON.stringify({ args: process.execArgv, cwd: realpathSync(process.cwd()) }));
       process.stderr.write('FATAL ERROR: Reached heap limit Allocation failed - JavaScript heap out of memory\\n'); process.exit(1);`);
     const error = await runGraphCandidateProcess({ projectRoot: root, candidatePath: join(root, ".mex", "candidate.db"), operation: "rebuild", __internal: { entrypoint } }).catch((error) => error);
-    const args = JSON.parse(readFileSync(join(root, "heap.json"), "utf8"));
+    const { args, cwd } = JSON.parse(readFileSync(heapPath, "utf8"));
+    expect(cwd).not.toBe(realpathSync(root));
     expect(args).toContain(`--max-old-space-size=${error.diagnostic.heapMb}`);
     expect(error.diagnostic.resourceFailure).toBe("heap-limit");
     expect(error.message).toContain(`${error.diagnostic.heapMb} MB heap`);

@@ -31,6 +31,7 @@ export interface NativeGraphInputs {
   configs: EngineRequestConfig[];
   buildMetadata: GraphEngineBuildMetadata;
   sourceDirectory: string;
+  sourcePack?: string;
   walkObservation?: string;
 }
 
@@ -59,7 +60,7 @@ export interface NativeGraphBuild {
   editInputs(): NativeGraphInputs;
   observation: GraphMaintenanceInputs;
   readonly filesReextracted: number | undefined;
-  assertInputsUnchanged(): void;
+  assertInputsUnchanged(): Promise<void>;
   dispose(): void;
 }
 
@@ -69,19 +70,18 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
   const languages = graphEngineLanguages();
   if (languages.length === 0) return undefined;
   const git = readGraphGitProvenance(root);
-  const observedAt = new Date().toISOString();
+  if (git.unreadable) return undefined;
   const owned = (path: string) => languages.includes(graphEngineLanguageFamily(detectLanguage(path)));
   const location = graphLocation(root);
   const spool = new GraphSourceSpool(location.directory, true, basename(graphTemporary(location)) + ".sources-");
   const repoInspection = new AbortController();
-  const fullRepo = inspectRepoState(root, observedAt, { signal: repoInspection.signal });
   const staged = new Set<string>();
   let handedOff = false;
   try {
     const observationRoot = createHash("sha256").update(realpathSync.native(root)).digest("hex");
     const old = base ? refreshBaseHashes(base) : undefined;
     const observed = previous && old ? timeGraphPhase("native.priorSources", () => readSourceObservations(previous, root, observationRoot)) : undefined;
-    const corpus = timeGraphPhase("native.capture", () => discoverGraphBuildSources(root, (path, source, hash) => {
+    const corpus = await timeGraphPhaseAsync("native.capture", () => discoverGraphBuildSources(root, (path, source, hash) => {
       if (owned(path) && old?.get(path) !== hash) {
         staged.add(path);
         spool.stage(path, source);
@@ -90,13 +90,23 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
     if (corpus.files.length === 0 || corpus.files.some(file => !owned(file.relPath))) return undefined;
 
     const paths = old ? [...staged].slice(0, 4) : [];
-    const repo = paths.length === 0 ? fullRepo : Promise.race([
-      fullRepo,
-      // A dirty path makes the worktree dirty. A clean subset still needs the
-      // complete status, for example after switching to a different commit.
-      inspectRepoState(root, observedAt, { paths, signal: repoInspection.signal })
-        .then(status => status.complete && status.state.dirty ? status : fullRepo),
-    ]).finally(() => repoInspection.abort());
+    let repo: ReturnType<typeof inspectRepoState> | undefined;
+    const inspectCapturedRepo = () => {
+      if (repo) return repo;
+      // Start the timed children when inspection can await them. Source
+      // capture and config discovery can block the loop past their deadline.
+      const observedAt = new Date().toISOString();
+      const signal = repoInspection.signal;
+      const fullRepo = inspectRepoState(root, observedAt, { signal });
+      repo = paths.length === 0 ? fullRepo : Promise.race([
+        fullRepo,
+        // A dirty path makes the worktree dirty. A clean subset still needs
+        // the complete status, for example after switching commits.
+        inspectRepoState(root, observedAt, { paths, signal })
+          .then(status => status.complete && status.state.dirty ? status : fullRepo),
+      ]).finally(() => repoInspection.abort());
+      return repo;
+    };
     const configs = timeGraphPhase("native.config", () => discoverGraphConfigSources(root));
     const walkObservation = timeGraphPhase("native.saveWalk", () => {
       const walks = graphWalkObservations(root);
@@ -114,7 +124,7 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
       return {
         path: file.relPath, size: file.size, modifiedAt: file.modifiedAt,
         contentHash: file.contentHash, sourceIdentity: file.identity, utf8Size: file.utf8Size,
-        ...(staged.has(file.relPath) ? { staged: spool.capturedName(file.relPath) } : {}),
+        ...(staged.has(file.relPath) ? { staged: spool.capturedRange(file.relPath) } : {}),
         extractorVersion: engineFileExtractorVersion(detectLanguage(file.relPath)),
       };
     });
@@ -131,8 +141,8 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
         path: file.filePath, reason: file.reason === "corpus-limit" ? "too big" : file.reason,
       })),
     };
-    const assertInputsUnchanged = () => {
-      corpus.assertUnchanged();
+    const assertInputsUnchanged = async () => {
+      await corpus.assertUnchanged();
       const current = discoverGraphConfigSources(root);
       if (current.size !== configs.size || [...current].some(([path, source]) => configs.get(path) !== source)
         || graphManifestFromSources(root, current, ENGINE_GRAPH_SCHEMA_VERSION).manifestHash !== manifest.manifestHash) {
@@ -141,7 +151,7 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
         }]);
       }
       const now = readGraphGitProvenance(root);
-      if (git.unreadable || now.unreadable || gitProvenanceChanged(git, now)) {
+      if (gitProvenanceChanged(git, now)) {
         throw new GraphSourceStagingError([{
           filePath: ".git/HEAD", operation: "discover", message: "Git branch or HEAD changed during graph construction.",
         }]);
@@ -154,7 +164,8 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
       return {
         files, configs: nativeEngineConfigs(languages, configs),
         buildMetadata: { ...metadata, coverage: nativeCoverageMetadata(coverage) },
-        sourceDirectory: spool.directory, ...(walkObservation ? { walkObservation } : {}),
+        sourceDirectory: spool.directory, ...(staged.size ? { sourcePack: GraphSourceSpool.packName } : {}),
+        ...(walkObservation ? { walkObservation } : {}),
       };
     };
     const runCandidate = async (candidate: string, options: GraphMaintenanceOptions, refresh?: { base: string; overlay?: string; changed: string[] }) => {
@@ -245,7 +256,7 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
         });
       },
       observation: {
-        repo, manifest,
+        repo: inspectCapturedRepo, manifest,
         live: {
           complete: true,
           hashes: new Map(files.map(file => [file.path, file.contentHash])),

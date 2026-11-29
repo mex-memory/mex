@@ -333,7 +333,11 @@ func TestSearchRescuesHonourFiltersAndScope(t *testing.T) {
 	f.agent = "codex"
 	zero := 0
 	one := 1
-	for cmd, want := range map[string]bool{"rg -t ts get_user_by_id": false, "rg --glob '*.ts' get_user_by_id": false, "rg -n get_user_by_id": true} {
+	for cmd, want := range map[string]bool{
+		"rg -t ts get_user_by_id": false, "rg --glob '*.ts' get_user_by_id": false, "rg -n get_user_by_id": true,
+		"rg -n -t go get_user_by_id": true, "rg -n --glob '*.go' get_user_by_id pkg": true, "grep -rn --include=*.go get_user_by_id .": true,
+		"grep -rn --exclude-dir=pkg get_user_by_id .": false,
+	} {
 		tool := contract.Tool{Name: contract.ToolShell, RawName: "shell", Input: contract.ToolInput{Command: cmd}, Output: &contract.ToolOutput{Text: "", OK: false, ExitCode: &one}}
 		if out := send(tool); (out != "") != want {
 			t.Fatal(cmd, out)
@@ -342,6 +346,27 @@ func TestSearchRescuesHonourFiltersAndScope(t *testing.T) {
 	webWide := contract.Tool{Name: contract.ToolShell, RawName: "shell", Input: contract.ToolInput{Command: "rg -n getUserById web"}, Output: &contract.ToolOutput{Text: "web/other.ts:1:getUserById()", OK: true, ExitCode: &zero}}
 	if out := send(webWide); out != "" {
 		t.Fatal("codex search scoped to web/", out)
+	}
+}
+
+func TestFilteredSearchRescuesKeepOnlyAdmittedDefinitions(t *testing.T) {
+	f := rescueFixture(t)
+	plantIndex(t, f, map[string][]plantedSymbol{
+		"src/users.ts": {{"getUserById", "function", 3, 9}},
+		"src/users.py": {{"getUserById", "function", 2, 8}},
+		"src/other.ts": nil,
+	})
+	for _, output := range []string{"No matches found", "Found 1 file\n" + filepath.Join("src", "other.ts")} {
+		t.Run(output, func(t *testing.T) {
+			tool := grep("getUserById", output)
+			tool.Input.Path = filepath.Join(f.root, "src")
+			tool.Input.Filter = "type:ts"
+			f.session += "x"
+			out := sendWith(t, f.event(contract.PostToolBatch, tool), rescueEnv(f, "on"))
+			if !strings.Contains(out, "src/users.ts:3") || strings.Contains(out, "src/users.py") {
+				t.Fatalf("want only the TypeScript definition, got %q", out)
+			}
+		})
 	}
 }
 

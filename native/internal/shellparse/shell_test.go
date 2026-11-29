@@ -104,6 +104,8 @@ func TestSearchPattern(t *testing.T) {
 		"cd src && grep -rn -e total .":                               "total",
 		"git grep --regexp=foo":                                       "foo",
 		"rg -t ts -- -leading":                                        "-leading",
+		"grep -rn --include '*.ts' total src":                         "total",
+		"grep -rn --exclude-dir node_modules total src":               "total",
 	}
 	for cmd, want := range cases {
 		if SearchSegment(cmd) == "" {

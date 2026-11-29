@@ -461,7 +461,7 @@ func graphSearchCard(ev contract.Event, env Environment, view graph.View, tool c
 		return answerCard{}, false
 	}
 	def, ok := view.Unique(name)
-	if !ok || !withinScope(ev.Checkout, scope, def.Path) {
+	if !ok || !searchPaths(ev, tool, scope)(def.Path) {
 		return answerCard{}, false
 	}
 	head := fmt.Sprintf("%s:%d %s", def.Path, def.Start, def.Name)

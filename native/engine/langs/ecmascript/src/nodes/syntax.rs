@@ -563,6 +563,12 @@ pub(super) fn normalize(text: &str, max_bytes: usize) -> String {
 }
 
 pub(super) fn header(node: Node, form: Form, span: Span, source: &Source<'_>) -> String {
+    if form == Form::Variable
+        && let Some(function) = initializer(node).filter(|node| is_function_value(*node))
+        && let Some(signature) = variable_function_signature(function, source)
+    {
+        return signature;
+    }
     let end =
         if is_function_like(node) || matches!(form, Form::Class | Form::Interface | Form::Enum) {
             field(node, "body")
@@ -579,6 +585,29 @@ pub(super) fn header(node: Node, form: Form, span: Span, source: &Source<'_>) ->
     let text = js_trim(text);
     let text = text.strip_suffix(['=', '{', ':']).unwrap_or(text);
     normalize(text, bounds::MAX_SIGNATURE_BYTES)
+}
+
+fn variable_function_signature(node: Node, source: &Source<'_>) -> Option<String> {
+    let mut signature = String::new();
+    if has_modifier(node, "async") {
+        signature.push_str("async ");
+    }
+    if let Some(type_parameters) = field(node, "type_parameters") {
+        signature.push_str(source.of(type_parameters));
+    }
+    if let Some(parameters) = field(node, "parameters") {
+        signature.push_str(source.of(parameters));
+    } else {
+        let parameter = field(node, "parameter")?;
+        signature.push('(');
+        signature.push_str(source.of(parameter));
+        signature.push(')');
+    }
+    if let Some(annotation) = return_annotation(node, source) {
+        signature.push_str(": ");
+        signature.push_str(annotation);
+    }
+    Some(normalize(&signature, bounds::MAX_SIGNATURE_BYTES))
 }
 
 pub(super) fn return_annotation<'a>(node: Node, source: &Source<'a>) -> Option<&'a str> {

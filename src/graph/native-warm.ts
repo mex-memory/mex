@@ -8,7 +8,7 @@ import { ENGINE_GRAPH_SCHEMA_VERSION, hasV5GraphSchema, v5Rows, v5SourceObservat
 import { captureNativeGraphSource, nativeGraphSourcePaths, preciseSourceIdentity } from "./engine-impl.js";
 import { graphEngineLanguageFamily, graphEngineLanguages, graphStorageV5 } from "./engine-languages.js";
 import { detectLanguage } from "./extraction/grammars.js";
-import { pinWarmGraphArtifact, publishNativeWarmOverlay, type WarmGraphArtifact } from "./maintenance.js";
+import { assertWarmGraphPublication, pinWarmGraphArtifact, publishNativeWarmOverlay, type WarmGraphArtifact } from "./maintenance.js";
 import { discoverGraphConfigSources, graphManifestDiffersOnlyByConfig, graphManifestFromSources, type GraphManifest } from "./manifest.js";
 import { nativeCoverageMetadata, nativeEngineConfigs, nativeEngineLanguageIds, prepareNativeGraphBuild, type NativeGraphFile } from "./native-build.js";
 import { graphEngineBinary, graphEngineVersion, type EngineRequestConfig, type GraphEngineBuildMetadata } from "./native-engine.js";
@@ -18,7 +18,7 @@ import { overlayTooLarge } from "./overlay-write.js";
 import { flushGraphPhaseTimings, recordGraphPhase } from "./phase-timing.js";
 import { computeSourceCorpusDigest, gitProvenanceChanged, readGraphGitProvenance, type GraphGitProvenance } from "./snapshot.js";
 import { graphWalkObservations, withSourceMemo } from "./source-memo.js";
-import { acquireGraphWriter, collectGraphGarbage, discardGraphTemporary, graphTemporary, readGraphPointer, type GraphLocation, type GraphPointer } from "./storage.js";
+import { acquireGraphWriter, collectGraphGarbage, discardGraphTemporary, graphTemporary, type GraphLocation, type GraphPointer } from "./storage.js";
 import { BASIC_RESOLUTION } from "./types.js";
 import type { WarmEditResult, WarmGraphCheckout } from "./warm.js";
 
@@ -33,7 +33,7 @@ interface EditPlan {
   files: Map<string, NativeGraphFile>;
   inputs: Omit<ServeEdit, "output">;
   proof?: TreeProof;
-  assertUnchanged?(): void;
+  assertUnchanged?(): Promise<void>;
   dispose?(): void;
 }
 
@@ -137,11 +137,13 @@ export class NativeWarmCheckout implements WarmGraphCheckout {
     private configs: EngineRequestConfig[],
     private metadata: GraphEngineBuildMetadata,
     private proof: TreeProof | undefined,
+    private readonly beforePublish: (() => void) | undefined,
   ) {
     this.requiredShadows = this.shadowsFor(files);
   }
 
-  static async open(location: GraphLocation, pointer: GraphPointer, memoryMb: number): Promise<NativeWarmCheckout | undefined> {
+  static async open(location: GraphLocation, pointer: GraphPointer, memoryMb: number,
+    options: { signal?: AbortSignal; beforePublish?: () => void } = {}): Promise<NativeWarmCheckout | undefined> {
     const root = location.root;
     const basePath = join(location.directory, pointer.base);
     const livePath = join(location.directory, pointer.overlay ?? pointer.base);
@@ -190,8 +192,8 @@ export class NativeWarmCheckout implements WarmGraphCheckout {
           ...(pointer.overlay ? { overlay: livePath } : {}),
           factsCache: join(location.directory, "facts"),
           limits: { memoryMb, deadlineMs: 24 * 60 * 60_000 },
-        });
-        return new NativeWarmCheckout(location, server, key, base, baseFiles, live, files, languages, configs, metadata, proof);
+        }, options.signal);
+        return new NativeWarmCheckout(location, server, key, base, baseFiles, live, files, languages, configs, metadata, proof, options.beforePublish);
       });
     } catch (error) {
       if (reserved) active.delete(key);
@@ -222,14 +224,9 @@ export class NativeWarmCheckout implements WarmGraphCheckout {
         writer = acquireGraphWriter(this.location);
         const assertCurrent = () => {
           if (this.closed || !this.server.live) throw new Error("The resident graph engine closed during the edit.");
+          this.beforePublish?.();
           writer!.assertOwned();
-          const pointer = readGraphPointer(this.location);
-          if (!pointer || join(this.location.directory, pointer.base) !== this.base.path
-            || join(this.location.directory, pointer.overlay ?? pointer.base) !== this.live.path) {
-            throw new Error("The graph was published by another writer.");
-          }
-          this.base.assertCurrent();
-          if (this.live !== this.base) this.live.assertCurrent();
+          assertWarmGraphPublication(this.location, this.base, this.live);
         };
         assertCurrent();
         const paths = editPaths(root, reported);
@@ -257,13 +254,13 @@ export class NativeWarmCheckout implements WarmGraphCheckout {
               location: this.location, base: this.base, previous: this.live, output, result,
               expected: candidate.files, requiredShadows, metadata: candidate.inputs.buildMetadata, assertCurrent,
               verifyInputs: async () => {
-                if (candidate.assertUnchanged) candidate.assertUnchanged();
+                if (candidate.assertUnchanged) await candidate.assertUnchanged();
                 else {
                   const verified = await this.server.verify(result.id, candidate.proof!.stamps);
                   phases.engine += verified.wallMs;
                   if (!verified.matches) return false;
                   const now = this.readGitProvenance();
-                  if (now.unreadable || gitProvenanceChanged(git, now)) return false;
+                  if (gitProvenanceChanged(git, now)) return false;
                 }
                 return true;
               },

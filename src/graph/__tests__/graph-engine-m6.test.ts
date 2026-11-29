@@ -8,7 +8,7 @@ import { latestBuildUsage } from "../../record/build-usage.js";
 import { openRecordReadOnly } from "../../record/index.js";
 import { runGraphStatus } from "../cli-status.js";
 import { rebuildGraph, refreshGraph } from "../maintenance.js";
-import { GRAPH_ENGINE_ENV, graphEngineBinary } from "../native-engine.js";
+import { GRAPH_ENGINE_CONTRACT, GRAPH_ENGINE_ENV, graphEngineBinary } from "../native-engine.js";
 import { graphLocation, openCurrentGraph, readGraphPointer } from "../storage.js";
 import { openWarmCheckout } from "../warm.js";
 
@@ -56,6 +56,22 @@ it("shows a Health warning when there is no usable engine for a Python-only chec
   expect(log).toHaveBeenCalledWith(expect.stringMatching(/^WARNING GRAPH_ENGINE_FALLBACK: .*no mex-graph binary was found/u));
 });
 
+it.each([
+  ["an empty checkout", {}],
+  ["a checkout with only unsupported languages", { "main.go": "package main\n\nfunc main() {}\n" }],
+])("names no engine and no fallback for %s", async (_name, files: Record<string, string>) => {
+  const root = mkdtempSync(join(tmpdir(), "mex-m6-none-"));
+  temporaries.push(root);
+  vi.stubEnv("MEX_HOME", join(root, ".home"));
+  for (const [path, text] of Object.entries(files)) writeFileSync(join(root, path), text);
+  expect((await rebuildGraph(root)).filesIndexed).toBe(0);
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  await runGraphStatus({ root });
+  const lines = log.mock.calls.map(call => String(call[0]));
+  expect(lines).toContain("Graph engine: none needed (no supported source files)");
+  expect(lines.join("\n")).not.toMatch(/Node tree-sitter|GRAPH_ENGINE_FALLBACK/u);
+});
+
 it.skipIf(!existsSync(wasi) || process.platform === "win32")("uses WASI after a blocked native executable and refreshes in one shot", async () => {
   const root = fixture();
   const blocked = join(root, "blocked-mex-graph");
@@ -97,7 +113,7 @@ it.skipIf(process.platform === "win32").each(["engine", "parent", "both processe
   writeFileSync(engine, `#!/usr/bin/env node
 const fs = require("node:fs");
 if (process.argv[2] === "version") {
-  console.log(JSON.stringify({ engine: "mex-graph", version: "0.1.0", contract: 3 }));
+  console.log(JSON.stringify({ engine: "mex-graph", version: "0.1.0", contract: ${GRAPH_ENGINE_CONTRACT} }));
 } else {
   const request = JSON.parse(fs.readFileSync(process.argv[4], "utf8"));
   process.stdin.once("data", () => {

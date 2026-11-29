@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { VERSION } from "../version.js";
-import { openRecord, type RecordReader, type RecordWriter } from "./index.js";
+import { openRecord, openRecordReadOnly, type RecordReader, type RecordWriter } from "./index.js";
 import { recordLocation, type LocationOptions } from "./location.js";
 import { enqueueJob, hasPendingWork, ownerId, processAlive, recoverInterruptedJobs, requeueReadyJobs, runOneBatch, type EnqueueOptions, type EnqueueResult } from "./jobs.js";
 import { checkpointLearningRows } from "./learning-rows.js";
@@ -22,6 +22,7 @@ import { compactOffersPending, publishCompactOffers } from "../compaction/notice
 import { ledgerPending, settlePendingLedger } from "../ledger/background.js";
 import { queueStopChecks, stopChecksPending } from "../learn-deeper/stop-check.js";
 import { queueDueWeekly, weeklyWakeDue } from "../learn-deeper/weekly-schedule.js";
+import { backgroundUninstalled } from "./background-stop.js";
 
 /**
  * The background process: started on demand, one per user, runs jobs batch by batch.
@@ -71,7 +72,15 @@ export function backgroundSettings(writer?: SettingsReader): BackgroundSettings 
 /** Global/terminal off and the separate background setting all hold automatic work. */
 export function backgroundEnabled(writer?: SettingsReader): boolean {
   if (process.env.MEX_OFF === "1" || process.env.MEX_BACKGROUND === "0") return false;
-  return !writer || (setting(writer, "enabled") !== "false" && writer.setting("global", "enabled") !== "false");
+  return !writer || (setting(writer, "enabled") !== "false" && writer.setting("global", "enabled") !== "false" && !backgroundUninstalled(writer));
+}
+
+/** A leftover launcher may arrive after purge. Automatic background startup never initializes a record. */
+function backgroundRecordAvailable(options: LocationOptions): boolean {
+  const reader = openRecordReadOnly(options);
+  if (!reader) return false;
+  try { return !reader.diagnostic && !backgroundUninstalled(reader); }
+  finally { reader.close(); }
 }
 /** True inside MEX's own background process (and the agent runs it starts): never trigger MEX from there. */
 export function insideBackground(): boolean { return process.env.MEX_BACKGROUND === "1"; }
@@ -140,7 +149,8 @@ export function ensureBackground(options: EnsureOptions = {}): EnsureResult {
   if (insideBackground()) return { started: false, reason: "inside-background" };
   let writer: RecordWriter | undefined;
   try {
-    writer = openRecord(options);
+    if (!backgroundRecordAvailable(options)) return { started: false, reason: "disabled" };
+    writer = openRecord({ ...options, existingOnly: true });
     if (!backgroundEnabled(writer)) return { started: false, reason: "disabled" };
     const settings = backgroundSettings(writer);
     const row = lease(writer);
@@ -165,6 +175,7 @@ export function ensureBackground(options: EnsureOptions = {}): EnsureResult {
     }
     const entry = options.entry ?? process.argv[1];
     if (!entry) return { started: false, reason: "no-entry" };
+    if (!backgroundEnabled(writer)) return { started: false, reason: "disabled" };
     const log = openLog(writer.location.home);
     try {
       const child = spawn(process.execPath, [`--max-old-space-size=${settings.memoryMb}`, entry, ...(options.args ?? ["__background"])], {
@@ -207,21 +218,29 @@ export type ExitReason = "lease-held" | "handover" | "idle" | "memory" | "lease-
 export async function runBackground(options: RunOptions = {}): Promise<ExitReason> {
   if (process.env.MEX_OFF === "1") return "disabled";
   const home = options.home ?? process.env.MEX_RECORD_HOME;
-  const writer = openRecord({ ...options, ...(home ? { home } : {}) });
+  const locationOptions = { ...options, ...(home ? { home } : {}) };
+  if (!backgroundRecordAvailable(locationOptions)) return "disabled";
+  const writer = openRecord({ ...locationOptions, existingOnly: true });
   const settings = { ...backgroundSettings(writer), ...options.settings };
   const clock = options.clock ?? Date.now;
   const memory = options.memory ?? (() => process.memoryUsage().rss);
   const self = ownerId("background");
   const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
   let heartbeat: NodeJS.Timeout | undefined;
+  let shutdownPoll: NodeJS.Timeout | undefined;
   let held = false;
   let graph: BackgroundGraph | undefined;
   const stamp = () => new Date(clock()).toISOString();
+  const shutdown = new AbortController();
+  const checkUninstall = () => {
+    if (backgroundUninstalled(writer)) shutdown.abort();
+  };
 
   /** true: acquired; false: an older version is handing over, keep trying; "duplicate": a same-version process already runs. */
-  const tryAcquire = (): boolean | "duplicate" => {
+  const tryAcquire = (): boolean | "duplicate" | "disabled" => {
     writer.db.exec("BEGIN IMMEDIATE");
     try {
+      if (!backgroundEnabled(writer)) { writer.db.exec("COMMIT"); return "disabled"; }
       const row = lease(writer);
       if (leaseLive(row, settings, clock()) && row.owner !== self) {
         writer.db.exec("COMMIT");
@@ -239,6 +258,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
   };
   const release = () => {
     if (heartbeat) clearInterval(heartbeat);
+    if (shutdownPoll) clearInterval(shutdownPoll);
     if (held) {
       try { writer.db.prepare("UPDATE background SET owner=NULL,pid=NULL,heartbeat_at=NULL,request=NULL WHERE id=1 AND owner=?").run(self); } catch { /* lease expires */ }
       held = false;
@@ -256,6 +276,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     if (!backgroundEnabled(writer)) return stop("disabled");
     const deadline = clock() + settings.takeoverMs;
     for (let acquired = tryAcquire(); acquired !== true; acquired = tryAcquire()) {
+      if (acquired === "disabled") return stop("disabled");
       if (acquired === "duplicate" || clock() >= deadline) return stop("lease-held");
       await sleep(Math.min(250, settings.pollMs));
     }
@@ -263,10 +284,12 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     log(`started pid ${process.pid}, version ${VERSION}`);
     heartbeat = setInterval(() => { try { if (!beat()) held = false; } catch { /* next beat */ } }, settings.heartbeatMs);
     heartbeat.unref();
+    shutdownPoll = setInterval(() => { try { checkUninstall(); } catch { /* retry on the next poll */ } }, 100);
+    shutdownPoll.unref();
     const recovered = recoverInterruptedJobs(writer, self, processAlive, true);
     checkpointLearningRows(writer.db, true);
     if (recovered) log(`recovered ${recovered} interrupted job${recovered === 1 ? "" : "s"}`);
-    graph = new BackgroundGraph(writer, queueJob, log);
+    graph = new BackgroundGraph(writer, queueJob, log, shutdown.signal);
     let lastWork = clock();
     let lastTelemetry = -Infinity;
     let lastFreshness = -Infinity;
@@ -285,6 +308,8 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
       try { await graph.collect(); } catch { /* the next pass reads them */ }
       queuePendingRefreshes(writer);
       try { await graph.run(clock()); } catch (error) { log(`graph: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`); }
+      checkUninstall();
+      if (shutdown.signal.aborted) return stop("disabled");
       // Hooks request work with bounded files; only Node owns model jobs.
       try { queueStopChecks(writer, queueJob, clock()); } catch { /* a later pass retries */ }
       try { queuePendingJudgements(writer, queueJob, clock()); } catch { /* a later pass retries */ }
@@ -311,7 +336,9 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
       }
       // Session starts that found their working set missing or behind.
       queueWorkingSetRequests(writer);
-      const outcome = await runOneBatch(writer, self);
+      checkUninstall();
+      if (shutdown.signal.aborted) return stop("disabled");
+      const outcome = await runOneBatch(writer, self, { signal: shutdown.signal });
       if (outcome === "ran") { lastWork = clock(); continue; }
       const hubOpen = row.hub_until !== null && Date.parse(row.hub_until) > clock();
       const pending = hasPendingWork({ all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never });

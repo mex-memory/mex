@@ -12,14 +12,18 @@
 // and update checks off. It times `mex graph rebuild`, then appends one comment
 // line to a fixed source file and times `mex graph refresh`.
 //
-// Peak memory is the resident memory of the whole process tree, sampled every
-// 100 ms with `ps`; `/usr/bin/time -l` supplies CPU time and the largest single
-// process. Graph size is every graph file on disk, plus a per-table breakdown
+// Peak memory is sampled across the whole process tree. Windows uses CIM for
+// working sets and reports only the benchmark parent's CPU. On Unix, ps
+// supplies samples and /usr/bin/time -l supplies CPU and maximum single RSS.
+// Graph size is every graph file on disk, plus a per-table breakdown
 // from SQLite's dbstat. Results go to $BENCH_DIR/results/<tool>/<repo>/.
 import { spawn, execFileSync } from "node:child_process";
 import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, statfsSync, writeFileSync, appendFileSync } from "node:fs";
 import { join, basename, extname, resolve } from "node:path";
-import { treeRssKb } from "./process-tree.mjs";
+import { pathToFileURL } from "node:url";
+import { processTreeSampler, sampleProcessTree } from "./process-tree.mjs";
+
+const windows = process.platform === "win32";
 
 const args = Object.fromEntries(process.argv.slice(2).reduce((acc, arg, i, all) => {
   if (arg.startsWith("--")) acc.push([arg.slice(2), all[i + 1] && !all[i + 1].startsWith("--") ? all[i + 1] : true]);
@@ -36,7 +40,7 @@ const engineContract = engine
 const runs = Number(args.runs ?? 3);
 const ENGINE_DEADLINE_MIN = 40;
 const timeoutMs = Number(args["timeout-min"] ?? (engine ? ENGINE_DEADLINE_MIN : 30)) * 60_000;
-const bench = engine ? resolve(args.bench) : args.bench;
+const bench = engine || windows ? resolve(args.bench) : args.bench;
 const repoDir = join(bench, "repos", args.repo);
 const outDir = join(bench, "results", args.tool, args.repo);
 const languages = String(args.languages ?? "python").split(",").map((lang) => lang.trim());
@@ -46,6 +50,9 @@ if (engine && (args.languages === true || languages.some((lang) => !lang))) {
 }
 if (engine && (args["memory-mb"] === true || !Number.isSafeInteger(memoryMb) || memoryMb < 1)) {
   throw new Error("--memory-mb requires a positive integer");
+}
+if (windows && !(await sampleProcessTree(process.pid)).treeKb) {
+  throw new Error("Whole-process-tree memory sampling requires access to Win32_Process via PowerShell.");
 }
 mkdirSync(outDir, { recursive: true });
 const MiB = 1024 ** 2;
@@ -61,7 +68,9 @@ const EXCLUDE = /(^|\/)(node_modules|dist|build|vendor|__fixtures__|fixtures|tes
 
 /** The file the refresh edits: the largest non-test source file under 64 KB, chosen once from git. */
 function refreshFile() {
-  const files = execFileSync("git", ["-C", repoDir, "ls-files"], { encoding: "utf8", maxBuffer: 1 << 28 }).split("\n")
+  const files = execFileSync("git", ["-C", repoDir, "ls-files", ...(windows ? ["-z"] : [])], {
+    encoding: "utf8", maxBuffer: 1 << 28,
+  }).split(windows ? "\0" : "\n")
     .filter((f) => SOURCE.has(extname(f)) && !EXCLUDE.test(f) && !/\.d\.ts$|\.(test|spec)\./.test(f));
   let best = null;
   for (const f of files) {
@@ -106,37 +115,50 @@ function timed(argv, env, cwd, startEngine = false) {
   checkDisk();
   return new Promise((resolve, reject) => {
     const started = process.hrtime.bigint();
-    const child = spawn("/usr/bin/time", ["-l", ...argv], {
-      cwd, env, detached: process.platform !== "win32", stdio: [startEngine ? "pipe" : "ignore", "pipe", "pipe"],
+    const cpuStart = windows ? process.resourceUsage() : undefined;
+    const [command, ...args] = windows ? argv : ["/usr/bin/time", "-l", ...argv];
+    const child = spawn(command, args, {
+      cwd, env, detached: !windows, stdio: [startEngine ? "pipe" : "ignore", "pipe", "pipe"],
     });
     if (startEngine) {
       // EOF signals that the parent went away. Keep stdin open for the job.
       child.stdin.on("error", () => {}); // An early engine exit is reported by the wrapper.
       child.stdin.write("start\n");
     }
-    let stdout = ""; let stderr = ""; let peakKb = 0;
+    let stdout = ""; let stderr = ""; let peakKb = 0; let largestKb = 0;
+    const memory = processTreeSampler(child.pid, ({ treeKb, largestKb: singleKb }) => {
+      peakKb = Math.max(peakKb, treeKb);
+      largestKb = Math.max(largestKb, singleKb);
+    });
+    if (windows) memory.sample();
     child.stdout.on("data", (d) => { stdout += d; });
     child.stderr.on("data", (d) => { stderr += d; });
     const kill = () => {
-      if (child.pid) try { process.kill(process.platform === "win32" ? child.pid : -child.pid, "SIGKILL"); } catch {}
+      if (child.pid) try { process.kill(windows ? child.pid : -child.pid, "SIGKILL"); } catch {}
     };
     let diskFailure;
     const sampler = setInterval(() => {
       try { checkDisk(); } catch (error) { diskFailure = error; kill(); }
-      peakKb = Math.max(peakKb, treeRssKb(child.pid));
+      memory.sample();
     }, 100);
     const killer = setTimeout(kill, timeoutMs);
+    child.on("error", reject);
     child.on("close", (code) => {
       clearInterval(sampler); clearTimeout(killer);
+      memory.stop();
       if (diskFailure) { reject(diskFailure); return; }
       const wallMs = Number(process.hrtime.bigint() - started) / 1e6;
       const num = (re) => Number(stderr.match(re)?.[1] ?? NaN);
+      const cpuEnd = cpuStart ? process.resourceUsage() : undefined;
+      const cpuMs = cpuEnd
+        ? (cpuEnd.userCPUTime - cpuStart.userCPUTime + cpuEnd.systemCPUTime - cpuStart.systemCPUTime) / 1000
+        : (num(/([\d.]+) user/) + num(/([\d.]+) sys/)) * 1000;
       resolve({
         code, wallMs: Math.round(wallMs),
-        cpuMs: Math.round((num(/([\d.]+) user/) + num(/([\d.]+) sys/)) * 1000),
+        cpuMs: Math.round(cpuMs),
         peakTreeMb: Math.round(peakKb / 1024),
-        maxSingleMb: Math.round(num(/(\d+)\s+maximum resident set size/) / 1048576),
-        stdout, stderrTail: stderr.split("\n").filter((l) => !/^\s+\d+\s+[a-z]/.test(l)).slice(-8).join("\n"),
+        maxSingleMb: Math.round(windows ? largestKb / 1024 : num(/(\d+)\s+maximum resident set size/) / 1048576),
+        stdout, stderrTail: stderr.split("\n").filter((l) => windows || !/^\s+\d+\s+[a-z]/.test(l)).slice(-8).join("\n"),
       });
     });
   });
@@ -158,7 +180,17 @@ function graphFiles(src, home, predicate = name => /^graph.*\.db(-wal|-shm)?$/.t
   return found;
 }
 
-function dbStats(db) {
+async function dbStats(db) {
+  if (windows) {
+    const { DatabaseSync } = await import("node:sqlite");
+    const sqlite = new DatabaseSync(`${pathToFileURL(db).href}?immutable=1`, { readOnly: true });
+    try {
+      const rows = sqlite.prepare("SELECT name, sum(pgsize) AS bytes FROM dbstat GROUP BY name ORDER BY 2 DESC;").all();
+      const tables = Object.fromEntries(rows.map(({ name, bytes }) => [name, bytes]));
+      const count = (t) => { try { return sqlite.prepare(`SELECT count(*) AS count FROM ${t};`).get().count; } catch { return null; } };
+      return { files: count("files"), nodes: count("nodes"), edges: count("edges"), tables };
+    } finally { sqlite.close(); }
+  }
   const q = (sql) => execFileSync("sqlite3", ["-readonly", `file:${db}?immutable=1`, sql], { encoding: "utf8" }).trim();
   const tables = {};
   for (const line of q("SELECT name, sum(pgsize) FROM dbstat GROUP BY name ORDER BY 2 DESC;").split("\n")) {
@@ -189,7 +221,7 @@ for (let i = 1; i <= runs; i++) {
     const engineDb = engine ? join(home, "graph-engine.db") : null;
     const build = engine
       ? await timed([resolve(engine), "build", "--request", writeEngineRequest(src, home, engineDb)], env(home), src, true)
-      : await timed(["node", cli, "graph", "rebuild", "--root", src, "--json"], env(home), src);
+      : await timed([windows ? process.execPath : "node", windows ? resolve(cli) : cli, "graph", "rebuild", "--root", src, "--json"], env(home), src);
     let summary = {};
     if (engine) {
       if (build.code === 0) {
@@ -206,14 +238,14 @@ for (let i = 1; i <= runs; i++) {
     const mainDb = engine
       ? (build.code === 0 ? engineDb : null)
       : files.filter((f) => f.endsWith(".db")).sort((a, b) => statSync(b).size - statSync(a).size)[0];
-    const stats = mainDb ? dbStats(mainDb) : null;
+    const stats = mainDb ? await dbStats(mainDb) : null;
 
     let refresh = null;
     let overlayBytes = null;
     let factsCacheBytes = null;
     if (build.code === 0 && target) {
       appendFileSync(join(src, target), commentFor(target));
-      refresh = await timed(["node", cli, "graph", "refresh", "--root", src, "--json"], env(home), src);
+      refresh = await timed([windows ? process.execPath : "node", windows ? resolve(cli) : cli, "graph", "refresh", "--root", src, "--json"], env(home), src);
       if (process.env.MEX_GRAPH_STORAGE === "v5") {
         overlayBytes = graphFiles(src, home, name => /^graph-o-.*\.db$/.test(name)).reduce((n, f) => n + statSync(f).size, 0);
         factsCacheBytes = graphFiles(src, home, name => /^facts-v\d+\.db(?:-journal|-wal|-shm)?$/.test(name))

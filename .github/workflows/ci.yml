@@ -109,6 +109,68 @@ jobs:
           MEX_TEST_PREBUILT: '1'
           MEX_GRAPH_ENGINE: ${{ runner.temp }}/no-mex-graph.wasm
 
+  windows-graph:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    name: Windows graph (${{ matrix.shard }}/3)
+    runs-on: windows-2022
+    # Estimate per shard: 10–15 minutes with cached builds, 20–30 cold.
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Put build caches and test fixtures on the fast disk
+        shell: pwsh
+        run: |
+          $temp = Join-Path $env:RUNNER_TEMP 'graph-tmp'
+          New-Item -ItemType Directory -Force $temp | Out-Null
+          "TEMP=$temp" >> $env:GITHUB_ENV
+          "TMP=$temp" >> $env:GITHUB_ENV
+          "CARGO_HOME=$(Join-Path $env:RUNNER_TEMP 'cargo')" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'cargo-target')" >> $env:GITHUB_ENV
+          "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build')" >> $env:GITHUB_ENV
+          "GOMODCACHE=$(Join-Path $env:RUNNER_TEMP 'go-mod')" >> $env:GITHUB_ENV
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.CARGO_HOME }}/registry
+            ${{ env.CARGO_HOME }}/git
+            ${{ env.CARGO_TARGET_DIR }}
+          key: rust-graph-release-${{ runner.os }}-${{ hashFiles('native/engine/Cargo.lock', 'native/engine/rust-toolchain.toml') }}
+          restore-keys: rust-graph-release-${{ runner.os }}-
+      - name: Build the release graph engine
+        working-directory: native/engine
+        run: cargo build --locked --release
+      - name: Build the real Go reader
+        working-directory: native
+        env:
+          CGO_ENABLED: '0'
+        run: go build -trimpath -o "$env:RUNNER_TEMP/mex-hook.exe" ./cmd/mex-hook
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: npm run build:node
+      # go-graph-read also exercises knowledge check upgrades and relation recording.
+      - name: Test the graph with the native engine and Go reader
+        env:
+          MEX_TEST_PREBUILT: '1'
+          MEX_GRAPH_ENGINE: ${{ env.CARGO_TARGET_DIR }}/release/mex-graph.exe
+          MEX_TEST_REAL_HOOK_BINARY: '1'
+          MEX_HOOK_BINARY: ${{ runner.temp }}/mex-hook.exe
+        run: >-
+          node node_modules/vitest/vitest.mjs run
+          src/graph src/knowledge/__tests__/entry.test.ts src/repo-start/__tests__/setup-steps.test.ts
+          --shard=${{ matrix.shard }}/3 --maxWorkers=4 --testTimeout=60000 --hookTimeout=60000
+
   package:
     needs: changes
     if: needs.changes.outputs.docs_only != 'true'
@@ -484,7 +546,7 @@ jobs:
         run: npm run test:joined
 
   ci-passed:
-    needs: [changes, check, package, go, rust, storage-portability, hub-browser, joined]
+    needs: [changes, check, windows-graph, package, go, rust, storage-portability, hub-browser, joined]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

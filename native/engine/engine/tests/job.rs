@@ -114,10 +114,10 @@ fn lists_only_the_shipped_adapters() {
         ("python", "0.21.0", &[".py"][..], 1),
         ("rust", "0.20.4", &[".rs"][..], 1),
         ("csharp", "0.23.5", &[".cs"][..], 1),
-        ("javascript", "0.25.0", &[".js", ".mjs", ".cjs"][..], 2),
-        ("jsx", "0.25.0", &[".jsx"][..], 2),
-        ("typescript", "0.23.2", &[".ts", ".mts", ".cts"][..], 2),
-        ("tsx", "0.23.2", &[".tsx"][..], 2),
+        ("javascript", "0.25.0", &[".js", ".mjs", ".cjs"][..], 3),
+        ("jsx", "0.25.0", &[".jsx"][..], 3),
+        ("typescript", "0.23.2", &[".ts", ".mts", ".cts"][..], 3),
+        ("tsx", "0.23.2", &[".tsx"][..], 3),
     ];
     assert_eq!(entries.len(), expected.len());
     for (entry, (id, version, extensions, adapter)) in entries.iter().zip(expected) {
@@ -221,6 +221,99 @@ fn keeps_files_outside_the_root_out() {
         .query_row("SELECT reason FROM coverage", [], |r| r.get(0))
         .unwrap();
     assert_eq!(reason, "outside the repository");
+}
+
+#[test]
+fn reads_staged_sources_from_one_pack_and_checks_each_hash() {
+    let f = Fixture::new("pack");
+    let sources = f.dir.join("index/sources");
+    std::fs::create_dir_all(&sources).unwrap();
+    std::fs::write(
+        f.dir.join("repo/src/other.py"),
+        "def live():
+    pass
+",
+    )
+    .unwrap();
+    let first: &[u8] = b"def packed():
+    pass
+";
+    let second: &[u8] = b"def other():
+    pass
+";
+    std::fs::write(sources.join("sources.pack"), [first, second].concat()).unwrap();
+    let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let at = first.len();
+    let build = |name: &str, other_hash: String| {
+        let request = f.request(|r| {
+            r["languages"] = json!(["python"]);
+            r["sourceDirectory"] = json!(sources);
+            r["sourcePack"] = json!(name);
+            r["files"] = json!([
+                { "path": "src/app.py", "size": at, "contentHash": hash(first), "staged": [0, at] },
+                { "path": "src/other.py", "size": second.len(), "contentHash": other_hash, "staged": [at, second.len()] },
+            ]);
+        });
+        let _ = std::fs::remove_file(f.output());
+        run(
+            &request, "start
+",
+        )
+    };
+    let gaps = || {
+        let db = Connection::open(f.output()).unwrap();
+        db.prepare("SELECT path || ':' || reason FROM coverage ORDER BY path")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+
+    // The packed bytes, not the live checkout, are parsed and indexed.
+    let out = build("sources.pack", hash(second));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let db = Connection::open(f.output()).unwrap();
+    let names = db
+        .prepare("SELECT name FROM nodes WHERE kind <> (SELECT id FROM node_kinds WHERE name = 'file') ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(names, ["other", "packed"]);
+    drop(db);
+    assert!(gaps().is_empty());
+
+    // A range whose bytes differ from the captured hash is never parsed.
+    let out = build(
+        "sources.pack",
+        hash(
+            b"def tampered():
+    pass
+",
+        ),
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(gaps(), ["src/other.py:source changed"]);
+
+    // The pack must be a plain name inside the source directory.
+    for name in ["../sources.pack", "sources.source", "missing.pack"] {
+        let out = build(name, hash(second));
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let reason = if name == "missing.pack" {
+            "missing"
+        } else {
+            "invalid staged source path"
+        };
+        assert_eq!(
+            gaps(),
+            [
+                format!("src/app.py:{reason}"),
+                format!("src/other.py:{reason}")
+            ]
+        );
+    }
 }
 
 #[test]

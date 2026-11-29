@@ -29,7 +29,7 @@ test('diff uses the merge base, NUL paths, and both sides of renames', () => {
 });
 
 function needs(docsOnly = false) {
-  return Object.fromEntries(['changes', 'check', 'package', 'go', 'rust', 'storage-portability', 'hub-browser'].map((job) => [job, { result: 'success', ...(job === 'changes' ? { outputs: { docs_only: String(docsOnly) } } : {}) }]));
+  return Object.fromEntries(['changes', 'check', 'windows-graph', 'package', 'go', 'rust', 'storage-portability', 'hub-browser'].map((job) => [job, { result: 'success', ...(job === 'changes' ? { outputs: { docs_only: String(docsOnly) } } : {}) }]));
 }
 
 test('aggregate refuses failures, cancellations and unexpected skips', () => {
@@ -39,7 +39,7 @@ test('aggregate refuses failures, cancellations and unexpected skips', () => {
     assert.throws(() => assertPassed(jobs), undefined, `${job}: ${result}`);
   }
   const docs = needs(true);
-  for (const job of ['check', 'package', 'go', 'rust', 'storage-portability', 'hub-browser']) docs[job].result = 'skipped';
+  for (const job of ['check', 'windows-graph', 'package', 'go', 'rust', 'storage-portability', 'hub-browser']) docs[job].result = 'skipped';
   assertPassed(docs);
   docs.go.result = 'failure'; assert.throws(() => assertPassed(docs));
   docs.go.result = 'skipped'; docs.changes.result = 'skipped'; assert.throws(() => assertPassed(docs));
@@ -86,6 +86,14 @@ test('the aggregate covers every gating job and advisory performance has no PR t
     assert.equal(jobs[name].permissions?.issues, undefined);
   }
   assert.equal(jobs['ci-passed'].if, 'always()');
+  const windowsGraph = jobs['windows-graph'];
+  assert.equal(windowsGraph['runs-on'], 'windows-2022');
+  assert.deepEqual(windowsGraph.strategy.matrix.shard, [1, 2, 3]);
+  const graphTests = windowsGraph.steps.find(step => step.env?.MEX_TEST_REAL_HOOK_BINARY === '1');
+  assert.ok(graphTests.env.MEX_GRAPH_ENGINE.endsWith('/release/mex-graph.exe'));
+  assert.ok(graphTests.env.MEX_HOOK_BINARY.endsWith('/mex-hook.exe'));
+  assert.match(graphTests.run, /src\/graph src\/knowledge\/.*entry\.test\.ts src\/repo-start\/.*setup-steps\.test\.ts/);
+  assert.match(graphTests.run, /--testTimeout=60000/);
   const advisory = parse(readFileSync(new URL('../../.github/workflows/release-performance.yml', import.meta.url), 'utf8'));
   assert.equal(advisory.on.pull_request, undefined);
   assert.deepEqual(advisory.on.push.branches, ['main', 'next']);

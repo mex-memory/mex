@@ -23,8 +23,14 @@ import { addEngineUsage } from "./process-stats.js";
 import { currentGraphMachine, graphEngineMemoryMb } from "./sizing.js";
 
 /** The contract version this module speaks; the engine must report the same. */
-export const GRAPH_ENGINE_CONTRACT = 3;
-export const GRAPH_ENGINE_IDENTITY = `mex-graph-contract-${GRAPH_ENGINE_CONTRACT}`;
+export const GRAPH_ENGINE_CONTRACT = 4;
+/**
+ * What the engine writes, stored as `snapshot.compiler_version`. It names the
+ * contract that last changed the graph rows, not the request shape: contract 4
+ * only moved staged sources into one pack, so graphs built under contract 3
+ * stay valid refresh bases.
+ */
+export const GRAPH_ENGINE_IDENTITY = "mex-graph-contract-3";
 /** Points at a specific engine binary, for development and tests. */
 export const GRAPH_ENGINE_ENV = "MEX_GRAPH_ENGINE";
 export { GRAPH_ENGINE_LANGUAGES_ENV, graphEngineLanguages } from "./engine-languages.js";
@@ -64,7 +70,8 @@ export interface EngineRequestFile {
   size?: number;
   modifiedAt?: number;
   contentHash?: string;
-  staged?: string;
+  /** Byte offset and length of the captured source in the request's source pack. */
+  staged?: [offset: number, length: number];
   extractorVersion?: string;
   sourceIdentity?: string;
   utf8Size?: number;
@@ -79,6 +86,8 @@ export interface EngineRequest {
   moduleRoot?: string;
   files: EngineRequestFile[];
   sourceDirectory?: string;
+  /** Basename of the pack in `sourceDirectory` holding every staged source. */
+  sourcePack?: string;
   observationRoot?: string;
   walkObservation?: string;
   buildMetadata?: GraphEngineBuildMetadata;

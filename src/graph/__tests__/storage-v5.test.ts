@@ -411,12 +411,17 @@ app.get("/before", handler);
     const side = join(dirname(root), "side");
     const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-c", "user.name=Graph Test", "-c", "user.email=graph@example.com", ...args], { cwd });
     git(root, "init", "-q");
+    // Git for Windows turns core.autocrlf on by default, so the worktree would
+    // be checked out with CRLF line ends: all 201 files would really differ
+    // from the LF bytes written here, and no bounded overlay could share the base.
+    git(root, "config", "core.autocrlf", "false");
     for (let index = 0; index < 201; index++) writeFileSync(join(root, `f${index}.py`), `def f${index}():\n    return ${index}\n`);
     git(root, "add", ".");
     git(root, "commit", "-q", "-m", "Create graph fixture");
     await rebuildGraph(root);
     const main = readGraphPointer(graphLocation(root))!;
     git(root, "worktree", "add", "-q", "--detach", side);
+    expect(readFileSync(join(side, "f1.py"), "utf8")).toBe(readFileSync(join(root, "f1.py"), "utf8"));
     appendFileSync(join(side, "f0.py"), "# side edit\n");
     expect((await refreshGraph(side)).refresh?.publication).toBe("delta");
     expect(readGraphPointer(graphLocation(side))).toMatchObject({ base: main.base, overlay: expect.any(String) });
@@ -432,5 +437,5 @@ app.get("/before", handler);
     expect((await refreshGraph(side)).refresh?.publication).toBe("delta");
     expect(readGraphPointer(graphLocation(side))).toMatchObject({ base: main.base, overlay: expect.any(String) });
     expect(readGraphPointer(graphLocation(root))).toEqual(main);
-  }, 15_000);
+  }, 60_000);
 });

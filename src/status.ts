@@ -24,6 +24,7 @@ import { containedDirectory, readEntryFile } from "./knowledge/files.js";
 import { hintStatus } from "./knowledge/hints.js";
 import { DEFAULTS_REPORT, DEFAULTS_SETTING, defaultsScope, defaultsSummary, parseDefaultsReport, type DefaultsReport } from "./knowledge/agent-defaults.js";
 import { relativeTime } from "./shared/relative-time.js";
+import type { CodeMapLine } from "./graph/doctor-line.js";
 
 type Switch = "on" | "off" | "unknown";
 export interface AgentStatus { agent: Agent; installed: boolean | null; events: number | null; lastCall?: string; }
@@ -179,6 +180,23 @@ export function readStatus(options: StatusOptions = {}): StatusView {
   } finally { reader?.close(); }
 }
 
+/**
+ * The code map line for `mex doctor`: a running or queued map job, else the
+ * status the Hub's Health reads. Undefined outside a checkout. Never builds.
+ */
+export async function readCodeMap(options: StatusOptions = {}): Promise<CodeMapLine | undefined> {
+  const reader = attempt(() => checkedReader(openRecordReadOnly(options))) ?? undefined;
+  let root: ReturnType<typeof checkoutRoot> | null, building = false;
+  try {
+    root = attempt(() => checkoutRoot(options.cwd ?? process.cwd(), reader));
+    if (!root) return undefined;
+    const projectId = root.row?.project_id;
+    building = !!projectId && !!attempt(() => reader?.get("SELECT 1 FROM jobs WHERE project_id=? AND kind IN ('graph-build','graph-refresh') AND state IN ('queued','running') LIMIT 1", projectId));
+  } finally { reader?.close(); }
+  const { readCodeMapLine } = await import("./graph/doctor-line.js");
+  return readCodeMapLine(root.root, building);
+}
+
 export function statusProblems(view: StatusView, now = Date.now()): string[] {
   const problems: string[] = [];
   for (const agent of view.agents) {
@@ -212,7 +230,7 @@ function hookErrorDate(at: string): string {
 function ago(at: string, now: number): string {
   return relativeTime(at, now) ?? "earlier";
 }
-export function formatStatus(view: StatusView, options: { doctor?: boolean; now?: number; ascii?: boolean } = {}): string {
+export function formatStatus(view: StatusView, options: { doctor?: boolean; now?: number; ascii?: boolean; codeMap?: CodeMapLine } = {}): string {
   const now = options.now ?? Date.now(), lines: string[] = [];
   if (view.repository) lines.push(`MEX ${view.version} · ${view.repository.state} in this repo · capture ${view.repository.capture}`, "");
   lines.push(view.outputLevers === "on" ? "Output levers on" : "Output levers off; turn on: mex config set levers.output on", "");
@@ -247,6 +265,7 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
     lines.push(k ? `  ${k.personal} personal notes · ${k.team} team entries · ${k.hints} hints from agent memory` : "  unknown");
     if (k) lines.push(k.checks ? `  Checks (cached): ${k.checks.held} hold · ${k.checks.changed} changed (sent as a pointer) · ${k.checks.broken} broken (held back) · ${k.checks.unknown} not checked yet` : "  Checks: unknown");
   }
+  if (options.codeMap) lines.push("", `${options.codeMap.state === "fresh" ? "✓" : "!"} Code map: ${options.codeMap.detail}`);
   lines.push("", "Background");
   const b = view.background, u = view.modelUse;
   lines.push(b ? `  ${b.waiting ? `${b.waiting} jobs waiting` : "No jobs waiting"}${b.running ? ` · ${b.running} running` : ""} · last run: ${b.lastRun ? `${b.lastRun.name}, ${ago(b.lastRun.at, now)}` : "none recorded"}` : "  Jobs: unknown");
@@ -260,8 +279,11 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
   const text = lines.join("\n");
   return options.ascii ? text.replace(/·/gu, "-").replace(/✓/gu, "ok").replace(/✗/gu, "!") : text;
 }
-export function runStatus(options: { json?: boolean; doctor?: boolean } = {}): void {
+export async function runStatus(options: { json?: boolean; doctor?: boolean } = {}): Promise<void> {
   const view = readStatus(), problems = options.doctor ? statusProblems(view) : undefined;
-  console.log(options.json ? JSON.stringify({ ...view, ...(problems ? { problems } : {}) }, null, 2) : formatStatus(view, { ...options, ascii: !process.stdout.isTTY || process.env.TERM === "dumb" }));
+  // Only doctor inspects the code map; status stays a read of records.
+  const codeMap = options.doctor ? await readCodeMap() : undefined;
+  console.log(options.json ? JSON.stringify({ ...view, ...(problems ? { problems } : {}), ...(codeMap ? { codeMap } : {}) }, null, 2)
+    : formatStatus(view, { ...options, codeMap, ascii: !process.stdout.isTTY || process.env.TERM === "dumb" }));
   if (problems?.length) process.exitCode = 1;
 }

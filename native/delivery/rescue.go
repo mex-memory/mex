@@ -370,9 +370,6 @@ func searchResult(ev contract.Event, tool contract.Tool) (pattern, scope string,
 		if ev.Agent != "claude-code" || !tool.Output.OK {
 			return
 		}
-		if tool.Input.Filter != "" {
-			return // a filtered search names its own files; a rescue can't honour the filter
-		}
 		pattern, scope = tool.Input.Pattern, tool.Input.Path
 		zero = text == "" || text == "No matches found" || text == "No files found" || strings.HasPrefix(text, "Found 0 ")
 	case contract.ToolShell:
@@ -381,8 +378,9 @@ func searchResult(ev contract.Event, tool contract.Tool) (pattern, scope string,
 		}
 		pattern = shellparse.SearchPattern(tool.Input.Command)
 		cwd = shellparse.SearchCwd(tool.Input.Command, cwd)
-		var filtered bool
-		if scope, filtered = shellSearchScope(tool.Input.Command, pattern, cwd); filtered {
+		// searchPaths applies the filters; one that can't be read abstains here.
+		var readable bool
+		if scope, _, readable = shellSearchScope(tool.Input.Command, pattern, cwd); !readable {
 			return
 		}
 		switch code := tool.Output.ExitCode; {
@@ -466,6 +464,7 @@ func searchRescue(ev contract.Event, env Environment, tool contract.Tool) *rescu
 		return nil
 	}
 	defer closeRescueIndex(env, idx)
+	inSearch := searchPaths(ev, tool, scope)
 	type hit struct {
 		name string
 		index.SymbolHit
@@ -487,7 +486,7 @@ func searchRescue(ev contract.Event, env Environment, tool contract.Tool) *rescu
 		// rescued by a spelling it missed there, and a definition elsewhere
 		// is a guess about intent.
 		for _, h := range found {
-			if withinScope(ev.Checkout, scope, h.Path) {
+			if inSearch(h.Path) {
 				hits = append(hits, hit{name, h})
 			}
 		}
@@ -588,47 +587,4 @@ func firstLine(s string) string {
 		line = line[:200]
 	}
 	return line
-}
-
-var shellSearchFilter = sync.OnceValue(func() *regexp.Regexp {
-	return regexp.MustCompile(`^(-g|--glob|--iglob|-t|--type|--type-add|-T|--type-not|--include|--exclude|--include-dir|--exclude-dir)(=.*)?$|^-[A-Za-z]*[gtT]$`)
-})
-
-// shellSearchScope reads a shell search's first path argument (absolute) and
-// whether it filters files by glob or type.
-func shellSearchScope(command, pattern, cwd string) (scope string, filtered bool) {
-	words := shellparse.Words(shellparse.SearchSegment(command))
-	if len(words) < 2 {
-		return "", false
-	}
-	seenPattern := false
-	for _, w := range words[1:] {
-		switch {
-		case shellSearchFilter().MatchString(w):
-			return "", true
-		case strings.HasPrefix(w, "-"):
-		case !seenPattern && w == pattern:
-			seenPattern = true
-		case seenPattern && scope == "":
-			scope = shellparse.Resolve(cwd, w)
-		}
-	}
-	return scope, false
-}
-
-// withinScope reports whether a checkout-relative file lies inside a search's
-// scope: the checkout itself, a folder that contains it, or the file itself.
-func withinScope(checkout, scope, rel string) bool {
-	if scope == "" {
-		return true
-	}
-	real, err := place.RealPath(scope)
-	if err != nil {
-		return false
-	}
-	if filepath.Clean(real) == filepath.Clean(checkout) {
-		return true
-	}
-	scoped, ok := place.RelativeToCheckout(checkout, real)
-	return ok && (rel == scoped || strings.HasPrefix(rel, scoped+"/"))
 }

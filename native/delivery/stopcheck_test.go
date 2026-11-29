@@ -272,12 +272,12 @@ func plantStopTestGraph(t *testing.T, f *fixture) {
 	}
 	execSQL(`CREATE TABLE files(path TEXT PRIMARY KEY, content_hash TEXT);
 CREATE TABLE nodes(id TEXT PRIMARY KEY, name TEXT, file_path TEXT, start_line INT, end_line INT, kind TEXT, is_exported INT, signature TEXT, body_hash TEXT, container_id TEXT);
-CREATE TABLE edges(source TEXT, target TEXT, kind TEXT, line INT, resolution_method TEXT);
+CREATE TABLE edges(source TEXT, target TEXT, kind TEXT, line INT, resolution_method TEXT, provenance TEXT);
 CREATE TABLE unresolved_refs(reference_name TEXT, from_node_id TEXT, status TEXT, reference_kind TEXT, candidates TEXT, line INT);`)
 	execSQL(`INSERT INTO nodes VALUES
 		('parseRoute', 'parseRoute', ?, 1, 3, 'function', 1, '', '', NULL),
 		('testParseRoute', 'testParseRoute', ?, 2, 4, 'function', 0, '', '', NULL)`, stopSourceFile, stopTestFile)
-	execSQL(`INSERT INTO edges VALUES('testParseRoute', 'parseRoute', 'calls', 3, 'explicit-import')`)
+	execSQL(`INSERT INTO edges VALUES('testParseRoute', 'parseRoute', 'calls', 3, 'explicit-import', NULL)`)
 	pointer, err := json.Marshal(map[string]any{"version": 1, "root": f.root, "base": base, "as_of": "2026-11-15T00:00:00Z"})
 	if err != nil {
 		t.Fatal(err)

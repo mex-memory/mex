@@ -22,13 +22,14 @@ export interface WarmGraphCheckout {
 }
 
 /** Open a resident engine for the checkout's published v5 graph. */
-export async function openWarmCheckout(root: string, memoryMb = graphEngineMemoryMb("resident")): Promise<WarmGraphCheckout> {
+export async function openWarmCheckout(root: string, memoryMb = graphEngineMemoryMb("resident"),
+  options: { signal?: AbortSignal; beforePublish?: () => void } = {}): Promise<WarmGraphCheckout> {
   if (!graphStorageV5()) throw new Error("Schema v4 edits use a normal graph refresh.");
   const location = graphLocation(root);
   const pointer = readGraphPointer(location);
   if (pointer) {
     const { NativeWarmCheckout } = await import("./native-warm.js");
-    const resident = await NativeWarmCheckout.open(location, pointer, memoryMb);
+    const resident = await NativeWarmCheckout.open(location, pointer, memoryMb, options);
     if (resident) return resident;
   }
   throw new Error("The checkout has no published schema v5 graph.");

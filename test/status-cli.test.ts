@@ -13,10 +13,13 @@ it("status and doctor share a read-only JSON view without a legacy scaffold", ()
   const status = run("status", "--json"), doctor = run("doctor", "--json");
   expect(status.status, status.stderr).toBe(0);
   expect(doctor.status, doctor.stderr).toBe(1);
-  const { problems, ...view } = JSON.parse(doctor.stdout);
+  const { problems, codeMap, ...view } = JSON.parse(doctor.stdout);
   expect(view).toEqual(JSON.parse(status.stdout));
   expect(view.hookErrors).toBeNull();
   expect(problems).toContain("Hook binary missing: run mex install");
+  // Doctor alone reads the code map, and reading it never builds one.
+  expect(codeMap).toEqual({ state: "missing", detail: "missing: run mex graph to build it" });
+  expect(JSON.parse(status.stdout).codeMap).toBeUndefined();
   expect(existsSync(home)).toBe(false);
   const outside = spawnSync(process.execPath, [resolve("dist/cli.js"), "status"], { cwd: base, env, encoding: "utf8", timeout: 15_000 });
   expect(outside.status, outside.stderr).toBe(0);

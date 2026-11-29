@@ -4,6 +4,7 @@ import { hookTiming } from './hook-timing.mjs';
 import { knowledgeBench } from './knowledge.mjs';
 import { replayGate } from './replay.mjs';
 import { upgradeGate } from './upgrade.mjs';
+import { callGraphGate, overlayGate } from './graph.mjs';
 
 export const PLATFORMS = ['linux', 'darwin', 'win32'];
 export function sourceState(root) {
@@ -45,7 +46,12 @@ function validGateEvidence(id, evidence) {
     : evidence.timings === undefined);
 }
 
-export async function runGates({ root, release = 'beta.1', platform = process.platform, source = sourceState, adapters = { 'hook-timing': hookTiming, knowledge: knowledgeBench, replay: replayGate, upgrade: upgradeGate } }) {
+const liveAdapters = {
+  'hook-timing': hookTiming, knowledge: knowledgeBench, replay: replayGate, upgrade: upgradeGate,
+  'call-graph': callGraphGate, overlay: overlayGate,
+};
+
+export async function runGates({ root, release = 'beta.1', platform = process.platform, source = sourceState, adapters = liveAdapters }) {
   if (!RELEASES.includes(release) || !PLATFORMS.includes(platform)) throw new Error('Unsupported release or platform');
   const before = source(root);
   const gates = [];

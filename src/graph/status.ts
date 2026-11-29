@@ -241,6 +241,8 @@ export interface InspectGraphStatusOptions {
   projectRoot: string;
   /** Native maintenance supplies its captured inputs and re-proves them at publication. */
   maintenanceInputs?: GraphMaintenanceInputs;
+  /** @internal Candidate publication independently checks Git refs. */
+  candidateValidation?: true;
   /** @internal Apply owns this growing set; other consumers prove the full corpus. */
   sourceScope?: ReadonlySet<string>;
   dbPath?: string;
@@ -370,7 +372,7 @@ interface RepoObservation {
 }
 
 export interface GraphMaintenanceInputs {
-  repo: Promise<RepoObservation>;
+  repo: () => Promise<RepoObservation>;
   live: LiveSources;
   manifest: ReturnType<typeof graphManifest>;
 }
@@ -562,7 +564,7 @@ async function inspectGraphStatusAttempt(
   const database = contained.database;
   const diagnostics: Diagnostic[] = [];
   const captured = context.options.maintenanceInputs;
-  const repo = await timeGraphPhaseAsync("inspect.repo", () => captured?.repo ?? inspectRepoState(projectRoot, observedAt));
+  const repo = await timeGraphPhaseAsync("inspect.repo", () => captured?.repo() ?? inspectRepoState(projectRoot, observedAt));
   const currentRepo = repo.state;
   diagnostics.push(...repo.diagnostics);
   const live = captured?.live ?? await timeGraphPhaseAsync("inspect.sources", () => inspectLiveSources(
@@ -990,7 +992,7 @@ async function inspectGraphStatusAttempt(
       files,
       live,
       snapshot,
-      currentRepo,
+      repo,
       manifest,
       metadata,
       maxChangedPaths,
@@ -1056,7 +1058,9 @@ async function inspectGraphStatusAttempt(
       || sourceChanges.changes.manifestChanged
       || sourceChanges.changes.configChanged
       || sourceChanges.digestChanged
-      || freshnessUnproven;
+      || !live.complete
+      || manifest === null
+      || (!repo.complete && !context.options.candidateValidation);
     const parseDegraded = parseHealth.partial > 0 || parseHealth.failed > 0;
     const status: GraphStatusKind = rebuildRequired
       ? "rebuild_required"
@@ -1064,7 +1068,7 @@ async function inspectGraphStatusAttempt(
         ? "stale"
       : stale
         ? "stale"
-        : parseDegraded
+        : parseDegraded || !repo.complete
           ? "degraded"
           : "fresh";
 
@@ -1157,7 +1161,9 @@ async function inspectGraphStatusAttempt(
     // produce here; any other kind was returned long before this point.
     const bindable = status === "fresh"
       || (boundable && degradations.length > 0 && (status === "stale" || status === "degraded"));
-    if (captured || !bindable || !snapshot || !snapshotRaw || !manifest) {
+    const candidateWithIncompleteRepo = context.options.candidateValidation
+      && !repo.complete && status === "degraded";
+    if (captured || (!bindable && !candidateWithIncompleteRepo) || !snapshot || !snapshotRaw || !manifest) {
       if (!v5BaseIsCurrent(base)) return { retry: true, status: graphStatus({ ...result, status: "degraded",
         diagnostics: [...result.diagnostics, observationRaceDiagnostic(["overlay base"])] }) };
       return { ...finishDatabaseResult(result), configDriftTolerated };
@@ -1176,6 +1182,13 @@ async function inspectGraphStatusAttempt(
     const validation = await timeGraphPhaseAsync("inspect.validateObservation", () =>
       validateFreshObservation(context, observation));
     if (validation.stable) {
+      if (context.options.candidateValidation) {
+        return finishDatabaseResult(validation.diagnostics.length === 0 ? result : {
+          ...result,
+          status: "degraded",
+          diagnostics: [...result.diagnostics, ...validation.diagnostics],
+        });
+      }
       observationRechecks.set(validation.freshObservation!, async () => {
         // The initial pass and its independent validation already established
         // this class and database. Re-read sources, config,
@@ -1559,8 +1572,9 @@ async function validateFreshObservation(
     return unstableObservation("degraded", ["database path"]);
   }
 
-  const repo = await timeGraphPhaseAsync("inspect.validation.repo", () =>
-    inspectRepoState(context.projectRoot, context.observedAt));
+  const candidate = context.options.candidateValidation;
+  const repo = candidate && !before.repo.complete ? before.repo
+    : await timeGraphPhaseAsync("inspect.validation.repo", () => inspectRepoState(context.projectRoot, context.observedAt));
   const live = await timeGraphPhaseAsync("inspect.validation.sources", () => inspectLiveSources(
     context.projectRoot,
     contained.database.projectRootRealPath,
@@ -1575,8 +1589,8 @@ async function validateFreshObservation(
   const manifestDiagnostics: Diagnostic[] = [];
   const manifest = timeGraphPhase("inspect.validation.manifest", () =>
     inspectCurrentManifest(context.projectRoot, manifestDiagnostics, before.manifest.inputs.db));
-  if (!repo.complete || !live.complete || manifest === null) {
-    const status = !repo.complete ? "degraded" : "stale";
+  if ((!repo.complete && !candidate) || !live.complete || manifest === null) {
+    const status = !repo.complete && !candidate ? "degraded" : "stale";
     return {
       stable: false,
       status,
@@ -1653,8 +1667,15 @@ async function validateFreshObservation(
   // does, while proving Git is stable across this final source pass.
   const repoAfter = rebaseGit ? await inspectRepoState(context.projectRoot, context.observedAt) : repo;
   const changed: string[] = [];
-  if (!repoAfter.complete
-    || (rebaseGit
+  if (rebaseGit && !repoAfter.complete) {
+    return {
+      stable: false,
+      status: "degraded",
+      retryable: true,
+      diagnostics: repoAfter.diagnostics,
+    };
+  }
+  if (before.repo.complete && repo.complete && (rebaseGit
       ? before.repo.state.branch !== repo.state.branch || !sameRepoState(repo.state, repoAfter.state)
       : !sameRepoState(before.repo.state, repo.state))) changed.push("Git state");
   // Comparing the two observations to each other is the race check and always
@@ -1672,7 +1693,7 @@ async function validateFreshObservation(
       stable: true,
       status: "degraded",
       retryable: false,
-      diagnostics: [],
+      diagnostics: repo.complete || repo === before.repo ? [] : repo.diagnostics,
       repoState: repoAfter.state,
       freshObservation: Object.freeze({
         canonicalDbPath: finalContained.database.canonicalPath,
@@ -2156,7 +2177,7 @@ function compareSources(
   files: FileRow[],
   live: LiveSources,
   snapshot: GraphSnapshot | undefined,
-  currentRepo: RepoState,
+  repo: RepoObservation,
   manifest: ReturnType<typeof graphManifest> | null,
   metadata: Map<string, MetadataValue>,
   limit: number,
@@ -2188,9 +2209,7 @@ function compareSources(
   const grammarChanged = manifest !== null && storedGrammar !== undefined
     ? storedGrammar !== manifest.grammarHash
     : false;
-  const branchChanged = snapshot !== undefined
-    ? snapshot.indexedBranch !== currentRepo.branch
-    : false;
+  const branchChanged = repo.complete && snapshot !== undefined && snapshot.indexedBranch !== repo.state.branch;
   const digestChanged = live.complete && snapshot !== undefined
     ? snapshot.sourceCount !== live.hashes.size
       || snapshot.sourceCorpusDigest !== graphSourceCorpusDigest(live.hashes)
@@ -2828,64 +2847,84 @@ export async function inspectRepoState(
   observedAt: string,
   options: { paths?: readonly string[]; signal?: AbortSignal } = {},
 ): Promise<RepoObservation> {
-  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0" };
-  try {
-    const result = await execFileAsync("git", [
-      "--no-optional-locks",
-      ...(options.paths ? ["--literal-pathspecs"] : []),
-      "-c",
-      "core.fsmonitor=false",
-      "-c",
-      "core.untrackedCache=false",
-      "-C",
-      projectRoot,
-      "status",
-      "--porcelain=v2",
-      "--branch",
-      "--untracked-files=normal",
-      ...(options.paths ? ["--", ...options.paths] : []),
-    ], {
-      cwd: projectRoot,
-      env,
-      encoding: "utf8",
-      timeout: 5_000,
-      signal: options.signal,
-      maxBuffer: 4 * 1024 * 1024,
-    });
-    let branch: string | null = null;
-    let head: string | null = null;
-    let dirty = false;
-    for (const line of result.stdout.split(/\r?\n/)) {
-      if (line.startsWith("# branch.head ")) {
-        const value = line.slice("# branch.head ".length);
-        branch = value === "(detached)" ? null : value || null;
-      } else if (line.startsWith("# branch.oid ")) {
-        const value = line.slice("# branch.oid ".length);
-        head = /^[0-9a-f]{40,64}$/i.test(value) ? value : null;
-      } else if (line !== "" && !line.startsWith("# ")) {
-        dirty = true;
+  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
+  const args = [
+    "--no-optional-locks",
+    ...(options.paths ? ["--literal-pathspecs"] : []),
+    "-c",
+    "core.fsmonitor=false",
+    "-c",
+    "core.untrackedCache=false",
+    "-C",
+    projectRoot,
+    "status",
+    "--porcelain=v2",
+    "--branch",
+    "--untracked-files=normal",
+    ...(options.paths ? ["--", ...options.paths] : []),
+  ];
+  let message = "Git status was cancelled.";
+  for (let attempt = 0; attempt < 2 && !options.signal?.aborted; attempt++) {
+    const deadline = AbortSignal.timeout(5_000);
+    const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+    try {
+      // `-C` names the checkout. A child's working folder must fit Windows'
+      // 260-character limit, and a spawn that fails on it raises an
+      // unhandled socket error instead of rejecting.
+      const { stdout } = await execFileAsync("git", args, {
+        env,
+        encoding: "utf8",
+        signal,
+        maxBuffer: 4 * 1024 * 1024,
+      });
+      // An abort can race with a successful child exit. Check the signal
+      // before trusting stdout, even when execFile reports success.
+      signal.throwIfAborted();
+      const [oidLine, branchLine, ...entries] = stdout.split(/\r?\n/);
+      const oid = /^# branch\.oid (\(initial\)|[0-9a-f]{40}|[0-9a-f]{64})$/u.exec(oidLine)?.[1];
+      const branch = /^# branch\.head ([^\u0000-\u0020\u007f]+)$/u.exec(branchLine ?? "")?.[1];
+      if (oid && branch && stdout.endsWith("\n") && !(oid === "(initial)" && branch === "(detached)")) {
+        return {
+          state: {
+            branch: branch === "(detached)" ? null : branch,
+            head: oid === "(initial)" ? null : oid,
+            dirty: entries.some(line => line !== "" && !line.startsWith("# ")),
+            observedAt,
+          },
+          complete: true,
+          diagnostics: [],
+        };
       }
+      message = "Git status returned incomplete branch or HEAD information.";
+    } catch (error) {
+      if (!signal.aborted && isRecord(error) && error.code === 128
+        && typeof error.stderr === "string" && error.stderr.startsWith("fatal: not a git repository")) {
+        return { state: emptyRepoState(observedAt), complete: true, diagnostics: [] };
+      }
+      // Git for Windows cannot enter a folder past the 260-character limit, so
+      // it never sees a repository there. The project identity already falls
+      // back to a folder for the same reason; freshness then rests on the
+      // source hashes alone, as for any folder without Git.
+      if (!signal.aborted && isRecord(error) && error.code === 128 && typeof error.stderr === "string"
+        && /^fatal: cannot change to .*: Filename too long\s*$/su.test(error.stderr)) {
+        return {
+          state: emptyRepoState(observedAt), complete: true,
+          diagnostics: [{ code: "GRAPH_REPO_PATH_TOO_LONG", severity: "info",
+            message: "Git cannot open a folder path this long, so MEX reads it as a folder without Git." }],
+        };
+      }
+      message = deadline.aborted ? "Git status timed out." : errorMessage(error);
     }
-    return {
-      state: { branch, head, dirty, observedAt },
-      complete: true,
-      diagnostics: [],
-    };
-  } catch (error) {
-    const message = errorMessage(error);
-    if (/not a git repository/i.test(message)) {
-      return { state: emptyRepoState(observedAt), complete: true, diagnostics: [] };
-    }
-    return {
-      state: emptyRepoState(observedAt),
-      complete: false,
-      diagnostics: [{
-        code: "GRAPH_REPO_STATE_UNAVAILABLE",
-        severity: "info",
-        message: `Could not inspect Git working-tree state: ${message}`,
-      }],
-    };
   }
+  return {
+    state: emptyRepoState(observedAt),
+    complete: false,
+    diagnostics: [{
+      code: "GRAPH_REPO_STATE_UNAVAILABLE",
+      severity: "info",
+      message: `Could not inspect Git working-tree state: ${message}`,
+    }],
+  };
 }
 
 function classifyDatabaseError(error: unknown, operation: string): ClassifiedError {

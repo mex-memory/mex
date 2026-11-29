@@ -17,7 +17,6 @@ use super::{
 use crate::frameworks::Enabled;
 use crate::job::{
     ConfigSource, ExtractedFiles, JobCounts, JobError, Request, RequestFile, emit, process_usage,
-    read_source,
 };
 
 pub(crate) fn write(
@@ -436,12 +435,8 @@ pub(super) fn index_source(
     file: i64,
 ) -> Result<(), JobError> {
     let _timer = Timer::start("v5.sourceIndex");
-    let (source, _, hash) = timing::measure("v5.sourceRead", || {
-        request
-            .source_path(root, input)
-            .and_then(|path| read_source(&path, input))
-    })
-    .map_err(|reason| {
+    let (source, _, hash) = timing::measure("v5.sourceRead", || request.read_source(root, input))
+        .map_err(|reason| {
         JobError::request(format!("Unable to index source {}: {reason}", input.path))
     })?;
     if hash != *expected {

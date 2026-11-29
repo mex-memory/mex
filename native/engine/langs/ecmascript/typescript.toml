@@ -1,5 +1,5 @@
 grammar = "typescript"
-adapter_version = 2
+adapter_version = 3
 extensions = [".ts", ".mts", ".cts"]
 
 [functions]

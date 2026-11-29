@@ -9,7 +9,7 @@ import { RepositoryGraphPort } from "../application-adapter.js";
 import { runGraphStatus } from "../cli-status.js";
 import { createGraphEngine } from "../index.js";
 import { corpusExtractorVersion, CORPUS_EXTRACTOR_VERSION, discoverGraphConfigSources, graphManifest } from "../manifest.js";
-import { GRAPH_ENGINE_ENV, GRAPH_ENGINE_LANGUAGES_ENV, graphEngineBinary } from "../native-engine.js";
+import { GRAPH_ENGINE_CONTRACT, GRAPH_ENGINE_ENV, GRAPH_ENGINE_LANGUAGES_ENV, graphEngineBinary } from "../native-engine.js";
 import { ensureGraphCurrent, rebuildGraph, refreshGraph } from "../maintenance.js";
 import { inspectGraphStatus, inspectGraphStatusWithFreshObservation } from "../status.js";
 import { GRAPH_SNAPSHOT_METADATA_KEY } from "../snapshot.js";
@@ -132,11 +132,11 @@ describe.skipIf(!binary)("TypeScript and JavaScript from the Rust engine into sc
     }));
     expect(after.cache).toEqual([]);
     expect(after.files).toEqual([
-      { path: "src/client.ts", language: "typescript", extractor_version: "tree-sitter-v5+engine-typescript-v2" },
-      { path: "src/other.jsx", language: "jsx", extractor_version: "tree-sitter-v5+engine-javascript-v2" },
-      { path: "src/script.mjs", language: "javascript", extractor_version: "tree-sitter-v5+engine-javascript-v2" },
-      { path: "src/service.ts", language: "typescript", extractor_version: "tree-sitter-v5+engine-typescript-v2" },
-      { path: "src/view.tsx", language: "tsx", extractor_version: "tree-sitter-v5+engine-typescript-v2" },
+      { path: "src/client.ts", language: "typescript", extractor_version: "tree-sitter-v5+engine-typescript-v3" },
+      { path: "src/other.jsx", language: "jsx", extractor_version: "tree-sitter-v5+engine-javascript-v3" },
+      { path: "src/script.mjs", language: "javascript", extractor_version: "tree-sitter-v5+engine-javascript-v3" },
+      { path: "src/service.ts", language: "typescript", extractor_version: "tree-sitter-v5+engine-typescript-v3" },
+      { path: "src/view.tsx", language: "tsx", extractor_version: "tree-sitter-v5+engine-typescript-v3" },
     ]);
     expect(after.edges).toEqual(expect.arrayContaining([
       expect.objectContaining({
@@ -253,7 +253,7 @@ function failedEngine(root: string): string {
   const path = join(root, "failed-engine");
   writeFileSync(path, `#!/bin/sh
 if [ "$1" = version ]; then
-  echo '{"version":"0.1.0","contract":3}'
+  echo '{"version":"0.1.0","contract":${GRAPH_ENGINE_CONTRACT}}'
   exit 0
 fi
 echo '{"type":"error","code":"graph_write_failed","message":"internal diagnostics"}'
@@ -298,7 +298,7 @@ function memoryLimitedEngine(root: string, retryBinary?: string) {
 const fs = require("node:fs");
 const [mode, flag, requestPath] = process.argv.slice(2);
 if (mode === "version") {
-  console.log(JSON.stringify({ version: "0.1.0", contract: 3 }));
+  console.log(JSON.stringify({ version: "0.1.0", contract: ${GRAPH_ENGINE_CONTRACT} }));
   process.exit(0);
 }
 const request = JSON.parse(fs.readFileSync(requestPath, "utf8"));
@@ -434,9 +434,9 @@ it("refuses to bind a compiler-era manifest even when source drift is bounded", 
 
 it("versions all default engine languages and records the exact override", () => {
   expect(corpusExtractorVersion({}))
-    .toBe(`${CORPUS_EXTRACTOR_VERSION}+engine-csharp-javascript-python-rust-typescript-v2`);
+    .toBe(`${CORPUS_EXTRACTOR_VERSION}+engine-csharp-javascript-python-rust-typescript-v3`);
   expect(corpusExtractorVersion({ [GRAPH_ENGINE_LANGUAGES_ENV]: "tsx, Javascript, Python, TypeScript" }))
-    .toBe(`${CORPUS_EXTRACTOR_VERSION}+engine-javascript-python-typescript-v2`);
+    .toBe(`${CORPUS_EXTRACTOR_VERSION}+engine-javascript-python-typescript-v3`);
 });
 
 it("uses tracked package manifests even when generated package manifests are ignored", () => {

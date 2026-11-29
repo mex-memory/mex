@@ -1549,6 +1549,47 @@ The worker drains the durable queue.
     expect(JSON.stringify(health)).not.toContain("/Users/alice");
   });
 
+  it("names the graph engine only when a map read source files", async () => {
+    const status = (files: number, engineRuntime: "node" | "native") => ({
+      status: "fresh" as const,
+      observedAt: NOW.toISOString(),
+      currentRepo: { branch: "main", head: null, dirty: false, observedAt: NOW.toISOString() },
+      lastSuccessfulIndexAt: NOW.toISOString(),
+      indexedAt: NOW.toISOString(),
+      indexedBranch: "main",
+      indexedHead: null,
+      schemaVersion: 5,
+      extractorVersion: "test",
+      grammarVersion: "test",
+      engineRuntime,
+      parseHealth: { total: files, ok: files, partial: 0, failed: 0, failedPaths: [], failedPathsTruncated: false },
+      changes: {
+        total: 0, added: [], modified: [], deleted: [], truncated: false,
+        branchChanged: false, manifestChanged: false, configChanged: false, grammarChanged: false,
+      },
+      diagnostics: [],
+    });
+    const summary = async (files: number, engineRuntime: "node" | "native") => {
+      const services = createLocalHubReadServices({
+        projectRoot,
+        scaffoldId: "scaffold-local",
+        git,
+        graph: {
+          inspectStatus: async () => status(files, engineRuntime),
+          searchBundle: async () => { throw new Error("unused"); },
+          readSymbolWorkspace: async () => { throw new Error("unused"); },
+        },
+        jobs: { list: () => ({ items: [] }) },
+        now: () => new Date(NOW),
+      });
+      return (await services.health()).components.find((component) => component.id === "graph")!.summary;
+    };
+    const empty = await summary(0, "node");
+    expect(empty).toContain("No supported source files, so no graph engine was needed.");
+    expect(empty).not.toContain("Node tree-sitter");
+    expect(await summary(3, "native")).toContain("Graph engine used native (Rust).");
+  });
+
   it("lets the durable job manager retain its authoritative active-job conflict", async () => {
     const inspectStatus = vi.fn(async () => { throw new Error("must not inspect during contention"); });
     const services = createLocalHubReadServices({

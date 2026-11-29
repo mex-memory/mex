@@ -97,11 +97,13 @@ describe("the setup screen's states", () => {
     expect(text).toMatch(/Code map\s+building in the background · mex jobs/u);
   }, 60_000);
 
-  it("no git: no code map, no learn deeper, no questions", async () => {
+  it("no git: the code map still builds, with no learn deeper and no questions", async () => {
     const folder = join(base, "fixtures", "plain-folder"); mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, "notes.txt"), "hi\n");
+    writeFileSync(join(folder, "app.ts"), "export function leaf() { return 1; }\nexport function caller() { return leaf(); }\n");
     const { text, steps } = await setup(folder, { folder: true, answer: enter });
-    expect(steps.map(step => step.kind)).toEqual(["file-index"]);
-    expect(text).not.toMatch(/Code map|Deep analysis|QUESTION/u);
+    expect(steps.map(step => [step.kind, step.state])).toEqual([["file-index", "done"], ["graph-build", "done"]]);
+    expect(text).toContain("Code map built:");
+    expect(text).not.toMatch(/Deep analysis|QUESTION/u);
   }, 60_000);
 
   it("monorepo: asks about the one import that breaks a layer rule, and saves the answer", async () => {

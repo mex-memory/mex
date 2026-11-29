@@ -58,7 +58,7 @@ import {
   quickCheck,
   type GraphMaintenanceInputs,
 } from "./status.js";
-import { GRAPH_SNAPSHOT_METADATA_KEY } from "./snapshot.js";
+import { gitProvenanceChanged, GRAPH_SNAPSHOT_METADATA_KEY, readGraphGitProvenance } from "./snapshot.js";
 import { GraphCandidateProcessError, runGraphCandidateProcess, type GraphCandidateProcessOptions } from "./candidate-process.js";
 import { flushGraphPhaseTimings, recordGraphPhase, timeGraphPhase, timeGraphPhaseAsync } from "./phase-timing.js";
 
@@ -174,6 +174,8 @@ interface GraphMaintenanceInternalHooks {
 /** Internal execution policy; the CLI retains its existing in-process default. */
 export type GraphMaintenanceExecutionOptions = GraphMaintenanceOptions & {
   candidateExecution?: "process";
+  /** A background runner rechecks its shutdown request before publishing. */
+  beforePublish?: () => void;
 };
 
 type InternalMaintenanceOptions = GraphMaintenanceExecutionOptions & {
@@ -193,7 +195,7 @@ interface CandidatePublicationInput {
   options: InternalMaintenanceOptions;
   assertStatus?: (status: GraphStatus) => void;
   overlay?: { base: string; identity: DatabaseIdentity; counts: { nodes: number; edges: number }; files: number };
-  assertInputsUnchanged?: () => void;
+  assertInputsUnchanged?: () => void | Promise<void>;
 }
 
 interface CandidatePublicationResult {
@@ -443,7 +445,7 @@ async function refreshGraphWithLease(
       && timeGraphPhase("envelope.noOpCheck", () => refreshWouldPublishNothing(paths.projectRoot, paths.database, {
         sourcesInspected: !options.__internal?.inspectStatus && sameLiveDatabaseStat(statBeforeInspect, statBefore),
       }))) {
-      native?.assertInputsUnchanged();
+      await native?.assertInputsUnchanged();
       assertNotAborted(options.signal);
       assertMaintenanceDirectoryUnchanged(paths);
       assertClearSidecars(paths.database);
@@ -523,7 +525,8 @@ async function refreshGraphWithLease(
       await options.__internal?.afterCandidateValidated?.(candidatePath, candidate.status);
       const published = await publishCandidate({
         paths, candidatePath, candidate, priorStatus, priorIdentity, retainRecovery: false, options,
-        ...(native ? { assertInputsUnchanged: native.assertInputsUnchanged } : {}),
+        assertInputsUnchanged: native?.assertInputsUnchanged
+          ?? (() => assertCandidateGitUnchanged(paths.projectRoot, candidate.status)),
         ...(patch && chosenBase ? { overlay: {
           base: chosenBase.name, identity: chosenBase.identity, files: patch.shadowedFiles,
           counts: { nodes: buildResult.nodesCreated, edges: buildResult.edgesCreated },
@@ -574,6 +577,7 @@ async function refreshGraphWithLease(
       priorIdentity,
       retainRecovery: false,
       options,
+      assertInputsUnchanged: () => assertCandidateGitUnchanged(paths.projectRoot, candidate.status),
     };
     const published = (pointer && !options.__internal?.publishAsBase
       ? await timeGraphPhaseAsync("envelope.overlay", () => publishOverlay(publication, pointer.base))
@@ -692,7 +696,8 @@ async function rebuildGraphWithLease(
       priorIdentity,
       retainRecovery,
       options,
-      ...(native ? { assertInputsUnchanged: native.assertInputsUnchanged } : {}),
+      assertInputsUnchanged: native?.assertInputsUnchanged
+        ?? (() => assertCandidateGitUnchanged(paths.projectRoot, candidate.status)),
     }));
     const published = continuityFallback
       ? {
@@ -920,7 +925,7 @@ async function publishCandidate(input: CandidatePublicationInput): Promise<Candi
   progress(options, "publish", "Publishing the validated graph pointer.");
   assertMaintenanceDirectoryUnchanged(paths);
   assertNotAborted(options.signal);
-  if (input.assertInputsUnchanged) timeGraphPhase("native.verifyInputs", input.assertInputsUnchanged);
+  if (input.assertInputsUnchanged) await timeGraphPhaseAsync("native.verifyInputs", async () => input.assertInputsUnchanged!());
   revalidateLiveDatabase(paths.database, input.priorIdentity);
   revalidateBase();
   assertCandidateUnchanged(input.candidatePath, candidate);
@@ -931,18 +936,21 @@ async function publishCandidate(input: CandidatePublicationInput): Promise<Candi
     finally { countsDb.close(); }
   }
   const data = {
-    head: candidate.status.currentRepo.head, files: candidate.status.parseHealth.ok + candidate.status.parseHealth.partial + candidate.status.parseHealth.failed,
+    head: input.assertInputsUnchanged ? candidate.status.indexedHead : candidate.status.currentRepo.head,
+    files: candidate.status.parseHealth.ok + candidate.status.parseHealth.partial + candidate.status.parseHealth.failed,
     nodes: counts!.nodes, edges: counts!.edges,
     build: { finishedAt: currentDate(options).toISOString(), ...(input.overlay ? { overlayFiles: input.overlay.files } : {}) },
   };
+  const auditedBase = input.overlay ? {
+    canonicalDbPath: realpathSync.native(join(paths.location.directory, input.overlay.base)),
+    size: input.overlay.identity.size, digest: input.overlay.identity.digest,
+  } : undefined;
+  options.beforePublish?.();
   const database = input.overlay
     ? publishGraphOverlay(paths.location, input.candidatePath, input.overlay.base, data)
     : publishGraph(paths.location, input.candidatePath, data);
   paths.database = database;
-  recordAuditedDatabase(realpathSync.native(database), candidate.identity.size, candidate.identity.digest, input.overlay ? {
-    canonicalDbPath: join(paths.location.directory, input.overlay.base),
-    size: input.overlay.identity.size, digest: input.overlay.identity.digest,
-  } : undefined);
+  recordAuditedDatabase(realpathSync.native(database), candidate.identity.size, candidate.identity.digest, auditedBase);
   collectGraphGarbage(paths.location);
   enforceIndexCap(paths.location);
   await options.__internal?.afterPublish?.(database);
@@ -984,11 +992,13 @@ async function publishOverlay(input: CandidatePublicationInput, base: string): P
   let counts: { nodes: number; edges: number };
   try { counts = countsDb.prepare("SELECT (SELECT count(*) FROM nodes) nodes, (SELECT count(*) FROM edges) edges").get() as typeof counts; } finally { countsDb.close(); }
   const data = {
-    head: candidate.status.currentRepo.head, files: candidate.status.parseHealth.ok + candidate.status.parseHealth.partial + candidate.status.parseHealth.failed,
+    head: candidate.status.indexedHead, files: candidate.status.parseHealth.ok + candidate.status.parseHealth.partial + candidate.status.parseHealth.failed,
     ...counts, build: { finishedAt: currentDate(options).toISOString(), overlayFiles: plan.files.length },
   };
   progress(options, "publish", "Publishing the validated graph pointer.");
   if (plan.files.length === 0 && !plan.whole) {
+    await input.assertInputsUnchanged?.();
+    options.beforePublish?.();
     publishGraphPointer(paths.location, base, null, data);
     paths.database = basePath;
   } else {
@@ -997,6 +1007,8 @@ async function publishOverlay(input: CandidatePublicationInput, base: string): P
       const failed = timeGraphPhase("overlay.write", () => writeOverlay({ base: basePath, refreshed: input.candidatePath, target: overlay, root: paths.projectRoot, files: plan.files }));
       if (failed) return undefined;
       finalizeGraph(overlay);
+      await input.assertInputsUnchanged?.();
+      options.beforePublish?.();
       paths.database = publishGraphOverlay(paths.location, overlay, base, data);
     } finally { discardGraphTemporary(overlay); }
     // The candidate the overlay came from passed the full audit, and base plus
@@ -1055,6 +1067,7 @@ function acquireMaintenanceLock(paths: MaintenancePaths, _options: InternalMaint
 
 export interface WarmGraphArtifact {
   path: string;
+  canonicalPath: string;
   size: number;
   digest: string;
   assertCurrent(): void;
@@ -1068,8 +1081,8 @@ export function pinWarmGraphArtifact(path: string, base?: WarmGraphArtifact): Wa
   const stat = lstatSync(path);
   if (!before.isFile()) throw new Error("The published graph is not a regular file.");
   const identity = captureDatabaseIdentity(path);
-  const artifact = holdWarmGraphArtifact(canonical, identity, before);
-  if (!holdsAuditedBytes(canonical, stat, base?.path)) {
+  const artifact = holdWarmGraphArtifact(path, canonical, identity, before);
+  if (!holdsAuditedBytes(canonical, stat, base?.canonicalPath)) {
     const db = openSqlite(path, { readOnly: true, immutable: true });
     try {
       if (!hasV5GraphSchema(db) || overlayBase(db) !== (base && basename(base.path))) {
@@ -1085,9 +1098,13 @@ export function pinWarmGraphArtifact(path: string, base?: WarmGraphArtifact): Wa
   return artifact;
 }
 
-function holdWarmGraphArtifact(path: string, identity: DatabaseIdentity, stamp = lstatSync(path, { bigint: true })): WarmGraphArtifact {
+function holdWarmGraphArtifact(
+  path: string, canonicalPath: string, identity: DatabaseIdentity, stamp = lstatSync(path, { bigint: true }),
+): WarmGraphArtifact {
+  // Keep the pointer spelling for name and identity checks. Only audit records
+  // use native realpaths, whose directory case may differ on Windows.
   return {
-    path, size: identity.size, digest: identity.digest,
+    path, canonicalPath, size: identity.size, digest: identity.digest,
     assertCurrent() {
       assertClearSidecars(path);
       const now = lstatSync(path, { bigint: true });
@@ -1098,6 +1115,17 @@ function holdWarmGraphArtifact(path: string, identity: DatabaseIdentity, stamp =
       }
     },
   };
+}
+
+/** The current pointer must name the same files the resident session opened. */
+export function assertWarmGraphPublication(location: GraphLocation, base: WarmGraphArtifact, live: WarmGraphArtifact): void {
+  const pointer = readGraphPointer(location);
+  if (!pointer || join(location.directory, pointer.base) !== base.path
+    || join(location.directory, pointer.overlay ?? pointer.base) !== live.path) {
+    throw new Error("The graph was published by another writer.");
+  }
+  base.assertCurrent();
+  if (live !== base) live.assertCurrent();
 }
 
 interface NativeWarmPublication {
@@ -1176,10 +1204,11 @@ export async function publishNativeWarmOverlay(input: NativeWarmPublication): Pr
     build: { finishedAt: new Date().toISOString(), overlayFiles: result.shadowedFiles },
   }));
   const publishedAt = performance.now();
-  recordAuditedDatabase(realpathSync.native(file), identity.size, identity.digest, {
-    canonicalDbPath: base.path, size: base.size, digest: base.digest,
+  const canonical = realpathSync.native(file);
+  recordAuditedDatabase(canonical, identity.size, identity.digest, {
+    canonicalDbPath: base.canonicalPath, size: base.size, digest: base.digest,
   });
-  return { artifact: holdWarmGraphArtifact(file, identity), publishedAt };
+  return { artifact: holdWarmGraphArtifact(file, canonical, identity), publishedAt };
 }
 
 /**
@@ -1301,7 +1330,8 @@ async function validateCandidate(
   finalizeGraph(candidatePath);
   assertClearSidecars(candidatePath);
   const identityBefore = captureDatabaseIdentity(candidatePath);
-  const status = await inspect(options, paths.projectRoot, candidatePath, bandHashMemo, fingerprintScope, maintenanceInputs);
+  const status = await inspect(options, paths.projectRoot, candidatePath, bandHashMemo, fingerprintScope,
+    maintenanceInputs, assertStatus === assertPublishableCandidate ? true : undefined);
   assertMaintenanceDirectoryUnchanged(paths);
   assertStatus(status);
   assertClearSidecars(candidatePath);
@@ -1404,7 +1434,6 @@ function assertRefreshable(status: GraphStatus): void {
     "GRAPH_INDEX_PATH_UNAVAILABLE",
     "GRAPH_SOURCE_INSPECTION_INCOMPLETE",
     "GRAPH_SEMANTIC_INPUT_INSPECTION_INCOMPLETE",
-    "GRAPH_REPO_INSPECTION_INCOMPLETE",
     "GRAPH_MANIFEST_INSPECTION_FAILED",
     "GRAPH_STATUS_OBSERVATION_RACE",
   ]);
@@ -1456,7 +1485,7 @@ function assertRepairSourceSafe(status: GraphStatus): void {
 
 function assertRepairPublishableCandidate(status: GraphStatus): void {
   if (status.status === "stale") return;
-  assertPublishableCandidate(status);
+  assertPublishableCandidate(status, true);
 }
 
 /**
@@ -1469,15 +1498,15 @@ function assertRepairPublishableCandidate(status: GraphStatus): void {
  * a rebuild would reproduce exactly, which leaves the repository with no graph
  * at all rather than a graph with a documented hole.
  *
- * Corpus-*wide* breaches and incomplete inspections are deliberately absent:
- * those mean the observation itself is untrustworthy, not that one file is
- * missing from a trustworthy one.
+ * A Git status failure leaves dirtiness unknown. Publication checks refs
+ * independently and still requires complete source and manifest observations.
  */
 const PUBLISHABLE_DEGRADED_CODES = new Set([
   "GRAPH_PARSE_DEGRADED",
   "GRAPH_ENGINE_FALLBACK",
   "GRAPH_ENGINE_WASI",
-  "GRAPH_INDEX_HEAD_CHANGED",
+  "GRAPH_REPO_STATE_UNAVAILABLE",
+  "GRAPH_REPO_INSPECTION_INCOMPLETE",
   // Added by the per-file skip path. Without it the publish gate discarded the
   // candidate that path exists to produce.
   "GRAPH_SOURCE_FILE_SKIPPED",
@@ -1486,8 +1515,9 @@ const PUBLISHABLE_DEGRADED_CODES = new Set([
   "GRAPH_SOURCE_DIAGNOSTICS_TRUNCATED",
 ]);
 
-function assertPublishableCandidate(status: GraphStatus): void {
-  if (status.status === "fresh") return;
+function assertPublishableCandidate(status: GraphStatus, allowHeadChange = false): void {
+  const headChanged = status.diagnostics.some(diagnostic => diagnostic.code === "GRAPH_INDEX_HEAD_CHANGED");
+  if (status.status === "fresh" && (!headChanged || allowHeadChange)) return;
   const degradedOnlyByKnownGaps = status.status === "degraded"
     && status.changes.total === 0
     && !status.changes.branchChanged
@@ -1495,7 +1525,8 @@ function assertPublishableCandidate(status: GraphStatus): void {
     && !status.changes.configChanged
     && !status.changes.grammarChanged
     && status.diagnostics.every((diagnostic) => (
-      diagnostic.severity !== "error" && PUBLISHABLE_DEGRADED_CODES.has(diagnostic.code)
+      diagnostic.severity !== "error" && (PUBLISHABLE_DEGRADED_CODES.has(diagnostic.code)
+        || (allowHeadChange && diagnostic.code === "GRAPH_INDEX_HEAD_CHANGED"))
     ));
   if (degradedOnlyByKnownGaps) return;
   throw new GraphMaintenanceError(
@@ -1503,6 +1534,17 @@ function assertPublishableCandidate(status: GraphStatus): void {
     `The isolated graph candidate validated as ${status.status}; the live graph was not replaced.`,
     status.diagnostics,
   );
+}
+
+function assertCandidateGitUnchanged(root: string, status: GraphStatus): void {
+  const { indexedBranch: branch, indexedHead: head } = status;
+  if (branch === null && head === null
+    && status.diagnostics.some(diagnostic => diagnostic.code === "GRAPH_REPO_STATE_UNAVAILABLE")) return;
+  if (gitProvenanceChanged({ branch, head }, readGraphGitProvenance(root))) {
+    throw new GraphSourceStagingError([{
+      filePath: ".git/HEAD", operation: "discover", message: "Git branch or HEAD changed during graph construction.",
+    }]);
+  }
 }
 
 function assertClearSidecarsIfPresent(path: string): void {
@@ -1544,6 +1586,7 @@ async function inspect(
   bandHashMemo?: Map<string, readonly string[]>,
   fingerprintScope?: readonly string[],
   maintenanceInputs?: GraphMaintenanceInputs,
+  candidateValidation?: true,
 ): Promise<GraphStatus> {
   return (options.__internal?.inspectStatus ?? inspectGraphStatus)({
     projectRoot,
@@ -1551,6 +1594,7 @@ async function inspect(
     ...(bandHashMemo ? { bandHashMemo } : {}),
     ...(fingerprintScope ? { fingerprintScope } : {}),
     ...(maintenanceInputs ? { maintenanceInputs } : {}),
+    ...(candidateValidation ? { candidateValidation } : {}),
   });
 }
 
