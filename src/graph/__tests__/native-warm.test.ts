@@ -25,7 +25,8 @@ afterEach(() => {
   registry = undefined;
   checkout?.close();
   checkout = undefined;
-  if (scratch) rmSync(scratch, { recursive: true, force: true });
+  // A closed warm server can still hold its files for a moment on Windows.
+  if (scratch) rmSync(scratch, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
   scratch = undefined;
   vi.unstubAllEnvs();
   vi.restoreAllMocks();
