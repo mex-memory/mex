@@ -9,7 +9,7 @@ import { addHarvestEvidence, censusFor, DEFAULT_HARVEST_BUDGET, emptyHarvestEvid
 import { Gaps, rankCandidates, safeRaw } from "./evidence.js";
 import { templateLines } from "./description.js";
 import { Familiarity } from "./familiarity.js";
-import { changeCandidates, changes, discussions, observeAuthors, readyThreads, revertDiscussion, reviewedFiles, ReviewRead, search, type ForgeItem } from "./forge.js";
+import { changeCandidates, changes, discussions, observeAuthors, readyThreads, revertDiscussion, reviewedFiles, ReviewRead, search, warmChanges, type ForgeItem } from "./forge.js";
 import { localCandidates, localInventory, readRevert, revertedPulls } from "./local.js";
 import { oid, RegionReader } from "./regions.js";
 import type { Candidate, ForgeSource, HarvestBatch, HarvestCursor, HarvestDeps, HarvestLane, HarvestOptions, HarvestPlan,
@@ -27,7 +27,8 @@ export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, curso
   // A token can keep a few independent pages in flight. Anonymous stays one
   // call at a time: the client already spaces those, and this walk does not change that.
   const paced = deps.client && !deps.client.anonymous
-    ? { ...deps, pace: readPace(false), requestCache: new Map<string, Promise<Record<string, unknown>>>() }
+    ? { ...deps, pace: readPace(false), requestCache: new Map<string, Promise<Record<string, unknown>>>(),
+      changeRows: { rows: new Map(), flights: new Map() } }
     : deps;
   for (;;) {
     if (deps.signal?.aborted) throw new Stopped();
@@ -44,6 +45,9 @@ export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, curso
 
 const priming = new WeakMap<object, Promise<void>>();
 const FORGE_PER_BATCH = 4;
+// Preview queries only. The job's checkpoint stays one `take` of FORGE_PER_BATCH, so a resumed
+// run still continues at the same pull request. A timeout splits the larger query.
+const PREVIEW_PULLS = 20;
 const LOCAL_PER_BATCH = 2;
 const SEARCHES_PER_BATCH = 6;
 // The harvest budget should end a run before this does. A tenth of GitHub's hourly
@@ -84,10 +88,11 @@ function cacheKey(query: string, variables: Record<string, unknown>): string {
 }
 
 function countedClient(client: NonNullable<HarvestDeps["client"]>, run: NonNullable<HarvestCursor["run"]>,
-  available: () => boolean, gaps: Gaps, deps: HarvestDeps): NonNullable<HarvestDeps["client"]> {
+  available: () => boolean, gaps: Gaps, deps: HarvestDeps): NonNullable<HarvestDeps["client"]> & { changeRows?: HarvestDeps["changeRows"] } {
   return {
     repo: client.repo,
     anonymous: client.anonymous,
+    changeRows: deps.changeRows,
     async get(path, optional) {
       if (deps.signal?.aborted) throw new Stopped();
       if (!available()) {
@@ -247,6 +252,17 @@ function divide(page: SearchPage): SearchPage[] | undefined {
   ];
 }
 
+/** One search. A timeout or resource limit tries each half, down to a single lane. */
+async function searchPages(client: NonNullable<ReturnType<typeof clientFor>>, requests: Array<{ source: ForgeSource; page: SearchPage }>): Promise<Awaited<ReturnType<typeof search>>> {
+  try {
+    return await search(client, requests);
+  } catch (error) {
+    if (!(error instanceof SourceError) || error.problem !== "limit" || requests.length < 2) throw error;
+    const mid = Math.ceil(requests.length / 2);
+    return [...await searchPages(client, requests.slice(0, mid)), ...await searchPages(client, requests.slice(mid))];
+  }
+}
+
 async function fill(plan: HarvestPlan, cursor: HarvestCursor, scan: HarvestScan, client: ReturnType<typeof clientFor>, gaps: Gaps): Promise<void> {
   const pending = active(scan, plan).filter((lane): lane is HarvestLane & { source: ForgeSource } =>
     forgeSource(lane.source) && !lane.ready.length && lane.remaining.length > 0).slice(0, SEARCHES_PER_BATCH);
@@ -254,9 +270,18 @@ async function fill(plan: HarvestPlan, cursor: HarvestCursor, scan: HarvestScan,
     if (pending.length) throw new SourceError("login");
     return;
   }
-  const replies = await search(client, pending.map(lane => ({ source: lane.source, page: lane.remaining[0]! })));
+  // Claim these pages before the request. A second fill can then start the next lanes
+  // while this one is still in flight, and a failure puts the pages back.
+  const pages = pending.map(lane => lane.remaining.shift()!);
+  let replies: Awaited<ReturnType<typeof search>>;
+  try {
+    replies = await searchPages(client, pending.map((lane, i) => ({ source: lane.source, page: pages[i]! })));
+  } catch (error) {
+    for (let i = pages.length - 1; i >= 0; i--) pending[i]!.remaining.unshift(pages[i]!);
+    throw error;
+  }
   for (const [i, lane] of pending.entries()) {
-    const page = lane.remaining.shift()!;
+    const page = pages[i]!;
     const { points, next, count } = replies[i]!;
     // GitHub Search does not sort by close or merge time. Split crowded
     // windows before consuming the first page, preserving newest-first order.
@@ -362,45 +387,36 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     return result();
   }
   const open = (item: { source: string }) => item.source !== "issue" || !!plan.issues;
-  // Groups already sitting in `ready` do not need another search between them, so their
-  // detail reads can share the authenticated pace. The job's checkpoint stays one group:
-  // only the preview sets a pace. A wave may finish the pages it already started when the
-  // request budget runs out, which is at most one wave past the old stop.
-  async function prefetch(groups: Array<HarvestScan["partial"]>): Promise<void> {
-    if (!client) return;
-    const forgeGroups = groups
-      .map(group => group.filter((item): item is typeof item & { source: ForgeSource } => forgeSource(item.source)))
-      .filter(group => group.length > 0);
-    let index = 0;
-    const worker = async () => {
-      while (index < forgeGroups.length) {
-        if (deps.signal?.aborted) throw new Stopped();
-        if (!available()) return;
-        const group = forgeGroups[index++]!;
-        try { await changes(client, group, new Gaps(), available); }
-        catch (error) {
-          if (error instanceof Stopped) throw error;
-          // The real pass records gaps and surfaces a hard failure. A budget miss just ends the wave.
-          if (error instanceof SourceError && error.problem === "unavailable") return;
-          throw error;
-        }
-      }
-    };
-    if (forgeGroups.length) await Promise.all(Array.from({ length: Math.min(AUTHENTICATED_READS, forgeGroups.length) }, () => worker()));
+  // The job's checkpoint stays one `take` of FORGE_PER_BATCH. A preview may read several of
+  // those groups in one query once they are already known, then apply them in the same order.
+  function restore(groups: Array<HarvestScan["partial"]>): void {
+    for (const group of [...groups].reverse()) {
+      for (const item of [...group].reverse()) scan.lanes.find(lane => lane.source === item.source)?.ready.unshift(item.point);
+    }
   }
   async function primeAhead(): Promise<void> {
     if (!client) return;
     // Walk a copy the same way the real batches will: search, then one group.
-    // Each group's detail read starts as soon as the copy knows it, so the next
-    // search overlaps the read already in flight. The copy never touches the real scan.
+    // Rows for several groups share one query, so the next search overlaps that read.
+    // The copy never touches the real scan.
     const copy = structuredClone(scan);
     const cursorCopy = structuredClone(next);
     const throwaway = new Gaps();
-    // Further than the four in flight, so a finished read always has a page waiting.
-    // The pace, not this loop, is what keeps GitHub to four requests at once.
-    for (let n = 0; n < AUTHENTICATED_READS * 4; n++) {
+    const buffered: ForgeItem[] = [];
+    let waves = 0;
+    const flush = () => {
+      if (!buffered.length || waves >= AUTHENTICATED_READS) return;
+      const chunk = buffered.splice(0, buffered.length);
+      waves++;
+      // Not awaited: the pace keeps at most four of these in flight, and the next search can overlap one.
+      void warmChanges(client, chunk).catch(() => undefined);
+    };
+    // Enough takes to fill four queries when each take is a single pull request.
+    // A search is the only await, so every query in this wave starts before the walk yields.
+    for (let n = 0; n < PREVIEW_PULLS * AUTHENTICATED_READS && waves < AUTHENTICATED_READS; n++) {
       if (deps.signal?.aborted || !available()) return;
-      if (!copy.partial.some(open)) {
+      if (!copy.partial.some(open) && laneNeedsSearch(copy, plan)) {
+        flush();
         try { await fill(plan, cursorCopy, copy, client, throwaway); }
         catch (error) {
           if (error instanceof Stopped || error instanceof SourceError) return;
@@ -408,10 +424,12 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
         }
       }
       const group = take(copy, plan);
-      if (!group.length) return;
+      if (!group.length) break;
       copy.partial = [];
-      void prefetch([group]).catch(() => undefined);
+      buffered.push(...group.filter((item): item is typeof item & ForgeItem => forgeSource(item.source)));
+      if (buffered.length >= PREVIEW_PULLS) flush();
     }
+    flush();
   }
   async function consume(work: HarvestScan["partial"]): Promise<void> {
     if (!work.length) return;
@@ -497,8 +515,8 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   }
 
   if (deps.pace && client && !scan.partial.some(open)) {
-    // Same search-then-one-group order as a serial preview. The copy above starts
-    // the next few reads early; this batch still applies the search before it takes.
+    // Same search-then-one-group order as a serial preview. Several groups that are already
+    // ready share one change query; each group is still applied on its own, in that order.
     if (available() && deps.requestCache) {
       // One walk ahead for this preview. A new one starts when it finishes.
       const running = priming.get(deps.requestCache);
@@ -507,16 +525,37 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
         priming.set(deps.requestCache, run);
       }
     }
-    await fill(plan, next, scan, client, gaps);
-    if (deps.signal?.aborted) throw new Stopped();
-    const work = take(scan, plan);
-    if (!work.length) {
+    const groups: Array<HarvestScan["partial"]> = [];
+    let pulled = 0;
+    while (pulled < PREVIEW_PULLS) {
+      if (!scan.partial.some(open) && laneNeedsSearch(scan, plan)) {
+        if (groups.length) break;
+        await fill(plan, next, scan, client, gaps);
+      }
+      if (deps.signal?.aborted) throw new Stopped();
+      const group = take(scan, plan);
+      if (!group.length) break;
+      groups.push(group);
+      scan.partial = [];
+      pulled += group.filter(item => forgeSource(item.source)).length;
+    }
+    if (!groups.length) {
       if (!available() && forgeWaiting) { gaps.messages.add(FORGE_BUDGET_GAP); budgetStopped = true; }
       return result();
     }
-    try { await consume(work); }
-    catch (error) {
+    const forgeItems = groups.flatMap(group => group.filter((item): item is typeof item & ForgeItem => forgeSource(item.source)));
+    let started = -1;
+    try {
+      await warmChanges(client, forgeItems);
+      for (let i = 0; i < groups.length; i++) {
+        if (budgetStopped) { restore(groups.slice(i)); break; }
+        started = i;
+        scan.partial = groups[i]!;
+        await consume(groups[i]!);
+      }
+    } catch (error) {
       if (!(error instanceof SourceError) || error.problem !== "unavailable") throw error;
+      restore(started < 0 ? groups : groups.slice(started + 1));
       gaps.messages.add(FORGE_BUDGET_GAP);
       budgetStopped = true;
     }

@@ -38,7 +38,10 @@ const rootCause = /\b(?:root cause|regression (?:from|in|since)|caused by|broken
 const notPlanned = /\b(?:not[ -]planned|won['’]?t[ -]fix|will not fix)\b/iu;
 const loginPattern = /^(?:[A-Za-z0-9_-]{1,100}|[A-Za-z0-9_-]{1,100}\[bot\])$/u;
 const nodePattern = /^[A-Za-z0-9_+=/-]{1,200}$/u;
-type Client = NonNullable<HarvestDeps["client"]>;
+type Client = NonNullable<HarvestDeps["client"]> & {
+  /** Set for a preview. A large query stores rows here so the next groups do not ask again. */
+  changeRows?: NonNullable<HarvestDeps["changeRows"]>;
+};
 type Raw = Record<string, unknown>;
 export type ForgeItem = { source: ForgeSource; point: HarvestPoint };
 
@@ -283,10 +286,10 @@ function addDiscussionGaps(row: Raw, gaps: Gaps): void {
   if (connection(row.files).more) gaps.messages.add("Some changed paths exceeded the file page limit.");
 }
 
-export async function changes(client: Client, items: ForgeItem[], gaps: Gaps, pageMore: () => boolean): Promise<Change[]> {
-  if (!items.length) return [];
-  const [owner, name] = client.repo.slug.split("/");
-  const fields = items.map(({ source, point }, i) => {
+const changeKey = (item: ForgeItem) => `${item.source}:${item.point.id}`;
+
+function changeFields(items: ForgeItem[]): string {
+  return items.map(({ source, point }, i) => {
     const number = Number(point.id);
     if (!positive(number) || String(number) !== point.id) throw new SourceError("unavailable");
     if (source === "issue") return `p${i}:issue(number:${number}){id number title body stateReason closedAt ${actor}
@@ -295,14 +298,65 @@ export async function changes(client: Client, items: ForgeItem[], gaps: Gaps, pa
       changedFiles authorAssociation ${actor} files(first:${FILE_PAGE}){pageInfo{hasNextPage} nodes{path}}
       ${discussionFields} ${source === "closed" ? closureFields : `headRepository{nameWithOwner} reviewThreads(first:${THREAD_PAGE}){
         totalCount pageInfo{hasNextPage endCursor} nodes{${threadFields}}}`}}`;
-  });
+  }).join("\n");
+}
+
+async function queryRows(client: Client, items: ForgeItem[]): Promise<Map<string, Raw | null>> {
+  const [owner, name] = client.repo.slug.split("/");
   const data = object((await client.graphql(`query HarvestChanges($owner:String!,$name:String!){repository(owner:$owner,name:$name){
-    ${fields.join("\n")}
+    ${changeFields(items)}
   }}`, { owner, name })).repository);
   if (!data) throw new SourceError("unavailable");
+  return new Map(items.map((item, index) => [changeKey(item), object(data[`p${index}`]) ?? null]));
+}
+
+/** One query for these rows. A timeout or resource limit splits the query and tries each half. */
+async function storeRows(client: Client, store: Map<string, Raw | null>, items: ForgeItem[]): Promise<void> {
+  try {
+    const fetched = await queryRows(client, items);
+    for (const item of items) store.set(changeKey(item), fetched.get(changeKey(item)) ?? null);
+  } catch (error) {
+    if (!(error instanceof SourceError) || error.problem !== "limit" || items.length < 2) throw error;
+    const mid = Math.ceil(items.length / 2);
+    await storeRows(client, store, items.slice(0, mid));
+    await storeRows(client, store, items.slice(mid));
+  }
+}
+
+async function loadRows(client: Client, items: ForgeItem[]): Promise<Map<string, Raw | null>> {
+  const store = client.changeRows?.rows ?? new Map();
+  const flights = client.changeRows?.flights ?? new Map();
+  const waiting: Promise<void>[] = [];
+  const missing: ForgeItem[] = [];
+  for (const item of items) {
+    const key = changeKey(item);
+    if (store.has(key)) continue;
+    const flight = flights.get(key);
+    if (flight) waiting.push(flight);
+    else missing.push(item);
+  }
+  if (missing.length) {
+    const flight = storeRows(client, store, missing).finally(() => {
+      for (const item of missing) flights.delete(changeKey(item));
+    });
+    for (const item of missing) flights.set(changeKey(item), flight);
+    waiting.push(flight);
+  }
+  if (waiting.length) await Promise.all(waiting);
+  return store;
+}
+
+/** Fetch pull-request rows ahead of the group that will read them. Processing stays with {@link changes}. */
+export async function warmChanges(client: Client, items: ForgeItem[]): Promise<void> {
+  if (items.length) await loadRows(client, items);
+}
+
+export async function changes(client: Client, items: ForgeItem[], gaps: Gaps, pageMore: () => boolean): Promise<Change[]> {
+  if (!items.length) return [];
+  const rows = await loadRows(client, items);
   let extra: Array<{ index: number; number: number; after: string }> = [];
   const result = items.flatMap((item, index) => {
-    const row = object(data[`p${index}`]);
+    const row = rows.get(changeKey(item)) ?? undefined;
     const at = timestamp(item.source === "merged" ? row?.mergedAt : row?.closedAt);
     if (!row || !positive(row.number) || String(row.number) !== item.point.id || at !== item.point.at) {
       gaps.messages.add("Some changes were no longer readable at the inventoried time.");
@@ -313,6 +367,7 @@ export async function changes(client: Client, items: ForgeItem[], gaps: Gaps, pa
     if (page.more && page.end) extra.push({ index, number: row.number, after: page.end });
     return [{ item, row, threads: page.nodes }];
   });
+  const [owner, name] = client.repo.slug.split("/");
   for (let pages = 1; extra.length && pages < THREAD_PAGES && pageMore(); pages++) {
     const query = extra.map(({ index, number }) => `p${index}:pullRequest(number:${number}){
       reviewThreads(first:${THREAD_PAGE},after:$a${index}){totalCount pageInfo{hasNextPage endCursor} nodes{${threadFields}}}

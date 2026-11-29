@@ -8,12 +8,12 @@ const MAX_RESPONSE = 2 << 20;
 const MAX_TOKEN_LENGTH = 4096;
 export const MAX_REVIEW_FILES = 8;
 
-export type FetchProblem = "login" | "offline" | "rate-limit" | "unavailable" | "moved";
+export type FetchProblem = "login" | "offline" | "rate-limit" | "unavailable" | "moved" | "limit";
 export class SourceError extends Error {
   constructor(readonly problem: FetchProblem, readonly retryAt?: number) {
     super({ login: "Sign in to the source host before learning can continue.", offline: "The source host could not be reached.",
       "rate-limit": "The source host's request limit needs to reset.", unavailable: "The source host returned incomplete repository data.",
-      moved: "The repository moved." }[problem]);
+      moved: "The repository moved.", limit: "The source host could not finish that query." }[problem]);
   }
 }
 
@@ -45,6 +45,15 @@ export function rows(value: unknown): Record<string, unknown>[] {
 }
 export function positive(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value > 0;
+}
+
+/** GitHub's answer when one GraphQL query is too big or too slow to finish. A smaller query can still succeed. */
+function queryLimit(error: unknown): boolean {
+  const row = object(error);
+  const type = typeof row?.type === "string" ? row.type : "";
+  const message = typeof row?.message === "string" ? row.message : "";
+  return type === "TIMEOUT" || type === "RESOURCE_LIMITS"
+    || /\b(?:timeout|resource limit|node limit)\b/iu.test(message);
 }
 
 // GitHub's associations can include read-only access. Use them only when the permission check is unavailable.
@@ -114,7 +123,9 @@ export class ForgeClient {
     if (this.anonymous || this.repo.host !== "github.com") throw new SourceError("login");
     const response = object((await this.read("/graphql", false, JSON.stringify({ query, variables })))?.value);
     const data = object(response?.data);
-    if (!data || Array.isArray(response?.errors) && response.errors.length > 0) throw new SourceError("unavailable");
+    const errors = Array.isArray(response?.errors) ? response.errors : [];
+    if (errors.some(queryLimit)) throw new SourceError("limit");
+    if (!data || errors.length > 0) throw new SourceError("unavailable");
     return data;
   }
 
@@ -132,12 +143,16 @@ export class ForgeClient {
     const api = new URL(base);
     let url = base + path;
     let response!: Response;
-    const timed = AbortSignal.timeout(8000);
+    // GitHub itself stops a GraphQL query at about 10s and returns a timeout we can split.
+    // The client deadline has to be longer than that, or a large but valid query is cut off first.
+    const timed = AbortSignal.timeout(body !== undefined ? 20_000 : 8_000);
     const signal = this.signal ? AbortSignal.any([timed, this.signal]) : timed;
     for (let followed = 0; ; ) {
       try { response = await this.request(url, { headers, ...(body === undefined ? {} : { method: "POST", body }), redirect: "manual", signal }); }
       catch (error) {
         if (this.signal?.aborted) throw error instanceof Stopped ? error : new Stopped();
+        // A GraphQL query that hits the client deadline is the same failure as GitHub's own query timeout.
+        if (body !== undefined && timed.aborted) throw new SourceError("limit");
         throw new SourceError("offline");
       }
       if (response.status < 300 || response.status >= 400) break;

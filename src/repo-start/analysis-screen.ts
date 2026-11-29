@@ -49,8 +49,9 @@ export async function confirmAnalysis(options: {
   let open = false;
   try {
     for (;;) {
-      const keys: ReadonlyArray<readonly [string, string]> = [["Enter", "start"], ["s", "skip"], open ? ["h", "hide details"] : ["d", "details"]];
-      const lines = [...(open ? [...table(), ""] : []), rich?.keys(keys) ?? keys.map(([key, label]) => `[${key}] ${label}`).join("   ")];
+      const keys: ReadonlyArray<readonly [string, string, string?]> = [["Enter", "start", "(recommended)"], ["s", "skip"], open ? ["h", "hide details"] : ["d", "details"]];
+      const plain = keys.map(([key, label, note]) => `[${key}] ${label}${note ? ` ${note}` : ""}`).join("   ");
+      const lines = [...(open ? [...table(), ""] : []), rich?.keys(keys) ?? plain];
       if (block) block.draw(lines);
       else for (const line of lines) write(line);
       const key = await read();

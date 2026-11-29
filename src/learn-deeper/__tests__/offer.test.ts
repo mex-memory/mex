@@ -211,7 +211,8 @@ it("s and S skip from the offer, in rich and plain, and no other key starts it",
       screenWrite: line => screen.push(line), ...(block ? { block } : {}), read: async () => key,
     });
     expect(write.mock.calls.flat()).toEqual([SKIPPED]);
-    expect(stripVTControlCharacters(screen.join("\n"))).toContain("[Enter] start   [s] skip   [d] details");
+    expect(stripVTControlCharacters(screen.join("\n"))).toContain("[Enter] start (recommended)   [s] skip   [d] details");
+    expect(stripVTControlCharacters(screen.join("\n"))).toContain("recommended");
     expect(stripVTControlCharacters(screen.join("\n"))).not.toMatch(/tokens of your plan|token ceiling|% of your/u);
   }
   const ignored = ["x", "space", "quit"];

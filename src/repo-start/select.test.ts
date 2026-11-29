@@ -2,7 +2,7 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
 import { Rich, visible } from "./rich.js";
-import { multiSelect, select, selectSkipped, TerminalBlock, terminalRows } from "./select.js";
+import { multiSelect, select, selectSkipped, selectSkippedRest, TerminalBlock, terminalRows } from "./select.js";
 
 function terminal() {
   const input = Object.assign(new PassThrough(), {
@@ -98,6 +98,29 @@ describe("terminal selectors", () => {
     expect(visible("日本語 e\u0301")).toBe(8);
     expect(terminalRows(["日本語 e\u0301"], 7)).toBe(2);
     expect(terminalRows(["日本語"], 3)).toBe(3);
+  });
+
+  it("keeps the case of a typed line, so S is not s", async () => {
+    const upper = Object.assign(new PassThrough(), { isTTY: true });
+    const pending = select(choices, { rich: null, write: () => undefined, skip: true, skipRest: true, input: upper as unknown as NodeJS.ReadStream });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    upper.write("S\n");
+    expect(await pending).toBe(selectSkippedRest);
+    const lower = Object.assign(new PassThrough(), { isTTY: true });
+    const one = select(choices, { rich: null, write: () => undefined, skip: true, skipRest: true, input: lower as unknown as NodeJS.ReadStream });
+    await new Promise<void>(resolve => setImmediate(resolve));
+    lower.write("s\n");
+    expect(await one).toBe(selectSkipped);
+  });
+
+  it("lets S skip the rest only when that key is offered", async () => {
+    const write = () => undefined;
+    expect(await select(choices, { rich: null, write, skip: true, skipRest: true, read: async () => "S" })).toBe(selectSkippedRest);
+    expect(await select(choices, { rich: null, write, skip: true, skipRest: true, read: async () => "s" })).toBe(selectSkipped);
+    const shown: string[] = [];
+    expect(await select(choices, { rich: null, write: text => shown.push(text), skip: "skip", read: async () => "S" })).toBe(selectSkipped);
+    expect(shown.join("")).toContain("[s] skip");
+    expect(shown.join("")).not.toContain("skip the rest");
   });
 
   it("shows a skip key and does not treat it as a choice", async () => {

@@ -106,6 +106,18 @@ describe("the setup screen's states", () => {
     expect(text).not.toMatch(/Deep analysis|QUESTION/u);
   }, 60_000);
 
+  it("a setup question takes Enter for the suggested answer and shows the skip keys", async () => {
+    const plain = await setup(FIXTURES.monorepo!(), { read: async () => "enter" });
+    expect(plain.text).toContain("↑↓ choose · Enter confirm · s skip");
+    expect(plain.text).not.toContain("S skip the rest");
+    expect(plain.text).toContain("Skip this question");
+    expect(plain.answers.map(answer => answer.choice)).toEqual(["1"]);
+    const rich = await setup(FIXTURES.monorepo!(), { forceRich: true, read: async () => "enter" });
+    expect(rich.text).toContain("↑↓ choose · Enter confirm · s skip");
+    expect(rich.text).toContain("suggested");
+    expect(rich.answers.map(answer => answer.choice)).toEqual(["1"]);
+  }, 90_000);
+
   it("monorepo: asks about the one import that breaks a layer rule, and saves the answer", async () => {
     const asked: string[] = [];
     const { text, answers, notes } = await setup(FIXTURES.monorepo!(), { forceRich: true, answer: async gap => { asked.push(...gap.details); return gap.suggested ?? "skip"; } });

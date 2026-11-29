@@ -148,11 +148,15 @@ afterAll(() => {
 const CHOSEN = "We chose one adapter name rather than two.";
 
 function forge({ paging = false, weekly = false, issue = false, reverts = false, textOnly = false, fork = false, mergedCount = 1, deep = false,
-  merged: mergedRow = {}, closed: closedRow = {}, permissions = {}, hold }: {
+  merged: mergedRow = {}, closed: closedRow = {}, permissions = {}, hold, onQuery, refuseOver }: {
     paging?: boolean; deep?: boolean; weekly?: boolean; issue?: boolean; reverts?: boolean; textOnly?: boolean; fork?: boolean; mergedCount?: number;
     merged?: object; closed?: object; permissions?: Record<string, string | null>; hold?: () => Promise<void>;
+    onQuery?: (query: string, variables: Record<string, string>) => void;
+    /** A HarvestChanges query with more pull requests than this answers with a timeout or a resource limit. */
+    refuseOver?: number;
   } = {}) {
   const captures: string[] = [];
+  let limitRefusals = 0;
   const data = JSON.parse(raw.replaceAll("OID_ORIGINAL", original).replaceAll("OID_MERGE", merge));
   if (fork) {
     data.merged.headRepository = forkFixture.headRepository;
@@ -208,6 +212,18 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     expect(path).toBe("/graphql");
     const { query, variables }: { query: string; variables: Record<string, string> } = JSON.parse(String(init?.body));
     captures.push(query.split("(")[0]!);
+    onQuery?.(query, variables);
+    if (refuseOver !== undefined && query.includes("HarvestChanges(")) {
+      const count = [...query.matchAll(/pullRequest\(number:/gu)].length;
+      if (count > refuseOver) {
+        const shape = limitRefusals++ % 3;
+        const error = shape === 0
+          ? { type: "TIMEOUT", message: "Something went wrong while executing your query. This may be the result of a timeout." }
+          : shape === 1 ? { type: "RESOURCE_LIMITS", message: "This query exceeded a resource limit." }
+            : { message: "The node limit was exceeded." };
+        return Response.json({ errors: [error] });
+      }
+    }
     if (query.includes("HarvestSearch(")) {
       const aliases = Object.entries(variables).filter(([key]) => key.startsWith("q"));
       return Response.json({ data: Object.fromEntries(aliases.map(([key, term]) => {
@@ -256,7 +272,7 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     }));
     return Response.json({ data: { repository } });
   });
-  return { client: new ForgeClient(source, "fixture-token", request, 0), captures };
+  return { client: new ForgeClient(source, "fixture-token", request, 0), captures, limitRefusals: () => limitRefusals };
 }
 
 function options(overrides: Partial<HarvestOptions> = {}): HarvestOptions {
@@ -826,9 +842,52 @@ describe("PR descriptions", () => {
     expect(paced.inventory).toEqual(serial.inventory);
   }, GIT_FIXTURE_TIMEOUT);
 
+  it("reads the same pull requests in larger preview queries, and a query GitHub will not finish is split", async () => {
+    const asked = () => {
+      const changes: number[][] = [];
+      const pages: string[] = [];
+      return {
+        changes, pages,
+        onQuery(query: string, variables: Record<string, string>) {
+          const pulls = [...query.matchAll(/pullRequest\(number:(\d+)\)/gu)].map(match => Number(match[1]));
+          if (query.includes("HarvestChanges(")) changes.push(pulls);
+          if (query.includes("HarvestThreadPages(")) pages.push(JSON.stringify({ pulls, after: Object.values(variables).sort() }));
+        },
+      };
+    };
+    const pulls = (batches: number[][]) => [...new Set(batches.flat())].sort((a, b) => a - b);
+    const serialWatch = asked();
+    const serialDeps = forge({ textOnly: true, paging: true, mergedCount: 12, onQuery: serialWatch.onQuery });
+    const plan = await planHarvest(options(), { ...serialDeps, tree: pinned });
+    const serial = await serialCensus(structuredClone(plan), serialDeps);
+    expect(serialWatch.changes.length).toBeGreaterThan(0);
+    expect(Math.max(...serialWatch.changes.map(batch => batch.length))).toBeLessThanOrEqual(4);
+    const previewWatch = asked();
+    const previewDeps = forge({ textOnly: true, paging: true, mergedCount: 12, onQuery: previewWatch.onQuery });
+    const paced = await previewHarvest(structuredClone(plan), { client: previewDeps.client, tree: pinned });
+    expect(paced.estimate).toBe(serial.estimate);
+    expect(paced.ceiling).toBe(serial.ceiling);
+    expect(paced.census).toEqual(serial.census);
+    expect(paced.gaps).toEqual(serial.gaps);
+    expect(paced.inventory).toEqual(serial.inventory);
+    expect(Math.max(...previewWatch.changes.map(batch => batch.length))).toBeGreaterThan(4);
+    expect(pulls(previewWatch.changes)).toEqual(pulls(serialWatch.changes));
+    expect(previewWatch.pages.slice().sort()).toEqual(serialWatch.pages.slice().sort());
+    const limitedWatch = asked();
+    const limited = forge({ textOnly: true, paging: true, mergedCount: 12, refuseOver: 4, onQuery: limitedWatch.onQuery });
+    const split = await previewHarvest(structuredClone(plan), { client: limited.client, tree: pinned });
+    expect(limited.limitRefusals()).toBeGreaterThan(0);
+    expect(split.census).toEqual(serial.census);
+    expect(split.gaps).toEqual(serial.gaps);
+    expect(pulls(limitedWatch.changes.filter(batch => batch.length <= 4))).toEqual(pulls(serialWatch.changes));
+    const stuck = forge({ textOnly: true, mergedCount: 4, refuseOver: 0 });
+    await expect(previewHarvest(structuredClone(plan), { client: stuck.client, tree: pinned })).rejects.toMatchObject({ problem: "limit" });
+  }, GIT_FIXTURE_TIMEOUT);
+
   it("reads a few review pages at once and never more than four", async () => {
     let active = 0, max = 0;
-    const deps = forge({ textOnly: true, mergedCount: 8, hold: async () => {
+    // One preview query holds many pull requests, so a second query is what runs beside the first.
+    const deps = forge({ textOnly: true, mergedCount: 24, hold: async () => {
       active++;
       max = Math.max(max, active);
       await new Promise(resolve => setTimeout(resolve, 30));

@@ -127,6 +127,11 @@ export interface HarvestDeps {
   /** Authenticated preview: independent pages share a pace and a cache. The job's own batches do not. */
   pace?: { run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> };
   requestCache?: Map<string, Promise<Record<string, unknown>>>;
+  /**
+   * Preview only. One large change query fills this, and later groups of the same walk read it.
+   * The job leaves it unset, so each checkpoint still queries its own four pull requests.
+   */
+  changeRows?: { rows: Map<string, Record<string, unknown> | null>; flights: Map<string, Promise<void>> };
   /** Skip or close during preparation. */
   signal?: AbortSignal;
   /** How many pull requests of this walk have been read, once the total is known. */

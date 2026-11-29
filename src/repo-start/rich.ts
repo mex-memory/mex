@@ -162,9 +162,9 @@ export class Rich {
     return lines.flatMap(line => wrapText(line, width).map(part => `${MARGIN}${dim ? this.dim(part) : part}`));
   }
 
-  /** The keys a choice takes, on one line: "[Enter] start  [s] skip". */
-  keys(keys: ReadonlyArray<readonly [key: string, label: string]>): string {
-    return `${MARGIN}${keys.map(([key, label]) => `${this.paint("orange", `[${key}]`)} ${label}`).join("   ")}`;
+  /** The keys a choice takes, on one line: "[Enter] start  [s] skip". An optional note is quiet, like "suggested". */
+  keys(keys: ReadonlyArray<readonly [key: string, label: string, note?: string]>): string {
+    return `${MARGIN}${keys.map(([key, label, note]) => `${this.paint("orange", `[${key}]`)} ${label}${note ? ` ${this.dim(note)}` : ""}`).join("   ")}`;
   }
 
   /** The result under a question, on the step margin. */

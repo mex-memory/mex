@@ -61,31 +61,42 @@ interface SelectOptions {
   columns?: () => number;
   rows?: () => number;
   read?: () => Promise<string>;
-  /** Shown as its own key. `s` returns {@link selectSkipped} and does not choose a row. */
-  skip?: string;
+  /** Shown instead of the numbered-menu hint when the terminal is plain. */
+  plainHint?: string;
+  /**
+   * `s` returns {@link selectSkipped} and does not choose a row. A string is also drawn as its
+   * own key line. `true` handles the key without that line, for a screen that puts it in the hint.
+   */
+  skip?: string | true;
+  /** `S` returns {@link selectSkippedRest}. Without this, `S` is the same skip as `s`. */
+  skipRest?: boolean;
 }
 
 /** The person pressed the skip key instead of choosing a row or closing the list. */
 export const selectSkipped: unique symbol = Symbol("select-skipped");
+/** The person pressed `S` to skip every remaining question. Callers that omit `skipRest` never see this. */
+export const selectSkippedRest: unique symbol = Symbol("select-skipped-rest");
 
 interface MultiSelectOptions<T> extends SelectOptions {
   onCheck?: (option: MultiSelectOption<T>) => Promise<boolean | null | undefined>;
   onDropUnticked?: (drop: boolean) => void;
   compact?: boolean;
-  plainHint?: string;
 }
 
-export function select<T>(options: readonly SelectOption<T>[], settings: SelectOptions & { skip: string }): Promise<T | typeof selectSkipped | null>;
+export function select<T>(options: readonly SelectOption<T>[], settings: SelectOptions & { skipRest: true }): Promise<T | typeof selectSkipped | typeof selectSkippedRest | null>;
+export function select<T>(options: readonly SelectOption<T>[], settings: SelectOptions & { skip: string | true }): Promise<T | typeof selectSkipped | null>;
 export function select<T>(options: readonly SelectOption<T>[], settings?: SelectOptions): Promise<T | null>;
-export async function select<T>(options: readonly SelectOption<T>[], settings: SelectOptions = {}): Promise<T | typeof selectSkipped | null> {
+export async function select<T>(options: readonly SelectOption<T>[], settings: SelectOptions = {}): Promise<T | typeof selectSkipped | typeof selectSkippedRest | null> {
   const answer = await choose(options, settings);
-  if (answer === null || answer === "skip") return answer === "skip" ? selectSkipped : null;
+  if (answer === "skip") return selectSkipped;
+  if (answer === "skip-rest") return selectSkippedRest;
+  if (answer === null) return null;
   return options[answer.focus]!.value;
 }
 
 export async function multiSelect<T>(options: readonly MultiSelectOption<T>[], settings: MultiSelectOptions<T> = {}): Promise<T[] | null> {
   const answer = await choose(options, settings, true);
-  if (answer === null || answer === "skip") return null;
+  if (answer === null || answer === "skip" || answer === "skip-rest") return null;
   return options.filter((_, i) => answer.checked.has(i)).map(option => option.value);
 }
 
@@ -93,7 +104,7 @@ async function choose<T>(
   options: readonly MultiSelectOption<T>[],
   settings: MultiSelectOptions<T>,
   multiple = false,
-): Promise<{ focus: number; checked: Set<number> } | "skip" | null> {
+): Promise<{ focus: number; checked: Set<number> } | "skip" | "skip-rest" | null> {
   const input = settings.input ?? process.stdin;
   const write = settings.write ?? writeStdout;
   const enabled = options.flatMap((option, i) => option.disabled ? [] : [i]);
@@ -116,8 +127,9 @@ async function choose<T>(
   const hint = decorated
     ? settings.hint ?? (multiple ? "↑↓ move · Space keep or drop · Enter save" : "↑↓ choose · Enter confirm")
     : settings.plainHint ?? (multiple ? "Enter saves. Type a number to keep or drop a rule." : `Enter chooses ${enabled[position]! + 1}.`);
-  const skipLine = settings.skip
-    ? decorated ? decorated.keys([["s", settings.skip]]) : `[s] ${settings.skip}`
+  const skipLabel = typeof settings.skip === "string" ? settings.skip : undefined;
+  const skipLine = skipLabel
+    ? decorated ? decorated.keys([["s", skipLabel]]) : `[s] ${skipLabel}`
     : undefined;
   const draw = () => {
     const focus = enabled[position]!;
@@ -178,7 +190,10 @@ async function choose<T>(
       const key = await read();
       const focus = enabled[position]!;
       if (key === "quit" || multiple && key === "q") return null;
-      if (settings.skip && (key === "s" || key === "S")) return "skip";
+      // A typed line keeps its case (`S` is not `s`). `S` skips the rest only when that was offered.
+      if (settings.skip && key === "s") return "skip";
+      if (settings.skipRest && key === "S") return "skip-rest";
+      if (settings.skip && key === "S") return "skip";
       if (key === "enter") return { focus, checked };
       if (block && (key === "up" || key === "down" || key === "tab")) {
         position = (position + (key === "up" ? enabled.length - 1 : 1)) % enabled.length;

@@ -13,7 +13,7 @@ import type { RecipesFile } from "./recipes/index.js";
 import type { CodeFactsFile } from "./history/job.js";
 import { readKey } from "./keys.js";
 import { MARGIN, type Rich, wrapText } from "./rich.js";
-import { select, TerminalBlock } from "./select.js";
+import { select, selectSkipped, selectSkippedRest, TerminalBlock } from "./select.js";
 import { DETACH_HINT, renderAnalysisActivity, WATCH_HINT, type AnalysisAnswer } from "./analysis-screen.js";
 import { readActivity, type DeepActivity } from "../learn-deeper/activity.js";
 import type { ScreenMode } from "./screen.js";
@@ -136,10 +136,12 @@ export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm
   return after && (after.jobId !== before?.jobId || isAnalysisActive(after)) ? after : undefined;
 }
 
-/** The terminal asker for setup questions: one key per question. */
-export function terminalAsker(context: Pick<DeeperContext, "write" | "rich" | "mode">): AskQuestion {
+/** The terminal asker for setup questions: Enter takes the focused row, `s` skips it, `S` skips the rest. */
+export function terminalAsker(context: Pick<DeeperContext, "write" | "rich" | "mode" | "read">): AskQuestion {
   return async (gap, index, total) => {
     const rich = context.rich;
+    const more = index + 1 < total;
+    const hint = `↑↓ choose · Enter confirm · s skip${more ? " · S skip the rest" : ""}`;
     const choices = gap.choices.map(choice => ({
       value: choice.key, label: rich?.codeTint(choice.label) ?? choice.label,
       ...(choice.key === gap.suggested ? { note: "suggested" } : {}),
@@ -149,14 +151,26 @@ export function terminalAsker(context: Pick<DeeperContext, "write" | "rich" | "m
     const text = rich
       ? body.flatMap(line => wrapText(rich.codeTint(line), Math.max(20, (context.mode.width ?? 100) - indent.length - 1)).map(part => indent + part))
       : body.map(line => `  ${line}`);
-    return await select([
+    const menu = [
       ...choices,
       { value: "skip", label: "Skip this question" },
-      ...(index + 1 < total ? [{ value: "skip-all", label: "Skip the rest" }] : []),
-    ], {
-      rich: rich ?? null, focus: gap.suggested ? choices.findIndex(c => c.value === gap.suggested) : choices.length,
+      ...(more ? [{ value: "skip-all", label: "Skip the rest" }] : []),
+    ];
+    const settings = {
+      rich: rich ?? null, focus: gap.suggested ? Math.max(0, choices.findIndex(c => c.value === gap.suggested)) : choices.length,
       title: [questionTitle(gap, index, total, rich), ...text, ""],
-    }) ?? "skip";
+      hint, plainHint: hint, skip: true as const,
+      ...(context.read ? { read: context.read, ...(rich ? { columns: () => 80, rows: () => 24 } : {}) } : {}),
+      // Rich redraws on the real terminal. A test reader, and plain mode, go through the screen writer.
+      ...(rich && !context.read ? {} : { write: (menu: string) => {
+        for (const line of menu.split(/\r?\n/u)) if (line) context.write(line);
+      } }),
+    };
+    // `skipRest: true` has to be a literal so `S` can return the second skip, not only `s`.
+    const chosen = more ? await select(menu, { ...settings, skipRest: true }) : await select(menu, settings);
+    if (chosen === selectSkippedRest || chosen === "skip-all") return "skip-all";
+    if (chosen === selectSkipped || chosen === "skip" || chosen == null) return "skip";
+    return chosen;
   };
 }
 
