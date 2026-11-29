@@ -25,7 +25,7 @@ import { rememberNote, rememberObservationLinks, rememberObservations, rememberS
 import { coverageKey, learningProof, makeNoteProof, noteKey, readTeamCoverage, saveSourceReads, sourceRead, type SourceRef } from "./coverage.js";
 import { dispositionKey, mergeDispositions, readDispositions, type CandidateDisposition } from "./dispositions.js";
 import type { WriterModel } from "./entries.js";
-import type { PinnedTree } from "./git.js";
+import { revision, type PinnedTree } from "./git.js";
 import { PATTERNS_PER_BATCH, packDocumentSources } from "./harvest/estimate.js";
 import { harvestBatch } from "./harvest/index.js";
 import type { Candidate, HarvestCursor, HarvestDeps, HarvestPlan } from "./harvest/types.js";
@@ -36,6 +36,7 @@ import { defaultRuleTexts, defaultsScope, DEFAULTS_REPORT, DEFAULTS_SETTING, par
 import { docsPrompt, normPrompt, packObservations, parseDocs, parseNorms, type Draft, type EarlierNorm } from "./norm-writer.js";
 import { observationCutoff, readObservations, saveObservations, supportObservations } from "./observations.js";
 import { LEARN_KIND, promptEstimate, type LearningPlan } from "./plan.js";
+import { REUSED_READ, screenMetaKey, takeScreenRead } from "./screen-read.js";
 import { packUnits, prUnits, renderUnits, type PRUnit } from "./pr-units.js";
 import { procedureProposal, procedureSamples, type ProcedureSample } from "./procedures.js";
 import { gitHistory, proveEntry, stoppingType, type ProofContext, type ProofResult } from "./prove.js";
@@ -815,7 +816,30 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
   };
   switch (state.phase) {
     case "harvest": {
-      const batch = await harvestBatch(plan.harvest, state.cursor as HarvestCursor | undefined, deps);
+      // The quote already walked these pages. A fresh checkout, window or wait ignores that walk and reads again.
+      let reused: { candidates: Candidate[]; gaps: string[]; descriptions: { decisions: number; plain: number }; done?: boolean } | undefined;
+      if (!input.weekly && state.chunks === 0 && !state.harvestDone && state.counts["read.reused"] === undefined && state.counts["read.fresh"] === undefined
+        && context.writer.setting(project, screenMetaKey(context.job.id)) !== undefined) {
+        const taken = takeScreenRead(context.writer, project, context.job.id, plan, deps.now(), await revision(plan.checkout));
+        if (taken.kind === "fresh") {
+          input.gaps.add(taken.why);
+          state.counts["read.fresh"] = 1;
+        } else if (taken.kind === "reused") {
+          state.cursor = taken.cursor;
+          state.counts["read.reused"] = 1;
+          reused = taken;
+        }
+      }
+      // Still called when the quote finished: a saved cursor that is done returns before any page fetch, and a crash can retry this batch.
+      const batch = await harvestBatch(plan.harvest, state.cursor as HarvestCursor | undefined, { ...deps, quoteDone: reused?.done === true });
+      if (reused) {
+        batch.candidates = [...reused.candidates, ...batch.candidates];
+        batch.descriptions = {
+          decisions: batch.descriptions.decisions + reused.descriptions.decisions,
+          plain: batch.descriptions.plain + reused.descriptions.plain,
+        };
+        for (const gap of reused.gaps) input.gaps.add(gap);
+      }
       for (const gap of batch.gaps) input.gaps.add(gap);
       const current = await currentCandidates(input, batch.candidates);
       const fresh = input.weekly ? await unreadCandidates(input, current) : current;
@@ -844,7 +868,7 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
           state.phase = planned.length ? "triage" : batch.done ? "write" : "harvest";
         }
       }
-      return result("Reading reviews, past fixes and docs");
+      return result(reused ? REUSED_READ : "Reading reviews, past fixes and docs");
     }
     case "triage": {
       const units = load<PRUnit[]>(context, "triage.units." + state.triaged);

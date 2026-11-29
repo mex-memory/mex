@@ -70,6 +70,7 @@ function assertNoLearningSaved(): void {
     expect(reader.setting(projectId, CURSOR_KEY)).toBeUndefined();
     expect(reader.setting(projectId, SCHEDULE)).toBeUndefined();
     expect(reader.setting(projectId, "learning.deep.skipped")).toBeUndefined();
+    expect(reader.all("SELECT key FROM settings WHERE key LIKE 'learning.deep.v2.%'")).toEqual([]);
   } finally { reader.close(); }
   expect(background.ensureBackground).not.toHaveBeenCalled();
 }

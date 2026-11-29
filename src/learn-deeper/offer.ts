@@ -25,8 +25,9 @@ import { estimateMinutes, LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
 import { censusLine, censusPhrase, estimateCensus } from "./harvest/estimate.js";
 import { procedureEstimate } from "./procedures.js";
 import { leftOutLines, mergeGapLines, UnmappedGap } from "./harvest/evidence.js";
-import { previewHarvest, planHarvest } from "./harvest/index.js";
+import { previewHarvest, planHarvest, type HarvestCapture } from "./harvest/index.js";
 import { harvestClient, savedCursor } from "./pipeline.js";
+import { saveScreenRead } from "./screen-read.js";
 
 type Print = (line: string) => void;
 type Confirm = (lines: readonly string[], details: readonly string[]) => Promise<AnalysisAnswer>;
@@ -279,6 +280,8 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
   const reader = openRecordReadOnly();
   if (!reader) return;
   let plan: LearningPlan;
+  // The reading line below is also named screen. This is the walk handed to the job.
+  let kept: HarvestCapture | undefined;
   try {
     const checkout = reader.get<CheckoutRow>("SELECT state,off_until FROM checkouts WHERE path=? AND project_id=?", root, projectId);
     if (!checkout || !checkoutOn(checkout) || reader.setting("global", "enabled") === "false") {
@@ -373,12 +376,15 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       // GitLab review mining comes in 0.9.1; its repos still learn from local history and contributor docs.
       const issues = reader.setting(projectId, "learning.deep.issues") === "true";
       const cursor = savedCursor(reader, projectId);
+      const capture: HarvestCapture = { at: "", done: false, candidates: [], cursor: { sources: {} }, gaps: [], descriptions: { decisions: 0, plain: 0 } };
+      // Code locations and familiarity stay in this walk. The job starts from it instead of reading the same pages again.
       const harvestDeps = { client: repo.host === "github.com" ? harvestClient(forge, access.source) : undefined, tree,
-        signal: prep.signal, onProgress: showProgress };
+        signal: prep.signal, onProgress: showProgress, censusOnly: false };
       const scanned = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues }, harvestDeps, cursor);
       const pullsTotal = scanned.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? 0 : band.count), 0);
       if (pullsTotal) showProgress({ done: 0, total: pullsTotal });
-      harvest = await previewHarvest(scanned, harvestDeps, cursor);
+      harvest = await previewHarvest(scanned, harvestDeps, cursor, capture);
+      if (capture.at) kept = capture;
     } catch (error) {
       // A skip or close aborts the read. That is a decision, not a failed quote.
       if (!(prepChoice || error instanceof Stopped)) throw error;
@@ -531,7 +537,16 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     if (current?.path !== root || current.project_id !== projectId || !checkoutOn(current) || !automaticWorkEnabled(writer, projectId)) {
       write("Deep analysis later: MEX is off here or the checkout registration changed."); return;
     }
-    const queued = queueJob(writer, { kind: LEARN_KIND, projectId, params: plan, tokensEstimate: plan.estimate });
+    const queued = queueJob(writer, {
+      kind: LEARN_KIND, projectId, params: plan, tokensEstimate: plan.estimate,
+      seed(db, job) {
+        if (!kept?.at) return;
+        saveScreenRead(db, projectId, job.id, {
+          version: 1, at: kept.at, head: plan.head, origin: plan.origin, since: plan.since, until: plan.until,
+          done: kept.done, gaps: kept.gaps, descriptions: kept.descriptions, cursor: kept.cursor,
+        }, kept.candidates);
+      },
+    });
     // Starting is the decision, so a saved skip must not hide the job on the next mex.
     writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(projectId, SKIP_KEY);
     const started = ensureBackground({ home: writer.location.home });

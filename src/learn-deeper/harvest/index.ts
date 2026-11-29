@@ -20,10 +20,25 @@ export { DEFAULT_HARVEST_BUDGET, estimateHarvest, forecastCounts } from "./estim
 export { corroborateReviewFamiliarity } from "./familiarity.js";
 export { evidenceDigest } from "./evidence.js";
 
-/** Use the same bounded sources as the job, without retrieving reviewed blobs or sending text to a model. */
-export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, cursor?: HarvestCursor): Promise<HarvestPlan> {
+/** The walk the offer keeps for the job. Review text stays out of the returned plan. */
+export interface HarvestCapture {
+  at: string;
+  done: boolean;
+  candidates: Candidate[];
+  cursor: HarvestCursor;
+  gaps: string[];
+  descriptions: { decisions: number; plain: number };
+}
+
+/**
+ * Walk the same bounded sources as the job. Unset `censusOnly` still skips code locations and familiarity,
+ * which is what weekly planning wants. The offer turns that off and keeps the walk for the job.
+ */
+export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, cursor?: HarvestCursor, capture?: HarvestCapture): Promise<HarvestPlan> {
   const tree = await openTree(plan, deps), candidates: Candidate[] = [];
   const gaps = new Set(plan.gaps);
+  const descriptions = { decisions: 0, plain: 0 };
+  let final = cursor;
   // A token can keep a few independent pages in flight. Anonymous stays one
   // call at a time: the client already spaces those, and this walk does not change that.
   const paced = deps.client && !deps.client.anonymous
@@ -32,11 +47,22 @@ export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, curso
     : deps;
   for (;;) {
     if (deps.signal?.aborted) throw new Stopped();
-    const batch = await harvestBatch(plan, cursor, { ...paced, tree, censusOnly: true });
+    const batch = await harvestBatch(plan, cursor, { ...paced, tree, censusOnly: deps.censusOnly !== false });
     candidates.push(...batch.candidates);
+    descriptions.decisions += batch.descriptions.decisions;
+    descriptions.plain += batch.descriptions.plain;
     for (const gap of batch.gaps) gaps.add(gap);
+    final = batch.cursor;
     if (batch.done) break;
     cursor = batch.cursor;
+  }
+  if (capture && final) {
+    capture.at = new Date().toISOString();
+    capture.done = true;
+    capture.candidates = candidates;
+    capture.cursor = final;
+    capture.gaps = [...gaps];
+    capture.descriptions = descriptions;
   }
   const census = censusFor(candidates, tree);
   const { total: estimate, ceiling } = estimateCensus(census, plan.agent);
@@ -399,6 +425,11 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
       spentEstimate: spent - already, gaps: gaps.list(), descriptions, done };
   };
   const minimumNext = projectHarvestSpend(addHarvestEvidence(run.evidence, { text: "" }), plan.agent);
+  // A finished quote can still name a group it already fetched and put back. Another query would read those pages again.
+  if (deps.quoteDone) {
+    budgetStopped = scanHasWork(scan, plan);
+    return result();
+  }
   if (scanHasWork(scan, plan) && minimumNext > plan.budget) {
     gaps.messages.add(REQUEST_BUDGET_GAP);
     budgetStopped = true;

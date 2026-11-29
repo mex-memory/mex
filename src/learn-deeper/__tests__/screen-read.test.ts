@@ -1,0 +1,65 @@
+import { describe, expect, it } from "vitest";
+import { learningRunPrefix } from "../../record/learning-rows.js";
+import type { Candidate, HarvestCursor } from "../harvest/types.js";
+import {
+  CHECKOUT_CHANGED, READ_TOO_OLD, READ_UNUSABLE, REMOTE_CHANGED, REUSED_READ, SCREEN_READ_MS, WINDOW_CHANGED,
+  screenMetaKey, takeScreenRead, type StoredRead,
+} from "../screen-read.js";
+
+const head = "a".repeat(40);
+const plan = {
+  head, origin: { host: "github.com", slug: "fiction/transports" },
+  since: "2026-01-01T00:00:00.000Z", until: "2026-11-01T00:00:00.000Z",
+};
+const at = "2026-11-29T12:00:00.000Z";
+const cursor: HarvestCursor = { sources: {} };
+const candidate = { id: "doc:guide", text: "Keep the in-process transport." } as Candidate;
+
+function rowsFor(meta: unknown, chunks: unknown[] = [[candidate]]): Record<string, string> {
+  const jobId = "job-1";
+  const rows: Record<string, string> = { [screenMetaKey(jobId)]: JSON.stringify(meta) };
+  chunks.forEach((chunk, index) => { rows[learningRunPrefix(jobId) + "screen.cand." + index] = JSON.stringify(chunk); });
+  return rows;
+}
+
+function read(rows: Record<string, string>, now = Date.parse(at) + 1000, headNow: string | undefined = head, next = plan) {
+  return takeScreenRead({ setting: (_scope, key) => rows[key] }, "project", "job-1", next, now, headNow);
+}
+
+describe("screen read freshness", () => {
+  const meta: StoredRead & { chunks: number } = {
+    version: 1, at, head, origin: plan.origin, since: plan.since, until: plan.until, done: true,
+    gaps: ["One gap."], descriptions: { decisions: 1, plain: 2 }, cursor, chunks: 1,
+  };
+
+  it("keeps a read that still matches the approved quote", () => {
+    const taken = read(rowsFor(meta));
+    expect(taken.kind).toBe("reused");
+    if (taken.kind !== "reused") return;
+    expect(taken.candidates).toEqual([candidate]);
+    expect(taken.descriptions).toEqual({ decisions: 1, plain: 2 });
+    expect(taken.gaps).toEqual(["One gap."]);
+    expect(REUSED_READ.length).toBeLessThanOrEqual(180);
+    for (const line of [CHECKOUT_CHANGED, REMOTE_CHANGED, WINDOW_CHANGED, READ_TOO_OLD, READ_UNUSABLE]) {
+      expect(line.length).toBeLessThanOrEqual(180);
+    }
+  });
+
+  it("refuses a checkout, remote, window, or wait that no longer matches", () => {
+    const rows = rowsFor(meta);
+    expect(read(rows, Date.parse(at) + 1000, "b".repeat(40))).toMatchObject({ kind: "fresh", why: CHECKOUT_CHANGED });
+    expect(takeScreenRead({ setting: (_scope, key) => rows[key] }, "project", "job-1", plan, Date.parse(at) + 1000, undefined)).toMatchObject({ kind: "fresh", why: CHECKOUT_CHANGED });
+    expect(read(rows, Date.parse(at) + 1000, head, { ...plan, origin: { host: "github.com", slug: "fiction/other" } })).toMatchObject({ kind: "fresh", why: REMOTE_CHANGED });
+    expect(read(rows, Date.parse(at) + 1000, head, { ...plan, until: "2026-12-01T00:00:00.000Z" })).toMatchObject({ kind: "fresh", why: WINDOW_CHANGED });
+    expect(read(rows, Date.parse(at) + SCREEN_READ_MS + 1, head)).toMatchObject({ kind: "fresh", why: READ_TOO_OLD });
+    expect(read(rows, Date.parse(at) - 1000, head).kind).toBe("reused");
+    expect(read(rows, Date.parse(at) + SCREEN_READ_MS, head).kind).toBe("reused");
+  });
+
+  it("does not use a broken row or a missing one", () => {
+    expect(read({ [screenMetaKey("job-1")]: "{" })).toMatchObject({ kind: "fresh", why: READ_UNUSABLE });
+    expect(read(rowsFor({ ...meta, chunks: 2 }, [[candidate]]))).toMatchObject({ kind: "fresh", why: READ_UNUSABLE });
+    expect(read({}).kind).toBe("none");
+    expect(read({ [screenMetaKey("job-1")]: "" })).toMatchObject({ kind: "fresh", why: READ_UNUSABLE });
+  });
+});
