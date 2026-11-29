@@ -816,7 +816,7 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
   };
   switch (state.phase) {
     case "harvest": {
-      // The quote already walked these pages. A fresh checkout, window or wait ignores that walk and reads again.
+      // The offer already walked these pages. A fresh checkout, window or wait ignores that walk and reads again.
       let reused: { candidates: Candidate[]; gaps: string[]; descriptions: { decisions: number; plain: number }; done?: boolean } | undefined;
       if (!input.weekly && state.chunks === 0 && !state.harvestDone && state.counts["read.reused"] === undefined && state.counts["read.fresh"] === undefined
         && context.writer.setting(project, screenMetaKey(context.job.id)) !== undefined) {
@@ -830,7 +830,7 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
           reused = taken;
         }
       }
-      // Still called when the quote finished: a saved cursor that is done returns before any page fetch, and a crash can retry this batch.
+      // Still called when that read finished: a saved cursor that is done returns before any page fetch, and a crash can retry this batch.
       const batch = await harvestBatch(plan.harvest, state.cursor as HarvestCursor | undefined, { ...deps, quoteDone: reused?.done === true });
       if (reused) {
         batch.candidates = [...reused.candidates, ...batch.candidates];
@@ -872,7 +872,7 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
     }
     case "triage": {
       const units = load<PRUnit[]>(context, "triage.units." + state.triaged);
-      if (!units) throw new Error("The run's sources were cleared. Start a new quote.");
+      if (!units) throw new Error("The run's sources were cleared. Start deep analysis again.");
       const candidates = allCandidates(context, state);
       const map = new Map(candidates.map(candidate => [candidate.id, candidate]));
       input.subject = unitSubject(units, map);

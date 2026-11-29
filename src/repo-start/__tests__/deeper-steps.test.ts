@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { beforeAll, describe, expect, it } from "vitest";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,8 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { presentAnalysisOffer, renderAnalysisActivity, renderReviewProgress, type AnalysisAgentRow, type AnalysisPick } from "../analysis-screen.js";
 import { PAID_KEY_GUARD_MS } from "../keys.js";
-import { questionsStep, terminalAsker } from "../deeper-steps.js";
+import { questionsStep, terminalAsker, watchLearnDeeper } from "../deeper-steps.js";
+import { activityKey, readActivity, type DeepActivity } from "../../learn-deeper/activity.js";
 import { agentHookLines } from "../command.js";
 import type { AgentStatus } from "../../model-runner/agents.js";
 import { recordLocation } from "../../record/location.js";
@@ -269,5 +270,171 @@ describe("setup question keys", () => {
     expect(await asker(gap, 0, 2)).toBe("1");
     expect(lines.join("\n")).toContain(REST_HINT);
     expect(lines.join("")).not.toContain("\x1b");
+  });
+});
+
+const LIVE_ACTIVITY: DeepActivity = {
+  agent: "Claude Code", stage: 1, done: 2, total: 4, unit: "batches",
+  finished: ["3 sources read"], tokens: 1_200, startedAt: "2026-01-01T00:00:00.000Z",
+  current: { subject: "PR #12", title: "compress", startedAt: "2026-01-01T00:05:00.000Z" }, recent: [],
+};
+
+describe("the live view while a job is queued", () => {
+  beforeAll(async () => { await import("../../record/job-kinds.js"); }, 30_000);
+
+  async function openLive() {
+    const home = mkdtempSync(join(tmpdir(), "mex-live-view-"));
+    const { openRecord } = await import("../../record/index.js");
+    const { enqueueJob } = await import("../../record/jobs.js");
+    const writer = openRecord({ home, isNetwork: () => false });
+    const location = recordLocation({ home });
+    const projectId = `g-${"c".repeat(24)}`;
+    const now = new Date().toISOString();
+    writer.db.prepare("INSERT INTO projects(id,root_path,kind,shared,created_at) VALUES (?,?,?,?,?)").run(projectId, home, "git", 0, now);
+    const learn = enqueueJob(writer, { kind: "learn-deeper", projectId, params: { checkout: home } }).job;
+    const setJob = (id: string, state: string, fields: { progress?: string | null; checkpoint?: string | null; tokens?: number; owner?: string | null } = {}) => {
+      writer.db.prepare("UPDATE jobs SET state=?, progress=?, checkpoint=?, tokens_used=?, owner=? WHERE id=?").run(
+        state, fields.progress ?? null, fields.checkpoint ?? null, fields.tokens ?? 0, fields.owner ?? null, id);
+    };
+    return {
+      home, writer, location, projectId, learnId: learn.id, setJob, enqueueJob,
+      close() { writer.close(); rmSync(home, { recursive: true, force: true, maxRetries: 5 }); },
+    };
+  }
+
+  async function watch(live: Awaited<ReturnType<typeof openLive>>, options: {
+    rich?: boolean; stopOnFirst?: boolean; activity?: (location: ReturnType<typeof recordLocation>, id: string) => DeepActivity | null;
+  } = {}) {
+    const lines: string[] = [];
+    const draws: string[] = [];
+    const tty = keyTerminal();
+    const rich = options.rich ? new Rich({}) : undefined;
+    let stopped = false;
+    const stop = () => {
+      if (stopped || !options.stopOnFirst) return;
+      stopped = true;
+      live.setJob(live.learnId, "done");
+    };
+    const block = rich ? new TerminalBlock(text => { draws.push(stripVTControlCharacters(text)); stop(); }, () => 120) : undefined;
+    try {
+      await watchLearnDeeper({
+        root: live.home, projectId: live.projectId, location: live.location,
+        write: line => { lines.push(line); if (!rich) stop(); },
+        mode: { plain: !rich, ascii: !rich, color: Boolean(rich), width: 120 },
+        interactive: true, env: {}, ...(rich ? { rich } : {}),
+      }, live.learnId, {
+        pollMs: 0, capMs: 2_000, input: tty.input, ...(block ? { block } : {}),
+        ...(options.activity ? { activity: options.activity } : {}),
+      });
+    } finally { tty.end(); }
+    return { lines, text: lines.join("\n"), draws: draws.map(text => text.trim()).filter(Boolean) };
+  }
+
+  function saveActivity(live: Awaited<ReturnType<typeof openLive>>) {
+    live.writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(live.projectId, activityKey(live.learnId), JSON.stringify(LIVE_ACTIVITY));
+  }
+
+  it.each([
+    ["a checkpoint", { checkpoint: "{\"gaps\":[]}" }, "Deep analysis · running"],
+    ["tokens", { tokens: 40 }, "Deep analysis · running"],
+    ["progress", { progress: "Sorting review history" }, "Deep analysis · Sorting review history"],
+  ] as const)("a queued job that already has %s does not wait on setup", async (_name, fields, line) => {
+    const live = await openLive();
+    try {
+      live.setJob(live.learnId, "queued", fields);
+      const seen = await watch(live, { stopOnFirst: true });
+      expect(seen.lines).toContain(line);
+      expect(seen.text).not.toContain("starts after the code map");
+      expect(seen.text).not.toContain("starting…");
+    } finally { live.close(); }
+  });
+
+  it("keeps the activity view for a queued job that has activity and no other start signal", async () => {
+    const live = await openLive();
+    try {
+      saveActivity(live);
+      const seen = await watch(live, { stopOnFirst: true });
+      expect(seen.text).toContain("Sort sources");
+      expect(seen.text).not.toContain("starts after the code map");
+      expect(seen.text).not.toContain("starting…");
+    } finally { live.close(); }
+  });
+
+  it("prints no queued line when a started job goes back to queued between batches", async () => {
+    const live = await openLive();
+    try {
+      saveActivity(live);
+      live.setJob(live.learnId, "running", { progress: "Sorting review history", checkpoint: "{\"gaps\":[]}", tokens: 40, owner: "test:1" });
+      let calls = 0;
+      const seen = await watch(live, { activity: (location, id) => {
+        const value = readActivity(location, id);
+        calls += 1;
+        live.setJob(live.learnId, calls === 1 ? "queued" : "done", { progress: "Sorting review history", checkpoint: "{\"gaps\":[]}", tokens: 40 });
+        return value;
+      } });
+      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(seen.text).toContain("Sort sources");
+      expect(seen.lines.filter(line => line.includes("Deep analysis ·"))).toHaveLength(1);
+      expect(seen.text).not.toContain("queued");
+      expect(seen.text).not.toContain("starts after the code map");
+    } finally { live.close(); }
+  });
+
+  it("keeps the rich activity view when a started job goes back to queued between batches", async () => {
+    const live = await openLive();
+    try {
+      saveActivity(live);
+      live.setJob(live.learnId, "running", { progress: "Sorting review history", checkpoint: "{\"gaps\":[]}", tokens: 40, owner: "test:1" });
+      let calls = 0;
+      const seen = await watch(live, { rich: true, activity: (location, id) => {
+        const value = readActivity(location, id);
+        calls += 1;
+        live.setJob(live.learnId, calls === 1 ? "queued" : "done", { progress: "Sorting review history", checkpoint: "{\"gaps\":[]}", tokens: 40 });
+        return value;
+      } });
+      expect(calls).toBeGreaterThanOrEqual(2);
+      expect(seen.draws.length).toBeGreaterThanOrEqual(2);
+      for (const frame of seen.draws) {
+        expect(frame).toContain("Sort sources");
+        expect(frame).not.toContain("starts after the code map");
+        expect(frame).not.toContain("starting…");
+      }
+    } finally { live.close(); }
+  });
+
+  it("says an unstarted job waits when the code map is running", async () => {
+    const live = await openLive();
+    try {
+      const graph = live.enqueueJob(live.writer, { kind: "graph-build", projectId: live.projectId, params: { checkout: live.home } }).job;
+      live.setJob(graph.id, "running", { owner: "test:1" });
+      const seen = await watch(live, { stopOnFirst: true });
+      expect(seen.text).toContain("starts after the code map and other setup work");
+      expect(seen.text).not.toContain("starting…");
+    } finally { live.close(); }
+  });
+
+  it("says an unstarted job waits when the file index is queued", async () => {
+    const live = await openLive();
+    try {
+      live.enqueueJob(live.writer, { kind: "file-index", projectId: live.projectId, params: { checkout: live.home } });
+      const seen = await watch(live, { stopOnFirst: true });
+      expect(seen.text).toContain("starts after the code map and other setup work");
+    } finally { live.close(); }
+  });
+
+  it("says an unstarted job is starting when setup work is finished or paused", async () => {
+    const live = await openLive();
+    try {
+      const graph = live.enqueueJob(live.writer, { kind: "graph-build", projectId: live.projectId, params: { checkout: live.home } }).job;
+      live.setJob(graph.id, "done");
+      const finished = await watch(live, { stopOnFirst: true });
+      expect(finished.text).toContain("starting…");
+      expect(finished.text).not.toContain("starts after the code map");
+      live.setJob(live.learnId, "queued");
+      live.setJob(graph.id, "paused");
+      const paused = await watch(live, { stopOnFirst: true });
+      expect(paused.text).toContain("starting…");
+      expect(paused.text).not.toContain("starts after the code map");
+    } finally { live.close(); }
   });
 });

@@ -40,18 +40,47 @@ export interface DeeperContext {
   read?: () => Promise<string>;
 }
 
-/** The learn-deeper step's row now, if this project has one. */
-export async function learnDeeperStep(projectId: string, location?: RecordLocation, jobId?: string): Promise<SetupStep | undefined> {
+interface AnalysisSnap { step?: SetupStep; started: boolean; setupAhead: boolean }
+
+function spentTokens(step: SetupStep): boolean {
+  const cost = step.cost;
+  return cost.uncachedInput + cost.cacheWrite + cost.cacheRead + cost.output > 0;
+}
+
+/** A checkpoint, spent tokens, or a progress line means a batch has already run. */
+function rowStarted(row: JobRow, step: SetupStep): boolean {
+  return Boolean(row.progress) || row.tokens_used > 0 || row.checkpoint !== null || spentTokens(step);
+}
+
+/**
+ * The learn-deeper row, whether it has already run, and whether file index, code facts,
+ * or the code map is queued or running for the same project.
+ */
+async function openAnalysis(projectId: string, location?: RecordLocation, jobId?: string): Promise<AnalysisSnap> {
+  const none: AnalysisSnap = { started: false, setupAhead: false };
   const { openRecordReadOnly } = await import("../record/index.js");
   const reader = openRecordReadOnly(location && { home: location.home });
   try {
-    if (!reader) return undefined;
-    if (!jobId) return readSetupSteps(reader, projectId).find(step => step.kind === "learn-deeper");
-    const row = reader.get<JobRow>("SELECT * FROM jobs WHERE id=? AND project_id=? AND kind='learn-deeper'", jobId, projectId);
-    return row && stepFromRow(reader, row);
-  }
-  catch { return undefined; }
+    if (!reader) return none;
+    let row: JobRow | undefined;
+    let step: SetupStep | undefined;
+    if (jobId) {
+      row = reader.get<JobRow>("SELECT * FROM jobs WHERE id=? AND project_id=? AND kind='learn-deeper'", jobId, projectId);
+      if (row) step = stepFromRow(reader, row);
+    } else {
+      step = readSetupSteps(reader, projectId).find(item => item.kind === "learn-deeper");
+      if (step) row = reader.get<JobRow>("SELECT * FROM jobs WHERE id=?", step.jobId);
+    }
+    const ahead = reader.get<{ ok: number }>(`SELECT 1 AS ok FROM jobs WHERE project_id=? AND kind IN ('file-index','code-facts','graph-build')
+      AND state IN ('queued','running') LIMIT 1`, projectId);
+    return { step, started: row !== undefined && step !== undefined && rowStarted(row, step), setupAhead: ahead !== undefined };
+  } catch { return none; }
   finally { reader?.close(); }
+}
+
+/** The learn-deeper step's row now, if this project has one. */
+export async function learnDeeperStep(projectId: string, location?: RecordLocation, jobId?: string): Promise<SetupStep | undefined> {
+  return (await openAnalysis(projectId, location, jobId)).step;
 }
 
 const ACTIVE = new Set(["queued", "running", "waiting"]);
@@ -121,9 +150,12 @@ export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm
     }
     return undefined;
   }
-  const before = await learnDeeperStep(context.projectId, context.location);
+  const beforeSnap = await openAnalysis(context.projectId, context.location);
+  const before = beforeSnap.step;
   if (before && isAnalysisActive(before)) {
-    quiet(`Deep analysis: ${stepLine(before)} · run \`mex\` in this repo to watch it`);
+    const activity = readActivity(context.location, before.jobId);
+    const line = stepLine(before, { started: beforeSnap.started || activity !== null, setupAhead: beforeSnap.setupAhead });
+    quiet(`Deep analysis: ${line} · run \`mex\` in this repo to watch it`);
     return before;
   }
   const { offerLearning } = await import("../learn-deeper/offer.js");
@@ -232,11 +264,37 @@ export async function questionsStep(input: QuestionsStepInput): Promise<Question
   return { asked: result.asked, saved: result.outcomes.filter(outcome => outcome.status === "saved").length, waiting: 0, ...(resolvedConflicts.length ? { resolvedConflicts } : {}) };
 }
 
-/** What the live view shows for a step: its progress, or why it waits. */
-export function stepLine(step: SetupStep): string {
+const SETUP_WAIT = "starts after the code map and other setup work";
+
+/**
+ * What the live view shows for a step. Between batches a job is queued again; that is not
+ * the setup wait. The setup sentence is only for a job that has not started while the file
+ * index, code facts, or code map is queued or running.
+ */
+export function stepLine(step: SetupStep, options?: { started?: boolean; setupAhead?: boolean }): string {
   if (step.state === "waiting") return step.error ?? "waiting";
-  if (step.state === "queued") return "queued; starts after the code map and other setup work";
+  if (step.state === "queued" && !options?.started) return options?.setupAhead ? SETUP_WAIT : "starting…";
   return step.progress?.message ?? "running";
+}
+
+function analysisFrame(step: SetupStep, activity: DeepActivity | null, options: {
+  root: string; rich?: Rich; started: boolean; setupAhead: boolean;
+}): { lines: string[]; stage: string } {
+  const line = stepLine(step, options);
+  // A started job keeps its activity between batches. Queued only hides it before the first batch.
+  const shown = activity !== null && (options.started || step.state !== "queued") ? activity : null;
+  const status = step.state === "waiting" ? line : undefined;
+  const between = step.state === "queued" && options.started;
+  const label = step.state === "waiting" || (step.state === "queued" && !options.started)
+    ? line : step.progress?.message ?? "running";
+  // Plain mode prints only when this key changes, so a batch boundary must not look like a new stage.
+  const stage = shown ? `${shown.stage}:${status ?? ""}` : `${between ? "running" : step.state}:${label.replace(/\d[\d,]*/gu, "")}`;
+  const lines = shown
+    ? [...(options.rich ? [""] : []), ...renderAnalysisActivity(options.root, shown, { rich: options.rich, status })]
+    : options.rich
+      ? [...options.rich.section("DEEP ANALYSIS"), ...options.rich.text([line, options.rich.commands(WATCH_HINT)])]
+      : [`Deep analysis · ${line}`];
+  return { lines, stage };
 }
 
 /**
@@ -246,36 +304,39 @@ export function stepLine(step: SetupStep): string {
 export async function watchLearnDeeper(context: DeeperContext, jobId: string, options: {
   pollMs?: number; capMs?: number;
   activity?: (location: RecordLocation, id: string) => DeepActivity | null;
+  /** A caller that already owns the terminal. A person uses the process terminal. */
+  input?: NodeJS.ReadStream;
+  block?: TerminalBlock;
 } = {}): Promise<SetupStep | undefined> {
   const { rich, write } = context;
-  if (!context.interactive || !process.stdin.isTTY) return undefined;
+  const input = options.input ?? process.stdin;
+  if (!context.interactive || !input.isTTY) return undefined;
   await import("../record/job-kinds.js");
   const read = options.activity ?? readActivity;
-  const live = rich ? new TerminalBlock() : undefined;
+  const live = options.block ?? (rich ? new TerminalBlock() : undefined);
   let left = false;
   let previous: string | undefined;
   const stop = new AbortController();
-  const leave = readKey(process.stdin, stop.signal).then(() => { left = true; });
-  const started = Date.now();
+  const leave = readKey(input, stop.signal).then(() => { left = true; });
+  const startedAt = Date.now();
   let step: SetupStep | undefined;
   try {
     for (;;) {
-      step = await learnDeeperStep(context.projectId, context.location, jobId);
+      const snap = await openAnalysis(context.projectId, context.location, jobId);
+      step = snap.step;
       if (!step || !isAnalysisActive(step)) break;
-      const line = stepLine(step);
-      const activity = step.state === "queued" ? null : read(context.location, jobId);
-      const status = step.state === "waiting" ? line : undefined;
-      const stage = activity ? `${activity.stage}:${status ?? ""}` : `${step.state}:${step.progress?.message.replace(/\d[\d,]*/gu, "") ?? ""}`;
-      const lines = activity ? [...(rich ? [""] : []), ...renderAnalysisActivity(context.root, activity, { rich, status })]
-        : rich ? [...rich.section("DEEP ANALYSIS"), ...rich.text([line, rich.commands(WATCH_HINT)])] : [`Deep analysis · ${line}`];
-      if (live) live.draw(lines);
-      else if (previous !== stage) {
-        for (const line of lines.flatMap(line => wrap(line, context.mode.width, 2))) write(line);
+      const activity = read(context.location, jobId);
+      const frame = analysisFrame(step, activity, {
+        root: context.root, rich, setupAhead: snap.setupAhead, started: snap.started || activity !== null,
+      });
+      if (live) live.draw(frame.lines);
+      else if (previous !== frame.stage) {
+        for (const line of frame.lines.flatMap(line => wrap(line, context.mode.width, 2))) write(line);
         if (previous === undefined) write(WATCH_HINT);
-        previous = stage;
+        previous = frame.stage;
       }
       await Promise.race([new Promise(resolve => setTimeout(resolve, options.pollMs ?? 500)), leave]);
-      if (left || Date.now() - started > (options.capMs ?? 60 * 60_000)) break;
+      if (left || Date.now() - startedAt > (options.capMs ?? 60 * 60_000)) break;
     }
   } finally { stop.abort(); live?.clear(); await leave; }
   if (rich) write("");

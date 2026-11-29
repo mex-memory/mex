@@ -29,6 +29,9 @@ import { previewHarvest, planHarvest, type HarvestCapture } from "./harvest/inde
 import { harvestClient, savedCursor } from "./pipeline.js";
 import { saveScreenRead } from "./screen-read.js";
 
+/** Shown when the offer cannot become a plan and the failure is not a source error. */
+export const OFFER_NOT_PREPARED = "it could not be prepared.";
+
 type Print = (line: string) => void;
 type Confirm = (lines: readonly string[], details: readonly string[]) => Promise<AnalysisAnswer>;
 
@@ -525,7 +528,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       gaps, estimate, ceiling, harvest: current,
       ...(procedures ? { procedures: true } : {}) });
   } catch (error) {
-    write(`Deep analysis later: ${error instanceof SourceError ? error.message : "the quote could not be prepared."} Run \`${LEARN_COMMAND}\` to try again.`);
+    write(`Deep analysis later: ${error instanceof SourceError ? error.message : OFFER_NOT_PREPARED} Run \`${LEARN_COMMAND}\` to try again.`);
     return;
   } finally { reader.close(); }
 

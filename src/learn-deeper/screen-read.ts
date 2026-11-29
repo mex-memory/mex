@@ -2,14 +2,14 @@ import type { DatabaseSync } from "node:sqlite";
 import { learningRunPrefix } from "../record/learning-rows.js";
 import type { Candidate, HarvestCursor } from "./harvest/types.js";
 
-/** A queued job that starts later than this reads again. The quote's pages are not reused silently. */
+/** A queued job that starts later than this reads again. A saved read is not reused after it. */
 export const SCREEN_READ_MS = 15 * 60 * 1000;
-export const REUSED_READ = "Using the review history from the quote";
-export const CHECKOUT_CHANGED = "The checkout changed after the quote, so learning is reading the history again.";
-export const REMOTE_CHANGED = "The repository remote changed after the quote, so learning is reading the history again.";
-export const WINDOW_CHANGED = "The review window changed after the quote, so learning is reading the history again.";
-export const READ_TOO_OLD = "The review read from the quote is too old, so learning is reading it again.";
-export const READ_UNUSABLE = "The review read from the quote could not be used, so learning is reading the history again.";
+export const REUSED_READ = "Using the review history MEX just read";
+export const CHECKOUT_CHANGED = "The checkout changed after MEX read the review history, so it is read again.";
+export const REMOTE_CHANGED = "The repository remote changed after MEX read the review history, so it is read again.";
+export const WINDOW_CHANGED = "The review window changed after MEX read the review history, so it is read again.";
+export const READ_TOO_OLD = "The review history MEX read is more than 15 minutes old, so it is read again.";
+export const READ_UNUSABLE = "The review history MEX read could not be used, so it is read again.";
 
 const META = "screen";
 const CANDIDATE_CHUNK = "screen.cand.";
@@ -41,7 +41,7 @@ export function screenMetaKey(jobId: string): string {
 }
 
 /**
- * The quote's walk, in the job's own rows. Review text stays here, not in the job params.
+ * The offer's walk of review history, in the job's own rows. Review text stays here, not in the job params.
  * The job kind deletes the prefix when the job ends, fails or is cancelled.
  */
 export function saveScreenRead(db: DatabaseSync, project: string, jobId: string, read: StoredRead, candidates: readonly Candidate[]): void {
@@ -67,7 +67,7 @@ function staleReason(read: StoredRead, plan: Pick<StoredRead, "head" | "origin" 
   if (read.origin.host !== plan.origin.host || read.origin.slug !== plan.origin.slug) return REMOTE_CHANGED;
   if (read.since !== plan.since || read.until !== plan.until) return WINDOW_CHANGED;
   const at = Date.parse(read.at);
-  // A clock that sits behind the quote is still the same read. Only a real wait expires it.
+  // A clock that sits behind the saved read is still the same read. Only a real wait expires it.
   if (!Number.isFinite(at) || now - at > SCREEN_READ_MS) return READ_TOO_OLD;
   return undefined;
 }

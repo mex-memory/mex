@@ -39,8 +39,15 @@ describe("screen read freshness", () => {
     expect(taken.candidates).toEqual([candidate]);
     expect(taken.descriptions).toEqual({ decisions: 1, plain: 2 });
     expect(taken.gaps).toEqual(["One gap."]);
-    expect(REUSED_READ.length).toBeLessThanOrEqual(180);
-    for (const line of [CHECKOUT_CHANGED, REMOTE_CHANGED, WINDOW_CHANGED, READ_TOO_OLD, READ_UNUSABLE]) {
+    expect(REUSED_READ).toBe("Using the review history MEX just read");
+    expect(CHECKOUT_CHANGED).toBe("The checkout changed after MEX read the review history, so it is read again.");
+    expect(REMOTE_CHANGED).toBe("The repository remote changed after MEX read the review history, so it is read again.");
+    expect(WINDOW_CHANGED).toBe("The review window changed after MEX read the review history, so it is read again.");
+    expect(READ_TOO_OLD).toBe("The review history MEX read is more than 15 minutes old, so it is read again.");
+    expect(READ_TOO_OLD).toContain(`${SCREEN_READ_MS / 60_000} minutes`);
+    expect(READ_UNUSABLE).toBe("The review history MEX read could not be used, so it is read again.");
+    for (const line of [REUSED_READ, CHECKOUT_CHANGED, REMOTE_CHANGED, WINDOW_CHANGED, READ_TOO_OLD, READ_UNUSABLE]) {
+      expect(line).not.toMatch(/\bquote\b/iu);
       expect(line.length).toBeLessThanOrEqual(180);
     }
   });

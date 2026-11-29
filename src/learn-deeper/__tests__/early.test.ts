@@ -97,6 +97,25 @@ it("gives up on a call that times out twice", async () => {
   } finally { f.dispose(); }
 });
 
+it("names a missing source batch without calling it a quote", async () => {
+  const root = realpathSync(mkdtempSync(join(tmpdir(), "mex-cleared-sources-")));
+  const writer = openRecord({ home: join(root, "mex"), projectPath: root, isNetwork: () => false });
+  try {
+    const { project_id: project, path: checkout } = setCheckoutEnabled(writer, root, true);
+    const job = enqueueJob(writer, { kind: LEARN_KIND, projectId: project }).job;
+    const claimed: JobRow = { ...job, state: "running", owner: ownerId("foreground") };
+    writer.db.prepare("UPDATE jobs SET state='running',owner=? WHERE id=?").run(claimed.owner, job.id);
+    const model = vi.fn<typeof runModel>(async () => { throw new Error("no model"); });
+    const withCheckFiles = async (_home: string, _id: string, _paths: string[], run: (dir: string) => Promise<unknown>) => run(root);
+    const run = runPipelineBatch({ context: { writer, job: claimed, params: {}, checkpoint: undefined },
+      plan: { checkout, agent: "codex", setup: "mixed", ceiling: 200_000 } as PipelineInput["plan"],
+      state: { ...initialState(), phase: "triage", chunks: 1, early: true, harvestDone: true, batches: 1 }, weekly: false, gaps: new Set(),
+      deps: { tree: { withCheckFiles } as PipelineInput["deps"]["tree"], model, now: () => Date.parse(fixtureAt) } });
+    await expect(run).rejects.toThrow("The run's sources were cleared. Start deep analysis again.");
+    expect(model).not.toHaveBeenCalled();
+  } finally { writer.close(); rmSync(root, { recursive: true, force: true }); }
+});
+
 it("bounds a batch that never gets a readable answer at six calls", async () => {
   const f = splitFixture(() => false, () => "not json");
   try {
