@@ -60,10 +60,34 @@ function formatStamp(stats: fs.BigIntStats): string {
   return [stats.dev, stats.ino, stats.mtimeNs, stats.ctimeNs].join(":");
 }
 
+function directoryTimeNs(stats: fs.BigIntStats): bigint {
+  return stats.mtimeNs > stats.ctimeNs ? stats.mtimeNs : stats.ctimeNs;
+}
+
 /** Later than the capture start minus the race margin, so it cannot vouch for itself. */
 function stampIsRacy(stats: fs.BigIntStats, nowNs: bigint): boolean {
-  const newestTrusted = nowNs - COVERAGE_STAMP_RACE_MARGIN_NS;
-  return stats.mtimeNs > newestTrusted || stats.ctimeNs > newestTrusted;
+  return directoryTimeNs(stats) > nowNs - COVERAGE_STAMP_RACE_MARGIN_NS;
+}
+
+/**
+ * Wait until the wall clock passes `newestNs` plus the race margin.
+ * A time more than that margin plus a second ahead is skew or a remote
+ * drive, and waiting cannot make it trustworthy.
+ */
+function waitOutRacyCoverageStamp(newestNs: bigint): boolean {
+  const nowNs = BigInt(Date.now()) * 1_000_000n;
+  if (newestNs > nowNs + COVERAGE_STAMP_RACE_MARGIN_NS + 1_000_000_000n) return false;
+  const deadlineNs = newestNs + COVERAGE_STAMP_RACE_MARGIN_NS;
+  // Date.now() is whole milliseconds, and the wait can wake early. Stop once
+  // the clock is past the deadline. A few tries covers an early wake without
+  // spinning if the clock is not moving.
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const currentNs = BigInt(Date.now()) * 1_000_000n;
+    if (currentNs > deadlineNs) return true;
+    const ms = Number((deadlineNs - currentNs) / 1_000_000n) + 1;
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+  }
+  return true;
 }
 
 /** Stamp only what directory entry changes move. Capture-time containment is checked separately. */
@@ -83,31 +107,50 @@ function policy(root: string): string {
     .filter((extension) => !isSupportedSourceFile(`source${extension}`))]);
 }
 
+type CoverageCaptureAttempt = { raw: string; newestRacyNs: bigint | null };
+
 /**
- * Build-only observation. Directory entry changes invalidate verification without a read-time walk.
- *
- * Past the directory or entry budget the walk still finishes (the build's own
- * discovery has just walked the same tree) but stops stamping, so the counts
- * stay available as a last-build observation instead of disappearing on the
- * large repositories where they matter most.
- *
- * A directory whose mtime or ctime is later than the capture start minus the
- * race margin, including a future stamp, cannot vouch for itself. The counts
- * are kept and no stamps are stored.
+ * One walk. `followRacyTimes` records the newest racy directory so the caller
+ * can wait and try again.
  */
-export function captureGraphCoverage(root: string, limits: CoverageCacheLimits = COVERAGE_CACHE_LIMITS): string {
+function captureGraphCoverageOnce(
+  root: string,
+  limits: CoverageCacheLimits,
+  followRacyTimes: boolean,
+): CoverageCaptureAttempt {
+  const done = (raw: string, racyNs: bigint | null = null): CoverageCaptureAttempt => ({ raw, newestRacyNs: racyNs });
   const nowNs = limits.now ?? BigInt(Date.now()) * 1_000_000n;
   const directories = new Map<string, string>();
   let entries = 0;
   let failed = false;
   let stamping = true;
+  let newestRacyNs = 0n;
+  let sawRacy = false;
+  const remember = (stats: fs.BigIntStats): void => {
+    const stampNs = directoryTimeNs(stats);
+    if (!sawRacy || stampNs > newestRacyNs) {
+      newestRacyNs = stampNs;
+      sawRacy = true;
+    }
+  };
   let canonicalRoot: string;
-  try { canonicalRoot = fs.realpathSync.native(root); } catch { return "null"; }
+  try { canonicalRoot = fs.realpathSync.native(root); } catch { return done("null"); }
   const readdirSync: typeof fs.readdirSync = ((path: fs.PathLike, options: unknown) => {
     try {
       if (failed) throw new Error("Coverage observation already stopped");
       if (!(options as { withFileTypes?: boolean })?.withFileTypes) throw new Error("Unexpected directory options");
-      if (!stamping) return fs.readdirSync(path, { withFileTypes: true });
+      if (!stamping) {
+        // The directory that stopped stamping is often an ancestor. A child
+        // written later is newer, and the wait has to clear that time or the
+        // retry is still inside the margin.
+        if (followRacyTimes && sawRacy) {
+          try {
+            const later = fs.lstatSync(path, { bigint: true });
+            if (later.isDirectory() && !later.isSymbolicLink()) remember(later);
+          } catch { /* an unreadable time cannot extend the wait */ }
+        }
+        return fs.readdirSync(path, { withFileTypes: true });
+      }
       const rel = relative(resolve(root), String(path)).split("\\").join("/") || ".";
       if (!directories.has(rel) && directories.size >= limits.directories) {
         stamping = false;
@@ -116,6 +159,7 @@ export function captureGraphCoverage(root: string, limits: CoverageCacheLimits =
       const stats = containedStats(root, canonicalRoot, rel);
       if (stampIsRacy(stats, nowNs)) {
         stamping = false;
+        if (followRacyTimes) remember(stats);
         return fs.readdirSync(path, { withFileTypes: true });
       }
       const before = formatStamp(stats);
@@ -144,13 +188,37 @@ export function captureGraphCoverage(root: string, limits: CoverageCacheLimits =
   }) as typeof fs.readdirSync;
   try {
     const histogram = unindexedExtensionHistogram(root, GRAPH_COVERAGE_LIMITS, { ...fs, readdirSync });
-    if (failed || (stamping && directories.size === 0)) return "null";
+    if (failed || (stamping && directories.size === 0)) return done("null");
     const stamped = stamping ? [...directories].map(([path, stamp]) => ({ path, stamp })) : [];
-    if (!stamped.every((entry) => lstatStamp(resolve(root, entry.path)) === entry.stamp)) return "null";
+    if (!stamped.every((entry) => lstatStamp(resolve(root, entry.path)) === entry.stamp)) return done("null");
     const cache: CoverageCache = { version: 1, policy: policy(root), histogram, directories: stamped };
     const raw = JSON.stringify(cache);
-    return Buffer.byteLength(raw) <= limits.bytes ? raw : JSON.stringify({ ...cache, directories: [] });
-  } catch { return "null"; }
+    const body = Buffer.byteLength(raw) <= limits.bytes ? raw : JSON.stringify({ ...cache, directories: [] });
+    // `sawRacy` is set only by the race stop, so a budget stop does not wait.
+    return done(body, followRacyTimes && sawRacy ? newestRacyNs : null);
+  } catch { return done("null"); }
+}
+
+/**
+ * Build-only observation. Directory entry changes invalidate verification without a read-time walk.
+ *
+ * Past the directory or entry budget the walk still finishes (the build's own
+ * discovery has just walked the same tree) but stops stamping, so the counts
+ * stay available as a last-build observation instead of disappearing on the
+ * large repositories where they matter most.
+ *
+ * A directory whose mtime or ctime is later than the capture start minus the
+ * race margin, including a future stamp, cannot vouch for itself. A racy
+ * capture waits the margin out once, so a build right after an edit still
+ * stamps.
+ */
+export function captureGraphCoverage(root: string, limits: CoverageCacheLimits = COVERAGE_CACHE_LIMITS): string {
+  // An injected clock stays a single walk: tests pin the racy result on purpose.
+  const mayRetry = limits.now === undefined;
+  const first = captureGraphCoverageOnce(root, limits, mayRetry);
+  if (!mayRetry || first.newestRacyNs === null) return first.raw;
+  if (!waitOutRacyCoverageStamp(first.newestRacyNs)) return first.raw;
+  return captureGraphCoverageOnce(root, limits, false).raw;
 }
 
 export function coveragePolicyHash(value: string): string {

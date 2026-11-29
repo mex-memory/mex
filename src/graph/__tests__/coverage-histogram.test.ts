@@ -170,6 +170,34 @@ describe("build-time coverage cache", () => {
     }
   });
 
+  it("waits out a racy directory and stamps a capture taken right after a write", () => {
+    const root = temporaryRoot();
+    // The child is written a tick later than its parent. The walk meets the
+    // parent first, and both times are still inside the race margin.
+    source(root, "src/keep.go", "package keep\n");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50);
+    source(root, "src/App.vue", "<template />");
+    const started = Date.now();
+    const raw = captureGraphCoverage(root);
+    expect(Date.now() - started).toBeLessThan(5_000);
+    expect((JSON.parse(raw) as { directories: unknown[] }).directories.length).toBeGreaterThan(0);
+    expect(readGraphCoverage(cachedDb(raw), root, true)?.total).toBe(2);
+    source(root, "src/added.vue", "<template />");
+    expect(readGraphCoverage(cachedDb(raw), root, true)).toBeNull();
+  });
+
+  it("does not wait for a directory time more than a second past the race margin", () => {
+    const root = temporaryRoot();
+    source(root, "src/App.vue", "<template />");
+    const future = new Date(Date.now() + 30_000);
+    fs.utimesSync(root, future, future);
+    fs.utimesSync(join(root, "src"), future, future);
+    const started = Date.now();
+    const raw = captureGraphCoverage(root);
+    expect(Date.now() - started).toBeLessThan(1_000);
+    expect(JSON.parse(raw)).toMatchObject({ directories: [] });
+  });
+
   it("counts 600 candidates exactly in a 30k-file tree", () => {
     const root = temporaryRoot();
     for (let i = 0; i < 30_000; i++) source(root, `data/${i}.txt`, "");
