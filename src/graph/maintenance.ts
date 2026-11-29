@@ -195,7 +195,7 @@ interface CandidatePublicationInput {
   options: InternalMaintenanceOptions;
   assertStatus?: (status: GraphStatus) => void;
   overlay?: { base: string; identity: DatabaseIdentity; counts: { nodes: number; edges: number }; files: number };
-  assertInputsUnchanged?: () => void;
+  assertInputsUnchanged?: () => void | Promise<void>;
 }
 
 interface CandidatePublicationResult {
@@ -445,7 +445,7 @@ async function refreshGraphWithLease(
       && timeGraphPhase("envelope.noOpCheck", () => refreshWouldPublishNothing(paths.projectRoot, paths.database, {
         sourcesInspected: !options.__internal?.inspectStatus && sameLiveDatabaseStat(statBeforeInspect, statBefore),
       }))) {
-      native?.assertInputsUnchanged();
+      await native?.assertInputsUnchanged();
       assertNotAborted(options.signal);
       assertMaintenanceDirectoryUnchanged(paths);
       assertClearSidecars(paths.database);
@@ -925,7 +925,7 @@ async function publishCandidate(input: CandidatePublicationInput): Promise<Candi
   progress(options, "publish", "Publishing the validated graph pointer.");
   assertMaintenanceDirectoryUnchanged(paths);
   assertNotAborted(options.signal);
-  if (input.assertInputsUnchanged) timeGraphPhase("native.verifyInputs", input.assertInputsUnchanged);
+  if (input.assertInputsUnchanged) await timeGraphPhaseAsync("native.verifyInputs", async () => input.assertInputsUnchanged!());
   revalidateLiveDatabase(paths.database, input.priorIdentity);
   revalidateBase();
   assertCandidateUnchanged(input.candidatePath, candidate);
@@ -997,7 +997,7 @@ async function publishOverlay(input: CandidatePublicationInput, base: string): P
   };
   progress(options, "publish", "Publishing the validated graph pointer.");
   if (plan.files.length === 0 && !plan.whole) {
-    input.assertInputsUnchanged?.();
+    await input.assertInputsUnchanged?.();
     options.beforePublish?.();
     publishGraphPointer(paths.location, base, null, data);
     paths.database = basePath;
@@ -1007,7 +1007,7 @@ async function publishOverlay(input: CandidatePublicationInput, base: string): P
       const failed = timeGraphPhase("overlay.write", () => writeOverlay({ base: basePath, refreshed: input.candidatePath, target: overlay, root: paths.projectRoot, files: plan.files }));
       if (failed) return undefined;
       finalizeGraph(overlay);
-      input.assertInputsUnchanged?.();
+      await input.assertInputsUnchanged?.();
       options.beforePublish?.();
       paths.database = publishGraphOverlay(paths.location, overlay, base, data);
     } finally { discardGraphTemporary(overlay); }

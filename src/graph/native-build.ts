@@ -31,6 +31,7 @@ export interface NativeGraphInputs {
   configs: EngineRequestConfig[];
   buildMetadata: GraphEngineBuildMetadata;
   sourceDirectory: string;
+  sourcePack?: string;
   walkObservation?: string;
 }
 
@@ -59,7 +60,7 @@ export interface NativeGraphBuild {
   editInputs(): NativeGraphInputs;
   observation: GraphMaintenanceInputs;
   readonly filesReextracted: number | undefined;
-  assertInputsUnchanged(): void;
+  assertInputsUnchanged(): Promise<void>;
   dispose(): void;
 }
 
@@ -80,7 +81,7 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
     const observationRoot = createHash("sha256").update(realpathSync.native(root)).digest("hex");
     const old = base ? refreshBaseHashes(base) : undefined;
     const observed = previous && old ? timeGraphPhase("native.priorSources", () => readSourceObservations(previous, root, observationRoot)) : undefined;
-    const corpus = timeGraphPhase("native.capture", () => discoverGraphBuildSources(root, (path, source, hash) => {
+    const corpus = await timeGraphPhaseAsync("native.capture", () => discoverGraphBuildSources(root, (path, source, hash) => {
       if (owned(path) && old?.get(path) !== hash) {
         staged.add(path);
         spool.stage(path, source);
@@ -123,7 +124,7 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
       return {
         path: file.relPath, size: file.size, modifiedAt: file.modifiedAt,
         contentHash: file.contentHash, sourceIdentity: file.identity, utf8Size: file.utf8Size,
-        ...(staged.has(file.relPath) ? { staged: spool.capturedName(file.relPath) } : {}),
+        ...(staged.has(file.relPath) ? { staged: spool.capturedRange(file.relPath) } : {}),
         extractorVersion: engineFileExtractorVersion(detectLanguage(file.relPath)),
       };
     });
@@ -140,8 +141,8 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
         path: file.filePath, reason: file.reason === "corpus-limit" ? "too big" : file.reason,
       })),
     };
-    const assertInputsUnchanged = () => {
-      corpus.assertUnchanged();
+    const assertInputsUnchanged = async () => {
+      await corpus.assertUnchanged();
       const current = discoverGraphConfigSources(root);
       if (current.size !== configs.size || [...current].some(([path, source]) => configs.get(path) !== source)
         || graphManifestFromSources(root, current, ENGINE_GRAPH_SCHEMA_VERSION).manifestHash !== manifest.manifestHash) {
@@ -163,7 +164,8 @@ export async function prepareNativeGraphBuild(root: string, base?: string, previ
       return {
         files, configs: nativeEngineConfigs(languages, configs),
         buildMetadata: { ...metadata, coverage: nativeCoverageMetadata(coverage) },
-        sourceDirectory: spool.directory, ...(walkObservation ? { walkObservation } : {}),
+        sourceDirectory: spool.directory, ...(staged.size ? { sourcePack: GraphSourceSpool.packName } : {}),
+        ...(walkObservation ? { walkObservation } : {}),
       };
     };
     const runCandidate = async (candidate: string, options: GraphMaintenanceOptions, refresh?: { base: string; overlay?: string; changed: string[] }) => {

@@ -224,6 +224,99 @@ fn keeps_files_outside_the_root_out() {
 }
 
 #[test]
+fn reads_staged_sources_from_one_pack_and_checks_each_hash() {
+    let f = Fixture::new("pack");
+    let sources = f.dir.join("index/sources");
+    std::fs::create_dir_all(&sources).unwrap();
+    std::fs::write(
+        f.dir.join("repo/src/other.py"),
+        "def live():
+    pass
+",
+    )
+    .unwrap();
+    let first: &[u8] = b"def packed():
+    pass
+";
+    let second: &[u8] = b"def other():
+    pass
+";
+    std::fs::write(sources.join("sources.pack"), [first, second].concat()).unwrap();
+    let hash = |bytes: &[u8]| format!("{:x}", Sha256::digest(bytes));
+    let at = first.len();
+    let build = |name: &str, other_hash: String| {
+        let request = f.request(|r| {
+            r["languages"] = json!(["python"]);
+            r["sourceDirectory"] = json!(sources);
+            r["sourcePack"] = json!(name);
+            r["files"] = json!([
+                { "path": "src/app.py", "size": at, "contentHash": hash(first), "staged": [0, at] },
+                { "path": "src/other.py", "size": second.len(), "contentHash": other_hash, "staged": [at, second.len()] },
+            ]);
+        });
+        let _ = std::fs::remove_file(f.output());
+        run(
+            &request, "start
+",
+        )
+    };
+    let gaps = || {
+        let db = Connection::open(f.output()).unwrap();
+        db.prepare("SELECT path || ':' || reason FROM coverage ORDER BY path")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<rusqlite::Result<Vec<_>>>()
+            .unwrap()
+    };
+
+    // The packed bytes, not the live checkout, are parsed and indexed.
+    let out = build("sources.pack", hash(second));
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    let db = Connection::open(f.output()).unwrap();
+    let names = db
+        .prepare("SELECT name FROM nodes WHERE kind <> (SELECT id FROM node_kinds WHERE name = 'file') ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .unwrap();
+    assert_eq!(names, ["other", "packed"]);
+    drop(db);
+    assert!(gaps().is_empty());
+
+    // A range whose bytes differ from the captured hash is never parsed.
+    let out = build(
+        "sources.pack",
+        hash(
+            b"def tampered():
+    pass
+",
+        ),
+    );
+    assert_eq!(out.status.code(), Some(0), "{out:?}");
+    assert_eq!(gaps(), ["src/other.py:source changed"]);
+
+    // The pack must be a plain name inside the source directory.
+    for name in ["../sources.pack", "sources.source", "missing.pack"] {
+        let out = build(name, hash(second));
+        assert_eq!(out.status.code(), Some(0), "{out:?}");
+        let reason = if name == "missing.pack" {
+            "missing"
+        } else {
+            "invalid staged source path"
+        };
+        assert_eq!(
+            gaps(),
+            [
+                format!("src/app.py:{reason}"),
+                format!("src/other.py:{reason}")
+            ]
+        );
+    }
+}
+
+#[test]
 fn python_build_matches_facts_ids_and_spans() {
     let fixture = Fixture::python("python-parity");
     let build = fixture.build_python(&fixture.output(), 4);

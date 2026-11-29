@@ -29,6 +29,7 @@ pub(crate) struct Edit {
     pub deleted: Vec<String>,
     pub configs: Option<Vec<RequestConfig>>,
     pub source_directory: Option<PathBuf>,
+    pub source_pack: Option<String>,
     pub build_metadata: Option<BuildMetadata>,
     pub walk_observation: Option<String>,
 }
@@ -202,6 +203,8 @@ impl Session {
             changed: Vec::new(),
             facts_cache: self.request.facts_cache.clone(),
             source_directory: edit.source_directory,
+            source_pack: edit.source_pack,
+            pack: Default::default(),
             observation_root: self.request.observation_root.clone(),
             walk_observation: edit.walk_observation,
             build_metadata: edit.build_metadata,
@@ -543,6 +546,8 @@ impl Session {
             file.staged = None;
         }
         pending.request.source_directory = None;
+        pending.request.source_pack = None;
+        pending.request.pack = Default::default();
         pending.request.build_metadata = None;
         self.request = pending.request;
         if let Some(modules) = pending.modules {

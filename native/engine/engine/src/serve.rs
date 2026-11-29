@@ -36,6 +36,7 @@ enum Command {
         deleted: Vec<String>,
         configs: Option<Vec<RequestConfig>>,
         source_directory: Option<PathBuf>,
+        source_pack: Option<String>,
         build_metadata: Option<Box<BuildMetadata>>,
         walk_observation: Option<String>,
     },
@@ -158,6 +159,7 @@ pub(crate) fn run(request: Request) -> Result<(), JobError> {
                 deleted,
                 configs,
                 source_directory,
+                source_pack,
                 build_metadata,
                 walk_observation,
             } => {
@@ -174,6 +176,7 @@ pub(crate) fn run(request: Request) -> Result<(), JobError> {
                         deleted,
                         configs,
                         source_directory,
+                        source_pack,
                         build_metadata: build_metadata.map(|metadata| *metadata),
                         walk_observation,
                     })

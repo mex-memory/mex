@@ -224,6 +224,36 @@ describe("build-time coverage cache", () => {
     } finally { realpath.mockRestore(); }
   });
 
+  it("resolves each directory once at capture and still notices one replaced during the walk", () => {
+    const root = temporaryRoot();
+    for (const directory of ["a", "a/b", "c", "c/d/e"]) source(root, `${directory}/main.go`, "package main");
+    const native = vi.spyOn(fs.realpathSync, "native");
+    let raw: string;
+    let resolutions: number;
+    try {
+      raw = captureGraphCoverage(root);
+      resolutions = native.mock.calls.length;
+    } finally { native.mockRestore(); }
+    const stamped = (JSON.parse(raw) as { directories: unknown[] }).directories.length;
+    expect(stamped).toBe(6);
+    // The root once for the walk, then one containment proof per directory.
+    expect(resolutions).toBe(stamped + 1);
+
+    // Replace a directory after its entries are read: the final pass sees a new identity.
+    const opendir = fs.opendirSync;
+    let swapped = false;
+    const swap = vi.spyOn(fs, "opendirSync").mockImplementation((path, options) => {
+      const directory = opendir(path, options);
+      if (!swapped && String(path).endsWith("b")) {
+        swapped = true;
+        renameSync(join(root, "a/b"), join(root, "a/old"));
+        source(root, "a/b/main.go", "package main");
+      }
+      return directory;
+    });
+    try { expect(captureGraphCoverage(root)).toBe("null"); } finally { swap.mockRestore(); }
+  });
+
   it("skips directory stamps entirely when nothing would be reported", () => {
     const root = temporaryRoot();
     source(root, "src/api.ts", "export const api = 1;");

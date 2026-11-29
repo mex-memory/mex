@@ -17,14 +17,16 @@ import {
   lstatSync,
   openSync,
   readFileSync,
+  readSync,
   realpath,
   realpathSync,
   rmSync,
   statSync,
   writeFileSync,
+  writeSync,
   type BigIntStats,
 } from "node:fs";
-import { lstat as lstatAsync, open as openAsync } from "node:fs/promises";
+import { lstat as lstatAsync, open as openAsync, realpath as nativeRealpathAsync } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { isSameResolvedPath, toPosix } from "../paths.js";
@@ -175,11 +177,21 @@ export interface GraphSourceFileAccess {
  * operation's bounded source budget allows (see source-memo), and only the
  * rest is written to disk; either way a read returns exactly the staged
  * bytes.
+ *
+ * Bytes on disk go into one pack file in the private workspace, appended
+ * through a descriptor this process holds open. One file per source cost a
+ * create, a scan by on-access antivirus, an open per read and a delete for
+ * every source, which dominated Windows builds. Every read, here and in the
+ * engine, still proves the bytes by their SHA-256.
  */
 export class GraphSourceSpool {
+  /** Basename of the pack inside {@link directory}. */
+  static readonly packName = "sources.pack";
   readonly directory: string;
-  private readonly entries = new Map<string, string>();
+  private readonly entries = new Map<string, readonly [offset: number, length: number]>();
   private readonly held = new Map<string, string>();
+  private pack: number | null = null;
+  private packBytes = 0;
   private disposed = false;
 
   constructor(parentDirectory = tmpdir(), private readonly diskOnly = false, prefix = "mex-graph-stage-") {
@@ -193,70 +205,63 @@ export class GraphSourceSpool {
       this.held.set(relPath, source);
       return;
     }
-    const stagedPath = join(this.directory, `${String(this.entries.size).padStart(8, "0")}.source`);
-    writeFileSync(stagedPath, source, { encoding: "utf8", flag: "wx", mode: 0o600 });
-    this.entries.set(relPath, stagedPath);
+    this.pack ??= openSync(join(this.directory, GraphSourceSpool.packName), "wx+", 0o600);
+    const bytes = Buffer.from(source, "utf8");
+    let written = 0;
+    while (written < bytes.length) {
+      written += writeSync(this.pack, bytes, written, bytes.length - written, this.packBytes + written);
+    }
+    this.entries.set(relPath, [this.packBytes, bytes.length]);
+    this.packBytes += bytes.length;
   }
 
-  /** Private basename passed to an engine job reading its captured input. */
-  capturedName(path: string): string {
+  /** Where an engine job finds this path's captured bytes in the pack. */
+  capturedRange(path: string): [offset: number, length: number] {
     const entry = this.entries.get(path);
     if (!entry || this.disposed) throw new Error("The immutable graph source spool is unavailable.");
-    return basename(entry);
+    return [entry[0], entry[1]];
   }
 
   read(file: DiscoveredFile): string {
     const held = this.disposed ? undefined : this.held.get(file.relPath);
     if (held !== undefined) return held;
-    const stagedPath = this.entries.get(file.relPath);
-    if (this.disposed || !stagedPath) {
+    const entry = this.entries.get(file.relPath);
+    if (this.disposed || !entry || this.pack === null) {
       throw new GraphSourceStagingError([{
         filePath: file.relPath,
         operation: "read",
         message: "The immutable graph source spool is unavailable.",
       }]);
     }
-    let fd: number | null = null;
     try {
-      const before = lstatSync(stagedPath);
-      if (!before.isFile()
-        || before.isSymbolicLink()
-        || !Number.isSafeInteger(before.size)
-        || before.size < 0
-        || before.size > GRAPH_CORPUS_LIMITS.maxSourceFileBytes) {
-        throw new Error("The immutable staged source is not a bounded regular file.");
+      const [offset, length] = entry;
+      if (length > GRAPH_CORPUS_LIMITS.maxSourceFileBytes) {
+        throw new Error("The immutable staged source is not bounded.");
       }
-      const noFollow = "O_NOFOLLOW" in constants ? constants.O_NOFOLLOW : 0;
-      fd = openSync(stagedPath, constants.O_RDONLY | noFollow);
-      const opened = fstatSync(fd);
-      if (!opened.isFile() || !sameFileIdentity(before, opened)) {
-        throw new Error("The immutable staged source changed before it could be opened.");
+      const bytes = Buffer.allocUnsafe(length);
+      let read = 0;
+      while (read < length) {
+        const count = readSync(this.pack, bytes, read, length - read, offset + read);
+        if (count === 0) throw new Error("The immutable staged source is truncated.");
+        read += count;
       }
-      const source = readFileSync(fd, "utf8");
-      const after = fstatSync(fd);
-      const pathAfter = lstatSync(stagedPath);
-      if (!sameFileIdentity(opened, after)
-        || !pathAfter.isFile()
-        || pathAfter.isSymbolicLink()
-        || !sameFileIdentity(opened, pathAfter)) {
-        throw new Error("The immutable staged source changed while it was being read.");
-      }
-      const bytes = Buffer.byteLength(source, "utf8");
-      if (bytes > GRAPH_CORPUS_LIMITS.maxSourceFileBytes || sha256(source) !== file.contentHash) {
+      const source = bytes.toString("utf8");
+      if (sha256(source) !== file.contentHash) {
         throw new Error("The immutable staged source failed its content check.");
       }
       return source;
     } catch (error) {
-      if (error instanceof GraphSourceStagingError) throw error;
       throw new GraphSourceStagingError([sourceStagingFailure(file.relPath, "read", error)]);
-    } finally {
-      if (fd !== null) closeSync(fd);
     }
   }
 
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    try {
+      if (this.pack !== null) closeSync(this.pack);
+    } catch { /* The workspace is removed next either way. */ }
+    this.pack = null;
     try {
       rmSync(this.directory, { recursive: true, force: true });
     } catch {
@@ -2014,13 +2019,38 @@ export function nativeGraphSourcePaths(root: string): string[] {
 
 function nativeSourceReader(root: string) {
   const canonicalRoot = realpathSync.native(root);
+  const contained = (absolute: string, canonical: string, message: string) => {
+    if (!isContainedPath(root, absolute) || !isContainedPath(canonicalRoot, canonical)) throw sourceContainmentError(message);
+    return canonical;
+  };
   const sourcePath = (path: string) => {
     const absolute = resolve(root, path);
-    const canonical = realpathSync.native(absolute);
-    if (!isContainedPath(root, absolute) || !isContainedPath(canonicalRoot, canonical)) {
-      throw sourceContainmentError("Resolved source path escapes the repository root.");
+    return contained(absolute, realpathSync.native(absolute), "Resolved source path escapes the repository root.");
+  };
+  const sourcePathAsync = async (path: string) => {
+    const absolute = resolve(root, path);
+    return contained(absolute, await nativeRealpathAsync(absolute), "Resolved source path escapes the repository root.");
+  };
+  const observedFile = (canonical: string, before: BigIntStats) => {
+    if (!before.isFile()) throw sourceContainmentError("Resolved source path is not a stable regular file.");
+    if (before.size > GRAPH_CORPUS_LIMITS.maxSourceFileBytes) {
+      throw new GraphCorpusLimitError("maxSourceFileBytes", Number(before.size));
     }
-    return canonical;
+    return { canonical, before, identity: preciseSourceIdentity(before) };
+  };
+  type Observed = ReturnType<typeof observedFile>;
+  const opened = (identity: string, stats: BigIntStats) => {
+    if (preciseSourceIdentity(stats) !== identity) throw sourceContainmentError("Source changed before it opened.");
+  };
+  // After the read, the descriptor, the path and its full resolution must all
+  // still name the observed file: the cached directory resolution is older.
+  const finished = (observed: Observed, source: string, after: BigIntStats, resolved: string, pathAfter: BigIntStats) => {
+    if (preciseSourceIdentity(after) !== observed.identity || !isSameResolvedPath(resolved, observed.canonical)
+      || preciseSourceIdentity(pathAfter) !== observed.identity) {
+      throw sourceContainmentError("Source changed while being read.");
+    }
+    assertTextSource(source);
+    return source;
   };
   const stat = (path: string, directories?: Map<string, string>) => {
     let canonical: string;
@@ -2029,10 +2059,7 @@ function nativeSourceReader(root: string) {
       const dir = dirname(absolute);
       let resolved = directories.get(dir);
       if (!resolved) {
-        resolved = realpathSync.native(dir);
-        if (!isContainedPath(root, dir) || !isContainedPath(canonicalRoot, resolved)) {
-          throw sourceContainmentError("Resolved source directory escapes the repository root.");
-        }
+        resolved = contained(dir, realpathSync.native(dir), "Resolved source directory escapes the repository root.");
         directories.set(dir, resolved);
       }
       canonical = join(resolved, basename(absolute));
@@ -2042,28 +2069,43 @@ function nativeSourceReader(root: string) {
       canonical = sourcePath(path);
       before = lstatSync(canonical, { bigint: true });
     }
-    if (!before.isFile()) throw sourceContainmentError("Resolved source path is not a stable regular file.");
-    if (before.size > GRAPH_CORPUS_LIMITS.maxSourceFileBytes) {
-      throw new GraphCorpusLimitError("maxSourceFileBytes", Number(before.size));
+    return observedFile(canonical, before);
+  };
+  const statAsync = async (path: string, directories: Map<string, Promise<string>>) => {
+    const absolute = resolve(root, path);
+    const dir = dirname(absolute);
+    let resolved = directories.get(dir);
+    if (!resolved) {
+      resolved = nativeRealpathAsync(dir).then(real => contained(dir, real, "Resolved source directory escapes the repository root."));
+      directories.set(dir, resolved);
     }
-    return { canonical, before, identity: preciseSourceIdentity(before) };
+    let canonical = join(await resolved, basename(absolute));
+    let before = await lstatAsync(canonical, { bigint: true });
+    if (before.isSymbolicLink()) {
+      canonical = await sourcePathAsync(path);
+      before = await lstatAsync(canonical, { bigint: true });
+    }
+    return observedFile(canonical, before);
   };
   const read = (path: string, observed = stat(path)) => {
-    const { canonical, identity } = observed;
-    const fd = openSync(canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    const fd = openSync(observed.canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
     try {
-      if (preciseSourceIdentity(fstatSync(fd, { bigint: true })) !== identity) throw sourceContainmentError("Source changed before it opened.");
+      opened(observed.identity, fstatSync(fd, { bigint: true }));
       const source = readFileSync(fd, "utf8");
       const after = fstatSync(fd, { bigint: true });
-      if (preciseSourceIdentity(after) !== identity || !isSameResolvedPath(sourcePath(path), canonical)
-        || preciseSourceIdentity(lstatSync(canonical, { bigint: true })) !== identity) {
-        throw sourceContainmentError("Source changed while being read.");
-      }
-      assertTextSource(source);
-      return source;
+      return finished(observed, source, after, sourcePath(path), lstatSync(observed.canonical, { bigint: true }));
     } finally { closeSync(fd); }
   };
-  return { stat, read };
+  const readAsync = async (path: string, observed: Observed) => {
+    const handle = await openAsync(observed.canonical, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0));
+    try {
+      opened(observed.identity, await handle.stat({ bigint: true }));
+      const source = await handle.readFile("utf8");
+      const after = await handle.stat({ bigint: true });
+      return finished(observed, source, after, await sourcePathAsync(path), await lstatAsync(observed.canonical, { bigint: true }));
+    } finally { await handle.close(); }
+  };
+  return { stat, read, statAsync, readAsync };
 }
 
 /** Same contained exact-byte capture for a reported edit as for a refresh. */
@@ -2077,71 +2119,169 @@ export function captureNativeGraphSource(root: string, path: string): Discovered
   };
 }
 
-/** Capture one private source observation for a native maintenance run. */
-export function discoverGraphBuildSources(
+/**
+ * Whether native capture overlaps its file-system calls. On Windows each open
+ * waits on path resolution and on-access scanning, and overlapping them made
+ * novu's capture four times faster. On Linux each call returns in
+ * microseconds and a thread-pool round trip costs more than the call: the
+ * overlapped capture took 2.5 s on django where the sequential one took 0.9 s.
+ */
+const OVERLAP_SOURCE_READS = process.platform === "win32";
+/** A sequential capture yields to the event loop after this many files or milliseconds. */
+const SEQUENTIAL_SLICE = { files: 64, ms: 20 } as const;
+
+type Settled<T> = { value: T } | { error: unknown };
+
+/**
+ * Run a task over `items` and yield settled results in input order, a batch
+ * at a time, so an in-order consumer sees the same first failure as a
+ * sequential loop. Overlapped, it runs `task` with the read concurrency over
+ * windows of twice the concurrency; on novu a 512-file window read no faster
+ * and doubled peak RSS, since the held sources and stats survived into V8's
+ * old space. Sequential, it runs `taskSync` and yields to the event loop
+ * between short slices.
+ */
+async function* settledBatches<T>(
+  items: readonly string[], overlap: boolean,
+  task: (item: string) => Promise<T>, taskSync: (item: string) => T,
+): AsyncGenerator<Array<[string, Settled<T>]>> {
+  if (!overlap) {
+    let batch: Array<[string, Settled<T>]> = [];
+    let started = performance.now();
+    for (const item of items) {
+      try { batch.push([item, { value: taskSync(item) }]); }
+      catch (error) { batch.push([item, { error }]); }
+      if (batch.length >= SEQUENTIAL_SLICE.files || performance.now() - started >= SEQUENTIAL_SLICE.ms) {
+        yield batch;
+        batch = [];
+        await new Promise(resolveImmediate => setImmediate(resolveImmediate));
+        started = performance.now();
+      }
+    }
+    if (batch.length > 0) yield batch;
+    return;
+  }
+  const concurrency = processGraphSizing().readConcurrency;
+  const size = 2 * concurrency;
+  for (let start = 0; start < items.length; start += size) {
+    const window = items.slice(start, start + size);
+    const results = new Array<Settled<T>>(window.length);
+    let next = 0;
+    const worker = async (): Promise<void> => {
+      while (next < window.length) {
+        const index = next++;
+        try { results[index] = { value: await task(window[index]!) }; }
+        catch (error) { results[index] = { error }; }
+      }
+    };
+    await Promise.all(Array.from({ length: Math.min(concurrency, window.length) }, worker));
+    yield window.map((item, index) => [item, results[index]!]);
+  }
+}
+
+/**
+ * Capture one private source observation for a native maintenance run.
+ *
+ * Results apply in path order, so the files, hashes, staging order, skips and
+ * limits match a sequential walk whether or not the reads overlap. The caller
+ * is often a background process serving jobs and heartbeats, so the capture
+ * and its later check never hold that process's event loop for long.
+ */
+export async function discoverGraphBuildSources(
   root: string,
   stage: (path: string, source: string, contentHash: string) => void,
   previous?: ReadonlyMap<string, NativeSourceObservation>,
-): { files: Array<DiscoveredFile & NativeSourceObservation>; skipped: GraphSkippedSourceFile[]; assertUnchanged(): void } {
+  overlap = OVERLAP_SOURCE_READS,
+): Promise<{ files: Array<DiscoveredFile & NativeSourceObservation>; skipped: GraphSkippedSourceFile[]; assertUnchanged(): Promise<void> }> {
   const paths = () => nativeGraphSourcePaths(root);
-  const { stat, read } = nativeSourceReader(root);
+  const { stat, read, statAsync, readAsync } = nativeSourceReader(root);
   let listed: string[];
   try { listed = paths(); }
   catch (error) { throw new GraphSourceStagingError([sourceStagingFailure(".", "discover", error)]); }
   const files: Array<DiscoveredFile & NativeSourceObservation> = [];
   const skipped: GraphSkippedSourceFile[] = [];
   const proofs = new Map<string, { canonical: string; identity: string; hash: string; precise: boolean }>();
-  const directories = new Map<string, string>();
+  const directories = new Map<string, Promise<string>>();
+  const directoriesSync = new Map<string, string>();
   let sourceBytes = 0;
   const skip = (path: string, error: unknown) => unavailableFileReason(error) ? unavailableSourceFile(path, error)
     : isPerFileCorpusLimitError(error) ? skippedSourceFile(path, error) : undefined;
-  for (const path of listed) {
-    try {
-      const observed = stat(path, directories);
-      const { canonical, before, identity } = observed;
-      const old = previous?.get(path);
-      let observation: NativeSourceObservation;
-      const precise = before.ino !== 0n && before.ctimeNs % 1_000_000n !== 0n;
-      // Coarse timestamps cannot distinguish writes in the same tick. Keep
-      // exact-byte reads for those files and for all changed or unknown stamps.
-      if (old?.identity === identity && precise) {
-        observation = old;
-      } else {
-        const source = read(path, observed);
-        observation = { contentHash: sha256(source), identity, utf8Size: Buffer.byteLength(source, "utf8") };
-        stage(path, source, observation.contentHash);
+  const reuse = (path: string, { before, identity }: { before: BigIntStats; identity: string }) => {
+    const old = previous?.get(path);
+    const precise = before.ino !== 0n && before.ctimeNs % 1_000_000n !== 0n;
+    // Coarse timestamps cannot distinguish writes in the same tick. Keep
+    // exact-byte reads for those files and for all changed or unknown stamps.
+    return { precise, reused: old?.identity === identity && precise ? old : undefined };
+  };
+  const capture = async (path: string) => {
+    const observed = await statAsync(path, directories);
+    const decided = reuse(path, observed);
+    return { observed, ...decided, source: decided.reused ? undefined : await readAsync(path, observed) };
+  };
+  const captureSync = (path: string) => {
+    const observed = stat(path, directoriesSync);
+    const decided = reuse(path, observed);
+    return { observed, ...decided, source: decided.reused ? undefined : read(path, observed) };
+  };
+  for await (const batch of settledBatches(listed, overlap, capture, captureSync)) {
+    for (const [path, result] of batch) {
+      try {
+        if ("error" in result) throw result.error;
+        const { observed: { canonical, before, identity }, precise, reused, source } = result.value;
+        let observation: NativeSourceObservation;
+        if (reused) observation = reused;
+        else {
+          observation = { contentHash: sha256(source!), identity, utf8Size: Buffer.byteLength(source!, "utf8") };
+          stage(path, source!, observation.contentHash);
+        }
+        sourceBytes = addGraphCorpusBytes(sourceBytes, observation.utf8Size, "source");
+        files.push({ relPath: path, ...observation, size: Number(before.size), modifiedAt: Number(before.mtimeNs) / 1e6 });
+        proofs.set(path, { canonical, identity, hash: observation.contentHash, precise });
+      } catch (error) {
+        const omitted = skip(path, error);
+        if (!omitted) throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)]);
+        skipped.push(omitted);
       }
-      sourceBytes = addGraphCorpusBytes(sourceBytes, observation.utf8Size, "source");
-      files.push({ relPath: path, ...observation, size: Number(before.size), modifiedAt: Number(before.mtimeNs) / 1e6 });
-      proofs.set(path, { canonical, identity, hash: observation.contentHash, precise });
-    } catch (error) {
-      const omitted = skip(path, error);
-      if (!omitted) throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)]);
-      skipped.push(omitted);
     }
   }
   const skippedByPath = new Map(skipped.map(file => [file.filePath, file.reason]));
   return {
     files, skipped,
-    assertUnchanged() {
+    async assertUnchanged() {
       const current = paths();
       if (current.length !== listed.length || current.some((path, index) => path !== listed[index])) {
         throw new GraphSourceStagingError([{ filePath: ".", operation: "discover", message: "The source corpus changed during graph construction." }]);
       }
-      const verifiedDirectories = new Map<string, string>();
-      for (const path of current) {
-        try {
-          const proof = proofs.get(path);
-          if (!proof) {
-            try { read(path); }
-            catch (error) { if (skip(path, error)?.reason === skippedByPath.get(path)) continue; }
-          } else {
-            const observed = stat(path, verifiedDirectories);
-            if (isSameResolvedPath(observed.canonical, proof.canonical) && observed.identity === proof.identity
-              && (proof.precise || sha256(read(path, observed)) === proof.hash)) continue;
-          }
-          throw new Error("Source identity changed during graph construction.");
-        } catch (error) { throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)]); }
+      const verified = new Map<string, Promise<string>>();
+      const verifiedSync = new Map<string, string>();
+      const unchanged = async (path: string): Promise<boolean> => {
+        const proof = proofs.get(path);
+        if (!proof) {
+          try { await readAsync(path, await statAsync(path, verified)); }
+          catch (error) { if (skip(path, error)?.reason === skippedByPath.get(path)) return true; }
+          return false;
+        }
+        const observed = await statAsync(path, verified);
+        return isSameResolvedPath(observed.canonical, proof.canonical) && observed.identity === proof.identity
+          && (proof.precise || sha256(await readAsync(path, observed)) === proof.hash);
+      };
+      const unchangedSync = (path: string): boolean => {
+        const proof = proofs.get(path);
+        if (!proof) {
+          try { read(path, stat(path, verifiedSync)); }
+          catch (error) { if (skip(path, error)?.reason === skippedByPath.get(path)) return true; }
+          return false;
+        }
+        const observed = stat(path, verifiedSync);
+        return isSameResolvedPath(observed.canonical, proof.canonical) && observed.identity === proof.identity
+          && (proof.precise || sha256(read(path, observed)) === proof.hash);
+      };
+      for await (const batch of settledBatches(current, overlap, unchanged, unchangedSync)) {
+        for (const [path, result] of batch) {
+          if ("value" in result && result.value) continue;
+          const error = "error" in result ? result.error : new Error("Source identity changed during graph construction.");
+          throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)]);
+        }
       }
     },
   };

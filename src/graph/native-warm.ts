@@ -33,7 +33,7 @@ interface EditPlan {
   files: Map<string, NativeGraphFile>;
   inputs: Omit<ServeEdit, "output">;
   proof?: TreeProof;
-  assertUnchanged?(): void;
+  assertUnchanged?(): Promise<void>;
   dispose?(): void;
 }
 
@@ -254,7 +254,7 @@ export class NativeWarmCheckout implements WarmGraphCheckout {
               location: this.location, base: this.base, previous: this.live, output, result,
               expected: candidate.files, requiredShadows, metadata: candidate.inputs.buildMetadata, assertCurrent,
               verifyInputs: async () => {
-                if (candidate.assertUnchanged) candidate.assertUnchanged();
+                if (candidate.assertUnchanged) await candidate.assertUnchanged();
                 else {
                   const verified = await this.server.verify(result.id, candidate.proof!.stamps);
                   phases.engine += verified.wallMs;

@@ -18,6 +18,7 @@ export interface ServeEdit {
   deleted: string[];
   configs?: EngineRequestConfig[];
   sourceDirectory?: string;
+  sourcePack?: string;
   buildMetadata: GraphEngineBuildMetadata;
   walkObservation?: string;
 }
