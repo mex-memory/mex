@@ -19,6 +19,7 @@ import { join } from "node:path";
 import { registerJobKind } from "../record/jobs.js";
 import { backgroundUninstalled } from "../record/background-stop.js";
 import type { RecordWriter } from "../record/index.js";
+import type { GraphCandidateProcessOptions } from "./candidate-process.js";
 
 export interface GraphJobParams { checkout: string }
 
@@ -58,6 +59,13 @@ export function writeGraphState(indexDirectory: string, state: GraphState): void
 /** A check is due once a week. */
 export const GRAPH_VERIFY_INTERVAL_MS = 7 * 24 * 60 * 60 * 1000;
 
+/**
+ * Test-only worker seams for one code map batch. Production leaves `current` unset.
+ * A short `startupTimeoutMs` forces the first start to miss; the retry keeps the
+ * normal longer deadline unless `startupRetryTimeoutMs` is set.
+ */
+export const graphBuildTestHooks: { current?: NonNullable<GraphCandidateProcessOptions["__internal"]> } = {};
+
 /** What the build is doing, in the words the jobs list and the setup screen show. */
 export function graphBuildProgress(update: { phase: string; completed?: number; total?: number }): string {
   if (update.phase === "parse" && update.total !== undefined && update.completed !== undefined) {
@@ -88,13 +96,16 @@ registerJobKind<GraphJobParams, { runs: number }>({
   // A build publishes a new file and moves a pointer; running it twice is harmless.
   sideEffects: "idempotent",
   async runBatch({ params, checkpoint, progress, writer, signal }) {
-    const { ensureGraphCurrent } = await import("./maintenance.js");
+    const [{ ensureGraphCurrent }, { GraphCandidateProcessError, graphWorkerJobReason }] = await Promise.all([
+      import("./maintenance.js"),
+      import("./candidate-process.js"),
+    ]);
     let last = 0;
-    const result = await ensureGraphCurrent(params.checkout, {
-      candidateExecution: "process",
+    const maintenance = {
+      candidateExecution: "process" as const,
       signal,
       beforePublish: signal && (() => checkShutdown(writer, signal)),
-      onProgress: progress ? (update) => {
+      onProgress: progress ? (update: { phase: string; completed?: number; total?: number }) => {
         // The jobs table keeps one line; parse counts at most once a second.
         const now = Date.now();
         if (update.phase !== "parse" || update.completed === update.total || now - last >= 1000) {
@@ -102,7 +113,18 @@ registerJobKind<GraphJobParams, { runs: number }>({
           progress(graphBuildProgress(update));
         }
       } : undefined,
-    });
+      ...(graphBuildTestHooks.current ? { __internal: { candidateProcess: graphBuildTestHooks.current } } : {}),
+    };
+    let result: Awaited<ReturnType<typeof ensureGraphCurrent>>;
+    try {
+      result = await ensureGraphCurrent(params.checkout, maintenance);
+    } catch (error) {
+      // The job row keeps one plain line. Startup and spawn use a stable sentence
+      // so the same miss counts, and the setup screen can name it.
+      const line = error instanceof GraphCandidateProcessError ? graphWorkerJobReason(error) : undefined;
+      if (line) throw new Error(line);
+      throw error;
+    }
     const { upgradeEntryChecks } = await import("../knowledge/check-upgrade.js");
     checkShutdown(writer, signal);
     const upgrade = upgradeEntryChecks({ projectPath: params.checkout });

@@ -86,6 +86,13 @@ export function stepFromRow(reader: Reader, row: JobRow): SetupStep {
   };
 }
 
+/** Why setup is not finished, for an assertion. A code map that missed names its reason. */
+export function setupFailureDetail(steps: readonly Pick<SetupStep, "kind" | "state" | "error" | "summary">[]): string {
+  const unfinished = steps.filter(step => step.state !== "done" && step.state !== "done with gaps");
+  if (unfinished.length === 0) return "setup steps are done";
+  return unfinished.map(step => `${step.kind} ${step.state}: ${step.error ?? step.summary ?? "no reason recorded"}`).join("; ");
+}
+
 /**
  * The latest job of each setup step for a project, in screen order. An unfinished job wins
  * over a newer finished one, so a step the person can still pause or stop is the one shown.

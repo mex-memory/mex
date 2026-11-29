@@ -119,6 +119,9 @@ describe("the first screen", () => {
     expect(resultFindings([row("file-index", "failed", 0, "disk full")], undefined)).toEqual([
       { state: "attention", text: "The file index didn't finish: disk full (`mex jobs`)" },
     ]);
+    expect(resultFindings([row("graph-build", "failed", 0, "The graph worker did not become ready before its startup deadline.")], undefined)).toEqual([
+      { state: "attention", text: "The code map didn't finish: The graph worker did not become ready before its startup deadline. (`mex jobs`)" },
+    ]);
     expect(resultFindings([row("code-facts", "done")], { ...facts, skipped: "no commits", change_together: [], layer_rules: [] })).toEqual([
       { state: "ok", text: "Git history: no commits yet" },
     ]);

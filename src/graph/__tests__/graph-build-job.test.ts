@@ -9,9 +9,10 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRecord, type RecordWriter } from "../../record/index.js";
-import { runOneBatch, type JobRow } from "../../record/jobs.js";
+import { projectIdentity } from "../../record/project.js";
+import { MAX_SAME_FAILURES, runOneBatch, type JobRow } from "../../record/jobs.js";
 import "../../record/job-kinds.js";
-import { graphBuildProgress } from "../jobs.js";
+import { graphBuildProgress, graphBuildTestHooks } from "../jobs.js";
 import { queueGraphBuild } from "../queue.js";
 import { readGraphPointer, graphLocation } from "../storage.js";
 
@@ -60,4 +61,57 @@ describe("the code map job", () => {
     expect(graphBuildProgress({ phase: "parse", completed: 1200, total: 4500 })).toBe("1,200 of 4,500 files");
     expect(graphBuildProgress({ phase: "resolve" })).toBe("connecting calls and imports");
   });
+
+  it("finishes when the worker misses its first startup deadline and the next start works", async () => {
+    const previous = process.env.MEX_GRAPH_STORAGE;
+    process.env.MEX_GRAPH_STORAGE = "v4";
+    const folder = join(root, "retry-repo");
+    mkdirSync(join(folder, "src"), { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: folder });
+    writeFileSync(join(folder, "src", "a.ts"), "export const n = 1;\n");
+    const project = writer.register(projectIdentity(folder)).id;
+    let spawns = 0;
+    graphBuildTestHooks.current = { startupTimeoutMs: 1, onSpawn: () => { spawns++; } };
+    try {
+      const id = queueGraphBuild(writer, project, folder);
+      await runOneBatch(writer, "test", { only: new Set([id]) });
+      const row = job(id);
+      expect(row.state, row.reason ?? summary(id) ?? "no reason recorded").toBe("done");
+      expect(spawns).toBe(2);
+    } finally {
+      graphBuildTestHooks.current = undefined;
+      if (previous === undefined) delete process.env.MEX_GRAPH_STORAGE;
+      else process.env.MEX_GRAPH_STORAGE = previous;
+    }
+  }, 180_000);
+
+  it("fails after two startup timeouts and names the reason", async () => {
+    const previous = process.env.MEX_GRAPH_STORAGE;
+    process.env.MEX_GRAPH_STORAGE = "v4";
+    const folder = join(root, "timeout-repo");
+    mkdirSync(join(folder, "src"), { recursive: true });
+    execFileSync("git", ["init", "-q"], { cwd: folder });
+    writeFileSync(join(folder, "src", "a.ts"), "export const n = 1;\n");
+    const project = writer.register(projectIdentity(folder)).id;
+    const hang = join(folder, "hang-worker.cjs");
+    writeFileSync(hang, "setInterval(() => {}, 1000);\n");
+    let spawns = 0;
+    graphBuildTestHooks.current = {
+      entrypoint: hang, startupTimeoutMs: 40, startupRetryTimeoutMs: 40, onSpawn: () => { spawns++; },
+    };
+    try {
+      const id = queueGraphBuild(writer, project, folder);
+      for (let batch = 0; batch < MAX_SAME_FAILURES; batch++) await runOneBatch(writer, "test", { only: new Set([id]) });
+      const row = job(id);
+      const reason = row.reason ?? "no reason recorded";
+      expect(row.state, reason).toBe("failed");
+      expect(reason).toBe("The graph worker did not become ready before its startup deadline.");
+      // Each batch misses twice (the start, then the one retry) before the job counts a failure.
+      expect(spawns).toBe(MAX_SAME_FAILURES * 2);
+    } finally {
+      graphBuildTestHooks.current = undefined;
+      if (previous === undefined) delete process.env.MEX_GRAPH_STORAGE;
+      else process.env.MEX_GRAPH_STORAGE = previous;
+    }
+  }, 90_000);
 });

@@ -104,6 +104,15 @@ export interface GraphCandidateProcessOptions {
     onSpawn?: (pid: number, workspace: string) => void;
     buildTimeoutMs?: number;
     startupTimeoutMs?: number;
+    /**
+     * Deadline for the one retry after a startup timeout or a spawn miss.
+     * When unset, the retry is at least double the normal startup budget, so a
+     * test can force the first miss with a tiny deadline without shrinking the
+     * recovery window a real worker needs.
+     */
+    startupRetryTimeoutMs?: number;
+    /** Test-only executable. A function receives the 0-based attempt. */
+    execPath?: string | ((attempt: number) => string);
   };
 }
 
@@ -131,13 +140,57 @@ function candidateEntrypoint(): string {
   return entrypoint;
 }
 
+const RETRYABLE_WORKER_START = new Set<GraphCandidateProcessDiagnostic["reason"]>(["startup-timeout", "spawn"]);
+
+function startupMilliseconds(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
+}
+
+function retryableWorkerStart(error: unknown): error is GraphCandidateProcessError {
+  return error instanceof GraphCandidateProcessError
+    && error.category === "failed"
+    && error.diagnostic !== undefined
+    && RETRYABLE_WORKER_START.has(error.diagnostic.reason);
+}
+
+function workerExecutable(options: GraphCandidateProcessOptions, attempt: number): string {
+  const override = options.__internal?.execPath;
+  if (typeof override === "function") return override(attempt);
+  return override ?? process.execPath;
+}
+
+/**
+ * One plain line for the code map job. Startup and spawn omit the elapsed time
+ * so a repeat is the same failure; the deadline itself is the reason.
+ */
+export function graphWorkerJobReason(error: GraphCandidateProcessError): string | undefined {
+  const reason = error.diagnostic?.reason;
+  if (reason !== "startup-timeout" && reason !== "spawn") return undefined;
+  return diagnosticMessage({ reason }).split("\n")[0];
+}
+
 /** Construct only the parent's candidate. Lease and publication stay in maintenance. */
 export async function runGraphCandidateProcess(options: GraphCandidateProcessOptions): Promise<BuildResult> {
   if (options.signal?.aborted) throw new GraphCandidateProcessError("cancelled");
+  const first = startupMilliseconds(options.__internal?.startupTimeoutMs, STARTUP_TIMEOUT_MS);
+  try {
+    return await runGraphCandidateAttempt(options, first, 0);
+  } catch (error) {
+    // A cold worker can miss its first start while the machine is busy opening
+    // the files a new Node process loads. One longer start covers that. A build
+    // that has already started (build-timeout) is not a startup miss.
+    if (!retryableWorkerStart(error) || options.signal?.aborted) throw error;
+    const second = startupMilliseconds(options.__internal?.startupRetryTimeoutMs, Math.max(first * 2, STARTUP_TIMEOUT_MS * 2));
+    return await runGraphCandidateAttempt(options, second, 1);
+  }
+}
+
+async function runGraphCandidateAttempt(options: GraphCandidateProcessOptions, startupTimeoutMs: number, attempt: number): Promise<BuildResult> {
   const workspace = createGraphWorkspace(/^graph-tmp-\d+-[a-z0-9-]+\.db$/u.test(basename(options.candidatePath))
     ? options.candidatePath + ".worker-"
     : join(tmpdir(), "mex-graph-candidate-"));
   const workspaceIdentity = identity(workspace);
+  let failure: unknown;
   try {
     const request: GraphCandidateRequest = {
       version: 1,
@@ -149,17 +202,33 @@ export async function runGraphCandidateProcess(options: GraphCandidateProcessOpt
       workspaceIdentity,
       mexIdentity: identity(dirname(options.candidatePath)),
     };
-    return await superviseCandidate(options, request);
+    return await superviseCandidate(options, request, startupTimeoutMs, attempt);
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     // Never remove a replaced/symlinked directory. Wait for `close` (not just an
     // IPC result or `exit`) before deleting anything: SQLite/WASM may hold files
     // until the OS has closed the child's handles, particularly on Windows.
-    if (!sameDirectory(workspace, workspaceIdentity)) throw new GraphCandidateProcessError("unsafe");
-    rmSync(workspace, { recursive: true, force: false });
+    // A temp folder that is still locked must not replace a startup or spawn
+    // failure, or the one retry never runs.
+    let cleanup: unknown;
+    try {
+      if (!sameDirectory(workspace, workspaceIdentity)) throw new GraphCandidateProcessError("unsafe");
+      rmSync(workspace, { recursive: true, force: false });
+    } catch (error) {
+      cleanup = error;
+    }
+    if (cleanup && (!failure || cleanup instanceof GraphCandidateProcessError)) throw cleanup;
   }
 }
 
-function superviseCandidate(options: GraphCandidateProcessOptions, request: GraphCandidateRequest): Promise<BuildResult> {
+function superviseCandidate(
+  options: GraphCandidateProcessOptions,
+  request: GraphCandidateRequest,
+  startupTimeoutMs: number,
+  attempt: number,
+): Promise<BuildResult> {
   return new Promise((resolve, reject) => {
     const startedAt = performance.now();
     const stderr = boundedWorkerDiagnostic();
@@ -168,7 +237,7 @@ function superviseCandidate(options: GraphCandidateProcessOptions, request: Grap
       nodeOptions: process.env.NODE_OPTIONS, execArgv: process.execArgv });
     let child: ChildProcess;
     try {
-      child = spawn(process.execPath, [...heap.args, options.__internal?.entrypoint ?? candidateEntrypoint()], {
+      child = spawn(workerExecutable(options, attempt), [...heap.args, options.__internal?.entrypoint ?? candidateEntrypoint()], {
         // The worker reads only absolute paths. Its own workspace is a short
         // folder MEX owns; a checkout can pass Windows' 260-character limit on
         // a child's working folder, and that spawn fails with an unhandled
@@ -211,7 +280,7 @@ function superviseCandidate(options: GraphCandidateProcessOptions, request: Grap
     };
     const cancelled = () => stop(fail("cancelled", "cancelled"));
     const parentExit = () => child.kill("SIGKILL");
-    const startupTimer = setTimeout(() => stop(fail("startup-timeout")), options.__internal?.startupTimeoutMs ?? STARTUP_TIMEOUT_MS);
+    const startupTimer = setTimeout(() => stop(fail("startup-timeout")), startupTimeoutMs);
     const buildTimer = setTimeout(
       () => stop(fail("build-timeout")),
       options.__internal?.buildTimeoutMs ?? BUILD_TIMEOUT_MS,

@@ -66,7 +66,12 @@ describe("setup v2 on the rich screen", () => {
       .toEqual({ label: "Code map", text: "640 files, 4,210 definitions · 12 notes now checked by code fingerprint" });
     expect(labelled("The code map was already current")).toEqual({ label: "Code map", text: "already current" });
     expect(labelled("Code map: building in the background (`mex jobs`)")).toEqual({ label: "Code map", text: "building in the background · mex jobs" });
-    expect(labelled("The code map didn't finish: out of memory (`mex jobs`)").label).toBe("Code map");
+    expect(labelled("The code map didn't finish: out of memory (`mex jobs`)")).toEqual({
+      label: "Code map", text: "didn't finish: out of memory (`mex jobs`)",
+    });
+    expect(labelled("The code map didn't finish: The graph worker did not become ready before its startup deadline. (`mex jobs`)")).toEqual({
+      label: "Code map", text: "didn't finish: The graph worker did not become ready before its startup deadline. (`mex jobs`)",
+    });
     expect(labelled("Deep analysis queued. See `mex jobs` for progress.")).toEqual({ label: "Deep analysis", text: "queued. See `mex jobs` for progress." });
     expect(labelled("Deep analysis: nothing to analyse in this repo yet").label).toBe("Deep analysis");
   });
