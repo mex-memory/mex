@@ -2,7 +2,7 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
 import { Rich, visible } from "./rich.js";
-import { multiSelect, select, TerminalBlock, terminalRows } from "./select.js";
+import { multiSelect, select, selectSkipped, TerminalBlock, terminalRows } from "./select.js";
 
 function terminal() {
   const input = Object.assign(new PassThrough(), {
@@ -98,6 +98,20 @@ describe("terminal selectors", () => {
     expect(visible("日本語 e\u0301")).toBe(8);
     expect(terminalRows(["日本語 e\u0301"], 7)).toBe(2);
     expect(terminalRows(["日本語"], 3)).toBe(3);
+  });
+
+  it("shows a skip key and does not treat it as a choice", async () => {
+    const writes: string[] = [];
+    const write = (text: string) => { writes.push(text); };
+    expect(await select(choices, { rich: new Rich({}), columns: () => 80, rows: () => 24, write, skip: "skip", read: async () => "s" })).toBe(selectSkipped);
+    expect(stripVTControlCharacters(writes.join(""))).toContain("[s] skip");
+    writes.length = 0;
+    expect(await select(choices, { rich: null, write, skip: "skip", read: async () => "S" })).toBe(selectSkipped);
+    expect(writes.join("")).toContain("[s] skip");
+    expect(writes.join("")).not.toContain("\x1b");
+    const plain = ["s", "enter"];
+    expect(await select(choices, { rich: null, write, read: async () => plain.shift()! })).toBe("first");
+    expect(plain).toEqual([]);
   });
 
   it("restores the cursor if reading a key fails", async () => {

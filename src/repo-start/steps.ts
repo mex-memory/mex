@@ -89,7 +89,8 @@ export function stepFromRow(reader: Reader, row: JobRow): SetupStep {
 /**
  * The latest job of each setup step for a project, in screen order. An unfinished job wins
  * over a newer finished one, so a step the person can still pause or stop is the one shown.
- * A step with no row was never queued here (skipped, or not reached yet).
+ * A step with no row was never queued here (not reached yet, or deep analysis was skipped).
+ * A skip is the setting `learning.deep.skipped`, not a job row, so this list does not grow a state for it.
  */
 export function readSetupSteps(reader: Reader, projectId: string): SetupStep[] {
   const steps: SetupStep[] = [];

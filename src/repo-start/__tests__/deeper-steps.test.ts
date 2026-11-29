@@ -7,18 +7,17 @@ import { Rich } from "../rich.js";
 import { TerminalBlock } from "../select.js";
 
 describe("deep analysis screens", () => {
-  it("opens and hides the rich quote in place, and Escape declines", async () => {
+  it("opens and hides the rich quote in place, and Escape closes without a decision", async () => {
     const lines: string[] = [];
     const block = new TerminalBlock(text => lines.push(text), () => 80);
     const keys = ["d", "h", "quit"];
     const approved = await confirmAnalysis({
       rich: new Rich(), block, write: line => lines.push(line), read: async () => keys.shift()!,
-      introduction: "MEX can read the repo's history.", details: [["Usage", "around 2,000 tokens (estimated)"]],
+      introduction: "MEX can read the repo's history.", details: [["Time", "about 4 min (estimated) · in the background"]],
     });
-    expect(approved).toBe(false);
-    expect(stripVTControlCharacters(lines.join("\n"))).toMatch(/\[Enter\] proceed.*\[d\] details[\s\S]+Usage\s+around 2,000 tokens \(estimated\)[\s\S]+\[h\] hide details/u);
+    expect(approved).toBe("closed");
+    expect(stripVTControlCharacters(lines.join("\n"))).toMatch(/\[Enter\] start {3}\[s\] skip {3}\[d\] details[\s\S]+Time\s+about 4 min \(estimated\)[\s\S]+\[Enter\] start {3}\[s\] skip {3}\[h\] hide details/u);
     expect(lines.join("")).toContain("\x1b[0J");
-    expect(lines.join("")).not.toContain("[s]");
   });
 
   it("gives the same detail and consent to a plain terminal", async () => {
@@ -27,9 +26,25 @@ describe("deep analysis screens", () => {
     expect(await confirmAnalysis({
       write: line => lines.push(line), read: async () => keys.shift()!,
       details: [["Stop it", "`mex cancel` at any time"]],
-    })).toBe(true);
+    })).toBe("start");
+    expect(lines).toContain("[Enter] start   [s] skip   [d] details");
     expect(lines).toContain("Stop it: `mex cancel` at any time");
+    expect(lines).toContain("[Enter] start   [s] skip   [h] hide details");
     expect(lines.join("")).not.toContain("\x1b");
+  });
+
+  it("skips on s or S, and no other key starts the job", async () => {
+    const offer = (read: () => Promise<string>) => confirmAnalysis({
+      write: () => undefined, read, details: [["Time", "about 4 min (estimated) · in the background"]],
+    });
+    expect(await offer(async () => "s")).toBe("skip");
+    expect(await offer(async () => "S")).toBe("skip");
+    const keys = ["x", "space", "enter"];
+    expect(await offer(async () => keys.shift()!)).toBe("start");
+    expect(keys).toEqual([]);
+    const ignored = ["x", " ", "quit"];
+    expect(await offer(async () => ignored.shift()!)).toBe("closed");
+    expect(ignored).toEqual([]);
   });
 
   it("draws live stages, the active call and three recent results", () => {
@@ -66,6 +81,17 @@ describe("deep analysis screens", () => {
     ];
     const lines: string[] = [];
     expect(await pickAnalysisAgent(agents, { write: line => lines.push(line), read: async () => "enter" })).toBe(agents[1]);
-    expect(lines.join("\n")).toMatch(/1\. Codex.*you use it most[\s\S]+2\. Claude Code[\s\S]+Gemini CLI.*unavailable in this build[\s\S]+supports 1 more agent: Kiro/u);
+    expect(lines.join("\n")).toMatch(/1\. Codex.*you use it most[\s\S]+2\. Claude Code[\s\S]+Gemini CLI.*unavailable in this build[\s\S]+supports 1 more agent: Kiro[\s\S]+\[s\] skip/u);
+  });
+
+  it("skips the agent list from the visible skip key", async () => {
+    const runner = { ok: true, best: null, cheap: null, usage: "reported", models: "Writer and checker" } as const;
+    const agents: AgentStatus[] = [
+      { id: "codex", name: "Codex", installed: true, cli: "codex", hooks: "supported", runner, sessions7d: 1 },
+    ];
+    const lines: string[] = [];
+    expect(await pickAnalysisAgent(agents, { write: line => lines.push(line), read: async () => "S" })).toBe("skip");
+    expect(lines.join("\n")).toContain("[s] skip");
+    expect(lines.join("\n")).not.toContain("Which agent should run it? Codex");
   });
 });

@@ -16,7 +16,7 @@ for (const [key, value] of Object.entries({ MEX_BACKGROUND: "0", MEX_INSTALL_AUT
   ...(existsSync(hook) ? { MEX_HOOK_BINARY: hook } : {}) })) vi.stubEnv(key, value);
 
 const { runRepoStart } = await import("../src/repo-start/command.js");
-const { openRecordReadOnly } = await import("../src/record/index.js");
+const { openRecord, openRecordReadOnly } = await import("../src/record/index.js");
 const { readSetupSteps } = await import("../src/repo-start/steps.js");
 const { readAnswers } = await import("../src/repo-start/questions/answers.js");
 const { recordLocation } = await import("../src/record/location.js");
@@ -155,6 +155,41 @@ describe("the end of setup", () => {
       watch.mockRestore();
       showReview.mockRestore();
     }
+  }, 60_000);
+});
+
+describe("a saved deep analysis skip", () => {
+  it.each([false, true])("replaces the next offer and reads no keys (rich %s)", async rich => {
+    const root = repo("skipped", { "README.md": "# s\n" }, r => git(r, "remote", "add", "origin", "https://github.com/acme/widgets.git"));
+    const mexHome = join(base, "homes", `skip-${home++}`);
+    vi.stubEnv("MEX_HOME", mexHome);
+    const fetch = vi.fn(async () => { throw new Error("no network in this test"); });
+    vi.stubGlobal("fetch", fetch);
+    const read = vi.fn(async () => "quit");
+    try {
+      const firstLines: string[] = [];
+      const first = await runRepoStart({ cwd: root, write: line => firstLines.push(line), caller: "script", install: false, wait: false });
+      expect(firstLines.join("\n")).toContain("run `mex learn` in a terminal");
+      const writer = openRecord();
+      try {
+        writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(first.projectId, "learning.deep.skipped", "2026-01-01T00:00:00.000Z");
+      } finally { writer.close(); }
+      const lines: string[] = [];
+      const result = await runRepoStart({
+        cwd: root, write: line => lines.push(line), caller: "person", install: false, wait: false, read, forceRich: rich, answer: enter,
+      });
+      const text = lines.join("\n").replace(/\x1b\[[0-9;]*m/gu, "").replace(/\n/gu, " ");
+      expect(read).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(text).toContain(rich
+        ? "Deep analysis: skipped · mex learn starts it any time"
+        : "Deep analysis: skipped · `mex learn` starts it any time");
+      if (rich) expect(text).toContain("Deep analysis skipped. mex learn starts it any time.");
+      const reader = openRecordReadOnly();
+      const steps = reader && result.projectId ? readSetupSteps(reader, result.projectId) : [];
+      reader?.close();
+      expect(steps.some(step => step.kind === "learn-deeper")).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
   }, 60_000);
 });
 

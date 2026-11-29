@@ -171,10 +171,12 @@ Without a terminal (an agent, a script, CI) nothing is asked; the next `mex` in 
 
 - `mex learn --dry-run` shows the estimate, ceiling, source counts and gaps. It reads review history and git, spends no
   tokens, and saves and queues nothing.
-- The token estimate and ceiling are shown before anything starts. Enter starts it and one key skips it.
+- Enter starts it and `s` skips it. A skip is saved for that repo, so a later `mex` does not offer again; `mex learn` does.
+  The offer does not show a token estimate, the ceiling, or a share of recent use. The estimate and ceiling stay in the
+  plan: learning pauses before a call that would pass the ceiling, and `mex learn --dry-run` shows them.
   It runs through the person's own Claude Code or Codex with no tools, in an empty private folder, and never from
   an agent, a script or CI. The Codex estimate is calibrated on measured runs. The ceiling keeps the original call
-  allowances. Learning pauses if it cannot reserve enough tokens for a call within the approved ceiling.
+  allowances.
 - Weekly learning runs within the automatic 3% allowance, only when no agent session is active.
 - Everything the run reads (comments, code regions, pull request text) is deleted when the run ends, however it
   ends; the rules, their proofs and the kept quote remain. Learned rules stay personal ("learned, not shared")

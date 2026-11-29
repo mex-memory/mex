@@ -17,6 +17,7 @@ import { classifyPlace, displayPath, type Place } from "./place.js";
 import { renderDone, renderFindings, renderHeader, renderNotes, screenMode, type Finding } from "./screen.js";
 import { renderNext } from "./screen.js";
 import { Rich, RichStep, RICH_MIN_COLUMNS } from "./rich.js";
+import type { AnalysisAnswer } from "./analysis-screen.js";
 import type { DeeperContext } from "./deeper-steps.js";
 import { readActivity, readOutcome } from "../learn-deeper/activity.js";
 import { readBoundedTextFile } from "../knowledge/files.js";
@@ -51,7 +52,9 @@ export interface RepoStartOptions {
   folder?: boolean;
   /** Whether questions may be asked; defaults to true only for a person at a terminal. */
   interactive?: boolean;
-  ask?: (lines: readonly string[], details?: readonly string[]) => Promise<boolean>;
+  ask?: (lines: readonly string[], details?: readonly string[]) => Promise<AnalysisAnswer>;
+  /** Tests: one key at a time for the deep analysis offer, instead of the terminal. */
+  read?: () => Promise<string>;
   /** `--no-wait`: leave the file index and git history to the background process. Waiting is the default. */
   wait?: boolean;
   /** How long to wait before handing the work on; defaults to WAIT_CAP_MS for the caller. */
@@ -224,7 +227,12 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
   const caller = options.caller ?? detectCaller({ env });
   // Only a person at a terminal is ever asked; agents and scripts get the exact command.
   const interactive = options.interactive ?? caller === "person";
-  const ask = options.ask ?? ((lines: readonly string[]) => askYesNo(lines, write));
+  // Yes/no questions take only an explicit start. A deep-analysis skip must not count as yes.
+  const confirm = options.ask ?? ((lines: readonly string[]) => askYesNo(lines, write));
+  const ask = async (lines: readonly string[]) => {
+    const answer = await confirm(lines);
+    return answer === true || answer === "start";
+  };
   const mode = screenMode({ env });
   // A person at a colour terminal wide enough gets the live, rich screen; everyone else the plain one.
   const rich = options.forceRich ? new Rich(env, 100) : mode.color && !mode.ascii && caller === "person" && !options.write && process.stdout.isTTY === true
@@ -508,7 +516,7 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
     const [{ offerLearnDeeper, questionsStep }, { recordLocation }, { readFactFile }] = await Promise.all([
       import("./deeper-steps.js"), import("../record/location.js"), import("./facts.js")]);
     const location = recordLocation();
-    const deeper = { root: checkout.path, projectId, location, write, rich, mode, interactive, env };
+    const deeper = { root: checkout.path, projectId, location, write, rich, mode, interactive, env, read: options.read };
     if (!offer) {
       try { learnJob = await offerLearnDeeper(deeper, options.ask); }
       catch { /* learn deeper stays available through `mex learn` */ }
@@ -558,8 +566,14 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
   const outstanding = ruleScan && resolvedConflicts.length
     ? [...findings.filter(finding => !/^\d+ lines? in your rule files/u.test(finding.text)), ...ruleFindings(ruleScan, checkout.path, resolvedConflicts)]
     : findings;
+  let analysisSkipped = false;
+  if (!exitNow && !learnJob && (rich || !short)) {
+    try { analysisSkipped = (await import("../learn-deeper/offer.js")).deepAnalysisWasSkipped(projectId); }
+    catch { /* an unreadable record leaves the summary unchanged */ }
+  }
   const closing = !exitNow && (rich || !short) ? (rich ?? new Rich()).summary({
     name, ms: elapsed(), commandsSaved, findings: [...outstanding, ...later, ...hookAttention(hooks)], answers, learned, hooksOff: hooks.off,
+    ...(analysisSkipped ? { analysisSkipped: true } : {}),
   }) : undefined;
   if (rich) {
     for (const line of rich.next({ learning, agents: hooks.names, hooksOff: hooks.off })) write(line);

@@ -44,6 +44,9 @@ describe("the rich first screen", () => {
     expect(plain(rich.mascot()).every(line => line.length <= 16)).toBe(true);
     const calm = plain(rich.end(rich.summary({ name: "shop", ms: 900, commandsSaved: false, findings: [] }))).join("\n");
     expect(calm).toContain("Nothing needs your attention. You're set.");
+    expect(calm).not.toContain("Deep analysis skipped");
+    const skipped = plain(rich.summary({ name: "shop", ms: 900, commandsSaved: false, findings: [], analysisSkipped: true })).join("\n");
+    expect(skipped).toContain("Deep analysis skipped. mex learn starts it any time.");
     const off = plain(rich.end(rich.summary({ name: "shop", ms: 900, commandsSaved: false, findings: [{ state: "attention", text: "MEX is off everywhere, so nothing was read or queued." }] }))).join("\n");
     expect(off).toContain("MEX is off everywhere, so I read nothing.");
     expect(off).not.toContain("Read shop");

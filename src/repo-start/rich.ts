@@ -207,7 +207,7 @@ export class Rich {
   }
 
   /** What the mascot says at the end of setup. */
-  summary(input: { name: string; ms: number; commandsSaved: boolean; findings: readonly Finding[]; answers?: number; learned?: number; hooksOff?: boolean }): string[] {
+  summary(input: { name: string; ms: number; commandsSaved: boolean; findings: readonly Finding[]; answers?: number; learned?: number; hooksOff?: boolean; analysisSkipped?: boolean }): string[] {
     if (input.findings.some(f => /^MEX is off everywhere/u.test(f.text))) {
       return [this.bold("MEX is off everywhere, so I read nothing."), `${this.cmd("mex on --all")} turns it back on.`];
     }
@@ -217,6 +217,7 @@ export class Rich {
     else if (input.learned) lines.push("Your agents get these rules from the next session.");
     else lines.push(input.commandsSaved ? "Your agents now get its test and build commands." : "Notes you save reach your agents from the next session.");
     if (input.answers && !input.hooksOff) lines.push(`Your ${input.answers === 1 ? "answer reaches" : `${input.answers} answers reach`} them as "you said".`);
+    if (input.analysisSkipped) lines.push(`Deep analysis skipped. ${this.cmd("mex learn")} starts it any time.`);
     const attention = input.findings.filter(finding => finding.state === "attention").map(finding => finding.text);
     if (attention.length) {
       const [first, ...rest] = [...new Set(attention)];

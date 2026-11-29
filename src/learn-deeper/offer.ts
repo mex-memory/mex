@@ -2,19 +2,19 @@ import { createInterface } from "node:readline";
 import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { nativeBinary } from "../knowledge/check.js";
 import { knowledgeProject } from "../knowledge/context.js";
-import { CEILING_WAIT, recordedModelSpend, tokenCount } from "../model-runner/consent.js";
+import { CEILING_WAIT, recordedModelSpend } from "../model-runner/consent.js";
 import { planWindow, type PlanWindow } from "../model-runner/budget-policy.js";
-import type { ModelAgent, ModelSetup } from "../model-runner/index.js";
+import type { ModelSetup } from "../model-runner/index.js";
 import { agentName, detectAgents, modelAgent, runnableAgents, type AgentStatus, type RunnableAgent } from "../model-runner/agents.js";
 import { ensureBackground, markPending, queueJob } from "../record/background.js";
 import { openHooksReadOnly, openRecord, openRecordReadOnly, type CheckoutRow, type RecordReader } from "../record/index.js";
 import { ownerPid, processAlive, requestJob, type JobRow } from "../record/jobs.js";
-import { ownUsageStatus, ownUsageTotals, refreshOwnUsage, usageWindows } from "../record/own-usage.js";
+import { refreshOwnUsage, usageWindows } from "../record/own-usage.js";
 import { detectCaller } from "../repo-start/caller.js";
-import { confirmAnalysis } from "../repo-start/analysis-screen.js";
+import { confirmAnalysis, type AnalysisAnswer, type AnalysisChoice } from "../repo-start/analysis-screen.js";
 import { listNames, MARGIN, Rich, RICH_MIN_COLUMNS } from "../repo-start/rich.js";
 import { screenMode, wrap } from "../repo-start/screen.js";
-import { select } from "../repo-start/select.js";
+import { select, selectSkipped, type TerminalBlock } from "../repo-start/select.js";
 import { basename } from "node:path";
 import { ForgeClient, hostToken, SourceError } from "./forge.js";
 import { origin, PinnedTree, repoPath, revision } from "./git.js";
@@ -27,7 +27,7 @@ import { previewHarvest, planHarvest } from "./harvest/index.js";
 import { harvestClient, savedCursor } from "./pipeline.js";
 
 type Print = (line: string) => void;
-type Confirm = (lines: readonly string[], details: readonly string[]) => Promise<boolean>;
+type Confirm = (lines: readonly string[], details: readonly string[]) => Promise<AnalysisAnswer>;
 
 interface OfferOptions {
   root: string;
@@ -43,6 +43,10 @@ interface OfferOptions {
   rich?: Rich;
   agent?: string;
   confirm?: Confirm;
+  /** Tests: one key at a time, instead of the terminal. */
+  read?: () => Promise<string>;
+  /** Tests: where the rich key line is drawn, instead of the terminal. */
+  block?: TerminalBlock;
 }
 
 const count = (n: number) => n.toLocaleString("en-US");
@@ -108,6 +112,51 @@ function saveAgent(agent: AgentStatus, scope: string): void {
   } finally { writer.close(); }
 }
 
+/** Remembered per project so a later bare `mex` does not offer deep analysis again. */
+const SKIP_KEY = "learning.deep.skipped";
+const SKIPPED_LINE = "Deep analysis skipped · nothing spent · `mex learn` starts it any time";
+const SKIPPED_LATER = "Deep analysis: skipped · `mex learn` starts it any time";
+const SKIPPED_FOR_NOW = "Deep analysis skipped for now · `mex learn` starts it any time";
+const NOT_STARTED = "Deep analysis not started · `mex learn` starts it any time";
+
+function analysisChoice(answer: AnalysisAnswer): AnalysisChoice {
+  if (answer === true || answer === "start") return "start";
+  if (answer === "skip") return "skip";
+  return "closed";
+}
+
+/** A missing or unreadable setting is not a skip, so the offer shows. */
+function savedSkip(reader: RecordReader, project: string): boolean {
+  try { return reader.setting(project, SKIP_KEY) !== undefined; }
+  catch { return false; }
+}
+
+/** False when the record cannot be written. The next `mex` offers again. */
+function saveSkip(project: string): boolean {
+  try {
+    const writer = openRecord();
+    try {
+      writer.db.prepare(`INSERT INTO settings(scope,key,value) VALUES(?,?,?)
+        ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`).run(project, SKIP_KEY, new Date().toISOString());
+      return true;
+    } finally { writer.close(); }
+  } catch { return false; }
+}
+
+function decline(choice: AnalysisChoice, project: string, write: Print): void {
+  if (choice === "skip") write(saveSkip(project) ? SKIPPED_LINE : SKIPPED_FOR_NOW);
+  else write(NOT_STARTED);
+}
+
+/** True when this project has a saved deep-analysis skip. An unreadable record counts as no skip. */
+export function deepAnalysisWasSkipped(projectId: string): boolean {
+  try {
+    const reader = openRecordReadOnly();
+    try { return !!reader && savedSkip(reader, projectId); }
+    finally { reader?.close(); }
+  } catch { return false; }
+}
+
 export function setAnalysisAgent(value: string, projectPath?: string): string {
   const agent = detectAgents({ includeSessions: false }).find(status => status.id === value);
   if (!agent) throw new Error(`Unknown agent "${value}". Use an agent id shown by \`mex learn --help\`.`);
@@ -126,7 +175,7 @@ export function setAnalysisAgent(value: string, projectPath?: string): string {
 
 export async function pickAnalysisAgent(statuses: AgentStatus[], options: {
   rich?: Rich; write: Print; preferred?: string; read?: () => Promise<string>;
-}): Promise<RunnableAgent | null> {
+}): Promise<RunnableAgent | "skip" | null> {
   const available = runnableAgents(statuses);
   const unavailable = statuses.filter(status => status.installed && !status.runner.ok);
   const missing = statuses.filter(status => !status.installed);
@@ -145,9 +194,12 @@ export async function pickAnalysisAgent(statuses: AgentStatus[], options: {
     footer: also ? rich?.text([also], true) ?? [also] : [],
     rich: rich ?? null,
     focus: available.findIndex(status => status.id === options.preferred),
+    skip: "skip",
     ...(read ? { read } : {}),
     ...(rich ? {} : { write: text => { for (const line of text.trimEnd().split("\n")) write(line); } }),
   });
+  // Closing the list is not a skip: nothing is saved, and the next mex offers again.
+  if (chosen === selectSkipped) return "skip";
   if (chosen) {
     write(rich ? `${MARGIN}${rich.bold(title)}  ${rich.paint("ok", "✓")} ${chosen.name}` : `${title} ${chosen.name}`);
     write("");
@@ -166,21 +218,13 @@ function preferredFolders(project: string, checkout: string): string[] {
   finally { hooks?.close(); }
 }
 
-function usageShare(reader: RecordReader, agent: ModelAgent, estimate: number): string | undefined {
-  const today = new Date(), start = new Date(today.getTime() - 6 * 86_400_000);
-  const tokens = ownUsageTotals(reader, start.toISOString(), today.toISOString())
-    .filter(row => row.agent === agent).reduce((total, row) => total + tokenCount(row), 0);
-  const partial = ownUsageStatus(reader).find(status => status.agent === agent)?.status === "partial";
-  return tokens ? `about ${(100 * estimate / tokens).toLocaleString("en-US", { maximumFractionDigits: 1, minimumFractionDigits: 1 })}% of your ${partial ? "usage read so far" : "recorded use"} in the past week`
-    : undefined;
-}
-
+/** Refresh usage windows so the offer can say when the agent's window needs to reset. */
 function refreshUsageForQuote(): void {
   try {
     const writer = openRecord();
     try { refreshOwnUsage(writer, { maxBytes: 512 << 10, maxFiles: 12, maxDiscoveryEntries: 256 }); }
     finally { writer.close(); }
-  } catch { /* A usage reading failure leaves the quote's share unavailable. */ }
+  } catch { /* A usage reading failure leaves the reset notice off. */ }
 }
 
 export async function offerLearning(options: OfferOptions): Promise<void> {
@@ -206,6 +250,11 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       if (options.explicit || !["done", "done with gaps", "cancelled"].includes(old.state)) showJob(old, write);
       return;
     }
+    // A saved skip replaces the offer. No quote, no keys, nothing queued. Explicit `mex learn` still offers.
+    if (!options.dryRun && !options.explicit && savedSkip(reader, projectId)) {
+      write(SKIPPED_LATER);
+      return;
+    }
     const repo = await origin(root);
     if (!repo) {
       if (options.explicit) write("Deep analysis needs a GitHub or GitLab remote.");
@@ -213,7 +262,8 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     }
     if (!options.dryRun && !options.interactive) { write(`To approve learning from reviews and docs, run \`${LEARN_COMMAND}\` in a terminal.`); return; }
     // Test suites can disable the offer without changing what scripts are told.
-    if (process.env.MEX_SETUP_BACKGROUND_AGENTS === "0" && !options.confirm && !options.dryRun) return;
+    // An injected confirm or key reader is the test asking to see the offer.
+    if (process.env.MEX_SETUP_BACKGROUND_AGENTS === "0" && !options.confirm && !options.read && !options.dryRun) return;
     const agents = detectAgents();
     const available = runnableAgents(agents);
     const preferred = options.agent ?? configuredAgent(reader, projectId);
@@ -268,7 +318,9 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       };
     };
     let { estimate, ceiling, gaps } = forecast();
-    const quote = [censusLine(census), `Estimate ${count(estimate)} tokens · ceiling ${count(ceiling)} tokens.`];
+    // Dry-run is the explicit preview, so it still prints the estimate. The offer and the no-sources note do not.
+    const estimateLine = `Estimate ${count(estimate)} tokens · ceiling ${count(ceiling)} tokens.`;
+    const quote = [censusLine(census)];
     if (procedures) quote.push("Includes an estimate for up to five cheap procedure calls within the 3% automatic allowance.");
     const sources = [
       `Counted ${counted(pulls, "merged or closed pull request", "merged or closed pull requests")}, ${counted(fixes, "revert or past fix", "reverts and past fixes")}, and ${counted(docs, "doc or decision record", "docs and decision records")}.`,
@@ -280,7 +332,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
         ? "Deep analysis dry run. Read review history and local Git history. Spent no tokens."
         : "Deep analysis dry run. Read local Git history. Spent no tokens.");
       if (!selected && hasSources) write("The estimate assumes Codex because no supported model runner is installed.");
-      for (const line of [...quote, ...sources]) write(line);
+      for (const line of [quote[0]!, estimateLine, ...quote.slice(1), ...sources]) write(line);
       return;
     }
     if (!hasSources) {
@@ -304,9 +356,11 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       const intro = rich ? [...rich.section(DEEP_ANALYSIS.toUpperCase()), ...rich.text([introduction]), ""]
         : [DEEP_ANALYSIS, ...wrap(introduction, screenMode().width, 0), ""];
       for (const line of intro) screenWrite(line);
-      const picked = await pickAnalysisAgent(agents, { rich, write: screenWrite, preferred });
-      if (!picked) {
-        write("Deep analysis not started · `mex learn` starts it any time");
+      const picked = await pickAnalysisAgent(agents, {
+        rich, write: screenWrite, preferred, ...(options.read ? { read: options.read } : {}),
+      });
+      if (picked === "skip" || !picked) {
+        decline(picked === "skip" ? "skip" : "closed", projectId, write);
         return;
       }
       selected = picked;
@@ -326,7 +380,6 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     refreshUsageForQuote();
     const minutes = estimateMinutes(estimate);
     const runner = modelAgent(agent);
-    const share = usageShare(reader, runner, estimate);
     const nameOfAgent = agentName(agent);
     const models = selected?.runner.ok ? selected.runner.models : "";
     const notices: string[] = [];
@@ -342,7 +395,6 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       ["What it found", censusLine(census)],
       ["Agent", `${nameOfAgent} · ${models}`],
       ["Time", `about ${duration} (estimated) · in the background`],
-      ["Usage", `about ${count(estimate)} tokens of your plan (estimated) · it pauses before a call that may exceed the ${count(ceiling)} token ceiling${share ? ` · ${share}` : ""}`],
       ["Rules", "each is checked against the code, then goes live in your sessions as a trial · ones agents keep ignoring are dropped · nothing is shared"],
       ["Afterwards", plan.refresh
         ? "looks for new reviews every 7–14 days when idle, within 3% of your plan · `mex learn --no-weekly` for this run only"
@@ -350,12 +402,14 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       ["Stop it", "`mex cancel` at any time"],
       ...gaps.map(gap => ["Source gap", gap] as const),
     ] as const;
-    const confirmed = await (options.confirm
+    const choice = analysisChoice(await (options.confirm
       ? options.confirm([introduction, ...notices], details.map(([label, value]) => `${label}: ${value}`))
       : confirmAnalysis({ rich: options.rich, write: screenWrite, introduction: showChoice ? undefined : introduction,
-        agent: showChoice ? undefined : nameOfAgent, showTitle: !showChoice, notices, details }));
-    if (!confirmed) {
-      write("Deep analysis not started · `mex learn` starts it any time");
+        agent: showChoice ? undefined : nameOfAgent, showTitle: !showChoice, notices, details,
+        ...(options.block ? { block: options.block } : {}),
+        ...(options.read ? { read: options.read } : {}) })));
+    if (choice !== "start") {
+      decline(choice, projectId, write);
       return;
     }
   } catch (error) {
@@ -371,6 +425,8 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       write("Deep analysis later: MEX is off here or the checkout registration changed."); return;
     }
     const queued = queueJob(writer, { kind: LEARN_KIND, projectId, params: plan, tokensEstimate: plan.estimate });
+    // Starting is the decision, so a saved skip must not hide the job on the next mex.
+    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(projectId, SKIP_KEY);
     const started = ensureBackground({ home: writer.location.home });
     write(queued.existing ? "Deep analysis is already queued or running. See `mex jobs`."
       : `Deep analysis: ${!started.started && started.reason === "disabled" ? "queued · run `mex jobs run` to continue" : `started with ${agentName(plan.agent)} · in the background`}`);

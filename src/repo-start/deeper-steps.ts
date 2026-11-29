@@ -14,7 +14,7 @@ import type { CodeFactsFile } from "./history/job.js";
 import { readKey } from "./keys.js";
 import { MARGIN, type Rich, wrapText } from "./rich.js";
 import { select, TerminalBlock } from "./select.js";
-import { DETACH_HINT, renderAnalysisActivity, WATCH_HINT } from "./analysis-screen.js";
+import { DETACH_HINT, renderAnalysisActivity, WATCH_HINT, type AnalysisAnswer } from "./analysis-screen.js";
 import { readActivity, type DeepActivity } from "../learn-deeper/activity.js";
 import type { ScreenMode } from "./screen.js";
 import { renderFindings, renderNotes, wrap } from "./screen.js";
@@ -24,7 +24,7 @@ import type { AskQuestion, QuestionOutcome } from "./questions/index.js";
 import type { Gap } from "./questions/gaps.js";
 
 type Print = (line: string) => void;
-type Confirm = (lines: readonly string[], details: readonly string[]) => Promise<boolean>;
+type Confirm = (lines: readonly string[], details: readonly string[]) => Promise<AnalysisAnswer>;
 
 export interface DeeperContext {
   root: string;
@@ -36,6 +36,8 @@ export interface DeeperContext {
   /** A person at a terminal; never true for an agent, a script or CI. */
   interactive: boolean;
   env: NodeJS.ProcessEnv;
+  /** Tests: one key at a time for the deep analysis offer, instead of the terminal. */
+  read?: () => Promise<string>;
 }
 
 /** The learn-deeper step's row now, if this project has one. */
@@ -63,7 +65,8 @@ export const isAnalysisActive = (step: SetupStep): boolean => ACTIVE.has(step.st
 export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm): Promise<SetupStep | undefined> {
   const { origin, command, revision, PinnedTree } = await import("../learn-deeper/git.js");
   const quiet = context.rich ? (line: string) => {
-    if (line.startsWith("Deep analysis not started")) {
+    // One quiet line: the command name stays highlighted and the rest is dim.
+    if (/^Deep analysis (?:not started|skipped(?: for now)?) · /u.test(line) || line.startsWith("Deep analysis: skipped · ")) {
       for (const out of context.rich!.text([context.rich!.commands(line)])) context.write(out);
       return;
     }
@@ -127,6 +130,7 @@ export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm
   await offerLearning({
     root: context.root, projectId: context.projectId, write: quiet, interactive: context.interactive,
     screenWrite: context.write, rich: context.rich, confirm: context.interactive ? confirm : undefined,
+    ...(context.read ? { read: context.read } : {}),
   });
   const after = await learnDeeperStep(context.projectId, context.location);
   return after && (after.jobId !== before?.jobId || isAnalysisActive(after)) ? after : undefined;

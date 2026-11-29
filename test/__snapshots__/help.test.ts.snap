@@ -3,8 +3,7 @@
 exports[`explains the learning review list, refresh, preview and project trials 1`] = `
 "Usage: mex learn [options]
 
-Learn rules from past reviews, fixes and contributor docs after you approve an
-estimate
+Learn rules from past reviews, fixes and contributor docs after you start it
 
 Options:
   --agent <id>           Choose claude-code, codex, copilot, gemini, cursor,
@@ -16,6 +15,8 @@ Options:
                          starting a job
   --no-weekly            Run once without enrolling in weekly refresh
   -h, --help             display help for command
+
+After a skip, mex learn starts deep analysis again.
 
 After a run finishes, run mex in a terminal to see the review list.
 Passing rules start as trials. Tick a rule to keep it permanently.
@@ -100,8 +101,7 @@ Commands:
                                         session
   brief [options]                       Preview what a new session will receive
   learn [options]                       Learn rules from past reviews, fixes and
-                                        contributor docs after you approve an
-                                        estimate
+                                        contributor docs after you start it
   jobs [options]                        List MEX's background jobs on this
                                         machine; pause, resume or cancel one
   cancel [options]                      Stop live jobs in this repository

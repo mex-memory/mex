@@ -52,7 +52,8 @@ it("quotes the ceiling before any model call, accounts for doc writing and evide
   } } }));
   registerJobKind(createLearnKind({ model }));
   const confirm = vi.fn(async (lines: readonly string[], details: readonly string[] = []) => {
-    expect(details.join("\n")).toMatch(/Usage: about [\d,]+ tokens.*\(estimated\).*may exceed the [\d,]+ token ceiling/u);
+    expect(details.join("\n")).not.toMatch(/Usage:|tokens of your plan|token ceiling|% of your recorded/u);
+    expect(details.join("\n")).toMatch(/Time: about .+ \(estimated\)/u);
     expect(lines.join("\n")).toContain("private repo");
     expect(model).not.toHaveBeenCalled();
     return true;
@@ -63,9 +64,6 @@ it("quotes the ceiling before any model call, accounts for doc writing and evide
   try {
     const job = jobRow(writer), plan = Plan.parse(JSON.parse(job.params));
     expect(job.project_id).toBe(result.projectId);
-    const usage = confirm.mock.calls[0]![1]?.find(line => line.startsWith("Usage:"));
-    expect(usage).toContain(`about ${plan.estimate.toLocaleString("en-US")} tokens`);
-    expect(usage).toContain(`${plan.ceiling.toLocaleString("en-US")} token ceiling`);
     expect(plan.ceiling).toBeGreaterThan(Math.floor(plan.estimate * 1.5));
     const done = await advance(writer, job);
     expect(done, String(done.reason)).toMatchObject({ state: "done", results: 1, tokens_used: 2400 });

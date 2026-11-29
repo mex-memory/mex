@@ -9,6 +9,11 @@ import { DEEP_STAGES, type DeepActivity } from "../learn-deeper/activity.js";
 type Print = (line: string) => void;
 type Detail = readonly [label: string, value: string];
 
+/** Enter starts paid work, s skips it, and Esc, Ctrl+C or a closed input decide nothing. */
+export type AnalysisChoice = "start" | "skip" | "closed";
+/** `true` starts and `false` closes, so an older confirm function keeps its meaning. */
+export type AnalysisAnswer = AnalysisChoice | boolean;
+
 export async function confirmAnalysis(options: {
   rich?: Rich;
   write: Print;
@@ -20,7 +25,7 @@ export async function confirmAnalysis(options: {
   details: readonly Detail[];
   read?: () => Promise<string>;
   block?: TerminalBlock;
-}): Promise<boolean> {
+}): Promise<AnalysisChoice> {
   const { rich, write, introduction, agent, notices = [], details } = options;
   const read = options.read ?? (() => readKey());
   const plainWidth = options.width ?? screenMode().width;
@@ -44,13 +49,15 @@ export async function confirmAnalysis(options: {
   let open = false;
   try {
     for (;;) {
-      const keys: ReadonlyArray<readonly [string, string]> = [["Enter", "proceed"], open ? ["h", "hide details"] : ["d", "details"]];
+      const keys: ReadonlyArray<readonly [string, string]> = [["Enter", "start"], ["s", "skip"], open ? ["h", "hide details"] : ["d", "details"]];
       const lines = [...(open ? [...table(), ""] : []), rich?.keys(keys) ?? keys.map(([key, label]) => `[${key}] ${label}`).join("   ")];
       if (block) block.draw(lines);
       else for (const line of lines) write(line);
       const key = await read();
-      if (key === "enter") return true;
-      if (key === "quit") return false;
+      // Only Enter starts the job. Any other key either skips, closes, or is ignored.
+      if (key === "enter") return "start";
+      if (key === "s" || key === "S") return "skip";
+      if (key === "quit") return "closed";
       if (key === "d") open = true;
       if (key === "h") open = false;
     }

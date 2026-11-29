@@ -1124,7 +1124,7 @@ program
 
 program
   .command("learn")
-  .description("Learn rules from past reviews, fixes and contributor docs after you approve an estimate")
+  .description("Learn rules from past reviews, fixes and contributor docs after you start it")
   .option("--agent <id>", "Choose claude-code, codex, copilot, gemini, cursor, antigravity, opencode, kiro or devin")
   .option("--model-setup <setup>", "Choose mixed or best-only")
   .option("--raise-ceiling", "Review a higher token ceiling for a waiting learning job")
@@ -1132,6 +1132,8 @@ program
   .addOption(new Option("--sessions").hideHelp())
   .option("--no-weekly", "Run once without enrolling in weekly refresh")
   .addHelpText("after", [
+    "",
+    "After a skip, mex learn starts deep analysis again.",
     "",
     "After a run finishes, run mex in a terminal to see the review list.",
     "Passing rules start as trials. Tick a rule to keep it permanently.",
