@@ -17,6 +17,11 @@ export class SourceError extends Error {
   }
 }
 
+/** The person skipped or closed while review history was still being read. Not a source failure. */
+export class Stopped extends Error {
+  constructor() { super("Stopped."); this.name = "Stopped"; }
+}
+
 export interface Pull { number: number; at: string; }
 export interface Inventory { source: Repository; visibility: "public" | "private"; pulls: Pull[]; more: boolean; anonymous: boolean; }
 export interface ReviewBatch { reviews: ReviewSource[]; reviewers: Reviewers; gaps: string[]; }
@@ -93,6 +98,8 @@ export class ForgeClient {
   private redirects = 0;
   /** Set when a same-host redirect resolved this name to a different repository slug. */
   renamed?: Repository;
+  /** Aborts an in-flight read when the person skips or closes during preparation. */
+  signal?: AbortSignal;
   readonly anonymous: boolean;
   constructor(public repo: Repository, private readonly token?: string, private readonly request = fetch,
     private readonly anonymousDelayMs = 1100) { this.anonymous = !token; }
@@ -125,9 +132,14 @@ export class ForgeClient {
     const api = new URL(base);
     let url = base + path;
     let response!: Response;
+    const timed = AbortSignal.timeout(8000);
+    const signal = this.signal ? AbortSignal.any([timed, this.signal]) : timed;
     for (let followed = 0; ; ) {
-      try { response = await this.request(url, { headers, ...(body === undefined ? {} : { method: "POST", body }), redirect: "manual", signal: AbortSignal.timeout(8000) }); }
-      catch { throw new SourceError("offline"); }
+      try { response = await this.request(url, { headers, ...(body === undefined ? {} : { method: "POST", body }), redirect: "manual", signal }); }
+      catch (error) {
+        if (this.signal?.aborted) throw error instanceof Stopped ? error : new Stopped();
+        throw new SourceError("offline");
+      }
       if (response.status < 300 || response.status >= 400) break;
       const location = response.headers.get("location");
       await response.body?.cancel().catch(() => undefined);
@@ -162,7 +174,10 @@ export class ForgeClient {
         if (bytes > MAX_RESPONSE) { await reader.cancel(); throw new SourceError("unavailable"); }
         chunks.push(Buffer.from(value));
       }
-    } catch (error) { throw error instanceof SourceError ? error : new SourceError("offline"); }
+    } catch (error) {
+      if (this.signal?.aborted) throw error instanceof Stopped ? error : new Stopped();
+      throw error instanceof SourceError ? error : new SourceError("offline");
+    }
     finally { reader.releaseLock(); }
     let value: unknown;
     try { value = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { throw new SourceError("unavailable"); }

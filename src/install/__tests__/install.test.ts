@@ -211,7 +211,11 @@ describe("machine-wide hook installation", () => {
       const first = readFileSync(f.claude);
       await installAgents(broken);
       expect(readFileSync(f.claude)).toEqual(first);
-      // The fallback delivers nothing, so a working binary replaces it.
+      // The fallback delivers nothing, so a working binary replaces it. A dry run only says it would.
+      const preview = await installAgents({ ...f.options, dryRun: true });
+      expect(preview.notices.join("\n")).toContain("the hooks would switch to it from the fail-open Node fallback");
+      expect(preview.notices.join("\n")).not.toContain("the hooks switched");
+      expect(JSON.parse(readFileSync(f.claude, "utf8")).hooks.SessionStart[0].hooks[0].command).toBe("node");
       const upgraded = await installAgents(f.options);
       expect(upgraded.notices.join("\n")).toContain("switched to it from the fail-open Node fallback");
       const events = JSON.parse(readFileSync(f.claude, "utf8")).hooks.SessionStart;

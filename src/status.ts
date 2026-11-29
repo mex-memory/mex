@@ -41,6 +41,8 @@ export interface StatusView {
   knowledge: KnowledgeStatus | null;
   background: { waiting: number; running: number; lastRun?: { name: string; at: string } } | null;
   modelUse: { runs: number; percent: number | null; capPercent: number; estimated: true } | null;
+  /** Latest deep analysis for this repo, or a saved skip. Absent when it was never offered or the record can't be read. */
+  deepAnalysis?: string;
 }
 export interface StatusOptions extends LocationOptions { cwd?: string; env?: NodeJS.ProcessEnv; now?: number; }
 function attempt<T>(read: () => T): T | null { try { return read(); } catch { return null; } }
@@ -146,6 +148,10 @@ export function readStatus(options: StatusOptions = {}): StatusView {
         return { state: on && globalOn ? "on" : "off", capture: capture ? "on" : "off" };
       }) ?? { state: "unknown", capture: "unknown" };
       view.knowledge = attempt(() => knowledge({ ...options, projectPath: root.root }));
+      if (root.row && reader) {
+        const projectId = root.row.project_id;
+        view.deepAnalysis = attempt(() => deepAnalysisStatus(reader, projectId, now)) ?? undefined;
+      }
     }
     const hooks = attempt(() => checkedReader(openHooksReadOnly(options)));
     try {
@@ -227,6 +233,18 @@ function hookErrorDate(at: string): string {
   return new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
+/** One line for this repo. A thrown read means the record is unusable, so the caller prints nothing. */
+function deepAnalysisStatus(reader: RecordReader, projectId: string, now: number): string | undefined {
+  const job = reader.get<{ state: string; updated_at: string; finished_at: string | null }>(
+    "SELECT state, updated_at, finished_at FROM jobs WHERE kind='learn-deeper' AND project_id=? ORDER BY created_at DESC LIMIT 1", projectId);
+  if (job) {
+    const when = relativeTime(job.finished_at ?? job.updated_at, now);
+    return when ? `Deep analysis: ${job.state} · ${when}` : `Deep analysis: ${job.state}`;
+  }
+  return reader.setting(projectId, "learning.deep.skipped") === undefined ? undefined
+    : "Deep analysis: skipped · mex learn starts it any time";
+}
+
 function ago(at: string, now: number): string {
   return relativeTime(at, now) ?? "earlier";
 }
@@ -264,6 +282,7 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
     const k = view.knowledge;
     lines.push(k ? `  ${k.personal} personal notes · ${k.team} team entries · ${k.hints} hints from agent memory` : "  unknown");
     if (k) lines.push(k.checks ? `  Checks (cached): ${k.checks.held} hold · ${k.checks.changed} changed (sent as a pointer) · ${k.checks.broken} broken (held back) · ${k.checks.unknown} not checked yet` : "  Checks: unknown");
+    if (view.deepAnalysis) lines.push(view.deepAnalysis);
   }
   if (options.codeMap) lines.push("", `${options.codeMap.state === "fresh" ? "✓" : "!"} Code map: ${options.codeMap.detail}`);
   lines.push("", "Background");

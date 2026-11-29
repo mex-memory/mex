@@ -9,6 +9,7 @@ import { setCheckoutEnabled } from "../../controls/index.js";
 import * as launcher from "../../hooks/shim/launcher.js";
 import * as background from "../../record/background.js";
 import { openRecord, openRecordReadOnly } from "../../record/index.js";
+import * as forge from "../forge.js";
 import { offerLearning } from "../offer.js";
 import { Rich } from "../../repo-start/rich.js";
 import { TerminalBlock } from "../../repo-start/select.js";
@@ -94,7 +95,10 @@ it("prints the normal estimate and measured source counts through the non-intera
   const confirm = vi.fn(async (_quote: readonly string[], _details: readonly string[]) => false);
   const offer = vi.fn();
   await offerLearning({ root, projectId, write: offer, interactive: true, explicit: true, confirm });
-  expect(offer.mock.calls.flat()).toEqual(["Deep analysis not started · `mex learn` starts it any time"]);
+  expect(offer.mock.calls.flat()).toEqual([
+    "Deep analysis: reading review history · [s] skip",
+    "Deep analysis not started · `mex learn` starts it any time",
+  ]);
   expect(confirm).toHaveBeenCalledTimes(1);
   const [quote, details] = confirm.mock.calls[0]!;
   expect(quote[0]).toContain("5 pull requests with their reviews and discussions");
@@ -114,6 +118,7 @@ it("prints the normal estimate and measured source counts through the non-intera
   } finally { process.chdir(original); }
   const preview = log.mock.calls.flat();
   expect(preview).toEqual([
+    "Deep analysis: reading review history · [s] skip",
     "Deep analysis dry run. Read review history and local Git history. Spent no tokens.",
     "Most of the rule language we counted was in contributor docs.",
     expect.stringMatching(/^Estimate [\d,]+ tokens · ceiling [\d,]+ tokens\.$/u),
@@ -137,7 +142,10 @@ it("reports the same source gap in the offer and preview, even without a local r
   const confirm = vi.fn(async (_quote: readonly string[], _details: readonly string[]) => false);
   const offer = vi.fn();
   await offerLearning({ root, projectId, write: offer, interactive: true, explicit: true, confirm });
-  expect(offer.mock.calls.flat()).toEqual(["Deep analysis not started · `mex learn` starts it any time"]);
+  expect(offer.mock.calls.flat()).toEqual([
+    "Deep analysis: reading review history · [s] skip",
+    "Deep analysis not started · `mex learn` starts it any time",
+  ]);
   expect(confirm).toHaveBeenCalledTimes(1);
   const gap = "Source gap: Review history requires an authenticated GitHub source.";
   expect(confirm.mock.calls[0]?.[1]).toContain(gap);
@@ -148,6 +156,7 @@ it("reports the same source gap in the offer and preview, even without a local r
   await offerLearning({ root, projectId, write, interactive: false, dryRun: true, explicit: true, confirm });
   expect(confirm).toHaveBeenCalledTimes(1);
   expect(write.mock.calls.flat()).toEqual([
+    "Deep analysis: reading review history · [s] skip",
     "Deep analysis dry run. Read local Git history. Spent no tokens.",
     "The estimate assumes Codex because no supported model runner is installed.",
     expect.stringMatching(/^(We found|Most of)/u),
@@ -158,6 +167,7 @@ it("reports the same source gap in the offer and preview, even without a local r
   assertNoLearningSaved();
 });
 
+const READING = "Deep analysis: reading review history · [s] skip";
 const SKIPPED = "Deep analysis skipped · nothing spent · `mex learn` starts it any time";
 const SKIPPED_LATER = "Deep analysis: skipped · `mex learn` starts it any time";
 const SKIPPED_FOR_NOW = "Deep analysis skipped for now · `mex learn` starts it any time";
@@ -223,7 +233,7 @@ it("a saved skip is one quiet line on the next mex, and mex learn can start or s
   addRemote();
   const first = vi.fn();
   await offerLearning({ root, projectId, write: first, interactive: true, explicit: true, confirm: async () => "skip" });
-  expect(first.mock.calls.flat()).toEqual([SKIPPED]);
+  expect(first.mock.calls.flat()).toEqual([READING, SKIPPED]);
   const saved = skipValue();
   expect(saved).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
   vi.stubEnv("MEX_SETUP_BACKGROUND_AGENTS", "");
@@ -243,7 +253,7 @@ it("a saved skip is one quiet line on the next mex, and mex learn can start or s
   const repeat = vi.fn();
   await offerLearning({ root, projectId, write: repeat, interactive: true, explicit: true, confirm: offered });
   expect(offered).toHaveBeenCalledTimes(1);
-  expect(repeat.mock.calls.flat()).toEqual([SKIPPED]);
+  expect(repeat.mock.calls.flat()).toEqual([READING, SKIPPED]);
   expect(skipValue()).not.toBe(saved);
 
   vi.mocked(background.ensureBackground).mockReturnValue({ started: false, reason: "disabled" });
@@ -267,7 +277,7 @@ it("says the skip is only for now when it cannot be saved", async () => {
   locked = true;
   const write = vi.fn();
   await offerLearning({ root, projectId, write, interactive: true, explicit: true, confirm: async () => "skip" });
-  expect(write.mock.calls.flat()).toEqual([SKIPPED_FOR_NOW]);
+  expect(write.mock.calls.flat()).toEqual([READING, SKIPPED_FOR_NOW]);
   locked = false;
   expect(skipValue()).toBeUndefined();
   assertNoLearningSaved();
@@ -302,6 +312,134 @@ it("skips from the agent list before any job is queued", async () => {
   expect(screen.join("\n")).toContain("[s] skip");
   expect(write.mock.calls.flat()).toEqual([SKIPPED]);
   expect(skipValue()).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
+  const reader = openRecordReadOnly()!;
+  try { expect(reader.get("SELECT count(*) AS n FROM jobs")).toEqual({ n: 0 }); }
+  finally { reader.close(); }
+  expect(background.ensureBackground).not.toHaveBeenCalled();
+});
+
+function githubResponse(url: string, init?: RequestInit): Response {
+  if (url === "https://api.github.com/repos/example/memory") return Response.json({ full_name: "example/memory", private: false });
+  if (url !== "https://api.github.com/graphql") throw new Error(`Unexpected forge request ${url}`);
+  const { variables } = JSON.parse(String(init?.body)) as { variables: Record<string, string | null> };
+  const seen = new Set<string>();
+  return Response.json({ data: Object.fromEntries(Object.entries(variables).flatMap(([key, term]) => {
+    if (!term) return [];
+    const lane = term.includes("is:issue") ? "issue" : term.includes("is:merged") ? "merged" : "closed";
+    const issueCount = seen.has(lane) ? 0 : lane === "merged" ? 3 : lane === "closed" ? 2 : 0;
+    seen.add(lane);
+    return [[`s${key.slice(1)}`, { issueCount, pageInfo: { hasNextPage: false } }]];
+  })) });
+}
+
+it("prints that review history is being read before a request completes", async () => {
+  git("remote", "add", "origin", "https://github.com/example/memory.git");
+  const lines: string[] = [];
+  let seen = false;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (!seen) {
+      seen = true;
+      expect(lines).toEqual([READING]);
+    }
+    return githubResponse(url, init);
+  }));
+  await offerLearning({ root, projectId, write: line => lines.push(line), interactive: true, explicit: true, confirm: async () => false });
+  expect(lines.filter(line => line.includes("reading review history"))).toEqual([READING]);
+  expect(lines.join("\n")).not.toMatch(/\d+ of [\d,]+ pull requests/u);
+});
+
+it("redraws the rich reading line with how many pull requests are done", async () => {
+  git("remote", "add", "origin", "https://github.com/example/memory.git");
+  const drawn: string[] = [];
+  const block = new TerminalBlock(line => drawn.push(line));
+  let seen = false;
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    if (!seen) {
+      seen = true;
+      const text = stripVTControlCharacters(drawn.join("\n"));
+      expect(text).toContain("reading review history");
+      expect(text).toContain("[s]");
+      expect(text).not.toMatch(/\d+ of [\d,]+ pull requests/u);
+    }
+    return githubResponse(url, init);
+  }));
+  await offerLearning({
+    root, projectId, write: () => {}, interactive: true, explicit: true, rich: new Rich(), block,
+    confirm: async () => false,
+  });
+  expect(stripVTControlCharacters(drawn.join("\n"))).toMatch(/reading review history · \d+ of [\d,]+ pull requests/u);
+});
+
+it("says a login would be faster before the slow read, and again on the confirm screen", async () => {
+  vi.spyOn(forge, "hostToken").mockResolvedValue(undefined);
+  git("remote", "add", "origin", "https://github.com/example/memory.git");
+  const lines: string[] = [];
+  const notice = "Fetching slowly without a GitHub login. Sign in with `gh auth login` to speed it up.";
+  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
+    expect(lines[0]).toBe(notice);
+    expect(lines[1]).toBe(READING);
+    expect(url).toBe("https://api.github.com/repos/example/memory");
+    return Response.json({ full_name: "example/memory", private: false });
+  }));
+  const confirm = vi.fn(async (quote: readonly string[]) => { void quote; return false; });
+  await offerLearning({ root, projectId, write: line => lines.push(line), interactive: true, explicit: true, confirm });
+  expect(confirm.mock.calls[0]?.[0]?.join("\n")).toContain(notice);
+});
+
+it("s during preparation saves the skip, aborts the read and queues nothing", async () => {
+  git("remote", "add", "origin", "https://github.com/example/memory.git");
+  let aborted = false;
+  vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => new Promise((_resolve, reject) => {
+    const stop = () => { aborted = true; reject(new DOMException("The operation was aborted.", "AbortError")); };
+    if (init?.signal?.aborted) { stop(); return; }
+    init?.signal?.addEventListener("abort", stop, { once: true });
+  })));
+  const confirm = vi.fn(async () => true);
+  const write = vi.fn();
+  await offerLearning({ root, projectId, write, interactive: true, explicit: true, confirm, prepareRead: async () => "s" });
+  expect(aborted).toBe(true);
+  expect(write.mock.calls.flat()).toEqual([READING, SKIPPED]);
+  expect(skipValue()).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
+  expect(confirm).not.toHaveBeenCalled();
+  const reader = openRecordReadOnly()!;
+  try { expect(reader.get("SELECT count(*) AS n FROM jobs")).toEqual({ n: 0 }); }
+  finally { reader.close(); }
+  expect(background.ensureBackground).not.toHaveBeenCalled();
+});
+
+it("Esc during preparation saves nothing and queues nothing", async () => {
+  git("remote", "add", "origin", "https://github.com/example/memory.git");
+  vi.stubGlobal("fetch", vi.fn((_url: string, init?: RequestInit) => new Promise((_resolve, reject) => {
+    const stop = () => reject(new DOMException("The operation was aborted.", "AbortError"));
+    if (init?.signal?.aborted) { stop(); return; }
+    init?.signal?.addEventListener("abort", stop, { once: true });
+  })));
+  const confirm = vi.fn(async () => true);
+  const write = vi.fn();
+  await offerLearning({ root, projectId, write, interactive: true, explicit: true, confirm, prepareRead: async () => "quit" });
+  expect(write.mock.calls.flat()).toEqual([READING, NOT_STARTED]);
+  expect(skipValue()).toBeUndefined();
+  expect(confirm).not.toHaveBeenCalled();
+  const reader = openRecordReadOnly()!;
+  try { expect(reader.get("SELECT count(*) AS n FROM jobs")).toEqual({ n: 0 }); }
+  finally { reader.close(); }
+});
+
+it("Enter during preparation does not start deep analysis", async () => {
+  git("remote", "add", "origin", "https://github.com/example/memory.git");
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => githubResponse(url, init)));
+  let reads = 0;
+  const confirm = vi.fn(async () => false);
+  const write = vi.fn();
+  await offerLearning({
+    root, projectId, write, interactive: true, explicit: true, confirm,
+    prepareRead: () => {
+      reads++;
+      return reads === 1 ? Promise.resolve("enter") : new Promise(() => {});
+    },
+  });
+  expect(confirm).toHaveBeenCalledTimes(1);
+  expect(skipValue()).toBeUndefined();
   const reader = openRecordReadOnly()!;
   try { expect(reader.get("SELECT count(*) AS n FROM jobs")).toEqual({ n: 0 }); }
   finally { reader.close(); }

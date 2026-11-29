@@ -12,11 +12,12 @@ import { ownerPid, processAlive, requestJob, type JobRow } from "../record/jobs.
 import { refreshOwnUsage, usageWindows } from "../record/own-usage.js";
 import { detectCaller } from "../repo-start/caller.js";
 import { confirmAnalysis, type AnalysisAnswer, type AnalysisChoice } from "../repo-start/analysis-screen.js";
+import { readKey } from "../repo-start/keys.js";
 import { listNames, MARGIN, Rich, RICH_MIN_COLUMNS } from "../repo-start/rich.js";
 import { screenMode, wrap } from "../repo-start/screen.js";
-import { select, selectSkipped, type TerminalBlock } from "../repo-start/select.js";
+import { select, selectSkipped, TerminalBlock } from "../repo-start/select.js";
 import { basename } from "node:path";
-import { ForgeClient, hostToken, SourceError } from "./forge.js";
+import { ForgeClient, hostToken, SourceError, Stopped } from "./forge.js";
 import { origin, PinnedTree, repoPath, revision } from "./git.js";
 import { hosts } from "./hosts.js";
 import { DEEP_ANALYSIS, estimateMinutes, LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
@@ -45,6 +46,8 @@ interface OfferOptions {
   confirm?: Confirm;
   /** Tests: one key at a time, instead of the terminal. */
   read?: () => Promise<string>;
+  /** Tests: keys while review history is loading, instead of the terminal. */
+  prepareRead?: () => Promise<string>;
   /** Tests: where the rich key line is drawn, instead of the terminal. */
   block?: TerminalBlock;
 }
@@ -118,6 +121,20 @@ const SKIPPED_LINE = "Deep analysis skipped · nothing spent · `mex learn` star
 const SKIPPED_LATER = "Deep analysis: skipped · `mex learn` starts it any time";
 const SKIPPED_FOR_NOW = "Deep analysis skipped for now · `mex learn` starts it any time";
 const NOT_STARTED = "Deep analysis not started · `mex learn` starts it any time";
+
+function slowLoginNotice(host: string): string {
+  const github = host === "github.com";
+  return `Fetching slowly without a ${github ? "GitHub" : "GitLab"} login. Sign in with \`${github ? "gh" : "glab"} auth login\` to speed it up.`;
+}
+
+function readingLine(rich: Rich | undefined, progress?: { done: number; total: number }): string {
+  const count = progress && progress.total > 0
+    ? ` · ${progress.done.toLocaleString("en-US")} of ${progress.total.toLocaleString("en-US")} pull requests`
+    : "";
+  const detail = `reading review history${count}`;
+  if (!rich) return `Deep analysis: ${detail} · [s] skip`;
+  return `${MARGIN}${rich.bold("Deep analysis:")} ${rich.dim(detail)} · ${rich.paint("orange", "[s]")} skip`;
+}
 
 function analysisChoice(answer: AnalysisAnswer): AnalysisChoice {
   if (answer === true || answer === "start") return "start";
@@ -289,22 +306,71 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const tree = head && await PinnedTree.open(root, head);
     if (!head || !tree) { write("Deep analysis later: the current Git revision couldn't be read."); return; }
     const forge = new ForgeClient(repo, await hostToken(root, repo));
-    const access = await hosts[repo.host].access(forge);
-    // GitLab review mining comes in 0.9.1; its repos still learn from local history and contributor docs.
+    const prep = new AbortController();
+    forge.signal = prep.signal;
+    let prepChoice: AnalysisChoice | undefined;
+    let prepFinished = false;
+    const screen = options.screenWrite ?? write;
+    const live = options.rich ? options.block ?? (process.stdout.isTTY ? new TerminalBlock() : undefined) : undefined;
+    let shown = false;
+    const showProgress = (progress?: { done: number; total: number }) => {
+      const line = readingLine(options.rich, progress);
+      if (live) { live.draw([line]); return; }
+      if (shown) return;
+      shown = true;
+      screen(line);
+    };
+    // The login notice has to be on screen before the slow read, not only on the confirm screen.
+    if (forge.anonymous) screen(slowLoginNotice(repo.host));
+    showProgress();
+    const readPrep = options.prepareRead ?? (options.interactive && !options.dryRun && !options.confirm && !options.read
+      ? () => readKey(process.stdin, prep.signal) : undefined);
+    const watching = readPrep ? (async () => {
+      while (!prepFinished && !prep.signal.aborted) {
+        const key = await readPrep();
+        if (prepFinished || prep.signal.aborted) return;
+        if (key === "s" || key === "S") { prepChoice = "skip"; prep.abort(); return; }
+        if (key === "quit") { prepChoice = "closed"; prep.abort(); return; }
+      }
+    })() : undefined;
+    let access: Awaited<ReturnType<typeof hosts[typeof repo.host]["access"]>> | undefined;
+    let harvest: Awaited<ReturnType<typeof previewHarvest>> | undefined;
+    try {
+      access = await hosts[repo.host].access(forge);
+      // GitLab review mining comes in 0.9.1; its repos still learn from local history and contributor docs.
+      const issues = reader.setting(projectId, "learning.deep.issues") === "true";
+      const cursor = savedCursor(reader, projectId);
+      const harvestDeps = { client: repo.host === "github.com" ? harvestClient(forge, access.source) : undefined, tree,
+        signal: prep.signal, onProgress: showProgress };
+      const scanned = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues }, harvestDeps, cursor);
+      const pullsTotal = scanned.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? 0 : band.count), 0);
+      if (pullsTotal) showProgress({ done: 0, total: pullsTotal });
+      harvest = await previewHarvest(scanned, harvestDeps, cursor);
+    } catch (error) {
+      // A skip or close aborts the read. That is a decision, not a failed quote.
+      if (!(prepChoice || error instanceof Stopped)) throw error;
+    } finally {
+      prepFinished = true;
+      prep.abort();
+      live?.clear();
+      if (watching && !options.prepareRead) await watching;
+    }
+    if (prepChoice || !access || !harvest) {
+      decline(prepChoice ?? "closed", projectId, write);
+      return;
+    }
     const issues = reader.setting(projectId, "learning.deep.issues") === "true";
-    const cursor = savedCursor(reader, projectId);
-    const harvestDeps = { client: repo.host === "github.com" ? harvestClient(forge, access.source) : undefined, tree };
-    const scanned = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues }, harvestDeps, cursor);
-    let harvest = await previewHarvest(scanned, harvestDeps, cursor);
-    const census = harvest.census!;
+    // `harvest` is reassigned when the runner changes. Closures keep a binding that stays defined.
+    let current = harvest;
+    const census = current.census!;
     // Reprice the preview when the user chooses a different runner.
     const inventoryFor = (chosen: LearningPlan["agent"]) => {
       const { total: estimate, ceiling } = estimateCensus(census, chosen);
-      return { ...harvest, agent: chosen, estimate, ceiling };
+      return { ...current, agent: chosen, estimate, ceiling };
     };
-    const pulls = harvest.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? 0 : band.count), 0);
-    const closedIssues = harvest.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? band.count : 0), 0);
-    const local = harvest.inventory.local;
+    const pulls = current.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? 0 : band.count), 0);
+    const closedIssues = current.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? band.count : 0), 0);
+    const local = current.inventory.local;
     const fixes = local.revert.length + local.cause.length;
     const docs = local.adr.length + local.doc.length;
     const procedures = reader.setting(projectId, "learning.procedures") === "true";
@@ -312,9 +378,9 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const forecast = () => {
       const extra = procedures ? procedureEstimate(agent) : 0;
       return {
-        estimate: hasSources ? Math.max(1, harvest.estimate + extra) : 0,
-        ceiling: hasSources ? Math.max(1, harvest.ceiling + quoteCeiling(extra)) : 0,
-        gaps: harvest.gaps.map(gap => gap.slice(0, 180)).slice(0, 12),
+        estimate: hasSources ? Math.max(1, current.estimate + extra) : 0,
+        ceiling: hasSources ? Math.max(1, current.ceiling + quoteCeiling(extra)) : 0,
+        gaps: current.gaps.map(gap => gap.slice(0, 180)).slice(0, 12),
       };
     };
     let { estimate, ceiling, gaps } = forecast();
@@ -328,7 +394,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       ...gaps.map(gap => `Source gap: ${gap}`),
     ];
     if (options.dryRun) {
-      write(harvest.inventory.bands.length
+      write(current.inventory.bands.length
         ? "Deep analysis dry run. Read review history and local Git history. Spent no tokens."
         : "Deep analysis dry run. Read local Git history. Spent no tokens.");
       if (!selected && hasSources) write("The estimate assumes Codex because no supported model runner is installed.");
@@ -368,14 +434,14 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       const chosen = picked.id;
       if (chosen !== agent) {
         agent = chosen;
-        harvest = inventoryFor(agent);
+        current = inventoryFor(agent);
         ({ estimate, ceiling, gaps } = forecast());
       }
     }
     const setup = options.modelSetup ?? "mixed";
     plan = Plan.parse({ checkout: root, head, origin: repo, source: access.source, visibility: access.visibility, agent,
       setup, ...window, preferred: preferredFolders(projectId, root), pulls: [], docs: [], sessions: [], refresh: options.weekly !== false,
-      gaps, estimate, ceiling, harvest,
+      gaps, estimate, ceiling, harvest: current,
       ...(procedures ? { procedures: true } : {}) });
     refreshUsageForQuote();
     const minutes = estimateMinutes(estimate);
@@ -383,7 +449,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const nameOfAgent = agentName(agent);
     const models = selected?.runner.ok ? selected.runner.models : "";
     const notices: string[] = [];
-    if (forge.anonymous) notices.push(`Fetching slowly without a ${repo.host === "github.com" ? "GitHub" : "GitLab"} login. Sign in with \`${repo.host === "github.com" ? "gh" : "glab"} auth login\` to speed it up.`);
+    if (forge.anonymous) notices.push(slowLoginNotice(repo.host));
     if (plan.visibility === "private") notices.push("Review and doc excerpts from this private repo will be sent to your selected agent account. Start only if your organization allows it.");
     const windows = usageWindows(reader).filter(item => item.agent === runner && Date.parse(item.observed_at) <= Date.now()).map(item => ({
       usedPercent: item.used_percent, status: item.status as PlanWindow["status"], resetsAt: item.resets_at,

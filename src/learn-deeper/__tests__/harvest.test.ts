@@ -6,10 +6,10 @@ import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { ForgeClient } from "../forge.js";
 import { PinnedTree } from "../git.js";
 import { Familiarity } from "../harvest/familiarity.js";
-import { DEFAULT_HARVEST_BUDGET, estimateHarvest, forecastCounts, harvestBatch, planHarvest,
-  type Candidate, type HarvestBatch, type HarvestCursor, type HarvestOptions } from "../harvest/index.js";
+import { DEFAULT_HARVEST_BUDGET, estimateHarvest, forecastCounts, harvestBatch, planHarvest, previewHarvest,
+  type Candidate, type HarvestBatch, type HarvestCursor, type HarvestOptions, type HarvestPlan } from "../harvest/index.js";
 import { productionPath } from "../harvest/local.js";
-import { addHarvestEvidence, emptyHarvestEvidence, projectHarvestSpend } from "../harvest/estimate.js";
+import { addHarvestEvidence, censusFor, emptyHarvestEvidence, estimateCensus, projectHarvestSpend } from "../harvest/estimate.js";
 import { authored, decides, decisionsFirst, hasDecisionsSection } from "../harvest/description.js";
 import { reviewedFiles, ReviewRead } from "../harvest/forge.js";
 import { Gaps } from "../harvest/evidence.js";
@@ -148,9 +148,9 @@ afterAll(() => {
 const CHOSEN = "We chose one adapter name rather than two.";
 
 function forge({ paging = false, weekly = false, issue = false, reverts = false, textOnly = false, fork = false, mergedCount = 1, deep = false,
-  merged: mergedRow = {}, closed: closedRow = {}, permissions = {} }: {
+  merged: mergedRow = {}, closed: closedRow = {}, permissions = {}, hold }: {
     paging?: boolean; deep?: boolean; weekly?: boolean; issue?: boolean; reverts?: boolean; textOnly?: boolean; fork?: boolean; mergedCount?: number;
-    merged?: object; closed?: object; permissions?: Record<string, string | null>;
+    merged?: object; closed?: object; permissions?: Record<string, string | null>; hold?: () => Promise<void>;
   } = {}) {
   const captures: string[] = [];
   const data = JSON.parse(raw.replaceAll("OID_ORIGINAL", original).replaceAll("OID_MERGE", merge));
@@ -189,6 +189,7 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     body: "Clients still need the handshake.", stateReason: "NOT_PLANNED", closedAt: "2026-11-19T10:00:00Z",
     comments: { nodes: [{ ...data.closed[0].comments.nodes[0], id: "IC_fixture61", body: "The older protocol has no version handshake." }] } }] : [];
   const request = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (hold) await hold();
     const requestUrl = new URL(String(url));
     const path = requestUrl.pathname;
     if (fork && path.startsWith("/repos/fern-fork/transports/contents/")) {
@@ -260,6 +261,24 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
 
 function options(overrides: Partial<HarvestOptions> = {}): HarvestOptions {
   return { ...window, checkout, head, defaultHead: head, source, agent: "claude", ...overrides };
+}
+
+async function serialCensus(plan: HarvestPlan, deps: ReturnType<typeof forge>) {
+  let cursor: HarvestCursor | undefined;
+  const candidates: Candidate[] = [];
+  const gaps = new Set(plan.gaps);
+  for (let i = 0; i < 40; i++) {
+    const batch = await harvestBatch(plan, cursor, { ...deps, tree: pinned, censusOnly: true });
+    candidates.push(...batch.candidates);
+    for (const gap of batch.gaps) gaps.add(gap);
+    if (batch.done) {
+      const census = censusFor(candidates, pinned);
+      const { total: estimate, ceiling } = estimateCensus(census, plan.agent);
+      return { estimate, ceiling, census, gaps: [...gaps], inventory: plan.inventory };
+    }
+    cursor = JSON.parse(JSON.stringify(batch.cursor));
+  }
+  throw new Error("Serial census did not finish.");
 }
 
 async function drain(opts: HarvestOptions, deps: ReturnType<typeof forge>, cursor?: HarvestCursor) {
@@ -794,6 +813,31 @@ describe("PR descriptions", () => {
     expect(prompt(candidate).split(CHOSEN)).toHaveLength(2);
     expect(prompt({ ...candidate, kind: "review-thread", text: "Keep it.", prText: CHOSEN })).toContain("Description: " + CHOSEN);
   });
+
+  it("keeps the same quote when the preview reads pages together", async () => {
+    const deps = forge({ textOnly: true, mergedCount: 8 });
+    const plan = await planHarvest(options(), { ...deps, tree: pinned });
+    const serial = await serialCensus(structuredClone(plan), deps);
+    const paced = await previewHarvest(structuredClone(plan), { client: forge({ textOnly: true, mergedCount: 8 }).client, tree: pinned });
+    expect(paced.estimate).toBe(serial.estimate);
+    expect(paced.ceiling).toBe(serial.ceiling);
+    expect(paced.census).toEqual(serial.census);
+    expect(paced.gaps).toEqual(serial.gaps);
+    expect(paced.inventory).toEqual(serial.inventory);
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("reads a few review pages at once and never more than four", async () => {
+    let active = 0, max = 0;
+    const deps = forge({ textOnly: true, mergedCount: 8, hold: async () => {
+      active++;
+      max = Math.max(max, active);
+      await new Promise(resolve => setTimeout(resolve, 30));
+      active--;
+    } });
+    await previewHarvest(await planHarvest(options(), { ...deps, tree: pinned }), { ...deps, tree: pinned });
+    expect(max).toBeGreaterThan(1);
+    expect(max).toBeLessThanOrEqual(4);
+  }, GIT_FIXTURE_TIMEOUT);
 
   it("reads a Decisions section first, so a long description's excerpt keeps it", () => {
     const body = "Adds the export.\n\n## Testing\nRan the suite.\n\n## Decisions\n- Chose streaming over buffering: large exports ran out of memory.\n\n## Notes\nNone.";

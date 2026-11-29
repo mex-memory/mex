@@ -1,5 +1,6 @@
 import { randomUUID } from "node:crypto";
-import { SourceError } from "../forge.js";
+import { SourceError, Stopped } from "../forge.js";
+import { AUTHENTICATED_READS, readPace } from "../pace.js";
 import { command, PinnedTree } from "../git.js";
 import { quoteCeiling } from "../plan.js";
 import { Reviewers } from "../reviewers.js";
@@ -23,8 +24,14 @@ export { evidenceDigest } from "./evidence.js";
 export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, cursor?: HarvestCursor): Promise<HarvestPlan> {
   const tree = await openTree(plan, deps), candidates: Candidate[] = [];
   const gaps = new Set(plan.gaps);
+  // A token can keep a few independent pages in flight. Anonymous stays one
+  // call at a time: the client already spaces those, and this walk does not change that.
+  const paced = deps.client && !deps.client.anonymous
+    ? { ...deps, pace: readPace(false), requestCache: new Map<string, Promise<Record<string, unknown>>>() }
+    : deps;
   for (;;) {
-    const batch = await harvestBatch(plan, cursor, { ...deps, tree, censusOnly: true });
+    if (deps.signal?.aborted) throw new Stopped();
+    const batch = await harvestBatch(plan, cursor, { ...paced, tree, censusOnly: true });
     candidates.push(...batch.candidates);
     for (const gap of batch.gaps) gaps.add(gap);
     if (batch.done) break;
@@ -35,6 +42,7 @@ export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, curso
   return { ...plan, census, estimate, ceiling, gaps: [...gaps] };
 }
 
+const priming = new WeakMap<object, Promise<void>>();
 const FORGE_PER_BATCH = 4;
 const LOCAL_PER_BATCH = 2;
 const SEARCHES_PER_BATCH = 6;
@@ -71,12 +79,17 @@ function clientFor(plan: Pick<HarvestOptions, "source">, deps: HarvestDeps): Non
   return client;
 }
 
+function cacheKey(query: string, variables: Record<string, unknown>): string {
+  return query + "\0" + JSON.stringify(variables);
+}
+
 function countedClient(client: NonNullable<HarvestDeps["client"]>, run: NonNullable<HarvestCursor["run"]>,
-  available: () => boolean, gaps: Gaps): NonNullable<HarvestDeps["client"]> {
+  available: () => boolean, gaps: Gaps, deps: HarvestDeps): NonNullable<HarvestDeps["client"]> {
   return {
     repo: client.repo,
     anonymous: client.anonymous,
     async get(path, optional) {
+      if (deps.signal?.aborted) throw new Stopped();
       if (!available()) {
         gaps.messages.add(FORGE_BUDGET_GAP);
         return undefined;
@@ -85,9 +98,16 @@ function countedClient(client: NonNullable<HarvestDeps["client"]>, run: NonNulla
       return client.get(path, optional);
     },
     async graphql(query, variables) {
+      if (deps.signal?.aborted) throw new Stopped();
+      // A prefetched page is already counted. Reading it again must not spend a second request.
+      const key = deps.requestCache ? cacheKey(query, variables) : undefined;
+      const cached = key ? deps.requestCache!.get(key) : undefined;
+      if (cached) return cached;
       if (!available()) throw new SourceError("unavailable");
       run.requests++;
-      return client.graphql(query, variables);
+      const pending = deps.pace ? deps.pace.run(() => client.graphql(query, variables), deps.signal) : client.graphql(query, variables);
+      if (key) deps.requestCache!.set(key, pending);
+      return pending;
     },
   };
 }
@@ -201,6 +221,10 @@ function containsWindow(outer: SourceWindow, inner: SourceWindow): boolean {
   return outer.since <= inner.since && outer.until >= inner.until;
 }
 
+function laneNeedsSearch(scan: HarvestScan, plan: HarvestPlan): boolean {
+  return active(scan, plan).some(lane => forgeSource(lane.source) && !lane.ready.length && lane.remaining.length > 0);
+}
+
 function active(scan: HarvestScan, plan: HarvestPlan): HarvestLane[] {
   const lanes = scan.lanes.filter(lane => lane.ready.length || lane.remaining.length);
   const primary = lanes.filter(lane => lane.source !== "issue");
@@ -309,8 +333,16 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   const candidates: Candidate[] = [];
   let spent = already;
   let budgetStopped = false;
-  const result = (): HarvestBatch => ({ candidates: candidates.sort(rankCandidates), cursor: next,
-    spentEstimate: spent - already, gaps: gaps.list(), descriptions, done: budgetStopped || !scanHasWork(scan, plan) && matchesWindow(scan, plan) });
+  const report = () => {
+    const read = (scan.completed.merged ?? 0) + (scan.completed.closed ?? 0);
+    const total = (scan.totals.merged ?? 0) + (scan.totals.closed ?? 0);
+    if (total > 0) deps.onProgress?.({ done: read, total });
+  };
+  const result = (): HarvestBatch => {
+    report();
+    return { candidates: candidates.sort(rankCandidates), cursor: next,
+      spentEstimate: spent - already, gaps: gaps.list(), descriptions, done: budgetStopped || !scanHasWork(scan, plan) && matchesWindow(scan, plan) };
+  };
   const minimumNext = projectHarvestSpend(addHarvestEvidence(run.evidence, { text: "" }), plan.agent);
   if (scanHasWork(scan, plan) && minimumNext > plan.budget) {
     gaps.messages.add("Learning reached its estimated token budget.");
@@ -319,23 +351,79 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   }
   const available = () => run.requests < plan.requestBudget;
   const rawClient = clientFor(plan, deps);
-  const client = rawClient && countedClient(rawClient, run, available, gaps);
-  if (client && !available() && (active(scan, plan).some(lane => forgeSource(lane.source))
-    || scan.partial.some(item => forgeSource(item.source) && (item.source !== "issue" || plan.issues)))) {
+  const client = rawClient && countedClient(rawClient, run, available, gaps, deps);
+  const forgeWaiting = active(scan, plan).some(lane => forgeSource(lane.source))
+    || scan.partial.some(item => forgeSource(item.source) && (item.source !== "issue" || plan.issues));
+  // The job stops before taking another group. A preview may already have fetched the next
+  // pages, so it tries the cache before treating the budget as spent.
+  if (client && !available() && forgeWaiting && !deps.pace) {
     gaps.messages.add(FORGE_BUDGET_GAP);
     budgetStopped = true;
     return result();
   }
-  if (!scan.partial.some(item => item.source !== "issue" || plan.issues)) await fill(plan, next, scan, client, gaps);
-  const work = take(scan, plan);
-  if (!work.length) return result();
-  const forge = work.filter((item): item is typeof item & ForgeItem => forgeSource(item.source));
-  if (forge.length && !client) throw new SourceError("login");
-  if (forge.length && !available()) {
-    gaps.messages.add(FORGE_BUDGET_GAP);
-    budgetStopped = true;
-    return result();
+  const open = (item: { source: string }) => item.source !== "issue" || !!plan.issues;
+  // Groups already sitting in `ready` do not need another search between them, so their
+  // detail reads can share the authenticated pace. The job's checkpoint stays one group:
+  // only the preview sets a pace. A wave may finish the pages it already started when the
+  // request budget runs out, which is at most one wave past the old stop.
+  async function prefetch(groups: Array<HarvestScan["partial"]>): Promise<void> {
+    if (!client) return;
+    const forgeGroups = groups
+      .map(group => group.filter((item): item is typeof item & { source: ForgeSource } => forgeSource(item.source)))
+      .filter(group => group.length > 0);
+    let index = 0;
+    const worker = async () => {
+      while (index < forgeGroups.length) {
+        if (deps.signal?.aborted) throw new Stopped();
+        if (!available()) return;
+        const group = forgeGroups[index++]!;
+        try { await changes(client, group, new Gaps(), available); }
+        catch (error) {
+          if (error instanceof Stopped) throw error;
+          // The real pass records gaps and surfaces a hard failure. A budget miss just ends the wave.
+          if (error instanceof SourceError && error.problem === "unavailable") return;
+          throw error;
+        }
+      }
+    };
+    if (forgeGroups.length) await Promise.all(Array.from({ length: Math.min(AUTHENTICATED_READS, forgeGroups.length) }, () => worker()));
   }
+  async function primeAhead(): Promise<void> {
+    if (!client) return;
+    // Walk a copy the same way the real batches will: search, then one group.
+    // Each group's detail read starts as soon as the copy knows it, so the next
+    // search overlaps the read already in flight. The copy never touches the real scan.
+    const copy = structuredClone(scan);
+    const cursorCopy = structuredClone(next);
+    const throwaway = new Gaps();
+    // Further than the four in flight, so a finished read always has a page waiting.
+    // The pace, not this loop, is what keeps GitHub to four requests at once.
+    for (let n = 0; n < AUTHENTICATED_READS * 4; n++) {
+      if (deps.signal?.aborted || !available()) return;
+      if (!copy.partial.some(open)) {
+        try { await fill(plan, cursorCopy, copy, client, throwaway); }
+        catch (error) {
+          if (error instanceof Stopped || error instanceof SourceError) return;
+          throw error;
+        }
+      }
+      const group = take(copy, plan);
+      if (!group.length) return;
+      copy.partial = [];
+      void prefetch([group]).catch(() => undefined);
+    }
+  }
+  async function consume(work: HarvestScan["partial"]): Promise<void> {
+    if (!work.length) return;
+    const forge = work.filter((item): item is typeof item & ForgeItem => forgeSource(item.source));
+    if (forge.length && !client) throw new SourceError("login");
+    // A paced wave already fetched these pages. Stopping here would drop candidates the
+    // serial walk would have kept, because the counter includes the rest of the wave.
+    if (forge.length && !available() && !deps.pace) {
+      gaps.messages.add(FORGE_BUDGET_GAP);
+      budgetStopped = true;
+      return;
+    }
   const tree = await openTree(plan, deps);
   const docTree = scan.head !== tree.head && work.some(item => documentSource(item.source))
     ? await openTree({ ...plan, head: scan.head }, deps) : tree;
@@ -406,5 +494,35 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     scan.completed[item.source] = (scan.completed[item.source] ?? 0) + 1;
     scan.partial = scan.partial.filter(pending => pending !== item);
   }
+  }
+
+  if (deps.pace && client && !scan.partial.some(open)) {
+    // Same search-then-one-group order as a serial preview. The copy above starts
+    // the next few reads early; this batch still applies the search before it takes.
+    if (available() && deps.requestCache) {
+      // One walk ahead for this preview. A new one starts when it finishes.
+      const running = priming.get(deps.requestCache);
+      if (!running) {
+        const run = primeAhead().catch(() => undefined).finally(() => { if (deps.requestCache) priming.delete(deps.requestCache); });
+        priming.set(deps.requestCache, run);
+      }
+    }
+    await fill(plan, next, scan, client, gaps);
+    if (deps.signal?.aborted) throw new Stopped();
+    const work = take(scan, plan);
+    if (!work.length) {
+      if (!available() && forgeWaiting) { gaps.messages.add(FORGE_BUDGET_GAP); budgetStopped = true; }
+      return result();
+    }
+    try { await consume(work); }
+    catch (error) {
+      if (!(error instanceof SourceError) || error.problem !== "unavailable") throw error;
+      gaps.messages.add(FORGE_BUDGET_GAP);
+      budgetStopped = true;
+    }
+    return result();
+  }
+  if (!scan.partial.some(open)) await fill(plan, next, scan, client, gaps);
+  await consume(take(scan, plan));
   return result();
 }

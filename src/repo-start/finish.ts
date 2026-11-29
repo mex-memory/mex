@@ -18,7 +18,9 @@ export interface FinishJob {
 }
 /**
  * The code map finishes on screen up to this many indexed files; a bigger repo keeps building
- * in the background (novu takes about 450 s) and never holds the screen.
+ * in the background and never holds the screen. Re-measured 29 Nov on the Rust engine, Windows
+ * laptop: a cold novu map is about 52 s on its own (10,015 files) and about 160 s beside code
+ * facts at setup; nest (2,468 files) 10 s; Hono 6 s. The limit below is about 12 s on screen.
  */
 export const SMALL_MAP_FILES = 3_000;
 /** Test-only: a lower bound, so a fixture counts as big. */

@@ -182,7 +182,9 @@ export async function installAgents(options: InstallOptions = {}): Promise<Insta
       const nodeCommand: HookCommand = { path: "node", args: [fallback] };
       const command: HookCommand = native ? nativeCommand : nodeCommand;
       result.runner = native ? "native" : "node";
-      if (native && previousMode === "node") result.notices.push("MEX's native hook is now available; the hooks switched to it from the fail-open Node fallback.");
+      if (native && previousMode === "node") result.notices.push(options.dryRun
+        ? "MEX's native hook is now available; the hooks would switch to it from the fail-open Node fallback."
+        : "MEX's native hook is now available; the hooks switched to it from the fail-open Node fallback.");
       if (writer) writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('global','install.runner',?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
         .run(command === nodeCommand ? "node" : "native");
       if (!native) result.notices.push("MEX's native hook isn't installed, so your agents get no MEX knowledge yet (the hooks only fail open). Reinstall MEX to fix it.");

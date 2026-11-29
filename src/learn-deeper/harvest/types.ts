@@ -124,4 +124,11 @@ export interface HarvestDeps {
   /** Verified team membership keyed by lower-case login. CODEOWNERS alone cannot establish it. */
   teams?: ReadonlyMap<string, readonly string[]>;
   censusOnly?: boolean;
+  /** Authenticated preview: independent pages share a pace and a cache. The job's own batches do not. */
+  pace?: { run<T>(task: () => Promise<T>, signal?: AbortSignal): Promise<T> };
+  requestCache?: Map<string, Promise<Record<string, unknown>>>;
+  /** Skip or close during preparation. */
+  signal?: AbortSignal;
+  /** How many pull requests of this walk have been read, once the total is known. */
+  onProgress?: (progress: { done: number; total: number }) => void;
 }
