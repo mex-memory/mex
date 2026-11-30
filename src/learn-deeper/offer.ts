@@ -17,17 +17,19 @@ import { Rich, RICH_MIN_COLUMNS } from "../repo-start/rich.js";
 import { screenMode } from "../repo-start/screen.js";
 import { TerminalBlock } from "../repo-start/select.js";
 import { basename } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { ForgeClient, hostToken, SourceError, Stopped } from "./forge.js";
 import { origin, PinnedTree, repoPath, revision } from "./git.js";
 import { hosts } from "./hosts.js";
 import { estimateMinutes, LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
   reviewWindow, type LearningPlan } from "./plan.js";
-import { censusLine, censusPhrase, estimateCensus } from "./harvest/estimate.js";
+import { censusFor, censusLine, censusPhrase, DEFAULT_HARVEST_BUDGET, estimateCensus } from "./harvest/estimate.js";
 import { procedureEstimate } from "./procedures.js";
 import { leftOutLines, mergeGapLines } from "./harvest/evidence.js";
 import { previewHarvest, planHarvest, type HarvestCapture } from "./harvest/index.js";
 import { harvestClient, savedCursor } from "./pipeline.js";
 import { saveScreenRead } from "./screen-read.js";
+import { reviewReadNotice, startReviewRead, type ReviewProgress, type ReviewResult, type ReviewRun, type ReviewSnapshot } from "./review-read.js";
 
 /** Shown when the offer cannot become a plan and the failure is not a source error. */
 export const OFFER_NOT_PREPARED = "it could not be prepared.";
@@ -55,6 +57,7 @@ interface OfferOptions {
   prepareRead?: () => Promise<string>;
   /** Tests: where the rich key line is drawn, instead of the terminal. */
   block?: TerminalBlock;
+  reviewRun?: ReviewRun;
 }
 
 const count = (n: number) => n.toLocaleString("en-US");
@@ -180,20 +183,33 @@ export function analysisRows(statuses: readonly AgentStatus[]): AnalysisAgentRow
   });
 }
 
+const CONTINUE_READ = "The next `mex` continues the read.";
+
+const RUNS_IN_BACKGROUND = "It runs in the background with your agent, so you can keep working.";
+
 /**
- * Two or three short sentences. `pulls` leaves out the pull requests skipped before the read; `bots` is how many of
- * those a bot opened. "newest N of M" only when the read stopped short, and then where the rest goes: the weekly
- * runs, or another `mex learn` when the run won't enroll in them.
+ * Two or three short sentences. With a GitHub read (`omitted` set): what was read, and how many pull requests had
+ * nothing from people. `pending`: the read is still going and the analysis finishes it first.
  */
 export function offerIntroduction(name: string, pulls: number, read: number, other: readonly string[],
-  options: { bots?: number; weekly?: boolean } = {}): string {
+  options: { bots?: number; weekly?: boolean; omitted?: number; upstream?: string; pending?: { done?: number; total?: number } } = {}): string {
+  const where = options.upstream ? ` in the parent repo, ${options.upstream},` : "";
+  const local = other.length ? ` MEX also checked ${new Intl.ListFormat("en").format(other)}.` : "";
+  if (options.pending) {
+    const { done, total } = options.pending;
+    const sofar = total ? ` (${count(done ?? 0)} of ${counted(total, "pull request", "pull requests")} with comments from people so far)` : "";
+    return `MEX is still reading the review history${where} on GitHub${sofar}. Deep analysis finishes the read first, then turns it into the rules your team keeps repeating. ${RUNS_IN_BACKGROUND}`;
+  }
+  if (options.omitted !== undefined) {
+    const lead = `MEX read ${counted(read, "pull request", "pull requests")}${where} with comments or descriptions from people`;
+    const empty = options.omitted ? `; ${count(options.omitted)} more had only bot comments or nothing to read.` : ".";
+    return `${lead}${empty}${local} Deep analysis turns them into the rules your team keeps repeating. ${RUNS_IN_BACKGROUND}`;
+  }
   const whose = `${name}'${name.endsWith("s") ? "" : "s"}`;
   const extra = other.length ? `, plus ${new Intl.ListFormat("en").format(other)}` : "";
   const bots = options.bots ?? 0;
   const people = bots > 0 ? ` from people (${counted(bots, "opened by a bot was", "opened by bots were")} skipped)` : "";
   const partial = pulls > 0 && read > 0 && read < pulls;
-  // A read that stopped short never listed the rest, so their total (and how many of them bots opened) is unknown:
-  // name only what was read and skipped.
   const lead = partial
     ? `MEX read the newest ${count(read)} of ${whose} pull requests${bots > 0 ? " from people" : ""}, with their reviews and discussions${extra}${bots > 0 ? `, and skipped ${counted(bots, "opened by a bot", "opened by bots")}` : ""}.`
     : pulls > 0
@@ -201,19 +217,50 @@ export function offerIntroduction(name: string, pulls: number, read: number, oth
       : bots > 0
         ? `MEX read ${whose} history${extra}, and skipped ${counted(bots, "pull request", "pull requests")} opened by bots.`
         : `MEX read ${whose} history${extra}.`;
-  if (partial) return `${lead} ${restLine(options.weekly !== false)} Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.`;
-  return `${lead} Deep analysis turns them into the rules your team keeps repeating. It runs in the background with your agent, so you can keep working.`;
+  if (partial) return `${lead} ${CONTINUE_READ} Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.`;
+  return `${lead} Deep analysis turns them into the rules your team keeps repeating. ${RUNS_IN_BACKGROUND}`;
 }
 
-function restLine(weekly: boolean): string {
-  return weekly ? "The rest are read in weekly runs." : "Run mex learn again later to read the rest.";
-}
-
-export function partialReadLine(read: number, found: number, weekly = true): string | undefined {
+export function partialReadLine(read: number, found: number, _weekly = true): string | undefined {
   if (read > 0 && read < found) {
-    return `Read the newest ${counted(read, "pull request", "pull requests")}; ${weekly ? "the rest is read in later weekly runs" : "run mex learn again later to read the rest"}.`;
+    return `Read ${counted(read, "pull request", "pull requests")}. ${CONTINUE_READ}`;
   }
   return undefined;
+}
+
+/** Nobody waits on the read screen longer than this. */
+export const READ_WAIT_MS = 60_000;
+// Measured: about 4 pull requests a second on novu and Hono once their list is in.
+const RATE_AFTER_MS = 3000;
+const QUIET_MS = 300;
+
+/**
+ * Wait for the read on the deep analysis screen. Resolves with the result when it ends, or undefined to hand the
+ * rest to the analysis job (`handoff`): when what is left will clearly take more than a minute, or after a minute.
+ */
+export async function waitForReview(run: ReviewRun, draw: (progress: ReviewProgress) => void, handoff: boolean,
+  signal: AbortSignal, now = Date.now): Promise<ReviewResult | undefined> {
+  // A read that ends within a moment (done, saved, or no sign-in) goes straight on without drawing anything.
+  const quick = await Promise.race([run.result, delay(QUIET_MS, undefined)]);
+  if (quick) return quick;
+  const start = now();
+  let first: { at: number; done: number } | undefined;
+  for (;;) {
+    // A completed early read goes straight to the offer without drawing a frame.
+    const result = await Promise.race([run.result, delay(0, undefined)]);
+    if (result || signal.aborted) return result ?? { kind: "stopped" };
+    const { total, done = 0, access, shared } = run.progress;
+    if (handoff && now() - start >= READ_WAIT_MS && !access && shared) return { kind: "shared" };
+    if (handoff && access) {
+      if (total !== undefined) first ??= { at: now(), done };
+      const spent = first ? now() - first.at : 0, rate = first && spent > 0 ? (done - first.done) / spent : 0;
+      const long = total !== undefined && spent >= RATE_AFTER_MS && (rate > 0 ? (total - done) / rate > READ_WAIT_MS : total > done);
+      if (long || now() - start >= READ_WAIT_MS) return undefined;
+    }
+    draw(run.progress);
+    const next = await Promise.race([run.result, delay(250, undefined)]);
+    if (next) return next;
+  }
 }
 
 function analysisChoice(answer: AnalysisAnswer): AnalysisChoice {
@@ -303,16 +350,18 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
   let plan: LearningPlan;
   // The reading line below is also named screen. This is the walk handed to the job.
   let kept: HarvestCapture | undefined;
+  let ownReview: ReviewRun | undefined;
   try {
     const checkout = reader.get<CheckoutRow>("SELECT state,off_until FROM checkouts WHERE path=? AND project_id=?", root, projectId);
     if (!checkout || !checkoutOn(checkout) || reader.setting("global", "enabled") === "false") {
       if (options.explicit) write("Deep analysis later: MEX is off here. Run `mex on` to turn it back on.");
       return;
     }
-    const window = reviewWindow();
+    const window = options.reviewRun?.window ?? reviewWindow();
     const old = options.dryRun ? undefined : latestJob(reader, projectId);
     if (old && (!options.explicit || !["done", "done with gaps", "cancelled"].includes(old.state))) {
       if (options.explicit || !["done", "done with gaps", "cancelled"].includes(old.state)) showJob(old, write);
+      else if (old.state !== "cancelled") write("Deep analysis already ran. Run `mex learn` to start it again.");
       return;
     }
     // A saved skip replaces the offer. No quote, no keys, nothing queued. Explicit `mex learn` still offers.
@@ -355,9 +404,11 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const head = await revision(root);
     const tree = head && await PinnedTree.open(root, head);
     if (!head || !tree) { write("Deep analysis later: the current Git revision couldn't be read."); return; }
-    const forge = new ForgeClient(repo, await hostToken(root, repo));
+    const github = repo.host === "github.com";
+    const reviewRun = github ? options.reviewRun ?? (ownReview = startReviewRead(root, projectId, window)) : undefined;
+    const forge = github ? undefined : new ForgeClient(repo, await hostToken(root, repo));
     const prep = new AbortController();
-    forge.signal = prep.signal;
+    if (forge) forge.signal = prep.signal;
     let prepChoice: AnalysisChoice | undefined;
     let prepFinished = false;
     const screen = options.screenWrite ?? write;
@@ -380,8 +431,10 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       screen(renderReviewProgress(undefined, {})[0]!);
     };
     // The login notice has to be on screen before the slow read, not only on the confirm screen.
-    if (forge.anonymous) screen(slowLoginNotice(repo.host));
-    showProgress();
+    if (!github) {
+      if (forge?.anonymous) screen(slowLoginNotice(repo.host));
+      showProgress();
+    }
     const readPrep = options.prepareRead ?? (options.interactive && !options.dryRun && !options.confirm && !options.read
       ? () => readKey(process.stdin, prep.signal) : undefined);
     const watching = readPrep ? (async () => {
@@ -389,25 +442,61 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
         const key = await readPrep();
         if (prepFinished || prep.signal.aborted) return;
         // Skip belongs on the offer. Esc and Ctrl+C still close with no decision.
-        if (key === "quit") { prepChoice = "closed"; prep.abort(); return; }
+        if (key === "quit") { prepChoice = "closed"; reviewRun?.stop(); prep.abort(); return; }
       }
     })() : undefined;
     let access: Awaited<ReturnType<typeof hosts[typeof repo.host]["access"]>> | undefined;
     let harvest: Awaited<ReturnType<typeof previewHarvest>> | undefined;
+    let snapshot: ReviewSnapshot | undefined;
+    let deferred = false;
     try {
-      access = await hosts[repo.host].access(forge);
+      if (reviewRun) {
+        const result = await waitForReview(reviewRun, progress => {
+          if (live && options.rich) live.draw(renderReviewProgress(progress, { rich: options.rich, host: repo.host }));
+          else if (!shown) {
+            shown = true;
+            screen(renderReviewProgress(progress)[0]!);
+          }
+        }, !options.dryRun, prep.signal);
+        if (prepChoice) { decline(prepChoice, projectId, write); return; }
+        if (result?.kind === "stopped") return;
+        live?.clear();
+        if (result) {
+          const notice = reviewReadNotice(result);
+          if (notice) write(notice);
+          if (result.kind !== "ready") return;
+          snapshot = result.snapshot;
+          access = snapshot.access;
+        } else {
+          access = reviewRun.progress.access;
+          deferred = true;
+        }
+      } else if (forge) {
+        access = await hosts[repo.host].access(forge);
+      }
+      if (!access) return;
       // GitLab review mining comes in 0.9.1; its repos still learn from local history and contributor docs.
       const issues = reader.setting(projectId, "learning.deep.issues") === "true";
       const cursor = savedCursor(reader, projectId);
       const capture: HarvestCapture = { at: "", done: false, candidates: [], cursor: { sources: {} }, gaps: [], descriptions: { decisions: 0, plain: 0 } };
       // Code locations and familiarity stay in this walk. The job starts from it instead of reading the same pages again.
-      const harvestDeps = { client: repo.host === "github.com" ? harvestClient(forge, access.source) : undefined, tree,
-        signal: prep.signal, onProgress: showProgress, censusOnly: false };
+      const reviewClient = reviewRun?.client;
+      const signal = reviewRun ? AbortSignal.any([prep.signal, reviewRun.signal]) : prep.signal;
+      if (reviewClient && !deferred) reviewClient.signal = signal;
+      const harvestDeps = { client: reviewClient && !deferred ? harvestClient(reviewClient, access.source) : undefined, tree,
+        signal, onProgress: github ? undefined : showProgress, censusOnly: github,
+        ...(snapshot ? { reviewItems: snapshot.items, savedChange: (key: string) => snapshot?.rows.get(key) } : {}) };
       const scanned = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues }, harvestDeps, cursor);
-      const pullsTotal = scanned.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? 0 : band.count), 0);
-      if (pullsTotal) showProgress({ done: 0, total: pullsTotal });
-      harvest = await previewHarvest(scanned, harvestDeps, cursor, capture);
-      if (capture.at) kept = capture;
+      if (deferred) {
+        harvest = { ...scanned, census: censusFor([], tree), estimate: DEFAULT_HARVEST_BUDGET, ceiling: quoteCeiling(DEFAULT_HARVEST_BUDGET) };
+      } else {
+        harvest = await previewHarvest(scanned, harvestDeps, cursor, capture);
+        if (capture.at && !github) kept = capture;
+      }
+      if (snapshot) {
+        seenPulls = snapshot.items.length;
+        foundPulls = seenPulls;
+      }
     } catch (error) {
       // A skip or close aborts the read. That is a decision, not a failed quote.
       if (!(prepChoice || error instanceof Stopped)) throw error;
@@ -427,22 +516,24 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const census = current.census!;
     // Reprice the preview when the user chooses a different runner.
     const inventoryFor = (chosen: LearningPlan["agent"]) => {
-      const { total: estimate, ceiling } = estimateCensus(census, chosen);
+      const { total: estimate, ceiling } = deferred
+        ? { total: DEFAULT_HARVEST_BUDGET, ceiling: quoteCeiling(DEFAULT_HARVEST_BUDGET) }
+        : estimateCensus(census, chosen);
       return { ...current, agent: chosen, estimate, ceiling };
     };
-    const pulls = current.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? 0 : band.count), 0);
+    const pulls = snapshot?.listed ?? current.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? 0 : band.count), 0);
     const closedIssues = current.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? band.count : 0), 0);
     const local = current.inventory.local;
     const fixes = local.revert.length + local.cause.length;
     const docs = local.adr.length + local.doc.length;
     const procedures = reader.setting(projectId, "learning.procedures") === "true";
-    const hasSources = census.triageBatches > 0 || census.docBatches > 0 || procedures;
+    const hasSources = deferred || census.triageBatches > 0 || census.docBatches > 0 || procedures;
     const forecast = () => {
       const extra = procedures ? procedureEstimate(agent) : 0;
       return {
         estimate: hasSources ? Math.max(1, current.estimate + extra) : 0,
         ceiling: hasSources ? Math.max(1, current.ceiling + quoteCeiling(extra)) : 0,
-        gaps: mergeGapLines(current.gaps).map(gap => gap.slice(0, 180)).slice(0, 12),
+        gaps: deferred ? [] : mergeGapLines(current.gaps).map(gap => gap.slice(0, 180)).slice(0, 12),
       };
     };
     let { estimate, ceiling, gaps } = forecast();
@@ -455,13 +546,19 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       ...(issues ? [`Counted ${counted(closedIssues, "closed issue", "closed issues")} for the issues trial.`] : []),
     ];
     const dimLabel = options.rich ? (label: string) => options.rich!.dim(label) : undefined;
+    const omitted = snapshot ? pulls - seenPulls : undefined;
+    const upstream = snapshot && snapshot.access.source.slug.toLowerCase() !== repo.slug.toLowerCase() ? snapshot.access.source.slug : undefined;
+    const readOptions = { omitted, upstream,
+      ...(deferred ? { pending: { done: reviewRun?.progress.done, total: reviewRun?.progress.total } } : {}) };
+    // The same counts on the dry run, the offer and the no-sources note.
+    const readLine = snapshot && `Read ${counted(seenPulls, "pull request", "pull requests")}${upstream ? ` in the parent repo, ${upstream},` : ""} with comments or descriptions from people${omitted ? `; ${count(omitted)} more had only bot comments or nothing to read` : ""}.`;
     if (options.dryRun) {
-      write(current.inventory.bands.length
+      write(snapshot || current.inventory.bands.length
         ? "Deep analysis dry run. Read review history and local Git history. Spent no tokens."
         : "Deep analysis dry run. Read local Git history. Spent no tokens.");
       if (!selected && hasSources) write("The estimate assumes Codex because no supported model runner is installed.");
       // The same count the offer screen shows, so a dry run says how far the read got and what it skipped.
-      const reached = seenPulls > 0 || botPulls > 0
+      const reached = readLine ? [readLine] : seenPulls > 0 || botPulls > 0
         ? [`Read ${seenPulls < pulls ? "the newest " : ""}${counted(seenPulls, "pull request", "pull requests")}${botPulls ? ` and skipped ${counted(botPulls, "pull request", "pull requests")} opened by bots` : ""}.`]
         : [];
       for (const line of [quote[0]!, estimateLine, ...quote.slice(1), ...sources, ...reached, ...leftOutLines(current.gaps, dimLabel)]) write(line);
@@ -469,6 +566,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     }
     if (!hasSources) {
       write("Deep analysis found no sources to learn from here · $0, nothing started.");
+      if (readLine && snapshot?.listed) write(readLine);
       for (const line of [...quote, ...sources, ...leftOutLines(current.gaps, dimLabel)]) write(line);
       return;
     }
@@ -481,7 +579,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     ];
     const found = foundPulls ?? pulls;
     const weekly = options.weekly !== false;
-    const introduction = offerIntroduction(name, found, seenPulls, otherSources, { bots: botPulls, weekly });
+    const introduction = offerIntroduction(name, found, seenPulls, otherSources, { bots: botPulls, ...readOptions });
     const screenWrite = options.screenWrite ?? write;
     const rows = analysisRows(agents);
     const reprice = (id: LearningPlan["agent"]) => {
@@ -492,14 +590,15 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     };
     const detailRows = (): ReadonlyArray<readonly [string, string]> => {
       const caveat = partialReadLine(seenPulls, found, weekly);
-      const reads = caveat ?? `${(found ? [`${counted(found, "pull request", "pull requests")} (reviews, discussions, descriptions)`, ...otherSources] : otherSources).join(", ")} · last 18 months`;
+      const reads = deferred ? "review history from the last 18 months, finishing the read first"
+        : caveat ?? `${(found ? [`${counted(found, "pull request", "pull requests")} (reviews, discussions, descriptions)`, ...otherSources] : otherSources).join(", ")} · last 18 months`;
       const minutes = estimateMinutes(estimate);
       const duration = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
       return [
         ["What it reads", reads],
-        ["What it found", censusPhrase(census)],
+        ...(deferred ? [] : [["What it found", censusPhrase(census)] as const]),
         ["Agent", `${agentName(agent)} · ${planCost(agent === "codex" ? "codex" : "claude")}`],
-        ["Time", `about ${duration} (estimated) · in the background`],
+        ["Time", deferred ? "in the background, once the read is done" : `about ${duration} (estimated) · in the background`],
         ["Rules", "each is checked against the code, then goes live in your sessions as a trial · ones agents keep ignoring are dropped · nothing is shared"],
         ["Stop it", "`mex cancel` at any time"],
       ];
@@ -507,7 +606,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     refreshUsageForQuote();
     const noticeLines = (): string[] => {
       const lines: string[] = [];
-      if (forge.anonymous) lines.push(slowLoginNotice(repo.host));
+      if (forge?.anonymous) lines.push(slowLoginNotice(repo.host));
       if (access.visibility === "private") lines.push("Review and doc excerpts from this private repo will be sent to your selected agent account. Start only if your organization allows it.");
       const runner = modelAgent(agent === "codex" ? "codex" : "claude-code");
       const windows = usageWindows(reader).filter(item => item.agent === runner && Date.parse(item.observed_at) <= Date.now()).map(item => ({
@@ -547,14 +646,22 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       return;
     }
     const setup = options.modelSetup ?? "mixed";
+    if (deferred) reviewRun?.stop();
     plan = Plan.parse({ checkout: root, head, origin: repo, source: access.source, visibility: access.visibility, agent,
       setup, ...window, preferred: preferredFolders(projectId, root), pulls: [], docs: [], sessions: [], refresh: options.weekly !== false,
       gaps, estimate, ceiling, harvest: current,
+      ...(github ? { reviewRead: true } : {}),
       ...(procedures ? { procedures: true } : {}) });
   } catch (error) {
     write(`Deep analysis later: ${error instanceof SourceError ? error.message : OFFER_NOT_PREPARED} Run \`${LEARN_COMMAND}\` to try again.`);
     return;
-  } finally { reader.close(); }
+  } finally {
+    reader.close();
+    if (ownReview) {
+      ownReview.stop();
+      await ownReview.result;
+    }
+  }
 
   await import("./job.js");
   const writer = openRecord();

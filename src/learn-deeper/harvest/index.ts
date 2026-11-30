@@ -43,7 +43,7 @@ export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, curso
   // call at a time: the client already spaces those, and this walk does not change that.
   const paced = deps.client && !deps.client.anonymous
     ? { ...deps, pace: readPace(false), requestCache: new Map<string, Promise<Record<string, unknown>>>(),
-      changeRows: { rows: new Map(), flights: new Map(), width: PREVIEW_WIDTH_START } }
+      changeRows: deps.changeRows ?? { rows: new Map(), flights: new Map(), width: PREVIEW_WIDTH_START } }
     : deps;
   for (;;) {
     if (deps.signal?.aborted) throw new Stopped();
@@ -75,9 +75,9 @@ const FORGE_PER_BATCH = 4;
 // run still continues at the same pull request. A timeout splits the larger query and shrinks `width`.
 const LOCAL_PER_BATCH = 2;
 const SEARCHES_PER_BATCH = 6;
-// The harvest budget should end a run before this does. A tenth of GitHub's hourly
-// allowance covers the searches and detail reads of a long window, with room for permission checks and blobs.
-const DEFAULT_REQUEST_BUDGET = 512;
+// Novu needed hundreds of requests even with the old cut-off. The host's quota
+// handles ordinary pauses; this ceiling catches a runaway harvest.
+const DEFAULT_REQUEST_BUDGET = 10_000;
 const FORGE_BUDGET_GAP = "Learning reached its forge request budget.";
 /** The read stopped at its own allowance. This is that stop, not a model token bill. */
 const REQUEST_BUDGET_GAP = "Learning reached its request budget.";
@@ -115,12 +115,13 @@ function cacheKey(query: string, variables: Record<string, unknown>): string {
 }
 
 function countedClient(client: NonNullable<HarvestDeps["client"]>, run: NonNullable<HarvestCursor["run"]>,
-  available: () => boolean, gaps: Gaps, deps: HarvestDeps): NonNullable<HarvestDeps["client"]> & { changeRows?: HarvestDeps["changeRows"] } {
+  available: () => boolean, gaps: Gaps, deps: HarvestDeps) {
   return {
     repo: client.repo,
     anonymous: client.anonymous,
     changeRows: deps.changeRows,
-    async get(path, optional) {
+    savedChange: deps.savedChange,
+    async get(path: string, optional?: boolean) {
       if (deps.signal?.aborted) throw new Stopped();
       if (!available()) {
         gaps.messages.add(FORGE_BUDGET_GAP);
@@ -129,7 +130,7 @@ function countedClient(client: NonNullable<HarvestDeps["client"]>, run: NonNulla
       run.requests++;
       return client.get(path, optional);
     },
-    async graphql(query, variables) {
+    async graphql(query: string, variables: Record<string, unknown>) {
       if (deps.signal?.aborted) throw new Stopped();
       // A prefetched page is already counted. Reading it again must not spend a second request.
       const key = deps.requestCache ? cacheKey(query, variables) : undefined;
@@ -172,7 +173,7 @@ export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {
   const tree = await openTree(options, deps);
   const remote = !options.defaultHead && (await command(options.checkout, "git", ["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"]))?.trim();
   const defaultHead = options.defaultHead ?? (remote && oid.test(remote) ? remote : options.head);
-  const sources: ForgeSource[] = options.issues ? ["merged", "closed", "issue"] : ["merged", "closed"];
+  const sources: ForgeSource[] = [...(deps.reviewItems ? [] : ["merged", "closed"] as const), ...(options.issues ? ["issue"] as const : [])];
   const requests = client && requestBudget > 0 ? sources.flatMap(source => bands(normalized).flatMap(window => {
     const boundary = sameWindow ? prior.boundary[source] : cursor?.sources[source]?.[mode === "weekly" ? "newest" : "oldest"];
     const clipped = intersects(window, mode === "weekly" ? boundary?.at : undefined);
@@ -186,9 +187,13 @@ export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {
     client ? search(client, requests, true) : [],
     localInventory(normalized, defaultHead, tree, gaps),
   ]);
-  const inventory = { ...local, bands: requests.map(({ source, page }, i) => ({ ...page.window, source, count: counts[i]!.count })) };
+  const inventory: HarvestPlan["inventory"] = {
+    ...local, bands: requests.map(({ source, page }, i) => ({ ...page.window, source, count: counts[i]!.count })),
+    ...(deps.reviewItems ? { pulls: deps.reviewItems } : {}),
+  };
   const count = (source: ForgeSource) => {
-    const found = inventory.bands.filter(band => band.source === source).reduce((sum, band) => sum + band.count, 0);
+    const found = inventory.bands.filter(band => band.source === source).reduce((sum, band) => sum + band.count, 0)
+      + (inventory.pulls?.filter(pull => pull.source === source).length ?? 0);
     if (sameWindow) return Math.max(0, found - (prior.completed[source] ?? 0));
     const carriesWork = prior && containsWindow(normalized, prior.window)
       && (prior.lanes.some(lane => lane.source === source && (lane.ready.length || lane.remaining.length))
@@ -218,6 +223,18 @@ function scanFor(plan: HarvestPlan, cursor: HarvestCursor): HarvestScan {
   ]));
   const forge: HarvestLane[] = [];
   const totals: HarvestScan["totals"] = {};
+  if (plan.inventory.pulls && !sameWindow) {
+    for (const source of ["merged", "closed"] as const) {
+      const edge = cursor.sources[source];
+      const ready = plan.inventory.pulls.filter(item => item.source === source && (!edge ||
+        (plan.mode === "weekly" ? item.point.at > edge.newest.at : byPoint(item.point, edge.oldest) < 0))).map(item => item.point);
+      totals[source] = ready.length;
+      // Keep a few lanes to preserve the regular batch size.
+      for (let lane = 0; lane < Math.min(ready.length, FORGE_PER_BATCH); lane++) {
+        forge.push({ source, remaining: [], ready: ready.filter((_, index) => index % FORGE_PER_BATCH === lane) });
+      }
+    }
+  }
   for (const { source, count, ...window } of plan.inventory.bands) {
     if (sameWindow && source !== "issue") continue;
     const boundary = cursor.sources[source];

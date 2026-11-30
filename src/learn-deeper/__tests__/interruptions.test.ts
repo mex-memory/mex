@@ -123,7 +123,7 @@ it.each([
     now += age;
     vi.stubEnv("MEX_BACKGROUND", "1");
     expect(await runBackground({ isNetwork: () => false, memory: () => Infinity, clock: () => now })).toBe("memory");
-    const progress = paid === "none" ? "Reading sources again after interruption" : "Finishing after interrupted learning was cleared";
+    const progress = paid === "none" ? "Continuing the saved source read" : "Finishing after interrupted learning was cleared";
     expect(jobRow(writer)).toMatchObject({ state: "queued", owner: null, batch: at.batch, progress });
     expect(rawRows(writer, job)).toEqual([]);
     recoverModelBatches(writer, now, () => false);
@@ -246,6 +246,7 @@ it.each(["offline", "expired login"] as const)("pauses inside GitHub harvest whe
     const job = jobRow(writer);
     // The quote already holds this history. Drop it so this harvest is the one that reaches GitHub.
     writer.db.prepare("DELETE FROM settings WHERE key LIKE ?").run(`learning.deep.v2.${job.id}.screen%`);
+    writer.db.prepare("DELETE FROM settings WHERE key LIKE 'learning.review-read.%'").run();
     const waiting = await advance(writer, job);
     const message = failure === "offline" ? /could not be reached/iu : /sign in/iu;
     expect(waiting).toMatchObject({ state: "waiting", batch: job.batch, failures: 0, results: 0, owner: null });

@@ -113,6 +113,7 @@ export interface HarvestPlan extends Omit<HarvestOptions, "mode" | "budget" | "r
   census?: Census;
   inventory: {
     bands: Array<SourceWindow & { source: ForgeSource; count: number }>;
+    pulls?: Array<{ source: "merged" | "closed"; point: HarvestPoint }>;
     local: Record<"revert" | "cause" | "adr" | "doc", HarvestPoint[]>;
     hotPaths: string[];
     revertLinks: Record<string, { original?: string; reland?: string; pull?: number }>;
@@ -121,6 +122,8 @@ export interface HarvestPlan extends Omit<HarvestOptions, "mode" | "budget" | "r
 }
 export interface HarvestDeps {
   client?: Pick<ForgeClient, "repo" | "anonymous" | "graphql" | "get">;
+  reviewItems?: NonNullable<HarvestPlan["inventory"]["pulls"]>;
+  savedChange?: (key: string) => Record<string, unknown> | null | undefined;
   /** Reuse a tree already opened by setup or by the worker. */
   tree?: PinnedTree;
   knownPaths?: ReadonlySet<string>;

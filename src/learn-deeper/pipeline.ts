@@ -90,6 +90,7 @@ export interface PipelineDeps {
   now: () => number;
   /** Forge access for the harvest; undefined for local-only runs. */
   client?: HarvestDeps["client"];
+  savedChange?: HarvestDeps["savedChange"];
   tree: PinnedTree;
   /** Strong candidates that start the first rules, when not the usual number. */
   firstRules?: number;

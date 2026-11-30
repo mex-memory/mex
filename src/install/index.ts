@@ -1,4 +1,5 @@
 import { clearObservations } from "../learn-deeper/observations.js";
+import { clearReviewRead } from "../record/learning-rows.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -342,7 +343,10 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
           result.restored.push(row.path);
         } catch { blockedPaths.add(row.path); result.conflicts.push(row.path); }
       }
-      if (!result.conflicts.length) clearObservations(writer.db);
+      if (!result.conflicts.length) {
+        clearObservations(writer.db);
+        clearReviewRead(writer.db);
+      }
       writeRecovery(writer);
       if (options.purge && !result.conflicts.length) {
         const models = writer.db.prepare("SELECT DISTINCT pid FROM model_batches WHERE state IN ('queued','running')").all();

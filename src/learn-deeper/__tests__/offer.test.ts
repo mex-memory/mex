@@ -20,6 +20,7 @@ import { Gaps, groupLeftOut, leftOutLines, mergeGapLines } from "../harvest/evid
 import * as harvest from "../harvest/index.js";
 import type { AgentStatus } from "../../model-runner/agents.js";
 import { Rich } from "../../repo-start/rich.js";
+import { renderReviewProgress } from "../../repo-start/analysis-screen.js";
 import { TerminalBlock } from "../../repo-start/select.js";
 import * as record from "../../record/index.js";
 import { CURSOR_KEY } from "../pipeline.js";
@@ -86,7 +87,8 @@ it("prints the normal estimate and measured source counts through the non-intera
   try { writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(projectId, "learning.deep.issues", "true"); }
   finally { writer.close(); }
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === "https://api.github.com/repos/example/memory") return Response.json({ full_name: "example/memory", private: false });
+    const response = githubReadFixture(url, init);
+    if (response) return response;
     expect(url).toBe("https://api.github.com/graphql");
     const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, string | null> };
     expect(query).toContain("HarvestSearch");
@@ -104,18 +106,17 @@ it("prints the normal estimate and measured source counts through the non-intera
   const confirm = vi.fn(async (_quote: readonly string[], _details: readonly string[]) => false);
   const offer = vi.fn();
   await offerLearning({ root, projectId, write: offer, interactive: true, explicit: true, confirm });
-  expect(offer.mock.calls.flat()).toEqual([
-    "Deep analysis: reading review history",
-    "Deep analysis not started · `mex learn` starts it any time",
-  ]);
+  // A read that ends at once goes straight on without a reading line.
+  expect(offer.mock.calls.flat().filter(line => line !== READING)).toEqual(["Deep analysis not started · `mex learn` starts it any time"]);
   expect(confirm).toHaveBeenCalledTimes(1);
   const [quote, details] = confirm.mock.calls[0]!;
   expect(quote[0]).not.toContain("can read");
-  expect(quote[0]).toContain("MEX read repo's 5 pull requests, with their reviews and discussions, plus 1 contributor doc and 10 closed issues.");
-  expect(quote[0]).toContain("Deep analysis turns them into the rules your team keeps repeating.");
+  expect(quote[0]).toContain("MEX read 5 pull requests with comments or descriptions from people.");
+  expect(quote[0]).toContain("MEX also checked 1 contributor doc and 10 closed issues.");
   expect(quote[0]).not.toContain("newest");
   expect(details.join("\n")).not.toMatch(/Usage:|tokens of your plan|token ceiling|% of your recorded/u);
-  expect(details).toContain("What it found: rule language in contributor docs");
+  // The fixture's pull requests now carry a reviewer's comment, so the census counts them too.
+  expect(details.some(line => line.startsWith("What it found: "))).toBe(true);
   expect(details).toContain("Agent: Codex · uses your ChatGPT plan");
   expect(details.join("\n")).not.toMatch(/Source gap|Opus|Haiku|gpt-/u);
   expect(details).toContain("What it reads: 5 pull requests (reviews, discussions, descriptions), 1 contributor doc, 10 closed issues · last 18 months");
@@ -133,12 +134,14 @@ it("prints the normal estimate and measured source counts through the non-intera
   } finally { process.chdir(original); }
   const preview = log.mock.calls.flat();
   expect(preview).toEqual([
-    "Deep analysis: reading review history",
     "Deep analysis dry run. Read review history and local Git history. Spent no tokens.",
-    "Most of the rule language we counted was in contributor docs.",
+    "We found maintainer expectations in pull request discussions.",
     expect.stringMatching(/^Estimate [\d,]+ tokens · ceiling [\d,]+ tokens\.$/u),
     "Counted 5 merged or closed pull requests, 0 reverts and past fixes, and 1 doc or decision record.",
     "Counted 10 closed issues for the issues trial.",
+    "Read 5 pull requests with comments or descriptions from people.",
+    "What MEX left out",
+    "  Couldn't check  who closed some changes",
   ]);
   const amounts = [...String(preview.find(line => String(line).startsWith("Estimate "))).matchAll(/\d[\d,]+/gu)].map(match => Number(match[0].replaceAll(",", "")));
   expect(amounts[0]).toBeGreaterThan(0);
@@ -256,9 +259,39 @@ function skipValue(): string | undefined {
   finally { reader.close(); }
 }
 
+function githubReadFixture(url: string, init?: RequestInit,
+  counts: { merged?: number; closed?: number } = { merged: 3, closed: 2 },
+  ids?: number[], selected?: number[]): Response | undefined {
+  if (url === "https://api.github.com/repos/example/memory") return Response.json({ full_name: "example/memory", private: false });
+  const at = new Date(Date.now() - 30 * 86_400_000).toISOString().replace(/\.\d{3}Z$/u, "Z");
+  const merged = counts.merged ?? 0, closed = counts.closed ?? 0;
+  const numbers = ids ?? Array.from({ length: merged + closed }, (_, i) => i + 1);
+  const people = selected ?? numbers;
+  if (url.includes("/collaborators/")) return Response.json({ permission: "write" });
+  if (url.includes("/issues?")) return Response.json(numbers.map((number, i) => ({
+    number, pull_request: { merged_at: i < merged ? at : null }, closed_at: at, updated_at: at, user: { type: "User", login: "author" },
+  })));
+  const { query = "", variables = {} } = JSON.parse(String(init?.body ?? "{}")) as { query?: string; variables?: { ids?: string[] } };
+  const pulls = [...query.matchAll(/(p\d+):pullRequest\(number:(\d+)\)/gu)].map(([, alias, key]) => [alias!, Number(key)] as const);
+  const said = (number: number) => people.includes(number) ? [{ id: `IC_${number}`, author: { __typename: "User", login: "reviewer" }, updatedAt: at, createdAt: at }] : [];
+  if (query.includes("HarvestPeople")) {
+    return Response.json({ data: { repository: Object.fromEntries(pulls.map(([alias, number]) => [alias, {
+      reviews: { totalCount: 0, nodes: [] }, comments: { totalCount: said(number).length, nodes: said(number) } }])) } });
+  }
+  if (query.includes("HarvestChanges")) {
+    return Response.json({ data: { repository: Object.fromEntries(pulls.map(([alias, number]) => [alias, {
+      number, mergedAt: numbers.indexOf(number) < merged ? at : null, closedAt: at, state: "CLOSED",
+      reviews: { nodes: [] }, comments: { nodes: said(number) } }])) } });
+  }
+  if (query.includes("HarvestCommentText")) {
+    return Response.json({ data: { nodes: (variables.ids ?? []).map(id => ({ id, updatedAt: at, body: "Please keep the options explicit." })) } });
+  }
+}
+
 function stubGithub(counts: { merged?: number; closed?: number; issue?: number } = { merged: 3, closed: 2 }) {
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === "https://api.github.com/repos/example/memory") return Response.json({ full_name: "example/memory", private: false });
+    const response = githubReadFixture(url, init, counts);
+    if (response) return response;
     if (url !== "https://api.github.com/graphql") throw new Error(`Unexpected forge request ${url}`);
     const { variables } = JSON.parse(String(init?.body)) as { variables: Record<string, string | null> };
     const seen = new Set<string>();
@@ -312,7 +345,7 @@ it("a saved skip is one quiet line on the next mex, and mex learn can start or s
   addRemote();
   const first = vi.fn();
   await offerLearning({ root, projectId, write: first, interactive: true, explicit: true, confirm: async () => "skip" });
-  expect(first.mock.calls.flat()).toEqual([READING, SKIPPED]);
+  expect(first.mock.calls.flat().filter(line => line !== READING)).toEqual([SKIPPED]);
   const saved = skipValue();
   expect(saved).toMatch(/^\d{4}-\d{2}-\d{2}T/u);
   vi.stubEnv("MEX_SETUP_BACKGROUND_AGENTS", "");
@@ -332,7 +365,7 @@ it("a saved skip is one quiet line on the next mex, and mex learn can start or s
   const repeat = vi.fn();
   await offerLearning({ root, projectId, write: repeat, interactive: true, explicit: true, confirm: offered });
   expect(offered).toHaveBeenCalledTimes(1);
-  expect(repeat.mock.calls.flat()).toEqual([READING, SKIPPED]);
+  expect(repeat.mock.calls.flat()).toEqual([SKIPPED]);
   expect(skipValue()).not.toBe(saved);
 
   vi.mocked(background.ensureBackground).mockReturnValue({ started: false, reason: "disabled" });
@@ -353,10 +386,9 @@ it("says the skip is only for now when it cannot be saved", async () => {
     if (locked) throw new Error("locked");
     return open(options);
   });
-  locked = true;
   const write = vi.fn();
-  await offerLearning({ root, projectId, write, interactive: true, explicit: true, confirm: async () => "skip" });
-  expect(write.mock.calls.flat()).toEqual([READING, SKIPPED_FOR_NOW]);
+  await offerLearning({ root, projectId, write, interactive: true, explicit: true, confirm: async () => { locked = true; return "skip"; } });
+  expect(write.mock.calls.flat().filter(line => line !== READING)).toEqual([SKIPPED_FOR_NOW]);
   locked = false;
   expect(skipValue()).toBeUndefined();
   assertNoLearningSaved();
@@ -398,7 +430,8 @@ it("skips from the agent list before any job is queued", async () => {
 });
 
 function githubResponse(url: string, init?: RequestInit): Response {
-  if (url === "https://api.github.com/repos/example/memory") return Response.json({ full_name: "example/memory", private: false });
+  const response = githubReadFixture(url, init);
+  if (response) return response;
   if (url !== "https://api.github.com/graphql") throw new Error(`Unexpected forge request ${url}`);
   const { variables } = JSON.parse(String(init?.body)) as { variables: Record<string, string | null> };
   const seen = new Set<string>();
@@ -416,8 +449,9 @@ it("prints that review history is being read before a request completes", async 
   const lines: string[] = [];
   let seen = false;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    if (!seen) {
+    if (!seen && url.includes("/issues?")) {
       seen = true;
+      await new Promise(resolve => setTimeout(resolve, 400));
       expect(lines).toEqual([READING]);
     }
     return githubResponse(url, init);
@@ -428,166 +462,91 @@ it("prints that review history is being read before a request completes", async 
   expect(lines.join("\n")).not.toContain("[s]");
 });
 
-it("draws the review read as a deep analysis block and moves the counter as pages are read", async () => {
+it("keeps progress indeterminate during listing, then advances against one total", async () => {
   git("remote", "add", "origin", "https://github.com/example/memory.git");
   const drawn: string[] = [];
   const block = new TerminalBlock(line => drawn.push(line));
-  let pulls = 0;
-  let movedDuringSearch = false;
-  const seenCount = () => {
-    const text = stripVTControlCharacters(drawn.join("\n"));
-    return [...text.matchAll(/(\d[\d,]*) of [\d,]+ pull requests/gu)]
-      .reduce((max, match) => Math.max(max, Number(match[1]!.replaceAll(",", ""))), 0);
-  };
+  const numbers = Array.from({ length: 24 }, (_, i) => i + 1);
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === "https://api.github.com/repos/example/memory") return Response.json({ full_name: "example/memory", private: false });
-    if (url !== "https://api.github.com/graphql") throw new Error(`Unexpected forge request ${url}`);
-    const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, string | null> };
+    if (url.includes("/issues?")) await new Promise(resolve => setTimeout(resolve, 400));
+    const query = (JSON.parse(String(init?.body ?? "{}")) as { query?: string }).query ?? "";
     if (query.includes("HarvestChanges")) {
-      return Response.json({ data: { repository: Object.fromEntries([...query.matchAll(/(p\d+):pullRequest/gu)].map(([, alias]) => [alias, null])) } });
+      await new Promise(resolve => setTimeout(resolve, query.includes("number:1)") ? 750 : 350));
     }
-    const preview = query.includes("on PullRequest");
-    if (preview) pulls++;
-    const counted = new Set<string>();
-    return Response.json({ data: Object.fromEntries(Object.entries(variables).flatMap(([key, term]) => {
-      if (!term) return [];
-      const lane = term.includes("is:issue") ? "issue" : term.includes("is:merged") ? "merged" : "closed";
-      const range = /(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\.\.(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)/u.exec(term);
-      // A couple of splits is enough to prove the counter moves before a window is kept.
-      const wide = !!range && Date.parse(range[2]!) - Date.parse(range[1]!) > 30 * 86_400_000;
-      if (preview && wide && seenCount() > 0) movedDuringSearch = true;
-      const at = range?.[1] ?? "2026-01-01T00:00:00Z";
-      const number = 100 + pulls * 10 + (lane === "closed" ? 1 : 0);
-      // Someone commented on each, so each is counted and read.
-      const node = lane === "merged"
-        ? { number, mergedAt: at, authorAssociation: "NONE", author: { __typename: "User" }, reviewThreads: { totalCount: 0 }, comments: { totalCount: 1 }, reviews: { totalCount: 0 } }
-        : { number, closedAt: at, comments: { totalCount: 1 }, reviews: { totalCount: 0 } };
-      const issueCount = !preview && counted.has(lane) ? 0 : lane === "merged" ? 3 : lane === "closed" ? 2 : 0;
-      counted.add(lane);
-      return [[`s${key.slice(1)}`, {
-        issueCount, pageInfo: { hasNextPage: preview && wide, endCursor: preview && wide ? `p${pulls}` : null },
-        ...(preview && lane !== "issue" ? { nodes: [node] } : {}),
-      }]];
-    })) });
+    const result = githubReadFixture(url, init, { merged: 24 }, numbers);
+    if (!result) throw new Error("Unexpected forge request");
+    return result;
   }));
-  let opened = false;
-  await offerLearning({
-    root, projectId, write: () => {}, interactive: true, explicit: true, rich: new Rich(), block,
-    confirm: async () => { opened = true; return false; },
-  });
-  const text = stripVTControlCharacters(drawn.join("\n")).replace(/\s+/g, " ");
-  expect(opened).toBe(true);
-  expect(text).toContain("DEEP ANALYSIS");
-  expect(text).not.toContain("nothing is sent to an agent");
+  const confirm = vi.fn(async () => false);
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, rich: new Rich(), block, confirm });
+  const text = stripVTControlCharacters(drawn.join("\n")).replace(/\s+/gu, " ");
+  expect(confirm).toHaveBeenCalledOnce();
   expect(text).toContain("review history on GitHub");
-  expect(text).toContain("▱");
-  expect(text).toContain("▰");
-  expect(text).not.toContain("[s]");
-  expect(movedDuringSearch).toBe(true);
-  const counts = [...text.matchAll(/(\d[\d,]*) of [\d,]+ pull requests/gu)].map(match => Number(match[1]!.replaceAll(",", "")));
-  expect(counts).toContain(0);
-  expect(Math.max(...counts)).toBeGreaterThan(0);
-  expect(counts.slice(1).every((count, i) => count >= counts[i]!)).toBe(true);
+  expect(text).toContain("reading pull requests");
+  const frames = [...text.matchAll(/(\d+) of (\d+) pull requests/gu)];
+  expect(frames.length).toBeGreaterThan(1);
+  expect(frames.every(frame => frame[2] === "24")).toBe(true);
+  expect(frames.some(frame => frame[1] === "0")).toBe(true);
+  const counts = frames.map(frame => Number(frame[1]));
+  expect(counts).toEqual([...counts].sort((a, b) => a - b));
+  expect(renderReviewProgress({ listed: 24 }, { rich: new Rich() }).join(" ")).toContain("checking which of 24 pull requests have comments from people");
 });
 
-/**
- * Five merged and two closed pull requests a month ago. Three were opened by bots and nobody reviewed their lines;
- * one more a bot opened was reviewed. `unlisted` merged ones are counted by the search but never listed, so the read stops short.
- */
-function botFetch(heavy: Set<number>, unlisted = 0) {
-  const at = new Date(Date.now() - 30 * 86_400_000).toISOString().replace(/\.\d{3}Z$/u, "Z");
-  const talked = { totalCount: 2 }, none = { totalCount: 0 };
-  const person = (login: string) => ({ __typename: "User", login });
-  const app = { __typename: "Bot", login: "deps" };
-  const rows = {
-    merged: [
-      { number: 11, author: person("ana"), reviewThreads: none, comments: talked, reviews: none },
-      { number: 12, author: person("ben"), reviewThreads: talked, comments: none, reviews: none },
-      { number: 13, author: app, reviewThreads: none, comments: talked, reviews: talked },
-      { number: 14, author: person("helper[bot]"), reviewThreads: none, comments: talked, reviews: none },
-      { number: 15, author: app, reviewThreads: talked, comments: none, reviews: none },
-    ].map(row => ({ ...row, mergedAt: at, authorAssociation: "MEMBER" })),
-    closed: [
-      { number: 21, author: app, reviewThreads: none, comments: talked, reviews: none },
-      { number: 22, author: person("ana"), reviewThreads: none, comments: talked, reviews: none },
-    ].map(row => ({ ...row, closedAt: at })),
-  };
-  return vi.fn(async (url: string, init?: RequestInit) => {
-    if (url === "https://api.github.com/repos/example/memory") return Response.json({ full_name: "example/memory", private: false });
-    if (url !== "https://api.github.com/graphql") throw new Error(`Unexpected forge request ${url}`);
-    const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, string | null> };
-    if (query.includes("HarvestChanges")) {
-      const asked = [...query.matchAll(/p(\d+):pullRequest\(number:(\d+)\)/gu)];
-      for (const [, , number] of asked) heavy.add(Number(number));
-      // Nothing readable: the test is about what is asked for.
-      return Response.json({ data: { repository: Object.fromEntries(asked.map(([, index]) => [`p${index}`, null])) } });
-    }
-    expect(query).toContain("HarvestSearch");
-    return Response.json({ data: Object.fromEntries(Object.entries(variables).flatMap(([key, term]) => {
-      if (!key.startsWith("q") || !term) return [];
-      const lane = term.includes("is:issue") ? "issue" : term.includes("is:merged") ? "merged" : "closed";
-      const range = /(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\.\.(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)/u.exec(term)!;
-      const inside = range[1]! <= at && at <= range[2]!;
-      const listed = lane === "issue" || !inside ? [] : rows[lane];
-      const issueCount = listed.length + (lane === "merged" && inside ? unlisted : 0);
-      return [[`s${key.slice(1)}`, { issueCount, pageInfo: { hasNextPage: false, endCursor: null }, ...(query.includes("first:1,") ? {} : { nodes: listed }) }]];
-    })) });
-  });
-}
-
-it("counts only the pull requests it will read, and says how many bots opened", async () => {
+it("only reads selected pull requests and explains what the others lacked", async () => {
   git("remote", "add", "origin", "https://github.com/example/memory.git");
   const heavy = new Set<number>();
-  vi.stubGlobal("fetch", botFetch(heavy));
-  const drawn: string[] = [];
-  const block = new TerminalBlock(line => drawn.push(line));
+  vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
+    const query = (JSON.parse(String(init?.body ?? "{}")) as { query?: string }).query ?? "";
+    if (query.includes("HarvestChanges")) {
+      for (const match of query.matchAll(/pullRequest\(number:(\d+)\)/gu)) heavy.add(Number(match[1]));
+    }
+    const response = githubReadFixture(url, init, { merged: 5, closed: 2 }, [11, 12, 13, 14, 15, 21, 22], [11, 12, 15, 22]);
+    if (!response) throw new Error("Unexpected forge request");
+    return response;
+  }));
   const confirm = vi.fn(async (_quote: readonly string[], _details: readonly string[]) => false);
-  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, rich: new Rich(), block, confirm });
-  // Bots opened 13, 14 and 21, and nobody reviewed their lines. 15 was reviewed, so it is read.
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm });
   expect([...heavy].sort()).toEqual([11, 12, 15, 22]);
-  const text = stripVTControlCharacters(drawn.join("\n")).replace(/\s+/g, " ");
-  const totals = [...text.matchAll(/\d[\d,]* of ([\d,]+) pull requests/gu)].map(match => Number(match[1]!.replaceAll(",", "")));
-  // The first count is what the search found. Once the pages are listed, it is what will be read.
-  expect(totals[0]).toBe(7);
-  expect(totals.at(-1)).toBe(4);
-  expect(text).toContain("4 of 4 pull requests");
   const [quote, details] = confirm.mock.calls[0]!;
-  expect(quote[0]).toContain("MEX read repo's 4 pull requests from people (3 opened by bots were skipped), with their reviews and discussions");
-  expect(quote[0]).not.toContain("newest");
+  expect(quote[0]).toContain("MEX read 4 pull requests with comments or descriptions from people; 3 more had only bot comments or nothing to read.");
   expect(quote[0]).not.toContain("weekly");
   expect(details).toContain("What it reads: 4 pull requests (reviews, discussions, descriptions), 1 contributor doc · last 18 months");
 });
 
-it("says the rest come in weekly runs when the read stops short, or to run mex learn again without them", async () => {
-  git("remote", "add", "origin", "https://github.com/example/memory.git");
-  for (const weekly of [undefined, false]) {
-    vi.stubGlobal("fetch", botFetch(new Set(), 3));
-    const confirm = vi.fn(async (_quote: readonly string[], _details: readonly string[]) => false);
-    await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm, weekly });
-    const [quote, details] = confirm.mock.calls[0]!;
-    // Ten found, three of them skipped as bot pull requests, and four of the seven left were read.
-    expect(quote[0]).toContain("MEX read the newest 4 of repo's pull requests from people, with their reviews and discussions, plus 1 contributor doc, and skipped 3 opened by bots.");
-    expect(quote[0]).toContain(weekly === false ? " Run mex learn again later to read the rest. " : " The rest are read in weekly runs. ");
-    expect(quote[0]).not.toContain(weekly === false ? "weekly" : "mex learn again");
-    expect(details).toContain(`What it reads: Read the newest 4 pull requests; ${weekly === false ? "run mex learn again later to read the rest" : "the rest is read in later weekly runs"}.`);
-  }
-});
+it("hands a long read to the analysis: the agent list shows at once and the job finishes the read", async () => {
+  addRemote();
+  const stop = new AbortController();
+  const reviewRun = { window: { since: "2025-06-01T00:00:00.000Z", until: new Date().toISOString() }, signal: stop.signal, stop: () => stop.abort(),
+    progress: { access: { source: { host: "github.com" as const, slug: "example/memory" }, visibility: "public" as const }, listed: 9000, total: 5000, done: 0 },
+    result: new Promise<never>(() => {}) };
+  const confirm = vi.fn(async (_quote: readonly string[], _details: readonly string[]) => true);
+  const began = Date.now();
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm, reviewRun });
+  expect(Date.now() - began).toBeLessThan(15_000);
+  const [quote, details] = confirm.mock.calls[0]!;
+  expect(quote[0]).toContain("MEX is still reading the review history on GitHub (0 of 5,000 pull requests with comments from people so far).");
+  expect(details).toContain("What it reads: review history from the last 18 months, finishing the read first");
+  expect(details.join("\n")).not.toMatch(/tokens/u);
+  // The setup read stops so the job can take the saved read over.
+  expect(stop.signal.aborted).toBe(true);
+  const reader = openRecordReadOnly()!;
+  try {
+    const job = reader.get<{ params: string }>("SELECT params FROM jobs ORDER BY rowid DESC LIMIT 1")!;
+    expect(JSON.parse(job.params)).toMatchObject({ reviewRead: true, source: { slug: "example/memory" } });
+  } finally { reader.close(); }
+}, 30_000);
 
-it("says a login would be faster before the slow read, and again on the confirm screen", async () => {
+it("asks for GitHub sign-in without sending an anonymous request", async () => {
   vi.spyOn(forge, "hostToken").mockResolvedValue(undefined);
   git("remote", "add", "origin", "https://github.com/example/memory.git");
   const lines: string[] = [];
-  const notice = "Fetching slowly without a GitHub login. Sign in with `gh auth login` to speed it up.";
-  vi.stubGlobal("fetch", vi.fn(async (url: string) => {
-    expect(lines[0]).toBe(notice);
-    expect(lines[1]).toBe(READING);
-    expect(url).toBe("https://api.github.com/repos/example/memory");
-    return Response.json({ full_name: "example/memory", private: false });
-  }));
-  const confirm = vi.fn(async (quote: readonly string[]) => { void quote; return false; });
+  const confirm = vi.fn(async () => false);
   await offerLearning({ root, projectId, write: line => lines.push(line), interactive: true, explicit: true, confirm });
-  expect(confirm.mock.calls[0]?.[0]?.join("\n")).toContain(notice);
+  expect(lines).toEqual(["Deep analysis needs a GitHub sign-in to read your reviews. Run `gh auth login`, then `mex` again."]);
+  expect(globalThis.fetch).not.toHaveBeenCalled();
+  expect(confirm).not.toHaveBeenCalled();
 });
+
 
 it("s during preparation does not skip, and the read still reaches the offer", async () => {
   git("remote", "add", "origin", "https://github.com/example/memory.git");
@@ -605,7 +564,6 @@ it("s during preparation does not skip, and the read still reaches the offer", a
   expect(reads).toBeGreaterThan(1);
   expect(confirm).toHaveBeenCalledTimes(1);
   expect(skipValue()).toBeUndefined();
-  expect(write.mock.calls.flat()[0]).toBe(READING);
   expect(write.mock.calls.flat().join("\n")).not.toContain("[s]");
   const reader = openRecordReadOnly()!;
   try { expect(reader.get("SELECT count(*) AS n FROM jobs")).toEqual({ n: 0 }); }
@@ -623,7 +581,7 @@ it("Esc during preparation saves nothing and queues nothing", async () => {
   const confirm = vi.fn(async () => true);
   const write = vi.fn();
   await offerLearning({ root, projectId, write, interactive: true, explicit: true, confirm, prepareRead: async () => "quit" });
-  expect(write.mock.calls.flat()).toEqual([READING, NOT_STARTED]);
+  expect(write.mock.calls.flat().filter(line => line !== READING)).toEqual([NOT_STARTED]);
   expect(skipValue()).toBeUndefined();
   expect(confirm).not.toHaveBeenCalled();
   const reader = openRecordReadOnly()!;
@@ -654,14 +612,14 @@ it("Enter during preparation does not start deep analysis", async () => {
 
 it("says how many pull requests were read, and merges repeated gaps", () => {
   expect(offerIntroduction("novu", 4790, 1200, ["5 reverted fixes", "84 contributor docs"])).toBe(
-    "MEX read the newest 1,200 of novu's pull requests, with their reviews and discussions, plus 5 reverted fixes and 84 contributor docs. The rest are read in weekly runs. Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.",
+    "MEX read the newest 1,200 of novu's pull requests, with their reviews and discussions, plus 5 reverted fixes and 84 contributor docs. The next `mex` continues the read. Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.",
   );
   // The read stopped short: the count leaves out what bots opened, and says where the rest goes.
   expect(offerIntroduction("novu", 3377, 2189, ["5 reverted fixes"], { bots: 1438 })).toBe(
-    "MEX read the newest 2,189 of novu's pull requests from people, with their reviews and discussions, plus 5 reverted fixes, and skipped 1,438 opened by bots. The rest are read in weekly runs. Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.",
+    "MEX read the newest 2,189 of novu's pull requests from people, with their reviews and discussions, plus 5 reverted fixes, and skipped 1,438 opened by bots. The next `mex` continues the read. Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.",
   );
   expect(offerIntroduction("novu", 3377, 2189, [], { bots: 1438, weekly: false })).toBe(
-    "MEX read the newest 2,189 of novu's pull requests from people, with their reviews and discussions, and skipped 1,438 opened by bots. Run mex learn again later to read the rest. Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.",
+    "MEX read the newest 2,189 of novu's pull requests from people, with their reviews and discussions, and skipped 1,438 opened by bots. The next `mex` continues the read. Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.",
   );
   expect(offerIntroduction("hono", 1230, 1230, ["12 past fixes"], { bots: 1, weekly: false })).toBe(
     "MEX read hono's 1,230 pull requests from people (1 opened by a bot was skipped), with their reviews and discussions, plus 12 past fixes. Deep analysis turns them into the rules your team keeps repeating. It runs in the background with your agent, so you can keep working.",
@@ -676,8 +634,8 @@ it("says how many pull requests were read, and merges repeated gaps", () => {
     "MEX read repos' 4 pull requests, with their reviews and discussions. Deep analysis turns them into the rules your team keeps repeating. It runs in the background with your agent, so you can keep working.",
   );
   expect(offerIntroduction("repo", 5, 0, ["1 contributor doc"])).not.toContain("newest");
-  expect(partialReadLine(1200, 4790)).toBe("Read the newest 1,200 pull requests; the rest is read in later weekly runs.");
-  expect(partialReadLine(1200, 4790, false)).toBe("Read the newest 1,200 pull requests; run mex learn again later to read the rest.");
+  expect(partialReadLine(1200, 4790)).toBe("Read 1,200 pull requests. The next `mex` continues the read.");
+  expect(partialReadLine(1200, 4790, false)).toBe("Read 1,200 pull requests. The next `mex` continues the read.");
   expect(partialReadLine(5, 5)).toBeUndefined();
   const one = new Gaps();
   one.withheld(false);
@@ -750,7 +708,7 @@ it("groups dry-run gaps by meaning, sums repeats, and prints nothing when nothin
     row("Cut short", "long discussions · long reply chains · pull requests with many changed files"),
     row("Held back", "3 texts and 1 code region, by the privacy check"),
     row("Couldn't check", "write access for some authors · the reason for some reverts"),
-    row("Stopped early", "the request budget ran out; the rest is read in later weekly runs · the forge request budget ran out; the rest is read in later weekly runs"),
+    row("Stopped early", "the learning run reached its limit · the review read reached its request limit"),
   ]);
   const rich = new Rich();
   const gaps = ["Some reverts had no recorded reason."];
@@ -769,7 +727,7 @@ it("keeps an unknown gap line under Other, once", () => {
     unknown,
     "Another line nobody grouped.",
   ])).toEqual([
-    { label: "Stopped early", text: "the request budget ran out; the rest is read in later weekly runs" },
+    { label: "Stopped early", text: "the learning run reached its limit" },
     { label: "Other", text: `${unknown} · Another line nobody grouped.` },
   ]);
   const rich = new Rich();

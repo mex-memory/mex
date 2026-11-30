@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { learningRunPrefix } from "../record/learning-rows.js";
 import type { Candidate, HarvestCursor } from "./harvest/types.js";
 
-/** A queued job that starts later than this reads again. A saved read is not reused after it. */
+/** A queued GitLab job that starts later than this reads again. GitHub reads are kept and topped up instead (review-read.ts). */
 export const SCREEN_READ_MS = 15 * 60 * 1000;
 export const REUSED_READ = "Using the review history MEX just read";
 export const CHECKOUT_CHANGED = "The checkout changed after MEX read the review history, so it is read again.";
