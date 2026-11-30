@@ -474,7 +474,7 @@ it("draws the review read as a deep analysis block and moves the counter as page
   const text = stripVTControlCharacters(drawn.join("\n")).replace(/\s+/g, " ");
   expect(opened).toBe(true);
   expect(text).toContain("DEEP ANALYSIS");
-  expect(text).toContain("nothing is sent to an agent yet");
+  expect(text).not.toContain("nothing is sent to an agent");
   expect(text).toContain("review history on GitHub");
   expect(text).toContain("▱");
   expect(text).toContain("▰");

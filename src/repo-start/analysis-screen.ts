@@ -203,7 +203,7 @@ export function renderReviewProgress(progress: { done?: number; total?: number; 
   const host = options.host === "gitlab.com" ? "GitLab" : "GitHub";
   return [
     ...rich.section("DEEP ANALYSIS"),
-    ...rich.text([`MEX is reading this repo's review history on ${host}. This step is free, and nothing is sent to an agent yet.`]),
+    ...rich.text([`MEX is reading this repo's review history on ${host}.`]),
     "",
     `${MARGIN}${rich.cmd(spin)} ${bar}${rich.bold(countText)}${reading ? rich.dim(reading) : ""}`,
   ];

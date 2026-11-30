@@ -165,10 +165,17 @@ export function parseDefaultsReport(value: string | undefined): DefaultsReport |
   } catch { return undefined; }
 }
 
+/** One line for the setup screen and `mex status`: what was added, where, and what was left out. */
 export function defaultsSummary(report: DefaultsReport): string {
-  if (!report.enabled) return "MEX defaults are off.";
-  const enabled = report.available === 1 ? "1 default" : `${report.available} defaults`;
-  const omitted = report.omitted.length ? `, ${report.omitted.length} left out because your rules cover the same topics` : "";
-  const unavailable = report.unavailable.length ? `. Unavailable for ${report.unavailable.join(", ")}` : "";
-  return `MEX defaults. ${enabled} for common agent mistakes${omitted}${unavailable}.`;
+  if (!report.enabled) return "Defaults: off";
+  const count = report.available === 1 ? "1 rule" : `${report.available} rules`;
+  const left = report.omitted.length;
+  const omitted = left ? ` · ${left} left out because your rules already cover ${left === 1 ? "it" : "them"}` : "";
+  const unavailable = report.unavailable.length ? ` · not available for ${report.unavailable.join(", ")}` : "";
+  return `Defaults: ${count} against common agent mistakes, added to your agents' rule files${omitted}${unavailable}`;
+}
+
+/** The command under the defaults line that switches them. */
+export function defaultsSwitch(report: DefaultsReport): string {
+  return report.enabled ? "mex config set agent.defaults off removes them" : "mex config set agent.defaults on adds them";
 }

@@ -82,7 +82,7 @@ describe("deep analysis screens", () => {
     const rich = renderReviewProgress({ done: 1200, total: 4790, reading: "reviews" }, { rich: new Rich(), now: 0 });
     const text = rich.map(stripVTControlCharacters).join("\n").replace(/\s+/g, " ");
     expect(text).toContain("DEEP ANALYSIS");
-    expect(text).toContain("nothing is sent to an agent yet");
+    expect(text).not.toContain("This step is free");
     expect(text).toContain("review history on GitHub");
     expect(text).toContain("1,200 of 4,790 pull requests");
     expect(text).toContain("reviews");

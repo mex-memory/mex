@@ -307,6 +307,7 @@ export function labelled(text: string): { label: string; text: string } {
   if ((m = /^Git history \((.+?)\):/u.exec(text))) return { label: "Git history", text: `${m[1]} read` };
   if ((m = /^Git history: (.+)$/u.exec(text))) return { label: "Git history", text: m[1]! };
   if ((m = /^Agents: (.+)$/u.exec(text))) return { label: "Agents", text: m[1]! };
+  if ((m = /^Defaults: (.+)$/u.exec(text))) return { label: "Defaults", text: m[1]! };
   if (/^No test or build commands found/u.test(text)) return { label: "Commands", text: "none found in package files" };
   if ((m = /^(?:Git history and the file index|The file index): in the background \(`mex jobs`\)(.*)$/u.exec(text))) {
     return { label: "Your code", text: `indexing in the background · mex jobs${m[1] ? ` ·${m[1].replace(/^;/u, "")}` : ""}` };

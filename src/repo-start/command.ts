@@ -539,8 +539,13 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
         agents, setupDefaults: { agents: hooks.agents, listed: ruleSources },
       });
       if (rebuilt.defaults) {
-        const { defaultsSummary } = await import("../knowledge/agent-defaults.js");
-        notes.push(defaultsSummary(rebuilt.defaults));
+        // A row like the others, so a person sees what was added to their agents' rules and how to remove it.
+        const { defaultsSummary, defaultsSwitch } = await import("../knowledge/agent-defaults.js");
+        const row = [{
+          state: rebuilt.defaults.enabled ? "ok" : "background", text: defaultsSummary(rebuilt.defaults),
+          details: [rich?.dim(defaultsSwitch(rebuilt.defaults)) ?? defaultsSwitch(rebuilt.defaults)],
+        }] satisfies Finding[];
+        for (const line of rich ? rich.rows(row) : renderFindings(row, mode)) write(line);
       }
       if (rebuilt.deferred) {
         const { queueNativeRebuild } = await import("../knowledge/native-queue.js");
