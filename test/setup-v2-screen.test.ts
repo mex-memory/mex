@@ -205,6 +205,108 @@ describe("a saved deep analysis skip", () => {
   }, 60_000);
 });
 
+describe("the early GitHub review read", () => {
+  async function withTerminal(test: () => Promise<void>): Promise<void> {
+    const streams = [process.stdin, process.stdout];
+    const flags = streams.map(stream => Object.getOwnPropertyDescriptor(stream, "isTTY"));
+    try {
+      for (const stream of streams) Object.defineProperty(stream, "isTTY", { configurable: true, value: true });
+      await test();
+    } finally {
+      for (const [i, stream] of streams.entries()) {
+        const flag = flags[i];
+        if (flag) Object.defineProperty(stream, "isTTY", flag);
+        else Reflect.deleteProperty(stream, "isTTY");
+      }
+    }
+  }
+
+  it.each(["skip", "done"] as const)("starts before setup prints and keeps the existing %s note", async previous => {
+    const root = repo("early", { "README.md": "# Fixture\n" }, r => git(r, "remote", "add", "origin", "https://github.com/acme/widgets.git"));
+    const initial = await setup(root, { caller: "script", wait: false });
+    const { enqueueJob } = await import("../src/record/jobs.js");
+    await import("../src/learn-deeper/job.js");
+    const project = initial.result.projectId!;
+    const writer = openRecord();
+    try {
+      if (previous === "skip") writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(project, "learning.deep.skipped", new Date().toISOString());
+      else {
+        const { job } = enqueueJob(writer, { kind: "learn-deeper", projectId: project });
+        writer.db.prepare("UPDATE jobs SET state='done' WHERE id=?").run(job.id);
+      }
+    } finally { writer.close(); }
+    const review = await import("../src/learn-deeper/review-read.js");
+    const lines: string[] = [];
+    const launch = vi.spyOn(review, "startReviewRead").mockImplementation((_root, seen) => {
+      expect(seen).toBe(project);
+      expect(lines).toEqual([]);
+      const stop = new AbortController();
+      return { window: { since: "", until: "" }, signal: stop.signal, stop: () => stop.abort(), progress: {},
+        result: Promise.resolve({ kind: "none" }) };
+    });
+    const ask = vi.fn(async () => false);
+    try {
+      await withTerminal(async () => {
+        await runRepoStart({ cwd: root, write: line => lines.push(line), caller: "person", install: false, wait: false, ask, answer: enter });
+        expect(launch).toHaveBeenCalledOnce();
+        expect(ask).not.toHaveBeenCalled();
+        expect(lines.join("\n")).toContain(previous === "skip" ? "Deep analysis: skipped" : "Deep analysis already ran");
+        await runRepoStart({ cwd: root, write: () => undefined, caller: "agent", install: false, wait: false });
+        await runRepoStart({ cwd: root, write: () => undefined, caller: "script", install: false, wait: false });
+        const writer = openRecord();
+        try { writer.db.prepare("UPDATE checkouts SET state='off' WHERE project_id=?").run(project); }
+        finally { writer.close(); }
+        await runRepoStart({ cwd: root, write: () => undefined, caller: "person", install: false, wait: false });
+        expect(launch).toHaveBeenCalledOnce();
+      });
+    } finally { launch.mockRestore(); }
+  }, 60_000);
+
+  it("Ctrl+C stops the early read and ends MEX at once, unless a step that handles Ctrl+C itself is running", async () => {
+    const root = repo("interrupt-read", { "README.md": "# Fixture\n" });
+    const review = await import("../src/learn-deeper/review-read.js");
+    const controller = new AbortController();
+    const handlers: Array<() => void> = [];
+    const listen = vi.spyOn(process, "prependOnceListener").mockImplementation(((event: string, handler: () => void) => {
+      if (event === "SIGINT") handlers.push(handler);
+      return process;
+    }) as typeof process.prependOnceListener);
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    // Only the Ctrl+C listener count is faked; the test runner's own listeners stay as they are.
+    let sigint = 0;
+    const count = process.listenerCount.bind(process);
+    const others = vi.spyOn(process, "listenerCount").mockImplementation(((event: string) => event === "SIGINT" ? sigint : count(event)) as typeof process.listenerCount);
+    const launch = vi.spyOn(review, "startReviewRead").mockImplementation(() => ({ window: { since: "", until: "" }, progress: {},
+      signal: controller.signal, stop: () => controller.abort(),
+      result: new Promise(resolve => controller.signal.addEventListener("abort", () => resolve({ kind: "stopped" }), { once: true })) }));
+    try {
+      await withTerminal(async () => {
+        const running = setup(root, { caller: "person", wait: false, answer: enter });
+        await vi.waitFor(() => expect(handlers).toHaveLength(1));
+        handlers[0]!();
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(130));
+        expect(controller.signal.aborted).toBe(true);
+        await running;
+      });
+      // A step with its own Ctrl+C handling keeps it: only the read stops.
+      exit.mockClear();
+      sigint = 1;
+      const second = new AbortController();
+      launch.mockImplementation(() => ({ window: { since: "", until: "" }, progress: {}, signal: second.signal, stop: () => second.abort(),
+        result: new Promise(resolve => second.signal.addEventListener("abort", () => resolve({ kind: "stopped" }), { once: true })) }));
+      await withTerminal(async () => {
+        const running = setup(root, { caller: "person", wait: false, answer: enter });
+        await vi.waitFor(() => expect(handlers).toHaveLength(2));
+        handlers[1]!();
+        expect(second.signal.aborted).toBe(true);
+        await running;
+        await new Promise(resolve => setTimeout(resolve, 1100));
+        expect(exit).not.toHaveBeenCalled();
+      });
+    } finally { launch.mockRestore(); listen.mockRestore(); exit.mockRestore(); others.mockRestore(); }
+  }, 60_000);
+});
+
 describe("learn deeper is never offered to an agent, a script or CI", () => {
   for (const [label, options, env] of [
     ["an agent", { caller: "agent" as const }, {}], ["a script", { caller: "script" as const }, {}], ["CI", { caller: "script" as const }, { CI: "true" }],

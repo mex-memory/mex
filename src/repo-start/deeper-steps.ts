@@ -38,6 +38,7 @@ export interface DeeperContext {
   env: NodeJS.ProcessEnv;
   /** Tests: one key at a time for the deep analysis offer, instead of the terminal. */
   read?: () => Promise<string>;
+  reviewRun?: import("../learn-deeper/review-read.js").ReviewRun;
 }
 
 interface AnalysisSnap { step?: SetupStep; started: boolean; setupAhead: boolean }
@@ -162,6 +163,7 @@ export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm
   await offerLearning({
     root: context.root, projectId: context.projectId, write: quiet, interactive: context.interactive,
     screenWrite: context.write, rich: context.rich, confirm: context.interactive ? confirm : undefined,
+    reviewRun: context.reviewRun,
     ...(context.read ? { read: context.read } : {}),
   });
   const after = await learnDeeperStep(context.projectId, context.location);

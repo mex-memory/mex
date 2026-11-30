@@ -7,13 +7,15 @@ import { ModelRunError, ModelWaitError, runModel, type ModelResult } from "../mo
 import { CEILING_WAIT, recordedModelSpend, tokenCount } from "../model-runner/consent.js";
 import { registerJobKind, type BatchContext, type BatchResult, type JobKind } from "../record/jobs.js";
 import type { RecordWriter } from "../record/index.js";
-import { clearLearningRows } from "../record/learning-rows.js";
+import { clearLearningRows, clearReviewRead } from "../record/learning-rows.js";
 import { refreshOwnUsage } from "../record/own-usage.js";
 import { nativeBinary } from "../knowledge/check.js";
 import { ForgeClient, hostToken, SourceError } from "./forge.js";
 import { clearLearningChecks, origin, PinnedTree } from "./git.js";
 import { hosts } from "./hosts.js";
 import { DEEP_ANALYSIS, LEARN_KIND, Plan, type LearningPlan } from "./plan.js";
+import { planHarvest } from "./harvest/index.js";
+import { readReviews, reviewReadNotice, savedReviewChange } from "./review-read.js";
 import { AgentActive, CURSOR_KEY, harvestClient, initialState, PipelineState, publishedBatch, reviewRows, runPipelineBatch, savedCursor } from "./pipeline.js";
 import type { HarvestPlan } from "./harvest/types.js";
 import { planWeekly, queuePatternRecount, RefreshDeferred, sweepExpiredTrials, sweepWeeklyRetirements, weeklySources } from "./weekly.js";
@@ -28,7 +30,7 @@ const checkpointSchema = z.object({
   pull: z.number().int().nonnegative().optional(), doc: z.number().int().nonnegative().optional(),
   gaps: z.array(z.string().max(180)).max(24),
   retryAt: z.number().optional(), recovered: z.number().int().nonnegative().optional(),
-  weeklyPlan: Plan.optional(), v2: z.unknown().optional(),
+  weeklyPlan: Plan.optional(), prepared: Plan.optional(), v2: z.unknown().optional(),
   finish: z.boolean().optional(), home: z.string().optional(), weeklyDue: z.number().optional(), rawPurged: z.literal(true).optional(),
 }).passthrough();
 type Checkpoint = z.infer<typeof checkpointSchema> & { outcome?: DeepOutcome };
@@ -128,6 +130,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       const due = state.weeklyDue;
       if (!state.finish && due === undefined) return;
       const plan = state.finish ? (weeklyMode ? state.weeklyPlan! : Plan.parse(JSON.parse(job.params))) : undefined;
+      if (plan?.reviewRead) clearReviewRead(db, project);
       const set = db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value");
       const pipeline = PipelineState.safeParse(state.v2);
       if (state.finish && pipeline.success && pipeline.data.cursor) set.run(project, CURSOR_KEY, JSON.stringify(pipeline.data.cursor));
@@ -165,7 +168,9 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         const saved = job.results || reviewRows(writer, project, job.id).length;
         return state.rawPurged || admitted || saved
           ? { checkpoint: JSON.stringify({ ...state, finish: false, rawPurged: true }), progress: "Finishing after interrupted learning was cleared" }
-          : { checkpoint: JSON.stringify({ ...state, v2: undefined }), progress: "Reading sources again after interruption" };
+          : { checkpoint: JSON.stringify({ ...state, prepared: undefined, v2: undefined }),
+            // A GitHub job continues the saved review read; anything else reads its sources again.
+            progress: (JSON.parse(job.params) as { reviewRead?: boolean }).reviewRead ? "Continuing the saved source read" : "Reading sources again after interruption" };
       }
       if (publishedBatch(writer, job)) return { progress: "Finishing the saved batch after interruption" };
       return { progress: "Resuming from the last finished batch" };
@@ -215,7 +220,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       try {
         if (!isDeepStrictEqual(await origin(params.checkout), params.origin)) return finishGap("The checkout's source repository changed.");
         let client: ForgeClient | undefined;
-        const plan = quoted ?? state.weeklyPlan;
+        const plan = state.prepared && quoted ? { ...state.prepared, ceiling: quoted.ceiling } : quoted ?? state.weeklyPlan;
         if (weekly && !plan?.harvest) {
           progress?.("Checking sources on the default branch");
           let team, tree, recountGap = false;
@@ -244,18 +249,48 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         let active = plan;
         if (v2.phase === "harvest") {
           client = await deps.client(active);
-          if (client.anonymous && (weekly || (active.harvest as unknown as HarvestPlan).inventory?.bands.length)) throw new SourceError("login");
-          const access = await hosts[active.origin.host].access(client);
-          const renamed = client.renamed;
-          if (!isDeepStrictEqual(access.source, active.source) || access.visibility !== active.visibility) {
-            if (renamed && isDeepStrictEqual(access.source, renamed) && access.visibility === active.visibility && renamed.host === active.origin.host) {
-              active = { ...active, source: access.source, origin: { ...active.origin, slug: access.source.slug } };
-            } else return finishGap("Source access changed. Run mex learn to start it again.");
+          if (active.reviewRead) {
+            if (client.anonymous) throw new SourceError("login");
+            if (!state.prepared) {
+              progress?.("Reading review history on GitHub");
+              const stop = new AbortController();
+              const interrupt = () => stop.abort();
+              if (context.signal?.aborted) interrupt();
+              else context.signal?.addEventListener("abort", interrupt, { once: true });
+              const read = await readReviews(writer, project, active.origin, active, client, {}, stop, deps.now)
+                .finally(() => context.signal?.removeEventListener("abort", interrupt));
+              // The job waits the same way for a read that ended short as for any other source problem.
+              if (read.kind === "offline") throw new SourceError("offline");
+              if (read.kind === "login" || read.kind === "private") throw new SourceError("login");
+              if (read.kind === "later") throw new SourceError("rate-limit", read.retryAt);
+              if (read.kind !== "ready") {
+                return { checkpoint: { ...state, retryAt: deps.now() + 3000 }, wait: reviewReadNotice(read) ?? "Waiting for the review read" };
+              }
+              const { access, items } = read.snapshot;
+              if (!isDeepStrictEqual(access.source, active.source) || access.visibility !== active.visibility) {
+                return finishGap("Source access changed. Run mex learn to start it again.");
+              }
+              const harvest = await planHarvest({
+                checkout: active.checkout, head: active.head, source: active.source, agent: active.agent,
+                since: active.since, until: active.until, issues: !!active.harvest?.issues,
+              }, { client: harvestClient(client, active.source), tree, reviewItems: items }, savedCursor(writer, project));
+              state.prepared = active = { ...active, harvest: { ...harvest } };
+            }
+          } else {
+            if (client.anonymous && (weekly || (active.harvest as unknown as HarvestPlan).inventory?.bands.length)) throw new SourceError("login");
+            const access = await hosts[active.origin.host].access(client);
+            const renamed = client.renamed;
+            if (!isDeepStrictEqual(access.source, active.source) || access.visibility !== active.visibility) {
+              if (renamed && isDeepStrictEqual(access.source, renamed) && access.visibility === active.visibility && renamed.host === active.origin.host) {
+                active = { ...active, source: access.source, origin: { ...active.origin, slug: access.source.slug } };
+              } else return finishGap("Source access changed. Run mex learn to start it again.");
+            }
           }
         }
         const gaps = new Set(state.gaps);
         const out = await runPipelineBatch({ context, plan: active as LearningPlan & { harvest: HarvestPlan }, state: v2,
-          deps: { model: deps.model, now: deps.now, client: client && harvestClient(client, active.source), tree, firstRules: deps.firstRules }, weekly: !!weekly, gaps });
+          deps: { model: deps.model, now: deps.now, client: client && harvestClient(client, active.source), tree, firstRules: deps.firstRules,
+            ...(active.reviewRead ? { savedChange: (key: string) => savedReviewChange(writer.db, project, key) } : {}) }, weekly: !!weekly, gaps });
         if (!weekly && recordedModelSpend(writer, job.id) > active.ceiling) gaps.add("The last model batch reported more tokens than the approved ceiling.");
         // A learned pattern has no count until the index is built with it. The first rules don't wait for the rest.
         if (out.results && !job.results || out.done && job.results + out.results > 0) {

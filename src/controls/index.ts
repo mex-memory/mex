@@ -2,6 +2,7 @@ import { clearObservations } from "../learn-deeper/observations.js";
 import { randomBytes } from "node:crypto";
 import type { CheckoutRow, RecordWriter } from "../record/index.js";
 import { writeHookCheckout } from "../record/hook-checkouts.js";
+import { clearReviewRead } from "../record/learning-rows.js";
 import { publishControlMirrors } from "./mirrors.js";
 
 /** A duration is explicit and bounded; malformed input must never turn into a permanent off. */
@@ -25,7 +26,10 @@ export function setCheckoutEnabled(writer: RecordWriter, directory: string, enab
     if (!previous) throw new Error("MEX is not registered here. Run `mex` first.");
     const next: CheckoutRow = { ...previous, state: enabled ? "on" : until ? "off until" : "off", off_until: until };
     writer.db.prepare("UPDATE checkouts SET state=?,off_until=? WHERE path=?").run(next.state, next.off_until, next.path);
-    if (!enabled && !automaticWorkEnabled(writer, next.project_id)) clearObservations(writer.db, next.project_id);
+    if (!enabled && !automaticWorkEnabled(writer, next.project_id)) {
+      clearObservations(writer.db, next.project_id);
+      clearReviewRead(writer.db, next.project_id);
+    }
     writeHookCheckout(next, writer.location.directory);
     writer.db.exec("COMMIT");
     return next;
@@ -96,7 +100,10 @@ export function setPolicy(writer: RecordWriter, scope: string, key: string, enab
     const value = typeof enabled === "function" ? enabled(writer.setting(scope, key)) : String(enabled);
     writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
       .run(scope, key, value);
-    if (scope === "global" && key === "enabled" && value === "false") clearObservations(writer.db);
+    if (scope === "global" && key === "enabled" && value === "false") {
+      clearObservations(writer.db);
+      clearReviewRead(writer.db);
+    }
     publishControlMirrors(writer.db, writer.location, scope);
     writer.db.exec("COMMIT");
   } catch (error) {

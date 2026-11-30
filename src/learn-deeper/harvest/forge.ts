@@ -2,7 +2,8 @@ import { associatedWriter, object, positive, rows, SourceError } from "../forge.
 import { Reviewers } from "../reviewers.js";
 import { repository, validAt, type SourceWindow } from "../source.js";
 import { authored, decides, decisionsFirst, hasDecisionsSection } from "./description.js";
-import { cleanText, contrastive, evidenceDigest, excerpt, newCandidate, PR_BYTES, PROPOSAL_BYTES, reviewerKey, safePath, safeRaw, type Gaps } from "./evidence.js";
+import { human, privateText } from "./github-listing.js";
+import { cleanText, contrastive, evidenceDigest, excerpt, Gaps, newCandidate, PR_BYTES, PROPOSAL_BYTES, reviewerKey, safePath, safeRaw } from "./evidence.js";
 import type { Familiarity } from "./familiarity.js";
 import { MAX_BLOB, oid, reviewRegions, type ReadReviewedFile, type RegionReader } from "./regions.js";
 import type { Candidate, DiscussionLine, ForgeSource, HarvestDeps, HarvestPlan, HarvestPoint, SearchPage } from "./types.js";
@@ -29,17 +30,22 @@ const CLOSE_REASONS = 2;
 const MAX_REVIEWED_FILE_REQUESTS = 8;
 const actor = "author{__typename login ... on User{name}}";
 const common = `id fullDatabaseId body createdAt isMinimized authorAssociation ${actor}`;
-const discussionFields = `comments(last:${COMMENT_PAGE}){pageInfo{hasPreviousPage} nodes{${common}}}
+// Compact rows leave every text out: bots write most of it. People's text is read by node id afterwards.
+const compactCommon = `id fullDatabaseId updatedAt createdAt isMinimized authorAssociation ${actor}`;
+const discussionFields = (compact: boolean) => `comments(last:${COMMENT_PAGE}){pageInfo{hasPreviousPage} nodes{${compact ? compactCommon : common}}}
 reviews(last:${COMMENT_PAGE},states:[APPROVED,CHANGES_REQUESTED,COMMENTED,DISMISSED]){
-  pageInfo{hasPreviousPage} nodes{${common} state submittedAt authorCanPushToRepository isCopilotCodeReview}
+  pageInfo{hasPreviousPage} nodes{${compact ? compactCommon : common} state submittedAt authorCanPushToRepository isCopilotCodeReview}
 }`;
-const threadFields = `id path isResolved isOutdated line originalLine startLine originalStartLine diffSide startDiffSide
+const threadFields = (compact: boolean) => `id path isOutdated line originalLine startLine originalStartLine diffSide startDiffSide
 comments(first:${REPLIES}){totalCount pageInfo{hasNextPage} nodes{
-  ${common} diffHunk originalLine originalStartLine originalCommit{oid} commit{oid} isCopilotCodeReview
+  ${compact ? compactCommon : `${common} diffHunk`} originalLine originalStartLine originalCommit{oid} commit{oid} isCopilotCodeReview
   pullRequestReview{authorCanPushToRepository author{login}}
 }}`;
+// The "who spoke" probe: enough rows that a long bot thread rarely hides a person.
+const PROBE_REVIEWS = 50;
+const PROBE_COMMENTS = 100;
 const closureFields = `labels(first:30){pageInfo{hasNextPage} nodes{name}}
-timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{createdAt actor{__typename login ... on User{name}}}}}`;
+timelineItems(last:1,itemTypes:[CLOSED_EVENT]){nodes{... on ClosedEvent{actor{__typename login ... on User{name}}}}}`;
 const inactivity = /\b(?:stale|inactiv(?:e|ity)|no (?:recent )?activity)\b/iu;
 const rootCause = /\b(?:root cause|regression (?:from|in|since)|caused by|broken by)\b/iu;
 const notPlanned = /\b(?:not[ -]planned|won['’]?t[ -]fix|will not fix)\b/iu;
@@ -48,6 +54,9 @@ const nodePattern = /^[A-Za-z0-9_+=/-]{1,200}$/u;
 type Client = NonNullable<HarvestDeps["client"]> & {
   /** Set for a preview. A large query stores rows here so the next groups do not ask again. */
   changeRows?: NonNullable<HarvestDeps["changeRows"]>;
+  /** Set by the review read: rows without text, which is then read only for people's comments. */
+  compact?: boolean;
+  savedChange?: HarvestDeps["savedChange"];
 };
 type Raw = Record<string, unknown>;
 export type ForgeItem = { source: ForgeSource; point: HarvestPoint };
@@ -320,23 +329,25 @@ function growPreviewWidth(client: Client, items: number): void {
   cache.width = Math.min(PREVIEW_WIDTH_CAP, cache.width + 1);
 }
 
-function changeFields(items: ForgeItem[]): string {
+function changeFields(items: ForgeItem[], compact: boolean): string {
   return items.map(({ source, point }, i) => {
     const number = Number(point.id);
     if (!positive(number) || String(number) !== point.id) throw new SourceError("unavailable");
     if (source === "issue") return `p${i}:issue(number:${number}){id number title body stateReason closedAt ${actor}
       ${closureFields} comments(last:${COMMENT_PAGE}){pageInfo{hasPreviousPage} nodes{${common}}}}`;
-    return `p${i}:pullRequest(number:${number}){id number title body mergedAt closedAt state mergeCommit{oid} headRefOid
+    // A merged change needs its merge and head commits for code anchors; a closed one its state for the closure check.
+    const state = source === "closed" ? "closedAt state" : "mergeCommit{oid} headRefOid";
+    return `p${i}:pullRequest(number:${number}){id number title body mergedAt ${state}
       changedFiles authorAssociation ${actor} files(first:${FILE_PAGE}){pageInfo{hasNextPage} nodes{path}}
-      ${discussionFields} ${source === "closed" ? closureFields : `headRepository{nameWithOwner} reviewThreads(first:${THREAD_PAGE}){
-        totalCount pageInfo{hasNextPage endCursor} nodes{${threadFields}}}`}}`;
+      ${discussionFields(compact)} ${source === "closed" ? closureFields : `headRepository{nameWithOwner} reviewThreads(first:${THREAD_PAGE}){
+        totalCount pageInfo{hasNextPage endCursor} nodes{${threadFields(compact)}}}`}}`;
   }).join("\n");
 }
 
 async function queryRows(client: Client, items: ForgeItem[]): Promise<Map<string, Raw | null>> {
   const [owner, name] = client.repo.slug.split("/");
   const data = object((await client.graphql(`query HarvestChanges($owner:String!,$name:String!){repository(owner:$owner,name:$name){
-    ${changeFields(items)}
+    ${changeFields(items, !!client.compact)}
   }}`, { owner, name })).repository);
   if (!data) throw new SourceError("unavailable");
   return new Map(items.map((item, index) => [changeKey(item), object(data[`p${index}`]) ?? null]));
@@ -369,6 +380,11 @@ async function loadRows(client: Client, items: ForgeItem[]): Promise<Map<string,
   for (const item of items) {
     const key = changeKey(item);
     if (store.has(key)) continue;
+    const saved = client.savedChange?.(key);
+    if (saved !== undefined) {
+      store.set(key, saved);
+      continue;
+    }
     const flight = flights.get(key);
     if (flight) waiting.push(flight);
     else missing.push(item);
@@ -408,7 +424,7 @@ export async function changes(client: Client, items: ForgeItem[], gaps: Gaps, pa
   const [owner, name] = client.repo.slug.split("/");
   for (let pages = 1; extra.length && pages < THREAD_PAGES && pageMore(); pages++) {
     const query = extra.map(({ index, number }) => `p${index}:pullRequest(number:${number}){
-      reviewThreads(first:${THREAD_PAGE},after:$a${index}){totalCount pageInfo{hasNextPage endCursor} nodes{${threadFields}}}
+      reviewThreads(first:${THREAD_PAGE},after:$a${index}){totalCount pageInfo{hasNextPage endCursor} nodes{${threadFields(!!client.compact)}}}
     }`).join("\n");
     const args = extra.map(({ index }) => `$a${index}:String!`).join(",");
     const vars = Object.fromEntries(extra.map(({ index, after }) => [`a${index}`, after]));
@@ -431,17 +447,147 @@ export async function changes(client: Client, items: ForgeItem[], gaps: Gaps, pa
   for (const change of result) {
     const page = connection(change.row.reviewThreads);
     if (page.more) cut += Math.max(0, (page.total ?? change.threads.length + 1) - change.threads.length);
+    if (positive(change.row.harvestThreadsCut)) cut += change.row.harvestThreadsCut;
     if (change.threads.some(thread => connection(thread.comments).more)) gaps.messages.add("Some thread replies exceeded the reply limit.");
   }
   if (cut) gaps.messages.add(`The thread page limit left ${cut} review threads unread.`);
   return result;
 }
 
+/**
+ * Which of these pull requests have something from a person to read: a conversation comment, or a review with
+ * text or line comments. Authors only, plus review text to tell an empty approval from a review that says something.
+ * An unusually long list that shows no person in the first page counts as spoken, so nothing is dropped unread.
+ */
+export async function peoplePulls(client: Client, numbers: readonly string[]): Promise<Set<string>> {
+  const [owner, name] = client.repo.slug.split("/");
+  const fields = numbers.map((id, i) => {
+    if (!positive(Number(id)) || String(Number(id)) !== id) throw new SourceError("unavailable");
+    return `p${i}:pullRequest(number:${id}){author{__typename login} reviews(first:${PROBE_REVIEWS}){totalCount nodes{author{__typename login} body comments{totalCount} isCopilotCodeReview}}
+      comments(first:${PROBE_COMMENTS}){totalCount nodes{author{__typename login}}}}`;
+  }).join("\n");
+  let data: Raw | undefined;
+  try {
+    data = object((await client.graphql(`query HarvestPeople($owner:String!,$name:String!){repository(owner:$owner,name:$name){
+      ${fields}
+    }}`, { owner, name })).repository);
+  } catch (error) {
+    if (!(error instanceof SourceError) || error.problem !== "limit" || numbers.length < 2) {
+      if (error instanceof SourceError && error.dropped && numbers.length < 2) throw new SourceError("offline");
+      throw error;
+    }
+    const middle = Math.ceil(numbers.length / 2);
+    const [first, second] = [await peoplePulls(client, numbers.slice(0, middle)), await peoplePulls(client, numbers.slice(middle))];
+    return new Set([...first, ...second]);
+  }
+  if (!data) throw new SourceError("unavailable");
+  const spoken = new Set<string>();
+  for (const [i, id] of numbers.entries()) {
+    const row = object(data[`p${i}`]);
+    // A pull request that no longer reads is left to the full read, which reports it.
+    if (!row) { spoken.add(id); continue; }
+    const reviews = connection(row.reviews), comments = connection(row.comments);
+    const people = reviews.nodes.filter(review => human(review.author) && review.isCopilotCodeReview !== true);
+    // A bot's change counts only when a person commented on its lines: a dependency update with a thank-you is not
+    // evidence, an agent's change that people reviewed line by line is.
+    const said = bot(row.author)
+      ? people.some(review => (connection(review.comments).total ?? 0) > 0)
+      : people.some(review => !!string(review.body)?.trim() || (connection(review.comments).total ?? 0) > 0)
+        || comments.nodes.some(comment => human(comment.author));
+    const unseen = (reviews.total ?? 0) > reviews.nodes.length || !bot(row.author) && (comments.total ?? 0) > comments.nodes.length;
+    if (said || unseen) spoken.add(id);
+  }
+  return spoken;
+}
+
+const textFields = `... on IssueComment { body updatedAt isMinimized }
+  ... on PullRequestReview { body updatedAt isMinimized }
+  ... on PullRequestReviewComment { body diffHunk updatedAt isMinimized }`;
+const statusFields = `... on IssueComment { updatedAt isMinimized }
+  ... on PullRequestReview { updatedAt isMinimized }
+  ... on PullRequestReviewComment { updatedAt isMinimized }`;
+const NODES_PER_QUERY = 100;
+
+async function readCommentNodes(client: Client, ids: string[], text: boolean): Promise<Map<string, Raw>> {
+  const found = new Map<string, Raw>();
+  for (let i = 0; i < ids.length; i += NODES_PER_QUERY) {
+    const chunk = ids.slice(i, i + NODES_PER_QUERY);
+    const { nodes } = await client.graphql(`query ${text ? "HarvestCommentText" : "HarvestCommentStatus"}($ids:[ID!]!){
+      nodes(ids:$ids){id ${text ? textFields : statusFields}}
+    }`, { ids: chunk });
+    if (!Array.isArray(nodes) || nodes.length !== chunk.length) throw new SourceError("unavailable");
+    for (const node of nodes) {
+      const row = object(node);
+      if (row && typeof row.id === "string") found.set(row.id, row);
+    }
+  }
+  return found;
+}
+
+/** What a person wrote here and can still be evidence. Bots' and hidden text is never read. */
+function spokenNodes(row: Raw, threads: Raw[]): Raw[] {
+  return [...discussions(row), ...threads.flatMap(thread => connection(thread.comments).nodes)].filter(item =>
+    human(item.author) && item.isMinimized !== true && item.isCopilotCodeReview !== true && typeof item.id === "string");
+}
+
+/**
+ * The full read of these pull requests as rows the harvest reads later without asking again: compact rows with every
+ * review-thread page. `spoken` holds each node a person wrote, for {@link readSpokenText}.
+ */
+export async function captureChanges(client: Client, items: ForgeItem[]): Promise<{ rows: Map<string, Raw | null>; spoken: Map<string, Raw> }> {
+  const rows = new Map<string, Raw | null>(items.map(item => [changeKey(item), null]));
+  const captured = await changes({ ...client, compact: true }, items, new Gaps(), () => true);
+  const spoken = new Map<string, Raw>();
+  for (const { row, threads, item } of captured) {
+    const page = connection(row.reviewThreads);
+    if (page.more) row.harvestThreadsCut = Math.max(0, (page.total ?? threads.length + 1) - threads.length);
+    // Only a person's words can be evidence or context, so bots' threads and remarks are not kept. On novu they
+    // were most of the saved size.
+    const people = threads.filter(thread => connection(thread.comments).nodes.some(node => human(node.author)));
+    if (row.reviewThreads) row.reviewThreads = { nodes: people, totalCount: page.total };
+    for (const list of [row.comments, row.reviews]) {
+      const nodes = object(list)?.nodes;
+      if (Array.isArray(nodes)) object(list)!.nodes = nodes.filter(node => human(object(node)?.author));
+    }
+    row.body = human(row.author) ? privateText(row.body) : undefined;
+    for (const node of spokenNodes(row, people)) spoken.set(node.id as string, node);
+    rows.set(changeKey(item), row);
+  }
+  return { rows, spoken };
+}
+
+/** Fill people's text into captured rows, by node id. Text the privacy check holds back is kept as a marker, never as the text. */
+export async function readSpokenText(client: Client, spoken: ReadonlyMap<string, Raw>): Promise<void> {
+  const text = await readCommentNodes(client, [...spoken.keys()], true);
+  for (const [id, node] of spoken) {
+    const source = text.get(id);
+    if (!source || source.isMinimized === true) continue;
+    node.body = privateText(source.body);
+    if (source.diffHunk !== undefined) node.diffHunk = privateText(source.diffHunk);
+    node.updatedAt = timestamp(source.updatedAt) ?? node.updatedAt;
+  }
+}
+
+export function savedComments(row: Raw): Array<{ id: string; updatedAt: string | undefined }> {
+  return [...discussions(row), ...connection(row.reviewThreads).nodes.flatMap(thread => connection(thread.comments).nodes)]
+    .flatMap(item => typeof item.id === "string" && typeof item.body === "string" && human(item.author)
+      ? [{ id: item.id, updatedAt: timestamp(item.updatedAt) }] : []);
+}
+
+/** Saved text that was deleted, hidden or edited on the forge since it was read. */
+export async function changedComments(client: Client, comments: ReturnType<typeof savedComments>): Promise<Set<string>> {
+  const found = await readCommentNodes(client, [...new Set(comments.map(comment => comment.id))], false);
+  return new Set(comments.flatMap(({ id, updatedAt }) => {
+    const current = found.get(id);
+    return !current || current.isMinimized === true || updatedAt !== timestamp(current.updatedAt) ? [id] : [];
+  }));
+}
+
 export async function revertDiscussion(client: Client, pulls: number[], gaps: Gaps):
 Promise<Map<number, Raw>> {
   if (!pulls.length) return new Map();
   const [owner, name] = client.repo.slug.split("/");
-  const fields = pulls.map(pull => `p${pull}:pullRequest(number:${pull}){${discussionFields}}`).join("\n");
+  const fields = pulls.map(pull => `p${pull}:pullRequest(number:${pull}){${discussionFields(false)}}`).join("\n");
   const data = object((await client.graphql(`query HarvestRevertDiscussion($owner:String!,$name:String!){repository(owner:$owner,name:$name){
     ${fields}
   }}`, { owner, name })).repository);

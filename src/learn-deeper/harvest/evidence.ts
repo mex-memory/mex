@@ -84,8 +84,8 @@ const LEFT_OUT_GROUPS = [
 ] as const;
 type LeftOutGroup = typeof LEFT_OUT_GROUPS[number]["id"];
 
-const REQUEST_STOP = "the request budget ran out; the rest is read in later weekly runs";
-const FORGE_STOP = "the forge request budget ran out; the rest is read in later weekly runs";
+const REQUEST_STOP = "the learning run reached its limit";
+const FORGE_STOP = "the review read reached its request limit";
 const counted = (n: number) => n.toLocaleString("en-US");
 
 /**

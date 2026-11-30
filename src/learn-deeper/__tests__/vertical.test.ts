@@ -114,9 +114,9 @@ it("joins the unfinished job and keeps its pinned docs across a branch switch", 
   const writer = openRecord();
   try {
     const done = await advance(writer, jobRow(writer));
-    // The branch moved after the quote, so the job reads that history again and says so.
-    expect(done).toMatchObject({ state: "done with gaps", results: 1 });
-    expect(state(done).gaps).toContain(CHECKOUT_CHANGED);
+    // The saved GitHub review read does not depend on the branch, so the job uses it and keeps the pinned docs.
+    expect(done).toMatchObject({ state: "done", results: 1 });
+    expect(state(done).gaps).not.toContain(CHECKOUT_CHANGED);
     expect(model.mock.calls.map(([request]) => request.purpose)).toEqual([LEARN_KIND, LEARN_KIND]);
     expect(git("status", "--porcelain")).toBe("");
   } finally { writer.close(); }

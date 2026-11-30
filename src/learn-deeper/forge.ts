@@ -96,7 +96,7 @@ function splittableGateway(body: string | undefined): boolean {
   if (body === undefined) return false;
   let query = "";
   try { query = String((JSON.parse(body) as { query?: unknown }).query ?? ""); } catch { return false; }
-  if (!/\bquery Harvest(?:Changes|Search)\b/u.test(query)) return false;
+  if (!/\bquery Harvest(?:Changes|Search|People|ThreadPages)\b/u.test(query)) return false;
   const pulls = query.match(/pullRequest\(number:/gu)?.length ?? 0;
   const issues = query.match(/\bissue\(number:/gu)?.length ?? 0;
   const searches = query.match(/\bsearch\(type:/gu)?.length ?? 0;
@@ -144,7 +144,8 @@ export async function hostToken(root: string, repo: Repository, env = process.en
   return validToken(/^password=(.+)$/mu.exec(credential ?? "")?.[1]);
 }
 
-export interface Page { value: unknown; more: boolean; }
+/** `last`: the last page GitHub announced for a list, when it did. */
+export interface Page { value: unknown; more: boolean; last?: number; }
 
 const MAX_API_REDIRECTS = 3;
 // Hono's REST pages returned in under a second (29 Nov). Eight seconds still ends a hung socket.
@@ -167,6 +168,12 @@ export class ForgeClient {
   renamed?: Repository;
   /** Aborts an in-flight read when the person skips or closes during preparation. */
   signal?: AbortSignal;
+  /**
+   * The review read: list pages may be large and slow, and an emptied allowance stops the next request instead of
+   * spending a round trip on a refusal.
+   */
+  watchRateLimits = false;
+  private readonly resetAt = new Map<boolean, number>();
   readonly anonymous: boolean;
   constructor(public repo: Repository, private readonly token?: string, private readonly request = fetch,
     private readonly anonymousDelayMs = 1100) { this.anonymous = !token; }
@@ -187,7 +194,15 @@ export class ForgeClient {
       // A timeout here is the split signal. A server glitch is only worth repeating.
       if (errors.some(queryLimit)) throw new SourceError("limit", undefined, { retryable: true });
       if (errors.some(serverGlitch)) throw new SourceError("offline", undefined, { retryable: true });
-      if (!data || errors.length > 0) throw new SourceError("unavailable");
+      // A deleted node can be reported as both null and a path-specific NOT_FOUND.
+      // Only the exact status query uses null as deletion evidence.
+      const missingNodes = /^query HarvestComment(?:Status|Text)\(/u.test(query) && Array.isArray(data?.nodes)
+        && errors.every(error => {
+          const row = object(error), path = row?.path;
+          return row?.type === "NOT_FOUND" && Array.isArray(path) && path.length === 2 && path[0] === "nodes"
+            && typeof path[1] === "number" && (data.nodes as unknown[])[path[1]] === null;
+        });
+      if (!data || errors.length > 0 && !missingNodes) throw new SourceError("unavailable");
       return data;
     });
   }
@@ -222,6 +237,8 @@ export class ForgeClient {
 
   private async once(path: string, optional: boolean, body?: string): Promise<Page | undefined> {
     if (!path.startsWith("/") || path.startsWith("//")) throw new SourceError("unavailable");
+    const resetAt = this.resetAt.get(body !== undefined);
+    if (this.watchRateLimits && resetAt && resetAt > Date.now()) throw new SourceError("rate-limit", resetAt);
     const github = this.repo.host === "github.com";
     const base = github ? "https://api.github.com" : "https://gitlab.com/api/v4";
     if (!this.token) await delay(Math.max(0, this.nextRequest - Date.now()));
@@ -234,7 +251,9 @@ export class ForgeClient {
     const api = new URL(base);
     let url = base + path;
     let response!: Response;
-    const timed = AbortSignal.timeout(body !== undefined ? GRAPHQL_TIMEOUT_MS : REST_TIMEOUT_MS);
+    // A cold 100-row list page took 10 s on a large repository; it is not a stalled host.
+    const listPage = this.watchRateLimits && body === undefined;
+    const timed = AbortSignal.timeout(body !== undefined || listPage ? GRAPHQL_TIMEOUT_MS : REST_TIMEOUT_MS);
     const signal = this.signal ? AbortSignal.any([timed, this.signal]) : timed;
     for (let followed = 0; ; ) {
       try { response = await this.request(url, { headers, ...(body === undefined ? {} : { method: "POST", body }), redirect: "manual", signal }); }
@@ -255,17 +274,26 @@ export class ForgeClient {
       url = next.toString();
     }
     if (!response.ok) {
-      await response.body?.cancel().catch(() => undefined);
-      const retry = Number(response.headers.get("retry-after"));
+      // GitHub's secondary limit can be a bare 403 with only its message to tell it from a refusal.
+      const refusal = response.status === 403 ? await response.text().catch(() => "") : "";
+      if (response.status !== 403) await response.body?.cancel().catch(() => undefined);
+      const after = response.headers.get("retry-after");
+      const retry = after && /^\d+$/u.test(after) ? Date.now() + Number(after) * 1000 : Date.parse(after ?? "");
       const reset = Number(response.headers.get("x-ratelimit-reset")) * 1000;
       if (response.status === 429 || response.headers.get("x-ratelimit-remaining") === "0"
-        || response.status === 403 && retry > 0) {
-        throw new SourceError("rate-limit", Math.max(Date.now() + (retry > 0 ? retry * 1000 : 60_000), reset));
+        || response.status === 403 && (retry > 0 || /\brate limit/iu.test(refusal))) {
+        // The later of GitHub's two hints: its retry-after, and the reset of the allowance it reported.
+        const at = Math.max(retry || 0, reset > Date.now() ? reset : 0);
+        throw new SourceError("rate-limit", at || Date.now() + 60_000);
       }
       if (optional && (response.status === 403 || response.status === 404 || this.anonymous && response.status === 401)) return undefined;
       if (response.status === 401 || response.status === 403 || response.status === 404) throw new SourceError("login");
-      if (response.status === 502 || response.status === 503 || response.status === 504) throw this.gateway(body);
+      if (response.status >= 500) throw this.gateway(body);
       throw new SourceError(response.status >= 500 ? "offline" : "unavailable");
+    }
+    if (this.watchRateLimits && response.headers.get("x-ratelimit-remaining") === "0") {
+      const reset = Number(response.headers.get("x-ratelimit-reset")) * 1000;
+      this.resetAt.set(body !== undefined, reset > Date.now() ? reset : Date.now() + 60_000);
     }
     const reader = response.body?.getReader();
     if (!reader) throw new SourceError("unavailable");
@@ -276,7 +304,10 @@ export class ForgeClient {
         const { done, value } = await reader.read();
         if (done) break;
         bytes += value.length;
-        if (bytes > MAX_RESPONSE) { await reader.cancel(); throw new SourceError("unavailable"); }
+        // A page of 100 pull requests with long descriptions measured up to 2.3 MB.
+        if (bytes > (listPage ? 8 * MAX_RESPONSE : MAX_RESPONSE)) {
+          await reader.cancel(); throw new SourceError("unavailable");
+        }
         chunks.push(Buffer.from(value));
       }
     } catch (error) {
@@ -289,6 +320,9 @@ export class ForgeClient {
     finally { reader.releaseLock(); }
     let value: unknown;
     try { value = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { throw new SourceError("unavailable"); }
-    return { value, more: /\brel="next"/u.test(response.headers.get("link") ?? "") || Number(response.headers.get("x-next-page")) > 0 };
+    const link = response.headers.get("link") ?? "";
+    const last = Number(/[?&]page=(\d+)[^>]*>;\s*rel="last"/u.exec(link)?.[1]);
+    return { value, more: /\brel="next"/u.test(link) || Number(response.headers.get("x-next-page")) > 0,
+      ...(Number.isSafeInteger(last) && last > 0 ? { last } : {}) };
   }
 }

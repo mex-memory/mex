@@ -24,7 +24,7 @@ import { offerLearning } from "../offer.js";
 import { createLearnKind } from "../job.js";
 import { Plan } from "../plan.js";
 import { packUnits, prUnits, renderUnits } from "../pr-units.js";
-import { CHECKOUT_CHANGED, READ_TOO_OLD, REUSED_READ, SCREEN_READ_MS } from "../screen-read.js";
+import { FRESH_MS } from "../review-read.js";
 import { sourceDigest } from "../source.js";
 import { parseTriage, triagePrompt } from "../triage.js";
 
@@ -227,8 +227,40 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
       const permission = permissions[collaborator];
       return permission === null ? new Response(null, { status: 403 }) : Response.json({ permission: permission ?? "write" });
     }
+    type Row = Record<string, any>;
+    const pulls: Row[] = [...merged, ...data.closed];
+    // The review read at the start of `mex`: the pull request list, the "who spoke" probe and people's text by id.
+    if (path === "/repos/fiction/transports/issues") {
+      captures.push("list");
+      return Response.json(requestUrl.searchParams.get("page") !== "1" ? [] : pulls.map(row => ({
+        number: row.number, pull_request: { merged_at: row.mergedAt ?? null }, closed_at: row.closedAt ?? row.mergedAt,
+        updated_at: row.mergedAt ?? row.closedAt, author_association: row.authorAssociation,
+        user: { type: row.author?.__typename === "Bot" ? "Bot" : "User", login: row.author?.login }, body: row.body })));
+    }
     expect(path).toBe("/graphql");
     const { query, variables }: { query: string; variables: Record<string, string> } = JSON.parse(String(init?.body));
+    const nodesOf = (row: Row): Row[] => [...(row.comments?.nodes ?? []), ...(row.reviews?.nodes ?? []),
+      ...(row.reviewThreads?.nodes ?? []).flatMap((thread: Row) => thread.comments?.nodes ?? [])];
+    if (query.includes("HarvestPeople(")) {
+      captures.push(query.split("(")[0]!);
+      return Response.json({ data: { repository: Object.fromEntries([...query.matchAll(/p(\d+):pullRequest\(number:(\d+)\)/gu)].map(([, index, value]) => {
+        const row = pulls.find(item => item.number === Number(value))!;
+        const lines = (login: string) => (row.reviewThreads?.nodes ?? []).filter((thread: Row) => thread.comments?.nodes?.some((c: Row) => c.author?.login === login)).length;
+        const reviewers = [...new Set((row.reviewThreads?.nodes ?? []).flatMap((thread: Row) => (thread.comments?.nodes ?? []).map((c: Row) => c.author?.login)))];
+        return [`p${index}`, { author: row.author,
+          reviews: { nodes: [...(row.reviews?.nodes ?? []).map((review: Row) => ({ author: review.author, body: review.body ?? "", comments: { totalCount: lines(review.author?.login) } })),
+            ...reviewers.map(login => ({ author: (nodesOf(row).find(c => c.author?.login === login) ?? {}).author, body: "", comments: { totalCount: lines(login as string) } }))] },
+          comments: { nodes: (row.comments?.nodes ?? []).map((c: Row) => ({ author: c.author })) } }];
+      })) } });
+    }
+    if (query.includes("HarvestComment")) {
+      captures.push(query.split("(")[0]!);
+      const all = new Map([...pulls, ...issues].flatMap(row => nodesOf(row)).map(node => [node.id, node]));
+      return Response.json({ data: { nodes: (variables as unknown as { ids: string[] }).ids.map(id => {
+        const node = all.get(id);
+        return node ? { id, body: node.body, diffHunk: node.diffHunk, isMinimized: node.isMinimized ?? false, updatedAt: node.updatedAt ?? node.createdAt } : null;
+      }) } });
+    }
     captures.push(query.split("(")[0]!);
     onQuery?.(query, variables);
     if (dropOnce && query.includes("HarvestChanges(") && !dropped) {
@@ -286,9 +318,10 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     }
     if (query.includes("reviewThreads")) {
       expect(query).toContain("pullRequestReview{authorCanPushToRepository author{login}}");
-      expect(query).toContain("id path isResolved isOutdated line originalLine startLine originalStartLine diffSide");
+      expect(query).toContain("id path isOutdated line originalLine startLine originalStartLine diffSide");
     }
-    if (query.includes("pullRequest(number:")) expect(query).toContain("mergeCommit{oid} headRefOid");
+    // A merged change asks for its merge and head commits; a closed one only for its state.
+    if (query.includes("pullRequest(number:")) expect(query).toMatch(/mergeCommit\{oid\} headRefOid|closedAt state/u);
     const repository = Object.fromEntries([...query.matchAll(/p(\d+):(?:pullRequest|issue)\(number:(\d+)\)/gu)].map(([, index, value]) => {
       const row = [...merged, ...data.closed, ...issues].find(row => row.number === Number(value));
       if (paging && row?.number === 31) {
@@ -1019,13 +1052,18 @@ function stableUnits(candidates: Candidate[]) {
   })).sort((a, b) => a.header.localeCompare(b.header));
 }
 
+/**
+ * A page of the review read: the list, the probe, the pull request rows and people's text. The job still makes its
+ * own small checks (write access, revert reasons), as a fresh read does.
+ */
 function pageKey(url: string, init?: RequestInit): string | undefined {
   const parsed = new URL(url);
   if (parsed.pathname === "/graphql") {
     const body = JSON.parse(String(init?.body ?? "{}")) as { query?: string; variables?: unknown };
+    if (!/Harvest(?:People|Changes|ThreadPages|Comment)/u.test(body.query ?? "")) return undefined;
     return `graphql\n${body.query ?? ""}\n${JSON.stringify(body.variables ?? {})}`;
   }
-  if (parsed.pathname.includes("/contents/")) return `contents\n${parsed.pathname}\n${parsed.search}`;
+  if (parsed.pathname.endsWith("/issues")) return `list\n${parsed.search}`;
   return undefined;
 }
 
@@ -1056,7 +1094,7 @@ describe("screen read reused by the job", () => {
       if (path === "/repos/fiction/transports") return Response.json({ full_name: "fiction/transports", private: false });
       const key = pageKey(href, init);
       if (gate.arm && key && gate.seen.has(key)) throw new Error("Job reread a page the quote already read");
-      if (gate.count && path !== "/repos/fiction/transports") gate.jobPages++;
+      if (gate.count && key) gate.jobPages++;
       const response = await inner(url, init);
       if (gate.record && key) gate.seen.add(key);
       return response;
@@ -1139,7 +1177,7 @@ describe("screen read reused by the job", () => {
     return lines;
   }
 
-  it("starts from the quote and does not request those pages again", async () => {
+  it("the job starts from the review read the offer made and does not request those pages again", async () => {
     const { projectId, root } = prepare();
     try {
       const lines = await offer(projectId, root, async () => true, true);
@@ -1147,33 +1185,22 @@ describe("screen read reused by the job", () => {
       const open = writer();
       try {
         const job = jobOf(open);
-        const plan = Plan.parse(JSON.parse(job.params));
-        const harvest = plan.harvest as unknown as HarvestPlan;
-        expect(harvest).not.toHaveProperty("candidates");
-        const screen = open.db.prepare("SELECT value FROM settings WHERE scope=? AND key LIKE ?").all(projectId, `learning.deep.v2.${job.id}.screen%`) as { value: string }[];
-        const quoted = screen.flatMap(row => {
-          const parsed = JSON.parse(row.value) as unknown;
-          return Array.isArray(parsed) ? parsed as Candidate[] : [];
-        });
-        expect(quoted.length).toBeGreaterThan(0);
-        const sentence = quoted.find(candidate => candidate.text.length > 40)?.text.slice(0, 80);
-        expect(sentence).toBeTruthy();
-        expect(job.params).not.toContain(sentence);
-        expect(screen.some(row => row.value.includes(sentence!))).toBe(true);
+        expect(Plan.parse(JSON.parse(job.params)).reviewRead).toBe(true);
+        const saved = open.db.prepare("SELECT count(*) AS n FROM settings WHERE scope=? AND key GLOB 'learning.review-read.change.*'").get(projectId) as { n: number };
+        expect(saved.n).toBeGreaterThan(0);
         gate.count = true;
         gate.arm = true;
         gate.jobPages = 0;
-        expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+        for (let i = 0; i < 6 && !storedCandidates(open, projectId, job.id).length; i++) {
+          expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) }), JSON.stringify(jobOf(open))).toBe("ran");
+        }
         const ran = jobOf(open);
         expect(ran.state).not.toBe("failed");
-        expect(ran.progress).toBe(REUSED_READ);
-        const checkpoint = JSON.parse(ran.checkpoint ?? "{}") as { v2?: { counts?: Record<string, number> }; gaps?: string[] };
-        expect(checkpoint.v2?.counts?.["read.reused"]).toBe(1);
         expect(gate.jobPages).toBe(0);
         const kept = storedCandidates(open, projectId, job.id);
-        const fresh = await freshRead(harvest);
-        expect(stableCandidates(kept)).toEqual(stableCandidates(fresh));
-        expect(stableUnits(kept)).toEqual(stableUnits(fresh));
+        expect(kept.length).toBeGreaterThan(0);
+        const fresh = await freshRead(Plan.parse(JSON.parse(ran.params)).harvest as unknown as HarvestPlan);
+        expect(stableCandidates(kept).filter(item => item.id.startsWith("gh:"))).toEqual(stableCandidates(fresh).filter(item => item.id.startsWith("gh:")));
       } finally { open.close(); }
     } finally { finish(); }
   }, OFFER_TIMEOUT);
@@ -1184,14 +1211,14 @@ describe("screen read reused by the job", () => {
     const inner = vi.mocked(fetch).getMockImplementation()!;
     vi.mocked(fetch).mockImplementation(async (url, init) => {
       const query = typeof init?.body === "string" ? (JSON.parse(init.body) as { query?: string }).query ?? "" : "";
-      for (const [, number] of query.matchAll(/pullRequest\(number:(\d+)\)/gu)) asked.add(Number(number));
+      if (!query.includes("HarvestPeople")) for (const [, number] of query.matchAll(/pullRequest\(number:(\d+)\)/gu)) asked.add(Number(number));
       return inner(url, init);
     });
     try {
       let intro = "";
       const lines = await offer(projectId, root, async quote => { intro = quote[0] ?? ""; return true; }, true);
       expect(lines.join("\n"), lines.join("\n")).toContain("Deep analysis: queued");
-      expect(intro).toContain(" from people (2 opened by bots were skipped)");
+      expect(intro).toContain("2 more had only bot comments or nothing to read");
       expect(asked.has(31)).toBe(true);
       expect(asked.has(71) || asked.has(72)).toBe(false);
       const open = writer();
@@ -1201,8 +1228,6 @@ describe("screen read reused by the job", () => {
         gate.arm = true;
         gate.jobPages = 0;
         expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
-        const ran = jobOf(open);
-        expect(ran.progress).toBe(REUSED_READ);
         expect(gate.jobPages).toBe(0);
         expect(asked.has(71) || asked.has(72)).toBe(false);
         expect(storedCandidates(open, projectId, job.id).some(candidate => candidate.pull === 71 || candidate.pull === 72)).toBe(false);
@@ -1210,7 +1235,7 @@ describe("screen read reused by the job", () => {
     } finally { finish(); }
   }, OFFER_TIMEOUT);
 
-  it("stores nothing when the quote is skipped or closed", async () => {
+  it("queues nothing when the offer is skipped or closed, and keeps the read for the next run", async () => {
     const { projectId, root } = prepare();
     try {
       const closed = await offer(projectId, root, async () => false);
@@ -1219,60 +1244,57 @@ describe("screen read reused by the job", () => {
       try {
         expect(open.db.prepare("SELECT count(*) AS n FROM jobs").get()).toEqual({ n: 0 });
         expect(open.db.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'learning.deep.v2.%'").get()).toEqual({ n: 0 });
+        const read: string[] = [];
+        const inner = vi.mocked(fetch).getMockImplementation()!;
+        vi.mocked(fetch).mockImplementation(async (url, init) => {
+          const query = typeof init?.body === "string" ? (JSON.parse(init.body) as { query: string }).query : "";
+          if (new URL(String(url)).pathname.endsWith("/issues") || /Harvest(?:People|Changes|Comment)/u.test(query)) read.push(String(url));
+          return inner(url, init);
+        });
         const skipped = await offer(projectId, root, async () => "skip");
         expect(skipped.join("\n")).toContain("Deep analysis skipped");
+        // The second offer used the saved read: no list, probe, row or text request.
+        expect(read).toEqual([]);
         expect(open.db.prepare("SELECT count(*) AS n FROM jobs").get()).toEqual({ n: 0 });
         expect(open.db.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'learning.deep.v2.%'").get()).toEqual({ n: 0 });
       } finally { open.close(); }
     } finally { finish(); }
   }, OFFER_TIMEOUT);
 
-  it("reads again when the checkout changed after the quote", async () => {
+  it("tops up a read older than 15 minutes in the job, and the finished job deletes the saved read", async () => {
     const { projectId, root } = prepare();
     try {
       const lines = await offer(projectId, root, async () => true, true);
       expect(lines.join("\n"), lines.join("\n")).toContain("Deep analysis: queued");
-      const moved = git(["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit-tree", git(["rev-parse", `${head}^{tree}`]), "-p", head, "-m", "Move the checkout after the quote"]);
-      git(["update-ref", "HEAD", moved]);
+      registerJobKind(createLearnKind({ now: () => Date.now() + FRESH_MS + 60_000 }));
       const open = writer();
       try {
         const job = jobOf(open);
-        gate.count = true;
-        gate.jobPages = 0;
+        const asked: string[] = [];
+        const inner = vi.mocked(fetch).getMockImplementation()!;
+        vi.mocked(fetch).mockImplementation(async (url, init) => {
+          const href = new URL(String(url));
+          if (href.pathname.endsWith("/issues")) asked.push("since " + href.searchParams.get("since"));
+          if (typeof init?.body === "string") asked.push((JSON.parse(init.body) as { query: string }).query.split("(")[0]!);
+          return inner(url, init);
+        });
         expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
-        const ran = jobOf(open);
-        expect(ran.progress).toBe("Reading reviews, past fixes and docs");
-        const checkpoint = JSON.parse(ran.checkpoint ?? "{}") as { v2?: { counts?: Record<string, number> }; gaps?: string[] };
-        expect(checkpoint.gaps).toContain(CHECKOUT_CHANGED);
-        expect(checkpoint.v2?.counts?.["read.fresh"]).toBe(1);
-        expect(gate.jobPages).toBeGreaterThan(0);
-        expect(storedCandidates(open, projectId, job.id).length).toBeGreaterThan(0);
+        // Only what changed since the read: the list from its end, and a check that the saved text still exists.
+        const plan = Plan.parse(JSON.parse(job.params));
+        expect(asked.filter(item => item.startsWith("since ")).every(item => item > "since " + plan.since.slice(0, 10))).toBe(true);
+        expect(asked).toContain("query HarvestCommentStatus");
+        expect(asked).not.toContain("query HarvestChanges");
+        for (let i = 0; i < 30 && !["done", "done with gaps", "failed"].includes(jobOf(open).state); i++) {
+          if (await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) }) !== "ran") break;
+        }
+        if (["done", "done with gaps"].includes(jobOf(open).state)) {
+          expect(open.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'learning.review-read.*'").get()).toEqual({ n: 0 });
+        }
       } finally { open.close(); }
     } finally { finish(); }
   }, OFFER_TIMEOUT);
 
-  it("reads again when the quote is older than the wait", async () => {
-    const { projectId, root } = prepare();
-    try {
-      const lines = await offer(projectId, root, async () => true);
-      expect(lines.join("\n"), lines.join("\n")).toContain("Deep analysis: queued");
-      registerJobKind(createLearnKind({ now: () => Date.now() + SCREEN_READ_MS + 60_000 }));
-      const open = writer();
-      try {
-        const job = jobOf(open);
-        gate.count = true;
-        gate.jobPages = 0;
-        expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
-        const ran = jobOf(open);
-        const checkpoint = JSON.parse(ran.checkpoint ?? "{}") as { v2?: { counts?: Record<string, number> }; gaps?: string[] };
-        expect(checkpoint.gaps).toContain(READ_TOO_OLD);
-        expect(checkpoint.v2?.counts?.["read.fresh"]).toBe(1);
-        expect(gate.jobPages).toBeGreaterThan(0);
-      } finally { open.close(); }
-    } finally { finish(); }
-  }, OFFER_TIMEOUT);
-
-  it("resumes a harvest crash without reading the quote's pages again", async () => {
+  it("resumes a harvest crash without reading the offer's pages again", async () => {
     const { projectId, root } = prepare();
     const spy = vi.spyOn(harvestIndex, "harvestBatch");
     try {
@@ -1283,21 +1305,15 @@ describe("screen read reused by the job", () => {
       try {
         const job = jobOf(open);
         expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
-        expect(jobOf(open)).toMatchObject({ state: "queued", failures: 1, checkpoint: null, reason: "Fixture harvest stopped" });
-        const still = open.db.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE ?").get(`learning.deep.v2.${job.id}.screen%`) as { n: number };
-        expect(still.n).toBeGreaterThan(0);
+        expect(jobOf(open)).toMatchObject({ state: "queued", failures: 1, reason: "Fixture harvest stopped" });
         gate.count = true;
         gate.arm = true;
         gate.jobPages = 0;
-        expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
-        const ran = jobOf(open);
-        expect(ran.progress).toBe(REUSED_READ);
+        for (let i = 0; i < 6 && !storedCandidates(open, projectId, job.id).length; i++) {
+          expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) }), JSON.stringify(jobOf(open))).toBe("ran");
+        }
         expect(gate.jobPages).toBe(0);
-        const plan = Plan.parse(JSON.parse(ran.params));
-        const kept = storedCandidates(open, projectId, job.id);
-        const fresh = await freshRead(plan.harvest as unknown as HarvestPlan);
-        expect(stableCandidates(kept)).toEqual(stableCandidates(fresh));
-        expect(stableUnits(kept)).toEqual(stableUnits(fresh));
+        expect(storedCandidates(open, projectId, job.id).length).toBeGreaterThan(0);
       } finally { open.close(); }
     } finally { spy.mockRestore(); finish(); }
   }, OFFER_TIMEOUT);

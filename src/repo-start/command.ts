@@ -9,6 +9,7 @@
 import { existsSync } from "node:fs";
 import { basename, join } from "node:path";
 import { performance } from "node:perf_hooks";
+import { setTimeout as delay } from "node:timers/promises";
 import { stripVTControlCharacters } from "node:util";
 import { relativeTime } from "../shared/relative-time.js";
 import type { CheckoutRow, RecordWriter } from "../record/index.js";
@@ -229,6 +230,29 @@ async function reviewAfterAnalysis(context: DeeperContext, jobId: string | undef
 }
 
 export async function runRepoStart(options: RepoStartOptions = {}): Promise<RepoStartResult> {
+  let read: import("../learn-deeper/review-read.js").ReviewRun | undefined;
+  // Ctrl+C ends MEX at once, as it always did. Every page and pull request the read finished is already saved,
+  // and a lock left by an ended process is taken over by the next one. A step that handles Ctrl+C itself (the
+  // wait for background work) still gets it; only the read stops then.
+  const interrupt = () => {
+    read?.stop();
+    if (process.listenerCount("SIGINT") > 0) return;
+    void Promise.race([read?.result, delay(1000)]).finally(() => process.exit(130));
+  };
+  try {
+    return await runSetup(options, run => {
+      read = run;
+      process.prependOnceListener("SIGINT", interrupt);
+    });
+  } finally {
+    process.removeListener("SIGINT", interrupt);
+    read?.stop();
+    await read?.result;
+  }
+}
+
+async function runSetup(options: RepoStartOptions,
+  keepRead: (run: import("../learn-deeper/review-read.js").ReviewRun) => void): Promise<RepoStartResult> {
   const env = options.env ?? process.env;
   const write = options.write ?? ((line: string) => process.stdout.write(`${line}\n`));
   const elapsed = options.elapsed ?? (() => performance.now());
@@ -296,6 +320,7 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
   let projectId: string, checkout: CheckoutRow, hidden = false;
   const git = place.kind === "git";
   const shallow = place.kind === "git" && place.shallow;
+  let reviewRun: import("../learn-deeper/review-read.js").ReviewRun | undefined;
   try {
     if (place.kind === "git") {
       const { turnOnRepository } = await import("./turn-on.js");
@@ -313,6 +338,15 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
       write(`MEX is off for this ${git ? "repo" : "folder"}${checkout.state === "off until" ? ` until ${checkout.off_until}` : ""}. Run \`mex on\` to turn it back on.`);
       return { exitCode: 0, place: place.kind, projectId, turnedOn: false };
     }
+    const { automaticWorkEnabled } = await import("../controls/index.js");
+    const automatic = automaticWorkEnabled(writer, projectId);
+    // The review read is free, so a person at a terminal gets it from the first second, every run. Agents and
+    // scripts are left out for now; this condition is where they would be let in.
+    if (git && automatic && caller === "person" && interactive && process.stdin.isTTY && process.stdout.isTTY) {
+      const { startReviewRead } = await import("../learn-deeper/review-read.js");
+      reviewRun = startReviewRead(checkout.path, projectId, undefined, env);
+      keepRead(reviewRun);
+    }
 
     if (place.kind === "git") {
       const { ensureExcludeBlock, REPO_START_BLOCK, REPO_START_LINES } = await import("./exclude.js");
@@ -328,7 +362,6 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
     }
     killAt("hidden", env);
 
-    const { automaticWorkEnabled } = await import("../controls/index.js");
     if (git && interactive && process.stdin.isTTY && automaticWorkEnabled(writer, projectId)) {
       const [{ learnDeeperStep, watchLearnDeeper, isAnalysisActive }, { recordLocation }, { readFactFile }] = await Promise.all([
         import("./deeper-steps.js"), import("../record/location.js"), import("./facts.js"),
@@ -526,7 +559,7 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
     const [{ offerLearnDeeper, questionsStep }, { recordLocation }, { readFactFile }] = await Promise.all([
       import("./deeper-steps.js"), import("../record/location.js"), import("./facts.js")]);
     const location = recordLocation();
-    const deeper = { root: checkout.path, projectId, location, write, rich, mode, interactive, env, read: options.read };
+    const deeper = { root: checkout.path, projectId, location, write, rich, mode, interactive, env, read: options.read, reviewRun };
     if (!offer) {
       try { learnJob = await offerLearnDeeper(deeper, options.ask); }
       catch { /* learn deeper stays available through `mex learn` */ }

@@ -16,7 +16,8 @@ const RATE_LIMIT_TRIES = 3;
  * only the one that was told to wait. A heavy read (GraphQL) also stays within `heavyLimit`.
  * `sleep` and `now` are injectable for tests.
  */
-export function requestPace(limit: number, sleep: (ms: number) => Promise<void> = ms => delay(ms), now = () => Date.now(), heavyLimit = limit) {
+export function requestPace(limit: number, sleep: (ms: number) => Promise<void> = ms => delay(ms), now = () => Date.now(), heavyLimit = limit,
+  onLimit?: (until: number) => boolean) {
   if (!Number.isInteger(limit) || limit < 1) throw new Error("Read pace needs a positive limit.");
   if (!Number.isInteger(heavyLimit) || heavyLimit < 1 || heavyLimit > limit) throw new Error("Heavy reads need a positive limit within the pace.");
   let active = 0;
@@ -32,7 +33,11 @@ export function requestPace(limit: number, sleep: (ms: number) => Promise<void> 
     for (;;) {
       if (signal?.aborted) throw new Stopped();
       const hold = blockedUntil - now();
-      if (hold > 0) { await abortableDelay(hold, signal, sleep); continue; }
+      if (hold > 0) {
+        if (onLimit && !onLimit(blockedUntil)) throw new SourceError("rate-limit", blockedUntil);
+        await abortableDelay(hold, signal, sleep);
+        continue;
+      }
       if (roomFor(heavy)) {
         active++;
         if (heavy) heavyActive++;
@@ -57,9 +62,10 @@ export function requestPace(limit: number, sleep: (ms: number) => Promise<void> 
         try { return await task(); }
         catch (error) {
           if (signal?.aborted) throw error instanceof Stopped ? error : new Stopped();
-          if (!(error instanceof SourceError) || error.problem !== "rate-limit" || attempt + 1 >= RATE_LIMIT_TRIES) throw error;
+          if (!(error instanceof SourceError) || error.problem !== "rate-limit") throw error;
           const until = error.retryAt ?? now() + 60_000;
           blockedUntil = Math.max(blockedUntil, until);
+          if (onLimit && !onLimit(blockedUntil) || attempt + 1 >= RATE_LIMIT_TRIES) throw error;
           await abortableDelay(blockedUntil - now(), signal, sleep);
         }
       }

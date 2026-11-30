@@ -83,6 +83,11 @@ export function mockGithub(options: { head?: () => string; at?: string; pull?: {
     expect(new Headers(init?.headers).get("authorization")).toBe("Bearer forge-fixture-token");
     if (url.pathname === "/repos/example/memory") return Response.json({ full_name: "example/memory", default_branch: "main", private: true });
     if (url.pathname.endsWith("/branches/main") && options.head) return Response.json({ commit: { sha: options.head() } });
+    // The review read at setup: one merged pull request when the fixture has one, with nothing from people.
+    if (url.pathname === "/repos/example/memory/issues") {
+      return Response.json(options.at && url.searchParams.get("page") === "1" ? [{ number: options.pull?.number ?? 1, pull_request: { merged_at: options.at },
+        closed_at: options.at, updated_at: options.at, user: { type: "User", login: "author" }, body: " " }] : []);
+    }
     if (url.pathname === "/graphql") {
       const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, string> };
       if (query.includes("HarvestSearch(")) return Response.json({ data: Object.fromEntries(Object.entries(variables).filter(([key]) => /^q\d+$/u.test(key))
@@ -92,6 +97,18 @@ export function mockGithub(options: { head?: () => string; at?: string; pull?: {
             ? [{ number: options.pull?.number ?? 1, mergedAt: options.at }] : [];
           return [`s${key.slice(1)}`, { issueCount: nodes.length, nodes, pageInfo: { hasNextPage: false } }];
         })) });
+      // The pull request's own people, when the fixture gives one: its line comments count as a review with comments.
+      const pull = options.pull as { comments?: { nodes?: Array<Record<string, unknown>> }; reviews?: { nodes?: Array<Record<string, unknown>> };
+        reviewThreads?: { nodes?: Array<{ comments?: { nodes?: Array<Record<string, unknown>> } }> } } | undefined;
+      const lines = pull?.reviewThreads?.nodes?.flatMap(thread => thread.comments?.nodes ?? []) ?? [];
+      const spoken = [...(pull?.comments?.nodes ?? []), ...(pull?.reviews?.nodes ?? []), ...lines];
+      if (query.includes("HarvestPeople(")) return Response.json({ data: { repository: { p0: {
+        reviews: { nodes: lines.map(line => ({ author: line.author, body: "", comments: { totalCount: 1 } })) },
+        comments: { nodes: (pull?.comments?.nodes ?? []).map(item => ({ author: item.author })) } } } } });
+      if (query.includes("HarvestComment")) return Response.json({ data: { nodes: (variables as unknown as { ids: string[] }).ids.map(id => {
+        const node = spoken.find(item => item.id === id);
+        return node ? { id, body: node.body, diffHunk: node.diffHunk, isMinimized: false, updatedAt: node.updatedAt ?? node.createdAt } : null;
+      }) } });
       if (query.includes("pullRequest(number:")) return Response.json({ data: { repository: { p0: options.pull ?? {
         number: 1, state: "MERGED", mergedAt: options.at, title: "Refresh the renderer", body: " ",
         comments: { nodes: [] }, reviews: { nodes: [] }, reviewThreads: { nodes: [], totalCount: 0 }, files: { nodes: [] },

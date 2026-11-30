@@ -1,0 +1,578 @@
+import { randomUUID } from "node:crypto";
+import type { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
+import { openRecord, type RecordWriter } from "../record/index.js";
+import { processAlive } from "../record/jobs.js";
+import { reviewReadPrefix as PREFIX } from "../record/learning-rows.js";
+import { ForgeClient, hostToken, object, SourceError, Stopped, type RepositoryAccess } from "./forge.js";
+import { origin } from "./git.js";
+import { captureChanges, changedComments, peoplePulls, readSpokenText, savedComments, type ForgeItem } from "./harvest/forge.js";
+import { listedPull, listingPage, listingPath, PAGE_CAP, secondBefore, time, type ListedPull } from "./harvest/github-listing.js";
+import type { HarvestDeps } from "./harvest/types.js";
+import { requestPace } from "./pace.js";
+import { reviewWindow } from "./plan.js";
+import { repository, type Repository, type SourceWindow } from "./source.js";
+
+type Raw = Record<string, unknown>;
+const VERSION = 2;
+/** A finished read younger than this is used as it is; an older one is topped up with what changed since. */
+export const FRESH_MS = 15 * 60_000;
+// A reset this close is waited out on screen. A later one saves the read and stops until then.
+const WAIT_MS = 30_000;
+// Novu's whole 18 months take about 300 requests. This only stops a runaway read: GitHub's hourly allowance
+// stops a very large one first, and the next run continues it.
+const REQUESTS = 10_000;
+// GitHub asks clients to keep concurrent requests low. Six list pages and six queries stayed clear of its
+// secondary limits in every measured read (novu, Hono), at under 300 GraphQL points a minute.
+const LIST_IN_FLIGHT = 6;
+const QUERIES_IN_FLIGHT = 6;
+const PROBE_WIDTH = 50;
+// The probe decides what the detail read gets, so it must not be the long pole: novu measured 2 workers at 100 wide as the tail.
+const PROBES_IN_FLIGHT = 3;
+const DETAILS_PER_QUERY = 16;
+const TEXT_PER_QUERY = 100;
+const TEXT_WAIT_MS = 2000;
+const REPOSITORY_CHECK_MS = 4000;
+const LEASE_MS = 120_000;
+const SHARED_POLL_MS = 2000;
+// A fork with this few closed pull requests of its own is not where its team reviews.
+const FORK_FEW = 5;
+
+export interface ReviewProgress {
+  access?: RepositoryAccess;
+  /** Merged or closed pull requests in the window, once listed. */
+  listed?: number;
+  /** Pull requests with something from people, once every one is checked. Never shrinks after that. */
+  total?: number;
+  done?: number;
+  /** GitHub asked to wait until then. */
+  waitingUntil?: number;
+  /** Another MEX process holds the read. */
+  shared?: boolean;
+}
+
+export interface ReviewSnapshot {
+  access: RepositoryAccess;
+  items: NonNullable<HarvestDeps["reviewItems"]>;
+  rows: Map<string, Raw | null>;
+  listed: number;
+  checkedAt: number;
+}
+
+type RunState = {
+  version: typeof VERSION;
+  origin: string;
+  coveredSince: string;
+  window: SourceWindow;
+  floor: string;
+  access?: RepositoryAccess;
+  parent?: Repository;
+  forkChecked?: boolean;
+  completeAt?: number;
+  refresh?: boolean;
+  retryAt?: number;
+};
+type SavedPage = { more: boolean; last?: number; boundary?: string };
+type SavedChange = { updated: string; row: Raw | null };
+type Probe = { updated: string; spoken: boolean };
+type ReadClient = NonNullable<HarvestDeps["client"]>;
+
+export type ReviewResult =
+  | { kind: "ready"; snapshot: ReviewSnapshot }
+  | { kind: "shared" | "login" | "private" | "offline" | "stopped" | "none" }
+  | { kind: "later"; retryAt: number };
+
+export interface ReviewRun {
+  progress: ReviewProgress;
+  window: SourceWindow;
+  result: Promise<ReviewResult>;
+  signal: AbortSignal;
+  client?: ForgeClient;
+  stop(): void;
+}
+
+function transaction<T>(db: DatabaseSync, task: () => T): T {
+  db.exec("BEGIN IMMEDIATE");
+  try {
+    const result = task();
+    db.exec("COMMIT");
+    return result;
+  } catch (error) { db.exec("ROLLBACK"); throw error; }
+}
+
+function decode<T>(value: unknown): T | undefined {
+  try { return typeof value === "string" ? JSON.parse(value) as T : undefined; }
+  catch { return undefined; }
+}
+
+const pullKey = (pull: { source: string; id: string }) => `${pull.source}:${pull.id}`;
+
+/** The saved full read of one pull request, for the harvest. Undefined when it was never read. */
+export function savedReviewChange(db: DatabaseSync, project: string, key: string): Raw | null | undefined {
+  return decode<SavedChange>(db.prepare("SELECT value FROM settings WHERE scope=? AND key=?")
+    .get(project, PREFIX + "change." + key)?.value)?.row;
+}
+
+/** Rows are settings under one prefix, so the existing record cleanup and backups cover them. */
+class Checkpoint {
+  private readonly owner = { pid: process.pid, id: randomUUID(), touchedAt: Date.now() };
+  constructor(private readonly db: DatabaseSync, private readonly project: string) {}
+
+  get<T>(key: string): T | undefined {
+    return decode(this.db.prepare("SELECT value FROM settings WHERE scope=? AND key=?").get(this.project, PREFIX + key)?.value);
+  }
+
+  all<T>(key: string): Array<[string, T]> {
+    return this.db.prepare("SELECT key,value FROM settings WHERE scope=? AND key GLOB ?").all(this.project, PREFIX + key + "*").flatMap(row => {
+      const value = decode<T>(row.value);
+      return value === undefined ? [] : [[String(row.key).slice(PREFIX.length + key.length), value]];
+    });
+  }
+
+  set(key: string, value: unknown): void {
+    this.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
+      .run(this.project, PREFIX + key, JSON.stringify(value));
+  }
+
+  clear(key: string): void {
+    this.db.prepare("DELETE FROM settings WHERE scope=? AND key GLOB ?").run(this.project, PREFIX + key + "*");
+  }
+
+  remove(key: string): void {
+    this.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(this.project, PREFIX + key);
+  }
+
+  /** One reader per repository. A holder that died, or stopped renewing its lease, gives it up. */
+  claim(): boolean {
+    return transaction(this.db, () => {
+      const lock = this.get<typeof this.owner>("lock");
+      if (lock && lock.id !== this.owner.id && Date.now() - lock.touchedAt < LEASE_MS && processAlive(lock.pid)) return false;
+      this.owner.touchedAt = Date.now();
+      this.set("lock", this.owner);
+      return true;
+    });
+  }
+
+  /** Every write checks the lease first, so a reader that lost it never overwrites the new holder. */
+  write<T>(task: () => T): T {
+    return transaction(this.db, () => {
+      if (this.get<typeof this.owner>("lock")?.id !== this.owner.id) throw new Stopped();
+      if (Date.now() - this.owner.touchedAt >= 10_000) {
+        this.owner.touchedAt = Date.now();
+        this.set("lock", this.owner);
+      }
+      return task();
+    });
+  }
+
+  release(): void {
+    this.db.prepare("DELETE FROM settings WHERE scope=? AND key=? AND value=?").run(this.project, PREFIX + "lock", JSON.stringify(this.owner));
+  }
+}
+
+/** Join every worker, even after one failed, so none writes after the lease is dropped. The first failure stops the rest. */
+async function together<T>(tasks: Promise<T>[], stop: AbortController): Promise<T[]> {
+  let failed: unknown;
+  const settled = await Promise.allSettled(tasks.map(task => task.catch(error => {
+    // A worker that stopped because another failed must not hide the failure that stopped it.
+    if (failed === undefined || failed instanceof Stopped && !(error instanceof Stopped)) failed = error;
+    stop.abort();
+    throw error;
+  })));
+  if (failed !== undefined) throw failed;
+  return settled.map(result => (result as PromiseFulfilledResult<T>).value);
+}
+
+function clientFor(forge: ForgeClient, repo: Repository, signal: AbortSignal, progress: ReviewProgress,
+  now: () => number): ReadClient {
+  let requests = 0;
+  const pace = requestPace(LIST_IN_FLIGHT + QUERIES_IN_FLIGHT, undefined, now, QUERIES_IN_FLIGHT, until => {
+    progress.waitingUntil = until;
+    return until - now() <= WAIT_MS;
+  });
+  const run = <T>(task: () => Promise<T>, query = false) => pace.run(async () => {
+    if (++requests > REQUESTS) throw new SourceError("rate-limit", now() + 60 * 60_000);
+    delete progress.waitingUntil;
+    return task();
+  }, signal, query);
+  return { repo, anonymous: false, get: (path, optional) => run(() => forge.get(path, optional)),
+    graphql: (query, vars) => run(() => forge.graphql(query, vars), true) };
+}
+
+/** A newer row replaces an older one. A pull request reopened, or closed outside the window, leaves the read. */
+function keepPull(checkpoint: Checkpoint, window: SourceWindow, row: Raw): void {
+  if (!object(row.pull_request) || typeof row.number !== "number") return;
+  const prior = checkpoint.get<ListedPull>("pull." + row.number);
+  if (prior && prior.updated > (time(row.updated_at) ?? "")) return;
+  const pull = listedPull(row, window);
+  if (pull) checkpoint.set("pull." + pull.id, pull);
+  else if (prior) checkpoint.remove("pull." + row.number);
+}
+
+/** One segment of the list, pages in parallel. Returns where the next segment starts when the page cap was reached. */
+async function listSegment(client: ReadClient, checkpoint: Checkpoint, state: RunState, floor: string,
+  stop: AbortController): Promise<string | undefined> {
+  const read = async (number: number): Promise<SavedPage> => {
+    const key = `page.${floor}.${number}`;
+    const saved = checkpoint.get<SavedPage>(key);
+    if (saved) return saved;
+    const response = await client.get(listingPath(client.repo.slug, floor, number, state.refresh));
+    const page = listingPage(response?.value, response?.more === true, floor, number);
+    const marker: SavedPage = { more: !page.done, ...(response?.last ? { last: response.last } : {}),
+      ...(page.boundary ? { boundary: page.boundary } : {}) };
+    return checkpoint.write(() => {
+      for (const row of page.rows) keepPull(checkpoint, state.window, row);
+      checkpoint.set(key, marker);
+      return marker;
+    });
+  };
+  const first = await read(1);
+  if (!first.more) return undefined;
+  // GitHub leaves the last page out of a list filtered by update time, so pages are read ahead of the last one
+  // known to have more. At most a few empty pages are asked for at the end.
+  const ahead = (page: number) => Math.min(PAGE_CAP, page + LIST_IN_FLIGHT);
+  let last = first.last ? Math.min(PAGE_CAP, first.last) : ahead(1), next = 2, end: number | undefined, boundary: string | undefined;
+  await together(Array.from({ length: LIST_IN_FLIGHT }, async () => {
+    for (;;) {
+      if (stop.signal.aborted) throw new Stopped();
+      if (next > last || end !== undefined && next > end) return;
+      const number = next++;
+      const page = await read(number);
+      if (page.boundary) { boundary = page.boundary; end = Math.min(end ?? number, number); }
+      else if (!page.more) end = Math.min(end ?? number, number);
+      // Rows updated while the list is read land on new pages at its end.
+      else last = Math.max(last, first.last ? Math.min(PAGE_CAP, number + 1) : ahead(number));
+    }
+  }), stop);
+  return boundary;
+}
+
+async function list(client: ReadClient, checkpoint: Checkpoint, state: RunState, stop: AbortController): Promise<void> {
+  for (let floor: string | undefined = state.floor; floor; ) floor = await listSegment(client, checkpoint, state, floor, stop);
+}
+
+function inWindow(checkpoint: Checkpoint, window: SourceWindow): ListedPull[] {
+  return checkpoint.all<ListedPull>("pull.").map(([, pull]) => pull).filter(pull => pull.at >= window.since && pull.at <= window.until);
+}
+
+/** True when the parent of this fork, not the fork, holds the team's review history in the window. */
+async function parentReviews(client: ReadClient, parent: Repository, window: SourceWindow): Promise<RepositoryAccess | undefined> {
+  const found = object((await client.get(`/repos/${parent.slug}`, true))?.value);
+  if (typeof found?.private !== "boolean") return undefined;
+  const date = (at: string) => at.replace(/\.\d{3}Z$/u, "Z");
+  const data = await client.graphql(`query HarvestForkParent($q:String!){search(type:ISSUE,query:$q,first:1){issueCount}}`,
+    { q: `repo:${parent.slug} is:pr is:closed closed:${date(window.since)}..${date(window.until)}` });
+  const count = object(data.search)?.issueCount;
+  return typeof count === "number" && count > FORK_FEW ? { source: parent, visibility: found.private ? "private" : "public" } : undefined;
+}
+
+const RUN_ROWS = ["pull.", "page.", "probe.", "change.", "verified."];
+
+async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunState, progress: ReviewProgress,
+  outer: AbortSignal, now: () => number): Promise<ReviewSnapshot> {
+  const stop = new AbortController();
+  const signal = AbortSignal.any([outer, stop.signal]);
+  const client = clientFor(forge, state.access!.source, signal, progress, now);
+  await list(client, checkpoint, state, stop);
+  const pulls = inWindow(checkpoint, state.window);
+  if (state.parent && !state.forkChecked) {
+    const parent = pulls.length <= FORK_FEW ? await parentReviews(client, state.parent, state.window) : undefined;
+    state.forkChecked = true;
+    if (parent) state.access = parent;
+    checkpoint.write(() => {
+      if (parent) for (const key of RUN_ROWS) checkpoint.clear(key);
+      checkpoint.set("state", state);
+    });
+    if (parent) return snapshot(forge, checkpoint, state, progress, outer, now);
+  }
+  progress.access = state.access;
+  progress.listed = pulls.length;
+
+  const probes = new Map(checkpoint.all<Probe>("probe."));
+  const changes = new Map(checkpoint.all<SavedChange>("change."));
+  const spoken = (pull: ListedPull) => pull.description || probes.get(pull.id)?.updated === pull.updated && probes.get(pull.id)!.spoken;
+  const fresh = (pull: ListedPull) => changes.get(pullKey(pull))?.updated === pull.updated;
+
+  // A top-up sees changed pull requests through the list. Deleted, hidden or edited text does not always change a
+  // pull request, so every saved text is checked once per top-up, and its pull request is read again if it changed.
+  if (state.refresh) {
+    const verified = new Set(checkpoint.all<boolean>("verified.").map(([key]) => key));
+    const saved = pulls.filter(pull => spoken(pull) && fresh(pull) && !verified.has(pullKey(pull)));
+    // Whole pull requests per check, filled up to one query's worth of saved texts.
+    const groups: ListedPull[][] = [];
+    let ids = TEXT_PER_QUERY;
+    for (const pull of saved) {
+      const row = changes.get(pullKey(pull))?.row, size = row ? savedComments(row).length : 0;
+      if (ids + size > TEXT_PER_QUERY) { groups.push([]); ids = 0; }
+      groups.at(-1)!.push(pull);
+      ids += size;
+    }
+    let index = 0;
+    await together(Array.from({ length: Math.min(QUERIES_IN_FLIGHT, groups.length) }, async () => {
+      while (index < groups.length) {
+        if (signal.aborted) throw new Stopped();
+        const group = groups[index++]!;
+        const comments = group.flatMap(pull => { const row = changes.get(pullKey(pull))?.row; return row ? savedComments(row) : []; });
+        const changed = await changedComments(client, comments);
+        checkpoint.write(() => {
+          for (const pull of group) {
+            const key = pullKey(pull), row = changes.get(key)?.row;
+            if (row && savedComments(row).some(comment => changed.has(comment.id))) {
+              // The old text goes now, not when the read is redone, so an interrupted top-up cannot bring it back.
+              checkpoint.remove("change." + key);
+              changes.delete(key);
+            }
+            checkpoint.set("verified." + key, true);
+          }
+        });
+      }
+    }), stop);
+  }
+
+  const pending = pulls.filter(pull => !pull.description && probes.get(pull.id)?.updated !== pull.updated);
+  const queue = pulls.filter(pull => spoken(pull) && !fresh(pull));
+  let probing = pending.length > 0;
+  const count = () => pulls.filter(spoken).length;
+  if (!probing) progress.total = count();
+  progress.done = pulls.filter(pull => spoken(pull) && fresh(pull)).length;
+  let notify!: () => void;
+  let changed = new Promise<void>(resolve => { notify = resolve; });
+  const poke = () => { const wake = notify; changed = new Promise<void>(resolve => { notify = resolve; }); wake(); };
+
+  let probed = 0;
+  const probe = async () => {
+    while (probed < pending.length) {
+      if (signal.aborted) throw new Stopped();
+      const group = pending.slice(probed, probed += PROBE_WIDTH);
+      const found = await peoplePulls(client, group.map(pull => pull.id));
+      checkpoint.write(() => {
+        for (const pull of group) {
+          const result = { updated: pull.updated, spoken: found.has(pull.id) };
+          probes.set(pull.id, result);
+          checkpoint.set("probe." + pull.id, result);
+          if (result.spoken && !fresh(pull)) queue.push(pull);
+        }
+      });
+      poke();
+    }
+  };
+  // Rows wait here for their people's text, which is read for several groups at once. A row is saved only with its
+  // text, so an interrupted read never keeps a row that looks finished without it.
+  const texting: Array<{ group: ListedPull[]; rows: Map<string, Raw | null>; spoken: Map<string, Raw>; at: number }> = [];
+  let detailing = 0;
+  const detail = async () => {
+    for (;;) {
+      if (signal.aborted) throw new Stopped();
+      if (queue.length >= DETAILS_PER_QUERY || !probing && queue.length) {
+        const group = queue.splice(0, DETAILS_PER_QUERY);
+        detailing++;
+        try {
+          const read = await captureChanges(client, group.map(({ source, id, at }) => ({ source, point: { id, at } }) satisfies ForgeItem));
+          texting.push({ group, ...read, at: Date.now() });
+        } finally { detailing--; poke(); }
+        continue;
+      }
+      if (!probing) return;
+      await changed;
+    }
+  };
+  const text = async () => {
+    for (;;) {
+      if (signal.aborted) throw new Stopped();
+      const waiting = texting.reduce((sum, item) => sum + item.spoken.size, 0);
+      const more = probing || queue.length > 0 || detailing > 0;
+      // A batch also goes when its oldest rows have waited a moment, so little is lost to an interrupt.
+      if (!texting.length || more && waiting < TEXT_PER_QUERY && Date.now() - texting[0]!.at < TEXT_WAIT_MS) {
+        if (!more && !texting.length) return;
+        await Promise.race([changed, delay(TEXT_WAIT_MS / 4)]);
+        continue;
+      }
+      const batch: typeof texting = [];
+      for (let ids = 0; texting.length && (ids === 0 || ids + texting[0]!.spoken.size <= TEXT_PER_QUERY); ) {
+        const item = texting.shift()!;
+        ids += item.spoken.size;
+        batch.push(item);
+      }
+      await readSpokenText(client, new Map(batch.flatMap(item => [...item.spoken])));
+      checkpoint.write(() => {
+        for (const { group, rows } of batch) for (const pull of group) {
+          const key = pullKey(pull), saved = { updated: pull.updated, row: rows.get(key) ?? null };
+          changes.set(key, saved);
+          checkpoint.set("change." + key, saved);
+        }
+      });
+      progress.done = (progress.done ?? 0) + batch.reduce((sum, item) => sum + item.group.length, 0);
+      poke();
+    }
+  };
+  await together([
+    together(Array.from({ length: PROBES_IN_FLIGHT }, probe), stop).then(() => undefined).finally(() => {
+      probing = false;
+      progress.total = count();
+      poke();
+    }),
+    ...Array.from({ length: QUERIES_IN_FLIGHT }, detail),
+    ...Array.from({ length: 2 }, text),
+  ], stop);
+
+  const selected = pulls.filter(spoken).sort((a, b) => b.at.localeCompare(a.at) || Number(b.id) - Number(a.id));
+  const rows = new Map(selected.map(pull => [pullKey(pull), changes.get(pullKey(pull))?.row ?? null]));
+  state.completeAt ??= now();
+  delete state.refresh;
+  delete state.retryAt;
+  checkpoint.write(() => checkpoint.set("state", state));
+  return { access: state.access!, items: selected.map(({ source, id, at }) => ({ source, point: { id, at } })), rows,
+    listed: pulls.length, checkedAt: state.completeAt };
+}
+
+/** A top-up reads what changed since the last read: the list from its end, then only the pull requests that changed. */
+function refresh(checkpoint: Checkpoint, state: RunState, window: SourceWindow): RunState {
+  const next: RunState = { ...state, window, floor: secondBefore(state.window.until), refresh: true };
+  delete next.completeAt;
+  checkpoint.write(() => {
+    checkpoint.clear("page.");
+    checkpoint.clear("verified.");
+    // Pull requests that left the window go with their saved text.
+    for (const [id, pull] of checkpoint.all<ListedPull>("pull.")) {
+      if (pull.at >= window.since) continue;
+      for (const key of ["pull." + id, "probe." + id, "change." + pullKey(pull)]) checkpoint.remove(key);
+    }
+    checkpoint.set("state", next);
+  });
+  return next;
+}
+
+/**
+ * Read the review history of the checkout's GitHub repository for the window, continuing any saved read.
+ * Progress is saved page by page and pull request by pull request; only one process reads a repository at a time.
+ */
+export async function readReviews(writer: RecordWriter, project: string, remote: Repository, window: SourceWindow,
+  forge: ForgeClient, progress: ReviewProgress, stop: AbortController, now = Date.now): Promise<ReviewResult> {
+  if (forge.anonymous) return { kind: "login" };
+  const checkpoint = new Checkpoint(writer.db, project);
+  if (!checkpoint.claim()) return { kind: "shared" };
+  delete progress.shared;
+  const slug = remote.slug.toLowerCase();
+  forge.signal = stop.signal;
+  forge.watchRateLimits = true;
+  let state: RunState | undefined;
+  try {
+    state = checkpoint.get<RunState>("state");
+    // A different remote, a wider window or an older format starts over. Everything else continues.
+    if (state?.version !== VERSION || state.origin !== slug || window.since < state.coveredSince) {
+      const fresh: RunState = { version: VERSION, origin: slug, coveredSince: window.since, window, floor: secondBefore(window.since) };
+      checkpoint.write(() => {
+        for (const key of RUN_ROWS) checkpoint.clear(key);
+        checkpoint.set("state", fresh);
+      });
+      state = fresh;
+    }
+    if (state.retryAt && state.retryAt > now()) return { kind: "later", retryAt: state.retryAt };
+    // Offline must not hold setup: the first request has a short deadline.
+    forge.signal = AbortSignal.any([stop.signal, AbortSignal.timeout(REPOSITORY_CHECK_MS)]);
+    let repo: Raw | undefined;
+    try { repo = object((await forge.get(`/repos/${remote.slug}`))?.value); }
+    catch (error) {
+      if (error instanceof Stopped && !stop.signal.aborted) return { kind: "offline" };
+      // GitHub hides a repository the sign-in can't read behind 404. Later refusals mean the sign-in itself stopped working.
+      if (error instanceof SourceError && error.problem === "login") return { kind: "private" };
+      throw error;
+    }
+    finally { forge.signal = stop.signal; }
+    const resolved = typeof repo?.full_name === "string" && repository("github.com", repo.full_name);
+    if (!resolved || typeof repo?.private !== "boolean") throw new SourceError("unavailable");
+    if (!state.access) {
+      const parent = object(repo.parent);
+      state.access = { source: resolved, visibility: repo.private ? "private" : "public" };
+      if (repo.fork === true && typeof parent?.full_name === "string") state.parent = repository("github.com", parent.full_name) || undefined;
+      checkpoint.write(() => checkpoint.set("state", state));
+    } else if (state.access.source.slug.toLowerCase() === resolved.slug.toLowerCase()) {
+      state.access.visibility = repo.private ? "private" : "public";
+    }
+    if (state.completeAt && now() - state.completeAt >= FRESH_MS) {
+      state = refresh(checkpoint, state, window.until >= state.window.until ? window : state.window);
+    }
+    progress.access = state.forkChecked || !state.parent ? state.access : undefined;
+    let read = await snapshot(forge, checkpoint, state, progress, stop.signal, now);
+    // A read that was resumed long after it started is topped up to now before it is used.
+    if (Date.parse(window.until) - Date.parse(state.window.until) >= FRESH_MS) {
+      state = refresh(checkpoint, state, window);
+      read = await snapshot(forge, checkpoint, state, progress, stop.signal, now);
+    }
+    // The job asks for the window it was approved with. A newer read covers it and more.
+    if (window.until < state.window.until) {
+      read.items = read.items.filter(item => item.point.at >= window.since && item.point.at <= window.until);
+    }
+    return { kind: "ready", snapshot: read };
+  } catch (error) {
+    if (stop.signal.aborted || error instanceof Stopped) return { kind: "stopped" };
+    if (error instanceof SourceError) {
+      if (error.problem === "login") return { kind: "login" };
+      if (error.problem === "rate-limit") {
+        const retryAt = error.retryAt ?? now() + 60_000;
+        if (state) {
+          state.retryAt = retryAt;
+          const saved = state;
+          try { checkpoint.write(() => checkpoint.set("state", saved)); } catch { /* the lease was lost; the holder saves its own */ }
+        }
+        return { kind: "later", retryAt };
+      }
+      return { kind: "offline" };
+    }
+    throw error;
+  } finally { checkpoint.release(); }
+}
+
+function savedAccess(db: DatabaseSync, project: string): RepositoryAccess | undefined {
+  const state = decode<RunState>(db.prepare("SELECT value FROM settings WHERE scope=? AND key=?").get(project, PREFIX + "state")?.value);
+  return state?.version === VERSION && (state.forkChecked || !state.parent) ? state.access : undefined;
+}
+
+/**
+ * Start the read in the background of this process. It never asks anything and never prints. With no GitHub
+ * remote, MEX off here, or no sign-in it ends at once. A read another process holds is waited for, then reused.
+ */
+export function startReviewRead(root: string, project: string, window = reviewWindow(), env = process.env): ReviewRun {
+  const stop = new AbortController();
+  const progress: ReviewProgress = {};
+  const run: ReviewRun = { progress, window, signal: stop.signal, stop: () => stop.abort(), result: Promise.resolve({ kind: "none" }) };
+  run.result = (async (): Promise<ReviewResult> => {
+    const remote = await origin(root);
+    if (remote?.host !== "github.com" || stop.signal.aborted) return { kind: "none" };
+    const token = await hostToken(root, remote, env);
+    if (!token) return { kind: "login" };
+    let writer: RecordWriter | undefined;
+    try {
+      writer = openRecord();
+      const { automaticWorkEnabled, checkoutOn } = await import("../controls/index.js");
+      const checkout = writer.checkout(root);
+      if (checkout?.project_id !== project || !checkoutOn(checkout) || !automaticWorkEnabled(writer, project)) return { kind: "none" };
+      run.client = new ForgeClient(remote, token);
+      for (;;) {
+        if (stop.signal.aborted) return { kind: "stopped" };
+        const result = await readReviews(writer, project, remote, window, run.client, progress, stop);
+        if (result.kind !== "shared") return result;
+        progress.shared = true;
+        progress.access ??= savedAccess(writer.db, project);
+        await delay(SHARED_POLL_MS, undefined, { signal: stop.signal }).catch(() => undefined);
+      }
+    } catch { return stop.signal.aborted ? { kind: "stopped" } : { kind: "offline" }; }
+    finally { writer?.close(); }
+  })();
+  return run;
+}
+
+/** One plain line for every way the read can end short. Undefined when there is nothing to say. */
+export function reviewReadNotice(result: ReviewResult): string | undefined {
+  if (result.kind === "ready") return result.snapshot.listed ? undefined
+    : "Deep analysis: no merged or closed pull requests in the last 18 months, so there is no review history yet.";
+  if (result.kind === "login") return "Deep analysis needs a GitHub sign-in to read your reviews. Run `gh auth login`, then `mex` again.";
+  if (result.kind === "private") return "Deep analysis: your GitHub sign-in can't read this repository, so its reviews can't be read.";
+  if (result.kind === "offline") return "Deep analysis: MEX couldn't reach GitHub. The next `mex` tries again.";
+  if (result.kind === "later") {
+    const at = new Date(result.retryAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
+    return `Deep analysis: GitHub asked MEX to slow down. The next \`mex\` after ${at} continues the read.`;
+  }
+  if (result.kind === "shared") return "Deep analysis: another MEX window is reading this repo's reviews.";
+  return undefined;
+}

@@ -1,0 +1,375 @@
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { openRecord, type RecordWriter } from "../../record/index.js";
+import { reviewReadPrefix } from "../../record/learning-rows.js";
+import { ForgeClient } from "../forge.js";
+import { human, listedPull, listingPage, PAGE_CAP } from "../harvest/github-listing.js";
+import { readReviews, reviewReadNotice, type ReviewProgress } from "../review-read.js";
+import type { Repository } from "../source.js";
+import { waitForReview } from "../offer.js";
+
+const origin: Repository = { host: "github.com", slug: "example/repo" };
+const start = "2025-01-01T00:00:00.000Z", end = "2025-02-01T00:00:00.000Z", at = "2025-01-15T00:00:00.000Z";
+const person = { type: "User", login: "reviewer" };
+const bot = { type: "Bot", login: "helper[bot]" };
+const user = { __typename: "User", login: person.login };
+const app = { __typename: "Bot", login: "helper" };
+const project = "fixture";
+const DECISION = "## Decisions\n\nUse explicit options.";
+let writer: RecordWriter;
+let home: string;
+
+beforeEach(() => {
+  home = mkdtempSync(join(tmpdir(), "mex-review-read-"));
+  writer = openRecord({ home, isNetwork: () => false });
+});
+afterEach(() => writer.close());
+
+type Talk = { id: string; author: typeof user | typeof app; body: string };
+function pull(number: number, patch: Record<string, unknown> = {}) {
+  return { number, pull_request: { merged_at: at }, closed_at: at, updated_at: at, author_association: "MEMBER", user: person, body: "", ...patch };
+}
+function list(rows: unknown[], page: number, last: number) {
+  const link = page < last ? `<https://api.github.com/x?per_page=100&page=${page + 1}>; rel="next", <https://api.github.com/x?per_page=100&page=${last}>; rel="last"` : "";
+  return Response.json(rows, { headers: link ? { link } : {} });
+}
+
+/**
+ * A GitHub with `pulls` merged pull requests (or the rows given). `talk` is each pull request's conversation;
+ * `reviews` the pull requests a person reviewed with text.
+ */
+function fake(options: {
+  pulls?: number;
+  rows?: (since: string) => Record<string, unknown>[];
+  talk?: Record<number, Talk[]>;
+  reviews?: number[];
+  approvals?: number[];
+  longThreads?: number[];
+  botOpened?: number[];
+  lineReviews?: number[];
+  metadata?: (slug: string) => Response;
+  nodes?: (ids: string[]) => unknown[];
+  parentCount?: number;
+  filter?: (url: URL, body?: string) => Response | undefined;
+} = {}) {
+  const seen = { lists: [] as string[], details: [] as number[], probes: [] as number[], texts: [] as string[], statuses: [] as string[], queries: 0 };
+  const rows = options.rows ?? (() => Array.from({ length: options.pulls ?? 4 }, (_, i) => pull(i + 1)));
+  const fetch = vi.fn(async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+    const url = new URL(String(input));
+    const filtered = options.filter?.(url, init?.body as string | undefined);
+    if (filtered) return filtered;
+    if (url.pathname.endsWith("/issues")) {
+      seen.lists.push(decodeURIComponent(url.pathname + url.search));
+      const since = url.searchParams.get("since")!, number = Number(url.searchParams.get("page"));
+      const found = rows(since).filter(row => String(row.updated_at) > since);
+      const last = Math.max(1, Math.ceil(found.length / 100));
+      return list(found.slice((number - 1) * 100, number * 100), number, last);
+    }
+    if (url.pathname.startsWith("/repos/")) {
+      const slug = url.pathname.slice(7);
+      return options.metadata?.(slug) ?? Response.json({ full_name: slug, private: false });
+    }
+    seen.queries++;
+    const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: { ids: string[] } };
+    const numbers = [...query.matchAll(/pullRequest\(number:(\d+)\)/gu)].map(match => Number(match[1]));
+    const talk = (n: number) => options.talk?.[n] ?? [];
+    if (query.includes("HarvestForkParent")) return Response.json({ data: { search: { issueCount: options.parentCount ?? 0 } } });
+    if (query.includes("HarvestComment")) {
+      const status = query.includes("HarvestCommentStatus");
+      (status ? seen.statuses : seen.texts).push(...variables.ids);
+      const bodies = new Map(Object.values(options.talk ?? {}).flat().map(item => [item.id, item.body]));
+      return Response.json({ data: { nodes: options.nodes?.(variables.ids)
+        ?? variables.ids.map(id => ({ id, updatedAt: at, ...(status ? {} : { body: bodies.get(id) }) })) } });
+    }
+    if (query.includes("HarvestPeople")) {
+      seen.probes.push(...numbers);
+      return Response.json({ data: { repository: Object.fromEntries(numbers.map((n, i) => [`p${i}`, {
+        author: options.botOpened?.includes(n) ? app : user,
+        reviews: { nodes: options.lineReviews?.includes(n) ? [{ author: user, body: "", comments: { totalCount: 2 } }] : options.reviews?.includes(n) ? [{ author: user, body: "Please rename this.", comments: { totalCount: 0 } }]
+          : options.approvals?.includes(n) ? [{ author: user, body: "", comments: { totalCount: 0 } }] : [] },
+        ...(options.longThreads?.includes(n) ? { reviews: { totalCount: 80, nodes: [] } } : {}),
+        comments: { totalCount: talk(n).length, nodes: talk(n).map(item => ({ author: item.author })) },
+      }])) } });
+    }
+    expect(query).toContain("HarvestChanges");
+    expect(query).not.toMatch(/\bbody createdAt\b/u);
+    seen.details.push(...numbers);
+    return Response.json({ data: { repository: Object.fromEntries(numbers.map((number, i) => [`p${i}`, {
+      number, mergedAt: at, author: user, body: number === 1 ? DECISION : "",
+      comments: { nodes: talk(number).map(item => ({ id: item.id, author: item.author, updatedAt: at, createdAt: at })) },
+    }])) } });
+  });
+  return { fetch, seen };
+}
+
+function run(fetch: typeof globalThis.fetch, options: {
+  time?: number | "real"; progress?: ReviewProgress; stop?: AbortController; remote?: Repository; writer?: RecordWriter; token?: string;
+} = {}) {
+  const remote = options.remote ?? origin;
+  return readReviews(options.writer ?? writer, project, remote, { since: start, until: end },
+    new ForgeClient(remote, options.token ?? "fixture", fetch), options.progress ?? {}, options.stop ?? new AbortController(),
+    () => options.time === "real" ? Date.now() : options.time ?? Date.parse(end));
+}
+
+const said = (id: string, body = "Use explicit options for stable behavior.", author: Talk["author"] = user): Talk => ({ id, author, body });
+
+it("keeps window boundaries, people and pull requests, and ignores issues and bots", () => {
+  const window = { since: start, until: end };
+  expect(listedPull(pull(1, { pull_request: { merged_at: start } }), window)).toMatchObject({ at: start });
+  expect(listedPull(pull(2, { pull_request: { merged_at: end } }), window)).toMatchObject({ at: end });
+  expect(listedPull(pull(3, { pull_request: { merged_at: "2024-12-31T23:59:59.999Z" } }), window)).toBeUndefined();
+  expect(listedPull(pull(4, { pull_request: undefined }), window)).toBeUndefined();
+  expect(listedPull(pull(5, { state: "open" }), window)).toBeUndefined();
+  expect(listedPull(pull(6, { body: DECISION }), window)?.description).toBe(true);
+  for (const [author, association] of [[person, "CONTRIBUTOR"], [bot, "MEMBER"]] as const) {
+    expect(listedPull(pull(7, { user: author, author_association: association, body: DECISION }), window)?.description).toBe(false);
+  }
+  expect(human(person)).toBe(true);
+  expect(human(bot)).toBe(false);
+  expect(human({ type: "User", login: "renovate[bot]" })).toBe(false);
+});
+
+it("continues a list in a new segment at GitHub's page cap, replaying the boundary second", () => {
+  const rows = Array.from({ length: 100 }, (_, i) => pull(i + 1, { updated_at: "2025-01-20T10:00:05Z" }));
+  expect(listingPage(rows, true, start, PAGE_CAP - 1)).toEqual({ rows, done: false });
+  expect(listingPage(rows, true, start, PAGE_CAP)).toMatchObject({ done: false, boundary: "2025-01-20T10:00:04.000Z" });
+  expect(listingPage(rows, false, start, PAGE_CAP)).toMatchObject({ done: true });
+  expect(() => listingPage(rows, true, "2025-01-20T10:00:04.000Z", PAGE_CAP)).toThrow();
+});
+
+it("reads past the page cap without losing or repeating pull requests", async () => {
+  const total = 100 * PAGE_CAP + 150;
+  const rows = Array.from({ length: total }, (_, i) => pull(i + 1, { updated_at: new Date(Date.parse(at) + i * 2000).toISOString() }));
+  const { fetch, seen } = fake({ rows: () => rows });
+  const result = await run(fetch);
+  expect(result).toMatchObject({ kind: "ready", snapshot: { listed: total } });
+  const floors = new Set(seen.lists.map(path => /since=([^&]+)/u.exec(path)![1]));
+  expect(floors.size).toBe(2);
+  expect(seen.details).toEqual([]);
+});
+
+it("reads in full only pull requests with something from people, and nothing for bot-only ones", async () => {
+  const { fetch, seen } = fake({
+    pulls: 9, reviews: [3, 8], approvals: [5], longThreads: [7], botOpened: [8, 9], lineReviews: [9],
+    talk: { 2: [said("IC_person")], 4: [said("IC_bot", "Deployed preview.", app)], 6: [said("IC_bot2", "Coverage 90%.", app)] },
+    rows: () => Array.from({ length: 9 }, (_, i) => pull(i + 1, { body: i === 0 ? DECISION : "" })),
+  });
+  const progress: ReviewProgress = {};
+  const result = await run(fetch, { progress });
+  expect(result.kind).toBe("ready");
+  // The description already qualifies pull request 1, so it needs no probe.
+  expect(seen.probes.sort()).toEqual([2, 3, 4, 5, 6, 7, 8, 9]);
+  // Bot-only (4, 6) and an empty approval (5) get no full read; a review list too long to check (7) does. A bot's
+  // change counts only with a person's line comments (9), not a review summary (8).
+  expect(seen.details.sort()).toEqual([1, 2, 3, 7, 9]);
+  expect(seen.texts).toEqual(["IC_person"]);
+  expect(progress).toMatchObject({ listed: 9, done: 5, total: 5 });
+  expect(result.kind === "ready" && result.snapshot.rows.get("merged:2")?.comments).toMatchObject({
+    nodes: [{ id: "IC_person", body: "Use explicit options for stable behavior." }],
+  });
+});
+
+it("reads a large repository without stopping at the old request budget", async () => {
+  const { fetch, seen } = fake({ rows: () => Array.from({ length: 8320 }, (_, i) => pull(i + 1, { body: DECISION })) });
+  expect(await run(fetch)).toMatchObject({ kind: "ready", snapshot: { listed: 8320 } });
+  expect(new Set(seen.details).size).toBe(8320);
+  expect(seen.queries).toBe(520);
+});
+
+it("keeps finished pages and pull requests after an abort, fences a second reader, and resumes without asking again", async () => {
+  const stop = new AbortController();
+  let release!: () => void, entered!: () => void;
+  const paused = new Promise<void>(resolve => { entered = resolve; });
+  const hold = new Promise<void>(resolve => { release = resolve; });
+  const rows = () => Array.from({ length: 64 }, (_, i) => pull(i + 1, { body: DECISION }));
+  let calls = 0;
+  const { fetch, seen } = fake({ rows });
+  const slow = vi.fn(async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+    const index = String(init?.body ?? "").includes("HarvestChanges") ? ++calls : 0;
+    const reply = await fetch(input, init);
+    if (index === 3) entered();
+    if (index >= 3) {
+      // A real request ends when the read is stopped.
+      await Promise.race([hold, new Promise((_, reject) => init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError"))))]);
+    }
+    return reply;
+  });
+  const first = run(slow, { stop });
+  await paused;
+  const second = openRecord({ home, isNetwork: () => false });
+  try {
+    const unused = fake();
+    expect(await run(unused.fetch, { writer: second })).toEqual({ kind: "shared" });
+    expect(unused.fetch).not.toHaveBeenCalled();
+  } finally { second.close(); }
+  const changes = () => (writer.db.prepare("SELECT count(*) AS n FROM settings WHERE scope=? AND key GLOB ?")
+    .get(project, reviewReadPrefix + "change.*") as { n: number }).n;
+  while (changes() < 32) await new Promise(resolve => setTimeout(resolve, 10));
+  stop.abort();
+  release();
+  expect(await first).toEqual({ kind: "stopped" });
+  const committed = writer.db.prepare("SELECT key FROM settings WHERE scope=? AND key GLOB ?")
+    .all(project, reviewReadPrefix + "change.*").map(row => Number(String(row.key).split(":").at(-1)));
+  expect(committed.length).toBeGreaterThan(0);
+  expect(committed.length).toBeLessThan(64);
+  expect(seen.lists.length).toBeGreaterThan(0);
+  const resumed = fake({ rows });
+  expect(await run(resumed.fetch)).toMatchObject({ kind: "ready", snapshot: { listed: 64 } });
+  expect(resumed.seen.lists).toEqual([]);
+  expect(resumed.seen.details.sort((a, b) => a - b)).toEqual(Array.from({ length: 64 }, (_, i) => i + 1).filter(n => !committed.includes(n)));
+  // A third run right after reads nothing again.
+  const again = fake({ rows });
+  expect(await run(again.fetch)).toMatchObject({ kind: "ready" });
+  expect(again.seen.queries + again.seen.lists.length).toBe(0);
+});
+
+it("a lock left by a process that ended is taken over", async () => {
+  writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(project, reviewReadPrefix + "lock",
+    JSON.stringify({ pid: 2 ** 22 + 12345, id: "ended", touchedAt: Date.now() }));
+  expect(await run(fake().fetch)).toMatchObject({ kind: "ready" });
+});
+
+it("tops up a read older than 15 minutes with only what changed, and deleted text does not come back", async () => {
+  const talk = { 2: [said("IC_deleted", "Never store tokens in logs.")], 3: [said("IC_current")] };
+  const initial = fake({ talk });
+  await run(initial.fetch);
+  const changedAt = "2025-02-01T00:10:00.000Z";
+  const refreshed = fake({
+    talk: { 3: [said("IC_current")], 4: [said("IC_new")] },
+    rows: () => [pull(1), pull(2), pull(3), pull(4, { updated_at: changedAt })],
+    nodes: ids => ids.map(id => id === "IC_deleted" ? null : { id, updatedAt: at, body: "Use explicit options for stable behavior." }),
+  });
+  const result = await run(refreshed.fetch, { time: Date.parse(end) + 20 * 60_000 });
+  expect(result.kind).toBe("ready");
+  expect(refreshed.seen.lists.every(path => path.includes("since=2025-01-31T23:59:59Z"))).toBe(true);
+  expect(refreshed.seen.probes).toEqual([4]);
+  expect(refreshed.seen.statuses.sort()).toEqual(["IC_current", "IC_deleted"]);
+  expect(refreshed.seen.details.sort()).toEqual([2, 4]);
+  const saved = JSON.stringify(writer.db.prepare("SELECT value FROM settings WHERE scope=? AND key GLOB ?").all(project, reviewReadPrefix + "*"));
+  expect(saved).not.toContain("Never store tokens in logs.");
+  expect(result.kind === "ready" && result.snapshot.rows.get("merged:2")?.comments).toEqual({ nodes: [] });
+  const fresh = fake();
+  await run(fresh.fetch, { time: Date.parse(end) + 25 * 60_000 });
+  expect(fresh.seen.queries + fresh.seen.lists.length).toBe(0);
+});
+
+it("a changed remote starts fresh", async () => {
+  await run(fake().fetch);
+  const changed = fake();
+  expect(await run(changed.fetch, { remote: { ...origin, slug: "example/other" } })).toMatchObject({ kind: "ready" });
+  expect(changed.seen.lists.some(path => path.startsWith("/repos/example/other/issues?") && path.includes("since=2024-12-31T23:59:59Z"))).toBe(true);
+  expect(changed.seen.probes.length).toBeGreaterThan(0);
+});
+
+it("waits out a near reset on screen, and saves and stops at a distant one", async () => {
+  let limited = true;
+  const reset = Date.now() + 1500;
+  const near = fake({ filter: url => url.pathname.endsWith("/issues") && limited ? (limited = false, new Response("limited", {
+    status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.ceil(reset / 1000)) },
+  })) : undefined });
+  const began = Date.now();
+  expect(await run(near.fetch, { time: "real" })).toMatchObject({ kind: "ready", snapshot: { listed: 4 } });
+  expect(Date.now() - began).toBeGreaterThanOrEqual(reset - began - 1000);
+  const retryAt = Date.now() + 7200_000;
+  const far = fake({ filter: url => url.pathname.endsWith("/issues") ? new Response("limited", {
+    status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(Math.floor(retryAt / 1000)) },
+  }) : undefined });
+  writer.db.prepare("DELETE FROM settings WHERE scope=?").run(project);
+  const result = await run(far.fetch, { time: Date.now() });
+  expect(result).toEqual({ kind: "later", retryAt: Math.floor(retryAt / 1000) * 1000 });
+  expect(reviewReadNotice(result)).toContain("continues the read");
+  const resumed = fake();
+  expect(await run(resumed.fetch, { time: Date.now() })).toEqual(result);
+  expect(resumed.fetch).not.toHaveBeenCalled();
+  expect(await run(resumed.fetch, { time: retryAt + 1000 })).toMatchObject({ kind: "ready" });
+});
+
+it("a secondary limit without a reset time is a pause, not a refusal", async () => {
+  const limited = fake({ filter: url => url.pathname.endsWith("/issues")
+    ? new Response(JSON.stringify({ message: "You have exceeded a secondary rate limit." }), { status: 403 }) : undefined });
+  expect(await run(limited.fetch, { time: Date.now() })).toMatchObject({ kind: "later" });
+});
+
+it("handles no sign-in, a repository the sign-in can't read, no pull requests, a 5xx and no network", async () => {
+  const noToken = fake();
+  expect(await run(noToken.fetch, { token: "" })).toEqual({ kind: "login" });
+  expect(noToken.fetch).not.toHaveBeenCalled();
+  const denied = fake({ metadata: () => new Response(null, { status: 404 }) });
+  expect(await run(denied.fetch)).toEqual({ kind: "private" });
+  expect(reviewReadNotice({ kind: "private" })).toContain("can't read this repository");
+  writer.db.prepare("DELETE FROM settings WHERE scope=?").run(project);
+  const empty = fake({ pulls: 0 });
+  const none = await run(empty.fetch);
+  expect(none).toMatchObject({ kind: "ready", snapshot: { listed: 0, items: [] } });
+  expect(reviewReadNotice(none)).toContain("no review history yet");
+  writer.db.prepare("DELETE FROM settings WHERE scope=?").run(project);
+  let failed = false;
+  const blip = fake({ filter: url => url.pathname.endsWith("/issues") && !failed ? (failed = true, new Response(null, { status: 502 })) : undefined });
+  expect(await run(blip.fetch)).toMatchObject({ kind: "ready", snapshot: { listed: 4 } });
+  const offline = vi.fn(async () => { throw new TypeError("fetch failed"); });
+  const began = Date.now();
+  expect(await run(offline as unknown as typeof globalThis.fetch)).toEqual({ kind: "offline" });
+  expect(Date.now() - began).toBeLessThan(6000);
+  expect(reviewReadNotice({ kind: "offline" })).toContain("next `mex` tries again");
+}, 20_000);
+
+it("reads the parent of a fork that has no review history of its own", async () => {
+  const fork = fake({
+    metadata: slug => Response.json({ full_name: slug, private: false, fork: slug === "example/fork", parent: { full_name: "example/parent" } }),
+    parentCount: 8,
+    rows: () => Array.from({ length: 8 }, (_, i) => pull(i + 1, { body: DECISION })),
+    filter: url => url.pathname === "/repos/example/fork/issues" ? list([pull(1)], 1, 1) : undefined,
+  });
+  expect(await run(fork.fetch, { remote: { ...origin, slug: "example/fork" } })).toMatchObject({
+    kind: "ready", snapshot: { listed: 8, access: { source: { slug: "example/parent" } } },
+  });
+  writer.db.prepare("DELETE FROM settings WHERE scope=?").run(project);
+  const own = fake({
+    metadata: slug => Response.json({ full_name: slug, private: false, fork: true, parent: { full_name: "example/parent" } }),
+    parentCount: 900, pulls: 12,
+  });
+  expect(await run(own.fetch, { remote: { ...origin, slug: "example/fork" } })).toMatchObject({
+    kind: "ready", snapshot: { listed: 12, access: { source: { slug: "example/fork" } } },
+  });
+});
+
+it("goes straight on when the read is done, and hands a long read to the analysis", async () => {
+  const stop = new AbortController(), draw = vi.fn();
+  const ready = { kind: "none" } as const;
+  const shared = { window: { since: start, until: end }, signal: stop.signal, stop: () => stop.abort() };
+  expect(await waitForReview({ ...shared, progress: {}, result: Promise.resolve(ready) }, draw, true, stop.signal)).toBe(ready);
+  expect(draw).not.toHaveBeenCalled();
+  let clock = 0;
+  const progress = { access: { source: origin, visibility: "public" } as const, total: 5000, done: 10 };
+  const slow = waitForReview({ ...shared, progress, result: new Promise(() => {}) }, draw, true, stop.signal, () => clock);
+  let ended = false;
+  void slow.then(() => { ended = true; });
+  for (let i = 0; i < 40 && !ended; i++) { clock += 1000; progress.done += 4; await new Promise(resolve => setTimeout(resolve, 100)); }
+  expect(await slow).toBeUndefined();
+  // At 4 a second, 5,000 pull requests are far more than a minute away: handed over within seconds, not a minute.
+  expect(clock).toBeLessThan(15_000);
+  expect(draw).toHaveBeenCalled();
+  // A dry run waits for the whole read.
+  const done = { kind: "ready" } as never;
+  let finish!: (value: never) => void;
+  const dry = waitForReview({ ...shared, progress, result: new Promise(resolve => { finish = resolve; }) }, draw, false, stop.signal, () => clock += 60_000);
+  setTimeout(() => finish(done), 600);
+  expect(await dry).toBe(done);
+}, 20_000);
+
+it("reads nothing without a GitHub remote", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { startReviewRead } = await import("../review-read.js");
+  const root = mkdtempSync(join(tmpdir(), "mex-review-remote-"));
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  const request = vi.fn();
+  vi.stubGlobal("fetch", request);
+  try {
+    expect(await startReviewRead(root, project, { since: start, until: end }, { GH_TOKEN: "fixture" }).result).toEqual({ kind: "none" });
+    execFileSync("git", ["remote", "add", "origin", "https://gitlab.com/example/repo.git"], { cwd: root });
+    expect(await startReviewRead(root, project, { since: start, until: end }, { GH_TOKEN: "fixture" }).result).toEqual({ kind: "none" });
+    expect(request).not.toHaveBeenCalled();
+  } finally { vi.unstubAllGlobals(); }
+});

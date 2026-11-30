@@ -185,21 +185,27 @@ function reviewBar(done: number, total: number, rich: Rich): string {
   return `${filled ? rich.cmd(filled) : ""}${empty ? rich.dim(empty) : ""}  `;
 }
 
-export function renderReviewProgress(progress: { done?: number; total?: number; reading?: "reviews" | "past fixes" | "docs" } | undefined, options: {
+export function renderReviewProgress(progress: { done?: number; total?: number; listed?: number; waitingUntil?: number; reading?: "reviews" | "past fixes" | "docs" } | undefined, options: {
   rich?: Rich; now?: number; host?: string;
 } = {}): string[] {
   const { rich } = options;
   const now = options.now ?? Date.now();
   const total = progress?.total && progress.total > 0 ? progress.total : 0;
   const done = total ? Math.max(0, Math.min(total, progress?.done ?? 0)) : 0;
-  const reading = progress?.reading ? ` · ${progress.reading}` : "";
+  const waiting = progress?.waitingUntil && progress.waitingUntil > now
+    ? ` · GitHub asked MEX to wait ${Math.ceil((progress.waitingUntil - now) / 1000)} s` : "";
+  const reading = waiting || (progress?.reading ? ` · ${progress.reading}` : "");
+  // A GitHub read counts only the pull requests people commented on, and says so. Before that count is known the
+  // line has no number, so it never shows a total that later shrinks.
+  const label = progress?.listed === undefined ? "pull requests" : "pull requests with comments from people";
+  const checking = progress?.listed !== undefined && !total ? `checking which of ${count(progress.listed)} pull requests have comments from people` : undefined;
   if (!rich) {
-    const countPart = total ? ` · ${count(done)} of ${count(total)} pull requests` : "";
+    const countPart = total ? ` · ${count(done)} of ${count(total)} ${label}` : checking ? ` · ${checking}` : "";
     return [`Deep analysis: reading review history${countPart}${reading}`];
   }
   const spin = SPINNER[Math.floor(now / 250) % SPINNER.length]!;
   const bar = total ? reviewBar(done, total, rich) : "";
-  const countText = total ? `${count(done)} of ${count(total)} pull requests` : "reading pull requests";
+  const countText = total ? `${count(done)} of ${count(total)} ${label}` : checking ?? "reading pull requests";
   const host = options.host === "gitlab.com" ? "GitLab" : "GitHub";
   return [
     ...rich.section("DEEP ANALYSIS"),
