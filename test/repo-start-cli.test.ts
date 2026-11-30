@@ -40,14 +40,15 @@ function localState(root: string): void {
 }
 /**
  * A run stopped by `process.kill(pid, "SIGKILL")`: Windows ends it with exit code 1 and no signal.
- * Killed while waiting, the first screen was already shown; it never got to "Done".
+ * The header is already up; the run never got to "Done".
  */
-function expectKilled(result: ReturnType<typeof spawnSync>, screenShown = false): void {
+function expectKilled(result: ReturnType<typeof spawnSync>): void {
   if (process.platform === "win32") {
     expect(result.signal).toBeNull();
     expect(result.status).toBe(1);
   } else expect(result.signal).toBe("SIGKILL");
-  if (!screenShown) expect(String(result.stdout)).not.toMatch(/^MEX [-·] /mu);
+  // The name is on screen before the slow steps. A kill there still must not look finished.
+  expect(String(result.stdout)).toMatch(/^MEX - repo/u);
   expect(String(result.stdout)).not.toMatch(/^Done in |Ran \d+ batch/mu);
 }
 function leftovers(f: ReturnType<typeof fixture>): string[] {
@@ -163,7 +164,8 @@ describe("bare mex in a repository", () => {
     const f = fixture();
     const result = f.run([], { env: { MEX_TEST_WAIT_CAP_MS: "0" } });
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain(".. The rest finishes in the background (`mex jobs` shows it)");
+    expect(result.stdout).toMatch(/finishes in the background \(`mex jobs` shows it\)/);
+    expect(result.stdout).not.toContain("The rest finishes");
     expect(result.stdout).not.toContain("Done in");
     const finished = f.run(["jobs", "run"]);
     expect(finished.stdout).toMatch(/^Ran \d+ batch/mu);
@@ -315,7 +317,7 @@ describe("bare mex in a repository", () => {
     const f = fixture();
     const before = readFileSync(f.exclude);
     const killed = f.run([], { env: { [KILL_AT_VARIABLE]: point } });
-    expectKilled(killed, point === "waiting");
+    expectKilled(killed);
     expect(leftovers(f)).toEqual([]);
     expect(f.status()).toBe("");
     const after = readFileSync(f.exclude);

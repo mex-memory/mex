@@ -142,6 +142,23 @@ describe("the code-facts job on a real repository", () => {
     expect(await buildCodeFacts(shallow, projectId, location)).toMatchObject({ skipped: "shallow clone", commits_read: 0, change_together: [] });
   });
 
+  it("names the newest commits when the repo has more than the read", async () => {
+    process.env.MEX_TEST_HISTORY_COMMITS = "2";
+    try {
+      const base = realPath(mkdtempSync(join(tmpdir(), "mex-code-facts-cap-"))); temps.push(base);
+      const root = join(base, "repo"); mkdirSync(root); git(root, "init", "-q");
+      for (let i = 0; i < 4; i++) commit(root, { "a.ts": `export const a = ${i};\n` }, `c ${i}`);
+      const writer = openRecord({ home: join(base, "home"), projectPath: root, isNetwork: () => false });
+      const projectId = writer.checkout(root)!.project_id, location = writer.location;
+      writer.close();
+      const lines: string[] = [];
+      const facts = await buildCodeFacts(root, projectId, location, text => lines.push(text));
+      expect(facts.commits_read).toBe(2);
+      expect(facts.commits_total).toBe(4);
+      expect(lines[0]).toBe("reading the newest 2 of 4 commits");
+    } finally { delete process.env.MEX_TEST_HISTORY_COMMITS; }
+  });
+
 });
 
 describe("keeping code facts fresh", () => {

@@ -4,6 +4,7 @@
  * plain and rich screens writing the same answers, entries and rule files. No model, no
  * network: the code map is the real build, and learn deeper is only offered, never run.
  */
+import { stripVTControlCharacters } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -239,7 +240,7 @@ describe("the early GitHub review read", () => {
     }
   }
 
-  it.each(["skip", "done"] as const)("starts before setup prints and keeps the existing %s note", async previous => {
+  it.each(["skip", "done"] as const)("starts once the header is up and keeps the existing %s note", async previous => {
     const root = repo("early", { "README.md": "# Fixture\n" }, r => git(r, "remote", "add", "origin", "https://github.com/acme/widgets.git"));
     const initial = await setup(root, { caller: "script", wait: false });
     const { enqueueJob } = await import("../src/record/jobs.js");
@@ -257,7 +258,9 @@ describe("the early GitHub review read", () => {
     const lines: string[] = [];
     const launch = vi.spyOn(review, "startReviewRead").mockImplementation((_root, seen) => {
       expect(seen).toBe(project);
-      expect(lines).toEqual([]);
+      // The header is drawn before any slow step. Nothing else may print before this read starts.
+      expect(lines.map(line => stripVTControlCharacters(line))).toEqual([expect.stringMatching(/^MEX (?:-|·) early-/u)]);
+      expect(lines).toHaveLength(1);
       const stop = new AbortController();
       return { window: { since: "", until: "" }, signal: stop.signal, stop: () => stop.abort(), progress: {},
         result: Promise.resolve({ kind: "none" }) };

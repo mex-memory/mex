@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { PassThrough } from "node:stream";
@@ -100,6 +100,36 @@ describe("findNativeBinary", () => {
       join(dirname(manifest), "bin", "mex-hook.exe"),
     );
     expect(resolve).toHaveBeenCalledWith("mex-agent-hook-windows-x64/package.json");
+  });
+});
+
+describe("a just-written binary", () => {
+  it("waits longer and retries once when the first start times out", () => {
+    const file = join(tmp, "fresh-hook");
+    writeFileSync(file, "");
+    const calls: number[] = [];
+    const result = selfTestBinary(file, undefined, (_path, timeout) => {
+      calls.push(timeout);
+      return calls.length === 1 ? { ok: false, error: "timed out", timedOut: true } : { ok: true, version: "1" };
+    });
+    expect(calls).toEqual([20_000, 20_000]);
+    expect(result.ok).toBe(true);
+  });
+
+  it("does not retry a warm binary or a real failure", () => {
+    const file = join(tmp, "warm-hook");
+    writeFileSync(file, "");
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    utimesSync(file, old, old);
+    const warm: number[] = [];
+    selfTestBinary(file, undefined, (_path, timeout) => { warm.push(timeout); return { ok: false, error: "timed out", timedOut: true }; });
+    expect(warm).toEqual([3_000]);
+    const fresh = join(tmp, "fresh-fail");
+    writeFileSync(fresh, "");
+    const failed: number[] = [];
+    const result = selfTestBinary(fresh, undefined, (_path, timeout) => { failed.push(timeout); return { ok: false, error: "exit code 1" }; });
+    expect(failed).toEqual([20_000]);
+    expect(result.timedOut).toBeUndefined();
   });
 });
 

@@ -6,7 +6,8 @@
  * TERM=dumb, narrow or legacy consoles) gets the plain screen in screen.ts.
  */
 import type { Finding } from "./screen.js";
-import { formatSeconds, NOTE_EXAMPLE, PLAIN_BELOW_COLUMNS, STATEMENTS_INTRO, STATEMENTS_OFF, STATEMENTS_ON, STATEMENTS_USAGE } from "./screen.js";
+import { formatSeconds, NOTE_EXAMPLE, PLAIN_BELOW_COLUMNS, STATEMENTS_INTRO, STATEMENTS_OFF, STATEMENTS_ON, STATEMENTS_USAGE, UNDO_LINE } from "./screen.js";
+import { startSpinner } from "./spinner.js";
 import { stripVTControlCharacters } from "node:util";
 
 export const RICH_MIN_COLUMNS = PLAIN_BELOW_COLUMNS;
@@ -37,6 +38,8 @@ const IS_CALL = new RegExp(`^${CALL_TOKEN}$`, "u");
 export class Rich {
   private readonly full: boolean;
   private readonly hyperlinks: boolean;
+  /** Lines wrap to this. A live terminal replaces it so a resize applies to the next line. */
+  columns: () => number = () => this.width;
   constructor(env: NodeJS.ProcessEnv = process.env, private readonly width = 100) {
     this.full = truecolor(env);
     this.hyperlinks = !!env.WT_SESSION || env.TERM === "xterm-ghostty" || /^(?:iTerm\.app|vscode|WezTerm|ghostty)$/iu.test(env.TERM_PROGRAM ?? "");
@@ -114,7 +117,7 @@ export class Rich {
         : finding.state === "attention" ? this.paint("warn", "!") : this.dim("◌");
       const body = finding.state === "background" && !running ? this.dim(text) : text;
       const first = `${MARGIN}${mark} ${pad(this.bold(label), LABEL)}`;
-      const wrapped = wrapText(body, Math.max(30, this.width - visible(first) - 1));
+      const wrapped = wrapText(body, Math.max(30, this.columns() - visible(first) - 1));
       out.push(first + wrapped[0], ...wrapped.slice(1).map(line => `${INDENT}${line}`), ...table.lines);
     }
     return out;
@@ -123,7 +126,7 @@ export class Rich {
   /** Notes after the list, quieter, on the same margin. */
   notes(notes: readonly string[]): string[] {
     if (!notes.length) return [];
-    const width = Math.max(30, this.width - MARGIN.length - 1);
+    const width = Math.max(30, this.columns() - MARGIN.length - 1);
     return ["", ...notes.flatMap(note => wrapText(note, width).map(line => `${MARGIN}${this.dim(line)}`))];
   }
 
@@ -131,7 +134,7 @@ export class Rich {
   private details(details: readonly string[]): { file?: string; lines: string[] } {
     const parsed = details.map(d => /^(.+?):(\d+)\s{2}`([^`]+)`: (.+)$/u.exec(d));
     if (!details.length || parsed.some((m, i) => !m && !details[i]!.startsWith("…"))) {
-      const width = Math.max(30, this.width - INDENT.length - 1);
+      const width = Math.max(30, this.columns() - INDENT.length - 1);
       return { lines: details.flatMap(detail => wrapText(this.codeTint(detail), width).map(line => INDENT + line)) };
     }
     const files = new Set(parsed.filter(Boolean).map(m => m![1]!));
@@ -158,7 +161,7 @@ export class Rich {
 
   /** Plain text lines on the step margin, wrapped; quiet when `dim`. */
   text(lines: readonly string[], dim = false): string[] {
-    const width = Math.max(30, this.width - MARGIN.length - 1);
+    const width = Math.max(30, this.columns() - MARGIN.length - 1);
     return lines.flatMap(line => wrapText(line, width).map(part => `${MARGIN}${dim ? this.dim(part) : part}`));
   }
 
@@ -173,7 +176,10 @@ export class Rich {
     return `${MARGIN}${mark} ${state === "skipped" ? this.dim(text) : text}`;
   }
 
-  next(options: { learning?: string; agents?: readonly string[]; hooksOff?: boolean }): string[] {
+  next(options: { learning?: string; agents?: readonly string[]; hooksOff?: boolean; hooksSlow?: boolean; nextStep?: string; folder?: boolean }): string[] {
+    const undo = (options.folder ? UNDO_LINE.replace("this repo", "this folder") : UNDO_LINE);
+    if (options.hooksSlow) return [...this.section("NEXT"), ...this.text(["MEX's hook is still starting. Run mex again in a moment."]), ...this.text([undo])];
+    if (options.nextStep) return [...this.section("NEXT"), ...this.text([options.nextStep]), ...this.text([undo])];
     const learning = options.learning === "on"
       ? `${this.dim(`${STATEMENTS_INTRO} It's on now: ${STATEMENTS_USAGE} Turn it off with `)}${this.cmd(STATEMENTS_OFF)}.`
       : `${this.dim(`${STATEMENTS_INTRO} It's off now. Turn it on with `)}${this.cmd(STATEMENTS_ON)}${this.dim(`: ${STATEMENTS_USAGE}`)}`;
@@ -193,13 +199,14 @@ export class Rich {
   }
 
   /** The mascot says what the run found, then the undo line. */
-  end(summary: readonly string[]): string[] {
+  end(summary: readonly string[], folder = false): string[] {
     const left = this.mascot();
-    const right = this.bubble(summary.flatMap(line => wrapText(line, this.width - 25)));
+    const right = this.bubble(summary.flatMap(line => wrapText(line, this.columns() - 25)));
     const top = Math.max(0, Math.floor((left.length - right.length) / 2));
     const lw = Math.max(...left.map(visible));
     const lines = Array.from({ length: Math.max(left.length, right.length + top) }, (_, i) => `  ${pad(left[i] ?? "", lw)}  ${right[i - top] ?? ""}`.trimEnd());
-    return ["", ...lines, "", ...this.text([`${this.dim("To undo: ")}${this.cmd("mex off")}${this.dim(" turns MEX off in this repo · ")}${this.cmd("mex uninstall")}${this.dim(" removes MEX from this computer.")}`]), ""];
+    const where = folder ? "this folder" : "this repo";
+    return ["", ...lines, "", ...this.text([`${this.dim("To undo: ")}${this.cmd("mex off")}${this.dim(` turns MEX off in ${where} · `)}${this.cmd("mex uninstall")}${this.dim(" removes MEX from this computer.")}`]), ""];
   }
 
   header(name: string, _hidden?: boolean): string[] {
@@ -230,22 +237,18 @@ export class Rich {
 
 /** A spinner on the step running now; cleared when it ends, so its result row takes its place. */
 export class RichStep {
-  private timer: NodeJS.Timeout | undefined;
-  private frame = 0;
   private started = 0;
-  constructor(private readonly rich: Rich, private readonly out: (text: string) => void = text => { process.stdout.write(text); }) {}
+  constructor(private readonly rich: Rich, private readonly out?: (text: string) => void) {}
   async run<T>(label: string, work: () => Promise<T> | T): Promise<T> {
     this.started = Date.now();
-    const draw = () => this.out(`\r\x1b[2K${MARGIN}${this.rich.paint("orange", SPIN[this.frame++ % SPIN.length]!)} ${this.rich.dim(`${label}…`)}`);
+    const spinner = startSpinner(this.out ? { write: this.out } : {});
+    const draw = () => spinner.update(`\r\x1b[2K${MARGIN}${this.rich.paint("orange", "\0")} ${this.rich.dim(`${label}…`)}`);
     draw();
-    this.timer = setInterval(draw, 80);
-    this.timer.unref();
     try { return await work(); } finally {
       // A step under a blink would flash; hold it just long enough to be seen.
       const left = MIN_STEP_MS - (Date.now() - this.started);
       if (left > 0) await new Promise(resolve => setTimeout(resolve, left));
-      clearInterval(this.timer);
-      this.out("\r\x1b[2K");
+      await spinner.stop();
     }
   }
 }
@@ -255,7 +258,6 @@ const MASCOT = [
   ".....GgGGgGG....", "...OOOOOOOOOO..P", "O.OOOKKSSKKOOO.p", "OOOOOKKOOKKOOOOO",
   "...OOOOOOOOOO...", "...OOOOOOOOOO...", "....O.O..O.O....", "....O.O..O.O....",
 ];
-const SPIN = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const MIN_STEP_MS = 150;
 export const MARGIN = "   ";
 const LABEL = 15, INDENT = " ".repeat(MARGIN.length + 2 + LABEL);
@@ -303,6 +305,8 @@ export function labelled(text: string): { label: string; text: string } {
   }
   if ((m = /^(\d+) rule files? read \((.+)\)(?:; they agree)?$/u.exec(text))) return { label: "Rule files", text: `${m[1]} read · ${m[2]}` };
   if ((m = /^(\d+ notes?) from your (.+?) memory, offered to your agents as hints$/u.exec(text))) return { label: "Agent memory", text: `${m[1]} from ${m[2]}, offered as hints` };
+  if ((m = /^Indexed ([\d,]+ of [\d,]+ files; .+)$/u.exec(text))) return { label: "Your code", text: m[1]! };
+  if (/^No code in this folder yet/u.test(text)) return { label: "Folder", text: "no code yet · MEX's own marker is not your code" };
   if ((m = /^Indexed (.+)$/u.exec(text))) return { label: "Your code", text: `${m[1]} indexed` };
   if ((m = /^Git history \((.+?)\):/u.exec(text))) return { label: "Git history", text: `${m[1]} read` };
   if ((m = /^Git history: (.+)$/u.exec(text))) return { label: "Git history", text: m[1]! };
@@ -313,12 +317,17 @@ export function labelled(text: string): { label: string; text: string } {
   if ((m = /^(?:Git history and the file index|The file index): in the background \(`mex jobs`\)(.*)$/u.exec(text))) {
     return { label: "Your code", text: `indexing in the background · mex jobs${m[1] ? ` ·${m[1].replace(/^;/u, "")}` : ""}` };
   }
-  if (/^The rest finishes in the background/u.test(text)) return { label: "Your code", text: "the rest finishes in the background · mex jobs" };
+  if ((m = /^(The file index|Git history|The code map) finishes in the background/u.exec(text))) {
+    const label = m[1] === "Git history" ? "Git history" : m[1] === "The code map" ? "Code map" : "Your code";
+    return { label, text: "finishes in the background · mex jobs" };
+  }
+  if (/^The rest finishes in the background/u.test(text)) return { label: "Setup", text: "the rest finishes in the background · mex jobs" };
   if ((m = /^Deep analysis(?: later)?:? (.+)$/u.exec(text))) return { label: "Deep analysis", text: m[1]! };
   if ((m = /^Set up (.+)$/u.exec(text))) return { label: "Set up", text: m[1]! };
   if ((m = /^Code map (?:built|refreshed): (.+)$/u.exec(text))) return { label: "Code map", text: m[1]!.replace(/; /gu, " · ") };
   if ((m = /^The code map was already current(.*)$/u.exec(text))) return { label: "Code map", text: `already current${m[1]!.replace(/; /gu, " · ")}` };
   if (/^Code map: building in the background/u.test(text)) return { label: "Code map", text: "building in the background · mex jobs" };
+  if (/^Code map: nothing to map yet/u.test(text)) return { label: "Code map", text: "nothing to map yet" };
   if ((m = /^(.+?) didn't finish(.*)$/u.exec(text))) return { label: /history/iu.test(m[1]!) ? "Git history" : /code map/iu.test(m[1]!) ? "Code map" : "Your code", text: `didn't finish${m[2]}` };
   if (/^MEX is off everywhere/u.test(text)) return { label: "MEX", text: "off everywhere, so nothing was read · mex on --all turns it back on" };
   if (/^Couldn't hide \.mex/u.test(text)) return { label: "Git", text: text.replace(/^Couldn't hide \.mex\/ in git's exclude file: /u, "couldn't hide .mex/: ") };
@@ -336,10 +345,19 @@ export function wrapText(text: string, width: number): string[] {
   if (visible(text) <= width) return [text];
   const words = text.split(" "), lines: string[] = [];
   let line = "";
-  for (const word of words) {
+  const push = (word: string) => {
+    // Only a word longer than the window is cut. Ordinary words stay whole.
+    if (!word.includes("\x1b") && visible(word) > width) {
+      if (line) { lines.push(line); line = ""; }
+      let rest = word;
+      while (visible(rest) > width) { lines.push(rest.slice(0, width)); rest = rest.slice(width); }
+      line = rest;
+      return;
+    }
     if (line && visible(`${line} ${word}`) > width) { lines.push(line); line = word; }
     else line = line ? `${line} ${word}` : word;
-  }
+  };
+  for (const word of words) push(word);
   if (line) lines.push(line);
   return lines;
 }

@@ -12,7 +12,7 @@ import type { RuleScan } from "../knowledge/rule-files.js";
 import type { RecipesFile } from "./recipes/index.js";
 import type { CodeFactsFile } from "./history/job.js";
 import { readKey, releaseKeys } from "./keys.js";
-import { MARGIN, type Rich, wrapText } from "./rich.js";
+import { MARGIN, type Rich, visible, wrapText } from "./rich.js";
 import { select, selectSkipped, selectSkippedRest, TerminalBlock } from "./select.js";
 import { DETACH_HINT, renderAnalysisActivity, WATCH_HINT, type AnalysisAnswer } from "./analysis-screen.js";
 import { readActivity, type DeepActivity } from "../learn-deeper/activity.js";
@@ -22,6 +22,12 @@ import { readSetupSteps, stepFromRow, type SetupStep } from "./steps.js";
 import type { JobRow } from "../record/jobs.js";
 import type { AskQuestion, QuestionOutcome } from "./questions/index.js";
 import type { Gap } from "./questions/gaps.js";
+import { readFactFile, writeFactFile } from "./facts.js";
+
+/** Ctrl+C on a question. Callers exit 130 and do not print the finished screen. */
+export class SetupStopped extends Error {
+  constructor() { super("Stopped."); this.name = "SetupStopped"; }
+}
 
 type Print = (line: string) => void;
 type Confirm = (lines: readonly string[], details: readonly string[]) => Promise<AnalysisAnswer>;
@@ -38,6 +44,8 @@ export interface DeeperContext {
   env: NodeJS.ProcessEnv;
   /** Tests: one key at a time for the deep analysis offer, instead of the terminal. */
   read?: () => Promise<string>;
+  /** Current window width. Absent in tests, which set `mode.width` instead. */
+  columns?: () => number | undefined;
   reviewRun?: import("../learn-deeper/review-read.js").ReviewRun;
   /** The remote lookup started with the early review read, so setup does not start another one. */
   remote?: Promise<import("../learn-deeper/git.js").RemoteRead>;
@@ -112,6 +120,11 @@ export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm
     return undefined;
   }
   if (!remote.repo) {
+    const seen = readFactFile<{ version: number }>(context.location, context.projectId, "no-remote.json");
+    if (seen) {
+      quiet("Deep analysis: still nothing to analyse; no GitHub or GitLab remote.");
+      return undefined;
+    }
     const { docKind, documentPathKind } = await import("../learn-deeper/harvest/documents.js");
     const head = await revision(context.root);
     const [count, revertCount, tree] = head ? await Promise.all([
@@ -144,19 +157,27 @@ export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm
     const intro = "Deep analysis learns your team's rules from pull-request reviews and discussions, PR descriptions, reverted fixes and contributor docs.";
     const next = "Once it's on GitHub or GitLab with some history, run `mex learn`. Nothing was spent.";
     const rich = context.rich;
+    const widthNow = context.columns?.() ?? context.mode.width;
+    if (widthNow && widthNow > 0) context.mode.width = widthNow;
     quiet(`Deep analysis: ${empty ? "nothing to analyse in this repo yet" : "needs a GitHub or GitLab remote"}`);
     if (rich) {
       const indent = `${MARGIN}${" ".repeat(17)}`;
-      const width = Math.max(30, Math.min(100, context.mode.width ?? 100) - indent.length - 1);
+      const width = Math.max(20, (context.mode.width ?? rich.columns()) - visible(indent) - 1);
       for (const line of wrapText(`${intro}${empty ? " This repo has none of them:" : ""}`, width)) context.write(indent + rich.dim(line));
-      for (const line of details) context.write(`${indent}${rich.paint("bad", "✗")} ${rich.dim(line)}`);
+      for (const detail of details) {
+        const mark = `${indent}${rich.paint("bad", "✗")} `;
+        const parts = wrapText(detail, Math.max(20, (context.mode.width ?? rich.columns()) - visible(mark)));
+        context.write(mark + rich.dim(parts[0] ?? ""));
+        for (const extra of parts.slice(1)) context.write(`${indent}  ${rich.dim(extra)}`);
+      }
       for (const line of wrapText(rich.commands(next), width)) context.write(indent + line);
     } else {
       const width = context.mode.width;
       for (const line of wrap(`${intro}${empty ? " This repo has none of them:" : ""}`, width, 2)) context.write(line);
-      for (const detail of details) context.write(`  - ${detail}`);
+      for (const detail of details) for (const line of wrap(`  - ${detail}`, width, 4)) context.write(line);
       for (const line of wrap(next, width, 2)) context.write(line);
     }
+    try { writeFactFile(context.location, context.projectId, "no-remote.json", { version: 1 }); } catch { /* the next run may say it again */ }
     return undefined;
   }
   const beforeSnap = await openAnalysis(context.projectId, context.location);
@@ -218,7 +239,12 @@ export function terminalAsker(context: Pick<DeeperContext, "write" | "rich" | "m
     // `skipRest: true` has to be a literal so `S` can return the second skip, not only `s`.
     const chosen = more ? await select(menu, { ...settings, skipRest: true }) : await select(menu, settings);
     if (chosen === selectSkippedRest || chosen === "skip-all") return "skip-all";
-    if (chosen === selectSkipped || chosen === "skip" || chosen == null) return "skip";
+    if (chosen === selectSkipped || chosen === "skip") return "skip";
+    // A key reader, or a real terminal, returns null for Ctrl+C. A pipe with no reader is a skip.
+    if (chosen == null) {
+      if (context.read || process.stdin.isTTY === true) throw new SetupStopped();
+      return "skip";
+    }
     return chosen;
   };
 }

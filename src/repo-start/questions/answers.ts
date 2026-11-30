@@ -50,6 +50,15 @@ export function answeredHandEdits(location: RecordLocation, projectId: string): 
   } catch { return new Set(); }
 }
 
+/** Rule conflicts the person already settled. A skip is not a settlement. */
+export function settledRuleConflicts(location: RecordLocation, projectId: string): string[] {
+  try {
+    return Object.values(readAnswers(location, projectId).answers)
+      .filter(answer => answer.type === "rule-conflict" && answer.choice !== "skip")
+      .map(answer => answer.subject);
+  } catch { return []; }
+}
+
 /** Packages whose test command the person chose: setup recipes leave that command to the answer's entry. */
 export function answeredTestCommands(location: RecordLocation, projectId: string): Set<string> {
   try {

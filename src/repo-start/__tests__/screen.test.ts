@@ -125,6 +125,26 @@ describe("the first screen", () => {
     expect(resultFindings([row("code-facts", "done")], { ...facts, skipped: "no commits", change_together: [], layer_rules: [] })).toEqual([
       { state: "ok", text: "Git history: no commits yet" },
     ]);
+    const indexed = { ...row("file-index", "done", 11863), id: "idx" };
+    expect(resultFindings([indexed], facts, new Map([
+      ["idx", "11863 of 12603 files indexed in 4.0 s (11000 parsed, 740 not indexed: 500 ignored, 240 binary)"],
+    ]))).toEqual([
+      { state: "ok", text: "Indexed 11,863 of 12,603 files; 740 left out (500 ignored, 240 binary)" },
+    ]);
+    expect(resultFindings([row("code-facts", "done")], { ...facts, commits_read: 2000, commits_total: 23299 })).toEqual([
+      { state: "ok", text: "Git history (the newest 2,000 of 23,299 commits): 1 file pair changes together, 1 layer rule" },
+    ]);
+    expect(resultFindings([row("file-index", "done", 0)], undefined, new Map(), { folder: true })).toEqual([
+      { state: "ok", text: "No code in this folder yet. MEX's own marker is not your code." },
+    ]);
+  });
+
+  it("keeps the home refusal on word boundaries at 120 columns", () => {
+    const text = "MEX doesn't turn on in your home folder or above it (C:\\work\\home); its hooks would cover every session below. Run `mex` inside a project folder.";
+    const lines = wrap(text, 120, 0);
+    expect(text.length).toBeGreaterThan(120);
+    expect(lines.every(line => line.length <= 120)).toBe(true);
+    expect(lines.some(line => line.includes("every"))).toBe(true);
   });
 
   it("formats measured time", () => {
@@ -140,7 +160,9 @@ describe("caller", () => {
     expect(detectCaller({ env: { CODEX_THREAD_ID: "t" }, stdinTTY: false, stdoutTTY: false })).toBe("agent");
     expect(detectCaller({ env: {}, stdinTTY: false, stdoutTTY: true })).toBe("script");
     expect(detectCaller({ env: { CI: "true" }, stdinTTY: true, stdoutTTY: true })).toBe("script");
-    expect(detectCaller({ env: { TERM: "dumb" }, stdinTTY: true, stdoutTTY: true })).toBe("script");
+    expect(detectCaller({ env: { TERM: "dumb" }, stdinTTY: true, stdoutTTY: true })).toBe("person");
+    expect(detectCaller({ env: { TERM: "dumb" }, stdinTTY: false, stdoutTTY: true })).toBe("script");
+    expect(screenMode({ env: { TERM: "dumb" }, stdoutTTY: true, columns: 100 }).plain).toBe(true);
     expect(detectCaller({ env: {}, stdinTTY: true, stdoutTTY: true })).toBe("person");
     expect(isAgentCaller({ CLAUDECODE: "0" })).toBe(false);
   });
@@ -164,6 +186,19 @@ describe("what happens next", () => {
     const mode = screenMode({ stdoutTTY: true, columns, env: {}, platform: "darwin" });
     const lines = [...renderScreen({ ...model, findings: [{ state: "attention", text: "4 lines need review", details: ["CLAUDE.md:14  Names a command the repo doesn't define.", "… and 1 more: mex rules"] }] }, mode), ...renderNext({ short: false }, mode)];
     for (const line of lines) expect(line.replace(/\x1b\[[0-9;]*m/gu, "").length).toBeLessThanOrEqual(columns);
+  });
+  it("gives one next step when no agent is installed, and names a folder as a folder", () => {
+    const plain = screenMode({ stdoutTTY: false, env: {} });
+    const next = renderNext({ short: false, nextStep: "Install a supported agent, then run mex install." }, plain).join("\n");
+    expect(next).toContain("Install a supported agent, then run mex install.");
+    expect(next).not.toContain("Claude Code");
+    expect(next).not.toContain("You're set");
+    const slow = renderNext({ short: false, hooksSlow: true }, plain).join("\n");
+    expect(slow).toContain("still starting");
+    expect(slow).not.toContain("Reinstall");
+    const folder = renderNext({ short: false, folder: true }, plain).join("\n");
+    expect(folder).toContain("this folder");
+    expect(folder).not.toContain("this repo");
   });
   it("suggests the person's own fact, not one setup already gave the agents", () => {
     const text = renderNext({ short: false }, screenMode({ stdoutTTY: false, columns: 120, env: {}, platform: "linux" })).join("\n");

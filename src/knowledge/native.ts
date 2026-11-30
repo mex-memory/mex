@@ -117,8 +117,9 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
   if (rebuild.sharedOnly) plan.files = plan.files.filter(f => f.sharing === "shared");
   if (rebuild.localOnly) plan.files = plan.files.filter(f => f.sharing === "local");
   const projectDirectory = home && !rebuild.sharedOnly ? containedDirectory(home, ["projects", project.projectId], true) : undefined;
+  const wroteDefaults = plan.files.some(file => file.defaultCount > 0);
   if (!plan.files.length && !projectDirectory && !existsSync(join(project.root, ".mex/native.json"))) {
-    return { agents, selected: selected.length, notes: plan.notes, defaults: defaults?.report };
+    return { agents, selected: selected.length, notes: plan.notes, ...(wroteDefaults ? { defaults: defaults?.report } : {}) };
   }
   const writer = openRecord({ ...options, home: project.location.home, projectPath: undefined });
   try {
@@ -128,9 +129,9 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
       siblingCheckouts: siblings, ...(rebuild.localOnly ? { only: "local" as const } : {}) });
     if (settings.registered && !rebuild.sharedOnly) {
       saveNativeSetting(writer, scope, CODEX_FALLBACK, plan.fallback);
-      if (defaults) saveNativeSetting(writer, scope, DEFAULTS_REPORT, defaults.report);
+      if (defaults && wroteDefaults) saveNativeSetting(writer, scope, DEFAULTS_REPORT, defaults.report);
     }
-    return { ...result, agents, selected: selected.length, defaults: defaults?.report };
+    return { ...result, agents, selected: selected.length, ...(wroteDefaults ? { defaults: defaults?.report } : {}) };
   } finally { writer.close(); }
 }
 

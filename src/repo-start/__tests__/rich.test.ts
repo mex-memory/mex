@@ -10,6 +10,12 @@ describe("the rich first screen", () => {
     expect(labelled("5 lines in your rule files are out of date")).toEqual({ label: "Out of date", text: "5 lines in your rule files" });
     expect(labelled("1 rule file read (CLAUDE.md); they agree")).toEqual({ label: "Rule files", text: "1 read · CLAUDE.md" });
     expect(labelled("Indexed 507 files")).toEqual({ label: "Your code", text: "507 files indexed" });
+    expect(labelled("Indexed 11,863 of 12,603 files; 740 left out (500 ignored, 240 binary)")).toEqual({ label: "Your code", text: "11,863 of 12,603 files; 740 left out (500 ignored, 240 binary)" });
+    expect(labelled("Git history (the newest 2,000 of 23,299 commits): 1 layer rule").text).toBe("the newest 2,000 of 23,299 commits read");
+    expect(labelled("Git history finishes in the background (`mex jobs` shows it)")).toEqual({ label: "Git history", text: "finishes in the background · mex jobs" });
+    expect(labelled("The code map finishes in the background (`mex jobs` shows it)").label).toBe("Code map");
+    expect(labelled("Code map: nothing to map yet")).toEqual({ label: "Code map", text: "nothing to map yet" });
+    expect(labelled("No code in this folder yet. MEX's own marker is not your code.").label).toBe("Folder");
     expect(labelled("Git history (52 commits): no files change together often enough yet, 8 layer rules")).toEqual({ label: "Git history", text: "52 commits read" });
     expect(labelled("Agents: Claude Code and Codex · hooks installed in your user settings")).toEqual({ label: "Agents", text: "Claude Code and Codex · hooks installed in your user settings" });
     expect(labelled("Team rules: 28 learned from hono's reviews, live for your agents")).toEqual({ label: "Team rules", text: "28 learned from hono's reviews, live for your agents" });
@@ -31,6 +37,17 @@ describe("the rich first screen", () => {
     expect(lines[2]).toMatch(/^\s+19 {2}\.mex\/mex\.db {9}file not found$/u);
     expect(lines[3]).toMatch(/^\s+81 {2}engine\/contract\.ts {2}file not found$/u);
     expect(lines[4]).toMatch(/\+ 3 more · mex rules$/u);
+  });
+
+  it("wraps new lines to the current width", () => {
+    let width = 120;
+    const rich = new Rich({}, 120);
+    rich.columns = () => width;
+    const sentence = "MEX doesn't turn on in your home folder or above it; its hooks would cover every session below.";
+    width = 40;
+    const lines = plain(rich.text([sentence]));
+    expect(lines.every(line => line.length <= 40)).toBe(true);
+    expect(lines.some(line => line.includes("every"))).toBe(true);
   });
 
   it("ends with the mascot saying what the run found", () => {

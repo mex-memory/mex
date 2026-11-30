@@ -24,11 +24,12 @@ registerJobKind<IndexJobParams, { builds: number }>({
       onProgress: progress ? (done, total) => progress(`${done.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} files`) : undefined,
     });
     const gaps = Object.values(result.notIndexed).reduce((sum, count) => sum + (count ?? 0), 0);
+    const reasons = Object.entries(result.notIndexed).filter((entry): entry is [string, number] => !!entry[1]).map(([reason, count]) => `${count} ${reason}`).join(", ");
     return {
       checkpoint: { builds: (checkpoint?.builds ?? 0) + 1 },
       done: true,
       results: result.indexed,
-      summary: `${result.indexed} of ${result.files} files indexed in ${(result.ms.total / 1000).toFixed(1)} s (${result.parsed} parsed, ${gaps} not indexed)`,
+      summary: `${result.indexed} of ${result.files} files indexed in ${(result.ms.total / 1000).toFixed(1)} s (${result.parsed} parsed, ${gaps} not indexed${reasons ? `: ${reasons}` : ""})`,
     };
   },
 });

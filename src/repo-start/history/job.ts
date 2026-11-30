@@ -21,6 +21,8 @@ export interface CodeFactsFile {
   checkout?: string;
   head: string | null;
   commits_read: number;
+  /** Set when the repo has more commits than the ones read. Those are the newest. */
+  commits_total?: number;
   skipped: null | "shallow clone" | "no git" | "no commits";
   change_together: Array<{ a: string; b: string; confidence: number; support: number; kind: "test" | "mirror" | "related" }>;
   layer_rules: Array<{ from: string; to: string; imports: number }>;
@@ -66,6 +68,12 @@ function readHead(path: string): string {
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
+/** Test-only: a smaller window, so a fixture can prove the "newest of" wording. */
+function historyCap(limit: number): number {
+  const value = Number(process.env.MEX_TEST_HISTORY_COMMITS);
+  return process.env.MEX_TEST_HISTORY_COMMITS !== undefined && Number.isInteger(value) && value > 0 ? value : limit;
+}
+
 export function skippedFacts(skipped: NonNullable<CodeFactsFile["skipped"]>, head: string | null = null): CodeFactsFile {
   return { version: 1, built_at: new Date().toISOString(), head, commits_read: 0, skipped, change_together: [], layer_rules: [], generated: [] };
 }
@@ -85,8 +93,16 @@ export async function buildCodeFacts(root: string, projectId: string, location: 
   }
   // Separate commits, not merged pull requests as one change: on flask, where pull requests land
   // as merges, pairs learned from the merges' whole diffs held 0.82 against 0.93 from the commits.
-  progress?.("reading the last 2,000 commits");
-  const commits = mine.parseLog(await gitAsync(root, ["log", "--no-renames", "--no-merges", "--name-only", "--format=%x1e%H%x1f%ct%x1f%s", "-n", String(mine.HISTORY_LIMITS.commits), head]));
+  const cap = historyCap(mine.HISTORY_LIMITS.commits);
+  let total: number | undefined;
+  try {
+    const parsed = Number((await gitAsync(root, ["rev-list", "--count", "--no-merges", head])).trim());
+    if (Number.isInteger(parsed) && parsed >= 0) total = parsed;
+  } catch { /* the log still says how many commits it reads */ }
+  progress?.(total !== undefined && total > cap
+    ? `reading the newest ${cap.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} commits`
+    : `reading the last ${cap.toLocaleString("en-US")} commits`);
+  const commits = mine.parseLog(await gitAsync(root, ["log", "--no-renames", "--no-merges", "--name-only", "--format=%x1e%H%x1f%ct%x1f%s", "-n", String(cap), head]));
   if (!commits.length) return skippedFacts("no commits", head);
   onCommits?.(commits.map(commit => ({ files: commit.files, time: commit.time ?? 0, subject: commit.subject ?? "" })));
   const tracked = (await gitAsync(root, ["ls-files", "-z"])).split("\0").filter(Boolean).slice(0, MAX_FILES);
@@ -155,6 +171,7 @@ export async function buildCodeFacts(root: string, projectId: string, location: 
 
   return {
     version: 1, built_at: new Date().toISOString(), checkout: root, head, commits_read: commits.length, skipped: null,
+    ...(total !== undefined && total > commits.length && commits.length >= cap ? { commits_total: total } : {}),
     change_together: mine.changeTogether(commits, keep, mine.PAIR_PARAMS, path => generated.has(path)),
     layer_rules: layerRules,
     layer_exceptions: layerExceptions,

@@ -199,6 +199,15 @@ describe("machine-wide hook installation", () => {
     expect(readFileSync(f.claude, "utf8")).toBe(concurrent);
   });
 
+  it("does not say to reinstall when a new binary only times out", async () => {
+    const f = fixture();
+    const slow = await installAgents({ ...f.options, selfTest: () => ({ ok: false, error: "timed out", timedOut: true }) });
+    expect(slow.runner).toBe("node");
+    expect(slow.runnerProblem).toBe("timeout");
+    expect(slow.notices.join("\n")).toContain("still starting");
+    expect(slow.notices.join("\n")).not.toContain("Reinstall");
+  });
+
   it("uses the Node fallback when a binary is missing or fails self-test, and leaves it once a binary works", async () => {
     for (const missing of [true, false]) {
       const f = fixture();

@@ -344,6 +344,8 @@ describe("discovery and refresh", () => {
     mkdirSync(join(folder, "dist"));
     writeFileSync(join(folder, "dist", "bundle.js"), "x\n");
     writeFileSync(join(folder, "node_modules", "dep", "index.js"), "x\n");
+    mkdirSync(join(folder, ".mex"));
+    writeFileSync(join(folder, ".mex", "project.json"), "{}\n");
     const { walk } = await import("../discover.js");
     expect(walk(folder)).toEqual([".gitignore", "src/.gitignore", "src/a.ts", "src/keep.log"]);
     const result = await buildIndex({ root: folder, projectId: "f-plain", recordDirectory: records, workers: 0 });
