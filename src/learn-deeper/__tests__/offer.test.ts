@@ -443,6 +443,9 @@ it("draws the review read as a deep analysis block and moves the counter as page
     if (url === "https://api.github.com/repos/example/memory") return Response.json({ full_name: "example/memory", private: false });
     if (url !== "https://api.github.com/graphql") throw new Error(`Unexpected forge request ${url}`);
     const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, string | null> };
+    if (query.includes("HarvestChanges")) {
+      return Response.json({ data: { repository: Object.fromEntries([...query.matchAll(/(p\d+):pullRequest/gu)].map(([, alias]) => [alias, null])) } });
+    }
     const preview = query.includes("on PullRequest");
     if (preview) pulls++;
     const counted = new Set<string>();
@@ -455,9 +458,10 @@ it("draws the review read as a deep analysis block and moves the counter as page
       if (preview && wide && seenCount() > 0) movedDuringSearch = true;
       const at = range?.[1] ?? "2026-01-01T00:00:00Z";
       const number = 100 + pulls * 10 + (lane === "closed" ? 1 : 0);
+      // Someone commented on each, so each is counted and read.
       const node = lane === "merged"
-        ? { number, mergedAt: at, authorAssociation: "NONE", author: { __typename: "User" }, reviewThreads: { totalCount: 0 }, comments: { totalCount: 0 }, reviews: { totalCount: 0 } }
-        : { number, closedAt: at, comments: { totalCount: 0 }, reviews: { totalCount: 0 } };
+        ? { number, mergedAt: at, authorAssociation: "NONE", author: { __typename: "User" }, reviewThreads: { totalCount: 0 }, comments: { totalCount: 1 }, reviews: { totalCount: 0 } }
+        : { number, closedAt: at, comments: { totalCount: 1 }, reviews: { totalCount: 0 } };
       const issueCount = !preview && counted.has(lane) ? 0 : lane === "merged" ? 3 : lane === "closed" ? 2 : 0;
       counted.add(lane);
       return [[`s${key.slice(1)}`, {
@@ -484,6 +488,89 @@ it("draws the review read as a deep analysis block and moves the counter as page
   expect(counts).toContain(0);
   expect(Math.max(...counts)).toBeGreaterThan(0);
   expect(counts.slice(1).every((count, i) => count >= counts[i]!)).toBe(true);
+});
+
+/**
+ * Five merged and two closed pull requests a month ago. Three were opened by bots and nobody reviewed their lines;
+ * one more a bot opened was reviewed. `unlisted` merged ones are counted by the search but never listed, so the read stops short.
+ */
+function botFetch(heavy: Set<number>, unlisted = 0) {
+  const at = new Date(Date.now() - 30 * 86_400_000).toISOString().replace(/\.\d{3}Z$/u, "Z");
+  const talked = { totalCount: 2 }, none = { totalCount: 0 };
+  const person = (login: string) => ({ __typename: "User", login });
+  const app = { __typename: "Bot", login: "deps" };
+  const rows = {
+    merged: [
+      { number: 11, author: person("ana"), reviewThreads: none, comments: talked, reviews: none },
+      { number: 12, author: person("ben"), reviewThreads: talked, comments: none, reviews: none },
+      { number: 13, author: app, reviewThreads: none, comments: talked, reviews: talked },
+      { number: 14, author: person("helper[bot]"), reviewThreads: none, comments: talked, reviews: none },
+      { number: 15, author: app, reviewThreads: talked, comments: none, reviews: none },
+    ].map(row => ({ ...row, mergedAt: at, authorAssociation: "MEMBER" })),
+    closed: [
+      { number: 21, author: app, reviewThreads: none, comments: talked, reviews: none },
+      { number: 22, author: person("ana"), reviewThreads: none, comments: talked, reviews: none },
+    ].map(row => ({ ...row, closedAt: at })),
+  };
+  return vi.fn(async (url: string, init?: RequestInit) => {
+    if (url === "https://api.github.com/repos/example/memory") return Response.json({ full_name: "example/memory", private: false });
+    if (url !== "https://api.github.com/graphql") throw new Error(`Unexpected forge request ${url}`);
+    const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, string | null> };
+    if (query.includes("HarvestChanges")) {
+      const asked = [...query.matchAll(/p(\d+):pullRequest\(number:(\d+)\)/gu)];
+      for (const [, , number] of asked) heavy.add(Number(number));
+      // Nothing readable: the test is about what is asked for.
+      return Response.json({ data: { repository: Object.fromEntries(asked.map(([, index]) => [`p${index}`, null])) } });
+    }
+    expect(query).toContain("HarvestSearch");
+    return Response.json({ data: Object.fromEntries(Object.entries(variables).flatMap(([key, term]) => {
+      if (!key.startsWith("q") || !term) return [];
+      const lane = term.includes("is:issue") ? "issue" : term.includes("is:merged") ? "merged" : "closed";
+      const range = /(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)\.\.(\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z)/u.exec(term)!;
+      const inside = range[1]! <= at && at <= range[2]!;
+      const listed = lane === "issue" || !inside ? [] : rows[lane];
+      const issueCount = listed.length + (lane === "merged" && inside ? unlisted : 0);
+      return [[`s${key.slice(1)}`, { issueCount, pageInfo: { hasNextPage: false, endCursor: null }, ...(query.includes("first:1,") ? {} : { nodes: listed }) }]];
+    })) });
+  });
+}
+
+it("counts only the pull requests it will read, and says how many bots opened", async () => {
+  git("remote", "add", "origin", "https://github.com/example/memory.git");
+  const heavy = new Set<number>();
+  vi.stubGlobal("fetch", botFetch(heavy));
+  const drawn: string[] = [];
+  const block = new TerminalBlock(line => drawn.push(line));
+  const confirm = vi.fn(async (_quote: readonly string[], _details: readonly string[]) => false);
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, rich: new Rich(), block, confirm });
+  // Bots opened 13, 14 and 21, and nobody reviewed their lines. 15 was reviewed, so it is read.
+  expect([...heavy].sort()).toEqual([11, 12, 15, 22]);
+  const text = stripVTControlCharacters(drawn.join("\n")).replace(/\s+/g, " ");
+  const totals = [...text.matchAll(/\d[\d,]* of ([\d,]+) pull requests/gu)].map(match => Number(match[1]!.replaceAll(",", "")));
+  // The first count is what the search found. Once the pages are listed, it is what will be read.
+  expect(totals[0]).toBe(7);
+  expect(totals.at(-1)).toBe(4);
+  expect(text).toContain("4 of 4 pull requests");
+  const [quote, details] = confirm.mock.calls[0]!;
+  expect(quote[0]).toContain("MEX read repo's 4 pull requests from people (3 opened by bots were skipped), with their reviews and discussions");
+  expect(quote[0]).not.toContain("newest");
+  expect(quote[0]).not.toContain("weekly");
+  expect(details).toContain("What it reads: 4 pull requests (reviews, discussions, descriptions), 1 contributor doc · last 18 months");
+});
+
+it("says the rest come in weekly runs when the read stops short, or to run mex learn again without them", async () => {
+  git("remote", "add", "origin", "https://github.com/example/memory.git");
+  for (const weekly of [undefined, false]) {
+    vi.stubGlobal("fetch", botFetch(new Set(), 3));
+    const confirm = vi.fn(async (_quote: readonly string[], _details: readonly string[]) => false);
+    await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm, weekly });
+    const [quote, details] = confirm.mock.calls[0]!;
+    // Ten found, three of them skipped as bot pull requests, and four of the seven left were read.
+    expect(quote[0]).toContain("MEX read the newest 4 of repo's pull requests from people, with their reviews and discussions, plus 1 contributor doc, and skipped 3 opened by bots.");
+    expect(quote[0]).toContain(weekly === false ? " Run mex learn again later to read the rest. " : " The rest are read in weekly runs. ");
+    expect(quote[0]).not.toContain(weekly === false ? "weekly" : "mex learn again");
+    expect(details).toContain(`What it reads: Read the newest 4 pull requests; ${weekly === false ? "run mex learn again later to read the rest" : "the rest is read in later weekly runs"}.`);
+  }
 });
 
 it("says a login would be faster before the slow read, and again on the confirm screen", async () => {
@@ -567,13 +654,30 @@ it("Enter during preparation does not start deep analysis", async () => {
 
 it("says how many pull requests were read, and merges repeated gaps", () => {
   expect(offerIntroduction("novu", 4790, 1200, ["5 reverted fixes", "84 contributor docs"])).toBe(
-    "MEX read the newest 1,200 of novu's 4,790 pull requests, with their reviews and discussions, plus 5 reverted fixes and 84 contributor docs. Deep analysis turns them into the rules your team keeps repeating. It runs in the background with your agent, so you can keep working.",
+    "MEX read the newest 1,200 of novu's pull requests, with their reviews and discussions, plus 5 reverted fixes and 84 contributor docs. The rest are read in weekly runs. Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.",
   );
+  // The read stopped short: the count leaves out what bots opened, and says where the rest goes.
+  expect(offerIntroduction("novu", 3377, 2189, ["5 reverted fixes"], { bots: 1438 })).toBe(
+    "MEX read the newest 2,189 of novu's pull requests from people, with their reviews and discussions, plus 5 reverted fixes, and skipped 1,438 opened by bots. The rest are read in weekly runs. Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.",
+  );
+  expect(offerIntroduction("novu", 3377, 2189, [], { bots: 1438, weekly: false })).toBe(
+    "MEX read the newest 2,189 of novu's pull requests from people, with their reviews and discussions, and skipped 1,438 opened by bots. Run mex learn again later to read the rest. Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.",
+  );
+  expect(offerIntroduction("hono", 1230, 1230, ["12 past fixes"], { bots: 1, weekly: false })).toBe(
+    "MEX read hono's 1,230 pull requests from people (1 opened by a bot was skipped), with their reviews and discussions, plus 12 past fixes. Deep analysis turns them into the rules your team keeps repeating. It runs in the background with your agent, so you can keep working.",
+  );
+  expect(offerIntroduction("repo", 0, 0, ["1 contributor doc"], { bots: 3 })).toBe(
+    "MEX read repo's history, plus 1 contributor doc, and skipped 3 pull requests opened by bots. Deep analysis turns them into the rules your team keeps repeating. It runs in the background with your agent, so you can keep working.",
+  );
+  for (const intro of [offerIntroduction("novu", 3377, 2189, ["5 reverted fixes"], { bots: 1438 }), offerIntroduction("hono", 1230, 1230, [], { bots: 4 })]) {
+    expect(intro.split(/(?<=\.) (?=[A-Z])/u)).toHaveLength(3);
+  }
   expect(offerIntroduction("repos", 4, 4, [])).toBe(
     "MEX read repos' 4 pull requests, with their reviews and discussions. Deep analysis turns them into the rules your team keeps repeating. It runs in the background with your agent, so you can keep working.",
   );
   expect(offerIntroduction("repo", 5, 0, ["1 contributor doc"])).not.toContain("newest");
-  expect(partialReadLine(1200, 4790)).toBe("Read the newest 1,200 of 4,790 pull requests; the rest is read in later weekly runs.");
+  expect(partialReadLine(1200, 4790)).toBe("Read the newest 1,200 pull requests; the rest is read in later weekly runs.");
+  expect(partialReadLine(1200, 4790, false)).toBe("Read the newest 1,200 pull requests; run mex learn again later to read the rest.");
   expect(partialReadLine(5, 5)).toBeUndefined();
   const one = new Gaps();
   one.withheld(false);

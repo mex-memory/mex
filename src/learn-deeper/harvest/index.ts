@@ -295,19 +295,25 @@ async function searchPages(client: NonNullable<ReturnType<typeof clientFor>>, re
 }
 
 /**
- * Pull requests already seen on a search page, keyed by the plan.
+ * Pull requests already seen on a search page, keyed by the plan, with the ones skipped before the full read:
+ * nobody said anything, or a bot opened it and nobody reviewed its lines.
  * The scan object is cloned between batches, so a WeakMap on the scan would reset the counter.
  * Only the live fill passes `notify`; the lookahead copy must not record pages or the bar jumps.
  */
-const seenPulls = new Map<string, Set<string>>();
+const seenPulls = new Map<string, { seen: Set<string>; skipped: Set<string>; bots: Set<string> }>();
 
-function rememberPulls(planId: string, source: ForgeSource, points: readonly { id: string }[]): boolean {
+function rememberPulls(planId: string, source: ForgeSource, points: readonly { id: string; silent: boolean; bot: boolean }[]): boolean {
   if (source !== "merged" && source !== "closed") return false;
-  const seen = seenPulls.get(planId);
-  if (!seen) return false;
-  const before = seen.size;
-  for (const point of points) seen.add(`${source}:${point.id}`);
-  return seen.size !== before;
+  const memo = seenPulls.get(planId);
+  if (!memo) return false;
+  const before = memo.seen.size;
+  for (const point of points) {
+    const key = `${source}:${point.id}`;
+    memo.seen.add(key);
+    if (point.silent) memo.skipped.add(key);
+    if (point.bot) memo.bots.add(key);
+  }
+  return memo.seen.size !== before;
 }
 
 async function fill(plan: HarvestPlan, cursor: HarvestCursor, scan: HarvestScan, client: ReturnType<typeof clientFor>, gaps: Gaps, notify?: () => void): Promise<void> {
@@ -347,11 +353,13 @@ async function fill(plan: HarvestPlan, cursor: HarvestCursor, scan: HarvestScan,
       .filter(point => !excluded.has(point.id) && (!initial ||
         (plan.mode === "weekly" ? point.at > initial.at : byPoint(point, initial) < 0)))
       .sort((a, b) => byPoint(b, a));
-    for (const { silent, ...point } of found) {
+    for (const { silent, bot, ...point } of found) {
       if (!silent) { lane.ready.push(point); continue; }
       // Nothing to read in it, so it costs no request.
       finished(cursor, lane.source, point);
       scan.completed[lane.source] = (scan.completed[lane.source] ?? 0) + 1;
+      scan.skipped = { ...scan.skipped, [lane.source]: (scan.skipped?.[lane.source] ?? 0) + 1 };
+      if (bot) scan.bots = { ...scan.bots, [lane.source]: (scan.bots?.[lane.source] ?? 0) + 1 };
     }
   }
 }
@@ -401,7 +409,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   next.run = run;
   const already = projectHarvestSpend(run.evidence, plan.agent);
   const scan = next[plan.mode] = scanFor(plan, next);
-  if (!seenPulls.has(plan.id)) seenPulls.set(plan.id, new Set());
+  if (!seenPulls.has(plan.id)) seenPulls.set(plan.id, { seen: new Set(), skipped: new Set(), bots: new Set() });
   const descriptions = { decisions: 0, plain: 0 };
   const gaps = new Gaps();
   if (already === 0) for (const gap of plan.gaps) gaps.messages.add(gap);
@@ -409,13 +417,19 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   let spent = already;
   let budgetStopped = false;
   let reading: "reviews" | "past fixes" | "docs" | undefined;
+  // The total counts what will be read: pull requests found, less the ones skipped so far. Search can't
+  // count bots or silent changes ahead, so the total shrinks while pages are listed and is exact once they all are.
   const report = (nextReading?: typeof reading) => {
     if (nextReading) reading = nextReading;
-    const noted = seenPulls.get(plan.id)?.size ?? 0;
-    const completed = (scan.completed.merged ?? 0) + (scan.completed.closed ?? 0);
-    const total = (scan.totals.merged ?? 0) + (scan.totals.closed ?? 0);
-    const done = Math.min(total, Math.max(noted, completed));
-    if (total > 0) deps.onProgress?.({ done, total, ...(reading ? { reading } : {}) });
+    const memo = seenPulls.get(plan.id);
+    const pulls = (counts?: Partial<Record<ForgeSource, number>>) => (counts?.merged ?? 0) + (counts?.closed ?? 0);
+    const found = pulls(scan.totals);
+    const skipped = Math.max(memo?.skipped.size ?? 0, pulls(scan.skipped));
+    const total = Math.max(0, found - skipped);
+    const noted = (memo?.seen.size ?? 0) - (memo?.skipped.size ?? 0);
+    const done = Math.min(total, Math.max(noted, pulls(scan.completed) - pulls(scan.skipped)));
+    const bots = Math.max(memo?.bots.size ?? 0, pulls(scan.bots));
+    if (found > 0) deps.onProgress?.({ done, total, bots, ...(reading ? { reading } : {}) });
   };
   const result = (): HarvestBatch => {
     report();

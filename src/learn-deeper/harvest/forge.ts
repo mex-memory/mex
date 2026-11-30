@@ -63,12 +63,18 @@ const gitId = (value: unknown) => typeof value === "string" && oid.test(value) ?
 const databaseId = (value: unknown) => positive(value) ? String(value)
   : typeof value === "string" && /^[1-9]\d{0,21}$/u.test(value) ? value : undefined;
 
+/** An app account, or a login GitHub gives to one. */
+function bot(value: unknown): boolean {
+  const user = object(value), login = string(user?.login);
+  return user?.__typename === "Bot" || !!login && /\[bot\]$|^copilot(?:-code-review)?$/iu.test(login);
+}
+
 interface Person { login: string; human: boolean; }
 function person(value: unknown, reviewers?: Reviewers): Person | undefined {
   const user = object(value), login = string(user?.login);
   if (!login || !loginPattern.test(login)) return undefined;
   reviewers?.add(login, user?.name);
-  return { login: login.toLowerCase(), human: user?.__typename === "User" && !/\[bot\]$|^copilot(?:-code-review)?$/iu.test(login) };
+  return { login: login.toLowerCase(), human: user?.__typename === "User" && !bot(user) };
 }
 
 interface Connection { nodes: Raw[]; more: boolean; end?: string; total?: number; }
@@ -137,16 +143,22 @@ export function reviewedFiles(client: Client, canRequest: () => boolean, gaps: G
 const OUTSIDERS = ["NONE", "CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR", "MANNEQUIN"];
 const total = (value: unknown) => connection(value).total;
 
-/** A change that holds no evidence, known from its search row: nobody said anything, or only an outsider described it. */
-function silent(source: ForgeSource, row: Raw, describe: boolean): boolean {
-  if (source === "closed") return total(row.comments) === 0 && total(row.reviews) === 0;
-  return source === "merged" && total(row.reviewThreads) === 0 && total(row.comments) === 0 && total(row.reviews) === 0
-    && (!describe || object(row.author)?.__typename === "Bot" || OUTSIDERS.includes(string(row.authorAssociation) ?? ""));
+/**
+ * Why a change is skipped before its full read, known from its search row. "bot": a bot opened it and nobody
+ * reviewed its lines; an agent's change that people reviewed is still read, a dependency update is not.
+ * "silent": nobody said anything, or only an outsider described it.
+ */
+function skipped(source: ForgeSource, row: Raw, describe: boolean): "bot" | "silent" | undefined {
+  if (source === "issue") return undefined;
+  if (bot(row.author) && total(row.reviewThreads) === 0) return "bot";
+  if (source === "closed") return total(row.comments) === 0 && total(row.reviews) === 0 ? "silent" : undefined;
+  return total(row.reviewThreads) === 0 && total(row.comments) === 0 && total(row.reviews) === 0
+    && (!describe || OUTSIDERS.includes(string(row.authorAssociation) ?? "")) ? "silent" : undefined;
 }
 
 /** `describe`: whether a merged change's own description can still be evidence. */
 export async function search(client: Client, requests: Array<{ source: ForgeSource; page: SearchPage }>, countsOnly = false, describe = true):
-Promise<Array<{ count: number; points: Array<HarvestPoint & { silent: boolean }>; next?: string }>> {
+Promise<Array<{ count: number; points: Array<HarvestPoint & { silent: boolean; bot: boolean }>; next?: string }>> {
   if (!requests.length) return [];
   const variables: Record<string, unknown> = {};
   const params: string[] = [], fields: string[] = [];
@@ -158,8 +170,8 @@ Promise<Array<{ count: number; points: Array<HarvestPoint & { silent: boolean }>
     variables[`a${i}`] = page.after ?? null;
     params.push(`$q${i}:String!,$a${i}:String`);
     const nodes = source === "issue" ? "nodes{... on Issue{number closedAt}}"
-      : `nodes{... on PullRequest{number ${source === "merged" ? "mergedAt authorAssociation author{__typename} reviewThreads{totalCount} comments{totalCount} reviews{totalCount}"
-        : "closedAt comments{totalCount} reviews{totalCount}"}}}`;
+      : `nodes{... on PullRequest{number ${source === "merged" ? "mergedAt authorAssociation" : "closedAt"}
+        author{__typename login} reviewThreads{totalCount} comments{totalCount} reviews{totalCount}}}`;
     fields.push(`s${i}:search(type:ISSUE,query:$q${i},first:${countsOnly ? 1 : SEARCH_PAGE},after:$a${i}){
       issueCount pageInfo{hasNextPage endCursor} ${countsOnly ? "" : nodes}}`);
   }
@@ -171,8 +183,9 @@ Promise<Array<{ count: number; points: Array<HarvestPoint & { silent: boolean }>
     if (links.more && (!links.end || links.end === page.after)) throw new SourceError("unavailable");
     const points = links.nodes.flatMap(row => {
       const at = timestamp(source === "merged" ? row.mergedAt : row.closedAt);
+      const skip = skipped(source, row, describe);
       return positive(row.number) && at && validAt(at, page.window.since, page.window.until)
-        ? [{ id: String(row.number), at, silent: silent(source, row, describe) }] : [];
+        ? [{ id: String(row.number), at, silent: skip !== undefined, bot: skip === "bot" }] : [];
     });
     return { count, points, next: links.more ? links.end : undefined };
   });

@@ -64,6 +64,9 @@ export interface HarvestScan {
   boundary: Partial<Record<HarvestSource, HarvestPoint>>;
   completed: Partial<Record<HarvestSource, number>>;
   totals: Partial<Record<ForgeSource, number>>;
+  /** Of `completed`: pull requests skipped before the full read, and of those, the ones a bot opened. */
+  skipped?: Partial<Record<ForgeSource, number>>;
+  bots?: Partial<Record<ForgeSource, number>>;
 }
 export interface HarvestCursor {
   sources: Partial<Record<HarvestSource, SourceRead>>;
@@ -138,6 +141,9 @@ export interface HarvestDeps {
   changeRows?: { rows: Map<string, Record<string, unknown> | null>; flights: Map<string, Promise<void>>; width?: number };
   /** Skip or close during preparation. */
   signal?: AbortSignal;
-  /** How many pull requests of this walk have been read, once the total is known. */
-  onProgress?: (progress: { done: number; total: number; reading?: "reviews" | "past fixes" | "docs" }) => void;
+  /**
+   * How many pull requests of this walk have been read, once the total is known. `total` leaves out the ones skipped
+   * so far; `bots` is how many of those a bot opened.
+   */
+  onProgress?: (progress: { done: number; total: number; bots?: number; reading?: "reviews" | "past fixes" | "docs" }) => void;
 }
