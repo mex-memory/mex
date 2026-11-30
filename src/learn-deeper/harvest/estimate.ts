@@ -139,6 +139,7 @@ export function estimateCensus(census: Census, agent: HarvestOptions["agent"]) {
   const allowances = ceilingStages(census, agent);
   const ceiling = quoteCeiling(stageTotal(allowances));
   // Two sets of Codex runs calibrate these stages. Other agents retain their original forecast.
+  // Those runs predate pinned effort; remeasure usage per stage with the pinned settings.
   // Triage follows the size of the packed text plus about 5K per batch. For the
   // following stages use rounded medians of measured usage / the original allowances.
   const stages = agent === "codex" ? {
