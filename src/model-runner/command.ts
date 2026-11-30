@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import type { AgentCommand } from "../agent-command.js";
 import { LEAN_CODEX_FEATURES } from "./codex-features.js";
-import { selectModel, type ModelAgent, type ModelSelection } from "./models.js";
+import { selectModelSettings, type ModelAgent, type ModelSelection } from "./models.js";
 
 export const MODEL_SYSTEM_PROMPT = "Perform the supplied MEX task only. Keep the result concise, use the supplied evidence, and do not start unrelated work.";
+export const CLAUDE_EFFORT_FLAG = "--effort";
 export interface ModelCommandOptions extends ModelSelection {
   /** text: no tools (the default for MEX's own work); read: look, never change; workspace: edits allowed. */
   access?: "text" | "read" | "workspace";
@@ -42,12 +43,13 @@ export function readOnlyLimit(maxTurns = READ_ONLY_TURNS): number {
 
 /** Per-run flags only: never edits user config or replaces subscription credentials. */
 export function buildModelCommand(agent: ModelAgent, instruction: string, options: ModelCommandOptions = {}): AgentCommand {
-  const model = selectModel(agent, options);
+  const { model, effort } = selectModelSettings(agent, options);
   const workspace = options.access === "workspace";
   const isolatedText = options.isolatedText && !workspace && options.access !== "read";
   if (agent === "claude") return {
     command: agent,
     args: ["-p", ...(instruction ? [instruction] : []), "--safe-mode", "--no-session-persistence", "--model", model,
+      ...(effort ? [CLAUDE_EFFORT_FLAG, effort] : []),
       "--system-prompt", MODEL_SYSTEM_PROMPT,
       ...(workspace ? ["--permission-mode", "acceptEdits", "--allowedTools", (options.allowedTools ?? []).join(",")]
         : options.access === "read" ? ["--tools", READ_ONLY_TOOLS.join(","), "--allowedTools", READ_ONLY_TOOLS.join(","),
@@ -72,6 +74,7 @@ export function buildModelCommand(agent: ModelAgent, instruction: string, option
       "-c", "project_doc_max_bytes=0",
       "-c", "memories.generate_memories=false", "-c", "memories.use_memories=false",
       "--sandbox", workspace ? "workspace-write" : "read-only", "--model", model,
+      ...(effort ? ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
       ...(options.access === "read" || isolatedText ? ["--ignore-user-config", "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", "mcp_servers={}"] : []),
       ...(isolatedText ? ["--ignore-rules", "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins",
         "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "memories",

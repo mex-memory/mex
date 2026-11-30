@@ -15,7 +15,7 @@ function fixture() {
 }
 afterEach(() => { for(const pid of pids.splice(0)) { try { process.kill(pid,"SIGKILL"); } catch {} } vi.unstubAllEnvs(); for(const root of temps.splice(0)) rmSync(root,{recursive:true,force:true}); });
 function transport(source: string) {
-  return vi.fn((_command: string, args: string[], options: Parameters<typeof crossSpawn>[2]) => crossSpawn(process.execPath, ["-e",source, "--", ...args], options)) as unknown as typeof crossSpawn;
+  return vi.fn((_command: string, args: readonly string[], options: Parameters<typeof crossSpawn>[2]) => crossSpawn(process.execPath, ["-e",source, "--", ...args], options));
 }
 function saved() {
   const reader = openRecordReadOnly();
@@ -34,6 +34,36 @@ describe("model selection", () => {
   });
   it("rejects model names that could be flags", () => {
     expect(() => selectModel("claude",{models:{...DEFAULT_MODELS,claude:{cheap:null,best:"--flag"}}})).toThrow("Invalid model");
+  });
+  it("pairs each model with its effort in mixed and best-only setups", () => {
+    for (const setup of ["mixed", "best-only"] as const) {
+      for (const role of ["cheap", "best"] as const) {
+        const cheap = setup === "mixed" && role === "cheap";
+        const claude = buildModelCommand("claude", "", { role, setup }).args;
+        expect(claude.slice(claude.indexOf("--model"), claude.indexOf("--model") + 4))
+          .toEqual(["--model", cheap ? "haiku" : "opus", "--effort", "medium"]);
+        for (const isolatedText of [false, true]) {
+          const codex = buildModelCommand("codex", "-", { role, setup, isolatedText }).args;
+          expect(codex.slice(codex.indexOf("--model"), codex.indexOf("--model") + 4)).toEqual([
+            "--model", cheap ? "gpt-6-luna" : "gpt-6.2-sol", "-c", `model_reasoning_effort="${cheap ? "high" : "medium"}"`,
+          ]);
+          expect(codex.includes("--ignore-user-config")).toBe(isolatedText);
+        }
+        const gemini = buildModelCommand("gemini", "", { role, setup }).args;
+        expect(gemini.slice(gemini.indexOf("--model"))).toEqual(["--model", cheap ? "flash" : "pro"]);
+        const copilot = buildModelCommand("copilot", "", { role, setup }).args;
+        expect(copilot).not.toContain("--model");
+        for (const args of [gemini, copilot]) expect(args.some(arg => arg.includes("effort"))).toBe(false);
+      }
+    }
+  });
+  it("uses the best effort when a replacement table has no cheap model", () => {
+    const models = { ...DEFAULT_MODELS, claude: { cheap: null, cheapEffort: "low", best: "best-fixture", bestEffort: "high" } };
+    const args = buildModelCommand("claude", "", { role: "cheap", models }).args;
+    expect(args.slice(args.indexOf("--model"), args.indexOf("--model") + 4))
+      .toEqual(["--model", "best-fixture", "--effort", "high"]);
+    const withoutEffort = { ...models, claude: { cheap: null, best: "best-fixture" } };
+    expect(buildModelCommand("claude", "", { role: "cheap", models: withoutEffort }).args).not.toContain("--effort");
   });
   it("scopes lean flags and permissions to the child command", () => {
     const claude = buildModelCommand("claude","",{role:"cheap"});
@@ -229,6 +259,65 @@ describe("one-shot model runner with fake agents", () => {
     const error=await runModel({agent:"claude",prompt:"task",projectRoot:root,purpose:"test",__internal:{spawn}}).catch(error=>error);
     expect(error.category).toBe("authentication"); expect(String(error)).not.toContain(secret); expect(saved()).toHaveLength(1);
   });
+  it.each([
+    ["authentication failed", "authentication", false],
+    ["error: unknown option '--safe-mode'\n  --effort <level>", "arguments", false],
+    ["error: invalid value for --effort", "failed", false],
+    ["error: unknown option '--effort'", "arguments", true],
+  ] as const)("does not retry a Claude failure with diagnostic %j and category %j", async (diagnostic, category, withOutput) => {
+    const root = fixture();
+    const stdout = withOutput ? JSON.stringify(done("claude")[0]) : "";
+    const spawn = transport(`process.stdin.resume();
+      process.stdout.write(${JSON.stringify(stdout)});
+      process.stderr.write(${JSON.stringify(diagnostic + "\n")});
+      process.exitCode = 1;`);
+    await expect(runModel({ agent: "claude", role: "cheap", prompt: "task", projectRoot: root, purpose: "test", __internal: { spawn } }))
+      .rejects.toMatchObject({ category });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    const [command, args] = spawn.mock.calls[0];
+    expect(command).toBe("claude");
+    expect(args).toContain("--effort");
+    expect(saved()).toHaveLength(1);
+  });
+
+  it("retries an old Claude CLI once under the same admission and omits effort for later calls", async () => {
+    // Keep the legacy CLI cache out of tests that simulate a current CLI.
+    vi.resetModules();
+    const { runModel: runLegacyModel } = await import("../index.js");
+    const root = fixture();
+    const prompt = "Synthetic task";
+    const reply = JSON.stringify(done("claude")[0]);
+    const spawn = transport(`if (process.argv.includes('--effort')) {
+      process.stderr.write("error: unknown option '--effort'\\r\\n");
+      process.exitCode = 1;
+    } else {
+      let input = '';
+      process.stdin.on('data', chunk => input += chunk);
+      process.stdin.on('end', () => {
+        if (input !== ${JSON.stringify(prompt)}) process.exitCode = 2;
+        else process.stdout.write(${JSON.stringify(reply)});
+      });
+    }`);
+    const request = { agent: "claude" as const, role: "cheap" as const, prompt, projectRoot: root, purpose: "test", __internal: { spawn } };
+    await expect(runLegacyModel(request)).resolves.toMatchObject({ text: "answer", selectedModel: "haiku" });
+    expect(spawn).toHaveBeenCalledTimes(2);
+    const [, firstArgs] = spawn.mock.calls[0];
+    const [retryCommand, retryArgs] = spawn.mock.calls[1];
+    const effort = firstArgs.indexOf("--effort");
+    expect(firstArgs.slice(effort, effort + 2)).toEqual(["--effort", "medium"]);
+    expect(retryCommand).toBe("claude");
+    expect(retryArgs).toEqual([...firstArgs.slice(0, effort), ...firstArgs.slice(effort + 2)]);
+    expect(saved()).toEqual([expect.objectContaining({ input: 10, output: 3, estimated: 0 })]);
+    const reader = openRecordReadOnly()!;
+    try { expect(reader.all("SELECT state FROM model_batches")).toEqual([{ state: "done" }]); }
+    finally { reader.close(); }
+
+    await expect(runLegacyModel({ ...request, role: "best" })).resolves.toMatchObject({ text: "answer", selectedModel: "opus" });
+    expect(spawn).toHaveBeenCalledTimes(3);
+    expect(spawn.mock.calls[2][1]).not.toContain("--effort");
+    expect(saved()).toHaveLength(2);
+  });
+
   it("keeps the requested model separate from a reported model", async () => {
     const root=fixture();
     const event={...done("claude")[0],model:"reported-model"};

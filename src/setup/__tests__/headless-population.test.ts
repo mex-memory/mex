@@ -17,7 +17,7 @@ import {
 const roots: string[] = [];
 const children: number[] = [];
 const watchers: FSWatcher[] = [];
-const codexFlags = ["exec", "--json", "--ephemeral", "--disable", "hooks", "-c", "project_doc_max_bytes=0", "-c", "memories.generate_memories=false", "-c", "memories.use_memories=false", "--sandbox", "workspace-write", "--model", "gpt-6.2-sol"];
+const codexFlags = ["exec", "--json", "--ephemeral", "--disable", "hooks", "-c", "project_doc_max_bytes=0", "-c", "memories.generate_memories=false", "-c", "memories.use_memories=false", "--sandbox", "workspace-write", "--model", "gpt-6.2-sol", "-c", 'model_reasoning_effort="medium"'];
 
 afterEach(() => {
   for (const watcher of watchers.splice(0)) watcher.close();
@@ -51,7 +51,8 @@ describe("headless population process", () => {
       expect(observed.args).toContainEqual(expect.stringMatching(/^Read the full setup population prompt from/));
       if (tool === "codex") expect(observed.args.slice(0, -1)).toEqual(codexFlags);
       else expect(observed.args).toEqual([
-        "-p", expect.any(String), "--safe-mode", "--no-session-persistence", "--model", "opus", "--system-prompt", MODEL_SYSTEM_PROMPT, "--permission-mode", "acceptEdits",
+        "-p", expect.any(String), "--safe-mode", "--no-session-persistence", "--model", "opus", "--effort", "medium",
+        "--system-prompt", MODEL_SYSTEM_PROMPT, "--permission-mode", "acceptEdits",
         "--allowedTools", HEADLESS_CLAUDE_ALLOWED_TOOLS.join(","),
         "--output-format", "stream-json", "--verbose", "--include-partial-messages",
       ]);
