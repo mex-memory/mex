@@ -6,7 +6,7 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { presentAnalysisOffer, renderAnalysisActivity, renderReviewProgress, type AnalysisAgentRow, type AnalysisPick } from "../analysis-screen.js";
 import { PAID_KEY_GUARD_MS } from "../keys.js";
-import { questionsStep, terminalAsker, watchLearnDeeper } from "../deeper-steps.js";
+import { SetupStopped, questionsStep, terminalAsker, watchLearnDeeper } from "../deeper-steps.js";
 import { activityKey, readActivity, type DeepActivity } from "../../learn-deeper/activity.js";
 import { agentHookLines } from "../command.js";
 import type { AgentStatus } from "../../model-runner/agents.js";
@@ -269,6 +269,11 @@ describe("setup question keys", () => {
       suggested: "1", resolve: () => ({ subject: "src/gen.ts", proposals: [] }),
     };
     expect(await asker(gap, 0, 2)).toBe("1");
+    const quit = terminalAsker({
+      write: () => undefined, mode: { plain: true, ascii: true, color: false, width: 80 },
+      read: async () => "quit",
+    });
+    await expect(quit(gap, 0, 1)).rejects.toThrow(SetupStopped);
     expect(lines.join("\n")).toContain(REST_HINT);
     expect(lines.join("")).not.toContain("\x1b");
   });

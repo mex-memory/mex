@@ -6,8 +6,8 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
-/** Folders never walked when there is no git. */
-const ALWAYS_SKIPPED = new Set([".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".tox"]);
+/** Folders never walked when there is no git. `.mex` is MEX's own marker, not the person's code. */
+const ALWAYS_SKIPPED = new Set([".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mex"]);
 
 /** Listed but never read: lockfiles, maps and minified bundles. Their reason is `ignored`. */
 const NOT_READ = [/(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$/, /\.min\.(js|css)$/, /\.map$/];

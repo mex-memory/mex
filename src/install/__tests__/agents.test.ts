@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it } from "vitest";
@@ -30,6 +30,46 @@ it("ignores the VS Code Copilot launcher for both installation and runner select
 
   options.env.Path = `${shim};${real}`;
   expect(runnableAgents(detectAgents(options))).toMatchObject([{ id: "copilot", cli: join(real, "copilot.exe") }]);
+});
+
+it("keeps an earlier directory's command ahead of a later one, and does not reuse a stale PATH", () => {
+  const f = setup();
+  const first = join(f.user, "first");
+  const second = join(f.user, "second");
+  put(join(first, "cursor-agent.exe"), "earlier");
+  put(join(second, "agent.exe"), "later");
+  const env = { Path: `${first};${second};${first}`, PATHEXT: ".EXE" };
+  expect(detectAgents({ ...f, platform: "win32", includeSessions: false, env }).find(agent => agent.id === "cursor")?.cli)
+    .toBe(join(first, "cursor-agent.exe"));
+  expect(detectAgents({ ...f, platform: "win32", includeSessions: false, env: { Path: second, PATHEXT: ".EXE" } }).find(agent => agent.id === "cursor")?.cli)
+    .toBe(join(second, "agent.exe"));
+});
+
+// The native Claude Code install and Homebrew put a symlink on PATH, not a file. The CI runner is Linux.
+it.skipIf(process.platform === "win32")("finds a command that is a symlink, and ignores one that is not executable", () => {
+  const f = setup();
+  const bin = join(f.user, "bin");
+  const target = join(f.user, "versions", "claude-1");
+  put(target, "#!/bin/sh\n");
+  chmodSync(target, 0o755);
+  mkdirSync(bin, { recursive: true });
+  symlinkSync(target, join(bin, "claude"));
+  put(join(bin, "codex"), "not executable");
+  chmodSync(join(bin, "codex"), 0o644);
+  const agents = detectAgents({ ...f, platform: process.platform, includeSessions: false, env: { PATH: bin } });
+  expect(agents.find(agent => agent.id === "claude-code")?.cli).toBe(join(bin, "claude"));
+  expect(agents.find(agent => agent.id === "codex")?.cli ?? null).toBeNull();
+});
+
+it("never takes a folder named like the command", () => {
+  const f = setup();
+  const first = join(f.user, "first");
+  const second = join(f.user, "second");
+  mkdirSync(join(first, "claude.exe"), { recursive: true });
+  put(join(second, "claude.exe"), "real");
+  const env = { Path: `${first};${second}`, PATHEXT: ".EXE" };
+  expect(detectAgents({ ...f, platform: "win32", includeSessions: false, env }).find(agent => agent.id === "claude-code")?.cli)
+    .toBe(join(second, "claude.exe"));
 });
 
 describe("agent status for mex doctor", () => {

@@ -53,6 +53,7 @@ export function detectCaller(input: CallerInput = {}): Caller {
   if (isAgentCaller(env)) return "agent";
   const stdinTTY = input.stdinTTY ?? process.stdin.isTTY === true;
   const stdoutTTY = input.stdoutTTY ?? process.stdout.isTTY === true;
-  if (!stdinTTY || !stdoutTTY || isCI(env) || env.TERM === "dumb") return "script";
+  // TERM=dumb still has a person at the keyboard when both streams are terminals. A pipe does not.
+  if (!stdinTTY || !stdoutTTY || isCI(env)) return "script";
   return "person";
 }

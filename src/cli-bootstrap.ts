@@ -42,6 +42,11 @@ if (isMainModule) {
     // Available from runtime 22.8; earlier supported releases use ordinary loading.
     // The runtime validates cached compilation against the module's exact bytes.
     modules.enableCompileCache?.();
+    // The header is one small import. The command bundle is the slow part, so the name is on screen first.
+    try {
+      const { drawEarlyHeader } = await import("./repo-start/early-header.js");
+      drawEarlyHeader();
+    } catch { /* the screen still draws the header once the command is loaded */ }
     const { runCli } = await import("./cli.js");
     runCli();
   }

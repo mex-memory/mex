@@ -232,6 +232,14 @@ program
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
   .action(async (options: { folder?: boolean; wait?: boolean }) => {
+    const word = program.args[0];
+    if (word === "help") { program.outputHelp(); return; }
+    if (word) {
+      const closest = closestCommand(word);
+      console.error(`Unknown command "${word}". The closest is \`${closest}\`.`);
+      process.exitCode = 1;
+      return;
+    }
     showFirstRunNotice();
     const { showUpdateNotice } = await import("./telemetry/updates.js");
     await showUpdateNotice();
@@ -1581,6 +1589,35 @@ const publicDescriptions: Record<string, string> = {
   feedback: "Open the feedback form",
 };
 for (const command of program.commands) if (publicDescriptions[command.name()]) command.description(publicDescriptions[command.name()]);
+// Only the root accepts a stray word, so `mex help` and `mex foo` can be answered in one line.
+// Set after subcommands exist: they copy this flag when they are added, and must keep rejecting extras.
+program.allowExcessArguments(true);
+
+/** The public command a mistyped word is nearest to. "help" is included; hidden commands are not. */
+export function closestCommand(word: string, commands: readonly string[] = [...PUBLIC_COMMAND_ORDER, "help"]): string {
+  const target = word.toLowerCase();
+  let best = commands[0] ?? "help";
+  let score = Number.POSITIVE_INFINITY;
+  for (const command of commands) {
+    const next = editDistance(target, command.toLowerCase());
+    if (next < score) { score = next; best = command; }
+  }
+  return best;
+}
+
+function editDistance(left: string, right: string): number {
+  const row = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= left.length; i++) {
+    let diagonal = row[0]!;
+    row[0] = i;
+    for (let j = 1; j <= right.length; j++) {
+      const above = row[j]!;
+      row[j] = left[i - 1] === right[j - 1] ? diagonal : 1 + Math.min(diagonal, above, row[j - 1]!);
+      diagonal = above;
+    }
+  }
+  return row[right.length]!;
+}
 
 // Skip auto-parse when imported (e.g. by tests). The bin entry is built by
 // tsup as ./dist/cli.js with a shebang banner; only run program.parseAsync()
