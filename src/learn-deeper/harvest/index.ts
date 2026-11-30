@@ -79,6 +79,8 @@ const SEARCHES_PER_BATCH = 6;
 // handles ordinary pauses; this ceiling catches a runaway harvest.
 const DEFAULT_REQUEST_BUDGET = 10_000;
 const FORGE_BUDGET_GAP = "Learning reached its forge request budget.";
+const GITLAB_REVIEWS_GAP = "GitLab merge requests are not read in this version.";
+const GITHUB_SOURCE_GAP = "Review history requires an authenticated GitHub source.";
 const SECOND = 1000;
 const localSources = ["revert", "cause", "adr", "doc"] as const;
 const forgeSource = (source: HarvestSource): source is ForgeSource => source === "merged" || source === "closed" || source === "issue";
@@ -166,7 +168,9 @@ export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {
   const prior = cursor?.[mode];
   const sameWindow = prior && matchesWindow(prior, normalized);
   const gaps = new Gaps(), client = clientFor(options, deps);
-  if (!client) gaps.messages.add("Review history requires an authenticated GitHub source.");
+  // The host check stays outside the call. The gap scanner treats every quoted string in the call as a message.
+  if (!client && options.source.host === "gitlab.com") gaps.messages.add(GITLAB_REVIEWS_GAP);
+  else if (!client) gaps.messages.add(GITHUB_SOURCE_GAP);
   else if (requestBudget === 0) gaps.messages.add(FORGE_BUDGET_GAP);
   const tree = await openTree(options, deps);
   const remote = !options.defaultHead && (await command(options.checkout, "git", ["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"], undefined, 64 << 10, GIT_METADATA_MS))?.trim();

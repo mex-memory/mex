@@ -12,7 +12,7 @@ import { ownerPid, processAlive, requestJob, type JobRow } from "../record/jobs.
 import { refreshOwnUsage, usageWindows } from "../record/own-usage.js";
 import { detectCaller } from "../repo-start/caller.js";
 import { presentAnalysisOffer, renderReviewProgress, type AnalysisAgentRow, type AnalysisAnswer, type AnalysisChoice } from "../repo-start/analysis-screen.js";
-import { guardPaidKeys, readKey } from "../repo-start/keys.js";
+import { guardPaidKeys, readKey, releaseKeys } from "../repo-start/keys.js";
 import { Rich, RICH_MIN_COLUMNS } from "../repo-start/rich.js";
 import { screenMode } from "../repo-start/screen.js";
 import { TerminalBlock } from "../repo-start/select.js";
@@ -71,20 +71,22 @@ async function askEnter(lines: readonly string[], details: readonly string[], wr
   const prompt = details.length ? "[Enter] Start  [d] Details " : "[Enter] Approve ";
   // Enter here resumes paid work, the same as the confirm screen, so a typed-ahead key must not count.
   if (process.stdin.isTTY && typeof process.stdin.setRawMode === "function") {
-    write(prompt.trimEnd());
-    guardPaidKeys(process.stdin);
-    for (;;) {
-      const key = await readKey(process.stdin);
-      if (key === "quit") return false;
-      if (key === "enter" || key === "y" || key === "Y" || key === "space") return true;
-      if (key === "d" && details.length) {
-        for (const line of details) write(line);
-        write(prompt.trimEnd());
-        guardPaidKeys(process.stdin);
-        continue;
+    try {
+      write(prompt.trimEnd());
+      guardPaidKeys(process.stdin);
+      for (;;) {
+        const key = await readKey(process.stdin);
+        if (key === "quit") return false;
+        if (key === "enter" || key === "y" || key === "Y" || key === "space") return true;
+        if (key === "d" && details.length) {
+          for (const line of details) write(line);
+          write(prompt.trimEnd());
+          guardPaidKeys(process.stdin);
+          continue;
+        }
+        return false;
       }
-      return false;
-    }
+    } finally { releaseKeys(process.stdin); }
   }
   const reader = createInterface({ input: process.stdin, output: process.stdout });
   try {
@@ -149,11 +151,6 @@ const SKIPPED_LINE = "Deep analysis skipped · nothing spent · `mex learn` star
 const SKIPPED_LATER = "Deep analysis: skipped · `mex learn` starts it any time";
 const SKIPPED_FOR_NOW = "Deep analysis skipped for now · `mex learn` starts it any time";
 const NOT_STARTED = "Deep analysis not started · `mex learn` starts it any time";
-
-function slowLoginNotice(host: string): string {
-  const github = host === "github.com";
-  return `Fetching slowly without a ${github ? "GitHub" : "GitLab"} login. Sign in with \`${github ? "gh" : "glab"} auth login\` to speed it up.`;
-}
 
 /** Agents with a model runner that this beta does not offer for deep analysis. */
 const LATER_AGENTS = ["cursor", "antigravity", "gemini", "copilot", "opencode", "kiro", "devin"] as const;
@@ -353,6 +350,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
   // The reading line below is also named screen. This is the walk handed to the job.
   let kept: HarvestCapture | undefined;
   let ownReview: ReviewRun | undefined;
+  let gitlabClient: ForgeClient | undefined;
   try {
     const checkout = reader.get<CheckoutRow>("SELECT state,off_until FROM checkouts WHERE path=? AND project_id=?", root, projectId);
     if (!checkout || !checkoutOn(checkout) || reader.setting("global", "enabled") === "false") {
@@ -415,7 +413,8 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     if (!head || !tree) { write("Deep analysis later: the current Git revision couldn't be read."); return; }
     const github = repo.host === "github.com";
     let reviewRun = github ? options.reviewRun ?? (ownReview = startReviewRead(root, projectId, window, process.env, remote)) : undefined;
-    const forge = github ? undefined : new ForgeClient(repo, await hostToken(root, repo));
+    // GitLab merge requests are not read in this version. One project lookup still names a private repo.
+    const forge = github ? undefined : (gitlabClient = new ForgeClient(repo, await hostToken(root, repo)));
     const prep = new AbortController();
     if (forge) forge.signal = prep.signal;
     let prepChoice: AnalysisChoice | undefined;
@@ -439,11 +438,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       // Plain mode stays one line, so the count is not redrawn onto it.
       screen(renderReviewProgress(undefined, {})[0]!);
     };
-    // The login notice has to be on screen before the slow read, not only on the confirm screen.
-    if (!github) {
-      if (forge?.anonymous) screen(slowLoginNotice(repo.host));
-      showProgress();
-    }
+    // GitLab is not read here, so there is no progress line and no sign-in prompt for a read that will not happen.
     const readPrep = options.prepareRead ?? (options.interactive && !options.dryRun && !options.confirm && !options.read
       ? () => readKey(process.stdin, prep.signal) : undefined);
     const watching = readPrep ? (async () => {
@@ -525,6 +520,8 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       prep.abort();
       live?.clear();
       if (watching && !options.prepareRead) await watching;
+      // The wait used its own key reader. End it before the offer, or before the next question, reads a key.
+      if (!options.prepareRead && !options.read) releaseKeys(process.stdin);
     }
     if (prepChoice || !access || !harvest) {
       decline(prepChoice ?? "closed", projectId, write);
@@ -561,10 +558,18 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const estimateLine = `Estimate ${count(estimate)} tokens · ceiling ${count(ceiling)} tokens.`;
     const quote = [censusLine(census)];
     if (procedures) quote.push("Includes an estimate for up to five cheap procedure calls within the 3% automatic allowance.");
-    const sources = [
-      `Counted ${counted(pulls, "merged or closed pull request", "merged or closed pull requests")}, ${counted(fixes, "revert or past fix", "reverts and past fixes")}, and ${counted(docs, "doc or decision record", "docs and decision records")}.`,
-      ...(issues ? [`Counted ${counted(closedIssues, "closed issue", "closed issues")} for the issues trial.`] : []),
-    ];
+    const gitlabUnread = repo.host === "gitlab.com" && !snapshot;
+    const gitlabNote = "GitLab merge requests aren't read in this version.";
+    const sources = gitlabUnread
+      ? [
+          gitlabNote,
+          ...(fixes || docs ? [`Counted ${counted(fixes, "revert or past fix", "reverts and past fixes")}, and ${counted(docs, "doc or decision record", "docs and decision records")}.`] : []),
+          ...(issues ? [`Counted ${counted(closedIssues, "closed issue", "closed issues")} for the issues trial.`] : []),
+        ]
+      : [
+          `Counted ${counted(pulls, "merged or closed pull request", "merged or closed pull requests")}, ${counted(fixes, "revert or past fix", "reverts and past fixes")}, and ${counted(docs, "doc or decision record", "docs and decision records")}.`,
+          ...(issues ? [`Counted ${counted(closedIssues, "closed issue", "closed issues")} for the issues trial.`] : []),
+        ];
     const dimLabel = options.rich ? (label: string) => options.rich!.dim(label) : undefined;
     const omitted = snapshot ? pulls - seenPulls : undefined;
     const upstream = snapshot && snapshot.access.source.slug.toLowerCase() !== repo.slug.toLowerCase() ? snapshot.access.source.slug : undefined;
@@ -585,6 +590,10 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       return;
     }
     if (!hasSources) {
+      if (gitlabUnread) {
+        write("Deep analysis can't read GitLab merge requests in this version, so there is nothing to learn from here yet. Nothing was spent.");
+        return;
+      }
       write("Deep analysis found no sources to learn from here · $0, nothing started.");
       if (readLine && snapshot?.listed) write(readLine);
       for (const line of [...quote, ...sources, ...leftOutLines(current.gaps, dimLabel)]) write(line);
@@ -626,7 +635,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     refreshUsageForQuote();
     const noticeLines = (): string[] => {
       const lines: string[] = [];
-      if (forge?.anonymous) lines.push(slowLoginNotice(repo.host));
+      if (gitlabUnread) lines.push("GitLab merge requests aren't read in this version.");
       if (access.visibility === "private") lines.push("Review and doc excerpts from this private repo will be sent to your selected agent account. Start only if your organization allows it.");
       const runner = modelAgent(agent === "codex" ? "codex" : "claude-code");
       const windows = usageWindows(reader).filter(item => item.agent === runner && Date.parse(item.observed_at) <= Date.now()).map(item => ({
@@ -666,7 +675,9 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       return;
     }
     const setup = options.modelSetup ?? "mixed";
-    if (deferred) reviewRun?.stop();
+    // The job reads, or tops up, the reviews itself as soon as it starts. A finished read still holds the
+    // one-reader lock for the rest of setup, so give it up here, or the job waits behind the live view.
+    reviewRun?.stop();
     plan = Plan.parse({ checkout: root, head, origin: repo, source: access.source, visibility: access.visibility, agent,
       setup, ...window, preferred: preferredFolders(projectId, root), pulls: [], docs: [], sessions: [], refresh: options.weekly !== false,
       gaps, estimate, ceiling, harvest: current,
@@ -680,7 +691,11 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     if (ownReview) {
       ownReview.stop();
       await ownReview.result;
+      await ownReview.closed;
     }
+    await ownReview?.client?.close();
+    await gitlabClient?.close();
+    releaseKeys();
   }
 
   await import("./job.js");

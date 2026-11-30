@@ -1,4 +1,3 @@
-import { setTimeout as delay } from "node:timers/promises";
 import { abortableDelay, SourceError, Stopped } from "./forge.js";
 
 /** Authenticated GitHub reads kept in flight at once. Anonymous reads stay one at a time. */
@@ -16,7 +15,7 @@ const RATE_LIMIT_TRIES = 3;
  * only the one that was told to wait. A heavy read (GraphQL) also stays within `heavyLimit`.
  * `sleep` and `now` are injectable for tests.
  */
-export function requestPace(limit: number, sleep: (ms: number) => Promise<void> = ms => delay(ms), now = () => Date.now(), heavyLimit = limit,
+export function requestPace(limit: number, sleep?: (ms: number) => Promise<void>, now = () => Date.now(), heavyLimit = limit,
   onLimit?: (until: number) => boolean) {
   if (!Number.isInteger(limit) || limit < 1) throw new Error("Read pace needs a positive limit.");
   if (!Number.isInteger(heavyLimit) || heavyLimit < 1 || heavyLimit > limit) throw new Error("Heavy reads need a positive limit within the pace.");
@@ -43,7 +42,26 @@ export function requestPace(limit: number, sleep: (ms: number) => Promise<void> 
         if (heavy) heavyActive++;
         return;
       }
-      await new Promise<void>(resolve => waiting.push(resolve));
+      // A queued read has to leave the queue when the person stops, or the read never settles.
+      await new Promise<void>((resolve, reject) => {
+        let settled = false;
+        const wake = () => {
+          if (settled) return;
+          settled = true;
+          signal?.removeEventListener("abort", onAbort);
+          resolve();
+        };
+        const onAbort = () => {
+          if (settled) return;
+          settled = true;
+          const index = waiting.indexOf(wake);
+          if (index >= 0) waiting.splice(index, 1);
+          reject(new Stopped());
+        };
+        waiting.push(wake);
+        if (signal?.aborted) onAbort();
+        else signal?.addEventListener("abort", onAbort, { once: true });
+      });
     }
   }
 

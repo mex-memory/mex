@@ -103,3 +103,17 @@ it("stops a rate-limit wait when the read is aborted", async () => {
   controller.abort();
   await expect(done).rejects.toBeInstanceOf(Stopped);
 });
+
+it("leaves the queue when the read is stopped", async () => {
+  const pace = requestPace(1, sleep, () => Date.now());
+  let release!: () => void;
+  const held = pace.run(() => new Promise<void>(resolve => { release = resolve; }));
+  await new Promise(resolve => setImmediate(resolve));
+  const stop = new AbortController();
+  const queued = pace.run(() => Promise.resolve("ran"), stop.signal);
+  stop.abort();
+  await expect(queued).rejects.toBeInstanceOf(Stopped);
+  release();
+  await held;
+  expect(pace.inFlight()).toBe(0);
+});

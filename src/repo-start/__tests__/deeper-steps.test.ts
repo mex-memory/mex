@@ -8,7 +8,7 @@ import { presentAnalysisOffer, renderAnalysisActivity, renderReviewProgress, typ
 import { PAID_KEY_GUARD_MS } from "../keys.js";
 import { questionsStep, terminalAsker, watchLearnDeeper } from "../deeper-steps.js";
 import { activityKey, readActivity, type DeepActivity } from "../../learn-deeper/activity.js";
-import { agentHookLines } from "../command.js";
+import { agentHookLines, agentInstallNote } from "../command.js";
 import type { AgentStatus } from "../../model-runner/agents.js";
 import { recordLocation } from "../../record/location.js";
 import type { CodeFactsFile } from "../history/job.js";
@@ -98,7 +98,29 @@ describe("deep analysis screens", () => {
     expect(untouched).toContain("▱");
     const gitlab = renderReviewProgress({ done: 1, total: 20 }, { rich: new Rich(), host: "gitlab.com" }).map(stripVTControlCharacters).join("\n");
     expect(gitlab).toContain("review history on GitLab");
+    expect(gitlab).toContain("merge requests");
+    expect(gitlab).not.toContain("pull request");
     expect(gitlab).not.toContain("GitHub");
+    const parent = renderReviewProgress({
+      done: 576, total: 588, access: { source: { host: "github.com", slug: "honojs/hono" } },
+    }, { rich: new Rich(), now: 0 }).map(stripVTControlCharacters).join("\n");
+    expect(parent).toContain("honojs/hono's review history on GitHub");
+    expect(parent).not.toContain("this repo");
+    const comments = renderReviewProgress({
+      done: 544, total: 589, comments: { done: 20, total: 80 },
+    }, { rich: new Rich(), now: 0 }).map(stripVTControlCharacters).join("\n");
+    expect(comments).toContain("reading comments, 20 of 80");
+    expect(renderReviewProgress({
+      done: 544, total: 589, comments: { done: 20, total: 80 },
+      access: { source: { host: "github.com", slug: "honojs/hono" } },
+    }, {}).join("\n")).toContain("honojs/hono's review history");
+  });
+
+  it("says another MEX is setting up, without the lock name or the process id", () => {
+    const held = new Error("Artifact lock .install.lock is held by live process 27148.");
+    expect(agentInstallNote(held)).toBe("Agents: another MEX is still setting up this repo. Wait for it to finish, then run `mex` again.");
+    expect(agentInstallNote(held)).not.toMatch(/\.install\.lock|27148/u);
+    expect(agentInstallNote(new Error("disk full"))).toContain("hooks weren't installed");
   });
 
   it("draws live stages, the active call and three recent results", () => {

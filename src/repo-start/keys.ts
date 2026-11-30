@@ -27,6 +27,8 @@ interface KeyState {
   ignoreUntil: number;
   guardTimer?: ReturnType<typeof setTimeout>;
   waiter?: (key: Key) => void;
+  onData: (chunk: Buffer | string) => void;
+  onEnd: () => void;
 }
 
 const states = new WeakMap<NodeJS.ReadStream, KeyState>();
@@ -129,14 +131,39 @@ function pump(state: KeyState): void {
 function attach(input: NodeJS.ReadStream): KeyState {
   const existing = states.get(input);
   if (existing) return existing;
-  const state: KeyState = { decoder: new StringDecoder("utf8"), buffer: "", queue: [], ignoreUntil: 0 };
-  input.on("data", (chunk: Buffer | string) => {
+  const state = { decoder: new StringDecoder("utf8"), buffer: "", queue: [], ignoreUntil: 0 } as unknown as KeyState;
+  // One listener for the whole screen. Removing it inside a chunk would drop the rest of that chunk.
+  state.onData = (chunk: Buffer | string) => {
     state.buffer += state.decoder.write(chunk);
     pump(state);
-  });
-  input.once("end", () => deliver(state, "quit"));
+  };
+  state.onEnd = () => deliver(state, "quit");
+  input.on("data", state.onData);
+  input.on("end", state.onEnd);
   states.set(input, state);
   return state;
+}
+
+/**
+ * The screen is over. Drop the listener, leave raw mode, and pause, on every path.
+ * A listener left in place keeps reading after setup, so the next question never sees Enter
+ * and the process stays up after its last line.
+ */
+export function releaseKeys(input: NodeJS.ReadStream = process.stdin): void {
+  const state = states.get(input);
+  if (!state) return;
+  clearTimer(state);
+  clearGuard(state);
+  input.removeListener("data", state.onData);
+  input.removeListener("end", state.onEnd);
+  const waiter = state.waiter;
+  state.waiter = undefined;
+  states.delete(input);
+  if (typeof input.setRawMode === "function" && input.isRaw) {
+    try { input.setRawMode(false); } catch { /* the terminal is already gone */ }
+  }
+  input.pause();
+  waiter?.("quit");
 }
 
 function nextKey(state: KeyState, input: NodeJS.ReadStream, signal?: AbortSignal): Promise<Key> {

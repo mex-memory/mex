@@ -11,7 +11,7 @@ import type { RecordLocation } from "../record/location.js";
 import type { RuleScan } from "../knowledge/rule-files.js";
 import type { RecipesFile } from "./recipes/index.js";
 import type { CodeFactsFile } from "./history/job.js";
-import { readKey } from "./keys.js";
+import { readKey, releaseKeys } from "./keys.js";
 import { MARGIN, type Rich, wrapText } from "./rich.js";
 import { select, selectSkipped, selectSkippedRest, TerminalBlock } from "./select.js";
 import { DETACH_HINT, renderAnalysisActivity, WATCH_HINT, type AnalysisAnswer } from "./analysis-screen.js";
@@ -355,7 +355,7 @@ export async function watchLearnDeeper(context: DeeperContext, jobId: string, op
       await Promise.race([new Promise(resolve => setTimeout(resolve, options.pollMs ?? 500)), leave]);
       if (left || Date.now() - startedAt > (options.capMs ?? 60 * 60_000)) break;
     }
-  } finally { stop.abort(); live?.clear(); await leave; }
+  } finally { stop.abort(); live?.clear(); await leave; releaseKeys(input); }
   if (rich) write("");
   if (!step || isAnalysisActive(step)) {
     const status = "Deep analysis keeps running in the background";

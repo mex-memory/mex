@@ -2,6 +2,7 @@ import { PassThrough } from "node:stream";
 import { stripVTControlCharacters } from "node:util";
 import { describe, expect, it } from "vitest";
 import { guardPaidKeys, PAID_KEY_GUARD_MS, readKey } from "./keys.js";
+import { presentAnalysisOffer } from "./analysis-screen.js";
 import { Rich, visible } from "./rich.js";
 import { multiSelect, select, selectSkipped, selectSkippedRest, TerminalBlock, terminalRows } from "./select.js";
 
@@ -188,6 +189,31 @@ describe("terminal selectors", () => {
     expect(settled).toBe(false);
     await tty.press("\r");
     expect(await second).toBe("enter");
+  });
+
+  it("gives stdin back when the offer is skipped, so the next question receives Enter", async () => {
+    const tty = terminal();
+    const offer = presentAnalysisOffer({
+      write: () => {},
+      introduction: "MEX read the history.",
+      rows: [{ id: "codex", name: "Codex", note: "uses your ChatGPT plan", cost: "uses your ChatGPT plan" }],
+      details: () => [],
+      comingSoon: "later",
+      input: tty.input,
+    });
+    await tty.press("s");
+    expect(await offer).toEqual({ choice: "skip" });
+    expect(tty.input.listenerCount("data")).toBe(0);
+    expect(tty.input.isRaw).toBe(false);
+    expect(tty.input.isPaused()).toBe(true);
+    const question = select(
+      [{ value: "keep", label: "Keep the suggested command" }, { value: "skip", label: "Skip this question" }],
+      { input: tty.input, rich: null, write: () => {} },
+    );
+    await tty.press("\r");
+    expect(await question).toBe("keep");
+    expect(tty.input.listenerCount("data")).toBe(0);
+    expect(tty.input.isPaused()).toBe(true);
   });
 
   it("restores the cursor if reading a key fails", async () => {

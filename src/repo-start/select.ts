@@ -1,4 +1,4 @@
-import { readChoiceLine, readKey } from "./keys.js";
+import { readChoiceLine, readKey, releaseKeys } from "./keys.js";
 import { MARGIN, pad, Rich, visible, wrappedRows, wrapText } from "./rich.js";
 import { screenMode } from "./screen.js";
 import { stripVTControlCharacters } from "node:util";
@@ -239,5 +239,7 @@ async function choose<T>(
       process.stdout.removeListener("resize", draw);
       try { block.clear(); } finally { write("\x1b[?25h"); }
     }
+    // A menu that read the terminal has to give it back. The next question, and process exit, depend on it.
+    if (!settings.read) releaseKeys(input);
   }
 }

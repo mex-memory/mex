@@ -1,6 +1,5 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
-import { setTimeout as delay } from "node:timers/promises";
 import { openRecord, type RecordWriter } from "../record/index.js";
 import { processAlive } from "../record/jobs.js";
 import { reviewReadPrefix as PREFIX } from "../record/learning-rows.js";
@@ -34,7 +33,6 @@ const TEXT_PER_QUERY = 100;
 const TEXT_WAIT_MS = 2000;
 const REPOSITORY_CHECK_MS = 4000;
 const LEASE_MS = 120_000;
-const SHARED_POLL_MS = 2000;
 // A fork with this few closed pull requests of its own is not where its team reviews.
 const FORK_FEW = 5;
 
@@ -49,6 +47,8 @@ export interface ReviewProgress {
   waitingUntil?: number;
   /** Another MEX process holds the read. */
   shared?: boolean;
+  /** People's comment text, counted while that phase runs. Absent once the batch is saved. */
+  comments?: { done: number; total: number };
 }
 
 export interface ReviewSnapshot {
@@ -88,6 +88,8 @@ export interface ReviewRun {
   result: Promise<ReviewResult>;
   signal: AbortSignal;
   client?: ForgeClient;
+  /** Settles when the record held for the lock has been closed. */
+  closed?: Promise<void>;
   stop(): void;
 }
 
@@ -167,6 +169,41 @@ class Checkpoint {
 
   release(): void {
     this.db.prepare("DELETE FROM settings WHERE scope=? AND key=? AND value=?").run(this.project, PREFIX + "lock", JSON.stringify(this.owner));
+  }
+
+  /**
+   * Keep this process the only reader until the signal aborts. The beat is unreferenced: setup has to be
+   * able to exit when its screen is done, and the abort still drops the lock.
+   */
+  holdUntil(signal: AbortSignal): void {
+    const beat = setInterval(() => {
+      const previous = JSON.stringify(this.owner);
+      this.owner.touchedAt = Date.now();
+      try {
+        this.db.prepare("UPDATE settings SET value=? WHERE scope=? AND key=? AND value=?").run(
+          JSON.stringify(this.owner), this.project, PREFIX + "lock", previous);
+      } catch { /* the record is already closed */ }
+    }, 10_000);
+    beat.unref?.();
+    signal.addEventListener("abort", () => {
+      clearInterval(beat);
+      try { this.release(); } catch { /* the record is already closed */ }
+    }, { once: true });
+  }
+}
+
+/** Wake when the read moves on, or when it is stopped. A bare wait would ignore the stop and leave the read running. */
+async function waitToContinue(signal: AbortSignal, changed: Promise<void>, ms?: number): Promise<void> {
+  if (signal.aborted) throw new Stopped();
+  let onAbort: () => void = () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const aborted = new Promise<never>((_, reject) => { onAbort = () => reject(new Stopped()); });
+  const timed = ms === undefined ? undefined : new Promise<void>(resolve => { timer = setTimeout(resolve, ms); });
+  signal.addEventListener("abort", onAbort, { once: true });
+  try { await Promise.race([changed, ...(timed ? [timed] : []), aborted]); }
+  finally {
+    if (timer) clearTimeout(timer);
+    signal.removeEventListener("abort", onAbort);
   }
 }
 
@@ -373,7 +410,7 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
         continue;
       }
       if (!probing) return;
-      await changed;
+      await waitToContinue(signal, changed);
     }
   };
   const text = async () => {
@@ -384,7 +421,7 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
       // A batch also goes when its oldest rows have waited a moment, so little is lost to an interrupt.
       if (!texting.length || more && waiting < TEXT_PER_QUERY && Date.now() - texting[0]!.at < TEXT_WAIT_MS) {
         if (!more && !texting.length) return;
-        await Promise.race([changed, delay(TEXT_WAIT_MS / 4)]);
+        await waitToContinue(signal, changed, TEXT_WAIT_MS / 4);
         continue;
       }
       const batch: typeof texting = [];
@@ -393,7 +430,21 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
         ids += item.spoken.size;
         batch.push(item);
       }
-      await readSpokenText(client, new Map(batch.flatMap(item => [...item.spoken])));
+      const spoken = new Map(batch.flatMap(item => [...item.spoken]));
+      const pulls = batch.reduce((sum, item) => sum + item.group.length, 0);
+      const base = progress.done ?? 0;
+      try {
+        // The last phase is people's text, one batch of ids at a time. Say so before the slow part,
+        // and move the count as each chunk comes back, so the bar does not sit still until the offer.
+        if (spoken.size) {
+          progress.comments = { done: 0, total: spoken.size };
+          await waitToContinue(signal, Promise.resolve(), 0);
+        }
+        await readSpokenText(client, spoken, done => {
+          progress.comments = { done, total: spoken.size };
+          if (spoken.size) progress.done = base + Math.min(pulls, Math.floor(pulls * done / spoken.size));
+        });
+      } finally { delete progress.comments; }
       checkpoint.write(() => {
         for (const { group, rows } of batch) for (const pull of group) {
           const key = pullKey(pull), saved = { updated: pull.updated, row: rows.get(key) ?? null };
@@ -401,7 +452,7 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
           checkpoint.set("change." + key, saved);
         }
       });
-      progress.done = (progress.done ?? 0) + batch.reduce((sum, item) => sum + item.group.length, 0);
+      progress.done = base + pulls;
       poke();
     }
   };
@@ -447,11 +498,13 @@ function refresh(checkpoint: Checkpoint, state: RunState, window: SourceWindow):
  * Progress is saved page by page and pull request by pull request; only one process reads a repository at a time.
  */
 export async function readReviews(writer: RecordWriter, project: string, remote: Repository, window: SourceWindow,
-  forge: ForgeClient, progress: ReviewProgress, stop: AbortController, now = Date.now): Promise<ReviewResult> {
+  forge: ForgeClient, progress: ReviewProgress, stop: AbortController, now = Date.now,
+  options?: { keep?: boolean }): Promise<ReviewResult> {
   if (forge.anonymous) return { kind: "login" };
   const checkpoint = new Checkpoint(writer.db, project);
   if (!checkpoint.claim()) return { kind: "shared" };
   delete progress.shared;
+  let hold = false;
   const slug = remote.slug.toLowerCase();
   forge.signal = stop.signal;
   forge.watchRateLimits = true;
@@ -503,6 +556,7 @@ export async function readReviews(writer: RecordWriter, project: string, remote:
     if (window.until < state.window.until) {
       read.items = read.items.filter(item => item.point.at >= window.since && item.point.at <= window.until);
     }
+    hold = options?.keep === true;
     return { kind: "ready", snapshot: read };
   } catch (error) {
     if (stop.signal.aborted || error instanceof Stopped) return { kind: "stopped" };
@@ -520,7 +574,12 @@ export async function readReviews(writer: RecordWriter, project: string, remote:
       return { kind: "offline" };
     }
     throw error;
-  } finally { checkpoint.release(); }
+  } finally {
+    // Setup keeps the lock until it stops, so a second window does not start its own read.
+    // Every other ending gives the lock up now. A failed claim never took it.
+    if (hold && !stop.signal.aborted) checkpoint.holdUntil(stop.signal);
+    else checkpoint.release();
+  }
 }
 
 function savedAccess(db: DatabaseSync, project: string): RepositoryAccess | undefined {
@@ -530,40 +589,62 @@ function savedAccess(db: DatabaseSync, project: string): RepositoryAccess | unde
 
 /**
  * Start the read in the background of this process. It never asks anything and never prints. With no GitHub
- * remote, MEX off here, or no sign-in it ends at once. A read another process holds is waited for, then reused.
+ * remote, MEX off here, or no sign-in it ends at once. A read another process holds is left to that process.
+ * The lock stays until this run is stopped, so a second setup does not start a read of its own.
  * `remote`, when setup already resolved it, is reused so this does not start another git process under load.
  */
 export function startReviewRead(root: string, project: string, window = reviewWindow(), env = process.env,
   remote?: RemoteRead | Promise<RemoteRead>): ReviewRun {
   const stop = new AbortController();
   const progress: ReviewProgress = {};
-  const run: ReviewRun = { progress, window, signal: stop.signal, stop: () => stop.abort(), result: Promise.resolve({ kind: "none" }) };
+  let writer: RecordWriter | undefined;
+  let holdWriter = false;
+  let closedRecord = false;
+  const closeWriter = () => {
+    if (closedRecord) return;
+    closedRecord = true;
+    try { writer?.close(); } catch { /* already closed */ }
+    writer = undefined;
+  };
+  let markClosed!: () => void;
+  const whenClosed = new Promise<void>(resolve => { markClosed = resolve; });
+  const finish = () => { closeWriter(); markClosed(); };
+  const run: ReviewRun = {
+    progress, window, signal: stop.signal, closed: whenClosed,
+    stop: () => stop.abort(), result: Promise.resolve({ kind: "none" }),
+  };
+  run.stop = () => {
+    stop.abort();
+    void run.result.finally(finish);
+  };
   run.result = (async (): Promise<ReviewResult> => {
-    if (stop.signal.aborted) return { kind: "stopped" };
-    const found = await (remote ?? readRemote(root));
-    if (stop.signal.aborted) return { kind: "stopped" };
-    if (!found.ok) return { kind: "unread" };
-    const repo = found.repo;
-    if (!repo || repo.host !== "github.com") return { kind: "none" };
-    const token = await hostToken(root, repo, env);
-    if (!token) return { kind: "login" };
-    let writer: RecordWriter | undefined;
     try {
-      writer = openRecord();
-      const { automaticWorkEnabled, checkoutOn } = await import("../controls/index.js");
-      const checkout = writer.checkout(root);
-      if (checkout?.project_id !== project || !checkoutOn(checkout) || !automaticWorkEnabled(writer, project)) return { kind: "off" };
-      run.client = new ForgeClient(repo, token);
-      for (;;) {
+      if (stop.signal.aborted) return { kind: "stopped" };
+      const found = await (remote ?? readRemote(root));
+      if (stop.signal.aborted) return { kind: "stopped" };
+      if (!found.ok) return { kind: "unread" };
+      const repo = found.repo;
+      if (!repo || repo.host !== "github.com") return { kind: "none" };
+      const token = await hostToken(root, repo, env);
+      if (!token) return { kind: "login" };
+      try {
+        writer = openRecord();
+        const { automaticWorkEnabled, checkoutOn } = await import("../controls/index.js");
+        const checkout = writer.checkout(root);
+        if (checkout?.project_id !== project || !checkoutOn(checkout) || !automaticWorkEnabled(writer, project)) return { kind: "off" };
+        run.client = new ForgeClient(repo, token);
         if (stop.signal.aborted) return { kind: "stopped" };
-        const result = await readReviews(writer, project, repo, window, run.client, progress, stop);
-        if (result.kind !== "shared") return result;
-        progress.shared = true;
-        progress.access ??= savedAccess(writer.db, project);
-        await delay(SHARED_POLL_MS, undefined, { signal: stop.signal }).catch(() => undefined);
-      }
-    } catch { return stop.signal.aborted ? { kind: "stopped" } : { kind: "offline" }; }
-    finally { writer?.close(); }
+        const result = await readReviews(writer, project, repo, window, run.client, progress, stop, Date.now, { keep: true });
+        if (result.kind === "shared") {
+          progress.shared = true;
+          progress.access ??= savedAccess(writer.db, project);
+          return result;
+        }
+        // The record has to stay open so stopping setup can drop the lock. A finished read still holds it.
+        if (result.kind === "ready") holdWriter = true;
+        return result;
+      } catch { return stop.signal.aborted ? { kind: "stopped" } : { kind: "offline" }; }
+    } finally { if (!holdWriter) finish(); }
   })();
   return run;
 }

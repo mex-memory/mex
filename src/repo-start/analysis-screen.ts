@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { guardPaidKeys, readKey } from "./keys.js";
+import { guardPaidKeys, readKey, releaseKeys } from "./keys.js";
 import { MARGIN, pad, Rich, visible, wrapText } from "./rich.js";
 import { screenMode, wrap } from "./screen.js";
 import { TerminalBlock } from "./select.js";
@@ -155,6 +155,8 @@ export async function presentAnalysisOffer(options: {
     if (ownRaw && !wasRaw) input.setRawMode(false);
     block?.clear();
     if (block && process.stdout.isTTY) process.stdout.write("\x1b[?25h");
+    // The offer used the terminal itself. The next question needs a free stdin.
+    if (!options.read) releaseKeys(input);
   }
 }
 
@@ -185,31 +187,42 @@ function reviewBar(done: number, total: number, rich: Rich): string {
   return `${filled ? rich.cmd(filled) : ""}${empty ? rich.dim(empty) : ""}  `;
 }
 
-export function renderReviewProgress(progress: { done?: number; total?: number; listed?: number; waitingUntil?: number; reading?: "reviews" | "past fixes" | "docs" } | undefined, options: {
+export function renderReviewProgress(progress: {
+  done?: number; total?: number; listed?: number; waitingUntil?: number;
+  reading?: "reviews" | "past fixes" | "docs";
+  comments?: { done: number; total: number };
+  access?: { source: { slug: string; host: string } };
+} | undefined, options: {
   rich?: Rich; now?: number; host?: string;
 } = {}): string[] {
   const { rich } = options;
   const now = options.now ?? Date.now();
   const total = progress?.total && progress.total > 0 ? progress.total : 0;
   const done = total ? Math.max(0, Math.min(total, progress?.done ?? 0)) : 0;
+  const hostName = (progress?.access?.source.host ?? options.host) === "gitlab.com" ? "GitLab" : "GitHub";
+  const requests = hostName === "GitLab" ? "merge requests" : "pull requests";
   const waiting = progress?.waitingUntil && progress.waitingUntil > now
     ? ` · GitHub asked MEX to wait ${Math.ceil((progress.waitingUntil - now) / 1000)} s` : "";
-  const reading = waiting || (progress?.reading ? ` · ${progress.reading}` : "");
-  // A GitHub read counts only the pull requests people commented on, and says so. Before that count is known the
+  const comments = progress?.comments && progress.comments.total > 0
+    ? `reading comments, ${count(progress.comments.done)} of ${count(progress.comments.total)}` : undefined;
+  const reading = waiting || (comments ? ` · ${comments}` : progress?.reading ? ` · ${progress.reading}` : "");
+  // A read counts only the requests people commented on, and says so. Before that count is known the
   // line has no number, so it never shows a total that later shrinks.
-  const label = progress?.listed === undefined ? "pull requests" : "pull requests with comments from people";
-  const checking = progress?.listed !== undefined && !total ? `checking which of ${count(progress.listed)} pull requests have comments from people` : undefined;
+  const label = progress?.listed === undefined ? requests : `${requests} with comments from people`;
+  const checking = progress?.listed !== undefined && !total ? `checking which of ${count(progress.listed)} ${requests} have comments from people` : undefined;
+  const slug = progress?.access?.source.slug;
+  const whose = slug ? `${slug}'s review history` : "review history";
   if (!rich) {
     const countPart = total ? ` · ${count(done)} of ${count(total)} ${label}` : checking ? ` · ${checking}` : "";
-    return [`Deep analysis: reading review history${countPart}${reading}`];
+    return [`Deep analysis: reading ${whose}${countPart}${reading}`];
   }
   const spin = SPINNER[Math.floor(now / 250) % SPINNER.length]!;
   const bar = total ? reviewBar(done, total, rich) : "";
-  const countText = total ? `${count(done)} of ${count(total)} ${label}` : checking ?? "reading pull requests";
-  const host = options.host === "gitlab.com" ? "GitLab" : "GitHub";
+  const countText = total ? `${count(done)} of ${count(total)} ${label}` : checking ?? `reading ${requests}`;
+  const repo = slug ? `${slug}'s` : "this repo's";
   return [
     ...rich.section("DEEP ANALYSIS"),
-    ...rich.text([`MEX is reading this repo's review history on ${host}.`]),
+    ...rich.text([`MEX is reading ${repo} review history on ${hostName}.`]),
     "",
     `${MARGIN}${rich.cmd(spin)} ${bar}${rich.bold(countText)}${reading ? rich.dim(reading) : ""}`,
   ];

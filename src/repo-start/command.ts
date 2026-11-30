@@ -19,6 +19,7 @@ import { renderDone, renderFindings, renderHeader, renderNotes, screenMode, type
 import { renderNext } from "./screen.js";
 import { Rich, RichStep, RICH_MIN_COLUMNS } from "./rich.js";
 import type { AnalysisAnswer } from "./analysis-screen.js";
+import { releaseKeys } from "./keys.js";
 import type { DeeperContext } from "./deeper-steps.js";
 import { readActivity, readOutcome } from "../learn-deeper/activity.js";
 import { readBoundedTextFile } from "../knowledge/files.js";
@@ -98,6 +99,15 @@ function message(error: unknown): string {
   return text.split(/\r?\n/u)[0]!.slice(0, 200);
 }
 
+/** The Agents row when hook install fails. A lock held by another setup is said in plain words. */
+export function agentInstallNote(error: unknown): string {
+  const detail = message(error);
+  if (/^Artifact lock \S+ is held by live process \d+\.$/u.test(detail)) {
+    return "Agents: another MEX is still setting up this repo. Wait for it to finish, then run `mex` again.";
+  }
+  return `Agents: hooks weren't installed · ${detail} (\`mex install\` shows the details).`;
+}
+
 interface HookSummary {
   note?: string; notices: string[]; details?: string[]; agents?: Array<Agent | PluginAgent>; names?: string[];
   /** The hooks are the Node fallback, which only fails open: nothing reaches an agent. */
@@ -126,7 +136,7 @@ async function installHooks(env: NodeJS.ProcessEnv): Promise<HookSummary> {
       notices: result.changes.length ? result.notices.filter(notice => !/native hook isn't installed/u.test(notice)) : [],
     };
   } catch (error) {
-    return { note: `Agents: hooks weren't installed · ${message(error)} (\`mex install\` shows the details).`, notices: [] };
+    return { note: agentInstallNote(error), notices: [] };
   }
 }
 
@@ -246,8 +256,14 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
     });
   } finally {
     process.removeListener("SIGINT", interrupt);
+    // Stop the read, then drop what it still holds, so a finished screen is a finished process.
     read?.stop();
-    await read?.result;
+    try { await read?.result; }
+    finally {
+      await read?.closed;
+      await read?.client?.close();
+      releaseKeys();
+    }
   }
 }
 

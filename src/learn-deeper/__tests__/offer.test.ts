@@ -169,11 +169,18 @@ it("reports the same source gap in the offer and preview, even without a local r
     "Deep analysis not started · `mex learn` starts it any time",
   ]);
   const read = stripVTControlCharacters(drawn.join("\n"));
-  expect(read).toContain("review history on GitLab");
   expect(read).not.toContain("GitHub");
+  expect(read).not.toContain("glab auth login");
+  expect(read).not.toContain("0 pull requests");
   expect(confirm).toHaveBeenCalledTimes(1);
+  const told = String(confirm.mock.calls[0]?.[0].join("\n"));
+  expect(told).toContain("GitLab merge requests aren't read in this version.");
+  expect(told).not.toContain("GitHub");
+  expect(told).not.toContain("0 pull requests");
+  expect(told).not.toContain("glab auth login");
   expect(confirm.mock.calls[0]?.[1].join("\n")).not.toContain("Source gap");
   expect(confirm.mock.calls[0]?.[1].join("\n")).not.toContain("Afterwards");
+  expect(confirm.mock.calls[0]?.[1].join("\n")).not.toContain("0 pull requests");
 
   vi.mocked(agents.detectAgents).mockReturnValue([]);
   vi.stubEnv("MEX_HOOK_BINARY", join(base, "absent"));
@@ -183,17 +190,20 @@ it("reports the same source gap in the offer and preview, even without a local r
   expect(confirm).toHaveBeenCalledTimes(1);
   const lines = write.mock.calls.flat().map(String);
   const plain = lines.map(line => stripVTControlCharacters(line));
-  const gapRow = `  ${"Not read".padEnd(16)}review history without a signed-in GitHub source`;
+  const gapRow = `  ${"Not read".padEnd(16)}GitLab merge requests`;
   expect(plain).toEqual([
-    "Deep analysis: reading review history",
     "Deep analysis dry run. Read local Git history. Spent no tokens.",
     "The estimate assumes Codex because no supported model runner is installed.",
     expect.stringMatching(/^(We found|Most of)/u),
     expect.stringMatching(/^Estimate [\d,]+ tokens · ceiling [\d,]+ tokens\.$/u),
-    "Counted 0 merged or closed pull requests, 0 reverts and past fixes, and 1 doc or decision record.",
+    "GitLab merge requests aren't read in this version.",
+    "Counted 0 reverts and past fixes, and 1 doc or decision record.",
     "What MEX left out",
     gapRow,
   ]);
+  expect(plain.join("\n")).not.toContain("0 pull requests");
+  expect(plain.join("\n")).not.toContain("GitHub");
+  expect(plain.join("\n")).not.toContain("glab auth login");
   expect(lines.some(line => line.includes("\x1b"))).toBe(true);
   expect(lines.find(line => stripVTControlCharacters(line) === gapRow)).toContain(rich.dim("Not read".padEnd(16)));
   expect(plain.join("\n")).not.toContain("Source gap");
@@ -213,9 +223,10 @@ it("uses the same grouped block when a checkout has nothing to learn", async () 
   await offerLearning({ root, projectId, write, interactive: true, explicit: true, confirm });
   expect(confirm).not.toHaveBeenCalled();
   const text = write.mock.calls.flat().join("\n");
-  expect(text).toContain("Deep analysis found no sources to learn from here");
-  expect(text).toContain("What MEX left out");
-  expect(text).toContain("review history without a signed-in GitHub source");
+  expect(text).toContain("Deep analysis can't read GitLab merge requests in this version, so there is nothing to learn from here yet. Nothing was spent.");
+  expect(text).not.toContain("0 pull requests");
+  expect(text).not.toContain("GitHub");
+  expect(text).not.toContain("glab auth login");
   expect(text).not.toContain("Source gap");
   assertNoLearningSaved();
 });
@@ -239,7 +250,9 @@ it("prints an unmapped gap under Other and the dry run still finishes", async ()
   const plain = lines.map(line => stripVTControlCharacters(line));
   const other = `  ${"Other".padEnd(16)}${unknown}`;
   expect(plain).toContain("Deep analysis dry run. Read local Git history. Spent no tokens.");
-  expect(plain).toContain(`  ${"Not read".padEnd(16)}review history without a signed-in GitHub source`);
+  expect(plain).toContain(`  ${"Not read".padEnd(16)}GitLab merge requests`);
+  expect(plain.join("\n")).not.toContain("GitHub");
+  expect(plain.join("\n")).not.toContain("0 pull requests");
   expect(plain.filter(line => line === other)).toEqual([other]);
   expect(OFFER_NOT_PREPARED).toBe("it could not be prepared.");
   expect(OFFER_NOT_PREPARED).not.toMatch(/\bquote\b/iu);
@@ -448,17 +461,18 @@ function githubResponse(url: string, init?: RequestInit): Response {
 it("prints that review history is being read before a request completes", async () => {
   git("remote", "add", "origin", "https://github.com/example/memory.git");
   const lines: string[] = [];
+  const reading = "Deep analysis: reading example/memory's review history";
   let seen = false;
   vi.stubGlobal("fetch", vi.fn(async (url: string, init?: RequestInit) => {
     if (!seen && url.includes("/issues?")) {
       seen = true;
       await new Promise(resolve => setTimeout(resolve, 400));
-      expect(lines).toEqual([READING]);
+      expect(lines).toEqual([reading]);
     }
     return githubResponse(url, init);
   }));
   await offerLearning({ root, projectId, write: line => lines.push(line), interactive: true, explicit: true, confirm: async () => false });
-  expect(lines.filter(line => line.includes("reading review history"))).toEqual([READING]);
+  expect(lines.filter(line => line.includes("example/memory's review history"))).toEqual([reading]);
   expect(lines.join("\n")).not.toMatch(/\d+ of [\d,]+ pull requests/u);
   expect(lines.join("\n")).not.toContain("[s]");
 });
@@ -592,6 +606,23 @@ it("writes one line for every review result, and still offers when the early rea
   });
   expect(missed.join("\n")).toContain("Deep analysis couldn't read the Git remote. Run `mex learn` to try again.");
   expect(missedConfirm).not.toHaveBeenCalled();
+}, 60_000);
+
+it("gives up a finished read's lock when the analysis starts, so the job does not wait behind setup", async () => {
+  addRemote();
+  const stop = new AbortController();
+  const reviewRun: ReviewRun = {
+    window: reviewWindow(), signal: stop.signal, stop: () => stop.abort(), progress: {},
+    result: Promise.resolve({ kind: "ready", snapshot: {
+      access: { source: { host: "github.com", slug: "example/memory" }, visibility: "public" },
+      items: [], rows: new Map(), listed: 0, checkedAt: 1,
+    } }),
+  };
+  const confirm = vi.fn(async () => true);
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm, reviewRun });
+  expect(confirm).toHaveBeenCalled();
+  // setup holds a finished read's lock while its screen is up; the job reads as soon as it starts.
+  expect(stop.signal.aborted).toBe(true);
 }, 60_000);
 
 it("asks for GitHub sign-in without sending an anonymous request", async () => {

@@ -28,18 +28,23 @@ export class Stopped extends Error {
   constructor() { super("Stopped."); this.name = "Stopped"; }
 }
 
-const wait = (ms: number) => new Promise<void>(resolve => { setTimeout(resolve, ms); });
-
 /** Wait, but stop at once when the person skips or closes. Shared with the read pace. */
-export async function abortableDelay(ms: number, signal?: AbortSignal, sleep: (ms: number) => Promise<void> = wait): Promise<void> {
+export async function abortableDelay(ms: number, signal?: AbortSignal, sleep?: (ms: number) => Promise<void>): Promise<void> {
   if (!(ms > 0)) return;
   if (signal?.aborted) throw new Stopped();
   let rejectAbort: (error: Stopped) => void = () => {};
+  let timer: ReturnType<typeof setTimeout> | undefined;
   const aborted = new Promise<never>((_, reject) => { rejectAbort = reject; });
   const onAbort = () => rejectAbort(new Stopped());
+  // The default timer has to be cleared when the wait is abandoned. A rate-limit pause is long
+  // enough to keep the process up after setup has already printed its last line.
+  const pending = sleep ? sleep(ms) : new Promise<void>(resolve => { timer = setTimeout(resolve, ms); });
   signal?.addEventListener("abort", onAbort, { once: true });
-  try { await Promise.race([sleep(ms), aborted]); }
-  finally { signal?.removeEventListener("abort", onAbort); }
+  try { await Promise.race([pending, aborted]); }
+  finally {
+    if (timer) clearTimeout(timer);
+    signal?.removeEventListener("abort", onAbort);
+  }
 }
 
 function jitter(ms: number): number {
@@ -147,6 +152,22 @@ export async function hostToken(root: string, repo: Repository, env = process.en
 /** `last`: the last page GitHub announced for a list, when it did. */
 export interface Page { value: unknown; more: boolean; last?: number; }
 
+type ConnectionPool = { close(): Promise<void> };
+type PoolConstructor = new (options: { connections: number }) => ConnectionPool;
+
+/**
+ * The platform fetch keeps a connection pool on a global symbol. Setup closes the pool it opened
+ * so a finished read does not leave that connection in this process. There is no public constructor.
+ */
+function poolConstructor(): PoolConstructor | undefined {
+  const marker = Symbol.for("undici.globalDispatcher.1");
+  const current = (globalThis as Record<symbol, { constructor?: PoolConstructor } | undefined>)[marker];
+  return current?.constructor;
+}
+
+/** Captured before a test replaces fetch, so a stand-in request does not open a real pool by accident. */
+const platformFetch = globalThis.fetch;
+
 const MAX_API_REDIRECTS = 3;
 // Hono's REST pages returned in under a second (29 Nov). Eight seconds still ends a hung socket.
 const REST_TIMEOUT_MS = 8_000;
@@ -174,9 +195,32 @@ export class ForgeClient {
    */
   watchRateLimits = false;
   private readonly resetAt = new Map<boolean, number>();
+  private pool?: ConnectionPool;
   readonly anonymous: boolean;
   constructor(public repo: Repository, private readonly token?: string, private readonly request = fetch,
     private readonly anonymousDelayMs = 1100) { this.anonymous = !token; }
+
+  /** Drop the connections this client opened. Safe to call more than once, including when nothing was opened. */
+  async close(): Promise<void> {
+    const pool = this.pool;
+    this.pool = undefined;
+    if (!pool) return;
+    await pool.close().catch(() => undefined);
+  }
+
+  private async ownedPool(): Promise<ConnectionPool | undefined> {
+    if (this.pool) return this.pool;
+    // The constructor appears when fetch is first used. A data read loads it without opening a socket.
+    if (!poolConstructor() && this.request === platformFetch) {
+      try { await platformFetch("data:,"); } catch { /* loads the platform client */ }
+    }
+    const Agent = poolConstructor();
+    if (!Agent) return undefined;
+    // A proxy set as the global dispatcher may need options this call cannot give. Then the
+    // read uses the shared pool, as it did before, rather than failing.
+    try { this.pool = new Agent({ connections: 8 }); } catch { return undefined; }
+    return this.pool;
+  }
 
   redirectCount(): number { return this.redirects; }
 
@@ -255,8 +299,10 @@ export class ForgeClient {
     const listPage = this.watchRateLimits && body === undefined;
     const timed = AbortSignal.timeout(body !== undefined || listPage ? GRAPHQL_TIMEOUT_MS : REST_TIMEOUT_MS);
     const signal = this.signal ? AbortSignal.any([timed, this.signal]) : timed;
+    const pool = await this.ownedPool();
     for (let followed = 0; ; ) {
-      try { response = await this.request(url, { headers, ...(body === undefined ? {} : { method: "POST", body }), redirect: "manual", signal }); }
+      const init = { headers, ...(body === undefined ? {} : { method: "POST" as const, body }), redirect: "manual" as const, signal, ...(pool ? { dispatcher: pool } : {}) };
+      try { response = await this.request(url, init); }
       catch (error) {
         if (this.signal?.aborted) throw error instanceof Stopped ? error : new Stopped();
         // The deadline fired before GitHub answered. A wide query is split; anything else is retried.
@@ -317,7 +363,11 @@ export class ForgeClient {
       if (timed.aborted) throw this.gateway(body);
       throw new SourceError("offline", undefined, { retryable: true });
     }
-    finally { reader.releaseLock(); }
+    finally {
+      reader.releaseLock();
+      // A finished body still belongs to the pool until the client is closed. Cancel so the socket can leave.
+      await response.body?.cancel().catch(() => undefined);
+    }
     let value: unknown;
     try { value = JSON.parse(Buffer.concat(chunks).toString("utf8")); } catch { throw new SourceError("unavailable"); }
     const link = response.headers.get("link") ?? "";

@@ -99,6 +99,8 @@ const GAP_GROUPS: readonly { match: RegExp; group: LeftOutGroup; text: string | 
     text: "threads on changes the team later reverted" },
   { match: /^Review history requires an authenticated GitHub source\.$/u, group: "not-read",
     text: "review history without a signed-in GitHub source" },
+  { match: /^GitLab merge requests are not read in this version\.$/u, group: "not-read",
+    text: "GitLab merge requests" },
   { match: /^GitHub search can expose at most 1,000 changes at the same timestamp\.$/u, group: "not-read",
     text: "changes past the 1,000 GitHub can list at one time" },
   { match: /^Some changes were no longer readable at the inventoried time\.$/u, group: "not-read",

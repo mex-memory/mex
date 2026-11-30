@@ -359,6 +359,46 @@ it("goes straight on when the read is done, and hands a long read to the analysi
   expect(await dry).toBe(done);
 }, 20_000);
 
+it("moves the comment count before the pull-request count catches up", async () => {
+  let release!: () => void;
+  const gate = new Promise<void>(resolve => { release = resolve; });
+  const { fetch } = fake({
+    talk: { 1: [said("IC_person")] },
+    rows: () => [pull(1)],
+  });
+  const slow = vi.fn(async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
+    if (String(init?.body ?? "").includes("HarvestCommentText")) await gate;
+    return fetch(input, init);
+  });
+  const progress: ReviewProgress = {};
+  const pending = run(slow, { progress });
+  await vi.waitFor(() => expect(progress.comments?.total).toBeGreaterThan(0));
+  expect(progress.comments?.done).toBe(0);
+  const during = progress.done ?? 0;
+  release();
+  expect(await pending).toMatchObject({ kind: "ready" });
+  expect(progress.comments).toBeUndefined();
+  expect(progress.done).toBeGreaterThan(during);
+});
+
+it("keeps the lock until the read is stopped, so a second reader does not start", async () => {
+  const stop = new AbortController();
+  const { fetch } = fake({ rows: () => [] });
+  const first = await readReviews(writer, project, origin, { since: start, until: end },
+    new ForgeClient(origin, "fixture", fetch), {}, stop, () => Date.parse(end), { keep: true });
+  expect(first).toMatchObject({ kind: "ready", snapshot: { listed: 0 } });
+  const again = vi.fn();
+  const second = await readReviews(writer, project, origin, { since: start, until: end },
+    new ForgeClient(origin, "fixture", again), {}, new AbortController(), () => Date.parse(end));
+  expect(second).toEqual({ kind: "shared" });
+  expect(again).not.toHaveBeenCalled();
+  expect(reviewReadNotice(second)).toBe("Deep analysis: another MEX window is reading this repo's reviews. The next `mex` uses that read.");
+  expect(reviewReadNotice(second)).not.toMatch(/\.lock|process \d/u);
+  stop.abort();
+  const third = fake({ rows: () => [] });
+  expect(await run(third.fetch)).toMatchObject({ kind: "ready" });
+});
+
 it("reads nothing without a GitHub remote", async () => {
   const { execFileSync } = await import("node:child_process");
   const { startReviewRead } = await import("../review-read.js");
@@ -387,4 +427,63 @@ it("tells a failed remote lookup apart from no GitHub remote", async () => {
   expect(reviewReadNotice(absent)).toContain("needs a GitHub remote");
   expect(reviewReadNotice({ kind: "off" })).toContain("mex on");
   expect(reviewReadNotice({ kind: "stopped" })).toContain("stopped before the reviews");
+});
+
+it("returns at once when another MEX holds the read, and does not start one", async () => {
+  const { execFileSync } = await import("node:child_process");
+  const { mkdirSync, realpathSync } = await import("node:fs");
+  const { startReviewRead } = await import("../review-read.js");
+  const { setCheckoutEnabled } = await import("../../controls/index.js");
+  const base = realpathSync(mkdtempSync(join(tmpdir(), "mex-shared-read-")));
+  const root = join(base, "repo");
+  mkdirSync(root);
+  vi.stubEnv("MEX_HOME", base);
+  vi.stubEnv("MEX_OFF", "");
+  execFileSync("git", ["init", "-q"], { cwd: root });
+  execFileSync("git", ["-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "Start"], { cwd: root });
+  const record = openRecord({ isNetwork: () => false, projectPath: root });
+  let holderStop: AbortController | undefined;
+  let run: ReturnType<typeof startReviewRead> | undefined;
+  let releaseGate: () => void = () => {};
+  try {
+    const checkout = setCheckoutEnabled(record, root, true);
+    const remote = { host: "github.com" as const, slug: "example/memory" };
+    const gate = new Promise<void>(resolve => { releaseGate = resolve; });
+    holderStop = new AbortController();
+    const holderFetch = vi.fn(async (input: Parameters<typeof globalThis.fetch>[0]) => {
+      const url = String(input);
+      if (String(url).includes("/repos/")) {
+        await gate;
+        return Response.json({ full_name: "example/memory", private: false });
+      }
+      return Response.json([]);
+    });
+    const holder = readReviews(record, checkout.project_id, remote, { since: start, until: end },
+      new ForgeClient(remote, "fixture", holderFetch), {}, holderStop, () => Date.parse(end));
+    await vi.waitFor(() => expect(holderFetch).toHaveBeenCalled());
+    const seen = vi.fn();
+    vi.stubGlobal("fetch", seen);
+    run = startReviewRead(checkout.path, checkout.project_id, { since: start, until: end }, { GH_TOKEN: "fixture" }, { ok: true, repo: remote });
+    const result = await Promise.race([
+      run.result,
+      new Promise<string>(resolve => setTimeout(() => resolve("waited"), 500)),
+    ]);
+    expect(result).toEqual({ kind: "shared" });
+    expect(seen).not.toHaveBeenCalled();
+    if (typeof result !== "string") {
+      expect(reviewReadNotice(result)).toBe("Deep analysis: another MEX window is reading this repo's reviews. The next `mex` uses that read.");
+      expect(reviewReadNotice(result)).not.toMatch(/\.lock|process \d/u);
+    }
+    holderStop.abort();
+    releaseGate();
+    await holder;
+  } finally {
+    releaseGate();
+    holderStop?.abort();
+    run?.stop();
+    await run?.closed;
+    record.close();
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+  }
 });
