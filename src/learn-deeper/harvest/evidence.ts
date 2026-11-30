@@ -84,7 +84,6 @@ const LEFT_OUT_GROUPS = [
 ] as const;
 type LeftOutGroup = typeof LEFT_OUT_GROUPS[number]["id"];
 
-const REQUEST_STOP = "the learning run reached its limit";
 const FORGE_STOP = "the review read reached its request limit";
 const counted = (n: number) => n.toLocaleString("en-US");
 
@@ -93,7 +92,7 @@ const counted = (n: number) => n.toLocaleString("en-US");
  * A line that matches nothing is shown under Other, so a gap from outside this table
  * still appears and the dry run still finishes.
  */
-const GAP_GROUPS: readonly { match: RegExp; group: LeftOutGroup; text: string | ((count: number) => string); sum?: boolean }[] = [
+const GAP_GROUPS: readonly { match: RegExp; group: LeftOutGroup; text: string | ((count: number) => string); sum?: boolean; detail?: boolean }[] = [
   { match: /^Local history was limited to the newest ([\d,]+) commits\.$/u, group: "not-read",
     text: count => `history before the newest ${counted(count)} commits` },
   { match: /^Review threads on changes the team later reverted were left out\.$/u, group: "not-read",
@@ -144,7 +143,7 @@ const GAP_GROUPS: readonly { match: RegExp; group: LeftOutGroup; text: string | 
     text: "what a re-land changed on a shared path" },
   { match: /^Some closed changes had no verifiable closing actor\.$/u, group: "couldnt-check",
     text: "who closed some changes" },
-  { match: /^Learning reached its request budget\.$/u, group: "stopped-early", text: REQUEST_STOP },
+  { match: /^Learning left out (.+) to stay within its limit\.$/u, group: "stopped-early", text: "", detail: true },
   { match: /^Learning reached its forge request budget\.$/u, group: "stopped-early", text: FORGE_STOP },
   { match: /^Some reviewed files exceeded the forge request budget\.$/u, group: "stopped-early", text: FORGE_STOP },
   { match: /^Local history could not be read within the work limit\.$/u, group: "stopped-early",
@@ -174,7 +173,7 @@ function privacyPhrase(texts: number, regions: number): string {
 export function groupLeftOut(gaps: readonly string[]): LeftOutRow[] {
   if (!gaps.length) return [];
   let texts = 0, regions = 0;
-  const hits = GAP_GROUPS.map(() => ({ seen: false, count: 0 }));
+  const hits = GAP_GROUPS.map(() => ({ seen: false, count: 0, detail: "" }));
   const other: string[] = [];
   for (const gap of gaps) {
     const privacy = privacyCounts(gap);
@@ -185,6 +184,7 @@ export function groupLeftOut(gaps: readonly string[]): LeftOutRow[] {
     if (!rule) { if (!other.includes(gap)) other.push(gap); continue; }
     const hit = hits[index]!;
     hit.seen = true;
+    if (rule.detail) { hit.detail = rule.match.exec(gap)?.[1] ?? hit.detail; continue; }
     if (typeof rule.text !== "function") continue;
     const amount = Number(rule.match.exec(gap)?.[1]?.replaceAll(",", "") ?? 0);
     hit.count = rule.sum ? hit.count + amount : Math.max(hit.count, amount);
@@ -194,8 +194,10 @@ export function groupLeftOut(gaps: readonly string[]): LeftOutRow[] {
     if (group.id === "held-back" && (texts || regions)) phrases.push(privacyPhrase(texts, regions));
     for (const [index, rule] of GAP_GROUPS.entries()) {
       if (rule.group !== group.id || !hits[index]!.seen) continue;
-      const phrase = typeof rule.text === "function" ? rule.text(hits[index]!.count) : rule.text;
-      if (!phrases.includes(phrase)) phrases.push(phrase);
+      const phrase = hits[index]!.detail
+        ? `${hits[index]!.detail}, so this run stays within its limit`
+        : typeof rule.text === "function" ? rule.text(hits[index]!.count) : rule.text;
+      if (phrase && !phrases.includes(phrase)) phrases.push(phrase);
     }
     return phrases.length ? [{ label: group.label, text: phrases.join(" · ") }] : [];
   });

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { SourceError, Stopped } from "../forge.js";
 import { HEAVY_READS, readPace } from "../pace.js";
-import { command, PinnedTree } from "../git.js";
+import { command, GIT_METADATA_MS, PinnedTree } from "../git.js";
 import { quoteCeiling } from "../plan.js";
 import { Reviewers } from "../reviewers.js";
 import { repository, type SourceWindow } from "../source.js";
@@ -79,8 +79,6 @@ const SEARCHES_PER_BATCH = 6;
 // handles ordinary pauses; this ceiling catches a runaway harvest.
 const DEFAULT_REQUEST_BUDGET = 10_000;
 const FORGE_BUDGET_GAP = "Learning reached its forge request budget.";
-/** The read stopped at its own allowance. This is that stop, not a model token bill. */
-const REQUEST_BUDGET_GAP = "Learning reached its request budget.";
 const SECOND = 1000;
 const localSources = ["revert", "cause", "adr", "doc"] as const;
 const forgeSource = (source: HarvestSource): source is ForgeSource => source === "merged" || source === "closed" || source === "issue";
@@ -171,7 +169,7 @@ export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {
   if (!client) gaps.messages.add("Review history requires an authenticated GitHub source.");
   else if (requestBudget === 0) gaps.messages.add(FORGE_BUDGET_GAP);
   const tree = await openTree(options, deps);
-  const remote = !options.defaultHead && (await command(options.checkout, "git", ["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"]))?.trim();
+  const remote = !options.defaultHead && (await command(options.checkout, "git", ["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"], undefined, 64 << 10, GIT_METADATA_MS))?.trim();
   const defaultHead = options.defaultHead ?? (remote && oid.test(remote) ? remote : options.head);
   const sources: ForgeSource[] = [...(deps.reviewItems ? [] : ["merged", "closed"] as const), ...(options.issues ? ["issue"] as const : [])];
   const requests = client && requestBudget > 0 ? sources.flatMap(source => bands(normalized).flatMap(window => {
@@ -417,6 +415,36 @@ const itemKey = (item: HarvestScan["partial"][number]) => item.source + ":" + it
 
 export const REVERTED_GAP = "Review threads on changes the team later reverted were left out.";
 
+function englishList(names: readonly string[]): string {
+  if (names.length <= 1) return names[0] ?? "";
+  if (names.length === 2) return `${names[0]} and ${names[1]}`;
+  return `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+
+/**
+ * `plan.budget` is the projected learning allowance, not the GitHub request cap.
+ * Crossing it leaves sources unread. Name those. A walk that finished every source says nothing:
+ * the allowance check can trip on the next empty step after the last real source.
+ */
+function noteUnreadLimit(gaps: Gaps, scan: HarvestScan, plan: HarvestPlan): void {
+  const pending = new Set<string>();
+  for (const lane of active(scan, plan)) pending.add(lane.source);
+  for (const item of scan.partial) {
+    if (item.source === "issue" && !plan.issues) continue;
+    pending.add(item.source);
+  }
+  const names = [
+    pending.has("merged") || pending.has("closed") ? "later pull requests" : "",
+    pending.has("doc") || pending.has("adr") ? "contributor docs" : "",
+    pending.has("revert") || pending.has("cause") ? "past fixes" : "",
+    pending.has("issue") ? "closed issues" : "",
+  ].filter(name => name.length > 0);
+  if (!names.length) return;
+  // The gap scanner reads this template literally, so the list is built before the call.
+  const leftOut = englishList(names);
+  gaps.messages.add(`Learning left out ${leftOut} to stay within its limit.`);
+}
+
 export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | undefined, deps: HarvestDeps = {}): Promise<HarvestBatch> {
   const next: HarvestCursor = structuredClone(cursor ?? { sources: {} });
   // All search totals come from a single inventory request.
@@ -433,6 +461,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   const candidates: Candidate[] = [];
   let spent = already;
   let budgetStopped = false;
+  let hitLearningLimit = false;
   let reading: "reviews" | "past fixes" | "docs" | undefined;
   // The total counts what will be read: pull requests found, less the ones skipped so far. Search can't
   // count bots or silent changes ahead, so the total shrinks while pages are listed and is exact once they all are.
@@ -450,6 +479,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   };
   const result = (): HarvestBatch => {
     report();
+    if (hitLearningLimit) noteUnreadLimit(gaps, scan, plan);
     const done = budgetStopped || !scanHasWork(scan, plan) && matchesWindow(scan, plan);
     if (done) seenPulls.delete(plan.id);
     return { candidates: candidates.sort(rankCandidates), cursor: next,
@@ -462,7 +492,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     return result();
   }
   if (scanHasWork(scan, plan) && minimumNext > plan.budget) {
-    gaps.messages.add(REQUEST_BUDGET_GAP);
+    hitLearningLimit = true;
     budgetStopped = true;
     return result();
   }
@@ -588,7 +618,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     const evidence = addHarvestEvidence(run.evidence, candidate);
     const estimate = projectHarvestSpend(evidence, plan.agent);
     if (estimate > plan.budget) {
-      gaps.messages.add(REQUEST_BUDGET_GAP);
+      hitLearningLimit = true;
       budgetStopped = true;
       break;
     }

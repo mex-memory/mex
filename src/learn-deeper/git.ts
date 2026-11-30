@@ -10,31 +10,66 @@ import { safePath } from "./harvest/evidence.js";
 import { repositoryFromRemote, type Repository } from "./source.js";
 
 const FILE_READ_MS = 2500;
+/**
+ * Remote URL, HEAD, commit counts and the pinned tree listing are a few small
+ * git reads. Setup indexes the whole tree at the same time. On a busy disk
+ * those reads take longer than a file-content limit: 2.5s turned "no answer"
+ * into "no GitHub remote" on a large repo. 30s still finishes a cold
+ * `rev-list --count` while the indexer is running, and a stuck git (prompts
+ * are already disabled) cannot hold the offer open for a minute.
+ */
+export const GIT_METADATA_MS = 30_000;
 
 function commandEnvironment(): NodeJS.ProcessEnv {
   return { ...backgroundEnvironment(), GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0",
     GCM_INTERACTIVE: "never", GIT_ASKPASS: "", SSH_ASKPASS: "", GIT_TERMINAL_PROMPT: "0" };
 }
 
-export async function command(root: string, executable: string, args: string[], input?: string, limit = 64 << 10,
-  timeout = FILE_READ_MS): Promise<string | undefined> {
+interface GitFailure { killed?: boolean; signal?: NodeJS.Signals | null; code?: string | number | null; message: string }
+interface GitOutput { error?: GitFailure; stdout: string; stderr: string }
+
+function git(root: string, executable: string, args: string[], input: string | undefined, limit: number, timeout: number): Promise<GitOutput> {
   return new Promise(resolve => {
     const child = execFile(executable, args, { cwd: root, encoding: "utf8", timeout, maxBuffer: limit,
       windowsHide: true, env: commandEnvironment(),
-    }, (error, stdout) => resolve(error ? undefined : stdout));
+    }, (error, stdout, stderr) => resolve({
+      error: error ?? undefined, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""),
+    }));
     child.stdin?.on("error", () => { /* process failure is reported by execFile */ });
     child.stdin?.end(input);
   });
 }
 
+export async function command(root: string, executable: string, args: string[], input?: string, limit = 64 << 10,
+  timeout = FILE_READ_MS): Promise<string | undefined> {
+  const result = await git(root, executable, args, input, limit, timeout);
+  return result.error ? undefined : result.stdout;
+}
+
+/** Git answered. `repo` is absent when origin is missing or is not GitHub or GitLab. */
+export type RemoteRead = { ok: true; repo?: Repository } | { ok: false };
+
+/** A timeout or a git failure is not "no remote". Exit 2 is git saying origin is not configured. */
+function remoteIsMissing(error: GitFailure, stderr: string): boolean {
+  if (error.killed || error.signal || error.code === "ETIMEDOUT") return false;
+  return Number(error.code) === 2 || /no such remote/i.test(`${stderr}\n${error.message}`);
+}
+
+export async function readRemote(root: string): Promise<RemoteRead> {
+  const result = await git(root, "git", ["remote", "get-url", "origin"], undefined, 64 << 10, GIT_METADATA_MS);
+  if (result.error) return remoteIsMissing(result.error, result.stderr) ? { ok: true } : { ok: false };
+  const repo = repositoryFromRemote(result.stdout.trim());
+  return repo ? { ok: true, repo } : { ok: true };
+}
+
 export async function origin(root: string): Promise<Repository | undefined> {
-  const remote = await command(root, "git", ["remote", "get-url", "origin"]);
-  return remote && repositoryFromRemote(remote.trim()) || undefined;
+  const read = await readRemote(root);
+  return read.ok ? read.repo : undefined;
 }
 
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 export async function revision(root: string): Promise<string | undefined> {
-  const value = (await command(root, "git", ["rev-parse", "--verify", "HEAD^{commit}"]))?.trim();
+  const value = (await command(root, "git", ["rev-parse", "--verify", "HEAD^{commit}"], undefined, 64 << 10, GIT_METADATA_MS))?.trim();
   return value && SHA.test(value) ? value : undefined;
 }
 
@@ -134,7 +169,7 @@ export class PinnedTree {
 
   static async open(root: string, head: string): Promise<PinnedTree | undefined> {
     if (!SHA.test(head)) return undefined;
-    const listing = await command(root, "git", ["ls-tree", "-rz", "--full-tree", head], undefined, TREE_BYTES);
+    const listing = await command(root, "git", ["ls-tree", "-rz", "--full-tree", head], undefined, TREE_BYTES, GIT_METADATA_MS);
     if (listing === undefined) return undefined;
     const blobs = new Map<string, string>();
     const knowledge = new Map<string, string>();

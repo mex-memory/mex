@@ -205,6 +205,24 @@ describe("a saved deep analysis skip", () => {
   }, 60_000);
 });
 
+describe("a deep analysis offer that throws", () => {
+  it("says what happened and setup continues", async () => {
+    const screen = await import("../src/repo-start/deeper-steps.js");
+    const offer = vi.spyOn(screen, "offerLearnDeeper").mockRejectedValue(new Error("the record was busy."));
+    const stdinTTY = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
+    try {
+      const { text } = await setup(FIXTURES.conflict!(), { wait: false, answer: enter });
+      expect(text).toContain("Deep analysis couldn't start: the record was busy. Run `mex learn` to try again.");
+      expect(text).toMatch(/quick question/iu);
+    } finally {
+      offer.mockRestore();
+      if (stdinTTY) Object.defineProperty(process.stdin, "isTTY", stdinTTY);
+      else Reflect.deleteProperty(process.stdin, "isTTY");
+    }
+  }, 90_000);
+});
+
 describe("the early GitHub review read", () => {
   async function withTerminal(test: () => Promise<void>): Promise<void> {
     const streams = [process.stdin, process.stdout];

@@ -5,7 +5,7 @@ import { openRecord, type RecordWriter } from "../record/index.js";
 import { processAlive } from "../record/jobs.js";
 import { reviewReadPrefix as PREFIX } from "../record/learning-rows.js";
 import { ForgeClient, hostToken, object, SourceError, Stopped, type RepositoryAccess } from "./forge.js";
-import { origin } from "./git.js";
+import { readRemote, type RemoteRead } from "./git.js";
 import { captureChanges, changedComments, peoplePulls, readSpokenText, savedComments, type ForgeItem } from "./harvest/forge.js";
 import { listedPull, listingPage, listingPath, PAGE_CAP, secondBefore, time, type ListedPull } from "./harvest/github-listing.js";
 import type { HarvestDeps } from "./harvest/types.js";
@@ -79,7 +79,7 @@ type ReadClient = NonNullable<HarvestDeps["client"]>;
 
 export type ReviewResult =
   | { kind: "ready"; snapshot: ReviewSnapshot }
-  | { kind: "shared" | "login" | "private" | "offline" | "stopped" | "none" }
+  | { kind: "shared" | "login" | "private" | "offline" | "stopped" | "none" | "unread" | "off" }
   | { kind: "later"; retryAt: number };
 
 export interface ReviewRun {
@@ -531,26 +531,32 @@ function savedAccess(db: DatabaseSync, project: string): RepositoryAccess | unde
 /**
  * Start the read in the background of this process. It never asks anything and never prints. With no GitHub
  * remote, MEX off here, or no sign-in it ends at once. A read another process holds is waited for, then reused.
+ * `remote`, when setup already resolved it, is reused so this does not start another git process under load.
  */
-export function startReviewRead(root: string, project: string, window = reviewWindow(), env = process.env): ReviewRun {
+export function startReviewRead(root: string, project: string, window = reviewWindow(), env = process.env,
+  remote?: RemoteRead | Promise<RemoteRead>): ReviewRun {
   const stop = new AbortController();
   const progress: ReviewProgress = {};
   const run: ReviewRun = { progress, window, signal: stop.signal, stop: () => stop.abort(), result: Promise.resolve({ kind: "none" }) };
   run.result = (async (): Promise<ReviewResult> => {
-    const remote = await origin(root);
-    if (remote?.host !== "github.com" || stop.signal.aborted) return { kind: "none" };
-    const token = await hostToken(root, remote, env);
+    if (stop.signal.aborted) return { kind: "stopped" };
+    const found = await (remote ?? readRemote(root));
+    if (stop.signal.aborted) return { kind: "stopped" };
+    if (!found.ok) return { kind: "unread" };
+    const repo = found.repo;
+    if (!repo || repo.host !== "github.com") return { kind: "none" };
+    const token = await hostToken(root, repo, env);
     if (!token) return { kind: "login" };
     let writer: RecordWriter | undefined;
     try {
       writer = openRecord();
       const { automaticWorkEnabled, checkoutOn } = await import("../controls/index.js");
       const checkout = writer.checkout(root);
-      if (checkout?.project_id !== project || !checkoutOn(checkout) || !automaticWorkEnabled(writer, project)) return { kind: "none" };
-      run.client = new ForgeClient(remote, token);
+      if (checkout?.project_id !== project || !checkoutOn(checkout) || !automaticWorkEnabled(writer, project)) return { kind: "off" };
+      run.client = new ForgeClient(repo, token);
       for (;;) {
         if (stop.signal.aborted) return { kind: "stopped" };
-        const result = await readReviews(writer, project, remote, window, run.client, progress, stop);
+        const result = await readReviews(writer, project, repo, window, run.client, progress, stop);
         if (result.kind !== "shared") return result;
         progress.shared = true;
         progress.access ??= savedAccess(writer.db, project);
@@ -567,12 +573,15 @@ export function reviewReadNotice(result: ReviewResult): string | undefined {
   if (result.kind === "ready") return result.snapshot.listed ? undefined
     : "Deep analysis: no merged or closed pull requests in the last 18 months, so there is no review history yet.";
   if (result.kind === "login") return "Deep analysis needs a GitHub sign-in to read your reviews. Run `gh auth login`, then `mex` again.";
-  if (result.kind === "private") return "Deep analysis: your GitHub sign-in can't read this repository, so its reviews can't be read.";
+  if (result.kind === "private") return "Deep analysis: your GitHub sign-in can't read this repository, so its reviews can't be read. Run `mex learn` once you can open it on GitHub.";
   if (result.kind === "offline") return "Deep analysis: MEX couldn't reach GitHub. The next `mex` tries again.";
   if (result.kind === "later") {
     const at = new Date(result.retryAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     return `Deep analysis: GitHub asked MEX to slow down. The next \`mex\` after ${at} continues the read.`;
   }
-  if (result.kind === "shared") return "Deep analysis: another MEX window is reading this repo's reviews.";
-  return undefined;
+  if (result.kind === "shared") return "Deep analysis: another MEX window is reading this repo's reviews. The next `mex` uses that read.";
+  if (result.kind === "stopped") return "Deep analysis stopped before the reviews were read. Run `mex learn` to try again.";
+  if (result.kind === "unread") return "Deep analysis couldn't read the Git remote. Run `mex learn` to try again.";
+  if (result.kind === "off") return "Deep analysis later: MEX is off here. Run `mex on` to turn it back on.";
+  return "Deep analysis needs a GitHub remote. Run `mex learn` once this repo is on GitHub.";
 }

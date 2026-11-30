@@ -1,5 +1,5 @@
 import { isTestFile } from "../../file-index/classify.js";
-import { command, PinnedTree } from "../git.js";
+import { command, GIT_METADATA_MS, PinnedTree } from "../git.js";
 import { Reviewers } from "../reviewers.js";
 import { sourceDigest, validAt } from "../source.js";
 import { docKind, documentCandidates, documentPathKind } from "./documents.js";
@@ -35,7 +35,7 @@ async function bodyRevertTarget(root: string, record: Commit): Promise<string | 
   if (!target || !record.parent) return undefined;
   // Check the branch as it stood before the revert, even when the object is
   // present on a side branch or the original precedes the inventory window.
-  const ancestor = await command(root, "git", ["merge-base", "--is-ancestor", target, record.parent]);
+  const ancestor = await command(root, "git", ["merge-base", "--is-ancestor", target, record.parent], undefined, 64 << 10, GIT_METADATA_MS);
   return ancestor === undefined ? undefined : target;
 }
 
@@ -156,7 +156,7 @@ function rememberSubject(commit: Commit, subjects: Map<string, string>): void {
 
 async function commitAt(root: string, revision: string): Promise<Commit | undefined> {
   if (!/^[a-f0-9]{7,64}$/u.test(revision)) return undefined;
-  const data = await command(root, "git", ["show", "-s", "--format=%x00%H%x00%ct%x00%P%x00%s%x00%b%x00", revision, "--"], undefined, 256 << 10);
+  const data = await command(root, "git", ["show", "-s", "--format=%x00%H%x00%ct%x00%P%x00%s%x00%b%x00", revision, "--"], undefined, 256 << 10, GIT_METADATA_MS);
   return parseLog(data ?? "")[0];
 }
 

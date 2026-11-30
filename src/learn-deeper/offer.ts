@@ -19,7 +19,7 @@ import { TerminalBlock } from "../repo-start/select.js";
 import { basename } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { ForgeClient, hostToken, SourceError, Stopped } from "./forge.js";
-import { origin, PinnedTree, repoPath, revision } from "./git.js";
+import { PinnedTree, readRemote, repoPath, revision, type RemoteRead } from "./git.js";
 import { hosts } from "./hosts.js";
 import { estimateMinutes, LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
   reviewWindow, type LearningPlan } from "./plan.js";
@@ -58,6 +58,8 @@ interface OfferOptions {
   /** Tests: where the rich key line is drawn, instead of the terminal. */
   block?: TerminalBlock;
   reviewRun?: ReviewRun;
+  /** A remote setup already resolved. Skips another git lookup. */
+  remote?: RemoteRead;
 }
 
 const count = (n: number) => n.toLocaleString("en-US");
@@ -369,11 +371,18 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       write(SKIPPED_LATER);
       return;
     }
-    const repo = await origin(root);
-    if (!repo) {
+    let remote = options.remote ?? await readRemote(root);
+    // The lookup that ran during indexing can time out. One more try after that work.
+    if (!remote.ok && !options.remote) remote = await readRemote(root);
+    if (!remote.ok) {
+      write("Deep analysis couldn't read the Git remote. Run `mex learn` to try again.");
+      return;
+    }
+    if (!remote.repo) {
       if (options.explicit) write("Deep analysis needs a GitHub or GitLab remote.");
       return;
     }
+    const repo = remote.repo;
     if (!options.dryRun && !options.interactive) { write(`To approve learning from reviews and docs, run \`${LEARN_COMMAND}\` in a terminal.`); return; }
     // Test suites can disable the offer without changing what scripts are told.
     // An injected confirm or key reader is the test asking to see the offer.
@@ -405,7 +414,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const tree = head && await PinnedTree.open(root, head);
     if (!head || !tree) { write("Deep analysis later: the current Git revision couldn't be read."); return; }
     const github = repo.host === "github.com";
-    const reviewRun = github ? options.reviewRun ?? (ownReview = startReviewRead(root, projectId, window)) : undefined;
+    let reviewRun = github ? options.reviewRun ?? (ownReview = startReviewRead(root, projectId, window, process.env, remote)) : undefined;
     const forge = github ? undefined : new ForgeClient(repo, await hostToken(root, repo));
     const prep = new AbortController();
     if (forge) forge.signal = prep.signal;
@@ -450,16 +459,24 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     let snapshot: ReviewSnapshot | undefined;
     let deferred = false;
     try {
+      const follow = (run: ReviewRun) => waitForReview(run, progress => {
+        if (live && options.rich) live.draw(renderReviewProgress(progress, { rich: options.rich, host: repo.host }));
+        else if (!shown) {
+          shown = true;
+          screen(renderReviewProgress(progress)[0]!);
+        }
+      }, !options.dryRun, prep.signal);
       if (reviewRun) {
-        const result = await waitForReview(reviewRun, progress => {
-          if (live && options.rich) live.draw(renderReviewProgress(progress, { rich: options.rich, host: repo.host }));
-          else if (!shown) {
-            shown = true;
-            screen(renderReviewProgress(progress)[0]!);
-          }
-        }, !options.dryRun, prep.signal);
+        let result = await follow(reviewRun);
         if (prepChoice) { decline(prepChoice, projectId, write); return; }
-        if (result?.kind === "stopped") return;
+        // The early read can miss a GitHub repo when its own lookup fails under load.
+        // This offer already resolved one, so read again instead of ending with nothing.
+        if (result && (result.kind === "none" || result.kind === "unread")) {
+          reviewRun.stop();
+          reviewRun = ownReview = startReviewRead(root, projectId, window, process.env, remote);
+          result = await follow(reviewRun);
+          if (prepChoice) { decline(prepChoice, projectId, write); return; }
+        }
         live?.clear();
         if (result) {
           const notice = reviewReadNotice(result);
@@ -474,7 +491,10 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       } else if (forge) {
         access = await hosts[repo.host].access(forge);
       }
-      if (!access) return;
+      if (!access) {
+        write("Deep analysis couldn't read this repository. Run `mex learn` to try again.");
+        return;
+      }
       // GitLab review mining comes in 0.9.1; its repos still learn from local history and contributor docs.
       const issues = reader.setting(projectId, "learning.deep.issues") === "true";
       const cursor = savedCursor(reader, projectId);

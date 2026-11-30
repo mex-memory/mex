@@ -1,6 +1,6 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { hasSecret, stripHidden } from "../knowledge/gates.js";
-import { command, repoPath, type PinnedTree } from "./git.js";
+import { command, GIT_METADATA_MS, repoPath, type PinnedTree } from "./git.js";
 import type { Reviewers } from "./reviewers.js";
 import type { Repository, ReviewSource, SourceWindow } from "./source.js";
 
@@ -136,11 +136,11 @@ export async function hostToken(root: string, repo: Repository, env = process.en
   const explicit = github ? validToken(env.GH_TOKEN) ?? validToken(env.GITHUB_TOKEN)
     : validToken(env.GITLAB_TOKEN) ?? validToken(env.GL_TOKEN);
   if (explicit) return explicit;
-  const cli = github ? await command(root, "gh", ["auth", "token", "--hostname", repo.host])
-    : await command(root, "glab", ["config", "get", "token", "--host", repo.host]);
+  const cli = github ? await command(root, "gh", ["auth", "token", "--hostname", repo.host], undefined, 64 << 10, GIT_METADATA_MS)
+    : await command(root, "glab", ["config", "get", "token", "--host", repo.host], undefined, 64 << 10, GIT_METADATA_MS);
   const token = validToken(cli);
   if (token) return token;
-  const credential = await command(root, "git", ["credential", "fill"], `protocol=https\nhost=${repo.host}\npath=${repo.slug}.git\n\n`);
+  const credential = await command(root, "git", ["credential", "fill"], `protocol=https\nhost=${repo.host}\npath=${repo.slug}.git\n\n`, 64 << 10, GIT_METADATA_MS);
   return validToken(/^password=(.+)$/mu.exec(credential ?? "")?.[1]);
 }
 

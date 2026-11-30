@@ -503,7 +503,8 @@ describe("harvest", () => {
     expect(first.candidates.length).toBeGreaterThan(0);
     expect(first.spent).toBeLessThanOrEqual(budget);
     expect(first.spent).toBe(projectHarvestSpend(first.cursor.run!.evidence, "claude"));
-    expect(first.gaps).toContain("Learning reached its request budget.");
+    expect(first.gaps.some(gap => /^Learning left out .+ to stay within its limit\.$/u.test(gap))).toBe(true);
+    expect(first.gaps.join("\n")).not.toContain("reached its limit");
     const second = await drain(options(bounds), deps, first.cursor);
     expect([...first.batches, ...second.batches].reduce((sum, batch) => sum + batch.descriptions.plain, 0)).toBe(2);
     const joined = [...first.candidates, ...second.candidates].map(candidate => candidate.id);

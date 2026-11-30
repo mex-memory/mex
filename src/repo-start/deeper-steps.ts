@@ -39,6 +39,8 @@ export interface DeeperContext {
   /** Tests: one key at a time for the deep analysis offer, instead of the terminal. */
   read?: () => Promise<string>;
   reviewRun?: import("../learn-deeper/review-read.js").ReviewRun;
+  /** The remote lookup started with the early review read, so setup does not start another one. */
+  remote?: Promise<import("../learn-deeper/git.js").RemoteRead>;
 }
 
 interface AnalysisSnap { step?: SetupStep; started: boolean; setupAhead: boolean }
@@ -93,7 +95,7 @@ export const isAnalysisActive = (step: SetupStep): boolean => ACTIVE.has(step.st
  * offered again.
  */
 export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm): Promise<SetupStep | undefined> {
-  const { origin, command, revision, PinnedTree } = await import("../learn-deeper/git.js");
+  const { readRemote, command, revision, PinnedTree, GIT_METADATA_MS } = await import("../learn-deeper/git.js");
   const quiet = context.rich ? (line: string) => {
     // One quiet line: the command name stays highlighted and the rest is dim.
     if (/^Deep analysis (?:not started|skipped(?: for now)?) · /u.test(line) || line.startsWith("Deep analysis: skipped · ")) {
@@ -103,14 +105,20 @@ export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm
     const state = /^Deep analysis:? (?:started|queued|is already)/u.test(line) ? "ok" : /^Deep analysis later/u.test(line) ? "attention" : "background";
     for (const out of context.rich!.rows([{ state, text: line }])) context.write(out);
   } : context.write;
-  if (!await origin(context.root).catch(() => undefined)) {
+  let remote = await (context.remote ?? readRemote(context.root));
+  if (!remote.ok) remote = await readRemote(context.root);
+  if (!remote.ok) {
+    quiet("Deep analysis couldn't read the Git remote. Run `mex learn` to try again.");
+    return undefined;
+  }
+  if (!remote.repo) {
     const { docKind, documentPathKind } = await import("../learn-deeper/harvest/documents.js");
     const head = await revision(context.root);
     const [count, revertCount, tree] = head ? await Promise.all([
-      command(context.root, "git", ["rev-list", "--count", head]),
-      command(context.root, "git", ["rev-list", "--count", "--regexp-ignore-case", "--grep=^Revert \"", "--grep=This reverts commit ", head]),
+      command(context.root, "git", ["rev-list", "--count", head], undefined, 64 << 10, GIT_METADATA_MS),
+      command(context.root, "git", ["rev-list", "--count", "--regexp-ignore-case", "--grep=^Revert \"", "--grep=This reverts commit ", head], undefined, 64 << 10, GIT_METADATA_MS),
       PinnedTree.open(context.root, head),
-    ]) : [await command(context.root, "git", ["rev-list", "--count", "--all"]), undefined, undefined] as const;
+    ]) : [await command(context.root, "git", ["rev-list", "--count", "--all"], undefined, 64 << 10, GIT_METADATA_MS), undefined, undefined] as const;
     const commits = count === undefined ? undefined : Number(count.trim());
     const reverts = revertCount === undefined ? commits === 0 ? 0 : undefined : Number(revertCount.trim());
     let docs: number | undefined = commits === 0 ? 0 : undefined;
@@ -163,7 +171,7 @@ export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm
   await offerLearning({
     root: context.root, projectId: context.projectId, write: quiet, interactive: context.interactive,
     screenWrite: context.write, rich: context.rich, confirm: context.interactive ? confirm : undefined,
-    reviewRun: context.reviewRun,
+    reviewRun: context.reviewRun, remote,
     ...(context.read ? { read: context.read } : {}),
   });
   const after = await learnDeeperStep(context.projectId, context.location);

@@ -14,7 +14,8 @@ import * as forge from "../forge.js";
 import { CEILING_WAIT } from "../../model-runner/consent.js";
 import { enqueueJob } from "../../record/jobs.js";
 import "../job.js"; // Registers the learning job so the ceiling tests can queue one.
-import { LEARN_KIND, Plan } from "../plan.js";
+import { LEARN_KIND, Plan, reviewWindow } from "../plan.js";
+import { type ReviewResult, type ReviewRun } from "../review-read.js";
 import { analysisRows, comingSoonAgent, COMING_SOON, OFFER_NOT_PREPARED, offerIntroduction, offerLearning, partialReadLine, runLearnCommand } from "../offer.js";
 import { Gaps, groupLeftOut, leftOutLines, mergeGapLines } from "../harvest/evidence.js";
 import * as harvest from "../harvest/index.js";
@@ -536,6 +537,63 @@ it("hands a long read to the analysis: the agent list shows at once and the job 
   } finally { reader.close(); }
 }, 30_000);
 
+it("writes one line for every review result, and still offers when the early read missed a GitHub repo", async () => {
+  const run = (result: ReviewResult): ReviewRun => {
+    const stop = new AbortController();
+    return { window: reviewWindow(), signal: stop.signal, stop: () => stop.abort(), progress: {}, result: Promise.resolve(result) };
+  };
+  const noticed: Array<[ReviewResult, string]> = [
+    [{ kind: "login" }, "gh auth login"],
+    [{ kind: "private" }, "can't read this repository"],
+    [{ kind: "offline" }, "next `mex` tries again"],
+    [{ kind: "later", retryAt: Date.now() + 3_600_000 }, "continues the read"],
+    [{ kind: "shared" }, "another MEX window"],
+    [{ kind: "stopped" }, "stopped before the reviews"],
+    [{ kind: "off" }, "mex on"],
+  ];
+  addRemote();
+  for (const [result, needle] of noticed) {
+    const lines: string[] = [];
+    const confirm = vi.fn(async () => false);
+    await offerLearning({
+      root, projectId, write: line => lines.push(line), interactive: true, explicit: true, confirm, reviewRun: run(result),
+    });
+    expect(lines.join("\n"), result.kind).toContain(needle);
+    expect(confirm, result.kind).not.toHaveBeenCalled();
+  }
+  for (const kind of ["none", "unread"] as const) {
+    const lines: string[] = [];
+    const confirm = vi.fn(async () => false);
+    await offerLearning({
+      root, projectId, write: line => lines.push(line), interactive: true, explicit: true, confirm, reviewRun: run({ kind }),
+    });
+    expect(confirm, kind).toHaveBeenCalled();
+    expect(lines.join("\n"), kind).not.toContain("needs a GitHub remote");
+  }
+  const readyLines: string[] = [];
+  const readyConfirm = vi.fn(async () => false);
+  await offerLearning({
+    root, projectId, write: line => readyLines.push(line), interactive: true, explicit: true, confirm: readyConfirm,
+    reviewRun: run({
+      kind: "ready",
+      snapshot: {
+        access: { source: { host: "github.com", slug: "example/memory" }, visibility: "public" },
+        items: [], rows: new Map(), listed: 0, checkedAt: 1,
+      },
+    }),
+  });
+  expect(readyLines.join("\n")).toContain("no review history yet");
+  expect(readyConfirm).toHaveBeenCalled();
+  const missed: string[] = [];
+  const missedConfirm = vi.fn(async () => false);
+  await offerLearning({
+    root, projectId, write: line => missed.push(line), interactive: true, explicit: true, confirm: missedConfirm,
+    remote: { ok: false },
+  });
+  expect(missed.join("\n")).toContain("Deep analysis couldn't read the Git remote. Run `mex learn` to try again.");
+  expect(missedConfirm).not.toHaveBeenCalled();
+}, 60_000);
+
 it("asks for GitHub sign-in without sending an anonymous request", async () => {
   vi.spyOn(forge, "hostToken").mockResolvedValue(undefined);
   git("remote", "add", "origin", "https://github.com/example/memory.git");
@@ -647,8 +705,8 @@ it("says how many pull requests were read, and merges repeated gaps", () => {
   const more = new Gaps();
   more.withheld(false);
   more.withheld(false);
-  expect(mergeGapLines([...one.list(), ...more.list(), "Learning reached its request budget."])).toEqual([
-    "Learning reached its request budget.",
+  expect(mergeGapLines([...one.list(), ...more.list(), "Learning left out later pull requests to stay within its limit."])).toEqual([
+    "Learning left out later pull requests to stay within its limit.",
     "Privacy checks withheld 3 source texts and 1 code region.",
   ]);
   expect(mergeGapLines(["Privacy checks withheld 1 code region or hunk."])).toEqual([
@@ -689,7 +747,7 @@ it("groups dry-run gaps by meaning, sums repeats, and prints nothing when nothin
     "The thread page limit left 7 review threads unread.",
   ])).toEqual([{ label: "Cut short", text: "11 review threads past the page limit" }]);
   expect(leftOutLines([
-    "Learning reached its request budget.",
+    "Learning left out later pull requests to stay within its limit.",
     "Privacy checks withheld 2 source texts.",
     "Privacy checks withheld 1 source text.",
     "Privacy checks withheld 1 code region or hunk.",
@@ -708,7 +766,7 @@ it("groups dry-run gaps by meaning, sums repeats, and prints nothing when nothin
     row("Cut short", "long discussions · long reply chains · pull requests with many changed files"),
     row("Held back", "3 texts and 1 code region, by the privacy check"),
     row("Couldn't check", "write access for some authors · the reason for some reverts"),
-    row("Stopped early", "the learning run reached its limit · the review read reached its request limit"),
+    row("Stopped early", "later pull requests, so this run stays within its limit · the review read reached its request limit"),
   ]);
   const rich = new Rich();
   const gaps = ["Some reverts had no recorded reason."];
@@ -723,11 +781,11 @@ it("keeps an unknown gap line under Other, once", () => {
   const unknown = "A source gap with no group.";
   expect(groupLeftOut([
     unknown,
-    "Learning reached its request budget.",
+    "Learning left out later pull requests and contributor docs to stay within its limit.",
     unknown,
     "Another line nobody grouped.",
   ])).toEqual([
-    { label: "Stopped early", text: "the learning run reached its limit" },
+    { label: "Stopped early", text: "later pull requests and contributor docs, so this run stays within its limit" },
     { label: "Other", text: `${unknown} · Another line nobody grouped.` },
   ]);
   const rich = new Rich();

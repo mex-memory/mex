@@ -371,5 +371,20 @@ it("reads nothing without a GitHub remote", async () => {
     execFileSync("git", ["remote", "add", "origin", "https://gitlab.com/example/repo.git"], { cwd: root });
     expect(await startReviewRead(root, project, { since: start, until: end }, { GH_TOKEN: "fixture" }).result).toEqual({ kind: "none" });
     expect(request).not.toHaveBeenCalled();
+    expect(reviewReadNotice({ kind: "none" })).toContain("needs a GitHub remote");
   } finally { vi.unstubAllGlobals(); }
+});
+
+it("tells a failed remote lookup apart from no GitHub remote", async () => {
+  const { startReviewRead } = await import("../review-read.js");
+  const window = { since: start, until: end };
+  const missed = await startReviewRead(home, project, window, {}, { ok: false }).result;
+  expect(missed).toEqual({ kind: "unread" });
+  expect(reviewReadNotice(missed)).toContain("couldn't read the Git remote");
+  expect(reviewReadNotice(missed)).toContain("mex learn");
+  const absent = await startReviewRead(home, project, window, {}, { ok: true }).result;
+  expect(absent).toEqual({ kind: "none" });
+  expect(reviewReadNotice(absent)).toContain("needs a GitHub remote");
+  expect(reviewReadNotice({ kind: "off" })).toContain("mex on");
+  expect(reviewReadNotice({ kind: "stopped" })).toContain("stopped before the reviews");
 });

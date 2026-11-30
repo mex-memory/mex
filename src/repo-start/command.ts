@@ -321,6 +321,7 @@ async function runSetup(options: RepoStartOptions,
   const git = place.kind === "git";
   const shallow = place.kind === "git" && place.shallow;
   let reviewRun: import("../learn-deeper/review-read.js").ReviewRun | undefined;
+  let remoteRead: Promise<import("../learn-deeper/git.js").RemoteRead> | undefined;
   try {
     if (place.kind === "git") {
       const { turnOnRepository } = await import("./turn-on.js");
@@ -343,8 +344,13 @@ async function runSetup(options: RepoStartOptions,
     // The review read is free, so a person at a terminal gets it from the first second, every run. Agents and
     // scripts are left out for now; this condition is where they would be let in.
     if (git && automatic && caller === "person" && interactive && process.stdin.isTTY && process.stdout.isTTY) {
-      const { startReviewRead } = await import("../learn-deeper/review-read.js");
-      reviewRun = startReviewRead(checkout.path, projectId, undefined, env);
+      const [{ startReviewRead }, { readRemote }] = await Promise.all([
+        import("../learn-deeper/review-read.js"), import("../learn-deeper/git.js"),
+      ]);
+      // Start the lookup before the index, and hand that same promise to the read.
+      // The project id is the root commit, not the remote, so this is the first time setup knows it.
+      remoteRead = readRemote(checkout.path);
+      reviewRun = startReviewRead(checkout.path, projectId, undefined, env, remoteRead);
       keepRead(reviewRun);
     }
 
@@ -559,10 +565,15 @@ async function runSetup(options: RepoStartOptions,
     const [{ offerLearnDeeper, questionsStep }, { recordLocation }, { readFactFile }] = await Promise.all([
       import("./deeper-steps.js"), import("../record/location.js"), import("./facts.js")]);
     const location = recordLocation();
-    const deeper = { root: checkout.path, projectId, location, write, rich, mode, interactive, env, read: options.read, reviewRun };
+    const deeper = { root: checkout.path, projectId, location, write, rich, mode, interactive, env, read: options.read, reviewRun, remote: remoteRead };
     if (!offer) {
       try { learnJob = await offerLearnDeeper(deeper, options.ask); }
-      catch { /* learn deeper stays available through `mex learn` */ }
+      catch (error) {
+        const reason = message(error).replace(/[. ]+$/u, "") || "something went wrong";
+        const line = `Deep analysis couldn't start: ${reason}. Run \`mex learn\` to try again.`;
+        if (rich) for (const out of rich.rows([{ state: "attention", text: line }])) write(out);
+        else write(line);
+      }
     }
     try {
       const facts = readFactFile<CodeFactsFile>(location, projectId, "code-facts.json");
