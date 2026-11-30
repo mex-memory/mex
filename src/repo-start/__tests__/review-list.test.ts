@@ -177,7 +177,8 @@ it("checks a waiting rule from pinned evidence only after consent and stages the
       return keys.shift()!;
     }, model: model as never });
   const screen = lines.join(" ").replace(/ +/gu, " ");
-  expect(screen).toMatch(/About 32,000 tokens, estimated\. The ceiling is 48,000 tokens/u);
+  expect(screen).toContain("It uses your plan.");
+  expect(screen).not.toMatch(/tokens/u);
   expect(model).toHaveBeenCalledTimes(1);
   expect(result).toEqual({ kept: 1, trials: 0, waiting: 0, dropped: 0 });
   expect(parseEntry(readFileSync(notePath(a.entryId), "utf8")).mex.status).toBe("active");

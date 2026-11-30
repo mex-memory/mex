@@ -218,9 +218,9 @@ export function renderAnalysisActivity(root: string, activity: DeepActivity, opt
   const agent = clean(activity.agent);
   const seconds = elapsed(activity.startedAt, now);
   const time = `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
-  const tokens = activity.tokens >= 1000 ? `${Math.round(activity.tokens / 1000)}k` : count(activity.tokens);
   const progress = activityCount(activity);
-  const summary = `${time} · ${tokens} tokens${activity.tokensEstimated ? " (estimated)" : ""}`;
+  // Time only: the live view shows no token counts (the job still records them).
+  const summary = time;
   const current = activity.current;
   const recent = activity.recent.slice(0, 3).map(item =>
     `${clean(item.subject)}${item.title ? ` ${clean(item.title)}` : ""} → ${clean(item.result)}`);

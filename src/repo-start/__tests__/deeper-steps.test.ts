@@ -110,14 +110,15 @@ describe("deep analysis screens", () => {
     };
     const now = Date.parse("2026-01-01T00:06:00Z");
     const text = renderAnalysisActivity("repo", activity, { rich: new Rich(), now }).map(stripVTControlCharacters).join("\n");
-    expect(text).toMatch(/DEEP ANALYSIS.*repo.*Claude Code.*6m 00s · 212k tokens/u);
+    expect(text).toMatch(/DEEP ANALYSIS.*repo.*Claude Code.*6m 00s$/mu);
+    expect(text).not.toMatch(/tokens/u);
     expect(text).toMatch(/Sort sources\s+▰+▱+\s+412 of 880$/mu);
     expect(text).toContain("Claude Code is working on PR #4951 compress  23s");
     expect(text).toContain("PR #2 → 2 lessons");
     expect(text).not.toContain("PR #3 →");
     expect(text).toContain("mex cancel: stop it");
     expect(renderAnalysisActivity("repo", activity, { now })).toEqual([
-      "Deep analysis · repo · Claude Code · 6m 00s · 212k tokens",
+      "Deep analysis · repo · Claude Code · 6m 00s",
       "  Read sources · 863 PRs · 2 reverts · 15 docs",
       "Sort sources 412 of 880",
       "Claude Code is working on PR #4951 compress (23s)",

@@ -14,7 +14,6 @@ import type { Rich } from "./rich.js";
 import { multiSelect } from "./select.js";
 import type { ReviewRow } from "../learn-deeper/pipeline.js";
 import { LEARNED_TRIAL_LABEL } from "../learn-deeper/trial-outcomes.js";
-import { VERIFY_ESTIMATE } from "../learn-deeper/verify.js";
 import { agentName } from "../model-runner/agents.js";
 import type { ScreenMode } from "./screen.js";
 import { renderNotes } from "./screen.js";
@@ -167,7 +166,7 @@ export async function reviewLearned(context: ReviewListContext): Promise<{ kept:
   const next = context.keys ?? (() => readKey());
   const rewrites = new Map<string, string>(), drops = new Set<string>();
   const canCheck = items.some(item => item.entry.mex.status === "proposed");
-  const checkHint = `v check this rule against the code (${VERIFY_ESTIMATE / 1000}k tokens estimated)`;
+  const checkHint = "v check this rule against the code (uses your plan)";
   const summary = trials.size ? "Tick to keep a rule permanently. Unticked trials stay live on Enter."
     : "Tick the rules your agents should get.";
   const guidance = trialItems.some(item => broad.has(item))
@@ -251,13 +250,13 @@ export async function reviewLearned(context: ReviewListContext): Promise<{ kept:
 /** Queue the check's recommendation alongside the person's other decisions. */
 async function verifyOne(context: ReviewListContext, entry: KnowledgeEntry, next: () => Promise<string>,
   out: (lines: string[]) => void, rewrites: Map<string, string>): Promise<Decision | "quit" | undefined> {
-  const [{ chooseAgent }, { verifyRule, VERIFY_ESTIMATE, VERIFY_CEILING, VERIFY_TIMEOUT_MS }, { runModel, ModelRunError, ModelToolLimitError }, { gateEntry }, { references }] = await Promise.all([
+  const [{ chooseAgent }, { verifyRule, VERIFY_TIMEOUT_MS }, { runModel, ModelRunError, ModelToolLimitError }, { gateEntry }, { references }] = await Promise.all([
     import("../learn-deeper/offer.js"), import("../learn-deeper/verify.js"), import("../model-runner/index.js"), import("../knowledge/gates.js"), import("../knowledge/references.js")]);
   const agent = chooseAgent(context.projectId);
   if (!agent) { out(["Checking a rule needs an agent's command-line tool, such as Claude Code or Codex."]); return undefined; }
   const claim = clean(entry.mex.one_line, context.mode.ascii);
   out([`Ask ${agentName(agent)} to check "${claim}"?`,
-    `One read-only call with evidence from the checkout, up to ${VERIFY_TIMEOUT_MS / 60_000} minutes. About ${VERIFY_ESTIMATE.toLocaleString("en-US")} tokens, estimated. The ceiling is ${VERIFY_CEILING.toLocaleString("en-US")} tokens; an answer over it is discarded.`,
+    `One read-only call with evidence from the checkout, up to ${VERIFY_TIMEOUT_MS / 60_000} minutes. It uses your plan.`,
     "Enter checks it. q leaves the review. Any other key cancels the check."]);
   const consent = await next();
   if (consent === "q" || consent === "quit") return "quit";
