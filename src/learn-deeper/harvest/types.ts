@@ -133,6 +133,12 @@ export interface HarvestDeps {
   censusOnly?: boolean;
   /** The offer already finished this walk. Keep the cursor, and do not fetch another group. */
   quoteDone?: boolean;
+  /**
+   * Candidates already accepted in this walk. The stop prices {@link estimateCensus} of these
+   * plus the next ones, which is the quote the offer shows. The pipeline passes the saved set
+   * so a resumed batch still prices the whole run.
+   */
+  included?: readonly Candidate[];
   /** Authenticated preview: independent pages share a pace and a cache. The job's own batches do not. */
   pace?: { run<T>(task: () => Promise<T>, signal?: AbortSignal, heavy?: boolean): Promise<T> };
   requestCache?: Map<string, Promise<Record<string, unknown>>>;

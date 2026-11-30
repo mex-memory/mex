@@ -346,7 +346,7 @@ async function serialCensus(plan: HarvestPlan, deps: ReturnType<typeof forge>) {
   const candidates: Candidate[] = [];
   const gaps = new Set(plan.gaps);
   for (let i = 0; i < 40; i++) {
-    const batch = await harvestBatch(plan, cursor, { ...deps, tree: pinned, censusOnly: true });
+    const batch = await harvestBatch(plan, cursor, { ...deps, tree: pinned, censusOnly: true, included: candidates });
     candidates.push(...batch.candidates);
     for (const gap of batch.gaps) gaps.add(gap);
     if (batch.done) {
@@ -364,8 +364,10 @@ async function drain(opts: HarvestOptions, deps: ReturnType<typeof forge>, curso
   const reads = { ...deps, tree };
   const plan = await planHarvest(opts, reads, cursor);
   const batches: HarvestBatch[] = [];
+  const included: Candidate[] = [];
   for (let i = 0; i < 30; i++) {
-    const batch = await harvestBatch(plan, cursor, reads);
+    const batch = await harvestBatch(plan, cursor, { ...reads, included });
+    included.push(...batch.candidates);
     batches.push(batch);
     // This exercises the serialized checkpoint used by the next worker.
     cursor = JSON.parse(JSON.stringify(batch.cursor));
@@ -497,13 +499,15 @@ describe("harvest", () => {
 
   it("stops at the run allowance, resumes without duplicate IDs, and reads weekly points strictly newer", async () => {
     const deps = forge({ textOnly: true });
-    const budget = 37_500;
+    // The quote of the first evidence is about 56k and the whole fixture about 74k.
+    // 37.5k sat under the old raw bound and now buys nothing: that quote counts stage overhead once.
+    const budget = 60_000;
     const bounds = { since: "2026-11-12T00:00:00Z" };
     const first = await drain(options({ ...bounds, budget }), deps);
     expect(first.candidates.length).toBeGreaterThan(0);
     expect(first.spent).toBeLessThanOrEqual(budget);
-    expect(first.spent).toBe(projectHarvestSpend(first.cursor.run!.evidence, "claude"));
-    expect(first.gaps.some(gap => /^Learning left out .+ to stay within its limit\.$/u.test(gap))).toBe(true);
+    expect(projectHarvestSpend(first.cursor.run!.evidence, "claude")).toBeLessThanOrEqual(budget * 3);
+    expect(first.gaps.some(gap => /to stay within its limit|would pass the run's limit/u.test(gap))).toBe(true);
     expect(first.gaps.join("\n")).not.toContain("reached its limit");
     const second = await drain(options(bounds), deps, first.cursor);
     expect([...first.batches, ...second.batches].reduce((sum, batch) => sum + batch.descriptions.plain, 0)).toBe(2);
@@ -1075,7 +1079,7 @@ async function freshRead(plan: HarvestPlan): Promise<Candidate[]> {
   let cursor: HarvestCursor | undefined;
   const candidates: Candidate[] = [];
   for (let i = 0; i < 40; i++) {
-    const batch = await harvestBatch(plan, cursor, { client: deps.client, tree });
+    const batch = await harvestBatch(plan, cursor, { client: deps.client, tree, included: candidates });
     candidates.push(...batch.candidates);
     if (batch.done) return candidates;
     cursor = JSON.parse(JSON.stringify(batch.cursor)) as HarvestCursor;

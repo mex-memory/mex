@@ -692,6 +692,11 @@ it("says how many pull requests were read, and merges repeated gaps", () => {
     "MEX read repos' 4 pull requests, with their reviews and discussions. Deep analysis turns them into the rules your team keeps repeating. It runs in the background with your agent, so you can keep working.",
   );
   expect(offerIntroduction("repo", 5, 0, ["1 contributor doc"])).not.toContain("newest");
+  const coverage = "Analyses 1,060 of the 1,189 pull requests with comments from people (the newest); the rest would pass the run's limit.";
+  const covered = offerIntroduction("novu", 1189, 1189, ["84 contributor docs"], { omitted: 3673, coverage });
+  expect(covered).toContain(coverage);
+  expect(covered).not.toContain("later pull requests");
+  expect(covered).toContain("MEX read 1,189 pull requests with comments or descriptions from people");
   expect(partialReadLine(1200, 4790)).toBe("Read 1,200 pull requests. The next `mex` continues the read.");
   expect(partialReadLine(1200, 4790, false)).toBe("Read 1,200 pull requests. The next `mex` continues the read.");
   expect(partialReadLine(5, 5)).toBeUndefined();
@@ -797,6 +802,53 @@ it("keeps an unknown gap line under Other, once", () => {
   expect(coloured[1]).toContain(rich.dim("Other".padEnd(16)));
 });
 
+/** Arguments of `.messages.add(…)`, including a sentence that has parentheses. */
+function addedArguments(source: string): string[] {
+  const args: string[] = [];
+  const needle = ".messages.add(";
+  let from = 0;
+  while (from < source.length) {
+    const start = source.indexOf(needle, from);
+    if (start < 0) break;
+    let i = start + needle.length;
+    let depth = 1;
+    while (i < source.length && depth > 0) {
+      const ch = source[i]!;
+      if (ch === "'" || ch === '"') {
+        i++;
+        while (i < source.length && source[i] !== ch) i += source[i] === "\\" ? 2 : 1;
+        i++;
+        continue;
+      }
+      if (ch === "`") {
+        i++;
+        while (i < source.length && source[i] !== "`") {
+          if (source[i] === "\\") { i += 2; continue; }
+          if (source[i] === "$" && source[i + 1] === "{") {
+            i += 2;
+            let inner = 1;
+            while (i < source.length && inner > 0) {
+              if (source[i] === "{") inner++;
+              else if (source[i] === "}") inner--;
+              i++;
+            }
+            continue;
+          }
+          i++;
+        }
+        i++;
+        continue;
+      }
+      if (ch === "(") depth++;
+      else if (ch === ")") depth--;
+      i++;
+    }
+    args.push(source.slice(start + needle.length, i - 1));
+    from = i;
+  }
+  return args;
+}
+
 function harvestGapMessages(): string[] {
   const root = fileURLToPath(new URL("../harvest/", import.meta.url));
   const files = readdirSync(root).filter(name => name.endsWith(".ts")).map(name => join(root, name));
@@ -805,8 +857,7 @@ function harvestGapMessages(): string[] {
     const source = readFileSync(file, "utf8");
     const constants = new Map<string, string>();
     for (const match of source.matchAll(/^(?:export )?const ([A-Z][A-Z0-9_]*) = "([^"\\]*)";/gm)) constants.set(match[1]!, match[2]!);
-    for (const match of source.matchAll(/\.messages\.add\(([\s\S]*?)\)/g)) {
-      const arg = match[1]!;
+    for (const arg of addedArguments(source)) {
       const quoted = [...arg.matchAll(/"([^"\\]*)"/g)].map(item => item[1]!);
       const templates = [...arg.matchAll(/`([^`]*)`/g)].map(item => item[1]!.replace(/\$\{[^}]+\}/g, "2000"));
       messages.push(...quoted, ...templates);

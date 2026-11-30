@@ -187,6 +187,18 @@ export function addHarvestEvidence(size: HarvestEvidenceSize,
     largestWriterTokens: size.largestWriterTokens + Number(!!candidate.code?.before && !!candidate.code.after || !!candidate.related?.reland) };
 }
 
+/**
+ * Raw evidence the walk may still hold while the calibrated quote is inside the budget.
+ * `projectHarvestSpend` charges every evidence token and a writer charge per candidate.
+ * The quote does not. A stopped novu walk was about 1.2× the quote; short review
+ * threads about 2.4×. Three times the budget stays above both, so a normal repository
+ * fills the quote first. Tiny contributor sections were about 28× the quote, because
+ * this bound charges each one and the document stage does not. Past this line that stops.
+ */
+export function harvestRawCeiling(budget: number): number {
+  return budget * 3;
+}
+
 export function projectHarvestSpend(size: HarvestEvidenceSize, agent: HarvestOptions["agent"]): number {
   const overhead = tokenCount(promptEstimate("", agent, 0));
   const triage = Math.ceil(size.triageTokens * BYTES_PER_TOKEN / 55_000);
