@@ -180,21 +180,39 @@ export function analysisRows(statuses: readonly AgentStatus[]): AnalysisAgentRow
   });
 }
 
-/** Two or three short sentences. "newest N of M" only when the read stopped short of the pull requests it found. */
-export function offerIntroduction(name: string, pulls: number, read: number, other: readonly string[]): string {
+/**
+ * Two or three short sentences. `pulls` leaves out the pull requests skipped before the read; `bots` is how many of
+ * those a bot opened. "newest N of M" only when the read stopped short, and then where the rest goes: the weekly
+ * runs, or another `mex learn` when the run won't enroll in them.
+ */
+export function offerIntroduction(name: string, pulls: number, read: number, other: readonly string[],
+  options: { bots?: number; weekly?: boolean } = {}): string {
   const whose = `${name}'${name.endsWith("s") ? "" : "s"}`;
   const extra = other.length ? `, plus ${new Intl.ListFormat("en").format(other)}` : "";
+  const bots = options.bots ?? 0;
+  const people = bots > 0 ? ` from people (${counted(bots, "opened by a bot was", "opened by bots were")} skipped)` : "";
   const partial = pulls > 0 && read > 0 && read < pulls;
+  // A read that stopped short never listed the rest, so their total (and how many of them bots opened) is unknown:
+  // name only what was read and skipped.
   const lead = partial
-    ? `MEX read the newest ${count(read)} of ${whose} ${count(pulls)} pull requests, with their reviews and discussions${extra}.`
+    ? `MEX read the newest ${count(read)} of ${whose} pull requests${bots > 0 ? " from people" : ""}, with their reviews and discussions${extra}${bots > 0 ? `, and skipped ${counted(bots, "opened by a bot", "opened by bots")}` : ""}.`
     : pulls > 0
-      ? `MEX read ${whose} ${counted(read > 0 ? read : pulls, "pull request", "pull requests")}, with ${(read > 0 ? read : pulls) === 1 ? "its" : "their"} reviews and discussions${extra}.`
-      : `MEX read ${whose} history${extra}.`;
+      ? `MEX read ${whose} ${counted(read > 0 ? read : pulls, "pull request", "pull requests")}${people}, with ${(read > 0 ? read : pulls) === 1 ? "its" : "their"} reviews and discussions${extra}.`
+      : bots > 0
+        ? `MEX read ${whose} history${extra}, and skipped ${counted(bots, "pull request", "pull requests")} opened by bots.`
+        : `MEX read ${whose} history${extra}.`;
+  if (partial) return `${lead} ${restLine(options.weekly !== false)} Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.`;
   return `${lead} Deep analysis turns them into the rules your team keeps repeating. It runs in the background with your agent, so you can keep working.`;
 }
 
-export function partialReadLine(read: number, found: number): string | undefined {
-  if (read > 0 && read < found) return `Read the newest ${count(read)} of ${count(found)} pull requests; the rest is read in later weekly runs.`;
+function restLine(weekly: boolean): string {
+  return weekly ? "The rest are read in weekly runs." : "Run mex learn again later to read the rest.";
+}
+
+export function partialReadLine(read: number, found: number, weekly = true): string | undefined {
+  if (read > 0 && read < found) {
+    return `Read the newest ${counted(read, "pull request", "pull requests")}; ${weekly ? "the rest is read in later weekly runs" : "run mex learn again later to read the rest"}.`;
+  }
   return undefined;
 }
 
@@ -347,11 +365,13 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const live = options.rich && !options.dryRun ? options.block ?? (process.stdout.isTTY ? new TerminalBlock() : undefined) : undefined;
     let shown = false;
     let seenPulls = 0;
-    let foundPulls = 0;
+    // What the read will cover: pull requests found, less the ones skipped before reading them. Unknown until a count arrives.
+    let foundPulls: number | undefined;
+    let botPulls = 0;
     let readingNow: "reviews" | "past fixes" | "docs" | undefined;
-    const showProgress = (progress?: { done: number; total: number; reading?: "reviews" | "past fixes" | "docs" }) => {
+    const showProgress = (progress?: { done: number; total: number; bots?: number; reading?: "reviews" | "past fixes" | "docs" }) => {
       if (progress?.reading) readingNow = progress.reading;
-      if (progress && progress.total > 0) { foundPulls = progress.total; seenPulls = progress.done; }
+      if (progress) { foundPulls = progress.total; seenPulls = progress.done; botPulls = progress.bots ?? botPulls; }
       const view = progress ? { ...progress, reading: readingNow } : readingNow ? { reading: readingNow } : undefined;
       if (live && options.rich) { live.draw(renderReviewProgress(view, { rich: options.rich, host: repo.host })); return; }
       if (shown) return;
@@ -440,7 +460,11 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
         ? "Deep analysis dry run. Read review history and local Git history. Spent no tokens."
         : "Deep analysis dry run. Read local Git history. Spent no tokens.");
       if (!selected && hasSources) write("The estimate assumes Codex because no supported model runner is installed.");
-      for (const line of [quote[0]!, estimateLine, ...quote.slice(1), ...sources, ...leftOutLines(current.gaps, dimLabel)]) write(line);
+      // The same count the offer screen shows, so a dry run says how far the read got and what it skipped.
+      const reached = seenPulls > 0 || botPulls > 0
+        ? [`Read ${seenPulls < pulls ? "the newest " : ""}${counted(seenPulls, "pull request", "pull requests")}${botPulls ? ` and skipped ${counted(botPulls, "pull request", "pull requests")} opened by bots` : ""}.`]
+        : [];
+      for (const line of [quote[0]!, estimateLine, ...quote.slice(1), ...sources, ...reached, ...leftOutLines(current.gaps, dimLabel)]) write(line);
       return;
     }
     if (!hasSources) {
@@ -455,8 +479,9 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       ...(docs ? [counted(docs, "contributor doc", "contributor docs")] : []),
       ...(closedIssues ? [counted(closedIssues, "closed issue", "closed issues")] : []),
     ];
-    const found = foundPulls || pulls;
-    const introduction = offerIntroduction(name, found, seenPulls, otherSources);
+    const found = foundPulls ?? pulls;
+    const weekly = options.weekly !== false;
+    const introduction = offerIntroduction(name, found, seenPulls, otherSources, { bots: botPulls, weekly });
     const screenWrite = options.screenWrite ?? write;
     const rows = analysisRows(agents);
     const reprice = (id: LearningPlan["agent"]) => {
@@ -466,9 +491,8 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       ({ estimate, ceiling, gaps } = forecast());
     };
     const detailRows = (): ReadonlyArray<readonly [string, string]> => {
-      const foundCount = foundPulls || pulls;
-      const caveat = partialReadLine(seenPulls, foundCount);
-      const reads = caveat ?? `${(pulls ? [`${counted(pulls, "pull request", "pull requests")} (reviews, discussions, descriptions)`, ...otherSources] : otherSources).join(", ")} · last 18 months`;
+      const caveat = partialReadLine(seenPulls, found, weekly);
+      const reads = caveat ?? `${(found ? [`${counted(found, "pull request", "pull requests")} (reviews, discussions, descriptions)`, ...otherSources] : otherSources).join(", ")} · last 18 months`;
       const minutes = estimateMinutes(estimate);
       const duration = minutes < 60 ? `${minutes} min` : `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
       return [

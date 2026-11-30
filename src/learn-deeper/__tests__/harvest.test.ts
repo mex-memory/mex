@@ -158,8 +158,10 @@ afterAll(() => {
 const CHOSEN = "We chose one adapter name rather than two.";
 
 function forge({ paging = false, weekly = false, issue = false, reverts = false, textOnly = false, fork = false, mergedCount = 1, deep = false,
-  merged: mergedRow = {}, closed: closedRow = {}, permissions = {}, hold, onQuery, refuseOver, gatewayOver, dropOnce }: {
+  bots = 0, merged: mergedRow = {}, closed: closedRow = {}, permissions = {}, hold, onQuery, refuseOver, gatewayOver, dropOnce }: {
     paging?: boolean; deep?: boolean; weekly?: boolean; issue?: boolean; reverts?: boolean; textOnly?: boolean; fork?: boolean; mergedCount?: number;
+    /** Merged pull requests a bot opened, numbered from 71. People commented on them; nobody reviewed their lines. */
+    bots?: number;
     merged?: object; closed?: object; permissions?: Record<string, string | null>; hold?: () => Promise<void>;
     onQuery?: (query: string, variables: Record<string, string>) => void;
     /** A HarvestChanges query with more pull requests than this answers with a timeout or a resource limit. */
@@ -201,6 +203,8 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     }
     return row;
   });
+  for (let i = 0; i < bots; i++) merged.push({ ...data.merged, number: 71 + i, mergedAt: `2026-11-14T1${i}:00:00Z`,
+    author: { __typename: "Bot", login: "fern-deps" }, reviewThreads: { nodes: [], totalCount: 0 }, comments: { nodes: [], totalCount: 2 } });
   if (weekly) for (const [number, day] of [[51, 21], [52, 27]]) merged.push({ ...data.merged, number,
     mergedAt: `2026-11-${day}T10:00:00Z`, reviewThreads: { nodes: [] }, body: CHOSEN, author: data.closed[0].timelineItems.nodes[0].actor });
   const issues = issue ? [{ id: "I_fixture61", number: 61, title: "Do not support the older protocol",
@@ -684,6 +688,44 @@ describe("PR descriptions", () => {
     expect((await read("closed", { comments: nothing, reviews: nothing })).found).toBe(0);
   }, GIT_FIXTURE_TIMEOUT);
 
+  it("skips a pull request a bot opened before the full read, unless someone reviewed its lines", async () => {
+    const zero = { nodes: [], totalCount: 0 };
+    const talked = { nodes: [], totalCount: 3 };
+    const app = { __typename: "Bot", login: "fern-deps" };
+    const appLogin = { __typename: "User", login: "fern-deps[bot]" };
+    const person = { __typename: "User", login: "iris-dev" };
+    const closedWindow = { since: "2026-11-15T00:00:00Z", until: "2026-11-17T00:00:00Z" };
+    type Progress = { done: number; total: number; bots?: number };
+    const read = async (kind: "merged" | "closed", change: object) => {
+      const progress: Progress[] = [];
+      const deps = { ...forge({ textOnly: true, [kind]: change }), onProgress: (item: Progress) => progress.push(item) };
+      const { cursor } = await drain(options(kind === "merged" ? reviewWindow : closedWindow), deps);
+      // A skipped change counts as done, so the job and the next run start after it.
+      expect(cursor.sources[kind]?.newest.at).toBeDefined();
+      const last = progress.at(-1)!;
+      return { detail: deps.captures.filter(query => query === "query HarvestChanges").length, total: last.total, bots: last.bots };
+    };
+    // People talked on it, but nobody reviewed its lines: a dependency update, say.
+    expect(await read("merged", { author: app, reviewThreads: zero, comments: talked, reviews: talked })).toEqual({ detail: 0, total: 0, bots: 1 });
+    expect(await read("merged", { author: appLogin, reviewThreads: zero, comments: talked, reviews: talked })).toEqual({ detail: 0, total: 0, bots: 1 });
+    // An agent's change that people reviewed line by line is read.
+    expect(await read("merged", { author: app })).toEqual({ detail: 1, total: 1, bots: 0 });
+    expect(await read("merged", { author: person, authorAssociation: "MEMBER", reviewThreads: zero, comments: talked, reviews: talked }))
+      .toEqual({ detail: 1, total: 1, bots: 0 });
+    expect(await read("closed", { author: app, reviewThreads: zero })).toEqual({ detail: 0, total: 0, bots: 1 });
+    expect(await read("closed", { author: appLogin, reviewThreads: zero })).toEqual({ detail: 0, total: 0, bots: 1 });
+    expect(await read("closed", { author: app, reviewThreads: { totalCount: 2 } })).toEqual({ detail: 1, total: 1, bots: 0 });
+    expect(await read("closed", { author: person, reviewThreads: zero })).toEqual({ detail: 1, total: 1, bots: 0 });
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("asks the search who opened each pull request and whether its lines were reviewed", async () => {
+    const queries: string[] = [];
+    await drain(options(), forge({ onQuery: query => { if (query.includes("HarvestSearch(") && !query.includes("first:1,")) queries.push(query); } }));
+    const text = queries.join("\n");
+    expect(text).toMatch(/mergedAt authorAssociation\s+author\{__typename login\} reviewThreads\{totalCount\}/u);
+    expect(text).toMatch(/closedAt\s+author\{__typename login\} reviewThreads\{totalCount\}/u);
+  }, GIT_FIXTURE_TIMEOUT);
+
   it("remembers who may push for the whole run, and a review outranks an earlier refusal", async () => {
     const lookups: string[] = [];
     const client = { repo: source, anonymous: false, graphql: async () => ({}),
@@ -1006,8 +1048,8 @@ describe("screen read reused by the job", () => {
   let home = "";
   const gate = { record: false, arm: false, count: false, seen: new Set<string>(), jobPages: 0 };
 
-  function installFetch(): void {
-    const inner = forge().request;
+  function installFetch(bots = 0): void {
+    const inner = forge({ bots }).request;
     vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
       const href = String(url);
       const path = new URL(href).pathname;
@@ -1021,7 +1063,7 @@ describe("screen read reused by the job", () => {
     }));
   }
 
-  function prepare(): { projectId: string; root: string } {
+  function prepare(bots = 0): { projectId: string; root: string } {
     home = mkdtempSync(join(tmpdir(), "mex-screen-read-"));
     mkdirSync(join(home, "bin"));
     mkdirSync(join(home, "tmp"), { recursive: true });
@@ -1051,7 +1093,7 @@ describe("screen read reused by the job", () => {
     gate.count = false;
     gate.seen = new Set();
     gate.jobPages = 0;
-    installFetch();
+    installFetch(bots);
     const writer = openRecord({ projectPath: checkout, isNetwork: () => false });
     try {
       const registered = setCheckoutEnabled(writer, checkout, true);
@@ -1087,7 +1129,7 @@ describe("screen read reused by the job", () => {
     return rows.flatMap(row => JSON.parse(row.value) as Candidate[]);
   }
 
-  async function offer(projectId: string, root: string, confirm: () => Promise<boolean | "skip" | "start" | "closed">, record = false): Promise<string[]> {
+  async function offer(projectId: string, root: string, confirm: (lines: readonly string[]) => Promise<boolean | "skip" | "start" | "closed">, record = false): Promise<string[]> {
     gate.record = record;
     const lines: string[] = [];
     await offerLearning({
@@ -1132,6 +1174,38 @@ describe("screen read reused by the job", () => {
         const fresh = await freshRead(harvest);
         expect(stableCandidates(kept)).toEqual(stableCandidates(fresh));
         expect(stableUnits(kept)).toEqual(stableUnits(fresh));
+      } finally { open.close(); }
+    } finally { finish(); }
+  }, OFFER_TIMEOUT);
+
+  it("never reads the pull requests bots opened, on screen or in the job", async () => {
+    const { projectId, root } = prepare(2);
+    const asked = new Set<number>();
+    const inner = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const query = typeof init?.body === "string" ? (JSON.parse(init.body) as { query?: string }).query ?? "" : "";
+      for (const [, number] of query.matchAll(/pullRequest\(number:(\d+)\)/gu)) asked.add(Number(number));
+      return inner(url, init);
+    });
+    try {
+      let intro = "";
+      const lines = await offer(projectId, root, async quote => { intro = quote[0] ?? ""; return true; }, true);
+      expect(lines.join("\n"), lines.join("\n")).toContain("Deep analysis: queued");
+      expect(intro).toContain(" from people (2 opened by bots were skipped)");
+      expect(asked.has(31)).toBe(true);
+      expect(asked.has(71) || asked.has(72)).toBe(false);
+      const open = writer();
+      try {
+        const job = jobOf(open);
+        gate.count = true;
+        gate.arm = true;
+        gate.jobPages = 0;
+        expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+        const ran = jobOf(open);
+        expect(ran.progress).toBe(REUSED_READ);
+        expect(gate.jobPages).toBe(0);
+        expect(asked.has(71) || asked.has(72)).toBe(false);
+        expect(storedCandidates(open, projectId, job.id).some(candidate => candidate.pull === 71 || candidate.pull === 72)).toBe(false);
       } finally { open.close(); }
     } finally { finish(); }
   }, OFFER_TIMEOUT);
