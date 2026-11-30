@@ -203,6 +203,32 @@ it("requires a listed checkout default before accepting a drop-default reply", a
   expect(parseGate(reply(defaultOf), rules, selected).results[0]).toMatchObject({ verdict: "drop-default", defaultOf });
 });
 
+it("shares exact draft text and sites while still requiring visible verdict references", async () => {
+  const { tree } = await fixture({ "src/queue.ts": "export const queue = [];" });
+  const rules = [rule("first", undefined, { names: ["src/queue.ts"] }), rule("second", "Use the queue.", { names: ["src/queue.ts"] })];
+  const data = await collectGateEvidence(tree, rules);
+  const evidence = { ...data, defaults: ["Use the queue."] };
+  const prompt = gatePrompt(rules, evidence);
+  const targets = prompt.split("\n\nTarget rules:\n")[1]!.split("\n").map(line => JSON.parse(line));
+  expect(targets).toMatchObject([
+    { id: "D1", named: [{ sites: [["s1", "src/queue.ts", [[1, "export const queue = [];"]]]] }] },
+    { id: "D2", named: [{ sites: ["s1"] }] },
+  ]);
+  expect(targets[0]).not.toHaveProperty("text");
+  expect(targets[0]).not.toHaveProperty("scope");
+  const other = gatePrompt([{ ...rules[0]!, text: "Apply the full instruction.", scope: ["src/**"] }], evidence);
+  expect(other.split("\n\nTarget rules:\n")[0]).toBe(prompt.split("\n\nTarget rules:\n")[0]);
+  expect(JSON.parse(other.split("\n\nTarget rules:\n")[1]!)).toMatchObject({ text: "Apply the full instruction.", scope: ["src/**"] });
+  const parse = (verdicts: unknown[], legacy = false) => parseGate(JSON.stringify({ verdicts }), rules, evidence, legacy);
+  expect(parse([{ rule: "D1", verdict: "keep" }, { rule: "D2", verdict: "drop-default", defaultOf: "d1" }]).results)
+    .toEqual([{ id: "first", verdict: "keep" }, { id: "second", verdict: "drop-default", defaultOf: "Use the queue." }]);
+  expect(parse([{ rule: "D2", verdict: "drop-duplicate", duplicateOf: "D1" }]).results)
+    .toEqual([{ id: "second", verdict: "drop-duplicate", duplicateOf: "first" }]);
+  expect(parse([{ rule: "D2", verdict: "drop-duplicate", duplicateOf: "second" },
+    { rule: "D1", verdict: "drop-default", defaultOf: "d9" }]).missing).toEqual(["first", "second"]);
+  expect(parse([{ rule: "D2", verdict: "drop-duplicate", duplicateOf: "D1" }], true).missing).toEqual(["first", "second"]);
+});
+
 it("keeps partial verdicts, counts unknown IDs, and requests retries for ambiguous or malformed rows", () => {
   const rules = [rule("A"), rule("B"), rule("C"), rule("D")];
   const row = (id: string) => ({ rule: id, verdict: "keep", reason: "The repository shows it." });

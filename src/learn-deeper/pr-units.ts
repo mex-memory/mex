@@ -43,15 +43,24 @@ export function prUnits(candidates: readonly Candidate[]): PRUnit[] {
     .map(({ header, lines }) => ({ header, lines: [...lines.values()].sort((a, b) => a.line.at.localeCompare(b.line.at)) }));
 }
 
-export function renderUnits(units: readonly PRUnit[]) {
+export function renderUnits(units: readonly PRUnit[], shareHunks = false) {
   const lines = new Map<string, TriageLine>();
+  const hunks = new Map<string, string>();
   const text = units.map(unit => [unit.header, ...unit.lines.map(item => {
     const id = "i" + (lines.size + 1);
     lines.set(id, { ...item, id });
     const { line, kind } = item;
     const where = [kind === "review-summary" ? "review summary" : undefined, line.path].filter(Boolean).join(", ");
-    return "[" + id + "] " + line.role + (where ? " (" + where + ")" : "") + ": " + line.text.replace(/\r?\n/gu, "\n    ")
-      + (line.hunk ? "\n    Code: " + line.hunk.replace(/\r?\n/gu, "\n    ") : "");
+    const discussion = "[" + id + "] " + line.role + (where ? " (" + where + ")" : "") + ": " + line.text.replace(/\r?\n/gu, "\n    ");
+    if (!line.hunk) return discussion;
+    const code = line.hunk.replace(/\r?\n/gu, "\n    ");
+    if (!shareHunks) return discussion + "\n    Code: " + code;
+    const key = JSON.stringify([line.path, line.hunk]);
+    const existing = hunks.get(key);
+    if (existing) return discussion + "\n    Code: [" + existing + "]";
+    const reference = "h" + (hunks.size + 1);
+    hunks.set(key, reference);
+    return discussion + "\n    Code [" + reference + "]: " + code;
   })].join("\n")).join("\n\n");
   return { text, lines };
 }

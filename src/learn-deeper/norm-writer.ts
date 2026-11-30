@@ -20,7 +20,8 @@ const norm = z.object({ ...writerFields, support: z.array(z.string()).min(1).max
 const doc = z.object({ ...writerFields, source: z.string().max(512), quote: z.string().trim().min(1).max(1800)
   .refine(text => text.split(/\s+/u).length <= 30) }).strict();
 const policy = z.object({ policy: z.string().min(1).max(950), support: z.array(z.string()).min(1).max(256), prs: z.number().int().nonnegative() }).strict();
-const normReply = z.object({ policies: z.array(policy).max(256), norms: z.array(z.unknown()).max(256) }).strict();
+const MAX_NORMS = 256;
+const normReply = z.object({ policies: z.array(policy).max(256).optional(), norms: z.array(z.unknown()).max(MAX_NORMS) }).strict();
 const docReply = z.object({ rules: z.array(z.unknown()).max(256) }).strict();
 
 const families: string[][] = [
@@ -31,30 +32,36 @@ const families: string[][] = [
 export interface EarlierNorm { id: string; claim: string; refused?: boolean }
 export interface Draft { entry: WriterEntry; support: DraftSupport; patternable: boolean }
 
-function observationInput(item: Observation) {
+function observationInput(item: Observation, index: number, legacy: boolean) {
   const { id, at, sourceKind: source, pull: pr, quote, norm, why, kind, scope, form, stated_as_rule, response } = item;
-  return { id, date: at.slice(0, 10), source, pr, quote, norm, why, kind, scope, form, stated_as_rule, response };
+  const date = at.slice(0, 10);
+  return legacy ? { id, date, source, pr, quote, norm, why, kind, scope, form, stated_as_rule, response }
+    : { id: "o" + (index + 1), obs: [pr ?? null, date, source, quote, norm, kind, scope, form, stated_as_rule, response, ...(why ? [why] : [])] };
 }
 
 const oldest = (a: Observation, b: Observation) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
-export function normPrompt(items: readonly Observation[], earlier: readonly EarlierNorm[]): string {
-  return normWriter + "\nOptional lint is {config,rule} only for a known rule that would enforce the observation. For a decision with an option explicitly ruled out and its reason, optional alternatives is [{option,reason}].\nExisting rules and refusals:\n" + JSON.stringify(earlier) + "\n"
-    + [...items].sort(oldest).map(item => JSON.stringify(observationInput(item))).join("\n");
+export function normPrompt(items: readonly Observation[], earlier: readonly EarlierNorm[], legacy = false): string {
+  return normWriter(legacy) + "\nOptional lint is {config,rule} only for a known rule that would enforce the observation. For a decision with an option explicitly ruled out and its reason, optional alternatives is [{option,reason}].\nExisting rules and refusals:\n" + JSON.stringify(earlier) + "\n"
+    + [...items].sort(oldest).map((item, index) => JSON.stringify(observationInput(item, index, legacy))).join("\n");
 }
 
-export function packObservations(items: readonly Observation[], earlier: readonly EarlierNorm[]): Observation[][] {
+export function packObservations(items: readonly Observation[], earlier: readonly EarlierNorm[], legacy = false): Observation[][] {
   if (!items.length) return [];
-  const limit = Math.max(30_000, WRITER_CHAR_LIMIT - normPrompt([], earlier).length);
-  const size = (item: Observation) => JSON.stringify(observationInput(item)).length + 1;
-  if (items.reduce((sum, item) => sum + size(item), 0) <= limit) return [[...items]];
+  const ordered = [...items].sort(oldest);
+  const limit = Math.max(30_000, WRITER_CHAR_LIMIT - normPrompt([], earlier, legacy).length);
+  // A batch can produce one norm per observation without overflowing the reply envelope.
+  const rowLimit = legacy ? Infinity : MAX_NORMS;
+  const size = (item: Observation, index: number) => JSON.stringify(observationInput(item, index, legacy)).length + 1;
+  if (ordered.length <= rowLimit && ordered.reduce((sum, item, index) => sum + size(item, index), 0) <= limit) return [[...items]];
   const batches: Observation[][] = [];
   for (const family of families) {
     let batch: Observation[] = [], total = 0;
-    for (const item of [...items].filter(item => family.includes(item.kind)).sort(oldest)) {
-      const characters = size(item);
-      if (batch.length && total + characters > limit) { batches.push(batch); batch = []; total = 0; }
+    for (const item of ordered.filter(item => family.includes(item.kind))) {
+      if (batch.length && (batch.length >= rowLimit || total + size(item, batch.length) > limit)) {
+        batches.push(batch); batch = []; total = 0;
+      }
+      total += size(item, batch.length);
       batch.push(item);
-      total += characters;
     }
     if (batch.length) batches.push(batch);
   }
@@ -136,19 +143,20 @@ function toDraft(text: string, kind: z.infer<typeof NormKind>, scope: string[], 
 }
 
 export function parseNorms(text: string, items: readonly Observation[], earlier: readonly EarlierNorm[],
-  candidates: ReadonlyMap<string, Candidate>, paths: readonly string[]) {
+  candidates: ReadonlyMap<string, Candidate>, paths: readonly string[], legacy = false) {
   const parsed = normReply.safeParse(replyJson(text));
   const drafts: Draft[] = [], drops: Record<string, number> = {};
   const drop = (reason: string) => { drops[reason] = (drops[reason] ?? 0) + 1; };
-  if (!parsed.success) { drop("envelope"); return { drafts, drops }; }
+  if (!parsed.success || legacy && !parsed.data.policies) { drop("envelope"); return { drafts, drops }; }
   const known = new Map(items.map(item => [item.id, item])), prior = new Map(earlier.map(item => [item.id, item]));
-  for (const item of parsed.data.policies) if (item.support.some(id => !known.has(id))
+  if (!legacy) [...items].sort(oldest).forEach((item, index) => known.set("o" + (index + 1), item));
+  for (const item of parsed.data.policies ?? []) if (item.support.some(id => !known.has(id))
     || new Set(item.support.map(id => known.get(id)?.pull).filter(Boolean)).size !== item.prs) drop("policy-support");
   for (const value of parsed.data.norms) {
     const data = norm.safeParse(value);
     if (!data.success) { drop("format"); continue; }
     const { support, kind, scope, text, patternable, extends: extend, refusal } = data.data;
-    const evidence = unique(support).map(id => known.get(id));
+    const evidence = unique(support.map(id => known.get(id)));
     if (evidence.some(item => !item) || extend && (!prior.has(extend) || prior.get(extend)?.refused)
       || refusal && !prior.get(refusal)?.refused) { drop("unknown-support"); continue; }
     const observations = (evidence as Observation[]).sort(oldest);

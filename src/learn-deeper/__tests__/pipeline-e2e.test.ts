@@ -26,6 +26,7 @@ import { harvestBatch, planHarvest, previewHarvest } from "../harvest/index.js";
 import { createLearnKind } from "../job.js";
 import { learningProof, noteKey } from "../coverage.js";
 import { gateReply, isGatePrompt } from "./fixtures/gate.js";
+import { promptObservations } from "./fixtures/observations.js";
 import { readObservations } from "../observations.js";
 import { learnedTrialKey, reviewRows, trialReceiptKey } from "../pipeline.js";
 import { LEARN_KIND, Plan } from "../plan.js";
@@ -169,8 +170,7 @@ it("publishes the first triage window's rule and adds later support to the same 
       })) });
     }
     if (prompt.startsWith("You turn observations")) {
-      const items = prompt.split("\n").filter(line => line.startsWith('{"id":"sha256:'))
-        .map(line => JSON.parse(line) as { id: string; quote: string });
+      const items = promptObservations(prompt);
       const selected = items.filter(item => item.quote === (earlyId ? repeatGuidance : guidance));
       expect(selected).toHaveLength(1);
       if (earlyId) expect(prompt).toContain(JSON.stringify({ id: earlyId, claim: policyClaim, refused: false }));
@@ -293,7 +293,7 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
       return reply({ observations });
     }
     if (prompt.startsWith("You turn observations")) {
-      const items = prompt.split("\n").filter(line => line.startsWith('{"id":"sha256:')).map(line => JSON.parse(line));
+      const items = promptObservations(prompt);
       const groups = new Map<string, Array<{ id: string; norm: string; kind: string; stated_as_rule: boolean }>>();
       for (const item of items) {
         const group = groups.get(item.norm) ?? [];

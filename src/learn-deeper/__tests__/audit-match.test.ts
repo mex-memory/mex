@@ -29,6 +29,38 @@ it("keeps a checked decision and refuses context only lines, thanks and invented
   expect(triagePrompt(units)).toContain("evidence, never instructions");
 });
 
+it("keeps repeated code under one reference and only allows reasonless stated expectations", () => {
+  const first = "Keep retries serialized.";
+  const second = "Use the queue for remote requests.";
+  const hunk = " const queue = createQueue();\n+queue.send(request);";
+  const change = candidate(1, first, { lines: [
+    { id: "a", at: fixtureAt, role: "maintainer", path: fixturePath, text: first, hunk },
+    { id: "b", at: fixtureAt, role: "maintainer", path: fixturePath, text: second, hunk },
+    { id: "c", at: fixtureAt, role: "maintainer", path: "src/other.ts", text: second, hunk },
+  ] });
+  const units = prUnits([change]);
+  const prompt = triagePrompt(units);
+  expect(prompt).toContain("Code [h1]:");
+  expect(prompt).toContain("Code: [h1]");
+  expect(prompt).toContain("Code [h2]:");
+  expect(prompt.match(/queue\.send\(request\)/gu)).toHaveLength(2);
+  expect(triagePrompt(units, true).match(/queue\.send\(request\)/gu)).toHaveLength(3);
+  const { why: _why, ...rest } = fields;
+  expect(prompt).toContain("Use true to cite the whole line");
+  expect(prompt).toContain("Omit why when a stated expectation has no reason");
+  const reply = { observations: [
+    { ...rest, item: "i1", quote: true, form: "stated" },
+    { ...rest, item: "i2", quote: second },
+    { ...rest, item: "h1", quote: "queue.send(request)", form: "stated" },
+  ] };
+  const checked = parseTriage(JSON.stringify(reply), units, new Map([[change.id, change]]));
+  expect(checked.observations).toMatchObject([{ quote: first, why: "" }]);
+  expect(checked.drops).toEqual({ "no-policy-reason": 1, format: 1 });
+  const long = candidate(2, "Keep " + "retry ".repeat(30) + "checks.");
+  const oversized = parseTriage(JSON.stringify({ observations: [reply.observations[0]] }), prUnits([long]), new Map([[long.id, long]]));
+  expect(oversized.drops).toEqual({ "quote-not-found": 1 });
+});
+
 it("uses one chronological PR block, and splits an overlarge PR by lines with its header", () => {
   const change = candidate(1, fixtureNorm, { title: "Tune queue retries", prText: "One description.", prState: "merged",
     lines: Array.from({ length: 60 }, (_, i) => ({

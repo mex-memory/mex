@@ -19,6 +19,7 @@ import * as proof from "../prove.js";
 import { WEEKLY_KIND } from "../weekly-schedule.js";
 import { accept, advance, claim, commit, doc, docReply, due, git, jobRow, mockGithub, notes, only, path, rawRows, reply, repo, state, useLearningFixture } from "./fixtures/learning.js";
 import { isGatePrompt } from "./fixtures/gate.js";
+import { promptObservations } from "./fixtures/observations.js";
 
 useLearningFixture();
 
@@ -179,7 +180,7 @@ function stageReply(request: Request) {
         form: "stated", why: "", stated_as_rule: true, response: "changed" }] });
     }
     case "norm": {
-      const observation = JSON.parse(request.prompt.split("\n").find(line => line.startsWith('{"id":"sha256:'))!);
+      const [observation] = promptObservations(request.prompt);
       return reply({ policies: [], norms: [{ text: rule, kind: observation.kind, scope: [file], support: [observation.id], patternable: true }] });
     }
     case "pattern":

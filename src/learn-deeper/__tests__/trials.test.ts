@@ -27,6 +27,7 @@ import { LEARN_KIND, Plan } from "../plan.js";
 import { procedureEstimate, procedureGroups } from "../procedures.js";
 import { createStopCheckKind, diffLocations, queueStopChecks, STOP_CHECK, stopCheckFlags } from "../stop-check.js";
 import { setLearningTrial } from "../trial-settings.js";
+import { promptObservations } from "./fixtures/observations.js";
 
 let suite: string, binary: string;
 beforeAll(() => {
@@ -276,7 +277,7 @@ it("receipts linter suggestions and alternatives only after the gate saves them"
         kind: "api-design", scope: [item.path], form: i ? "decision" : "stated", stated_as_rule: true, response: "unknown",
       })) });
       if (request.prompt.startsWith("You turn observations")) {
-        const observations = request.prompt.split("\n").filter(line => line.startsWith('{"id":"sha256:')).map(line => JSON.parse(line));
+        const observations = promptObservations(request.prompt);
         return modelReply({ policies: [], norms: observations.map(item => ({
           text: item.norm, kind: item.kind, scope: item.scope, support: [item.id], patternable: false,
           ...(item.pr === 1 ? { lint: { config: ".eslintrc.json", rule: "no-console" } }

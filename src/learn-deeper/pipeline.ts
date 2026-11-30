@@ -55,7 +55,7 @@ export const Phase = z.enum(["harvest", "triage", "write", "finish"]);
 export const trialReceiptKey = (jobId: string) => "learning.deep.trials." + jobId;
 type TrialEntry = { id: string; issues?: number; procedure?: true; learned?: true; linter?: true; alternatives?: number };
 export const PipelineState = z.object({
-  version: z.literal(22), phase: Phase, cursor: z.unknown().optional(),
+  version: z.union([z.literal(22), z.literal(23)]), phase: Phase, cursor: z.unknown().optional(),
   chunks: z.number().int().nonnegative(), harvestDone: z.boolean(), triaged: z.number().int().nonnegative(),
   early: z.boolean(), batches: z.number().int().nonnegative(), written: z.number().int().nonnegative(),
   counts: z.record(z.string().max(64), z.number().finite().nonnegative()),
@@ -71,7 +71,7 @@ export function savedCursor(reader: { setting(scope: string, key: string): strin
 }
 
 export const initialState = (cursor?: HarvestCursor): PipelineState =>
-  ({ version: 22, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
+  ({ version: 23, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
 
 export class AgentActive extends Error {}
 
@@ -452,13 +452,14 @@ const lineKey = (item: PRUnit["lines"][number]) => JSON.stringify([item.candidat
 
 async function triage(input: PipelineInput, state: PipelineState, units: readonly PRUnit[],
   candidates: ReadonlyMap<string, Candidate>, name: string, half = false): Promise<Observation[]> {
-  const prompt = triagePrompt(units);
+  const legacy = state.version === 22;
+  const prompt = triagePrompt(units, legacy);
   const read = async (suffix: string, optional: boolean) => {
     const result = await (optional ? retry : call)(input, name + suffix, prompt, "cheap", 0);
     if (!result) return;
     add(state.counts, "tokens.triage", result.tokens);
     add(state.counts, "calls.triage");
-    return { parsed: parseTriage(result.text, units, candidates), lost: result.lost };
+    return { parsed: parseTriage(result.text, units, candidates, legacy), lost: result.lost };
   };
   const first = await read("", false);
   const invalid = (result: typeof first) => result?.parsed.response !== "valid";
@@ -508,15 +509,15 @@ function rememberMetrics(counts: PipelineState["counts"], key: string, drops: Re
 }
 
 async function writeDrafts(input: PipelineInput, name: string, counts: PipelineState["counts"], observations: readonly Observation[],
-  candidates: readonly Candidate[], prior: readonly EarlierNorm[]): Promise<Array<Draft & { model: WriterModel }>> {
+  candidates: readonly Candidate[], prior: readonly EarlierNorm[], legacy: boolean): Promise<Array<Draft & { model: WriterModel }>> {
   const paths = [...input.deps.tree.paths()];
   const map = new Map(candidates.map(candidate => [candidate.id, candidate]));
   const drafts: Array<Draft & { model: WriterModel }> = [];
-  for (const [i, batch] of packObservations(observations, prior).entries()) {
-    const reply = await call(input, "norm." + name + "." + i, normPrompt(batch, prior), "best", Math.min(48, Math.ceil(batch.length / 3)));
+  for (const [i, batch] of packObservations(observations, prior, legacy).entries()) {
+    const reply = await call(input, "norm." + name + "." + i, normPrompt(batch, prior, legacy), "best", Math.min(48, Math.ceil(batch.length / 3)));
     add(counts, "tokens.norm", reply.tokens);
     add(counts, "calls.norm");
-    const parsed = parseNorms(reply.text, batch, prior, map, paths);
+    const parsed = parseNorms(reply.text, batch, prior, map, paths, legacy);
     rememberMetrics(counts, "norm-dropped", parsed.drops);
     add(counts, "norms", parsed.drafts.length);
     drafts.push(...parsed.drafts.map(draft => ({ ...draft, model: reply.model })));
@@ -534,7 +535,8 @@ async function writeDrafts(input: PipelineInput, name: string, counts: PipelineS
   return drafts;
 }
 
-async function proveDrafts(input: PipelineInput, name: string, counts: PipelineState["counts"], drafts: Awaited<ReturnType<typeof writeDrafts>>) {
+async function proveDrafts(input: PipelineInput, name: string, counts: PipelineState["counts"], drafts: Awaited<ReturnType<typeof writeDrafts>>,
+  legacy: boolean) {
   const queue: PatternInput[] = drafts.flatMap(({ entry, support, patternable }) => {
     const stop = stoppingType(entry), pairs = evidencePairs(support.members);
     return patternable && stop && pairs.length && !support.earlier ? [{ id: support.key, claim: entry.claim, scope: entry.scope, stop, pairs }] : [];
@@ -544,10 +546,10 @@ async function proveDrafts(input: PipelineInput, name: string, counts: PipelineS
   for (let start = 0; start < queue.length; start += PATTERNS_PER_BATCH) {
     const list = queue.slice(start, start + PATTERNS_PER_BATCH);
     const stage = "pattern." + name + "." + start;
-    const reply = await call(input, stage, patternPrompt(list), "best", list.length);
+    const reply = await call(input, stage, patternPrompt(list, legacy), "best", list.length);
     add(counts, "calls.pattern");
     add(counts, "tokens.pattern", reply.tokens);
-    const { fields, failures } = parsePatterns(reply.text, list);
+    const { fields, failures } = parsePatterns(reply.text, list, legacy);
     const prove = async (items: PatternInput[], patterns: typeof fields, acceptPartial: boolean) => {
       const pending = items.flatMap(({ id }) => {
         const pattern = patterns.get(id), draft = drafts.find(item => item.support.key === id);
@@ -575,11 +577,11 @@ async function proveDrafts(input: PipelineInput, name: string, counts: PipelineS
       return [{ ...item, previous: { fields: previous, failures: proof.failures } }];
     });
     if (repairs.length) {
-      const repair = await retry(input, stage + ".repair", patternPrompt(repairs), "best", repairs.length);
+      const repair = await retry(input, stage + ".repair", patternPrompt(repairs, legacy), "best", repairs.length);
       if (repair) {
         add(counts, "calls.pattern-repair");
         add(counts, "tokens.pattern", repair.tokens);
-        await prove(repairs, parsePatterns(repair.text, repairs).fields, false);
+        await prove(repairs, parsePatterns(repair.text, repairs, legacy).fields, false);
       }
     }
   }
@@ -589,7 +591,7 @@ async function proveDrafts(input: PipelineInput, name: string, counts: PipelineS
 }
 
 async function evaluateDrafts(input: PipelineInput, name: string, counts: PipelineState["counts"],
-  rules: GateRule[], earlier: readonly EarlierNorm[]): Promise<Map<string, GateVerdict>> {
+  rules: GateRule[], earlier: readonly EarlierNorm[], legacy: boolean): Promise<Map<string, GateVerdict>> {
   const verdicts = new Map<string, GateVerdict>();
   if (!rules.length) return verdicts;
   const project = input.context.job.project_id;
@@ -598,19 +600,19 @@ async function evaluateDrafts(input: PipelineInput, name: string, counts: Pipeli
     ? parseDefaultsReport(input.context.writer.setting(defaultsScope(input.plan.checkout), DEFAULTS_REPORT)) : undefined;
   const evidence = { ...await collectGateEvidence(input.deps.tree, rules, earlier.filter(rule => !rule.refused)),
     defaults: defaultRuleTexts(defaults) };
-  for (const [i, batch] of gateBatches(rules, evidence).entries()) {
+  for (const [i, batch] of gateBatches(rules, evidence, legacy).entries()) {
     const apply = (text: string, requested: readonly GateRule[]) => {
-      const outcome = parseGate(text, requested, evidence);
+      const outcome = parseGate(text, requested, evidence, legacy);
       for (const result of outcome.results) if (requested.some(rule => rule.id === result.id)) verdicts.set(result.id, result.verdict);
       return requested.filter(rule => outcome.missing.includes(rule.id) || !verdicts.has(rule.id));
     };
     const stage = "gate." + name + "." + i;
-    const reply = await call(input, stage, gatePrompt(batch, evidence), "best", batch.length);
+    const reply = await call(input, stage, gatePrompt(batch, evidence, legacy), "best", batch.length);
     add(counts, "calls.gate");
     add(counts, "tokens.gate", reply.tokens);
     const missing = reply.lost ? [...batch] : apply(reply.text, batch);
     if (missing.length && !reply.lost) {
-      const again = await retry(input, stage + ".retry", gatePrompt(missing, evidence), "best", missing.length);
+      const again = await retry(input, stage + ".retry", gatePrompt(missing, evidence, legacy), "best", missing.length);
       if (again) {
         add(counts, "calls.gate");
         add(counts, "tokens.gate", again.tokens);
@@ -755,9 +757,11 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
   const savedNorms = priorNorms(input);
   const earlier = savedNorms.slice(0, 128).map(({ id, claim, refused }) => ({ id, claim, refused }));
   const counts = { ...state.counts };
-  const drafts = await writeDrafts(input, name, counts, selected, candidates, earlier);
+  // Version 22 jobs retain their prompt bytes and batch boundaries so paid replies can be recovered.
+  const legacy = state.version === 22;
+  const drafts = await writeDrafts(input, name, counts, selected, candidates, earlier, legacy);
   const unique = [...new Map(drafts.map(draft => [draft.support.key, draft])).values()];
-  const proved = await proveDrafts(input, name, counts, unique);
+  const proved = await proveDrafts(input, name, counts, unique, legacy);
   const queue = proved.flatMap(({ draft, proof }) => {
     const old = savedNorms.find(item => item.id === draft.support.earlier || claimHash(item.claim) === claimHash(draft.entry.claim));
     if (old?.refused) {
@@ -774,7 +778,7 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
       ...(quote ? { document: { path: routed.proposal.source.ref, quote } } : {}) };
     return [{ draft, proof, old, rule }];
   });
-  const verdicts = await evaluateDrafts(input, name, counts, queue.filter(item => !item.old).map(item => item.rule), earlier);
+  const verdicts = await evaluateDrafts(input, name, counts, queue.filter(item => !item.old).map(item => item.rule), earlier, legacy);
   const publish = queue.flatMap(item => {
     const verdict = item.old ? "keep" : verdicts.get(item.rule.id);
     if (verdict && verdict !== "keep") {

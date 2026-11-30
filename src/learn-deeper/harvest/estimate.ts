@@ -3,6 +3,7 @@ import { ruleFormat } from "../../knowledge/rule-files.js";
 import type { PinnedTree } from "../git.js";
 import { promptEstimate, quoteCeiling } from "../plan.js";
 import { maintainerLine, packUnits, prUnits, renderUnits } from "../pr-units.js";
+import { triagePrompt } from "../triage.js";
 import type { Candidate, CandidateCounts, HarvestEvidenceSize, HarvestOptions } from "./types.js";
 
 // The request budget bounds forge work independently. This is a total projected
@@ -25,6 +26,8 @@ export interface Census {
   units: number;
   triageBatches: number;
   triageCharacters: number;
+  /** Present on a fresh read. The legacy size still anchors the original spending ceiling. */
+  triagePromptBytesSaved?: number;
   docBatches: number;
 }
 
@@ -43,10 +46,17 @@ export function censusFor(candidates: readonly Candidate[], tree: Pick<PinnedTre
   }
   const units = prUnits(candidates), batches = packUnits(units);
   const docs = candidates.filter(candidate => candidate.kind === "doc");
+  const headerDelta = Buffer.byteLength(triagePrompt([], true)) - Buffer.byteLength(triagePrompt([]));
+  let triageCharacters = 0, triagePromptBytesSaved = 0;
+  for (const batch of batches) {
+    const legacy = renderUnits(batch).text;
+    triageCharacters += legacy.length;
+    triagePromptBytesSaved += headerDelta + Buffer.byteLength(legacy) - Buffer.byteLength(renderUnits(batch, true).text);
+  }
   return { candidates: counts, documentBytes, ruleWords, ruleWordsPerKiB: documentBytes ? ruleWords * 1024 / documentBytes : 0, decisions, agentFiles: [...tree.paths()].filter(path =>
     !!ruleFormat(path) || /(?:^|\/)(?:AGENTS(?:\.override)?|CLAUDE(?:\.local)?|GEMINI)\.md$|^\.(?:cursor|claude)\/rules\//iu.test(path)).length,
     prUnits: units.filter(unit => unit.header.startsWith("=== PR #")).length, units: units.length,
-    triageBatches: batches.length, triageCharacters: batches.reduce((sum, batch) => sum + renderUnits(batch).text.length, 0),
+    triageBatches: batches.length, triageCharacters, triagePromptBytesSaved,
     docBatches: packDocumentSources(docs).length };
 }
 
@@ -94,14 +104,20 @@ export function packDocumentSources(docs: readonly Candidate[]): Candidate[][] {
   return batches;
 }
 
-function ceilingStages(census: Census, agent: HarvestOptions["agent"]) {
-  // Keep the original allowances so a calibrated quote cannot change which calls fit.
-  const overhead = agent === "codex" ? 16_000 : tokenCount(promptEstimate("", agent, 0));
+function projectedRules(census: Census) {
   const counts = census.candidates;
   const inputs = Object.values(counts).reduce((total, count) => total + (count ?? 0), 0) - (counts.doc ?? 0);
   const observations = Math.ceil(inputs / 5);
   const norms = Math.ceil(observations / 3);
   const docs = census.docBatches ? Math.max(1, Math.ceil(census.ruleWords / 5)) : 0;
+  return { inputs, observations, norms, docs };
+}
+
+function ceilingStages(census: Census, agent: HarvestOptions["agent"]) {
+  // Keep the original allowances so a calibrated quote cannot change which calls fit.
+  const overhead = agent === "codex" ? 16_000 : tokenCount(promptEstimate("", agent, 0));
+  const counts = census.candidates;
+  const { inputs, observations, norms, docs } = projectedRules(census);
   const withPairs = Math.min(norms, Math.ceil(((counts["review-thread"] ?? 0) + (counts.revert ?? 0)) / 12));
   const input = (chars: number) => Math.ceil(chars / BYTES_PER_TOKEN);
   const triage = census.triageBatches * (overhead + input(3_000)) + input(census.triageCharacters) + observations * 90;
@@ -132,7 +148,18 @@ export function estimateCensus(census: Census, agent: HarvestOptions["agent"]) {
     pattern: Math.round(allowances.pattern * 0.08),
     patternRepair: Math.round(allowances.patternRepair * 0.12),
     gate: Math.round(allowances.gate * 0.60),
-  } : allowances;
+  } : { ...allowances };
+  if (census.triagePromptBytesSaved !== undefined) {
+    // The read can size triage directly. Draft counts and evidence are only known
+    // later, so credit only the input bytes saved by shortening one ID per row.
+    // Admission still sizes every actual prompt. Reply and cache savings need paid calibration.
+    const shortIdBytesSaved = 60; // At least 64 hex digits replaced by at most four characters.
+    const { observations, norms, docs } = projectedRules(census);
+    const tokensSaved = (bytes: number) => Math.trunc(bytes / BYTES_PER_TOKEN);
+    stages.triage = Math.max(0, stages.triage - tokensSaved(census.triagePromptBytesSaved));
+    stages.writer = Math.max(0, stages.writer - tokensSaved(observations * shortIdBytesSaved));
+    stages.gate = Math.max(0, stages.gate - tokensSaved((norms + docs) * shortIdBytesSaved));
+  }
   return { ...stages, total: stageTotal(stages), ceiling };
 }
 

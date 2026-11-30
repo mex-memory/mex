@@ -12,7 +12,7 @@ import { parseDocs } from "../norm-writer.js";
 import { PIPELINE_LIMITS } from "../pipeline.js";
 import { addedOccurrences, proveEntry, processConfirmed, type ProofContext } from "../prove.js";
 import { keptQuote, routeEntry } from "../route.js";
-import { parsePatterns, type WriterEntry } from "../write.js";
+import { parsePatterns, patternPrompt, type WriterEntry } from "../write.js";
 
 const sha = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 const region = (path: string, start: number, text: string, commit = "b".repeat(40)): Region =>
@@ -626,6 +626,21 @@ describe("pattern replies", () => {
     expect(parse([{ id: item.id, when: [] }])).toEqual({ fields: new Map([[item.id, { when: [] }]]), failures: new Map() });
     expect(parse([{ id: item.id }]).failures.get(item.id)).toBe("The pattern row was malformed.");
     expect(parse([]).failures.get(item.id)).toBe("The reply omitted this rule's pattern row.");
+  });
+  it("shares identical numbered code while keeping the pair numbers and original rule IDs", () => {
+    const region = { path: "packages/api/log.ts", commit: "a".repeat(40), start: 2, end: 2, text: "log();", hash: "fixture" };
+    const pair = { member: "member", before: region, after: { ...region, text: "apiLogger.info();" }, anchor: "log();" };
+    const second = { ...item, id: "second-rule", pairs: [pair, { ...pair, anchor: "other();" }] };
+    const batch = [{ ...item, pairs: [pair] }, second];
+    const prompt = patternPrompt(batch);
+    const data = JSON.parse(prompt.split("\n").at(-1)!);
+    expect(data[0]).toMatchObject({ id: "p1", pairs: [{ pair: 0, code: "c1", before: "2| log();", after: "2| apiLogger.info();" }] });
+    expect(data[1]).toMatchObject({ id: "p2", pairs: [{ pair: 0, ref: "c1" }, { pair: 1, code: "c2", commented: "other();" }] });
+    expect(patternPrompt([{ ...second, previous: { failures: ["Repair the pattern."] } }]).split("\n").slice(0, -1))
+      .toEqual(prompt.split("\n").slice(0, -1));
+    const parsed = parsePatterns(JSON.stringify({ patterns: [{ id: "p2", when: [anti] }, { id: "p1" }] }), batch);
+    expect([...parsed.fields.keys()]).toEqual([second.id]);
+    expect(parsed.failures.get(item.id)).toBe("The pattern row was malformed.");
   });
 });
 

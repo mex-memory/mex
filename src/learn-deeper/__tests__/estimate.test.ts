@@ -1,9 +1,12 @@
 import { readFileSync } from "node:fs";
 import { expect, it, vi } from "vitest";
 import { PinnedTree } from "../git.js";
-import { estimateCensus, type Census } from "../harvest/estimate.js";
+import { BYTES_PER_TOKEN, censusFor, estimateCensus, type Census } from "../harvest/estimate.js";
 import { harvestBatch, previewHarvest, type HarvestPlan } from "../harvest/index.js";
 import { quoteCeiling } from "../plan.js";
+import { prUnits } from "../pr-units.js";
+import { triagePrompt } from "../triage.js";
+import { candidate, fixtureAt, fixturePath } from "./fixtures/observations.js";
 
 // Successful Codex backfills from the two recorded evaluations. Usage includes
 // input, output and cache tokens for the learning calls.
@@ -25,6 +28,24 @@ it("forecasts recorded Codex spend while retaining the original hard ceilings", 
   const median = (ratios[middle - 1]! + ratios[middle]!) / 2;
   expect(median).toBeGreaterThanOrEqual(0.85);
   expect(median).toBeLessThanOrEqual(1.15);
+});
+
+it("measures UTF-8 triage savings from the actual prompt and keeps the existing ceiling", () => {
+  const hunk = " const label = '界';\n".repeat(140);
+  const change = candidate(1, undefined, { lines: ["First policy.", "Second policy."].map(text => ({
+    id: text, text, at: fixtureAt, role: "maintainer", path: fixturePath, hunk,
+  })) });
+  const census = censusFor([change], { paths: () => [fixturePath] });
+  const units = prUnits([change]);
+  const saved = Buffer.byteLength(triagePrompt(units, true)) - Buffer.byteLength(triagePrompt(units));
+  expect(saved).toBeGreaterThan(0);
+  expect(census.triagePromptBytesSaved).toBe(saved);
+  const legacy = estimateCensus({ ...census, triagePromptBytesSaved: undefined }, "codex");
+  const compact = estimateCensus(census, "codex");
+  expect(compact.triage).toBe(legacy.triage - Math.trunc(saved / BYTES_PER_TOKEN));
+  expect(compact.writer).toBeLessThan(legacy.writer);
+  expect(compact.gate).toBeLessThan(legacy.gate);
+  expect(compact.ceiling).toBe(legacy.ceiling);
 });
 
 it("harvests the same candidates when the budget binds under the calibrated Codex quote", async () => {

@@ -19,3 +19,12 @@ export function observation(number: number, over: Partial<Observation> = {}): Ob
     at: fixtureAt, pull: number, sourceKind: "conversation", kind: "api-design", norm: fixtureNorm, quote: fixtureNorm,
     why: "", scope: [fixturePath], form: "stated", stated_as_rule: true, response: "unknown", ...over };
 }
+
+export function promptObservations(prompt: string) {
+  return prompt.split("\n").filter(line => /^\{"id":"(?:o\d+"|sha256:)/u.test(line)).map(line => {
+    const { id, obs, ...legacy } = JSON.parse(line);
+    const [pr, , , quote, norm, kind, scope, , stated_as_rule] = obs ?? [];
+    return (obs ? { id, pr, quote, norm, kind, scope, stated_as_rule } : { id, ...legacy }) as
+      { id: string; pr?: number; quote: string; norm: string; kind: string; scope: string[]; stated_as_rule: boolean };
+  });
+}

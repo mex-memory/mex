@@ -2,13 +2,18 @@
 import type { GateVerdict } from "../../norm-gate.js";
 
 const TARGETS = "\n\nTarget rules:\n";
+const COMPARISONS = "\n\nDrafts for duplicate comparison:\n";
 
 export const isGatePrompt = (prompt: string): boolean => prompt.startsWith("Check draft rules for coding agents") && prompt.includes(TARGETS);
 
 export function gateTargets(prompt: string): Array<{ id: string; text: string }> {
   const at = prompt.lastIndexOf(TARGETS);
   if (at < 0) throw new Error("Not a gate prompt");
-  return prompt.slice(at + TARGETS.length).split("\n").filter(Boolean).map(line => JSON.parse(line) as { id: string; text: string });
+  const drafts = JSON.parse(prompt.slice(prompt.lastIndexOf(COMPARISONS) + COMPARISONS.length, at)) as Array<{ id: string; claim: string }>;
+  return prompt.slice(at + TARGETS.length).split("\n").filter(Boolean).map(line => {
+    const { id, text } = JSON.parse(line) as { id: string; text?: string };
+    return { id, text: text ?? drafts.find(draft => draft.id === id)!.claim };
+  });
 }
 
 export interface ScriptedVerdict { verdict: GateVerdict; duplicateOf?: string }
