@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest";
 import crossSpawn from "cross-spawn";
-import { mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { runModel, selectModel, DEFAULT_MODELS, MAX_MODEL_RESULT_BYTES, MAX_MODEL_PROMPT_BYTES, MAX_MODEL_STREAM_BYTES } from "../index.js";
-import { buildModelCommand, MODEL_SYSTEM_PROMPT } from "../command.js";
+import { buildModelCommand, claudeSystemPrompt, MODEL_SYSTEM_PROMPT } from "../command.js";
 import { openRecordReadOnly } from "../../record/index.js";
 
 const temps: string[] = [], pids: number[] = [];
@@ -108,6 +108,23 @@ describe("model selection", () => {
     expect(readFileSync(JSON.parse(instructions.slice("model_instructions_file=".length)), "utf8")).toBe(MODEL_SYSTEM_PROMPT);
     expect(args[args.indexOf("--sandbox") + 1]).toBe("read-only");
     expect(args[args.indexOf("--model") + 1]).toBe(DEFAULT_MODELS.codex.cheap);
+  });
+  it("puts stage text in Claude's system prompt file and leaves Codex's prompt prefix on stdin", () => {
+    const fixed = "Shared stage instructions.\nThe source units follow.\n\n";
+    const system = claudeSystemPrompt(fixed);
+    expect(system.startsWith(MODEL_SYSTEM_PROMPT + "\n\n")).toBe(true);
+    expect(system.endsWith(fixed)).toBe(true);
+    const file = buildModelCommand("claude", "", { role: "cheap", systemPromptFile: "C:/temp/stage-prompt.txt" }).args;
+    expect(file[file.indexOf("--system-prompt-file") + 1]).toBe("C:/temp/stage-prompt.txt");
+    expect(file).not.toContain("--system-prompt");
+    expect(file.join("\n")).not.toContain("Shared stage instructions");
+    const inline = buildModelCommand("claude", "", { role: "cheap" }).args;
+    expect(inline[inline.indexOf("--system-prompt") + 1]).toBe(MODEL_SYSTEM_PROMPT);
+    expect(inline).not.toContain("--system-prompt-file");
+    const codex = buildModelCommand("codex", "-", { role: "cheap", isolatedText: true }).args;
+    expect(codex.at(-1)).toBe("-");
+    expect(codex.join("\n")).not.toContain("Shared stage instructions");
+    expect(codex).not.toContain("--system-prompt-file");
   });
 });
 
@@ -326,6 +343,54 @@ describe("one-shot model runner with fake agents", () => {
     expect(result.selectedModel).toBe(DEFAULT_MODELS.claude.best);
     expect(result.usage.model).toBe("reported-model");
     expect(saved()[0]?.model).toBe("reported-model");
+  });
+});
+
+describe("stage prompt placement", () => {
+  const fixed = "Shared stage instructions.\nThe source units follow.\n\n";
+  const evidence = "=== PR #12 (merged)\n[i1] maintainer: Keep the public helper.";
+  const prompt = fixed + evidence;
+  function watch(agent: "claude" | "codex") {
+    return transport(`const fs = require("node:fs");
+      const args = process.argv.slice(process.argv.indexOf("--") + 1);
+      const file = args[args.indexOf("--system-prompt-file") + 1];
+      const system = args.includes("--system-prompt-file") ? fs.readFileSync(file, "utf8") : "";
+      let input = "";
+      process.stdin.on("data", chunk => input += chunk);
+      process.stdin.on("end", () => {
+        fs.writeFileSync(process.env.MEX_HOME + "/seen.json", JSON.stringify({ args, input, system }));
+        for (const event of ${JSON.stringify(done(agent))}) {
+          process.stdout.write(JSON.stringify(event));
+          process.stdout.write(String.fromCharCode(10));
+        }
+      });`);
+  }
+  it("sends Claude only the evidence and Codex the whole prompt", async () => {
+    const root = fixture();
+    const claude = watch("claude");
+    await runModel({ agent: "claude", prompt, fixed, projectRoot: root, purpose: "deep.test", __internal: { spawn: claude } });
+    const seen = JSON.parse(readFileSync(join(root, "seen.json"), "utf8")) as { args: string[]; input: string; system: string };
+    expect(seen.input).toBe(evidence);
+    expect(seen.system).toBe(claudeSystemPrompt(fixed));
+    expect(seen.args.join("\n")).not.toContain("Shared stage instructions");
+    expect(seen.args.join("\n")).not.toContain("Keep the public helper");
+    const systemFile = seen.args[seen.args.indexOf("--system-prompt-file") + 1]!;
+    expect(existsSync(systemFile)).toBe(false);
+    const codex = watch("codex");
+    await runModel({ agent: "codex", prompt, fixed, projectRoot: root, purpose: "deep.test", isolatedText: true, __internal: { spawn: codex } });
+    const codexSeen = JSON.parse(readFileSync(join(root, "seen.json"), "utf8")) as { args: string[]; input: string; system: string };
+    expect(codexSeen.input).toBe(prompt);
+    expect(codexSeen.system).toBe("");
+    expect(codexSeen.args).not.toContain("--system-prompt-file");
+    const instructions = codexSeen.args.find(arg => arg.startsWith("model_instructions_file="))!;
+    expect(readFileSync(JSON.parse(instructions.slice("model_instructions_file=".length)), "utf8")).toBe(MODEL_SYSTEM_PROMPT);
+  });
+  it("rejects a stage prefix that is not the start of the prompt", async () => {
+    const root = fixture();
+    await expect(runModel({ agent: "claude", prompt: "evidence only", fixed: "other", projectRoot: root, purpose: "deep.test", __internal: { spawn: watch("claude") } }))
+      .rejects.toMatchObject({ category: "arguments" });
+    await expect(runModel({ agent: "claude", prompt: "same", fixed: "same", projectRoot: root, purpose: "deep.test", __internal: { spawn: watch("claude") } }))
+      .rejects.toMatchObject({ category: "arguments" });
   });
 });
 

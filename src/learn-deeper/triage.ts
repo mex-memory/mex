@@ -2,6 +2,7 @@ import { z } from "zod";
 import { hasSecret } from "../knowledge/gates.js";
 import { trivialDiscussion } from "./harvest/forge.js";
 import type { Candidate } from "./harvest/types.js";
+import { promptText, type PromptParts } from "./prompt-parts.js";
 import { maintainerLine, renderUnits, type PRUnit } from "./pr-units.js";
 import { replyJson } from "./reply.js";
 import { sourceDigest } from "./source.js";
@@ -82,8 +83,12 @@ A standalone unit can also be an issue, decision record, revert or past fix. Its
 
 ${legacy ? "" : "Code evidence with the same h-number is shared within this call. Cite only the maintainer line, never a code reference.\n\n"}The source units follow.`;
 
+export function triageParts(units: readonly PRUnit[], legacy = false): PromptParts {
+  return { fixed: prefix(legacy) + "\n\n", evidence: renderUnits(units, !legacy).text };
+}
+
 export function triagePrompt(units: readonly PRUnit[], legacy = false): string {
-  return prefix(legacy) + "\n\n" + renderUnits(units, !legacy).text;
+  return promptText(triageParts(units, legacy));
 }
 
 /** Recover the original characters after matching the prototype's whitespace and Markdown normalization. */

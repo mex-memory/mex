@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { jsonLines, object } from "../record/usage.js";
 import { codexFeatures } from "./codex-features.js";
-import { buildModelCommand, MODEL_SYSTEM_PROMPT, readOnlyLimit } from "./command.js";
+import { buildModelCommand, claudeSystemPrompt, MODEL_SYSTEM_PROMPT, readOnlyLimit } from "./command.js";
 import { copilotCli } from "./agents.js";
 import { ModelRunError, ModelToolLimitError } from "./errors.js";
 import { selectModel, type ModelAgent, type ModelSelection } from "./models.js";
@@ -64,6 +64,11 @@ export interface ModelRequest extends ModelSelection {
   /** A private empty directory for evidence-only tasks. Accounting still belongs to projectRoot. */
   executionDirectory?: string;
   purpose: string;
+  /**
+   * A prefix of `prompt` shared by every call of one stage. Claude reads it from the system prompt.
+   * Other agents keep it at the start of the prompt. The model sees the same words either way.
+   */
+  fixed?: string;
   signal?: AbortSignal;
   /** Total wall-clock budget, in addition to the shared inactivity deadline. */
   timeoutMs?: number;
@@ -89,6 +94,11 @@ export async function runModel(request: ModelRequest): Promise<ModelResult> {
   if (request.signal?.aborted) throw new ModelRunError("cancelled", request.agent);
   if (process.env.MEX_SETUP_BACKGROUND_AGENTS === "0" && !request.__internal?.spawn) throw new ModelRunError("launch", request.agent);
   if (typeof request.prompt !== "string" || request.prompt.trim() === "") throw new ModelRunError("arguments", request.agent);
+  const fixed = request.fixed ?? "";
+  if (typeof fixed !== "string" || fixed && (!request.prompt.startsWith(fixed) || fixed.length === request.prompt.length)) {
+    throw new ModelRunError("arguments", request.agent);
+  }
+  const evidence = fixed ? request.prompt.slice(fixed.length) : request.prompt;
   if (typeof request.projectRoot !== "string" || request.projectRoot.trim() === "") throw new ModelRunError("arguments", request.agent);
   if (Buffer.byteLength(request.prompt) > MAX_MODEL_PROMPT_BYTES) throw new ModelRunError("prompt", request.agent);
   if (typeof request.purpose !== "string" || !/^[A-Za-z0-9_.:-]{1,128}$/.test(request.purpose)) throw new ModelRunError("arguments", request.agent);
@@ -101,6 +111,7 @@ export async function runModel(request: ModelRequest): Promise<ModelResult> {
   request.signal?.addEventListener("abort", abort, { once: true });
   if (request.signal?.aborted) controller.abort();
   let privateDir: string | undefined;
+  let systemDir: string | undefined;
   let text = "", hasResult = false, rejected = false, streamBytes = 0;
   let streamFailure: "output" | "protocol" | "tool_limit" | undefined;
   const tools = request.agent === "codex" && request.readOnlyTools ? new Set<string>() : undefined;
@@ -132,7 +143,15 @@ export async function runModel(request: ModelRequest): Promise<ModelResult> {
   }, () => stop("protocol"), MAX_MODEL_STREAM_BYTES);
   try {
     const instruction = request.agent === "copilot" ? COPILOT_INSTRUCTION : request.agent === "codex" ? "-" : "";
+    // Stage text has newlines and can pass the Windows command-line limit, so Claude reads it from a file.
+    let systemPromptFile: string | undefined;
+    if (request.agent === "claude" && fixed) {
+      systemDir = mkdtempSync(join(tmpdir(), "mex-system-"));
+      systemPromptFile = join(systemDir, "prompt.txt");
+      writeFileSync(systemPromptFile, claudeSystemPrompt(fixed), { mode: 0o600 });
+    }
     let invocation = buildModelCommand(request.agent, instruction, { ...request, access: request.readOnlyTools ? "read" : "text", maxTurns: request.readOnlyTools?.maxTurns,
+      systemPromptFile,
       codexFeatures: request.agent === "codex" && request.isolatedText && !request.readOnlyTools && !request.__internal ? codexFeatures() : undefined });
     let executionDirectory = request.executionDirectory;
     if (request.agent === "gemini" || request.agent === "copilot") {
@@ -153,7 +172,7 @@ export async function runModel(request: ModelRequest): Promise<ModelResult> {
     }
     const timeout = request.timeoutMs ?? 5 * 60_000;
     const result = await runModelProcess(request.agent, invocation, resolve(request.projectRoot), {
-      prompt: request.prompt, input: request.agent === "copilot" ? undefined : request.prompt,
+      prompt: request.prompt, input: request.agent === "copilot" ? undefined : request.agent === "claude" ? evidence : request.prompt,
       jsonObjectOutput: request.agent === "gemini", purpose: request.purpose,
       maxLineBytes: MAX_MODEL_STREAM_BYTES,
       requestedModel: model, automatic: request.automatic, consented: request.consented, executionDirectory,
@@ -177,5 +196,9 @@ export async function runModel(request: ModelRequest): Promise<ModelResult> {
   } finally {
     request.signal?.removeEventListener("abort", abort);
     if (privateDir) removePrivateDirectory(privateDir);
+    if (systemDir) {
+      try { removePrivateDirectory(systemDir); }
+      catch { /* The reply is already saved. A locked temp file is not the call's result. */ }
+    }
   }
 }

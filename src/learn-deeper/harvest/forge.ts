@@ -1,6 +1,7 @@
 import { associatedWriter, object, positive, rows, SourceError } from "../forge.js";
 import { Reviewers } from "../reviewers.js";
 import { repository, validAt, type SourceWindow } from "../source.js";
+import { trivialDiscussion } from "../chatter.js";
 import { authored, decides, decisionsFirst, hasDecisionsSection } from "./description.js";
 import { cleanText, contrastive, evidenceDigest, excerpt, newCandidate, PR_BYTES, PROPOSAL_BYTES, reviewerKey, safePath, safeRaw, type Gaps } from "./evidence.js";
 import type { Familiarity } from "./familiarity.js";
@@ -194,10 +195,7 @@ Promise<Array<{ count: number; points: Array<HarvestPoint & { silent: boolean; b
 interface Comment { id: string; databaseId?: string; at: string; raw: string; login: string; }
 export interface Discussion { raw: string; bodies: string[]; reviewers: string[]; nodeIds: string[]; commentHashes: Record<string, string>; }
 
-export function trivialDiscussion(text: string): boolean {
-  if (/^(?:done|fixed|updated|merged|released|agreed)[,.! ]+(?:thanks|thank you)[.! ]*$/iu.test(text.trim())) return true;
-  return /^(?:(?:@\S+|\[reviewer\])\s+)?(?:thanks(?: a lot| so much| for (?:this|the (?:fix|review|feedback|report|update)))?|thank you(?: so much)?|lgtm|looks good(?: to me)?|great|nice|merged|released|done|ok(?:ay)?|cool|approved|agreed|fixed|updated)(?:\s*(?:in|as|on)\s+(?:#\d+|[a-f\d]{7,40}|v?\d+(?:\.\d+){1,3}))?[.!\s]*$/iu.test(text.trim());
-}
+export { trivialDiscussion } from "../chatter.js";
 
 function closureStatus(text: string): boolean {
   const body = text.trim().replace(/\s+/gu, " ").replace(/^(?:@\S+|\[reviewer\])[,\s:]+/u, "")

@@ -31,21 +31,23 @@ import { harvestBatch } from "./harvest/index.js";
 import type { Candidate, HarvestCursor, HarvestDeps, HarvestPlan } from "./harvest/types.js";
 import { branchScope, staleDoc } from "./history-docs.js";
 import { networkGroups, networkProofKey, networkRowKey, readNetworkGroups } from "./network-proof.js";
-import { collectGateEvidence, gateBatches, gatePrompt, parseGate, type GateRule, type GateVerdict } from "./norm-gate.js";
+import { collectGateEvidence, gateBatches, gateParts, gateRuleLimit, parseGate, type GateRule, type GateVerdict } from "./norm-gate.js";
 import { defaultRuleTexts, defaultsScope, DEFAULTS_REPORT, DEFAULTS_SETTING, parseDefaultsReport } from "../knowledge/agent-defaults.js";
-import { docsPrompt, normPrompt, packObservations, parseDocs, parseNorms, type Draft, type EarlierNorm } from "./norm-writer.js";
+import { docsParts, normParts, packObservations, parseDocs, parseNorms, type Draft, type EarlierNorm } from "./norm-writer.js";
 import { observationCutoff, readObservations, saveObservations, supportObservations } from "./observations.js";
 import { LEARN_KIND, promptEstimate, type LearningPlan } from "./plan.js";
 import { REUSED_READ, screenMetaKey, takeScreenRead } from "./screen-read.js";
-import { packUnits, prUnits, renderUnits, type PRUnit } from "./pr-units.js";
-import { procedureProposal, procedureSamples, type ProcedureSample } from "./procedures.js";
+import { promptText, type PromptParts } from "./prompt-parts.js";
+import { packUnits, reviewUnits, renderUnits, type PRUnit } from "./pr-units.js";
+import { procedureParts, procedureProposal, procedureSamples, type ProcedureSample } from "./procedures.js";
 import { gitHistory, proveEntry, stoppingType, type ProofContext, type ProofResult } from "./prove.js";
 import { routeEntry, type Routed } from "./route.js";
 import { sourceDigest, type Repository } from "./source.js";
-import { parseTriage, triagePrompt, type Observation } from "./triage.js";
+import { runStageCalls } from "./stage-calls.js";
+import { parseTriage, triageParts, type Observation } from "./triage.js";
 import { replyJson } from "./reply.js";
 import { sessionsActive } from "./weekly-schedule.js";
-import { evidencePairs, parsePatterns, patternPrompt, type PatternInput, type WriterEntry } from "./write.js";
+import { evidencePairs, parsePatterns, patternParts, type PatternInput, type WriterEntry } from "./write.js";
 
 /** A best-model writer or gate call may think past the runner's default five minutes; the process cap is fifteen. */
 const BEST_CALL_TIMEOUT_MS = 12 * 60_000;
@@ -55,7 +57,7 @@ export const Phase = z.enum(["harvest", "triage", "write", "finish"]);
 export const trialReceiptKey = (jobId: string) => "learning.deep.trials." + jobId;
 type TrialEntry = { id: string; issues?: number; procedure?: true; learned?: true; linter?: true; alternatives?: number };
 export const PipelineState = z.object({
-  version: z.union([z.literal(22), z.literal(23)]), phase: Phase, cursor: z.unknown().optional(),
+  version: z.union([z.literal(22), z.literal(23), z.literal(24)]), phase: Phase, cursor: z.unknown().optional(),
   chunks: z.number().int().nonnegative(), harvestDone: z.boolean(), triaged: z.number().int().nonnegative(),
   early: z.boolean(), batches: z.number().int().nonnegative(), written: z.number().int().nonnegative(),
   counts: z.record(z.string().max(64), z.number().finite().nonnegative()),
@@ -71,7 +73,9 @@ export function savedCursor(reader: { setting(scope: string, key: string): strin
 }
 
 export const initialState = (cursor?: HarvestCursor): PipelineState =>
-  ({ version: 23, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
+  // Version 24 packs gate calls to the estimate and drops review lines that cannot carry a rule.
+  // Versions 22 and 23 keep their prompt bytes so a saved reply still matches.
+  ({ version: 24, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
 
 export class AgentActive extends Error {}
 
@@ -190,7 +194,10 @@ function replySummary(text: string): string {
 
 /** One model call under the run's consent: the approved ceiling, or weekly's automatic allowance. */
 interface Reply { text: string; model: WriterModel; tokens: number; lost?: true; promptHash?: string }
-async function call(input: PipelineInput, name: string, prompt: string, role: "cheap" | "best", rules: number): Promise<Reply> {
+function fixedOf(parts: PromptParts): string {
+  return parts.evidence ? parts.fixed : "";
+}
+async function call(input: PipelineInput, name: string, prompt: string, role: "cheap" | "best", rules: number, fixed = ""): Promise<Reply> {
   const { context, plan, deps, weekly } = input;
   const promptHash = sourceDigest(prompt);
   const saved = load<Reply>(context, `reply.${name}`);
@@ -242,6 +249,7 @@ async function call(input: PipelineInput, name: string, prompt: string, role: "c
       // A best-model writer or gate call over a large window can think for more than the default five minutes.
       ...(role === "best" ? { timeoutMs: BEST_CALL_TIMEOUT_MS } : {}),
       purpose: procedure ? "learn-deeper-procedure" : role === "cheap" ? "learn-deeper-filter" : LEARN_KIND, prompt,
+      ...(fixed ? { fixed } : {}),
       ...(weekly || procedure ? { automatic: { estimate, measuredUsageOnly: true } } : { consented: { ceiling: plan.ceiling, estimate } }),
     }));
     const { writerModel } = await import("./job.js");
@@ -384,7 +392,8 @@ async function writeProcedure(input: PipelineInput, project: string, index: numb
   const id = producerEntryId("learn-deeper", JSON.stringify([plan.origin, "procedure", sample.roles]));
   if (tombstone(context.writer, project, id) || context.writer.setting(project, learnedRefusalKey(id))
     || snapshotNotes(context.writer, project).files.has(id)) return 0;
-  const reply = await call(input, name, sample.prompt, "cheap", 0);
+  const procedurePrompt = procedureParts(sample.prompt);
+  const reply = await call(input, name, promptText(procedurePrompt), "cheap", 0, fixedOf(procedurePrompt));
   const proposal = procedureProposal(sample, reply.text, reply.model, plan);
   if (!proposal) return 0;
   let count = 0;
@@ -453,9 +462,10 @@ const lineKey = (item: PRUnit["lines"][number]) => JSON.stringify([item.candidat
 async function triage(input: PipelineInput, state: PipelineState, units: readonly PRUnit[],
   candidates: ReadonlyMap<string, Candidate>, name: string, half = false): Promise<Observation[]> {
   const legacy = state.version === 22;
-  const prompt = triagePrompt(units, legacy);
+  const parts = triageParts(units, legacy);
+  const prompt = promptText(parts);
   const read = async (suffix: string, optional: boolean) => {
-    const result = await (optional ? retry : call)(input, name + suffix, prompt, "cheap", 0);
+    const result = await (optional ? retry : call)(input, name + suffix, prompt, "cheap", 0, fixedOf(parts));
     if (!result) return;
     add(state.counts, "tokens.triage", result.tokens);
     add(state.counts, "calls.triage");
@@ -513,25 +523,27 @@ async function writeDrafts(input: PipelineInput, name: string, counts: PipelineS
   const paths = [...input.deps.tree.paths()];
   const map = new Map(candidates.map(candidate => [candidate.id, candidate]));
   const drafts: Array<Draft & { model: WriterModel }> = [];
-  for (const [i, batch] of packObservations(observations, prior, legacy).entries()) {
-    const reply = await call(input, "norm." + name + "." + i, normPrompt(batch, prior, legacy), "best", Math.min(48, Math.ceil(batch.length / 3)));
+  await runStageCalls(packObservations(observations, prior, legacy).map((batch, i) => async () => {
+    const parts = normParts(batch, prior, legacy);
+    const reply = await call(input, "norm." + name + "." + i, promptText(parts), "best", Math.min(48, Math.ceil(batch.length / 3)), fixedOf(parts));
     add(counts, "tokens.norm", reply.tokens);
     add(counts, "calls.norm");
     const parsed = parseNorms(reply.text, batch, prior, map, paths, legacy);
     rememberMetrics(counts, "norm-dropped", parsed.drops);
     add(counts, "norms", parsed.drafts.length);
     drafts.push(...parsed.drafts.map(draft => ({ ...draft, model: reply.model })));
-  }
+  }));
   const documents = name === "early" ? [] : candidates.filter(candidate => candidate.kind === "doc" && !candidate.document?.consumerUsage);
-  for (const [i, batch] of packDocumentSources(documents).entries()) {
-    const reply = await call(input, "docs." + i, docsPrompt(batch), "best", Math.min(48, batch.length));
+  await runStageCalls(packDocumentSources(documents).map((batch, i) => async () => {
+    const parts = docsParts(batch);
+    const reply = await call(input, "docs." + i, promptText(parts), "best", Math.min(48, batch.length), fixedOf(parts));
     add(counts, "tokens.docs", reply.tokens);
     add(counts, "calls.docs");
     const parsed = parseDocs(reply.text, batch, paths);
     rememberMetrics(counts, "doc-dropped", parsed.drops);
     add(counts, "doc-rules", parsed.drafts.length);
     drafts.push(...parsed.drafts.map(draft => ({ ...draft, model: reply.model })));
-  }
+  }));
   return drafts;
 }
 
@@ -543,10 +555,12 @@ async function proveDrafts(input: PipelineInput, name: string, counts: PipelineS
   });
   const proofs = new Map<string, ProofResult>();
   const context = { tree: input.deps.tree, check: { projectPath: input.plan.checkout }, gaps: input.gaps };
-  for (let start = 0; start < queue.length; start += PATTERNS_PER_BATCH) {
-    const list = queue.slice(start, start + PATTERNS_PER_BATCH);
-    const stage = "pattern." + name + "." + start;
-    const reply = await call(input, stage, patternPrompt(list, legacy), "best", list.length);
+  const patternBatches: PatternInput[][] = [];
+  for (let start = 0; start < queue.length; start += PATTERNS_PER_BATCH) patternBatches.push(queue.slice(start, start + PATTERNS_PER_BATCH));
+  await runStageCalls(patternBatches.map((list, index) => async () => {
+    const stage = "pattern." + name + "." + index * PATTERNS_PER_BATCH;
+    const parts = patternParts(list, legacy);
+    const reply = await call(input, stage, promptText(parts), "best", list.length, fixedOf(parts));
     add(counts, "calls.pattern");
     add(counts, "tokens.pattern", reply.tokens);
     const { fields, failures } = parsePatterns(reply.text, list, legacy);
@@ -577,14 +591,15 @@ async function proveDrafts(input: PipelineInput, name: string, counts: PipelineS
       return [{ ...item, previous: { fields: previous, failures: proof.failures } }];
     });
     if (repairs.length) {
-      const repair = await retry(input, stage + ".repair", patternPrompt(repairs, legacy), "best", repairs.length);
+      const repairParts = patternParts(repairs, legacy);
+      const repair = await retry(input, stage + ".repair", promptText(repairParts), "best", repairs.length, fixedOf(repairParts));
       if (repair) {
         add(counts, "calls.pattern-repair");
         add(counts, "tokens.pattern", repair.tokens);
         await prove(repairs, parsePatterns(repair.text, repairs, legacy).fields, false);
       }
     }
-  }
+  }));
   return Promise.all(drafts.map(async draft => ({
     draft, proof: proofs.get(draft.support.key) ?? await proveEntry(draft.entry, draft.support, context),
   })));
@@ -600,26 +615,28 @@ async function evaluateDrafts(input: PipelineInput, name: string, counts: Pipeli
     ? parseDefaultsReport(input.context.writer.setting(defaultsScope(input.plan.checkout), DEFAULTS_REPORT)) : undefined;
   const evidence = { ...await collectGateEvidence(input.deps.tree, rules, earlier.filter(rule => !rule.refused)),
     defaults: defaultRuleTexts(defaults) };
-  for (const [i, batch] of gateBatches(rules, evidence, legacy).entries()) {
+  await runStageCalls(gateBatches(rules, evidence, legacy, gateRuleLimit(input.state.version)).map((batch, i) => async () => {
     const apply = (text: string, requested: readonly GateRule[]) => {
       const outcome = parseGate(text, requested, evidence, legacy);
       for (const result of outcome.results) if (requested.some(rule => rule.id === result.id)) verdicts.set(result.id, result.verdict);
       return requested.filter(rule => outcome.missing.includes(rule.id) || !verdicts.has(rule.id));
     };
     const stage = "gate." + name + "." + i;
-    const reply = await call(input, stage, gatePrompt(batch, evidence, legacy), "best", batch.length);
+    const parts = gateParts(batch, evidence, legacy);
+    const reply = await call(input, stage, promptText(parts), "best", batch.length, fixedOf(parts));
     add(counts, "calls.gate");
     add(counts, "tokens.gate", reply.tokens);
     const missing = reply.lost ? [...batch] : apply(reply.text, batch);
     if (missing.length && !reply.lost) {
-      const again = await retry(input, stage + ".retry", gatePrompt(missing, evidence, legacy), "best", missing.length);
+      const againParts = gateParts(missing, evidence, legacy);
+      const again = await retry(input, stage + ".retry", promptText(againParts), "best", missing.length, fixedOf(againParts));
       if (again) {
         add(counts, "calls.gate");
         add(counts, "tokens.gate", again.tokens);
         if (!again.lost) apply(again.text, missing);
       }
     }
-  }
+  }));
   for (const rule of rules) add(counts, "gate." + (verdicts.get(rule.id) ?? "missing"));
   return verdicts;
 }
@@ -804,9 +821,9 @@ function unitSubject(units: readonly PRUnit[], candidates: ReadonlyMap<string, C
   return { subject: "Pull requests" };
 }
 
-function pendingUnits(context: Context, candidates: Candidate[]): PRUnit[] {
+function pendingUnits(context: Context, candidates: Candidate[], version: number): PRUnit[] {
   const sent = new Set(load<string[]>(context, "early.lines") ?? []);
-  return prUnits(candidates).map(unit => ({ ...unit, lines: unit.lines.filter(item => !sent.has(lineKey(item))) }));
+  return reviewUnits(candidates, version).map(unit => ({ ...unit, lines: unit.lines.filter(item => !sent.has(lineKey(item))) }));
 }
 
 /** One checkpointed unit. A paid reply has a name tied to the unit and can be reused after a wait. */
@@ -859,11 +876,11 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
       state.harvestDone = batch.done;
       if (batch.done || !input.weekly && !state.early) {
         const candidates = allCandidates(context, state);
-        const units = pendingUnits(context, candidates);
+        const units = pendingUnits(context, candidates, state.version);
         if (batch.done || units.length >= (deps.firstRules ?? 30)) {
           const planned = batch.done ? packUnits(units) : packUnits(units).slice(0, 1);
           if (batch.done) {
-            const all = prUnits(candidates);
+            const all = reviewUnits(candidates, state.version);
             state.counts.units = all.length;
             state.counts["pr-units"] = all.filter(unit => unit.header.startsWith("=== PR #")).length;
           }

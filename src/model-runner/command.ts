@@ -19,6 +19,14 @@ export interface ModelCommandOptions extends ModelSelection {
   codexFeatures?: ReadonlySet<string>;
   /** Read access only: the most agent turns one call may take. */
   maxTurns?: number;
+  /** Claude only: replaces the standing system line. Use the file when the text has newlines or may exceed the command line. */
+  systemPrompt?: string;
+  systemPromptFile?: string;
+}
+
+/** Standing line plus the stage text that every call of one stage shares. */
+export function claudeSystemPrompt(fixed: string): string {
+  return fixed ? MODEL_SYSTEM_PROMPT + "\n\n" + fixed : MODEL_SYSTEM_PROMPT;
 }
 
 /**
@@ -50,7 +58,8 @@ export function buildModelCommand(agent: ModelAgent, instruction: string, option
     command: agent,
     args: ["-p", ...(instruction ? [instruction] : []), "--safe-mode", "--no-session-persistence", "--model", model,
       ...(effort ? [CLAUDE_EFFORT_FLAG, effort] : []),
-      "--system-prompt", MODEL_SYSTEM_PROMPT,
+      ...(options.systemPromptFile ? ["--system-prompt-file", options.systemPromptFile]
+        : ["--system-prompt", options.systemPrompt ?? MODEL_SYSTEM_PROMPT]),
       ...(workspace ? ["--permission-mode", "acceptEdits", "--allowedTools", (options.allowedTools ?? []).join(",")]
         : options.access === "read" ? ["--tools", READ_ONLY_TOOLS.join(","), "--allowedTools", READ_ONLY_TOOLS.join(","),
           "--max-turns", String(readOnlyLimit(options.maxTurns))]

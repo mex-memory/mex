@@ -59,6 +59,22 @@ it("splits a large empty reply once at PR boundaries before writing", async () =
   } finally { f.dispose(); }
 });
 
+it("sends the shared stage text apart from the evidence", async () => {
+  const f = splitFixture(() => false);
+  try {
+    await f.run();
+    const requests = f.model.mock.calls.map(([request]) => request);
+    expect(requests.length).toBeGreaterThan(1);
+    const fixed = requests[0]?.fixed ?? "";
+    expect(fixed).toContain("The source units follow.");
+    for (const request of requests) {
+      expect(request.fixed).toBe(fixed);
+      expect(request.prompt.startsWith(fixed)).toBe(true);
+      expect(request.prompt.slice(fixed.length)).toContain("=== PR #");
+    }
+  } finally { f.dispose(); }
+});
+
 it("accepts empty halves instead of splitting a quiet batch down to single PRs", async () => {
   const f = splitFixture(() => false);
   try {

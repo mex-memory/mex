@@ -44,6 +44,12 @@ it("rejects suggestion-only reviews and short questions", () => {
   expect(reviewRelevance("Did the compiler pass?")).toBeUndefined();
   expect(reviewRelevance("LGTM!")).toBeUndefined();
   expect(reviewRelevance("Looks good because the loader resolves imports before discovery.")).toBeDefined();
+  expect(reviewRelevance("+1")).toBeUndefined();
+  expect(reviewRelevance("👍")).toBeUndefined();
+  expect(reviewRelevance("/retest")).toBeUndefined();
+  expect(reviewRelevance("@alice")).toBeUndefined();
+  expect(reviewRelevance("> LGTM")).toBeUndefined();
+  expect(reviewRelevance("Thanks, please add a test in `src/queue.ts`.")).toContain("please");
   expect(reviewRelevance("Generated snapshots need the renderer version because the format depends on it. Did you update it?")).toContain("Generated snapshots");
   expect(spreadPulls([[{ number: 1 }, { number: 2 }], [{ number: 9 }, { number: 8 }], [{ number: 19 }]], 4)
     .map(pull => pull.number)).toEqual([1, 9, 19, 2]);

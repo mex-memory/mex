@@ -44,7 +44,7 @@ export function censusFor(candidates: readonly Candidate[], tree: Pick<PinnedTre
       decisions += text.filter(line => /\b(?:next major|next minor|next release|next branch|out of scope|not in core|belong in (?:the )?core|bundle size|breaking change)\b|\x60next\x60/iu.test(line)).length;
     }
   }
-  const units = prUnits(candidates), batches = packUnits(units);
+  const units = prUnits(candidates, true), batches = packUnits(units);
   const docs = candidates.filter(candidate => candidate.kind === "doc");
   const headerDelta = Buffer.byteLength(triagePrompt([], true)) - Buffer.byteLength(triagePrompt([]));
   let triageCharacters = 0, triagePromptBytesSaved = 0;
@@ -153,7 +153,7 @@ export function estimateCensus(census: Census, agent: HarvestOptions["agent"]) {
   if (census.triagePromptBytesSaved !== undefined) {
     // The read can size triage directly. Draft counts and evidence are only known
     // later, so credit only the input bytes saved by shortening one ID per row.
-    // Admission still sizes every actual prompt. Reply and cache savings need paid calibration.
+    // Admission still sizes every actual prompt.
     const shortIdBytesSaved = 60; // At least 64 hex digits replaced by at most four characters.
     const { observations, norms, docs } = projectedRules(census);
     const tokensSaved = (bytes: number) => Math.trunc(bytes / BYTES_PER_TOKEN);
@@ -161,6 +161,7 @@ export function estimateCensus(census: Census, agent: HarvestOptions["agent"]) {
     stages.writer = Math.max(0, stages.writer - tokensSaved(observations * shortIdBytesSaved));
     stages.gate = Math.max(0, stages.gate - tokensSaved((norms + docs) * shortIdBytesSaved));
   }
+  // A later call may read a shared stage prefix from cache. That saving is unmeasured, so the quote counts every input token.
   return { ...stages, total: stageTotal(stages), ceiling };
 }
 

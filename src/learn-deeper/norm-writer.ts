@@ -10,6 +10,7 @@ import { processConfirmed } from "./prove.js";
 import { replyJson } from "./reply.js";
 import { narrowsRepo, pinnedScope } from "./scope.js";
 import { submissionPolicyReferences } from "./submission-policy.js";
+import { promptText, type PromptParts } from "./prompt-parts.js";
 import { findQuote, NormKind, NormScope, type Observation } from "./triage.js";
 import { WriterEntry } from "./write.js";
 import { docWriter, normWriter } from "./writer-prompts.js";
@@ -40,9 +41,15 @@ function observationInput(item: Observation, index: number, legacy: boolean) {
 }
 
 const oldest = (a: Observation, b: Observation) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
+export function normParts(items: readonly Observation[], earlier: readonly EarlierNorm[], legacy = false): PromptParts {
+  return {
+    fixed: normWriter(legacy) + "\nOptional lint is {config,rule} only for a known rule that would enforce the observation. For a decision with an option explicitly ruled out and its reason, optional alternatives is [{option,reason}].\nExisting rules and refusals:\n" + JSON.stringify(earlier) + "\n",
+    evidence: [...items].sort(oldest).map((item, index) => JSON.stringify(observationInput(item, index, legacy))).join("\n"),
+  };
+}
+
 export function normPrompt(items: readonly Observation[], earlier: readonly EarlierNorm[], legacy = false): string {
-  return normWriter(legacy) + "\nOptional lint is {config,rule} only for a known rule that would enforce the observation. For a decision with an option explicitly ruled out and its reason, optional alternatives is [{option,reason}].\nExisting rules and refusals:\n" + JSON.stringify(earlier) + "\n"
-    + [...items].sort(oldest).map((item, index) => JSON.stringify(observationInput(item, index, legacy))).join("\n");
+  return promptText(normParts(items, earlier, legacy));
 }
 
 export function packObservations(items: readonly Observation[], earlier: readonly EarlierNorm[], legacy = false): Observation[][] {
@@ -68,15 +75,19 @@ export function packObservations(items: readonly Observation[], earlier: readonl
   return batches;
 }
 
-export function docsPrompt(items: readonly Candidate[]): string {
+export function docsParts(items: readonly Candidate[]): PromptParts {
   const files = new Map<string, string[]>();
   for (const item of items) if (item.path) {
     const passages = files.get(item.path) ?? [];
     passages.push([...(item.document?.headings ?? []), item.text].join("\n"));
     files.set(item.path, passages);
   }
-  return docWriter + "\n\n" + [...files].map(([path, passages]) =>
-    "=== FILE " + path + "\n" + passages.join("\n\n")).join("\n\n");
+  return { fixed: docWriter + "\n\n", evidence: [...files].map(([path, passages]) =>
+    "=== FILE " + path + "\n" + passages.join("\n\n")).join("\n\n") };
+}
+
+export function docsPrompt(items: readonly Candidate[]): string {
+  return promptText(docsParts(items));
 }
 
 function unique<T>(items: readonly T[]): T[] { return [...new Set(items)]; }

@@ -1,6 +1,8 @@
 import { z } from "zod";
 import { repositoryEvidence, type GateEvidence } from "./gate-evidence.js";
+import { ESTIMATED_GATE_BATCH } from "./harvest/estimate.js";
 import { excerpt, safePath, safeRaw } from "./harvest/evidence.js";
+import { promptText, type PromptParts } from "./prompt-parts.js";
 import { replyJson } from "./reply.js";
 
 export { collectGateEvidence, type GateEvidence } from "./gate-evidence.js";
@@ -22,7 +24,12 @@ export type GateVerdict = z.infer<typeof Verdict>;
 export interface GateResult { id: string; verdict: GateVerdict; reason?: string; duplicateOf?: string; defaultOf?: string }
 
 export const GATE_PROMPT_BYTES = 128 << 10;
+/** Resume cap for versions 22 and 23. New jobs use {@link ESTIMATED_GATE_BATCH}. */
 export const GATE_BATCH_RULES = 40;
+
+export function gateRuleLimit(version: number): number {
+  return version >= 24 ? ESTIMATED_GATE_BATCH : GATE_BATCH_RULES;
+}
 
 const instructions = (legacy: boolean) => [
   "Check draft rules for coding agents working in this repository. Judge the draft by the evidence collected at the pinned revision.",
@@ -107,13 +114,17 @@ function renderRule(rule: GateRule, evidence: GateEvidence, id: string, sites?: 
     ...(!sites || named.length ? { named: compact ?? named } : {}) });
 }
 
-export function gatePrompt(rules: readonly GateRule[], evidence: GateEvidence, legacy = false): string {
+export function gateParts(rules: readonly GateRule[], evidence: GateEvidence, legacy = false): PromptParts {
   const sites = legacy ? undefined : new Map<string, string>();
   const ids = legacy ? undefined : targetIds(rules, draftIds(evidence));
-  return promptHeader(evidence, legacy) + rules.map(rule => renderRule(rule, evidence, ids?.get(rule.id) ?? rule.id, sites)).join("\n");
+  return { fixed: promptHeader(evidence, legacy), evidence: rules.map(rule => renderRule(rule, evidence, ids?.get(rule.id) ?? rule.id, sites)).join("\n") };
 }
 
-export function gateBatches(rules: readonly GateRule[], evidence: GateEvidence, legacy = false): GateRule[][] {
+export function gatePrompt(rules: readonly GateRule[], evidence: GateEvidence, legacy = false): string {
+  return promptText(gateParts(rules, evidence, legacy));
+}
+
+export function gateBatches(rules: readonly GateRule[], evidence: GateEvidence, legacy = false, ruleLimit = GATE_BATCH_RULES): GateRule[][] {
   const headerBytes = Buffer.byteLength(promptHeader(evidence, legacy), "utf8");
   const batches: GateRule[][] = [];
   let batch: GateRule[] = [], size = headerBytes;
@@ -122,7 +133,7 @@ export function gateBatches(rules: readonly GateRule[], evidence: GateEvidence, 
   for (const rule of rules) {
     const id = (index: number) => legacy ? rule.id : drafts.get(rule.id) ?? "N" + (index + 1);
     let ruleBytes = Buffer.byteLength(renderRule(rule, evidence, id(batch.length), sites), "utf8") + 1;
-    if (batch.length && (batch.length >= GATE_BATCH_RULES || size + ruleBytes > GATE_PROMPT_BYTES)) {
+    if (batch.length && (batch.length >= ruleLimit || size + ruleBytes > GATE_PROMPT_BYTES)) {
       batches.push(batch);
       batch = [];
       size = headerBytes;

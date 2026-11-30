@@ -1,3 +1,4 @@
+import { carriesNoRule } from "./chatter.js";
 import type { Candidate, DiscussionLine } from "./harvest/types.js";
 
 export const TRIAGE_LIMIT = 60_000;
@@ -11,7 +12,12 @@ export interface TriageLine extends UnitLine { id: string }
 const oneLine = (text: string) => text.replace(/\s+/gu, " ").trim();
 const clip = (text: string, limit: number) => text.length > limit ? text.slice(0, limit).trimEnd() : text;
 
-export function prUnits(candidates: readonly Candidate[]): PRUnit[] {
+/** Versions before 24 keep every saved line so a stored triage reply still matches. */
+export function reviewUnits(candidates: readonly Candidate[], version: number): PRUnit[] {
+  return prUnits(candidates, version >= 24);
+}
+
+export function prUnits(candidates: readonly Candidate[], dropChatter = false): PRUnit[] {
   const descriptions = new Set(candidates.filter(item => item.kind === "pr-text").map(item => item.pull));
   const units = new Map<string, { header: string; lines: Map<string, UnitLine> }>();
   for (const candidate of candidates) {
@@ -32,11 +38,13 @@ export function prUnits(candidates: readonly Candidate[]): PRUnit[] {
     const lines = candidate.lines ?? [{ id: candidate.id, at: candidate.at, role: "maintainer" as const, text: candidate.text, path: candidate.path }];
     for (const line of lines) {
       const text = clip(line.text, maintainerLine(line) ? 1800 : line.role === "PR author" ? 400 : 200);
-      if (text && !unit.lines.has(line.id)) unit.lines.set(line.id, { candidate: candidate.id, kind: candidate.kind, line: { ...line, text } });
+      if (text && !(dropChatter && carriesNoRule(text)) && !unit.lines.has(line.id)) {
+        unit.lines.set(line.id, { candidate: candidate.id, kind: candidate.kind, line: { ...line, text } });
+      }
     }
     for (const line of candidate.context ?? []) {
       const text = clip(line.text, line.role === "PR author" ? 400 : 200);
-      if (text && !unit.lines.has(line.id)) unit.lines.set(line.id, { line: { ...line, text } });
+      if (text && !(dropChatter && carriesNoRule(text)) && !unit.lines.has(line.id)) unit.lines.set(line.id, { line: { ...line, text } });
     }
   }
   return [...units.values()].filter(unit => [...unit.lines.values()].some(item => item.candidate && maintainerLine(item.line)))
