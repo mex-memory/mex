@@ -191,18 +191,19 @@ const RUNS_IN_BACKGROUND = "It runs in the background with your agent, so you ca
  * nothing from people. `pending`: the read is still going and the analysis finishes it first.
  */
 export function offerIntroduction(name: string, pulls: number, read: number, other: readonly string[],
-  options: { bots?: number; weekly?: boolean; omitted?: number; upstream?: string; pending?: { done?: number; total?: number } } = {}): string {
+  options: { bots?: number; weekly?: boolean; omitted?: number; upstream?: string; pending?: { done?: number; total?: number }; coverage?: string } = {}): string {
+  const say = (text: string) => options.coverage ? text.replace(" Deep analysis ", ` ${options.coverage} Deep analysis `) : text;
   const where = options.upstream ? ` in the parent repo, ${options.upstream},` : "";
   const local = other.length ? ` MEX also checked ${new Intl.ListFormat("en").format(other)}.` : "";
   if (options.pending) {
     const { done, total } = options.pending;
     const sofar = total ? ` (${count(done ?? 0)} of ${counted(total, "pull request", "pull requests")} with comments from people so far)` : "";
-    return `MEX is still reading the review history${where} on GitHub${sofar}. Deep analysis finishes the read first, then turns it into the rules your team keeps repeating. ${RUNS_IN_BACKGROUND}`;
+    return say(`MEX is still reading the review history${where} on GitHub${sofar}. Deep analysis finishes the read first, then turns it into the rules your team keeps repeating. ${RUNS_IN_BACKGROUND}`);
   }
   if (options.omitted !== undefined) {
     const lead = `MEX read ${counted(read, "pull request", "pull requests")}${where} with comments or descriptions from people`;
     const empty = options.omitted ? `; ${count(options.omitted)} more had only bot comments or nothing to read.` : ".";
-    return `${lead}${empty}${local} Deep analysis turns them into the rules your team keeps repeating. ${RUNS_IN_BACKGROUND}`;
+    return say(`${lead}${empty}${local} Deep analysis turns them into the rules your team keeps repeating. ${RUNS_IN_BACKGROUND}`);
   }
   const whose = `${name}'${name.endsWith("s") ? "" : "s"}`;
   const extra = other.length ? `, plus ${new Intl.ListFormat("en").format(other)}` : "";
@@ -216,8 +217,8 @@ export function offerIntroduction(name: string, pulls: number, read: number, oth
       : bots > 0
         ? `MEX read ${whose} history${extra}, and skipped ${counted(bots, "pull request", "pull requests")} opened by bots.`
         : `MEX read ${whose} history${extra}.`;
-  if (partial) return `${lead} ${CONTINUE_READ} Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.`;
-  return `${lead} Deep analysis turns them into the rules your team keeps repeating. ${RUNS_IN_BACKGROUND}`;
+  if (partial) return say(`${lead} ${CONTINUE_READ} Deep analysis turns them into the rules your team keeps repeating, in the background with your agent.`);
+  return say(`${lead} Deep analysis turns them into the rules your team keeps repeating. ${RUNS_IN_BACKGROUND}`);
 }
 
 export function partialReadLine(read: number, found: number, _weekly = true): string | undefined {
@@ -608,7 +609,8 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     ];
     const found = foundPulls ?? pulls;
     const weekly = options.weekly !== false;
-    const introduction = offerIntroduction(name, found, seenPulls, otherSources, { bots: botPulls, ...readOptions });
+    const coverage = current.gaps.find(gap => gap.startsWith("Analyses ") || gap.startsWith("Some pull requests with comments from people were left out"));
+    const introduction = offerIntroduction(name, found, seenPulls, otherSources, { bots: botPulls, ...(coverage ? { coverage } : {}), ...readOptions });
     const screenWrite = options.screenWrite ?? write;
     const rows = analysisRows(agents);
     const reprice = (id: LearningPlan["agent"]) => {

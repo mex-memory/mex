@@ -92,7 +92,7 @@ const counted = (n: number) => n.toLocaleString("en-US");
  * A line that matches nothing is shown under Other, so a gap from outside this table
  * still appears and the dry run still finishes.
  */
-const GAP_GROUPS: readonly { match: RegExp; group: LeftOutGroup; text: string | ((count: number) => string); sum?: boolean; detail?: boolean }[] = [
+const GAP_GROUPS: readonly { match: RegExp; group: LeftOutGroup; text: string | ((count: number) => string); sum?: boolean; detail?: boolean; whole?: boolean }[] = [
   { match: /^Local history was limited to the newest ([\d,]+) commits\.$/u, group: "not-read",
     text: count => `history before the newest ${counted(count)} commits` },
   { match: /^Review threads on changes the team later reverted were left out\.$/u, group: "not-read",
@@ -145,6 +145,12 @@ const GAP_GROUPS: readonly { match: RegExp; group: LeftOutGroup; text: string | 
     text: "what a re-land changed on a shared path" },
   { match: /^Some closed changes had no verifiable closing actor\.$/u, group: "couldnt-check",
     text: "who closed some changes" },
+  { match: /^Analyses [\d,]+ of the [\d,]+ pull requests with comments from people \(the newest\); the rest would pass the run's limit\.$/u,
+    group: "stopped-early", text: "", whole: true },
+  { match: /^Analyses the newest [\d,]+ pull requests with comments from people; the rest would pass the run's limit\.$/u,
+    group: "stopped-early", text: "", whole: true },
+  { match: /^Some pull requests with comments from people were left out; they would pass the run's limit\.$/u,
+    group: "stopped-early", text: "", whole: true },
   { match: /^Learning left out (.+) to stay within its limit\.$/u, group: "stopped-early", text: "", detail: true },
   { match: /^Learning reached its forge request budget\.$/u, group: "stopped-early", text: FORGE_STOP },
   { match: /^Some reviewed files exceeded the forge request budget\.$/u, group: "stopped-early", text: FORGE_STOP },
@@ -175,7 +181,7 @@ function privacyPhrase(texts: number, regions: number): string {
 export function groupLeftOut(gaps: readonly string[]): LeftOutRow[] {
   if (!gaps.length) return [];
   let texts = 0, regions = 0;
-  const hits = GAP_GROUPS.map(() => ({ seen: false, count: 0, detail: "" }));
+  const hits = GAP_GROUPS.map(() => ({ seen: false, count: 0, detail: "", verbatim: false }));
   const other: string[] = [];
   for (const gap of gaps) {
     const privacy = privacyCounts(gap);
@@ -186,6 +192,7 @@ export function groupLeftOut(gaps: readonly string[]): LeftOutRow[] {
     if (!rule) { if (!other.includes(gap)) other.push(gap); continue; }
     const hit = hits[index]!;
     hit.seen = true;
+    if ("whole" in rule && rule.whole) { hit.detail = gap; hit.verbatim = true; continue; }
     if (rule.detail) { hit.detail = rule.match.exec(gap)?.[1] ?? hit.detail; continue; }
     if (typeof rule.text !== "function") continue;
     const amount = Number(rule.match.exec(gap)?.[1]?.replaceAll(",", "") ?? 0);
@@ -196,8 +203,8 @@ export function groupLeftOut(gaps: readonly string[]): LeftOutRow[] {
     if (group.id === "held-back" && (texts || regions)) phrases.push(privacyPhrase(texts, regions));
     for (const [index, rule] of GAP_GROUPS.entries()) {
       if (rule.group !== group.id || !hits[index]!.seen) continue;
-      const phrase = hits[index]!.detail
-        ? `${hits[index]!.detail}, so this run stays within its limit`
+      const phrase = hits[index]!.verbatim ? hits[index]!.detail
+        : hits[index]!.detail ? `${hits[index]!.detail}, so this run stays within its limit`
         : typeof rule.text === "function" ? rule.text(hits[index]!.count) : rule.text;
       if (phrase && !phrases.includes(phrase)) phrases.push(phrase);
     }
@@ -262,9 +269,12 @@ export function newCandidate(source: Omit<Candidate, "weights" | "signal">,
 }
 
 export function rankCandidates(a: Candidate, b: Candidate): number {
+  // A description is evidence only when nobody reviewed it, and it is strong only
+  // under a Decisions heading. On a tie, keep a person's comment ahead of it.
   return Number(b.weights.hotUnknown) - Number(a.weights.hotUnknown)
     || Number(b.signal === "strong") - Number(a.signal === "strong")
     || Number(b.weights.actedOn) - Number(a.weights.actedOn)
     || Number(b.weights.familiar) - Number(a.weights.familiar)
-    || Number(b.weights.smallPr) - Number(a.weights.smallPr);
+    || Number(b.weights.smallPr) - Number(a.weights.smallPr)
+    || Number(a.kind === "pr-text") - Number(b.kind === "pr-text");
 }
