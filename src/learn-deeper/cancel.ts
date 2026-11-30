@@ -6,6 +6,7 @@ import type { RecordWriter } from "../record/index.js";
 import type { JobRow } from "../record/jobs.js";
 import { trialReceiptKey, reviewRowsKey } from "./pipeline.js";
 import { sourceDigest } from "./source.js";
+import { learnedQuestionsKey } from "../knowledge/mutations.js";
 
 // Separate from scratch rows, which may be purged when an interrupted job resumes.
 const prefix = (id: string) => `learning.deep.effects.${id}.`;
@@ -87,7 +88,7 @@ export function cancelLearning(job: JobRow, writer: RecordWriter): number {
       if (effect.before === undefined) del.run(project, effect.name);
       else set.run(project, effect.name, effect.before);
     }
-    for (const name of [reviewRowsKey(job.id), reviewRowsKey(job.id) + ".overflow", trialReceiptKey(job.id)]) del.run(project, name);
+    for (const name of [reviewRowsKey(job.id), reviewRowsKey(job.id) + ".overflow", trialReceiptKey(job.id), learnedQuestionsKey(job.id)]) del.run(project, name);
     writer.db.prepare("DELETE FROM job_results WHERE job_id=?").run(job.id);
     clearRunEffects(writer.db, job);
   };

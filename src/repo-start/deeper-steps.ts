@@ -168,8 +168,14 @@ export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm
   return after && (after.jobId !== before?.jobId || isAnalysisActive(after)) ? after : undefined;
 }
 
-/** The terminal asker for setup questions: Enter takes the focused row, `s` skips it, `S` skips the rest. */
-export function terminalAsker(context: Pick<DeeperContext, "write" | "rich" | "mode" | "read">): AskQuestion {
+/** What the question screen needs from a setup question or a rule question. */
+export type Askable = Pick<Gap, "question" | "details" | "choices"> & Partial<Pick<Gap, "title" | "suggested" | "type">> & {
+  /** Where the cursor starts when nothing is suggested; without it, on "Skip this question". */
+  start?: string;
+};
+
+/** The terminal asker for setup and rule questions: Enter takes the focused row, `s` skips it, `S` skips the rest. */
+export function terminalAsker(context: Pick<DeeperContext, "write" | "rich" | "mode" | "read">): (gap: Askable, index: number, total: number) => ReturnType<AskQuestion> {
   return async (gap, index, total) => {
     const rich = context.rich;
     const more = index + 1 < total;
@@ -178,7 +184,7 @@ export function terminalAsker(context: Pick<DeeperContext, "write" | "rich" | "m
       value: choice.key, label: rich?.codeTint(choice.label) ?? choice.label,
       ...(choice.key === gap.suggested ? { note: "suggested" } : {}),
     }));
-    const body = [...gap.details, ...(gap.title && gap.type !== "rule-conflict" ? [gap.question] : [])];
+    const body = [...gap.details, ...(gap.title && gap.type !== "rule-conflict" ? [gap.question] : [])].filter(Boolean);
     const indent = `${MARGIN}      `;
     const text = rich
       ? body.flatMap(line => wrapText(rich.codeTint(line), Math.max(20, (context.mode.width ?? 100) - indent.length - 1)).map(part => indent + part))
@@ -189,7 +195,8 @@ export function terminalAsker(context: Pick<DeeperContext, "write" | "rich" | "m
       ...(more ? [{ value: "skip-all", label: "Skip the rest" }] : []),
     ];
     const settings = {
-      rich: rich ?? null, focus: gap.suggested ? Math.max(0, choices.findIndex(c => c.value === gap.suggested)) : choices.length,
+      rich: rich ?? null, focus: gap.suggested ? Math.max(0, choices.findIndex(c => c.value === gap.suggested))
+        : gap.start && choices.some(c => c.value === gap.start) ? choices.findIndex(c => c.value === gap.start) : choices.length,
       title: [questionTitle(gap, index, total, rich), ...text, ""],
       hint, plainHint: hint, skip: true as const,
       ...(context.read ? { read: context.read, ...(rich ? { columns: () => 80, rows: () => 24 } : {}) } : {}),
@@ -206,7 +213,7 @@ export function terminalAsker(context: Pick<DeeperContext, "write" | "rich" | "m
   };
 }
 
-function questionTitle(gap: Gap, index: number, total: number, rich?: Rich): string {
+export function questionTitle(gap: Pick<Gap, "question"> & { title?: string }, index: number, total: number, rich?: Rich): string {
   const count = `${index + 1} of ${total}`;
   const title = gap.title ?? gap.question;
   return rich ? `${MARGIN}${rich.cmd(count)}  ${rich.bold(rich.codeTint(title))}` : `${count}  ${title}`;

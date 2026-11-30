@@ -1131,12 +1131,14 @@ program
   .option("--dry-run", "Read the source inventory and show the estimate without starting a job")
   .addOption(new Option("--sessions").hideHelp())
   .option("--no-weekly", "Run once without enrolling in weekly refresh")
+  .option("--review", "List every rule the newest run learned, to keep or drop")
   .addHelpText("after", [
     "",
     "After a skip, mex learn starts deep analysis again.",
     "",
-    "After a run finishes, run mex in a terminal to see the review list.",
-    "Passing rules start as trials. Tick a rule to keep it permanently.",
+    "After a run finishes, the rules MEX is sure of go live for your agents.",
+    "The next mex in a terminal asks about at most 5 rules it isn't sure of;",
+    "the rest stay off. mex learn --review lists every learned rule.",
     "",
     "Weekly refresh checks for new reviews and docs every 7–14 days when idle,",
     "signed in, and within the 3% automatic allowance. Use --no-weekly for a",
@@ -1151,8 +1153,13 @@ program
     "",
     "Set a trial with mex config set <setting> <on|off> --project.",
   ].join("\n"))
-  .action(async (options: { raiseCeiling?: boolean; modelSetup?: string; dryRun?: boolean; sessions?: boolean; weekly?: boolean; agent?: string }) => {
+  .action(async (options: { raiseCeiling?: boolean; modelSetup?: string; dryRun?: boolean; sessions?: boolean; weekly?: boolean; agent?: string; review?: boolean }) => {
     try {
+      if (options.review) {
+        const { runLearnReview } = await import("./repo-start/review-list.js");
+        await runLearnReview();
+        return;
+      }
       const { runLearnCommand } = await import("./learn-deeper/offer.js");
       await runLearnCommand(options);
     } catch (error) {

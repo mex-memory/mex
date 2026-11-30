@@ -212,13 +212,20 @@ function hookAttention(hooks: HookSummary): Finding[] {
   ].map(text => ({ state: "attention", text: /codex.*\/hooks/iu.test(text) ? "in Codex, trust MEX's hooks once (/hooks)." : text }));
 }
 
-async function reviewAfterAnalysis(context: DeeperContext, jobId?: string): Promise<number | undefined> {
+/**
+ * After a learning run: the rules it is sure of stay live with one row and no keys, and a few doubtful
+ * ones are asked within what is left of this run's five questions. Returns the learned rules now live.
+ */
+async function reviewAfterAnalysis(context: DeeperContext, jobId: string | undefined, shown: number, notes: string[]): Promise<number | undefined> {
   try {
-    const { reviewLearned } = await import("./review-list.js");
-    const review = await reviewLearned(context);
-    if (review) return review.kept + review.trials;
+    const { settleLearned } = await import("./rule-questions.js");
+    const settled = await settleLearned({ ...context, shown, ...(context.read ? { keys: context.read } : {}) });
+    if (settled) {
+      if (settled.note) notes.push(settled.note);
+      return settled.live;
+    }
     if (jobId) return readOutcome(context.location, jobId)?.keptAutomatically;
-  } catch { /* the list waits for the next mex in a terminal */ }
+  } catch { /* the questions wait for the next mex in a terminal */ }
 }
 
 export async function runRepoStart(options: RepoStartOptions = {}): Promise<RepoStartResult> {
@@ -344,7 +351,9 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
         const context = { root: checkout.path, projectId, location, write, rich, mode, interactive, env };
         const watched = await watchLearnDeeper(context, job.jobId);
         if (!watched || isAnalysisActive(watched)) return { exitCode: 0, place: place.kind, projectId, turnedOn: true };
-        const learned = await reviewAfterAnalysis(context, watched.jobId);
+        const after: string[] = [];
+        const learned = await reviewAfterAnalysis(context, watched.jobId, 0, after);
+        for (const line of rich ? rich.notes(after) : renderNotes(after, mode)) write(line);
         const summary = (rich ?? new Rich()).summary({ name, ms: elapsed(), commandsSaved: !!setup?.found?.recipes, findings: hookAttention(hooks), learned, hooksOff: hooks.off });
         if (rich) {
           for (const line of [...rich.next({ learning, agents: hooks.names, hooksOff: hooks.off }), ...rich.end(summary)]) write(line);
@@ -512,7 +521,7 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
   const context = { projectId, root: checkout.path };
   const offer = exitCode ? undefined : dueOffer(context);
   const proceed = !exitCode && !exitNow && git && rebuildRules;
-  let learnJob: SetupStep | undefined, answers = 0, resolvedConflicts: string[] = [];
+  let learnJob: SetupStep | undefined, answers = 0, shownQuestions = 0, resolvedConflicts: string[] = [];
   if (proceed) {
     const [{ offerLearnDeeper, questionsStep }, { recordLocation }, { readFactFile }] = await Promise.all([
       import("./deeper-steps.js"), import("../record/location.js"), import("./facts.js")]);
@@ -526,6 +535,7 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
       const facts = readFactFile<CodeFactsFile>(location, projectId, "code-facts.json");
       const asked = await questionsStep({ ...deeper, scan: ruleScan, recipes: recipesFile, facts, ask: options.answer, learning: !!learnJob });
       answers = asked.saved;
+      shownQuestions = asked.asked;
       resolvedConflicts = asked.resolvedConflicts ?? [];
       if (asked.waiting) notes.push(`${asked.waiting === 1 ? "1 setup question waits" : `${asked.waiting} setup questions wait`} for you: run \`mex\` in a terminal to answer.`);
     } catch { /* questions never stop the screen */ }
@@ -559,13 +569,13 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
   let learned: number | undefined;
   if (!exitNow) {
     const { recordLocation } = await import("../record/location.js");
-    const deeper = { root: checkout.path, projectId, location: recordLocation(), write, rich, mode, interactive, env };
+    const deeper = { root: checkout.path, projectId, location: recordLocation(), write, rich, mode, interactive, env, read: options.read };
     if (learnJob && interactive && process.stdin.isTTY) {
       const { watchLearnDeeper, isAnalysisActive } = await import("./deeper-steps.js");
       const watched = await watchLearnDeeper(deeper, learnJob.jobId);
       if (!watched || isAnalysisActive(watched)) return { exitCode, place: place.kind, projectId, turnedOn: true };
     }
-    learned = await reviewAfterAnalysis(deeper, learnJob?.jobId);
+    learned = await reviewAfterAnalysis(deeper, learnJob?.jobId, shownQuestions, notes);
   }
   for (const line of rich ? rich.notes(notes) : renderNotes(notes, mode)) write(line);
   const short = caller !== "person" || !process.stdout.isTTY;

@@ -13,12 +13,14 @@ Options:
   --dry-run              Read the source inventory and show the estimate without
                          starting a job
   --no-weekly            Run once without enrolling in weekly refresh
+  --review               List every rule the newest run learned, to keep or drop
   -h, --help             display help for command
 
 After a skip, mex learn starts deep analysis again.
 
-After a run finishes, run mex in a terminal to see the review list.
-Passing rules start as trials. Tick a rule to keep it permanently.
+After a run finishes, the rules MEX is sure of go live for your agents.
+The next mex in a terminal asks about at most 5 rules it isn't sure of;
+the rest stay off. mex learn --review lists every learned rule.
 
 Weekly refresh checks for new reviews and docs every 7–14 days when idle,
 signed in, and within the 3% automatic allowance. Use --no-weekly for a

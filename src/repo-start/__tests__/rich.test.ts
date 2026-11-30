@@ -12,6 +12,7 @@ describe("the rich first screen", () => {
     expect(labelled("Indexed 507 files")).toEqual({ label: "Your code", text: "507 files indexed" });
     expect(labelled("Git history (52 commits): no files change together often enough yet, 8 layer rules")).toEqual({ label: "Git history", text: "52 commits read" });
     expect(labelled("Agents: Claude Code and Codex · hooks installed in your user settings")).toEqual({ label: "Agents", text: "Claude Code and Codex · hooks installed in your user settings" });
+    expect(labelled("Team rules: 28 learned from hono's reviews, live for your agents")).toEqual({ label: "Team rules", text: "28 learned from hono's reviews, live for your agents" });
     expect(labelled("No test or build commands found in config")).toEqual({ label: "Commands", text: "none found in package files" });
     expect(labelled("Git history and the file index: in the background (`mex jobs`)").label).toBe("Your code");
     expect(labelled("MEX is off everywhere, so nothing was read or queued. `mex on --all` turns it back on.").label).toBe("MEX");

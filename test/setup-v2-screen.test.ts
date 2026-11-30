@@ -132,7 +132,7 @@ describe("the setup screen's states", () => {
 describe("the end of setup", () => {
   it.each([false, true])("puts review before the mascot, and leaves both out when detached (%s)", async detached => {
     const screen = await import("../src/repo-start/deeper-steps.js");
-    const review = await import("../src/repo-start/review-list.js");
+    const review = await import("../src/repo-start/rule-questions.js");
     const running = {
       kind: "learn-deeper", jobId: "test-run", label: "Deep analysis", scope: null, state: "running",
       cost: { uncachedInput: 0, cacheWrite: 0, cacheRead: 0, output: 0 }, startedAt: "2026-01-01T00:00:00Z", finishedAt: null,
@@ -145,9 +145,9 @@ describe("the end of setup", () => {
       context.write(detached ? "fixture: detached" : "fixture: analysis finished");
       return detached ? running : { ...running, state: "done" };
     });
-    const showReview = vi.spyOn(review, "reviewLearned").mockImplementation(async context => {
-      context.write("fixture: review saved");
-      return { kept: 2, trials: 0, waiting: 0, dropped: 0 };
+    const showReview = vi.spyOn(review, "settleLearned").mockImplementation(async context => {
+      context.write(`fixture: review saved after ${context.shown} setup questions`);
+      return { live: 2, kept: 0, dropped: 0, waiting: 0 };
     });
     const stdinTTY = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
     Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
@@ -158,7 +158,7 @@ describe("the end of setup", () => {
         expect(text).toContain("fixture: detached");
         expect(text).not.toMatch(/fixture: review saved|FROM NOW ON|TRY IT|To undo/u);
       } else {
-        expect(text).toMatch(/fixture: analysis finished[\s\S]+fixture: review saved[\s\S]+FROM NOW ON[\s\S]+TRY IT[\s\S]+learned 2 team rules/u);
+        expect(text).toMatch(/fixture: analysis finished[\s\S]+fixture: review saved after 1 setup questions[\s\S]+FROM NOW ON[\s\S]+TRY IT[\s\S]+learned 2 team rules/u);
       }
     } finally {
       if (stdinTTY) Object.defineProperty(process.stdin, "isTTY", stdinTTY);

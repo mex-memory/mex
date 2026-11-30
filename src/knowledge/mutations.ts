@@ -18,6 +18,9 @@ import { sourceDigest } from "../learn-deeper/source.js";
 export const learnedRefusalKey = (id: string) => `learning.deep.refused.${id}`;
 export const learnedWaitingKey = (id: string) => `learning.deep.waiting.${id}`;
 export const learnedReviewedKey = (jobId: string) => `learning.deep.reviewed.${jobId}`;
+/** The doubtful rules of one run chosen as questions (at most five), and those already asked. */
+export const learnedQuestionsKey = (jobId: string) => `learning.deep.questions.${jobId}`;
+export interface LearnedQuestions { chosen: string[]; asked: string[] }
 
 function recordRefusal(writer: RecordWriter, project: string, entry: KnowledgeEntry): void {
   putSetting(writer, project, learnedRefusalKey(entry.mex.id), JSON.stringify([claimHash(entry.text), claimHash(entry.mex.one_line)]));
@@ -232,14 +235,23 @@ export interface LearnedReviewDecision {
   rewrite?: string;
 }
 
+export interface LearnedReviewProgress {
+  /** The rule questions of the run so far. Saved with the decisions, in the same transaction. */
+  questions?: LearnedQuestions;
+  /** False while chosen questions are still to be asked: the run stays pending. Defaults to true. */
+  done?: boolean;
+  /** `mex learn --review`: open a run again after it was reviewed. */
+  again?: boolean;
+}
+
 /** Apply the whole review or leave it pending if any entry changed while it was open. */
 export function finishLearnedReview(jobId: string, project: string, decisions: readonly LearnedReviewDecision[],
-  options: KnowledgeOptions, now = new Date()): { kept: number; trials: number; waiting: number; dropped: number } {
+  options: KnowledgeOptions, now = new Date(), progress: LearnedReviewProgress = {}): { kept: number; trials: number; waiting: number; dropped: number } {
   const writer = openRecord(options);
   try {
     writer.db.exec("BEGIN IMMEDIATE");
     const stale = () => new KnowledgeError("STALE_ENTRY", "The learned rules changed. Open the review again.");
-    if (writer.checkout(options.projectPath)?.project_id !== project || writer.setting(project, learnedReviewedKey(jobId))) throw stale();
+    if (writer.checkout(options.projectPath)?.project_id !== project || !progress.again && writer.setting(project, learnedReviewedKey(jobId))) throw stale();
     const before = snapshotNotes(writer, project);
     const files = new Map(before.files);
     const metadata: Array<() => void> = [];
@@ -288,7 +300,8 @@ export function finishLearnedReview(jobId: string, project: string, decisions: r
     }
     const record = () => {
       for (const apply of metadata) apply();
-      putSetting(writer, project, learnedReviewedKey(jobId), now.toISOString());
+      if (progress.questions) putSetting(writer, project, learnedQuestionsKey(jobId), JSON.stringify(progress.questions));
+      if (progress.done !== false) putSetting(writer, project, learnedReviewedKey(jobId), now.toISOString());
     };
     if ([...files].some(([id, raw]) => before.files.get(id) !== raw)) {
       publishNotes(writer, project, before, files, record, { locked: true });

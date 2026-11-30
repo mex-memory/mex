@@ -1,8 +1,10 @@
 /**
- * Review the rules a deep analysis run learned. Passing rules are already live as trials. A tick keeps one
- * permanently. The replay shows rules that would have stopped an edit or appeared on a file touch.
+ * `mex learn --review`: the full list of the rules a deep analysis run learned. Passing rules are already
+ * live as trials. A tick keeps one permanently. The replay shows rules that would have stopped an edit or
+ * appeared on a file touch. Bare `mex` doesn't open it: it asks about a few doubtful rules instead
+ * (rule-questions.ts), and this list stays available for the newest run, reviewed or not.
  *
- * Only a person at a terminal is asked. Anyone else gets one line, and the next `mex` in a terminal asks.
+ * Only a person at a terminal sees the list. Anyone else gets one line.
  */
 import { stripVTControlCharacters } from "node:util";
 import type { KnowledgeEntry } from "../knowledge/entry.js";
@@ -35,12 +37,12 @@ export interface ReviewListContext {
   model?: typeof import("../model-runner/index.js").runModel;
 }
 
-type ReviewItem = {
+export type ReviewItem = {
   row: ReviewRow;
   entry: KnowledgeEntry;
   raw: string;
 };
-interface Pending { jobId: string; items: ReviewItem[] }
+export interface Pending { jobId: string; items: ReviewItem[] }
 type Decision = "keep" | "wait" | "drop";
 
 export async function listLearnedRules(projectPath: string, json = false): Promise<void> {
@@ -65,13 +67,14 @@ export async function listLearnedRules(projectPath: string, json = false): Promi
   }
 }
 
-async function pending(writer: RecordWriter, projectId: string): Promise<Pending | undefined> {
+/** The newest finished run with learned rules left to settle; with `again`, the newest one even if it was reviewed. */
+export async function pending(writer: RecordWriter, projectId: string, again = false): Promise<Pending | undefined> {
   const [{ reviewRows, reviewRowsKey }, { snapshotNotes }, { parseEntry, isLearnedEntry }, { learnedRefused, learnedReviewedKey }] = await Promise.all([
     import("../learn-deeper/pipeline.js"), import("../knowledge/personal-store.js"), import("../knowledge/entry.js"), import("../knowledge/mutations.js")]);
   const jobs = writer.db.prepare(`SELECT id FROM jobs WHERE kind IN ('learn-deeper','learn-deeper-weekly') AND project_id=? AND state IN ('done','done with gaps','failed','cancelled')
     AND EXISTS (SELECT 1 FROM settings WHERE scope=jobs.project_id AND key=? || jobs.id AND value<>'[]')
-    AND NOT EXISTS (SELECT 1 FROM settings WHERE scope=jobs.project_id AND key=? || jobs.id)
-    ORDER BY finished_at DESC, id DESC`).all(projectId, reviewRowsKey(""), learnedReviewedKey("")) as Array<{ id: string }>;
+    AND (? OR NOT EXISTS (SELECT 1 FROM settings WHERE scope=jobs.project_id AND key=? || jobs.id))
+    ORDER BY finished_at DESC, id DESC`).all(projectId, reviewRowsKey(""), again ? 1 : 0, learnedReviewedKey("")) as Array<{ id: string }>;
   if (!jobs.length) return undefined;
   const notes = snapshotNotes(writer, projectId).files;
   for (const { id } of jobs) {
@@ -88,12 +91,12 @@ async function pending(writer: RecordWriter, projectId: string): Promise<Pending
   }
 }
 
-function clean(text: string, ascii: boolean): string {
+export function clean(text: string, ascii: boolean): string {
   const plain = stripVTControlCharacters(text).replace(/[\t\r\n]/gu, " ").replace(/[\p{Cc}\p{Cf}]/gu, "").replace(/ +/gu, " ").trim();
   return ascii ? plain.normalize("NFKD").replace(/\p{M}/gu, "").replace(/[^ -~]/gu, "?") : plain;
 }
 
-function wrap(line: string, width: number): string[] {
+export function wrap(line: string, width: number): string[] {
   const lines: string[] = [];
   while (line.length > width) {
     // Leave room for the continuation indent. Long source links can have no word break.
@@ -124,21 +127,28 @@ function reviewDetails({ entry, row }: ReviewItem, ascii: boolean, rich?: Rich):
   ];
 }
 
-/** Show the review list if a finished run waits for it. */
+/** A person at a terminal, or a test that supplies the keys. */
+export function personAt(context: Pick<ReviewListContext, "interactive" | "keys">): boolean {
+  return context.interactive && (!!context.keys || process.stdin.isTTY === true);
+}
+
+/** `mex learn --review`: the full list for the newest run with learned rules, even one already reviewed. */
 export async function reviewLearned(context: ReviewListContext): Promise<{ kept: number; trials: number; waiting: number; dropped: number } | undefined> {
   const at = context.home ? { home: context.home } : undefined;
   const writer = openRecord(at);
   let list: Pending | undefined;
   const broadScope = learnedScopeClassifier({ checkout: context.root, projectId: context.projectId, recordDirectory: writer.location.directory });
-  try { list = await pending(writer, context.projectId); } finally { writer.close(); }
-  if (!list) return undefined;
+  try { list = await pending(writer, context.projectId, true); } finally { writer.close(); }
+  if (!list) {
+    for (const line of renderNotes(["No learned rules to review in this repo yet. `mex learn` starts deep analysis."], context.mode)) context.write(line);
+    return undefined;
+  }
   const width = Math.max(30, Math.min(80, context.mode.width ?? 80));
   const out = (lines: string[]) => {
     for (const line of lines.flatMap(line => wrap(line, width))) context.write(line);
   };
-  if (!context.interactive || (!context.keys && !process.stdin.isTTY)) {
-    const count = list.items.length;
-    for (const line of renderNotes([`${count === 1 ? "1 learned rule waits" : `${count} learned rules wait`} for your review: run \`mex\` in a terminal.`], context.mode)) context.write(line);
+  if (!personAt(context)) {
+    for (const line of renderNotes(["The learned rules list needs a person at a terminal: run `mex learn --review` there. `mex rules --learned` prints them."], context.mode)) context.write(line);
     return undefined;
   }
   const trialItems = list.items.filter(({ entry }) => entry.mex.status === "active" && entry.mex.source.label?.startsWith(LEARNED_TRIAL_LABEL));
@@ -213,9 +223,9 @@ export async function reviewLearned(context: ReviewListContext): Promise<{ kept:
     return { id, raw: item.raw, support: item.row.support, decision, rewrite: rewrites.get(id) };
   });
   let result;
-  try { result = finishLearnedReview(list.jobId, context.projectId, reviewed, options); }
+  try { result = finishLearnedReview(list.jobId, context.projectId, reviewed, options, new Date(), { again: true }); }
   catch {
-    out(["Could not save the review. Run mex to open it again."]);
+    out(["Could not save the review. Run `mex learn --review` to open it again."]);
     return undefined;
   }
   const { kept, trials: stillOnTrial, waiting: waits, dropped } = result;
@@ -297,4 +307,15 @@ async function verifyOne(context: ReviewListContext, entry: KnowledgeEntry, next
   }
   out([`Suggested wording is staged (${where}). Saving keeps it waiting until you tick it.`]);
   return "wait";
+}
+
+/** `mex learn --review` from the command line: the full list for a person at a terminal, a hint for anyone else. */
+export async function runLearnReview(projectPath = process.cwd(), env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  const [{ knowledgeProject }, { detectCaller }, { screenMode }, { Rich, RICH_MIN_COLUMNS }] = await Promise.all([
+    import("../knowledge/context.js"), import("./caller.js"), import("./screen.js"), import("./rich.js")]);
+  const project = knowledgeProject({ projectPath });
+  const mode = screenMode({ env });
+  const person = detectCaller({ env }) === "person";
+  const rich = person && mode.color && !mode.ascii && (mode.width ?? 0) >= RICH_MIN_COLUMNS ? new Rich(env, Math.min(mode.width ?? 100, 110)) : undefined;
+  await reviewLearned({ root: project.root, projectId: project.projectId, write: line => console.log(line), rich, mode, interactive: person, env });
 }
