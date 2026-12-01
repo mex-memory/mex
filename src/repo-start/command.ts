@@ -310,7 +310,7 @@ async function runSetup(options: RepoStartOptions,
   // A person at a colour terminal wide enough gets the live, rich screen; everyone else the plain one.
   const rich = options.forceRich ? new Rich(env, 100) : mode.color && !mode.ascii && caller === "person" && !options.write && process.stdout.isTTY === true
     && (mode.width ?? 0) >= RICH_MIN_COLUMNS ? new Rich(env, Math.min(mode.width ?? 100, 110)) : undefined;
-  const step = rich ? new RichStep(rich, options.forceRich ? () => undefined : undefined) : undefined;
+  const step = rich ? new RichStep(rich, options.forceRich ? write : undefined) : undefined;
   const live = <T>(label: string, work: () => Promise<T> | T): Promise<T> => step ? step.run(label, work) : Promise.resolve().then(work);
   const install = options.install ?? (env.MEX_INSTALL_AUTO !== "0" && env.MEX_BACKGROUND !== "1");
   let headerShown = false;
@@ -681,11 +681,15 @@ async function runSetup(options: RepoStartOptions,
   }
   if (rebuildRules) {
     try {
-      const [{ rebuildNative }, { NATIVE_AGENTS }] = await Promise.all([import("../knowledge/native.js"), import("../knowledge/agents-in-use.js")]);
-      // Agents without native rule files (OpenCode) get theirs from their adapters.
-      const agents = hooks.agents?.filter((agent): agent is NativeAgent => (NATIVE_AGENTS as readonly string[]).includes(agent));
-      const rebuilt = rebuildNative({ projectPath: checkout.path, env }, {
-        agents, setupDefaults: { agents: hooks.agents, listed: ruleSources },
+      const label = "Updating your agents' rule files";
+      if (!step && caller === "person") write(label);
+      const rebuilt = await live(label, async () => {
+        const [{ rebuildNative }, { NATIVE_AGENTS }] = await Promise.all([import("../knowledge/native.js"), import("../knowledge/agents-in-use.js")]);
+        // Agents without native rule files (OpenCode) get theirs from their adapters.
+        const agents = hooks.agents?.filter((agent): agent is NativeAgent => (NATIVE_AGENTS as readonly string[]).includes(agent));
+        return rebuildNative({ projectPath: checkout.path, env }, {
+          agents, setupDefaults: { agents: hooks.agents, listed: ruleSources },
+        });
       });
       if (rebuilt.defaults) {
         // A row like the others, so a person sees what was added to their agents' rules and how to remove it.

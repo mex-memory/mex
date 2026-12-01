@@ -206,6 +206,51 @@ describe("a saved deep analysis skip", () => {
   }, 60_000);
 });
 
+it.each([false, true])("shows rule-file progress between skipping deep analysis and Defaults (rich %s)", async forceRich => {
+  const root = repo("skip-offer", {
+    "CLAUDE.md": "# Project rules\n",
+    "CONTRIBUTING.md": "# Development\n\nRun tests before releasing.\n",
+  }, r => git(r, "remote", "add", "origin", "https://github.com/acme/widgets.git"));
+  const [agents, reviews, plan] = await Promise.all([
+    import("../src/model-runner/agents.js"), import("../src/learn-deeper/review-read.js"), import("../src/learn-deeper/plan.js"),
+  ]);
+  const bin = join(base, "fake-bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, process.platform === "win32" ? "claude.cmd" : "claude"), "", { mode: 0o755 });
+  const detect = agents.detectAgents;
+  const fakeAgent = vi.spyOn(agents, "detectAgents").mockImplementation(options => detect({ ...options, userHome: base, env: { PATH: bin } }));
+  const cancel = new AbortController();
+  const fakeRead = vi.spyOn(reviews, "startReviewRead").mockReturnValue({
+    progress: {}, window: plan.reviewWindow(), signal: cancel.signal, stop: () => cancel.abort(),
+    result: Promise.resolve({ kind: "ready", snapshot: {
+      access: { source: { host: "github.com", slug: "acme/widgets" }, visibility: "public" },
+      items: [], rows: new Map(), listed: 0, checkedAt: Date.now(),
+    } }),
+  });
+  const fetch = vi.fn(async () => { throw new Error("no network in this test"); });
+  vi.stubGlobal("fetch", fetch);
+  const ask = vi.fn(async () => "skip" as const);
+  try {
+    const { lines, steps } = await setup(root, { wait: false, interactive: true, forceRich, ask, answer: enter },
+      { MEX_HOOK_BINARY: process.execPath, MEX_SETUP_BACKGROUND_AGENTS: "0" });
+    const skip = lines.findIndex(line => line.includes("Deep analysis skipped"));
+    const progress = lines.findIndex(line => line.includes("Updating your agents' rule files"));
+    const defaults = lines.findIndex(line => stripVTControlCharacters(line).includes("against common agent mistakes"));
+    expect(ask).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(steps.some(step => step.kind === "learn-deeper")).toBe(false);
+    expect(skip).toBeGreaterThanOrEqual(0);
+    expect(progress).toBeGreaterThan(skip);
+    expect(defaults).toBeGreaterThan(progress);
+    if (forceRich) {
+      expect(lines[progress]).toMatch(/^\r\x1b\[2K/u);
+      expect(lines[defaults - 1]).toBe("\r\x1b[2K");
+    } else {
+      expect(lines.filter(line => line.includes("Updating your agents' rule files"))).toEqual(["Updating your agents' rule files"]);
+    }
+  } finally { fakeRead.mockRestore(); fakeAgent.mockRestore(); vi.unstubAllGlobals(); }
+}, 60_000);
+
 describe("a deep analysis offer that throws", () => {
   it("says what happened and setup continues", async () => {
     const screen = await import("../src/repo-start/deeper-steps.js");

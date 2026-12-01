@@ -2,12 +2,17 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, describe, expect, it, vi } from "vitest";
 import { planNative } from "../native-plan.js";
 import type { Candidate } from "../native-select.js";
 import { excludeFile, writeNative } from "../native-write.js";
 import { entry } from "./fixtures.js";
 import { fileHash } from "../sections.js";
+
+vi.mock("node:child_process", async importOriginal => {
+  const actual = await importOriginal<typeof import("node:child_process")>();
+  return { ...actual, execFileSync: vi.fn(actual.execFileSync) };
+});
 
 const dirs: string[] = [];
 afterAll(() => { for (const d of dirs) rmSync(d, { recursive: true, force: true }); });
@@ -74,6 +79,53 @@ describe("writing native files", () => {
     expect(read(root, path)).toBe(before);
     expect(result.kept).toContain(path);
     expect(result.written).toEqual([]);
+  });
+
+  it("checks planned and obsolete local paths in one Git call", () => {
+    const { root, project } = setup();
+    const plan = (areas: string[], text: string) => planNative(root, ["codex"], areas.map(area => ({
+      level: "personal", entry: entry(`mx_note0${area}`, { scope: [`${area}/**`] }, text),
+    })));
+    const options = { root, projectDirectory: project };
+    writeNative(plan(["a", "b", "c", "d"], "Original note."), options);
+    execFileSync("git", ["-C", root, "add", "-f", "--", "a/AGENTS.md", "b/AGENTS.md"]);
+    vi.mocked(execFileSync).mockClear();
+
+    const result = writeNative(plan(["a", "c"], "Revised note."), options);
+
+    expect(result.written).toEqual(["c/AGENTS.md"]);
+    expect(result.removed).toEqual(["d/AGENTS.md"]);
+    expect(result.kept).toEqual(["a/AGENTS.md", "b/AGENTS.md"]);
+    expect(read(root, "a/AGENTS.md")).toContain("Original note.");
+    expect(read(root, "b/AGENTS.md")).toContain("Original note.");
+    expect(read(root, "c/AGENTS.md")).toContain("Revised note.");
+    expect(vi.mocked(execFileSync).mock.calls.filter(([, args]) => Array.isArray(args) && args.includes("ls-files"))).toHaveLength(1);
+  });
+
+  it("keeps a local rule that was staged after Git listed the tracked paths", () => {
+    const { root, project } = setup();
+    const options = { root, projectDirectory: project };
+    const plan = (id: string) => planNative(root, ["claude-code"], [mine(id)]);
+    const path = ".claude/rules/mex-local.md";
+    writeNative(plan("mx_note01"), options);
+    const before = read(root, path);
+    const git = vi.mocked(execFileSync);
+    const run = git.getMockImplementation()!;
+    const argsForStage = ["-C", root, "add", "-f", "--", path];
+    const stageAfterListing = vi.fn();
+    git.mockImplementation(((file: string, args: readonly string[], opts: Parameters<typeof execFileSync>[2]) => {
+      const output = run(file, args, opts);
+      if (args.includes("ls-files") && args.includes("-z")) {
+        run("git", argsForStage, { stdio: "ignore" });
+        stageAfterListing();
+      }
+      return output;
+    }) as typeof execFileSync);
+    try {
+      expect(writeNative(plan("mx_note02"), options).kept).toEqual([path]);
+      expect(stageAfterListing).toHaveBeenCalledOnce();
+      expect(read(root, path)).toBe(before);
+    } finally { git.mockImplementation(run); }
   });
 
   it("does not publish personal rules when its exclude file cannot be safely updated", () => {
