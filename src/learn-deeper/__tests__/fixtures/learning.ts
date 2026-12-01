@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, vi } from "vitest";
+import { behaviorHookBinary } from "../../../hooks/__tests__/fixtures/behavior-hook.js";
 import { parseEntry } from "../../../knowledge/entry.js";
 import { snapshotNotes } from "../../../knowledge/personal-store.js";
 import type { runModel } from "../../../model-runner/index.js";
@@ -35,10 +36,9 @@ export function commit(message: string) {
 }
 
 export function useLearningFixture() {
-  beforeAll(() => {
+  beforeAll(async () => {
     suite = realpathSync(mkdtempSync(join(tmpdir(), "mex-learn-vertical-")));
-    binary = process.env.MEX_HOOK_BINARY ?? join(suite, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-    if (!process.env.MEX_HOOK_BINARY) execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+    binary = await behaviorHookBinary(suite);
   }, 300_000);
   afterAll(() => rmSync(suite, { recursive: true, force: true }));
   beforeEach(() => {

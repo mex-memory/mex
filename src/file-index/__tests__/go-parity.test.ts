@@ -9,6 +9,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, wri
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { openRecord } from "../../record/index.js";
 import { buildIndex } from "../build.js";
 import { indexPending, queuePendingRefreshes } from "../pending.js";
@@ -70,11 +71,10 @@ describe.skipIf(!enabled)("file index in Go and Node", () => {
     const native = resolve("native");
     const env = { ...process.env, CGO_ENABLED: "0" };
     peer = join(root, `index.test${exe}`);
-    hook = join(root, `mex-hook${exe}`);
     // Cold compilers may exceed the worker RPC deadline. Keep the worker's
     // event loop responsive while retaining both compiler timeouts.
     await promisify(execFile)("go", ["test", "-c", "-o", peer, "./index"], { cwd: native, env, timeout: 240_000, windowsHide: true });
-    await promisify(execFile)("go", ["build", "-o", hook, "./cmd/mex-hook"], { cwd: native, env, timeout: 240_000, windowsHide: true });
+    hook = await behaviorHookBinary(root);
   }, 300_000);
 
   afterAll(() => {

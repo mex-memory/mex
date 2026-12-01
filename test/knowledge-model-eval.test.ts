@@ -1,21 +1,22 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { MODEL, checkPrompt, fingerprint, reviewedTransition, rescoreReport, loadFixedChecks, makePlan, proposals, runEvaluation, score, type CorpusData } from "../scripts/knowledge-bench/model-runtime.js";
+import { behaviorHookBinary } from "../src/hooks/__tests__/fixtures/behavior-hook.js";
 import type { ModelRequest, ModelResult } from "../src/model-runner/index.js";
 import { openRecord } from "../src/record/index.js";
+import { realPath } from "../src/record/project.js";
 import { buildIndex } from "../src/file-index/build.js";
 
 import REVIEW from "../scripts/knowledge-bench/reviewed-v2.json";
 
 let base: string, subject: string, binary: string, corpus: CorpusData, serial = 0;
 const git = (...args: string[]) => execFileSync("git", ["-C", subject, ...args], { encoding: "utf8", stdio: "pipe" }).trim();
-beforeAll(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), "mex-model-bench-"))); subject = join(base, "subject"); mkdirSync(subject);
-  binary = join(base, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+beforeAll(async () => {
+  base = realPath(mkdtempSync(join(tmpdir(), "mex-model-bench-"))); subject = join(base, "subject"); mkdirSync(subject);
+  binary = await behaviorHookBinary(base);
   git("init", "-b", "main"); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.invalid");
   const commit = (version: string) => {
     writeFileSync(join(subject, "package.json"), JSON.stringify({ name: "fixture", version }) + "\n");
@@ -33,7 +34,7 @@ afterEach(() => vi.unstubAllEnvs());
 afterAll(() => {
   // Remove only known temporary fixture worktrees through Git, without force.
   if (base) {
-    const trees = git("worktree", "list", "--porcelain").split("\n").filter(l => l.startsWith("worktree ")).map(l => l.slice(9));
+    const trees = git("worktree", "list", "--porcelain").split(/\r?\n/u).filter(l => l.startsWith("worktree ")).map(l => realPath(l.slice(9)));
     for (const tree of trees) if (tree !== subject) {
       // These fixture files are owned by this test; make the worktree clean first.
       rmSync(join(tree, ".mex"), { recursive: true });

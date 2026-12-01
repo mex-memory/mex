@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFile
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { beforeAll, expect, it } from "vitest";
+import { behaviorHookBinary } from "../src/hooks/__tests__/fixtures/behavior-hook.js";
 import { openRecord } from "../src/record/index.js";
 import { recordCheck } from "../src/knowledge/check.js";
 import { serializeEntry, type EntryCheck } from "../src/knowledge/entry.js";
@@ -10,11 +11,8 @@ import { entry } from "../src/knowledge/__tests__/fixtures.js";
 import { DEFAULTS_REPORT, defaultsScope, parseDefaultsReport } from "../src/knowledge/agent-defaults.js";
 
 let binary: string;
-beforeAll(() => {
-  binary = process.env.MEX_HOOK_BINARY ?? join(mkdtempSync(join(tmpdir(), "mex-defaults-hook-")), process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  if (!process.env.MEX_HOOK_BINARY) {
-    execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
-  }
+beforeAll(async () => {
+  binary = await behaviorHookBinary(mkdtempSync(join(tmpdir(), "mex-defaults-hook-")));
 }, 300_000);
 
 it("uses the Codex fallback only for a blocked slot and restores local files on uninstall", () => {

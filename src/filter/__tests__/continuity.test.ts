@@ -2,7 +2,8 @@ import { beforeAll, afterAll, beforeEach, afterEach, it, expect, vi } from "vite
 import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { openRecord, openHooksReadOnly, type RecordWriter } from "../../record/index.js";
 import { realPath, shortHash } from "../../record/project.js";
 import { hash, position } from "../../judge/evidence.js";
@@ -36,9 +37,9 @@ function candidate(): FilterCandidate {
       source: { session, row: row.id, at: row.ts, marks: "", delivered: [], private_tag: false, message_hash: hash(words) } };
   } finally { reader.close(); }
 }
-beforeAll(() => {
-  suite = realPath(mkdtempSync(join(tmpdir(), "mex-filter-continuity-"))); binary = join(suite, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+beforeAll(async () => {
+  suite = realPath(mkdtempSync(join(tmpdir(), "mex-filter-continuity-")));
+  binary = await behaviorHookBinary(suite);
 }, 300_000);
 afterAll(() => rmSync(suite, { recursive: true, force: true }));
 beforeEach(() => {
@@ -48,10 +49,7 @@ beforeEach(() => {
   writer = openRecord(options()); project = writer.checkout(root)!.project_id;
   // These cases exercise learning from typed statements, which is opt-in.
   writer.db.prepare("INSERT OR REPLACE INTO settings(scope,key,value) VALUES('global','learning.statements','on')").run();
-  // The first hook call also creates hooks.db inside the hook's 250 ms write
-  // budget. On a slow runner it can run out and fail open, as designed; the
-  // next prompt completes it. Retry until the typed row is there.
-  for (let tries = 0; tries < 5 && !typedRow(); tries++) hook("UserPromptSubmit", session, { prompt: words });
+  hook("UserPromptSubmit", session, { prompt: words });
   expect(typedRow()).toBe(true);
 });
 afterEach(() => { writer.close(); vi.unstubAllEnvs(); rmSync(base, { recursive: true, force: true }); });

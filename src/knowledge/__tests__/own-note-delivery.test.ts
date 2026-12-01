@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { setCheckoutEnabled } from "../../controls/index.js";
 import { buildIndex } from "../../file-index/build.js";
 import { openRecord, type RecordWriter } from "../../record/index.js";
@@ -13,10 +14,9 @@ import { note } from "../store.js";
 
 // A person's own note, dropped with `mex forget`. The note file stays; the record says it is dropped. Nothing may hand it to an agent.
 let suite: string, binary: string, base: string, root: string, home: string, writer: RecordWriter, options: { home: string; projectPath: string };
-beforeAll(() => {
+beforeAll(async () => {
   suite = realpathSync(mkdtempSync(join(tmpdir(), "mex-forgotten-")));
-  binary = join(suite, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+  binary = await behaviorHookBinary(suite);
 }, 300_000);
 afterAll(() => rmSync(suite, { recursive: true, force: true }));
 beforeEach(async () => {

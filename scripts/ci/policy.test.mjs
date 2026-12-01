@@ -92,6 +92,8 @@ test('the aggregate covers every gating job and advisory performance has no PR t
   const graphTests = windowsGraph.steps.find(step => step.env?.MEX_TEST_REAL_HOOK_BINARY === '1');
   assert.ok(graphTests.env.MEX_GRAPH_ENGINE.endsWith('/release/mex-graph.exe'));
   assert.ok(graphTests.env.MEX_HOOK_BINARY.endsWith('/mex-hook.exe'));
+  const graphHook = windowsGraph.steps.find(step => step.run?.startsWith('go build') && step.run.endsWith('./cmd/mex-hook'));
+  assert.match(graphHook?.run ?? '', /-tags=mex_behavior_test /);
   assert.match(graphTests.run, /src\/graph src\/knowledge\/.*entry\.test\.ts src\/repo-start\/.*setup-steps\.test\.ts/);
   assert.match(graphTests.run, /--testTimeout=60000/);
   const advisory = parse(readFileSync(new URL('../../.github/workflows/release-performance.yml', import.meta.url), 'utf8'));

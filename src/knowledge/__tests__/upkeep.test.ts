@@ -2,9 +2,10 @@ import { execFileSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { hash, position } from "../../judge/evidence.js";
 import { evaluate } from "../../judge/native.js";
 import { refreshRuleChanges } from "../../judge/rule-change.js";
@@ -36,10 +37,9 @@ function save(entry: KnowledgeEntry) {
 
 // The probe and the evaluator are the native binary; build it from this tree, as CI has no installed one.
 let built: string, binary: string;
-beforeAll(() => {
+beforeAll(async () => {
   built = realpathSync(mkdtempSync(join(tmpdir(), "mex-upkeep-hook-")));
-  binary = join(built, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+  binary = await behaviorHookBinary(built);
 }, 300_000);
 afterAll(() => rmSync(built, { recursive: true, force: true }));
 

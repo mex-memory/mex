@@ -4,12 +4,12 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync,
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { acceptCompact, prepareCompact, reviewManagedCompaction, type CompactSelection } from "../../compaction/control.js";
 import { runCheckoutSwitch } from "../../controls/cli.js";
 import { setLedgerHoldout } from "../../controls/index.js";
-import { binaryFileName } from "../../hooks/shim/binary.js";
 import { openHooksReadOnly, openRecord } from "../../record/index.js";
-import { absolutePath, shortHash } from "../../record/project.js";
+import { absolutePath, realPath, shortHash } from "../../record/project.js";
 import { measureSessionUsage, readLedgerTrace, settleSessionLedger, type Observation, type SessionTrace } from "../accounting.js";
 import { settlePendingLedger } from "../background.js";
 import { INPUT_MILLITOKENS, ledgerRates } from "../pricing.js";
@@ -171,15 +171,14 @@ afterEach(() => {
   for (const path of temporary.splice(0)) rmSync(path, { recursive: true, force: true });
 });
 
-function ledgerFixture() {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), "mex-ledger-")));
+async function ledgerFixture() {
+  const root = realPath(mkdtempSync(join(tmpdir(), "mex-ledger-")));
   temporary.push(root);
   const checkout = join(root, "repo"), home = join(root, ".mex"), claude = join(root, "claude");
-  const transcripts = join(claude, "projects", "fixture"), binary = join(root, binaryFileName());
+  const transcripts = join(claude, "projects", "fixture");
   mkdirSync(checkout);
   mkdirSync(transcripts, { recursive: true });
-  execFileSync("go", ["build", "-buildvcs=false", "-o", binary, "./cmd/mex-hook"],
-    { cwd: resolve(import.meta.dirname, "../../../native"), timeout: 45_000, stdio: "pipe" });
+  const binary = await behaviorHookBinary(root, 45_000);
   vi.stubEnv("MEX_HOME", root);
   vi.stubEnv("CLAUDE_CONFIG_DIR", claude);
   vi.stubEnv("MEX_HOOK_BINARY", binary);
@@ -202,7 +201,7 @@ function ledgerFixture() {
 }
 
 it("reports priced losses and preserves gates and settings by default, with enforcement available for both", async () => {
-  const { checkout, home, claude, transcripts, writer, hook, shell } = ledgerFixture();
+  const { checkout, home, claude, transcripts, writer, hook, shell } = await ledgerFixture();
   let reader: ReturnType<typeof openHooksReadOnly>;
   try {
     const gate = join(home, "ledger-off.shell-trim");
@@ -291,7 +290,7 @@ it("reports priced losses and preserves gates and settings by default, with enfo
 }, 60_000);
 
 it("keeps the holdout's local capture and empty replies, and reports priced medians and spread", async () => {
-  const { checkout, home, transcripts, writer, hook, shell } = ledgerFixture();
+  const { checkout, home, transcripts, writer, hook, shell } = await ledgerFixture();
   const current = () => ledgerReport(checkout, { home });
   const rule = "We always use pnpm in this repo, never npm or yarn. Add lodash 4.17.21 to the dependencies.";
   const nextRule = rule.replaceAll("pnpm", "yarn").replace("or yarn", "or pnpm");
