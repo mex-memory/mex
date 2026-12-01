@@ -39,6 +39,12 @@ if (isMainModule) {
     console.error(removedCommandMessage(process.argv.slice(2)));
     process.exitCode = 1;
   } else {
+    // Windows: a screen that read keys can leave a console read pending. Under ConPTY (Windows Terminal) the
+    // runtime cannot cancel it while closing stdin, so a finished command never exits. When nothing is left to
+    // run, leave without that close. `beforeExit` only fires once every write and child wait has finished.
+    if (process.platform === "win32" && process.stdin.isTTY) {
+      process.once("beforeExit", code => { process.exit(process.exitCode ?? code); });
+    }
     // Available from runtime 22.8; earlier supported releases use ordinary loading.
     // The runtime validates cached compilation against the module's exact bytes.
     modules.enableCompileCache?.();
