@@ -24,7 +24,7 @@ import { readActivity, readOutcome } from "../learn-deeper/activity.js";
 import { readBoundedTextFile } from "../knowledge/files.js";
 import type { RuleScan } from "../knowledge/rule-files.js";
 import type { NativeAgent } from "../knowledge/agents-in-use.js";
-import { detectAgents, type AgentStatus } from "../model-runner/agents.js";
+import { detectAgents, type AgentId, type AgentStatus } from "../model-runner/agents.js";
 import type { PluginAgent } from "../install/index.js";
 import type { Agent } from "../install/settings.js";
 import { clearEarlyHeader, headerAlreadyDrawn } from "./early-header.js";
@@ -114,6 +114,7 @@ export function agentInstallNote(error: unknown): string {
 
 interface HookSummary {
   note?: string; notices: string[]; details?: string[]; agents?: Array<Agent | PluginAgent>; names?: string[];
+  installedAgents?: AgentId[];
   /** The hooks are the Node fallback, which only fails open: nothing reaches an agent. */
   off?: boolean;
   /** The native hook was slow to start. That is not a reason to reinstall. */
@@ -130,26 +131,28 @@ export function agentHookLines(statuses: readonly Pick<AgentStatus, "id" | "name
 async function installHooks(env: NodeJS.ProcessEnv): Promise<HookSummary> {
   const delay = Number(env.MEX_TEST_HOOK_DELAY_MS);
   if (Number.isFinite(delay) && delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+  let installedAgents: AgentId[] | undefined;
   try {
-    const { installAgents, AGENT_NAMES } = await import("../install/index.js");
     const detected = detectAgents({ env, includeSessions: false });
+    installedAgents = detected.filter(agent => agent.installed).map(agent => agent.id);
+    const { installAgents, AGENT_NAMES } = await import("../install/index.js");
     // A settings folder is enough for hooks: the VS Code extension and the desktop apps read the same
     // settings and have no command on PATH. Only deep analysis needs the command-line tool, and it says so.
     const withHooks = detected.filter(agent => agent.installed && agent.hooks === "supported");
     if (!withHooks.length) {
-      return { note: "Agents: no supported agent found. Install Claude Code or Codex, then run mex.", notices: [], absent: true };
+      return { note: "Agents: no supported agent found. Install Claude Code or Codex, then run mex.", notices: [], absent: true, installedAgents };
     }
     const result = await installAgents({
       env, available: id => withHooks.some(agent => agent.id === id),
       ...(env.MEX_TEST_CLI_ENTRY ? { entry: env.MEX_TEST_CLI_ENTRY } : {}),
     });
     const details = agentHookLines(detected, result.agents);
-    if (!result.agents.length) return { note: "Agents: no hooks installed. Install a supported agent, then run mex install.", notices: [], details, absent: true };
+    if (!result.agents.length) return { note: "Agents: no hooks installed. Install a supported agent, then run mex install.", notices: [], details, absent: true, installedAgents };
     const where = result.agents.map(agent => AGENT_NAMES[agent]);
     const slow = result.runnerProblem === "timeout";
     const off = result.runner === "node" && !slow;
     return {
-      agents: result.agents, names: where, off, slow, details,
+      agents: result.agents, names: where, off, slow, details, installedAgents,
       // Said on every run while it lasts: the person can't see it any other way.
       note: slow ? `Agents: ${list(where)} · MEX's hook is still starting. Run mex again in a moment.`
         : off ? `Agents: ${list(where)} · MEX's native hook is missing, so nothing reaches them yet. Reinstall MEX.`
@@ -158,7 +161,7 @@ async function installHooks(env: NodeJS.ProcessEnv): Promise<HookSummary> {
       notices: result.changes.length ? result.notices.filter(notice => !/native hook isn't installed|still starting/u.test(notice)) : [],
     };
   } catch (error) {
-    return { note: agentInstallNote(error), notices: [] };
+    return { note: agentInstallNote(error), notices: [], installedAgents };
   }
 }
 
@@ -688,7 +691,7 @@ async function runSetup(options: RepoStartOptions,
         // Agents without native rule files (OpenCode) get theirs from their adapters.
         const agents = hooks.agents?.filter((agent): agent is NativeAgent => (NATIVE_AGENTS as readonly string[]).includes(agent));
         return rebuildNative({ projectPath: checkout.path, env }, {
-          agents, setupDefaults: { agents: hooks.agents, listed: ruleSources },
+          agents, setupDefaults: { installedAgents: hooks.installedAgents, listed: ruleSources },
         });
       });
       if (rebuilt.defaults) {

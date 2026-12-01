@@ -270,6 +270,27 @@ it("a changed remote starts fresh", async () => {
   expect(changed.seen.probes.length).toBeGreaterThan(0);
 });
 
+it("only publishes counts for the current window when a resumed read needs a top-up", async () => {
+  const rows = [pull(1, { body: DECISION }), pull(2, { body: DECISION })];
+  expect(await run(fake({ rows: () => rows }).fetch)).toMatchObject({ kind: "ready" });
+  // The pull requests were saved, but the reader was stopped before marking the run complete.
+  writer.db.prepare("UPDATE settings SET value=json_remove(value, '$.completeAt') WHERE scope=? AND key=?")
+    .run(project, reviewReadPrefix + "state");
+  const until = "2025-02-01T00:20:00.000Z";
+  const progress: ReviewProgress = {};
+  const resumed = fake({
+    rows: () => [pull(2, { state: "open", updated_at: until })],
+    filter: url => {
+      if (url.searchParams.get("state") === "all") expect(progress.total).toBeUndefined();
+      return undefined;
+    },
+  });
+  const result = await readReviews(writer, project, origin, { since: start, until },
+    new ForgeClient(origin, "fixture", resumed.fetch), progress, new AbortController(), () => Date.parse(until));
+  expect(result).toMatchObject({ kind: "ready", snapshot: { listed: 1 } });
+  expect(progress).toMatchObject({ listed: 1, done: 1, total: 1 });
+});
+
 it("waits out a near reset on screen, and saves and stops at a distant one", async () => {
   let limited = true;
   const reset = Date.now() + 1500;
@@ -366,26 +387,64 @@ it("goes straight on when the read is done, and hands a long read to the analysi
   expect(await dry).toBe(done);
 }, 20_000);
 
-it("moves the comment count before the pull-request count catches up", async () => {
-  let release!: () => void;
-  const gate = new Promise<void>(resolve => { release = resolve; });
+it("counts completed pull requests once even when comment batches finish out of order", async () => {
+  let releaseFirst!: () => void, releaseSecond!: () => void;
+  const first = new Promise<void>(resolve => { releaseFirst = resolve; });
+  const second = new Promise<void>(resolve => { releaseSecond = resolve; });
+  const observed: number[] = [];
+  const progress: ReviewProgress = {
+    get done() { return observed.at(-1); },
+    set done(value) { if (value !== undefined) observed.push(value); },
+  };
+  const numbers = Array.from({ length: 32 }, (_, i) => 100 + i);
+  const talk = Object.fromEntries(numbers.map(number =>
+    [number, Array.from({ length: 5 }, (_, j) => said(`IC_${number}_${j}`))]));
   const { fetch } = fake({
-    talk: { 1: [said("IC_person")] },
-    rows: () => [pull(1)],
+    talk,
+    rows: () => numbers.map(number => pull(number, { body: DECISION })),
   });
+  const batches = new Map<boolean, typeof first>();
   const slow = vi.fn(async (input: Parameters<typeof globalThis.fetch>[0], init?: RequestInit) => {
-    if (String(init?.body ?? "").includes("HarvestCommentText")) await gate;
+    if (String(init?.body ?? "").includes("HarvestCommentText")) {
+      const { variables } = JSON.parse(String(init?.body)) as { variables: { ids: string[] } };
+      const half = Number(variables.ids[0]!.split("_")[1]) < 116;
+      if (!batches.has(half)) batches.set(half, batches.size === 0 ? first : second);
+      await batches.get(half)!;
+    }
     return fetch(input, init);
   });
-  const progress: ReviewProgress = {};
-  const pending = run(slow, { progress });
-  await vi.waitFor(() => expect(progress.comments?.total).toBeGreaterThan(0));
-  expect(progress.comments?.done).toBe(0);
-  const during = progress.done ?? 0;
-  release();
+  const pending = run(slow, { progress, time: "real" });
+  try {
+    await vi.waitFor(() => expect(batches.size).toBe(2));
+    expect(progress).toMatchObject({ done: 0, total: 32 });
+    releaseSecond();
+    await vi.waitFor(() => expect(progress.done).toBe(16));
+    expect(progress.total).toBe(32);
+  } finally {
+    releaseFirst();
+    releaseSecond();
+    await pending;
+  }
   expect(await pending).toMatchObject({ kind: "ready" });
-  expect(progress.comments).toBeUndefined();
-  expect(progress.done).toBeGreaterThan(during);
+  expect(progress).toMatchObject({ done: 32, total: 32 });
+  expect(observed).toEqual([0, 16, 32]);
+});
+
+it("keeps waiting for a small read when its first batch is slow", async () => {
+  const stop = new AbortController();
+  let finish!: (result: { kind: "none" }) => void;
+  const result = new Promise<{ kind: "none" }>(resolve => { finish = resolve; });
+  const progress: ReviewProgress = { access: { source: origin, visibility: "public" }, total: 16, done: 0 };
+  const draw = vi.fn();
+  let clock = 0;
+  const pending = waitForReview({ window: { since: start, until: end }, signal: stop.signal, stop: () => stop.abort(),
+    progress, result }, draw, true, stop.signal, () => clock);
+  try {
+    await vi.waitFor(() => expect(draw).toHaveBeenCalled());
+    clock = 4000;
+    await vi.waitFor(() => expect(draw).toHaveBeenCalledTimes(2));
+  } finally { finish({ kind: "none" }); }
+  expect(await pending).toEqual({ kind: "none" });
 });
 
 it("keeps the lock until the read is stopped, so a second reader does not start", async () => {

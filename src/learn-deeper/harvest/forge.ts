@@ -513,20 +513,12 @@ const statusFields = `... on IssueComment { updatedAt isMinimized }
   ... on PullRequestReview { updatedAt isMinimized }
   ... on PullRequestReviewComment { updatedAt isMinimized }`;
 const NODES_PER_QUERY = 100;
-// Text is the slow part of the last phase. Smaller pages let the count move between them.
 const TEXT_NODES_PER_QUERY = 25;
 
-async function readCommentNodes(client: Client, ids: string[], text: boolean,
-  onChunk?: (done: number, total: number) => void): Promise<Map<string, Raw>> {
+async function readCommentNodes(client: Client, ids: string[], text: boolean): Promise<Map<string, Raw>> {
   const found = new Map<string, Raw>();
   const width = text ? TEXT_NODES_PER_QUERY : NODES_PER_QUERY;
-  const total = ids.length;
   for (let i = 0; i < ids.length; i += width) {
-    if (text) {
-      onChunk?.(Math.min(i, total), total);
-      // Yield before the next page so a screen waiting on the event loop can paint this count.
-      await new Promise<void>(resolve => { setTimeout(resolve, 0); });
-    }
     const chunk = ids.slice(i, i + width);
     const { nodes } = await client.graphql(`query ${text ? "HarvestCommentText" : "HarvestCommentStatus"}($ids:[ID!]!){
       nodes(ids:$ids){id ${text ? textFields : statusFields}}
@@ -536,7 +528,6 @@ async function readCommentNodes(client: Client, ids: string[], text: boolean,
       const row = object(node);
       if (row && typeof row.id === "string") found.set(row.id, row);
     }
-    if (text) onChunk?.(Math.min(i + chunk.length, total), total);
   }
   return found;
 }
@@ -574,9 +565,8 @@ export async function captureChanges(client: Client, items: ForgeItem[]): Promis
 }
 
 /** Fill people's text into captured rows, by node id. Text the privacy check holds back is kept as a marker, never as the text. */
-export async function readSpokenText(client: Client, spoken: ReadonlyMap<string, Raw>,
-  onChunk?: (done: number, total: number) => void): Promise<void> {
-  const text = await readCommentNodes(client, [...spoken.keys()], true, onChunk);
+export async function readSpokenText(client: Client, spoken: ReadonlyMap<string, Raw>): Promise<void> {
+  const text = await readCommentNodes(client, [...spoken.keys()], true);
   for (const [id, node] of spoken) {
     const source = text.get(id);
     if (!source || source.isMinimized === true) continue;
