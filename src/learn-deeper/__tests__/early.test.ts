@@ -8,6 +8,7 @@ import type { runModel } from "../../model-runner/index.js";
 import { openRecord } from "../../record/index.js";
 import { enqueueJob, ownerId, type JobRow } from "../../record/jobs.js";
 import { ZERO } from "../../record/usage.js";
+import { activityKey } from "../activity.js";
 import { readObservations } from "../observations.js";
 import { initialState, runPipelineBatch, type PipelineInput } from "../pipeline.js";
 import { packUnits, prUnits } from "../pr-units.js";
@@ -15,7 +16,7 @@ import { LEARN_KIND } from "../plan.js";
 import { candidate, fixtureNorm, fixturePath, fixtureAt } from "./fixtures/observations.js";
 import "../job.js";
 
-function splitFixture(answers: (call: number) => boolean, raw?: (call: number) => string | Error | undefined) {
+function splitFixture(answers: (call: number) => boolean, raw?: (call: number) => string | Error | undefined, agent: "claude" | "codex" = "codex") {
   const root = realpathSync(mkdtempSync(join(tmpdir(), "mex-triage-split-")));
   const writer = openRecord({ home: join(root, "mex"), projectPath: root, isNetwork: () => false });
   const { project_id: project, path: checkout } = setCheckoutEnabled(writer, root, true);
@@ -34,16 +35,16 @@ function splitFixture(answers: (call: number) => boolean, raw?: (call: number) =
     prompts.push(request.prompt);
     const override = raw?.(prompts.length);
     if (override instanceof Error) throw override;
-    const observations = answers(prompts.length) ? [{ item: "i1", quote: fixtureNorm, norm: fixtureNorm,
-      why: "", scope: [fixturePath], kind: "tests", form: "stated", stated_as_rule: false, response: "unknown" }] : [];
-    return { text: override ?? JSON.stringify({ observations }), selectedModel: "fixture", usage: { ...ZERO, model: "fixture", estimated: false } };
+    const o = answers(prompts.length) ? [{ i: "i1", q: fixtureNorm, n: fixtureNorm,
+      s: [fixturePath], k: "tests", f: "stated", g: false, r: "unknown" }] : [];
+    return { text: override ?? JSON.stringify({ o }), selectedModel: "fixture", usage: { ...ZERO, model: "fixture", estimated: false } };
   });
   const withCheckFiles = async (_home: string, _id: string, _paths: string[], run: (dir: string) => Promise<unknown>) => run(root);
   const run = () => runPipelineBatch({ context: { writer, job: claimed, params: {}, checkpoint: undefined },
-    plan: { checkout, agent: "codex", setup: "mixed", ceiling: 200_000 } as PipelineInput["plan"],
+    plan: { checkout, agent, setup: "mixed", ceiling: 200_000 } as PipelineInput["plan"],
     state: { ...initialState(), phase: "triage", chunks: 1, early: true, harvestDone: true, batches: 1 }, weekly: false, gaps: new Set(),
     deps: { tree: { withCheckFiles } as PipelineInput["deps"]["tree"], model, now: () => Date.parse(fixtureAt) } });
-  return { writer, project, prompts, model, run, dispose() { writer.close(); rmSync(root, { recursive: true, force: true }); } };
+  return { writer, project, job: job.id, prompts, model, run, dispose() { writer.close(); rmSync(root, { recursive: true, force: true }); } };
 }
 
 it("splits a large empty reply once at PR boundaries before writing", async () => {
@@ -59,8 +60,19 @@ it("splits a large empty reply once at PR boundaries before writing", async () =
   } finally { f.dispose(); }
 });
 
-it("sends the shared stage text apart from the evidence", async () => {
-  const f = splitFixture(() => false);
+it("shows the compact reply's observation count without its rejected IDs", async () => {
+  const text = JSON.stringify({ o: [{ i: "i1", q: fixtureNorm, n: fixtureNorm, s: [fixturePath],
+    k: "tests", f: "stated", g: false, r: "unknown" }, "i2"] });
+  const f = splitFixture(() => true, () => text);
+  try {
+    await f.run();
+    const activity = JSON.parse(f.writer.setting(f.project, activityKey(f.job))!);
+    expect(activity.recent).toMatchObject([{ result: "1 observation kept" }]);
+  } finally { f.dispose(); }
+});
+
+it.each(["claude", "codex"] as const)("sends the shared stage text apart from the evidence for %s", async agent => {
+  const f = splitFixture(() => false, undefined, agent);
   try {
     await f.run();
     const requests = f.model.mock.calls.map(([request]) => request);
@@ -71,6 +83,7 @@ it("sends the shared stage text apart from the evidence", async () => {
       expect(request.fixed).toBe(fixed);
       expect(request.prompt.startsWith(fixed)).toBe(true);
       expect(request.prompt.slice(fixed.length)).toContain("=== PR #");
+      expect(request.disablePromptCaching).toBe(agent === "claude" ? true : undefined);
     }
   } finally { f.dispose(); }
 });
@@ -138,5 +151,8 @@ it("bounds a batch that never gets a readable answer at six calls", async () => 
     await f.run();
     // First read and its retry, then each half once with its own retry. Nothing splits further.
     expect(f.prompts).toHaveLength(6);
+    const requests = f.model.mock.calls.map(([request]) => request);
+    expect(requests[0]!.fixed).toContain("The source units follow.");
+    expect(requests.map(request => request.fixed)).toEqual(Array(6).fill(requests[0]!.fixed));
   } finally { f.dispose(); }
 });

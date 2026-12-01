@@ -135,7 +135,7 @@ function fixtureClient(current: () => { head: string; pulls: ReturnType<typeof p
   return new ForgeClient(source, "fixture-login", fetch);
 }
 
-it("publishes the first triage window's rule and adds later support to the same entry", async () => {
+it.each(["claude", "codex"] as const)("publishes the first triage window's rule and adds later support with %s", async agent => {
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), "mex-learn-early-")));
   const home = join(fixture, ".mex"), root = join(fixture, "repo");
   mkdirSync(join(root, "src"), { recursive: true });
@@ -159,14 +159,14 @@ it("publishes the first triage window's rule and adds later support to the same 
   const client = fixtureClient(() => ({ head, pulls: [first, later] }));
   const triaged: string[][] = [];
   let earlyId: string | undefined;
-  const model = vi.fn<typeof runModel>(async ({ prompt, role }) => {
+  const model = vi.fn<typeof runModel>(async ({ prompt, role, disablePromptCaching }) => {
+    expect(disablePromptCaching).toBe(agent === "claude" && !isGatePrompt(prompt) ? true : undefined);
     if (role === "cheap") {
       const items = [...prompt.matchAll(/^\[(i\d+)\] (?:maintainer(?: \(PR author\))?)(?: \([^\n]+\))?: ([^\n]+)/gmu)]
         .filter(([, , quote]) => quote === guidance || quote === repeatGuidance);
       triaged.push(items.map(([, , quote]) => quote!));
-      return reply({ observations: items.map(([, item, quote]) => ({
-        item, quote, norm: policyClaim, kind: "placement", scope: [adapter], form: "stated", why: "",
-        stated_as_rule: quote === guidance, response: "unknown",
+      return reply({ o: items.map(([, item, quote]) => ({
+        i: item, q: quote, n: policyClaim, k: "placement", s: [adapter], f: "stated", g: quote === guidance, r: "unknown",
       })) });
     }
     if (prompt.startsWith("You turn observations")) {
@@ -191,8 +191,8 @@ it("publishes the first triage window's rule and adds later support to the same 
     await buildIndex({ root: checkout, projectId: project, recordDirectory: writer.location.directory, workers: 0 });
     const window = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-20T10:00:00.000Z" };
     const tree = (await PinnedTree.open(checkout, head))!;
-    const harvest = await previewHarvest(await planHarvest({ checkout, head, source, agent: "codex", ...window }, { client, tree }), { client, tree });
-    const plan = Plan.parse({ checkout, head, origin: source, source, agent: "codex", setup: "mixed", visibility: "public", ...window,
+    const harvest = await previewHarvest(await planHarvest({ checkout, head, source, agent, ...window }, { client, tree }), { client, tree });
+    const plan = Plan.parse({ checkout, head, origin: source, source, agent, setup: "mixed", visibility: "public", ...window,
       preferred: [], pulls: [], docs: [], gaps: [], refresh: true, estimate: harvest.estimate, ceiling: harvest.ceiling, harvest });
     registerJobKind(createLearnKind({ client: async () => client, model, now: () => Date.parse(window.until), firstRules: 1 }));
     const { job } = queueJob(writer, { kind: LEARN_KIND, projectId: project, params: plan });
@@ -281,16 +281,16 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
     expect(prompt).not.toMatch(/Iris Example|Cedar Example|Fern Example/u);
     if (request.role === "cheap") {
       const observations = [...prompt.matchAll(/^\[(i\d+)\] (?:maintainer(?: \(PR author\))?)(?: \([^\n]+\))?: ([^\n]+)/gmu)].flatMap(([, item, quote]) => {
-        if (quote === guidance || quote === repeatGuidance) return [{ item, quote, norm: policyClaim, kind: "placement", scope: [adapter],
-          form: quote === guidance ? "stated" : "decision", why: quote === guidance ? "" : "Retry dispatch must stay serialized.",
-          stated_as_rule: false, response: "unknown" }];
-        if (quote === weeklyHint || quote === weeklyRepeat) return [{ item, quote, norm: weeklyClaim, kind: "api-design", scope: [adapter],
-          form: "decision", why: "A fourth attempt repeats an external write.", stated_as_rule: false, response: "unknown" }];
-        if (quote === proofClaim || quote === missingQuote || quote === duplicate) return [{ item, quote, norm: quote === missingQuote ? missingClaim : quote,
-          kind: "api-design", scope: [adapter], form: "stated", why: "", stated_as_rule: true, response: "changed" }];
+        if (quote === guidance || quote === repeatGuidance) return [{ i: item, q: quote, n: policyClaim, k: "placement", s: [adapter],
+          f: quote === guidance ? "stated" : "decision", ...(quote === guidance ? {} : { w: "Retry dispatch must stay serialized." }),
+          g: false, r: "unknown" }];
+        if (quote === weeklyHint || quote === weeklyRepeat) return [{ i: item, q: quote, n: weeklyClaim, k: "api-design", s: [adapter],
+          f: "decision", w: "A fourth attempt repeats an external write.", g: false, r: "unknown" }];
+        if (quote === proofClaim || quote === missingQuote || quote === duplicate) return [{ i: item, q: quote, n: quote === missingQuote ? missingClaim : quote,
+          k: "api-design", s: [adapter], f: "stated", g: true, r: "changed" }];
         return [];
       });
-      return reply({ observations });
+      return reply({ o: observations });
     }
     if (prompt.startsWith("You turn observations")) {
       const items = promptObservations(prompt);

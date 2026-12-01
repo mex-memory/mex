@@ -46,7 +46,8 @@ export function censusFor(candidates: readonly Candidate[], tree: Pick<PinnedTre
   }
   const units = prUnits(candidates, true), batches = packUnits(units);
   const docs = candidates.filter(candidate => candidate.kind === "doc");
-  const headerDelta = Buffer.byteLength(triagePrompt([], true)) - Buffer.byteLength(triagePrompt([]));
+  // The version 24 layout is the basis of the existing harvest limit.
+  const headerDelta = Buffer.byteLength(triagePrompt([], 22)) - Buffer.byteLength(triagePrompt([], 24));
   let triageCharacters = 0, triagePromptBytesSaved = 0;
   for (const batch of batches) {
     const legacy = renderUnits(batch).text;
@@ -135,13 +136,11 @@ function stageTotal(stages: ReturnType<typeof ceilingStages>): number {
   return stages.triage + stages.writer + stages.documents + stages.pattern + stages.patternRepair + stages.gate;
 }
 
-export function estimateCensus(census: Census, agent: HarvestOptions["agent"]) {
+export function estimateCensus(census: Census, agent: HarvestOptions["agent"], purpose: "quote" | "harvest" = "quote") {
   const allowances = ceilingStages(census, agent);
   const ceiling = quoteCeiling(stageTotal(allowances));
-  // Two sets of Codex runs calibrate these stages. Other agents retain their original forecast.
-  // Those runs predate pinned effort; remeasure usage per stage with the pinned settings.
-  // Triage follows the size of the packed text plus about 5K per batch. For the
-  // following stages use rounded medians of measured usage / the original allowances.
+  // Two sets of Codex runs calibrate these stages. Triage follows the packed text
+  // plus about 5K per batch. Later stages use measured shares of the original allowances.
   const stages = agent === "codex" ? {
     triage: census.triageBatches * 5_000 + Math.ceil(census.triageCharacters / BYTES_PER_TOKEN),
     writer: Math.round(allowances.writer * 0.56),
@@ -150,6 +149,18 @@ export function estimateCensus(census: Census, agent: HarvestOptions["agent"]) {
     patternRepair: Math.round(allowances.patternRepair * 0.12),
     gate: Math.round(allowances.gate * 0.60),
   } : { ...allowances };
+  if (agent === "claude" && purpose === "quote" && census.triagePromptBytesSaved !== undefined) {
+    // The measured Claude backfill spent about 840K on 26 triage calls (including a retry).
+    // Above the packed evidence estimate, full batches took about 20K each for
+    // prompt overhead, denser tokenization and thinking. Scale the variable part
+    // with the text so a short read doesn't pay for a full batch in the quote.
+    const variable = Math.min(census.triageBatches * 17_000, Math.ceil(census.triageCharacters / 2.7));
+    stages.triage = Math.ceil(census.triageCharacters / BYTES_PER_TOKEN) + census.triageBatches * 3_000 + variable;
+    // The same run used only 5.4K on patterns and repair. Reduce the forecast
+    // using the same ratios as Codex and retain the hard allowance.
+    stages.pattern = Math.round(allowances.pattern * 0.08);
+    stages.patternRepair = Math.round(allowances.patternRepair * 0.12);
+  }
   if (census.triagePromptBytesSaved !== undefined) {
     // The read can size triage directly. Draft counts and evidence are only known
     // later, so credit only the input bytes saved by shortening one ID per row.

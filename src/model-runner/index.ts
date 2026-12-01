@@ -58,6 +58,8 @@ const CODEX_TOOL_ITEMS = new Set(["command_execution", "file_change", "mcp_tool_
   "tool_call", "web_search", "dynamic_tool_call", "image_view", "image_generation", "todo_list"]);
 
 export interface ModelRequest extends ModelSelection {
+  /** Claude only. Applies to this call's environment. */
+  disablePromptCaching?: boolean;
   agent: ModelAgent;
   prompt: string;
   projectRoot: string;

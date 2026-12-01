@@ -512,7 +512,8 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   const candidates: Candidate[] = [];
   // Agent files are not part of the quote. The stop skips the tree walk.
   const quoteTree = { paths: () => [] as string[] };
-  const quoteFor = (list: readonly Candidate[]) => list.length ? estimateCensus(censusFor(list, quoteTree), plan.agent).total : 0;
+  // Calibrating the displayed quote must not change which evidence an approved walk reads.
+  const quoteFor = (list: readonly Candidate[]) => list.length ? estimateCensus(censusFor(list, quoteTree), plan.agent, "harvest").total : 0;
   const accepted: Candidate[] = [];
   let spent = 0;
   let already = 0;
@@ -551,7 +552,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   already = spent;
   const rawCeiling = harvestRawCeiling(plan.budget);
   const rawNext = projectHarvestSpend(addHarvestEvidence(run.evidence, { text: "" }), plan.agent);
-  // The quote is the limit the person was shown. The raw ceiling only stops a shape the quote underprices.
+  // The evidence estimate bounds the walk. The raw ceiling also stops shapes that estimate underprices.
   if (scanHasWork(scan, plan) && (spent >= plan.budget || rawNext > rawCeiling)) {
     hitLearningLimit = true;
     budgetStopped = true;

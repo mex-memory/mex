@@ -176,8 +176,7 @@ function stageReply(request: Request) {
     case "triage": {
       const item = /^\[(i\d+)\] .*Use the stable adapter/mu.exec(request.prompt)?.[1];
       expect(item).toBeDefined();
-      return reply({ observations: [{ item, quote: rule, norm: rule, kind: "api-design", scope: [file],
-        form: "stated", why: "", stated_as_rule: true, response: "changed" }] });
+      return reply({ o: [{ i: item, q: rule, n: rule, k: "api-design", s: [file], f: "stated", g: true, r: "changed" }] });
     }
     case "norm": {
       const [observation] = promptObservations(request.prompt);

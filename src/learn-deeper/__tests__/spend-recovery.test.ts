@@ -16,7 +16,8 @@ import { LEARN_KIND } from "../plan.js";
 import { sourceDigest } from "../source.js";
 import { triagePrompt } from "../triage.js";
 
-it.each(["no row", "unstarted", "other stage", "done", "cancelled", "interrupted", "dead running", "charged after cleanup", "saved legacy reply"] as const)(
+it.each(["no row", "unstarted", "other stage", "done", "cancelled", "interrupted", "dead running", "charged after cleanup",
+  "saved v22 reply", "saved v24 reply"] as const)(
   "retries only if the stage went uncharged (%s)", async prior => {
     const root = mkdtempSync(join(tmpdir(), "mex-spend-recovery-"));
     const writer = openRecord({ home: join(root, "mex"), isNetwork: () => false });
@@ -29,13 +30,14 @@ it.each(["no row", "unstarted", "other stage", "done", "cancelled", "interrupted
       const prefix = `learning.deep.v2.${job.id}.`;
       const insert = writer.db.prepare("INSERT INTO settings VALUES(?,?,?)");
       const item = candidate(1);
-      const units = prUnits([item]), legacy = prior === "saved legacy reply";
+      const units = prUnits([item]), version = prior === "saved v22 reply" ? 22 : prior === "saved v24 reply" ? 24 : initialState().version;
+      const legacy = version <= 24;
       insert.run(projectId, prefix + "cand.0", JSON.stringify([item]));
       insert.run(projectId, prefix + "triage.units.0", JSON.stringify(units));
       if (legacy) insert.run(projectId, prefix + "reply.triage.0", JSON.stringify({
         text: JSON.stringify({ observations: [{ item: "i1", quote: item.text, norm: item.text, why: "", kind: "conventions",
           scope: "repo", form: "stated", stated_as_rule: true, response: "unknown" }] }),
-        model: { id: "fixture", version: "fixture" }, tokens: 123, promptHash: sourceDigest(triagePrompt(units, true)),
+        model: { id: "fixture", version: "fixture" }, tokens: 123, promptHash: sourceDigest(triagePrompt(units, version)),
       }));
       if (prior !== "charged after cleanup") insert.run(projectId, prefix + "call.triage.0", JSON.stringify({ lastBatch: 0, spent: 0 }));
       const lost = prior !== "no row" && prior !== "unstarted" && prior !== "other stage" && !legacy;
@@ -55,7 +57,7 @@ it.each(["no row", "unstarted", "other stage", "done", "cancelled", "interrupted
         }
       }
       const model = vi.fn<typeof runModel>(async () => ({
-        text: JSON.stringify({ observations: [] }),
+        text: JSON.stringify({ o: [] }),
         usage: { ...ZERO, model: "fixture", estimated: false }, selectedModel: "fixture",
       }));
       const withCheckFiles = async (_home: string, _id: string, _paths: string[], run: (dir: string) => Promise<unknown>) => run(root);
@@ -63,7 +65,7 @@ it.each(["no row", "unstarted", "other stage", "done", "cancelled", "interrupted
       const now = () => Date.parse(item.at);
       const result = await runPipelineBatch({ context: { writer, job: claimed, params: {}, checkpoint: undefined },
         plan: { agent: "codex", setup: "mixed", checkout, ceiling: 100_000 } as PipelineInput["plan"],
-        state: { ...initialState(), ...(legacy ? { version: 22 } : {}), phase: "triage", chunks: 1, early: true, harvestDone: true }, weekly: false, gaps,
+        state: { ...initialState(), version, phase: "triage", chunks: 1, early: true, harvestDone: true }, weekly: false, gaps,
         deps: { model, now, tree: { withCheckFiles } as PipelineInput["deps"]["tree"] } });
       expect(model).toHaveBeenCalledTimes(lost || legacy ? 0 : 1);
       if (legacy) expect(result.state.counts["triage-kept"]).toBe(1);

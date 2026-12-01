@@ -392,6 +392,18 @@ describe("stage prompt placement", () => {
     await expect(runModel({ agent: "claude", prompt: "same", fixed: "same", projectRoot: root, purpose: "deep.test", __internal: { spawn: watch("claude") } }))
       .rejects.toMatchObject({ category: "arguments" });
   });
+  it("disables caching only in the requested Claude process", async () => {
+    const root = fixture();
+    vi.stubEnv("DISABLE_PROMPT_CACHING", undefined);
+    for (const [agent, disablePromptCaching, want] of [
+      ["claude", true, "1"], ["claude", undefined, undefined], ["codex", true, undefined],
+    ] as const) {
+      const spawn = watch(agent);
+      await runModel({ agent, prompt, fixed, projectRoot: root, purpose: "deep.test", disablePromptCaching, __internal: { spawn } });
+      expect(spawn.mock.calls[0]?.[2]?.env?.DISABLE_PROMPT_CACHING).toBe(want);
+      expect(process.env.DISABLE_PROMPT_CACHING).toBeUndefined();
+    }
+  });
 });
 
 describe("AGENT_MODELS", () => {

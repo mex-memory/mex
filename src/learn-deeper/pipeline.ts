@@ -44,7 +44,7 @@ import { gitHistory, proveEntry, stoppingType, type ProofContext, type ProofResu
 import { routeEntry, type Routed } from "./route.js";
 import { sourceDigest, type Repository } from "./source.js";
 import { runStageCalls } from "./stage-calls.js";
-import { parseTriage, triageParts, type Observation } from "./triage.js";
+import { COMPACT_TRIAGE_VERSION, parseTriage, triageParts, type Observation } from "./triage.js";
 import { replyJson } from "./reply.js";
 import { sessionsActive } from "./weekly-schedule.js";
 import { evidencePairs, parsePatterns, patternParts, type PatternInput, type WriterEntry } from "./write.js";
@@ -57,7 +57,7 @@ export const Phase = z.enum(["harvest", "triage", "write", "finish"]);
 export const trialReceiptKey = (jobId: string) => "learning.deep.trials." + jobId;
 type TrialEntry = { id: string; issues?: number; procedure?: true; learned?: true; linter?: true; alternatives?: number };
 export const PipelineState = z.object({
-  version: z.union([z.literal(22), z.literal(23), z.literal(24)]), phase: Phase, cursor: z.unknown().optional(),
+  version: z.union([z.literal(22), z.literal(23), z.literal(24), z.literal(COMPACT_TRIAGE_VERSION)]), phase: Phase, cursor: z.unknown().optional(),
   chunks: z.number().int().nonnegative(), harvestDone: z.boolean(), triaged: z.number().int().nonnegative(),
   early: z.boolean(), batches: z.number().int().nonnegative(), written: z.number().int().nonnegative(),
   counts: z.record(z.string().max(64), z.number().finite().nonnegative()),
@@ -73,9 +73,8 @@ export function savedCursor(reader: { setting(scope: string, key: string): strin
 }
 
 export const initialState = (cursor?: HarvestCursor): PipelineState =>
-  // Version 24 packs gate calls to the estimate and drops review lines that cannot carry a rule.
-  // Versions 22 and 23 keep their prompt bytes so a saved reply still matches.
-  ({ version: 24, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
+  // Older jobs keep their prompt bytes so a saved reply still matches.
+  ({ version: COMPACT_TRIAGE_VERSION, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
 
 export class AgentActive extends Error {}
 
@@ -183,10 +182,11 @@ function replySummary(text: string): string {
   const parsed = replyJson(text);
   const list = (name: string) => {
     const value = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>)[name] : undefined;
-    return Array.isArray(value) ? value.length : undefined;
+    return Array.isArray(value) ? value : undefined;
   };
-  const observations = list("observations"), norms = list("norms"), rules = list("rules"), patterns = list("patterns"), verdicts = list("verdicts");
-  if (observations !== undefined) return `${observations} observations kept`;
+  const observations = list("observations")?.length ?? list("o")?.filter(row => row && typeof row === "object" && !Array.isArray(row)).length;
+  const norms = list("norms")?.length, rules = list("rules")?.length, patterns = list("patterns")?.length, verdicts = list("verdicts")?.length;
+  if (observations !== undefined) return `${observations} observation${observations === 1 ? "" : "s"} kept`;
   if (norms !== undefined || rules !== undefined) return `${(norms ?? 0) + (rules ?? 0)} rules drafted`;
   if (patterns !== undefined) return `${patterns} patterns proposed`;
   if (verdicts !== undefined) return `${verdicts} rules checked`;
@@ -241,6 +241,10 @@ async function call(input: PipelineInput, name: string, prompt: string, role: "c
   save(context, stage, started ?? { lastBatch });
   const step = stageOfCall(name);
   const subject = input.subject ?? { subject: "Rules and evidence" };
+  // The measured Claude run wrote far more batch-specific input than these stages read back.
+  // The gate reuses a much larger evidence block and paid off at the shorter cache price.
+  const disablePromptCaching = plan.agent === "claude" && input.state.version >= COMPACT_TRIAGE_VERSION
+    && /^(?:triage|norm|docs|pattern)\./u.test(name);
   updateActivity(input, subject, undefined, step);
   const ask = () => deps.tree.withCheckFiles(writer.location.home, job.id, [], async executionDirectory => {
     const output = await withModelJob({ jobId: job.id, batch: job.batch, projectId: job.project_id,
@@ -251,6 +255,7 @@ async function call(input: PipelineInput, name: string, prompt: string, role: "c
       ...(role === "best" ? { timeoutMs: BEST_CALL_TIMEOUT_MS } : {}),
       purpose: procedure ? "learn-deeper-procedure" : role === "cheap" ? "learn-deeper-filter" : LEARN_KIND, prompt,
       ...(fixed ? { fixed } : {}),
+      ...(disablePromptCaching ? { disablePromptCaching } : {}),
       ...(weekly || procedure ? { automatic: { estimate, measuredUsageOnly: true } } : { consented: { ceiling: plan.ceiling, estimate } }),
     }));
     const { writerModel } = await import("./job.js");
@@ -284,8 +289,8 @@ async function call(input: PipelineInput, name: string, prompt: string, role: "c
 }
 
 /** One more try at an answer that couldn't be read, when the allowance covers it. Nothing waits for it. */
-async function retry(...[input, name, prompt, role, rules]: Parameters<typeof call>): Promise<Reply | undefined> {
-  try { return await call(input, name, prompt, role, rules); }
+async function retry(...args: Parameters<typeof call>): Promise<Reply | undefined> {
+  try { return await call(...args); }
   catch (error) {
     if (!(error instanceof ModelWaitError && error.reason === "cap")) throw error;
     return undefined;
@@ -462,15 +467,14 @@ const lineKey = (item: PRUnit["lines"][number]) => JSON.stringify([item.candidat
 
 async function triage(input: PipelineInput, state: PipelineState, units: readonly PRUnit[],
   candidates: ReadonlyMap<string, Candidate>, name: string, half = false): Promise<Observation[]> {
-  const legacy = state.version === 22;
-  const parts = triageParts(units, legacy);
+  const parts = triageParts(units, state.version);
   const prompt = promptText(parts);
   const read = async (suffix: string, optional: boolean) => {
     const result = await (optional ? retry : call)(input, name + suffix, prompt, "cheap", 0, fixedOf(parts));
     if (!result) return;
     add(state.counts, "tokens.triage", result.tokens);
     add(state.counts, "calls.triage");
-    return { parsed: parseTriage(result.text, units, candidates, legacy), lost: result.lost };
+    return { parsed: parseTriage(result.text, units, candidates, state.version), lost: result.lost };
   };
   const first = await read("", false);
   const invalid = (result: typeof first) => result?.parsed.response !== "valid";

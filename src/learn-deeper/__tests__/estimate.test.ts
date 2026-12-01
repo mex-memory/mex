@@ -38,7 +38,7 @@ it("measures UTF-8 triage savings from the actual prompt and keeps the existing 
   })) });
   const census = censusFor([change], { paths: () => [fixturePath] });
   const units = prUnits([change]);
-  const saved = Buffer.byteLength(triagePrompt(units, true)) - Buffer.byteLength(triagePrompt(units));
+  const saved = Buffer.byteLength(triagePrompt(units, 22)) - Buffer.byteLength(triagePrompt(units, 24));
   expect(saved).toBeGreaterThan(0);
   expect(census.triagePromptBytesSaved).toBe(saved);
   const legacy = estimateCensus({ ...census, triagePromptBytesSaved: undefined }, "codex");
@@ -47,6 +47,36 @@ it("measures UTF-8 triage savings from the actual prompt and keeps the existing 
   expect(compact.writer).toBeLessThan(legacy.writer);
   expect(compact.gate).toBeLessThan(legacy.gate);
   expect(compact.ceiling).toBe(legacy.ceiling);
+});
+
+it("calibrates a dense Claude read without changing the harvest limit or hard ceiling", () => {
+  // Counts and observed spend from a Claude backfill. The completed job cleared
+  // its source snapshot, so approximate the packed sizes using the harvest limit.
+  const census: Census = {
+    candidates: { "review-thread": 391, conversation: 365, revert: 5, adr: 14, "pr-text": 224,
+      doc: 181, "closed-pr": 62, "review-summary": 33 },
+    documentBytes: 148_400, ruleWords: 178, ruleWordsPerKiB: 1.23, decisions: 100, agentFiles: 25,
+    prUnits: 578, units: 597, triageBatches: 25, triageCharacters: 1_143_000, triagePromptBytesSaved: 0, docBatches: 2,
+  };
+  const used = 1_064_474;
+  const harvest = estimateCensus(census, "claude", "harvest");
+  const estimate = estimateCensus(census, "claude");
+  expect(harvest.total).toBeCloseTo(960_000, -4);
+  expect(Math.abs(estimate.total - used)).toBeLessThan(used * 0.03);
+  expect(Math.abs(estimate.triage - 840_090)).toBeLessThan(840_090 * 0.03);
+  expect(estimate.pattern + estimate.patternRepair).toBeLessThan(harvest.pattern / 4);
+  expect(estimate.ceiling).toBe(harvest.ceiling);
+  expect(estimateCensus(census, "codex")).toEqual(estimateCensus(census, "codex", "harvest"));
+});
+
+it("scales the Claude quote down for a short triage batch", () => {
+  const census = censusFor([candidate(1)], { paths: () => [fixturePath] });
+  expect(census.triageBatches).toBe(1);
+  const harvest = estimateCensus(census, "claude", "harvest");
+  const estimate = estimateCensus(census, "claude");
+  expect(estimate.triage).toBeGreaterThan(3_000);
+  expect(estimate.triage).toBeLessThan(harvest.triage / 2);
+  expect(estimate.ceiling).toBe(harvest.ceiling);
 });
 
 it("keeps contributor docs the raw bound would drop when their quote still fits", async () => {
