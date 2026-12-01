@@ -1,6 +1,6 @@
 import { basename } from "node:path";
 import { stripVTControlCharacters } from "node:util";
-import { guardPaidKeys, readKey, releaseKeys } from "./keys.js";
+import { guardPaidKeys, leaveRawMode, readKey, releaseKeys } from "./keys.js";
 import { MARGIN, pad, Rich, visible, wrapText } from "./rich.js";
 import { screenMode, wrap } from "./screen.js";
 import { TerminalBlock } from "./select.js";
@@ -152,7 +152,7 @@ export async function presentAnalysisOffer(options: {
       else if (key === "up" || key === "down") position = (position + (key === "up" ? enabled.length - 1 : 1)) % enabled.length;
     }
   } finally {
-    if (ownRaw && !wasRaw) input.setRawMode(false);
+    if (ownRaw && !wasRaw) leaveRawMode(input);
     block?.clear();
     if (block && process.stdout.isTTY) process.stdout.write("\x1b[?25h");
     // The offer used the terminal itself. The next question needs a free stdin.

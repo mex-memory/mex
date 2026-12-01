@@ -1,4 +1,4 @@
-import { readChoiceLine, readKey, releaseKeys } from "./keys.js";
+import { leaveRawMode, readChoiceLine, readKey, releaseKeys } from "./keys.js";
 import { MARGIN, pad, Rich, visible, wrappedRows, wrapText } from "./rich.js";
 import { screenMode } from "./screen.js";
 import { stripVTControlCharacters } from "node:util";
@@ -234,7 +234,7 @@ async function choose<T>(
       }
     }
   } finally {
-    if (ownRaw && !wasRaw) input.setRawMode(false);
+    if (ownRaw && !wasRaw) leaveRawMode(input);
     if (block) {
       process.stdout.removeListener("resize", draw);
       try { block.clear(); } finally { write("\x1b[?25h"); }

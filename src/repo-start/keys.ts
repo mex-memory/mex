@@ -145,6 +145,25 @@ function attach(input: NodeJS.ReadStream): KeyState {
 }
 
 /**
+ * Leave raw mode with no console read pending. On Windows a read still pending when raw mode ends is restarted
+ * as a line read, and Windows Terminal cannot cancel that: it swallows the next Enter, so the next question
+ * looks dead, and it keeps the process from exiting. Stop the read first; the next screen starts its own.
+ */
+export function leaveRawMode(input: NodeJS.ReadStream): void {
+  if (typeof input.setRawMode !== "function" || !input.isRaw) return;
+  const handle = (input as unknown as { _handle?: { reading?: boolean; readStop?: () => number } })._handle;
+  if (handle?.reading && typeof handle.readStop === "function") {
+    handle.reading = false;
+    try { handle.readStop(); } catch { /* the terminal is already gone */ }
+    // The stream still counts that read as in flight. Without this the next screen's resume never asks for data,
+    // the loop empties, and the process ends while a question waits for a key.
+    const stream = (input as unknown as { _readableState?: { reading?: boolean } })._readableState;
+    if (stream) stream.reading = false;
+  }
+  try { input.setRawMode(false); } catch { /* the terminal is already gone */ }
+}
+
+/**
  * The screen is over. Drop the listener, leave raw mode, and pause, on every path.
  * A listener left in place keeps reading after setup, so the next question never sees Enter
  * and the process stays up after its last line.
@@ -159,10 +178,8 @@ export function releaseKeys(input: NodeJS.ReadStream = process.stdin): void {
   const waiter = state.waiter;
   state.waiter = undefined;
   states.delete(input);
-  if (typeof input.setRawMode === "function" && input.isRaw) {
-    try { input.setRawMode(false); } catch { /* the terminal is already gone */ }
-  }
   input.pause();
+  leaveRawMode(input);
   waiter?.("quit");
 }
 
@@ -232,8 +249,8 @@ export async function readKey(input: NodeJS.ReadStream = process.stdin, signal?:
   if (!wasRaw) input.setRawMode(true);
   try { return await nextKey(state, input, signal); }
   finally {
-    if (!wasRaw) input.setRawMode(false);
     input.pause();
+    if (!wasRaw) leaveRawMode(input);
   }
 }
 
