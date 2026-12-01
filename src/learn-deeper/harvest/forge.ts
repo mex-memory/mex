@@ -663,9 +663,11 @@ export async function changeCandidates(plan: HarvestPlan, change: Change, thread
   // For the Decisions trial, which counts the descriptions read.
   const readDescription = () => { if (prText && descriptions) descriptions[hasDecisionsSection(prText) ? "decisions" : "plain"]++; };
   const changedPaths = [...new Set(connection(row.files).nodes.map(file => file.path).filter(safePath))];
-  const smallPr = typeof row.changedFiles === "number" && Number.isSafeInteger(row.changedFiles) && row.changedFiles >= 0 && row.changedFiles < 20;
+  const changedFileCount = typeof row.changedFiles === "number" && Number.isSafeInteger(row.changedFiles) && row.changedFiles >= 0
+    ? row.changedFiles : undefined;
+  const smallPr = changedFileCount !== undefined && changedFileCount < 20;
   const prState = source === "issue" ? undefined : source;
-  const base = { at: point.at, title, changedPaths, prState, ...(source === "issue" ? {} : { pull }) };
+  const base = { at: point.at, title, changedPaths, prState, ...(source === "issue" ? {} : { pull, changedFileCount }) };
   const author = person(row.author);
   const context: DiscussionLine[] = [];
   const candidates: Candidate[] = [];

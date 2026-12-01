@@ -37,6 +37,8 @@ export interface Candidate {
   signal: "strong" | "weak";
   /** Metadata needed for narrow scope, verbatim quotes, and per-node verification. */
   changedPaths?: string[];
+  /** The forge may report a total beyond the paths it returned. */
+  changedFileCount?: number;
   document?: { headings: string[]; consumerUsage: boolean };
   commentHashes?: Record<string, string>;
   prState?: "merged" | "closed";

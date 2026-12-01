@@ -109,7 +109,8 @@ ${legacy ? "" : "Code evidence with the same h-number is shared within this call
 };
 
 export function triageParts(units: readonly PRUnit[], version = COMPACT_TRIAGE_VERSION): PromptParts {
-  return { fixed: prefix(version) + "\n\n", evidence: renderUnits(units, version !== 22).text };
+  // Checkpoints saved before file grouping have only the original header.
+  return { fixed: prefix(version) + "\n\n", evidence: renderUnits(units, { shareHunks: version !== 22, groupFiles: true }).text };
 }
 
 export function triagePrompt(units: readonly PRUnit[], version = COMPACT_TRIAGE_VERSION): string {
