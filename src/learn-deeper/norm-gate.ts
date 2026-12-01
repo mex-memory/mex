@@ -73,12 +73,15 @@ const instructions = (legacy: boolean) => [
 const defaultId = (index: number) => "d" + (index + 1);
 const draftId = (index: number) => "D" + (index + 1);
 
-function promptHeader(evidence: GateEvidence, legacy: boolean): string {
+function fixedPrompt(evidence: GateEvidence, legacy: boolean): string {
   const defaults = evidence.defaults ?? [];
   return instructions(legacy) + "\n\nRepository evidence (line numbers refer to the pinned revision):\n" + repositoryEvidence(evidence)
     + "\n\nAgent defaults selected for this checkout:\n"
-    + JSON.stringify(legacy ? defaults : Object.fromEntries(defaults.map((text, index) => [defaultId(index), text])))
-    + "\n\nEarlier learned entries:\n" + JSON.stringify(evidence.earlier)
+    + JSON.stringify(legacy ? defaults : Object.fromEntries(defaults.map((text, index) => [defaultId(index), text])));
+}
+
+function comparisonPrompt(evidence: GateEvidence, legacy: boolean): string {
+  return "\n\nEarlier learned entries:\n" + JSON.stringify(evidence.earlier)
     + "\n\nDrafts for duplicate comparison:\n" + JSON.stringify(legacy ? evidence.drafts
       : evidence.drafts.map((draft, index) => ({ ...draft, id: draftId(index) }))) + "\n\nTarget rules:\n";
 }
@@ -117,7 +120,8 @@ function renderRule(rule: GateRule, evidence: GateEvidence, id: string, sites?: 
 export function gateParts(rules: readonly GateRule[], evidence: GateEvidence, legacy = false): PromptParts {
   const sites = legacy ? undefined : new Map<string, string>();
   const ids = legacy ? undefined : targetIds(rules, draftIds(evidence));
-  return { fixed: promptHeader(evidence, legacy), evidence: rules.map(rule => renderRule(rule, evidence, ids?.get(rule.id) ?? rule.id, sites)).join("\n") };
+  return { fixed: fixedPrompt(evidence, legacy), evidence: comparisonPrompt(evidence, legacy)
+    + rules.map(rule => renderRule(rule, evidence, ids?.get(rule.id) ?? rule.id, sites)).join("\n") };
 }
 
 export function gatePrompt(rules: readonly GateRule[], evidence: GateEvidence, legacy = false): string {
@@ -125,7 +129,7 @@ export function gatePrompt(rules: readonly GateRule[], evidence: GateEvidence, l
 }
 
 export function gateBatches(rules: readonly GateRule[], evidence: GateEvidence, legacy = false, ruleLimit = GATE_BATCH_RULES): GateRule[][] {
-  const headerBytes = Buffer.byteLength(promptHeader(evidence, legacy), "utf8");
+  const headerBytes = Buffer.byteLength(fixedPrompt(evidence, legacy) + comparisonPrompt(evidence, legacy), "utf8");
   const batches: GateRule[][] = [];
   let batch: GateRule[] = [], size = headerBytes;
   const sites = legacy ? undefined : new Map<string, string>();

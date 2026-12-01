@@ -20,8 +20,10 @@ function git(args: string[]): void {
 beforeAll(() => {
   root = mkdtempSync(join(tmpdir(), "mex-read-many-"));
   git(["init", "-q", "--initial-branch=main"]);
-  mkdirSync(join(root, "docs"));
+  mkdirSync(join(root, "docs/developer"), { recursive: true });
   writeFileSync(join(root, "docs/setup.md"), "# Local setup\n\nRun the tests.\n");
+  writeFileSync(join(root, "docs/developer/api-keys.mdx"), "# API keys\n\nCreate an API key in the dashboard.\n");
+  writeFileSync(join(root, "docs/developer/development-setup.mdx"), "# Setup\n\nRun the repository checks.\n");
   writeFileSync(join(root, "docs/notes.md"), "# Overview\n\nHello.\n");
   writeFileSync(join(root, "docs/empty.md"), "");
   writeFileSync(join(root, "docs/binary.md"), "# Local setup\n\0");
@@ -62,6 +64,8 @@ it("reads many blobs the same way as one file at a time", async () => {
   const inventory = await localInventory(options, head, tree, new Gaps());
   expect([...inventory.local.doc, ...inventory.local.adr].map(point => point.id).sort()).toEqual(expected.sort());
   expect(expected).toContain("docs/setup.md");
+  expect(expected).toContain("docs/developer/development-setup.mdx");
+  expect(expected).not.toContain("docs/developer/api-keys.mdx");
   expect(expected).not.toContain("docs/huge.md");
   expect(expected).not.toContain("docs/binary.md");
   const single = vi.spyOn(tree, "read").mockRejectedValue(new Error("single"));

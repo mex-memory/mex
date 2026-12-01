@@ -1,4 +1,5 @@
 import { posix } from "node:path";
+import YAML from "yaml";
 import { GENERATED_MARK, ruleFormat } from "../../knowledge/rule-files.js";
 import { getTextContent, parseMarkdown } from "../../markdown.js";
 import { Reviewers } from "../reviewers.js";
@@ -17,7 +18,9 @@ const docName = (name: string) => name.replace(/[._ -]/gu, "");
 const aiPolicy = /^(?:ai|llm)(?:[._ -](?:contribution|usage|use))?[._ -]policy$/iu;
 const guides = /^(?:contributing|development|developing|architecture|maintaining|hacking|(?:code[-_. ])?style|conventions|testing|release[-_. ]process|building[-_. ]from[-_. ]source|developer[-_. ]guide|maintainer[-_. ]guide|getting[-_. ]started[-_. ]developing)(?:[._-][^/]*)?$/iu;
 const adrHeading = /\b(?:alternatives?|considered options?|options considered|rejected|consequences?|decisions?)\b/iu;
-const contributor = /\b(?:contribut\w*|develop(?:ment|ing|ers?)|architecture|maintain\w*|building from source|local setup|running tests|testing|hacking|release process|style|conventions)\b/iu;
+const contributor = /\b(?:contribut\w*|develop(?:ment|ing)|developer (?:guide|setup|notes|workflow)|maintain\w*|building from source|local setup|running tests|testing|hacking|release process|(?:code|coding) style|style guide|conventions)\b/iu;
+const architecture = /\barchitecture\b/iu;
+const contributorHeading = (heading: string) => contributor.test(heading) || architecture.test(heading);
 const consumer = /\b(?:install(?:ation|ing)?|quick[- ]?start|usage|using the package|getting started|examples?|api reference)\b/iu;
 
 export function aiPolicyPath(path: string): boolean {
@@ -40,7 +43,10 @@ export function documentPathKind(path: string): DocKind | "heading" | undefined 
     || [...segments.slice(0, -1), name].some(part => excludedDocs.sections.test(docName(part)))) return undefined;
   if (/(?:^|\/)(?:adrs?|decisions|rfcs)\//iu.test(path) || /adr/iu.test(name)) return "adr";
   if (policy || guides.test(name) || /^contributing/iu.test(name)) return "doc";
-  if (/(?:^|\/)docs?\//iu.test(path)) return contributor.test(path.replace(prose, "").replace(/[\/._-]+/gu, " ")) ? "doc" : "heading";
+  if (/(?:^|\/)docs?\//iu.test(path)) {
+    // A product's audience can be developers. Look for a contributor topic within a single segment.
+    return [...segments.slice(0, -1), name].some(part => contributorHeading(part.replace(/[._-]+/gu, " "))) ? "doc" : "heading";
+  }
   if (/^readme$/iu.test(name)) return "doc";
 }
 
@@ -49,7 +55,27 @@ interface Heading { level: number; name: string; start: number; end: number; }
 export function docKind(path: string, raw?: string): DocKind | undefined {
   const kind = documentPathKind(path);
   if (kind !== "heading") return kind;
-  if (raw !== undefined && safeRaw(raw) !== undefined && contributor.test(firstHeadingName(raw, path) ?? "")) return "doc";
+  if (raw !== undefined && safeRaw(raw) !== undefined
+    && contributorPage(raw, path, () => firstHeadingName(raw, path))) return "doc";
+}
+
+function contributorPage(raw: string, path: string, heading: () => string | undefined): boolean {
+  const title = mdxTitle(raw, path);
+  if (title !== undefined && contributor.test(title)) return true;
+  const first = heading() ?? "";
+  // Architecture can describe the product. In a titled page, require the title to agree.
+  return contributor.test(first) || (architecture.test(first) && (title === undefined || architecture.test(title)));
+}
+
+function mdxTitle(raw: string, path: string): string | undefined {
+  if (!/\.mdx$/iu.test(path)) return undefined;
+  // An explicit page title describes the page; its first heading may only describe a subsection.
+  const frontmatter = /^---[ \t]*\r?\n([\s\S]*?)\r?\n(?:---|\.\.\.)[ \t]*(?:\r?\n|$)/u.exec(raw)?.[1];
+  if (!frontmatter) return undefined;
+  const metadata = YAML.parseDocument(frontmatter, { prettyErrors: false });
+  if (metadata.errors.length || metadata.warnings.length) return undefined;
+  const title = metadata.get("title");
+  if (typeof title === "string" && title.trim()) return title;
 }
 
 /**
@@ -164,14 +190,14 @@ export function documentCandidates(point: HarvestPoint, kind: DocKind, raw: stri
   if (raw.includes(GENERATED_MARK)) return [];
   if (safeRaw(raw) === undefined) { gaps.withheld(false); return []; }
   const tree = headings(raw, path);
-  if (pathKind === "heading" && !contributor.test(tree[0]?.name ?? "")) return [];
+  if (pathKind === "heading" && !contributorPage(raw, path, () => tree[0]?.name)) return [];
   const stack: Heading[] = [];
   const counts = new Map<string, number>();
   const used = new Set<string>();
   const output: Candidate[] = [];
   const readme = /^readme$/iu.test(posix.basename(path).replace(prose, ""));
   const policy = aiPolicyPath(path);
-  const hasContributorSection = tree.some(heading => contributor.test(heading.name));
+  const hasContributorSection = tree.some(heading => contributorHeading(heading.name));
   const title = tree[0]?.level === 1 ? tree[0].name : "";
   const slots = [{ level: 0, name: "", start: 0, end: 0 }, ...tree];
   for (const [i, heading] of slots.entries()) {
@@ -187,10 +213,10 @@ export function documentCandidates(point: HarvestPoint, kind: DocKind, raw: stri
     counts.set(base, seen + 1);
     used.add(anchor);
     if (!body || (kind === "adr" && !adrHeading.test(heading.name))) continue;
-    if (readme && !names.some(name => contributor.test(name)) && !(consumerUsage && hasContributorSection)) continue;
+    if (readme && !names.some(contributorHeading) && !(consumerUsage && hasContributorSection)) continue;
     if (!readme && kind === "doc" && /(?:^|\/)docs?\//iu.test(path)
       && /(?:^|\/)(?:api[-_ ]?reference|reference|generated)\//iu.test(path)
-      && ![...names, title].some(name => contributor.test(name))) continue;
+      && ![...names, title].some(contributorHeading)) continue;
     const chunks = passages(body);
     if (kind === "adr" && chunks.length > 1) gaps.messages.add("Some long decision sections were excerpted.");
     const document = { headings: names.map(name => cleanText(name, gaps, reviewers, 256) ?? ""), consumerUsage };

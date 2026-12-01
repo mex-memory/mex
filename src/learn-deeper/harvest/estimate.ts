@@ -1,3 +1,4 @@
+import { modelAgent } from "../../model-runner/agents.js";
 import { tokenCount } from "../../model-runner/consent.js";
 import { ruleFormat } from "../../knowledge/rule-files.js";
 import type { PinnedTree } from "../git.js";
@@ -188,7 +189,7 @@ export function estimateCensus(census: Census, agent: HarvestOptions["agent"], p
     patternRepair: Math.round(allowances.patternRepair * 0.12),
     gate: Math.round(allowances.gate * 0.60),
   } : { ...allowances };
-  if (agent === "claude" && purpose === "quote" && census.triagePromptBytesSaved !== undefined) {
+  if (modelAgent(agent) === "claude" && purpose === "quote" && census.triagePromptBytesSaved !== undefined) {
     // The measured Claude backfill spent about 840K on 26 triage calls (including a retry).
     // Above the packed evidence estimate, full batches took about 20K each for
     // prompt overhead, denser tokenization and thinking. Scale the variable part
