@@ -80,7 +80,7 @@ describe("agent defaults", () => {
     expect(defaultRuleTexts(report)).toEqual(rules.map(rule => rule.text));
     expect(defaultRuleTexts({ ...report, enabled: false })).toEqual([]);
     expect(defaultRuleTexts(undefined)).toEqual([]);
-    expect(report.unavailable).toEqual(["Cursor", "Gemini CLI", "Kiro", "Antigravity"]);
+    expect(report.unavailable).toEqual([]);
     const result = rebuildNative(f.options, { setupDefaults: {} });
     const reader = openRecord(f.options);
     try {

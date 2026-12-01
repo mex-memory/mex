@@ -97,6 +97,10 @@ describe("deep analysis screens", () => {
     const untouched = renderReviewProgress({ done: 0, total: 4790 }, { rich: new Rich(), now: 0 }).map(stripVTControlCharacters).join("");
     expect(untouched).not.toMatch(/[▏▎▍▌▋▊▉▰]/u);
     expect(untouched).toContain("▱");
+    const almost = renderReviewProgress({ done: 4789, total: 4790 }, { rich: new Rich(), now: 0 }).map(stripVTControlCharacters).at(-1);
+    expect(almost).toContain("▰▰▰▰▰▰▰▰▰▰▰▉");
+    const complete = renderReviewProgress({ done: 4790, total: 4790 }, { rich: new Rich(), now: 0 }).map(stripVTControlCharacters).at(-1);
+    expect(complete).toContain("▰▰▰▰▰▰▰▰▰▰▰▰");
     const gitlab = renderReviewProgress({ done: 1, total: 20 }, { rich: new Rich(), host: "gitlab.com" }).map(stripVTControlCharacters).join("\n");
     expect(gitlab).toContain("review history on GitLab");
     expect(gitlab).toContain("merge requests");
@@ -107,14 +111,18 @@ describe("deep analysis screens", () => {
     }, { rich: new Rich(), now: 0 }).map(stripVTControlCharacters).join("\n");
     expect(parent).toContain("honojs/hono's review history on GitHub");
     expect(parent).not.toContain("this repo");
-    const comments = renderReviewProgress({
-      done: 544, total: 589, comments: { done: 20, total: 80 },
-    }, { rich: new Rich(), now: 0 }).map(stripVTControlCharacters).join("\n");
-    expect(comments).toContain("reading comments, 20 of 80");
-    expect(renderReviewProgress({
-      done: 544, total: 589, comments: { done: 20, total: 80 },
-      access: { source: { host: "github.com", slug: "honojs/hono" } },
-    }, {}).join("\n")).toContain("honojs/hono's review history");
+    const progress = {
+      listed: 100, done: 20, total: 40,
+      access: { source: { host: "github.com", slug: "example/repo" } },
+    };
+    const frame = renderReviewProgress(progress, { rich: new Rich(), now: 0 }).map(stripVTControlCharacters);
+    expect(frame.at(-1)?.trim()).toMatchInlineSnapshot(`"⠋ ▰▰▰▰▰▰▱▱▱▱▱▱  Read 20 of 40 pull requests with comments or descriptions from people."`);
+    expect(renderReviewProgress(progress)).toEqual([
+      "Deep analysis: reading example/repo's review history · Read 20 of 40 pull requests with comments or descriptions from people.",
+    ]);
+    expect(renderReviewProgress({ listed: 100, total: 0 })).toEqual([
+      "Deep analysis: reading review history · No pull requests with comments or descriptions from people.",
+    ]);
   });
 
   it("says another MEX is setting up, without the lock name or the process id", () => {

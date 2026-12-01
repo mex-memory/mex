@@ -13,6 +13,7 @@ import { realPath } from "./record/project.js";
 import type { LocationOptions } from "./record/location.js";
 import { listJobs } from "./record/jobs.js";
 import { modelBudgetSnapshot } from "./model-runner/budget-queue.js";
+import { detectAgents } from "./model-runner/agents.js";
 import { DEFAULT_CAP_BASIS_POINTS } from "./model-runner/budget-policy.js";
 import { weightedTokens } from "./model-runner/budget-policy.js";
 import { modelWeights } from "./model-runner/budget-prices.js";
@@ -22,7 +23,7 @@ import { knowledgeProject, type KnowledgeOptions } from "./knowledge/context.js"
 import { KNOWLEDGE_LIMITS, parseEntry } from "./knowledge/entry.js";
 import { containedDirectory, readEntryFile } from "./knowledge/files.js";
 import { hintStatus } from "./knowledge/hints.js";
-import { DEFAULTS_REPORT, DEFAULTS_SETTING, defaultsScope, defaultsSummary, parseDefaultsReport, type DefaultsReport } from "./knowledge/agent-defaults.js";
+import { DEFAULTS_REPORT, DEFAULTS_SETTING, NO_NATIVE_DEFAULTS, defaultsScope, defaultsSummary, parseDefaultsReport, type DefaultsReport } from "./knowledge/agent-defaults.js";
 import { relativeTime } from "./shared/relative-time.js";
 import type { CodeMapLine } from "./graph/doctor-line.js";
 
@@ -139,6 +140,11 @@ export function readStatus(options: StatusOptions = {}): StatusView {
     if (root) {
       view.agentDefaults = root.row && reader?.setting(root.row.project_id, DEFAULTS_SETTING) === "off" ? "off" : "on";
       view.defaultsReport = parseDefaultsReport(reader?.setting(defaultsScope(root.root), DEFAULTS_REPORT));
+      if (view.defaultsReport?.unavailable.length) {
+        // Older reports can contain names inferred from repository files.
+        const installed = new Set(detectAgents({ env, includeSessions: false }).filter(agent => agent.installed).map(agent => agent.name));
+        view.defaultsReport.unavailable = view.defaultsReport.unavailable.filter(name => name === NO_NATIVE_DEFAULTS || installed.has(name));
+      }
       view.repository = attempt(() => {
         // A missing record is a known unregistered checkout. An unreadable record is unknown.
         if (!reader && location && existsSync(location.record)) throw new Error("Unknown controls");

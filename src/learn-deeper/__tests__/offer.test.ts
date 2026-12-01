@@ -504,7 +504,7 @@ it("keeps progress indeterminate during listing, then advances against one total
   expect(frames.some(frame => frame[1] === "0")).toBe(true);
   const counts = frames.map(frame => Number(frame[1]));
   expect(counts).toEqual([...counts].sort((a, b) => a - b));
-  expect(renderReviewProgress({ listed: 24 }, { rich: new Rich() }).join(" ")).toContain("checking which of 24 pull requests have comments from people");
+  expect(renderReviewProgress({ listed: 24 }, { rich: new Rich() }).join(" ")).toContain("Checking 24 pull requests for comments or descriptions from people.");
 });
 
 it("only reads selected pull requests and explains what the others lacked", async () => {
@@ -582,7 +582,7 @@ it("hands a long read to the analysis: the agent list shows at once and the job 
   await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm, reviewRun });
   expect(Date.now() - began).toBeLessThan(15_000);
   const [quote, details] = confirm.mock.calls[0]!;
-  expect(quote[0]).toContain("MEX is still reading the review history on GitHub (0 of 5,000 pull requests with comments from people so far).");
+  expect(quote[0]).toBe("If you start deep analysis, MEX will finish reading the review history on GitHub in the background. Deep analysis will use what it reads to find your team's rules.");
   expect(details).toContain("What it reads: review history from the last 18 months, finishing the read first");
   expect(details.join("\n")).not.toMatch(/tokens/u);
   // The setup read stops so the job can take the saved read over.

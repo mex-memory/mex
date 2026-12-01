@@ -196,14 +196,12 @@ const RUNS_IN_BACKGROUND = "It runs in the background with your agent, so you ca
  * nothing from people. `pending`: the read is still going and the analysis finishes it first.
  */
 export function offerIntroduction(name: string, pulls: number, read: number, other: readonly string[],
-  options: { bots?: number; weekly?: boolean; omitted?: number; upstream?: string; pending?: { done?: number; total?: number }; coverage?: string } = {}): string {
+  options: { bots?: number; weekly?: boolean; omitted?: number; upstream?: string; pending?: boolean; coverage?: string } = {}): string {
   const say = (text: string) => options.coverage ? text.replace(" Deep analysis ", ` ${options.coverage} Deep analysis `) : text;
   const where = options.upstream ? ` in the parent repo, ${options.upstream},` : "";
   const local = other.length ? ` MEX also checked ${new Intl.ListFormat("en").format(other)}.` : "";
   if (options.pending) {
-    const { done, total } = options.pending;
-    const sofar = total ? ` (${count(done ?? 0)} of ${counted(total, "pull request", "pull requests")} with comments from people so far)` : "";
-    return say(`MEX is still reading the review history${where} on GitHub${sofar}. Deep analysis finishes the read first, then turns it into the rules your team keeps repeating. ${RUNS_IN_BACKGROUND}`);
+    return say(`If you start deep analysis, MEX will finish reading the review history${where} on GitHub in the background. Deep analysis will use what it reads to find your team's rules.`);
   }
   if (options.omitted !== undefined) {
     const lead = `MEX read ${counted(read, "pull request", "pull requests")}${where} with comments or descriptions from people`;
@@ -235,8 +233,9 @@ export function partialReadLine(read: number, found: number, _weekly = true): st
 
 /** Nobody waits on the read screen longer than this. */
 export const READ_WAIT_MS = 60_000;
-// Measured: about 4 pull requests a second on novu and Hono once their list is in.
 const RATE_AFTER_MS = 3000;
+// Measured on novu and Hono once their list is in. Use it until the first batch is saved.
+const INITIAL_PULLS_PER_MS = 4 / 1000;
 const QUIET_MS = 300;
 
 /**
@@ -259,7 +258,7 @@ export async function waitForReview(run: ReviewRun, draw: (progress: ReviewProgr
     if (handoff && access) {
       if (total !== undefined) first ??= { at: now(), done };
       const spent = first ? now() - first.at : 0, rate = first && spent > 0 ? (done - first.done) / spent : 0;
-      const long = total !== undefined && spent >= RATE_AFTER_MS && (rate > 0 ? (total - done) / rate > READ_WAIT_MS : total > done);
+      const long = total !== undefined && spent >= RATE_AFTER_MS && (total - done) / (rate || INITIAL_PULLS_PER_MS) > READ_WAIT_MS;
       if (long || now() - start >= READ_WAIT_MS) return undefined;
     }
     draw(run.progress);
@@ -604,8 +603,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const dimLabel = options.rich ? (label: string) => options.rich!.dim(label) : undefined;
     const omitted = snapshot ? pulls - seenPulls : undefined;
     const upstream = snapshot && snapshot.access.source.slug.toLowerCase() !== repo.slug.toLowerCase() ? snapshot.access.source.slug : undefined;
-    const readOptions = { omitted, upstream,
-      ...(deferred ? { pending: { done: reviewRun?.progress.done, total: reviewRun?.progress.total } } : {}) };
+    const readOptions = { omitted, upstream, pending: deferred };
     // The same counts on the dry run, the offer and the no-sources note.
     const readLine = snapshot && `Read ${counted(seenPulls, "pull request", "pull requests")}${upstream ? ` in the parent repo, ${upstream},` : ""} with comments or descriptions from people${omitted ? `; ${count(omitted)} more had only bot comments or nothing to read` : ""}.`;
     if (options.dryRun) {

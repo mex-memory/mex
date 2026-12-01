@@ -42,13 +42,12 @@ export interface ReviewProgress {
   listed?: number;
   /** Pull requests with something from people, once every one is checked. Never shrinks after that. */
   total?: number;
+  /** Pull requests whose reads have been saved. */
   done?: number;
   /** GitHub asked to wait until then. */
   waitingUntil?: number;
   /** Another MEX process holds the read. */
   shared?: boolean;
-  /** People's comment text, counted while that phase runs. Absent once the batch is saved. */
-  comments?: { done: number; total: number };
 }
 
 export interface ReviewSnapshot {
@@ -361,7 +360,7 @@ async function parentReviews(client: ReadClient, parent: Repository, window: Sou
 const RUN_ROWS = ["pull.", "page.", "probe.", "change.", "verified."];
 
 async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunState, progress: ReviewProgress,
-  outer: AbortSignal, now: () => number): Promise<ReviewSnapshot> {
+  outer: AbortSignal, now: () => number, showCounts = true): Promise<ReviewSnapshot> {
   const stop = new AbortController();
   const signal = AbortSignal.any([outer, stop.signal]);
   const client = clientFor(forge, state.access!.source, signal, progress, now);
@@ -375,10 +374,11 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
       if (parent) for (const key of RUN_ROWS) checkpoint.clear(key);
       checkpoint.set("state", state);
     });
-    if (parent) return snapshot(forge, checkpoint, state, progress, outer, now);
+    if (parent) return snapshot(forge, checkpoint, state, progress, outer, now, showCounts);
   }
   progress.access = state.access;
-  progress.listed = pulls.length;
+  const counts: Pick<ReviewProgress, "listed" | "total" | "done"> = showCounts ? progress : {};
+  counts.listed = pulls.length;
 
   const probes = new Map(checkpoint.all<Probe>("probe."));
   const updates = checkpoint.changeUpdates();
@@ -393,10 +393,10 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
     const saved = pulls.filter(pull => spoken(pull) && fresh(pull) && !verified.has(pullKey(pull)));
     // Whole pull requests per check, filled up to one query's worth of saved texts.
     const groups: ListedPull[][] = [];
-    let ids = TEXT_PER_QUERY;
+    let ids = 0;
     for (const pull of saved) {
       const row = savedRow(pullKey(pull)), size = row ? savedComments(row).length : 0;
-      if (ids + size > TEXT_PER_QUERY) { groups.push([]); ids = 0; }
+      if (!groups.length || ids + size > TEXT_PER_QUERY) { groups.push([]); ids = 0; }
       groups.at(-1)!.push(pull);
       ids += size;
     }
@@ -425,9 +425,7 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
   const pending = pulls.filter(pull => !pull.description && probes.get(pull.id)?.updated !== pull.updated);
   const queue = pulls.filter(pull => spoken(pull) && !fresh(pull));
   let probing = pending.length > 0;
-  const count = () => pulls.filter(spoken).length;
-  if (!probing) progress.total = count();
-  progress.done = pulls.filter(pull => spoken(pull) && fresh(pull)).length;
+  counts.done = pulls.filter(pull => spoken(pull) && fresh(pull)).length;
   let notify!: () => void;
   let changed = new Promise<void>(resolve => { notify = resolve; });
   const poke = () => { const wake = notify; changed = new Promise<void>(resolve => { notify = resolve; }); wake(); };
@@ -487,20 +485,7 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
         batch.push(item);
       }
       const spoken = new Map(batch.flatMap(item => [...item.spoken]));
-      const pulls = batch.reduce((sum, item) => sum + item.group.length, 0);
-      const base = progress.done ?? 0;
-      try {
-        // The last phase is people's text, one batch of ids at a time. Say so before the slow part,
-        // and move the count as each chunk comes back, so the bar does not sit still until the offer.
-        if (spoken.size) {
-          progress.comments = { done: 0, total: spoken.size };
-          await waitToContinue(signal, Promise.resolve(), 0);
-        }
-        await readSpokenText(client, spoken, done => {
-          progress.comments = { done, total: spoken.size };
-          if (spoken.size) progress.done = base + Math.min(pulls, Math.floor(pulls * done / spoken.size));
-        });
-      } finally { delete progress.comments; }
+      await readSpokenText(client, spoken);
       checkpoint.write(() => {
         for (const { group, rows } of batch) for (const pull of group) {
           const key = pullKey(pull), saved = { updated: pull.updated, row: rows.get(key) ?? null };
@@ -508,14 +493,16 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
           checkpoint.set("change." + key, saved);
         }
       });
-      progress.done = base + pulls;
+      // Another batch can finish during the text read. Add to the current count only after saving this one.
+      counts.done = (counts.done ?? 0) + batch.reduce((sum, item) => sum + item.group.length, 0);
       poke();
     }
   };
   await together([
-    together(Array.from({ length: PROBES_IN_FLIGHT }, probe), stop).then(() => undefined).finally(() => {
+    together(Array.from({ length: PROBES_IN_FLIGHT }, probe), stop).then(() => {
+      counts.total = pulls.filter(spoken).length;
+    }).finally(() => {
       probing = false;
-      progress.total = count();
       poke();
     }),
     ...Array.from({ length: QUERIES_IN_FLIGHT }, detail),
@@ -606,9 +593,11 @@ export async function readReviews(writer: RecordWriter, project: string, remote:
       state = refresh(checkpoint, state, window.until >= state.window.until ? window : state.window);
     }
     progress.access = state.forkChecked || !state.parent ? state.access : undefined;
-    let read = await snapshot(forge, checkpoint, state, progress, stop.signal, now);
-    // A read that was resumed long after it started is topped up to now before it is used.
-    if (Date.parse(window.until) - Date.parse(state.window.until) >= FRESH_MS) {
+    const needsTopUp = Date.parse(window.until) - Date.parse(state.window.until) >= FRESH_MS;
+    // A resumed read may still have work in the old window. Its pull requests can change during the top-up,
+    // so publish counts for the current window once that work starts.
+    let read = await snapshot(forge, checkpoint, state, progress, stop.signal, now, !needsTopUp);
+    if (needsTopUp) {
       state = refresh(checkpoint, state, window);
       read = await snapshot(forge, checkpoint, state, progress, stop.signal, now);
     }

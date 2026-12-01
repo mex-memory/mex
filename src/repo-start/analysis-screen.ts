@@ -179,7 +179,8 @@ const BAR_EIGHTH = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
 
 /** Eighths, so the first cell moves before a full twelfth of the pull requests are read. */
 function reviewBar(done: number, total: number, rich: Rich): string {
-  const steps = done <= 0 ? 0 : Math.min(BAR_CELLS * 8, Math.ceil(BAR_CELLS * 8 * done / total));
+  const full = BAR_CELLS * 8;
+  const steps = done >= total ? full : Math.min(full - 1, Math.ceil(full * done / total));
   const cells = Math.floor(steps / 8);
   const eighth = steps % 8;
   const filled = `${"▰".repeat(cells)}${BAR_EIGHTH[eighth] ?? ""}`;
@@ -190,41 +191,37 @@ function reviewBar(done: number, total: number, rich: Rich): string {
 export function renderReviewProgress(progress: {
   done?: number; total?: number; listed?: number; waitingUntil?: number;
   reading?: "reviews" | "past fixes" | "docs";
-  comments?: { done: number; total: number };
   access?: { source: { slug: string; host: string } };
 } | undefined, options: {
   rich?: Rich; now?: number; host?: string;
 } = {}): string[] {
   const { rich } = options;
   const now = options.now ?? Date.now();
-  const total = progress?.total && progress.total > 0 ? progress.total : 0;
-  const done = total ? Math.max(0, Math.min(total, progress?.done ?? 0)) : 0;
+  const total = progress?.total;
+  const done = Math.max(0, Math.min(total ?? 0, progress?.done ?? 0));
   const hostName = (progress?.access?.source.host ?? options.host) === "gitlab.com" ? "GitLab" : "GitHub";
   const requests = hostName === "GitLab" ? "merge requests" : "pull requests";
   const waiting = progress?.waitingUntil && progress.waitingUntil > now
     ? ` · GitHub asked MEX to wait ${Math.ceil((progress.waitingUntil - now) / 1000)} s` : "";
-  const comments = progress?.comments && progress.comments.total > 0
-    ? `reading comments, ${count(progress.comments.done)} of ${count(progress.comments.total)}` : undefined;
-  const reading = waiting || (comments ? ` · ${comments}` : progress?.reading ? ` · ${progress.reading}` : "");
-  // A read counts only the requests people commented on, and says so. Before that count is known the
-  // line has no number, so it never shows a total that later shrinks.
-  const label = progress?.listed === undefined ? requests : `${requests} with comments from people`;
-  const checking = progress?.listed !== undefined && !total ? `checking which of ${count(progress.listed)} ${requests} have comments from people` : undefined;
+  const reading = waiting || (progress?.reading ? ` · ${progress.reading}` : "");
+  const label = progress?.listed === undefined ? requests : `${requests} with comments or descriptions from people`;
+  const countText = total === 0 ? `No ${label}.`
+    : total !== undefined ? `Read ${count(done)} of ${count(total)} ${label}.`
+      : progress?.listed !== undefined ? `Checking ${count(progress.listed)} ${requests} for comments or descriptions from people.` : undefined;
   const slug = progress?.access?.source.slug;
   const whose = slug ? `${slug}'s review history` : "review history";
   if (!rich) {
-    const countPart = total ? ` · ${count(done)} of ${count(total)} ${label}` : checking ? ` · ${checking}` : "";
+    const countPart = countText ? ` · ${countText}` : "";
     return [`Deep analysis: reading ${whose}${countPart}${reading}`];
   }
   const spin = SPINNER[Math.floor(now / 250) % SPINNER.length]!;
   const bar = total ? reviewBar(done, total, rich) : "";
-  const countText = total ? `${count(done)} of ${count(total)} ${label}` : checking ?? `reading ${requests}`;
   const repo = slug ? `${slug}'s` : "this repo's";
   return [
     ...rich.section("DEEP ANALYSIS"),
     ...rich.text([`MEX is reading ${repo} review history on ${hostName}.`]),
     "",
-    `${MARGIN}${rich.cmd(spin)} ${bar}${rich.bold(countText)}${reading ? rich.dim(reading) : ""}`,
+    `${MARGIN}${rich.cmd(spin)} ${bar}${rich.bold(countText ?? `reading ${requests}`)}${reading ? rich.dim(reading) : ""}`,
   ];
 }
 

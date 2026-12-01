@@ -251,6 +251,26 @@ it.each([false, true])("shows rule-file progress between skipping deep analysis 
   } finally { fakeRead.mockRestore(); fakeAgent.mockRestore(); vi.unstubAllGlobals(); }
 }, 60_000);
 
+it.each([false, true])("only names Cursor in Defaults when setup detects it (installed %s)", async installed => {
+  const root = repo("defaults", {
+    "AGENTS.md": "# Project rules\n",
+    ...(!installed ? { ".cursor/rules/project.mdc": "Use the repository formatter.\n" } : {}),
+  });
+  const bin = join(root, ".git", "test-bin");
+  mkdirSync(bin);
+  if (installed) writeFileSync(join(bin, process.platform === "win32" ? "cursor-agent.cmd" : "cursor-agent"), "", { mode: 0o755 });
+  const agents = await import("../src/model-runner/agents.js");
+  const detect = agents.detectAgents;
+  const detection = vi.spyOn(agents, "detectAgents").mockImplementation(options => detect({ ...options, userHome: base, env: { PATH: bin } }));
+  try {
+    const { text } = await setup(root, { wait: false, interactive: false, install: true });
+    const line = text.split("\n").find(value => value.includes("against common agent mistakes"));
+    expect(line).toBeDefined();
+    if (installed) expect(line).toContain("not available for Cursor");
+    else expect(line).not.toContain("Cursor");
+  } finally { detection.mockRestore(); }
+}, 60_000);
+
 describe("a deep analysis offer that throws", () => {
   it("says what happened and setup continues", async () => {
     const screen = await import("../src/repo-start/deeper-steps.js");
