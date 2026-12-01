@@ -49,7 +49,76 @@ interface Heading { level: number; name: string; start: number; end: number; }
 export function docKind(path: string, raw?: string): DocKind | undefined {
   const kind = documentPathKind(path);
   if (kind !== "heading") return kind;
-  if (raw !== undefined && safeRaw(raw) !== undefined && contributor.test(headings(raw, path)[0]?.name ?? "")) return "doc";
+  if (raw !== undefined && safeRaw(raw) !== undefined && contributor.test(firstHeadingName(raw, path) ?? "")) return "doc";
+}
+
+/**
+ * The offer classifies every ambiguous doc before it can speak. A full markdown
+ * parse was most of that wait, and only the first title is consulted. Markup,
+ * lists and raw HTML stay on the parser so the title does not change.
+ */
+const UNSURE = Symbol("unsure");
+const SIMPLE_TITLE = /^[^\t`*_\[\]<>\\&{}#]+$/u;
+
+function firstHeadingName(raw: string, path: string): string | undefined {
+  if (/\.adoc$/iu.test(path) || /\.rst$/iu.test(path)) return headings(raw, path)[0]?.name;
+  const scanned = scanMarkdownHeading(raw);
+  return scanned === UNSURE ? headings(raw, path)[0]?.name : scanned;
+}
+
+function scanMarkdownHeading(raw: string): string | undefined | typeof UNSURE {
+  const lines = raw.split(/\r?\n/u);
+  let index = 0;
+  if (/^---[ \t]*$/u.test(lines[0] ?? "")) {
+    index = 1;
+    while (index < lines.length && !/^(?:---|\.\.\.)[ \t]*$/u.test(lines[index] ?? "")) index++;
+    if (index >= lines.length) return UNSURE;
+    index++;
+  }
+  let fence: { char: string; length: number } | undefined;
+  let paragraph: string | undefined;
+  for (; index < lines.length; index++) {
+    const line = lines[index] ?? "";
+    if (fence) {
+      if (closesFence(line, fence)) fence = undefined;
+      continue;
+    }
+    if (line.trim() === "") { paragraph = undefined; continue; }
+    const opened = openFence(line);
+    if (opened) { fence = opened; paragraph = undefined; continue; }
+    if (/^ {0,3}[`~]{3,}/u.test(line)) return UNSURE;
+    const heading = /^( {0,3})(#{1,6})(?:[ \t]+(.*))?$/u.exec(line);
+    if (heading) {
+      const name = (heading[3] ?? "").replace(/[ \t]+#+[ \t]*$/u, "").trim();
+      return name === "" || SIMPLE_TITLE.test(name) ? name : UNSURE;
+    }
+    if (/^ {0,3}(?:=+|-{3,})[ \t]*$/u.test(line) && paragraph !== undefined) {
+      const name = paragraph.trim();
+      return name === "" || SIMPLE_TITLE.test(name) ? name : UNSURE;
+    }
+    if (/^ {0,3}(?:(?:-[ \t]*){3,}|(?:\*[ \t]*){3,}|(?:_[ \t]*){3,})[ \t]*$/u.test(line)) { paragraph = undefined; continue; }
+    if (/^(?: {4,}|\t| {0,3}(?:>|<|\[|[+\-*][ \t]|\d{1,9}[.)][ \t]))/u.test(line)) return UNSURE;
+    if (paragraph !== undefined) return UNSURE;
+    paragraph = line;
+  }
+  return fence ? UNSURE : undefined;
+}
+
+function openFence(line: string): { char: string; length: number } | undefined {
+  const match = /^ {0,3}(`{3,}|~{3,})[^`~]*$/u.exec(line);
+  if (!match?.[1]) return undefined;
+  return { char: match[1][0]!, length: match[1].length };
+}
+
+function closesFence(line: string, fence: { char: string; length: number }): boolean {
+  let index = 0;
+  while (index < 3 && line[index] === " ") index++;
+  if (line[index] === " " || line[index] === "\t") return false;
+  let count = 0;
+  while (line[index] === fence.char) { count++; index++; }
+  if (count < fence.length) return false;
+  for (; index < line.length; index++) if (line[index] !== " " && line[index] !== "\t") return false;
+  return true;
 }
 
 function headings(raw: string, path: string): Heading[] {

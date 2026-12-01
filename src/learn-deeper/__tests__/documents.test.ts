@@ -41,6 +41,24 @@ it.each([
   expect(docKind(path, text)).toBe("doc");
 });
 
+it("reads the first title, not a heading hidden in a fence or a quote", () => {
+  const hidden = "```\n# Contributing\n```\n\n# Installation\n";
+  const quoted = "> # Contributing\n";
+  const fencedOnly = "```\n# Local setup\n```\n";
+  const matter = "---\ntitle: notes\n---\n\n# Architecture of the worker\n";
+  const marked = "# **Contributing**\n";
+  const linked = "# [Running tests](https://example.com/tests)\n";
+  const indented = "    # Contributing\n";
+  expect(docKind("docs/topic.md", hidden)).toBeUndefined();
+  expect(docKind("docs/topic.md", quoted)).toBeUndefined();
+  expect(docKind("docs/topic.md", fencedOnly)).toBeUndefined();
+  expect(docKind("docs/topic.md", indented)).toBeUndefined();
+  expect(docKind("docs/topic.md", matter)).toBe("doc");
+  expect(docKind("docs/topic.md", marked)).toBe("doc");
+  expect(docKind("docs/topic.md", linked)).toBe("doc");
+  expect(docKind("docs/topic.md", "Contributing\n============\n")).toBe("doc");
+});
+
 it("keeps a dedicated AI usage policy passage in the contributor docs input", () => {
   const point = { id: ".github/ai-usage-policy.md", at: "2026-05-01T00:00:00Z" };
   const text = "Disclose tool use in the pull request.";

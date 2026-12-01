@@ -2,7 +2,7 @@ import type { LearningPlan } from "../plan.js";
 import type { ForgeClient } from "../forge.js";
 import type { PinnedTree } from "../git.js";
 import type { Repository, SourceWindow } from "../source.js";
-import type { Census } from "./estimate.js";
+import type { Census, CensusQuote } from "./estimate.js";
 
 export type CandidateKind = "review-thread" | "conversation" | "review-summary" | "pr-text" | "closed-pr" | "revert" | "cause-commit" | "adr" | "doc" | "issue";
 export type DiscussionRole = "maintainer" | "maintainer (PR author)" | "PR author" | "other user";
@@ -138,6 +138,11 @@ export interface HarvestDeps {
    * The pipeline passes the saved set so a resumed batch still prices the whole run.
    */
   included?: readonly Candidate[];
+  /**
+   * Quote already priced for `included`. Probes price only the candidates they add.
+   * The preview holds one for the whole walk; a batch without one prices its own included set.
+   */
+  quote?: CensusQuote;
   /** Authenticated preview: independent pages share a pace and a cache. The job's own batches do not. */
   pace?: { run<T>(task: () => Promise<T>, signal?: AbortSignal, heavy?: boolean): Promise<T> };
   requestCache?: Map<string, Promise<Record<string, unknown>>>;

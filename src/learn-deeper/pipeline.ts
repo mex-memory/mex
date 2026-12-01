@@ -872,7 +872,7 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
       // Still called when that read finished: a saved cursor that is done returns before any page fetch, and a crash can retry this batch.
       const prior = allCandidates(context, state);
       const batch = await harvestBatch(plan.harvest, state.cursor as HarvestCursor | undefined, {
-        ...deps, included: prior, quoteDone: reused?.done === true,
+        ...deps, included: reused && !reused.done ? reused.candidates : prior, quoteDone: reused?.done === true,
       });
       if (reused) {
         batch.candidates = [...reused.candidates, ...batch.candidates];

@@ -20,3 +20,29 @@ it("keeps drawing while the main thread is busy", async () => {
     expect(new Set(after).size).toBeGreaterThan(1);
   } finally { await spinner.stop(); }
 });
+
+it("draws the first line before the parent handles any child messages", async () => {
+  const spinner = startSpinner({ capture: true, ascii: true });
+  try {
+    spinner.update("\r\x1b[2Kworking @@SPIN@@ \0");
+    const started = Date.now();
+    while (Date.now() - started < 1_200) { /* startup must not depend on the blocked parent */ }
+    spinner.update("\r\x1b[2Knext \0");
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && !spinner.output().includes("next ")) await new Promise(resolve => setTimeout(resolve, 20));
+    const firstFrames = spinner.output().split("working @@SPIN@@ ").slice(1).map(line => line[0]);
+    expect(new Set(firstFrames).size).toBeGreaterThan(1);
+    expect(spinner.output()).toMatch(/next [|/\\-]/u);
+  } finally { await spinner.stop(); }
+});
+
+it("shows the latest update when text changes during child startup", async () => {
+  const spinner = startSpinner({ capture: true });
+  try {
+    spinner.update("first \0");
+    spinner.update("latest \0");
+    const deadline = Date.now() + 5_000;
+    while (Date.now() < deadline && !spinner.output().includes("latest ")) await new Promise(resolve => setTimeout(resolve, 20));
+    expect(spinner.output()).toContain("latest ");
+  } finally { await spinner.stop(); }
+});

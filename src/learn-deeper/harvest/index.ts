@@ -5,7 +5,7 @@ import { command, GIT_METADATA_MS, PinnedTree } from "../git.js";
 import { quoteCeiling } from "../plan.js";
 import { Reviewers } from "../reviewers.js";
 import { repository, type SourceWindow } from "../source.js";
-import { addHarvestEvidence, censusFor, DEFAULT_HARVEST_BUDGET, emptyHarvestEvidence, estimateCensus, estimateHarvest, forecastCounts, harvestRawCeiling, projectHarvestSpend } from "./estimate.js";
+import { addHarvestEvidence, censusFor, censusQuote, DEFAULT_HARVEST_BUDGET, emptyHarvestEvidence, estimateCensus, estimateHarvest, forecastCounts, harvestRawCeiling, projectHarvestSpend } from "./estimate.js";
 import { Gaps, mergeGapLines, rankCandidates, safeRaw } from "./evidence.js";
 import { templateLines } from "./description.js";
 import { Familiarity } from "./familiarity.js";
@@ -39,7 +39,8 @@ export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, curso
   const gaps = new Set(plan.gaps);
   const descriptions = { decisions: 0, plain: 0 };
   let final = cursor;
-  const included: Candidate[] = [];
+  // One quote for the walk. Each batch prices the next candidates, not everything already kept.
+  const quote = deps.quote ?? censusQuote(plan.agent);
   // A token can keep a few independent pages in flight. Anonymous stays one
   // call at a time: the client already spaces those, and this walk does not change that.
   const paced = deps.client && !deps.client.anonymous
@@ -48,9 +49,8 @@ export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, curso
     : deps;
   for (;;) {
     if (deps.signal?.aborted) throw new Stopped();
-    const batch = await harvestBatch(plan, cursor, { ...paced, tree, censusOnly: deps.censusOnly !== false, included });
+    const batch = await harvestBatch(plan, cursor, { ...paced, tree, censusOnly: deps.censusOnly !== false, included: candidates, quote });
     candidates.push(...batch.candidates);
-    included.push(...batch.candidates);
     descriptions.decisions += batch.descriptions.decisions;
     descriptions.plain += batch.descriptions.plain;
     for (const gap of batch.gaps) gaps.add(gap);
@@ -189,7 +189,7 @@ export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {
   // into an unbounded sequence of provider or git calls.
   const [counts, local] = await Promise.all([
     client ? search(client, requests, true) : [],
-    localInventory(normalized, defaultHead, tree, gaps),
+    localInventory(normalized, defaultHead, tree, gaps, deps.signal),
   ]);
   const inventory: HarvestPlan["inventory"] = {
     ...local, bands: requests.map(({ source, page }, i) => ({ ...page.window, source, count: counts[i]!.count })),
@@ -511,12 +511,10 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   if (freshRun) for (const gap of plan.gaps) gaps.messages.add(gap);
   const candidates: Candidate[] = [];
   // Agent files are not part of the quote. The stop skips the tree walk.
-  const quoteTree = { paths: () => [] as string[] };
-  // Calibrating the displayed quote must not change which evidence an approved walk reads.
-  const quoteFor = (list: readonly Candidate[]) => list.length ? estimateCensus(censusFor(list, quoteTree), plan.agent, "harvest").total : 0;
-  const accepted: Candidate[] = [];
-  let spent = 0;
-  let already = 0;
+  const quote = deps.quote ?? censusQuote(plan.agent);
+  quote.ensure(deps.included ?? []);
+  // Keep the walk on the original harvest pricing when the displayed estimate changes.
+  const already = quote.total("harvest");
   let budgetStopped = false;
   let hitLearningLimit = false;
   let reading: "reviews" | "past fixes" | "docs" | undefined;
@@ -539,21 +537,21 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     if (hitLearningLimit) noteUnreadLimit(gaps, scan, plan);
     const done = budgetStopped || !scanHasWork(scan, plan) && matchesWindow(scan, plan);
     if (done) seenPulls.delete(plan.id);
-    return { candidates: candidates.sort(rankCandidates), cursor: next,
-      spentEstimate: spent - already, gaps: gaps.list(), descriptions, done };
+    const spentEstimate = quote.total("harvest") - already;
+    const ordered = candidates.sort(rankCandidates);
+    // The next batch prices this rank order. Several groups in one batch can differ from keep order.
+    quote.align(ordered);
+    return { candidates: ordered, cursor: next, spentEstimate, gaps: gaps.list(), descriptions, done };
   };
   // A finished quote can still name a group it already fetched and put back. Another query would read those pages again.
   if (deps.quoteDone) {
     budgetStopped = scanHasWork(scan, plan);
     return result();
   }
-  accepted.push(...(deps.included ?? []));
-  spent = quoteFor(accepted);
-  already = spent;
   const rawCeiling = harvestRawCeiling(plan.budget);
   const rawNext = projectHarvestSpend(addHarvestEvidence(run.evidence, { text: "" }), plan.agent);
   // The evidence estimate bounds the walk. The raw ceiling also stops shapes that estimate underprices.
-  if (scanHasWork(scan, plan) && (spent >= plan.budget || rawNext > rawCeiling)) {
+  if (scanHasWork(scan, plan) && (already >= plan.budget || rawNext > rawCeiling)) {
     hitLearningLimit = true;
     budgetStopped = true;
     return result();
@@ -687,7 +685,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     let evidence = run.evidence;
     for (let i = 0; i < n; i++) evidence = addHarvestEvidence(evidence, affordable[i]!.candidate);
     const priced = projectHarvestSpend(evidence, plan.agent) <= rawCeiling
-      && quoteFor([...accepted, ...affordable.slice(0, n).map(entry => entry.candidate)]) <= plan.budget;
+      && quote.total("harvest", affordable.slice(0, n).map(entry => entry.candidate)) <= plan.budget;
     cache.set(n, priced);
     return priced;
   };
@@ -697,14 +695,15 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     budgetStopped = true;
   }
   let evidence = run.evidence;
+  const keptNow: Candidate[] = [];
   for (const entry of affordable.slice(0, keep)) {
     evidence = addHarvestEvidence(evidence, entry.candidate);
     candidates.push(entry.candidate);
-    accepted.push(entry.candidate);
     entry.item.emitted.push(entry.candidate.id);
+    keptNow.push(entry.candidate);
   }
   run.evidence = evidence;
-  spent = quoteFor(accepted);
+  quote.add(keptNow);
   for (const [item, found] of foundByItem) {
     if (found.some(candidate => !item.emitted.includes(candidate.id) && !skipped.has(candidate))) continue;
     finished(next, item.source, item.point);

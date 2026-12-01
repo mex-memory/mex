@@ -528,8 +528,51 @@ it("only reads selected pull requests and explains what the others lacked", asyn
   expect(details).toContain("What it reads: 4 pull requests (reviews, discussions, descriptions), 1 contributor doc · last 18 months");
 });
 
+async function countWhileBlocked(rich: Rich | undefined): Promise<string[]> {
+  addRemote();
+  const real = harvest.planHarvest;
+  vi.spyOn(harvest, "planHarvest").mockImplementation(async (...args) => {
+    // Let the child spinner receive its line, then block the main thread the way doc classification does.
+    await new Promise(resolve => setTimeout(resolve, 80));
+    const start = Date.now();
+    while (Date.now() - start < 400) { /* classifying docs does not yield */ }
+    return real(...args);
+  });
+  const stop = new AbortController();
+  const reviewRun = { window: { since: "2025-06-01T00:00:00.000Z", until: new Date().toISOString() }, signal: stop.signal, stop: () => stop.abort(),
+    progress: { access: { source: { host: "github.com" as const, slug: "example/memory" }, visibility: "public" as const }, listed: 9000, total: 5000, done: 0 },
+    result: new Promise<never>(() => {}) };
+  const painted: string[] = [];
+  const confirm = vi.fn(async () => false);
+  await offerLearning({
+    root, projectId, write: () => {}, screenWrite: line => { painted.push(String(line)); },
+    interactive: true, explicit: true, confirm, reviewRun, captureStatus: true, ...(rich ? { rich } : {}),
+  });
+  expect(confirm).toHaveBeenCalled();
+  return painted;
+}
+
+it("keeps one moving line while it counts past fixes on a rich screen", async () => {
+  const painted = await countWhileBlocked(new Rich());
+  const line = painted.find(item => item.includes("Counting past fixes and contributor docs"));
+  expect(line).toBeDefined();
+  expect(line).not.toContain("\n");
+  const marks = [...String(line).matchAll(/\r\x1b\[2K(.) /gu)].map(match => match[1]);
+  expect(new Set(marks).size).toBeGreaterThan(1);
+}, 20_000);
+
+it("prints the counting line once on a plain screen and does not redraw it", async () => {
+  const painted = await countWhileBlocked(undefined);
+  const lines = painted.filter(item => item.includes("Counting past fixes and contributor docs"));
+  expect(lines).toEqual(["Counting past fixes and contributor docs"]);
+  expect(lines[0]).not.toMatch(/\r|\x1b/u);
+}, 20_000);
+
 it("hands a long read to the analysis: the agent list shows at once and the job finishes the read", async () => {
   addRemote();
+  writeFileSync(join(root, "AGENTS.md"), "# Agent\n\nYou must run the tests.\n");
+  git("add", "AGENTS.md");
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture", "-c", "commit.gpgsign=false", "commit", "-qm", "Add agent notes");
   const stop = new AbortController();
   const reviewRun = { window: { since: "2025-06-01T00:00:00.000Z", until: new Date().toISOString() }, signal: stop.signal, stop: () => stop.abort(),
     progress: { access: { source: { host: "github.com" as const, slug: "example/memory" }, visibility: "public" as const }, listed: 9000, total: 5000, done: 0 },
@@ -547,7 +590,11 @@ it("hands a long read to the analysis: the agent list shows at once and the job 
   const reader = openRecordReadOnly()!;
   try {
     const job = reader.get<{ params: string }>("SELECT params FROM jobs ORDER BY rowid DESC LIMIT 1")!;
-    expect(JSON.parse(job.params)).toMatchObject({ reviewRead: true, source: { slug: "example/memory" } });
+    const params = JSON.parse(job.params) as { reviewRead?: boolean; source?: { slug?: string }; estimate?: number; harvest?: { census?: { agentFiles?: number } } };
+    expect(params).toMatchObject({ reviewRead: true, source: { slug: "example/memory" } });
+    // The deferred offer keeps the fixed budget. It does not scan the tree for a quote it throws away.
+    expect(params.estimate).toBe(960_000);
+    expect(params.harvest?.census?.agentFiles).toBe(0);
   } finally { reader.close(); }
 }, 30_000);
 
