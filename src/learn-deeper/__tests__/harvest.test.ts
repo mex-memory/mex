@@ -873,7 +873,7 @@ describe("PR descriptions", () => {
     const item = [...renderUnits(units).lines.values()].find(line => line.line.id === first.id)!.id;
     const reply = { item, quote: reason, norm: reason, why: "The transport design is still being discussed.", kind: "process",
       scope: "repo", form: "decision", stated_as_rule: false, response: "unknown" };
-    const parse = (row: object) => parseTriage(JSON.stringify({ observations: [row] }), units, new Map([[closure.id, closure]]));
+    const parse = (row: object) => parseTriage(JSON.stringify({ observations: [row] }), units, new Map([[closure.id, closure]]), 24);
     expect(parse(reply).observations[0]).toMatchObject({ sourceKind: "closed-pr", pull: 41,
       quote: reason, source: { node: first.id, hash: sourceDigest(first.body) } });
     expect(parse({ ...reply, why: "" }).drops).toEqual({ "no-policy-reason": 1 });

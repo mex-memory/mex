@@ -22,6 +22,8 @@ export interface ModelCommandOptions extends ModelSelection {
   /** Claude only: replaces the standing system line. Use the file when the text has newlines or may exceed the command line. */
   systemPrompt?: string;
   systemPromptFile?: string;
+  /** Claude only: one-shot prompts with too little repeated input to pay for cache writes. */
+  disablePromptCaching?: boolean;
 }
 
 /** Standing line plus the stage text that every call of one stage shares. */
@@ -65,7 +67,7 @@ export function buildModelCommand(agent: ModelAgent, instruction: string, option
           "--max-turns", String(readOnlyLimit(options.maxTurns))]
           : ["--tools", ""]),
       "--output-format", "stream-json", "--verbose", "--include-partial-messages"],
-    env: { MEX_BACKGROUND: "1" },
+    env: { MEX_BACKGROUND: "1", ...(options.disablePromptCaching ? { DISABLE_PROMPT_CACHING: "1" } : {}) },
   };
   if (agent === "gemini") return {
     command: agent,

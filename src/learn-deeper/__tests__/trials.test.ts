@@ -247,9 +247,8 @@ it("keeps a separate count of issue candidates that pass sorting", async () => {
       signal: "weak", reviewers: [], weights: { actedOn: false, familiar: false, guidelineLink: false, generalising: false, smallPr: false, hotUnknown: false } });
     const model = vi.fn<typeof runModel>(async request => {
       if (request.role === "best") return modelReply({ policies: [], norms: [] });
-      return modelReply({ observations: [{ item: "i1", quote: "The old protocol omits the version handshake.",
-        kind: "api-design", scope: "repo", norm: "Require the version handshake.", why: "",
-        form: "stated", stated_as_rule: false, response: "unknown" }] });
+      return modelReply({ o: [{ i: "i1", q: "The old protocol omits the version handshake.",
+        k: "api-design", s: "repo", n: "Require the version handshake.", f: "stated", g: false, r: "unknown" }] });
     });
     const result = await runLearning(f, model, { ...initialState(), phase: "triage", chunks: 1, batches: 1, harvestDone: true }, [issue(1), issue(2)]);
     expect(model).toHaveBeenCalledTimes(2);
@@ -272,9 +271,9 @@ it("receipts linter suggestions and alternatives only after the gate saves them"
     const lint = review(1, "Avoid console output in `api/endpoint.ts`. It bypasses the structured log.", "api/endpoint.ts");
     const decision = review(2, "Use the local client in `sdk/client.ts`. The team ruled out a remote proxy because offline requests must work.", "sdk/client.ts");
     const model = vi.fn<typeof runModel>(async request => {
-      if (request.role === "cheap") return modelReply({ observations: [lint, decision].map((item, i) => ({
-        item: "i" + (i + 1), quote: item.text, norm: item.text.split(". ")[0] + ".", why: i ? "Offline requests must work." : "",
-        kind: "api-design", scope: [item.path], form: i ? "decision" : "stated", stated_as_rule: true, response: "unknown",
+      if (request.role === "cheap") return modelReply({ o: [lint, decision].map((item, i) => ({
+        i: "i" + (i + 1), q: item.text, n: item.text.split(". ")[0] + ".", ...(i ? { w: "Offline requests must work." } : {}),
+        k: "api-design", s: [item.path], f: i ? "decision" : "stated", g: true, r: "unknown",
       })) });
       if (request.prompt.startsWith("You turn observations")) {
         const observations = promptObservations(request.prompt);
