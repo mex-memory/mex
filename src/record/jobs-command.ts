@@ -156,6 +156,7 @@ function backgroundLine(status?: BackgroundStatus): string {
   if (!status) return "Background: not started yet.";
   if (!status.enabled) return "Background: off · run waiting jobs here with `mex jobs run`";
   if (status.running) return `Background: running (since ${new Date(status.startedAt!).toLocaleTimeString()}).`;
+  if (status.hold) return `Background: ${status.hold}`;
   return "Background: not running. It starts when work is waiting; `mex jobs run` runs it here.";
 }
 

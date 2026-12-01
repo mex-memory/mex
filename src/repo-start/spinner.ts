@@ -71,7 +71,7 @@ function localSpinner(write: (text: string) => void, ascii: boolean): Spinner {
 }
 
 function childSpinner(options: { capture?: boolean; ascii?: boolean }): Spinner {
-  let text = "", ready = false, buffer = "";
+  let text = "", buffer = "";
   const child: ChildProcess = spawn(process.execPath, ["-e", CHILD], {
     stdio: options.capture ? ["ignore", "pipe", "ignore", "ipc"] : ["inherit", "inherit", "ignore", "ipc"],
     windowsHide: true,
@@ -79,15 +79,18 @@ function childSpinner(options: { capture?: boolean; ascii?: boolean }): Spinner 
   });
   child.unref();
   child.stdout?.on("data", (chunk: Buffer) => { buffer += chunk.toString("utf8"); });
-  child.on("error", () => { ready = false; });
+  child.on("error", () => { /* the child already left; stop() still resolves */ });
   child.on("message", (msg) => {
-    if (msg === "ready") { ready = true; if (text) send({ text }); }
+    // The first send can land before the child is listening. Ready sends it again.
+    if (msg === "ready" && text) send({ text });
   });
   const send = (msg: { text?: string; stop?: true }) => { try { child.send(msg); } catch { /* the child already left */ } };
   const kill = () => { try { child.kill(); } catch { /* already gone */ } };
   process.once("exit", kill);
   return {
-    update(template) { text = template; if (ready) send({ text }); },
+    // Send before the child is ready. Git blocks this thread, so a later ready
+    // message would never be forwarded and the spinner would sit still.
+    update(template) { text = template; send({ text }); },
     async stop() {
       process.removeListener("exit", kill);
       send({ stop: true });

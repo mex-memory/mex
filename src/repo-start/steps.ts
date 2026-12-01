@@ -6,6 +6,7 @@
  */
 import type { JobState, RecordReader, RecordWriter } from "../record/index.js";
 import { jobKind, requestJob, TERMINAL_STATES, type JobRow } from "../record/jobs.js";
+import { MEMORY_HOLD_REASON } from "../record/memory-restart.js";
 
 /** The setup steps that outlive the screen, in the order the screen shows them. */
 export const SETUP_STEP_KINDS = ["file-index", "code-facts", "graph-build", "learn-deeper"] as const;
@@ -36,7 +37,7 @@ export interface SetupStep {
   cost: StepCost;
   startedAt: string;
   finishedAt: string | null;
-  /** Why it failed or is waiting, in plain words. */
+  /** Why it failed, is waiting, or was left queued after memory restarts stopped. */
   error?: string;
 }
 
@@ -82,7 +83,8 @@ export function stepFromRow(reader: Reader, row: JobRow): SetupStep {
     kind, jobId: row.id, label: kind === "learn-deeper" ? LABELS[kind] : jobKind(row.kind)?.label ?? LABELS[kind] ?? row.kind, scope, state: row.state,
     ...(estimate ? { estimate } : {}), ...(progress ? { progress } : {}), ...(summary ? { summary } : {}),
     cost: costOf(reader, row.id), startedAt: row.created_at, finishedAt: row.finished_at,
-    ...(row.reason && (row.state === "failed" || row.state === "waiting" || row.state === "cancelled") ? { error: row.reason } : {}),
+    ...(row.reason && (row.state === "failed" || row.state === "waiting" || row.state === "cancelled"
+      || row.state === "queued" && row.reason === MEMORY_HOLD_REASON) ? { error: row.reason } : {}),
   };
 }
 

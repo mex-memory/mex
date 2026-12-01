@@ -371,18 +371,19 @@ async function storeRows(client: Client, store: Map<string, Raw | null>, items: 
 }
 
 async function loadRows(client: Client, items: ForgeItem[]): Promise<Map<string, Raw | null>> {
-  const store = client.changeRows?.rows ?? new Map();
+  const persistent = client.changeRows?.rows;
+  const store = persistent ?? new Map<string, Raw | null>();
   const flights = client.changeRows?.flights ?? new Map();
   const waiting: Promise<void>[] = [];
   const missing: ForgeItem[] = [];
+  // Bodies the review read already saved. They are not copied into the preview's
+  // cache: that cache lives for the whole walk and was holding every pull request.
+  const fromRecord = new Map<string, Raw | null>();
   for (const item of items) {
     const key = changeKey(item);
     if (store.has(key)) continue;
     const saved = client.savedChange?.(key);
-    if (saved !== undefined) {
-      store.set(key, saved);
-      continue;
-    }
+    if (saved !== undefined) { fromRecord.set(key, saved); continue; }
     const flight = flights.get(key);
     if (flight) waiting.push(flight);
     else missing.push(item);
@@ -395,7 +396,14 @@ async function loadRows(client: Client, items: ForgeItem[]): Promise<Map<string,
     waiting.push(flight);
   }
   if (waiting.length) await Promise.all(waiting);
-  return store;
+  if (!fromRecord.size && !persistent) return store;
+  const merged = new Map<string, Raw | null>();
+  for (const item of items) {
+    const key = changeKey(item);
+    if (fromRecord.has(key)) merged.set(key, fromRecord.get(key) ?? null);
+    else if (store.has(key)) merged.set(key, store.get(key) ?? null);
+  }
+  return merged;
 }
 
 /** Fetch pull-request rows ahead of the group that will read them. Processing stays with {@link changes}. */

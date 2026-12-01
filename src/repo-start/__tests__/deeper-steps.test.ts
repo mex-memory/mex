@@ -11,6 +11,7 @@ import { activityKey, readActivity, type DeepActivity } from "../../learn-deeper
 import { agentHookLines, agentInstallNote } from "../command.js";
 import type { AgentStatus } from "../../model-runner/agents.js";
 import { recordLocation } from "../../record/location.js";
+import { MEMORY_HOLD_REASON } from "../../record/memory-restart.js";
 import type { CodeFactsFile } from "../history/job.js";
 import { readAnswers } from "../questions/answers.js";
 import { Rich } from "../rich.js";
@@ -463,6 +464,19 @@ describe("the live view while a job is queued", () => {
       const paused = await watch(live, { stopOnFirst: true });
       expect(paused.text).toContain("starting…");
       expect(paused.text).not.toContain("starts after the code map");
+    } finally { live.close(); }
+  });
+
+  it("says why a job stays queued when memory restarts stop", async () => {
+    const live = await openLive();
+    try {
+      saveActivity(live);
+      live.setJob(live.learnId, "queued", { progress: "Sorting review history", checkpoint: "{\"gaps\":[]}", tokens: 40 });
+      live.writer.db.prepare("UPDATE jobs SET reason=? WHERE id=?").run(MEMORY_HOLD_REASON, live.learnId);
+      const seen = await watch(live, { stopOnFirst: true });
+      expect(seen.text).toContain("Out of memory, and restarting did not help.");
+      expect(seen.text).toContain("mex jobs run");
+      expect(seen.text).not.toContain("Sort sources");
     } finally { live.close(); }
   });
 });

@@ -6,6 +6,7 @@ import { recordCounterIn } from "../telemetry/store.js";
 import { automaticWorkEnabled } from "../controls/index.js";
 import { ModelWaitError, modelJobReady, recoverModelBatches, withModelJob } from "../model-runner/budget-queue.js";
 import { checkpointLearningRows } from "./learning-rows.js";
+import { MEMORY_HOLD_REASON } from "./memory-restart.js";
 
 /**
  * One job model for the whole machine, stored in record.db `jobs` / `job_results`.
@@ -554,7 +555,7 @@ export function describeJob(item: JobListItem): string {
   const parts: string[] = [item.state];
   if (item.state === "waiting" && item.reason) parts[0] = `waiting: ${item.reason}`;
   if (item.state === "failed" && item.reason) parts[0] = `failed: ${item.reason}`;
-  if (item.state === "queued" && item.reason) parts[0] = `queued (last try: ${item.reason})`;
+  if (item.state === "queued" && item.reason) parts[0] = item.reason === MEMORY_HOLD_REASON ? item.reason : `queued (last try: ${item.reason})`;
   if (item.pending) parts.push(item.pending === "pause" ? "pausing after this batch" : "cancelling after this batch");
   if (item.doing?.startsWith("interrupted")) parts[0] = item.doing;
   else if (item.doing) parts.push(item.doing);

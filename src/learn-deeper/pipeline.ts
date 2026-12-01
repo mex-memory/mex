@@ -36,7 +36,7 @@ import { defaultRuleTexts, defaultsScope, DEFAULTS_REPORT, DEFAULTS_SETTING, par
 import { docsParts, normParts, packObservations, parseDocs, parseNorms, type Draft, type EarlierNorm } from "./norm-writer.js";
 import { observationCutoff, readObservations, saveObservations, supportObservations } from "./observations.js";
 import { LEARN_KIND, promptEstimate, type LearningPlan } from "./plan.js";
-import { REUSED_READ, screenMetaKey, takeScreenRead } from "./screen-read.js";
+import { chunkCandidates, REUSED_READ, screenMetaKey, takeScreenRead } from "./screen-read.js";
 import { promptText, type PromptParts } from "./prompt-parts.js";
 import { packUnits, reviewUnits, renderUnits, type PRUnit } from "./pr-units.js";
 import { procedureParts, procedureProposal, procedureSamples, type ProcedureSample } from "./procedures.js";
@@ -458,6 +458,19 @@ function allCandidates(context: Context, state: PipelineState): Candidate[] {
   return [...candidates.values()];
 }
 
+function mergeCandidates(base: readonly Candidate[], extra: readonly Candidate[]): Candidate[] {
+  if (!extra.length) return [...base];
+  const candidates = new Map<string, Candidate>();
+  for (const value of base) candidates.set(value.id, value);
+  for (const value of extra) candidates.set(value.id, value);
+  return [...candidates.values()];
+}
+
+/** One settings value stays a modest chunk. A whole history in one row is read back as one string. */
+function saveCandidates(context: Context, state: PipelineState, fresh: readonly Candidate[]): void {
+  for (const chunk of chunkCandidates(fresh)) save(context, "cand." + state.chunks++, chunk);
+}
+
 const lineKey = (item: PRUnit["lines"][number]) => JSON.stringify([item.candidate, item.line.id]);
 
 async function triage(input: PipelineInput, state: PipelineState, units: readonly PRUnit[],
@@ -853,8 +866,9 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
         }
       }
       // Still called when that read finished: a saved cursor that is done returns before any page fetch, and a crash can retry this batch.
+      const prior = allCandidates(context, state);
       const batch = await harvestBatch(plan.harvest, state.cursor as HarvestCursor | undefined, {
-        ...deps, included: allCandidates(context, state), quoteDone: reused?.done === true,
+        ...deps, included: prior, quoteDone: reused?.done === true,
       });
       if (reused) {
         batch.candidates = [...reused.candidates, ...batch.candidates];
@@ -867,7 +881,7 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
       for (const gap of batch.gaps) input.gaps.add(gap);
       const current = await currentCandidates(input, batch.candidates);
       const fresh = input.weekly ? await unreadCandidates(input, current) : current;
-      if (fresh.length) save(context, "cand." + state.chunks++, fresh);
+      if (fresh.length) saveCandidates(context, state, fresh);
       for (const candidate of batch.candidates) add(state.counts, "harvested." + candidate.kind);
       add(state.counts, "covered-sources", current.length - fresh.length);
       add(state.counts, "historical-docs", batch.candidates.length - current.length);
@@ -878,7 +892,7 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
       state.cursor = batch.cursor;
       state.harvestDone = batch.done;
       if (batch.done || !input.weekly && !state.early) {
-        const candidates = allCandidates(context, state);
+        const candidates = mergeCandidates(prior, fresh);
         const units = pendingUnits(context, candidates, state.version);
         if (batch.done || units.length >= (deps.firstRules ?? 30)) {
           const planned = batch.done ? packUnits(units) : packUnits(units).slice(0, 1);

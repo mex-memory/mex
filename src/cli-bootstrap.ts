@@ -24,7 +24,8 @@ if (isMainModule) {
   } else if (process.argv[2] === "__background" && process.argv.length === 3) {
     // MEX's own background process: no telemetry, notices or command parsing.
     const { runBackground } = await import("./record/background.js");
-    const reason = await runBackground();
+    // The script is what a memory stop starts again. Without it the worker exits and the job waits.
+    const reason = await runBackground(process.argv[1] ? { entry: process.argv[1] } : {});
     process.exitCode = reason === "error" ? 1 : 0;
   } else if (process.argv[2] === "__ensure-background" && process.argv.length === 3) {
     // Started by the hook shim at session start when work is waiting: start the

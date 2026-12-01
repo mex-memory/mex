@@ -109,7 +109,7 @@ function descriptions(value: StoredRead["descriptions"] | undefined): StoredRead
   };
 }
 
-function chunkCandidates(candidates: readonly Candidate[]): Candidate[][] {
+export function chunkCandidates(candidates: readonly Candidate[]): Candidate[][] {
   const chunks: Candidate[][] = [];
   let current: Candidate[] = [];
   let bytes = 2;

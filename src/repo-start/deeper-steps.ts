@@ -315,7 +315,7 @@ const SETUP_WAIT = "starts after the code map and other setup work";
  * index, code facts, or code map is queued or running.
  */
 export function stepLine(step: SetupStep, options?: { started?: boolean; setupAhead?: boolean }): string {
-  if (step.state === "waiting") return step.error ?? "waiting";
+  if (step.state === "waiting" || (step.state === "queued" && step.error)) return step.error ?? "waiting";
   if (step.state === "queued" && !options?.started) return options?.setupAhead ? SETUP_WAIT : "starting…";
   return step.progress?.message ?? "running";
 }
@@ -324,8 +324,10 @@ function analysisFrame(step: SetupStep, activity: DeepActivity | null, options: 
   root: string; rich?: Rich; started: boolean; setupAhead: boolean;
 }): { lines: string[]; stage: string } {
   const line = stepLine(step, options);
+  // A memory hold is why the job is sitting there. The stage spinner would say it is still moving.
+  const paused = step.state === "queued" && Boolean(step.error);
   // A started job keeps its activity between batches. Queued only hides it before the first batch.
-  const shown = activity !== null && (options.started || step.state !== "queued") ? activity : null;
+  const shown = activity !== null && !paused && (options.started || step.state !== "queued") ? activity : null;
   const status = step.state === "waiting" ? line : undefined;
   const between = step.state === "queued" && options.started;
   const label = step.state === "waiting" || (step.state === "queued" && !options.started)

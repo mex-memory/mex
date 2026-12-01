@@ -2,7 +2,7 @@ import { describe, expect, it } from "vitest";
 import { learningRunPrefix } from "../../record/learning-rows.js";
 import type { Candidate, HarvestCursor } from "../harvest/types.js";
 import {
-  CHECKOUT_CHANGED, READ_TOO_OLD, READ_UNUSABLE, REMOTE_CHANGED, REUSED_READ, SCREEN_READ_MS, WINDOW_CHANGED,
+  CHECKOUT_CHANGED, chunkCandidates, READ_TOO_OLD, READ_UNUSABLE, REMOTE_CHANGED, REUSED_READ, SCREEN_READ_MS, WINDOW_CHANGED,
   screenMetaKey, takeScreenRead, type StoredRead,
 } from "../screen-read.js";
 
@@ -61,6 +61,15 @@ describe("screen read freshness", () => {
     expect(read(rows, Date.parse(at) + SCREEN_READ_MS + 1, head)).toMatchObject({ kind: "fresh", why: READ_TOO_OLD });
     expect(read(rows, Date.parse(at) - 1000, head).kind).toBe("reused");
     expect(read(rows, Date.parse(at) + SCREEN_READ_MS, head).kind).toBe("reused");
+  });
+
+  it("keeps a short read in one row and splits a long one", () => {
+    expect(chunkCandidates([candidate, { ...candidate, id: "doc:other" }])).toHaveLength(1);
+    const text = "n".repeat(200_000);
+    const large = [0, 1].map(id => ({ ...candidate, id: "doc:" + id, text }));
+    const chunks = chunkCandidates(large);
+    expect(chunks).toHaveLength(2);
+    expect(chunks.map(chunk => chunk.map(item => item.id))).toEqual([["doc:0"], ["doc:1"]]);
   });
 
   it("does not use a broken row or a missing one", () => {

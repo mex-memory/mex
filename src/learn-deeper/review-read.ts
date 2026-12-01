@@ -54,7 +54,8 @@ export interface ReviewProgress {
 export interface ReviewSnapshot {
   access: RepositoryAccess;
   items: NonNullable<HarvestDeps["reviewItems"]>;
-  rows: Map<string, Raw | null>;
+  /** One pull request at a time, from the record. The whole history is not kept in the process. */
+  rows: { get(key: string): Raw | null | undefined };
   listed: number;
   checkedAt: number;
 }
@@ -109,6 +110,28 @@ function decode<T>(value: unknown): T | undefined {
 
 const pullKey = (pull: { source: string; id: string }) => `${pull.source}:${pull.id}`;
 
+/** Long enough for `{"updated":"<iso>"}`. The review body starts after that. */
+const STAMP_CHARS = 80;
+
+/** The stamp is the first field. Reading it does not build the review body. */
+function changeUpdated(value: string): string | undefined {
+  const match = /^\{"updated":"([^"\\]+)"/u.exec(value);
+  if (match && Number.isFinite(Date.parse(match[1]!))) return match[1];
+  // A truncated prefix is not a document. Callers pass the whole value only as a fallback.
+  if (value.length >= STAMP_CHARS && !value.endsWith("}")) return undefined;
+  return decode<SavedChange>(value)?.updated;
+}
+
+function reviewRowReader(db: DatabaseSync, project: string): ReviewSnapshot["rows"] {
+  const read = db.prepare("SELECT value FROM settings WHERE scope=? AND key=?");
+  return {
+    get(key) {
+      const value = read.get(project, PREFIX + "change." + key)?.value;
+      return decode<SavedChange>(value)?.row;
+    },
+  };
+}
+
 /** The saved full read of one pull request, for the harvest. Undefined when it was never read. */
 export function savedReviewChange(db: DatabaseSync, project: string, key: string): Raw | null | undefined {
   return decode<SavedChange>(db.prepare("SELECT value FROM settings WHERE scope=? AND key=?")
@@ -129,6 +152,38 @@ class Checkpoint {
       const value = decode<T>(row.value);
       return value === undefined ? [] : [[String(row.key).slice(PREFIX.length + key.length), value]];
     });
+  }
+
+  /** One pull request at a time. The whole history stays in the record. */
+  rowReader(): ReviewSnapshot["rows"] {
+    return reviewRowReader(this.db, this.project);
+  }
+
+  /**
+   * Updated time of each saved change. Bodies stay in the record: a long history
+   * loaded all at once is what pushed the worker past its memory cap.
+   * The scan stays synchronous so a heartbeat cannot use this connection mid-read.
+   */
+  changeUpdates(): Map<string, string> {
+    const updates = new Map<string, string>();
+    const prefix = PREFIX + "change.";
+    const heads = this.db.prepare("SELECT key, substr(value, 1, ?) AS head FROM settings WHERE scope=? AND key GLOB ?")
+      .all(STAMP_CHARS, this.project, prefix + "*") as Array<{ key: string; head: string | null }>;
+    const full = this.db.prepare("SELECT value FROM settings WHERE scope=? AND key=?");
+    for (const row of heads) {
+      const head = String(row.head ?? "");
+      // Only a stamp that is not in the prefix reads the body, and only that one row.
+      const updated = changeUpdated(head) ?? (head.length >= STAMP_CHARS
+        ? changeUpdated(String(full.get(this.project, row.key)?.value ?? "")) : undefined);
+      if (updated) updates.set(String(row.key).slice(prefix.length), updated);
+    }
+    this.releaseCache();
+    return updates;
+  }
+
+  /** Drop pages the scan just filled. The next read loads the one row it needs. */
+  releaseCache(): void {
+    try { this.db.exec("PRAGMA shrink_memory"); } catch { /* the next query refills what it uses */ }
   }
 
   set(key: string, value: unknown): void {
@@ -326,9 +381,10 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
   progress.listed = pulls.length;
 
   const probes = new Map(checkpoint.all<Probe>("probe."));
-  const changes = new Map(checkpoint.all<SavedChange>("change."));
+  const updates = checkpoint.changeUpdates();
+  const savedRow = (key: string) => checkpoint.get<SavedChange>("change." + key)?.row;
   const spoken = (pull: ListedPull) => pull.description || probes.get(pull.id)?.updated === pull.updated && probes.get(pull.id)!.spoken;
-  const fresh = (pull: ListedPull) => changes.get(pullKey(pull))?.updated === pull.updated;
+  const fresh = (pull: ListedPull) => updates.get(pullKey(pull)) === pull.updated;
 
   // A top-up sees changed pull requests through the list. Deleted, hidden or edited text does not always change a
   // pull request, so every saved text is checked once per top-up, and its pull request is read again if it changed.
@@ -339,7 +395,7 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
     const groups: ListedPull[][] = [];
     let ids = TEXT_PER_QUERY;
     for (const pull of saved) {
-      const row = changes.get(pullKey(pull))?.row, size = row ? savedComments(row).length : 0;
+      const row = savedRow(pullKey(pull)), size = row ? savedComments(row).length : 0;
       if (ids + size > TEXT_PER_QUERY) { groups.push([]); ids = 0; }
       groups.at(-1)!.push(pull);
       ids += size;
@@ -349,15 +405,15 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
       while (index < groups.length) {
         if (signal.aborted) throw new Stopped();
         const group = groups[index++]!;
-        const comments = group.flatMap(pull => { const row = changes.get(pullKey(pull))?.row; return row ? savedComments(row) : []; });
+        const comments = group.flatMap(pull => { const row = savedRow(pullKey(pull)); return row ? savedComments(row) : []; });
         const changed = await changedComments(client, comments);
         checkpoint.write(() => {
           for (const pull of group) {
-            const key = pullKey(pull), row = changes.get(key)?.row;
+            const key = pullKey(pull), row = savedRow(key);
             if (row && savedComments(row).some(comment => changed.has(comment.id))) {
               // The old text goes now, not when the read is redone, so an interrupted top-up cannot bring it back.
               checkpoint.remove("change." + key);
-              changes.delete(key);
+              updates.delete(key);
             }
             checkpoint.set("verified." + key, true);
           }
@@ -448,7 +504,7 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
       checkpoint.write(() => {
         for (const { group, rows } of batch) for (const pull of group) {
           const key = pullKey(pull), saved = { updated: pull.updated, row: rows.get(key) ?? null };
-          changes.set(key, saved);
+          updates.set(key, pull.updated);
           checkpoint.set("change." + key, saved);
         }
       });
@@ -467,12 +523,16 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
   ], stop);
 
   const selected = pulls.filter(spoken).sort((a, b) => b.at.localeCompare(a.at) || Number(b.id) - Number(a.id));
-  const rows = new Map(selected.map(pull => [pullKey(pull), changes.get(pullKey(pull))?.row ?? null]));
   state.completeAt ??= now();
   delete state.refresh;
   delete state.retryAt;
   checkpoint.write(() => checkpoint.set("state", state));
-  return { access: state.access!, items: selected.map(({ source, id, at }) => ({ source, point: { id, at } })), rows,
+  checkpoint.releaseCache();
+  const reader = checkpoint.rowReader();
+  // A pull request already judged, with no saved body, is empty. The harvest must not fetch it again.
+  const known = new Set(selected.map(pull => pullKey(pull)));
+  return { access: state.access!, items: selected.map(({ source, id, at }) => ({ source, point: { id, at } })),
+    rows: { get: key => { const row = reader.get(key); return row !== undefined ? row : known.has(key) ? null : undefined; } },
     listed: pulls.length, checkedAt: state.completeAt };
 }
 

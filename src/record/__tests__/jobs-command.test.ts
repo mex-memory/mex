@@ -3,8 +3,9 @@ import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRecord } from "../index.js";
-import { listJobs, registerJobKind } from "../jobs.js";
+import { describeJob, listJobs, registerJobKind } from "../jobs.js";
 import { renderJobs, runCancel, runJobsAction, runJobsList } from "../jobs-command.js";
+import { MEMORY_HOLD_REASON } from "../memory-restart.js";
 import { Rich } from "../../repo-start/rich.js";
 import { stripVTControlCharacters } from "node:util";
 
@@ -61,6 +62,19 @@ describe("mex jobs", () => {
     runJobsAction("cancel", "2");
     expect(lines.at(-1)).toBe("Test work in repo-b is cancelled.");
     expect(() => runJobsAction("cancel", "9")).toThrow("There is no job 9 in `mex jobs`.");
+  });
+  it("says when restarting after a memory stop did not help", () => {
+    const lines = renderJobs([], { enabled: true, running: false, hold: MEMORY_HOLD_REASON });
+    expect(lines[0]).toContain("Out of memory, and restarting did not help.");
+    expect(lines[0]).toContain("mex jobs run");
+    const item = { position: 1, kind: "learn-deeper", label: "Deep analysis", state: "queued" as const,
+      project: null, reason: MEMORY_HOLD_REASON, doing: null, batches: 1, results: 0,
+      tokens: { used: 0, estimate: null }, createdAt: "2026-06-01T00:00:00.000Z", updatedAt: "2026-06-01T00:00:00.000Z",
+      finishedAt: null, pending: null };
+    expect(describeJob(item)).toContain(MEMORY_HOLD_REASON);
+    expect(describeJob(item)).not.toContain("last try");
+    const failed = describeJob({ ...item, reason: "The disk was busy." });
+    expect(failed).toContain("queued (last try: The disk was busy.)");
   });
   it("says so when there are no jobs yet", async () => {
     vi.stubEnv("MEX_HOME", mkdtempSync(join(tmpdir(), "mex-jobs-empty-")));

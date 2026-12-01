@@ -166,9 +166,16 @@ it("reads in full only pull requests with something from people, and nothing for
   expect(seen.details.sort()).toEqual([1, 2, 3, 7, 9]);
   expect(seen.texts).toEqual(["IC_person"]);
   expect(progress).toMatchObject({ listed: 9, done: 5, total: 5 });
+  expect(result.kind === "ready" && result.snapshot.rows instanceof Map).toBe(false);
   expect(result.kind === "ready" && result.snapshot.rows.get("merged:2")?.comments).toMatchObject({
     nodes: [{ id: "IC_person", body: "Use explicit options for stable behavior." }],
   });
+  if (result.kind === "ready") {
+    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(project, reviewReadPrefix + "change.merged:2");
+    // Already judged, and the body is gone: empty, not "go and fetch it".
+    expect(result.snapshot.rows.get("merged:2")).toBeNull();
+    expect(result.snapshot.rows.get("merged:missing")).toBeUndefined();
+  }
 });
 
 it("reads a large repository without stopping at the old request budget", async () => {
