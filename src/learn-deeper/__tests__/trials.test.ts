@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { setCheckoutEnabled } from "../../controls/index.js";
 import { buildIndex } from "../../file-index/build.js";
 import { createJudgeKind } from "../../judge/job.js";
@@ -30,10 +31,9 @@ import { setLearningTrial } from "../trial-settings.js";
 import { promptObservations } from "./fixtures/observations.js";
 
 let suite: string, binary: string;
-beforeAll(() => {
+beforeAll(async () => {
   suite = mkdtempSync(join(tmpdir(), "mex-learning-trials-"));
-  binary = process.env.MEX_HOOK_BINARY ?? join(suite, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  if (!process.env.MEX_HOOK_BINARY) execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+  binary = await behaviorHookBinary(suite);
 }, 250_000);
 afterAll(() => { if (suite) rmSync(suite, { recursive: true, force: true }); });
 

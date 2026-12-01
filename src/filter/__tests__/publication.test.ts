@@ -1,4 +1,5 @@
 import { beforeAll, afterAll, beforeEach, afterEach, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, writeFileSync, rmSync, realpathSync, existsSync, symlinkSync } from "node:fs";
@@ -29,9 +30,9 @@ function saveMeta(value: unknown) { writer.db.prepare("UPDATE settings SET value
 async function run() { return publishNext(writer, project, params(), job, deps); }
 function receipt(session = "current") { hooks.prepare("INSERT OR IGNORE INTO notices_shown VALUES(?,?,?)").run(saved().notice + ".preview", session, at); }
 function teamPath() { return join(root, ".mex", "learned", `${entry.mex.id}.md`); }
-beforeAll(() => {
-  suite = realpathSync(mkdtempSync(join(tmpdir(), "mex-promote-suite-"))); binary = join(suite, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+beforeAll(async () => {
+  suite = realpathSync(mkdtempSync(join(tmpdir(), "mex-promote-suite-")));
+  binary = await behaviorHookBinary(suite);
 }, 300_000);
 afterAll(() => rmSync(suite, { recursive: true, force: true }));
 beforeEach(async () => {

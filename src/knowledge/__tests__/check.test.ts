@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { buildIndex } from "../../file-index/build.js";
 import { literalPattern } from "../../file-index/classify.js";
 import { indexDirectory, writePatterns } from "../../file-index/store.js";
@@ -102,11 +103,10 @@ describe("mex check without the native binary", () => {
 const enabled = process.env.MEX_TEST_REAL_HOOK_BINARY === "1" && spawnSync("go", ["version"], { encoding: "utf8" }).status === 0;
 describe.skipIf(!enabled)("mex check with the native evaluator", () => {
   let binary: string;
-  beforeAll(() => {
+  beforeAll(async () => {
     const dir = mkdtempSync(join(tmpdir(), "mex-check-bin-"));
     roots.push(dir);
-    binary = join(dir, `mex-hook${process.platform === "win32" ? ".exe" : ""}`);
-    execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve(__dirname, "../../../native"), timeout: 240_000, stdio: "pipe" });
+    binary = await behaviorHookBinary(dir);
   }, 300_000);
 
   const cors = "const defaults = {\n  allowMethods: ['GET', 'HEAD', 'PUT', 'POST', 'DELETE', 'PATCH'],\n}\nexport const cors = () => defaults\n";

@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { serializeEntry } from "../entry.js";
 import { formatRules, readRuleFiles, refreshRuleFiles } from "../rule-cache.js";
 
@@ -42,7 +43,7 @@ describe("the saved rule-file scan", () => {
 // The Go evaluator must agree with the section hash written here.
 const enabled = process.env.MEX_TEST_REAL_HOOK_BINARY === "1" && spawnSync("go", ["version"], { encoding: "utf8" }).status === 0;
 describe.skipIf(!enabled)("section checks against the Go evaluator", () => {
-  it("every check written from a rule file holds there", () => {
+  it("every check written from a rule file holds there", async () => {
     const root = repo();
     writeFileSync(join(root, ".cursorrules"), "Preamble only.\n");
     mkdirSync(join(root, ".cursor", "rules"), { recursive: true });
@@ -50,8 +51,7 @@ describe.skipIf(!enabled)("section checks against the Go evaluator", () => {
     const cache = refreshRuleFiles({ projectPath: root });
     const dir = mkdtempSync(join(tmpdir(), "mex-hook-bin-"));
     roots.push(dir);
-    const binary = join(dir, `mex-hook${process.platform === "win32" ? ".exe" : ""}`);
-    execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve(__dirname, "../../../native"), timeout: 240_000, stdio: "pipe" });
+    const binary = await behaviorHookBinary(dir);
     mkdirSync(join(root, ".mex", "learned"), { recursive: true });
     for (const e of cache.entries) writeFileSync(join(root, ".mex", "learned", `${e.entry.mex.id}.md`), serializeEntry(e.entry));
     const out = spawnSync(binary, ["--check-run"], { input: JSON.stringify({ action: "evaluate", checkout: root, team_only: true }), encoding: "utf8" });

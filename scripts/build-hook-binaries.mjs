@@ -32,6 +32,8 @@ if (selected.length === 0) {
 }
 
 const ldflags = `-s -w -X github.com/mex-memory/mex/native/internal/hook.Version=${version}`;
+// Override inherited GOFLAGS so packaged binaries and notices use production files.
+const tags = "-tags=";
 
 // The shim now links the already-pinned SQLite driver. Preserve the actual
 // linked modules' license inventories beside every distributed binary.
@@ -53,7 +55,7 @@ function dependencyNotices(env) {
   const cwd = join(root, "native");
   const format = '{{if .Module}}{{.Module.Path}}|{{.Module.Version}}|{{.Module.Dir}}{{end}}';
   const modules = new Map();
-  const lines = execFileSync("go", ["list", "-deps", "-f", format, "./cmd/mex-hook"], { cwd, env, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
+  const lines = execFileSync("go", ["list", tags, "-deps", "-f", format, "./cmd/mex-hook"], { cwd, env, encoding: "utf8", maxBuffer: 4 * 1024 * 1024 });
   for (const line of lines.split("\n")) {
     const [name, revision, ...parts] = line.split("|");
     if (revision) modules.set(name, { revision, directory: parts.join("|") });
@@ -86,7 +88,7 @@ for (const [platform, arch, goos, goarch] of selected) {
   const out = join(pkgDir, "bin", platform === "win32" ? "mex-hook.exe" : "mex-hook");
   mkdirSync(dirname(out), { recursive: true });
   const env = { ...process.env, GOOS: goos, GOARCH: goarch, CGO_ENABLED: "0" };
-  execFileSync("go", ["build", "-trimpath", "-ldflags", ldflags, "-o", out, "./cmd/mex-hook"], {
+  execFileSync("go", ["build", "-trimpath", tags, "-ldflags", ldflags, "-o", out, "./cmd/mex-hook"], {
     cwd: join(root, "native"),
     env,
     stdio: "inherit",

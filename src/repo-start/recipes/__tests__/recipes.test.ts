@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { execFile, spawnSync } from "node:child_process";
+import { behaviorHookBinary } from "../../../hooks/__tests__/fixtures/behavior-hook.js";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { dirname, join } from "node:path";
 import { ciMatch, firstPurposeLine, linePurpose } from "../ci.js";
 import { conflictingTests, recipeSummary, recordChecks, scanRecipes, type RecipesFile } from "../index.js";
 import { buildOrder, scriptCommand } from "../node.js";
@@ -258,8 +258,7 @@ describe.skipIf(!real)("checks recorded through the real evaluator", () => {
   let hook: string;
   beforeAll(async () => {
     const base = mkdtempSync(join(tmpdir(), "mex-recipes-hook-")); temps.push(base);
-    hook = join(base, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-    await promisify(execFile)("go", ["build", "-o", hook, "./cmd/mex-hook"], { cwd: resolve("native"), env: { ...process.env, CGO_ENABLED: "0" }, timeout: 240_000 });
+    hook = await behaviorHookBinary(base);
   }, 300_000);
 
   it("records checks that hold on the fixture and no longer hold once a script is removed", () => {

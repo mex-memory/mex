@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { previewBrief } from "../brief.js";
 import { knowledgeProject } from "../context.js";
 import { forget } from "../mutations.js";
@@ -14,10 +15,9 @@ afterAll(() => { for (const path of roots) rmSync(path, { recursive: true, force
 
 describe.skipIf(!enabled)("brief previews through the real native evaluator", () => {
   let binary: string;
-  beforeAll(() => {
+  beforeAll(async () => {
     const base = mkdtempSync(join(tmpdir(), "mex-brief-bin-")); roots.push(base);
-    binary = join(base, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-    execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve(__dirname, "../../../native"), timeout: 240_000, stdio: "pipe" });
+    binary = await behaviorHookBinary(base);
   }, 300_000);
 
   function fixture() {

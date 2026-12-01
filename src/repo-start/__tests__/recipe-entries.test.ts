@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, writeFil
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
 import { beforeAll, describe, expect, it } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { knowledgeProject } from "../../knowledge/context.js";
 import { parseEntry } from "../../knowledge/entry.js";
 import { edit, forget } from "../../knowledge/mutations.js";
@@ -15,9 +16,8 @@ import { MAX_SETUP_RECIPES, saveSetupRecipes, selectSetupRecipes, setupRecipeId 
 import { scanRecipes } from "../recipes/index.js";
 
 let binary: string;
-beforeAll(() => {
-  binary = join(mkdtempSync(join(tmpdir(), "mex-setup-binary-")), process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+beforeAll(async () => {
+  binary = await behaviorHookBinary(mkdtempSync(join(tmpdir(), "mex-setup-binary-")));
 }, 300_000);
 
 // Keep these isolated fixtures as deterministic journey evidence. No sweeping cleanup.

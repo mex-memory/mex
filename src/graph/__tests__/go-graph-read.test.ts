@@ -4,12 +4,12 @@
  * a caller in a file that changed since the build is re-checked and dropped
  * when it no longer holds. Needs Go, like the file index parity test.
  */
-import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { openRecord } from "../../record/index.js";
 import { buildIndex } from "../../file-index/build.js";
 import { runGraph, runGraphRefresh } from "../cli-graph.js";
@@ -71,7 +71,6 @@ export function checksTwice(): boolean {
 
 describe.skipIf(!enabled)("graph reads in Go", () => {
   let root: string, checkout: string, hook: string, projectId: string, records: string, home: string;
-  const exe = process.platform === "win32" ? ".exe" : "";
   const ask = (question: Parameters<typeof askGraph>[0], name: string) => askGraph(question, name, { root: checkout, binary: hook });
 
   beforeAll(async () => {
@@ -101,10 +100,7 @@ describe.skipIf(!enabled)("graph reads in Go", () => {
     writer.close();
     await buildIndex({ root: checkout, projectId, recordDirectory: records, workers: 0 });
 
-    hook = process.env.MEX_HOOK_BINARY ?? join(root, `mex-hook${exe}`);
-    if (!process.env.MEX_HOOK_BINARY) await promisify(execFile)("go", ["build", "-o", hook, "./cmd/mex-hook"], {
-      cwd: resolve("native"), env: { ...process.env, CGO_ENABLED: "0" }, timeout: 240_000, windowsHide: true,
-    });
+    hook = await behaviorHookBinary(root);
   }, 300_000);
 
   afterAll(() => {

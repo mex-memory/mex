@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { setCheckoutEnabled, setPolicy } from "../../controls/index.js";
 import { buildIndex } from "../../file-index/build.js";
 import { defaultsScope, DEFAULTS_REPORT, DEFAULTS_SETTING } from "../../knowledge/agent-defaults.js";
@@ -54,12 +55,9 @@ const missingQuote = "Keep `dispatchReceipt` calls outside the adapter transacti
 const missingClaim = "Call `dispatchReceipt` outside adapter transactions.";
 
 let binary: string, built: string | undefined;
-beforeAll(() => {
-  binary = process.env.MEX_HOOK_BINARY ?? "";
-  if (binary) return;
+beforeAll(async () => {
   built = mkdtempSync(join(tmpdir(), "mex-learn-e2e-hook-"));
-  binary = join(built, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+  binary = await behaviorHookBinary(built);
 }, 300_000);
 afterEach(() => {
   vi.unstubAllEnvs();

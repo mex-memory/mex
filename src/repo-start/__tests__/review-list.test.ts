@@ -1,8 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { parseEntry, serializeEntry } from "../../knowledge/entry.js";
 import { propose, type Proposal } from "../../knowledge/gate.js";
 import { openRecord, type RecordWriter } from "../../record/index.js";
@@ -21,10 +22,9 @@ const options = () => ({ home, projectPath: root, isNetwork: () => false });
 const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: "pipe" }).trim();
 const notePath = (id: string) => join(home, "projects", project, "notes", `${id}.md`);
 
-beforeAll(() => {
+beforeAll(async () => {
   suite = realpathSync(mkdtempSync(join(tmpdir(), "mex-review-list-")));
-  binary = join(suite, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+  binary = await behaviorHookBinary(suite);
 }, 300_000);
 afterAll(() => rmSync(suite, { recursive: true, force: true }));
 beforeEach(() => {

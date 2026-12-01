@@ -1,8 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { behaviorHookBinary } from "../../../hooks/__tests__/fixtures/behavior-hook.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { buildIndex } from "../../../file-index/build.js";
 import { indexDirectory, readPatterns } from "../../../file-index/store.js";
 import { runNative } from "../../../knowledge/check.js";
@@ -469,10 +470,9 @@ const real = process.env.MEX_TEST_REAL_HOOK_BINARY === "1" && spawnSync("go", ["
 
 describe.skipIf(!real)("the code-facts job with the real file index and native evaluator", () => {
   let binary: string;
-  beforeAll(() => {
+  beforeAll(async () => {
     const base = mkdtempSync(join(tmpdir(), "mex-fact-entries-bin-")); temps.push(base);
-    binary = join(base, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-    execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve(__dirname, "../../../../native"), timeout: 240_000, stdio: "pipe" });
+    binary = await behaviorHookBinary(base);
   }, 300_000);
 
   it("saves held entries of every type in one run of a fresh setup, and does nothing on the next", { timeout: 240_000 }, async () => {

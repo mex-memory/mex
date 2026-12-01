@@ -1,9 +1,9 @@
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, beforeAll, beforeEach, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { KnowledgeError, parseEntry, serializeEntry, type EntryCheck, type KnowledgeEntry } from "../entry.js";
 import { observeProposalChecks } from "../gate.js";
 import type { ProposedCheck } from "../gate-types.js";
@@ -19,10 +19,9 @@ vi.mock("../check.js", async load => {
 });
 
 let base: string, binary: string;
-beforeAll(() => {
+beforeAll(async () => {
   base = realpathSync(mkdtempSync(join(tmpdir(), "mex-entry-native-")));
-  binary = join(base, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+  binary = await behaviorHookBinary(base);
 }, 300_000);
 afterAll(() => rmSync(base, { recursive: true, force: true }));
 beforeEach(() => { failure.code = ""; vi.stubEnv("MEX_HOOK_BINARY", binary); });
