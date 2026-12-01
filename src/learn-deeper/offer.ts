@@ -15,6 +15,7 @@ import { presentAnalysisOffer, renderReviewProgress, type AnalysisAgentRow, type
 import { guardPaidKeys, readKey, releaseKeys } from "../repo-start/keys.js";
 import { Rich, RICH_MIN_COLUMNS } from "../repo-start/rich.js";
 import { screenMode } from "../repo-start/screen.js";
+import { startSpinner, type Spinner } from "../repo-start/spinner.js";
 import { TerminalBlock } from "../repo-start/select.js";
 import { basename } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
@@ -23,7 +24,7 @@ import { PinnedTree, readRemote, repoPath, revision, type RemoteRead } from "./g
 import { hosts } from "./hosts.js";
 import { estimateMinutes, LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
   reviewWindow, type LearningPlan } from "./plan.js";
-import { censusFor, censusLine, censusPhrase, DEFAULT_HARVEST_BUDGET, estimateCensus } from "./harvest/estimate.js";
+import { censusLine, censusPhrase, DEFAULT_HARVEST_BUDGET, emptyCensus, estimateCensus } from "./harvest/estimate.js";
 import { procedureEstimate } from "./procedures.js";
 import { leftOutLines, mergeGapLines } from "./harvest/evidence.js";
 import { previewHarvest, planHarvest, type HarvestCapture } from "./harvest/index.js";
@@ -60,7 +61,11 @@ interface OfferOptions {
   reviewRun?: ReviewRun;
   /** A remote setup already resolved. Skips another git lookup. */
   remote?: RemoteRead;
+  /** Tests: draw the counting line into a buffer instead of the terminal. */
+  captureStatus?: boolean;
 }
+
+const COUNTING_LINE = "Counting past fixes and contributor docs";
 
 const count = (n: number) => n.toLocaleString("en-US");
 const counted = (n: number, singular: string, plural: string) => `${count(n)} ${n === 1 ? singular : plural}`;
@@ -421,6 +426,16 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     let prepChoice: AnalysisChoice | undefined;
     let prepFinished = false;
     const screen = options.screenWrite ?? write;
+    let counting: Spinner | undefined;
+    const endCounting = async () => {
+      const current = counting;
+      counting = undefined;
+      if (!current) return;
+      if (options.captureStatus) await delay(30);
+      const painted = current.output();
+      await current.stop();
+      if (options.captureStatus && painted.includes(COUNTING_LINE)) screen(painted);
+    };
     // A dry run stays one plain progress line. Rich is only for the gap labels.
     const live = options.rich && !options.dryRun ? options.block ?? (process.stdout.isTTY ? new TerminalBlock() : undefined) : undefined;
     let shown = false;
@@ -502,13 +517,27 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       const harvestDeps = { client: reviewClient && !deferred ? harvestClient(reviewClient, access.source) : undefined, tree,
         signal, onProgress: github ? undefined : showProgress, censusOnly: github,
         ...(snapshot ? { reviewItems: snapshot.items, savedChange: (key: string) => snapshot?.rows.get(key) } : {}) };
+      // The read has stopped moving. Counting local fixes is the gap before the offer, and part of that
+      // count does not yield. A colour screen keeps one spinner line moving from a child process.
+      // A plain screen prints the same words once: it never redraws.
+      if (!options.dryRun && (options.captureStatus || (process.stdout.isTTY === true && !process.env.VITEST))) {
+        if (options.rich) {
+          live?.clear();
+          counting = startSpinner({ capture: options.captureStatus === true, ascii: screenMode().ascii });
+          counting.update(`\r\x1b[2K\0 ${COUNTING_LINE}`);
+          await delay(0);
+        } else screen(COUNTING_LINE);
+      }
       const scanned = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues }, harvestDeps, cursor);
+      if (!deferred) await endCounting();
       if (deferred) {
-        harvest = { ...scanned, census: censusFor([], tree), estimate: DEFAULT_HARVEST_BUDGET, ceiling: quoteCeiling(DEFAULT_HARVEST_BUDGET) };
+        // The offer shows the fixed budget. The forecast and the empty tree scan are thrown away.
+        harvest = { ...scanned, census: emptyCensus(), estimate: DEFAULT_HARVEST_BUDGET, ceiling: quoteCeiling(DEFAULT_HARVEST_BUDGET) };
       } else {
         harvest = await previewHarvest(scanned, harvestDeps, cursor, capture);
         if (capture.at && !github) kept = capture;
       }
+      if (!prepChoice && access && harvest) refreshUsageForQuote();
       if (snapshot) {
         seenPulls = snapshot.items.length;
         foundPulls = seenPulls;
@@ -517,6 +546,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       // A skip or close aborts the read. That is a decision, not a failed quote.
       if (!(prepChoice || error instanceof Stopped)) throw error;
     } finally {
+      await endCounting();
       prepFinished = true;
       prep.abort();
       live?.clear();
@@ -634,7 +664,6 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
         ["Stop it", "`mex cancel` at any time"],
       ];
     };
-    refreshUsageForQuote();
     const noticeLines = (): string[] => {
       const lines: string[] = [];
       if (gitlabUnread) lines.push("GitLab merge requests aren't read in this version.");

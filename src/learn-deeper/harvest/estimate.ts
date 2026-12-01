@@ -2,7 +2,7 @@ import { tokenCount } from "../../model-runner/consent.js";
 import { ruleFormat } from "../../knowledge/rule-files.js";
 import type { PinnedTree } from "../git.js";
 import { promptEstimate, quoteCeiling } from "../plan.js";
-import { maintainerLine, packUnits, prUnits, renderUnits } from "../pr-units.js";
+import { maintainerLine, packMore, packUnits, prUnits, renderUnits, unitKey, type OpenPack, type PRUnit } from "../pr-units.js";
 import { triagePrompt } from "../triage.js";
 import type { Candidate, CandidateCounts, HarvestEvidenceSize, HarvestOptions } from "./types.js";
 
@@ -31,33 +31,73 @@ export interface Census {
   docBatches: number;
 }
 
+const DECISION_LINE = /\b(?:next major|next minor|next release|next branch|out of scope|not in core|belong in (?:the )?core|bundle size|breaking change)\b|\x60next\x60/iu;
+const AGENT_FILE = /(?:^|\/)(?:AGENTS(?:\.override)?|CLAUDE(?:\.local)?|GEMINI)\.md$|^\.(?:cursor|claude)\/rules\//iu;
+
+function noteCandidate(counts: CandidateCounts, candidate: Candidate): { documentBytes: number; ruleWords: number; decisions: number } {
+  counts[candidate.kind] = (counts[candidate.kind] ?? 0) + 1;
+  if (candidate.kind === "doc") {
+    return {
+      documentBytes: Buffer.byteLength(candidate.text),
+      ruleWords: [...candidate.text.matchAll(/\b(?:must|should|don['’]t|always|never|please)\b/giu)].length,
+      decisions: 0,
+    };
+  }
+  const text = candidate.lines?.filter(maintainerLine).map(line => line.text) ?? [candidate.text];
+  return { documentBytes: 0, ruleWords: 0, decisions: text.filter(line => DECISION_LINE.test(line)).length };
+}
+
+function agentInstructionFiles(paths: Iterable<string>): number {
+  let count = 0;
+  for (const path of paths) if (ruleFormat(path) || AGENT_FILE.test(path)) count++;
+  return count;
+}
+
+function triageHeaderDelta(): number {
+  return Buffer.byteLength(triagePrompt([], true)) - Buffer.byteLength(triagePrompt([]));
+}
+
+function measureBatch(batch: readonly PRUnit[], delta: number): { characters: number; saved: number } {
+  const legacy = renderUnits(batch).text;
+  return { characters: legacy.length, saved: delta + Buffer.byteLength(legacy) - Buffer.byteLength(renderUnits(batch, true).text) };
+}
+
+function sameFragments(left: readonly PRUnit[], right: readonly PRUnit[]): boolean {
+  if (left.length !== right.length) return false;
+  for (let i = 0; i < left.length; i++) if (left[i] !== right[i]) return false;
+  return true;
+}
+
 export function censusFor(candidates: readonly Candidate[], tree: Pick<PinnedTree, "paths">): Census {
   const counts: CandidateCounts = {};
   let documentBytes = 0, ruleWords = 0, decisions = 0;
+  const docs: Candidate[] = [];
   for (const candidate of candidates) {
-    counts[candidate.kind] = (counts[candidate.kind] ?? 0) + 1;
-    if (candidate.kind === "doc") {
-      documentBytes += Buffer.byteLength(candidate.text);
-      ruleWords += [...candidate.text.matchAll(/\b(?:must|should|don['’]t|always|never|please)\b/giu)].length;
-    } else {
-      const text = candidate.lines?.filter(maintainerLine).map(line => line.text) ?? [candidate.text];
-      decisions += text.filter(line => /\b(?:next major|next minor|next release|next branch|out of scope|not in core|belong in (?:the )?core|bundle size|breaking change)\b|\x60next\x60/iu.test(line)).length;
-    }
+    const noted = noteCandidate(counts, candidate);
+    documentBytes += noted.documentBytes;
+    ruleWords += noted.ruleWords;
+    decisions += noted.decisions;
+    if (candidate.kind === "doc") docs.push(candidate);
   }
   const units = prUnits(candidates, true), batches = packUnits(units);
-  const docs = candidates.filter(candidate => candidate.kind === "doc");
-  const headerDelta = Buffer.byteLength(triagePrompt([], true)) - Buffer.byteLength(triagePrompt([]));
+  const delta = triageHeaderDelta();
   let triageCharacters = 0, triagePromptBytesSaved = 0;
   for (const batch of batches) {
-    const legacy = renderUnits(batch).text;
-    triageCharacters += legacy.length;
-    triagePromptBytesSaved += headerDelta + Buffer.byteLength(legacy) - Buffer.byteLength(renderUnits(batch, true).text);
+    const measured = measureBatch(batch, delta);
+    triageCharacters += measured.characters;
+    triagePromptBytesSaved += measured.saved;
   }
-  return { candidates: counts, documentBytes, ruleWords, ruleWordsPerKiB: documentBytes ? ruleWords * 1024 / documentBytes : 0, decisions, agentFiles: [...tree.paths()].filter(path =>
-    !!ruleFormat(path) || /(?:^|\/)(?:AGENTS(?:\.override)?|CLAUDE(?:\.local)?|GEMINI)\.md$|^\.(?:cursor|claude)\/rules\//iu.test(path)).length,
+  return { candidates: counts, documentBytes, ruleWords, ruleWordsPerKiB: documentBytes ? ruleWords * 1024 / documentBytes : 0, decisions,
+    agentFiles: agentInstructionFiles(tree.paths()),
     prUnits: units.filter(unit => unit.header.startsWith("=== PR #")).length, units: units.length,
     triageBatches: batches.length, triageCharacters, triagePromptBytesSaved,
     docBatches: packDocumentSources(docs).length };
+}
+
+/** The deferred offer replaces this quote with the fixed budget, so the tree is not scanned. */
+export function emptyCensus(): Census {
+  return { candidates: {}, documentBytes: 0, ruleWords: 0, ruleWordsPerKiB: 0, decisions: 0, agentFiles: 0,
+    prUnits: 0, units: 0, triageBatches: 0, triageCharacters: 0, triagePromptBytesSaved: 0, docBatches: 0 };
 }
 
 export function censusLine(census: Census): string {
@@ -214,4 +254,195 @@ export function forecastCounts(inventory: { merged: number; closed?: number; rev
     "review-summary": Math.ceil(inventory.merged / 10), "pr-text": Math.ceil(inventory.merged / 12),
     "closed-pr": Math.ceil((inventory.closed ?? 0) / 2), revert: inventory.revert, "cause-commit": inventory.cause,
     adr: inventory.adr, doc: inventory.doc, issue: inventory.issue };
+}
+
+/**
+ * A running quote. The walk prices `accepted + prefix` on every probe; rebuilding that census
+ * each time is the slow part. Closed triage batches stay measured. A new pull's text is appended.
+ * A candidate that joins a pull already counted is rebuilt, because its header can change.
+ */
+export interface CensusQuote {
+  readonly length: number;
+  total(extra?: readonly Candidate[]): number;
+  add(candidates: readonly Candidate[]): void;
+  ensure(included: readonly Candidate[]): void;
+  /** Rank order can differ from the order the batch kept. Price the order the next batch will see. */
+  align(tail: readonly Candidate[]): void;
+  census(): Census;
+}
+
+const EMPTY_PATHS = { paths: () => [] as string[] };
+
+export function censusQuote(agent: HarvestOptions["agent"], tree: Pick<PinnedTree, "paths"> = EMPTY_PATHS): CensusQuote {
+  return new RunningQuote(agent, tree);
+}
+
+class RunningQuote implements CensusQuote {
+  private candidates: Candidate[] = [];
+  private counts: CandidateCounts = {};
+  private documentBytes = 0;
+  private ruleWords = 0;
+  private decisions = 0;
+  private docs: Candidate[] = [];
+  private units: PRUnit[] = [];
+  private pullUnits = 0;
+  private closed: PRUnit[][] = [];
+  private closedCharacters = 0;
+  private closedSaved = 0;
+  private open: OpenPack = { batch: [], size: 0 };
+  private openMeasure = { characters: 0, saved: 0 };
+  private keys = new Set<string>();
+  private agentCount = -1;
+  private readonly delta = triageHeaderDelta();
+
+  constructor(private readonly agent: HarvestOptions["agent"], private readonly tree: Pick<PinnedTree, "paths">) {}
+
+  get length(): number { return this.candidates.length; }
+
+  total(extra?: readonly Candidate[]): number {
+    if (!extra?.length) return estimateCensus(this.census(), this.agent).total;
+    const probe = this.clone();
+    probe.add(extra);
+    return estimateCensus(probe.census(), this.agent).total;
+  }
+
+  add(extra: readonly Candidate[]): void {
+    if (!extra.length) return;
+    if (this.overlaps(extra)) {
+      const all = [...this.candidates, ...extra];
+      this.reset();
+      this.ingest(all);
+      return;
+    }
+    this.ingest(extra);
+  }
+
+  ensure(included: readonly Candidate[]): void {
+    if (included.length === this.candidates.length) {
+      for (let i = 0; i < included.length; i++) if (included[i] !== this.candidates[i]) { this.rebuild(included); return; }
+      return;
+    }
+    this.rebuild(included);
+  }
+
+  align(tail: readonly Candidate[]): void {
+    if (tail.length > this.candidates.length) { this.rebuild(tail); return; }
+    const head = this.candidates.length - tail.length;
+    for (let i = 0; i < tail.length; i++) {
+      if (this.candidates[head + i] !== tail[i]) {
+        this.rebuild([...this.candidates.slice(0, head), ...tail]);
+        return;
+      }
+    }
+  }
+
+  census(): Census {
+    const open = this.open.batch.length ? 1 : 0;
+    return {
+      candidates: { ...this.counts },
+      documentBytes: this.documentBytes,
+      ruleWords: this.ruleWords,
+      ruleWordsPerKiB: this.documentBytes ? this.ruleWords * 1024 / this.documentBytes : 0,
+      decisions: this.decisions,
+      agentFiles: this.agentFiles(),
+      prUnits: this.pullUnits,
+      units: this.units.length,
+      triageBatches: this.closed.length + open,
+      triageCharacters: this.closedCharacters + this.openMeasure.characters,
+      triagePromptBytesSaved: this.closedSaved + this.openMeasure.saved,
+      docBatches: packDocumentSources(this.docs).length,
+    };
+  }
+
+  private rebuild(candidates: readonly Candidate[]): void {
+    this.reset();
+    this.ingest(candidates);
+  }
+
+  private overlaps(extra: readonly Candidate[]): boolean {
+    for (const candidate of extra) {
+      const key = unitKey(candidate);
+      if (key && this.keys.has(key)) return true;
+    }
+    return false;
+  }
+
+  private ingest(extra: readonly Candidate[]): void {
+    for (const candidate of extra) {
+      this.candidates.push(candidate);
+      const noted = noteCandidate(this.counts, candidate);
+      this.documentBytes += noted.documentBytes;
+      this.ruleWords += noted.ruleWords;
+      this.decisions += noted.decisions;
+      if (candidate.kind === "doc") this.docs.push(candidate);
+      const key = unitKey(candidate);
+      if (key) this.keys.add(key);
+    }
+    const fresh = prUnits(extra, true);
+    for (const unit of fresh) if (unit.header.startsWith("=== PR #")) this.pullUnits++;
+    this.units.push(...fresh);
+    if (fresh.length) this.pack(fresh);
+  }
+
+  private pack(fresh: PRUnit[]): void {
+    const before = this.open.batch;
+    const packed = packMore(this.open, fresh);
+    for (const batch of packed.closed) {
+      if (sameFragments(batch, before)) {
+        this.closedCharacters += this.openMeasure.characters;
+        this.closedSaved += this.openMeasure.saved;
+      } else {
+        const measured = measureBatch(batch, this.delta);
+        this.closedCharacters += measured.characters;
+        this.closedSaved += measured.saved;
+      }
+      this.closed.push(batch);
+    }
+    this.open = packed.open;
+    if (sameFragments(packed.open.batch, before)) return;
+    this.openMeasure = packed.open.batch.length ? measureBatch(packed.open.batch, this.delta) : { characters: 0, saved: 0 };
+  }
+
+  private agentFiles(): number {
+    if (this.agentCount >= 0) return this.agentCount;
+    this.agentCount = agentInstructionFiles(this.tree.paths());
+    return this.agentCount;
+  }
+
+  private reset(): void {
+    this.candidates = [];
+    this.counts = {};
+    this.documentBytes = 0;
+    this.ruleWords = 0;
+    this.decisions = 0;
+    this.docs = [];
+    this.units = [];
+    this.pullUnits = 0;
+    this.closed = [];
+    this.closedCharacters = 0;
+    this.closedSaved = 0;
+    this.open = { batch: [], size: 0 };
+    this.openMeasure = { characters: 0, saved: 0 };
+    this.keys = new Set();
+  }
+
+  private clone(): RunningQuote {
+    const copy = new RunningQuote(this.agent, this.tree);
+    copy.candidates = [...this.candidates];
+    copy.counts = { ...this.counts };
+    copy.documentBytes = this.documentBytes;
+    copy.ruleWords = this.ruleWords;
+    copy.decisions = this.decisions;
+    copy.docs = [...this.docs];
+    copy.units = [...this.units];
+    copy.pullUnits = this.pullUnits;
+    copy.closed = [...this.closed];
+    copy.closedCharacters = this.closedCharacters;
+    copy.closedSaved = this.closedSaved;
+    copy.open = { batch: [...this.open.batch], size: this.open.size };
+    copy.openMeasure = { ...this.openMeasure };
+    copy.keys = new Set(this.keys);
+    copy.agentCount = this.agentCount;
+    return copy;
+  }
 }

@@ -79,7 +79,8 @@ export function repoPath(value: unknown): value is string {
       && !/^(?:aux|con|nul|prn|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(part));
 }
 
-const FILE_BYTES = 96 << 10;
+/** A larger blob is not a contributor doc. `cat-file` over this limit is the same as an unread file. */
+export const FILE_BYTES = 96 << 10;
 const TREE_BYTES = 4 << 20;
 // The gate reads a verification body up to 1 MB. Rule files get the same
 // bound and a longer read, so a large AGENTS.md is still compared against.
@@ -162,6 +163,58 @@ export async function clearLearningChecks(home: string, jobId: string): Promise<
   }
 }
 
+function gitBytes(root: string, args: string[], input: string, maxBuffer: number): Promise<Buffer | undefined> {
+  return new Promise(resolve => {
+    const child = execFile("git", args, {
+      cwd: root, encoding: "buffer", timeout: GIT_METADATA_MS, maxBuffer,
+      windowsHide: true, env: commandEnvironment(),
+    }, (error, stdout: Buffer) => resolve(error ? undefined : stdout));
+    child.stdin?.on("error", () => { /* execFile reports the failure */ });
+    child.stdin?.end(input);
+  });
+}
+
+async function blobSizes(root: string, hashes: readonly string[]): Promise<Map<string, number | undefined>> {
+  const packed = await gitBytes(root, ["cat-file", "--batch-check"], hashes.join("\n") + "\n", Math.max(1 << 20, hashes.length * 160));
+  if (!packed) throw new Error("check");
+  const lines = packed.toString("utf8").replace(/\r/gu, "").replace(/\n$/u, "").split("\n");
+  if (lines.length !== hashes.length) throw new Error("check");
+  const sizes = new Map<string, number | undefined>();
+  for (let i = 0; i < hashes.length; i++) {
+    const line = lines[i]!;
+    const hash = hashes[i]!;
+    if (line === `${hash} missing`) { sizes.set(hash, undefined); continue; }
+    const match = /^([a-f0-9]+) blob (\d+)$/u.exec(line);
+    if (!match || match[1] !== hash) throw new Error("check");
+    sizes.set(hash, Number(match[2]));
+  }
+  return sizes;
+}
+
+function parseBatch(buffer: Buffer, hashes: readonly string[]): Map<string, Buffer> {
+  const found = new Map<string, Buffer>();
+  let offset = 0;
+  for (const hash of hashes) {
+    const newline = buffer.indexOf(0x0a, offset);
+    if (newline < 0) throw new Error("short");
+    let header = buffer.toString("utf8", offset, newline);
+    if (header.endsWith("\r")) header = header.slice(0, -1);
+    offset = newline + 1;
+    if (header === `${hash} missing`) continue;
+    const match = /^([a-f0-9]+) blob (\d+)$/u.exec(header);
+    if (!match || match[1] !== hash) throw new Error("header");
+    const size = Number(match[2]);
+    if (!Number.isSafeInteger(size) || offset + size > buffer.length) throw new Error("size");
+    const body = Buffer.from(buffer.subarray(offset, offset + size));
+    offset += size;
+    if (buffer[offset] !== 0x0a) throw new Error("separator");
+    offset += 1;
+    found.set(hash, body);
+  }
+  if (offset !== buffer.length) throw new Error("trailing");
+  return found;
+}
+
 /** Limited to regular files in the consented commit, without consulting the working tree. */
 export class PinnedTree {
   constructor(readonly root: string, readonly head: string, private readonly blobs: ReadonlyMap<string, string>,
@@ -218,6 +271,57 @@ export class PinnedTree {
 
   async read(path: string): Promise<string | undefined> {
     return this.readBlob(this.blobs.get(path));
+  }
+
+  /**
+   * One `cat-file` for many blobs. Heading docs used to open a process per file, which
+   * left the offer sitting still. A failed batch falls back to the single-file read so the
+   * counts stay the same.
+   */
+  async readMany(paths: readonly string[]): Promise<Array<string | undefined>> {
+    if (!paths.length) return [];
+    try {
+      return await this.readManyBatch(paths);
+    } catch {
+      return Promise.all(paths.map(path => this.read(path)));
+    }
+  }
+
+  private async readManyBatch(paths: readonly string[]): Promise<Array<string | undefined>> {
+    const hashes = paths.map(path => this.blobs.get(path));
+    const unique = [...new Set(hashes.filter((hash): hash is string => !!hash))];
+    if (!unique.length) return paths.map(() => undefined);
+    const sizes = await blobSizes(this.root, unique);
+    const readable = unique.filter(hash => {
+      const size = sizes.get(hash);
+      return size !== undefined && size <= FILE_BYTES;
+    });
+    const bodies = new Map<string, Buffer>();
+    let chunk: string[] = [];
+    let bytes = 0;
+    const take = async () => {
+      if (!chunk.length) return;
+      const reading = chunk;
+      chunk = [];
+      bytes = 0;
+      const payload = reading.reduce((sum, hash) => sum + (sizes.get(hash) ?? 0), 0);
+      const packed = await gitBytes(this.root, ["cat-file", "--batch"], reading.join("\n") + "\n", payload + reading.length * 80 + (1 << 20));
+      if (!packed) throw new Error("batch");
+      for (const [hash, body] of parseBatch(packed, reading)) bodies.set(hash, body);
+    };
+    for (const hash of readable) {
+      const size = sizes.get(hash) ?? 0;
+      if (chunk.length && bytes + size > (8 << 20)) await take();
+      chunk.push(hash);
+      bytes += size;
+    }
+    await take();
+    return hashes.map(hash => {
+      if (!hash) return undefined;
+      const body = bodies.get(hash);
+      if (body === undefined || body.includes(0)) return undefined;
+      return body.toString("utf8");
+    });
   }
 
   // Keep canonical knowledge out of the admissible source and check paths.

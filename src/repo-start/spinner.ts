@@ -11,9 +11,12 @@ import { spawn, type ChildProcess } from "node:child_process";
 const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 const ASCII = ["|", "/", "-", "\\"];
 
+const SPIN = "@@SPIN@@";
+// The first line travels in the environment. A blocked main thread cannot deliver a message,
+// and an environment value cannot hold the NUL that marks the frame.
 const CHILD = `
 const frames = process.env.MEX_SPINNER_ASCII === "1" ? ["|", "/", "-", "\\\\"] : ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-let frame = 0, text = "";
+let frame = 0, text = String(process.env.MEX_SPINNER_TEXT ?? "").split(${JSON.stringify(SPIN)}).join(String.fromCharCode(0));
 const draw = () => {
   if (!text) return;
   try { process.stdout.write(text.split("\\0").join(frames[frame++ % frames.length])); } catch { /* the terminal went away */ }
@@ -24,8 +27,8 @@ process.on("message", (msg) => {
   if (msg.stop) { try { process.stdout.write("\\r\\x1b[2K"); } catch { /* already gone */ } process.exit(0); }
   if (typeof msg.text === "string") { text = msg.text; draw(); }
 });
+draw();
 setInterval(draw, 80);
-process.send("ready");
 `;
 
 export interface Spinner {
@@ -71,31 +74,39 @@ function localSpinner(write: (text: string) => void, ascii: boolean): Spinner {
 }
 
 function childSpinner(options: { capture?: boolean; ascii?: boolean }): Spinner {
-  let text = "", ready = false, buffer = "";
-  const child: ChildProcess = spawn(process.execPath, ["-e", CHILD], {
-    stdio: options.capture ? ["ignore", "pipe", "ignore", "ipc"] : ["inherit", "inherit", "ignore", "ipc"],
-    windowsHide: true,
-    env: { ...process.env, MEX_SPINNER_ASCII: options.ascii ? "1" : "" },
-  });
-  child.unref();
-  child.stdout?.on("data", (chunk: Buffer) => { buffer += chunk.toString("utf8"); });
-  child.on("error", () => { ready = false; });
-  child.on("message", (msg) => {
-    if (msg === "ready") { ready = true; if (text) send({ text }); }
-  });
-  const send = (msg: { text?: string; stop?: true }) => { try { child.send(msg); } catch { /* the child already left */ } };
-  const kill = () => { try { child.kill(); } catch { /* already gone */ } };
-  process.once("exit", kill);
+  let text = "", buffer = "", child: ChildProcess | undefined;
+  const send = (msg: { text?: string; stop?: true }) => { try { child?.send(msg); } catch { /* the child already left */ } };
+  const kill = () => { try { child?.kill(); } catch { /* already gone */ } };
+  // Spawn on the first line, with that line already in the environment, so the frames move
+  // even when the main thread blocks before it can answer the child.
+  const ensure = () => {
+    if (child) return;
+    child = spawn(process.execPath, ["-e", CHILD], {
+      stdio: options.capture ? ["ignore", "pipe", "ignore", "ipc"] : ["inherit", "inherit", "ignore", "ipc"],
+      windowsHide: true,
+      env: { ...process.env, MEX_SPINNER_ASCII: options.ascii ? "1" : "", MEX_SPINNER_TEXT: text.replaceAll("\0", SPIN) },
+    });
+    child.unref();
+    child.stdout?.on("data", (chunk: Buffer) => { buffer += chunk.toString("utf8"); });
+    child.on("error", () => undefined);
+    process.once("exit", kill);
+  };
   return {
-    update(template) { text = template; if (ready) send({ text }); },
+    update(template) {
+      text = template;
+      if (!child) ensure();
+      else send({ text: template });
+    },
     async stop() {
+      if (!child) return;
       process.removeListener("exit", kill);
       send({ stop: true });
+      const current = child;
       await new Promise<void>(resolve => {
         const timer = setTimeout(resolve, 400);
-        child.once("exit", () => { clearTimeout(timer); resolve(); });
+        current.once("exit", () => { clearTimeout(timer); resolve(); });
       });
-      if (child.exitCode === null && child.signalCode === null) kill();
+      if (current.exitCode === null && current.signalCode === null) kill();
     },
     output: () => buffer,
   };

@@ -11,6 +11,20 @@ export interface TriageLine extends UnitLine { id: string }
 
 const oneLine = (text: string) => text.replace(/\s+/gu, " ").trim();
 const clip = (text: string, limit: number) => text.length > limit ? text.slice(0, limit).trimEnd() : text;
+const PULL_GROUP = new Set<Candidate["kind"]>(["conversation", "review-summary", "review-thread", "pr-text", "closed-pr"]);
+
+/**
+ * Docs never become a triage unit. A real pull number groups that pull's review;
+ * every other candidate stands alone. A pull number of 0 is not a pull.
+ */
+export function unitKey(candidate: Pick<Candidate, "id" | "kind" | "pull" | "prState">): string | undefined {
+  if (candidate.kind === "doc") return undefined;
+  return pullGroup(candidate) ? "pull:" + candidate.pull : candidate.id;
+}
+
+function pullGroup(candidate: Pick<Candidate, "kind" | "pull" | "prState">): boolean {
+  return candidate.kind !== "doc" && !!candidate.pull && (candidate.prState !== undefined || PULL_GROUP.has(candidate.kind));
+}
 
 /** Versions before 24 keep every saved line so a stored triage reply still matches. */
 export function reviewUnits(candidates: readonly Candidate[], version: number): PRUnit[] {
@@ -21,10 +35,10 @@ export function prUnits(candidates: readonly Candidate[], dropChatter = false): 
   const descriptions = new Set(candidates.filter(item => item.kind === "pr-text").map(item => item.pull));
   const units = new Map<string, { header: string; lines: Map<string, UnitLine> }>();
   for (const candidate of candidates) {
-    if (candidate.kind === "doc") continue;
+    const key = unitKey(candidate);
+    if (!key) continue;
     const { pull, title, prText, prState, changedPaths } = candidate;
-    const group = pull && (prState !== undefined || ["conversation", "review-summary", "review-thread", "pr-text", "closed-pr"].includes(candidate.kind));
-    const key = group ? "pull:" + pull : candidate.id;
+    const group = pullGroup(candidate);
     let unit = units.get(key);
     if (!unit) {
       const heading = "=== " + (group ? "PR #" + pull + " (" + (prState ?? (candidate.kind === "closed-pr" ? "closed" : "merged")) + ")" : candidate.kind)
@@ -73,11 +87,17 @@ export function renderUnits(units: readonly PRUnit[], shareHunks = false) {
   return { text, lines };
 }
 
-export function packUnits(units: readonly PRUnit[]): PRUnit[][] {
-  const batches: PRUnit[][] = [];
-  let batch: PRUnit[] = [], size = 0;
+export interface OpenPack { batch: PRUnit[]; size: number }
+
+/**
+ * Pack `units` onto an open batch. Closed batches are finished and keep the size they had.
+ * `packUnits` is the full-list form of this; the two must agree.
+ */
+export function packMore(open: OpenPack, units: readonly PRUnit[]): { closed: PRUnit[][]; open: OpenPack } {
+  const closed: PRUnit[][] = [];
+  let batch = [...open.batch], size = open.size;
   const flush = () => {
-    if (batch.length) batches.push(batch);
+    if (batch.length) closed.push(batch);
     batch = [];
     size = 0;
   };
@@ -104,6 +124,10 @@ export function packUnits(units: readonly PRUnit[]): PRUnit[][] {
       size += length;
     }
   }
-  flush();
-  return batches;
+  return { closed, open: { batch, size } };
+}
+
+export function packUnits(units: readonly PRUnit[]): PRUnit[][] {
+  const packed = packMore({ batch: [], size: 0 }, units);
+  return packed.open.batch.length ? [...packed.closed, packed.open.batch] : packed.closed;
 }

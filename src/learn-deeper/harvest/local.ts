@@ -1,4 +1,6 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { isTestFile } from "../../file-index/classify.js";
+import { Stopped } from "../forge.js";
 import { command, GIT_METADATA_MS, PinnedTree } from "../git.js";
 import { Reviewers } from "../reviewers.js";
 import { sourceDigest, validAt } from "../source.js";
@@ -79,8 +81,9 @@ async function history(options: HarvestOptions, head: string, gaps: Gaps): Promi
   return records.slice(0, MAX_COMMITS).filter(record => validAt(record.at, options.since, options.until));
 }
 
-export async function localInventory(options: HarvestOptions, defaultHead: string, tree: PinnedTree, gaps: Gaps):
+export async function localInventory(options: HarvestOptions, defaultHead: string, tree: PinnedTree, gaps: Gaps, signal?: AbortSignal):
 Promise<Omit<HarvestPlan["inventory"], "bands">> {
+  if (signal?.aborted) throw new Stopped();
   const commits = await history(options, defaultHead, gaps);
   const headHistory = tree.head === defaultHead ? commits : await history(options, tree.head, gaps);
   const local: Record<LocalSource, HarvestPoint[]> = { revert: [], cause: [], adr: [], doc: [] };
@@ -134,11 +137,15 @@ Promise<Omit<HarvestPlan["inventory"], "bands">> {
     if (kind === "heading") checkHeadings.push(point);
     else if (kind) local[kind].push(point);
   }
-  // Only ambiguous paths need a blob read. Bound the number of Git processes in flight.
-  for (let offset = 0; offset < checkHeadings.length; offset += 8) {
-    const batch = checkHeadings.slice(offset, offset + 8);
-    const kinds = await Promise.all(batch.map(async ({ id }) => docKind(id, await tree.read(id))));
-    for (const [i, kind] of kinds.entries()) if (kind) local[kind].push(batch[i]!);
+  // Ambiguous docs share one git read. Classifying them is synchronous, so yield often enough to notice a stop.
+  const bodies = await tree.readMany(checkHeadings.map(point => point.id));
+  for (let i = 0; i < checkHeadings.length; i++) {
+    if (i % 24 === 0) {
+      if (signal?.aborted) throw new Stopped();
+      await delay(0);
+    }
+    const kind = docKind(checkHeadings[i]!.id, bodies[i]);
+    if (kind) local[kind].push(checkHeadings[i]!);
   }
   const hotPaths = [...paths].filter(([path, meta]) => meta.count >= 2 && productionPath(path) && tree.has(path))
     .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0], "en")).slice(0, 128).map(([path]) => path);
