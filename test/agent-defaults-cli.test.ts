@@ -44,7 +44,10 @@ it("uses the Codex fallback only for a blocked slot and restores local files on 
   writeFileSync(join(root, "README.md"), docs);
   mkdirSync(join(root, ".codex"));
   mkdirSync(join(root, ".kiro"));
-  expect(run("--no-wait")).toMatch(/MEX defaults.*14 defaults.*1 left out.*Kiro/u);
+  const setup = run("--no-wait");
+  expect(setup).toMatch(/^ok Defaults: 14 rules .*1 left out.*not available for Kiro$/mu);
+  expect(setup).toContain("mex config set agent.defaults off removes them");
+  expect(start("after-setup")).toContain("## MEX defaults");
 
   const writer = openRecord({ home: join(profile, ".mex") });
   const projectId = writer.checkout(root)!.project_id;
@@ -91,6 +94,7 @@ it("uses the Codex fallback only for a blocked slot and restores local files on 
 
   expect(run("config", "set", "agent.defaults", "off")).toContain("Agent defaults off");
   expect(run("status", "--json")).toContain('"agentDefaults": "off"');
+  expect(run("status")).not.toContain("Defaults: 14 rules");
   const disabled = start("disabled");
   expect(disabled).toContain("## MEX rules (Codex fallback)");
   expect(disabled).not.toContain("## MEX defaults");

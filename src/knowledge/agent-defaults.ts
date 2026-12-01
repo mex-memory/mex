@@ -172,7 +172,7 @@ export function defaultsSummary(report: DefaultsReport): string {
   const left = report.omitted.length;
   const omitted = left ? ` · ${left} left out because your rules already cover ${left === 1 ? "it" : "them"}` : "";
   const unavailable = report.unavailable.length ? ` · not available for ${report.unavailable.join(", ")}` : "";
-  return `Defaults: ${count} against common agent mistakes, added to your agents' rule files${omitted}${unavailable}`;
+  return `Defaults: ${count} against common agent mistakes, added to your agents' instructions${omitted}${unavailable}`;
 }
 
 /** The command under the defaults line that switches them. */

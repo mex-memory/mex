@@ -117,9 +117,8 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
   if (rebuild.sharedOnly) plan.files = plan.files.filter(f => f.sharing === "shared");
   if (rebuild.localOnly) plan.files = plan.files.filter(f => f.sharing === "local");
   const projectDirectory = home && !rebuild.sharedOnly ? containedDirectory(home, ["projects", project.projectId], true) : undefined;
-  const wroteDefaults = plan.files.some(file => file.defaultCount > 0);
   if (!plan.files.length && !projectDirectory && !existsSync(join(project.root, ".mex/native.json"))) {
-    return { agents, selected: selected.length, notes: plan.notes, ...(wroteDefaults ? { defaults: defaults?.report } : {}) };
+    return { agents, selected: selected.length, notes: plan.notes };
   }
   const writer = openRecord({ ...options, home: project.location.home, projectPath: undefined });
   try {
@@ -127,21 +126,26 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
       .all(project.projectId, project.root).map(row => String(row.path));
     const result = writeNative(plan, { root: project.root, projectDirectory, writer,
       siblingCheckouts: siblings, ...(rebuild.localOnly ? { only: "local" as const } : {}) });
+    let wroteDefaults = plan.files.some(file => file.defaultCount > 0);
     if (settings.registered && !rebuild.sharedOnly) {
-      saveNativeSetting(writer, scope, CODEX_FALLBACK, plan.fallback);
-      if (defaults && wroteDefaults) saveNativeSetting(writer, scope, DEFAULTS_REPORT, defaults.report);
+      const fallbackSaved = saveNativeSetting(writer, scope, CODEX_FALLBACK, plan.fallback);
+      wroteDefaults ||= fallbackSaved && plan.defaultsViaFallback === true;
+      if (defaults && (wroteDefaults || settings.previous && !defaults.report.enabled)) {
+        saveNativeSetting(writer, scope, DEFAULTS_REPORT, defaults.report);
+      }
     }
     return { ...result, agents, selected: selected.length, ...(wroteDefaults ? { defaults: defaults?.report } : {}) };
   } finally { writer.close(); }
 }
 
-function saveNativeSetting(writer: ReturnType<typeof openRecord>, scope: string, key: string, value: unknown): void {
+function saveNativeSetting(writer: ReturnType<typeof openRecord>, scope: string, key: string, value: unknown): boolean {
   const data = value === undefined ? undefined : JSON.stringify(value);
   if (data === undefined || Buffer.byteLength(data) > 256 * 1024) {
     writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(scope, key);
-  } else {
-    saveNativeSettingValue(writer, scope, key, data);
+    return false;
   }
+  saveNativeSettingValue(writer, scope, key, data);
+  return true;
 }
 
 function saveNativeSettingValue(writer: ReturnType<typeof openRecord>, scope: string, key: string, value: string): void {
