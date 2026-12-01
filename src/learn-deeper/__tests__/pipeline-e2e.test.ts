@@ -5,6 +5,7 @@ import { join, resolve } from "node:path";
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { setCheckoutEnabled, setPolicy } from "../../controls/index.js";
 import { buildIndex } from "../../file-index/build.js";
+import { defaultsScope, DEFAULTS_REPORT, DEFAULTS_SETTING } from "../../knowledge/agent-defaults.js";
 import { runCheck } from "../../knowledge/check.js";
 import { parseEntry } from "../../knowledge/entry.js";
 import { propose } from "../../knowledge/gate.js";
@@ -135,20 +136,23 @@ function fixtureClient(current: () => { head: string; pulls: ReturnType<typeof p
   return new ForgeClient(source, "fixture-login", fetch);
 }
 
-it.each(["claude", "codex"] as const)("publishes the first triage window's rule and adds later support with %s", async agent => {
+it.each(["claude-code", "codex"] as const)("publishes the first triage window's rule and adds later support with %s", async agent => {
   const fixture = realpathSync(mkdtempSync(join(tmpdir(), "mex-learn-early-")));
   const home = join(fixture, ".mex"), root = join(fixture, "repo");
   mkdirSync(join(root, "src"), { recursive: true });
+  mkdirSync(join(root, "docs/developer"), { recursive: true });
   for (const [key, value] of Object.entries({ MEX_HOME: fixture, MEX_HOOK_BINARY: binary, MEX_BACKGROUND: "0", MEX_OFF: "", MEX_OFFLINE: "1", NO_COLOR: "1",
     CLAUDE_CONFIG_DIR: join(home, "claude"), CODEX_HOME: join(home, "codex"), GH_TOKEN: "forge-fixture-token" })) vi.stubEnv(key, value);
   const git = (...args: string[]) => execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: "pipe" }).trim();
   const commit = (subject: string, date: string) => {
-    git("add", adapter);
+    git("add", adapter, "DEVELOPMENT.md", "docs/developer/api-keys.mdx");
     git("-c", "commit.gpgsign=false", "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "commit", "-qm", subject, "--date", date);
     return git("rev-parse", "HEAD");
   };
   git("init", "-qb", "main");
   git("remote", "add", "origin", "https://github.com/acme/app.git");
+  writeFileSync(join(root, "DEVELOPMENT.md"), "# Development\n\n" + guidance + "\n");
+  writeFileSync(join(root, "docs/developer/api-keys.mdx"), "## API keys\n\nCreate a key in the dashboard.\n");
   writeFileSync(join(root, adapter), reviewed.join("\n") + "\n");
   const before = commit("Prepare the adapter", "2026-11-11T10:00:00Z");
   writeFileSync(join(root, adapter), reviewed.join("\n").replace("fallback(label)", "stable(label)") + "\n");
@@ -158,9 +162,11 @@ it.each(["claude", "codex"] as const)("publishes the first triage window's rule 
   const later = pull(30, "2026-11-18T10:00:00Z", [discussion(201, repeatGuidance, "2026-11-18T08:00:00Z")], { before, after: head });
   const client = fixtureClient(() => ({ head, pulls: [first, later] }));
   const triaged: string[][] = [];
+  const fixedGates: string[] = [];
+  const docRetryRule = "Send every retry through `queueTransport` in `src/changed.ts`.";
   let earlyId: string | undefined;
-  const model = vi.fn<typeof runModel>(async ({ prompt, role, disablePromptCaching }) => {
-    expect(disablePromptCaching).toBe(agent === "claude" && !isGatePrompt(prompt) ? true : undefined);
+  const model = vi.fn<typeof runModel>(async ({ prompt, role, fixed, disablePromptCaching }) => {
+    expect(disablePromptCaching).toBe(agent === "claude-code" && !isGatePrompt(prompt) ? true : undefined);
     if (role === "cheap") {
       const items = [...prompt.matchAll(/^\[(i\d+)\] (?:maintainer(?: \(PR author\))?)(?: \([^\n]+\))?: ([^\n]+)/gmu)]
         .filter(([, , quote]) => quote === guidance || quote === repeatGuidance);
@@ -180,18 +186,34 @@ it.each(["claude", "codex"] as const)("publishes the first triage window's rule 
         ...(earlyId ? { extends: earlyId } : {}),
       }] });
     }
+    if (prompt.startsWith("You read the contributor documentation")) {
+      expect(prompt).toContain(guidance);
+      expect(prompt).not.toContain("Create a key in the dashboard.");
+      return reply({ rules: [{ text: docRetryRule, kind: "placement", scope: [adapter],
+        source: "DEVELOPMENT.md", quote: guidance }] });
+    }
     expect(isGatePrompt(prompt)).toBe(true);
-    expect(earlyId).toBeUndefined();
-    return reply(gateReply(prompt, () => ({ verdict: "keep" })));
+    expect(fixed).toBeDefined();
+    fixedGates.push(fixed!);
+    if (!earlyId) return reply(gateReply(prompt, () => ({ verdict: "keep" })));
+    expect(prompt.slice(fixed!.length)).toContain(JSON.stringify({ id: earlyId, claim: policyClaim }));
+    return reply(gateReply(prompt, rule => {
+      expect(rule.text).toBe(docRetryRule);
+      return { verdict: "drop-duplicate", duplicateOf: earlyId };
+    }));
   });
   const writer = openRecord({ projectPath: root, home });
   try {
     const { path: checkout, project_id: project } = writer.checkout(root)!;
     setCheckoutEnabled(writer, checkout, true);
+    const set = writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)");
+    set.run(defaultsScope(checkout), DEFAULTS_REPORT, JSON.stringify({ enabled: true, available: 15, omitted: [], unavailable: [] }));
     await buildIndex({ root: checkout, projectId: project, recordDirectory: writer.location.directory, workers: 0 });
     const window = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-20T10:00:00.000Z" };
     const tree = (await PinnedTree.open(checkout, head))!;
     const harvest = await previewHarvest(await planHarvest({ checkout, head, source, agent, ...window }, { client, tree }), { client, tree });
+    expect(harvest.inventory.local.doc.map(point => point.id)).toEqual(["DEVELOPMENT.md"]);
+    expect(harvest.census?.candidates.doc).toBe(1);
     const plan = Plan.parse({ checkout, head, origin: source, source, agent, setup: "mixed", visibility: "public", ...window,
       preferred: [], pulls: [], docs: [], gaps: [], refresh: true, estimate: harvest.estimate, ceiling: harvest.ceiling, harvest });
     registerJobKind(createLearnKind({ client: async () => client, model, now: () => Date.parse(window.until), firstRules: 1 }));
@@ -208,6 +230,8 @@ it.each(["claude", "codex"] as const)("publishes the first triage window's rule 
     const rows = reviewRows(writer, project, job.id);
     expect(rows).toMatchObject([{ claim: policyClaim, status: "active", support: 1 }]);
     earlyId = rows[0]!.entryId;
+    expect(fixedGates[0]).toContain('"d1":');
+    set.run(project, DEFAULTS_SETTING, "off");
     const firstNotes = snapshotNotes(writer, project).files;
     const raw = firstNotes.get(earlyId)!;
     expect([...firstNotes.keys()]).toEqual([earlyId]);
@@ -231,7 +255,10 @@ it.each(["claude", "codex"] as const)("publishes the first triage window's rule 
     ] });
     expect(readObservations(writer.db, project, window.since).filter(item => item.normId === earlyId).map(item => item.pull).sort())
       .toEqual([30, 31]);
-    expect(JSON.parse(writer.setting(project, trialReceiptKey(job.id))!).counts).toMatchObject({ "gate.keep": 1, "support-updates": 1 });
+    expect(fixedGates).toEqual([fixedGates[0], fixedGates[0]]);
+    expect(JSON.parse(writer.setting(project, trialReceiptKey(job.id))!).counts).toMatchObject({
+      "gate.keep": 1, "gate.drop-duplicate": 1, "support-updates": 1,
+    });
   } finally {
     writer.close();
     rmSync(fixture, { recursive: true, force: true });

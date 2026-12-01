@@ -31,7 +31,7 @@ import { harvestBatch } from "./harvest/index.js";
 import type { Candidate, HarvestCursor, HarvestDeps, HarvestPlan } from "./harvest/types.js";
 import { branchScope, staleDoc } from "./history-docs.js";
 import { networkGroups, networkProofKey, networkRowKey, readNetworkGroups } from "./network-proof.js";
-import { collectGateEvidence, gateBatches, gateParts, gateRuleLimit, parseGate, type GateRule, type GateVerdict } from "./norm-gate.js";
+import { collectGateEvidence, gateBatches, gateParts, gateRuleLimit, parseGate, type GateEvidence, type GateRule, type GateVerdict } from "./norm-gate.js";
 import { defaultRuleTexts, defaultsScope, DEFAULTS_REPORT, DEFAULTS_SETTING, parseDefaultsReport } from "../knowledge/agent-defaults.js";
 import { docsParts, normParts, packObservations, parseDocs, parseNorms, type Draft, type EarlierNorm } from "./norm-writer.js";
 import { observationCutoff, readObservations, saveObservations, supportObservations } from "./observations.js";
@@ -44,7 +44,7 @@ import { gitHistory, proveEntry, stoppingType, type ProofContext, type ProofResu
 import { routeEntry, type Routed } from "./route.js";
 import { sourceDigest, type Repository } from "./source.js";
 import { runStageCalls } from "./stage-calls.js";
-import { COMPACT_TRIAGE_VERSION, parseTriage, triageParts, type Observation } from "./triage.js";
+import { COMPACT_TRIAGE_VERSION, nearEmptyTriage, parseTriage, triageParts, type Observation } from "./triage.js";
 import { replyJson } from "./reply.js";
 import { sessionsActive } from "./weekly-schedule.js";
 import { evidencePairs, parsePatterns, patternParts, type PatternInput, type WriterEntry } from "./write.js";
@@ -198,7 +198,8 @@ interface Reply { text: string; model: WriterModel; tokens: number; lost?: true;
 function fixedOf(parts: PromptParts): string {
   return parts.evidence ? parts.fixed : "";
 }
-async function call(input: PipelineInput, name: string, prompt: string, role: "cheap" | "best", rules: number, fixed = ""): Promise<Reply> {
+async function call(input: PipelineInput, name: string, prompt: string, role: "cheap" | "best", rules: number,
+  fixed = "", singleAttempt = false): Promise<Reply> {
   const { context, plan, deps, weekly } = input;
   const promptHash = sourceDigest(prompt);
   const saved = load<Reply>(context, `reply.${name}`);
@@ -241,16 +242,17 @@ async function call(input: PipelineInput, name: string, prompt: string, role: "c
   save(context, stage, started ?? { lastBatch });
   const step = stageOfCall(name);
   const subject = input.subject ?? { subject: "Rules and evidence" };
+  const agent = modelAgent(plan.agent);
   // The measured Claude run wrote far more batch-specific input than these stages read back.
-  // The gate reuses a much larger evidence block and paid off at the shorter cache price.
-  const disablePromptCaching = plan.agent === "claude" && input.state.version >= COMPACT_TRIAGE_VERSION
+  // The early and final gate share their repository evidence.
+  const disablePromptCaching = agent === "claude" && input.state.version >= COMPACT_TRIAGE_VERSION
     && /^(?:triage|norm|docs|pattern)\./u.test(name);
   updateActivity(input, subject, undefined, step);
   const ask = () => deps.tree.withCheckFiles(writer.location.home, job.id, [], async executionDirectory => {
     const output = await withModelJob({ jobId: job.id, batch: job.batch, projectId: job.project_id,
       recordHome: writer.location.home, stage }, () => deps.model({
       // Every learning call is text in, JSON out: Codex needs none of its tools or agent instructions.
-      agent: modelAgent(plan.agent), setup: procedure ? "mixed" : plan.setup, role, projectRoot: plan.checkout, executionDirectory, allowNonGit: true, isolatedText: true,
+      agent, setup: procedure ? "mixed" : plan.setup, role, projectRoot: plan.checkout, executionDirectory, allowNonGit: true, isolatedText: true,
       // A best-model writer or gate call over a large window can think for more than the default five minutes.
       ...(role === "best" ? { timeoutMs: BEST_CALL_TIMEOUT_MS } : {}),
       purpose: procedure ? "learn-deeper-procedure" : role === "cheap" ? "learn-deeper-filter" : LEARN_KIND, prompt,
@@ -280,7 +282,15 @@ async function call(input: PipelineInput, name: string, prompt: string, role: "c
     // One more try now, when the allowance covers it, is cheaper than a stage nobody judged.
     // A hung or slow call loses a whole stage, so a timeout gets the same one retry as a failed command.
     const transient = error instanceof ModelRunError && (error.category === "failed" || error.category === "protocol" || error.category === "timeout");
-    if (!transient || (!weekly && !procedure && tokenCount(estimate) > plan.ceiling - recordedModelSpend(writer, job.id))) throw error;
+    if (!transient) throw error;
+    const spentNow = recordedModelSpend(writer, job.id);
+    if (singleAttempt) {
+      // The caller has an answer to fall back to. Save this outcome so resuming won't try again.
+      reply = { text: "", model: { id: "unknown", version: "unknown" }, tokens: Math.max(0, spentNow - spent), promptHash };
+      save(context, `reply.${name}`, reply);
+      return reply;
+    }
+    if (!weekly && !procedure && tokenCount(estimate) > plan.ceiling - spentNow) throw error;
     reply = await ask();
   }
   if (!reply) throw new Error("The model could not start in its private workspace.");
@@ -482,8 +492,8 @@ async function triage(input: PipelineInput, state: PipelineState, units: readonl
   candidates: ReadonlyMap<string, Candidate>, name: string, half = false): Promise<Observation[]> {
   const parts = triageParts(units, state.version);
   const prompt = promptText(parts);
-  const read = async (suffix: string, optional: boolean) => {
-    const result = await (optional ? retry : call)(input, name + suffix, prompt, "cheap", 0, fixedOf(parts));
+  const read = async (suffix: string, optional: boolean, singleAttempt = false) => {
+    const result = await (optional ? retry : call)(input, name + suffix, prompt, "cheap", 0, fixedOf(parts), singleAttempt);
     if (!result) return;
     add(state.counts, "tokens.triage", result.tokens);
     add(state.counts, "calls.triage");
@@ -492,16 +502,23 @@ async function triage(input: PipelineInput, state: PipelineState, units: readonl
   const first = await read("", false);
   const invalid = (result: typeof first) => result?.parsed.response !== "valid";
   const empty = (result: typeof first) => !result?.parsed.observations.length;
-  // An empty answer on a large batch can mean the model skimmed it, so the batch is split once. The halves' answers
-  // stand: stretches of PRs with no team expectation are common, and every call has a fixed cost of thousands of tokens.
-  const large = !half && units.length > 1 && renderUnits(units).text.length >= 24_000;
   let result = first;
-  if (!first?.lost && invalid(first)) result = await read(".retry", true) ?? first;
-  if (large && !result?.lost && (invalid(result) || empty(result))) {
-    add(state.counts, "triage-splits");
-    const half = Math.floor(units.length / 2);
-    return [...await triage(input, state, units.slice(0, half), candidates, name + ".a", true),
-      ...await triage(input, state, units.slice(half), candidates, name + ".b", true)];
+  if (first && !first.lost && !half && nearEmptyTriage(units, first.parsed)) {
+    const again = await read(".retry", true, true);
+    if (again) {
+      add(state.counts, "triage-retried");
+      if (again.parsed.observations.length > first.parsed.observations.length) result = again;
+    }
+  } else {
+    if (!first?.lost && invalid(first)) result = await read(".retry", true) ?? first;
+    // A very long batch with few items may still need shorter inputs. The halves do not split again.
+    if (!half && units.length > 1 && !result?.lost && (invalid(result) || empty(result))
+      && renderUnits(units).text.length >= 24_000) {
+      add(state.counts, "triage-splits");
+      const middle = Math.floor(units.length / 2);
+      return [...await triage(input, state, units.slice(0, middle), candidates, name + ".a", true),
+        ...await triage(input, state, units.slice(middle), candidates, name + ".b", true)];
+    }
   }
   for (const [reason, count] of Object.entries(result?.parsed.drops ?? {})) add(state.counts, "triage-dropped." + reason, count);
   if (invalid(result)) {
@@ -627,12 +644,18 @@ async function evaluateDrafts(input: PipelineInput, name: string, counts: Pipeli
   rules: GateRule[], earlier: readonly EarlierNorm[], legacy: boolean): Promise<Map<string, GateVerdict>> {
   const verdicts = new Map<string, GateVerdict>();
   if (!rules.length) return verdicts;
-  const project = input.context.job.project_id;
-  const defaultsOn = !project || input.context.writer.setting(project, DEFAULTS_SETTING) !== "off";
-  const defaults = defaultsOn
-    ? parseDefaultsReport(input.context.writer.setting(defaultsScope(input.plan.checkout), DEFAULTS_REPORT)) : undefined;
-  const evidence = { ...await collectGateEvidence(input.deps.tree, rules, earlier.filter(rule => !rule.refused)),
-    defaults: defaultRuleTexts(defaults) };
+  const { context } = input, project = context.job.project_id!;
+  const { earlier: compared, drafts, named, ...repository } =
+    await collectGateEvidence(input.deps.tree, rules, earlier.filter(rule => !rule.refused));
+  let shared = load<Omit<GateEvidence, "earlier" | "drafts" | "named">>(context, "gate.shared");
+  if (!shared) {
+    const defaults = context.writer.setting(project, DEFAULTS_SETTING) !== "off"
+      ? parseDefaultsReport(context.writer.setting(defaultsScope(input.plan.checkout), DEFAULTS_REPORT)) : undefined;
+    // Pin the fixed evidence across worker restarts and changes to the checkout's defaults setting.
+    shared = { ...repository, defaults: defaultRuleTexts(defaults) };
+    save(context, "gate.shared", shared);
+  }
+  const evidence = { ...shared, earlier: compared, drafts, named };
   await runStageCalls(gateBatches(rules, evidence, legacy, gateRuleLimit(input.state.version)).map((batch, i) => async () => {
     const apply = (text: string, requested: readonly GateRule[]) => {
       const outcome = parseGate(text, requested, evidence, legacy);
