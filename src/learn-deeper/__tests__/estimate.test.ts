@@ -5,7 +5,7 @@ import { BYTES_PER_TOKEN, censusFor, estimateCensus, harvestRawCeiling, projectH
 import { leftOutLines, rankCandidates } from "../harvest/evidence.js";
 import { harvestBatch, previewHarvest, type HarvestPlan } from "../harvest/index.js";
 import { quoteCeiling } from "../plan.js";
-import { prUnits } from "../pr-units.js";
+import { packUnits, prUnits } from "../pr-units.js";
 import { triagePrompt } from "../triage.js";
 import { candidate, fixtureAt, fixturePath } from "./fixtures/observations.js";
 
@@ -47,6 +47,27 @@ it("measures UTF-8 triage savings from the actual prompt and keeps the existing 
   expect(compact.writer).toBeLessThan(legacy.writer);
   expect(compact.gate).toBeLessThan(legacy.gate);
   expect(compact.ceiling).toBe(legacy.ceiling);
+});
+
+it("credits the grouped header's UTF-8 savings in the quote while preserving the harvest limit", () => {
+  const paths = Array.from({ length: 24 }, (_, index) => `src/core/設定/transport/adapter-${index}.ts`);
+  const changes = [candidate(1, undefined, { changedPaths: paths })];
+  const census = censusFor(changes, { paths: () => paths });
+  const [batch] = packUnits(prUnits(changes, true));
+  const before = triagePrompt(batch!.map(({ header, lines }) => ({ header, lines })));
+  const after = triagePrompt(batch!);
+  const saved = Buffer.byteLength(before) - Buffer.byteLength(after);
+  expect(saved).toBeGreaterThan(before.length - after.length);
+  expect(census.triageFileBytesSaved).toBe(saved);
+
+  const legacy = { ...census, triageFileBytesSaved: undefined };
+  for (const [agent, bytesPerToken] of [["codex", BYTES_PER_TOKEN], ["claude", 1.6], ["claude-code", 1.6]] as const) {
+    expect(estimateCensus(census, agent, "harvest")).toEqual(estimateCensus(legacy, agent, "harvest"));
+    const original = estimateCensus(legacy, agent);
+    const saving = Math.trunc(saved / bytesPerToken);
+    expect(estimateCensus(census, agent)).toEqual({ ...original, triage: original.triage - saving, total: original.total - saving });
+  }
+  expect(estimateCensus(census, "claude-code")).toEqual(estimateCensus(census, "claude"));
 });
 
 it("calibrates a dense Claude read without changing the harvest limit or hard ceiling", () => {

@@ -859,7 +859,8 @@ describe("PR descriptions", () => {
     const second = { ...first, id: "IC_second", body: "The design discussion is still open.", author };
     const older = { ...second, id: "IC_third", body: "A third close discussion comment.", createdAt: "2026-11-16T09:00:00Z" };
     const { candidates } = await drain(options(closeWindow), forge({
-      closed: { comments: { ...row.comments, nodes: [first, second, older] }, reviews: { nodes: [] } },
+      closed: { comments: { ...row.comments, nodes: [first, second, older] }, reviews: { nodes: [] }, changedFiles: 31,
+        files: { nodes: [{ path: "src/transport.ts" }], pageInfo: { hasNextPage: true } } },
     }));
     const closure = candidates.find(candidate => candidate.kind === "closed-pr")!;
     expect(closure.lines?.map(line => line.id)).toEqual([first.id, second.id]);
@@ -868,6 +869,7 @@ describe("PR descriptions", () => {
     const prompt = triagePrompt(units);
     expect(prompt).toContain("consider a maintainer's reason for declining the change");
     expect(prompt).toContain("maintainer: " + reason);
+    expect(prompt).toContain("\nFiles (31): src/transport.ts and 30 more\n");
     expect(prompt).toContain("Description: This proposal uses a different transport.");
     expect(prompt).not.toContain(older.body);
     const item = [...renderUnits(units).lines.values()].find(line => line.line.id === first.id)!.id;

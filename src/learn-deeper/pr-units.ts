@@ -6,12 +6,49 @@ const TRIAGE_TEXT_BUDGET = TRIAGE_LIMIT - 4_000;
 export const maintainerLine = (line: Pick<DiscussionLine, "role">) => line.role.startsWith("maintainer");
 
 interface UnitLine { candidate?: string; kind?: Candidate["kind"]; line: DiscussionLine }
-export interface PRUnit { header: string; lines: UnitLine[] }
+export interface PRUnit { header: string; groupedHeader?: string; lines: UnitLine[] }
 export interface TriageLine extends UnitLine { id: string }
 
 const oneLine = (text: string) => text.replace(/\s+/gu, " ").trim();
 const clip = (text: string, limit: number) => text.length > limit ? text.slice(0, limit).trimEnd() : text;
 const PULL_GROUP = new Set<Candidate["kind"]>(["conversation", "review-summary", "review-thread", "pr-text", "closed-pr"]);
+const FILE_GROUPS = 6;
+
+function groupChildren(files: readonly string[], from: number): [string, string[]][] {
+  const children = new Map<string, string[]>();
+  for (const file of files) {
+    const slash = file.indexOf("/", from);
+    const path = slash < 0 ? (from ? file.slice(0, from) : file) : file.slice(0, slash + 1);
+    const group = children.get(path);
+    if (group) group.push(file);
+    else children.set(path, [file]);
+  }
+  return [...children];
+}
+
+export function changedFilesLine(files: readonly string[], total = files.length): string {
+  if (!total) return "";
+  const groups = groupChildren(files, 0);
+  let other = total - files.length;
+  // Unrelated top-level paths have no directory in common that would help set scope.
+  if (groups.length > FILE_GROUPS) {
+    groups.sort((a, b) => b[1].length - a[1].length);
+    for (const [, paths] of groups.splice(FILE_GROUPS)) other += paths.length;
+  }
+  for (let i = 0; i < groups.length; i++) {
+    const [path, paths] = groups[i]!;
+    if (paths.length === 1) continue;
+    const children = groupChildren(paths, path.length);
+    if (children.length === 1 && children[0]![0] === path) continue;
+    if (groups.length + children.length - 1 > FILE_GROUPS) continue;
+    // Revisit the first child so even a long shared path uses only one slot.
+    groups.splice(i, 1, ...children);
+    i--;
+  }
+  const shown = groups.map(([path, paths]) => paths.length === 1 ? paths[0]! : `${path} (${paths.length})`);
+  if (!shown.length) return `Files (${total})`;
+  return `Files (${total}): ${shown.join(", ")}${other ? ` and ${other} more` : ""}`;
+}
 
 /**
  * Docs never become a triage unit. A real pull number groups that pull's review;
@@ -33,7 +70,8 @@ export function reviewUnits(candidates: readonly Candidate[], version: number): 
 
 export function prUnits(candidates: readonly Candidate[], dropChatter = false): PRUnit[] {
   const descriptions = new Set(candidates.filter(item => item.kind === "pr-text").map(item => item.pull));
-  const units = new Map<string, { header: string; lines: Map<string, UnitLine> }>();
+  const units = new Map<string, { header: string; heading: string; description: string; lines: Map<string, UnitLine>;
+    files?: Set<string>; fileCount: number }>();
   for (const candidate of candidates) {
     const key = unitKey(candidate);
     if (!key) continue;
@@ -45,9 +83,14 @@ export function prUnits(candidates: readonly Candidate[], dropChatter = false): 
         + (title ? " " + clip(oneLine(title), 256) : "");
       const files = changedPaths?.slice(0, 15).map(path => clip(path, 256)).join(", ");
       const extra = (changedPaths?.length ?? 0) - 15;
-      unit = { header: [heading, ...(files ? ["Files: " + files + (extra > 0 ? " (+" + extra + " more)" : "")] : []),
-        ...(prText && !descriptions.has(pull) ? ["Description: " + clip(oneLine(prText), 600)] : [])].join("\n"), lines: new Map() };
+      const description = prText && !descriptions.has(pull) ? "Description: " + clip(oneLine(prText), 600) : "";
+      unit = { header: [heading, files && ("Files: " + files + (extra > 0 ? " (+" + extra + " more)" : "")), description]
+        .filter(Boolean).join("\n"), heading, description, lines: new Map(), files: group ? new Set() : undefined, fileCount: 0 };
       units.set(key, unit);
+    }
+    if (unit.files) {
+      for (const path of changedPaths ?? []) unit.files.add(path);
+      unit.fileCount = Math.max(unit.fileCount, candidate.changedFileCount ?? 0);
     }
     const lines = candidate.lines ?? [{ id: candidate.id, at: candidate.at, role: "maintainer" as const, text: candidate.text, path: candidate.path }];
     for (const line of lines) {
@@ -62,13 +105,17 @@ export function prUnits(candidates: readonly Candidate[], dropChatter = false): 
     }
   }
   return [...units.values()].filter(unit => [...unit.lines.values()].some(item => item.candidate && maintainerLine(item.line)))
-    .map(({ header, lines }) => ({ header, lines: [...lines.values()].sort((a, b) => a.line.at.localeCompare(b.line.at)) }));
+    .map(({ header, heading, description, files, fileCount, lines }) => {
+      const summary = files && changedFilesLine([...files], Math.max(files.size, fileCount));
+      return { header, ...(summary ? { groupedHeader: [heading, summary, description].filter(Boolean).join("\n") } : {}),
+        lines: [...lines.values()].sort((a, b) => a.line.at.localeCompare(b.line.at)) };
+    });
 }
 
-export function renderUnits(units: readonly PRUnit[], shareHunks = false) {
+export function renderUnits(units: readonly PRUnit[], { shareHunks = false, groupFiles = false } = {}) {
   const lines = new Map<string, TriageLine>();
   const hunks = new Map<string, string>();
-  const text = units.map(unit => [unit.header, ...unit.lines.map(item => {
+  const text = units.map(unit => [(groupFiles && unit.groupedHeader) || unit.header, ...unit.lines.map(item => {
     const id = "i" + (lines.size + 1);
     lines.set(id, { ...item, id });
     const { line, kind } = item;
@@ -103,13 +150,14 @@ export function packMore(open: OpenPack, units: readonly PRUnit[]): { closed: PR
   };
   for (const unit of units) {
     const parts: PRUnit[] = [];
-    let part: PRUnit = { header: unit.header, lines: [] }, partSize = unit.header.length;
+    // Keep batch boundaries and the harvest allowance on the original header.
+    let part: PRUnit = { ...unit, lines: [] }, partSize = unit.header.length;
     for (const line of unit.lines) {
       // Ids are longer in a packed batch than they are in this one-line sample.
       const lineSize = renderUnits([{ header: "", lines: [line] }]).text.length + 8;
       if (part.lines.length && partSize + lineSize > TRIAGE_TEXT_BUDGET) {
         parts.push(part);
-        part = { header: unit.header, lines: [] };
+        part = { ...unit, lines: [] };
         partSize = unit.header.length;
       }
       part.lines.push(line);

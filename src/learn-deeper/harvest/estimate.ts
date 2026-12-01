@@ -29,6 +29,8 @@ export interface Census {
   triageCharacters: number;
   /** Present on a fresh read. The legacy size still anchors the original spending ceiling. */
   triagePromptBytesSaved?: number;
+  /** Additional savings in the displayed quote from the grouped PR headers. */
+  triageFileBytesSaved?: number;
   docBatches: number;
 }
 
@@ -57,10 +59,15 @@ function agentInstructionFiles(paths: Iterable<string>): number {
 // The version 24 layout is the basis of the existing harvest limit.
 const TRIAGE_HEADER_DELTA = Buffer.byteLength(triagePrompt([], 22)) - Buffer.byteLength(triagePrompt([], 24));
 
-function measureBatch(batch: readonly PRUnit[]): { characters: number; saved: number } {
+function measureBatch(batch: readonly PRUnit[]) {
   const legacy = renderUnits(batch).text;
-  return { characters: legacy.length, saved: TRIAGE_HEADER_DELTA + Buffer.byteLength(legacy) - Buffer.byteLength(renderUnits(batch, true).text) };
+  const fileBytesSaved = batch.reduce((sum, unit) => unit.groupedHeader
+    ? sum + Buffer.byteLength(unit.header) - Buffer.byteLength(unit.groupedHeader) : sum, 0);
+  return { characters: legacy.length, fileBytesSaved,
+    saved: TRIAGE_HEADER_DELTA + Buffer.byteLength(legacy) - Buffer.byteLength(renderUnits(batch, { shareHunks: true }).text) };
 }
+
+const EMPTY_BATCH_MEASURE = { characters: 0, saved: 0, fileBytesSaved: 0 };
 
 function sameFragments(left: readonly PRUnit[], right: readonly PRUnit[]): boolean {
   if (left.length !== right.length) return false;
@@ -80,23 +87,24 @@ export function censusFor(candidates: readonly Candidate[], tree: Pick<PinnedTre
     if (candidate.kind === "doc") docs.push(candidate);
   }
   const units = prUnits(candidates, true), batches = packUnits(units);
-  let triageCharacters = 0, triagePromptBytesSaved = 0;
+  let triageCharacters = 0, triagePromptBytesSaved = 0, triageFileBytesSaved = 0;
   for (const batch of batches) {
     const measured = measureBatch(batch);
     triageCharacters += measured.characters;
     triagePromptBytesSaved += measured.saved;
+    triageFileBytesSaved += measured.fileBytesSaved;
   }
   return { candidates: counts, documentBytes, ruleWords, ruleWordsPerKiB: documentBytes ? ruleWords * 1024 / documentBytes : 0, decisions,
     agentFiles: agentInstructionFiles(tree.paths()),
     prUnits: units.filter(unit => unit.header.startsWith("=== PR #")).length, units: units.length,
-    triageBatches: batches.length, triageCharacters, triagePromptBytesSaved,
+    triageBatches: batches.length, triageCharacters, triagePromptBytesSaved, triageFileBytesSaved,
     docBatches: packDocumentSources(docs).length };
 }
 
 /** The deferred offer replaces this quote with the fixed budget, so the tree is not scanned. */
 export function emptyCensus(): Census {
   return { candidates: {}, documentBytes: 0, ruleWords: 0, ruleWordsPerKiB: 0, decisions: 0, agentFiles: 0,
-    prUnits: 0, units: 0, triageBatches: 0, triageCharacters: 0, triagePromptBytesSaved: 0, docBatches: 0 };
+    prUnits: 0, units: 0, triageBatches: 0, triageCharacters: 0, triagePromptBytesSaved: 0, triageFileBytesSaved: 0, docBatches: 0 };
 }
 
 export function censusLine(census: Census): string {
@@ -176,9 +184,14 @@ function stageTotal(stages: ReturnType<typeof ceilingStages>): number {
 
 type CensusPurpose = "quote" | "harvest";
 
+// The 13 paired medium-effort replays saved 76,808 input and output tokens
+// after removing 123,328 bytes of file lists. Other runners use the input proxy.
+const CLAUDE_FILE_BYTES_PER_TOKEN_SAVED = 1.6;
+
 export function estimateCensus(census: Census, agent: HarvestOptions["agent"], purpose: CensusPurpose = "quote") {
   const allowances = ceilingStages(census, agent);
   const ceiling = quoteCeiling(stageTotal(allowances));
+  const claude = modelAgent(agent) === "claude";
   // Two sets of Codex runs calibrate these stages. Triage follows the packed text
   // plus about 5K per batch. Later stages use measured shares of the original allowances.
   const stages = agent === "codex" ? {
@@ -189,7 +202,7 @@ export function estimateCensus(census: Census, agent: HarvestOptions["agent"], p
     patternRepair: Math.round(allowances.patternRepair * 0.12),
     gate: Math.round(allowances.gate * 0.60),
   } : { ...allowances };
-  if (modelAgent(agent) === "claude" && purpose === "quote" && census.triagePromptBytesSaved !== undefined) {
+  if (claude && purpose === "quote" && census.triagePromptBytesSaved !== undefined) {
     // The measured Claude backfill spent about 840K on 26 triage calls (including a retry).
     // Above the packed evidence estimate, full batches took about 20K each for
     // prompt overhead, denser tokenization and thinking. Scale the variable part
@@ -211,6 +224,10 @@ export function estimateCensus(census: Census, agent: HarvestOptions["agent"], p
     stages.triage = Math.max(0, stages.triage - tokensSaved(census.triagePromptBytesSaved));
     stages.writer = Math.max(0, stages.writer - tokensSaved(observations * shortIdBytesSaved));
     stages.gate = Math.max(0, stages.gate - tokensSaved((norms + docs) * shortIdBytesSaved));
+  }
+  if (purpose === "quote" && census.triageFileBytesSaved !== undefined) {
+    const bytesPerToken = claude ? CLAUDE_FILE_BYTES_PER_TOKEN_SAVED : BYTES_PER_TOKEN;
+    stages.triage = Math.max(0, stages.triage - Math.trunc(census.triageFileBytesSaved / bytesPerToken));
   }
   // A later call may read a shared stage prefix from cache. That saving is unmeasured, so the quote counts every input token.
   return { ...stages, total: stageTotal(stages), ceiling };
@@ -300,8 +317,9 @@ class RunningQuote implements CensusQuote {
   private closed: PRUnit[][] = [];
   private closedCharacters = 0;
   private closedSaved = 0;
+  private closedFileBytesSaved = 0;
   private open: OpenPack = { batch: [], size: 0 };
-  private openMeasure = { characters: 0, saved: 0 };
+  private openMeasure = EMPTY_BATCH_MEASURE;
   private keys = new Set<string>();
   private agentCount = -1;
 
@@ -360,6 +378,7 @@ class RunningQuote implements CensusQuote {
       triageBatches: this.closed.length + open,
       triageCharacters: this.closedCharacters + this.openMeasure.characters,
       triagePromptBytesSaved: this.closedSaved + this.openMeasure.saved,
+      triageFileBytesSaved: this.closedFileBytesSaved + this.openMeasure.fileBytesSaved,
       docBatches: packDocumentSources(this.docs).length,
     };
   }
@@ -398,19 +417,15 @@ class RunningQuote implements CensusQuote {
     const before = this.open.batch;
     const packed = packMore(this.open, fresh);
     for (const batch of packed.closed) {
-      if (sameFragments(batch, before)) {
-        this.closedCharacters += this.openMeasure.characters;
-        this.closedSaved += this.openMeasure.saved;
-      } else {
-        const measured = measureBatch(batch);
-        this.closedCharacters += measured.characters;
-        this.closedSaved += measured.saved;
-      }
+      const measured = sameFragments(batch, before) ? this.openMeasure : measureBatch(batch);
+      this.closedCharacters += measured.characters;
+      this.closedSaved += measured.saved;
+      this.closedFileBytesSaved += measured.fileBytesSaved;
       this.closed.push(batch);
     }
     this.open = packed.open;
     if (sameFragments(packed.open.batch, before)) return;
-    this.openMeasure = packed.open.batch.length ? measureBatch(packed.open.batch) : { characters: 0, saved: 0 };
+    this.openMeasure = packed.open.batch.length ? measureBatch(packed.open.batch) : EMPTY_BATCH_MEASURE;
   }
 
   private agentFiles(): number {
@@ -431,8 +446,9 @@ class RunningQuote implements CensusQuote {
     this.closed = [];
     this.closedCharacters = 0;
     this.closedSaved = 0;
+    this.closedFileBytesSaved = 0;
     this.open = { batch: [], size: 0 };
-    this.openMeasure = { characters: 0, saved: 0 };
+    this.openMeasure = EMPTY_BATCH_MEASURE;
     this.keys = new Set();
   }
 
@@ -449,6 +465,7 @@ class RunningQuote implements CensusQuote {
     copy.closed = [...this.closed];
     copy.closedCharacters = this.closedCharacters;
     copy.closedSaved = this.closedSaved;
+    copy.closedFileBytesSaved = this.closedFileBytesSaved;
     copy.open = { batch: [...this.open.batch], size: this.open.size };
     copy.openMeasure = { ...this.openMeasure };
     copy.keys = new Set(this.keys);
