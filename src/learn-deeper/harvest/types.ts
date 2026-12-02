@@ -92,6 +92,13 @@ export interface HarvestBatch {
   /** Pull request descriptions read, with and without a Decisions section. */
   descriptions: { decisions: number; plain: number };
 }
+/** References into the saved GitHub rows, in the same groups the census read. */
+export type ReviewFillGroup = Array<{ point: HarvestPoint; threads: Array<{
+  id: string; comments: string[]; locate?: "kept" | "read";
+}> }>;
+export type ReviewFillEvidence = {
+  code?: Candidate["code"]; actedOn: boolean; familiar: boolean; hotUnknown: boolean;
+};
 export interface HarvestOptions extends SourceWindow {
   checkout: string;
   head: string;
@@ -131,8 +138,10 @@ export interface HarvestDeps {
   knownPaths?: ReadonlySet<string>;
   /** Verified team membership keyed by lower-case login. CODEOWNERS alone cannot establish it. */
   teams?: ReadonlyMap<string, readonly string[]>;
-  /** Skip code locations and reviewer familiarity. Weekly planning sets this. The offer leaves it off and keeps the walk. */
+  /** Skip code locations and reviewer familiarity for the GitHub offer and weekly planning. */
   censusOnly?: boolean;
+  /** Keep the census's review work for a worker that can open the same saved rows. */
+  reviewFill?: ReviewFillGroup[];
   /** The offer already finished this walk. Keep the cursor, and do not fetch another group. */
   quoteDone?: boolean;
   /**

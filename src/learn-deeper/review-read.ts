@@ -137,6 +137,12 @@ export function savedReviewChange(db: DatabaseSync, project: string, key: string
     .get(project, PREFIX + "change." + key)?.value)?.row;
 }
 
+/** A top-up clears this stamp before it can replace any of the saved review rows. */
+export function savedReviewCheckedAt(db: DatabaseSync, project: string): number | undefined {
+  const state = decode<RunState>(db.prepare("SELECT value FROM settings WHERE scope=? AND key=?").get(project, PREFIX + "state")?.value);
+  return state?.version === VERSION ? state.completeAt : undefined;
+}
+
 /** Rows are settings under one prefix, so the existing record cleanup and backups cover them. */
 class Checkpoint {
   private readonly owner = { pid: process.pid, id: randomUUID(), touchedAt: Date.now() };

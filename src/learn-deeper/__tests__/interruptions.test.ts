@@ -6,16 +6,20 @@ import { ModelRunError, type runModel } from "../../model-runner/index.js";
 import { claimModelBatch, enqueueModelBatch, recoverModelBatches, settleModelBatch } from "../../model-runner/budget-queue.js";
 import { recordedModelSpend } from "../../model-runner/consent.js";
 import { runBackground } from "../../record/background.js";
-import { describeJob, listJobs, ownerId, registerJobKind, requeueReadyJobs, runOneBatch, type JobRow } from "../../record/jobs.js";
+import { describeJob, listJobs, ownerId, recoverInterruptedJobs, registerJobKind, requestJob, requeueReadyJobs, runOneBatch, type JobRow } from "../../record/jobs.js";
 import { openRecord, type RecordWriter } from "../../record/index.js";
+import { learningRunPrefix } from "../../record/learning-rows.js";
 import { ZERO } from "../../record/usage.js";
 import { ForgeClient } from "../forge.js";
+import { PinnedTree } from "../git.js";
 import * as harvest from "../harvest/index.js";
 import { createLearnKind } from "../job.js";
 import { offerLearning } from "../offer.js";
-import { LEARN_KIND } from "../plan.js";
+import { LEARN_KIND, Plan } from "../plan.js";
 import { reviewRows } from "../pipeline.js";
 import * as proof from "../prove.js";
+import { savedReviewChange } from "../review-read.js";
+import { REUSED_READ, REVIEW_FILL_PROGRESS } from "../screen-read.js";
 import { WEEKLY_KIND } from "../weekly-schedule.js";
 import { accept, advance, claim, commit, doc, docReply, due, git, jobRow, mockGithub, notes, only, path, rawRows, reply, repo, state, useLearningFixture } from "./fixtures/learning.js";
 import { isGatePrompt } from "./fixtures/gate.js";
@@ -147,12 +151,15 @@ it.each([
 }, 60_000);
 
 const file = "src/changed.ts";
+const privateFile = "src/withheld.ts";
 const rule = "Use the stable adapter for changedEntry instead of calling fallback.";
-function recordedReview() {
+function recordedReview(options: { pulls?: number; owner?: boolean; privateCode?: boolean; fetches?: string[] } = {}) {
   const recorded = readFileSync(new URL("./fixtures/harvest/changes.json", import.meta.url), "utf8");
   const { originalLines } = JSON.parse(recorded);
   mkdirSync(join(repo, "src"));
+  if (options.owner) writeFileSync(join(repo, "CODEOWNERS"), "src/ @fern-owner\n");
   writeFileSync(join(repo, file), originalLines.join("\n") + "\n");
+  if (options.privateCode) writeFileSync(join(repo, privateFile), originalLines.join("\n") + "\n// <private>internal detail</private>\n");
   const before = commit("Add the adapter");
   writeFileSync(join(repo, file), originalLines.join("\n").replace("fallback(label)", "stable(label)") + "\n");
   const after = commit("Use the stable adapter");
@@ -168,7 +175,31 @@ function recordedReview() {
   merged.body = "";
   merged.files.nodes = [{ path: file }];
   merged.changedFiles = 1;
-  vi.stubGlobal("fetch", mockGithub({ at, pull: merged }));
+  if (options.privateCode) {
+    const thread = structuredClone(merged.reviewThreads.nodes[0]);
+    thread.id += "_private";
+    thread.path = privateFile;
+    thread.comments.nodes[0].id += "_private";
+    thread.comments.nodes[0].body = "Use the stable adapter on the secondary path.";
+    merged.reviewThreads.nodes.push(thread);
+    merged.reviewThreads.totalCount++;
+    merged.files.nodes.push({ path: privateFile });
+    merged.changedFiles++;
+  }
+  if (!options.pulls) vi.stubGlobal("fetch", mockGithub({ at, pull: merged, fetches: options.fetches }));
+  else {
+    const pulls = Array.from({ length: options.pulls }, (_, index) => {
+      const pull = structuredClone(merged);
+      pull.number = merged.number - index;
+      pull.id += "_" + index;
+      pull.mergedAt = pull.closedAt = new Date(Date.parse(at) - index * 60_000).toISOString();
+      const thread = pull.reviewThreads.nodes[0];
+      thread.id += "_" + index;
+      thread.comments.nodes[0].id += "_" + index;
+      return { ...pull, at: pull.mergedAt };
+    });
+    vi.stubGlobal("fetch", mockGithub({ pulls, fetches: options.fetches }));
+  }
 }
 
 function stageReply(request: Request) {
@@ -191,6 +222,111 @@ function stageReply(request: Request) {
     default: return docReply(request);
   }
 }
+
+it("fills the approved census with the full review evidence and queues its pair", async () => {
+  const fetches: string[] = [];
+  recordedReview({ owner: true, privateCode: true, fetches });
+  await accept();
+  const model = vi.fn<typeof runModel>(async request => stageReply(request));
+  registerJobKind(createLearnKind({ model }));
+  const writer = openRecord();
+  try {
+    const job = jobRow(writer), project = job.project_id!, prefix = learningRunPrefix(job.id);
+    const screen = JSON.parse(writer.setting(project, prefix + "screen.cand.0")!) as harvest.Candidate[];
+    const census = screen.find(candidate => candidate.kind === "review-thread" && candidate.path === file);
+    expect(census).toMatchObject({ signal: "weak", weights: { actedOn: false, familiar: false } });
+    expect(census?.code).toBeUndefined();
+    const plan = Plan.parse(JSON.parse(job.params));
+    const full = await harvest.harvestBatch(plan.harvest as unknown as harvest.HarvestPlan, undefined, {
+      tree: await PinnedTree.open(plan.checkout, plan.head),
+      client: new ForgeClient(plan.source, "forge-fixture-token", globalThis.fetch, 0),
+      savedChange: key => savedReviewChange(writer.db, project, key),
+    });
+    const expected = full.candidates.find(candidate => candidate.id === census?.id);
+    expect(expected).toMatchObject({ signal: "strong", weights: { actedOn: true, familiar: true },
+      code: { before: { path: file }, after: { path: file }, head: { path: file } } });
+    fetches.length = 0;
+    const triage = await atPhase(writer, job, "triage");
+    expect(triage.progress).toBe(REUSED_READ);
+    expect(state(triage).v2.cursor.run.evidence.largestWriterTokens).toBe(0);
+    expect(JSON.parse(triage.params).ceiling).toBe(plan.ceiling);
+    const filled = rawRows(writer, job).filter(row => String(row.key).startsWith(prefix + "cand."))
+      .flatMap(row => JSON.parse(String(row.value)) as harvest.Candidate[]);
+    expect(filled.find(candidate => candidate.id === census?.id)).toEqual(expected);
+    const withheld = filled.find(candidate => candidate.path === privateFile);
+    expect(withheld).toMatchObject({ signal: "weak", weights: { actedOn: false, familiar: true } });
+    expect(withheld?.code).toBeUndefined();
+    expect(JSON.stringify(rawRows(writer, job))).not.toContain("internal detail");
+    expect(fetches).toEqual(["/repos/example/memory"]);
+    expect(model).not.toHaveBeenCalled();
+    await advance(writer, job);
+    expect(stages(model)).toContain("pattern");
+    expect(reviewRows(writer, project, job.id)).toContainEqual(expect.objectContaining({ claim: rule, proven: true }));
+  } finally { writer.close(); }
+}, 60_000);
+
+it("resumes a crashed code fill from its last committed group", async () => {
+  const fetches: string[] = [];
+  recordedReview({ pulls: 5, fetches });
+  await accept();
+  const model = vi.fn<typeof runModel>(async () => { throw new Error("Unexpected model call."); });
+  const kind = createLearnKind({ model });
+  registerJobKind(kind);
+  const writer = openRecord();
+  try {
+    const job = jobRow(writer), project = job.project_id!, prefix = learningRunPrefix(job.id);
+    const running = claimed(writer, job);
+    const original = harvest.fillReviewBatch;
+    const fill = vi.spyOn(harvest, "fillReviewBatch").mockImplementationOnce(original).mockRejectedValueOnce(new Error(interrupted));
+    await expect(kind.runBatch({ writer, job: running, params: JSON.parse(job.params), checkpoint: state(running) })).rejects.toThrow(interrupted);
+    expect(fill).toHaveBeenCalledTimes(2);
+    const first = writer.setting(project, prefix + "screen.fill.code.0");
+    expect(JSON.parse(first!)).toHaveLength(4);
+    expect(JSON.parse(writer.setting(project, prefix + REVIEW_FILL_PROGRESS)!).next).toBe(1);
+    expect(recoverInterruptedJobs(writer, ownerId("background"), () => false, true)).toBe(1);
+    expect(jobRow(writer).progress).toBe("Continuing the reviewed code read");
+    fetches.length = 0;
+    const triage = await atPhase(writer, job, "triage");
+    expect(triage.progress).toBe(REUSED_READ);
+    expect(writer.setting(project, prefix + "screen.fill.code.0")).toBe(first);
+    expect(JSON.parse(writer.setting(project, prefix + REVIEW_FILL_PROGRESS)!).next).toBe(2);
+    expect(fill).toHaveBeenCalledTimes(3);
+    expect(fill.mock.calls[2]?.[1]).toEqual(fill.mock.calls[1]?.[1]);
+    expect(state(triage).v2.counts["harvested.review-thread"]).toBe(5);
+    const candidates = rawRows(writer, job).filter(row => String(row.key).startsWith(prefix + "cand."))
+      .flatMap(row => JSON.parse(String(row.value)) as harvest.Candidate[]);
+    expect(candidates.filter(candidate => candidate.weights.familiar)).toHaveLength(2);
+    expect(fetches).toEqual([]);
+    expect(model).not.toHaveBeenCalled();
+  } finally { writer.close(); }
+}, 60_000);
+
+it("pauses a code fill at a group boundary", async () => {
+  recordedReview({ pulls: 5 });
+  await accept();
+  const model = vi.fn<typeof runModel>(async () => { throw new Error("Unexpected model call."); });
+  registerJobKind(createLearnKind({ model }));
+  const writer = openRecord();
+  try {
+    const job = jobRow(writer);
+    const original = harvest.fillReviewBatch;
+    const fill = vi.spyOn(harvest, "fillReviewBatch").mockImplementationOnce(async (...args) => {
+      const evidence = await original(...args);
+      requestJob(writer, job.id, "pause");
+      return evidence;
+    });
+    await runOneBatch(writer, ownerId("foreground"), only(job));
+    expect(jobRow(writer)).toMatchObject({ state: "paused", failures: 0 });
+    expect(fill).toHaveBeenCalledTimes(1);
+    requestJob(writer, job.id, "resume");
+    claimed(writer, job);
+    expect(recoverInterruptedJobs(writer, ownerId("background"), () => false, true)).toBe(1);
+    expect(jobRow(writer).progress).toBe("Continuing the reviewed code read");
+    expect((await atPhase(writer, job, "triage")).progress).toBe(REUSED_READ);
+    expect(fill).toHaveBeenCalledTimes(2);
+    expect(model).not.toHaveBeenCalled();
+  } finally { writer.close(); }
+}, 60_000);
 
 it.each(["harvest", "triage", "writing", "proof", "repair", "gate", "publishing"] as const)(
   "restarts the last committed stage when %s throws", async stage => {

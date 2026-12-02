@@ -75,7 +75,14 @@ export function fakeCli(...names: string[]) {
   vi.spyOn(agents, "detectAgents").mockImplementation(options => detectAgents({ ...options, userHome: fixture, env: { PATH: bin } }));
 }
 
-export function mockGithub(options: { head?: () => string; at?: string; pull?: { number: number }; fetches?: string[] } = {}) {
+type FixturePull = { number: number; at: string; comments?: { nodes?: Array<Record<string, unknown>> };
+  reviews?: { nodes?: Array<Record<string, unknown>> };
+  reviewThreads?: { nodes?: Array<{ comments?: { nodes?: Array<Record<string, unknown>> } }> } };
+
+export function mockGithub(options: { head?: () => string; at?: string; pull?: { number: number }; pulls?: FixturePull[]; fetches?: string[] } = {}) {
+  const pulls: FixturePull[] = options.pulls ?? (options.at ? [{ number: 1, ...options.pull, at: options.at }] : []);
+  const byNumber = new Map(pulls.map(pull => [pull.number, pull]));
+  const lines = (pull?: FixturePull) => pull?.reviewThreads?.nodes?.flatMap(thread => thread.comments?.nodes ?? []) ?? [];
   return vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
     const url = new URL(String(input));
     options.fetches?.push(url.pathname);
@@ -85,34 +92,35 @@ export function mockGithub(options: { head?: () => string; at?: string; pull?: {
     if (url.pathname.endsWith("/branches/main") && options.head) return Response.json({ commit: { sha: options.head() } });
     // The review read at setup: one merged pull request when the fixture has one, with nothing from people.
     if (url.pathname === "/repos/example/memory/issues") {
-      return Response.json(options.at && url.searchParams.get("page") === "1" ? [{ number: options.pull?.number ?? 1, pull_request: { merged_at: options.at },
-        closed_at: options.at, updated_at: options.at, user: { type: "User", login: "author" }, body: " " }] : []);
+      return Response.json(url.searchParams.get("page") === "1" ? pulls.map(({ number, at }) => ({
+        number, pull_request: { merged_at: at }, closed_at: at, updated_at: at, user: { type: "User", login: "author" }, body: " ",
+      })) : []);
     }
     if (url.pathname === "/graphql") {
       const { query, variables } = JSON.parse(String(init?.body)) as { query: string; variables: Record<string, string> };
       if (query.includes("HarvestSearch(")) return Response.json({ data: Object.fromEntries(Object.entries(variables).filter(([key]) => /^q\d+$/u.test(key))
         .map(([key, search]) => {
           const [start, end] = /merged:([^ ]+)\.\.([^ ]+)$/u.exec(search)?.slice(1) ?? [];
-          const nodes = options.at && start && end && Date.parse(options.at) >= Date.parse(start) && Date.parse(options.at) <= Date.parse(end)
-            ? [{ number: options.pull?.number ?? 1, mergedAt: options.at }] : [];
+          const nodes = start && end ? pulls.filter(({ at }) => Date.parse(at) >= Date.parse(start) && Date.parse(at) <= Date.parse(end))
+            .map(({ number, at }) => ({ number, mergedAt: at })) : [];
           return [`s${key.slice(1)}`, { issueCount: nodes.length, nodes, pageInfo: { hasNextPage: false } }];
         })) });
       // The pull request's own people, when the fixture gives one: its line comments count as a review with comments.
-      const pull = options.pull as { comments?: { nodes?: Array<Record<string, unknown>> }; reviews?: { nodes?: Array<Record<string, unknown>> };
-        reviewThreads?: { nodes?: Array<{ comments?: { nodes?: Array<Record<string, unknown>> } }> } } | undefined;
-      const lines = pull?.reviewThreads?.nodes?.flatMap(thread => thread.comments?.nodes ?? []) ?? [];
-      const spoken = [...(pull?.comments?.nodes ?? []), ...(pull?.reviews?.nodes ?? []), ...lines];
-      if (query.includes("HarvestPeople(")) return Response.json({ data: { repository: { p0: {
-        reviews: { nodes: lines.map(line => ({ author: line.author, body: "", comments: { totalCount: 1 } })) },
-        comments: { nodes: (pull?.comments?.nodes ?? []).map(item => ({ author: item.author })) } } } } });
       if (query.includes("HarvestComment")) return Response.json({ data: { nodes: (variables as unknown as { ids: string[] }).ids.map(id => {
-        const node = spoken.find(item => item.id === id);
+        const node = pulls.flatMap(pull => [...(pull.comments?.nodes ?? []), ...(pull.reviews?.nodes ?? []), ...lines(pull)])
+          .find(item => item.id === id);
         return node ? { id, body: node.body, diffHunk: node.diffHunk, isMinimized: false, updatedAt: node.updatedAt ?? node.createdAt } : null;
       }) } });
-      if (query.includes("pullRequest(number:")) return Response.json({ data: { repository: { p0: options.pull ?? {
-        number: 1, state: "MERGED", mergedAt: options.at, title: "Refresh the renderer", body: " ",
-        comments: { nodes: [] }, reviews: { nodes: [] }, reviewThreads: { nodes: [], totalCount: 0 }, files: { nodes: [] },
-      } } } });
+      const requested = [...query.matchAll(/(p\d+):pullRequest\(number:(\d+)\)/gu)];
+      if (requested.length) return Response.json({ data: { repository: Object.fromEntries(requested.map(([, alias, number]) => {
+        const pull = byNumber.get(Number(number));
+        if (query.includes("HarvestPeople(")) return [alias, {
+          reviews: { nodes: lines(pull).map(line => ({ author: line.author, body: "", comments: { totalCount: 1 } })) },
+          comments: { nodes: (pull?.comments?.nodes ?? []).map(item => ({ author: item.author })) },
+        }];
+        return [alias, pull && { state: "MERGED", mergedAt: pull.at, title: "Refresh the renderer", body: " ",
+          comments: { nodes: [] }, reviews: { nodes: [] }, reviewThreads: { nodes: [], totalCount: 0 }, files: { nodes: [] }, ...pull }];
+      })) } });
     }
     throw new Error(`Unexpected fixture request ${url.pathname}`);
   });

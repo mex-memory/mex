@@ -9,11 +9,11 @@ import { addHarvestEvidence, censusFor, censusQuote, DEFAULT_HARVEST_BUDGET, emp
 import { Gaps, mergeGapLines, rankCandidates, safeRaw } from "./evidence.js";
 import { templateLines } from "./description.js";
 import { Familiarity } from "./familiarity.js";
-import { changeCandidates, changes, discussions, observeAuthors, PREVIEW_WIDTH_CAP, PREVIEW_WIDTH_START, readyThreads, revertDiscussion, reviewedFiles, ReviewRead, search, warmChanges, type ForgeItem } from "./forge.js";
+import { changeCandidates, changes, discussions, fillReviewGroup, observeAuthors, PREVIEW_WIDTH_CAP, PREVIEW_WIDTH_START, readyThreads, revertDiscussion, reviewedFiles, ReviewRead, search, warmChanges, type ForgeItem } from "./forge.js";
 import { localCandidates, localInventory, readRevert, revertedPulls } from "./local.js";
 import { oid, RegionReader } from "./regions.js";
 import type { Candidate, ForgeSource, HarvestBatch, HarvestCursor, HarvestDeps, HarvestLane, HarvestOptions, HarvestPlan,
-  HarvestPoint, HarvestScan, HarvestSource, SearchPage } from "./types.js";
+  HarvestPoint, HarvestScan, HarvestSource, ReviewFillGroup, SearchPage } from "./types.js";
 
 export type { Candidate, CandidateKind, HarvestBatch, HarvestCursor, HarvestDeps, HarvestOptions, HarvestPlan, Region } from "./types.js";
 export { DEFAULT_HARVEST_BUDGET, estimateHarvest, forecastCounts } from "./estimate.js";
@@ -28,11 +28,12 @@ export interface HarvestCapture {
   cursor: HarvestCursor;
   gaps: string[];
   descriptions: { decisions: number; plain: number };
+  reviewFill?: ReviewFillGroup[];
 }
 
 /**
  * Walk the same bounded sources as the job. Unset `censusOnly` still skips code locations and familiarity,
- * which is what weekly planning wants. The offer turns that off and keeps the walk for the job.
+ * which is what the GitHub offer and weekly planning want.
  */
 export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, cursor?: HarvestCursor, capture?: HarvestCapture): Promise<HarvestPlan> {
   const tree = await openTree(plan, deps), candidates: Candidate[] = [];
@@ -49,7 +50,8 @@ export async function previewHarvest(plan: HarvestPlan, deps: HarvestDeps, curso
     : deps;
   for (;;) {
     if (deps.signal?.aborted) throw new Stopped();
-    const batch = await harvestBatch(plan, cursor, { ...paced, tree, censusOnly: deps.censusOnly !== false, included: candidates, quote });
+    const batch = await harvestBatch(plan, cursor, { ...paced, tree, censusOnly: deps.censusOnly !== false, included: candidates, quote,
+      reviewFill: capture?.reviewFill });
     candidates.push(...batch.candidates);
     descriptions.decisions += batch.descriptions.decisions;
     descriptions.plain += batch.descriptions.plain;
@@ -153,6 +155,21 @@ async function openTree(options: HarvestOptions, deps: HarvestDeps): Promise<Pin
   const tree = await PinnedTree.open(options.checkout, options.head);
   if (!tree) throw new Error("Learning could not read the pinned repository tree.");
   return tree;
+}
+
+/** Resume code reads without changing the census or asking the forge for review pages. */
+export async function fillReviewBatch(plan: HarvestPlan, group: ReviewFillGroup, cursor: HarvestCursor, deps: HarvestDeps) {
+  if (!deps.savedChange) return;
+  const tree = await openTree(plan, deps);
+  const run = cursor.run ??= { id: plan.id, evidence: emptyHarvestEvidence, requests: 0 };
+  const gaps = new Gaps(), available = () => run.requests < plan.requestBudget;
+  const raw = clientFor(plan, deps), client = raw && countedClient(raw, run, available, gaps, deps);
+  const reader = new RegionReader(tree.root, client && reviewedFiles(client, available, gaps));
+  const familiarity = await Familiarity.open(plan.source.slug, tree, cursor.familiarity ??= {}, deps.teams);
+  const evidence = await fillReviewGroup(plan, group, deps.savedChange, familiarity, reader, deps, gaps);
+  if (!evidence) return;
+  if (reader.limitReached) gaps.messages.add("Some code regions exceeded the local read limit.");
+  return { evidence, gaps: gaps.list() };
 }
 
 /** Inventory is measured at the pinned tree and forge. The token quote is a forecast. */
@@ -628,7 +645,9 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     ? await openTree({ ...plan, head: scan.head }, deps) : tree;
   const read = client ? new ReviewRead(client, gaps, run.access ??= {}) : undefined;
   const reviewers = read?.reviewers ?? new Reviewers();
-  const reader = new RegionReader(tree.root, client && reviewedFiles(client, available, gaps));
+  const reader = new RegionReader(tree.root);
+  // Local history and reviewed files can be read at different times while retaining their own bounds.
+  const reviewReader = new RegionReader(tree.root, client && reviewedFiles(client, available, gaps));
   const changesByPull = client ? await changes(client, forge, gaps, available) : [];
   const familiarity = !deps.censusOnly && changesByPull.some(change => change.threads.length)
     ? await Familiarity.open(plan.source.slug, tree, next.familiarity ??= {}, deps.teams) : undefined;
@@ -656,12 +675,12 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
       const comments = pr && await read.comments(discussions(pr), revert.record.at);
       if (comments?.length) { discussion = read.discussion(comments); break; }
     }
-    const found = change && read ? await changeCandidates(plan, change, threads.get(itemKey(item)) ?? [], read, familiarity, reader, deps, gaps,
+    const found = change && read ? await changeCandidates(plan, change, threads.get(itemKey(item)) ?? [], read, familiarity, reviewReader, deps, gaps,
         template, item.emitted.length ? undefined : descriptions)
       : await localCandidates(plan, item.source, item.point, docTree, reader, gaps, reviewers, revert, discussion);
     foundByItem.set(item, found);
   }
-  if (reader.limitReached) gaps.messages.add("Some code regions exceeded the local read limit.");
+  if (reader.limitReached || reviewReader.limitReached) gaps.messages.add("Some code regions exceeded the local read limit.");
   const ranked = [...foundByItem].flatMap(([item, found]) =>
     found.filter(candidate => !item.emitted.includes(candidate.id)).map(candidate => ({ item, candidate })))
     .sort((a, b) => rankCandidates(a.candidate, b.candidate));
@@ -704,6 +723,21 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   }
   run.evidence = evidence;
   quote.add(keptNow);
+  if (deps.reviewFill) {
+    const kept = new Set(keptNow.filter(candidate => candidate.kind === "review-thread").map(candidate => candidate.id));
+    const group: ReviewFillGroup = [];
+    for (const [item, found] of foundByItem) {
+      const ready = threads.get(itemKey(item));
+      if (!ready?.length) continue;
+      const located = new Set(found.filter(candidate => candidate.kind === "review-thread").map(candidate => candidate.id));
+      group.push({ point: item.point, threads: ready.map(thread => {
+        const id = "gh:thread:" + thread.id;
+        return { id: thread.id, comments: thread.comments.map(comment => comment.id),
+          locate: kept.has(id) ? "kept" : located.has(id) ? "read" : undefined };
+      }) });
+    }
+    if (group.length) deps.reviewFill.push(group);
+  }
   for (const [item, found] of foundByItem) {
     if (found.some(candidate => !item.emitted.includes(candidate.id) && !skipped.has(candidate))) continue;
     finished(next, item.source, item.point);
