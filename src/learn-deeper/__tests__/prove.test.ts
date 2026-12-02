@@ -13,7 +13,7 @@ import { parseDocs } from "../norm-writer.js";
 import { PIPELINE_LIMITS } from "../pipeline.js";
 import { addedOccurrences, gitHistory, historyPathspecs, proveEntry, processConfirmed, type ProofContext } from "../prove.js";
 import { keptQuote, routeEntry } from "../route.js";
-import { parsePatterns, patternPrompt, type WriterEntry } from "../write.js";
+import { evidencePairs, parsePatterns, patternPrompt, type WriterEntry } from "../write.js";
 
 const sha = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 const region = (path: string, start: number, text: string, commit = "b".repeat(40)): Region =>
@@ -92,6 +92,40 @@ function draft(cluster: Cluster, over: Partial<WriterEntry> = {}): WriterEntry {
 
 const context = (over: Partial<ProofContext> = {}): ProofContext => ({
   tree: tree(HEAD), check: { projectPath: "." }, patterns: fakePatterns(), history: async () => "", ...over,
+});
+
+it("uses only the acted-on pairs inside scope in both pattern input and proof", async () => {
+  const rules = ".cursor/rules/logging.mdc";
+  const docs = "docs/api-reference/logging.mdx";
+  const instruction = thread(1, rules), other = thread(2, "docs/other.mdx"), inside = thread(3, docs);
+  const unchanged = thread(4, docs, { weights: { ...inside.weights, actedOn: false } });
+  const cluster = clusterOf([instruction, other, inside, unchanged]);
+  const scope = ["docs/api-reference/**"];
+  expect(evidencePairs(cluster.members, scope).map(pair => pair.member)).toEqual([inside.id]);
+  expect(evidencePairs(cluster.members, ["**"]).map(pair => pair.member)).toEqual([other.id, inside.id]);
+  expect(evidencePairs(cluster.members, [".cursor/rules/**"])).toEqual([]);
+  expect(evidencePairs(cluster.members, [rules]).map(pair => pair.member)).toEqual([instruction.id]);
+
+  const proof = await proveEntry(draft(cluster, { scope }), cluster, context({
+    tree: tree({ ...HEAD, [docs]: 'apiLogger.info("list");', [rules]: 'apiLogger.info("list");' }),
+  }));
+  expect(proof.pairs.map(pair => pair.member)).toEqual([inside.id]);
+  expect(proof.when).toEqual([expect.objectContaining({ pairs: [0] })]);
+
+  const broad = clusterOf([instruction]);
+  const barred = await proveEntry(draft(broad, { scope: ["**"] }), broad, context({
+    tree: tree({ ...HEAD, [rules]: 'apiLogger.info("list");' }),
+  }));
+  expect(barred.when).toEqual([]);
+});
+
+it("reports unread history as unknown while keeping independently proven contrast", async () => {
+  const cluster = clusterOf([thread(3, "packages/api/src/users.ts")]);
+  const gaps = new Set<string>();
+  const proof = await proveEntry(draft(cluster), cluster, context({ history: async () => undefined, gaps }));
+  expect(proof.historyAdds).toBeUndefined();
+  expect(proof.when).toHaveLength(1);
+  expect(gaps).toContain("Some later code changes could not be checked.");
 });
 
 function proveDoc(source: string, claim: string, quote: string) {

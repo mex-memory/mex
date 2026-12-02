@@ -1,6 +1,14 @@
+import { execFileSync } from "node:child_process";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
 import { Gaps } from "../harvest/evidence.js";
-import { RegionReader, reviewRegions } from "../harvest/regions.js";
+import { reviewedFiles } from "../harvest/forge.js";
+import { commitRegions, RegionReader, reviewRegions } from "../harvest/regions.js";
+import { gitHistory } from "../prove.js";
+import { PinnedTree } from "../git.js";
 import { sourceDigest } from "../source.js";
 
 const path = "src/transport.ts";
@@ -147,3 +155,87 @@ it("falls back to alignment on files over 20,000 lines", async () => {
   expect(result.actedOn).toBe(true);
   expect(result.code?.after).toEqual(region(merge, 1, after.slice(0, 17)));
 });
+
+it.each(["github.com", "gitlab.com"] as const)("recovers missing blobs on %s within the historical request budget", async host => {
+  const dir = mkdtempSync(join(tmpdir(), "mex-review-blobs-"));
+  const partial = join(dir, "partial");
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", args, {
+    cwd, encoding: "utf8", stdio: "pipe", env: { ...process.env, GIT_NO_LAZY_FETCH: "1", GIT_TERMINAL_PROMPT: "0" },
+  }).trim();
+  try {
+    git(dir, "init", "-q");
+    const files = Array.from({ length: 9 }, (_, i) => `file-${i}.ts`);
+    const store = new Map<string, string>();
+    const write = (path: string, text: string) => {
+      writeFileSync(join(dir, path), text);
+      store.set(git(dir, "hash-object", path), text);
+    };
+    const commit = (title: string) => {
+      git(dir, "add", "-A", "--", ".");
+      git(dir, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", title);
+      return git(dir, "rev-parse", "HEAD");
+    };
+    const originalText = "openConnection();\nconnectInsecurely();\ncloseConnection();\n";
+    for (const file of files) write(file, originalText);
+    const original = commit("Review");
+    for (const [i, file] of files.entries()) write(file, originalText.replace("connectInsecurely();", `connectSecurely(${i});`));
+    const merged = commit("Merge");
+    const renamed = "renamed.ts";
+    git(dir, "mv", "--", files[0]!, renamed);
+    const renamedMerge = commit("Rename");
+    git(dir, "config", "uploadpack.allowFilter", "true");
+    git(dir, "-c", "protocol.file.allow=always", "clone", "-q", "--no-checkout", "--filter=blob:none", pathToFileURL(dir).href, partial);
+    git(partial, "remote", "set-url", "origin", pathToFileURL(join(dir, "no-remote")).href);
+    expect(git(partial, "cat-file", "-t", merged)).toBe("commit");
+    expect(() => git(partial, "cat-file", "-e", `${merged}:${files[0]}`)).toThrow();
+    const pinned = await PinnedTree.open(partial, merged);
+    expect(pinned).toBeDefined();
+    await expect(gitHistory(pinned!)(["."], "2000-01-01")).resolves.toBeUndefined();
+
+    const slug = "fixtures/review";
+    const endpoint = host === "github.com" ? `/repos/${slug}/git/blobs/` : "/projects/fixtures%2Freview/repository/blobs/";
+    const get = vi.fn(async (url: string) => {
+      expect(url.startsWith(endpoint)).toBe(true);
+      const body = store.get(url.slice(endpoint.length))!;
+      return { value: { size: Buffer.byteLength(body), encoding: "base64", content: Buffer.from(body).toString("base64") }, more: false };
+    });
+    const gaps = new Gaps();
+    const reader = new RegionReader(partial, reviewedFiles({ repo: { host, slug }, get }, () => true, gaps));
+    const where = {
+      original, merge: merged, head: merged, side: "RIGHT", first: 2, last: 2,
+      hunk: "@@ -1,3 +1,3 @@\n openConnection();\n connectInsecurely();\n closeConnection();", changedPaths: files,
+    };
+    const reviewFile = (path: string) => reviewRegions({ ...where, path }, reader, gaps);
+    for (const [i, file] of files.slice(0, -1).entries()) {
+      const result = await reviewFile(file);
+      expect(result.actedOn).toBe(true);
+      expect(result.code?.after?.text).toContain(`connectSecurely(${i});`);
+    }
+    expect(get).toHaveBeenCalledTimes(9); // One shared original blob and eight merged blobs.
+    const unread = await reviewFile(files.at(-1)!);
+    expect(unread.code?.before).toBeDefined();
+    expect(unread.actedOn).toBe(false);
+    expect(unread.code?.after).toBeUndefined();
+    expect(gaps.list()).toContain("Some reviewed files exceeded the forge request budget.");
+    expect(gaps.list()).toContain("Some merged review files were unavailable and had no unique rename.");
+    expect(get).toHaveBeenCalledTimes(9);
+
+    const commitReader = new RegionReader(partial, reviewedFiles({ repo: { host, slug }, get }, () => true, gaps));
+    const change = await commitRegions(commitReader, files[0]!, original, merged, gaps);
+    expect(change).toMatchObject({ anchor: "connectInsecurely();", after: { commit: merged, text: expect.stringContaining("connectSecurely(0);") } });
+
+    const renameLocation = { ...where, path: files[0]!, merge: renamedMerge, head: renamedMerge, changedPaths: [renamed] };
+    const renamedResult = await reviewRegions(renameLocation, commitReader, new Gaps());
+    expect(renamedResult).toMatchObject({ actedOn: true, code: { after: { path: renamed } } });
+    const unknownBlob = git(dir, "rev-parse", `${renamedMerge}:${files[1]}`);
+    const incomplete = new RegionReader(partial, reviewedFiles({
+      repo: { host, slug }, get: url => url.endsWith(unknownBlob) ? Promise.resolve(undefined) : get(url),
+    }, () => true, gaps));
+    const unknownRename = await reviewRegions({ ...renameLocation, changedPaths: [renamed, files[1]!] }, incomplete, gaps);
+    expect(unknownRename.code?.after).toBeUndefined();
+
+    expect(() => git(partial, "cat-file", "-e", `${merged}:${files[0]}`)).toThrow();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}, 30_000);

@@ -130,7 +130,7 @@ function observedCandidate(observation: Observation, candidates: ReadonlyMap<str
     ...current, path: current?.path ?? documentPath, id: observation.id, kind: sourceKind, text: quote, at, pull, hash, link: source.link,
     nodeIds, commentHashes: source.node ? { [source.node]: source.hash } : current?.commentHashes,
     reviewers: source.reviewers ?? current?.reviewers ?? [],
-  });
+  }, { actedOn: current?.weights.actedOn ?? false });
   return { ...gets, document: current?.document, lines: undefined, context: undefined };
 }
 

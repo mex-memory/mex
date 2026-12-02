@@ -107,11 +107,15 @@ function intersects(window: SourceWindow, newer: string | undefined): SourceWind
   return from <= Date.parse(window.until) ? { since: new Date(from).toISOString(), until: window.until } : undefined;
 }
 
-function clientFor(plan: Pick<HarvestOptions, "source">, deps: HarvestDeps): NonNullable<HarvestDeps["client"]> | undefined {
+function blobClientFor(plan: Pick<HarvestOptions, "source">, deps: HarvestDeps): NonNullable<HarvestDeps["client"]> | undefined {
   const client = deps.client;
-  if (!client || client.anonymous || plan.source.host !== "github.com") return undefined;
+  if (!client || client.anonymous) return undefined;
   if (client.repo.host !== plan.source.host || client.repo.slug.toLowerCase() !== plan.source.slug.toLowerCase()) throw new SourceError("unavailable");
   return client;
+}
+
+function clientFor(plan: Pick<HarvestOptions, "source">, deps: HarvestDeps) {
+  return plan.source.host === "github.com" ? blobClientFor(plan, deps) : undefined;
 }
 
 function cacheKey(query: string, variables: Record<string, unknown>): string {
@@ -125,14 +129,14 @@ function countedClient(client: NonNullable<HarvestDeps["client"]>, run: NonNulla
     anonymous: client.anonymous,
     changeRows: deps.changeRows,
     savedChange: deps.savedChange,
-    async get(path: string, optional?: boolean) {
+    async get(path: string, optional?: boolean, singleAttempt?: boolean) {
       if (deps.signal?.aborted) throw new Stopped();
       if (!available()) {
         gaps.messages.add(FORGE_BUDGET_GAP);
         return undefined;
       }
       run.requests++;
-      return client.get(path, optional);
+      return client.get(path, optional, singleAttempt);
     },
     async graphql(query: string, variables: Record<string, unknown>) {
       if (deps.signal?.aborted) throw new Stopped();
@@ -574,8 +578,9 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     return result();
   }
   const available = () => run.requests < plan.requestBudget;
-  const rawClient = clientFor(plan, deps);
-  const client = rawClient && countedClient(rawClient, run, available, gaps, deps);
+  const rawClient = blobClientFor(plan, deps);
+  const blobClient = rawClient && countedClient(rawClient, run, available, gaps, deps);
+  const client = plan.source.host === "github.com" ? blobClient : undefined;
   const forgeWaiting = active(scan, plan).some(lane => forgeSource(lane.source))
     || scan.partial.some(item => forgeSource(item.source) && (item.source !== "issue" || plan.issues));
   // The job stops before taking another group. A preview may already have fetched the next
@@ -645,7 +650,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     ? await openTree({ ...plan, head: scan.head }, deps) : tree;
   const read = client ? new ReviewRead(client, gaps, run.access ??= {}) : undefined;
   const reviewers = read?.reviewers ?? new Reviewers();
-  const reader = new RegionReader(tree.root);
+  const reader = new RegionReader(tree.root, blobClient && reviewedFiles(blobClient, available, gaps));
   // Local history and reviewed files can be read at different times while retaining their own bounds.
   const reviewReader = new RegionReader(tree.root, client && reviewedFiles(client, available, gaps));
   const changesByPull = client ? await changes(client, forge, gaps, available) : [];

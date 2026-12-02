@@ -274,7 +274,7 @@ async function lookupNames(tree: PinnedTree, needles: readonly string[]): Promis
       ":(exclude,glob)**/*.min.js"],
     { cwd: tree.root, encoding: "utf8", windowsHide: true, maxBuffer: 2 << 20, timeout: 10_000,
       env: { ...backgroundEnvironment(), GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0" } },
-    (error, output) => resolve({ output, complete: !error || error.code === 1 }));
+    (error, output, stderr) => resolve({ output, complete: !stderr && (!error || error.code === 1) }));
     git.stdin?.on("error", () => { /* execFile reports exit status */ });
     git.stdin?.end(needles.join("\n") + "\n");
   });

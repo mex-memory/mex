@@ -1,5 +1,6 @@
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readdir, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { skippedByRule } from "../file-index/discover.js";
 import { globToRegExp } from "../file-index/glob.js";
@@ -42,9 +43,28 @@ function git(root: string, executable: string, args: string[], input: string | u
 }
 
 export async function command(root: string, executable: string, args: string[], input?: string, limit = 64 << 10,
-  timeout = FILE_READ_MS): Promise<string | undefined> {
+  timeout = FILE_READ_MS, requireQuiet = false): Promise<string | undefined> {
   const result = await git(root, executable, args, input, limit, timeout);
-  return result.error ? undefined : result.stdout;
+  return result.error || (requireQuiet && result.stderr) ? undefined : result.stdout;
+}
+
+/** Get Git's hunk positions even when the blobs were read outside the object store. */
+export async function diffText(root: string, before: string, after: string, limit: number): Promise<string | undefined> {
+  const scratch = await mkdtemp(join(tmpdir(), "mex-history-")).catch(() => undefined);
+  if (!scratch) return undefined;
+  const left = join(scratch, "before"), right = join(scratch, "after");
+  try {
+    await writeFile(left, before, { flag: "wx", mode: 0o600 });
+    await writeFile(right, after, { flag: "wx", mode: 0o600 });
+    const result = await git(root, "git", ["-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "diff", "--no-index", "--no-ext-diff", "--no-textconv",
+      "--no-color", "--no-renames", "-U0", "--", left, right], undefined, limit, FILE_READ_MS);
+    // --no-index exits 1 when there is a difference.
+    return !result.stderr && (!result.error || result.error.code === 1) ? result.stdout : undefined;
+  } catch { return undefined; }
+  finally {
+    await Promise.all([unlink(left).catch(() => undefined), unlink(right).catch(() => undefined)]);
+    await rmdir(scratch).catch(() => undefined);
+  }
 }
 
 /** Git answered. `repo` is absent when origin is missing or is not GitHub or GitLab. */

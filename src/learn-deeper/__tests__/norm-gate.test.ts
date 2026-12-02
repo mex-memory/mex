@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -130,6 +130,17 @@ it("looks up saved scopes with the same globs that match delivery paths", async 
     [scope[1], "found", ["src/[wire].ts"]],
   ]);
   expect(evidence.named.get("mention")?.[0]?.sites.map(site => site.path)).toEqual(["src/w.ts"]);
+});
+
+it("leaves a name unchecked when grep could not read its pinned blob", async () => {
+  const { tree } = await fixture({
+    "src/adapter.ts": "export const FixtureAdapterRegistry = {};",
+    "src/available.ts": "export const CheckedAdapter = {};",
+  });
+  const hash = execFileSync("git", ["rev-parse", "HEAD:src/adapter.ts"], { cwd: tree.root, encoding: "utf8" }).trim();
+  unlinkSync(join(tree.root, ".git", "objects", hash.slice(0, 2), hash.slice(2)));
+  const data = await collectGateEvidence(tree, [rule("A", undefined, { names: ["FixtureAdapterRegistry", "CheckedAdapter"] })]);
+  expect(data.named.get("A")?.map(item => item.status)).toEqual(["unchecked", "found"]);
 });
 
 it("reads a long AGENTS.md whole, so a command far down the file can be cited as a duplicate", async () => {

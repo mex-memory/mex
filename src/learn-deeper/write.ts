@@ -1,5 +1,7 @@
 import { z } from "zod";
+import { globToRegExp, normalizeGlob } from "../file-index/glob.js";
 import { ENTRY_KINDS, KNOWLEDGE_LIMITS } from "../knowledge/entry.js";
+import { ruleFormat } from "../knowledge/rule-files.js";
 import type { Candidate, Region } from "./harvest/types.js";
 import { promptText, type PromptParts } from "./prompt-parts.js";
 import { replyJson } from "./reply.js";
@@ -45,13 +47,22 @@ const envelope = z.object({ patterns: z.array(z.unknown()).max(64) }).strict();
 
 export interface EvidencePair { member: string; before: Region; after: Region; anchor?: string }
 
-export function evidencePairs(members: ReadonlyArray<{ candidate: Candidate }>): EvidencePair[] {
+export function evidencePairs(members: ReadonlyArray<{ candidate: Candidate }>, scope: readonly string[]): EvidencePair[] {
+  const globs = scope.map(globToRegExp);
+  const exact = new Set(scope.map(normalizeGlob));
+  const inScope = (path: string) => globs.some(glob => glob.test(path)) && (!ruleFormat(path) || exact.has(path));
   const pairs: EvidencePair[] = [];
   for (const { candidate } of members) {
     const code = candidate.code;
-    if (code?.before && code.after) pairs.push({ member: candidate.id, before: code.before, after: code.after, anchor: code.anchor });
+    if (code?.before && code.after && inScope(code.before.path) && inScope(code.after.path)
+      && (candidate.kind !== "review-thread" || candidate.weights.actedOn)) {
+      pairs.push({ member: candidate.id, before: code.before, after: code.after, anchor: code.anchor });
+    }
     const reland = candidate.related?.reland;
-    if (reland) pairs.push({ member: candidate.id, before: reland.before, after: reland.after });
+    if (reland && inScope(reland.before.path) && inScope(reland.after.path)) {
+      pairs.push({ member: candidate.id, before: reland.before, after: reland.after });
+    }
+    if (pairs.length >= 8) break;
   }
   return pairs.slice(0, 8);
 }

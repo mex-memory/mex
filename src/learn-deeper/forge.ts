@@ -224,8 +224,9 @@ export class ForgeClient {
 
   redirectCount(): number { return this.redirects; }
 
-  async get(path: string, optional = false): Promise<Page | undefined> {
-    return this.retry(() => this.once(path, optional));
+  async get(path: string, optional = false, singleAttempt = false): Promise<Page | undefined> {
+    const read = () => this.once(path, optional);
+    return singleAttempt ? read() : this.retry(read);
   }
 
   async graphql(query: string, variables: Record<string, unknown>): Promise<Record<string, unknown>> {

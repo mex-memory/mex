@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { associatedWriter, object, positive, rows, SourceError } from "../forge.js";
 import { Reviewers } from "../reviewers.js";
 import { repository, validAt, type SourceWindow } from "../source.js";
@@ -29,6 +30,9 @@ const CLOSE_REASONS = 2;
 // Share these reads across all threads in a batch. Allow a few missing fork
 // objects without turning a busy review into a long chain of requests.
 const MAX_REVIEWED_FILE_REQUESTS = 8;
+// A four-change batch can recover two merged files per change without consuming
+// the allowance for the original review versions.
+const MAX_HISTORICAL_FILE_REQUESTS = 8;
 const actor = "author{__typename login ... on User{name}}";
 const common = `id fullDatabaseId body createdAt isMinimized authorAssociation ${actor}`;
 // Compact rows leave every text out: bots write most of it. People's text is read by node id afterwards.
@@ -94,39 +98,47 @@ function connection(value: unknown): Connection {
     end: string(page?.endCursor), total: typeof count === "number" && Number.isSafeInteger(count) && count >= 0 ? count : undefined };
 }
 
-function contentsText(value: unknown, path: string): string | undefined {
+function contentsText(value: unknown, path: string, blob?: string): string | undefined {
   const file = object(value);
   const size = file?.size;
-  if (file?.type !== "file" || file.path !== path || file.encoding !== "base64"
+  if (!file || (!blob && (file.type !== "file" || file.path !== path)) || file.encoding !== "base64"
     || typeof size !== "number" || !Number.isSafeInteger(size) || size < 0 || size > MAX_BLOB
     || typeof file.content !== "string") return undefined;
   const encoded = file.content.replace(/[\r\n]/gu, "");
   if (encoded.length !== Math.ceil(size / 3) * 4 || !/^[A-Za-z0-9+/]*={0,2}$/u.test(encoded)) return undefined;
   const bytes = Buffer.from(encoded, "base64");
   if (bytes.length !== size || bytes.includes(0)) return undefined;
+  if (blob && createHash(blob.length === 64 ? "sha256" : "sha1").update(`blob ${size}\0`).update(bytes).digest("hex") !== blob) return undefined;
   try { return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes); }
   catch { return undefined; }
 }
 
-export function reviewedFiles(client: Client, canRequest: () => boolean, gaps: Gaps): ReadReviewedFile {
+export function reviewedFiles(client: Pick<Client, "repo" | "get">, canRequest: () => boolean, gaps: Gaps): ReadReviewedFile {
   const cache = new Map<string, Promise<string | undefined>>();
-  let requests = 0, unavailable = false;
+  const remaining = { reviewed: MAX_REVIEWED_FILE_REQUESTS, historical: MAX_HISTORICAL_FILE_REQUESTS };
+  let unavailable = false;
 
-  async function read(commit: string, path: string, headRepo?: string): Promise<string | undefined> {
+  async function read(commit: string, path: string, budget: keyof typeof remaining, headRepo?: string, blob?: string): Promise<string | undefined> {
     if (unavailable) return undefined;
-    const fork = headRepo && repository("github.com", headRepo);
+    const github = client.repo.host === "github.com";
+    // A GitLab history read comes from its pinned local tree. GitHub review
+    // commits can also live only on a fork and need the contents endpoint.
+    if (!github && !blob) return undefined;
+    const fork = github && headRepo && repository("github.com", headRepo);
     const repos = [client.repo.slug];
     if (fork && fork.slug.toLowerCase() !== client.repo.slug.toLowerCase() && safeRaw(fork.slug) === fork.slug) repos.unshift(fork.slug);
     for (const repo of repos) {
-      if (!canRequest() || requests >= MAX_REVIEWED_FILE_REQUESTS) {
+      if (!canRequest() || !remaining[budget]) {
         gaps.messages.add("Some reviewed files exceeded the forge request budget.");
         return undefined;
       }
-      requests++;
-      const file = path.split("/").map(segment => encodeURIComponent(segment)).join("/");
+      remaining[budget]--;
+      const endpoint = !github ? `/projects/${encodeURIComponent(repo)}/repository/blobs/${blob}`
+        : blob ? `/repos/${repo}/git/blobs/${blob}`
+        : `/repos/${repo}/contents/${path.split("/").map(encodeURIComponent).join("/")}?ref=${commit}`;
       try {
-        const reply = await client.get(`/repos/${repo}/contents/${file}?ref=${commit}`, true);
-        const text = contentsText(reply?.value, path);
+        const reply = await client.get(endpoint, true, true);
+        const text = contentsText(reply?.value, path, blob);
         if (text !== undefined) return text;
       } catch (error) {
         if (!(error instanceof SourceError)) throw error;
@@ -134,16 +146,16 @@ export function reviewedFiles(client: Client, canRequest: () => boolean, gaps: G
         if (unavailable) break;
       }
     }
-    gaps.messages.add("Some reviewed files could not be read from GitHub.");
+    gaps.messages.add(github ? "Some reviewed files could not be read from GitHub." : "Some reviewed files could not be read from GitLab.");
     return undefined;
   }
 
-  return (commit, path, headRepo) => {
-    if (!oid.test(commit) || !safePath(path)) return Promise.resolve(undefined);
-    const key = `${commit}:${path}`;
+  return (commit, path, headRepo, blob, historical) => {
+    if (!oid.test(commit) || !safePath(path) || (blob !== undefined && !oid.test(blob))) return Promise.resolve(undefined);
+    const key = blob ?? `${commit}:${path}`;
     let reply = cache.get(key);
     if (!reply) {
-      reply = read(commit, path, headRepo);
+      reply = read(commit, path, historical ? "historical" : "reviewed", headRepo, blob);
       cache.set(key, reply);
     }
     return reply;

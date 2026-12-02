@@ -625,7 +625,7 @@ it("counts presentation characters and charges review pairs and document input t
 it("caps reviewed-file requests per batch and caches missing files", async () => {
   const gaps = new Gaps();
   const get = vi.fn(async (_path: string) => undefined);
-  const read = reviewedFiles({ repo: source, anonymous: false, get, graphql: vi.fn() }, () => true, gaps);
+  const read = reviewedFiles({ repo: source, get }, () => true, gaps);
   const commit = "b".repeat(40);
   await read(commit, "src/first.ts");
   await read(commit, "src/first.ts");

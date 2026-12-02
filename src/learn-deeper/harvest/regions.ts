@@ -1,4 +1,4 @@
-import { command } from "../git.js";
+import { command, diffText } from "../git.js";
 import { sourceDigest } from "../source.js";
 import { safePath, safeRaw, type Gaps } from "./evidence.js";
 import type { Candidate, Region } from "./types.js";
@@ -17,15 +17,19 @@ const lineContent = /[\p{L}\p{N}_]/u;
 const normalize = (line: string) => line.replace(/\s+/gu, "");
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((line, i) => normalize(line) === normalize(b[i]!));
 const splitLines = (text: string) => text === "" ? [] : text.replace(/\r\n/gu, "\n").replace(/\n$/u, "").split("\n");
-export type ReadReviewedFile = (commit: string, path: string, headRepo?: string) => Promise<string | undefined>;
+export type ReadReviewedFile = (commit: string, path: string, headRepo?: string, blob?: string, historical?: boolean) => Promise<string | undefined>;
 
 export class RegionReader {
-  private readonly reads = new Map<string, Promise<string[] | undefined>>();
-  private readonly commits = new Map<string, Promise<boolean>>();
+  private readonly reads = new Map<string, Promise<string | undefined>>();
+  private readonly entries = new Map<string, Promise<string | null | undefined>>();
   limitReached = false;
   constructor(readonly root: string, private readonly readRemote?: ReadReviewedFile) {}
 
   read(commit: string, path: string): Promise<string[] | undefined> {
+    return this.local(commit, path).then(raw => raw === undefined ? undefined : splitLines(raw));
+  }
+
+  private local(commit: string, path: string): Promise<string | undefined> {
     if (!oid.test(commit) || !safePath(path)) return Promise.resolve(undefined);
     const key = `${commit}:${path}`;
     let read = this.reads.get(key);
@@ -35,25 +39,55 @@ export class RegionReader {
         return Promise.resolve(undefined);
       }
       read = command(this.root, "git", ["show", "--no-ext-diff", "--no-textconv", key], undefined, MAX_BLOB)
-        .then(raw => raw === undefined || raw.includes("\0") ? undefined : splitLines(raw));
+        .then(raw => raw?.includes("\0") ? undefined : raw);
       this.reads.set(key, read);
     }
     return read;
   }
 
-  async reviewed(commit: string, path: string, headRepo?: string): Promise<string[] | undefined> {
+  /** Null means the tree is readable and the path is absent. */
+  private entry(commit: string, path: string): Promise<string | null | undefined> {
+    if (!oid.test(commit) || !safePath(path) || this.limitReached) return Promise.resolve(undefined);
+    const key = `${commit}:${path}`;
+    let entry = this.entries.get(key);
+    if (!entry) {
+      entry = command(this.root, "git", ["--literal-pathspecs", "ls-tree", "-z", "--full-tree", commit, "--", path]).then(raw => {
+        if (raw === "") return null;
+        const match = /^100(?:644|755) blob ([a-f0-9]+)\t([^\0]+)\0$/u.exec(raw ?? "");
+        return match?.[2] === path && oid.test(match[1]!) ? match[1] : undefined;
+      });
+      this.entries.set(key, entry);
+    }
+    return entry;
+  }
+
+  async absent(commit: string, path: string): Promise<boolean> {
+    return await this.entry(commit, path) === null;
+  }
+
+  async reviewed(commit: string, path: string, headRepo?: string, historical = false): Promise<string[] | undefined> {
     const local = await this.read(commit, path);
     if (local !== undefined || !this.readRemote || this.limitReached || !oid.test(commit) || !safePath(path)) return local;
-    let exists = this.commits.get(commit);
-    if (!exists) {
-      // cat-file -e is silent on success. A present object can still have a
-      // missing, binary or oversized path. Only a missing object needs the forge.
-      exists = command(this.root, "git", ["cat-file", "-e", commit]).then(output => output !== undefined);
-      this.commits.set(commit, exists);
-    }
-    if (await exists) return undefined;
-    const remote = await this.readRemote(commit, path, headRepo);
+    const remote = await this.remote(commit, path, headRepo, historical);
     return remote === undefined ? undefined : splitLines(remote);
+  }
+
+  async snapshot(commit: string, path: string): Promise<string | undefined> {
+    return await this.local(commit, path) ?? await this.remote(commit, path, undefined, true)
+      ?? (await this.absent(commit, path) ? "" : undefined);
+  }
+
+  private async remote(commit: string, path: string, headRepo: string | undefined, historical: boolean): Promise<string | undefined> {
+    if (!this.readRemote || this.limitReached || !oid.test(commit) || !safePath(path)) return undefined;
+    const entry = await this.entry(commit, path);
+    if (entry === null) return undefined;
+    if (entry) {
+      // A readable object that failed the local read may be binary or too large.
+      if (await command(this.root, "git", ["cat-file", "-e", entry]) !== undefined) return undefined;
+    } else if (await command(this.root, "git", ["cat-file", "-e", commit]) !== undefined) {
+      return undefined;
+    }
+    return this.readRemote(commit, path, headRepo, entry, historical);
   }
 }
 
@@ -234,7 +268,7 @@ Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
     original = base;
   }
   let span = hunkCode;
-  const blob = side === "RIGHT" ? await reader.reviewed(original, path, where.headRepo) : await reader.read(original, path);
+  const blob = await reader.reviewed(original, path, side === "RIGHT" ? where.headRepo : undefined);
   if (blob && same(hunkCode.lines, blob.slice(hunkCode.offset, hunkCode.offset + hunkCode.lines.length))) {
     span = { lines: blob, offset: 0, first: first - 1, last };
   } else if (side === "LEFT") {
@@ -252,22 +286,27 @@ Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
     // absent locally, the matching left side can supply the next context.
     const left = hunkSide(hunk, "LEFT"), parent = left && left.start > 0 && left.lines.length >= 2
       ? (await command(reader.root, "git", ["rev-parse", "--verify", merge + "^"]))?.trim() : undefined;
-    const base = parent && await reader.read(parent, path);
+    const base = parent && await reader.reviewed(parent, path);
     const end = left ? left.start - 1 + left.lines.length : 0;
     if (base && left && same(left.lines, base.slice(left.start - 1, end))) context = { ...span, lines: [...span.lines, ...base.slice(end, end + 3)] };
   }
   let afterSpan: Span | undefined;
   let afterPath = path;
   if (merge) {
-    const merged = await reader.read(merge, path);
+    const merged = await reader.reviewed(merge, path, undefined, true);
     if (merged) afterSpan = span === hunkCode ? align(context, merged) : mapSpan(span, merged);
-    else {
+    else if (await reader.absent(merge, path)) {
       // A short mapped interval alone doesn't establish which changed path is a rename.
       const matches: Array<{ path: string; span: Span }> = [];
       for (const renamed of where.changedPaths.filter(changed => changed !== path).slice(0, 12)) {
-        const revised = await reader.read(merge, renamed);
+        const revised = await reader.reviewed(merge, renamed, undefined, true);
+        if (!revised && !await reader.absent(merge, renamed)) {
+          matches.length = 0;
+          break;
+        }
         const match = revised && align(context, revised);
         if (match) matches.push({ path: renamed, span: match });
+        if (matches.length > 1) break;
       }
       if (matches.length === 1) ({ path: afterPath, span: afterSpan } = matches[0]!);
     }
@@ -295,13 +334,27 @@ Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
 export async function commitRegions(reader: RegionReader, path: string, from: string, to: string, gaps: Gaps):
 Promise<{ before?: Region; after?: Region; anchor?: string }> {
   if (!oid.test(from) || !oid.test(to) || !safePath(path)) return {};
-  const diff = await command(reader.root, "git", ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
+  let diff = await command(reader.root, "git", ["--literal-pathspecs", "diff", "--no-ext-diff", "--no-textconv",
     "--no-color", "--no-renames", "-U0", from, to, "--", path], undefined, MAX_HUNK);
+  let snapshots: readonly [string, string] | undefined;
+  if (diff === undefined) {
+    const before = await reader.snapshot(from, path), after = await reader.snapshot(to, path);
+    if (before === undefined || after === undefined) {
+      gaps.messages.add("Some commit changes had unavailable file contents.");
+      return {};
+    }
+    if (safeRaw(before) !== before || safeRaw(after) !== after) {
+      gaps.withheld(true);
+      return {};
+    }
+    snapshots = [before, after];
+    diff = await diffText(reader.root, before, after, MAX_HUNK);
+  }
   const match = /^@@ -(\d+)(?:,(\d+))? \+(\d+)(?:,(\d+))? @@/mu.exec(diff ?? "");
   if (!match) return {};
   const result: { before?: Region; after?: Region; anchor?: string } = {};
   for (const [name, commit, index] of [["before", from, 1], ["after", to, 3]] as const) {
-    const lines = await reader.read(commit, path);
+    const lines = snapshots ? splitLines(snapshots[name === "before" ? 0 : 1]) : await reader.read(commit, path);
     if (!lines) continue;
     const count = Number(match[index + 1] ?? "1");
     const first = Number(match[index]) - (count ? 1 : 0);

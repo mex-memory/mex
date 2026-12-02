@@ -62,8 +62,8 @@ export interface ProofResult {
   fix?: ProvenFix;
   /** The literal the fix introduced, present in scope today: the fix target (R3). */
   fixLiteral?: string;
-  /** Added occurrences of the anti-pattern in later commits (R18). */
-  historyAdds: number;
+  /** Later commits adding an anti-pattern (R18), when replay could be read. */
+  historyAdds?: number;
   notAlwaysFollowed: boolean;
   /** Trial: a lesson an existing linter rule enforces, proposed as "enable rule X". */
   lint?: { config: string; rule: string };
@@ -271,15 +271,15 @@ export function addedOccurrences(log: string, literal: string): number {
 export function gitHistory(tree: PinnedTree) {
   return (paths: readonly string[], since: string) => command(tree.root, "git", ["log", "--no-color", "--no-ext-diff", "--no-textconv",
     `--max-count=${PROOF_LIMITS.historyCommits}`, `--since=${since}`, "--format=%x00commit %H", "-p", "-U0", tree.head, "--", ...paths],
-  undefined, PROOF_LIMITS.historyBytes, 20_000).catch(() => undefined);
+  undefined, PROOF_LIMITS.historyBytes, 20_000, true).catch(() => undefined);
 }
 
 /** Prove one writer entry against its cluster's evidence and today's tree. */
 export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, context: ProofContext): Promise<ProofResult> {
   const failures: string[] = [];
   const members = new Map(cluster.members.map(({ candidate }) => [candidate.id, candidate]));
-  const pairs = evidencePairs(cluster.members);
-  const result: ProofResult = { cluster, draft, pairs, claim: draft.claim, reasons: [], quotes: [], scope: [], when: [], historyAdds: 0,
+  const pairs = evidencePairs(cluster.members, draft.scope);
+  const result: ProofResult = { cluster, draft, pairs, claim: draft.claim, reasons: [], quotes: [], scope: [], when: [],
     notAlwaysFollowed: false, alternatives: [], failures };
   const drop = (why: string) => ({ ...result, dropped: why });
   if (!statesAction(draft.claim, draft.kind)) {
@@ -342,14 +342,12 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
   const run = context.patterns ?? checkPatterns;
   const pinned = context.pinnedPatterns;
   if (wanted.some(item => item.type === stop) && !coverage?.unread.length) {
-    const scope = result.scope.map(globToRegExp);
     const example = draft.examples;
-    const inScope = proofPairs.length > 0 && proofPairs.every(({ pair }) => scope.some(glob => glob.test(pair.after.path)));
     const exactScope = result.scope.every(glob => !/[*?\[\]{}]/u.test(glob));
     const area = pinned ? context.tree.patternArea(result.scope) : undefined;
     const tested = wanted.flatMap(item => {
       const label = item.type + " " + JSON.stringify(item.pattern);
-      if (!inScope) {
+      if (!proofPairs.length) {
         failures.push(label + " needs reviewed code inside its edit scope");
         return [];
       }
@@ -427,7 +425,7 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
           result.when = result.when.filter(item => item.type === "required");
         } else result.notAlwaysFollowed = true;
       }
-    }
+    } else context.gaps?.add("Some later code changes could not be checked.");
   }
   if (!result.when.some(item => item.type === stop)) result.when = [];
 
