@@ -600,7 +600,7 @@ async function proveDrafts(input: PipelineInput, name: string, counts: PipelineS
   const queue: PatternInput[] = drafts.flatMap(({ entry, support, patternable }) => {
     // Preserve the pattern prompts of jobs that may already have paid for them.
     if (entry.route === "pitfall" && input.state.version < PITFALL_PATTERN_VERSION) return [];
-    const stop = stoppingType(entry), pairs = evidencePairs(support.members);
+    const stop = stoppingType(entry), pairs = evidencePairs(support.members, entry.scope);
     return patternable && stop && pairs.length && !support.earlier ? [{ id: support.key, claim: entry.claim, scope: entry.scope, stop, pairs }] : [];
   });
   const proofs = new Map<string, ProofResult>();

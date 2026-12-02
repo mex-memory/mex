@@ -514,8 +514,9 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       // GitHub quotes the review text here. The job fills in code and reviewer familiarity from the saved rows.
       const reviewClient = reviewRun?.client;
       const signal = reviewRun ? AbortSignal.any([prep.signal, reviewRun.signal]) : prep.signal;
-      if (reviewClient && !deferred) reviewClient.signal = signal;
-      const harvestDeps = { client: reviewClient && !deferred ? harvestClient(reviewClient, access.source) : undefined, tree,
+      const sourceClient = github ? reviewClient : forge;
+      if (sourceClient && !deferred) sourceClient.signal = signal;
+      const harvestDeps = { client: sourceClient && !deferred ? harvestClient(sourceClient, access.source) : undefined, tree,
         signal, onProgress: github ? undefined : showProgress, censusOnly: github,
         ...(snapshot ? { reviewItems: snapshot.items, savedChange: (key: string) => snapshot?.rows.get(key) } : {}) };
       // The read has stopped moving. Counting local fixes is the gap before the offer, and part of that
