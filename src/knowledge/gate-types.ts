@@ -61,6 +61,8 @@ export interface GateContext extends KnowledgeOptions {
   checkTree?: string;
   /** Temporary file index for a pinned check tree, separate from the live project's index. */
   checkIndex?: { projectId: string; recordDirectory: string };
+  /** Broad literal baselines from a complete scan of the pinned learning tree. */
+  pinnedPatternCounts?: ReadonlyMap<string, number>;
   /** Maximum entries accepted by this batch. A rejected proposal leaves the slot available. */
   maxAccepted?: number;
   sweep?: Sweep;

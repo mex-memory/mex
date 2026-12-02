@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -10,7 +11,7 @@ import type { PinnedTree } from "../git.js";
 import type { Candidate, Region } from "../harvest/types.js";
 import { parseDocs } from "../norm-writer.js";
 import { PIPELINE_LIMITS } from "../pipeline.js";
-import { addedOccurrences, proveEntry, processConfirmed, type ProofContext } from "../prove.js";
+import { addedOccurrences, gitHistory, historyPathspecs, proveEntry, processConfirmed, type ProofContext } from "../prove.js";
 import { keptQuote, routeEntry } from "../route.js";
 import { parsePatterns, patternPrompt, type WriterEntry } from "../write.js";
 
@@ -165,7 +166,7 @@ describe("proving a learned rule", () => {
   });
 
   it.each([
-    ["pitfall", "pitfall", "anti"],
+    ["pitfall", "pitfall", "rejected"],
     ["decision", "decision", "anti"],
     ["rule", "code-rule", "rejected"],
     ["rule", "code-rule", "required"],
@@ -331,9 +332,50 @@ describe("proving a learned rule", () => {
     const history = vi.fn(async () => "");
     const proof = await proveEntry(draft(cluster, { scope: ["packages/api/**/{users,orders}.ts"] }), cluster, context({ history }));
     expect(proof.when).toHaveLength(1);
+    const magic = process.platform === "win32" ? ":(glob,icase)" : ":(glob)";
     expect(history).toHaveBeenCalledWith([
-      ":(literal)packages/api/src/users.ts", ":(literal)packages/api/src/orders.ts",
+      magic + "packages/api/**/users.ts", magic + "packages/api/**/orders.ts",
     ], expect.any(String));
+  });
+
+  it("leaves history unknown when the scoped path list exceeds the process argument limit", async () => {
+    const paths = new Array<string>(12_000).fill(":(literal)src/" + "x".repeat(250));
+    await expect(gitHistory(tree(HEAD))(paths, "2026-01-01")).resolves.toBeUndefined();
+  });
+
+  it("names a wide scope to Git as globs, so its history replay runs instead of listing every file", () => {
+    const none = () => { throw new Error("a glob scope must not list files"); };
+    expect(historyPathspecs(["apps/api/**"], none, "linux")).toEqual([":(glob)apps/api/**"]);
+    expect(historyPathspecs(["apps/api/"], none, "linux")).toEqual([":(glob)apps/api/**"]);
+    expect(historyPathspecs(["src/*.{ts,tsx}", "lib/**/x.ts"], none, "linux"))
+      .toEqual([":(glob)src/*.ts", ":(glob)src/*.tsx", ":(glob)lib/**/x.ts"]);
+    expect(historyPathspecs(["apps/api/**"], none, "win32")).toEqual([":(glob,icase)apps/api/**"]);
+    expect(historyPathspecs(["**", "src/**"], none, "linux")).toEqual(["."]);
+    // Git would read brackets as a class; MEX reads them literally, so those scopes still list their files.
+    expect(historyPathspecs(["src/[id].ts"], () => ["src/[id].ts", "src/i.ts"], "linux")).toEqual([":(literal)src/[id].ts"]);
+  });
+
+  it("replays a wide scope's real history with glob pathspecs", async () => {
+    const root = realPath(mkdtempSync(join(tmpdir(), "mex-prove-history-")));
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.email=t@example.com", "-c", "user.name=t",
+      "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", ...args], { encoding: "utf8" }).trim();
+    try {
+      git("init", "-q");
+      mkdirSync(join(root, "apps", "api", "deep"), { recursive: true });
+      mkdirSync(join(root, "docs"), { recursive: true });
+      for (let i = 0; i < 40; i++) writeFileSync(join(root, "apps", "api", `f${i}.ts`), `export const v${i} = ${i};\n`);
+      writeFileSync(join(root, "docs", "a.md"), "# a\n");
+      git("add", "."); git("commit", "-qm", "init", "--date=2026-01-02T00:00:00Z");
+      writeFileSync(join(root, "apps", "api", "deep", "late.ts"), "useTenantId();\n");
+      writeFileSync(join(root, "docs", "a.md"), "useTenantId();\n");
+      git("add", "."); git("commit", "-qm", "later", "--date=2026-01-03T00:00:00Z");
+      const pinned = { root, head: git("rev-parse", "HEAD") } as PinnedTree;
+      const inScope = await gitHistory(pinned)(historyPathspecs(["apps/api/**"], () => []), "2026-01-01");
+      expect(inScope).toBeDefined();
+      expect(addedOccurrences(inScope!, "useTenantId(")).toBe(1);
+      const outside = await gitHistory(pinned)(historyPathspecs(["apps/web/**"], () => []), "2026-01-01");
+      expect(addedOccurrences(outside ?? "", "useTenantId(")).toBe(0);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it("rejects a pattern that matches its own ok example", async () => {
@@ -439,6 +481,14 @@ describe("proving a learned rule", () => {
     expect(scoped).toMatchObject({ convertedPitfall: false, route: "pitfall", proposal: { kind: "pitfall" } });
     if ("dropped" in wide || "dropped" in scoped) throw new Error("Both traps need checked quotes.");
     expect(wide.proposal.text).toBe(scoped.proposal.text);
+  });
+
+  it("keeps a proved pitfall's reason and reviewed fix when it becomes a rule", async () => {
+    const support = clusterOf([thread(3, "packages/api/src/users.ts")]);
+    const proof = await proveEntry(draft(support, { kind: "pitfall", route: "pitfall" }), support, context());
+    const routed = routeEntry(proof, { host: "github.com", slug: "acme/app" }, { id: "best", version: "test" });
+    expect(routed).toMatchObject({ route: "code-rule", convertedPitfall: true, proven: true,
+      proposal: { kind: "rule", text: loggingClaim + " " + loggingReason, fix: { snippet: '  apiLogger.info("list");' } } });
   });
 
   it("counts only the members whose quotes back the claim, and hands back the rest", async () => {

@@ -14,6 +14,7 @@ import { knowledgeProject, type KnowledgeProject } from "./context.js";
 import { CheckSchema, EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, isLearnedEntry, parseEntry, serializeEntry, sourceQuoteWordCount, validateEntry, type EntryCheck, type KnowledgeEntry } from "./entry.js";
 import { containedDirectory, readBoundedTextFile, readEntryFile } from "./files.js";
 import { scopesOverlap } from "./gate-scopes.js";
+import { patternCountKey } from "./pattern-check.js";
 import type { AcceptedEntry, DecisionPairingRole, Dropped, GateContext, GateResult, Observation, Proposal, ProposedCheck } from "./gate-types.js";
 import { assertNoSecrets, gateEntry } from "./gates.js";
 import { publishNotes, readNotes, recoverNotes } from "./personal-store.js";
@@ -280,12 +281,13 @@ function observations(checks: ProposedCheck[], context: GateContext, project: Kn
   }
   return observeProposalChecks(checks, { ...checkRequest(project, tree), ...(context.checkIndex ? {
     project_id: context.checkIndex.projectId, record_directory: context.checkIndex.recordDirectory,
-  } : {}) }, context.env, owners);
+  } : {}) }, context.env, owners, context.pinnedPatternCounts);
 }
 
 /** Record actual observations without executing proposed commands. */
 export function observeProposalChecks(checks: readonly ProposedCheck[], request: ReturnType<typeof checkRequest>,
-  env?: NodeJS.ProcessEnv, owners?: ReadonlyMap<ProposedCheck, KnowledgeEntry>): Observation[] | undefined {
+  env?: NodeJS.ProcessEnv, owners?: ReadonlyMap<ProposedCheck, KnowledgeEntry>,
+  pinnedPatternCounts?: ReadonlyMap<string, number>): Observation[] | undefined {
   if (!checks.length) return [];
   try {
     const binary = nativeBinary(env);
@@ -304,6 +306,13 @@ export function observeProposalChecks(checks: readonly ProposedCheck[], request:
         // checks later network observations against that stored evidence.
         const recorded = CheckSchema.safeParse({ ...check, files: {} });
         special.set(check, recorded.success ? { check: recorded.data } : { reason: "The source has no captured hash." });
+      } else if (pinnedPatternCounts && entry && isLearnedEntry(entry.mex) && check.kind === "pattern" && check.role === "supporting"
+        && check.target.match === "literal" && (check.target.expect === "at-most" || check.target.expect === "present")
+        && /[*?\[\]{}]/u.test(check.target.scope)) {
+        const count = pinnedPatternCounts.get(patternCountKey(check.target.scope, check.target.pattern));
+        const recorded = CheckSchema.safeParse({ ...check, saw: { count }, files: {} });
+        special.set(check, recorded.success && count !== undefined && (check.target.expect !== "present" || count > 0)
+          ? { check: recorded.data } : { reason: "The full pattern baseline could not be checked." });
       } else ordinary.push(check);
     }
     if (owners) {

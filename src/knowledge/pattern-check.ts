@@ -7,7 +7,7 @@
  * entry keeps its path scope alone. The native hook does the matching, so
  * literal and structural patterns behave exactly as they will at delivery.
  */
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { z } from "zod";
 import { nativeBinary } from "./check.js";
 import { knowledgeProject, type KnowledgeOptions } from "./context.js";
@@ -35,12 +35,14 @@ const patternVerdict = z.object({
   files: z.number().int().nonnegative(),
   matched: z.number().int().nonnegative(),
   occurrences: z.number().int().nonnegative(),
+  index_counts: z.array(z.number().int().nonnegative()).max(12).optional(),
 });
 export type PatternVerdict = z.infer<typeof patternVerdict>;
 const patternReply = z.object({ ok: z.literal(true), results: z.array(patternVerdict) });
 
 /** At most this many candidates per call; the native side refuses more. */
 export const PATTERN_CHECK_MAX = 64;
+export const patternCountKey = (scope: string, pattern: string) => JSON.stringify([scope, pattern]);
 
 /**
  * Checks each candidate against its review and the files `scope` covers.
@@ -61,14 +63,43 @@ export function checkPatterns(candidates: readonly PatternCandidate[], scope: re
   const run = spawnSync(binary, ["--pattern-check"], {
     input: JSON.stringify({
       ...target, scope,
-      candidates: candidates.map(c => ({ type: c.type, match: c.match, pattern: c.pattern, objected: c.objected, fixed: c.fixed, anchor: c.anchor ?? "" })),
+      candidates: requestCandidates(candidates),
     }),
     encoding: "utf8", timeout: 120_000, windowsHide: true, maxBuffer: 1 << 20,
     env: { ...(options.env ?? process.env), MEX_BACKGROUND: "1" },
   });
+  return parseReply(run.stdout, candidates.length);
+}
+
+/** Check a scope of pinned Git blobs without writing or indexing file copies. */
+export async function checkPinnedPatterns(candidates: readonly PatternCandidate[], checkout: string,
+  area?: { blobs: readonly string[]; scope: readonly string[]; indexScopeMasks: readonly number[] },
+  env: NodeJS.ProcessEnv = process.env): Promise<PatternVerdict[] | null> {
+  if (!candidates.length) return [];
+  if (candidates.length > PATTERN_CHECK_MAX) return null;
+  const binary = nativeBinary(env);
+  if (!binary) return null;
+  return new Promise(resolve => {
+    const child = execFile(binary, ["--pattern-check"], {
+      encoding: "utf8", timeout: 60_000, windowsHide: true, maxBuffer: 1 << 20,
+      env: { ...env, MEX_BACKGROUND: "1" },
+    }, (error, stdout) => resolve(error ? null : parseReply(stdout, candidates.length)));
+    child.stdin?.on("error", () => { /* execFile reports process failure */ });
+    child.stdin?.end(JSON.stringify({
+      checkout, pinned_blobs: area?.blobs ?? [], scope: area?.scope, index_scope_masks: area?.indexScopeMasks,
+      candidates: requestCandidates(candidates),
+    }));
+  });
+}
+
+function requestCandidates(candidates: readonly PatternCandidate[]) {
+  return candidates.map(({ type, match, pattern, objected, fixed, anchor = "" }) => ({ type, match, pattern, objected, fixed, anchor }));
+}
+
+function parseReply(stdout: string | null, count: number): PatternVerdict[] | null {
   try {
-    const parsed = patternReply.safeParse(JSON.parse(run.stdout || "{}"));
-    if (!parsed.success || parsed.data.results.length !== candidates.length) return null;
+    const parsed = patternReply.safeParse(JSON.parse(stdout || "{}"));
+    if (!parsed.success || parsed.data.results.length !== count) return null;
     return parsed.data.results;
   } catch {
     return null;

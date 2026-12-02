@@ -1,7 +1,8 @@
 import { execFile } from "node:child_process";
 import { mkdir, mkdtemp, readdir, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
-import { looksBinary } from "../file-index/classify.js";
+import { skippedByRule } from "../file-index/discover.js";
+import { globToRegExp } from "../file-index/glob.js";
 import { backgroundEnvironment } from "../filter/environment.js";
 import { containedDirectory } from "../knowledge/files.js";
 import { stripHidden } from "../knowledge/gates.js";
@@ -91,11 +92,6 @@ const STAGED_BYTES = 12 << 20;
 // Match the native --pattern-check reader's per-file limit.
 const PATTERN_FILE_BYTES = 512 << 10;
 const PRIVATE_MARKER = /<\s*\/?\s*private\b/iu;
-
-export interface PatternStage {
-  readable: ReadonlySet<string>;
-  binary: ReadonlySet<string>;
-}
 
 function knowledgePath(path: string): boolean {
   return repoPath(path) && /\.mdx?$/iu.test(path)
@@ -242,6 +238,22 @@ export class PinnedTree {
 
   paths(): Iterable<string> { return this.blobs.keys(); }
 
+  /** Once per path, even when scopes overlap or two files have identical contents. */
+  patternArea(scope: readonly string[]) {
+    const globs = scope.map(globToRegExp);
+    const blobs: string[] = [];
+    const indexScopeMasks: number[] = [];
+    for (const [path, blob] of this.blobs) {
+      let mask = 0;
+      for (const [i, glob] of globs.entries()) if (glob.test(path)) mask |= 1 << i;
+      if (mask) {
+        blobs.push(blob);
+        indexScopeMasks.push(skippedByRule(path) ? 0 : mask);
+      }
+    }
+    return { blobs, scope, indexScopeMasks };
+  }
+
   /** Candidate files only. A matching word is not proof of a declaration. */
   async filesMentioning(identifier: string): Promise<string[]> {
     if (!/^[A-Za-z_$][\w$]{1,79}$/u.test(identifier)) return [];
@@ -337,20 +349,16 @@ export class PinnedTree {
     return content?.includes("\0") ? undefined : content;
   }
 
-  private async readPatternBlob(path: string, ruleFile: boolean): Promise<Buffer | "binary" | undefined> {
+  private async readPatternBlob(path: string, ruleFile: boolean): Promise<Buffer | undefined> {
     const blob = this.blobs.get(path);
     if (!blob || !safePath(path)) return undefined;
     return new Promise(resolve => {
       execFile("git", ["cat-file", "blob", blob], { cwd: this.root, encoding: "buffer",
         maxBuffer: ruleFile ? RULE_FILE_BYTES : PATTERN_FILE_BYTES,
         timeout: ruleFile ? RULE_READ_MS : FILE_READ_MS, windowsHide: true, env: commandEnvironment() }, (error, bytes) => {
-        // On overflow execFile retains the bounded prefix. A positive binary
-        // classification is sufficient even when the rest couldn't be read.
-        if (error && error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve(undefined);
-        if (looksBinary(bytes) || (!error && bytes.includes(0))) return resolve("binary");
         // These bytes stay in the local check tree. The evidence pipeline
         // screens any excerpt separately before sending it to a model.
-        resolve(error || PRIVATE_MARKER.test(stripHidden(bytes.toString("utf8"))) ? undefined : bytes);
+        resolve(error || bytes.includes(0) || PRIVATE_MARKER.test(stripHidden(bytes.toString("utf8"))) ? undefined : bytes);
       });
     });
   }
@@ -384,14 +392,14 @@ export class PinnedTree {
     return this.stageCheckTree(home, jobId, paths, (checkout, files, unreadRules) => run(checkout, files, unreadRules));
   }
 
-  /** Use the native reader's limits for pattern proof without changing other staging callers. */
+  /** Use the native reader's larger file bound for checks such as the reviewed fix. */
   async withPatternCheckTree<T>(home: string, jobId: string, paths: readonly string[], maxFiles: number,
-    run: (checkout: string, files: ReadonlySet<string>, unreadRules: readonly string[], coverage: PatternStage) => Promise<T>): Promise<T> {
+    run: (checkout: string, files: ReadonlySet<string>, unreadRules: readonly string[]) => Promise<T>): Promise<T> {
     return this.stageCheckTree(home, jobId, paths, run, maxFiles);
   }
 
   private async stageCheckTree<T>(home: string, jobId: string, paths: readonly string[],
-    run: (checkout: string, files: ReadonlySet<string>, unreadRules: readonly string[], coverage: PatternStage) => Promise<T>,
+    run: (checkout: string, files: ReadonlySet<string>, unreadRules: readonly string[]) => Promise<T>,
     patternMaxFiles?: number): Promise<T> {
     const rules = [...this.paths()].filter(path => ruleFormat(path));
     const references = [...this.paths()].filter(path =>
@@ -401,18 +409,14 @@ export class PinnedTree {
     const ruleSet = new Set(rules);
     return this.withScratch(home, jobId, async dir => {
       const staged = new Set<string>();
-      const readable = new Set<string>(), binary = new Set<string>();
       const files = [...new Set([...rules, ...paths, ...references])].slice(0, patternMaxFiles ?? STAGED_FILES);
       let bytes = 0;
       for (let offset = 0; offset < files.length && bytes < STAGED_BYTES; offset += 8) {
         const chunk = files.slice(offset, offset + 8);
         const bodies = await Promise.all(chunk.map(async path => {
-          if (patternMaxFiles !== undefined) {
-            const body = await this.readPatternBlob(path, ruleSet.has(path));
-            if (body === "binary") binary.add(path);
-            else return body;
-          } else if (ruleSet.has(path)) return this.readBlob(this.blobs.get(path), RULE_FILE_BYTES, RULE_READ_MS);
-          else return this.read(path);
+          if (patternMaxFiles !== undefined) return this.readPatternBlob(path, ruleSet.has(path));
+          if (ruleSet.has(path)) return this.readBlob(this.blobs.get(path), RULE_FILE_BYTES, RULE_READ_MS);
+          return this.read(path);
         }));
         for (const [i, path] of chunk.entries()) {
           const body = bodies[i];
@@ -421,11 +425,10 @@ export class PinnedTree {
           if (bytes + size > STAGED_BYTES) continue;
           await stage(dir, path, body);
           staged.add(path);
-          if (patternMaxFiles !== undefined && size <= PATTERN_FILE_BYTES) readable.add(path);
           bytes += size;
         }
       }
-      return run(dir, staged, rules.filter(path => !staged.has(path)), { readable, binary });
+      return run(dir, staged, rules.filter(path => !staged.has(path)));
     });
   }
 

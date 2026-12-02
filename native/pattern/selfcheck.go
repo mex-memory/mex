@@ -29,10 +29,11 @@ type Candidate struct {
 type Verdict struct {
 	Keep        bool   `json:"keep"`
 	Reason      string `json:"reason"`
-	Common      bool   `json:"common"`      // contrast passed, but the pattern is common in scope
-	Files       int    `json:"files"`       // area files read
-	Matched     int    `json:"matched"`     // of those, files the pattern occurs in
-	Occurrences int    `json:"occurrences"` // non-overlapping matches in those files
+	Common      bool   `json:"common"`                 // contrast passed, but the pattern is common in scope
+	Files       int    `json:"files"`                  // area files read
+	Matched     int    `json:"matched"`                // of those, files the pattern occurs in
+	Occurrences int    `json:"occurrences"`            // non-overlapping matches in those files
+	IndexCounts []int  `json:"index_counts,omitempty"` // literal index baselines, one per requested glob
 }
 
 // Area is the code of an area, file by file; nil means it couldn't be read.
@@ -87,13 +88,37 @@ func SelfCheck(c Candidate, area Area) Verdict {
 	if area == nil {
 		return Verdict{Reason: "the full scope couldn't be read, so its frequency is unknown"}
 	}
-	v := Verdict{Files: len(area)}
+	counter := AreaCounter{spans: spans}
 	for _, code := range area {
-		if n := len(spans(NormalizeCode(code))); n > 0 {
-			v.Matched++
-			v.Occurrences += n
-		}
+		counter.Add(NormalizeCode(code))
 	}
+	return counter.Verdict()
+}
+
+// AreaCounter measures an area a file at a time with the same matcher as delivery.
+type AreaCounter struct {
+	spans                       func(string) [][2]int
+	files, matched, occurrences int
+}
+
+func NewAreaCounter(match, p string) (*AreaCounter, error) {
+	spans, err := codeMatcher(match, p)
+	if err != nil {
+		return nil, err
+	}
+	return &AreaCounter{spans: spans}, nil
+}
+
+func (a *AreaCounter) Add(normalizedCode string) {
+	a.files++
+	if n := len(a.spans(normalizedCode)); n > 0 {
+		a.matched++
+		a.occurrences += n
+	}
+}
+
+func (a *AreaCounter) Verdict() Verdict {
+	v := Verdict{Files: a.files, Matched: a.matched, Occurrences: a.occurrences}
 	v.Common = v.Occurrences > MaxAreaOccurrences ||
 		(v.Matched >= MinAreaMatches && float64(v.Matched) > MaxAreaShare*float64(v.Files))
 	unit := "occurrences"
