@@ -1,7 +1,7 @@
 import { materializeOverlay } from "./overlay-materialize.js";
 import { logGraphUsage, startGraphUsage } from "./usage.js";
 import type { GraphCandidateUsage } from "./candidate-protocol.js";
-import { acquireGraphWriter, adoptSiblingBase, assertGraphDirectory, cloneGraph, collectGraphGarbage, currentGraphPath, discardGraphTemporary, enforceIndexCap, finalizeGraph, graphLocation, graphStoragePathAllowed, verifiedGraphLocation, graphTemporary, publishGraph, publishGraphOverlay, publishGraphPointer, readGraphPointer, siblingBase, siblingBases, withGraphStorageContext, type GraphLocation } from "./storage.js";
+import { acquireGraphWriter, adoptSiblingBase, assertGraphDirectory, cloneGraph, collectGraphGarbage, currentGraphPath, discardGraphTemporary, enforceIndexCap, finalizeGraph, graphLocation, graphLocatorMoved, graphStoragePathAllowed, verifiedGraphLocation, graphTemporary, publishGraph, publishGraphOverlay, publishGraphPointer, readGraphPointer, siblingBase, siblingBases, withGraphStorageContext, type GraphLocation } from "./storage.js";
 import { overlayTooLarge, planOverlay, writeOverlay, type OverlayPlan } from "./overlay-write.js";
 import { createHash, randomBytes } from "node:crypto";
 import {
@@ -1120,7 +1120,7 @@ function holdWarmGraphArtifact(
 /** The current pointer must name the same files the resident session opened. */
 export function assertWarmGraphPublication(location: GraphLocation, base: WarmGraphArtifact, live: WarmGraphArtifact): void {
   const pointer = readGraphPointer(location);
-  if (!pointer || join(location.directory, pointer.base) !== base.path
+  if (graphLocatorMoved(location) || !pointer || join(location.directory, pointer.base) !== base.path
     || join(location.directory, pointer.overlay ?? pointer.base) !== live.path) {
     throw new Error("The graph was published by another writer.");
   }

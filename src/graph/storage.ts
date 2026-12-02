@@ -44,6 +44,11 @@ function readLocator(recordDirectory: string, rootPath: string): string | undefi
       ? locator.project_id : undefined;
   } catch { return undefined; }
 }
+/** A resident reader must check the locator even while holding the old project's writer lease. */
+export function graphLocatorMoved(location: GraphLocation): boolean {
+  const projectId = readLocator(location.recordDirectory, location.root);
+  return projectId !== undefined && projectId !== location.projectId;
+}
 /**
  * Where a checkout's graph lives. Reads trust the checkout locator, so they
  * never run Git; without one, the project identity is computed once per
@@ -54,13 +59,15 @@ export function graphLocation(root: string, options: LocationOptions = {}): Grap
   const location = recordLocation({ ...options, create: options.create ?? false });
   const cacheKey = `${absolutePath(root)}\u0000${location.directory}`;
   const cache = storageContext.getStore();
-  const cached = cache?.get(cacheKey) ?? resolvedLocations.get(cacheKey);
+  const cached = cache?.get(cacheKey);
   if (cached) return cached;
-  let result: GraphLocation | undefined;
+  // Another process can redirect this checkout. Cache the Git fallback,
+  // but give the locator priority at the start of each operation.
+  let result = resolvedLocations.get(cacheKey);
   try {
-    const rootPath = realPath(root);
+    const rootPath = result?.root ?? realPath(root);
     const projectId = readLocator(location.directory, rootPath);
-    if (projectId) result = locationFor(location, rootPath, projectId);
+    if (projectId && projectId !== result?.projectId) result = locationFor(location, rootPath, projectId);
   } catch { /* fall back to the project identity, which reports a missing folder */ }
   if (!result) {
     const project = projectIdentity(root);

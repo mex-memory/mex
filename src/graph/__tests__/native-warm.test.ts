@@ -3,6 +3,7 @@ import { appendFileSync, copyFileSync, mkdirSync, mkdtempSync, readdirSync, real
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import * as project from "../../record/project.js";
 import * as audit from "../audit-record.js";
 import { openGraphDatabase } from "../db/database.js";
 import { assertWarmGraphPublication, pinWarmGraphArtifact, rebuildGraph, refreshGraph } from "../maintenance.js";
@@ -109,14 +110,15 @@ describe.skipIf(!engine)("native warm checkout", () => {
     }
 
     await rebuildGraph(root);
-    const foreign = readGraphPointer(location);
+    const foreignLocation = graphLocation(root);
+    const foreign = readGraphPointer(foreignLocation);
     expect(foreign).toMatchObject({ base: expect.any(String), overlay: null });
     expect(foreign?.base).not.toBe(pointer.base);
     appendFileSync(file, "// after foreign publication\n");
     expect(await checkout.edit(["leaf.ts"])).toMatchObject({
       status: "cold", reason: "The graph was published by another writer.",
     });
-    expect(readGraphPointer(location)).toEqual(foreign);
+    expect(readGraphPointer(foreignLocation)).toEqual(foreign);
   });
 
   it("publishes a rename and its dependent call, then continues on the same resident process", async () => {
@@ -197,7 +199,12 @@ describe.skipIf(!engine)("native warm checkout", () => {
     expect(await verifyGraph(root)).toEqual({ status: "match", files: 2 });
   });
 
-  it.each(["crash", "stale base"] as const)("queues a normal refresh after a %s and opens warm again", async (failure) => {
+  it.each(["crash", "stale base", "relocated base"] as const)("queues a normal refresh after a %s and opens warm again", async (failure) => {
+    const projectIdentity = project.projectIdentity;
+    const identify = failure === "relocated base" ? vi.spyOn(project, "projectIdentity") : undefined;
+    identify?.mockImplementationOnce(directory => ({
+      id: `g-${"a".repeat(24)}`, kind: "git", rootPath: project.realPath(directory),
+    }));
     const root = await fixture();
     const location = graphLocation(root);
     const queued: string[] = [];
@@ -212,14 +219,32 @@ describe.skipIf(!engine)("native warm checkout", () => {
     registry.note(location.projectId, root, ["leaf.ts"]);
     await registry.run();
     expect(registry.warmCheckouts).toBe(1);
-    if (failure === "crash") process.kill((checkout as NativeWarmCheckout).pid!, "SIGKILL");
-    else await rebuildGraph(root);
+    const warmPointer = readGraphPointer(location);
+    if (failure === "crash") {
+      process.kill((checkout as NativeWarmCheckout).pid!, "SIGKILL");
+    } else {
+      identify?.mockImplementationOnce(directory => projectIdentity(directory, () => {
+        throw Object.assign(new Error("Git timed out"), { code: "ETIMEDOUT" });
+      }));
+      await rebuildGraph(root);
+      const rebuilt = graphLocation(root);
+      expect(readGraphPointer(rebuilt)).toMatchObject({ base: expect.any(String), overlay: null });
+      expect(readGraphPointer(rebuilt)?.base).not.toBe(warmPointer?.base);
+      if (failure === "relocated base") {
+        expect(rebuilt.directory).not.toBe(location.directory);
+        expect(readGraphPointer(location)).toEqual(warmPointer);
+      }
+    }
     const before = currentGraphPath(root);
 
     appendFileSync(file, "// use normal refresh\n");
     registry.note(location.projectId, root, ["leaf.ts"]);
     await registry.run();
     expect(reasons.some(message => message.includes("went cold"))).toBe(true);
+    if (failure !== "crash") {
+      expect(reasons.some(message => message.endsWith("went cold: The graph was published by another writer."))).toBe(true);
+    }
+    if (failure === "relocated base") expect(readGraphPointer(location)).toEqual(warmPointer);
     expect(queued).toEqual([root]);
     expect(registry.warmCheckouts).toBe(0);
     expect(currentGraphPath(root)).toBe(before);
