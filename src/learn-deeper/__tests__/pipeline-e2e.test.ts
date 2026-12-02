@@ -25,6 +25,7 @@ import { draftSupport } from "../draft-evidence.js";
 import { ForgeClient } from "../forge.js";
 import { PinnedTree } from "../git.js";
 import { harvestBatch, planHarvest, previewHarvest } from "../harvest/index.js";
+import type { Candidate } from "../harvest/types.js";
 import { createLearnKind } from "../job.js";
 import { learningProof, noteKey } from "../coverage.js";
 import { gateReply, isGatePrompt } from "./fixtures/gate.js";
@@ -35,10 +36,13 @@ import { LEARN_KIND, Plan } from "../plan.js";
 import { proveEntry } from "../prove.js";
 import { SCHEDULE, WEEKLY_KIND } from "../weekly-schedule.js";
 import { LEARNED_TRIAL_LABEL } from "../trial-outcomes.js";
+import { wouldFire } from "../would-fire.js";
 
 const reply = (value: unknown) => ({ text: JSON.stringify(value), selectedModel: "fixture", usage: { ...ZERO, model: "fixture-2026-11", estimated: false } });
 const adapter = "src/changed.ts";
 const proofClaim = "Use the stable adapter for changedEntry instead of calling fallback.";
+const peerClaim = "Use the checked encoder instead of calling rawEncode.";
+const peerPath = "encoder/encode.ts";
 const guidance = "Use `queueTransport` for retry dispatch in `src/changed.ts`.";
 const repeatGuidance = "Leave this on `queueTransport` because retry dispatch must stay serialized.";
 const policyClaim = "Route retry dispatch through `queueTransport` in `src/changed.ts`.";
@@ -99,7 +103,7 @@ function pull(number: number, at: string, texts: ReturnType<typeof discussion>[]
 const anti = (pattern: string) => ({ type: "anti", match: "literal", pattern });
 const good = anti("fallback(");
 const bad = anti("return ");
-const patternCases = [
+const patternCases: Array<{ name: string; initial?: typeof good[]; repair?: typeof good[]; failure?: string; repaired?: boolean; pitfall?: boolean }> = [
   { name: "delivers checked trial rules, withholds removed evidence, and learns a repeated policy weekly", initial: [good] },
   { name: "saves prose when all triggers fail twice", initial: [bad], repair: [bad], failure: "matches its own \"ok\" example" },
   { name: "saves prose when some triggers fail twice", initial: [good, bad], repair: [good, bad], failure: "matches its own \"ok\" example" },
@@ -108,6 +112,10 @@ const patternCases = [
   { name: "saves prose after an omitted pattern row", repair: [bad], failure: "omitted" },
   { name: "saves the proven pattern from a successful repair", initial: [bad], repair: [good],
     failure: "matches its own \"ok\" example", repaired: true },
+  { name: "repairs and enforces a pitfall in a scope larger than the staging limit", pitfall: true,
+    initial: [good, bad], repair: [good], failure: "matches its own \"ok\" example", repaired: true },
+  { name: "delivers a pitfall as prose when both pattern attempts fail", pitfall: true,
+    initial: [bad], repair: [bad], failure: "matches its own \"ok\" example" },
 ];
 
 function fixtureClient(current: () => { head: string; pulls: ReturnType<typeof pull>[] }) {
@@ -281,26 +289,85 @@ function fixtureCheckout() {
   return { fixture, home, root, commit };
 }
 
-it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repaired }) => {
+it("checks all of a pinned wide scope and treats a common pattern as a migration only with repeated support", async () => {
+  const { fixture, root, commit } = fixtureCheckout();
+  try {
+    const before = "return fallback(label);", after = "return stable(label);";
+    writeFileSync(join(root, adapter), after);
+    for (let i = 0; i < 24; i++) writeFileSync(join(root, "src", `fixture-${i}.txt`), "Fixture\n");
+    const rare = commit("Land the reviewed fix", "2026-11-13T10:00:00Z");
+    for (const name of ["zz-one.ts", "zz-two.ts"]) writeFileSync(join(root, "src", name), before + "\r\n" + before);
+    writeFileSync(join(root, "src", "zz-binary"), Buffer.from(before + "\0"));
+    const common = commit("Keep older call sites", "2026-11-14T10:00:00Z");
+    const review = (pull: number): Candidate => {
+      const hash = "sha256:" + "a".repeat(64);
+      const region = (text: string) => ({ path: adapter, commit: rare, text, hash, start: 1, end: 1 });
+      return { id: `thread:${pull}`, kind: "review-thread", path: adapter, text: proofClaim, hash, pull,
+        at: "2026-11-12T10:00:00Z", link: `https://github.com/acme/app/pull/${pull}`, nodeIds: [], reviewers: [],
+        code: { before: region(before), after: region(after), anchor: before },
+        weights: { actedOn: true, familiar: false, guidelineLink: false, generalising: true, smallPr: true, hotUnknown: false },
+        signal: "strong" };
+    };
+    const prove = async (head: string, reviews: Candidate[]) => {
+      const support = draftSupport(reviews, [], "review", "wide");
+      return proveEntry({ cluster: support.key, kind: "rule", route: "code-rule", claim: proofClaim, why: "",
+        scope: ["**"], aliases: [], clauses: [{ text: proofClaim, quotes: reviews.map(({ id }) => ({ id, quote: proofClaim })) }],
+        when: [{ type: "anti", match: "literal", pattern: "fallback(" }], fix: { pair: 0, start: 1, end: 1 },
+        examples: { flag: before, ok: after },
+      }, support, { tree: (await PinnedTree.open(root, head))!, check: { projectPath: root },
+        pinnedPatterns: { structuralFiles: 4 }, history: async () => "" });
+    };
+    expect((await prove(rare, [review(31)])).when).toMatchObject([{ indexCounts: [0], migration: false }]);
+    const single = await prove(common, [review(31)]);
+    expect(single.when).toEqual([]);
+    expect(single.failures).toEqual([expect.stringContaining("common at HEAD (4 occurrences in 2 of 27 scoped files)")]);
+    expect((await prove(common, [review(31), review(32)])).when).toMatchObject([{ indexCounts: [4], migration: true }]);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+}, 60_000);
+
+it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repaired, pitfall }) => {
   const { fixture, home, root, commit } = fixtureCheckout();
   writeFileSync(join(root, "AGENTS.md"), duplicate + "\n");
   writeFileSync(join(root, "src", "verification.txt"), "Fixture\n");
   writeFileSync(join(root, "CONTRIBUTING.md"), "# Development\n\n" + docQuote + "\n\n" + submissionQuote + "\n");
   writeFileSync(join(root, "AI_POLICY.md"), "# AI Usage Policy\n\nDisclose assistance in the pull request.\n");
+  const proofScope = pitfall && repaired ? ["src/**"] : [adapter];
+  const peer = pitfall && repaired;
+  if (peer) {
+    mkdirSync(join(root, "encoder"));
+    for (const folder of ["src", "encoder"]) {
+      for (let i = 0; i < 30; i++) writeFileSync(join(root, folder, `witness-${i}.txt`), "Fixture\n");
+    }
+    // The index counts the raw literal, while the native matcher checks token boundaries.
+    writeFileSync(join(root, "src", "zz-index-only.txt"), "return safe_fallback(label);\n");
+    writeFileSync(join(root, peerPath), reviewed.join("\n").replace("fallback(label)", "rawEncode(label)") + "\n");
+  }
   writeFileSync(join(root, adapter), reviewed.join("\n") + "\n");
   const before = commit("Prepare the adapter change", "2026-11-11T10:00:00Z");
   writeFileSync(join(root, adapter), reviewed.join("\n").replace("fallback(label)", "stable(label)") + "\n");
+  if (peer) writeFileSync(join(root, peerPath), reviewed.join("\n").replace("fallback(label)", "checkedEncode(label)") + "\n");
   const after = commit("Wire the stable adapter (#31)", "2026-11-13T10:00:00Z");
   const first = pull(31, "2026-11-13T10:00:00Z", [
     discussion(101, guidance, "2026-11-12T12:00:00Z"), discussion(102, weeklyHint, "2026-11-12T13:00:00Z"),
     discussion(103, duplicate, "2026-11-12T14:00:00Z"), discussion(104, missingQuote, "2026-11-12T15:00:00Z"),
     discussion(105, "Please delete the verification report.", "2026-11-12T16:00:00Z", false),
   ], { before, after }, true);
+  if (peer) {
+    const thread = JSON.parse(JSON.stringify(first.reviewThreads.nodes[0])
+      .replaceAll(adapter, peerPath).replaceAll("fixture1", "fixturePeer").replaceAll("2001", "2002").replaceAll("fallback(", "rawEncode("));
+    thread.comments.nodes[0].body = peerClaim;
+    first.reviewThreads.nodes.push(thread);
+    first.reviewThreads.totalCount++;
+    first.files.nodes.push({ path: peerPath });
+    first.changedFiles++;
+  }
   const second = pull(40, "2026-11-19T10:00:00Z", [discussion(201, repeatGuidance, "2026-11-18T10:00:00Z")], { before, after });
   const later = pull(53, "2026-11-24T10:00:00Z", [discussion(301, weeklyRepeat, "2026-11-23T10:00:00Z")], { before, after });
   let head = after, pulls = [first, second], now = Date.parse("2026-11-20T10:00:00Z");
   const client = fixtureClient(() => ({ head, pulls }));
-  const patternCalls: Array<{ id: string; previous?: { fields?: { when: unknown[] }; failures: string[] } }> = [];
+  const patternCalls: Array<{ id: string; claim: string; previous?: { fields?: { when: unknown[] }; failures: string[] } }> = [];
   const model = vi.fn<typeof runModel>(async request => {
     const { prompt } = request;
     expect(prompt).not.toMatch(/Iris Example|Cedar Example|Fern Example/u);
@@ -311,8 +378,8 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
           g: false, r: "unknown" }];
         if (quote === weeklyHint || quote === weeklyRepeat) return [{ i: item, q: quote, n: weeklyClaim, k: "api-design", s: [adapter],
           f: "decision", w: "A fourth attempt repeats an external write.", g: false, r: "unknown" }];
-        if (quote === proofClaim || quote === missingQuote || quote === duplicate) return [{ i: item, q: quote, n: quote === missingQuote ? missingClaim : quote,
-          k: "api-design", s: [adapter], f: "stated", g: true, r: "changed" }];
+        if (quote === proofClaim || quote === peerClaim || quote === missingQuote || quote === duplicate) return [{ i: item, q: quote, n: quote === missingQuote ? missingClaim : quote,
+          k: "api-design", s: [quote === peerClaim ? peerPath : adapter], f: "stated", g: true, r: "changed" }];
         return [];
       });
       return reply({ o: observations });
@@ -326,7 +393,9 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
         groups.set(item.norm, group);
       }
       return reply({ policies: [], norms: [...groups].flatMap(([text, items]) => items.length > 1 || items[0].stated_as_rule ? [{
-        text, kind: items[0].kind, scope: [adapter], support: items.map(item => item.id), patternable: text === proofClaim,
+        text, kind: pitfall && text === proofClaim ? "pitfall" : items[0].kind,
+        scope: text === peerClaim ? ["encoder/**"] : text === proofClaim ? proofScope : [adapter],
+        support: items.map(item => item.id), patternable: text === proofClaim || text === peerClaim,
       }] : []) });
     }
     if (prompt.startsWith("You read the contributor documentation")) {
@@ -336,12 +405,18 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
     }
     if (prompt.startsWith("Find a code pattern")) {
       const items = JSON.parse(prompt.split("\n").at(-1)!);
-      expect(items).toHaveLength(1);
-      const [item] = items;
+      const item = items.find((row: { claim: string }) => row.claim === proofClaim);
+      expect(items).toHaveLength(peer && !item.previous ? 2 : 1);
       patternCalls.push(item);
       const when = item.previous ? repair : triggers;
-      return reply({ patterns: when === undefined ? [] : [{ id: item.id, when,
-        fix: { pair: 0, start: 3, end: 3 }, examples: { flag: "return fallback(label);", ok: "return stable(label);" } }] });
+      return reply({ patterns: [
+        ...(when === undefined ? [] : [{ id: item.id, when, fix: { pair: 0, start: 3, end: 3 },
+          examples: { flag: "return fallback(label);", ok: "return stable(label);" } }]),
+        ...items.filter((row: { claim: string }) => row.claim === peerClaim).map(({ id }: { id: string }) => ({
+          id, when: [anti("rawEncode(")], fix: { pair: 0, start: 3, end: 3 },
+          examples: { flag: "return rawEncode(label);", ok: "return checkedEncode(label);" },
+        })),
+      ] });
     }
     expect(isGatePrompt(prompt)).toBe(true);
     return reply(gateReply(prompt, rule => {
@@ -357,7 +432,7 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
     setCheckoutEnabled(writer, checkout, true);
     const index = () => buildIndex({ root: checkout, projectId: project, recordDirectory: writer.location.directory, workers: 0 });
     await index();
-    registerJobKind(createLearnKind({ client: async () => client, model, now: () => now }));
+    registerJobKind(createLearnKind({ client: async () => client, model, now: () => now, stagedFiles: 16 }));
     registerJobKind(createLearnKind({ client: async () => client, model, now: () => now }, true));
     const window = { since: "2026-11-01T00:00:00.000Z", until: new Date(now).toISOString() };
     const tree = (await PinnedTree.open(checkout, head))!;
@@ -373,13 +448,21 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
       return { job, rows: reviewRows(writer, project, job.id), receipt: JSON.parse(writer.setting(project, trialReceiptKey(job.id))!) };
     }
     const initial = await run(LEARN_KIND, plan);
-    expect(initial.rows.map(row => row.claim).sort()).toEqual([policyClaim, proofClaim, docClaim, missingClaim, submissionClaim].sort());
+    expect(initial.rows.map(row => row.claim).sort()).toEqual([policyClaim, proofClaim, docClaim, missingClaim, submissionClaim,
+      ...(peer ? [peerClaim] : [])].sort());
     const rule = initial.rows.find(row => row.claim === proofClaim)!;
     const doc = initial.rows.find(row => row.claim === docClaim)!;
     const policy = initial.rows.find(row => row.claim === policyClaim)!;
     expect(policy).toMatchObject({ support: 2, status: "active" });
     const proven = !failure || repaired === true;
     expect(rule).toMatchObject({ support: 1, status: "active", proven });
+    if (pitfall) {
+      expect(rule).toMatchObject({ route: proven ? "code-rule" : "pitfall", label: expect.stringContaining(LEARNED_TRIAL_LABEL) });
+      expect(initial.receipt.counts.proven ?? 0).toBe(Number(proven) + Number(!!peer));
+      expect(initial.receipt.counts["pitfall-as-rule"] ?? 0).toBe(Number(proven));
+      expect(initial.receipt.counts["code-norms"]).toBe(2 + Number(proven) + Number(!!peer));
+      if (peer) expect(initial.rows.find(row => row.claim === peerClaim)).toMatchObject({ route: "code-rule", proven: true });
+    }
     expect(doc).toMatchObject({ status: "active" });
     const submission = initial.rows.find(row => row.claim === submissionClaim)!;
     const savedSubmission = parseEntry(snapshotNotes(writer, project).files.get(submission.entryId)!);
@@ -387,14 +470,15 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
       source: { type: "docs", ref: "CONTRIBUTING.md" } });
     expect(initial.rows.find(row => row.claim === missingClaim)?.status).toBe("proposed");
     expect(initial.receipt.counts).toMatchObject({ "gate.drop-duplicate": 1, "gate.missing": 1, "calls.gate": 2, "calls.pattern": 1 });
-    expect(initial.receipt.counts["proven-code-norms"] ?? 0).toBe(Number(proven));
+    expect(initial.receipt.counts["proven-code-norms"] ?? 0).toBe(Number(proven) + Number(!!peer));
     expect(initial.receipt.counts["calls.pattern-repair"] ?? 0).toBe(failure ? 1 : 0);
     expect(patternCalls).toHaveLength(failure ? 2 : 1);
     expect(model).toHaveBeenCalledTimes(failure ? 7 : 6);
     expect(patternCalls[0]?.previous).toBeUndefined();
     if (failure) {
       const [first, second] = patternCalls;
-      expect(second?.id).toBe(first?.id);
+      expect(second?.claim).toBe(first?.claim);
+      if (!peer) expect(second?.id).toBe(first?.id);
       expect(second?.previous?.failures.join(" ")).toContain(failure);
       if (triggers?.includes(bad)) expect(second?.previous?.fields?.when).toEqual(triggers);
     }
@@ -420,11 +504,21 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
     expect(hook("bump", "SessionStart", { source: "startup" })).not.toContain(proofClaim);
     const deny = hook("bump", "PreToolUse", edit("stable"));
     if (failure) {
-      const saved = parseEntry(snapshotNotes(writer, project).files.get(rule.entryId)!);
+      const raw = snapshotNotes(writer, project).files.get(rule.entryId)!;
+      const saved = parseEntry(raw);
+      if (pitfall) expect(saved.mex.kind).toBe(proven ? "rule" : "pitfall");
       if (repaired) {
         expect(saved.mex.when).toEqual([good]);
         expect(deny).toContain("deny");
         expect(deny).toContain("return stable(label);");
+        if (pitfall) {
+          expect(saved.mex.checks).toContainEqual(expect.objectContaining({
+            kind: "pattern", role: "supporting", target: { scope: "src/**", match: "literal", pattern: "fallback(", expect: "at-most" },
+            saw: { count: 1 },
+          }));
+          expect(wouldFire([raw], [{ commit: before, path: adapter, removed: "return stable(label);", added: "return fallback(label);",
+            addedLines: [{ line: 3, text: "return fallback(label);" }] }])).toMatchObject([{ entryId: rule.entryId, kind: "stop", line: 3 }]);
+        }
       } else {
         expect(saved.mex.when).toBeUndefined();
         expect(saved.mex.fix).toBeUndefined();

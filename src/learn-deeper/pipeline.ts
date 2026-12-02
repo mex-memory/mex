@@ -3,10 +3,12 @@ import { join } from "node:path";
 import { z } from "zod";
 import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { buildIndex } from "../file-index/build.js";
+import { globToRegExp } from "../file-index/glob.js";
 import { indexDirectory } from "../file-index/store.js";
 import { registerLiterals } from "../knowledge/check.js";
 import { isLearnedEntry, parseEntry, serializeEntry } from "../knowledge/entry.js";
-import { propose } from "../knowledge/gate.js";
+import { propose, type Proposal } from "../knowledge/gate.js";
+import type { GateContext } from "../knowledge/gate-types.js";
 import { learnedRefused, learnedRefusalKey, learnedWaitingKey } from "../knowledge/mutations.js";
 import { readNotes, snapshotNotes } from "../knowledge/personal-store.js";
 import { producerEntryId } from "../knowledge/producers.js";
@@ -40,7 +42,7 @@ import { chunkCandidates, REUSED_READ, screenMetaKey, takeScreenRead } from "./s
 import { promptText, type PromptParts } from "./prompt-parts.js";
 import { packUnits, reviewUnits, renderUnits, type PRUnit } from "./pr-units.js";
 import { procedureParts, procedureProposal, procedureSamples, type ProcedureSample } from "./procedures.js";
-import { gitHistory, proveEntry, stoppingType, type ProofContext, type ProofResult } from "./prove.js";
+import { proveEntry, stoppingType, type ProofResult } from "./prove.js";
 import { routeEntry, type Routed } from "./route.js";
 import { sourceDigest, type Repository } from "./source.js";
 import { runStageCalls } from "./stage-calls.js";
@@ -53,11 +55,13 @@ import { evidencePairs, parsePatterns, patternParts, type PatternInput, type Wri
 const BEST_CALL_TIMEOUT_MS = 12 * 60_000;
 
 export const PIPELINE_LIMITS = { stagedFiles: 2000 } as const;
+const PITFALL_PATTERN_VERSION = 26;
 export const Phase = z.enum(["harvest", "triage", "write", "finish"]);
 export const trialReceiptKey = (jobId: string) => "learning.deep.trials." + jobId;
 type TrialEntry = { id: string; issues?: number; procedure?: true; learned?: true; linter?: true; alternatives?: number };
 export const PipelineState = z.object({
-  version: z.union([z.literal(22), z.literal(23), z.literal(24), z.literal(COMPACT_TRIAGE_VERSION)]), phase: Phase, cursor: z.unknown().optional(),
+  version: z.union([z.literal(22), z.literal(23), z.literal(24), z.literal(COMPACT_TRIAGE_VERSION), z.literal(PITFALL_PATTERN_VERSION)]),
+  phase: Phase, cursor: z.unknown().optional(),
   chunks: z.number().int().nonnegative(), harvestDone: z.boolean(), triaged: z.number().int().nonnegative(),
   early: z.boolean(), batches: z.number().int().nonnegative(), written: z.number().int().nonnegative(),
   counts: z.record(z.string().max(64), z.number().finite().nonnegative()),
@@ -74,7 +78,7 @@ export function savedCursor(reader: { setting(scope: string, key: string): strin
 
 export const initialState = (cursor?: HarvestCursor): PipelineState =>
   // Older jobs keep their prompt bytes so a saved reply still matches.
-  ({ version: COMPACT_TRIAGE_VERSION, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
+  ({ version: PITFALL_PATTERN_VERSION, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
 
 export class AgentActive extends Error {}
 
@@ -93,6 +97,7 @@ export interface PipelineDeps {
   tree: PinnedTree;
   /** Strong candidates that start the first rules, when not the usual number. */
   firstRules?: number;
+  stagedFiles?: number;
 }
 export interface PipelineInput {
   context: Context;
@@ -316,42 +321,42 @@ function candidateRef(plan: LearningPlan, candidate: Candidate): SourceRef {
   return { id, hash, link: `https://${host}/${slug}/${host === "gitlab.com" ? "-/" : ""}blob/${plan.head}/${path}#${fragment}` };
 }
 
-async function withProofContext<T>(input: PipelineInput, entries: readonly WriterEntry[], areas: readonly string[],
-  run: (context: ProofContext, checked: Pick<ProofContext["check"], "checkTree" | "checkIndex">) => Promise<T>,
-  checkLiterals: readonly string[] = []): Promise<T> {
+type PublicationChecks = Pick<GateContext, "checkTree" | "checkIndex">;
+
+async function withPublicationChecks<T>(input: PipelineInput, proposals: readonly Proposal[], areas: readonly string[],
+  run: (checked: PublicationChecks) => Promise<T>): Promise<T> {
   const { deps, context } = input;
-  const { globToRegExp } = await import("../file-index/glob.js");
-  const { discoverFiles } = await import("../file-index/discover.js");
-  const scopeGlobs = [...new Set(entries.flatMap(entry => entry.scope.filter(scope => scope !== "**" || entry.when.length)))];
-  const scopes = scopeGlobs.flatMap(glob => { try { return [globToRegExp(glob)]; } catch { return []; } });
-  // Keep an exact repair scope readable even if the original glob reaches the staging cap.
-  const wanted = new Set([...scopeGlobs, ...areas, ...entries.flatMap(entry => [entry.symbol?.file, entry.lint?.config, entry.until?.file])]
-    .filter((path): path is string => path !== undefined && deps.tree.has(path)));
+  const maxFiles = deps.stagedFiles ?? PIPELINE_LIMITS.stagedFiles;
+  const scopeGlobs = [...new Set(proposals.flatMap(proposal => proposal.anchors?.scope ?? []))];
+  const checks = proposals.flatMap(proposal => proposal.checks ?? []);
+  const checkPaths = checks.flatMap(check => {
+    if (check.kind === "pattern") return [check.target.scope];
+    return "file" in check.target ? [check.target.file] : [];
+  });
+  const wanted = new Set([...scopeGlobs, ...areas, ...checkPaths].filter(path => deps.tree.has(path)));
+  // The gate needs a witness for each glob, while the pattern baselines come
+  // from the full pinned scan. Prefer the reviewed files, then small samples.
+  const witnesses = scopeGlobs.filter(scope => !deps.tree.has(scope)).map(scope => ({ glob: globToRegExp(scope), left: 4 }));
   for (const path of deps.tree.paths()) {
     if (wanted.has(path)) continue;
-    if (scopes.some(re => re.test(path)) || /(?:^|\/)(?:package\.json|AGENTS\.md|CLAUDE\.md)$/u.test(path)) {
-      if (wanted.size >= PIPELINE_LIMITS.stagedFiles) { input.gaps.add("Some scopes were too large to stage in full for checking."); break; }
-      wanted.add(path);
+    for (const witness of witnesses) {
+      if (witness.left > 0 && witness.glob.test(path)) {
+        wanted.add(path);
+        witness.left--;
+      }
     }
+    if (witnesses.every(witness => witness.left === 0)) break;
   }
-  // A repo-wide prose scope only needs a live file for its presence check.
-  if (entries.some(entry => entry.scope.includes("**")) && !wanted.size) {
-    const first = deps.tree.paths()[Symbol.iterator]().next().value;
-    if (first) wanted.add(first);
-  }
-  const literals = [...checkLiterals, ...entries.flatMap(entry => entry.when.filter(w => w.match === "literal").map(w => w.pattern))];
-  return deps.tree.withPatternCheckTree(context.writer.location.home, context.job.id, [...wanted], PIPELINE_LIMITS.stagedFiles, async (checkTree, _staged, unreadRules, coverage) => {
+  const literals = checks.flatMap(check => check.kind === "pattern" && check.target.match === "literal" ? [check.target.pattern] : []);
+  return deps.tree.withPatternCheckTree(context.writer.location.home, context.job.id, [...wanted], maxFiles, async (checkTree, _staged, unreadRules) => {
     if (unreadRules.length) input.gaps.add("Some rule files could not be read for duplicate checks.");
     const recordDirectory = join(checkTree, ".mex");
     const projectId = "f-" + shortHash(checkTree);
     mkdirSync(indexDirectory(recordDirectory, projectId), { recursive: true });
     registerLiterals(recordDirectory, projectId, literals);
-    const discovered = await discoverFiles(checkTree);
     await buildIndex({ root: checkTree, projectId, recordDirectory, workers: 0 });
-    const checked = { checkTree, checkIndex: { projectId, recordDirectory } };
-    const patternStage = { binary: coverage.binary, readable: new Set(discovered.paths.filter(path => coverage.readable.has(path))) };
-    return run({ tree: deps.tree, check: { projectPath: checkTree, ...checked }, patternStage, history: gitHistory(deps.tree), gaps: input.gaps }, checked);
-  }) as Promise<T>;
+    return run({ checkTree, checkIndex: { projectId, recordDirectory } });
+  });
 }
 
 async function currentCandidates({ deps, gaps }: PipelineInput, candidates: Candidate[]): Promise<Candidate[]> {
@@ -413,7 +418,7 @@ async function writeProcedure(input: PipelineInput, project: string, index: numb
   const proposal = procedureProposal(sample, reply.text, reply.model, plan);
   if (!proposal) return 0;
   let count = 0;
-  await withProofContext(input, [], sample.paths, async (_proof, checked) => propose([proposal], {
+  await withPublicationChecks(input, [proposal], sample.paths, async checked => propose([proposal], {
     projectPath: plan.checkout, home: context.writer.location.home, ...checked,
     validate(gate) {
       const live = gate.db.prepare("SELECT owner,state FROM jobs WHERE id=?").get(context.job.id);
@@ -585,11 +590,14 @@ async function writeDrafts(input: PipelineInput, name: string, counts: PipelineS
 async function proveDrafts(input: PipelineInput, name: string, counts: PipelineState["counts"], drafts: Awaited<ReturnType<typeof writeDrafts>>,
   legacy: boolean) {
   const queue: PatternInput[] = drafts.flatMap(({ entry, support, patternable }) => {
+    // Preserve the pattern prompts of jobs that may already have paid for them.
+    if (entry.route === "pitfall" && input.state.version < PITFALL_PATTERN_VERSION) return [];
     const stop = stoppingType(entry), pairs = evidencePairs(support.members);
     return patternable && stop && pairs.length && !support.earlier ? [{ id: support.key, claim: entry.claim, scope: entry.scope, stop, pairs }] : [];
   });
   const proofs = new Map<string, ProofResult>();
-  const context = { tree: input.deps.tree, check: { projectPath: input.plan.checkout }, gaps: input.gaps };
+  const context = { tree: input.deps.tree, check: { projectPath: input.plan.checkout }, gaps: input.gaps,
+    pinnedPatterns: { structuralFiles: input.deps.stagedFiles ?? PIPELINE_LIMITS.stagedFiles } };
   const patternBatches: PatternInput[][] = [];
   for (let start = 0; start < queue.length; start += PATTERNS_PER_BATCH) patternBatches.push(queue.slice(start, start + PATTERNS_PER_BATCH));
   await runStageCalls(patternBatches.map((list, index) => async () => {
@@ -604,16 +612,12 @@ async function proveDrafts(input: PipelineInput, name: string, counts: PipelineS
         const pattern = patterns.get(id), draft = drafts.find(item => item.support.key === id);
         return pattern && draft ? [{ support: draft.support, entry: { ...draft.entry, ...pattern } }] : [];
       });
-      if (!pending.length) return;
-      await withProofContext(input, pending.map(item => item.entry), pending.flatMap(item => item.support.members.flatMap(member =>
-        member.candidate.path ? [member.candidate.path] : [])), async proof => {
-        for (const item of pending) {
-          const result = await proveEntry(item.entry, item.support, proof);
-          if (acceptPartial || (result.when.length > 0 && result.when.length === item.entry.when.length)) {
-            proofs.set(item.support.key, result);
-          }
+      for (const item of pending) {
+        const result = await proveEntry(item.entry, item.support, context);
+        if (acceptPartial || (result.when.length > 0 && result.when.length === item.entry.when.length)) {
+          proofs.set(item.support.key, result);
         }
-      });
+      }
     };
     await prove(list, fields, true);
     const repairs = list.flatMap(item => {
@@ -682,7 +686,7 @@ async function evaluateDrafts(input: PipelineInput, name: string, counts: Pipeli
   return verdicts;
 }
 
-type DraftToPublish = { routed: Routed; draft: Draft; proofWhen: WriterEntry["when"]; earlier?: SavedNorm };
+type DraftToPublish = { routed: Routed; draft: Draft; earlier?: SavedNorm };
 
 async function publishDrafts(input: PipelineInput, name: string, drafts: DraftToPublish[], counts: PipelineState["counts"]): Promise<number> {
   const { context, plan, deps } = input, project = context.job.project_id!;
@@ -702,7 +706,9 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
   }));
   const current = new Set(allCandidates(context, input.state).map(candidate => candidate.id));
   let saved = 0;
-  const areas = publications.flatMap(item => item.routed.sources.flatMap(member => member.path ? [member.path] : []));
+  const areas = publications.flatMap(({ routed }) => [routed.proposal.fix?.path, ...routed.sources.map(member => member.path)]
+    .filter((path): path is string => path !== undefined));
+  const pinnedPatternCounts = new Map(publications.flatMap(({ routed }) => [...routed.patternCounts]));
   let live: ReadonlyMap<string, string> | undefined;
   const record = (gate: RecordWriter, item: DraftToPublish, entry: ReturnType<typeof parseEntry>, raw: string, prior?: SavedNorm) => {
     const id = entry.mex.id, support = item.draft.support;
@@ -758,9 +764,9 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
     }
     saved++;
   };
-  const publish = async (checked: Pick<ProofContext["check"], "checkTree" | "checkIndex"> = {}) =>
+  const publish = async (checked: PublicationChecks = {}) =>
     propose(proposals, {
-      projectPath: plan.checkout, home: context.writer.location.home, ...checked,
+      projectPath: plan.checkout, home: context.writer.location.home, ...checked, pinnedPatternCounts,
       validate(gate) {
         ensureOwner(input, gate);
         if (gate.setting(project, key(context.job, name + ".done"))) throw new Error("Learning already saved this batch.");
@@ -789,10 +795,7 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
         set.run(project, key(context.job, name + ".done"), JSON.stringify({ saved, counts, gaps: [...input.gaps] }));
       },
     });
-  const checkLiterals = proposals.flatMap(proposal => (proposal.checks ?? []).flatMap(check =>
-    check.kind === "pattern" && check.target.match === "literal" ? [check.target.pattern] : []));
-  if (proposals.length) await withProofContext(input, publications.map(item => ({ ...item.draft.entry,
-    scope: item.routed.proposal.anchors?.scope ?? [], when: item.proofWhen })), areas, (_proof, checked) => publish(checked), checkLiterals);
+  if (proposals.length) await withPublicationChecks(input, proposals, areas, publish);
   else await publish();
   return saved;
 }
@@ -846,7 +849,7 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
       return [];
     }
     const routed = routeEntry(item.proof, input.plan.origin, item.draft.model, verdict === "keep");
-    return "dropped" in routed ? [] : [{ draft: { ...item.draft, support: item.proof.cluster }, routed, proofWhen: item.proof.draft.when, earlier: item.old }];
+    return "dropped" in routed ? [] : [{ draft: { ...item.draft, support: item.proof.cluster }, routed, earlier: item.old }];
   });
   const number = await publishDrafts(input, name, publish, counts);
   state.counts = counts;

@@ -40,6 +40,7 @@ interface Dependencies {
   model: typeof runModel;
   client: (plan: Pick<LearningPlan, "checkout" | "origin">) => Promise<ForgeClient>;
   firstRules?: number;
+  stagedFiles?: number;
   now: () => number;
   next: (now: number) => number;
 }
@@ -289,7 +290,8 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         }
         const gaps = new Set(state.gaps);
         const out = await runPipelineBatch({ context, plan: active as LearningPlan & { harvest: HarvestPlan }, state: v2,
-          deps: { model: deps.model, now: deps.now, client: client && harvestClient(client, active.source), tree, firstRules: deps.firstRules,
+          deps: { model: deps.model, now: deps.now, client: client && harvestClient(client, active.source), tree,
+            firstRules: deps.firstRules, stagedFiles: deps.stagedFiles,
             ...(active.reviewRead ? { savedChange: (key: string) => savedReviewChange(writer.db, project, key) } : {}) }, weekly: !!weekly, gaps });
         if (!weekly && recordedModelSpend(writer, job.id) > active.ceiling) gaps.add("The last model batch reported more tokens than the approved ceiling.");
         // A learned pattern has no count until the index is built with it. The first rules don't wait for the rest.
