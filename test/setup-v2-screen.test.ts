@@ -24,7 +24,8 @@ const { recordLocation } = await import("../src/record/location.js");
 const { readNotes } = await import("../src/knowledge/personal-store.js");
 type Ask = NonNullable<Parameters<typeof runRepoStart>[0]>["answer"];
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+// Fixture commits must not leave background maintenance racing the copies of .git below.
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", ...args], { encoding: "utf8" }).trim();
 function put(root: string, files: Record<string, string>) {
   for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
 }
