@@ -12,8 +12,9 @@ import * as background from "../../record/background.js";
 import { openRecord, openRecordReadOnly } from "../../record/index.js";
 import * as forge from "../forge.js";
 import { CEILING_WAIT } from "../../model-runner/consent.js";
-import { enqueueJob } from "../../record/jobs.js";
-import "../job.js"; // Registers the learning job so the ceiling tests can queue one.
+import { enqueueJob, ownerId, registerJobKind, runOneBatch, type JobRow } from "../../record/jobs.js";
+import { createLearnKind } from "../job.js";
+import { readActivity } from "../activity.js";
 import { LEARN_KIND, Plan, reviewWindow } from "../plan.js";
 import { type ReviewResult, type ReviewRun } from "../review-read.js";
 import { analysisRows, comingSoonAgent, COMING_SOON, OFFER_NOT_PREPARED, offerIntroduction, offerLearning, partialReadLine, runLearnCommand } from "../offer.js";
@@ -21,7 +22,7 @@ import { Gaps, groupLeftOut, leftOutLines, mergeGapLines } from "../harvest/evid
 import * as harvest from "../harvest/index.js";
 import type { AgentStatus } from "../../model-runner/agents.js";
 import { Rich } from "../../repo-start/rich.js";
-import { renderReviewProgress } from "../../repo-start/analysis-screen.js";
+import { renderAnalysisActivity, renderReviewProgress } from "../../repo-start/analysis-screen.js";
 import { TerminalBlock } from "../../repo-start/select.js";
 import * as record from "../../record/index.js";
 import { CURSOR_KEY } from "../pipeline.js";
@@ -575,7 +576,7 @@ it("hands a long read to the analysis: the agent list shows at once and the job 
   git("-c", "user.name=Fixture", "-c", "user.email=fixture", "-c", "commit.gpgsign=false", "commit", "-qm", "Add agent notes");
   const stop = new AbortController();
   const reviewRun = { window: { since: "2025-06-01T00:00:00.000Z", until: new Date().toISOString() }, signal: stop.signal, stop: () => stop.abort(),
-    progress: { access: { source: { host: "github.com" as const, slug: "example/memory" }, visibility: "public" as const }, listed: 9000, total: 5000, done: 0 },
+    progress: { access: { source: { host: "github.com" as const, slug: "example/memory" }, visibility: "public" as const }, listed: 9000, total: 5000, done: 500 },
     result: new Promise<never>(() => {}) };
   const confirm = vi.fn(async (_quote: readonly string[], _details: readonly string[]) => true);
   const began = Date.now();
@@ -589,13 +590,51 @@ it("hands a long read to the analysis: the agent list shows at once and the job 
   expect(stop.signal.aborted).toBe(true);
   const reader = openRecordReadOnly()!;
   try {
-    const job = reader.get<{ params: string }>("SELECT params FROM jobs ORDER BY rowid DESC LIMIT 1")!;
+    const job = reader.get<JobRow>("SELECT * FROM jobs ORDER BY rowid DESC LIMIT 1")!;
     const params = JSON.parse(job.params) as { reviewRead?: boolean; source?: { slug?: string }; estimate?: number; harvest?: { census?: { agentFiles?: number } } };
     expect(params).toMatchObject({ reviewRead: true, source: { slug: "example/memory" } });
     // The deferred offer keeps the fixed budget. It does not scan the tree for a quote it throws away.
     expect(params.estimate).toBe(960_000);
     expect(params.harvest?.census?.agentFiles).toBe(0);
+    const seeded = readActivity({}, job.id)!;
+    expect(seeded.startedAt).toBe(job.created_at);
+    expect(seeded.review).toMatchObject({ done: 500, total: 5000 });
   } finally { reader.close(); }
+}, 30_000);
+
+it("renders saved review counts while the worker is still reading", async () => {
+  addRemote();
+  const stop = new AbortController();
+  const reviewRun: ReviewRun = {
+    window: reviewWindow(), signal: stop.signal, stop: () => stop.abort(),
+    progress: { access: { source: { host: "github.com", slug: "example/memory" }, visibility: "public" }, listed: 9000, total: 5000, done: 0 },
+    result: new Promise<never>(() => {}),
+  };
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true, reviewRun });
+  const writer = openRecord();
+  const job = writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const model = vi.fn(async () => { throw new Error("Unexpected model call"); });
+  const duringRead = vi.fn();
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+    if (String(init?.body).includes("HarvestCommentText")) {
+      const activity = readActivity({ home: writer.location.home }, job.id)!;
+      duringRead(activity?.review?.total);
+      expect(renderAnalysisActivity(root, activity, { width: 80 }).join("\n")).toContain("Read 0 of 5 pull requests.");
+    }
+    return githubReadFixture(String(input), init) ?? Response.json({ data: {} });
+  }));
+  registerJobKind(createLearnKind({ model }));
+  try {
+    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    expect(duringRead).toHaveBeenCalledWith(5);
+    const live = readActivity({ home: writer.location.home }, job.id);
+    expect(live).toMatchObject({ startedAt: job.created_at });
+    expect(live?.review).toBeUndefined();
+    expect(model).not.toHaveBeenCalled();
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
 }, 30_000);
 
 it("writes one line for every review result, and still offers when the early read missed a GitHub repo", async () => {

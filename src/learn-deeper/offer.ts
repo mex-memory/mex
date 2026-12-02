@@ -12,6 +12,7 @@ import { ownerPid, processAlive, requestJob, type JobRow } from "../record/jobs.
 import { refreshOwnUsage, usageWindows } from "../record/own-usage.js";
 import { detectCaller } from "../repo-start/caller.js";
 import { presentAnalysisOffer, renderReviewProgress, type AnalysisAgentRow, type AnalysisAnswer, type AnalysisChoice } from "../repo-start/analysis-screen.js";
+import { activityKey, reviewActivity } from "./activity.js";
 import { guardPaidKeys, readKey, releaseKeys } from "../repo-start/keys.js";
 import { Rich, RICH_MIN_COLUMNS } from "../repo-start/rich.js";
 import { screenMode } from "../repo-start/screen.js";
@@ -355,6 +356,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
   // The reading line below is also named screen. This is the walk handed to the job.
   let kept: HarvestCapture | undefined;
   let keptReviewAt: number | undefined;
+  let pendingReview: ReviewRun["progress"] | undefined;
   let ownReview: ReviewRun | undefined;
   let gitlabClient: ForgeClient | undefined;
   try {
@@ -711,6 +713,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const setup = options.modelSetup ?? "mixed";
     // The job reads, or tops up, the reviews itself as soon as it starts. A finished read still holds the
     // one-reader lock for the rest of setup, so give it up here, or the job waits behind the live view.
+    if (deferred && reviewRun) pendingReview = { ...reviewRun.progress };
     reviewRun?.stop();
     plan = Plan.parse({ checkout: root, head, origin: repo, source: access.source, visibility: access.visibility, agent,
       setup, ...window, preferred: preferredFolders(projectId, root), pulls: [], docs: [], sessions: [], refresh: options.weekly !== false,
@@ -742,6 +745,10 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     const queued = queueJob(writer, {
       kind: LEARN_KIND, projectId, params: plan, tokensEstimate: plan.estimate,
       seed(db, job) {
+        if (pendingReview) {
+          db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)")
+            .run(projectId, activityKey(job.id), JSON.stringify(reviewActivity(plan.agent, job.created_at, pendingReview)));
+        }
         if (!kept?.at) return;
         saveScreenRead(db, projectId, job.id, {
           version: 1, at: kept.at, head: plan.head, origin: plan.origin, since: plan.since, until: plan.until,

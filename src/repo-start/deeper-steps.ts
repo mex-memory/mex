@@ -14,7 +14,7 @@ import type { CodeFactsFile } from "./history/job.js";
 import { readKey, releaseKeys } from "./keys.js";
 import { MARGIN, type Rich, visible, wrapText } from "./rich.js";
 import { select, selectSkipped, selectSkippedRest, TerminalBlock } from "./select.js";
-import { DETACH_HINT, renderAnalysisActivity, WATCH_HINT, type AnalysisAnswer } from "./analysis-screen.js";
+import { analysisTime, DETACH_HINT, renderAnalysisActivity, WATCH_HINT, type AnalysisAnswer } from "./analysis-screen.js";
 import { readActivity, type DeepActivity } from "../learn-deeper/activity.js";
 import type { ScreenMode } from "./screen.js";
 import { renderFindings, renderNotes, wrap } from "./screen.js";
@@ -321,21 +321,26 @@ export function stepLine(step: SetupStep, options?: { started?: boolean; setupAh
 }
 
 function analysisFrame(step: SetupStep, activity: DeepActivity | null, options: {
-  root: string; rich?: Rich; started: boolean; setupAhead: boolean;
+  root: string; rich?: Rich; width?: number; started: boolean; setupAhead: boolean;
 }): { lines: string[]; stage: string } {
   const line = stepLine(step, options);
   // A memory hold is why the job is sitting there. The stage spinner would say it is still moving.
   const paused = step.state === "queued" && Boolean(step.error);
-  // A started job keeps its activity between batches. Queued only hides it before the first batch.
-  const shown = activity !== null && !paused && (options.started || step.state !== "queued") ? activity : null;
+  // A job can have a review count from the offer before its first turn. Show the setup wait if there is work ahead.
+  const shown = activity !== null && !paused && (options.started || step.state !== "queued" || !options.setupAhead) ? activity : null;
   const status = step.state === "waiting" ? line : undefined;
   const between = step.state === "queued" && options.started;
   const label = step.state === "waiting" || (step.state === "queued" && !options.started)
     ? line : step.progress?.message ?? "running";
   // Plain mode prints only when this key changes, so a batch boundary must not look like a new stage.
-  const stage = shown ? `${shown.stage}:${status ?? ""}` : `${between ? "running" : step.state}:${label.replace(/\d[\d,]*/gu, "")}`;
+  const readProgress = shown?.review ?? shown?.reading;
+  const bucket = readProgress?.total ? Math.floor(12 * (readProgress.done ?? 0) / readProgress.total)
+    : Math.floor((readProgress?.done ?? 0) / 25);
+  const readStep = shown?.review ? `reviews:${shown.review.listed ?? ""}:${shown.review.waitingUntil ?? ""}` : shown?.reading?.unit ?? "";
+  const stage = shown ? `${shown.stage}:${status ?? ""}:${readStep}:${readProgress?.total ?? ""}:${bucket}`
+    : `${between ? "running" : step.state}:${label.replace(/\d[\d,]*/gu, "")}`;
   const lines = shown
-    ? [...(options.rich ? [""] : []), ...renderAnalysisActivity(options.root, shown, { rich: options.rich, status })]
+    ? [...(options.rich ? [""] : []), ...renderAnalysisActivity(options.root, shown, { rich: options.rich, status, width: options.width })]
     : options.rich
       ? [...options.rich.section("DEEP ANALYSIS"), ...options.rich.text([line, options.rich.commands(WATCH_HINT)])]
       : [`Deep analysis · ${line}`];
@@ -372,7 +377,8 @@ export async function watchLearnDeeper(context: DeeperContext, jobId: string, op
       if (!step || !isAnalysisActive(step)) break;
       const activity = read(context.location, jobId);
       const frame = analysisFrame(step, activity, {
-        root: context.root, rich, setupAhead: snap.setupAhead, started: snap.started || activity !== null,
+        root: context.root, rich, width: context.columns?.() ?? (rich ? undefined : context.mode.width),
+        setupAhead: snap.setupAhead, started: snap.started || (activity !== null && !activity.review),
       });
       if (live) live.draw(frame.lines);
       else if (previous !== frame.stage) {
@@ -393,7 +399,9 @@ export async function watchLearnDeeper(context: DeeperContext, jobId: string, op
     } else { write(status); write(DETACH_HINT); }
   } else {
     const ok = step.state === "done" || step.state === "done with gaps";
-    const finding = { state: ok ? "ok" as const : "attention" as const, text: `Deep analysis: ${ok && step.summary ? step.summary : step.error ?? step.state}` };
+    const duration = ok && step.finishedAt ? ` · ${analysisTime(step.startedAt, Date.parse(step.finishedAt))}` : "";
+    const finding = { state: ok ? "ok" as const : "attention" as const,
+      text: `Deep analysis: ${ok && step.summary ? step.summary : step.error ?? step.state}${duration}` };
     for (const line of rich ? rich.rows([finding]) : renderFindings([finding], context.mode)) write(line);
   }
   return step;

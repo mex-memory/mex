@@ -59,8 +59,29 @@ function splitFixture(answers: (call: number) => boolean, raw?: (call: number) =
     expect(claimModelBatch(writer, batch)).toBeUndefined();
     writer.db.prepare("UPDATE model_batches SET state='done',charged_units=reserved_units WHERE id=?").run(batch.id);
   };
-  return { writer, project, job: job.id, gaps, prompts, model, run, charge, dispose() { writer.close(); rmSync(root, { recursive: true, force: true }); } };
+  const handOff = () => {
+    claimed.owner = ownerId("background");
+    writer.db.prepare("UPDATE jobs SET owner=? WHERE id=?").run(claimed.owner, job.id);
+  };
+  return { writer, project, job: job.id, startedAt: job.created_at, gaps, prompts, model, run, charge, handOff,
+    dispose() { writer.close(); rmSync(root, { recursive: true, force: true }); } };
 }
+
+it("saves the run's start before the first call and keeps it after a new owner takes over", async () => {
+  const f = splitFixture(() => false);
+  try {
+    const startedAt = () => JSON.parse(f.writer.setting(f.project, activityKey(f.job))!).startedAt;
+    await f.run();
+    expect(startedAt()).toBe(f.startedAt);
+    // An older worker saved the time of its first activity. The new worker knows the run's actual start.
+    const old = JSON.parse(f.writer.setting(f.project, activityKey(f.job))!);
+    f.writer.db.prepare("UPDATE settings SET value=? WHERE scope=? AND key=?")
+      .run(JSON.stringify({ ...old, startedAt: fixtureAt }), f.project, activityKey(f.job));
+    f.handOff();
+    await f.run();
+    expect(startedAt()).toBe(f.startedAt);
+  } finally { f.dispose(); }
+});
 
 it("splits a large empty reply once at PR boundaries before writing", async () => {
   const f = splitFixture(call => call > 1);

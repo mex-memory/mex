@@ -22,7 +22,7 @@ import type { RecordWriter } from "../record/index.js";
 import type { BatchContext } from "../record/jobs.js";
 import { learningRunPrefix } from "../record/learning-rows.js";
 import { shortHash } from "../record/project.js";
-import { activityFor, sourceSubject, stageOfCall, type DeepActivity, type Subject } from "./activity.js";
+import { activityFor, saveActivity, sourceSubject, stageOfCall, type DeepActivity, type Subject } from "./activity.js";
 import { rememberNote, rememberObservationLinks, rememberObservations, rememberSetting } from "./cancel.js";
 import { coverageKey, learningProof, makeNoteProof, noteKey, readTeamCoverage, saveSourceReads, sourceRead, type SourceRef } from "./coverage.js";
 import { dispositionKey, mergeDispositions, readDispositions, type CandidateDisposition } from "./dispositions.js";
@@ -183,10 +183,10 @@ function updateActivity(input: PipelineInput, item?: Subject, result?: string, s
   try {
     const old = load<DeepActivity>(context, "activity");
     const recent = item && result ? [{ ...item, result }, ...(old?.recent ?? [])].slice(0, 5) : old?.recent;
-    const activity = activityFor(activityState, plan.agent, old?.startedAt ?? new Date(deps.now()).toISOString(),
-      recordedModelSpend(context.writer, context.job.id), recent, stage);
+    const activity = activityFor(activityState, plan.agent, context.job.created_at,
+      recordedModelSpend(context.writer, context.job.id), recent, stage, plan.harvest);
     if (item && !result) activity.current = { ...item, startedAt: new Date(deps.now()).toISOString() };
-    save(context, "activity", activity);
+    saveActivity(context, activity);
   } catch { /* Observing a job cannot hold up the job. */ }
 }
 
