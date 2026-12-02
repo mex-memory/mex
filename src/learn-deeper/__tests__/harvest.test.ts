@@ -1113,7 +1113,8 @@ describe("screen read reused by the job", () => {
     mkdirSync(join(home, "bin"));
     mkdirSync(join(home, "tmp"), { recursive: true });
     mkdirSync(join(home, "AppData"), { recursive: true });
-    writeFileSync(join(home, "bin", process.platform === "win32" ? "codex.cmd" : "codex"), "");
+    // Off Windows a command on PATH counts only when it is executable.
+    writeFileSync(join(home, "bin", process.platform === "win32" ? "codex.cmd" : "codex"), "", { mode: 0o755 });
     vi.stubEnv("MEX_HOME", home);
     vi.stubEnv("HOME", home);
     vi.stubEnv("USERPROFILE", home);
