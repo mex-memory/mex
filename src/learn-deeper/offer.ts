@@ -354,6 +354,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
   let plan: LearningPlan;
   // The reading line below is also named screen. This is the walk handed to the job.
   let kept: HarvestCapture | undefined;
+  let keptReviewAt: number | undefined;
   let ownReview: ReviewRun | undefined;
   let gitlabClient: ForgeClient | undefined;
   try {
@@ -508,8 +509,9 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       // GitLab review mining comes in 0.9.1; its repos still learn from local history and contributor docs.
       const issues = reader.setting(projectId, "learning.deep.issues") === "true";
       const cursor = savedCursor(reader, projectId);
-      const capture: HarvestCapture = { at: "", done: false, candidates: [], cursor: { sources: {} }, gaps: [], descriptions: { decisions: 0, plain: 0 } };
-      // Code locations and familiarity stay in this walk. The job starts from it instead of reading the same pages again.
+      const capture: HarvestCapture = { at: "", done: false, candidates: [], cursor: { sources: {} }, gaps: [],
+        descriptions: { decisions: 0, plain: 0 }, ...(snapshot ? { reviewFill: [] } : {}) };
+      // GitHub quotes the review text here. The job fills in code and reviewer familiarity from the saved rows.
       const reviewClient = reviewRun?.client;
       const signal = reviewRun ? AbortSignal.any([prep.signal, reviewRun.signal]) : prep.signal;
       if (reviewClient && !deferred) reviewClient.signal = signal;
@@ -534,7 +536,10 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
         harvest = { ...scanned, census: emptyCensus(), estimate: DEFAULT_HARVEST_BUDGET, ceiling: quoteCeiling(DEFAULT_HARVEST_BUDGET) };
       } else {
         harvest = await previewHarvest(scanned, harvestDeps, cursor, capture);
-        if (capture.at && !github) kept = capture;
+        if (capture.at && (!github || snapshot)) {
+          kept = capture;
+          keptReviewAt = snapshot?.checkedAt;
+        }
       }
       if (!prepChoice && access && harvest) refreshUsageForQuote();
       if (snapshot) {
@@ -741,7 +746,8 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
         saveScreenRead(db, projectId, job.id, {
           version: 1, at: kept.at, head: plan.head, origin: plan.origin, since: plan.since, until: plan.until,
           done: kept.done, gaps: kept.gaps, descriptions: kept.descriptions, cursor: kept.cursor,
-        }, kept.candidates);
+          ...(keptReviewAt !== undefined ? { review: { checkedAt: keptReviewAt, groups: kept.reviewFill?.length ?? 0 } } : {}),
+        }, kept.candidates, kept.reviewFill);
       },
     });
     // Starting is the decision, so a saved skip must not hide the job on the next mex.

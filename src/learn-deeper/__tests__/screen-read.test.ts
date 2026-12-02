@@ -63,6 +63,21 @@ describe("screen read freshness", () => {
     expect(read(rows, Date.parse(at) + SCREEN_READ_MS, head).kind).toBe("reused");
   });
 
+  it("resumes a started fill only while the saved review rows still match", () => {
+    const checkedAt = Date.parse(at);
+    const rows = rowsFor({ ...meta, review: { checkedAt, groups: 1 } });
+    const reader = { setting: (_scope: string, key: string) => rows[key] };
+    const late = checkedAt + SCREEN_READ_MS + 1;
+    expect(takeScreenRead(reader, "project", "job-1", plan, checkedAt, "b".repeat(40), { reviewCheckedAt: checkedAt }))
+      .toMatchObject({ kind: "reused" });
+    expect(takeScreenRead(reader, "project", "job-1", plan, late, head, { reviewCheckedAt: checkedAt }))
+      .toMatchObject({ kind: "fresh", why: READ_TOO_OLD });
+    expect(takeScreenRead(reader, "project", "job-1", plan, late, head, { reviewCheckedAt: checkedAt, resumingFill: true }))
+      .toMatchObject({ kind: "reused", review: { checkedAt, groups: 1 } });
+    expect(takeScreenRead(reader, "project", "job-1", plan, late, head, { reviewCheckedAt: late, resumingFill: true }))
+      .toMatchObject({ kind: "fresh", why: READ_UNUSABLE });
+  });
+
   it("keeps a short read in one row and splits a long one", () => {
     expect(chunkCandidates([candidate, { ...candidate, id: "doc:other" }])).toHaveLength(1);
     const text = "n".repeat(200_000);

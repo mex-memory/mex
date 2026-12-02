@@ -7,7 +7,7 @@ import { human, privateText } from "./github-listing.js";
 import { cleanText, contrastive, evidenceDigest, excerpt, Gaps, newCandidate, PR_BYTES, PROPOSAL_BYTES, reviewerKey, safePath, safeRaw } from "./evidence.js";
 import type { Familiarity } from "./familiarity.js";
 import { MAX_BLOB, oid, reviewRegions, type ReadReviewedFile, type RegionReader } from "./regions.js";
-import type { Candidate, DiscussionLine, ForgeSource, HarvestDeps, HarvestPlan, HarvestPoint, SearchPage } from "./types.js";
+import type { Candidate, DiscussionLine, ForgeSource, HarvestDeps, HarvestPlan, HarvestPoint, ReviewFillEvidence, ReviewFillGroup, SearchPage } from "./types.js";
 
 const THREAD_PAGE = 12;
 /**
@@ -622,20 +622,86 @@ export function observeAuthors(read: ReviewRead, items: Change[], related: Reado
 }
 
 interface ReadyThread { row: Raw; root: Raw; path: string; id: string; comments: Comment[]; }
+function reviewThread(row: Raw): Omit<ReadyThread, "comments"> | undefined {
+  const id = nodeId(row.id), path = row.path;
+  if (!id || !safePath(path)) return;
+  const root = connection(row.comments).nodes[0];
+  // A human reply cannot make a bot's or a minimized root eligible.
+  if (root && person(root.author)?.human && root.isMinimized !== true && root.isCopilotCodeReview !== true) {
+    return { row, root, path, id };
+  }
+}
+
 export async function readyThreads(change: Change, read: ReviewRead, familiarity: Familiarity | undefined, until?: string): Promise<ReadyThread[]> {
   const ready: ReadyThread[] = [];
   for (const row of change.threads) {
-    const id = nodeId(row.id), path = row.path;
-    if (!id || !safePath(path)) continue;
-    const nodes = connection(row.comments).nodes, root = nodes[0];
-    // A human reply cannot make a bot's or a minimized root eligible.
-    if (!root || !person(root.author)?.human || root.isMinimized === true || root.isCopilotCodeReview === true) continue;
-    const comments = await read.comments(nodes, undefined, until);
+    const thread = reviewThread(row);
+    if (!thread) continue;
+    const comments = await read.comments(connection(row.comments).nodes, undefined, until);
     if (!comments.length) continue;
-    for (const comment of comments) familiarity?.observe(comment.login, path, Number(change.item.point.id), change.item.point.at);
-    ready.push({ row, root, path, id, comments });
+    for (const comment of comments) familiarity?.observe(comment.login, thread.path, Number(change.item.point.id), change.item.point.at);
+    ready.push({ ...thread, comments });
   }
   return ready;
+}
+
+const changedFiles = (row: Raw): string[] => [...new Set(connection(row.files).nodes.map(file => file.path).filter(safePath))];
+type ReviewedThread = Omit<ReadyThread, "comments"> & { comments: Pick<Comment, "id" | "login">[] };
+
+async function threadEvidence(plan: HarvestPlan, row: Raw, point: HarvestPoint, thread: ReviewedThread, changedPaths: string[],
+  familiarity: Familiarity | undefined, reader: RegionReader, deps: HarvestDeps, gaps: Gaps): Promise<ReviewFillEvidence | undefined> {
+  const { row: position, root, path, comments } = thread;
+  const hunk = string(root.diffHunk);
+  const orig = gitId(object(root.originalCommit)?.oid);
+  const original = orig ?? (position.isOutdated !== true ? gitId(object(root.commit)?.oid) ?? gitId(row.headRefOid) : undefined);
+  const last = orig ? root.originalLine ?? position.originalLine ?? position.line : position.line;
+  const first = orig ? root.originalStartLine ?? position.originalStartLine ?? last : position.startLine ?? last;
+  const side = string(position.diffSide);
+  const location = comments[0]?.id === root.id && hunk && original && side && positive(first) && positive(last)
+    && (position.startDiffSide == null || position.startDiffSide === side)
+    ? await reviewRegions({ path, side, first, last, original, hunk, merge: gitId(object(row.mergeCommit)?.oid),
+      head: plan.head, changedPaths, headRepo: string(object(row.headRepository)?.nameWithOwner) }, reader, gaps) : { actedOn: false };
+  if (location.withheld) return;
+  const afterPath = location.code?.after?.path, author = person(row.author);
+  const reviewers = comments.filter(comment => comment.login !== author?.login);
+  const familiar = !!familiarity && reviewers.some(comment =>
+    familiarity.knows(comment.login, path, Number(point.id), point.at)
+    || afterPath !== undefined && afterPath !== path && familiarity.knows(comment.login, afterPath, Number(point.id), point.at));
+  return { code: location.code, actedOn: reviewers.length > 0 && location.actedOn, familiar,
+    hotUnknown: plan.inventory.hotPaths.includes(afterPath ?? path) && !deps.knownPaths?.has(afterPath ?? path) };
+}
+
+/** Fill the exact threads the census saw, using its permission decisions and bounded groups. */
+export async function fillReviewGroup(plan: HarvestPlan, group: ReviewFillGroup,
+  savedChange: NonNullable<HarvestDeps["savedChange"]>, familiarity: Familiarity, reader: RegionReader, deps: HarvestDeps, gaps: Gaps,
+): Promise<Array<[string, ReviewFillEvidence | null]> | undefined> {
+  const work = [];
+  for (const { point, threads } of group) {
+    const row = savedChange("merged:" + point.id);
+    if (!row || String(row.number) !== point.id || timestamp(row.mergedAt) !== point.at) return;
+    const byId = new Map(connection(row.reviewThreads).nodes.map(thread => [thread.id, thread]));
+    const changedPaths = changedFiles(row);
+    for (const { id, comments: selected, locate } of threads) {
+      const raw = byId.get(id);
+      const thread = raw && reviewThread(raw);
+      if (!raw || !thread) return;
+      const authors = new Map(connection(raw.comments).nodes.map(node => [nodeId(node.id), person(node.author)]));
+      const comments = [];
+      for (const id of selected) {
+        const author = authors.get(id);
+        if (!author?.human) return;
+        familiarity.observe(author.login, thread.path, Number(point.id), point.at);
+        comments.push({ id, login: author.login });
+      }
+      if (locate) work.push({ row, point, thread: { ...thread, comments }, changedPaths, locate });
+    }
+  }
+  const result: Array<[string, ReviewFillEvidence | null]> = [];
+  for (const { row, point, thread, changedPaths, locate } of work) {
+    const evidence = await threadEvidence(plan, row, point, thread, changedPaths, familiarity, reader, deps, gaps);
+    if (locate === "kept") result.push(["gh:thread:" + thread.id, evidence ?? null]);
+  }
+  return result;
 }
 
 export async function changeCandidates(plan: HarvestPlan, change: Change, threads: ReadyThread[], read: ReviewRead,
@@ -652,7 +718,7 @@ export async function changeCandidates(plan: HarvestPlan, change: Change, thread
     : cleanText(decisionsFirst(authored(rawDescription, template)), gaps, read.reviewers, PR_BYTES);
   // For the Decisions trial, which counts the descriptions read.
   const readDescription = () => { if (prText && descriptions) descriptions[hasDecisionsSection(prText) ? "decisions" : "plain"]++; };
-  const changedPaths = [...new Set(connection(row.files).nodes.map(file => file.path).filter(safePath))];
+  const changedPaths = changedFiles(row);
   const changedFileCount = typeof row.changedFiles === "number" && Number.isSafeInteger(row.changedFiles) && row.changedFiles >= 0
     ? row.changedFiles : undefined;
   const smallPr = changedFileCount !== undefined && changedFileCount < 20;
@@ -789,7 +855,6 @@ export async function changeCandidates(plan: HarvestPlan, change: Change, thread
     // The change's own author replying is context, not a second reviewer, and their note on their own lines is no
     // objection: it is evidence like their description, when it says what was chosen.
     const others = read.discussion(comments.filter(comment => comment.login !== author?.login));
-    const reviewed = others.reviewers.length > 0;
     const hunk = string(root.diffHunk);
     if (hunk && safeRaw(hunk) !== hunk) { gaps.withheld(true); continue; }
     const lines: DiscussionLine[] = [];
@@ -804,25 +869,15 @@ export async function changeCandidates(plan: HarvestPlan, change: Change, thread
       else if (!rendered.writer) context.push(rendered.line);
     }
     if (!lines.length) continue;
-    const orig = gitId(object(root.originalCommit)?.oid);
-    const original = orig ?? (position.isOutdated !== true ? gitId(object(root.commit)?.oid) ?? gitId(row.headRefOid) : undefined);
-    const last = orig ? root.originalLine ?? position.originalLine ?? position.line : position.line;
-    const first = orig ? root.originalStartLine ?? position.originalStartLine ?? last : position.startLine ?? last;
-    const side = string(position.diffSide);
-    const location = !deps.censusOnly && comments[0]?.id === root.id && hunk && original && side && positive(first) && positive(last)
-      && (position.startDiffSide == null || position.startDiffSide === side)
-      ? await reviewRegions({ path, side, first, last, original, hunk, merge: gitId(object(row.mergeCommit)?.oid),
-        head: plan.head, changedPaths, headRepo: string(object(row.headRepository)?.nameWithOwner) }, reader, gaps) : { actedOn: false };
-    if (location.withheld) continue;
-    const afterPath = location.code?.after?.path;
-    const familiar = !!familiarity && comments.some(comment => comment.login !== author?.login
-      && (familiarity.knows(comment.login, path, pull, point.at)
-        || afterPath !== undefined && afterPath !== path && familiarity.knows(comment.login, afterPath, pull, point.at)));
+    const evidence = deps.censusOnly ? { code: undefined, actedOn: false, familiar: false,
+      hotUnknown: plan.inventory.hotPaths.includes(path) && !deps.knownPaths?.has(path) }
+      : await threadEvidence(plan, row, point, thread, changedPaths, familiarity, reader, deps, gaps);
+    if (!evidence) continue;
+    const { code, ...weights } = evidence;
     const number = comments[0]?.databaseId;
     candidates.push(newCandidate({ ...base, ...followedFields(followed), id: `gh:thread:${id}`, kind: "review-thread",
-      link: number ? `${link}#discussion_r${number}` : link, path, text, prText, hash: evidenceDigest(followed.bodies), code: location.code, reviewers: others.reviewers, lines },
-    { actedOn: reviewed && location.actedOn, familiar, smallPr, hotUnknown: plan.inventory.hotPaths.includes(afterPath ?? path)
-      && !deps.knownPaths?.has(afterPath ?? path) }, others.raw));
+      link: number ? `${link}#discussion_r${number}` : link, path, text, prText, hash: evidenceDigest(followed.bodies), code, reviewers: others.reviewers, lines },
+    { ...weights, smallPr }, others.raw));
   }
   return attachContext();
 }

@@ -264,8 +264,11 @@ export function newCandidate(source: Omit<Candidate, "weights" | "signal">,
     /(?:^|[./#_(-])(?:contributing|docs?|style[-_]?guide|wiki|adrs?|decisions)(?:[./#_?)-]|$)/iu.test(link));
   const flags = { actedOn: false, familiar: false, guidelineLink, generalising: generalising.test(judged),
     smallPr: false, hotUnknown: false, ...weights };
-  return { ...source, weights: flags, signal: flags.guidelineLink || (flags.actedOn && flags.familiar)
-    || (flags.generalising && source.reviewers.length > 0) ? "strong" : "weak" };
+  return { ...source, weights: flags, signal: candidateSignal(flags, source.reviewers) };
+}
+
+export function candidateSignal(flags: Candidate["weights"], reviewers: Candidate["reviewers"]): Candidate["signal"] {
+  return flags.guidelineLink || (flags.actedOn && flags.familiar) || (flags.generalising && reviewers.length > 0) ? "strong" : "weak";
 }
 
 export function rankCandidates(a: Candidate, b: Candidate): number {

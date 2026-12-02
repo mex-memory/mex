@@ -1,8 +1,8 @@
 import type { DatabaseSync } from "node:sqlite";
 import { learningRunPrefix } from "../record/learning-rows.js";
-import type { Candidate, HarvestCursor } from "./harvest/types.js";
+import type { Candidate, HarvestCursor, ReviewFillGroup } from "./harvest/types.js";
 
-/** A queued GitLab job that starts later than this reads again. GitHub reads are kept and topped up instead (review-read.ts). */
+/** A queued job uses a recent offer. GitHub can still reuse or top up the saved review rows. */
 export const SCREEN_READ_MS = 15 * 60 * 1000;
 export const REUSED_READ = "Using the review history MEX just read";
 export const CHECKOUT_CHANGED = "The checkout changed after MEX read the review history, so it is read again.";
@@ -13,6 +13,9 @@ export const READ_UNUSABLE = "The review history MEX read could not be used, so 
 
 const META = "screen";
 const CANDIDATE_CHUNK = "screen.cand.";
+export const REVIEW_FILL_PROGRESS = "screen.fill.progress";
+export const reviewFillGroup = (index: number) => "screen.fill.group." + index;
+type ScreenReview = { checkedAt: number; groups: number };
 /** One settings value stays modest. A long history is several rows, deleted with the rest of the job. */
 const CHUNK_BYTES = 256 * 1024;
 
@@ -27,12 +30,13 @@ export interface StoredRead {
   gaps: string[];
   descriptions: { decisions: number; plain: number };
   cursor: HarvestCursor;
+  review?: ScreenReview;
 }
 
 export type ScreenTake =
   | { kind: "none" }
   | { kind: "fresh"; why: string }
-  | { kind: "reused"; candidates: Candidate[]; cursor: HarvestCursor; gaps: string[]; descriptions: StoredRead["descriptions"]; done: boolean };
+  | ({ kind: "reused"; candidates: Candidate[] } & Pick<StoredRead, "cursor" | "gaps" | "descriptions" | "done" | "review">);
 
 type Reader = { setting(scope: string, key: string): string | undefined | null };
 
@@ -40,26 +44,49 @@ export function screenMetaKey(jobId: string): string {
   return learningRunPrefix(jobId) + META;
 }
 
+function reviewMeta(value: unknown): ScreenReview | undefined {
+  const review = value as Partial<ScreenReview> | undefined;
+  if (review && typeof review.checkedAt === "number" && Number.isFinite(review.checkedAt)
+    && typeof review.groups === "number" && Number.isSafeInteger(review.groups) && review.groups >= 0) {
+    return { checkedAt: review.checkedAt, groups: review.groups };
+  }
+}
+
+export function screenReview(reader: Reader, project: string, jobId: string): ScreenReview | undefined {
+  try { return reviewMeta(JSON.parse(reader.setting(project, screenMetaKey(jobId)) ?? "null")?.review); }
+  catch { return undefined; }
+}
+
+export class ScreenReviewChanged extends Error {}
+
 /**
  * The offer's walk of review history, in the job's own rows. Review text stays here, not in the job params.
  * The job kind deletes the prefix when the job ends, fails or is cancelled.
  */
-export function saveScreenRead(db: DatabaseSync, project: string, jobId: string, read: StoredRead, candidates: readonly Candidate[]): void {
+export function saveScreenRead(db: DatabaseSync, project: string, jobId: string, read: StoredRead, candidates: readonly Candidate[],
+  fill: readonly ReviewFillGroup[] = []): void {
   const put = db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)");
   const chunks = chunkCandidates(candidates);
   put.run(project, screenMetaKey(jobId), JSON.stringify({ ...read, version: 1, chunks: chunks.length }));
   chunks.forEach((chunk, index) => put.run(project, learningRunPrefix(jobId) + CANDIDATE_CHUNK + index, JSON.stringify(chunk)));
+  fill.forEach((group, index) => put.run(project, learningRunPrefix(jobId) + reviewFillGroup(index), JSON.stringify(group)));
 }
 
-export function takeScreenRead(reader: Reader, project: string, jobId: string, plan: Pick<StoredRead, "head" | "origin" | "since" | "until">, now: number, headNow: string | undefined): ScreenTake {
+export function takeScreenRead(reader: Reader, project: string, jobId: string, plan: Pick<StoredRead, "head" | "origin" | "since" | "until">,
+  now: number, headNow: string | undefined, options?: { reviewCheckedAt?: number; resumingFill?: boolean }): ScreenTake {
   const raw = reader.setting(project, screenMetaKey(jobId));
   if (raw === undefined || raw === null) return { kind: "none" };
   if (raw === "") return { kind: "fresh", why: READ_UNUSABLE };
   const loaded = parseScreen(raw, reader, project, jobId);
   if (!loaded) return { kind: "fresh", why: READ_UNUSABLE };
-  const why = staleReason(loaded.read, plan, now, headNow);
+  const review = loaded.read.review;
+  if (review && review.checkedAt !== options?.reviewCheckedAt) return { kind: "fresh", why: READ_UNUSABLE };
+  // GitHub text belongs to the saved review snapshot. Code is filled against the approved commit.
+  const why = staleReason(loaded.read, plan, options?.resumingFill && review ? Date.parse(loaded.read.at) : now,
+    review ? plan.head : headNow);
   if (why) return { kind: "fresh", why };
-  return { kind: "reused", candidates: loaded.candidates, cursor: loaded.read.cursor, gaps: loaded.read.gaps, descriptions: loaded.read.descriptions, done: loaded.read.done };
+  const { cursor, gaps, descriptions, done } = loaded.read;
+  return { kind: "reused", candidates: loaded.candidates, cursor, gaps, descriptions, done, ...(review ? { review } : {}) };
 }
 
 function staleReason(read: StoredRead, plan: Pick<StoredRead, "head" | "origin" | "since" | "until">, now: number, headNow: string | undefined): string | undefined {
@@ -89,12 +116,14 @@ function parseScreen(raw: string, reader: Reader, project: string, jobId: string
       if (!Array.isArray(rows)) return undefined;
       candidates.push(...rows as Candidate[]);
     }
+    const review = reviewMeta(parsed.review);
+    if (parsed.review !== undefined && !review) return undefined;
     return {
       read: {
         version: 1, at: parsed.at, head: parsed.head, origin: { host: parsed.origin.host, slug: parsed.origin.slug },
         since: parsed.since, until: parsed.until, done: parsed.done,
         gaps: Array.isArray(parsed.gaps) ? parsed.gaps.filter((gap): gap is string => typeof gap === "string") : [],
-        descriptions: descriptions(parsed.descriptions), cursor: parsed.cursor,
+        descriptions: descriptions(parsed.descriptions), cursor: parsed.cursor, review,
       },
       candidates,
     };

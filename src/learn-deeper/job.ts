@@ -7,7 +7,7 @@ import { ModelRunError, ModelWaitError, runModel, type ModelResult } from "../mo
 import { CEILING_WAIT, recordedModelSpend, tokenCount } from "../model-runner/consent.js";
 import { registerJobKind, type BatchContext, type BatchResult, type JobKind } from "../record/jobs.js";
 import type { RecordWriter } from "../record/index.js";
-import { clearLearningRows, clearReviewRead } from "../record/learning-rows.js";
+import { clearLearningRows, clearReviewRead, learningRunPrefix } from "../record/learning-rows.js";
 import { refreshOwnUsage } from "../record/own-usage.js";
 import { nativeBinary } from "../knowledge/check.js";
 import { ForgeClient, hostToken, SourceError } from "./forge.js";
@@ -15,8 +15,9 @@ import { clearLearningChecks, origin, PinnedTree } from "./git.js";
 import { hosts } from "./hosts.js";
 import { DEEP_ANALYSIS, LEARN_KIND, Plan, type LearningPlan } from "./plan.js";
 import { planHarvest } from "./harvest/index.js";
-import { readReviews, reviewReadNotice, savedReviewChange } from "./review-read.js";
-import { AgentActive, CURSOR_KEY, harvestClient, initialState, PipelineState, publishedBatch, reviewRows, runPipelineBatch, savedCursor } from "./pipeline.js";
+import { readReviews, reviewReadNotice, savedReviewChange, savedReviewCheckedAt } from "./review-read.js";
+import { REVIEW_FILL_PROGRESS, screenMetaKey, screenReview, ScreenReviewChanged } from "./screen-read.js";
+import { AgentActive, canTakeScreenRead, CURSOR_KEY, harvestClient, initialState, PipelineState, publishedBatch, reviewRows, runPipelineBatch, savedCursor } from "./pipeline.js";
 import type { HarvestPlan } from "./harvest/types.js";
 import { planWeekly, queuePatternRecount, RefreshDeferred, sweepExpiredTrials, sweepWeeklyRetirements, weeklySources } from "./weekly.js";
 import { DAY_MS, nextWeeklyAt, publishWeeklyWake, SCHEDULE, scheduleFromPlan, sessionsActive, WEEKLY_KIND, WeeklySchedule, weeklySchedule } from "./weekly-schedule.js";
@@ -160,17 +161,25 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
     interrupted(job, writer, backgroundStartup) {
       if (backgroundStartup) {
         const project = job.project_id!;
-        clearLearningRows(writer.db, project, job.id);
         const state = checkpoint(job);
         // Sources can be read again for free. A paid batch may already have
         // run, so keep only durable results after clearing temporary data.
         const admitted = writer.db.prepare("SELECT 1 FROM model_batches WHERE job_id=? AND admitted_at IS NOT NULL").get(job.id);
         const saved = job.results || reviewRows(writer, project, job.id).length;
+        const params = JSON.parse(job.params) as LearningPlan;
+        const screen = params.reviewRead && screenReview(writer, project, job.id);
+        const pipeline = PipelineState.safeParse(state.v2).data;
+        if (!state.rawPurged && (!state.v2 || pipeline && canTakeScreenRead(pipeline))
+          && !admitted && !saved && screen && screen.checkedAt === savedReviewCheckedAt(writer.db, project)
+          && writer.setting(project, learningRunPrefix(job.id) + REVIEW_FILL_PROGRESS)) {
+          return { checkpoint: JSON.stringify({ ...state, prepared: params }), progress: "Continuing the reviewed code read" };
+        }
+        clearLearningRows(writer.db, project, job.id);
         return state.rawPurged || admitted || saved
           ? { checkpoint: JSON.stringify({ ...state, finish: false, rawPurged: true }), progress: "Finishing after interrupted learning was cleared" }
           : { checkpoint: JSON.stringify({ ...state, prepared: undefined, v2: undefined }),
             // A GitHub job continues the saved review read; anything else reads its sources again.
-            progress: (JSON.parse(job.params) as { reviewRead?: boolean }).reviewRead ? "Continuing the saved source read" : "Reading sources again after interruption" };
+            progress: params.reviewRead ? "Continuing the saved source read" : "Reading sources again after interruption" };
       }
       if (publishedBatch(writer, job)) return { progress: "Finishing the saved batch after interruption" };
       return { progress: "Resuming from the last finished batch" };
@@ -251,6 +260,11 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
           client = await deps.client(active);
           if (active.reviewRead) {
             if (client.anonymous) throw new SourceError("login");
+            const screen = screenReview(writer, project, job.id);
+            if (screen && canTakeScreenRead(v2)
+              && state.prepared?.harvest?.id === quoted?.harvest?.id && screen.checkedAt !== savedReviewCheckedAt(writer.db, project)) {
+              state.prepared = undefined;
+            }
             if (!state.prepared) {
               progress?.("Reading review history on GitHub");
               const stop = new AbortController();
@@ -270,11 +284,14 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
               if (!isDeepStrictEqual(access.source, active.source) || access.visibility !== active.visibility) {
                 return finishGap("Source access changed. Run mex learn to start it again.");
               }
-              const harvest = await planHarvest({
-                checkout: active.checkout, head: active.head, source: active.source, agent: active.agent,
-                since: active.since, until: active.until, issues: !!active.harvest?.issues,
-              }, { client: harvestClient(client, active.source), tree, reviewItems: items }, savedCursor(writer, project));
-              state.prepared = active = { ...active, harvest: { ...harvest } };
+              if (screen && screen.checkedAt === read.snapshot.checkedAt) state.prepared = active;
+              else {
+                const harvest = await planHarvest({
+                  checkout: active.checkout, head: active.head, source: active.source, agent: active.agent,
+                  since: active.since, until: active.until, issues: !!active.harvest?.issues,
+                }, { client: harvestClient(client, active.source), tree, reviewItems: items }, savedCursor(writer, project));
+                state.prepared = active = { ...active, harvest: { ...harvest } };
+              }
             }
           } else {
             if (client.anonymous && (weekly || (active.harvest as unknown as HarvestPlan).inventory?.bands.length)) throw new SourceError("login");
@@ -290,7 +307,10 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         const gaps = new Set(state.gaps);
         const out = await runPipelineBatch({ context, plan: active as LearningPlan & { harvest: HarvestPlan }, state: v2,
           deps: { model: deps.model, now: deps.now, client: client && harvestClient(client, active.source), tree, firstRules: deps.firstRules,
-            ...(active.reviewRead ? { savedChange: (key: string) => savedReviewChange(writer.db, project, key) } : {}) }, weekly: !!weekly, gaps });
+            ...(active.reviewRead ? {
+              savedChange: (key: string) => savedReviewChange(writer.db, project, key),
+              reviewCheckedAt: () => savedReviewCheckedAt(writer.db, project),
+            } : {}) }, weekly: !!weekly, gaps });
         if (!weekly && recordedModelSpend(writer, job.id) > active.ceiling) gaps.add("The last model batch reported more tokens than the approved ceiling.");
         // A learned pattern has no count until the index is built with it. The first rules don't wait for the rest.
         if (out.results && !job.results || out.done && job.results + out.results > 0) {
@@ -303,6 +323,12 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         return { checkpoint: next, results: out.results, tokens: spent(), done: out.done,
           gaps: out.done && next.gaps.length > 0, summary: pipelineSummary(out.state, next.gaps), progress: out.progress };
       } catch (error) {
+        if (error instanceof ScreenReviewChanged) {
+          writer.db.prepare(`UPDATE settings SET value='' WHERE scope=? AND key=?
+            AND EXISTS(SELECT 1 FROM jobs WHERE id=? AND owner=? AND state='running')`)
+            .run(project, screenMetaKey(job.id), job.id, job.owner);
+          return { checkpoint: { ...state, prepared: undefined }, progress: "Checking the saved review history again" };
+        }
         if (weekly) {
           if (error instanceof AgentActive) return waitForIdle(state, deps.now());
           if (error instanceof ModelWaitError || error instanceof SourceError || error instanceof ModelRunError

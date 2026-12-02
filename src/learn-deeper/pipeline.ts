@@ -25,10 +25,12 @@ import { rememberNote, rememberObservationLinks, rememberObservations, rememberS
 import { coverageKey, learningProof, makeNoteProof, noteKey, readTeamCoverage, saveSourceReads, sourceRead, type SourceRef } from "./coverage.js";
 import { dispositionKey, mergeDispositions, readDispositions, type CandidateDisposition } from "./dispositions.js";
 import type { WriterModel } from "./entries.js";
+import { Stopped } from "./forge.js";
 import { revision, type PinnedTree } from "./git.js";
+import { candidateSignal, mergeGapLines } from "./harvest/evidence.js";
 import { PATTERNS_PER_BATCH, packDocumentSources } from "./harvest/estimate.js";
-import { harvestBatch } from "./harvest/index.js";
-import type { Candidate, HarvestCursor, HarvestDeps, HarvestPlan } from "./harvest/types.js";
+import { fillReviewBatch, harvestBatch } from "./harvest/index.js";
+import type { Candidate, HarvestCursor, HarvestDeps, HarvestPlan, ReviewFillEvidence, ReviewFillGroup } from "./harvest/types.js";
 import { branchScope, staleDoc } from "./history-docs.js";
 import { networkGroups, networkProofKey, networkRowKey, readNetworkGroups } from "./network-proof.js";
 import { collectGateEvidence, gateBatches, gateParts, gateRuleLimit, parseGate, type GateEvidence, type GateRule, type GateVerdict } from "./norm-gate.js";
@@ -36,7 +38,7 @@ import { defaultRuleTexts, defaultsScope, DEFAULTS_REPORT, DEFAULTS_SETTING, par
 import { docsParts, normParts, packObservations, parseDocs, parseNorms, type Draft, type EarlierNorm } from "./norm-writer.js";
 import { observationCutoff, readObservations, saveObservations, supportObservations } from "./observations.js";
 import { LEARN_KIND, promptEstimate, type LearningPlan } from "./plan.js";
-import { chunkCandidates, REUSED_READ, screenMetaKey, takeScreenRead } from "./screen-read.js";
+import { chunkCandidates, REUSED_READ, REVIEW_FILL_PROGRESS, reviewFillGroup, screenMetaKey, ScreenReviewChanged, takeScreenRead, type ScreenTake } from "./screen-read.js";
 import { promptText, type PromptParts } from "./prompt-parts.js";
 import { packUnits, reviewUnits, renderUnits, type PRUnit } from "./pr-units.js";
 import { procedureParts, procedureProposal, procedureSamples, type ProcedureSample } from "./procedures.js";
@@ -76,6 +78,11 @@ export const initialState = (cursor?: HarvestCursor): PipelineState =>
   // Older jobs keep their prompt bytes so a saved reply still matches.
   ({ version: COMPACT_TRIAGE_VERSION, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
 
+export function canTakeScreenRead(state: PipelineState): boolean {
+  return state.phase === "harvest" && state.chunks === 0 && !state.harvestDone
+    && state.counts["read.reused"] === undefined && state.counts["read.fresh"] === undefined;
+}
+
 export class AgentActive extends Error {}
 
 /** The checkout's upstream can be a different repository on the same forge. */
@@ -90,6 +97,7 @@ export interface PipelineDeps {
   /** Forge access for the harvest; undefined for local-only runs. */
   client?: HarvestDeps["client"];
   savedChange?: HarvestDeps["savedChange"];
+  reviewCheckedAt?: () => number | undefined;
   tree: PinnedTree;
   /** Strong candidates that start the first rules, when not the usual number. */
   firstRules?: number;
@@ -867,6 +875,65 @@ function pendingUnits(context: Context, candidates: Candidate[], version: number
   return reviewUnits(candidates, version).map(unit => ({ ...unit, lines: unit.lines.filter(item => !sent.has(lineKey(item))) }));
 }
 
+type FillProgress = { next: number; requests?: number; familiarity?: HarvestCursor["familiarity"]; gaps: string[] };
+type FilledThreads = Array<[string, ReviewFillEvidence | null]>;
+
+async function fillScreenReviews(input: PipelineInput, read: Extract<ScreenTake, { kind: "reused" }>,
+  progress: FillProgress = { next: 0, gaps: [] }): Promise<boolean> {
+  const { context, deps, plan } = input, review = read.review!;
+  const checkSnapshot = () => {
+    if (deps.reviewCheckedAt?.() !== review.checkedAt) throw new ScreenReviewChanged();
+  };
+  const filled = new Map<string, ReviewFillEvidence | null>();
+  const pending = context.writer.db.prepare("SELECT request FROM jobs WHERE id=?");
+  const cursor = read.cursor;
+  if (progress.familiarity) cursor.familiarity = progress.familiarity;
+  if (progress.requests !== undefined && cursor.run) cursor.run.requests = progress.requests;
+  for (let index = 0; index < review.groups; index++) {
+    if (context.signal?.aborted) throw new Stopped();
+    // A slow forge read should only delay pause or cancel until the current group is saved.
+    if (pending.get(context.job.id)?.request) return false;
+    checkSnapshot();
+    const row = "screen.fill.code." + index;
+    let evidence: FilledThreads;
+    if (index < progress.next) {
+      const saved = load<FilledThreads>(context, row);
+      if (!saved) throw new ScreenReviewChanged();
+      evidence = saved;
+    } else {
+      const group = load<ReviewFillGroup>(context, reviewFillGroup(index));
+      const result = group && await fillReviewBatch(plan.harvest, group, cursor, { ...deps, signal: context.signal });
+      if (!result) throw new ScreenReviewChanged();
+      progress = { next: index + 1, requests: cursor.run?.requests, familiarity: cursor.familiarity,
+        gaps: mergeGapLines([...progress.gaps, ...result.gaps]) };
+      const { db } = context.writer;
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        checkSnapshot();
+        save(context, row, result.evidence);
+        save(context, REVIEW_FILL_PROGRESS, progress);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      evidence = result.evidence;
+    }
+    for (const [id, extra] of evidence) filled.set(id, extra);
+  }
+  checkSnapshot();
+  read.candidates = read.candidates.flatMap(candidate => {
+    if (candidate.kind !== "review-thread") return [candidate];
+    const extra = filled.get(candidate.id);
+    if (extra === undefined) throw new ScreenReviewChanged();
+    if (extra === null) return [];
+    const { code, ...reviewWeights } = extra, weights = { ...candidate.weights, ...reviewWeights };
+    return [{ ...candidate, code, weights, signal: candidateSignal(weights, candidate.reviewers) }];
+  });
+  read.gaps = mergeGapLines([...read.gaps, ...progress.gaps]);
+  return true;
+}
+
 /** One checkpointed unit. A paid reply has a name tied to the unit and can be reused after a wait. */
 export async function runPipelineBatch(input: PipelineInput): Promise<{ state: PipelineState; done: boolean; progress: string; results: number }> {
   const { context, plan, deps } = input, state = structuredClone(input.state), project = context.job.project_id!;
@@ -879,14 +946,21 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
   switch (state.phase) {
     case "harvest": {
       // The offer already walked these pages. A fresh checkout, window or wait ignores that walk and reads again.
-      let reused: { candidates: Candidate[]; gaps: string[]; descriptions: { decisions: number; plain: number }; done?: boolean } | undefined;
-      if (!input.weekly && state.chunks === 0 && !state.harvestDone && state.counts["read.reused"] === undefined && state.counts["read.fresh"] === undefined
+      let reused: Extract<ScreenTake, { kind: "reused" }> | undefined;
+      if (!input.weekly && canTakeScreenRead(state)
         && context.writer.setting(project, screenMetaKey(context.job.id)) !== undefined) {
-        const taken = takeScreenRead(context.writer, project, context.job.id, plan, deps.now(), await revision(plan.checkout));
+        const fill = load<FillProgress>(context, REVIEW_FILL_PROGRESS);
+        const taken = takeScreenRead(context.writer, project, context.job.id, plan, deps.now(), plan.reviewRead ? plan.head : await revision(plan.checkout),
+          { reviewCheckedAt: deps.reviewCheckedAt?.(), resumingFill: !!fill });
         if (taken.kind === "fresh") {
           input.gaps.add(taken.why);
           state.counts["read.fresh"] = 1;
         } else if (taken.kind === "reused") {
+          if (taken.review) {
+            const progress = "Finding the code reviewed in pull requests";
+            context.progress?.(progress);
+            if (!await fillScreenReviews(input, taken, fill)) return result(progress);
+          }
           state.cursor = taken.cursor;
           state.counts["read.reused"] = 1;
           reused = taken;
