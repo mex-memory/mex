@@ -167,7 +167,7 @@ const clean = (text: string) => stripVTControlCharacters(text).replace(/[\p{Cc}\
 const count = (number: number) => number.toLocaleString("en-US");
 const elapsed = (since: string, now: number) => Math.max(0, Math.floor((now - Date.parse(since)) / 1000)) || 0;
 
-export function activityCount(activity: DeepActivity): string {
+export function activityCount(activity: Pick<DeepActivity, "done" | "total" | "unit">): string {
   const amount = activity.total === undefined ? activity.done === undefined ? "" : count(activity.done)
     : `${activity.done === undefined ? "" : `${count(activity.done)} of `}${count(activity.total)}`;
   const unit = activity.total !== undefined && activity.unit === "sources" ? "" : activity.unit;
@@ -178,7 +178,11 @@ const BAR_CELLS = 12;
 const BAR_EIGHTH = ["", "▏", "▎", "▍", "▌", "▋", "▊", "▉"];
 
 /** Eighths, so the first cell moves before a full twelfth of the pull requests are read. */
-function reviewBar(done: number, total: number, rich: Rich): string {
+function progressBar(done: number, total: number, rich?: Rich): string {
+  if (!rich) {
+    const filled = Math.floor(BAR_CELLS * done / total);
+    return `[${"#".repeat(filled)}${"-".repeat(BAR_CELLS - filled)}] `;
+  }
   const full = BAR_CELLS * 8;
   const steps = done >= total ? full : Math.min(full - 1, Math.ceil(full * done / total));
   const cells = Math.floor(steps / 8);
@@ -193,9 +197,9 @@ export function renderReviewProgress(progress: {
   reading?: "reviews" | "past fixes" | "docs";
   access?: { source: { slug: string; host: string } };
 } | undefined, options: {
-  rich?: Rich; now?: number; host?: string;
+  rich?: Rich; now?: number; host?: string; liveWidth?: number; paused?: boolean;
 } = {}): string[] {
-  const { rich } = options;
+  const { rich, liveWidth } = options;
   const now = options.now ?? Date.now();
   const total = progress?.total;
   const done = Math.max(0, Math.min(total ?? 0, progress?.done ?? 0));
@@ -204,18 +208,30 @@ export function renderReviewProgress(progress: {
   const waiting = progress?.waitingUntil && progress.waitingUntil > now
     ? ` · GitHub asked MEX to wait ${Math.ceil((progress.waitingUntil - now) / 1000)} s` : "";
   const reading = waiting || (progress?.reading ? ` · ${progress.reading}` : "");
-  const label = progress?.listed === undefined ? requests : `${requests} with comments or descriptions from people`;
+  const label = liveWidth !== undefined || progress?.listed === undefined ? requests : `${requests} with comments or descriptions from people`;
   const countText = total === 0 ? `No ${label}.`
     : total !== undefined ? `Read ${count(done)} of ${count(total)} ${label}.`
-      : progress?.listed !== undefined ? `Checking ${count(progress.listed)} ${requests} for comments or descriptions from people.` : undefined;
-  const slug = progress?.access?.source.slug;
+      : liveWidth !== undefined && progress?.done
+        ? `Read ${count(progress.done)} ${progress.done === 1 ? requests.slice(0, -1) : requests}.`
+        : progress?.listed !== undefined
+          ? `Checking ${count(progress.listed)} ${requests}${liveWidth === undefined ? " for comments or descriptions from people" : ""}.`
+          : undefined;
+  const slug = progress?.access?.source.slug && clean(progress.access.source.slug);
   const whose = slug ? `${slug}'s review history` : "review history";
+  if (liveWidth !== undefined) {
+    const intro = `${options.paused ? "Review history on " + hostName : `Reading ${whose} on ${hostName}`}.`;
+    const bar = total && liveWidth >= 56 ? progressBar(done, total, rich) : "";
+    const spin = rich && !options.paused ? rich.cmd(SPINNER[Math.floor(now / 250) % SPINNER.length]!) : "";
+    const line = [spin, `${bar}${countText ?? ""}`].filter(Boolean).join(" ");
+    const lines = [intro, line.trimEnd(), waiting.replace(/^ · /u, "")].filter(Boolean);
+    return rich ? rich.text(lines) : lines.flatMap(part => wrapText(part, liveWidth));
+  }
   if (!rich) {
     const countPart = countText ? ` · ${countText}` : "";
     return [`Deep analysis: reading ${whose}${countPart}${reading}`];
   }
   const spin = SPINNER[Math.floor(now / 250) % SPINNER.length]!;
-  const bar = total ? reviewBar(done, total, rich) : "";
+  const bar = total ? progressBar(done, total, rich) : "";
   const repo = slug ? `${slug}'s` : "this repo's";
   return [
     ...rich.section("DEEP ANALYSIS"),
@@ -225,44 +241,96 @@ export function renderReviewProgress(progress: {
   ];
 }
 
+export function analysisTime(startedAt: string, now: number): string {
+  const seconds = elapsed(startedAt, now);
+  return `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
+}
+
+const titleSegments = new Intl.Segmenter(undefined, { granularity: "grapheme" });
+function fitTitle(title: string, width: number): string {
+  if (width < 2 || !title) return "";
+  if (visible(title) <= width) return title;
+  let prefix = "";
+  for (const { segment } of titleSegments.segment(title)) {
+    if (visible(prefix + segment) >= width) break;
+    prefix += segment;
+  }
+  return prefix.trimEnd() + "…";
+}
+
+function recentLines(items: DeepActivity["recent"], width: number, rich?: Rich): string[] {
+  const groups = new Map<string, { subject: string; title: string; results: Set<string> }>();
+  for (const item of items) {
+    const subject = clean(item.subject), title = clean(item.title ?? "");
+    const key = /^PR #\d+$/u.test(subject) ? subject : JSON.stringify([subject, title]);
+    const existing = groups.get(key);
+    if (existing) existing.results.add(clean(item.result));
+    else if (groups.size < 3) groups.set(key, { subject, title, results: new Set([clean(item.result)]) });
+  }
+  const indent = rich ? MARGIN + "  " : "  ";
+  return [...groups.values()].flatMap(({ subject, title, results }) => {
+    const prefix = `${subject} → ${[...results].join(" · ")}`;
+    const lines = wrapText(prefix, Math.max(1, width - indent.length));
+    const label = lines.length === 1 ? fitTitle(title, width - indent.length - visible(prefix) - 3) : "";
+    if (label) lines[0] += ` · ${label}`;
+    return lines.map((line, i) => rich
+      ? `${i === 0 ? `${MARGIN}${rich.paint("ok", "✓")} ` : indent}${rich.dim(line)}` : indent + line);
+  });
+}
+
 export function renderAnalysisActivity(root: string, activity: DeepActivity, options: {
-  rich?: Rich; now?: number; status?: string;
+  rich?: Rich; now?: number; status?: string; width?: number;
 } = {}): string[] {
-  const now = options.now ?? Date.now();
+  const now = activity.finishedAt ? Date.parse(activity.finishedAt) : options.now ?? Date.now();
   const { rich, status } = options;
+  const width = options.width ?? rich?.columns() ?? 80;
   const repo = clean(basename(root));
   const agent = clean(activity.agent);
-  const seconds = elapsed(activity.startedAt, now);
-  const time = `${Math.floor(seconds / 60)}m ${String(seconds % 60).padStart(2, "0")}s`;
-  const progress = activityCount(activity);
-  // Time only: the live view shows no token counts (the job still records them).
-  const summary = time;
+  const time = analysisTime(activity.startedAt, now);
+  const header = ["Deep analysis", repo, agent, time].filter(Boolean).join(" · ");
+  const heading = rich
+    ? `${rich.pill("DEEP ANALYSIS", "paper")}  ${rich.bold(repo)}${agent ? rich.dim(` · ${agent}`) : ""}        ${rich.dim(time)}`
+    : header;
+  const headingLines = visible(heading) <= width ? [heading] : wrapText(header, width);
+  const hint = () => rich && !activity.finishedAt ? ["", ...rich.text([rich.commands(WATCH_HINT)])] : [];
+  if (activity.review) return [
+    ...headingLines, ...renderReviewProgress(activity.review, { rich, now, liveWidth: width, paused: !!status || !!activity.finishedAt }),
+    ...(status ? rich ? rich.text([status], true) : wrapText(status, width) : []), ...hint(),
+  ];
   const current = activity.current;
-  const recent = activity.recent.slice(0, 3).map(item =>
-    `${clean(item.subject)}${item.title ? ` ${clean(item.title)}` : ""} → ${clean(item.result)}`);
+  const recent = recentLines(activity.recent, width, rich);
+  const progressFor = (i: number) => i === 0 && activity.reading ? activity.reading : i === activity.stage ? activity : undefined;
+  const amountFor = (i: number, progress: Pick<DeepActivity, "done" | "total" | "unit">) => {
+    if (i === 1 && progress.done === 0) return "";
+    return activityCount(progress);
+  };
+  const barFor = (progress: Pick<DeepActivity, "done" | "total">) =>
+    progress.done !== undefined && progress.total && width >= 70
+      ? progressBar(Math.max(0, Math.min(progress.done, progress.total)), progress.total, rich) : "";
+  const spinner = status || activity.finishedAt ? "·" : SPINNER[Math.floor(now / 250) % SPINNER.length]!;
   if (!rich) {
-    const stage = DEEP_STAGES[activity.stage] ?? "Running";
     const working = current ? `${agent} is working on ${clean(current.subject)}${current.title ? ` ${clean(current.title)}` : ""} (${elapsed(current.startedAt, now)}s)` : "";
-    const completed = DEEP_STAGES.slice(0, activity.stage).flatMap((label, i) => activity.finished[i] ? [`  ${label} · ${clean(activity.finished[i])}`] : []);
-    return [["Deep analysis", repo, agent, summary].filter(Boolean).join(" · "), ...completed,
-      ...[[stage, progress].filter(Boolean).join(" "), status, working].filter((line): line is string => !!line),
-      ...recent.map(item => `  ${item}`)];
+    const stages = DEEP_STAGES.flatMap((label, i) => {
+      const result = activity.finished[i], progress = progressFor(i);
+      if (i < activity.stage && result) return [`  ${label} · ${clean(result)}`];
+      if (!progress) return [];
+      const bar = i === 0 ? barFor(progress) : "";
+      return [[label + (i !== activity.stage ? "…" : ""), `${bar}${amountFor(i, progress)}`].filter(Boolean).join(" ")];
+    });
+    return [...headingLines, ...[...stages, status, working].filter((line): line is string => !!line)
+      .flatMap(line => wrapText(line, width)), ...recent];
   }
-  const done = activity.done, total = activity.total;
-  const barLength = done !== undefined && total ? Math.max(0, Math.min(12, Math.round(12 * done / total))) : undefined;
-  const bar = barLength === undefined ? "" : `${rich.cmd("▰".repeat(barLength))}${rich.dim("▱".repeat(12 - barLength))}  `;
-  const stages = DEEP_STAGES.map((stage, i) => {
-    const result = activity.finished[i];
-    if (i < activity.stage && result) return `${MARGIN}${rich.paint("ok", "✓")} ${pad(stage, 24)}${rich.dim(clean(result))}`;
-    if (i !== activity.stage) return `${MARGIN}${rich.dim(`· ${stage}`)}`;
-    return `${MARGIN}${rich.cmd(SPINNER[Math.floor(now / 250) % SPINNER.length]!)} ${pad(rich.bold(stage), 24)}${bar}${progress}`;
+  const stages = DEEP_STAGES.flatMap((stage, i) => {
+    const result = activity.finished[i], progress = progressFor(i);
+    if (i < activity.stage && result) return rich.text([`${rich.paint("ok", "✓")} ${pad(stage, 24)}${rich.dim(clean(result))}`]);
+    if (!progress) return rich.text([rich.dim(`· ${stage}`)]);
+    return rich.text([`${rich.cmd(spinner)} ${pad(rich.bold(stage), 24)}${barFor(progress)}${amountFor(i, progress)}`.trimEnd()]);
   });
   return [
-    `${rich.pill("DEEP ANALYSIS", "paper")}  ${rich.bold(repo)}${agent ? rich.dim(` · ${agent}`) : ""}        ${rich.dim(summary)}`,
+    ...headingLines,
     "", ...stages, "",
     ...(status ? rich.text([status], true) : []),
     ...(current ? rich.text([`${rich.cmd(agent)} is working on ${rich.bold(clean(current.subject))}${current.title ? ` ${rich.dim(clean(current.title))}` : ""}  ${rich.dim(`${elapsed(current.startedAt, now)}s`)}`]) : []),
-    ...recent.flatMap(item => rich.text([`  ✓ ${item}`], true)),
-    "", ...rich.text([rich.commands(WATCH_HINT)]),
+    ...recent, ...hint(),
   ];
 }

@@ -14,7 +14,7 @@ import { recordLocation } from "../../record/location.js";
 import { MEMORY_HOLD_REASON } from "../../record/memory-restart.js";
 import type { CodeFactsFile } from "../history/job.js";
 import { readAnswers } from "../questions/answers.js";
-import { Rich } from "../rich.js";
+import { Rich, visible } from "../rich.js";
 import { TerminalBlock } from "../select.js";
 
 const ROWS: AnalysisAgentRow[] = [
@@ -143,7 +143,7 @@ describe("deep analysis screens", () => {
     const text = renderAnalysisActivity("repo", activity, { rich: new Rich(), now }).map(stripVTControlCharacters).join("\n");
     expect(text).toMatch(/DEEP ANALYSIS.*repo.*Claude Code.*6m 00s$/mu);
     expect(text).not.toMatch(/tokens/u);
-    expect(text).toMatch(/Sort sources\s+▰+▱+\s+412 of 880$/mu);
+    expect(text).toMatch(/Sort sources\s+▰{5}▋▱{6}\s+412 of 880$/mu);
     expect(text).toContain("Claude Code is working on PR #4951 compress  23s");
     expect(text).toContain("PR #2 → 2 lessons");
     expect(text).not.toContain("PR #3 →");
@@ -156,6 +156,52 @@ describe("deep analysis screens", () => {
       "  PR #0 → 2 lessons", "  PR #1 → 2 lessons", "  PR #2 → 2 lessons",
     ]);
   });
+
+  it.each([80, 120].flatMap(width => ["rich", "plain"].map(mode => ({ width, mode }))))(
+    "shows review progress and elapsed time, concurrent reading, and recent results at $width columns in $mode",
+    ({ width, mode }) => {
+      const start = Date.parse("2026-01-01T00:00:00Z");
+      const rich = mode === "rich" ? new Rich({}, width) : undefined;
+      const activity: DeepActivity = {
+        agent: "Claude Code", startedAt: new Date(start).toISOString(), stage: 1, tokens: 1234,
+        reading: { done: 412, total: 1014, unit: "pull requests" }, done: 0, unit: "batches", finished: [],
+        recent: ["2 rules checked", "3 rules drafted", "25 observations kept", "2 rules checked"].map(result => ({
+          subject: "PR #13589", title: "改善 the integration options for the guided setup flow ".repeat(4), result,
+        })),
+      };
+      const render = (value: DeepActivity, offset: number) => {
+        const lines = renderAnalysisActivity("example", value, { rich, width, now: start + offset }).map(stripVTControlCharacters);
+        for (const line of lines) expect(visible(line)).toBeLessThanOrEqual(width);
+        return lines;
+      };
+      const review = (done: number) => ({ ...activity, stage: 0, review: { listed: 1203, done, total: 899 } });
+      const first = render(review(701), 97_000);
+      const next = render(review(869), 98_250);
+      expect(first.join("\n")).toContain("Read 701 of 899 pull requests.");
+      expect(next.join("\n")).toContain("Read 869 of 899 pull requests.");
+      const bar = (line: string) => line.match(/[▰▏▎▍▌▋▊▉▱]{12}|\[[#-]{12}\]/u)?.[0];
+      expect(bar(first.find(line => line.includes("Read 701"))!)).toBeTruthy();
+      expect(bar(first.find(line => line.includes("Read 701"))!)).not.toBe(bar(next.find(line => line.includes("Read 869"))!));
+      if (rich) expect(render(review(701), 97_250).find(line => line.includes("Read 701")))
+        .not.toBe(first.find(line => line.includes("Read 701")));
+
+      const sorting = render(activity, 131_000);
+      expect(sorting[0]).toContain("2m 11s");
+      const reading = sorting.find(line => line.includes("Read sources"))!;
+      expect(reading).toMatch(rich ? /^\s+\p{Script=Braille} Read sources/u : /^Read sources…/u);
+      expect(reading).toContain("412 of 1,014 pull requests");
+      expect(bar(reading)).toBeTruthy();
+      expect(sorting.join("\n")).toContain("Sort sources");
+      expect(sorting.join("\n")).not.toContain("0 batches");
+      const after = render({ ...activity, reading: undefined, finished: ["1,014 pull requests read"] }, 140_000);
+      expect(after.find(line => line.includes("Read sources"))).toContain("1,014 pull requests read");
+      const written = render({ ...activity, reading: undefined, stage: 2, done: undefined, unit: undefined,
+        finishedAt: new Date(start + 180_000).toISOString() }, 500_000);
+      expect(written[0]).toContain("3m 00s");
+      expect(written.join("\n").match(/PR #13589/gu)).toHaveLength(1);
+      expect(written.join("\n")).toContain("PR #13589 → 2 rules checked · 3 rules drafted · 25 observations kept");
+      expect(written.join("\n").match(/2 rules checked/gu)).toHaveLength(1);
+    });
 
   it("keeps deep-analysis limits off the Agents row and leaves hook status", () => {
     const runner = { ok: true as const, best: null, cheap: null, usage: "reported" as const, models: "unused" };
@@ -370,6 +416,24 @@ describe("the live view while a job is queued", () => {
   function saveActivity(live: Awaited<ReturnType<typeof openLive>>) {
     live.writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(live.projectId, activityKey(live.learnId), JSON.stringify(LIVE_ACTIVITY));
   }
+
+  it("prints new review progress in the plain watcher before the live stages take over", async () => {
+    const live = await openLive();
+    try {
+      live.setJob(live.learnId, "running", { progress: "Reading review history on GitHub", owner: "test:1" });
+      const at = "2026-01-01T00:00:00.000Z", finishedAt = "2026-01-01T00:02:11.000Z";
+      live.writer.db.prepare("UPDATE jobs SET created_at=?,finished_at=? WHERE id=?").run(at, finishedAt, live.learnId);
+      let polls = 0;
+      const view = await watch(live, { activity: () => {
+        polls++;
+        if (polls === 3) live.setJob(live.learnId, "done");
+        return { ...LIVE_ACTIVITY, startedAt: at, stage: 0, review: { done: 50 * polls, total: 200 } };
+      } });
+      expect(view.text).toContain("[###---------] Read 50 of 200 pull requests.");
+      expect(view.text).toContain("[######------] Read 100 of 200 pull requests.");
+      expect(view.text).toContain("done · 2m 11s");
+    } finally { live.close(); }
+  });
 
   it.each([
     ["a checkpoint", { checkpoint: "{\"gaps\":[]}" }, "Deep analysis · running"],

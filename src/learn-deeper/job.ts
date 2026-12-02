@@ -15,14 +15,14 @@ import { clearLearningChecks, origin, PinnedTree } from "./git.js";
 import { hosts } from "./hosts.js";
 import { DEEP_ANALYSIS, LEARN_KIND, Plan, type LearningPlan } from "./plan.js";
 import { planHarvest } from "./harvest/index.js";
-import { readReviews, reviewReadNotice, savedReviewChange, savedReviewCheckedAt } from "./review-read.js";
+import { readReviews, reviewReadNotice, savedReviewChange, savedReviewCheckedAt, type ReviewProgress } from "./review-read.js";
 import { REVIEW_FILL_PROGRESS, screenMetaKey, screenReview, ScreenReviewChanged } from "./screen-read.js";
 import { AgentActive, canTakeScreenRead, CURSOR_KEY, harvestClient, initialState, PipelineState, publishedBatch, reviewRows, runPipelineBatch, savedCursor } from "./pipeline.js";
 import type { HarvestPlan } from "./harvest/types.js";
 import { planWeekly, queuePatternRecount, RefreshDeferred, sweepExpiredTrials, sweepWeeklyRetirements, weeklySources } from "./weekly.js";
 import { DAY_MS, nextWeeklyAt, publishWeeklyWake, SCHEDULE, scheduleFromPlan, sessionsActive, WEEKLY_KIND, WeeklySchedule, weeklySchedule } from "./weekly-schedule.js";
 import { cancelLearning, clearRunEffects } from "./cancel.js";
-import { sourcesRead, type DeepOutcome } from "./activity.js";
+import { activityKey, reviewActivity, saveActivity, sourcesRead, type DeepActivity, type DeepOutcome } from "./activity.js";
 import type { WriterModel } from "./entries.js";
 
 const modelName = z.string().regex(/^[A-Za-z\d][A-Za-z\d./_:@+-]{0,127}$/u);
@@ -268,11 +268,22 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
             }
             if (!state.prepared) {
               progress?.("Reading review history on GitHub");
+              const review: ReviewProgress = { access: { source: active.source, visibility: active.visibility } };
+              const publish = (view: ReviewProgress) => {
+                try { saveActivity(context, reviewActivity(active.agent, job.created_at, view)); }
+                catch { /* A screen update must not hold up the read. */ }
+              };
+              // While GitHub responds, keep the offer's count or the last count from an interrupted read.
+              try {
+                const saved = JSON.parse(writer.setting(project, activityKey(job.id)) ?? "null") as DeepActivity | null;
+                if (!saved?.review) publish(review);
+                else Object.assign(review, saved.review);
+              } catch { publish(review); }
               const stop = new AbortController();
               const interrupt = () => stop.abort();
               if (context.signal?.aborted) interrupt();
               else context.signal?.addEventListener("abort", interrupt, { once: true });
-              const read = await readReviews(writer, project, active.origin, active, client, {}, stop, deps.now)
+              const read = await readReviews(writer, project, active.origin, active, client, review, stop, deps.now, { onProgress: publish })
                 .finally(() => context.signal?.removeEventListener("abort", interrupt));
               // The job waits the same way for a read that ended short as for any other source problem.
               if (read.kind === "offline") throw new SourceError("offline");

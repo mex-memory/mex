@@ -281,15 +281,19 @@ async function together<T>(tasks: Promise<T>[], stop: AbortController): Promise<
 }
 
 function clientFor(forge: ForgeClient, repo: Repository, signal: AbortSignal, progress: ReviewProgress,
-  now: () => number): ReadClient {
+  now: () => number, report?: () => void): ReadClient {
   let requests = 0;
   const pace = requestPace(LIST_IN_FLIGHT + QUERIES_IN_FLIGHT, undefined, now, QUERIES_IN_FLIGHT, until => {
     progress.waitingUntil = until;
+    report?.();
     return until - now() <= WAIT_MS;
   });
   const run = <T>(task: () => Promise<T>, query = false) => pace.run(async () => {
     if (++requests > REQUESTS) throw new SourceError("rate-limit", now() + 60 * 60_000);
-    delete progress.waitingUntil;
+    if (progress.waitingUntil !== undefined) {
+      delete progress.waitingUntil;
+      report?.();
+    }
     return task();
   }, signal, query);
   return { repo, anonymous: false, get: (path, optional) => run(() => forge.get(path, optional)),
@@ -366,10 +370,10 @@ async function parentReviews(client: ReadClient, parent: Repository, window: Sou
 const RUN_ROWS = ["pull.", "page.", "probe.", "change.", "verified."];
 
 async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunState, progress: ReviewProgress,
-  outer: AbortSignal, now: () => number, showCounts = true): Promise<ReviewSnapshot> {
+  outer: AbortSignal, now: () => number, showCounts = true, report?: () => void): Promise<ReviewSnapshot> {
   const stop = new AbortController();
   const signal = AbortSignal.any([outer, stop.signal]);
-  const client = clientFor(forge, state.access!.source, signal, progress, now);
+  const client = clientFor(forge, state.access!.source, signal, progress, now, report);
   await list(client, checkpoint, state, stop);
   const pulls = inWindow(checkpoint, state.window);
   if (state.parent && !state.forkChecked) {
@@ -380,7 +384,7 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
       if (parent) for (const key of RUN_ROWS) checkpoint.clear(key);
       checkpoint.set("state", state);
     });
-    if (parent) return snapshot(forge, checkpoint, state, progress, outer, now, showCounts);
+    if (parent) return snapshot(forge, checkpoint, state, progress, outer, now, showCounts, report);
   }
   progress.access = state.access;
   const counts: Pick<ReviewProgress, "listed" | "total" | "done"> = showCounts ? progress : {};
@@ -432,6 +436,8 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
   const queue = pulls.filter(pull => spoken(pull) && !fresh(pull));
   let probing = pending.length > 0;
   counts.done = pulls.filter(pull => spoken(pull) && fresh(pull)).length;
+  counts.total = probing ? undefined : pulls.filter(spoken).length;
+  if (showCounts) report?.();
   let notify!: () => void;
   let changed = new Promise<void>(resolve => { notify = resolve; });
   const poke = () => { const wake = notify; changed = new Promise<void>(resolve => { notify = resolve; }); wake(); };
@@ -501,12 +507,16 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
       });
       // Another batch can finish during the text read. Add to the current count only after saving this one.
       counts.done = (counts.done ?? 0) + batch.reduce((sum, item) => sum + item.group.length, 0);
+      if (showCounts) report?.();
       poke();
     }
   };
   await together([
     together(Array.from({ length: PROBES_IN_FLIGHT }, probe), stop).then(() => {
-      counts.total = pulls.filter(spoken).length;
+      if (probing) {
+        counts.total = pulls.filter(spoken).length;
+        if (showCounts) report?.();
+      }
     }).finally(() => {
       probing = false;
       poke();
@@ -552,11 +562,13 @@ function refresh(checkpoint: Checkpoint, state: RunState, window: SourceWindow):
  */
 export async function readReviews(writer: RecordWriter, project: string, remote: Repository, window: SourceWindow,
   forge: ForgeClient, progress: ReviewProgress, stop: AbortController, now = Date.now,
-  options?: { keep?: boolean }): Promise<ReviewResult> {
+  options?: { keep?: boolean; onProgress?: (progress: ReviewProgress) => void }): Promise<ReviewResult> {
   if (forge.anonymous) return { kind: "login" };
   const checkpoint = new Checkpoint(writer.db, project);
   if (!checkpoint.claim()) return { kind: "shared" };
   delete progress.shared;
+  const onProgress = options?.onProgress;
+  const report = onProgress && (() => onProgress(progress));
   let hold = false;
   const slug = remote.slug.toLowerCase();
   forge.signal = stop.signal;
@@ -602,10 +614,10 @@ export async function readReviews(writer: RecordWriter, project: string, remote:
     const needsTopUp = Date.parse(window.until) - Date.parse(state.window.until) >= FRESH_MS;
     // A resumed read may still have work in the old window. Its pull requests can change during the top-up,
     // so publish counts for the current window once that work starts.
-    let read = await snapshot(forge, checkpoint, state, progress, stop.signal, now, !needsTopUp);
+    let read = await snapshot(forge, checkpoint, state, progress, stop.signal, now, !needsTopUp, report);
     if (needsTopUp) {
       state = refresh(checkpoint, state, window);
-      read = await snapshot(forge, checkpoint, state, progress, stop.signal, now);
+      read = await snapshot(forge, checkpoint, state, progress, stop.signal, now, true, report);
     }
     // The job asks for the window it was approved with. A newer read covers it and more.
     if (window.until < state.window.until) {
