@@ -34,6 +34,7 @@ type Verdict struct {
 	Matched     int    `json:"matched"`                // of those, files the pattern occurs in
 	Occurrences int    `json:"occurrences"`            // non-overlapping matches in those files
 	IndexCounts []int  `json:"index_counts,omitempty"` // literal index baselines, one per requested glob
+	Directive   bool   `json:"directive,omitempty"`
 }
 
 // Area is the code of an area, file by file; nil means it couldn't be read.
@@ -62,7 +63,7 @@ func SelfCheck(c Candidate, area Area) Verdict {
 		if len(reviewed) == 0 {
 			return Verdict{Reason: "it doesn't match the code the reviewer objected to"}
 		}
-		if why := nameCheck(c.Pattern, c.Objected); why != "" && !preciseCodeShape(c.Pattern) {
+		if why := candidateNameCheck(c.Match, c.Pattern, c.Objected); why != "" {
 			return Verdict{Reason: why}
 		}
 		// The reviewer put the comment on a line: a pattern that matches only
@@ -78,7 +79,7 @@ func SelfCheck(c Candidate, area Area) Verdict {
 		if fixed <= len(spans(c.Objected)) {
 			return Verdict{Reason: "the objected code already had it"}
 		}
-		if why := nameCheck(c.Pattern, ""); why != "" && !preciseCodeShape(c.Pattern) {
+		if why := candidateNameCheck(c.Match, c.Pattern, ""); why != "" {
 			return Verdict{Reason: why}
 		}
 		return Verdict{Keep: true, Reason: "the fix adds it"}
@@ -93,6 +94,13 @@ func SelfCheck(c Candidate, area Area) Verdict {
 		counter.Add(NormalizeCode(code))
 	}
 	return counter.Verdict()
+}
+
+func candidateNameCheck(match, p, code string) string {
+	if match == "literal" && IsDirectiveLiteral(p) || preciseCodeShape(p) {
+		return ""
+	}
+	return nameCheck(p, code)
 }
 
 // AreaCounter measures an area a file at a time with the same matcher as delivery.
@@ -181,6 +189,9 @@ func codeMatcher(match, p string) (func(string) [][2]int, error) {
 		p = NormalizeCode(p)
 		if strings.TrimSpace(p) == "" {
 			return nil, ErrPattern
+		}
+		if d := parseDirective(p); d.name != "" {
+			return d.spans, nil
 		}
 		return func(code string) [][2]int { return codeLiteralSpans(p, code) }, nil
 	case "structural":

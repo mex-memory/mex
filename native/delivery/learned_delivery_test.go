@@ -189,6 +189,31 @@ func TestLearnedBumpLeavesExistingUsesAlone(t *testing.T) {
 	}
 }
 
+func TestLearnedDirectiveBumpStopsNewUsesInScope(t *testing.T) {
+	f := newFixture(t)
+	const rel = "tsc/testdata/tests/cases/compiler/iteratorZip.ts"
+	const call = "Iterator.zip(0);"
+	const use = "// @ts-expect-error the input must be iterable\n" + call
+	const prose = "// we used to need ts-expect-error here\n" + call
+	f.heldLearned(spec{id: "mx_directive", kind: "rule", scope: "tsc/testdata/tests/cases/**", source: "review", evidence: "review",
+		producer: "learn-deeper", oneLine: "Do not use ts-expect-error in test cases.",
+		when: []string{"anti:@ts-expect-error"}, level: "personal"})
+	f.start("startup")
+	for _, tool := range []contract.Tool{
+		edited(f, rel, call, prose),
+		edited(f, rel, call, "// we used to need @ts-expect-error here\n"+call),
+		edited(f, rel, use, strings.Replace(use, "must be iterable", "must be an iterable", 1)),
+		edited(f, "tsc/iteratorZip.ts", call, use),
+	} {
+		if reply := preEdit(f, tool); reply.Decision != "" {
+			t.Fatalf("unexpected stop: %+v", reply)
+		}
+	}
+	if reply := preEdit(f, edited(f, rel, prose, use)); reply.Decision != contract.Deny {
+		t.Fatalf("adding a directive was not stopped: %+v", reply)
+	}
+}
+
 func TestLearnedBumpTrimsWholeLinesAcrossThreeReasons(t *testing.T) {
 	f := newFixture(t)
 	var patterns, firstLines, lastLines []string

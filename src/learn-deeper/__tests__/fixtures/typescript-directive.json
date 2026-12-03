@@ -1,0 +1,37 @@
+{
+  "claim": "Do not use `ts-expect-error` in test cases under tsc/testdata/tests/cases/.",
+  "scope": [
+    "tsc/testdata/tests/cases/**"
+  ],
+  "pair": {
+    "pair": 0,
+    "code": "c1",
+    "path": "tsc/testdata/tests/cases/compiler/iteratorZip.ts",
+    "before": "38|     b: Iterator<string>;\n39| }\n40| \n41| declare const inputs: Inputs;\n42| const rows: { a: number; b: string; }[] = Iterator.zipKeyed(inputs).toArray();\n43| \n44| // @ts-expect-error invalid mode\n45| Iterator.zip([[1]], { mode: \"invalid\" });\n46| \n47| // @ts-expect-error padding values must match the input element types\n48| Iterator.zip([[1], [\"a\"]] as const, { mode: \"longest\", padding: [true] });\n49| \n50| // @ts-expect-error padding is only used in longest mode\n51| Iterator.zip([[1]], { mode: \"shortest\", padding: [1] });\n52| \n53| // @ts-expect-error the input must be iterable\n54| Iterator.zip(0);\n55| \n56| // @ts-expect-error each keyed value must be iterable\n57| Iterator.zipKeyed({ a: 0 });",
+    "after": "71| \n72| Iterator.zip([[1]], { mode: \"shortest\", padding: [1] });\n73| \n74| Iterator.zip(0);\n75| \n76| Iterator.zipKeyed({ a: 0 });",
+    "commented": "// @ts-expect-error the input must be iterable"
+  },
+  "reply": {
+    "patterns": [
+      {
+        "id": "p1",
+        "when": [
+          {
+            "type": "anti",
+            "match": "literal",
+            "pattern": "@ts-expect-error"
+          }
+        ],
+        "fix": {
+          "pair": 0,
+          "start": 72,
+          "end": 76
+        },
+        "examples": {
+          "flag": "// @ts-expect-error invalid mode\nIterator.zip([[1]], { mode: \"invalid\" });",
+          "ok": "Iterator.zip([[1]], { mode: \"invalid\" });"
+        }
+      }
+    ]
+  }
+}
