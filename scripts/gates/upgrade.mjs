@@ -14,7 +14,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CORPUS = join(HERE, 'upgrade-corpus');
 // A corpus change is a reviewed code change: update this digest with it.
-export const UPGRADE_CORPUS_SHA256 = '631233362bb9763fee309774781891c5dbfde7316da01e21b5c8c34fbe487485';
+export const UPGRADE_CORPUS_SHA256 = 'ba84d74336f7d5189a4124ef3ecb835bced68af0499115202500eb43a4912568';
 const unavailable = { status: 'unavailable', reason: 'tool-unavailable' };
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const IDENTITY = ['-c', 'user.name=mex upgrade gate', '-c', 'user.email=gate@example.invalid', '-c', 'commit.gpgsign=false', '-c', 'core.hooksPath=.git/hooks'];
@@ -73,7 +73,7 @@ function writeFiles(root, files) {
  * line-ending setting. Throwaway caches are labelled and never claimed as
  * historical databases.
  */
-export function project(work, base, subject, bundles, { scaffold, autocrlf, hook }) {
+export function project(work, base, subject, bundles, { scaffold, autocrlf, hook, graphCache }) {
   rmSync(work, { recursive: true, force: true });
   mkdirSync(work, { recursive: true });
   const origin = join(work, 'origin.git'), checkout = join(work, 'repo');
@@ -95,6 +95,7 @@ export function project(work, base, subject, bundles, { scaffold, autocrlf, hook
   git(checkout, ['config', 'core.autocrlf', String(autocrlf)]);
   if (scaffold === 'uncommitted') writeFiles(checkout, files);
   mkdirSync(join(checkout, '.mex'), { recursive: true });
+  if (graphCache) writeFileSync(join(checkout, '.mex', 'graph.db'), 'Old graph cache\n');
   writeFileSync(join(checkout, '.mex', 'wiki.db'), 'mex upgrade gate: throwaway stand-in for the 0.8 Wiki index cache\n');
   if (hook) {
     const path = join(checkout, '.git', 'hooks', 'post-commit');
@@ -189,7 +190,7 @@ export function runUpgradeScenarios({ root, cache, corpus = loadCorpus(), log = 
     const subject = subjects[scenario.subject], expect = scenario.expect;
     const name = scenario.id, work = join(cache, 'work', name), home = join(work, 'home');
     const hook = scenario.hook ? bundles['watch-hook-0.8.5.json']['post-commit'] : undefined;
-    const { origin, checkout } = project(work, subject.base, subject, bundles, { scaffold: scenario.scaffold, autocrlf: scenario.autocrlf, hook });
+    const { origin, checkout } = project(work, subject.base, subject, bundles, { scaffold: scenario.scaffold, autocrlf: scenario.autocrlf, hook, graphCache: scenario.graphCache });
     const ghLog = join(work, 'gh.log');
     // A person running the upgrade has a Git identity; CI runners don't.
     const env = { ...process.env, MEX_HOME: home, MEX_TELEMETRY: '0', DO_NOT_TRACK: '1', MEX_BACKGROUND: '1', MEX_GATE_GH_LOG: ghLog,
@@ -285,6 +286,10 @@ export function runUpgradeScenarios({ root, cache, corpus = loadCorpus(), log = 
     const touched = Object.keys({ ...before.files, ...after.files }).filter((p) => before.files[p] !== after.files[p]).sort();
     check(touched.every((p) => local.has(p)), `${name}: only local changes touched the checkout ${JSON.stringify(touched.filter((p) => !local.has(p)))}`);
     check(!existsSync(join(checkout, '.mex', 'wiki.db')), `${name}: the old index cache is deleted`);
+    if (scenario.graphCache) {
+      check(plan.assets.caches.some((c) => c.path === '.mex/graph.db' && c.bytes === 16), `${name}: preview lists the old graph cache and size`);
+      check(!existsSync(join(checkout, '.mex', 'graph.db')), `${name}: the old graph cache is deleted`);
+    }
     check(scenario.hook ? after.hook === null : true, `${name}: the generated watch hook is removed`);
     for (const path of plan.retained ?? []) check(before.files[path] !== undefined && after.files[path] === before.files[path], `${name}: retained ${path}`);
     const notes = join(home, '.mex', 'projects');

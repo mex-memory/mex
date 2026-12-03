@@ -110,8 +110,7 @@ Commands:
   telemetry                             Inspect anonymous usage counts or turn
                                         them off
   feedback                              Open the feedback form
-  sync [options]                        Run the knowledge judge now; use --deep
-                                        for the interactive AI sync session
+  sync [options]                        Run the knowledge judge now
   hints                                 Explicitly refresh or expire read-only
                                         agent-memory hints
   report [options]                      Read local advisories or session cost
@@ -127,8 +126,6 @@ Commands:
                                         are in force: proposed until the commit
                                         lands on the default branch, withdrawn
                                         on a revert
-  hub [options]                         Show the 0.9 Hub notice; open the Hub in
-                                        a 0.8 repo
   out [options] [number]                Show the full output MEX saved when it
                                         shortened a command's output; with no
                                         number, list them

@@ -70,7 +70,8 @@ test('fixture clones check out main even when the cached bare HEAD names a missi
     const head = git(seed, 'rev-parse', 'HEAD');
     git(dir, 'clone', '--bare', seed, base);
     git(base, 'symbolic-ref', 'HEAD', 'refs/heads/master');
-    const { checkout } = project(join(dir, 'work'), base, {}, {}, { scaffold: 'uncommitted', autocrlf: false });
+    const { checkout } = project(join(dir, 'work'), base, {}, {}, { scaffold: 'uncommitted', autocrlf: false, graphCache: true });
+    assert.equal(readFileSync(join(checkout, '.mex', 'graph.db'), 'utf8'), 'Old graph cache\n');
     assert.equal(git(checkout, 'rev-parse', 'HEAD'), head);
     assert.equal(git(checkout, 'branch', '--show-current'), 'main');
     assert.equal(readFileSync(join(checkout, 'README.md'), 'utf8'), 'Pinned source\n');

@@ -6,7 +6,7 @@
  */
 import { stripVTControlCharacters } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { dirname, join, relative, resolve } from "node:path";
@@ -83,6 +83,27 @@ beforeAll(() => { mkdirSync(join(base, "fixtures"), { recursive: true }); });
 afterAll(() => { vi.unstubAllEnvs(); rmSync(base, { recursive: true, force: true, maxRetries: 5 }); });
 
 describe("the setup screen's states", () => {
+  it.each([false, true])("shows a read-only 0.8 upgrade summary (rich %s)", async forceRich => {
+    const root = repo("legacy", {
+      ".mex/ROUTER.md": "# Old router\n",
+      ".mex/SETUP.md": "# Old setup\n",
+      "AGENTS.md": "<!-- mex-agent:skills:start -->\nOld instructions.\n<!-- mex-agent:skills:end -->\n",
+    });
+    put(root, { ".mex/graph.db": "old cache" });
+    const before = git(root, "status", "--porcelain");
+    const worktrees = git(root, "worktree", "list", "--porcelain");
+    const { text, result } = await setup(root, { forceRich, ask: async () => { throw new Error("unexpected prompt"); } });
+    const visible = text.replace(/\s+/gu, " ");
+    expect(visible).toContain("Upgrade changes at least 2 tracked files on a new branch and pushes nothing.");
+    expect(visible).toContain("clears old caches, the old MEX commit hook, and unmodified Inbox and Relay skills");
+    expect(visible).toContain("Teammates can keep using MEX 0.8 until they update.");
+    expect(visible.match(/mex upgrade/gu)).toHaveLength(1);
+    expect(result.turnedOn).toBe(false);
+    expect(existsSync(recordLocation().record)).toBe(false);
+    expect(git(root, "status", "--porcelain")).toBe(before);
+    expect(git(root, "worktree", "list", "--porcelain")).toBe(worktrees);
+  }, 30_000);
+
   it("reports the same file coverage in setup, status and jobs", async () => {
     const root = repo("with-test-data", { "src/app.ts": "export const value = 1;", "testdata/broken.ts": "export function (" });
     const { text } = await setup(root, { answer: enter }, { MEX_TEST_SMALL_MAP_FILES: "0" });
@@ -266,7 +287,7 @@ it.each([false, true])("shows rule-file progress between skipping deep analysis 
   } finally { fakeRead.mockRestore(); fakeAgent.mockRestore(); vi.unstubAllGlobals(); }
 }, 60_000);
 
-it.each([false, true])("only names Cursor in Defaults when setup detects it (installed %s)", async installed => {
+it.each([false, true])("only names Cursor in the Agents row when setup detects it (installed %s)", async installed => {
   const root = repo("defaults", {
     "AGENTS.md": "# Project rules\n",
     ...(!installed ? { ".cursor/rules/project.mdc": "Use the repository formatter.\n" } : {}),
@@ -281,8 +302,10 @@ it.each([false, true])("only names Cursor in Defaults when setup detects it (ins
     const { text } = await setup(root, { wait: false, interactive: false, install: true });
     const line = text.split("\n").find(value => value.includes("against common agent mistakes"));
     expect(line).toBeDefined();
-    if (installed) expect(line).toContain("not available for Cursor");
-    else expect(line).not.toContain("Cursor");
+    expect(line).not.toContain("Cursor");
+    const rows = text.split("\n").filter(value => value.includes("Cursor found"));
+    expect(rows).toHaveLength(installed ? 1 : 0);
+    if (installed) expect(rows[0]).toContain("full support comes in MEX 0.9.0");
   } finally { detection.mockRestore(); }
 }, 60_000);
 
@@ -316,12 +339,21 @@ it("shows one next action and one undo line when there are no agents", async () 
   const detect = agents.detectAgents;
   const empty = join(base, "no-agent");
   mkdirSync(empty);
+  for (const agent of ["copilot", "opencode", "cursor-agent"]) {
+    const path = join(empty, process.platform === "win32" ? `${agent}.exe` : agent);
+    writeFileSync(path, "");
+    chmodSync(path, 0o755);
+  }
   const detection = vi.spyOn(agents, "detectAgents").mockImplementation(options => detect({ ...options, userHome: empty, env: { PATH: empty } }));
   try {
     const { text, answers } = await setup(root, { forceRich: true, wait: false, interactive: false, install: true, answer: async () => "1" });
     const visible = text.replace(/\s+/gu, " ");
     expect(answers.map(answer => answer.choice)).toEqual(["1"]);
     expect(visible.match(/no supported agent found/gu)).toHaveLength(1);
+    for (const agent of ["Cursor", "Copilot CLI", "OpenCode"]) {
+      expect(visible.split(`${agent} found · full support comes in MEX 0.9.0`)).toHaveLength(2);
+    }
+    expect(existsSync(join(root, ".github", "instructions"))).toBe(false);
     expect(visible.match(/To undo:/gu)).toHaveLength(1);
     expect(visible).toContain("available for supported agents");
     expect(visible).toContain("Saving repo commands");

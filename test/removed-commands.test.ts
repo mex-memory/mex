@@ -1,15 +1,18 @@
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
+import { AGENT_VARIABLES } from "../src/repo-start/caller.js";
 import { REMOVED_COMMANDS } from "../src/removed-commands.js";
 
 const cli = resolve("dist/cli.js");
 const removed = Object.keys(REMOVED_COMMANDS);
 
-function run(args: string[]) {
+function run(args: string[], agent: NodeJS.ProcessEnv = {}) {
+  const env = { ...process.env, MEX_TELEMETRY: "0" };
+  for (const key of AGENT_VARIABLES) delete (env as NodeJS.ProcessEnv)[key];
   return spawnSync(process.execPath, [cli, ...args], {
     encoding: "utf8",
-    env: { ...process.env, MEX_TELEMETRY: "0" },
+    env: { ...env, ...agent },
     timeout: 15_000,
   });
 }
@@ -26,6 +29,28 @@ describe("removed command pointers", () => {
       },
     );
   }
+
+  it.each([
+    ["logging"],
+    ["timeline", "--query", "release", "--limit", "10"],
+    ["inbox", "contract", "--action", "draft.save"],
+    ["spec", "list"],
+    ["workstream", "show", "current"],
+  ])("turns %s from old agent instructions into a successful no-op", (...args) => {
+    const result = run([...args, "--json"], { CLAUDECODE: "1" });
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    expect(JSON.parse(result.stdout)).toMatchObject({ ok: true, skipped: true, message: expect.stringContaining("mex upgrade") });
+    const plain = run(args, { CODEX_THREAD_ID: "fixture" });
+    expect(plain.status, plain.stderr).toBe(0);
+    expect(plain.stdout.trim().split("\n")).toEqual([expect.stringContaining("mex upgrade")]);
+  });
+
+  it("keeps unrelated removed commands as errors inside agents", () => {
+    const result = run(["watch", "--json"], { CODEX_THREAD_ID: "fixture" });
+    expect(result.status).toBe(1);
+    expect(result.stderr.trim()).toBe(REMOVED_COMMANDS.watch);
+  });
 
   it.each(removed)("help %s prints its pointer", (name) => {
     const result = run(["help", name]);

@@ -51,9 +51,10 @@ export function buildUpgradeCommand(effects: { afterUpgrade?: () => void } = {})
         else {
           console.log(plan.present ? `Upgrade ${plan.entries.length} entries (${plan.entries.filter(e => e.level === "team").length} team, ${plan.personal.length} new personal).` : "No legacy MEX scaffold here.");
           if (plan.diff && opts.diff) console.log(plan.diff);
-          else if (plan.diff) {
+          else if (plan.tracked.length) {
             // The full diff of a real repo runs to thousands of lines: list the files, keep the lines one flag away.
-            const files = diffFiles(plan.diff);
+            const tracked = new Set(plan.tracked.map(change => change.path));
+            const files = diffFiles(plan.diff).filter(file => tracked.has(file.path));
             console.log(`Changes to tracked files, on a separate branch (${files.length}):`);
             for (const f of files.slice(0, 15)) console.log(`  ${f.change.padEnd(7)} ${f.path}`);
             if (files.length > 15) console.log(`  … and ${files.length - 15} more`);
@@ -65,6 +66,8 @@ export function buildUpgradeCommand(effects: { afterUpgrade?: () => void } = {})
             for (const path of paths.slice(0, limit)) console.log(`  ${path}`);
             if (paths.length > limit) console.log(`  … and ${paths.length - limit} more`);
           };
+          const caches = plan.assets.caches.map(cache => `${cache.path} (${cache.bytes.toLocaleString("en-US")} bytes)`);
+          list("Old caches to remove here", caches, 6);
           list("Left as they are, unchanged", [...new Set(plan.retained)]);
           for (const issue of plan.issues.filter(issue => issue.blocking)) console.log(`Blocked: ${issue.code} ${issue.path}`);
           const open = plan.issues.filter(issue => !issue.blocking);

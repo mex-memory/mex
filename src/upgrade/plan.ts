@@ -147,7 +147,7 @@ export function prepareUpgrade(options: KnowledgeOptions, now = new Date()): Upg
   plan.issues = plan.issues.filter((issue, index, all) => all.findIndex(other => JSON.stringify(other) === JSON.stringify(issue)) === index);
   for (const change of [...plan.tracked, ...plan.local]) plan.diff += upgradeDiff(change.path, change.before, change.after);
   for (const change of plan.personal) plan.diff += upgradeDiff(`personal/${change.path}`, null, change.after);
-  for (const cache of assets.caches) plan.diff += `Remove local disposable cache ${cache.path} (${cache.bytes} bytes, sha256:${cache.hash})\n`;
+  for (const cache of assets.caches) plan.diff += `Remove local disposable cache ${cache.path} (${cache.bytes} bytes)\n`;
   if (Buffer.byteLength(JSON.stringify(plan)) > 16 * 1024 * 1024) throw new KnowledgeError("UPGRADE_LIMIT", "Upgrade preview exceeds its byte limit; no changes applied.");
   plan.revision = digest(JSON.stringify(plan));
   return plan;

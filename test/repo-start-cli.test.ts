@@ -62,6 +62,20 @@ function leftovers(f: ReturnType<typeof fixture>): string[] {
 }
 
 describe("bare mex in a repository", () => {
+  it("silences the command used by the old post-commit hook", () => {
+    const f = fixture();
+    mkdirSync(join(f.root, ".mex"));
+    writeFileSync(join(f.root, ".mex", "ROUTER.md"), "# Old router\n");
+    const normal = f.run(["check"]);
+    expect(normal.stdout).toContain("0.8 scaffold");
+    for (const flags of [["--quiet"], ["--quiet", "--json"]]) {
+      const quiet = f.run(["check", ...flags]);
+      expect(quiet.status).toBe(0);
+      expect(quiet.stdout).toBe("");
+      expect(quiet.stderr).toBe("");
+    }
+  });
+
   it("gives agent callers the short next step", () => {
     const f = fixture();
     const result = f.run([], { env: { CLAUDECODE: "1" } });
@@ -227,7 +241,9 @@ describe("bare mex in a repository", () => {
     git(f.root, "add", "."); git(f.root, "commit", "-qm", "0.8 scaffold");
     const result = f.run();
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("This repo has MEX 0.8 files. Run mex upgrade to bring them into 0.9 (preview first, nothing changes until you apply).");
+    expect(result.stdout).toContain("This repo has MEX 0.8 files.");
+    expect(result.stdout).toContain("See the full preview with mex upgrade.");
+    expect(existsSync(f.home)).toBe(false);
     localState(f.root);
     expect(f.status()).toBe("");
     writeFileSync(join(f.root, ".mex", "ROUTER.md"), "# Router, edited\n");

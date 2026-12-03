@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { truncateSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { shareRepo } from "../../knowledge/__tests__/share-fixtures.js";
@@ -238,6 +238,17 @@ describe("reviewed legacy upgrade", () => {
     put(f.root, `${path}/SKILL.md`, "A human edit.\n");
     expect(oldAssets(f.root).skills).toEqual([]);
     expect(oldAssets(f.root).issues).toContainEqual({ code: "SKILL_REVIEW", path });
+  });
+
+  it("sizes a large graph and its sidecars without reading them", () => {
+    const f = fixture();
+    const path = ".mex/graph.db", size = 65 * 1024 * 1024;
+    put(f.root, path, "");
+    truncateSync(join(f.root, path), size);
+    put(f.root, path + "-wal", "wal");
+    put(f.root, path + "-shm", "shm");
+    const caches = oldAssets(f.root).caches.filter(cache => cache.path.startsWith(path));
+    expect(caches.map(cache => [cache.path, cache.bytes])).toEqual([[path, size], [path + "-wal", 3], [path + "-shm", 3]]);
   });
 
   it("refuses a cache symlink without reading or deleting its target", () => {

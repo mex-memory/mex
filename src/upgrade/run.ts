@@ -13,6 +13,7 @@ import { firstLink, removeWorktree } from "../knowledge/share-state.js";
 import { atomicCreateArtifact, atomicReplaceArtifact, withContainedArtifactLock } from "../team/artifacts/filesystem.js";
 import { revisionOf } from "../team/artifacts/revision.js";
 import type { RepoRelativePath } from "../team/contracts/shared.js";
+import { CACHE_PATHS, cacheRemoval } from "./local-plan.js";
 import { prepareUpgrade, type UpgradePlan } from "./plan.js";
 import { readLegacyScaffold } from "./legacy-reader.js";
 import { seedOwnedCheckout } from "./checkout.js";
@@ -69,7 +70,7 @@ function assertState(value: unknown, options: KnowledgeOptions, dir: string): St
     || !changes(plan.tracked, OWN) || !changes(plan.local, LOCAL) || !changes(plan.personal, /^mx_[a-z0-9]{6,64}\.md$/u)
     || !plan.sources || Object.entries(plan.sources).some(([path, hash]) => !safePath(path) || typeof hash !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(hash))
     || !plan.assets || plan.assets.gitDirectory !== resolve(p.root, git(p.root, "rev-parse", "--git-common-dir"))
-    || !Array.isArray(plan.assets.caches) || plan.assets.caches.length > 3 || plan.assets.caches.some(c => !/^\.mex\/wiki\.db(?:-wal|-shm)?$/u.test(c.path) || !/^[a-f0-9]{64}$/u.test(c.hash))
+    || !Array.isArray(plan.assets.caches) || plan.assets.caches.length > CACHE_PATHS.length || plan.assets.caches.some(c => !CACHE_PATHS.includes(c.path) || !Number.isSafeInteger(c.bytes) || c.bytes < 0 || !/^[a-f0-9]{64}$/u.test(c.hash))
     || (plan.assets.hook && (!validChange(plan.assets.hook) || plan.assets.hook.path !== "hooks/post-commit" || plan.assets.hook.after !== null))
     || resolve(s.worktree, "..") !== resolve(dir) || !/^upgrade-[a-f0-9]{16}$/u.test(s.worktree.slice(s.worktree.lastIndexOf(process.platform === "win32" ? "\\" : "/") + 1))
     || digest(JSON.stringify({ ...plan, revision: "" })) !== plan.revision) {
@@ -123,12 +124,15 @@ function local(plan: UpgradePlan): void {
   for (const c of plan.local) applyChange(plan.root, c);
   if (plan.assets.hook) applyChange(plan.assets.gitDirectory, plan.assets.hook);
   for (const cache of plan.assets.caches) {
-    const bytes = readBytes(plan.root, cache.path, 64 * 1024 * 1024);
-    if (bytes === null) continue;
-    if (digest(bytes) !== cache.hash) throw new KnowledgeError("STALE_PREVIEW", `Legacy cache changed: ${cache.path}`);
-    // No followed link, recursive deletion or SQLite engine is involved.
-    const full = join(plan.root, cache.path), info = lstatSync(full, { bigint: true });
-    if (!info.isFile() || info.isSymbolicLink()) throw new KnowledgeError("UPGRADE_PATH", "Legacy cache is no longer a regular file.");
+    const full = join(plan.root, cache.path);
+    const before = lstatSync(full, { bigint: true, throwIfNoEntry: false });
+    if (!before) continue;
+    const current = cacheRemoval(plan.root, cache.path);
+    const after = lstatSync(full, { bigint: true, throwIfNoEntry: false });
+    if (!current || current.hash !== cache.hash || !after?.isFile() || after.dev !== before.dev || after.ino !== before.ino
+      || after.size !== before.size || after.mtimeNs !== before.mtimeNs || after.ctimeNs !== before.ctimeNs) {
+      throw new KnowledgeError("STALE_PREVIEW", `Legacy cache changed: ${cache.path}`);
+    }
     unlinkSync(full);
   }
 }

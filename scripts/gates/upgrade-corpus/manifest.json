@@ -29,6 +29,7 @@
  "scenarios": [
   {
    "id": "hono-committed-crlf",
+   "graphCache": true,
    "subject": "hono",
    "scaffold": "committed",
    "autocrlf": true,
@@ -44,7 +45,7 @@
      "tracked": 37,
      "local": 0,
      "review": 0,
-     "caches": 1,
+     "caches": 2,
      "hook": false
     },
     "removedCommandsMax": 20,
