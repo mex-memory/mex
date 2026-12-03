@@ -3,13 +3,12 @@ import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { nativeBinary } from "../knowledge/check.js";
 import { knowledgeProject } from "../knowledge/context.js";
 import { CEILING_WAIT, recordedModelSpend } from "../model-runner/consent.js";
-import { planWindow, type PlanWindow } from "../model-runner/budget-policy.js";
 import type { ModelSetup } from "../model-runner/index.js";
 import { agentName, detectAgents, modelAgent, runnableAgents, type AgentStatus, type RunnableAgent } from "../model-runner/agents.js";
 import { ensureBackground, markPending, queueJob } from "../record/background.js";
 import { openHooksReadOnly, openRecord, openRecordReadOnly, type CheckoutRow, type RecordReader } from "../record/index.js";
 import { ownerPid, processAlive, requestJob, type JobRow } from "../record/jobs.js";
-import { refreshOwnUsage, usageWindows } from "../record/own-usage.js";
+import { refreshOwnUsage } from "../record/own-usage.js";
 import { detectCaller } from "../repo-start/caller.js";
 import { presentAnalysisOffer, renderReviewProgress, type AnalysisAgentRow, type AnalysisAnswer, type AnalysisChoice } from "../repo-start/analysis-screen.js";
 import { activityKey, reviewActivity } from "./activity.js";
@@ -675,11 +674,6 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       const lines: string[] = [];
       if (gitlabUnread) lines.push("GitLab merge requests aren't read in this version.");
       if (access.visibility === "private") lines.push("Review and doc excerpts from this private repo will be sent to your selected agent account. Start only if your organization allows it.");
-      const runner = modelAgent(agent === "codex" ? "codex" : "claude-code");
-      const windows = usageWindows(reader).filter(item => item.agent === runner && Date.parse(item.observed_at) <= Date.now()).map(item => ({
-        usedPercent: item.used_percent, status: item.status as PlanWindow["status"], resetsAt: item.resets_at,
-      }));
-      if (planWindow(windows, Date.now()).blocked) lines.push("Your agent's usage window needs to reset before model work can start.");
       return lines;
     };
     let choice: AnalysisChoice;

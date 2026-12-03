@@ -1,4 +1,5 @@
 import type { BackgroundAgentTool } from "../agent-command.js";
+import type { UsageLimitKind } from "./errors.js";
 
 export type PopulationActivityKind =
   | "starting" | "started" | "reading" | "searching" | "writing"
@@ -38,20 +39,34 @@ interface PopulationActivityDecoder {
   /** The agent's own final error said its usage limit was reached. */
   readonly usageLimited: boolean;
   readonly resetTime: string | undefined;
+  readonly limitKind: UsageLimitKind | undefined;
 }
 
 /** Agents whose JSON event format is not documented: only record counts are used. */
 const GENERIC_EVENT_TOOLS: ReadonlySet<string> = new Set(["copilot", "opencode", "gemini"]);
 
 /** Final provider error text that means the account's usage limit, not a fault of the work. */
-export const USAGE_LIMIT_PATTERN = /\busage limit\b|\bhit your (?:usage )?limit\b|\bcredit balance is too low\b|\brate_limit(?:_error)?\b|\brate limit(?:ed| reached| exceeded)\b|\bquota (?:exceeded|reached)\b|\bexceeded your (?:current )?quota\b/iu;
+export const USAGE_LIMIT_PATTERN = /\b(?:usage|weekly|session|5[ -]hour|7[ -]day) limit\b|\busage_limit(?:_reached)?\b|\bhit your (?:usage )?limit\b|\bcredit balance is too low\b|\brate_limit(?:_error)?\b|\brate limit(?:ed| reached| exceeded)\b|\bquota (?:exceeded|reached)\b|\bexceeded your (?:current )?quota\b/iu;
 
 /** Only a time and optional timezone can leave the private provider output. */
 export function usageLimitResetTime(text: string): string | undefined {
-  const time = /\bresets?\s+(?:(?:at|on)\s+)?((?:\d{1,2}:\d{2}|\d{1,2})(?:\s?[ap]m)?(?:\s*\([A-Za-z_+/-]{1,64}\))?)(?=\s|$|[.,])/iu.exec(text)?.[1];
+  const absolute = /\b(?:resets?(?:\s+(?:at|on))?|try again (?:at|on))\s+(\d{4}-\d\d-\d\dT\d\d:\d\d(?::\d\d(?:\.\d{1,3})?)?(?:Z|[+-]\d\d:\d\d))\b/iu.exec(text)?.[1];
+  if (absolute && Number.isFinite(Date.parse(absolute))) return new Date(absolute).toISOString();
+  const time = /\b(?:resets?(?:\s+(?:at|on))?|try again at)\s+((?:\d{1,2}:\d{2}|\d{1,2})(?:\s?[ap]m)?(?:\s*\([A-Za-z_+/-]{1,64}\))?)(?=\s|$|[.,])/iu.exec(text)?.[1];
   if (time) return time;
   const epoch = /\busage limit reached\|(\d{10})\b/iu.exec(text)?.[1];
   return epoch ? new Date(Number(epoch) * 1000).toISOString() : undefined;
+}
+
+export function usageLimitKind(text: string): UsageLimitKind | undefined {
+  if (/\b(?:weekly|7[ -]day)\b|^seven_day(?:_[a-z0-9_]+)?$/iu.test(text)) return "weekly";
+  if (/\b(?:session|5[ -]hour)\b|^five_hour$/iu.test(text)) return "session";
+  return undefined;
+}
+
+function resetFromEpoch(value: unknown): string | undefined {
+  return typeof value === "number" && Number.isFinite(value) && value >= 0 && value <= 4_102_444_800
+    ? new Date(value * 1000).toISOString() : undefined;
 }
 
 function count(value: unknown): number | undefined {
@@ -119,13 +134,15 @@ export function createPopulationActivityDecoder(
   let completed = false;
   let usage: PopulationAgentUsage | null = null;
   let usageLimited = false;
-  let rateLimitRejected = false;
+  let rejected: { window?: string; resetTime?: string; kind?: UsageLimitKind } | undefined;
   let resetTime: string | undefined;
+  let limitKind: UsageLimitKind | undefined;
   const checkLimit = (event: Record<string, unknown>) => {
     const text = errorTextOf(event);
     if (event.api_error_status === 429 || USAGE_LIMIT_PATTERN.test(text)) {
       usageLimited = true;
       resetTime = usageLimitResetTime(text) ?? resetTime;
+      limitKind = usageLimitKind(text) ?? limitKind;
     }
   };
 
@@ -162,11 +179,12 @@ export function createPopulationActivityDecoder(
   const claudeRecord = (event: Record<string, unknown>) => {
     if (event.type === "rate_limit_event") {
       const info = record(event.rate_limit_info);
-      rateLimitRejected = info?.status === "rejected" && info.overageStatus !== "allowed" && info.overageStatus !== "allowed_warning";
-      if (rateLimitRejected) completed = false;
-      if (rateLimitRejected && typeof info?.resetsAt === "number" && Number.isFinite(info.resetsAt)
-        && info.resetsAt >= 0 && info.resetsAt <= 4_102_444_800) {
-        resetTime = new Date(info.resetsAt * 1000).toISOString();
+      const window = typeof info?.rateLimitType === "string" ? info.rateLimitType : undefined;
+      if (info?.status === "rejected" && info.overageStatus !== "allowed" && info.overageStatus !== "allowed_warning") {
+        rejected = { window, resetTime: resetFromEpoch(info.resetsAt), kind: usageLimitKind(window ?? "") };
+        completed = false;
+      } else if (info && rejected?.window === window) {
+        rejected = undefined;
       }
     } else if (event.type === "system" && event.subtype === "init") {
       completed = false;
@@ -222,6 +240,18 @@ export function createPopulationActivityDecoder(
   };
 
   const codexRecord = (event: Record<string, unknown>) => {
+    const limits = record(record(event.payload)?.rate_limits ?? event.rate_limits);
+    if (limits) {
+      // If both windows rejected work, wait until both have reset.
+      for (const window of [record(limits.primary), record(limits.secondary)]) {
+        if (window?.status !== "rejected") continue;
+        const reset = resetFromEpoch(window.resets_at);
+        const duration = window.window_minutes ?? (typeof window.limit_window_seconds === "number" ? window.limit_window_seconds / 60 : undefined);
+        const kind = duration === 300 ? "session" : duration === 10_080 ? "weekly" : undefined;
+        if (!rejected || (reset ?? "") > (rejected.resetTime ?? "")) rejected = { resetTime: reset, kind };
+        completed = false;
+      }
+    }
     if (event.type === "thread.started") {
       completed = false;
       onSignal({ kind: "started", state: "running" });
@@ -335,6 +365,7 @@ export function createPopulationActivityDecoder(
     get usage() { return usage; },
     get usageLimited() { return usageLimited; },
     get resetTime() { return resetTime; },
+    get limitKind() { return limitKind; },
     write(chunk) {
       if (ended) return;
       let start = 0;
@@ -360,8 +391,10 @@ export function createPopulationActivityDecoder(
       // Status notifications are advisory when the session ultimately succeeds
       // (for example it switched to overage). A rejected session without a
       // successful result is resumable, including when no result was emitted.
-      if (rateLimitRejected && (!completed || failed)) {
+      if (rejected && (!completed || failed)) {
         usageLimited = true;
+        resetTime = rejected.resetTime ?? resetTime;
+        limitKind = rejected.kind ?? limitKind;
         fail();
       }
       tools.clear();

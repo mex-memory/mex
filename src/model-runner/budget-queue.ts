@@ -5,16 +5,17 @@ import { openRecord, type RecordWriter, type RecordReader } from "../record/inde
 import { ownUsageStatus, decodeUsageWindows, saveUsageWindow, type UsageWindowObservation } from "../record/own-usage.js";
 import { automaticWorkEnabled } from "../controls/index.js";
 import { ZERO, warnUsageFailure, type Tokens } from "../record/usage.js";
-import { decideAdmission, planWindow, subtractHeadless, weightedTokens, type BudgetSnapshot, type PlanWindow } from "./budget-policy.js";
+import { decideAdmission, subtractHeadless, weightedTokens, type BudgetSnapshot, type PlanWindow } from "./budget-policy.js";
 import { knownPrice, modelWeights, OWN_REFERENCE, PRICE_PROFILE, REFERENCE_BATCH_UNITS } from "./budget-prices.js";
 import { ModelRunError } from "./errors.js";
 import { CEILING_WAIT, recordedModelSpend, tokenCount, tokenReservation, type ConsentedModelBatch } from "./consent.js";
 
 export type ModelWaitReason = "cap" | "fallback" | "usage-window" | "off" | "queue" | "storage" | "pricing";
+export const USAGE_WINDOW_WAIT = "Waiting: the selected agent's usage window needs to reset";
 const REASONS: Record<ModelWaitReason, string> = {
   cap: "Waiting: MEX's automatic model allowance is used up",
   fallback: "Waiting: the seven automatic batches for unreadable usage are used up",
-  "usage-window": "Waiting: the selected agent's usage window needs to reset",
+  "usage-window": USAGE_WINDOW_WAIT,
   off: "Waiting: MEX is off here", queue: "Waiting: another MEX model batch is running",
   storage: "Waiting: MEX could not reserve model allowance",
   pricing: "Waiting: the selected model needs a reference-price entry",
@@ -110,7 +111,7 @@ function consentHold(writer: RecordWriter, entry: ModelBatchRow, now: number): M
   if (!reservation) return undefined;
   if (!entry.job_id || !entry.project_id) return "storage";
   if (!automaticWorkEnabled(writer, entry.project_id, now)) return "off";
-  if (planWindow(windows(read(writer), entry.agent, now), now).blocked) return "usage-window";
+  // Approved calls follow the provider's live response. Cached windows protect automatic work.
   if (recordedModelSpend(writer, entry.job_id) > reservation.ceiling - reservation.tokens) return "cap";
   return undefined;
 }

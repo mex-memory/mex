@@ -5,7 +5,7 @@ import { createCallUsage, recordModelCall, warnUsageFailure } from "../record/us
 import { acquireModelAdmission, type AutomaticModelBatch, type ModelAdmission } from "./budget-queue.js";
 import { CLAUDE_EFFORT_FLAG } from "./command.js";
 import type { ConsentedModelBatch } from "./consent.js";
-import { createPopulationActivityDecoder, USAGE_LIMIT_PATTERN, usageLimitResetTime, type PopulationActivitySignal, type PopulationAgentUsage } from "./activity.js";
+import { createPopulationActivityDecoder, USAGE_LIMIT_PATTERN, usageLimitKind, usageLimitResetTime, type PopulationActivitySignal, type PopulationAgentUsage } from "./activity.js";
 import { createPopulationTranscriptDecoder, type PopulationTranscriptSignal } from "./transcript.js";
 import { ModelRunError, type ModelFailure } from "./errors.js";
 
@@ -145,12 +145,16 @@ function runOwnedProcess(
     });
     let stderrLimit = false;
     let stderrReset: string | undefined;
+    let stderrKind: ReturnType<typeof usageLimitKind>;
     let stderrTail = "";
     child.stderr?.on("data", (chunk: Buffer) => {
       stderr.append(chunk);
       const text = stderrTail + chunk.toString("utf8");
       stderrLimit ||= USAGE_LIMIT_PATTERN.test(text);
-      if (stderrLimit) stderrReset = usageLimitResetTime(text) ?? stderrReset;
+      if (stderrLimit) {
+        stderrReset = usageLimitResetTime(text) ?? stderrReset;
+        stderrKind = usageLimitKind(text) ?? stderrKind;
+      }
       stderrTail = text.slice(-512);
     });
     child.once("spawn", () => emitActivity({ kind: "starting", state: "running" }));
@@ -213,7 +217,7 @@ function runOwnedProcess(
       else if (failure) reject(failure);
       // A limit notice in a session that still finished cleanly is advisory.
       else if ((decoder.usageLimited || stderrLimit) && (code !== 0 || signal || decoder.failed || !decoder.completed)) {
-        reject(new ModelRunError("usage_limit", tool, decoder.resetTime ?? stderrReset));
+        reject(new ModelRunError("usage_limit", tool, decoder.resetTime ?? stderrReset, decoder.limitKind ?? stderrKind));
       } else if (code !== 0 || signal || decoder.failed) {
         reject(new ModelRunError(
           decoder.usageLimited || USAGE_LIMIT_PATTERN.test(stderr.text()) ? "usage_limit" : classifyFailure(stderr.text(), stdout.text()),

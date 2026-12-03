@@ -16,6 +16,7 @@ import { MARGIN, type Rich, visible, wrapText } from "./rich.js";
 import { select, selectSkipped, selectSkippedRest, TerminalBlock } from "./select.js";
 import { analysisTime, DETACH_HINT, renderAnalysisActivity, WATCH_HINT, type AnalysisAnswer } from "./analysis-screen.js";
 import { readActivity, type DeepActivity } from "../learn-deeper/activity.js";
+import { usageLimitMessage, type UsageLimitPause } from "../learn-deeper/usage-limit.js";
 import type { ScreenMode } from "./screen.js";
 import { renderFindings, renderNotes, wrap } from "./screen.js";
 import { readSetupSteps, stepFromRow, type SetupStep } from "./steps.js";
@@ -52,6 +53,12 @@ export interface DeeperContext {
 }
 
 interface AnalysisSnap { step?: SetupStep; started: boolean; setupAhead: boolean }
+
+export async function showAnalysisPause(context: Pick<DeeperContext, "write" | "rich" | "mode" | "location">, pause: UsageLimitPause): Promise<void> {
+  const background = await analysisBackgroundRunning(context.location);
+  const finding = { state: "attention" as const, text: `Deep analysis: ${usageLimitMessage(pause, background)}`, commands: true };
+  for (const line of context.rich ? context.rich.rows([finding]) : renderFindings([finding], context.mode)) context.write(line);
+}
 
 function spentTokens(step: SetupStep): boolean {
   const cost = step.cost;
@@ -103,6 +110,12 @@ export const isAnalysisActive = (step: SetupStep): boolean => ACTIVE.has(step.st
  * offered again.
  */
 export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm): Promise<SetupStep | undefined> {
+  const beforeSnap = await openAnalysis(context.projectId, context.location);
+  const before = beforeSnap.step;
+  if (before?.usageLimit) {
+    await showAnalysisPause(context, before.usageLimit);
+    return before;
+  }
   const { readRemote, command, revision, PinnedTree, GIT_METADATA_MS } = await import("../learn-deeper/git.js");
   const quiet = context.rich ? (line: string) => {
     // One quiet line: the command name stays highlighted and the rest is dim.
@@ -180,8 +193,6 @@ export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm
     try { writeFactFile(context.location, context.projectId, "no-remote.json", { version: 1 }); } catch { /* the next run may say it again */ }
     return undefined;
   }
-  const beforeSnap = await openAnalysis(context.projectId, context.location);
-  const before = beforeSnap.step;
   if (before && isAnalysisActive(before)) {
     const activity = readActivity(context.location, before.jobId);
     const line = stepLine(before, { started: beforeSnap.started || activity !== null, setupAhead: beforeSnap.setupAhead });
@@ -197,6 +208,19 @@ export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm
   });
   const after = await learnDeeperStep(context.projectId, context.location);
   return after && (after.jobId !== before?.jobId || isAnalysisActive(after)) ? after : undefined;
+}
+
+async function analysisBackgroundRunning(location: RecordLocation): Promise<boolean> {
+  const [{ openRecordReadOnly }, { backgroundStatus }] = await Promise.all([
+    import("../record/index.js"), import("../record/background.js"),
+  ]);
+  let reader: ReturnType<typeof openRecordReadOnly>;
+  try {
+    reader = openRecordReadOnly({ home: location.home });
+    const status = reader && backgroundStatus(reader);
+    return !!(status?.running && status.enabled && !status.hold);
+  } catch { return false; }
+  finally { reader?.close(); }
 }
 
 /** What the question screen needs from a setup question or a rule question. */
@@ -348,8 +372,8 @@ function analysisFrame(step: SetupStep, activity: DeepActivity | null, options: 
 }
 
 /**
- * The live view of learn deeper, for a person at a rich terminal: progress until it ends, or
- * until any key leaves it running in the background (closing the terminal does the same).
+ * The live view for a person at a terminal. It shows progress until the job finishes or
+ * hits a usage limit. Any key leaves it with the background process.
  */
 export async function watchLearnDeeper(context: DeeperContext, jobId: string, options: {
   pollMs?: number; capMs?: number;
@@ -374,7 +398,7 @@ export async function watchLearnDeeper(context: DeeperContext, jobId: string, op
     for (;;) {
       const snap = await openAnalysis(context.projectId, context.location, jobId);
       step = snap.step;
-      if (!step || !isAnalysisActive(step)) break;
+      if (!step || !isAnalysisActive(step) || step.usageLimit) break;
       const activity = read(context.location, jobId);
       const frame = analysisFrame(step, activity, {
         root: context.root, rich, width: context.columns?.() ?? (rich ? undefined : context.mode.width),
@@ -391,7 +415,9 @@ export async function watchLearnDeeper(context: DeeperContext, jobId: string, op
     }
   } finally { stop.abort(); live?.clear(); await leave; releaseKeys(input); }
   if (rich) write("");
-  if (!step || isAnalysisActive(step)) {
+  if (step?.usageLimit) {
+    await showAnalysisPause(context, step.usageLimit);
+  } else if (!step || isAnalysisActive(step)) {
     const status = "Deep analysis keeps running in the background";
     if (rich) {
       for (const line of rich.rows([{ state: "background", text: status }])) write(line);

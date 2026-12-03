@@ -7,6 +7,7 @@
 import type { JobState, RecordReader, RecordWriter } from "../record/index.js";
 import { jobKind, requestJob, TERMINAL_STATES, type JobRow } from "../record/jobs.js";
 import { MEMORY_HOLD_REASON } from "../record/memory-restart.js";
+import { readUsageLimit, type UsageLimitPause } from "../learn-deeper/usage-limit.js";
 
 /** The setup steps that outlive the screen, in the order the screen shows them. */
 export const SETUP_STEP_KINDS = ["file-index", "code-facts", "graph-build", "learn-deeper"] as const;
@@ -39,6 +40,7 @@ export interface SetupStep {
   finishedAt: string | null;
   /** Why it failed, is waiting, or was left queued after memory restarts stopped. */
   error?: string;
+  usageLimit?: UsageLimitPause;
 }
 
 /** Learn deeper quotes about 12,000 tokens a minute through the person's agent. */
@@ -79,10 +81,12 @@ export function stepFromRow(reader: Reader, row: JobRow): SetupStep {
   summary ??= lastSummary(reader, row.id);
   const estimate = row.tokens_estimate ? { tokens: row.tokens_estimate, seconds: Math.max(1, Math.ceil(row.tokens_estimate / QUOTE_TOKENS_PER_MINUTE)) * 60 } : undefined;
   const progress = terminal ? undefined : parseProgress(row.progress);
+  const usageLimit = readUsageLimit(row);
   return {
     kind, jobId: row.id, label: kind === "learn-deeper" ? LABELS[kind] : jobKind(row.kind)?.label ?? LABELS[kind] ?? row.kind, scope, state: row.state,
     ...(estimate ? { estimate } : {}), ...(progress ? { progress } : {}), ...(summary ? { summary } : {}),
     cost: costOf(reader, row.id), startedAt: row.created_at, finishedAt: row.finished_at,
+    ...(usageLimit ? { usageLimit } : {}),
     ...(row.reason && (row.state === "failed" || row.state === "waiting" || row.state === "cancelled"
       || row.state === "queued" && row.reason === MEMORY_HOLD_REASON) ? { error: row.reason } : {}),
   };

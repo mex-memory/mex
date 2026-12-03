@@ -5,6 +5,7 @@ import { JOB_STATES, type JobState, type RecordWriter, type RecordReader } from 
 import { recordCounterIn } from "../telemetry/store.js";
 import { automaticWorkEnabled } from "../controls/index.js";
 import { ModelWaitError, modelJobReady, recoverModelBatches, withModelJob } from "../model-runner/budget-queue.js";
+import { readUsageLimit, type UsageLimitPause } from "../learn-deeper/usage-limit.js";
 import { checkpointLearningRows } from "./learning-rows.js";
 import { MEMORY_HOLD_REASON } from "./memory-restart.js";
 
@@ -263,9 +264,11 @@ export function recoverInterruptedJobs(writer: RecordWriter, self: string, alive
 }
 
 /** Waiting jobs whose condition cleared go back to the queue. */
-export function requeueReadyJobs(writer: RecordWriter): number {
+export function requeueReadyJobs(writer: RecordWriter, jobId?: string): number {
   recoverModelBatches(writer);
-  const waiting = writer.db.prepare("SELECT * FROM jobs WHERE state='waiting'").all() as unknown as JobRow[];
+  const waiting = (jobId === undefined
+    ? writer.db.prepare("SELECT * FROM jobs WHERE state='waiting'").all()
+    : writer.db.prepare("SELECT * FROM jobs WHERE state='waiting' AND id=?").all(jobId)) as unknown as JobRow[];
   let moved = 0;
   for (const job of waiting) {
     const kind = kinds.get(job.kind);
@@ -276,7 +279,12 @@ export function requeueReadyJobs(writer: RecordWriter): number {
     if (!ready) continue;
     inTransaction(writer.db, () => {
       const current = getJob(writer.db, job.id);
-      if (current?.state === "waiting") { setState(writer.db, current, "queued", { reason: null }); moved++; }
+      if (current?.state === "waiting" && current.updated_at === job.updated_at && current.request === job.request
+        && current.reason === job.reason && current.checkpoint === job.checkpoint && current.params === job.params
+        && current.batch === job.batch) {
+        setState(writer.db, current, "queued", { reason: null });
+        moved++;
+      }
     });
   }
   return moved;
@@ -476,6 +484,7 @@ export interface JobListItem {
   project: { name: string; path: string } | null;
   /** The waiting reason or the failure cause. */
   reason: string | null;
+  usageLimit?: UsageLimitPause;
   /** What it's doing; only for queued, running, paused and waiting jobs. */
   doing: string | null;
   batches: number; results: number;
@@ -528,6 +537,7 @@ export function listJobs(reader: Pick<RecordReader, "all">, limit = 50, options:
         summary = result?.split(";")[0]?.replace(/^(?:Code map (?:built|refreshed): |The code map was )/u, "");
       }
     }
+    const usageLimit = readUsageLimit(row);
     return {
       id: row.id,
       position: row.position,
@@ -536,6 +546,7 @@ export function listJobs(reader: Pick<RecordReader, "all">, limit = 50, options:
       state: row.state,
       project: row.project_id ? { name: projectName(row.root_path ? displayPath(row.root_path) : null), path: row.root_path ? displayPath(row.root_path) : "" } : null,
       reason: row.reason,
+      ...(usageLimit ? { usageLimit } : {}),
       doing: !active ? null : row.state === "running" && runnerGone(row.owner)
         ? "interrupted; resumes from its last batch when the background process starts again"
         : row.progress ?? (options.terminal && row.state === "queued" ? blockedReason(reader, row) ?? null : null),

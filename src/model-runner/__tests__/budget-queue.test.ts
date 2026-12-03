@@ -143,6 +143,21 @@ describe("durable model admissions", () => {
     expect(claimModelBatch(writer, held, NOW + 60_000)).toBeUndefined();
     settleModelBatch(writer, held, usage());
   });
+  it("admits approved deep analysis at 95% while holding automatic work", () => {
+    registerJobKind({ name: "approved-fixture", label: "Approved fixture", scope: "project", sideEffects: "idempotent", runBatch: () => ({ done: true, checkpoint: null }) });
+    const { job } = enqueueJob(writer, { kind: "approved-fixture", projectId });
+    writer.db.prepare("INSERT INTO usage_windows VALUES('claude','seven_day',?,95,?,'allowed_warning')").run(iso(NOW), iso(NOW + 60_000));
+    const automatic = enqueueModelBatch(writer, request(), NOW);
+    const approved = enqueueModelBatch(writer, request({
+      automatic: undefined,
+      consented: { estimate: { ...REFERENCE_BATCH }, ceiling: 10_000_000 },
+      job: { jobId: job.id, batch: 0, projectId },
+    }), NOW);
+    expect(claimModelBatch(writer, automatic, NOW)).toBe("usage-window");
+    expect(claimModelBatch(writer, approved, NOW)).toBeUndefined();
+    settleModelBatch(writer, approved, usage());
+    expect(claimModelBatch(writer, automatic, NOW)).toBe("usage-window");
+  });
   it("prefers visible sooner-reset allowance among automatic entries", () => {
     writer.db.prepare("INSERT INTO usage_windows VALUES('claude','primary',?,20,?,'allowed')").run(iso(NOW), iso(NOW + 120_000));
     writer.db.prepare("INSERT INTO usage_windows VALUES('codex','primary',?,20,?,'allowed')").run(iso(NOW), iso(NOW + 60_000));
@@ -255,6 +270,16 @@ describe("durable model admissions", () => {
     expect(writer.db.prepare("SELECT used_percent FROM usage_windows WHERE agent=?").get(agent)!.used_percent).toBe(80);
     await expect(runModel(input)).rejects.toMatchObject({ reason: "usage-window" });
     expect(spawn).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    { agent: "claude", kind: "weekly", event: { type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "seven_day", resetsAt: 1796356800 } } },
+    { agent: "codex", kind: "session", event: { type: "event_msg", payload: { rate_limits: { primary: { status: "rejected", window_minutes: 300, resets_at: 1796356800 } } } } },
+    { agent: "codex", kind: "weekly", event: { type: "turn.failed", error: { type: "usage_limit_reached", message: "Weekly limit. Try again at 2026-12-04T04:00:00Z." } } },
+  ] as const)("reports the $agent $kind rejection and exact reset through the runner", async ({ agent, event, kind }) => {
+    const spawn = vi.fn((_command: string, _args: string[], options: any) => crossSpawn(process.execPath,
+      ["-e", "process.stdin.resume();process.stdout.write(process.argv[1]);", JSON.stringify(event)], options)) as unknown as typeof crossSpawn;
+    await expect(runModel({ agent, prompt: "Synthetic task", projectRoot: root, purpose: "test", __internal: { spawn } }))
+      .rejects.toMatchObject({ category: "usage_limit", tool: agent, limitKind: kind, resetTime: new Date(1796356800_000).toISOString() });
   });
 });
 
