@@ -11,10 +11,12 @@ export const packagesFor = (version) => [
 ];
 export const optionalFor = (version) => Object.fromEntries(platformPackages.map(({ name }) => [name, version]));
 export const binaryFor = (entry) => entry.executable + (entry.target.startsWith('win32-') ? '.exe' : '');
+export const isReleaseVersion = (version) => typeof version === 'string'
+  && /^0\.9\.0(?:-(?:beta\.(?:0|[1-9]\d*)(?:\.[1-9]\d*)?|rc\.(?:0|[1-9]\d*)))?$/.test(version);
 
 export function makePlan({ event, refType, refName, dryRun = true, requireGates = true, version, platformVersions, commit }) {
   if (!['push', 'pull_request', 'workflow_dispatch'].includes(event)) throw new Error('Unsupported release event');
-  if (!/^0\.9\.0(?:-(?:beta\.(?:0|[1-9]\d*)(?:\.[1-9]\d*)?|rc\.(?:0|[1-9]\d*)))?$/.test(version)) throw new Error('Unsupported release version');
+  if (!isReleaseVersion(version)) throw new Error('Unsupported release version');
   if (!/^[a-f0-9]{40}$/.test(commit)) throw new Error('Invalid release commit');
   if (typeof dryRun !== 'boolean' || typeof requireGates !== 'boolean') throw new Error('Release switches must be booleans');
   if (platformVersions.length !== platformPackages.length || platformVersions.some((value) => value !== version)) throw new Error('Platform package versions must equal the root version');
