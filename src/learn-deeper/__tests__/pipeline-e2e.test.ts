@@ -34,6 +34,7 @@ import { readObservations } from "../observations.js";
 import { learnedTrialKey, reviewRows, trialReceiptKey } from "../pipeline.js";
 import { LEARN_KIND, Plan } from "../plan.js";
 import { proveEntry } from "../prove.js";
+import { evidencePairs, parsePatterns } from "../write.js";
 import { SCHEDULE, WEEKLY_KIND } from "../weekly-schedule.js";
 import { LEARNED_TRIAL_LABEL } from "../trial-outcomes.js";
 import { wouldFire } from "../would-fire.js";
@@ -322,6 +323,48 @@ it("checks all of a pinned scope and rejects common patterns even with repeated 
     expect(single.when).toEqual([]);
     expect(single.failures).toEqual([expect.stringContaining("common at HEAD (4 occurrences in 2 of 27 scoped files)")]);
     expect((await prove(common, [review(31), review(32)])).when).toEqual([]);
+  } finally {
+    rmSync(fixture, { recursive: true, force: true });
+  }
+}, 60_000);
+
+it("proves the recorded TypeScript directive and replays only actual directive additions", async () => {
+  const { fixture, root, commit } = fixtureCheckout();
+  try {
+    const { claim, scope, pair, reply: saved } = JSON.parse(
+      readFileSync(new URL("./fixtures/typescript-directive.json", import.meta.url), "utf8"));
+    const region = (numbered: string) => {
+      const lines = numbered.split("\n");
+      return { path: pair.path, commit: "", text: lines.map(line => line.replace(/^\d+\| /u, "")).join("\n"),
+        hash: "sha256:" + "a".repeat(64), start: Number.parseInt(lines[0]!, 10), end: Number.parseInt(lines.at(-1)!, 10) };
+    };
+    const before = region(pair.before), after = region(pair.after);
+    const folder = join(root, "tsc/testdata/tests/cases/compiler");
+    mkdirSync(folder, { recursive: true });
+    writeFileSync(join(root, pair.path), after.text);
+    writeFileSync(join(folder, "existing.ts"), "// @ts-expect-error existing directive\nIterator.zip(0);\n");
+    writeFileSync(join(folder, "prose.ts"), "// we used to need @ts-expect-error here\n");
+    after.commit = commit("Land the reviewed fix", "2026-11-13T10:00:00Z");
+    const review: Candidate = { id: "thread:31", kind: "review-thread", path: pair.path, text: claim,
+      hash: before.hash, pull: 31, at: "2026-11-12T10:00:00Z", link: "https://github.com/acme/app/pull/31",
+      nodeIds: [], reviewers: [], code: { before, after, anchor: pair.commented },
+      weights: { actedOn: true, familiar: false, guidelineLink: false, generalising: true, smallPr: true, hotUnknown: false },
+      signal: "strong" };
+    const support = draftSupport([review], [], "review", "typescript-directive");
+    const parsed = parsePatterns(JSON.stringify(saved), [{ id: support.key, claim, scope, stop: "anti",
+      pairs: evidencePairs(support.members, scope) }]);
+    expect(parsed.failures.size).toBe(0);
+    const history = ["// @ts-expect-error added", "// we used to need @ts-expect-error here", 'const text = "// @ts-expect-error";']
+      .map((line, i) => `\u0000commit ${i}\ndiff --git a/file.ts b/file.ts\n+++ b/file.ts\n@@ -0,0 +1 @@\n+${line}\n`).join("");
+    const proof = await proveEntry({ cluster: support.key, kind: "rule", route: "code-rule", claim, why: "",
+      scope, aliases: [], clauses: [{ text: claim, quotes: [{ id: review.id, quote: claim }] }],
+      ...parsed.fields.get(support.key)!,
+    }, support, { tree: (await PinnedTree.open(root, after.commit))!, check: { projectPath: root },
+      pinnedPatterns: { structuralFiles: 4 }, history: async () => history });
+    expect(proof.failures).toEqual([]);
+    expect(proof.when).toEqual([{ type: "anti", match: "literal", pattern: "@ts-expect-error",
+      pairs: [0], newUsesOnly: true, indexCounts: [2] }]);
+    expect(proof.historyAdds).toBe(1);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

@@ -15,7 +15,7 @@
  */
 import { globToRegExp, normalizeGlob } from "../file-index/glob.js";
 import { KNOWLEDGE_LIMITS, sourceQuoteWordCount } from "../knowledge/entry.js";
-import { checkPatterns, checkPinnedPatterns, type PatternCandidate } from "../knowledge/pattern-check.js";
+import { checkDirectiveHistory, checkPatterns, checkPinnedPatterns, type PatternCandidate } from "../knowledge/pattern-check.js";
 import type { GateContext } from "../knowledge/gate.js";
 import { sanitizeText } from "../knowledge/gates.js";
 import { references, type References } from "../knowledge/references.js";
@@ -340,6 +340,7 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
   if (coverage?.unread.length) failures.push(unreadScopeFailure(coverage.unread));
   const run = context.patterns ?? checkPatterns;
   const pinned = context.pinnedPatterns;
+  const directives = new Set<string>();
   if (wanted.some(item => item.type === stop) && !coverage?.unread.length) {
     const example = draft.examples;
     const exactScope = result.scope.every(glob => !/[*?\[\]{}]/u.test(glob));
@@ -408,6 +409,7 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
       }
       result.when.push({ ...item, pairs: ordered.slice(0, 3), newUsesOnly: item.type === stop && sample.occurrences > 0,
         ...(sample.index_counts ? { indexCounts: sample.index_counts } : {}) });
+      if (sample.directive && item.type === stop) directives.add(item.pattern);
     }
   }
 
@@ -416,8 +418,11 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
   if (replayed.length) {
     const since = cluster.members.map(member => member.candidate.at).sort().at(-1)!;
     const log = await (context.history ?? gitHistory(context.tree))(pathspecs(context.tree, result.scope), since);
-    if (log !== undefined) {
-      const replay = replayed.map(item => ({ item, adds: addedOccurrences(log, item.pattern) }));
+    const directiveNames = [...directives];
+    const counts = log === undefined ? null : await checkDirectiveHistory(log, directiveNames, context.tree.root);
+    if (log !== undefined && counts !== null) {
+      const directiveAdds = new Map(directiveNames.map((name, i) => [name, counts[i]!]));
+      const replay = replayed.map(item => ({ item, adds: directiveAdds.get(item.pattern) ?? addedOccurrences(log, item.pattern) }));
       result.historyAdds = Math.max(...replay.map(({ adds }) => adds));
       // Existing uses are already measured against the whole area at HEAD. A few
       // commits that left those same rare uses in place do not establish a norm.

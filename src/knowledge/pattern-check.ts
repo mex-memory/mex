@@ -36,6 +36,7 @@ const patternVerdict = z.object({
   matched: z.number().int().nonnegative(),
   occurrences: z.number().int().nonnegative(),
   index_counts: z.array(z.number().int().nonnegative()).max(12).optional(),
+  directive: z.boolean().optional(),
 });
 export type PatternVerdict = z.infer<typeof patternVerdict>;
 const patternReply = z.object({ ok: z.literal(true), results: z.array(patternVerdict) });
@@ -77,18 +78,37 @@ export async function checkPinnedPatterns(candidates: readonly PatternCandidate[
   env: NodeJS.ProcessEnv = process.env): Promise<PatternVerdict[] | null> {
   if (!candidates.length) return [];
   if (candidates.length > PATTERN_CHECK_MAX) return null;
+  const reply = await requestPatternCheck({
+    checkout, pinned_blobs: area?.blobs ?? [], scope: area?.scope, index_scope_masks: area?.indexScopeMasks,
+    candidates: requestCandidates(candidates),
+  }, env);
+  return parseReply(reply, candidates.length);
+}
+
+const historyReply = z.object({ history_adds: z.array(z.number().int().nonnegative()) });
+
+/** Replay directives with the same matcher that proved them. */
+export async function checkDirectiveHistory(log: string, directives: readonly string[], checkout: string): Promise<number[] | null> {
+  if (!directives.length) return [];
+  if (!log) return directives.map(() => 0);
+  const reply = await requestPatternCheck({ checkout, directives, history: Buffer.from(log).toString("base64") }, process.env);
+  try {
+    const parsed = historyReply.safeParse(JSON.parse(reply || "{}"));
+    if (parsed.success && parsed.data.history_adds.length === directives.length) return parsed.data.history_adds;
+  } catch { /* missing or invalid native reply */ }
+  return null;
+}
+
+async function requestPatternCheck(request: object, env: NodeJS.ProcessEnv): Promise<string | null> {
   const binary = nativeBinary(env);
   if (!binary) return null;
   return new Promise(resolve => {
     const child = execFile(binary, ["--pattern-check"], {
       encoding: "utf8", timeout: 60_000, windowsHide: true, maxBuffer: 1 << 20,
       env: { ...env, MEX_BACKGROUND: "1" },
-    }, (error, stdout) => resolve(error ? null : parseReply(stdout, candidates.length)));
+    }, (error, stdout) => resolve(error ? null : stdout));
     child.stdin?.on("error", () => { /* execFile reports process failure */ });
-    child.stdin?.end(JSON.stringify({
-      checkout, pinned_blobs: area?.blobs ?? [], scope: area?.scope, index_scope_masks: area?.indexScopeMasks,
-      candidates: requestCandidates(candidates),
-    }));
+    child.stdin?.end(JSON.stringify(request));
   });
 }
 

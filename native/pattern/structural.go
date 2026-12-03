@@ -274,23 +274,30 @@ func tokenize(s string) []string {
 
 // tokenizeAt is tokenize with each token's byte offset in s.
 func tokenizeAt(s string) ([]string, []int) {
+	return scanCode(s, true, nil)
+}
+
+// Directive matching needs the same comment boundaries as token matching,
+// without collecting any of the surrounding code tokens.
+func scanCode(s string, tokens bool, comment func(start, end int, marker string)) ([]string, []int) {
 	var out []string
 	var offs []int
 	for i := commentTail(s); i < len(s); {
-		at, n := i, len(out)
+		at := i
 		c := s[i]
+		var marker string
+		var unclosed bool
 		switch {
 		case c == ' ' || c == '\t' || c == '\n' || c == '\r':
 			i++
 		case c == '/' && i+1 < len(s) && s[i+1] == '/':
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
+			marker = "//"
+			i = lineEnd(s, i+2)
 		case c == '#' && (i == 0 || strings.ContainsRune(" \t\n", rune(s[i-1]))):
-			for i < len(s) && s[i] != '\n' {
-				i++
-			}
+			marker = "#"
+			i = lineEnd(s, i+1)
 		case c == '/' && i+1 < len(s) && s[i+1] == '*':
+			marker = "/*"
 			end := strings.Index(s[i+2:], "*/")
 			if end < 0 {
 				i = len(s)
@@ -308,35 +315,48 @@ func tokenizeAt(s string) ([]string, []int) {
 			if j >= len(s) {
 				j = len(s) - 1
 			}
-			if j < len(s) && s[j] == c {
-				out = append(out, s[i:j+1])
-			} else {
-				out = append(out, s[i:j+1]+string(c)) // closed for comparison
-			}
+			unclosed = s[j] != c
 			i = j + 1
 		case c == '$' && i+3 <= len(s) && s[i:i+3] == "$$$":
 			j := i + 3
 			for j < len(s) && isWord(s[j]) {
 				j++
 			}
-			out = append(out, s[i:j])
 			i = j
 		case isWord(c) || c == '$':
 			j := i + 1
 			for j < len(s) && (isWord(s[j]) || s[j] == '$') {
 				j++
 			}
-			out = append(out, s[i:j])
 			i = j
 		default:
-			out = append(out, s[i:i+1])
 			i++
 		}
-		if len(out) > n {
+		if marker != "" {
+			if comment != nil {
+				end := i
+				if marker == "/*" && strings.HasSuffix(s[at+2:i], "*/") {
+					end -= 2
+				}
+				comment(at, end, marker)
+			}
+		} else if tokens && c != ' ' && c != '\t' && c != '\n' && c != '\r' {
+			token := s[at:i]
+			if unclosed {
+				token += string(c) // closed for comparison
+			}
+			out = append(out, token)
 			offs = append(offs, at)
 		}
 	}
 	return out, offs
+}
+
+func lineEnd(s string, start int) int {
+	if end := strings.IndexByte(s[start:], '\n'); end >= 0 {
+		return start + end
+	}
+	return len(s)
 }
 
 // commentTail is where code starts when s opens inside a block comment. A
