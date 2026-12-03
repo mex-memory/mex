@@ -373,7 +373,8 @@ it.each(["offline", "expired login"] as const)("pauses inside GitHub harvest whe
     async (input, init) => {
       if (!broken || new URL(String(input)).pathname !== "/graphql") return fetch(input, init);
       if (failure === "expired login") return new Response(null, { status: 401 });
-      throw new TypeError("Fixture connection unavailable");
+      // What fetch reports when the network is down: no route to the host.
+      throw new TypeError("fetch failed", { cause: Object.assign(new Error("getaddrinfo ENOTFOUND api.github.com"), { code: "ENOTFOUND" }) });
     }, 0);
   registerJobKind(createLearnKind({ model, client, now: () => now }));
   const writer = openRecord();
