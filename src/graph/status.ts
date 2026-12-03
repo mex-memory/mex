@@ -1,5 +1,5 @@
 import { attachedV5Base, installGraphViews, v5BaseIsCurrent } from "./overlay.js";
-import { assertTextSource, unavailableFileReason } from "./source-errors.js";
+import { assertTextSource, graphCorpusLimitFailure, unavailableFileReason } from "./source-errors.js";
 import { collectGraphGarbage, graphLocation, graphStoragePathAllowed, withGraphStorageContext } from "./storage.js";
 import { currentGraphPath } from "./storage.js";
 import { discoverGraphReadPaths } from "./read-discovery.js";
@@ -2033,13 +2033,13 @@ async function inspectLiveSources(
     if (diagnostics.length < diagnosticLimit) diagnostics.push(diagnostic);
     else omittedDiagnostics++;
   };
-  const reportCorpusLimit = (): void => {
+  const reportCorpusLimit = (error: GraphCorpusLimitError): void => {
     if (diagnostics.some((diagnostic) =>
       diagnostic.code === "GRAPH_SOURCE_CORPUS_LIMIT_EXCEEDED")) return;
     diagnostics.push({
       code: "GRAPH_SOURCE_CORPUS_LIMIT_EXCEEDED",
       severity: "warning",
-      message: "The supported source corpus exceeds MEX's bounded inspection policy.",
+      message: error.message,
     });
   };
   let matches: string[];
@@ -2062,7 +2062,7 @@ async function inspectLiveSources(
         : "GRAPH_SOURCE_DISCOVERY_FAILED",
       severity: "warning",
       message: error instanceof GraphCorpusLimitError
-        ? "The supported source corpus exceeds MEX's bounded inspection policy."
+        ? error.message
         : `Could not discover supported source files: ${errorMessage(error)}`,
     });
     return { hashes, discoveredPaths, complete: false, diagnostics };
@@ -2118,7 +2118,7 @@ async function inspectLiveSources(
       const outsideProject = code === "GRAPH_CONTAINED_FILE_OUTSIDE_PROJECT";
       const invalidPath = code === "GRAPH_CONTAINED_FILE_INVALID";
       const corpusLimit = error instanceof GraphCorpusLimitError;
-      if (corpusLimit) reportCorpusLimit();
+      if (corpusLimit) reportCorpusLimit(error);
       else reportPathDiagnostic({
         code: outsideProject
             ? "GRAPH_SOURCE_PATH_OUTSIDE_PROJECT"
@@ -2828,14 +2828,14 @@ function inspectCurrentManifest(
   try {
     return graphManifest(projectRoot, schemaVersion);
   } catch (error) {
-    const corpusLimit = isGraphCorpusLimitError(error);
+    const corpusLimit = graphCorpusLimitFailure(error);
     diagnostics.push({
       code: corpusLimit
         ? "GRAPH_MANIFEST_CORPUS_LIMIT_EXCEEDED"
         : "GRAPH_MANIFEST_INSPECTION_FAILED",
       severity: "warning",
       message: corpusLimit
-        ? "The graph configuration corpus exceeds MEX's bounded inspection policy."
+        ? corpusLimit.message
         : `Could not inspect the current graph build manifest: ${errorMessage(error)}`,
     });
     return null;
@@ -3024,15 +3024,6 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
-}
-
-function isGraphCorpusLimitError(error: unknown): boolean {
-  if (error instanceof GraphCorpusLimitError || errorCode(error) === "GRAPH_CORPUS_LIMIT_EXCEEDED") {
-    return true;
-  }
-  if (!isRecord(error) || !Array.isArray(error.failures)) return false;
-  return error.failures.some((failure) =>
-    isRecord(failure) && failure.code === "GRAPH_CORPUS_LIMIT_EXCEEDED");
 }
 
 function errorCode(error: unknown): string {

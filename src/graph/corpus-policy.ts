@@ -15,6 +15,7 @@ export const GRAPH_CORPUS_IGNORE_GLOBS = Object.freeze([
   "**/coverage/**",
   "**/.next/**",
   "**/out/**",
+  "**/testdata/**",
 ] as const);
 
 /**
@@ -150,11 +151,9 @@ export type GraphCorpusLimitName = keyof typeof GRAPH_CORPUS_LIMITS;
 /**
  * Limits that describe **one file** rather than the whole corpus.
  *
- * The distinction has teeth. A corpus-wide ceiling says the repository is too
- * big for a bounded run and there is no honest partial answer, so it aborts.
- * A per-file ceiling says one file is too big to parse — every other file in
- * the repository is still perfectly indexable, so the file is skipped and
- * reported instead of taking the build down with it.
+ * Corpus-wide limits abort the run. An oversized source can be skipped and
+ * reported as a gap. Config discovery still requires the whole config
+ * corpus because a missing config can affect how other files resolve.
  */
 export const GRAPH_PER_FILE_CORPUS_LIMITS: ReadonlySet<GraphCorpusLimitName> = new Set([
   "maxSourceFileBytes",
@@ -168,17 +167,28 @@ export class GraphCorpusLimitError extends Error {
     readonly limit: GraphCorpusLimitName,
     /** Observed size, when the breach was measured against a single file. */
     readonly observedBytes?: number,
+    maximum: number = GRAPH_CORPUS_LIMITS[limit],
   ) {
-    super(
+    const count = maximum.toLocaleString("en-US");
+    const found = (maximum + 1).toLocaleString("en-US");
+    const recovery = "Add folders to graph.ignore in .mex/config.json.";
+    const messages: Partial<Record<GraphCorpusLimitName, string>> = {
+      maxSourceFiles: `Found at least ${found} source files. The limit is ${count}. ${recovery}`,
+      maxConfigFiles: `Found at least ${found} config files. The limit is ${count}. ${recovery}`,
+      maxSourceBytes: `Source files exceed the ${count}-byte total limit. ${recovery}`,
+      maxConfigBytes: `Config files exceed the ${count}-byte total limit. ${recovery}`,
+      maxConfigFileBytes: `A config file exceeds the ${count}-byte per-file limit. ${recovery}`,
+    };
+    super(messages[limit] ?? (
       observedBytes === undefined
         ? `The graph corpus exceeded the configured ${limit} safety bound.`
         : `The graph corpus exceeded the configured ${limit} safety bound: `
-          + `${observedBytes} bytes against a ${GRAPH_CORPUS_LIMITS[limit]}-byte limit.`,
-    );
+          + `${observedBytes} bytes against a ${maximum}-byte limit.`
+    ));
     this.name = "GraphCorpusLimitError";
   }
 
-  /** True when only this one file is affected and the run may continue. */
+  /** True when the limit applies to an individual file. */
   get perFile(): boolean {
     return GRAPH_PER_FILE_CORPUS_LIMITS.has(this.limit);
   }
@@ -194,6 +204,7 @@ export function discoverBoundedGraphPaths(
   pattern: string | readonly string[],
   options: GlobOptions,
   maxFiles: number,
+  limit: "maxSourceFiles" | "maxConfigFiles" = "maxSourceFiles",
 ): string[] {
   // Inside one maintenance operation an identical walk over unchanged
   // directories is answered from the first; see source-memo.
@@ -205,9 +216,7 @@ export function discoverBoundedGraphPaths(
   const paths = new Set<string>();
   for (const match of globIterateSync(pattern as string | string[], walkFs ? { ...options, fs: walkFs } : options)) {
     paths.add(String(match).split("\\").join("/"));
-    if (paths.size > maxFiles) throw new GraphCorpusLimitError(
-      maxFiles === GRAPH_CORPUS_LIMITS.maxConfigFiles ? "maxConfigFiles" : "maxSourceFiles",
-    );
+    if (paths.size > maxFiles) throw new GraphCorpusLimitError(limit, undefined, maxFiles);
   }
   const sorted = [...paths].sort((left, right) => left < right ? -1 : left > right ? 1 : 0);
   if (walkFs) rememberWalk(key, sorted, directories);
@@ -255,10 +264,9 @@ export const GRAPH_CORPUS_POLICY_HASH = createHash("sha256").update(JSON.stringi
  * Discovery identity for one repository: the frozen policy, plus whatever the
  * repository additionally chose to ignore.
  *
- * A repository with no configured globs hashes to exactly
- * {@link GRAPH_CORPUS_POLICY_HASH}, so every index built before this existed
- * stays valid. Adding or removing a configured glob changes the corpus, so it
- * must change the manifest and force an explicit rebuild.
+ * A repository with no configured globs uses {@link GRAPH_CORPUS_POLICY_HASH}.
+ * Adding or removing a configured glob changes the corpus identity and
+ * forces the graph to be rebuilt.
  */
 export function graphCorpusPolicyHash(root: string): string {
   const configured = readConfiguredGraphIgnoreGlobs(root);

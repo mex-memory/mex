@@ -12,10 +12,16 @@ import {
 } from "./corpus-policy.js";
 
 const fullDiscovery = new AsyncLocalStorage<boolean>();
+const sourceFileLimit = new AsyncLocalStorage<number>();
 
 /** @internal Differential-test oracle; never changes the persisted corpus policy. */
 export function withFullGraphDiscovery<T>(run: () => T): T {
   return fullDiscovery.run(true, run);
+}
+
+/** @internal Exercise a bounded source walk without creating thousands of files. */
+export function withGraphSourceFileLimit<T>(maxFiles: number, run: () => T): T {
+  return sourceFileLimit.run(maxFiles, run);
 }
 
 const insensitive = process.platform === "win32" || process.platform === "darwin";
@@ -40,11 +46,13 @@ function discoverGraphReadPathsUnfiltered(
 ): string[] {
   const kind = pattern === GRAPH_SUPPORTED_SOURCE_GLOB ? "source"
     : Array.isArray(pattern) && JSON.stringify(pattern) === JSON.stringify(GRAPH_CONFIG_GLOBS) ? "config" : null;
+  const limit = kind === "config" ? "maxConfigFiles" : "maxSourceFiles";
+  const fallback = () => discoverBoundedGraphPaths(pattern, options, maxFiles, limit);
   if (fullDiscovery.getStore() || !kind || typeof options.cwd !== "string"
     || options.absolute !== false || options.dot !== false || options.follow !== false || options.nodir !== true
     || Object.keys(options).some(key => !["cwd", "absolute", "dot", "follow", "nodir", "ignore"].includes(key))
     || JSON.stringify(options.ignore) !== JSON.stringify(GRAPH_CORPUS_IGNORE_GLOBS)) {
-    return discoverBoundedGraphPaths(pattern, options, maxFiles);
+    return fallback();
   }
   try {
     const key = JSON.stringify([pattern, options, maxFiles]);
@@ -63,7 +71,7 @@ function discoverGraphReadPathsUnfiltered(
       const directory = pending.pop()!;
       const absolute = join(root, directory);
       const stats = lstatSync(absolute);
-      if (!stats.isDirectory() || stats.isSymbolicLink()) return discoverBoundedGraphPaths(pattern, options, maxFiles);
+      if (!stats.isDirectory() || stats.isSymbolicLink()) return fallback();
       for (const entry of (walkFs?.readdirSync ?? readdirSync)(absolute, { withFileTypes: true })) {
         if (entry.name.startsWith(".")) continue;
         const normalized = insensitive ? entry.name.toLowerCase() : entry.name;
@@ -77,16 +85,14 @@ function discoverGraphReadPathsUnfiltered(
           continue;
         }
         if (entry.isSymbolicLink() || (!entry.isDirectory() && !entry.isFile())) {
-          return discoverBoundedGraphPaths(pattern, options, maxFiles);
+          return fallback();
         }
         const path = directory ? directory + "/" + entry.name : entry.name;
         if (entry.isDirectory()) pending.push(path);
         else {
           if (matchesName(entry.name, kind)) {
             paths.push(path);
-            if (paths.length > maxFiles) throw new GraphCorpusLimitError(
-              maxFiles === GRAPH_CORPUS_LIMITS.maxConfigFiles ? "maxConfigFiles" : "maxSourceFiles",
-            );
+            if (paths.length > maxFiles) throw new GraphCorpusLimitError(limit, undefined, maxFiles);
           }
           if (rememberSibling && matchesName(entry.name, sibling)) {
             otherPaths.push(path);
@@ -104,7 +110,7 @@ function discoverGraphReadPathsUnfiltered(
     return paths;
   } catch (error) {
     if (error instanceof GraphCorpusLimitError) throw error;
-    return discoverBoundedGraphPaths(pattern, options, maxFiles);
+    return fallback();
   }
 }
 
@@ -115,7 +121,8 @@ export function discoverGraphReadPaths(
   maxFiles: number,
   includeTrackedConfigs = false,
 ): string[] {
-  const paths = discoverGraphReadPathsUnfiltered(pattern, options, maxFiles);
+  const limit = pattern === GRAPH_SUPPORTED_SOURCE_GLOB ? sourceFileLimit.getStore() ?? maxFiles : maxFiles;
+  const paths = discoverGraphReadPathsUnfiltered(pattern, options, limit);
   if (typeof options.cwd !== "string") return paths;
   const root = resolve(options.cwd);
   const ignored = gitignoreMatcher(root);

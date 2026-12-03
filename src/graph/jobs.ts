@@ -16,7 +16,7 @@
 
 import { readFileSync, writeFileSync, renameSync } from "node:fs";
 import { join } from "node:path";
-import { registerJobKind } from "../record/jobs.js";
+import { JobPermanentError, registerJobKind } from "../record/jobs.js";
 import { backgroundUninstalled } from "../record/background-stop.js";
 import type { RecordWriter } from "../record/index.js";
 import type { GraphCandidateProcessOptions } from "./candidate-process.js";
@@ -89,6 +89,13 @@ function checkShutdown(writer: RecordWriter, signal: AbortSignal | undefined): v
   if (backgroundUninstalled(writer)) throw new Error("MEX is uninstalling.");
 }
 
+async function failGraphJob(error: unknown): Promise<never> {
+  const { graphCorpusLimitFailure } = await import("./source-errors.js");
+  const limit = graphCorpusLimitFailure(error);
+  if (limit) throw new JobPermanentError(limit.message, { cause: error });
+  throw error;
+}
+
 registerJobKind<GraphJobParams, { runs: number }>({
   name: "graph-build",
   label: "Code map",
@@ -117,7 +124,7 @@ registerJobKind<GraphJobParams, { runs: number }>({
     };
     let result: Awaited<ReturnType<typeof ensureGraphCurrent>>;
     try {
-      result = await ensureGraphCurrent(params.checkout, maintenance);
+      result = await ensureGraphCurrent(params.checkout, maintenance).catch(failGraphJob);
     } catch (error) {
       // The job row keeps one plain line. Startup and spawn use a stable sentence
       // so the same miss counts, and the setup screen can name it.
@@ -157,7 +164,7 @@ registerJobKind<GraphJobParams, { runs: number }>({
     const { ensureGraphCurrent } = await import("./maintenance.js");
     const result = await ensureGraphCurrent(params.checkout, { candidateExecution: "process", signal,
       beforePublish: signal && (() => checkShutdown(writer, signal)),
-    });
+    }).catch(failGraphJob);
     // The graph is ready: entries that link code by file hash get fingerprints.
     const { upgradeEntryChecks } = await import("../knowledge/check-upgrade.js");
     checkShutdown(writer, signal);
@@ -178,7 +185,7 @@ registerJobKind<GraphJobParams, { runs: number }>({
   sideEffects: "idempotent",
   async runBatch({ params, checkpoint, writer, signal }) {
     const { verifyGraph } = await import("./verify.js");
-    const outcome = await verifyGraph(params.checkout, { signal, beforeSave: () => checkShutdown(writer, signal) });
+    const outcome = await verifyGraph(params.checkout, { signal, beforeSave: () => checkShutdown(writer, signal) }).catch(failGraphJob);
     return {
       checkpoint: { runs: (checkpoint?.runs ?? 0) + 1 },
       done: true,

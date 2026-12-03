@@ -1,6 +1,7 @@
 import { z } from "zod";
 import type { BuildResult } from "./engine.js";
 import { GRAPH_ENGINE_MAX_MEMORY_MB } from "./sizing.js";
+import { GRAPH_CORPUS_LIMITS, type GraphCorpusLimitName } from "./corpus-policy.js";
 
 /** Private process boundary. Never serialize graph rows, source, or raw errors. */
 export const GRAPH_CANDIDATE_MESSAGE_BYTES = 1024 * 1024;
@@ -83,6 +84,8 @@ export const graphCandidateMessage = z.discriminatedUnion("type", [
     category: z.enum(["compatibility", "staging", "failed"]),
     usage: candidateUsage.optional(),
     engineMemoryLimitMb: count.positive().max(GRAPH_ENGINE_MAX_MEMORY_MB).optional(),
+    corpusLimit: z.custom<GraphCorpusLimitName>((value) =>
+      typeof value === "string" && Object.hasOwn(GRAPH_CORPUS_LIMITS, value)).optional(),
   }).strict(),
 ]);
 export type GraphCandidateMessage = z.infer<typeof graphCandidateMessage>;
