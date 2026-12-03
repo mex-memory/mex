@@ -23,7 +23,11 @@ const REASONS: Record<ModelWaitReason, string> = {
 export class ModelWaitError extends Error {
   constructor(readonly reason: ModelWaitReason, message = REASONS[reason]) { super(message); this.name = "ModelWaitError"; }
 }
-export interface ModelJobContext { jobId: string; batch: number; projectId: string | null; recordHome?: string; stage?: string; }
+export interface ModelJobContext {
+  jobId: string; batch: number; projectId: string | null; recordHome?: string; stage?: string; parallel?: boolean;
+}
+export const APPROVED_MODEL_PARALLELISM = 3;
+export const supportsParallelModelCalls = (agent: string) => agent === "claude" || agent === "codex";
 const context = new AsyncLocalStorage<ModelJobContext>();
 export function withModelJob<T>(job: ModelJobContext, work: () => T): T { return context.run(job, work); }
 export interface AutomaticModelBatch { estimate: Tokens; measuredUsageOnly?: boolean; }
@@ -112,7 +116,10 @@ function consentHold(writer: RecordWriter, entry: ModelBatchRow, now: number): M
   if (!entry.job_id || !entry.project_id) return "storage";
   if (!automaticWorkEnabled(writer, entry.project_id, now)) return "off";
   // Approved calls follow the provider's live response. Cached windows protect automatic work.
-  if (recordedModelSpend(writer, entry.job_id) > reservation.ceiling - reservation.tokens) return "cap";
+  if (recordedModelSpend(writer, entry.job_id) > reservation.ceiling - reservation.tokens) {
+    // A sibling's actual usage may free space. Recheck when it settles.
+    return recordedModelSpend(writer, entry.job_id, undefined, true) > reservation.ceiling - reservation.tokens ? "cap" : "queue";
+  }
   return undefined;
 }
 
@@ -159,6 +166,7 @@ export function enqueueModelBatch(writer: RecordWriter, request: BatchRequest, n
         projectId, job?.jobId ?? null, job?.batch ?? null, new Date(now).toISOString(), reserved,
         JSON.stringify({ profile: PRICE_PROFILE, weights, estimated: true, ...(reservation ? { tokenReservation: reservation } : {}),
           ...(request.automatic?.measuredUsageOnly ? { measuredUsageOnly: true, automaticTokens: tokenCount(request.automatic.estimate) } : {}),
+          ...(request.consented && job?.parallel && supportsParallelModelCalls(request.agent) ? { parallel: true } : {}),
           ...(job?.stage ? { stage: job.stage } : {}) }));
     return row(writer, Number(result.lastInsertRowid))!;
   });
@@ -172,10 +180,18 @@ export function claimModelBatch(writer: RecordWriter, entry: ModelBatchRow, now 
     if (!current.automatic) {
       const hold = consentHold(writer, current, now);
       if (hold) return hold;
-      if (writer.db.prepare("SELECT 1 FROM model_batches WHERE state='running'").get()) return "queue";
+      const running = writer.db.prepare("SELECT * FROM model_batches WHERE state='running'").all() as unknown as ModelBatchRow[];
+      const parallel = JSON.parse(current.pricing).parallel === true;
+      if (running.length && (!parallel || running.length >= APPROVED_MODEL_PARALLELISM || running.some(other =>
+        other.job_id !== current.job_id || other.job_batch !== current.job_batch || other.project_id !== current.project_id
+        || other.agent !== current.agent || other.pid !== current.pid || JSON.parse(other.pricing).parallel !== true))) return "queue";
       const first = writer.db.prepare("SELECT id FROM model_batches WHERE state='queued' AND automatic=0 ORDER BY id LIMIT 1").get();
       if (first?.id !== entry.id) return "queue";
-      writer.db.prepare("UPDATE model_batches SET state='running',admitted_at=?,wait_reason=NULL WHERE id=?").run(new Date(now).toISOString(), entry.id);
+      const occupied = new Set(running.map(other => JSON.parse(other.pricing).slot ?? 0));
+      let slot = 0;
+      while (occupied.has(slot)) slot++;
+      writer.db.prepare("UPDATE model_batches SET state='running',admitted_at=?,wait_reason=NULL,pricing=json_set(pricing,'$.slot',?) WHERE id=?")
+        .run(new Date(now).toISOString(), slot, entry.id);
       return undefined;
     }
     const snapshot = modelBudgetSnapshot(read(writer), now);

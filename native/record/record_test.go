@@ -178,6 +178,14 @@ func TestReaderOlderMissingBusyNewer(t *testing.T) {
 		t.Fatal("reader wrote")
 	}
 	reader.Close()
+	if _, err := db.Exec("PRAGMA user_version=8"); err != nil {
+		t.Fatal(err)
+	}
+	reader, err = openRecord(location, testBudget)
+	if err != nil {
+		t.Fatalf("model slot migration: %v", err)
+	}
+	reader.Close()
 	if _, err := db.Exec("BEGIN EXCLUSIVE"); err != nil {
 		t.Fatal(err)
 	}

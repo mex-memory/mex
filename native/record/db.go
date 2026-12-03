@@ -20,9 +20,8 @@ import (
 
 const SchemaVersion = 15
 
-// Node's additive migrations (model admission, alias verdicts, the build usage
-// log) do not change the tables read here.
-const RecordSchemaVersion = 7
+// Node's model admission slots do not change the tables read here.
+const RecordSchemaVersion = 8
 const ReaderBusyTimeoutMS = 10
 const WriterBusyTimeoutMS = 200
 const WriterOperationTimeout = 250 * time.Millisecond
