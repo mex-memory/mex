@@ -286,6 +286,50 @@ it.each([false, true])("only names Cursor in Defaults when setup detects it (ins
   } finally { detection.mockRestore(); }
 }, 60_000);
 
+it("keeps the full Codex hook trust instructions in one place", async () => {
+  const root = FIXTURES.small!();
+  const codexHome = join(base, "codex-trust");
+  mkdirSync(codexHome);
+  const [agents, install, { CODEX_TRUST_NOTICE }] = await Promise.all([
+    import("../src/model-runner/agents.js"), import("../src/install/index.js"), import("../src/install/settings.js"),
+  ]);
+  const detect = agents.detectAgents;
+  const detection = vi.spyOn(agents, "detectAgents").mockImplementation(options => detect({
+    ...options, userHome: base, env: { CODEX_HOME: codexHome, PATH: codexHome },
+  }));
+  const installation = vi.spyOn(install, "installAgents").mockResolvedValue({
+    agents: ["codex"], runner: "native", notices: [CODEX_TRUST_NOTICE], legacyTracked: [],
+    changes: [{ path: join(codexHome, "hooks.json"), agent: "codex", kind: "settings", before: { data: null, mode: 0o600 }, after: { data: "e30=", mode: 0o600 } }],
+  });
+  try {
+    const { text } = await setup(root, { forceRich: true, wait: false, interactive: false, install: true }, { CODEX_HOME: codexHome });
+    const visible = text.replace(/\s+/gu, " ");
+    expect(installation).toHaveBeenCalledOnce();
+    expect(visible.match(/trust MEX's hooks once/gu) ?? []).toHaveLength(1);
+    expect(visible).toContain("/hooks in the CLI, or Review hooks beside the message box in the app.");
+  } finally { installation.mockRestore(); detection.mockRestore(); }
+}, 60_000);
+
+it("shows one next action and one undo line when there are no agents", async () => {
+  const root = FIXTURES.conflict!();
+  const agents = await import("../src/model-runner/agents.js");
+  const detect = agents.detectAgents;
+  const empty = join(base, "no-agent");
+  mkdirSync(empty);
+  const detection = vi.spyOn(agents, "detectAgents").mockImplementation(options => detect({ ...options, userHome: empty, env: { PATH: empty } }));
+  try {
+    const { text, answers } = await setup(root, { forceRich: true, wait: false, interactive: false, install: true, answer: async () => "1" });
+    const visible = text.replace(/\s+/gu, " ");
+    expect(answers.map(answer => answer.choice)).toEqual(["1"]);
+    expect(visible.match(/no supported agent found/gu)).toHaveLength(1);
+    expect(visible.match(/To undo:/gu)).toHaveLength(1);
+    expect(visible).toContain("available for supported agents");
+    expect(visible).toContain("Saving repo commands");
+    expect(visible).not.toMatch(/your agents (?:now get|get)|reaches them|for your agents|your agents' memory|added to your agents' instructions|Notes you save reach/iu);
+    if (existsSync(hook)) expect(visible).toContain("saved here");
+  } finally { detection.mockRestore(); }
+}, 60_000);
+
 describe("a deep analysis offer that throws", () => {
   it("says what happened and setup continues", async () => {
     const screen = await import("../src/repo-start/deeper-steps.js");

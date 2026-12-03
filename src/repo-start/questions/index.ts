@@ -22,6 +22,7 @@ export interface QuestionsInput extends GapInput {
   projectId: string;
   location: RecordLocation;
   env?: NodeJS.ProcessEnv;
+  agentsUnavailable?: boolean;
   ask: AskQuestion;
   /** Called once per answered question, so the screen shows each result as it comes. */
   onOutcome?: (outcome: QuestionOutcome, index: number) => void;
@@ -89,9 +90,11 @@ export async function runSetupQuestions(input: QuestionsInput): Promise<Question
         const { saved, why } = line(results);
         if (saved.length) {
           saveAnswer(input.location, input.projectId, gap.id, { type: gap.type, choice: reply, subject: resolution.subject, at, entries: saved });
-          const detail = resolution.summary ? `${resolution.summary} · ` : "";
           const result = gap.type === "rule-conflict" ? "Settled" : "Saved";
-          outcome = { gap, status: "saved", entries: saved, line: `${result}: ${detail}your agents get it as "you said"` };
+          const delivery = input.agentsUnavailable ? "saved here" : 'your agents get it as "you said"';
+          const detail = resolution.summary ? `${result}: ${resolution.summary} · ${delivery}`
+            : input.agentsUnavailable ? "Saved here." : `${result}: ${delivery}`;
+          outcome = { gap, status: "saved", entries: saved, line: detail };
         } else outcome = { gap, status: "not saved", line: `Not saved: ${why ?? "the gate kept it out"}` };
       }
     }

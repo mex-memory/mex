@@ -206,18 +206,22 @@ describe("what happens next", () => {
     expect(text).toContain("To undo: mex off turns MEX off in this repo - mex uninstall removes MEX from this computer.");
     expect(renderNext({ short: false, learning: "off" }, plain).join("\n")).toBe(text);
   });
-  it("discloses the background model and its cap once learning is on", () => {
-    expect(renderNext({ short: false, learning: "on" }, plain).join("\n")).toContain("within 3% of your plan. Turn it off with mex config set learning.statements off.");
+  it.each(["on", "off"])("names the background model without usage figures when learning is %s", learning => {
+    const text = renderNext({ short: false, learning }, plain).join("\n");
+    expect(text).toContain("It uses your agent's smallest model.");
+    expect(text).not.toMatch(/\d+%|\b\d+ tokens\b/u);
+    expect(text).toContain(`mex config set learning.statements ${learning === "on" ? "off" : "on"}`);
   });
   it.each([40, 80])("wraps instructions and inline details at %i columns", columns => {
     const mode = screenMode({ stdoutTTY: true, columns, env: {}, platform: "darwin" });
     const lines = [...renderScreen({ ...model, findings: [{ state: "attention", text: "4 lines need review", details: ["CLAUDE.md:14  Names a command the repo doesn't define.", "… and 1 more: mex rules"] }] }, mode), ...renderNext({ short: false }, mode)];
     for (const line of lines) expect(line.replace(/\x1b\[[0-9;]*m/gu, "").length).toBeLessThanOrEqual(columns);
   });
-  it("gives one next step when no agent is installed, and names a folder as a folder", () => {
+  it("uses the closing summary when no agent is installed, and names a folder as a folder", () => {
     const plain = screenMode({ stdoutTTY: false, env: {} });
-    const next = renderNext({ short: false, nextStep: "Install a supported agent, then run mex install." }, plain).join("\n");
-    expect(next).toContain("Install a supported agent, then run mex install.");
+    const next = renderNext({ short: false, agentsUnavailable: true, summary: ["Read this repo."] }, plain).join("\n");
+    expect(next).toContain("Read this repo.");
+    expect(next.match(/To undo/gu)).toHaveLength(1);
     expect(next).not.toContain("Claude Code");
     expect(next).not.toContain("You're set");
     const slow = renderNext({ short: false, hooksSlow: true }, plain).join("\n");

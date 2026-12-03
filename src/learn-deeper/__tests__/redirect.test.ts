@@ -32,6 +32,6 @@ it("follows a same-host rename and reports a redirect it cannot follow as a move
   await expect(githubRepository(client(spinning))).rejects.toThrow(SourceError);
   expect(spinning).toHaveBeenCalledTimes(4);
 
-  const down = vi.fn(async () => { throw new Error("network"); });
+  const down = vi.fn(async () => { throw new TypeError("fetch failed", { cause: { code: "ENETUNREACH" } }); });
   await expect(githubRepository(client(down))).rejects.toThrow(/could not be reached/u);
 });

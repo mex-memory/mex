@@ -1,5 +1,29 @@
-import { expect, it } from "vitest";
+import { spawn, type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { PassThrough } from "node:stream";
+import { expect, it, vi } from "vitest";
 import { startSpinner } from "../spinner.js";
+
+vi.mock("node:child_process", async importOriginal => {
+  const original = await importOriginal<typeof import("node:child_process")>();
+  return { ...original, spawn: vi.fn(original.spawn) };
+});
+
+it("erases the last frame even if the child exits without clearing it", async () => {
+  const stdout = new PassThrough();
+  const child = Object.assign(new EventEmitter(), {
+    stdout, unref() {}, send() { return true; },
+  });
+  vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+  const spinner = startSpinner({ capture: true });
+  spinner.update("\r\x1b[2KUpdating rules");
+  stdout.write("\r\x1b[2KUpdating rules");
+  const stopped = spinner.stop();
+  child.emit("exit", 0, null);
+  child.emit("close", 0, null);
+  await stopped;
+  expect(spinner.output() + "Defaults: 15 rules\n").toBe("\r\x1b[2KUpdating rules\r\x1b[2KDefaults: 15 rules\n");
+});
 
 it("keeps drawing while the main thread is busy", async () => {
   const spinner = startSpinner({ capture: true });

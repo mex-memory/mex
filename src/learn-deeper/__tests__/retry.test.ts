@@ -65,7 +65,9 @@ it("retries a body read that dies and succeeds on the second try", async () => {
   const request = vi.fn(async () => {
     calls++;
     if (calls === 1) {
-      return new Response(new ReadableStream({ pull(controller) { controller.error(new Error("socket hang up")); } }),
+      return new Response(new ReadableStream({ pull(controller) {
+        controller.error(new TypeError("terminated", { cause: { code: "UND_ERR_SOCKET" } }));
+      } }),
         { status: 200, headers: { "Content-Type": "application/json" } });
     }
     return ok();
@@ -90,6 +92,20 @@ it.each(["a network error", "an HTTP 502"] as const)("stays offline after three 
   expect(request).toHaveBeenCalledTimes(2);
   await vi.advanceTimersByTimeAsync(4_000);
   await settled;
+  expect(request).toHaveBeenCalledTimes(3);
+});
+
+it.each(["timeout", "temporary"] as const)("keeps failed review requests distinct from offline (%s)", async problem => {
+  vi.useFakeTimers();
+  const request = vi.fn(async () => {
+    if (problem === "timeout") throw new TypeError("fetch failed", { cause: { code: "UND_ERR_CONNECT_TIMEOUT" } });
+    return new Response(null, { status: 502 });
+  });
+  const forge = client(request);
+  forge.watchRateLimits = true;
+  const rejected = expect(forge.get("/repos/fiction/transports")).rejects.toMatchObject({ problem, retryable: false });
+  await vi.advanceTimersByTimeAsync(5_000);
+  await rejected;
   expect(request).toHaveBeenCalledTimes(3);
 });
 

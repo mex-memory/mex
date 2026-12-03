@@ -177,13 +177,13 @@ export class Rich {
     return `${MARGIN}${mark} ${state === "skipped" ? this.dim(text) : text}`;
   }
 
-  next(options: { learning?: string; agents?: readonly string[]; hooksOff?: boolean; hooksSlow?: boolean; nextStep?: string; folder?: boolean }): string[] {
+  next(options: { learning?: string; agents?: readonly string[]; hooksOff?: boolean; hooksSlow?: boolean; agentsUnavailable?: boolean; folder?: boolean }): string[] {
+    if (options.agentsUnavailable) return [];
     const undo = (options.folder ? UNDO_LINE.replace("this repo", "this folder") : UNDO_LINE);
     if (options.hooksSlow) return [...this.section("NEXT"), ...this.text(["MEX's hook is still starting. Run mex again in a moment."]), ...this.text([undo])];
-    if (options.nextStep) return [...this.section("NEXT"), ...this.text([options.nextStep]), ...this.text([undo])];
     const learning = options.learning === "on"
-      ? `${this.dim(`${STATEMENTS_INTRO} It's on now: ${STATEMENTS_USAGE} Turn it off with `)}${this.cmd(STATEMENTS_OFF)}.`
-      : `${this.dim(`${STATEMENTS_INTRO} It's off now. Turn it on with `)}${this.cmd(STATEMENTS_ON)}${this.dim(`: ${STATEMENTS_USAGE}`)}`;
+      ? `${this.dim(`${STATEMENTS_INTRO} It's on now. ${STATEMENTS_USAGE} Turn it off with `)}${this.cmd(STATEMENTS_OFF)}.`
+      : `${this.dim(`${STATEMENTS_INTRO} It's off now. Turn it on with `)}${this.cmd(STATEMENTS_ON)}${this.dim(`. ${STATEMENTS_USAGE}`)}`;
     const agents = options.agents?.length ? options.agents : ["Claude Code", "Codex"];
     return [
       ...this.section("FROM NOW ON"),
@@ -215,23 +215,25 @@ export class Rich {
   }
 
   /** What the mascot says at the end of setup. */
-  summary(input: { name: string; ms: number; commandsSaved: boolean; findings: readonly Finding[]; answers?: number; learned?: number; hooksOff?: boolean; analysisSkipped?: boolean }): string[] {
+  summary(input: { name: string; ms: number; commandsSaved: boolean; findings: readonly Finding[]; answers?: number; learned?: number; hooksOff?: boolean; agentsUnavailable?: boolean; analysisSkipped?: boolean }): string[] {
     if (input.findings.some(f => /^MEX is off everywhere/u.test(f.text))) {
       return [this.bold("MEX is off everywhere, so I read nothing."), `${this.cmd("mex on --all")} turns it back on.`];
     }
     const lines = [this.bold(input.learned === undefined ? `Read ${input.name} in ${formatSeconds(input.ms)}.` : `Read ${input.name} and learned ${input.learned} team ${input.learned === 1 ? "rule" : "rules"}.`)];
     if (input.hooksOff) lines.push(`${this.paint("warn", "Your agents get nothing yet:")} MEX's native hook is missing.`);
-    else if (input.learned && input.commandsSaved) lines.push("Your agents now get its commands and these rules.");
-    else if (input.learned) lines.push("Your agents get these rules from the next session.");
-    else lines.push(input.commandsSaved ? "Your agents now get its test and build commands." : "Notes you save reach your agents from the next session.");
-    if (input.answers && !input.hooksOff) lines.push(`Your ${input.answers === 1 ? "answer reaches" : `${input.answers} answers reach`} them as "you said".`);
+    else if (!input.agentsUnavailable) {
+      if (input.learned && input.commandsSaved) lines.push("Your agents now get its commands and these rules.");
+      else if (input.learned) lines.push("Your agents get these rules from the next session.");
+      else lines.push(input.commandsSaved ? "Your agents now get its test and build commands." : "Notes you save reach your agents from the next session.");
+      if (input.answers) lines.push(`Your ${input.answers === 1 ? "answer reaches" : `${input.answers} answers reach`} them as "you said".`);
+    }
     if (input.analysisSkipped) lines.push(`Deep analysis skipped. ${this.cmd("mex learn")} starts it any time.`);
     const attention = input.findings.filter(finding => finding.state === "attention").map(finding => finding.text);
     if (attention.length) {
       const [first, ...rest] = [...new Set(attention)];
       lines.push(`${this.paint("warn", rest.length ? "Still needs attention:" : "One thing left:")} ${this.codeTint(first!)}`);
       lines.push(...rest.map(text => this.codeTint(text)));
-    } else lines.push("Nothing needs your attention. You're set.");
+    } else if (!input.agentsUnavailable) lines.push("Nothing needs your attention. You're set.");
     return lines;
   }
 }

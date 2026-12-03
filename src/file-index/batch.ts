@@ -1,7 +1,8 @@
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { contentHash, isTestFile, langOf, looksBinary } from "./classify.js";
-import { isTestDataPath, skippedByRule } from "./discover.js";
+import { isTestDataPath } from "../shared/code-corpus.js";
+import { skippedByRule } from "./discover.js";
 import { countPatterns, decodeText, extractFile } from "./extract.js";
 import { prepareTreeSitter } from "./parse-tree-sitter.js";
 import { RecordSource, type PathRow } from "./store.js";

@@ -4,6 +4,8 @@
  * history, so the job, the tests and the held-out measure share them.
  */
 
+import { isTestDataPath, TEST_DATA_DIRECTORY } from "../../shared/code-corpus.js";
+
 export const HISTORY_LIMITS = Object.freeze({
   commits: 2000,
   /** Commits touching more files than this are bulk changes (formatting, version bumps). */
@@ -66,7 +68,7 @@ const fileName = (path: string) => path.slice(path.lastIndexOf("/") + 1);
 /** A lockfile a package manager rewrites. */
 export function isLockfile(path: string): boolean { return LOCKFILES.has(fileName(path)); }
 
-const TEST_FOLDERS = new Set(["test", "tests", "__tests__", "spec", "specs", "__snapshots__", "testdata"]);
+const TEST_FOLDERS = new Set(["test", "tests", "__tests__", "spec", "specs", "__snapshots__", TEST_DATA_DIRECTORY]);
 /** A test file by its name (foo.test.ts, foo.spec.js, test_foo.py, foo_test.go, FooTest.java) or folder. */
 export function isTestPath(path: string): boolean {
   const parts = path.split("/");
@@ -303,7 +305,7 @@ export function historyGenerated(commits: Commit[], keep?: (path: string) => boo
 export function historyGenerators(commits: ReadonlyArray<Pick<Commit, "files">>, paths: ReadonlySet<string>): Map<string, { generators: string[]; commits: number }> {
   const found = new Map<string, { generators: Set<string>; commits: number }>();
   for (const commit of commits) {
-    const generators = commit.files.filter(isGenerator);
+    const generators = commit.files.filter(path => !isTestDataPath(path) && isGenerator(path));
     for (const path of commit.files) {
       if (!paths.has(path)) continue;
       const row = found.get(path);
@@ -387,7 +389,9 @@ export function importTarget(file: string, from: string, packages: Array<{ path:
       if (part === "..") { if (!parts.length) return undefined; parts.pop(); }
       else if (part !== "." && part !== "") parts.push(part);
     }
-    return unitOf(parts.join("/"), packages.map(pkg => pkg.path));
+    const target = parts.join("/");
+    if (isTestDataPath(`${target}/`)) return undefined;
+    return unitOf(target, packages.map(pkg => pkg.path));
   }
   const name = from.startsWith("@") ? from.split("/").slice(0, 2).join("/") : from.split("/")[0]!;
   return packages.find(pkg => pkg.name === name && pkg.path)?.path;

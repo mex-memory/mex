@@ -139,7 +139,7 @@ it.each(["offline", "expired login"] as const)("waits and resumes the same harve
   registerJobKind(createLearnKind({ model, now: () => now, client: async plan => new ForgeClient(plan.origin, "forge-fixture-token", async (input, init) => {
     if (available) return fetch(input, init);
     if (problem === "expired login") return new Response(null, { status: 401 });
-    throw new TypeError("fixture network failure");
+    throw new TypeError("fetch failed", { cause: { code: "ENETUNREACH" } });
   }, 0) }));
   const writer = openRecord();
   try {

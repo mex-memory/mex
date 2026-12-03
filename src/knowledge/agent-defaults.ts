@@ -158,13 +158,14 @@ export function parseDefaultsReport(value: string | undefined): DefaultsReport |
 }
 
 /** One line for the setup screen and `mex status`: what was added, where, and what was left out. */
-export function defaultsSummary(report: DefaultsReport): string {
+export function defaultsSummary(report: DefaultsReport, agentInstructions = true): string {
   if (!report.enabled) return "Defaults: off";
   const count = report.available === 1 ? "1 rule" : `${report.available} rules`;
   const left = report.omitted.length;
   const omitted = left ? ` · ${left} left out because your rules already cover ${left === 1 ? "it" : "them"}` : "";
   const unavailable = report.unavailable.length ? ` · not available for ${report.unavailable.join(", ")}` : "";
-  return `Defaults: ${count} against common agent mistakes, added to your agents' instructions${omitted}${unavailable}`;
+  const where = agentInstructions ? "added to your agents' instructions" : "available for supported agents";
+  return `Defaults: ${count} against common agent mistakes, ${where}${omitted}${unavailable}`;
 }
 
 /** The command under the defaults line that switches them. */

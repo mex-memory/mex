@@ -12,6 +12,7 @@ import type { RecordWriter } from "../../record/index.js";
 import { registerJobKind, type JobRow } from "../../record/jobs.js";
 import type { RecordLocation } from "../../record/location.js";
 import { ENTRIES_KEY, ENTRIES_VERSION, entriesProposedAt } from "./freshness.js";
+import { isTestDataPath } from "../../shared/code-corpus.js";
 
 export interface CodeFactsParams { checkout: string; }
 export interface CodeFactsFile {
@@ -102,10 +103,12 @@ export async function buildCodeFacts(root: string, projectId: string, location: 
   progress?.(total !== undefined && total > cap
     ? `reading the newest ${cap.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} commits`
     : `reading the last ${cap.toLocaleString("en-US")} commits`);
-  const commits = mine.parseLog(await gitAsync(root, ["log", "--no-renames", "--no-merges", "--name-only", "--format=%x1e%H%x1f%ct%x1f%s", "-n", String(cap), head]));
-  if (!commits.length) return skippedFacts("no commits", head);
-  onCommits?.(commits.map(commit => ({ files: commit.files, time: commit.time ?? 0, subject: commit.subject ?? "" })));
-  const tracked = (await gitAsync(root, ["ls-files", "-z"])).split("\0").filter(Boolean).slice(0, MAX_FILES);
+  const history = mine.parseLog(await gitAsync(root, ["log", "--no-renames", "--no-merges", "--name-only", "--format=%x1e%H%x1f%ct%x1f%s", "-n", String(cap), head]));
+  if (!history.length) return skippedFacts("no commits", head);
+  onCommits?.(history.map(commit => ({ files: commit.files, time: commit.time ?? 0, subject: commit.subject ?? "" })));
+  const commits = history.map(commit => ({ ...commit, files: commit.files.filter(path => !isTestDataPath(path)) }));
+  const tracked = (await gitAsync(root, ["ls-files", "-z"])).split("\0")
+    .filter(path => path && !isTestDataPath(path)).slice(0, MAX_FILES);
   const current = new Set(tracked);
   const keep = (path: string) => current.has(path);
 
@@ -130,7 +133,7 @@ export async function buildCodeFacts(root: string, projectId: string, location: 
   const { readFactFile } = await import("../facts.js");
   const recipes = readFactFile<{ version: number; packages?: Array<{ path: string; name: string }> }>(location, projectId, "recipes.json");
   // The root package is no unit: its path is "", or "." in recipes.json files written before pnpm's `packages: ['.']` was read as the root.
-  const packages = (recipes?.packages ?? []).filter(pkg => pkg.path !== "" && pkg.path !== ".");
+  const packages = (recipes?.packages ?? []).filter(pkg => pkg.path !== "" && pkg.path !== "." && !isTestDataPath(`${pkg.path}/`));
   let layerRules: CodeFactsFile["layer_rules"] = [];
   let layerExceptions: NonNullable<CodeFactsFile["layer_exceptions"]> = [];
   let layersSkipped: CodeFactsFile["layers_skipped"];
@@ -151,6 +154,7 @@ export async function buildCodeFacts(root: string, projectId: string, location: 
       const edges = new Map<string, Map<string, number>>();
       const files = new Map<string, string[]>();
       for (const file of index.importsByFile(MAX_FILES)) {
+        if (isTestDataPath(file.path)) continue;
         const from = mine.unitOf(file.path, packages.map(pkg => pkg.path));
         if (!from) continue;
         for (const source of file.from) {

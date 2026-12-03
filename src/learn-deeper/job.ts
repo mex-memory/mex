@@ -294,6 +294,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
                 .finally(() => context.signal?.removeEventListener("abort", interrupt));
               // The job waits the same way for a read that ended short as for any other source problem.
               if (read.kind === "offline") throw new SourceError("offline");
+              if (read.kind === "slow") throw new SourceError("timeout");
               if (read.kind === "login" || read.kind === "private") throw new SourceError("login");
               if (read.kind === "later") throw new SourceError("rate-limit", read.retryAt);
               if (read.kind !== "ready") {

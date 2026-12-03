@@ -174,6 +174,7 @@ export async function finishWork(options: FinishOptions): Promise<FinishResult> 
       const ran = runOneBatch(writer, self, {
         only,
         onProgress: (job, text) => {
+          if (stopped) return;
           if (firstProgress) { firstProgress = false; options.onFirstProgress?.(); }
           const match = /^([\d,]+) of ([\d,]+)/u.exec(text);
           const fraction = match ? Number(match[1]!.replace(/,/gu, "")) / Math.max(1, Number(match[2]!.replace(/,/gu, ""))) : undefined;

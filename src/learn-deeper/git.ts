@@ -31,9 +31,9 @@ function commandEnvironment(): NodeJS.ProcessEnv {
 interface GitFailure { killed?: boolean; signal?: NodeJS.Signals | null; code?: string | number | null; message: string }
 interface GitOutput { error?: GitFailure; stdout: string; stderr: string }
 
-function git(root: string, executable: string, args: string[], input: string | undefined, limit: number, timeout: number): Promise<GitOutput> {
+function git(root: string, executable: string, args: string[], input: string | undefined, limit: number, timeout: number, signal?: AbortSignal): Promise<GitOutput> {
   return new Promise(resolve => {
-    const child = execFile(executable, args, { cwd: root, encoding: "utf8", timeout, maxBuffer: limit,
+    const child = execFile(executable, args, { cwd: root, encoding: "utf8", timeout, maxBuffer: limit, signal,
       windowsHide: true, env: commandEnvironment(),
     }, (error, stdout, stderr) => resolve({
       error: error ?? undefined, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""),
@@ -44,8 +44,8 @@ function git(root: string, executable: string, args: string[], input: string | u
 }
 
 export async function command(root: string, executable: string, args: string[], input?: string, limit = 64 << 10,
-  timeout = FILE_READ_MS, requireQuiet = false): Promise<string | undefined> {
-  const result = await git(root, executable, args, input, limit, timeout);
+  timeout = FILE_READ_MS, requireQuiet = false, signal?: AbortSignal): Promise<string | undefined> {
+  const result = await git(root, executable, args, input, limit, timeout, signal);
   return result.error || (requireQuiet && result.stderr) ? undefined : result.stdout;
 }
 
@@ -88,8 +88,8 @@ function remoteIsMissing(error: GitFailure, stderr: string): boolean {
   return Number(error.code) === 2 || /no such remote/i.test(`${stderr}\n${error.message}`);
 }
 
-export async function readRemote(root: string): Promise<RemoteRead> {
-  const result = await git(root, "git", ["remote", "get-url", "origin"], undefined, 64 << 10, GIT_METADATA_MS);
+export async function readRemote(root: string, signal?: AbortSignal): Promise<RemoteRead> {
+  const result = await git(root, "git", ["remote", "get-url", "origin"], undefined, 64 << 10, GIT_METADATA_MS, signal);
   if (result.error) return remoteIsMissing(result.error, result.stderr) ? { ok: true } : { ok: false };
   const repo = repositoryFromRemote(result.stdout.trim());
   return repo ? { ok: true, repo } : { ok: true };

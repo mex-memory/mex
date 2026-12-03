@@ -8,7 +8,7 @@ const MAX_RESPONSE = 2 << 20;
 const MAX_TOKEN_LENGTH = 4096;
 export const MAX_REVIEW_FILES = 8;
 
-export type FetchProblem = "login" | "offline" | "rate-limit" | "unavailable" | "moved" | "limit";
+export type FetchProblem = "login" | "offline" | "rate-limit" | "timeout" | "temporary" | "unavailable" | "moved" | "limit";
 export class SourceError extends Error {
   /** This attempt can be repeated. The error that leaves the client is not retryable. */
   readonly retryable: boolean;
@@ -16,7 +16,9 @@ export class SourceError extends Error {
   readonly dropped: boolean;
   constructor(readonly problem: FetchProblem, readonly retryAt?: number, options?: { retryable?: boolean; dropped?: boolean }) {
     super({ login: "Sign in to the source host before learning can continue.", offline: "The source host could not be reached.",
-      "rate-limit": "The source host's request limit needs to reset.", unavailable: "The source host returned incomplete repository data.",
+      "rate-limit": "The source host's request limit needs to reset.", timeout: "The source host took too long to answer.",
+      temporary: "The source host could not finish the request. MEX will try again.",
+      unavailable: "The source host returned incomplete repository data.",
       moved: "The repository moved.", limit: "The source host could not finish that query." }[problem]);
     this.retryable = options?.retryable ?? false;
     this.dropped = options?.dropped ?? false;
@@ -136,16 +138,17 @@ function validToken(value: string | undefined): string | undefined {
   return token && token.length <= MAX_TOKEN_LENGTH && /^[\x21-\x7e]+$/u.test(token) ? token : undefined;
 }
 
-export async function hostToken(root: string, repo: Repository, env = process.env): Promise<string | undefined> {
+export async function hostToken(root: string, repo: Repository, env = process.env, signal?: AbortSignal): Promise<string | undefined> {
   const github = repo.host === "github.com";
   const explicit = github ? validToken(env.GH_TOKEN) ?? validToken(env.GITHUB_TOKEN)
     : validToken(env.GITLAB_TOKEN) ?? validToken(env.GL_TOKEN);
   if (explicit) return explicit;
-  const cli = github ? await command(root, "gh", ["auth", "token", "--hostname", repo.host], undefined, 64 << 10, GIT_METADATA_MS)
-    : await command(root, "glab", ["config", "get", "token", "--host", repo.host], undefined, 64 << 10, GIT_METADATA_MS);
+  if (signal?.aborted) return undefined;
+  const cli = github ? await command(root, "gh", ["auth", "token", "--hostname", repo.host], undefined, 64 << 10, GIT_METADATA_MS, false, signal)
+    : await command(root, "glab", ["config", "get", "token", "--host", repo.host], undefined, 64 << 10, GIT_METADATA_MS, false, signal);
   const token = validToken(cli);
-  if (token) return token;
-  const credential = await command(root, "git", ["credential", "fill"], `protocol=https\nhost=${repo.host}\npath=${repo.slug}.git\n\n`, 64 << 10, GIT_METADATA_MS);
+  if (token || signal?.aborted) return token;
+  const credential = await command(root, "git", ["credential", "fill"], `protocol=https\nhost=${repo.host}\npath=${repo.slug}.git\n\n`, 64 << 10, GIT_METADATA_MS, false, signal);
   return validToken(/^password=(.+)$/mu.exec(credential ?? "")?.[1]);
 }
 
@@ -180,6 +183,9 @@ const GRAPHQL_TIMEOUT_MS = 20_000;
 const TRANSIENT_BACKOFF_MS = [1_000, 3_000];
 // A query GitHub will not finish is tried once more, then halved. Repeating the same size through the long waits does not help.
 const LIMIT_BACKOFF_MS = [400];
+const NO_CONNECTION = new Set(["ENOTFOUND", "EAI_AGAIN", "ECONNREFUSED", "ENETUNREACH", "EHOSTUNREACH", "ENETDOWN"]);
+const CONNECTION_LOST = new Set(["ECONNRESET", "EPIPE", "UND_ERR_SOCKET"]);
+const CONNECTION_TIMEOUT = new Set(["ETIMEDOUT", "UND_ERR_CONNECT_TIMEOUT", "UND_ERR_HEADERS_TIMEOUT", "UND_ERR_BODY_TIMEOUT"]);
 
 /** Only fixed HTTPS origins. A same-host API redirect is followed a few times. Anything else is a moved repository, with no location in the error. */
 export class ForgeClient {
@@ -238,7 +244,7 @@ export class ForgeClient {
       const errors = Array.isArray(response?.errors) ? response.errors : [];
       // A timeout here is the split signal. A server glitch is only worth repeating.
       if (errors.some(queryLimit)) throw new SourceError("limit", undefined, { retryable: true });
-      if (errors.some(serverGlitch)) throw new SourceError("offline", undefined, { retryable: true });
+      if (errors.some(serverGlitch)) throw this.gateway(undefined);
       // A deleted node can be reported as both null and a path-specific NOT_FOUND.
       // Only the exact status query uses null as deletion evidence.
       const missingNodes = /^query HarvestComment(?:Status|Text)\(/u.test(query) && Array.isArray(data?.nodes)
@@ -258,26 +264,42 @@ export class ForgeClient {
    * counts one request, and a later success does not move a checkpoint twice.
    */
   private async retry<T>(run: () => Promise<T>): Promise<T> {
-    let last: SourceError | undefined;
     for (let attempt = 0; ; attempt++) {
       try { return await run(); }
       catch (error) {
         if (error instanceof Stopped || this.signal?.aborted) throw error instanceof Stopped ? error : new Stopped();
         if (!(error instanceof SourceError) || !error.retryable) throw error;
         const wait = (error.problem === "limit" ? LIMIT_BACKOFF_MS : TRANSIENT_BACKOFF_MS)[attempt];
-        if (wait === undefined) { last = error; break; }
-        last = error;
+        if (wait === undefined) throw new SourceError(error.problem, undefined, { dropped: error.dropped });
         await abortableDelay(jitter(wait), this.signal);
       }
     }
-    if (last?.problem === "limit") throw new SourceError("limit", undefined, { dropped: last.dropped });
-    throw new SourceError("offline");
   }
 
-  private gateway(body: string | undefined): SourceError {
+  private gateway(body: string | undefined, timedOut = false): SourceError {
     // A wide HarvestChanges or HarvestSearch can be halved. One row, and every other route, is a blip.
     if (splittableGateway(body)) return new SourceError("limit", undefined, { retryable: true, dropped: true });
-    return new SourceError("offline", undefined, { retryable: true });
+    const problem = !this.watchRateLimits ? "offline" : timedOut ? "timeout" : "temporary";
+    return new SourceError(problem, undefined, { retryable: true });
+  }
+
+  private transportFailure(error: unknown, timed: AbortSignal, body: string | undefined): never {
+    if (this.signal?.aborted) throw error instanceof Stopped ? error : new Stopped();
+    const codes = (cause: unknown): string[] => {
+      const value = object(cause);
+      if (typeof value?.code === "string") return [value.code];
+      return cause instanceof AggregateError ? cause.errors.flatMap(item => {
+        const code = object(item)?.code;
+        return typeof code === "string" ? [code] : [];
+      }) : [];
+    };
+    const failures = codes(object(error)?.cause ?? error);
+    if (timed.aborted || failures.some(code => CONNECTION_TIMEOUT.has(code))) throw this.gateway(body, true);
+    if (failures.length && failures.every(code => NO_CONNECTION.has(code))) throw new SourceError("offline");
+    if (failures.some(code => CONNECTION_LOST.has(code))) throw this.gateway(undefined);
+    // Fetch reports other connection failures as TypeError, including errors without a system code.
+    if (error instanceof TypeError && /^(?:fetch failed|terminated)$/u.test(error.message)) throw this.gateway(undefined);
+    throw error;
   }
 
   private async once(path: string, optional: boolean, body?: string): Promise<Page | undefined> {
@@ -304,12 +326,7 @@ export class ForgeClient {
     for (let followed = 0; ; ) {
       const init = { headers, ...(body === undefined ? {} : { method: "POST" as const, body }), redirect: "manual" as const, signal, ...(pool ? { dispatcher: pool } : {}) };
       try { response = await this.request(url, init); }
-      catch (error) {
-        if (this.signal?.aborted) throw error instanceof Stopped ? error : new Stopped();
-        // The deadline fired before GitHub answered. A wide query is split; anything else is retried.
-        if (timed.aborted) throw this.gateway(body);
-        throw new SourceError("offline", undefined, { retryable: true });
-      }
+      catch (error) { this.transportFailure(error, timed, body); }
       if (response.status < 300 || response.status >= 400) break;
       const location = response.headers.get("location");
       await response.body?.cancel().catch(() => undefined);
@@ -358,11 +375,8 @@ export class ForgeClient {
         chunks.push(Buffer.from(value));
       }
     } catch (error) {
-      if (this.signal?.aborted) throw error instanceof Stopped ? error : new Stopped();
       if (error instanceof SourceError) throw error;
-      // The headers arrived and then the socket died. Same recovery as a dropped fetch.
-      if (timed.aborted) throw this.gateway(body);
-      throw new SourceError("offline", undefined, { retryable: true });
+      this.transportFailure(error, timed, body);
     }
     finally {
       reader.releaseLock();
