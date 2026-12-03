@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
 import { Stopped } from "../forge.js";
 import { FILE_BYTES, PinnedTree } from "../git.js";
+import * as gitReads from "../git.js";
 import { Gaps } from "../harvest/evidence.js";
 import { docKind } from "../harvest/documents.js";
 import { localInventory } from "../harvest/local.js";
@@ -80,4 +81,51 @@ it("stops before reading history when the count was cancelled", async () => {
   const tree = (await PinnedTree.open(root, head))!;
   const options = { checkout: root, head, since: "2020-01-01T00:00:00.000Z", until: "2027-01-01T00:00:00.000Z" } as unknown as HarvestOptions;
   await expect(localInventory(options, head, tree, new Gaps(), AbortSignal.abort())).rejects.toBeInstanceOf(Stopped);
+});
+
+it("streams a tree larger than the old output limit without checking its files out", async () => {
+  const run = (args: string[], input?: string, maxBuffer?: number) =>
+    execFileSync("git", args, { cwd: root, input, maxBuffer, windowsHide: true });
+  const oid = run(["rev-parse", "HEAD:README.md"]).toString().trim();
+  const prefix = "docs/" + "directory".repeat(14) + "/";
+  const path = (i: number) => prefix + `part-${String(i).padStart(5, "0")}.md`;
+  const count = 24_000;
+  const unicode = "docs/zz-caf\u00e9.md";
+  const index = Array.from({ length: count }, (_, i) => `100644 ${oid}\t${path(i)}\0`).join("")
+    + `100644 ${oid}\t${unicode}\0` + `100644 ${oid}\t.mex/pattern.md\0`
+    + `120000 ${oid}\tsymbolic\0`;
+  run(["update-index", "-z", "--index-info"], index);
+  const head = run(["write-tree"]).toString().trim();
+  try {
+    expect(run(["ls-tree", "-rz", head], undefined, 8 << 20).length).toBeGreaterThan(4 << 20);
+    const tree = await PinnedTree.open(root, head);
+    expect(tree?.has(path(0))).toBe(true);
+    expect(tree?.has(path(count - 1))).toBe(true);
+    expect(tree?.has(unicode)).toBe(true);
+    expect(tree?.has("symbolic")).toBe(false);
+    expect(tree?.knowledgePaths()).toEqual(["pattern.md"]);
+    await expect(tree?.read(path(count - 1))).resolves.toContain("# Readme");
+  } finally { run(["read-tree", "HEAD"]); }
+  await expect(PinnedTree.open(root, "0".repeat(40))).resolves.toBeUndefined();
+}, 20_000);
+
+it("uses complete local commits when the Git history sample exceeds its byte limit", async () => {
+  const head = execFileSync("git", ["rev-parse", "HEAD"], { cwd: root, encoding: "utf8" }).trim();
+  const log = await gitReads.historyPrefix(root, ["log", "-1", "--format=%H%n%H", head], 50, 10_000);
+  expect(log).toEqual({ text: head + "\n" + head.slice(0, 9), truncated: true });
+  const complete = "a".repeat(40);
+  const partial = "b".repeat(40);
+  const history = vi.spyOn(gitReads, "historyPrefix").mockResolvedValue({
+    truncated: true,
+    text: ["", complete, "1700000000", "c".repeat(40), "Fix regression caused by initial setup", "", "\nsrc/app.ts",
+      "", partial, "1690000000", "d".repeat(40), "Fix regression caused by initial startup", "", "\nsrc/par"].join("\0"),
+  });
+  try {
+    const tree = new PinnedTree(root, head, new Map());
+    const gaps = new Gaps();
+    const options = { checkout: root, head, since: "2020-01-01T00:00:00.000Z", until: "2027-01-01T00:00:00.000Z" } as HarvestOptions;
+    const inventory = await localInventory(options, head, tree, gaps);
+    expect(inventory.local.cause.map(point => point.id)).toEqual([complete]);
+    expect([...gaps.messages]).toEqual(["Local history was limited to the newest commit."]);
+  } finally { history.mockRestore(); }
 });

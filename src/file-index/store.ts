@@ -40,6 +40,7 @@ export interface PathRow {
 
 export interface Pointer {
   version: number;
+  extractor?: number;
   root: string;
   snapshot: string;
   base: string;
@@ -327,13 +328,16 @@ export function baseSize(directory: string, base: string): number {
   finally { db.close(); }
 }
 
-/** Current snapshot files of every checkout of the project, newest first. */
+/** Current-extractor snapshots of the project's checkouts, newest first. */
 export function checkoutSnapshots(directory: string): string[] {
   let files: string[] = [];
   try { files = readdirSync(join(directory, "checkouts")).filter((file) => file.endsWith(".json")); } catch { return []; }
   const pointers: Pointer[] = [];
   for (const file of files) {
-    try { pointers.push(JSON.parse(readFileSync(join(directory, "checkouts", file), "utf8")) as Pointer); } catch { /* skip */ }
+    try {
+      const pointer = JSON.parse(readFileSync(join(directory, "checkouts", file), "utf8")) as Pointer;
+      if (pointer.extractor === EXTRACTOR_VERSION) pointers.push(pointer);
+    } catch { /* skip */ }
   }
   return pointers.sort((a, b) => (a.as_of < b.as_of ? 1 : -1)).map((pointer) => pointer.snapshot);
 }
@@ -395,7 +399,7 @@ export function writeCheckout(directory: string, key: string, snapshot: Checkout
     if (!written) { try { unlinkSync(scratch); } catch { /* already gone */ } }
   }
   publishDatabase(scratch, join(directory, name));
-  const pointer: Pointer = { version: STORE_VERSION, root: snapshot.root, snapshot: name, base: snapshot.base, as_of: asOf, ...(snapshot.head ? { head: snapshot.head } : {}) };
+  const pointer: Pointer = { version: STORE_VERSION, extractor: EXTRACTOR_VERSION, root: snapshot.root, snapshot: name, base: snapshot.base, as_of: asOf, ...(snapshot.head ? { head: snapshot.head } : {}) };
   writePointer(directory, key, pointer);
   return pointer;
 }

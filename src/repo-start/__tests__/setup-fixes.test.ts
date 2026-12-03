@@ -11,6 +11,11 @@ import { afterEach, expect, it } from "vitest";
 import { SetupStopped } from "../deeper-steps.js";
 import { clearEarlyHeader, drawEarlyHeader } from "../early-header.js";
 import { runRepoStart } from "../command.js";
+import { finishWork } from "../finish.js";
+import { screenMode } from "../screen.js";
+import { openRecord } from "../../record/index.js";
+import { enqueueJob } from "../../record/jobs.js";
+import "../../record/job-kinds.js";
 
 const temps: string[] = [];
 afterEach(() => { clearEarlyHeader(); for (const path of temps.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -210,6 +215,33 @@ it("does not map an empty folder or an empty git history", async () => {
     expect(text).not.toContain("1 file indexed");
     expect(text).not.toContain("added to your agents' rule files");
     expect(text).not.toMatch(/\bthis repo\b/u);
+  });
+});
+
+it.each(["failed", "missing", "all skipped"] as const)("leaves the code map queued with a %s index", async state => {
+  const home = mkdtempSync(join(tmpdir(), "mex-index-failed-")); temps.push(home);
+  const root = join(home, "repo"); mkdirSync(root); git(root, "init", "-q");
+  if (state === "all skipped") writeFileSync(join(root, "logo.png"), Buffer.from([0, 0x89, 0x50, 0x4e, 0x47]));
+  await withHome(home, async () => {
+    const writer = openRecord({ projectPath: root });
+    try {
+      const checkout = writer.checkout(root)!;
+      const projectId = checkout.project_id;
+      const index = state === "missing" ? undefined : enqueueJob(writer, { kind: "file-index", projectId, params: { checkout: root } }).job;
+      const graph = enqueueJob(writer, { kind: "graph-build", projectId, params: { checkout: root } }).job;
+      if (state === "failed") writer.db.prepare("UPDATE jobs SET state='failed', reason=? WHERE id=?").run("Indexing failed", index!.id);
+      const result = await finishWork({
+        writer, projectId, jobs: [
+          ...(index ? [{ id: index.id, kind: "file-index" as const }] : []),
+          { id: graph.id, kind: "graph-build", smallOnly: true },
+        ],
+        capMs: 5_000, live: false, mode: screenMode({ stdoutTTY: false }),
+      });
+      if (state === "failed") expect(result.findings[0]?.text).toBe("The file index didn't finish: Indexing failed (`mex jobs`)");
+      if (state === "all skipped") expect(result.findings[0]?.text).toContain("Indexed 0 of 1 files");
+      expect(result.findings.at(-1)).toEqual({ state: "attention", text: "Code map: queued. Background work is off. Run `mex jobs run` to build it." });
+      expect(writer.db.prepare("SELECT state FROM jobs WHERE id=?").get(graph.id)).toMatchObject({ state: "queued" });
+    } finally { writer.close(); }
   });
 });
 

@@ -93,6 +93,8 @@ const counted = (n: number) => n.toLocaleString("en-US");
  * still appears and the dry run still finishes.
  */
 const GAP_GROUPS: readonly { match: RegExp; group: LeftOutGroup; text: string | ((count: number) => string); sum?: boolean; detail?: boolean; whole?: boolean }[] = [
+  { match: /^Local history was limited to the newest commit\.$/u, group: "not-read",
+    text: "history before the newest commit" },
   { match: /^Local history was limited to the newest ([\d,]+) commits\.$/u, group: "not-read",
     text: count => `history before the newest ${counted(count)} commits` },
   { match: /^Review threads on changes the team later reverted were left out\.$/u, group: "not-read",

@@ -417,8 +417,9 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     // A preview without an installed runner uses Codex, which has measured learning runs.
     let agent: LearningPlan["agent"] = selected?.id === "claude-code" ? "claude-code" : "codex";
     const head = await revision(root);
-    const tree = head && await PinnedTree.open(root, head);
-    if (!head || !tree) { write("Deep analysis later: the current Git revision couldn't be read."); return; }
+    if (!head) { write("Deep analysis later: the current Git revision couldn't be read."); return; }
+    const tree = await PinnedTree.open(root, head);
+    if (!tree) { write("Deep analysis later: Git couldn't list the files in the current revision."); return; }
     const github = repo.host === "github.com";
     let reviewRun = github ? options.reviewRun ?? (ownReview = startReviewRead(root, projectId, window, process.env, remote)) : undefined;
     // GitLab merge requests are not read in this version. One project lookup still names a private repo.

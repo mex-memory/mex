@@ -328,6 +328,7 @@ export function labelled(text: string): { label: string; text: string } {
   if ((m = /^The code map was already current(.*)$/u.exec(text))) return { label: "Code map", text: `already current${m[1]!.replace(/; /gu, " · ")}` };
   if (/^Code map: building in the background/u.test(text)) return { label: "Code map", text: "building in the background · mex jobs" };
   if (/^Code map: nothing to map yet/u.test(text)) return { label: "Code map", text: "nothing to map yet" };
+  if ((m = /^Code map: (queued\..+)$/u.exec(text))) return { label: "Code map", text: m[1]! };
   if ((m = /^(.+?) didn't finish(.*)$/u.exec(text))) return { label: /history/iu.test(m[1]!) ? "Git history" : /code map/iu.test(m[1]!) ? "Code map" : "Your code", text: `didn't finish${m[2]}` };
   if (/^MEX is off everywhere/u.test(text)) return { label: "MEX", text: "off everywhere, so nothing was read · mex on --all turns it back on" };
   if (/^Couldn't hide \.mex/u.test(text)) return { label: "Git", text: text.replace(/^Couldn't hide \.mex\/ in git's exclude file: /u, "couldn't hide .mex/: ") };

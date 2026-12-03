@@ -1,4 +1,5 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
 import { mkdir, mkdtemp, readdir, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -13,8 +14,8 @@ import { repositoryFromRemote, type Repository } from "./source.js";
 
 const FILE_READ_MS = 2500;
 /**
- * Remote URL, HEAD, commit counts and the pinned tree listing are a few small
- * git reads. Setup indexes the whole tree at the same time. On a busy disk
+ * Setup indexes the whole tree while Git reads the remote URL, HEAD, commit
+ * counts and the pinned tree listing. On a busy disk
  * those reads take longer than a file-content limit: 2.5s turned "no answer"
  * into "no GitHub remote" on a large repo. 30s still finishes a cold
  * `rev-list --count` while the indexer is running, and a stuck git (prompts
@@ -46,6 +47,17 @@ export async function command(root: string, executable: string, args: string[], 
   timeout = FILE_READ_MS, requireQuiet = false): Promise<string | undefined> {
   const result = await git(root, executable, args, input, limit, timeout);
   return result.error || (requireQuiet && result.stderr) ? undefined : result.stdout;
+}
+
+/** Optional history may use complete records from the newest end of a bounded sample. */
+export async function historyPrefix(root: string, args: string[], limit: number, timeout: number):
+Promise<{ text: string; truncated: boolean } | undefined> {
+  const { error, stdout, stderr } = await git(root, "git", args, undefined, limit, timeout);
+  if (!error) return { text: stdout, truncated: false };
+  if (!stderr && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && error.message.startsWith("stdout ")) {
+    return { text: stdout, truncated: true };
+  }
+  return undefined;
 }
 
 /** Get Git's hunk positions even when the blobs were read outside the object store. */
@@ -102,7 +114,9 @@ export function repoPath(value: unknown): value is string {
 
 /** A larger blob is not a contributor doc. `cat-file` over this limit is the same as an unread file. */
 export const FILE_BYTES = 96 << 10;
-const TREE_BYTES = 4 << 20;
+const TREE_ENTRIES = 1_000_000;
+// Even a 300-character path with a four-byte encoding plus a SHA-256 header fits.
+const TREE_ROW_BYTES = 1_280;
 // The gate reads a verification body up to 1 MB. Rule files get the same
 // bound and a longer read, so a large AGENTS.md is still compared against.
 const RULE_FILE_BYTES = 1 << 20;
@@ -207,6 +221,43 @@ async function blobSizes(root: string, hashes: readonly string[]): Promise<Map<s
   return sizes;
 }
 
+/** Consume NUL-delimited rows without holding a second copy of the tree in memory. */
+async function listTree(root: string, head: string, visit: (row: string) => void): Promise<boolean> {
+  const child = spawn("git", ["ls-tree", "-rz", "--full-tree", head], {
+    cwd: root, stdio: ["ignore", "pipe", "ignore"], timeout: GIT_METADATA_MS,
+    windowsHide: true, env: commandEnvironment(),
+  });
+  const closed = once(child, "close").then(([code]) => code === 0, () => false);
+  const empty = Buffer.alloc(0);
+  let tail: Buffer = empty;
+  let oversized = false;
+  let entries = 0;
+  try {
+    for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+      let start = 0;
+      while (start < chunk.length) {
+        const end = chunk.indexOf(0, start);
+        const part = chunk.subarray(start, end < 0 ? chunk.length : end);
+        oversized ||= tail.length + part.length > TREE_ROW_BYTES;
+        if (!oversized) {
+          tail = tail.length ? Buffer.concat([tail, part]) : part;
+        }
+        if (end < 0) break;
+        if (++entries > TREE_ENTRIES) throw new Error("Tree entry limit reached.");
+        if (!oversized) visit(tail.toString("utf8"));
+        tail = empty;
+        oversized = false;
+        start = end + 1;
+      }
+    }
+    return await closed && !tail.length && !oversized;
+  } catch {
+    child.kill();
+    await closed;
+    return false;
+  }
+}
+
 function parseBatch(buffer: Buffer, hashes: readonly string[]): Map<string, Buffer> {
   const found = new Map<string, Buffer>();
   let offset = 0;
@@ -238,20 +289,18 @@ export class PinnedTree {
 
   static async open(root: string, head: string): Promise<PinnedTree | undefined> {
     if (!SHA.test(head)) return undefined;
-    const listing = await command(root, "git", ["ls-tree", "-rz", "--full-tree", head], undefined, TREE_BYTES, GIT_METADATA_MS);
-    if (listing === undefined) return undefined;
     const blobs = new Map<string, string>();
     const knowledge = new Map<string, string>();
-    for (const row of listing.split("\0")) {
+    const listed = await listTree(root, head, row => {
       const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)$/u.exec(row);
-      if (!match || !SHA.test(match[1])) continue;
+      if (!match || !SHA.test(match[1])) return;
       const [, blob, path] = match;
       if (path.startsWith(".mex/")) {
         const relative = path.slice(5);
         if (knowledgePath(relative)) knowledge.set(relative, blob);
       } else if (repoPath(path)) blobs.set(path, blob);
-    }
-    return new PinnedTree(root, head, blobs, knowledge);
+    });
+    return listed ? new PinnedTree(root, head, blobs, knowledge) : undefined;
   }
 
   has(path: string): boolean { return this.blobs.has(path); }

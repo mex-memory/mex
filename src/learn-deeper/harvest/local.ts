@@ -1,7 +1,7 @@
 import { setTimeout as delay } from "node:timers/promises";
 import { isTestFile } from "../../file-index/classify.js";
 import { Stopped } from "../forge.js";
-import { command, GIT_METADATA_MS, PinnedTree } from "../git.js";
+import { command, GIT_METADATA_MS, historyPrefix, PinnedTree } from "../git.js";
 import { Reviewers } from "../reviewers.js";
 import { sourceDigest, validAt } from "../source.js";
 import { docKind, documentCandidates, documentPathKind } from "./documents.js";
@@ -60,8 +60,10 @@ function subjectKey(text: string): string {
     .replace(/^["']|["')]+$/gu, "").trim().toLowerCase();
 }
 
-function parseLog(raw: string): Commit[] {
-  return raw.split(/\0(?=(?:[a-f0-9]{40}|[a-f0-9]{64})\0\d+\0)/u).flatMap(row => {
+function parseLog(raw: string, truncated = false): Commit[] {
+  const records = raw.split(/\0(?=(?:[a-f0-9]{40}|[a-f0-9]{64})\0\d+\0)/u);
+  if (truncated) records.pop();
+  return records.flatMap(row => {
     const [id, time, parents, subject, body, firstPath, ...paths] = row.split("\0");
     if (!id || !oid.test(id) || !time || !subject || body === undefined) return [];
     const date = new Date(Number(time) * 1000);
@@ -72,12 +74,14 @@ function parseLog(raw: string): Commit[] {
 }
 
 async function history(options: HarvestOptions, head: string, gaps: Gaps): Promise<Commit[]> {
-  const raw = await command(options.checkout, "git", ["log", "--first-parent", "--diff-merges=first-parent",
+  const raw = await historyPrefix(options.checkout, ["log", "--first-parent", "--diff-merges=first-parent",
     "--name-only", "--no-renames", "-z", "--format=%x00%H%x00%ct%x00%P%x00%s%x00%b",
-    "--since-as-filter=" + options.since, "--until=" + options.until, "-n", String(MAX_COMMITS + 1), head, "--"], undefined, MAX_LOG, 15_000);
+    "--since-as-filter=" + options.since, "--until=" + options.until, "-n", String(MAX_COMMITS + 1), head, "--"], MAX_LOG, 15_000);
   if (raw === undefined) { gaps.messages.add("Local history could not be read within the work limit."); return []; }
-  const records = parseLog(raw);
-  if (records.length > MAX_COMMITS) gaps.messages.add(`Local history was limited to the newest ${MAX_COMMITS} commits.`);
+  const records = parseLog(raw.text, raw.truncated);
+  if (raw.truncated && !records.length) gaps.messages.add("Local history could not be read within the work limit.");
+  else if (raw.truncated && records.length === 1) gaps.messages.add("Local history was limited to the newest commit.");
+  else if (raw.truncated || records.length > MAX_COMMITS) gaps.messages.add(`Local history was limited to the newest ${Math.min(records.length, MAX_COMMITS)} commits.`);
   return records.slice(0, MAX_COMMITS).filter(record => validAt(record.at, options.since, options.until));
 }
 

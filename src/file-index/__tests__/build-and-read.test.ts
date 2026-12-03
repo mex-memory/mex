@@ -1,13 +1,19 @@
 import { execFileSync } from "node:child_process";
+import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
+import { buildSync } from "esbuild";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { processBatch, type BatchInput } from "../batch.js";
+import * as extract from "../extract.js";
 import { buildIndex } from "../build.js";
 import { literalPattern } from "../classify.js";
 import { openIndex } from "../read.js";
 import { writeShift } from "../shifts.js";
-import { checkoutKey, indexDirectory, writePatterns } from "../store.js";
+import { checkoutKey, indexDirectory, writePatterns, writePointer } from "../store.js";
 import { realPath } from "../../record/project.js";
 import { openRecord } from "../../record/index.js";
 import { queueBehindHead } from "../pending.js";
@@ -163,6 +169,54 @@ function reader() {
   if (!index) throw new Error("no index");
   return index;
 }
+
+it("isolates a lazy parser error in a worker batch and in the main thread", async () => {
+  const repo = join(root, "parser-errors");
+  mkdirSync(repo);
+  writeFileSync(join(repo, "bad.tsx"), String.raw`<m\u{61} />`);
+  writeFileSync(join(repo, "good.ts"), "export const healthy = true;");
+  const input: BatchInput = { root: repo, paths: ["bad.tsx", "good.ts"], previous: {}, sources: [], patterns: [], reuse: false };
+  const bundle = join(root, "index-worker.mjs");
+  buildSync({ entryPoints: [resolve("src/file-index/worker-entry.ts")], outfile: bundle, bundle: true, platform: "node", format: "esm" });
+  const worker = new Worker(bundle, { env: { ...process.env, NODE_PATH: resolve("node_modules") } });
+  try {
+    const reply = once(worker, "message");
+    worker.postMessage({ id: 0, input });
+    const main = await processBatch(input);
+    expect(main.rows[0]).toMatchObject({ path: "bad.tsx", reason: "parse failed", record: { parse_error: expect.stringMatching(/Unicode escape/u) } });
+    expect(main.rows[1]).toMatchObject({ path: "good.ts", reason: null, record: { exports: ["healthy"] } });
+    await expect(reply).resolves.toEqual([{ id: 0, output: main }]);
+  } finally { await worker.terminate(); }
+  const result = await buildIndex({ root: repo, projectId: "g-parse", recordDirectory: records, workers: 0 });
+  expect(result).toMatchObject({ files: 2, indexed: 1, notIndexed: { "parse failed": 1 } });
+});
+
+it("keeps indexing the batch when one file throws outside its parser", async () => {
+  const failure = vi.spyOn(extract, "extractFile").mockImplementationOnce(() => { throw new Error("Unexpected extraction error"); });
+  try {
+    const result = await processBatch({ root: checkout, paths: ["src/shapes.ts", "README.md"], previous: {}, sources: [], patterns: [], reuse: false });
+    expect(result.rows.map(row => [row.path, row.reason])).toEqual([["src/shapes.ts", "parse failed"], ["README.md", null]]);
+  } finally { failure.mockRestore(); }
+});
+
+it("does not reuse records from another checkout with the old extractor", async () => {
+  const first = join(root, "old-extractor");
+  const second = join(root, "new-extractor");
+  for (const repo of [first, second]) {
+    mkdirSync(repo);
+    writeFileSync(join(repo, "code.ts"), "export const value = 1;");
+  }
+  const options = { projectId: "g-extractor", recordDirectory: records, workers: 0 };
+  const old = await buildIndex({ ...options, root: first });
+  for (const name of [old.pointer.snapshot, old.pointer.base]) {
+    const db = new DatabaseSync(join(old.directory, name));
+    try { db.exec("UPDATE meta SET value='1' WHERE key='extractor_version'"); }
+    finally { db.close(); }
+  }
+  writePointer(old.directory, old.key, { ...old.pointer, extractor: 1 });
+  const fresh = await buildIndex({ ...options, root: second });
+  expect(fresh).toMatchObject({ parsed: 1, reused: 0, indexed: 1 });
+});
 
 describe("file index build and reads", () => {
   it("outlines TypeScript with exact spans, members, namespaces and exports", () => {
