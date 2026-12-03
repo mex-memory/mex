@@ -254,7 +254,7 @@ export async function waitForReview(run: ReviewRun, draw: (progress: ReviewProgr
     const result = await Promise.race([run.result, delay(0, undefined)]);
     if (result || signal.aborted) return result ?? { kind: "stopped" };
     const { total, done = 0, access, shared } = run.progress;
-    if (handoff && now() - start >= READ_WAIT_MS && !access && shared) return { kind: "shared" };
+    if (handoff && !access && now() - start >= READ_WAIT_MS) return { kind: shared ? "shared" : "slow" };
     if (handoff && access) {
       if (total !== undefined) first ??= { at: now(), done };
       const spent = first ? now() - first.at : 0, rate = first && spent > 0 ? (done - first.done) / spent : 0;
@@ -595,7 +595,6 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     // Dry-run is the explicit preview, so it still prints the estimate. The offer and the no-sources note do not.
     const estimateLine = `Estimate ${count(estimate)} tokens · ceiling ${count(ceiling)} tokens.`;
     const quote = [censusLine(census)];
-    if (procedures) quote.push("Includes an estimate for up to five cheap procedure calls within the 3% automatic allowance.");
     const gitlabUnread = repo.host === "gitlab.com" && !snapshot;
     const gitlabNote = "GitLab merge requests aren't read in this version.";
     const sources = gitlabUnread
@@ -615,6 +614,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     // The same counts on the dry run, the offer and the no-sources note.
     const readLine = snapshot && `Read ${counted(seenPulls, "pull request", "pull requests")}${upstream ? ` in the parent repo, ${upstream},` : ""} with comments or descriptions from people${omitted ? `; ${count(omitted)} more had only bot comments or nothing to read` : ""}.`;
     if (options.dryRun) {
+      if (procedures) quote.push("Includes an estimate for up to five cheap procedure calls within the 3% automatic allowance.");
       write(snapshot || current.inventory.bands.length
         ? "Deep analysis dry run. Read review history and local Git history. Spent no tokens."
         : "Deep analysis dry run. Read local Git history. Spent no tokens.");

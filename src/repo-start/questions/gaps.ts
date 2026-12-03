@@ -15,7 +15,7 @@ import { execFileSync } from "node:child_process";
 import type { Proposal, ProposedCheck } from "../../knowledge/gate.js";
 import type { EntryCheck } from "../../knowledge/entry.js";
 import type { RuleScan } from "../../knowledge/rule-files.js";
-import type { RecipesFile } from "../recipes/index.js";
+import { primaryTestRecipe, type RecipesFile } from "../recipes/index.js";
 import type { CodeFactsFile } from "../history/job.js";
 import { preciseName } from "../history/entries.js";
 import { HAND_EDITS_FINE, type GapType } from "./answers.js";
@@ -137,9 +137,12 @@ function testCommands(input: GapInput): Gap[] {
     const found = recipes.recipes.filter(r => r.package === pkg && r.purpose === "test" && r.local === "yes" && r.entry.mex.source.type === "config" && r.origin[0]);
     const commands = [...new Map(found.map(r => [r.command, r])).values()];
     if (commands.length < 2) continue;
-    const [one, two] = commands as [typeof commands[0], typeof commands[0]];
-    const where = (r: typeof one) => r.origin[0]!.file;
-    const inCi = (r: typeof one) => r.origin.some(o => o.file.startsWith(".github/"));
+    const where = (r: typeof commands[number]) => r.origin[0]!.file;
+    const inCi = (r: typeof commands[number]) => r.origin.some(o => o.file.startsWith(".github/workflows/") || o.file === ".gitlab-ci.yml");
+    const priority = (r: typeof commands[number]) => (primaryTestRecipe(recipes, r) ? 2 : 0) + Number(inCi(r));
+    const ranked = commands.slice().sort((a, b) => priority(b) - priority(a));
+    // Keep the same key order for an existing pair of commands.
+    const [one, two] = commands.filter(r => r === ranked[0] || r === ranked[1]) as [typeof commands[0], typeof commands[0]];
     const question = `${pkg ? `${code(pkg)} has` : "This repo has"} two test commands: ${code(one.command)} (${where(one)}) and ${code(two.command)} (${where(two)}). Which is the real one?`;
     const recipe = (r: typeof one, date: string, answer: string, also = false): Proposal => proposal({
       key: `test\n${pkg}\n${r.command}`, kind: "recipe",
@@ -148,14 +151,14 @@ function testCommands(input: GapInput): Gap[] {
       anchors: { scope: [pkg ? `${pkg}/**` : "**"] },
       checks: [{ kind: "command", role: "complete", target: { run: r.command, file: r.origin[0]!.file, pointer: r.origin[0]!.pointer } }],
     });
-    const ci = [one, two].filter(inCi);
+    const suggested = priority(one) > priority(two) ? "1" : priority(two) > priority(one) ? "2" : undefined;
     out.push({
       id: id("test-command", pkg, one.command, two.command), type: "test-command", subject: pkg,
       title: pkg ? `${code(pkg)} has two test commands` : "This repo has two test commands",
-      question: "Which should your agents run?",
+      question: "Which test command should MEX save?",
       details: [one, two].map(command => `${where(command)} defines ${code(command.command)}.${inCi(command) ? " CI runs it." : ""}`),
       choices: [{ key: "1", label: code(one.command) }, { key: "2", label: code(two.command) }, { key: "3", label: "Both" }],
-      ...(ci.length === 1 ? { suggested: ci[0] === one ? "1" : "2" } : {}),
+      ...(suggested ? { suggested } : {}),
       resolve: (choice, date) => ({
         subject: pkg,
         summary: choice === "3" ? `the test commands are ${code(one.command)} and ${code(two.command)}` : `the test command is ${code(choice === "2" ? two.command : one.command)}`,

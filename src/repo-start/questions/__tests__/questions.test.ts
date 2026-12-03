@@ -15,7 +15,8 @@ import { expand } from "../../../knowledge/store.js";
 import type { RuleScan } from "../../../knowledge/rule-files.js";
 import { recordLocation, type RecordLocation } from "../../../record/location.js";
 import type { CodeFactsFile } from "../../history/job.js";
-import type { RecipesFile } from "../../recipes/index.js";
+import { scanRecipes, type RecipesFile } from "../../recipes/index.js";
+import { selectSetupRecipes } from "../../recipe-entries.js";
 import { answeredHandEdits, answeredTestCommands, readAnswers } from "../answers.js";
 import { findGaps, MAX_QUESTIONS, type Gap } from "../gaps.js";
 import { pendingGaps, runSetupQuestions, type AskQuestion } from "../index.js";
@@ -80,6 +81,19 @@ describe("finding gaps", () => {
     expect(two.map(gap => [gap.type, gap.suggested])).toEqual([["test-command", "2"]]);
     // A command known only from CI isn't a second candidate.
     expect(findGaps({ root, recipes: recipes([recipe("npm test", "package.json"), recipe("pnpm run test:bun", ".github/workflows/ci.yml", "ci")]) })).toEqual([]);
+  });
+
+  it("suggests and saves the main Python suite when CI also runs a private JS package's tests", () => {
+    write("pyproject.toml", '[project]\nname = "server"\n');
+    write("package.json", JSON.stringify({ name: "server-assets", private: true, scripts: { test: "grunt test" } }));
+    write("tox.ini", "[tox]\nenvlist = py3\n[testenv]\ncommands = python tests/runtests.py\n");
+    write(".github/workflows/tests.yml", "on: push\njobs:\n  tests:\n    runs-on: ubuntu-latest\n    steps:\n      - run: python tests/runtests.py\n      - run: npm test\n");
+    const scanned = scanRecipes({ root, binary: null });
+    const [gap] = findGaps({ root, recipes: scanned });
+    expect(gap?.details).toContain("package.json defines `npm run test`. CI runs it.");
+    expect(gap?.suggested).toBe("2");
+    expect(gap?.resolve("2", "2026-12-01").summary).toBe("the test command is `tox -e py3`");
+    expect(selectSetupRecipes(scanned).find(recipe => recipe.purpose === "test")?.command).toBe("tox -e py3");
   });
 
   it("asks about a layer rule broken in a few places and a generated file edited by hand", () => {

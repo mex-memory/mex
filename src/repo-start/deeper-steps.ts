@@ -42,6 +42,7 @@ export interface DeeperContext {
   mode: ScreenMode;
   /** A person at a terminal; never true for an agent, a script or CI. */
   interactive: boolean;
+  agentsUnavailable?: boolean;
   env: NodeJS.ProcessEnv;
   /** Tests: one key at a time for the deep analysis offer, instead of the terminal. */
   read?: () => Promise<string>;
@@ -199,6 +200,7 @@ export async function offerLearnDeeper(context: DeeperContext, confirm?: Confirm
     quiet(`Deep analysis: ${line} · run \`mex\` in this repo to watch it`);
     return before;
   }
+  if (context.agentsUnavailable) return undefined;
   const { offerLearning } = await import("../learn-deeper/offer.js");
   await offerLearning({
     root: context.root, projectId: context.projectId, write: quiet, interactive: context.interactive,

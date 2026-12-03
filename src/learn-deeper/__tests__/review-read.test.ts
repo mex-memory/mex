@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -6,7 +6,7 @@ import { openRecord, type RecordWriter } from "../../record/index.js";
 import { reviewReadPrefix } from "../../record/learning-rows.js";
 import { ForgeClient } from "../forge.js";
 import { human, listedPull, listingPage, PAGE_CAP } from "../harvest/github-listing.js";
-import { readReviews, reviewReadNotice, type ReviewProgress } from "../review-read.js";
+import { readReviews, reviewReadNotice, startReviewRead, type ReviewProgress } from "../review-read.js";
 import type { Repository } from "../source.js";
 import { waitForReview } from "../offer.js";
 
@@ -336,7 +336,7 @@ it("handles no sign-in, a repository the sign-in can't read, no pull requests, a
   let failed = false;
   const blip = fake({ filter: url => url.pathname.endsWith("/issues") && !failed ? (failed = true, new Response(null, { status: 502 })) : undefined });
   expect(await run(blip.fetch)).toMatchObject({ kind: "ready", snapshot: { listed: 4 } });
-  const offline = vi.fn(async () => { throw new TypeError("fetch failed"); });
+  const offline = vi.fn(async () => { throw new TypeError("fetch failed", { cause: { code: "ENOTFOUND" } }); });
   const began = Date.now();
   expect(await run(offline as unknown as typeof globalThis.fetch)).toEqual({ kind: "offline" });
   expect(Date.now() - began).toBeLessThan(6000);
@@ -363,6 +363,48 @@ it("reads the parent of a fork that has no review history of its own", async () 
   });
 });
 
+it("accepts a repository lookup that takes longer than four seconds", { timeout: 15_000 }, async () => {
+  const { fetch } = fake({ pulls: 0 });
+  const slow: typeof globalThis.fetch = async (input, init) => {
+    if (String(input).endsWith(`/repos/${origin.slug}`)) {
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 4_200);
+        init?.signal?.addEventListener("abort", () => {
+          clearTimeout(timer);
+          reject(init.signal!.reason);
+        }, { once: true });
+      });
+    }
+    return fetch(input, init);
+  };
+  expect(await run(slow)).toMatchObject({ kind: "ready", snapshot: { listed: 0 } });
+});
+
+it.each(["ENOTFOUND", "ECONNREFUSED", "ENETUNREACH"])("reports %s without retrying", async code => {
+  const offline = vi.fn<typeof globalThis.fetch>(async () => { throw new TypeError("fetch failed", { cause: { code } }); });
+  expect(await run(offline)).toEqual({ kind: "offline" });
+  expect(offline).toHaveBeenCalledOnce();
+});
+
+it("keeps unexpected review failures out of the offline message and records a local diagnostic", async () => {
+  vi.stubEnv("MEX_HOME", home);
+  const local = openRecord({ isNetwork: () => false });
+  const location = local.location;
+  local.close();
+  try {
+    const error = new TypeError("fixture error detail");
+    await expect(run(async () => { throw error; })).rejects.toBe(error);
+    const read = startReviewRead(home, project, { since: start, until: end }, {}, Promise.reject(error));
+    const result = await read.result;
+    await read.closed;
+    expect(result).toEqual({ kind: "failed" });
+    expect(reviewReadNotice(result)).toContain("couldn't read the reviews");
+    const log = readFileSync(join(location.home, "background.log"), "utf8");
+    expect(log).toContain("Review read failed while finding the remote (TypeError)");
+    expect(log).not.toContain(error.message);
+  } finally { vi.unstubAllEnvs(); }
+});
+
 it("goes straight on when the read is done, and hands a long read to the analysis", async () => {
   const stop = new AbortController(), draw = vi.fn();
   const ready = { kind: "none" } as const;
@@ -379,6 +421,9 @@ it("goes straight on when the read is done, and hands a long read to the analysi
   // At 4 a second, 5,000 pull requests are far more than a minute away: handed over within seconds, not a minute.
   expect(clock).toBeLessThan(15_000);
   expect(draw).toHaveBeenCalled();
+  // A lookup without repository access has the same wait cap, with a different ending.
+  expect(await waitForReview({ ...shared, progress: {}, result: new Promise(() => {}) }, draw, true, stop.signal,
+    () => clock += 60_000)).toEqual({ kind: "slow" });
   // A dry run waits for the whole read.
   const done = { kind: "ready" } as never;
   let finish!: (value: never) => void;

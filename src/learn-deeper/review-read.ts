@@ -1,6 +1,8 @@
 import { randomUUID } from "node:crypto";
+import { appendFileSync } from "node:fs";
+import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
-import { openRecord, type RecordWriter } from "../record/index.js";
+import { openRecord, recordLocation, type RecordWriter } from "../record/index.js";
 import { processAlive } from "../record/jobs.js";
 import { reviewReadPrefix as PREFIX } from "../record/learning-rows.js";
 import { ForgeClient, hostToken, object, SourceError, Stopped, type RepositoryAccess } from "./forge.js";
@@ -31,7 +33,6 @@ const PROBES_IN_FLIGHT = 3;
 const DETAILS_PER_QUERY = 16;
 const TEXT_PER_QUERY = 100;
 const TEXT_WAIT_MS = 2000;
-const REPOSITORY_CHECK_MS = 4000;
 const LEASE_MS = 120_000;
 // A fork with this few closed pull requests of its own is not where its team reviews.
 const FORK_FEW = 5;
@@ -79,7 +80,7 @@ type ReadClient = NonNullable<HarvestDeps["client"]>;
 
 export type ReviewResult =
   | { kind: "ready"; snapshot: ReviewSnapshot }
-  | { kind: "shared" | "login" | "private" | "offline" | "stopped" | "none" | "unread" | "off" }
+  | { kind: "shared" | "login" | "private" | "offline" | "slow" | "failed" | "stopped" | "none" | "unread" | "off" }
   | { kind: "later"; retryAt: number };
 
 export interface ReviewRun {
@@ -586,17 +587,14 @@ export async function readReviews(writer: RecordWriter, project: string, remote:
       state = fresh;
     }
     if (state.retryAt && state.retryAt > now()) return { kind: "later", retryAt: state.retryAt };
-    // Offline must not hold setup: the first request has a short deadline.
-    forge.signal = AbortSignal.any([stop.signal, AbortSignal.timeout(REPOSITORY_CHECK_MS)]);
+    // Use the same deadline as the other review requests. A slow reply is not evidence of being offline.
     let repo: Raw | undefined;
     try { repo = object((await forge.get(`/repos/${remote.slug}`))?.value); }
     catch (error) {
-      if (error instanceof Stopped && !stop.signal.aborted) return { kind: "offline" };
       // GitHub hides a repository the sign-in can't read behind 404. Later refusals mean the sign-in itself stopped working.
       if (error instanceof SourceError && error.problem === "login") return { kind: "private" };
       throw error;
     }
-    finally { forge.signal = stop.signal; }
     const resolved = typeof repo?.full_name === "string" && repository("github.com", repo.full_name);
     if (!resolved || typeof repo?.private !== "boolean") throw new SourceError("unavailable");
     if (!state.access) {
@@ -638,7 +636,8 @@ export async function readReviews(writer: RecordWriter, project: string, remote:
         }
         return { kind: "later", retryAt };
       }
-      return { kind: "offline" };
+      if (error.problem === "offline") return { kind: "offline" };
+      if (error.problem === "timeout") return { kind: "slow" };
     }
     throw error;
   } finally {
@@ -685,32 +684,47 @@ export function startReviewRead(root: string, project: string, window = reviewWi
     void run.result.finally(finish);
   };
   run.result = (async (): Promise<ReviewResult> => {
+    let phase = "finding the remote";
     try {
       if (stop.signal.aborted) return { kind: "stopped" };
-      const found = await (remote ?? readRemote(root));
+      const found = await (remote ?? readRemote(root, stop.signal));
       if (stop.signal.aborted) return { kind: "stopped" };
       if (!found.ok) return { kind: "unread" };
       const repo = found.repo;
       if (!repo || repo.host !== "github.com") return { kind: "none" };
-      const token = await hostToken(root, repo, env);
+      phase = "checking GitHub sign-in";
+      const token = await hostToken(root, repo, env, stop.signal);
+      if (stop.signal.aborted) return { kind: "stopped" };
       if (!token) return { kind: "login" };
+      phase = "opening the record";
+      writer = openRecord();
+      const { automaticWorkEnabled, checkoutOn } = await import("../controls/index.js");
+      const checkout = writer.checkout(root);
+      if (checkout?.project_id !== project || !checkoutOn(checkout) || !automaticWorkEnabled(writer, project)) return { kind: "off" };
+      run.client = new ForgeClient(repo, token);
+      if (stop.signal.aborted) return { kind: "stopped" };
+      phase = "reading GitHub reviews";
+      const result = await readReviews(writer, project, repo, window, run.client, progress, stop, Date.now, { keep: true });
+      if (result.kind === "shared") {
+        progress.shared = true;
+        progress.access ??= savedAccess(writer.db, project);
+      }
+      // The record has to stay open so stopping setup can drop the lock. A finished read still holds it.
+      if (result.kind === "ready") holdWriter = true;
+      return result;
+    } catch (error) {
+      if (stop.signal.aborted) return { kind: "stopped" };
+      // Error messages and full stack paths can contain repository data or credentials.
+      const detail = error instanceof SourceError ? error.problem : error instanceof TypeError ? "TypeError" : "unexpected error";
       try {
-        writer = openRecord();
-        const { automaticWorkEnabled, checkoutOn } = await import("../controls/index.js");
-        const checkout = writer.checkout(root);
-        if (checkout?.project_id !== project || !checkoutOn(checkout) || !automaticWorkEnabled(writer, project)) return { kind: "off" };
-        run.client = new ForgeClient(repo, token);
-        if (stop.signal.aborted) return { kind: "stopped" };
-        const result = await readReviews(writer, project, repo, window, run.client, progress, stop, Date.now, { keep: true });
-        if (result.kind === "shared") {
-          progress.shared = true;
-          progress.access ??= savedAccess(writer.db, project);
-          return result;
-        }
-        // The record has to stay open so stopping setup can drop the lock. A finished read still holds it.
-        if (result.kind === "ready") holdWriter = true;
-        return result;
-      } catch { return stop.signal.aborted ? { kind: "stopped" } : { kind: "offline" }; }
+        const stack = error instanceof Error ? error.stack : undefined;
+        const frame = typeof stack === "string" ? stack.split("\n").slice(1)
+          .map(line => /(?:[/\\])(review-read\.[jt]s|forge\.[jt]s|cli\.js):(\d+:\d+)\)?$/u.exec(line))
+          .find(match => match) : undefined;
+        appendFileSync(join(writer?.location.home ?? recordLocation({ create: false }).home, "background.log"),
+          `${new Date().toISOString()} Review read failed while ${phase} (${detail})${frame ? ` at ${frame[1]}:${frame[2]}` : ""}.\n`);
+      } catch { /* the record or log may be unwritable */ }
+      return { kind: "failed" };
     } finally { if (!holdWriter) finish(); }
   })();
   return run;
@@ -723,6 +737,8 @@ export function reviewReadNotice(result: ReviewResult): string | undefined {
   if (result.kind === "login") return "Deep analysis needs a GitHub sign-in to read your reviews. Run `gh auth login`, then `mex` again.";
   if (result.kind === "private") return "Deep analysis: your GitHub sign-in can't read this repository, so its reviews can't be read. Run `mex learn` once you can open it on GitHub.";
   if (result.kind === "offline") return "Deep analysis: MEX couldn't reach GitHub. The next `mex` tries again.";
+  if (result.kind === "slow") return "Deep analysis: MEX ran out of time reading reviews. The next `mex` tries again.";
+  if (result.kind === "failed") return "Deep analysis: MEX couldn't read the reviews. Run `mex learn` to try again.";
   if (result.kind === "later") {
     const at = new Date(result.retryAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
     return `Deep analysis: GitHub asked MEX to slow down. The next \`mex\` after ${at} continues the read.`;

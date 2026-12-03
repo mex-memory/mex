@@ -244,10 +244,7 @@ export async function askYesNo(lines: readonly string[], write: (line: string) =
 }
 
 function hookAttention(hooks: HookSummary): Finding[] {
-  return [
-    ...(hooks.note && (hooks.off || hooks.slow || hooks.absent) ? [hooks.note] : []),
-    ...(!hooks.absent ? hooks.notices.filter(notice => /\/hooks/u.test(notice)) : []),
-  ].map(text => ({ state: "attention" as const, text: /codex.*\/hooks/iu.test(text) ? "in Codex, trust MEX's hooks once (/hooks)." : text }));
+  return hooks.note && (hooks.off || hooks.slow) ? [{ state: "attention", text: hooks.note }] : [];
 }
 
 /**
@@ -493,11 +490,11 @@ async function runSetup(options: RepoStartOptions,
         if (!atTerminal && current.usageLimit) await showAnalysisPause(context, current.usageLimit);
         const watched = atTerminal && isAnalysisActive(current) ? await watchLearnDeeper(context, current.jobId) : current;
         if (!watched || isAnalysisActive(watched)) return { exitCode: 0, place: place.kind, projectId, turnedOn: true };
-        const after: string[] = [];
+        const after = [...hooks.notices, ...(hooks.absent && hooks.note ? [hooks.note] : [])];
         const learned = await reviewAfterAnalysis(context, watched.jobId, 0, after);
         for (const line of rich ? rich.notes(after) : renderNotes(after, mode)) write(line);
-        const summary = (rich ?? new Rich()).summary({ name, ms: elapsed(), commandsSaved: !!setup?.found?.recipes, findings: hookAttention(hooks), learned, hooksOff: hooks.off });
-        const resumed = { learning, agents: hooks.names, hooksOff: hooks.off, hooksSlow: hooks.slow, nextStep: hooks.absent ? hooks.note?.replace(/^Agents: /u, "") : undefined, folder: !git };
+        const summary = (rich ?? new Rich()).summary({ name, ms: elapsed(), commandsSaved: !!setup?.found?.recipes, findings: hookAttention(hooks), learned, hooksOff: hooks.off, agentsUnavailable: hooks.absent });
+        const resumed = { learning, agents: hooks.names, hooksOff: hooks.off, hooksSlow: hooks.slow, agentsUnavailable: hooks.absent, folder: !git };
         if (rich) {
           for (const line of [...rich.next(resumed), ...rich.end(summary, !git)]) write(line);
         } else {
@@ -507,7 +504,7 @@ async function runSetup(options: RepoStartOptions,
       }
     }
     // Start the free read ahead of the local indexing, after giving an approved run first use of its saved sources.
-    if (git && automatic && caller === "person" && atTerminal && process.stdout.isTTY) {
+    if (git && automatic && !hooks.absent && caller === "person" && atTerminal && process.stdout.isTTY) {
       const [{ startReviewRead }, { readRemote }] = await Promise.all([
         import("../learn-deeper/review-read.js"), import("../learn-deeper/git.js"),
       ]);
@@ -557,17 +554,17 @@ async function runSetup(options: RepoStartOptions,
       }
       // The commands are saved as soon as they are read. No model or repo command runs.
       if (recipes) {
-        await live("Saving commands for your agents", async () => {
+        await live(hooks.absent ? "Saving repo commands" : "Saving commands for your agents", async () => {
           try {
             const { saveSetupRecipes } = await import("./recipe-entries.js");
             const saved = saveSetupRecipes(recipes, { projectPath: checkout.path, env });
             if (saved.saved && saved.saved === saved.selected && !saved.incomplete && recipeFinding) {
               commandsSaved = true;
-              recipeFinding.text += saved.capped ? ` · your agents get the first ${saved.saved} from now on` : " · your agents get these from now on";
+              if (!hooks.absent) recipeFinding.text += saved.capped ? ` · your agents get the first ${saved.saved} from now on` : " · your agents get these from now on";
             }
-            if (saved.incomplete) findings.push({ state: "attention", text: "Some commands could not be saved for your agents. Run mex again to retry." });
+            if (saved.incomplete) findings.push({ state: "attention", text: "Some commands could not be saved. Run mex again to retry." });
           } catch {
-            findings.push({ state: "attention", text: "Commands could not be saved for your agents. Run mex again to retry." });
+            findings.push({ state: "attention", text: "Commands could not be saved. Run mex again to retry." });
           }
         });
       }
@@ -580,7 +577,7 @@ async function runSetup(options: RepoStartOptions,
       if (rules && rules.files > 0) findings.push(...rules.findings);
       ruleScan = rules?.scan;
       showNew();
-      const memory = await live("Reading your agents' memory", () => readAgentMemory(checkout.path));
+      const memory = hooks.absent ? undefined : await live("Reading your agents' memory", () => readAgentMemory(checkout.path));
       if (memory && memory.count > 0) {
         findings.push({ state: "ok", text: `${memory.count} ${memory.count === 1 ? "note" : "notes"} from your ${list(memory.agents) || "agents'"} memory, offered to your agents as hints` });
       }
@@ -669,7 +666,7 @@ async function runSetup(options: RepoStartOptions,
     }
   }
   if (exitCode === 130 || stop.asked) return { exitCode: 130, place: place.kind, projectId, turnedOn: true, exitNow: true };
-  if (hooks.note && rebuildRules) {
+  if (hooks.note && (rebuildRules || hooks.absent)) {
     const agents = [{
       state: hooks.agents?.length && !hooks.off && !hooks.slow && !hooks.absent ? "ok" : "attention", text: hooks.note,
       details: hooks.details?.map(line => rich?.dim(line) ?? line),
@@ -687,7 +684,7 @@ async function runSetup(options: RepoStartOptions,
     const [{ offerLearnDeeper, questionsStep }, { recordLocation }, { readFactFile }] = await Promise.all([
       import("./deeper-steps.js"), import("../record/location.js"), import("./facts.js")]);
     const location = recordLocation();
-    const deeper = { root: checkout.path, projectId, location, write, rich, mode, interactive, env, read: options.read, reviewRun, remote: remoteRead, columns: widthNow };
+    const deeper = { root: checkout.path, projectId, location, write, rich, mode, interactive, env, read: options.read, reviewRun, remote: remoteRead, columns: widthNow, agentsUnavailable: hooks.absent };
     if (!offer) {
       try { learnJob = await offerLearnDeeper(deeper, options.ask); }
       catch (error) {
@@ -699,7 +696,7 @@ async function runSetup(options: RepoStartOptions,
     }
     try {
       const facts = readFactFile<CodeFactsFile>(location, projectId, "code-facts.json");
-      const asked = await questionsStep({ ...deeper, scan: ruleScan, recipes: recipesFile, facts, ask: options.answer, learning: !!learnJob });
+      const asked = await questionsStep({ ...deeper, scan: ruleScan, recipes: recipesFile, facts, ask: options.answer, learning: !!learnJob, agentsUnavailable: hooks.absent || hooks.off });
       answers = asked.saved;
       shownQuestions = asked.asked;
       resolvedConflicts = asked.resolvedConflicts ?? [];
@@ -711,7 +708,7 @@ async function runSetup(options: RepoStartOptions,
   }
   if (rebuildRules) {
     try {
-      const label = "Updating your agents' rule files";
+      const label = hooks.absent ? "Saving repo rules" : "Updating your agents' rule files";
       if (!step && caller === "person") write(label);
       const rebuilt = await live(label, async () => {
         const [{ rebuildNative }, { NATIVE_AGENTS }] = await Promise.all([import("../knowledge/native.js"), import("../knowledge/agents-in-use.js")]);
@@ -725,15 +722,15 @@ async function runSetup(options: RepoStartOptions,
         // A row like the others, so a person sees what was added to their agents' rules and how to remove it.
         const { defaultsSummary, defaultsSwitch } = await import("../knowledge/agent-defaults.js");
         const row = [{
-          state: rebuilt.defaults.enabled ? "ok" : "background", text: defaultsSummary(rebuilt.defaults),
-          details: [rich?.dim(defaultsSwitch(rebuilt.defaults)) ?? defaultsSwitch(rebuilt.defaults)],
+          state: rebuilt.defaults.enabled ? "ok" : "background", text: defaultsSummary(rebuilt.defaults, !hooks.absent),
+          details: hooks.absent ? [] : [rich?.dim(defaultsSwitch(rebuilt.defaults)) ?? defaultsSwitch(rebuilt.defaults)],
         }] satisfies Finding[];
         for (const line of rich ? rich.rows(row) : renderFindings(row, mode)) write(line);
       }
       if (rebuilt.deferred) {
         const { queueNativeRebuild } = await import("../knowledge/native-queue.js");
         if (!queueNativeRebuild(checkout.path)) throw new Error("rebuild was not queued");
-        notes.push("A session is running here. Your agents get the commands after it ends.");
+        if (!hooks.absent) notes.push("A session is running here. Your agents get the commands after it ends.");
       }
     } catch (error) {
       notes.push(`Rule files could not be rebuilt: ${message(error).replace(/\.$/u, "")}. Run mex again to retry.`);
@@ -763,10 +760,10 @@ async function runSetup(options: RepoStartOptions,
     catch { /* an unreadable record leaves the summary unchanged */ }
   }
   const closing = !exitNow && (rich || !short) ? (rich ?? new Rich()).summary({
-    name, ms: elapsed(), commandsSaved, findings: [...outstanding, ...later, ...hookAttention(hooks)], answers, learned, hooksOff: hooks.off,
+    name, ms: elapsed(), commandsSaved, findings: [...outstanding, ...later, ...hookAttention(hooks)], answers, learned, hooksOff: hooks.off, agentsUnavailable: hooks.absent,
     ...(analysisSkipped ? { analysisSkipped: true } : {}),
   }) : undefined;
-  const followed = { learning, agents: hooks.names, hooksOff: hooks.off, hooksSlow: hooks.slow, nextStep: hooks.absent ? hooks.note?.replace(/^Agents: /u, "") : undefined, folder: !git };
+  const followed = { learning, agents: hooks.names, hooksOff: hooks.off, hooksSlow: hooks.slow, agentsUnavailable: hooks.absent, folder: !git };
   if (rich) {
     for (const line of rich.next(followed)) write(line);
     if (closing) for (const line of rich.end(closing, !git)) write(line);
