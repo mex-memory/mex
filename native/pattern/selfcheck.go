@@ -6,9 +6,9 @@ import (
 )
 
 const (
-	MaxAreaOccurrences = 3
-	MaxAreaShare       = 0.01
-	MinAreaMatches     = 2 // One leftover file alone does not establish a norm.
+	MinAreaOccurrenceLimit = 3
+	AreaFilesPerOccurrence = 100
+	MinAreaMatches         = 2 // One leftover file alone does not establish a norm.
 )
 
 // Candidate is a `when:` pattern proposed for an entry, with the review it
@@ -119,8 +119,11 @@ func (a *AreaCounter) Add(normalizedCode string) {
 
 func (a *AreaCounter) Verdict() Verdict {
 	v := Verdict{Files: a.files, Matched: a.matched, Occurrences: a.occurrences}
-	v.Common = v.Occurrences > MaxAreaOccurrences ||
-		(v.Matched >= MinAreaMatches && float64(v.Matched) > MaxAreaShare*float64(v.Files))
+	// Allow up to one occurrence per hundred files in large scopes. Keep
+	// the small-scope cap, and check spread separately so a local cluster
+	// and a pattern scattered across the area both have to be rare.
+	v.Common = v.Occurrences > max(MinAreaOccurrenceLimit, v.Files/AreaFilesPerOccurrence) ||
+		(v.Matched >= MinAreaMatches && v.Matched > v.Files/AreaFilesPerOccurrence)
 	unit := "occurrences"
 	if v.Occurrences == 1 {
 		unit = "occurrence"

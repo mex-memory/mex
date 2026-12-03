@@ -419,18 +419,32 @@ describe("proving a learned rule", () => {
     expect(proof.failures.join(" ")).toMatch(/ok" example/u);
   });
 
-  it("narrows or drops a pattern common at HEAD for one PR, and keeps it as a migration for two", async () => {
+  it("drops a pattern common at HEAD even with support from two PRs", async () => {
     const one = clusterOf([thread(3, "packages/api/src/users.ts")]);
     const single = await proveEntry(draft(one), one, context({ patterns: fakePatterns(new Set(["console.log("])) }));
     expect(single.when).toEqual([]);
     expect(single.failures.join(" ")).toContain("6 occurrences in 6 of 10 scoped files). Narrow the scope");
     const two = clusterOf([thread(3, "packages/api/src/users.ts"), thread(40, "packages/api/src/orders.ts")]);
     const double = await proveEntry(draft(two), two, context({ patterns: fakePatterns(new Set(["console.log("])) }));
-    expect(double.when[0]!.migration).toBe(true);
-    const routed = routeEntry(double, { host: "github.com", slug: "acme/app" }, { id: "best", version: "test" });
+    expect(double.when).toEqual([]);
+    expect(double.failures.join(" ")).toContain("6 occurrences in 6 of 10 scoped files). Narrow the scope");
+  });
+
+  it("keeps four existing uses in 4,640 files as new uses only from one PR", async () => {
+    const cluster = clusterOf([thread(3, "packages/api/src/users.ts")]);
+    const proof = await proveEntry(draft(cluster), cluster, context({
+      patterns: candidates => fakePatterns()(candidates).map((verdict, i) => candidates[i]?.type === "required" ? verdict
+        : { ...verdict, files: 4640, matched: 3, occurrences: 4 }),
+      history: async () => ["a", "b", "c"].map(commit => "\u0000commit " + commit + "\n+console.log(value)").join("\n"),
+    }));
+    expect(proof.failures).toEqual([]);
+    expect(proof.when).toMatchObject([{ pattern: "console.log(", newUsesOnly: true }]);
+    expect(proof.historyAdds).toBe(3);
+    expect(proof.notAlwaysFollowed).toBe(false);
+    const routed = routeEntry(proof, { host: "github.com", slug: "acme/app" }, { id: "best", version: "test" });
     if ("dropped" in routed) throw new Error(routed.dropped);
-    expect(routed.proposal.label).toBe("Learned, trial. Learned from 2 PRs, 1 maintainer · migration in progress");
-    expect(routed.proposal.text).toContain("Older code here still does this; don't add more.");
+    expect(routed.proposal.label).toMatch(/new uses only$/u);
+    expect(routed.proposal.text).toContain("Leave existing uses alone.");
   });
 
   it("cannot establish rarity from a partially staged scope", async () => {

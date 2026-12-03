@@ -166,6 +166,29 @@ func TestLearnedBumpCountsCodeOccurrences(t *testing.T) {
 	}
 }
 
+func TestLearnedBumpLeavesExistingUsesAlone(t *testing.T) {
+	f := newFixture(t)
+	f.heldLearned(spec{id: "mx_review1", kind: "rule", scope: "src/**", source: "review", evidence: "review",
+		producer: "learn-deeper", label: "Learned from 1 PR · new uses only", oneLine: "Use the stable accessor.",
+		when: []string{"anti:oldAccessor("}, level: "personal"})
+	f.start("startup")
+	const rel = "src/example.ts"
+	const legacy = "oldAccessor(value)"
+	allows := func(call contract.Tool) {
+		if reply := preEdit(f, call); reply.Decision != "" {
+			t.Fatalf("existing use stopped the edit: %+v", reply)
+		}
+	}
+	allows(edited(f, rel, "keepOtherCode()", "keepOtherCode(newValue)"))
+	allows(edited(f, rel, legacy, legacy+" // existing call"))
+	allows(edited(f, rel, strings.Repeat("\n", 32768)+legacy, legacy))
+	allows(write(f.file(rel, strings.Repeat("\n", bumpOldBytes)+legacy), legacy, ""))
+	path := f.file(rel, legacy+"\nkeepOtherCode()\n")
+	if reply := preEdit(f, write(path, legacy+"\n"+legacy+"\nkeepOtherCode()\n", "")); reply.Decision != contract.Deny {
+		t.Fatalf("added use passed: %+v", reply)
+	}
+}
+
 func TestLearnedBumpTrimsWholeLinesAcrossThreeReasons(t *testing.T) {
 	f := newFixture(t)
 	var patterns, firstLines, lastLines []string

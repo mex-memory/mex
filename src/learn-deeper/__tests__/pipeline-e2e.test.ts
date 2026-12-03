@@ -289,7 +289,7 @@ function fixtureCheckout() {
   return { fixture, home, root, commit };
 }
 
-it("checks all of a pinned wide scope and treats a common pattern as a migration only with repeated support", async () => {
+it("checks all of a pinned scope and rejects common patterns even with repeated support", async () => {
   const { fixture, root, commit } = fixtureCheckout();
   try {
     const before = "return fallback(label);", after = "return stable(label);";
@@ -317,11 +317,11 @@ it("checks all of a pinned wide scope and treats a common pattern as a migration
       }, support, { tree: (await PinnedTree.open(root, head))!, check: { projectPath: root },
         pinnedPatterns: { structuralFiles: 4 }, history: async () => "" });
     };
-    expect((await prove(rare, [review(31)])).when).toMatchObject([{ indexCounts: [0], migration: false }]);
+    expect((await prove(rare, [review(31)])).when).toMatchObject([{ indexCounts: [0], newUsesOnly: false }]);
     const single = await prove(common, [review(31)]);
     expect(single.when).toEqual([]);
     expect(single.failures).toEqual([expect.stringContaining("common at HEAD (4 occurrences in 2 of 27 scoped files)")]);
-    expect((await prove(common, [review(31), review(32)])).when).toMatchObject([{ indexCounts: [4], migration: true }]);
+    expect((await prove(common, [review(31), review(32)])).when).toEqual([]);
   } finally {
     rmSync(fixture, { recursive: true, force: true });
   }

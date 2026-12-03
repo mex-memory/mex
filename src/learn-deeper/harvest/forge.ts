@@ -7,7 +7,7 @@ import { authored, decides, decisionsFirst, hasDecisionsSection } from "./descri
 import { human, privateText } from "./github-listing.js";
 import { cleanText, contrastive, evidenceDigest, excerpt, Gaps, newCandidate, PR_BYTES, PROPOSAL_BYTES, reviewerKey, safePath, safeRaw } from "./evidence.js";
 import type { Familiarity } from "./familiarity.js";
-import { MAX_BLOB, oid, reviewRegions, type ReadReviewedFile, type RegionReader } from "./regions.js";
+import { MAX_BLOB, oid, reviewRegions, reviewSuggestion, type ReadReviewedFile, type RegionReader } from "./regions.js";
 import type { Candidate, DiscussionLine, ForgeSource, HarvestDeps, HarvestPlan, HarvestPoint, ReviewFillEvidence, ReviewFillGroup, SearchPage } from "./types.js";
 
 const THREAD_PAGE = 12;
@@ -672,7 +672,8 @@ async function threadEvidence(plan: HarvestPlan, row: Raw, point: HarvestPoint, 
   const location = comments[0]?.id === root.id && hunk && original && side && positive(first) && positive(last)
     && (position.startDiffSide == null || position.startDiffSide === side)
     ? await reviewRegions({ path, side, first, last, original, hunk, merge: gitId(object(row.mergeCommit)?.oid),
-      head: plan.head, changedPaths, headRepo: string(object(row.headRepository)?.nameWithOwner) }, reader, gaps) : { actedOn: false };
+      head: plan.head, changedPaths, headRepo: string(object(row.headRepository)?.nameWithOwner),
+      suggestion: reviewSuggestion(string(root.body) ?? "") }, reader, gaps) : { actedOn: false };
   if (location.withheld) return;
   const afterPath = location.code?.after?.path, author = person(row.author);
   const reviewers = comments.filter(comment => comment.login !== author?.login);

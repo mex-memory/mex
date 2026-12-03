@@ -27,6 +27,7 @@ import { packUnits, prUnits, renderUnits } from "../pr-units.js";
 import { FRESH_MS } from "../review-read.js";
 import { sourceDigest } from "../source.js";
 import { parseTriage, triagePrompt } from "../triage.js";
+import { evidencePairs } from "../write.js";
 
 const source = { host: "github.com", slug: "fiction/transports" } as const;
 const window = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-20T00:00:00.000Z" };
@@ -380,6 +381,20 @@ async function drain(opts: HarvestOptions, deps: ReturnType<typeof forge>, curso
 const thread = (candidates: Candidate[], number: number) => candidates.find(candidate => candidate.id === `gh:thread:PRRT_fixture${number}`)!;
 
 describe("harvest", () => {
+  it.each([["stable", true], ["deferred", false]])("requires the merged code to apply the %s suggestion", async (call, applied) => {
+    const { reviewThreads } = JSON.parse(raw.replaceAll("OID_ORIGINAL", original).replaceAll("OID_MERGE", merge)).merged;
+    reviewThreads.nodes[0].comments.nodes[0].body += "\n\n```suggestion\n  return " + call + "(label);\n```";
+    const { candidates } = await drain(options(reviewWindow), forge({ merged: { reviewThreads } }));
+    const candidate = thread(candidates, 1);
+    expect(candidate.weights.actedOn).toBe(applied);
+    const pairs = evidencePairs([{ candidate }], ["src/**"]);
+    if (applied) {
+      expect(pairs).toHaveLength(1);
+      expect(pairs[0]?.before.text).toContain("return fallback(label);");
+      expect(pairs[0]?.after.text).toContain("return stable(label);");
+    } else expect(pairs).toEqual([]);
+  }, GIT_FIXTURE_TIMEOUT);
+
   it("recovers after regions for the known acted-on fork threads", async () => {
     const deps = forge({ fork: true });
     const { candidates, cursor } = await drain(options({ ...reviewWindow, requestBudget: 6 }), deps);
