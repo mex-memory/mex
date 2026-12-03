@@ -25,6 +25,29 @@ it("erases the last frame even if the child exits without clearing it", async ()
   expect(spinner.output() + "Defaults: 15 rules\n").toBe("\r\x1b[2KUpdating rules\r\x1b[2KDefaults: 15 rules\n");
 });
 
+it("leaves the clear to the child that drew the line when it says it cleared", async () => {
+  const stdout = new PassThrough();
+  const child: EventEmitter & { stdout: PassThrough; unref(): void; send(message: { stop?: boolean }): boolean } = Object.assign(new EventEmitter(), {
+    stdout, unref() {},
+    send(message: { stop?: boolean }) {
+      if (message.stop) queueMicrotask(() => {
+        stdout.write("\r\x1b[2K");
+        child.emit("message", { cleared: true });
+        child.emit("exit", 0, null);
+        child.emit("close", 0, null);
+      });
+      return true;
+    },
+  });
+  vi.mocked(spawn).mockReturnValueOnce(child as unknown as ChildProcess);
+  const spinner = startSpinner({ capture: true });
+  spinner.update("\r\x1b[2KUpdating rules");
+  stdout.write("\r\x1b[2KUpdating rules");
+  await spinner.stop();
+  // One clear, from the child. A second one from this process can reach a Windows console without its carriage return.
+  expect(spinner.output() + "Defaults: 15 rules\n").toBe("\r\x1b[2KUpdating rules\r\x1b[2KDefaults: 15 rules\n");
+});
+
 it("keeps drawing while the main thread is busy", async () => {
   const spinner = startSpinner({ capture: true });
   try {

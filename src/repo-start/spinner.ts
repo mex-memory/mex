@@ -15,7 +15,7 @@ const ASCII = ["|", "/", "-", "\\"];
 // and JSON escapes the NUL that marks the frame.
 const CHILD = `
 const frames = process.env.MEX_SPINNER_ASCII === "1" ? ["|", "/", "-", "\\\\"] : ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
-let frame = 0, text = JSON.parse(process.env.MEX_SPINNER_TEXT);
+let frame = 0, text = JSON.parse(process.env.MEX_SPINNER_TEXT), stopped = false;
 const draw = () => {
   if (!text) return;
   try { process.stdout.write(text.split("\\0").join(frames[frame++ % frames.length])); } catch { /* the terminal went away */ }
@@ -24,8 +24,17 @@ process.on("SIGINT", () => {});
 process.on("disconnect", () => process.exit(0));
 process.on("message", (msg) => {
   if (!msg || typeof msg !== "object") return;
-  if (msg.stop) process.exit(0);
-  if (typeof msg.text === "string") { text = msg.text; draw(); }
+  // The process that drew the line clears it. A clear from the parent can lose its carriage return in a Windows
+  // console when it lands right after this process's last frame, and the next row then starts mid-line.
+  if (msg.stop) {
+    // No frame may land after the clear: stop drawing first.
+    text = "";
+    stopped = true;
+    try { process.stdout.write("\\r\\x1b[2K", () => process.send({ cleared: true }, () => process.exit(0))); }
+    catch { process.exit(0); }
+    return;
+  }
+  if (typeof msg.text === "string" && !stopped) { text = msg.text; draw(); }
 });
 draw();
 setInterval(draw, 80);
@@ -106,15 +115,20 @@ function childSpinner(options: { capture?: boolean; ascii?: boolean }): Spinner 
         if (fallback) return fallback.stop();
         if (!closed) return;
         send({ stop: true });
-        const timer = setTimeout(kill, 400);
+        // A busy machine can take a moment to deliver the stop. Only a child that never answers is killed.
+        let cleared = false;
+        child?.on("message", (message: unknown) => { if ((message as { cleared?: boolean } | null)?.cleared === true) cleared = true; });
+        const timer = setTimeout(kill, 2000);
         try { await closed; }
         finally {
           clearTimeout(timer);
           process.removeListener("exit", kill);
         }
-        // Clear from the parent, after the child can no longer paint over the result.
-        if (options.capture) buffer += "\r\x1b[2K";
-        else process.stdout.write("\r\x1b[2K");
+        // The child clears its own line as it stops. One that crashed or was killed couldn't, so clear it here.
+        if (!cleared) {
+          if (options.capture) buffer += "\r\x1b[2K";
+          else process.stdout.write("\r\x1b[2K");
+        }
       })();
     },
     output: () => fallback?.output() ?? buffer,
