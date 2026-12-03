@@ -225,7 +225,7 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: '24'
+          node-version: ${{ matrix.os == 'ubuntu-24.04' && '22.13.0' || '24' }}
           cache: npm
       - uses: actions/download-artifact@v4
         with:

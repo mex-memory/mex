@@ -5,7 +5,7 @@
 // A thin wrapper over Node's built-in `node:sqlite` (`DatabaseSync`). node:sqlite
 // is real SQLite compiled into Node (WAL + FTS5 + mmap, no native build step), so
 // the only shims are the conveniences node:sqlite omits: a `.pragma()` helper and
-// a `.transaction()` helper. Requires Node ≥ 22.5 (set in `package.json` engines).
+// a `.transaction()` helper. Requires Node ≥ 22.13.0 (set in `package.json` engines).
 //
 // `node:sqlite` emits a one-time ExperimentalWarning on first use; we suppress
 // that ONE warning (below) so the CLI stays clean, while leaving every other
@@ -124,7 +124,7 @@ class NodeSqliteAdapter implements SqliteDatabase {
 
 /**
  * Open (creating if needed) a SQLite database backed by `node:sqlite`. Throws a
- * clear message if the built-in module is unavailable (Node < 22.5).
+ * clear message if the built-in module is unavailable (Node < 22.13.0).
  */
 export function openSqlite(
   dbPath: string,
@@ -135,8 +135,8 @@ export function openSqlite(
   } catch (error) {
     const msg = error instanceof Error ? error.message : String(error);
     throw new Error(
-      "mex code-graph requires the built-in node:sqlite module (Node.js 22.5+).\n" +
-        `Run mex on Node 22.5 or newer. Underlying error: ${msg}`,
+      "mex code-graph requires the built-in node:sqlite module (Node.js 22.13.0+).\n" +
+        `Run mex on Node 22.13.0 or newer. Underlying error: ${msg}`,
     );
   }
 }
