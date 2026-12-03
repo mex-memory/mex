@@ -1,3 +1,5 @@
+> El [README en inglés](README.md) describe la versión actual (0.9). Esta traducción se está actualizando.
+
 <div align="center">
 
 <h1 id="mex">
@@ -42,7 +44,7 @@ Los agentes olvidan entre sesiones, y las notas que les dejas quedan obsoletas c
 Necesita Node 22.5 o posterior (con `node:sqlite`) en Windows, macOS o Linux, además de Claude Code o Codex.
 
 ```sh
-npm i -g mex-agent@next
+npm i -g mex-agent
 cd your-repo
 mex
 ```
@@ -187,7 +189,7 @@ No. MEX lee tus archivos de reglas y señala las líneas que parecen desactualiz
 Nada queda bajo seguimiento hasta que ejecutas `mex share`, que hace commit de `.mex/learned/*.md`, los archivos de reglas generados y `.mex/config.json`, `sources.json` y `native.json` en una nueva rama. `mex handoff` escribe `.mex/handoffs/` para que tú hagas el commit. Tus notas y las bases de datos de MEX viven en la carpeta de MEX, fuera del repo.
 
 **¿Dónde están el Hub, la Wiki y MCP?**
-No están en la beta. Hay un Hub reconstruido previsto para 0.9.0, y la beta no tiene servidor MCP. MEX 0.8.5 sigue en la etiqueta `latest` de npm con su [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.es.md). En un repo 0.8, `mex hub` sigue abriendo tus páginas de 0.8.
+No están en la beta. Hay un Hub reconstruido previsto para 0.9.0, y la beta no tiene servidor MCP. Para MEX 0.8.5, consulta su [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.es.md). En un repo 0.8, `mex hub` sigue abriendo tus páginas de 0.8.
 
 ## Limitaciones conocidas
 
@@ -208,7 +210,7 @@ Esta beta es la primera parte de 0.9.0. La versión completa añade:
 ## Actualizar desde 0.8
 
 ```sh
-npm i -g mex-agent@next
+npm i -g mex-agent
 cd your-0.8-repo
 mex upgrade          # solo vista previa
 ```
