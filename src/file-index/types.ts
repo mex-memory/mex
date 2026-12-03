@@ -45,7 +45,7 @@ export interface FileRecord {
 }
 
 /** Why a file has no record. A path with no row at all isn't in the checkout. */
-export type NotIndexedReason = "too big" | "binary" | "ignored" | "parse failed" | "unreadable" | "changed since the last parse";
+export type NotIndexedReason = "test data" | "too big" | "binary" | "ignored" | "parse failed" | "unreadable" | "changed since the last parse";
 
 /** Why a read has no answer: a reason for a listed file, or no listing at all. */
 export type ReadMiss = NotIndexedReason | "not in the index" | "no index";

@@ -1,6 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -169,6 +169,43 @@ function reader() {
   if (!index) throw new Error("no index");
   return index;
 }
+
+it.each(["git", "walk"] as const)("leaves test data unread on %s builds and refreshes", async via => {
+  const repo = join(root, `test-data-${via}`);
+  const valid = "export const value = 1;";
+  const invalid = "export function (";
+  for (const [path, content] of [
+    ["testdata/code.ts", valid], ["nested/testdata/broken.ts", invalid],
+    ["testdata/package-lock.json", "{}"], ["testdata-copy/code.ts", valid], ["src/broken.ts", invalid],
+  ] as const) {
+    const file = join(repo, path);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, content);
+  }
+  if (via === "git") {
+    git(repo, "init", "-q");
+    git(repo, "add", "testdata");
+  }
+  const options = { root: repo, projectId: `g-data-${via}`, recordDirectory: records, workers: 0 };
+  const first = await buildIndex(options);
+  const coverage = { files: 5, indexed: 1, notIndexed: { "test data": 3, "parse failed": 1 } };
+  expect(first).toMatchObject({ ...coverage, via, read: 2, parsed: 2 });
+
+  // Model a snapshot that indexed a fixture before the directory exclusion.
+  const stat = statSync(join(repo, "testdata/code.ts"), { bigint: true });
+  const db = new DatabaseSync(join(first.directory, first.pointer.snapshot));
+  try {
+    db.prepare(`UPDATE paths SET reason=NULL, lang='ts', size=?, mtime_ns=?,
+      hash=(SELECT hash FROM paths WHERE path='testdata-copy/code.ts') WHERE path='testdata/code.ts'`)
+      .run(stat.size, stat.mtimeNs.toString());
+  } finally { db.close(); }
+  expect(await buildIndex(options)).toMatchObject({ ...coverage, read: 0, parsed: 0, unchanged: 2 });
+  const index = openIndex({ ...options, checkout: repo })!;
+  try {
+    expect(index.indexedPaths()).toEqual(["testdata-copy/code.ts"]);
+    expect(index.coverage("**")).toEqual({ files: 5, indexed: 1, not_indexed: coverage.notIndexed });
+  } finally { index.close(); }
+});
 
 it("isolates a lazy parser error in a worker batch and in the main thread", async () => {
   const repo = join(root, "parser-errors");

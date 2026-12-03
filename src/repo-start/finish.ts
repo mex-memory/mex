@@ -101,15 +101,21 @@ export function resultFindings(rows: readonly JobRow[], facts: CodeFactsFile | u
 
 /** The bar counts every discovered file. The summary counts the ones kept, and says why the rest were left out. */
 function indexLine(row: JobRow, summary: string | undefined, folder: boolean): string {
-  if (folder && row.results === 0) return "No code in this folder yet. MEX's own marker is not your code.";
   const match = summary ? /^([\d,]+) of ([\d,]+) files indexed\b.*\([\d,]+ parsed, ([\d,]+) not indexed(?:: ([^)]*))?\)/u.exec(summary) : null;
-  if (match && match[1] !== match[2]) {
-    const found = Number(match[1]!.replace(/,/gu, ""));
-    const seen = Number(match[2]!.replace(/,/gu, ""));
-    const left = Number(match[3]!.replace(/,/gu, ""));
-    const why = match[4] ? ` (${match[4]})` : "";
-    return `Indexed ${count(found)} of ${count(seen)} files; ${count(left)} left out${why}`;
+  if (match && match[3] !== "0") {
+    // Completed jobs from earlier versions stored counts without separators.
+    const number = (digits: string) => Number(digits.replace(/,/gu, ""));
+    const parts = (match[4] ?? "").split(", ").filter(Boolean);
+    // Test inputs aren't code: they are skipped, not counted against the code that was left out.
+    const testPart = parts.find(part => /^[\d,]+ test data files?$/u.test(part));
+    const testData = testPart ? number(testPart.split(" ")[0]!) : 0;
+    const others = parts.filter(part => part !== testPart).map(part => part.replace(/\d[\d,]*/gu, digits => count(number(digits))));
+    const found = number(match[1]!), seen = number(match[2]!) - testData, left = number(match[3]!) - testData;
+    const skipped = testData ? `test data skipped (${count(testData)} ${testData === 1 ? "file" : "files"})` : "";
+    if (left > 0) return `Indexed ${count(found)} of ${count(seen)} files; ${count(left)} left out${others.length ? ` (${others.join(", ")})` : ""}${skipped ? `; ${skipped}` : ""}`;
+    return `Indexed ${count(found)} ${found === 1 ? "file" : "files"}; ${skipped}`;
   }
+  if (folder && row.results === 0) return "No code in this folder yet. MEX's own marker is not your code.";
   return `Indexed ${count(row.results)} ${row.results === 1 ? "file" : "files"}${row.state === "done with gaps" ? ", some couldn't be read" : ""}`;
 }
 

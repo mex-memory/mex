@@ -308,6 +308,7 @@ export function labelled(text: string): { label: string; text: string } {
   if ((m = /^(\d+ notes?) from your (.+?) memory, offered to your agents as hints$/u.exec(text))) return { label: "Agent memory", text: `${m[1]} from ${m[2]}, offered as hints` };
   if ((m = /^Indexed ([\d,]+ of [\d,]+ files; .+)$/u.exec(text))) return { label: "Your code", text: m[1]! };
   if (/^No code in this folder yet/u.test(text)) return { label: "Folder", text: "no code yet · MEX's own marker is not your code" };
+  if ((m = /^Indexed ([\d,]+ files?); (.+)$/u.exec(text))) return { label: "Your code", text: `${m[1]} indexed · ${m[2]}` };
   if ((m = /^Indexed (.+)$/u.exec(text))) return { label: "Your code", text: `${m[1]} indexed` };
   if ((m = /^Git history \((.+?)\):/u.exec(text))) return { label: "Git history", text: `${m[1]} read` };
   if ((m = /^Git history: (.+)$/u.exec(text))) return { label: "Git history", text: m[1]! };

@@ -48,6 +48,8 @@ export interface StatusView {
   /** Latest deep analysis for this repo, or a saved skip. Absent when it was never offered or the record can't be read. */
   deepAnalysis?: string;
   deepAnalysisPaused?: true;
+  /** Latest completed file index job for this checkout. */
+  fileIndex?: string;
   /** Reason from the latest code map job for this checkout, if it failed. */
   codeMapFailure?: string;
 }
@@ -162,6 +164,12 @@ export function readStatus(options: StatusOptions = {}): StatusView {
       view.knowledge = attempt(() => knowledge({ ...options, projectPath: root.root }));
       if (root.row && reader) {
         const projectId = root.row.project_id;
+        const index = attempt(() => reader.get<{ summary: string }>(
+          `SELECT summary FROM job_results WHERE job_id=(
+             SELECT id FROM jobs WHERE project_id=? AND kind='file-index' AND state IN ('done','done with gaps')
+               AND json_extract(params, '$.checkout')=? ORDER BY finished_at DESC, rowid DESC LIMIT 1
+           ) ORDER BY batch DESC LIMIT 1`, projectId, root.root));
+        if (index?.summary) view.fileIndex = index.summary;
         const deep = attempt(() => deepAnalysisStatus(reader, projectId, now));
         view.deepAnalysis = deep?.text;
         if (deep?.paused) view.deepAnalysisPaused = true;
@@ -309,6 +317,7 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
       lines.push(...(options.rich ? options.rich.rows([finding]) : renderFindings([finding], options.mode ?? { plain: true, ascii: !!options.ascii, color: false, width: undefined })));
     } else if (view.deepAnalysis) lines.push(view.deepAnalysis);
   }
+  if (view.fileIndex) lines.push("", `File index: ${view.fileIndex}`);
   if (view.codeMapFailure) lines.push("", `! Last code map job failed. ${view.codeMapFailure}`);
   if (options.codeMap) lines.push("", `${options.codeMap.state === "fresh" ? "✓" : "!"} Code map: ${options.codeMap.detail}`);
   lines.push("", "Background");
