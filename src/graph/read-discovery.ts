@@ -24,6 +24,11 @@ export function withGraphSourceFileLimit<T>(maxFiles: number, run: () => T): T {
   return sourceFileLimit.run(maxFiles, run);
 }
 
+/** @internal The lowered source-file limit in force, so an isolated candidate process can apply it too. */
+export function graphSourceFileLimitOverride(): number | undefined {
+  return sourceFileLimit.getStore();
+}
+
 const insensitive = process.platform === "win32" || process.platform === "darwin";
 const sourceExtensions = new Set(GRAPH_SUPPORTED_SOURCE_GLOB.slice(
   GRAPH_SUPPORTED_SOURCE_GLOB.indexOf("{") + 1, GRAPH_SUPPORTED_SOURCE_GLOB.indexOf("}"),

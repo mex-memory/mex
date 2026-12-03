@@ -7,7 +7,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { boundedCandidateMessage } from "../candidate-protocol.js";
+import { boundedCandidateMessage, graphCandidateRequest } from "../candidate-protocol.js";
 import { createGraphCandidateProgressSender } from "../candidate-progress.js";
 import { GRAPH_CANDIDATE_DIAGNOSTIC_BYTES, GraphCandidateProcessError, graphWorkerJobReason, runGraphCandidateProcess } from "../candidate-process.js";
 import { GRAPH_CORPUS_LIMITS } from "../corpus-policy.js";
@@ -505,6 +505,16 @@ describe("isolated graph candidate construction", () => {
     const engine = { languages: ["python"], files: 1, fallbackFiles: 0, wallMs: 12, peakRssMb: 30 };
     expect(boundedCandidateMessage({ type: "complete", result: { ...result, engine } })).not.toBeNull();
     expect(boundedCandidateMessage({ type: "complete", result: { ...result, engine: { ...engine, path: "src/app.py" } } })).toBeNull();
+  });
+
+  it("lets the request lower the source-file limit but never raise it", () => {
+    const identity = { realPath: "/x", dev: "1", ino: "2" };
+    const request = { version: 1, operation: "rebuild", projectRoot: "/p", candidatePath: "/c", workspace: "/w",
+      workspaceIdentity: identity, mexIdentity: identity };
+    expect(graphCandidateRequest.safeParse(request).success).toBe(true);
+    expect(graphCandidateRequest.safeParse({ ...request, maxSourceFiles: 1 }).success).toBe(true);
+    expect(graphCandidateRequest.safeParse({ ...request, maxSourceFiles: 0 }).success).toBe(false);
+    expect(graphCandidateRequest.safeParse({ ...request, maxSourceFiles: GRAPH_CORPUS_LIMITS.maxSourceFiles + 1 }).success).toBe(false);
   });
 
   it("reports a worker startup crash with its exit code and bounded local stderr", async () => {
