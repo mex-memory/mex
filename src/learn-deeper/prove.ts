@@ -6,11 +6,10 @@
  * - A `when:` pattern is kept only if the native matcher (the one delivery uses) finds it in the code a
  *   reviewer objected to in at least one before/after pair, in no fixed code at all, not in the writer's
  *   own "ok" example, and not already common in its area at HEAD. One counter-example is enough to reject.
- *   A team lesson seen in 2+ PRs keeps a pattern that is common at HEAD, labelled as a migration in
- *   progress: the speed bump fires only on edits that add an occurrence.
+ *   A rare pattern with existing uses is kept for new uses only, even for a one-PR lesson.
  *   A pattern that is one plain word is not evidence unless that word names a symbol declared in the reviewed code.
  * - History replay, at $0: later commits on the default branch that added the anti-pattern anyway are
- *   counted; a lesson the team didn't follow loses its pattern (one PR) or starts unticked (2+ PRs).
+ *   counted. For a pattern absent at HEAD, repeated additions still count against the lesson.
  * - Scopes, symbols and the fix range are checked against today's tree and the evidence.
  * A pattern that fails stays out: the entry is still useful as prose, and a weak pattern is never shipped.
  */
@@ -41,7 +40,7 @@ export const PROOF_LIMITS = {
 export type ProvenPattern = NonNullable<WriterEntry["when"]>[number] & {
   /** Indices into the cluster's evidence pairs the pattern was proven on. */
   pairs: number[];
-  migration: boolean;
+  newUsesOnly: boolean;
   /** Raw literal baselines, in scope order, for checks that use the file index. */
   indexCounts?: number[];
 };
@@ -397,7 +396,7 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
         continue;
       }
       const common = contrast.find(verdict => verdict.common);
-      if (common && result.cluster.support < 2) {
+      if (common) {
         failures.push(label + " is " + common.reason + ". Narrow the scope or remove this pattern.");
         continue;
       }
@@ -407,7 +406,7 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
         ordered.splice(ordered.indexOf(fixPair), 1);
         ordered.unshift(fixPair);
       }
-      result.when.push({ ...item, pairs: ordered.slice(0, 3), migration: common !== undefined,
+      result.when.push({ ...item, pairs: ordered.slice(0, 3), newUsesOnly: item.type === stop && sample.occurrences > 0,
         ...(sample.index_counts ? { indexCounts: sample.index_counts } : {}) });
     }
   }
@@ -418,11 +417,16 @@ export async function proveEntry(draft: WriterEntry, cluster: DraftSupport, cont
     const since = cluster.members.map(member => member.candidate.at).sort().at(-1)!;
     const log = await (context.history ?? gitHistory(context.tree))(pathspecs(context.tree, result.scope), since);
     if (log !== undefined) {
-      result.historyAdds = Math.max(...replayed.map(item => addedOccurrences(log, item.pattern)));
-      if (result.historyAdds > PROOF_LIMITS.historyAdds) {
+      const replay = replayed.map(item => ({ item, adds: addedOccurrences(log, item.pattern) }));
+      result.historyAdds = Math.max(...replay.map(({ adds }) => adds));
+      // Existing uses are already measured against the whole area at HEAD. A few
+      // commits that left those same rare uses in place do not establish a norm.
+      const contradicted = replay.filter(({ item, adds }) => !item.newUsesOnly && adds > PROOF_LIMITS.historyAdds);
+      if (contradicted.length) {
         if (result.cluster.support < 2) {
-          failures.push(`later commits added the anti-pattern ${result.historyAdds} times: the team doesn't hold to it`);
-          result.when = result.when.filter(item => item.type === "required");
+          for (const { item, adds } of contradicted) failures.push(`later commits added ${JSON.stringify(item.pattern)} ${adds} times: the team doesn't hold to it`);
+          const rejected = new Set(contradicted.map(({ item }) => item));
+          result.when = result.when.filter(item => !rejected.has(item));
         } else result.notAlwaysFollowed = true;
       }
     } else context.gaps?.add("Some later code changes could not be checked.");

@@ -60,6 +60,9 @@ func TestSelfCheckAreaFrequency(t *testing.T) {
 		{"above one percent", 150, 2, 2, true, "2 occurrences in 2 of 150 scoped files"},
 		{"exactly one percent", 200, 2, 2, false, "2 occurrences in 2 of 200 scoped files"},
 		{"one leftover file", 20, 1, 1, false, "1 occurrence in 1 of 20 scoped files"},
+		{"sparse uses in a wide scope", 4640, 4, 3, false, "4 occurrences in 3 of 4640 scoped files"},
+		{"concentrated uses above the scaled cap", 4640, 47, 1, true, "47 occurrences in 1 of 4640 scoped files"},
+		{"established practice in a wide scope", 4640, 1392, 1392, true, "1392 occurrences in 1392 of 4640 scoped files"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			area := make(Area, tc.files)

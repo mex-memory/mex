@@ -16,6 +16,7 @@ const DIFF_CONTEXT = 3;
 const lineContent = /[\p{L}\p{N}_]/u;
 const normalize = (line: string) => line.replace(/\s+/gu, "");
 const same = (a: string[], b: string[]) => a.length === b.length && a.every((line, i) => normalize(line) === normalize(b[i]!));
+const exact = (a: string[], b: string[]) => a.length === b.length && a.every((line, i) => line === b[i]);
 const splitLines = (text: string) => text === "" ? [] : text.replace(/\r\n/gu, "\n").replace(/\n$/u, "").split("\n");
 export type ReadReviewedFile = (commit: string, path: string, headRepo?: string, blob?: string, historical?: boolean) => Promise<string | undefined>;
 
@@ -243,14 +244,60 @@ function mapSpan(span: Span, lines: string[]): Span | undefined {
   if (to - from <= MAX_DIFF_GAP) return at(from + 1, to);
 }
 
+/** Undefined means no suggestion, null means there is no single complete replacement. */
+export function reviewSuggestion(body: string): string[] | null | undefined {
+  let fence: { marker: string; width: number; suggestion: boolean } | undefined;
+  let replacement: string[] | undefined;
+  for (const line of splitLines(body)) {
+    const match = /^ {0,3}(`{3,}|~{3,})(.*)$/u.exec(line);
+    if (fence) {
+      if (match && match[1]![0] === fence.marker && match[1]!.length >= fence.width && !match[2]!.trim()) fence = undefined;
+      else if (fence.suggestion) replacement!.push(line);
+    } else if (match) {
+      const marker = match[1]![0]!;
+      const suggestion = marker === "`" && /^suggestion[ \t]*$/u.test(match[2]!);
+      if (suggestion) {
+        if (replacement) return null;
+        replacement = [];
+      }
+      fence = { marker, width: match[1]!.length, suggestion };
+    }
+  }
+  return fence?.suggestion || (replacement && Buffer.byteLength(replacement.join("\n")) > MAX_REGION) ? null : replacement;
+}
+
+function suggestionSpan(span: Span, lines: string[], replacement: string[], fullFile: boolean, mapped?: Span): Span | undefined {
+  if (exact(span.lines.slice(span.first, span.last), replacement)) return undefined;
+  if (mapped && exact(lines.slice(mapped.first, mapped.last), replacement)) return mapped;
+
+  // The proposed text alone cannot locate the comment. Require unique,
+  // unchanged flanks (or known file edges) at the original and merged sites.
+  const locate = (index: number, direction: -1 | 1): number | undefined => {
+    const available = direction === -1 ? index : span.lines.length - index;
+    if (fullFile && available === 0) return direction === -1 ? 0 : lines.length;
+    for (let width = Math.min(3, available); width > 0; width--) {
+      const from = direction === -1 ? index - width : index;
+      const context = span.lines.slice(from, from + width);
+      if (!context.some(line => lineContent.test(line))) continue;
+      const original = hits(span.lines, context), merged = hits(lines, context);
+      if (original.length === 1 && merged.length === 1) return merged[0]! + (direction === -1 ? width : 0);
+    }
+  };
+  const first = locate(span.first, -1), last = locate(span.last, 1);
+  if (first !== undefined && last !== undefined && first <= last && exact(lines.slice(first, last), replacement)) {
+    return { lines, offset: 0, first, last, context: DIFF_CONTEXT };
+  }
+}
+
 export interface ReviewLocation {
   path: string; side: string; first: number; last: number; hunk: string; original: string;
   merge?: string; head: string; changedPaths: string[]; headRepo?: string;
+  suggestion?: string[] | null;
 }
 
 export async function reviewRegions(where: ReviewLocation, reader: RegionReader, gaps: Gaps):
 Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
-  const { path, side, hunk, first, last, merge, head } = where;
+  const { path, side, hunk, first, last, merge, head, suggestion } = where;
   if (safeRaw(hunk) !== hunk) { gaps.withheld(true); return { actedOn: false, withheld: true }; }
   if (Buffer.byteLength(hunk) > MAX_HUNK) {
     gaps.messages.add("Some review hunks exceeded the size limit.");
@@ -294,7 +341,13 @@ Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
   let afterPath = path;
   if (merge) {
     const merged = await reader.reviewed(merge, path, undefined, true);
-    if (merged) afterSpan = span === hunkCode ? align(context, merged) : mapSpan(span, merged);
+    const fullFile = span !== hunkCode;
+    const locateAfter = (lines: string[], samePath: boolean) => {
+      if (suggestion === null || (suggestion !== undefined && side !== "RIGHT")) return undefined;
+      const mapped = fullFile && samePath ? mapSpan(span, lines) : align(context, lines);
+      return suggestion === undefined ? mapped : suggestionSpan(context, lines, suggestion, fullFile && samePath, mapped);
+    };
+    if (merged) afterSpan = locateAfter(merged, true);
     else if (await reader.absent(merge, path)) {
       // A short mapped interval alone doesn't establish which changed path is a rename.
       const matches: Array<{ path: string; span: Span }> = [];
@@ -304,14 +357,14 @@ Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
           matches.length = 0;
           break;
         }
-        const match = revised && align(context, revised);
+        const match = revised && locateAfter(revised, false);
         if (match) matches.push({ path: renamed, span: match });
         if (matches.length > 1) break;
       }
       if (matches.length === 1) ({ path: afterPath, span: afterSpan } = matches[0]!);
     }
     if (afterSpan) code.after = cut(afterPath, merge, afterSpan, gaps);
-    else gaps.messages.add(merged ? "Some merged review anchors could not be located uniquely."
+    else if (!merged || suggestion === undefined) gaps.messages.add(merged ? "Some merged review anchors could not be located uniquely."
       : "Some merged review files were unavailable and had no unique rename.");
   } else gaps.messages.add("Some reviews had no readable merge commit.");
 
@@ -325,8 +378,8 @@ Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
   // Insertions beside the anchor can widen the bracket without changing any
   // of the reviewed lines. Credit only the removal or replacement of those lines.
   const afterLines = afterSpan?.lines.slice(afterSpan.first, afterSpan.last);
-  const actedOn = !!code.after && !!afterLines
-    && !afterLines.some((_, i) => same(anchorLines, afterLines.slice(i, i + anchorLines.length)));
+  const actedOn = !!code.after && !!afterLines && (suggestion !== undefined
+    || !afterLines.some((_, i) => same(anchorLines, afterLines.slice(i, i + anchorLines.length))));
   return { code, actedOn };
 }
 

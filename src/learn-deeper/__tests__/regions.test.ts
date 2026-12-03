@@ -6,7 +6,7 @@ import { pathToFileURL } from "node:url";
 import { expect, it, vi } from "vitest";
 import { Gaps } from "../harvest/evidence.js";
 import { reviewedFiles } from "../harvest/forge.js";
-import { commitRegions, RegionReader, reviewRegions } from "../harvest/regions.js";
+import { commitRegions, RegionReader, reviewRegions, reviewSuggestion } from "../harvest/regions.js";
 import { gitHistory } from "../prove.js";
 import { PinnedTree } from "../git.js";
 import { sourceDigest } from "../source.js";
@@ -16,18 +16,49 @@ const original = "a".repeat(40), merge = "b".repeat(40), head = "c".repeat(40);
 const gap = "Some merged review anchors could not be located uniquely.";
 
 async function review(before: string[] | undefined, after: string[], first: number, options: {
-  last?: number; current?: string[]; hunk?: string;
+  last?: number; current?: string[]; hunk?: string; body?: string;
 } = {}) {
-  const { last = first, current, hunk = `@@ -${first} +${first} @@\n ${before?.[first - 1]}` } = options;
+  const { last = first, current, body = "", hunk = `@@ -${first} +${first} @@\n ${before?.[first - 1]}` } = options;
   const reader = new RegionReader(".");
   const snapshots = new Map([[original, before], [merge, after], [head, current]]);
   vi.spyOn(reader, "read").mockImplementation(async commit => snapshots.get(commit));
   const gaps = new Gaps();
   const result = await reviewRegions({ path, original, merge, head: current ? head : merge, side: "RIGHT", first, last,
-    hunk, changedPaths: [path] }, reader, gaps);
+    hunk, changedPaths: [path], suggestion: reviewSuggestion(body) }, reader, gaps);
   return { ...result, gaps: gaps.list() };
 }
 
+it("uses the exact applied suggestion when the hunk has ambiguous whitespace-insensitive matches", async () => {
+  const before = ['start("a b");', "legacyCall();", 'end("a b");'];
+  const after = [before[0]!, "newCall();", before[2]!, 'start("ab");', "otherCall();", 'end("ab");'];
+  const result = await review(undefined, after, 2, {
+    hunk: "@@ -1,3 +1,3 @@\n " + before.join("\n "),
+    body: "Use the checked call.\n\n```suggestion\nnewCall();\n```",
+  });
+  expect(result).toMatchObject({ actedOn: true, code: { anchor: before[1], after: region(merge, 1, after.slice(0, 5)) } });
+});
+
+it("does not credit a different change when the comment's suggestion was unapplied", async () => {
+  const before = ["start();", "legacyCall();", "end();"];
+  const result = await review(before, ["start();", "otherCall();", "end();", "newCall();"], 2, {
+    body: "```suggestion\nnewCall();\n```",
+  });
+  expect(result.actedOn).toBe(false);
+});
+
+it("verifies a suggestion that replaces the entire reviewed file without code anchors", async () => {
+  const result = await review(["legacyCall();"], ["newCall();"], 1, { body: "```suggestion\nnewCall();\n```" });
+  expect(result).toMatchObject({ actedOn: true, code: { after: region(merge, 1, ["newCall();"]) } });
+});
+
+it("reads one complete suggestion outside other code fences", () => {
+  const valid = "```suggestion\r\n  useNewCall();\r\n```";
+  expect(reviewSuggestion(valid)).toEqual(["  useNewCall();"]);
+  expect(reviewSuggestion("```suggestion\n```")).toEqual([]);
+  expect(reviewSuggestion(valid + "\n\n" + valid)).toBeNull();
+  expect(reviewSuggestion("```suggestion\nuseNewCall();")).toBeNull();
+  expect(reviewSuggestion("````md\n" + valid + "\n````")).toBeUndefined();
+});
 function region(commit: string, start: number, lines: string[]) {
   const text = lines.join("\n");
   return { path, commit, start, end: start + lines.length - 1, text, hash: sourceDigest(text) };
