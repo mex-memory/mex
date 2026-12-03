@@ -1,5 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { once } from "node:events";
+import { mkdtempSync, rmdirSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, rmdir, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -502,13 +503,14 @@ export class PinnedTree {
   }
 
   private async withScratch<T>(home: string, jobId: string, run: (dir: string) => Promise<T>): Promise<T> {
+    // A sibling can remove the empty parent as it finishes. Create the child in the same turn.
     const parent = scratchPath(home, jobId, true)!;
-    const dir = await mkdtemp(join(parent, "batch-"));
+    const dir = mkdtempSync(join(parent, "batch-"));
     try {
       return await run(dir);
     } finally {
       await removeScratch(dir);
-      try { await rmdir(parent); } catch { /* a sibling batch, or a file Windows still has open */ }
+      try { rmdirSync(parent); } catch { /* a sibling batch, or a file Windows still has open */ }
     }
   }
 }

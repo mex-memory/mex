@@ -1,5 +1,5 @@
 /** Node alone owns these numbered, forward-only record.db migrations. */
-export const RECORD_SCHEMA_VERSION = 7;
+export const RECORD_SCHEMA_VERSION = 8;
 /** The hooks.db migrations are owned by Go. */
 export const HOOKS_SCHEMA_VERSION = 15;
 export const LEDGER_REPORT_SCHEMA_VERSION = 13;
@@ -177,4 +177,8 @@ CREATE TABLE learning_observations (
 );
 CREATE INDEX learning_observations_at ON learning_observations(project_id,at DESC,id);
 CREATE INDEX learning_observations_norm ON learning_observations(project_id,norm_id);
+` }, { version: 8, sql: `
+DROP INDEX model_batches_one_running;
+CREATE UNIQUE INDEX model_batches_running_slot ON model_batches(coalesce(json_extract(pricing,'$.slot'),0))
+  WHERE state='running';
 ` }];

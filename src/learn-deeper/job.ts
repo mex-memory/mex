@@ -10,14 +10,14 @@ import type { RecordWriter } from "../record/index.js";
 import { clearLearningRows, clearReviewRead, learningRunPrefix } from "../record/learning-rows.js";
 import { refreshOwnUsage } from "../record/own-usage.js";
 import { nativeBinary } from "../knowledge/check.js";
-import { ForgeClient, hostToken, SourceError } from "./forge.js";
+import { ForgeClient, hostToken, SourceError, Stopped } from "./forge.js";
 import { clearLearningChecks, origin, PinnedTree } from "./git.js";
 import { hosts } from "./hosts.js";
 import { DEEP_ANALYSIS, LEARN_KIND, Plan, type LearningPlan } from "./plan.js";
 import { planHarvest } from "./harvest/index.js";
 import { readReviews, reviewReadNotice, savedReviewChange, savedReviewCheckedAt, type ReviewProgress } from "./review-read.js";
 import { REVIEW_FILL_PROGRESS, screenMetaKey, screenReview, ScreenReviewChanged } from "./screen-read.js";
-import { AgentActive, canTakeScreenRead, CURSOR_KEY, harvestClient, initialState, PipelineState, publishedBatch, reviewRows, runPipelineBatch, savedCursor } from "./pipeline.js";
+import { AgentActive, canTakeScreenRead, CURSOR_KEY, harvestClient, initialState, PipelineState, publishedBatch, reviewRows, runPipelineBatch, savedCursor, streamedRead } from "./pipeline.js";
 import type { HarvestPlan } from "./harvest/types.js";
 import { planWeekly, queuePatternRecount, RefreshDeferred, sweepExpiredTrials, sweepWeeklyRetirements, weeklySources } from "./weekly.js";
 import { DAY_MS, nextWeeklyAt, publishWeeklyWake, SCHEDULE, scheduleFromPlan, sessionsActive, WEEKLY_KIND, WeeklySchedule, weeklySchedule } from "./weekly-schedule.js";
@@ -169,6 +169,10 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       if (backgroundStartup) {
         const project = job.project_id!;
         const state = checkpoint(job);
+        if (!state.rawPurged && (streamedRead(writer, job)
+          || writer.db.prepare("SELECT 1 FROM model_batches WHERE job_id=? AND admitted_at IS NOT NULL AND json_extract(pricing,'$.parallel')=1").get(job.id))) {
+          return { progress: "Resuming from the last finished batch" };
+        }
         // Sources can be read again for free. A paid batch may already have
         // run, so keep only durable results after clearing temporary data.
         const admitted = writer.db.prepare("SELECT 1 FROM model_batches WHERE job_id=? AND admitted_at IS NOT NULL").get(job.id);
@@ -264,7 +268,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         if (state.v2 && !decoded.success) return finishGap(restart);
         const v2 = decoded.success ? decoded.data : initialState(savedCursor(writer, project));
         let active = plan;
-        if (v2.phase === "harvest") {
+        if (v2.phase === "harvest" && !streamedRead(writer, job)?.state.harvestDone) {
           client = await deps.client(active);
           if (active.reviewRead) {
             if (client.anonymous) throw new SourceError("login");
@@ -343,6 +347,9 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         return { checkpoint: next, results: out.results, tokens: spent(), done: out.done,
           gaps: out.done && next.gaps.length > 0, summary: pipelineSummary(out.state, next.gaps), progress: out.progress };
       } catch (error) {
+        if (error instanceof Stopped && writer.db.prepare("SELECT request FROM jobs WHERE id=?").get(job.id)?.request) {
+          return { checkpoint: state, wait: "Waiting to continue deep analysis" };
+        }
         if (error instanceof ScreenReviewChanged) {
           writer.db.prepare(`UPDATE settings SET value='' WHERE scope=? AND key=?
             AND EXISTS(SELECT 1 FROM jobs WHERE id=? AND owner=? AND state='running')`)

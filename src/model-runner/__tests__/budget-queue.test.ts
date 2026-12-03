@@ -130,6 +130,44 @@ describe("durable model admissions", () => {
     expect(claimModelBatch(writer, second, NOW)).toBeUndefined();
     settleModelBatch(writer, second, usage());
   });
+  it("admits three sibling calls, then gives a waiting independent call its turn", () => {
+    registerJobKind({ name: "parallel-fixture", label: "Parallel fixture", scope: "project", sideEffects: "idempotent", runBatch: () => ({ done: true, checkpoint: null }) });
+    const { job } = enqueueJob(writer, { kind: "parallel-fixture", projectId });
+    const sibling = () => enqueueModelBatch(writer, request({
+      automatic: undefined, consented: { ceiling: 100, estimate: { input: 10, output: 0, cache_read: 0, cache_write: 0 } },
+      job: { jobId: job.id, batch: 0, projectId, parallel: true },
+    }), NOW);
+    const running = Array.from({ length: 3 }, sibling);
+    for (const batch of running) expect(claimModelBatch(writer, batch, NOW)).toBeUndefined();
+    const explicit = enqueueModelBatch(writer, request({ automatic: undefined }), NOW);
+    const fourth = sibling();
+    const automatic = enqueueModelBatch(writer, request(), NOW);
+    expect(claimModelBatch(writer, fourth, NOW)).toBe("queue");
+    expect(claimModelBatch(writer, explicit, NOW)).toBe("queue");
+    expect(claimModelBatch(writer, automatic, NOW)).toBe("queue");
+    for (const batch of running) settleModelBatch(writer, batch, usage({ input: 10, output: 0 }));
+    expect(claimModelBatch(writer, fourth, NOW)).toBe("queue");
+    expect(claimModelBatch(writer, explicit, NOW)).toBeUndefined();
+    settleModelBatch(writer, explicit, usage());
+    expect(claimModelBatch(writer, fourth, NOW)).toBeUndefined();
+  });
+  it("counts unsettled reservations inside the same ceiling transaction", () => {
+    registerJobKind({ name: "ceiling-fixture", label: "Ceiling fixture", scope: "project", sideEffects: "idempotent", runBatch: () => ({ done: true, checkpoint: null }) });
+    const { job } = enqueueJob(writer, { kind: "ceiling-fixture", projectId });
+    const sibling = () => enqueueModelBatch(writer, request({
+      automatic: undefined, consented: { ceiling: 100, estimate: { input: 40, output: 0, cache_read: 0, cache_write: 0 } },
+      job: { jobId: job.id, batch: 0, projectId, parallel: true },
+    }), NOW);
+    const [a, b, c] = [sibling(), sibling(), sibling()];
+    expect(claimModelBatch(writer, a, NOW)).toBeUndefined();
+    expect(claimModelBatch(writer, b, NOW)).toBeUndefined();
+    expect(recordedModelSpend(writer, job.id)).toBe(80);
+    expect(claimModelBatch(writer, c, NOW)).toBe("queue");
+    expect(entry(c.id).admitted_at).toBeNull();
+    settleModelBatch(writer, a, { input: 20, output: 0, cache_read: 0, cache_write: 0, estimated: false, model: "opus" });
+    expect(claimModelBatch(writer, c, NOW)).toBeUndefined();
+    expect(recordedModelSpend(writer, job.id)).toBe(100);
+  });
   it("does not let an automatic hold block an explicit command or another agent", () => {
     writer.db.prepare("INSERT INTO usage_windows VALUES('claude','primary',?,75,?,'allowed')").run(iso(NOW), iso(NOW + 60_000));
     const held = enqueueModelBatch(writer, request(), NOW);

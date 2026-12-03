@@ -22,11 +22,12 @@ export function tokenReservation(pricing: string): TokenReservation | undefined 
 }
 
 /** An admitted attempt with incomplete accounting still owns its full reservation. */
-export function recordedModelSpend(reader: RecordWriter | Pick<RecordReader, "all">, jobId: string, batchId?: number): number {
+export function recordedModelSpend(reader: RecordWriter | Pick<RecordReader, "all">, jobId: string, batchId?: number, settledOnly = false): number {
   const sql = `SELECT b.pricing,b.state,count(c.batch_id) reports,coalesce(max(c.estimated),0) estimated,
     coalesce(sum(c.input+c.cache_write+c.cache_read+c.output),0) tokens
     FROM model_batches b LEFT JOIN model_calls c ON c.batch_id=b.id
-    WHERE b.job_id=? AND b.admitted_at IS NOT NULL${batchId === undefined ? "" : " AND b.id=?"} GROUP BY b.id`;
+    WHERE b.job_id=? AND b.admitted_at IS NOT NULL${batchId === undefined ? "" : " AND b.id=?"}
+    ${settledOnly ? "AND b.state<>'running'" : ""} GROUP BY b.id`;
   type Charge = { pricing: string; state: string; reports: number; estimated: number; tokens: number };
   const params = batchId === undefined ? [jobId] : [jobId, batchId];
   const rows = "db" in reader ? reader.db.prepare(sql).all(...params) as unknown as Charge[] : reader.all<Charge>(sql, ...params);
