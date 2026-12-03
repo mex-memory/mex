@@ -362,28 +362,30 @@ it("keeps the holdout's local capture and empty replies, and reports priced medi
     }
     await complete(controls[0]!, true, 2);
     expect(current().holdouts[0]).toMatchObject({ active: { sessions: 0, requestsIqr: null, inputEquivalentIqr: null },
-      holdout: { sessions: 1 }, avoidedRequestCredit: null });
+      holdout: { sessions: 1 } });
     await complete(controls[1]!, true, 3);
-    expect(current().holdouts[0]).toMatchObject({ holdout: { requestsIqr: { p25: 2.25, p75: 2.75 } }, observedDifference: null });
+    expect(current().holdouts[0]).toMatchObject({ holdout: { requestsIqr: { p25: 2.25, p75: 2.75 } } });
     for (const [i, id] of active.entries()) await complete(id, false, [2, 2, 2, 3, 4][i]!);
     for (const [i, id] of controls.slice(2, 5).entries()) await complete(id, true, [3, 4, 5][i]!);
     const report = current();
     expect(report.sessions).toEqual([expect.objectContaining({
       model: "claude-sonnet-5-5", sessions: 5, requests: 2, observedInputEquivalent: 4_600, finalInputTokens: 3_000,
-      mexContextTokens: expect.any(Number), hostCompactionNet: expect.any(Number), mexToolLeversNet: expect.any(Number),
+      mexContextTokens: expect.any(Number),
     })]);
     expect(report.holdouts).toEqual([expect.objectContaining({
       active: { sessions: 5, medianRequests: 2, medianInputEquivalent: 4_600,
         requestsIqr: { p25: 2, p75: 3 }, inputEquivalentIqr: { p25: 4_600, p75: 6_900 } },
       holdout: { sessions: 5, medianRequests: 3, medianInputEquivalent: 6_900,
         requestsIqr: { p25: 3, p75: 4 }, inputEquivalentIqr: { p25: 6_900, p75: 9_200 } },
-      current: true, earlyEstimate: true, observedDifference: 2_300, avoidedRequestCredit: 2_300, fewerRequests: 1,
+      current: true,
     })]);
     const output = formatLedgerReport(report);
-    expect(output).toContain("Estimated avoided-request credit +2,300");
-    expect(output).toContain("MEX-on median spend 4,600 (middle 50% 4,600–6,900) · median requests 2 (middle 50% 2–3)");
-    expect(output).toContain("Holdout median spend 6,900 (middle 50% 6,900–9,200) · median requests 3 (middle 50% 3–4)");
-    expect(output).toContain("These estimates are early and noisy until each group has about 20 sessions.");
+    expect(output).not.toMatch(/reference profile|compaction net|tool-lever net|difference|credit/iu);
+    expect(JSON.stringify(report)).not.toMatch(/hostCompactionNet|mexToolLeversNet|observedDifference|avoidedRequestCredit|fewerRequests/u);
+    expect(output).toContain("Observed usage 4,600 across 2 requests");
+    expect(output).toContain("MEX-on median usage 4,600 (middle 50% 4,600–6,900) · median requests 2 (middle 50% 2–3)");
+    expect(output).toContain("Holdout median usage 6,900 (middle 50% 6,900–9,200) · median requests 3 (middle 50% 3–4)");
+    expect(output).toContain("The study measures session usage and request counts.");
     expect(ledgerReport(transcripts, { home })).toMatchObject({ registered: false, sessions: [], holdouts: [] });
 
     hook("SessionStart", controls[5]!, { source: "startup" });
