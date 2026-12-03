@@ -159,7 +159,7 @@ const NOT_STARTED = "Deep analysis not started · `mex learn` starts it any time
 
 /** Agents with a model runner that this beta does not offer for deep analysis. */
 const LATER_AGENTS = ["cursor", "antigravity", "gemini", "copilot", "opencode", "kiro", "devin"] as const;
-export const COMING_SOON = "Deep analysis with Cursor, Antigravity, Gemini CLI, Copilot CLI, OpenCode, Kiro and Devin is coming soon. It isn't in this beta yet.";
+export const COMING_SOON = "Deep analysis with more agents comes in MEX 0.9.0.";
 
 export function comingSoonAgent(id: string): boolean {
   return (LATER_AGENTS as readonly string[]).includes(id);

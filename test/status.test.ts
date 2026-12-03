@@ -19,7 +19,7 @@ function fixture(network = false) {
   const writer = openRecord({ ...storage, projectPath: root, git: () => { throw new Error("No git"); } });
   const projectId = writer.checkout(root)!.project_id, location = writer.location;
   writer.close();
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: join(base, "claude"), CODEX_HOME: join(base, "codex"), MEX_OFF: "0" };
+  const env = { ...process.env, PATH: base, CLAUDE_CONFIG_DIR: join(base, "claude"), CODEX_HOME: join(base, "codex"), MEX_OFF: "0" };
   return { base, home, root, projectId, location, env, options: { ...storage, cwd: root, env, now } };
 }
 

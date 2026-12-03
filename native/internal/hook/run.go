@@ -387,7 +387,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}
 	// Proof checks at Stop, on every agent that can send the agent back.
 	// They read the session's changed lines, which other stops don't load.
-	if ev.Kind == contract.Stop && !h.levers.raw && !h.levers.noStop && !failed && reply.Decision != contract.Deny {
+	if ev.Kind == contract.Stop && (ev.Agent == "claude-code" || ev.Agent == "codex" || h.getenv("MEX_EARLY_AGENTS") == "1") && !h.levers.raw && !h.levers.noStop && !failed && reply.Decision != contract.Deny {
 		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.Deny {
 			senv := denv
 			senv.Changed = loadChanged(changedPath(recordDirectory, ev)).Lines

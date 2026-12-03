@@ -37,6 +37,43 @@ function fixture() {
 function git(root: string, ...args: string[]) { return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
 
 describe("machine-wide hook installation", () => {
+  it("installs just Claude Code and Codex when other agents are on PATH", async () => {
+    const f = fixture();
+    const bin = join(f.base, "bin");
+    for (const name of ["claude", "codex", "copilot", "opencode", "cursor-agent"]) {
+      const file = join(bin, process.platform === "win32" ? `${name}.exe` : name);
+      write(file, "");
+      chmodSync(file, 0o755);
+    }
+    const result = await installAgents({ ...f.options, available: undefined, env: { PATH: bin } });
+    expect(result.agents).toEqual(["claude-code", "codex"]);
+    expect(result.notices.filter(line => line.includes("full support"))).toEqual([
+      "Cursor found · full support comes in MEX 0.9.0",
+      "Copilot CLI found · full support comes in MEX 0.9.0",
+      "OpenCode found · full support comes in MEX 0.9.0",
+    ]);
+    expect(existsSync(f.copilot)).toBe(false);
+    expect(existsSync(join(f.user, ".config"))).toBe(false);
+  });
+
+  it("retires old hooks even with no supported agent found and keeps unrelated hooks", async () => {
+    const f = fixture();
+    const plugin = join(f.user, ".config", "opencode", "plugin", "mex.js");
+    const other = { type: "command", bash: "./local-check.sh" };
+    write(f.copilot, JSON.stringify({ version: 1, hooks: { preToolUse: [other] } }));
+    const early = await installAgents({ ...f.options, available: () => true, env: { MEX_EARLY_AGENTS: "1" } });
+    expect(early.agents).toEqual(["claude-code", "codex", "copilot", "opencode"]);
+    const cleanup = { ...f.options, available: () => false };
+    expect((await installAgents({ ...cleanup, dryRun: true })).changes.map(change => change.path)).toEqual([f.copilot, plugin]);
+    expect(existsSync(plugin)).toBe(true);
+    await installAgents(cleanup);
+    expect(existsSync(plugin)).toBe(false);
+    expect(JSON.parse(readFileSync(f.copilot, "utf8")).hooks).toEqual({ preToolUse: [other] });
+    expect((await installAgents(cleanup)).changes).toEqual([]);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(JSON.parse(readFileSync(f.copilot, "utf8")).hooks).toEqual({ preToolUse: [other] });
+  });
+
   it("previews without creating a home, record, runtime or settings", async () => {
     const f = fixture();
     const result = await installAgents({ ...f.options, dryRun: true });
@@ -437,14 +474,14 @@ describe("installing from npx", () => {
     const saved = process.argv[1];
     process.argv[1] = join(tmpdir(), "_npx", "1f2e", "node_modules", "mex-agent", "dist", "cli.js");
     try {
-      await expect(installAgents({ dryRun: true })).rejects.toThrow("npm i -g mex-agent@next");
+      await expect(installAgents({ dryRun: true })).rejects.toThrow("npm i -g mex-agent`, then");
     } finally { process.argv[1] = saved; }
   });
 });
 
 describe("Copilot CLI: registered only after the hook command proves it runs", () => {
   const withCopilot = (f: ReturnType<typeof fixture>, extra: Partial<InstallOptions> = {}): InstallOptions =>
-    ({ ...f.options, available: () => true, commandTest: () => ({ ok: true }), ...extra });
+    ({ ...f.options, env: { MEX_EARLY_AGENTS: "1" }, available: () => true, commandTest: () => ({ ok: true }), ...extra });
 
   it("registers every Copilot event with bash and powershell commands and a short timeout", async () => {
     const f = fixture();
@@ -512,7 +549,7 @@ describe("OpenCode: one plugin file, removed on uninstall", () => {
     const f = fixture();
     const xdg = join(f.user, "xdg");
     const plugin = join(xdg, "opencode", "plugin", "mex.js");
-    const options: InstallOptions = { ...f.options, env: { XDG_CONFIG_HOME: xdg }, available: agent => agent === "opencode" };
+    const options: InstallOptions = { ...f.options, env: { XDG_CONFIG_HOME: xdg, MEX_EARLY_AGENTS: "1" }, available: agent => agent === "opencode" };
     const result = await installAgents(options);
     expect(result.agents).toEqual(["opencode"]);
     const text = readFileSync(plugin, "utf8");

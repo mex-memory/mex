@@ -13,7 +13,7 @@ import { realPath } from "./record/project.js";
 import type { LocationOptions } from "./record/location.js";
 import { listJobs, type JobRow } from "./record/jobs.js";
 import { modelBudgetSnapshot } from "./model-runner/budget-queue.js";
-import { detectAgents } from "./model-runner/agents.js";
+import { AGENT_SUPPORT_LATER, detectAgents, releaseAgent } from "./model-runner/agents.js";
 import { DEFAULT_CAP_BASIS_POINTS } from "./model-runner/budget-policy.js";
 import { weightedTokens } from "./model-runner/budget-policy.js";
 import { modelWeights } from "./model-runner/budget-prices.js";
@@ -40,6 +40,7 @@ export interface StatusView {
   defaultsReport?: DefaultsReport;
   repository: { state: Switch; capture: Switch } | null;
   agents: AgentStatus[];
+  agentsComingLater?: string[];
   binary: { state: "native" | "missing" | "unknown"; version?: string };
   hookErrors: HookErrors | null;
   knowledge: KnowledgeStatus | null;
@@ -134,6 +135,9 @@ export function readStatus(options: StatusOptions = {}): StatusView {
     knowledge: null, background: null, modelUse: null };
   try {
     view.outputLevers = (env.MEX_LEVERS === "on" || env.MEX_LEVERS !== "off" && reader?.setting("global", "levers.output") === "on") ? "on" : "off";
+    const detected = detectAgents({ env, includeSessions: false }).filter(agent => agent.installed);
+    const agentsComingLater = detected.filter(agent => !releaseAgent(agent.id, env)).map(agent => agent.name);
+    if (agentsComingLater.length) view.agentsComingLater = agentsComingLater;
     const rows = attempt(() => installationChanges(options));
     for (const agent of ["claude-code", "codex"] as const) {
       view.agents.push((rows && attempt(() => installedAgent(agent, rows))) || { agent, installed: null, events: null });
@@ -150,7 +154,7 @@ export function readStatus(options: StatusOptions = {}): StatusView {
       view.defaultsReport = parseDefaultsReport(reader?.setting(defaultsScope(root.root), DEFAULTS_REPORT));
       if (view.defaultsReport?.unavailable.length) {
         // Older reports can contain names inferred from repository files.
-        const installed = new Set(detectAgents({ env, includeSessions: false }).filter(agent => agent.installed).map(agent => agent.name));
+        const installed = new Set(detected.filter(agent => releaseAgent(agent.id, env)).map(agent => agent.name));
         view.defaultsReport.unavailable = view.defaultsReport.unavailable.filter(name => name === NO_NATIVE_DEFAULTS || installed.has(name));
       }
       view.repository = attempt(() => {
@@ -287,6 +291,7 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
     ...(view.repository?.state === "on" && view.defaultsReport?.enabled ? [defaultsSummary(view.defaultsReport)] : []), "");
   lines.push("Agents");
   for (const agent of view.agents) lines.push(`  ${agent.installed ? "✓" : "!"} ${NAMES[agent.agent]}: ${agent.installed === null ? "unknown" : agent.installed ? `hooks installed (${agent.events} events)` : `hooks not installed or incomplete (${agent.events} events)`}${agent.lastCall ? ` · last call ${ago(agent.lastCall, now)}` : ""}${agent.agent === "codex" && agent.installed ? " · trust them once in Codex (/hooks, or Review hooks in the app)" : ""}`);
+  for (const name of view.agentsComingLater ?? []) lines.push(`  ${name} ${AGENT_SUPPORT_LATER}`);
   lines.push(`  ${view.binary.state === "native" ? "✓" : "!"} Hook binary ${view.binary.state === "native" ? `${view.binary.version || "unknown version"} (native)` : view.binary.state}`);
   const errors = view.hookErrors;
   const late = lateHookErrors(errors, now);

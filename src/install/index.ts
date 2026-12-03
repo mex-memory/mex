@@ -6,7 +6,7 @@ import { homedir, tmpdir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { mexHomeDir } from "../global-config.js";
-import { detectAgents } from "../model-runner/agents.js";
+import { AGENT_SUPPORT_LATER, detectAgents, earlyAgentsEnabled, releaseAgent } from "../model-runner/agents.js";
 import { openRecord, openRecordReadOnly, type RecordWriter } from "../record/index.js";
 import { recordLocation, type LocationOptions } from "../record/location.js";
 import { withContainedArtifactLock } from "../team/artifacts/filesystem.js";
@@ -15,7 +15,7 @@ import { cliEntryPath, launcherFile } from "../hooks/shim/launcher.js";
 import { assertUntracked, equalSnapshot, installPath, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, readSnapshot, replaceFile, samePath, snapshotBytes, type Snapshot } from "./files.js";
 import { agentSettings, CODEX_TRUST_NOTICE, FAILURE_BLOCKS, installSettings, withoutSettings, isLegacyHandler, parseSettings, removeHandlers, type Agent, type HookCommand } from "./settings.js";
 import { decodeSnapshot, restoreSettings } from "./recovery.js";
-import { opencodePlugin } from "./opencode-plugin.js";
+import { opencodePlugin, OPENCODE_PLUGIN_MARKER } from "./opencode-plugin.js";
 import { journaledExcludeFiles, restoreExcludeBlocks } from "../repo-start/exclude.js";
 import { nativeUninstallPaths, restoreNativeFiles } from "../knowledge/native-journal.js";
 import { previewLegacyNativeFiles, restoreLegacyNativeFiles } from "../knowledge/native-write.js";
@@ -141,21 +141,32 @@ export function testCommand(command: HookCommand, env: NodeJS.ProcessEnv, fallba
 /** Global installation only. Project registration and the first screen belong to setup. */
 export async function installAgents(options: InstallOptions = {}): Promise<InstallResult> {
   if (!options.entry && fromNpxCache(cliEntryPath())) {
-    throw new Error("MEX is running through npx, from npm's temporary cache; hooks installed from there stop working when npm clears it. Install MEX once with `npm i -g mex-agent@next`, then run `mex install`.");
+    throw new Error("MEX is running through npx, from npm's temporary cache; hooks installed from there stop working when npm clears it. Install MEX once with `npm i -g mex-agent`, then run `mex install`.");
   }
   const env = options.env ?? process.env;
   const user = options.userHome ?? homedir();
   const location = recordLocation({ home: options.home ?? mexHomeDir(), create: false });
   const platform = options.platform ?? process.platform;
-  const paths = agentSettings(user, env);
+  const copilotOverride = env.COPILOT_HOME?.trim();
+  const paths = agentSettings(user, !earlyAgentsEnabled(env) && copilotOverride && !isAbsolute(copilotOverride)
+    ? { ...env, COPILOT_HOME: undefined } : env);
   const detected = options.available ? [] : detectAgents({ env, platform, userHome: user, includeSessions: false });
-  const available = (id: Agent | PluginAgent) => options.available?.(id)
-    ?? detected.some(agent => agent.id === id && agent.installed && agent.hooks === "supported");
+  const available = (id: Agent | PluginAgent) => releaseAgent(id, env) && (options.available?.(id)
+    ?? detected.some(agent => agent.id === id && agent.installed && agent.hooks === "supported"));
   const agents = (Object.keys(paths) as Agent[]).filter(available);
   const opencode = available("opencode");
   const pluginPath = opencode ? installPath(opencodePluginPath(user, env)) : null;
   const result: InstallResult = { agents: [...agents, ...(opencode ? ["opencode" as const] : [])], changes: [], notices: [], legacyTracked: [] };
-  if (!result.agents.length) return result;
+  result.notices.push(...detected.filter(agent => agent.installed && !releaseAgent(agent.id, env))
+    .map(agent => `${agent.name} ${AGENT_SUPPORT_LATER}`));
+  const cleanup = !earlyAgentsEnabled(env);
+  let oldPlugin: string | undefined;
+  if (cleanup) {
+    try { oldPlugin = opencodePluginPath(user, env); }
+    catch { result.notices.push("Review the OpenCode configuration path to remove old MEX hooks."); }
+  }
+  if (!result.agents.length && (!cleanup || !existsSync(location.record)
+    && !existsSync(paths.copilot) && !(oldPlugin && existsSync(oldPlugin)))) return result;
   // Validate every destination before changing any of them.
   for (const agent of agents) {
     const path = installPath(paths[agent]);
@@ -165,6 +176,8 @@ export async function installAgents(options: InstallOptions = {}): Promise<Insta
   }
   const planAndApply = (writer?: RecordWriter): InstallResult => {
       const mexHome = dirname(installPath(join(writer?.location.home ?? location.home, "placeholder")));
+      if (cleanup) retireEarlyHooks(paths.copilot, oldPlugin, mexHome, platform, result, writer);
+      if (!result.agents.length) return result;
       const bin = join(mexHome, "bin");
       const fallback = join(bin, "mex-hook.cjs");
       const source = options.fallbackFile ?? fileURLToPath(new URL("./hook-fallback.cjs", import.meta.url));
@@ -246,6 +259,53 @@ export async function installAgents(options: InstallOptions = {}): Promise<Insta
       return installed;
     });
   } finally { writer.close(); }
+}
+
+function retireEarlyHooks(copilot: string, plugin: string | undefined, home: string, platform: NodeJS.Platform,
+  result: InstallResult, writer?: RecordWriter): void {
+  const rows = writer ? activeRows(writer) : installationChanges({ home });
+  const commands: HookCommand[] = [
+    { path: join(home, "bin", binaryFileName(platform)), args: [] },
+    { path: "node", args: [join(home, "bin", "mex-hook.cjs")] },
+  ];
+  let retired = false;
+  for (const agent of ["copilot", "opencode"] as const) {
+    const kind = agent === "copilot" ? "settings" : "runtime";
+    const owned = rows.filter(row => row.agent === agent && row.key === `${PREFIX}${kind}`);
+    const paths = new Set(owned.map(row => row.path));
+    const configured = agent === "copilot" ? copilot : plugin;
+    if (configured) paths.add(configured);
+    for (const path of paths) {
+      try {
+        const target = installPath(path);
+        const before = readSnapshot(target, kind === "settings" ? MAX_SETTINGS_BYTES : MAX_RUNTIME_BYTES);
+        const bytes = snapshotBytes(before);
+        let after = before;
+        if (agent === "copilot") {
+          // Leave unrelated settings alone, even if they use a format we cannot parse.
+          if (bytes?.includes("mex-hook") || bytes?.includes("--mex-managed")) {
+            const remaining = withoutSettings(bytes, commands);
+            if (remaining && remaining !== bytes) after = { ...before, data: remaining.toString("base64") };
+          }
+        } else if (bytes?.subarray(0, OPENCODE_PLUGIN_MARKER.length).toString() === OPENCODE_PLUGIN_MARKER) {
+          after = { data: null, mode: 0 };
+        }
+        if (!equalSnapshot(before, after)) {
+          assertUntracked(target);
+          if (writer) replaceFile(target, before, after);
+          result.changes.push({ path: target, agent, kind, before, after });
+        }
+        // The retired settings must not be restored by a later uninstall.
+        if (writer) for (const row of owned.filter(row => samePath(row.path, target))) {
+          writer.db.prepare("UPDATE installs SET key=? WHERE id=?").run(`restored:${row.key}`, row.id);
+          retired = true;
+        }
+      } catch {
+        result.notices.push(`Review old MEX hooks in ${AGENT_NAMES[agent]} settings at ${path}.`);
+      }
+    }
+  }
+  if (writer && retired) writeRecovery(writer);
 }
 
 function cleanLegacyProjectSettings(cwd: string, result: InstallResult, writer: RecordWriter | undefined, options: InstallOptions): void {

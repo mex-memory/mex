@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { planNative } from "../native-plan.js";
 import type { Candidate } from "../native-select.js";
 import { excludeFile, writeNative } from "../native-write.js";
@@ -31,6 +31,8 @@ const read = (root: string, path: string) => readFileSync(join(root, path), "utf
 const status = (root: string) => execFileSync("git", ["-C", root, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" });
 
 describe("writing native files", () => {
+  beforeEach(() => vi.stubEnv("MEX_EARLY_AGENTS", "1"));
+  afterEach(() => vi.unstubAllEnvs());
   it("writes Copilot's path-scoped instructions alongside Claude Code's rules", () => {
     const { root, project } = setup();
     const result = writeNative(planNative(root, ["claude-code", "copilot"], [team("mx_root01"), team("mx_api001", "apps/api/**"), mine("mx_note01")]), { root, projectDirectory: project });

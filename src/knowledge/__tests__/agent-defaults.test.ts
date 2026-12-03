@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { additionalUninstallPaths, uninstallAgents } from "../../install/index.js";
 import { openRecord } from "../../record/index.js";
 import { setCheckoutEnabled } from "../../controls/index.js";
@@ -34,6 +34,7 @@ function fixture() {
 }
 
 describe("agent defaults", () => {
+  afterEach(() => vi.unstubAllEnvs());
   it.each([
     { agent: "claude-code", path: ".claude/rules/mex-local.md", own: "CLAUDE.md", header: "<!-- mex:generated" },
     { agent: "codex", path: "AGENTS.md", own: "README.md", header: "<!-- mex:generated" },
@@ -42,6 +43,7 @@ describe("agent defaults", () => {
     const f = fixture();
     f.put(own, "# Instructions\r\nUse the staging branch for release candidates.\r\n");
     const before = f.get(own);
+    if (agent === "copilot") vi.stubEnv("MEX_EARLY_AGENTS", "1");
     const run = () => rebuildNative(f.options, { agents: [agent], setupDefaults: {} });
     expect(run().written).toEqual([path]);
     const output = f.get(path).toString();

@@ -21,7 +21,7 @@ const ROWS: AnalysisAgentRow[] = [
   { id: "claude-code", name: "Claude Code", note: "uses your Claude plan · you use it most", cost: "uses your Claude plan" },
   { id: "codex", name: "Codex", note: "uses your ChatGPT plan", cost: "uses your ChatGPT plan" },
 ];
-const LATER = "Deep analysis with Cursor, Antigravity, Gemini CLI, Copilot CLI, OpenCode, Kiro and Devin is coming soon. It isn't in this beta yet.";
+const LATER = "Deep analysis with more agents comes in MEX 0.9.0.";
 
 describe("deep analysis screens", () => {
   it("opens details on the list and Escape closes without a decision", async () => {
@@ -211,7 +211,11 @@ describe("deep analysis screens", () => {
       { id: "codex", name: "Codex", installed: true, cli: "codex", hooks: "supported", sessions7d: 1, runner },
       { id: "claude-code", name: "Claude Code", installed: true, cli: "claude", hooks: "supported", sessions7d: 1, runner },
     ];
-    expect(agentHookLines(agents, ["claude-code"])).toEqual(["Codex · deep analysis only · run mex install to add hooks"]);
+    expect(agentHookLines(agents, ["claude-code"], {})).toEqual([
+      "Cursor found · full support comes in MEX 0.9.0",
+      "Antigravity found · full support comes in MEX 0.9.0",
+      "Codex found · run mex install to add hooks",
+    ]);
   });
 });
 

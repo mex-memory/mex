@@ -83,12 +83,15 @@ func TestStopProofThroughTheHook(t *testing.T) {
 	cases := []struct {
 		name, agent, event string
 		stopActive         bool
+		early              bool
 		disabled           bool
 		block              bool
 	}{
 		{name: "Claude Code blocks for a missed obligation", agent: "claude-code", event: "Stop", block: true},
 		{name: "Claude Code already continuing", agent: "claude-code", event: "Stop", stopActive: true},
 		{name: "Stop checks disabled", agent: "claude-code", event: "Stop", disabled: true},
+		{name: "Copilot skips proof by default", agent: "copilot", event: "agentStop"},
+		{name: "Copilot proof with opt-in", agent: "copilot", event: "agentStop", early: true, block: true},
 		{name: "Kiro cannot deny at Stop", agent: "kiro", event: "stop"},
 	}
 	for _, c := range cases {
@@ -104,7 +107,11 @@ func TestStopProofThroughTheHook(t *testing.T) {
 			if c.disabled {
 				env = withEnv(env, map[string]string{"MEX_STOP_CHECKS": "0"})
 			}
+			if c.early {
+				env = withEnv(env, map[string]string{"MEX_EARLY_AGENTS": "1"})
+			}
 			payload, err := json.Marshal(map[string]any{
+				"sessionId":        session,
 				"session_id":       session,
 				"cwd":              root,
 				"hook_event_name":  c.event,
@@ -126,7 +133,11 @@ func TestStopProofThroughTheHook(t *testing.T) {
 				if err := json.Unmarshal([]byte(out), &reply); err != nil {
 					t.Fatalf("reply %q is not valid JSON: %v", out, err)
 				}
-				if reply.Decision != "block" || !strings.Contains(reply.Reason, stopProofCommand) {
+				if c.agent == "copilot" {
+					if !strings.Contains(out, stopProofCommand) {
+						t.Fatalf("want proof reason, got %s", out)
+					}
+				} else if reply.Decision != "block" || !strings.Contains(reply.Reason, stopProofCommand) {
 					t.Fatalf("want a block with reason naming %q, got %s", stopProofCommand, out)
 				}
 			case c.agent == "kiro":
@@ -139,7 +150,7 @@ func TestStopProofThroughTheHook(t *testing.T) {
 
 			// Kiro's renderer drops denies. The cursor shows whether the hook
 			// skipped the check before it reached the renderer.
-			if c.disabled || c.agent == "kiro" {
+			if c.disabled || c.agent == "kiro" || c.agent == "copilot" && !c.early {
 				if _, err := os.Stat(filepath.Join(h.mex, "stop-turn")); !os.IsNotExist(err) {
 					t.Fatalf("want no Stop cursor, stat error = %v", err)
 				}

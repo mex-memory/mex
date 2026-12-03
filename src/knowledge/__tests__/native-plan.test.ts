@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { planNative } from "../native-plan.js";
 import { selectNative, type Candidate } from "../native-select.js";
 import { entry } from "./fixtures.js";
@@ -78,7 +78,15 @@ describe("the who-loads-what plan", () => {
   });
 });
 
+it("omits Copilot files and agent attribution by default", () => {
+  const plan = planNative(repo(), ["codex", "copilot"], [team("mx_root01"), mine("mx_note01")]);
+  expect(plan.files.length).toBeGreaterThan(0);
+  expect(plan.files.every(file => !file.path.startsWith(".github/") && !file.agents.includes("copilot"))).toBe(true);
+});
+
 describe("Copilot's path-scoped instructions", () => {
+  beforeEach(() => vi.stubEnv("MEX_EARLY_AGENTS", "1"));
+  afterEach(() => vi.unstubAllEnvs());
   it("writes applyTo files only where no generated AGENTS.md already reaches Copilot", () => {
     const plan = planNative(repo(), ["copilot"], [team("mx_root01"), team("mx_api001", "apps/api/**"), mine("mx_note01")]);
     expect(plan.files.map(f => [f.path.replace(/-[0-9a-f]{12}\./u, "."), f.sharing, f.agents.join("+")])).toEqual([
@@ -104,6 +112,8 @@ describe("Copilot's path-scoped instructions", () => {
 });
 
 describe("learned routing", () => {
+  beforeEach(() => vi.stubEnv("MEX_EARLY_AGENTS", "1"));
+  afterEach(() => vi.unstubAllEnvs());
   it("uses the complete claim in native files and the fallback plan", () => {
     const claim = "Open release fixes against the stable branch.";
     const body = `${claim} ${"The release branch is maintained independently. ".repeat(16).trim()}`;

@@ -7,6 +7,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { join, relative, isAbsolute } from "node:path";
 import { realPath } from "../record/project.js";
 import { installationChanges } from "../install/index.js";
+import { releaseAgent } from "../model-runner/agents.js";
 import type { Agent } from "./rule-files.js";
 
 /** Native files are written for these; the rest come with their adapters. */
@@ -66,7 +67,7 @@ export function agentsInUse(root: string, mexHome?: string): NativeAgent[] {
     // before the first session is already in their rule files.
     if (!seen.size) for (const agent of installedAgents(mexHome)) seen.add(agent);
   }
-  return NATIVE_AGENTS.filter(agent => seen.has(agent));
+  return NATIVE_AGENTS.filter(agent => seen.has(agent) && releaseAgent(agent));
 }
 
 /** Agents with MEX hooks installed on this machine, from the install record. Never throws. */
