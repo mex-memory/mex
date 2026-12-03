@@ -24,13 +24,14 @@ import { DAY_MS, nextWeeklyAt, publishWeeklyWake, SCHEDULE, scheduleFromPlan, se
 import { cancelLearning, clearRunEffects } from "./cancel.js";
 import { activityKey, reviewActivity, saveActivity, sourcesRead, type DeepActivity, type DeepOutcome } from "./activity.js";
 import type { WriterModel } from "./entries.js";
+import { USAGE_LIMIT_WAIT, usageLimitPause } from "./usage-limit.js";
 
 const modelName = z.string().regex(/^[A-Za-z\d][A-Za-z\d./_:@+-]{0,127}$/u);
 const checkpointSchema = z.object({
   // Older checkpoints can still be read so an obsolete approved run can report a fresh quote.
   pull: z.number().int().nonnegative().optional(), doc: z.number().int().nonnegative().optional(),
   gaps: z.array(z.string().max(180)).max(24),
-  retryAt: z.number().optional(), recovered: z.number().int().nonnegative().optional(),
+  retryAt: z.number().optional(), usageLimit: usageLimitPause.optional(), recovered: z.number().int().nonnegative().optional(),
   weeklyPlan: Plan.optional(), prepared: Plan.optional(), v2: z.unknown().optional(),
   finish: z.boolean().optional(), home: z.string().optional(), weeklyDue: z.number().optional(), rawPurged: z.literal(true).optional(),
 }).passthrough();
@@ -91,12 +92,17 @@ function waitOn(error: unknown, state: Checkpoint, now: number): BatchResult<Che
   if (error instanceof SourceError && error.problem !== "unavailable") {
     return { checkpoint: { ...state, retryAt: error.retryAt ?? now + (error.problem === "login" ? 60_000 : 30_000) }, wait: error.message };
   }
-  if (error instanceof ModelRunError && (error.category === "authentication" || error.category === "usage_limit")) {
-    const reset = error.resetTime ? Date.parse(error.resetTime) : NaN;
-    const wait = error.category === "usage_limit"
-      ? "The selected agent reached its usage limit. Learning will retry. Saved work is kept."
-      : error.message;
-    return { checkpoint: { ...state, retryAt: Number.isFinite(reset) && reset > now ? reset : now + 60_000 }, wait };
+  if (error instanceof ModelRunError && error.category === "usage_limit") {
+    const reset = error.resetTime?.includes("T") ? Date.parse(error.resetTime) : NaN;
+    const usageLimit = usageLimitPause.parse({
+      agent: usageLimitPause.shape.agent.safeParse(error.tool).data,
+      kind: error.limitKind,
+      ...(Number.isFinite(reset) ? { resetsAt: reset } : { reportedTime: usageLimitPause.shape.reportedTime.safeParse(error.resetTime).data }),
+    });
+    return { checkpoint: { ...state, usageLimit, retryAt: reset > now ? reset : now + 60_000 }, wait: USAGE_LIMIT_WAIT };
+  }
+  if (error instanceof ModelRunError && error.category === "authentication") {
+    return { checkpoint: { ...state, retryAt: now + 60_000 }, wait: error.message };
   }
   return undefined;
 }
@@ -197,6 +203,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       const weekly = weeklyMode ? WeeklySchedule.parse(context.params) : undefined;
       const quoted = weekly ? undefined : Plan.parse(context.params);
       const state = checkpoint(job, quoted?.gaps);
+      delete state.usageLimit;
       const params = weekly ?? quoted!;
       const spent = () => Math.max(0, recordedModelSpend(writer, job.id) - job.tokens_used);
       const outcomeFor = (v2: PipelineState): DeepOutcome => {

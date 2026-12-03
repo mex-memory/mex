@@ -11,7 +11,7 @@
 import { startSpinner, type Spinner } from "./spinner.js";
 
 export type FindingState = "ok" | "background" | "attention";
-export interface Finding { state: FindingState; text: string; details?: string[]; }
+export interface Finding { state: FindingState; text: string; details?: string[]; commands?: boolean; }
 export interface ScreenModel {
   name: string;
   /** Measured from command start to the screen. */
@@ -130,7 +130,8 @@ export function renderFindings(findings: readonly Finding[], mode: ScreenMode): 
   const width = mode.width === undefined ? undefined : mode.width - margin.length;
   for (const finding of findings) {
     const mark = MARKS[finding.state][mode.ascii ? 1 : 0];
-    const wrapped = wrap(`${mark} ${finding.text}`, width, mark.length + 1);
+    const text = finding.commands ? finding.text.replace(/`/gu, "") : finding.text;
+    const wrapped = wrap(`${mark} ${text}`, width, mark.length + 1);
     const details = (finding.details ?? []).flatMap(detail => wrap(`    ${mode.ascii ? detail.replace(/…/gu, "...") : detail}`, width, 4));
     if (!mode.color) { lines.push(...wrapped, ...details); continue; }
     if (finding.state === "background") { for (const line of wrapped) lines.push(margin + paint.dim(line)); continue; }

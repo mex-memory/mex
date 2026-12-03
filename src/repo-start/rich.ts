@@ -115,7 +115,8 @@ export class Rich {
       const running = label === "Deep analysis" && /^(?:started|running|keeps running)\b/u.test(text);
       const mark = running ? this.paint("orange", "◐") : finding.state === "ok" ? this.paint("ok", "✓")
         : finding.state === "attention" ? this.paint("warn", "!") : this.dim("◌");
-      const body = finding.state === "background" && !running ? this.dim(text) : text;
+      const body = finding.commands ? this.commands(text)
+        : finding.state === "background" && !running ? this.dim(text) : text;
       const first = `${MARGIN}${mark} ${pad(this.bold(label), LABEL)}`;
       const wrapped = wrapText(body, Math.max(30, this.columns() - visible(first) - 1));
       out.push(first + wrapped[0], ...wrapped.slice(1).map(line => `${INDENT}${line}`), ...table.lines);

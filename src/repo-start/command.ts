@@ -21,6 +21,8 @@ import type { AnalysisAnswer } from "./analysis-screen.js";
 import { releaseKeys } from "./keys.js";
 import { SetupStopped, type DeeperContext } from "./deeper-steps.js";
 import { readActivity, readOutcome } from "../learn-deeper/activity.js";
+import { USAGE_LIMIT_WAIT } from "../learn-deeper/usage-limit.js";
+import { USAGE_WINDOW_WAIT } from "../model-runner/budget-queue.js";
 import { readBoundedTextFile } from "../knowledge/files.js";
 import type { RuleScan } from "../knowledge/rule-files.js";
 import type { NativeAgent } from "../knowledge/agents-in-use.js";
@@ -425,18 +427,6 @@ async function runSetup(options: RepoStartOptions,
     }
     const { automaticWorkEnabled } = await import("../controls/index.js");
     const automatic = automaticWorkEnabled(writer, projectId);
-    // The review read is free, so a person at a terminal gets it from the first second, every run. Agents and
-    // scripts are left out for now; this condition is where they would be let in.
-    if (git && automatic && caller === "person" && interactive && process.stdin.isTTY && process.stdout.isTTY) {
-      const [{ startReviewRead }, { readRemote }] = await Promise.all([
-        import("../learn-deeper/review-read.js"), import("../learn-deeper/git.js"),
-      ]);
-      // Start the lookup before the index, and hand that same promise to the read.
-      // The project id is the root commit, not the remote, so this is the first time setup knows it.
-      remoteRead = readRemote(checkout.path);
-      reviewRun = startReviewRead(checkout.path, projectId, undefined, env, remoteRead);
-      keepRead(reviewRun);
-    }
 
     if (place.kind === "git") {
       const { ensureExcludeBlock, REPO_START_BLOCK, REPO_START_LINES } = await import("./exclude.js");
@@ -452,13 +442,41 @@ async function runSetup(options: RepoStartOptions,
     }
     killAt("hidden", env);
 
-    if (git && interactive && process.stdin.isTTY && automaticWorkEnabled(writer, projectId)) {
-      const [{ learnDeeperStep, watchLearnDeeper, isAnalysisActive }, { recordLocation }, { readFactFile }] = await Promise.all([
+    const atTerminal = interactive && process.stdin.isTTY;
+    const usageWait = git && automatic ? writer.db.prepare(`SELECT id FROM jobs
+      WHERE project_id=? AND kind='learn-deeper' AND state='waiting' AND reason IN (?,?) LIMIT 1`)
+      .get(projectId, USAGE_LIMIT_WAIT, USAGE_WINDOW_WAIT) as { id: string } | undefined : undefined;
+    if (git && automatic && (atTerminal || usageWait)) {
+      const [{ learnDeeperStep, watchLearnDeeper, isAnalysisActive, showAnalysisPause }, { recordLocation }, { readFactFile }] = await Promise.all([
         import("./deeper-steps.js"), import("../record/location.js"), import("./facts.js"),
       ]);
       const location = recordLocation();
-      const job = await learnDeeperStep(projectId, location);
-      if (job && isAnalysisActive(job)) {
+      const job = await learnDeeperStep(projectId, location, usageWait?.id);
+      if (job && (isAnalysisActive(job) || usageWait)) {
+        const { ensureBackground } = await import("../record/background.js");
+        const background = ensureBackground({ home: location.home, env });
+        const context = { root: checkout.path, projectId, location, write, rich, mode: fit(), interactive, env, columns: widthNow };
+        let current = job;
+        const workerAvailable = background.started || background.reason === "running" || background.reason === "starting";
+        const runHere = !workerAvailable && caller === "person" && interactive && waiting
+          && ["disabled", "no-entry", "failed"].includes(background.reason);
+        if ((usageWait && (workerAvailable || runHere)) || (runHere && job.state === "queued")) {
+          // When there is no worker, this invocation can continue the already approved job.
+          const { ownerId, requeueReadyJobs, runOneBatch } = await import("../record/jobs.js");
+          const moved = job.state === "waiting" && requeueReadyJobs(writer, job.jobId);
+          if (runHere && (moved || job.state === "queued")) {
+            const owner = ownerId("foreground");
+            const only = new Set([job.jobId]);
+            const stop = new AbortController();
+            const interrupt = () => stop.abort();
+            process.once("SIGINT", interrupt);
+            try {
+              while (await runOneBatch(writer, owner, { only, signal: stop.signal }) === "ran") { /* stop at a wait or the end */ }
+            } finally { process.removeListener("SIGINT", interrupt); }
+            if (stop.signal.aborted) return { exitCode: 130, place: place.kind, projectId, turnedOn: true };
+          }
+          current = await learnDeeperStep(projectId, location, job.jobId) ?? job;
+        }
         writer.close();
         writer = undefined;
         const name = basename(displayPath(checkout.path));
@@ -467,13 +485,13 @@ async function runSetup(options: RepoStartOptions,
         const status = { state: "ok" as const, text: `Set up ${age ?? "earlier"}` };
         showHeader(name);
         for (const line of rich ? rich.rows([status]) : renderFindings([status], fit())) write(line);
-        const activity = readActivity(location, job.jobId);
-        if (job.state === "running" && activity) {
+        const activity = readActivity(location, current.jobId);
+        if (current.state === "running" && activity) {
           const resume = { state: "background" as const, text: `Deep analysis: running with ${activity.agent} · picking up the live view` };
           for (const line of rich ? rich.rows([resume]) : renderFindings([resume], mode)) write(line);
         }
-        const context = { root: checkout.path, projectId, location, write, rich, mode, interactive, env, columns: widthNow };
-        const watched = await watchLearnDeeper(context, job.jobId);
+        if (!atTerminal && current.usageLimit) await showAnalysisPause(context, current.usageLimit);
+        const watched = atTerminal && isAnalysisActive(current) ? await watchLearnDeeper(context, current.jobId) : current;
         if (!watched || isAnalysisActive(watched)) return { exitCode: 0, place: place.kind, projectId, turnedOn: true };
         const after: string[] = [];
         const learned = await reviewAfterAnalysis(context, watched.jobId, 0, after);
@@ -487,6 +505,15 @@ async function runSetup(options: RepoStartOptions,
         }
         return { exitCode: 0, place: place.kind, projectId, turnedOn: true };
       }
+    }
+    // Start the free read ahead of the local indexing, after giving an approved run first use of its saved sources.
+    if (git && automatic && caller === "person" && atTerminal && process.stdout.isTTY) {
+      const [{ startReviewRead }, { readRemote }] = await Promise.all([
+        import("../learn-deeper/review-read.js"), import("../learn-deeper/git.js"),
+      ]);
+      remoteRead = readRemote(checkout.path);
+      reviewRun = startReviewRead(checkout.path, projectId, undefined, env, remoteRead);
+      keepRead(reviewRun);
     }
     if (!automaticWorkEnabled(writer, projectId)) {
       findings.push({ state: "attention", text: "MEX is off everywhere, so nothing was read or queued. `mex on --all` turns it back on." });
