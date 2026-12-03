@@ -80,6 +80,8 @@ describe("the rich first screen", () => {
 describe("setup v2 on the rich screen", () => {
   const rich = new Rich({}, 100);
   it("labels the code map and learn deeper like every other step", () => {
+    expect(labelled("Code map: queued. Background work is off. Run `mex jobs run` to build it."))
+      .toEqual({ label: "Code map", text: "queued. Background work is off. Run `mex jobs run` to build it." });
     expect(labelled("Code map built: 640 files, 4,210 definitions; 12 notes now checked by code fingerprint"))
       .toEqual({ label: "Code map", text: "640 files, 4,210 definitions · 12 notes now checked by code fingerprint" });
     expect(labelled("The code map was already current")).toEqual({ label: "Code map", text: "already current" });

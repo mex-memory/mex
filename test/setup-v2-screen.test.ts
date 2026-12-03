@@ -92,11 +92,11 @@ describe("the setup screen's states", () => {
     expect(text).not.toMatch(/QUESTION|Question \d/u);
   }, 60_000);
 
-  it("large repo: the code map keeps building in the background and never holds the screen", async () => {
+  it("large repo: the code map stays queued without holding the screen when background work is off", async () => {
     const { text, steps, result } = await setup(FIXTURES.small!(), { answer: enter, forceRich: true }, { MEX_TEST_SMALL_MAP_FILES: "0" });
     expect(result.exitNow).toBeUndefined();
     expect(steps.find(step => step.kind === "graph-build")?.state).toBe("queued");
-    expect(text).toMatch(/Code map\s+building in the background · mex jobs/u);
+    expect(text).toMatch(/Code map\s+queued\.\s+Background work is off\.\s+Run `mex jobs run`\s+to build it\./u);
   }, 60_000);
 
   it("no git: the code map still builds, with no learn deeper and no questions", async () => {

@@ -52,7 +52,14 @@ export async function processBatch(input: BatchInput): Promise<BatchOutput> {
   const recount = !input.reuse && input.recount?.length ? new RecordSource(input.recount) : undefined;
   const out: BatchOutput = { rows: [], read: 0, parsed: 0, reused: 0, unchanged: 0 };
   try {
-    for (const path of input.paths) out.rows.push(processPath(input, path, source, out, recount));
+    for (const path of input.paths) {
+      try {
+        out.rows.push(processPath(input, path, source, out, recount));
+      } catch {
+        // Without verified file metadata, retry this path on the next build.
+        out.rows.push({ path, hash: null, lang: null, is_test: isTestFile(path), size: -1, mtime_ns: "0", reason: "parse failed" });
+      }
+    }
   } finally { source?.close(); recount?.close(); }
   return out;
 }

@@ -124,10 +124,15 @@ export async function finishWork(options: FinishOptions): Promise<FinishResult> 
   const background = new Set<string>();
   /** A code map with nothing indexed is cancelled, not reported as unfinished. */
   const skipped = new Set<string>();
+  const summary = (id: string) => (writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1")
+    .get(id) as { summary: string } | undefined)?.summary;
   const indexed = () => {
     const index = options.jobs.find(job => job.kind === "file-index");
     const found = index && row(index.id);
-    return found && TERMINAL.has(found.state) ? found.results : undefined;
+    if (found?.state !== "done" && found?.state !== "done with gaps") return undefined;
+    if (found.results > 0) return found.results;
+    if (found.state === "done" && /^0 of 0 files indexed\b/u.test(summary(found.id) ?? "")) return 0;
+    return undefined;
   };
   const row = (id: string) => writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(id) as unknown as JobRow | undefined;
   const live = options.live ? new LiveLine(options.mode) : undefined;
@@ -150,13 +155,15 @@ export async function finishWork(options: FinishOptions): Promise<FinishResult> 
         background.add(pending[0]!.id); only.delete(pending[0]!.id);
         continue;
       }
-      // No indexed files means there is nothing to map. Don't walk an empty tree.
-      if (pending[0]!.kind === "graph-build" && indexed() === 0) {
-        skipped.add(pending[0]!.id); only.delete(pending[0]!.id);
-        try { requestJob(writer, pending[0]!.id, "cancel"); } catch { /* already finished */ }
-        continue;
-      }
       const next = pending[0]!;
+      // Only cancel work that another process hasn't picked up.
+      if (next.kind === "graph-build" && indexed() === 0) {
+        const graph = row(next.id);
+        if (graph?.state === "queued" && requestJob(writer, next.id, "cancel", graph).state === "cancelled") {
+          skipped.add(next.id); only.delete(next.id);
+          continue;
+        }
+      }
       show(next);
       const ran = runOneBatch(writer, self, {
         only,
@@ -180,14 +187,20 @@ export async function finishWork(options: FinishOptions): Promise<FinishResult> 
 
   const summaries = new Map<string, string>();
   for (const job of options.jobs) {
-    const found = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary: string } | undefined;
-    if (found) summaries.set(job.id, found.summary);
+    const found = summary(job.id);
+    if (found) summaries.set(job.id, found);
   }
   const later: Finding[] = [];
   if (background.size) {
     const { ensureBackground } = await import("../record/background.js");
-    try { ensureBackground(); } catch { /* the next command starts it */ }
-    later.push({ state: "background", text: "Code map: building in the background (`mex jobs`)" });
+    const launch = ensureBackground();
+    if (!launch.started && launch.reason === "disabled") {
+      later.push({ state: "attention", text: "Code map: queued. Background work is off. Run `mex jobs run` to build it." });
+    } else if (!launch.started && (launch.reason === "failed" || launch.reason === "no-entry")) {
+      later.push({ state: "attention", text: "Code map: queued. Background work couldn't start. Run `mex jobs run` to build it." });
+    } else {
+      later.push({ state: "background", text: "Code map: building in the background (`mex jobs`)" });
+    }
   }
   if (skipped.size) later.push({ state: "ok", text: "Code map: nothing to map yet" });
   const rows = options.jobs.filter(job => !background.has(job.id) && !skipped.has(job.id)).map(job => row(job.id)).filter((item): item is JobRow => !!item);

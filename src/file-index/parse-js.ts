@@ -1,5 +1,4 @@
 import { createRequire } from "node:module";
-import { isMainThread } from "node:worker_threads";
 import { lineAt, lineStarts } from "./classify.js";
 import type { ImportItem, OutlineItem, SymbolKind } from "./types.js";
 
@@ -24,21 +23,15 @@ interface AstNode {
 interface OxcResult { program: { body: AstNode[] }; errors: Array<{ message: string }> }
 interface Oxc {
   parseSync(filename: string, source: string, options?: Record<string, unknown>): OxcResult;
-  rawTransferSupported(): boolean;
 }
 
 let oxc: Oxc | null | undefined;
-let options: Record<string, unknown> = { preserveParens: false };
 
 /** The oxc parser, or null when its native binding can't load on this machine. */
 export function loadOxc(): Oxc | null {
   if (oxc !== undefined) return oxc;
   try {
     oxc = createRequire(import.meta.url)("oxc-parser") as Oxc;
-    // Raw transfer roughly halves parse time in one thread, but in several worker
-    // threads at once it stalled single files for seconds (novu, Windows), so
-    // workers use the ordinary transfer.
-    if (isMainThread && oxc.rawTransferSupported()) options = { preserveParens: false, experimentalRawTransfer: true };
   } catch {
     oxc = null;
   }
@@ -51,19 +44,23 @@ const TEST_CALLS = new Set(["describe", "context", "suite", "it", "test", "speci
 export function parseJs(path: string, source: string, lang: "ts" | "tsx" | "js", details: { sourceSpans?: boolean } = {}): ParsedFile | null {
   const parser = loadOxc();
   if (!parser) return null;
-  let result: OxcResult;
+  let body: AstNode[];
+  let parseError: string | undefined;
   try {
-    // Plain .js files often hold JSX (React projects), and JSX parses all ordinary JavaScript.
-    result = parser.parseSync(path, source, { ...options, lang: lang === "js" ? "jsx" : lang });
+    // Use the same transfer in both threads: raw transfer can recover a different AST
+    // and has stalled workers. The normal transfer decodes the AST on first access.
+    const result = parser.parseSync(path, source, { preserveParens: false, lang: lang === "js" ? "jsx" : lang });
+    body = result.program.body;
+    parseError = body.length ? undefined : result.errors[0]?.message;
   } catch (error) {
-    return { outline: [], imports: [], exports: [], error: (error as Error).message };
+    return { outline: [], imports: [], exports: [], error: error instanceof Error && error.message ? error.message : "Parser failed" };
   }
   const starts = lineStarts(source);
   const out = new Collector(starts, details.sourceSpans);
-  out.statements(result.program.body, undefined);
+  out.statements(body, undefined);
   const parsed: ParsedFile = { outline: out.outline, imports: out.imports, exports: [...new Set(out.exports)] };
   if (out.sourceSpans) parsed.sourceSpans = out.sourceSpans;
-  if (result.errors.length > 0 && result.program.body.length === 0) parsed.error = result.errors[0]!.message;
+  if (parseError) parsed.error = parseError;
   return parsed;
 }
 

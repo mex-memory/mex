@@ -21,11 +21,12 @@ import { shortHash } from "../../record/project.js";
 import { ZERO } from "../../record/usage.js";
 import type { Candidate, HarvestPlan } from "../harvest/types.js";
 import { createLearnKind } from "../job.js";
+import * as gitReads from "../git.js";
 import { initialState, reviewRows, trialReceiptKey } from "../pipeline.js";
 import { prUnits } from "../pr-units.js";
 import { sourceDigest } from "../source.js";
 import { LEARN_KIND, Plan } from "../plan.js";
-import { procedureEstimate, procedureGroups } from "../procedures.js";
+import { procedureEstimate, procedureGroups, procedureSamples } from "../procedures.js";
 import { createStopCheckKind, diffLocations, queueStopChecks, STOP_CHECK, stopCheckFlags } from "../stop-check.js";
 import { setLearningTrial } from "../trial-settings.js";
 import { promptObservations } from "./fixtures/observations.js";
@@ -237,6 +238,21 @@ it("uses one cheap call for an opted-in, three-commit procedure and leaves it un
 it("discards tests-only, lockfile and generated associations", () => {
   const commits = [1, 2, 3].map(n => ({ hash: String(n), files: ["tests/a.test.ts", "specs/b.spec.ts", "package-lock.json", "gen/a.ts"] }));
   expect(procedureGroups(commits, () => true, new Set(["gen/a.ts"]))).toEqual([]);
+});
+
+it("uses complete commits from an oversized procedure history sample", async () => {
+  const f = fixture();
+  const head = await gitReads.PinnedTree.open(f.root, f.head);
+  const complete = f.git("log", "--no-merges", "--no-renames", "--name-only", "--format=%x1e%H%x1f%ct%x1f%s");
+  const mock = vi.spyOn(gitReads, "historyPrefix").mockResolvedValue({
+    text: complete + "\n\x1e" + "a".repeat(40) + "\x1f1690000000\x1fIncomplete commit\napi/endpoint.ts",
+    truncated: true,
+  });
+  try {
+    const samples = await procedureSamples(f.writer, f.project, head!);
+    expect(samples).toHaveLength(1);
+    expect(samples[0]?.commits).toEqual(f.git("rev-list", "HEAD").split(/\s+/u));
+  } finally { mock.mockRestore(); f.close(); }
 });
 
 it("keeps a separate count of issue candidates that pass sorting", async () => {

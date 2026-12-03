@@ -37,7 +37,13 @@ vi.mock("node:child_process", async importOriginal => {
     }
     return Reflect.apply(real.execFile, real, [file, args, options, callback]);
   };
-  return { ...real, execFile };
+  const spawn: typeof real.spawn = (file: string, args?: unknown, options?: unknown) => {
+    if (Array.isArray(args) && typeof options === "object" && options && "timeout" in options) {
+      recorded.calls.push({ args: args.map(String), timeout: Number(options.timeout) });
+    }
+    return Reflect.apply(real.spawn, real, [file, args, options]);
+  };
+  return { ...real, execFile, spawn };
 });
 
 let root: string, projectId: string, base: string;

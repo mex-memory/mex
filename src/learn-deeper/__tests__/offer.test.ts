@@ -11,6 +11,7 @@ import * as launcher from "../../hooks/shim/launcher.js";
 import * as background from "../../record/background.js";
 import { openRecord, openRecordReadOnly } from "../../record/index.js";
 import * as forge from "../forge.js";
+import { PinnedTree } from "../git.js";
 import { CEILING_WAIT } from "../../model-runner/consent.js";
 import { enqueueJob, ownerId, registerJobKind, runOneBatch, type JobRow } from "../../record/jobs.js";
 import { createLearnKind } from "../job.js";
@@ -70,6 +71,14 @@ afterEach(() => {
 function git(...args: string[]): string {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
+
+it("names a failed tree listing after Git resolves the revision", async () => {
+  vi.spyOn(PinnedTree, "open").mockResolvedValue(undefined);
+  const lines: string[] = [];
+  await offerLearning({ root, projectId, dryRun: true, interactive: false, write: line => lines.push(line),
+    remote: { ok: true, repo: { host: "github.com", slug: "example/project" } } });
+  expect(lines).toEqual(["Deep analysis later: Git couldn't list the files in the current revision."]);
+});
 
 function assertNoLearningSaved(): void {
   const reader = openRecordReadOnly()!;
