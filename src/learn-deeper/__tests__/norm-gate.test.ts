@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, expect, it } from "vitest";
@@ -132,6 +132,17 @@ it("looks up saved scopes with the same globs that match delivery paths", async 
   expect(evidence.named.get("mention")?.[0]?.sites.map(site => site.path)).toEqual(["src/w.ts"]);
 });
 
+it("leaves a name unchecked when grep could not read its pinned blob", async () => {
+  const { tree } = await fixture({
+    "src/adapter.ts": "export const FixtureAdapterRegistry = {};",
+    "src/available.ts": "export const CheckedAdapter = {};",
+  });
+  const hash = execFileSync("git", ["rev-parse", "HEAD:src/adapter.ts"], { cwd: tree.root, encoding: "utf8" }).trim();
+  unlinkSync(join(tree.root, ".git", "objects", hash.slice(0, 2), hash.slice(2)));
+  const data = await collectGateEvidence(tree, [rule("A", undefined, { names: ["FixtureAdapterRegistry", "CheckedAdapter"] })]);
+  expect(data.named.get("A")?.map(item => item.status)).toEqual(["unchecked", "found"]);
+});
+
 it("reads a long AGENTS.md whole, so a command far down the file can be cited as a duplicate", async () => {
   const filler = Array.from({ length: 86 }, (_, i) => `Background note ${i + 1} about the project layout.`).join("\n");
   const { tree } = await fixture({ "AGENTS.md": filler + "\nRun `pnpm lint:fix` before every commit.\n", "src/index.ts": "export {};\n" });
@@ -201,6 +212,32 @@ it("requires a listed checkout default before accepting a drop-default reply", a
   expect(parseGate(reply("Follow the formatter."), rules, selected)).toMatchObject({ results: [], missing: ["A"] });
   expect(parseGate(reply(defaultOf), rules, evidence)).toMatchObject({ results: [], missing: ["A"] });
   expect(parseGate(reply(defaultOf), rules, selected).results[0]).toMatchObject({ verdict: "drop-default", defaultOf });
+});
+
+it("shares exact draft text and sites while still requiring visible verdict references", async () => {
+  const { tree } = await fixture({ "src/queue.ts": "export const queue = [];" });
+  const rules = [rule("first", undefined, { names: ["src/queue.ts"] }), rule("second", "Use the queue.", { names: ["src/queue.ts"] })];
+  const data = await collectGateEvidence(tree, rules);
+  const evidence = { ...data, defaults: ["Use the queue."] };
+  const prompt = gatePrompt(rules, evidence);
+  const targets = prompt.split("\n\nTarget rules:\n")[1]!.split("\n").map(line => JSON.parse(line));
+  expect(targets).toMatchObject([
+    { id: "D1", named: [{ sites: [["s1", "src/queue.ts", [[1, "export const queue = [];"]]]] }] },
+    { id: "D2", named: [{ sites: ["s1"] }] },
+  ]);
+  expect(targets[0]).not.toHaveProperty("text");
+  expect(targets[0]).not.toHaveProperty("scope");
+  const other = gatePrompt([{ ...rules[0]!, text: "Apply the full instruction.", scope: ["src/**"] }], evidence);
+  expect(other.split("\n\nTarget rules:\n")[0]).toBe(prompt.split("\n\nTarget rules:\n")[0]);
+  expect(JSON.parse(other.split("\n\nTarget rules:\n")[1]!)).toMatchObject({ text: "Apply the full instruction.", scope: ["src/**"] });
+  const parse = (verdicts: unknown[], legacy = false) => parseGate(JSON.stringify({ verdicts }), rules, evidence, legacy);
+  expect(parse([{ rule: "D1", verdict: "keep" }, { rule: "D2", verdict: "drop-default", defaultOf: "d1" }]).results)
+    .toEqual([{ id: "first", verdict: "keep" }, { id: "second", verdict: "drop-default", defaultOf: "Use the queue." }]);
+  expect(parse([{ rule: "D2", verdict: "drop-duplicate", duplicateOf: "D1" }]).results)
+    .toEqual([{ id: "second", verdict: "drop-duplicate", duplicateOf: "first" }]);
+  expect(parse([{ rule: "D2", verdict: "drop-duplicate", duplicateOf: "second" },
+    { rule: "D1", verdict: "drop-default", defaultOf: "d9" }]).missing).toEqual(["first", "second"]);
+  expect(parse([{ rule: "D2", verdict: "drop-duplicate", duplicateOf: "D1" }], true).missing).toEqual(["first", "second"]);
 });
 
 it("keeps partial verdicts, counts unknown IDs, and requests retries for ambiguous or malformed rows", () => {

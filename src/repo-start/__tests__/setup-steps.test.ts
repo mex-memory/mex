@@ -17,7 +17,7 @@ const { enqueueJob, runOneBatch, jobKind } = await import("../../record/jobs.js"
 await import("../../record/job-kinds.js");
 const { graphBuildProgress } = await import("../../graph/jobs.js");
 const { labelled } = await import("../rich.js");
-const { actOnStep, parseProgress, readSetupSteps, SETUP_STEP_KINDS } = await import("../steps.js");
+const { actOnStep, parseProgress, readSetupSteps, SETUP_STEP_KINDS, setupFailureDetail } = await import("../steps.js");
 const { handEdited, layerExceptions } = await import("../history/mine.js");
 const { detectCaller, isAgentCaller, AGENT_VARIABLES } = await import("../caller.js");
 
@@ -69,7 +69,7 @@ describe("setup job rows", () => {
       await runOneBatch(writer, "test", { only: new Set([graph.id]) });
     }
     const done = readSetupSteps(reader(), projectId).find(step => step.kind === "graph-build")!;
-    expect(done.state).toBe("done");
+    expect(done.state, setupFailureDetail([done])).toBe("done");
     expect(done.summary).toMatch(/^Code map built: 2 files, \d+ definitions?$/u);
     // The rich screen gives it the "Code map" label, not a raw line.
     expect(labelled(done.summary!)).toMatchObject({ label: "Code map" });
@@ -80,6 +80,13 @@ describe("setup job rows", () => {
     expect(actOnStep(writer, learn.id, "pause").state).toBe("paused");
     expect(actOnStep(writer, learn.id, "resume").state).toBe("queued");
     expect(actOnStep(writer, learn.id, "cancel").state).toBe("cancelled");
+  });
+
+  it("names the code map reason when that step is not done", () => {
+    expect(setupFailureDetail([{
+      kind: "graph-build", state: "failed", error: "The graph worker did not become ready before its startup deadline.",
+    }])).toBe("graph-build failed: The graph worker did not become ready before its startup deadline.");
+    expect(setupFailureDetail([{ kind: "graph-build", state: "done" }])).toBe("setup steps are done");
   });
 
   it("reads progress the way every setup job writes it", () => {

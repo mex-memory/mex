@@ -12,14 +12,14 @@ import { fixtureAt, observation } from "./fixtures/observations.js";
 it("migrates an existing record, retains checked observations per project and marks a forgotten norm durably", () => {
   const db = new DatabaseSync(":memory:");
   try {
-    migrateRecord(db, recordMigrations.filter(step => step.version < RECORD_SCHEMA_VERSION));
+    migrateRecord(db, recordMigrations.filter(step => step.version <= 6));
     expect(schemaVersion(db)).toBe(6);
     db.prepare("INSERT INTO settings VALUES('global','retained','yes')").run();
     const project = db.prepare("INSERT INTO projects VALUES(?,?,'folder',0,?)");
     project.run("left", "/example/left", fixtureAt);
     project.run("right", "/example/right", fixtureAt);
     migrateRecord(db);
-    expect(schemaVersion(db)).toBe(7);
+    expect(schemaVersion(db)).toBe(RECORD_SCHEMA_VERSION);
     expect(db.prepare("SELECT value FROM settings WHERE key='retained'").get()?.value).toBe("yes");
 
     const cutoff = observationCutoff(Date.parse(fixtureAt), "30");

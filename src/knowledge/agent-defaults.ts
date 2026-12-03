@@ -1,6 +1,6 @@
-import { existsSync } from "node:fs";
 import { join, posix } from "node:path";
 import { z } from "zod";
+import { agentName, type AgentId } from "../model-runner/agents.js";
 import pack from "./agent-defaults-v1.json" with { type: "json" };
 import { containedDirectory, readBoundedTextFile } from "./files.js";
 import { discoverRuleFiles, GENERATED_MARK, listRuleSources, ruleBody } from "./rule-files.js";
@@ -53,17 +53,8 @@ const conflict: Partial<Record<RuleId, RegExp>> = {
 };
 const negative = /\b(?:never|avoid|do not|don't|must not|no longer)\b/iu;
 const conditional = /\b(?:only (?:if|when)|unless|except)\b/iu;
-const unsupported = {
-  cursor: [".cursor", ".cursorrules"],
-  "gemini": [".gemini", "GEMINI.md"],
-  kiro: [".kiro"],
-  antigravity: [".agent/rules", ".agents/rules", ".antigravity"],
-  opencode: [".opencode", "opencode.json"],
-  devin: [".devin"],
-} as const;
-const agentNames: Record<string, string> = {
-  cursor: "Cursor", gemini: "Gemini CLI", kiro: "Kiro", antigravity: "Antigravity", opencode: "OpenCode", devin: "Devin",
-};
+const unsupported: readonly AgentId[] = ["cursor", "gemini", "kiro", "antigravity", "opencode", "devin"];
+export const NO_NATIVE_DEFAULTS = "agents without a native rule file";
 
 type Omission = { id: string; reason: "conflict" | "repeat" | "related rule"; path: string };
 export interface DefaultsReport {
@@ -123,11 +114,12 @@ function omissions(sources: Iterable<{ path: string; body: string }>): Omission[
  * Select the default pack for a checkout. Native-format integrations can use
  * these same ordered rules and omissions without depending on the planner.
  */
-export function selectAgentDefaults(root: string, options: { enabled?: boolean; agents?: readonly string[]; listed?: readonly string[]; generated?: readonly string[] } = {}): AgentDefaults {
+export function selectAgentDefaults(root: string, options: {
+  enabled?: boolean; installedAgents?: readonly AgentId[]; listed?: readonly string[]; generated?: readonly string[];
+} = {}): AgentDefaults {
   const enabled = options.enabled !== false;
-  const unavailable = Object.entries(unsupported).filter(([agent, signs]) =>
-    options.agents?.includes(agent) || signs.some(name => existsSync(join(root, name)))).map(([agent]) => agentNames[agent]!);
   if (!enabled) return { rules: [], report: { enabled, available: 0, omitted: [], unavailable: [] } };
+  const unavailable = unsupported.filter(agent => options.installedAgents?.includes(agent)).map(agentName);
   const listed = listRuleSources(root, options.listed);
   function* sources() {
     for (const file of discoverRuleFiles(root, listed)) yield { path: file.path, body: ruleBody(file.text) };
@@ -165,10 +157,18 @@ export function parseDefaultsReport(value: string | undefined): DefaultsReport |
   } catch { return undefined; }
 }
 
-export function defaultsSummary(report: DefaultsReport): string {
-  if (!report.enabled) return "MEX defaults are off.";
-  const enabled = report.available === 1 ? "1 default" : `${report.available} defaults`;
-  const omitted = report.omitted.length ? `, ${report.omitted.length} left out because your rules cover the same topics` : "";
-  const unavailable = report.unavailable.length ? `. Unavailable for ${report.unavailable.join(", ")}` : "";
-  return `MEX defaults. ${enabled} for common agent mistakes${omitted}${unavailable}.`;
+/** One line for the setup screen and `mex status`: what was added, where, and what was left out. */
+export function defaultsSummary(report: DefaultsReport, agentInstructions = true): string {
+  if (!report.enabled) return "Defaults: off";
+  const count = report.available === 1 ? "1 rule" : `${report.available} rules`;
+  const left = report.omitted.length;
+  const omitted = left ? ` · ${left} left out because your rules already cover ${left === 1 ? "it" : "them"}` : "";
+  const unavailable = report.unavailable.length ? ` · not available for ${report.unavailable.join(", ")}` : "";
+  const where = agentInstructions ? "added to your agents' instructions" : "available for supported agents";
+  return `Defaults: ${count} against common agent mistakes, ${where}${omitted}${unavailable}`;
+}
+
+/** The command under the defaults line that switches them. */
+export function defaultsSwitch(report: DefaultsReport): string {
+  return report.enabled ? "mex config set agent.defaults off removes them" : "mex config set agent.defaults on adds them";
 }

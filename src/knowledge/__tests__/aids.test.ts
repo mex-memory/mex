@@ -1,8 +1,9 @@
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { applyCandidateAids, corpusDigest, filterAids, refilterCorpus, withAids, type AidRanker } from "../aids.js";
 import { entry } from "./fixtures.js";
 
@@ -76,10 +77,9 @@ afterAll(() => { for (const path of roots) rmSync(path, { recursive: true, force
 
 describe.skipIf(!enabled)("alias filter through the real ranker", () => {
   let previous: string | undefined;
-  beforeAll(() => {
+  beforeAll(async () => {
     const base = mkdtempSync(join(tmpdir(), "mex-aids-bin-")); roots.push(base);
-    const binary = join(base, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-    execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve(__dirname, "../../../native"), timeout: 240_000, stdio: "pipe" });
+    const binary = await behaviorHookBinary(base);
     previous = process.env.MEX_HOOK_BINARY; process.env.MEX_HOOK_BINARY = binary;
   }, 300_000);
   afterAll(() => { if (previous === undefined) delete process.env.MEX_HOOK_BINARY; else process.env.MEX_HOOK_BINARY = previous; });

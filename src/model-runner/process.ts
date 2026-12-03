@@ -3,8 +3,9 @@ import type { ChildProcess, SpawnOptions } from "node:child_process";
 import type { AgentCommand, BackgroundAgentTool } from "../agent-command.js";
 import { createCallUsage, recordModelCall, warnUsageFailure } from "../record/usage.js";
 import { acquireModelAdmission, type AutomaticModelBatch, type ModelAdmission } from "./budget-queue.js";
+import { CLAUDE_EFFORT_FLAG } from "./command.js";
 import type { ConsentedModelBatch } from "./consent.js";
-import { createPopulationActivityDecoder, USAGE_LIMIT_PATTERN, usageLimitResetTime, type PopulationActivitySignal, type PopulationAgentUsage } from "./activity.js";
+import { createPopulationActivityDecoder, USAGE_LIMIT_PATTERN, usageLimitKind, usageLimitResetTime, type PopulationActivitySignal, type PopulationAgentUsage } from "./activity.js";
 import { createPopulationTranscriptDecoder, type PopulationTranscriptSignal } from "./transcript.js";
 import { ModelRunError, type ModelFailure } from "./errors.js";
 
@@ -12,6 +13,9 @@ export const MAX_PROCESS_TIMEOUT_MS = 15 * 60_000;
 const TERMINATE_GRACE_MS = 500;
 const DIAGNOSTIC_BYTES = 8 * 1024;
 const DISCOVERY_TIMEOUT_MS = 5_000;
+const UNKNOWN_CLAUDE_EFFORT = /^(?:error:[ \t]*)?(?:unknown|unrecognized|unexpected) (?:option|argument) ['"`]?--effort['"`]?[ \t]*\r?$/imu;
+class UnsupportedClaudeEffort extends Error {}
+let claudeEffortUnsupported = false;
 export type ProcessAgent = BackgroundAgentTool | "gemini";
 
 export interface ModelProcessOptions {
@@ -46,8 +50,27 @@ export async function runModelProcess(
   const model = options.requestedModel ?? (modelIndex >= 0 ? invocation.args[modelIndex + 1] : undefined) ?? "unknown";
   const admission = await acquireModelAdmission({ agent: tool, model, projectPath: cwd, automatic: options.automatic,
     consented: options.consented }, options.signal, options.queueTimeoutMs);
-  try { return await runOwnedProcess(tool, invocation, cwd, options, admission); }
-  finally { admission?.close(); }
+  try {
+    // In Claude argv, the optional prompt can occupy index 1.
+    const effortIndex = tool === "claude" ? invocation.args.indexOf(CLAUDE_EFFORT_FLAG, 2) : -1;
+    if (effortIndex < 0) return await runOwnedProcess(tool, invocation, cwd, options, admission);
+    if (!claudeEffortUnsupported) {
+      const started = performance.now();
+      try { return await runOwnedProcess(tool, invocation, cwd, options, admission, true); }
+      catch (error) {
+        if (!(error instanceof UnsupportedClaudeEffort)) throw error;
+        claudeEffortUnsupported = true;
+      }
+      if (options.totalTimeoutMs !== undefined) {
+        const remaining = Math.min(MAX_PROCESS_TIMEOUT_MS, options.totalTimeoutMs) - (performance.now() - started);
+        if (remaining <= 0) throw new ModelRunError("timeout", tool);
+        options = { ...options, totalTimeoutMs: remaining };
+      }
+    }
+    const args = invocation.args.slice();
+    args.splice(effortIndex, 2);
+    return await runOwnedProcess(tool, { ...invocation, args }, cwd, options, admission);
+  } finally { admission?.close(); }
 }
 
 function runOwnedProcess(
@@ -56,6 +79,7 @@ function runOwnedProcess(
   cwd: string,
   options: ModelProcessOptions,
   admission?: ModelAdmission,
+  mayRejectEffort = false,
 ): Promise<ModelProcessResult> {
   if (options.signal?.aborted) return Promise.reject(new ModelRunError("cancelled"));
   const requestedTimeout = options.timeoutMs ?? MAX_PROCESS_TIMEOUT_MS;
@@ -121,12 +145,16 @@ function runOwnedProcess(
     });
     let stderrLimit = false;
     let stderrReset: string | undefined;
+    let stderrKind: ReturnType<typeof usageLimitKind>;
     let stderrTail = "";
     child.stderr?.on("data", (chunk: Buffer) => {
       stderr.append(chunk);
       const text = stderrTail + chunk.toString("utf8");
       stderrLimit ||= USAGE_LIMIT_PATTERN.test(text);
-      if (stderrLimit) stderrReset = usageLimitResetTime(text) ?? stderrReset;
+      if (stderrLimit) {
+        stderrReset = usageLimitResetTime(text) ?? stderrReset;
+        stderrKind = usageLimitKind(text) ?? stderrKind;
+      }
       stderrTail = text.slice(-512);
     });
     child.once("spawn", () => emitActivity({ kind: "starting", state: "running" }));
@@ -168,6 +196,12 @@ function runOwnedProcess(
       options.signal?.removeEventListener("abort", cancelled);
       await treeCleanup;
       process.removeListener("exit", parentExit);
+      // A parser rejection preceded any model work. Keep this admission for the retry.
+      if (mayRejectEffort && code !== null && code !== 0 && !signal && !failure && !options.signal?.aborted && !stderrLimit
+        && !stdout.text() && UNKNOWN_CLAUDE_EFFORT.test(stderr.text())) {
+        reject(new UnsupportedClaudeEffort());
+        return;
+      }
       if (decoder.usage) {
         try { options.onUsage?.(decoder.usage); } catch { /* observation only */ }
       }
@@ -183,7 +217,7 @@ function runOwnedProcess(
       else if (failure) reject(failure);
       // A limit notice in a session that still finished cleanly is advisory.
       else if ((decoder.usageLimited || stderrLimit) && (code !== 0 || signal || decoder.failed || !decoder.completed)) {
-        reject(new ModelRunError("usage_limit", tool, decoder.resetTime ?? stderrReset));
+        reject(new ModelRunError("usage_limit", tool, decoder.resetTime ?? stderrReset, decoder.limitKind ?? stderrKind));
       } else if (code !== 0 || signal || decoder.failed) {
         reject(new ModelRunError(
           decoder.usageLimited || USAGE_LIMIT_PATTERN.test(stderr.text()) ? "usage_limit" : classifyFailure(stderr.text(), stdout.text()),

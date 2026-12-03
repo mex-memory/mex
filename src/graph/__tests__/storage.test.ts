@@ -1,5 +1,6 @@
 import { execFileSync } from "node:child_process";
 import { openSqlite } from "../db/sqlite.js";
+import { writeLocator } from "../../file-index/store.js";
 import { finalizeGraph, publishGraph } from "../storage.js";
 import { loadFreshGraphReadSession } from "../read-session.js";
 import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync, utimesSync } from "node:fs";
@@ -30,6 +31,16 @@ function fixture() {
 }
 afterEach(() => vi.unstubAllEnvs());
 describe("graph pointer storage", () => {
+  it("follows a locator changed outside the process's graph location cache", () => {
+    const root = fixture();
+    vi.stubEnv("MEX_HOME", join(root, "home"));
+    const original = graphLocation(root);
+    const projectId = `g-${"a".repeat(24)}`;
+    writeLocator(original.recordDirectory, original.key, projectId, original.root);
+
+    expect(graphLocation(root).projectId).toBe(projectId);
+  });
+
   it("leaves a legacy checkout graph untouched and reports no graph", () => {
     const root = fixture(); mkdirSync(join(root,".mex")); writeFileSync(join(root,".mex","graph.db"), "legacy");
     expect(openCurrentGraph(root)).toBeUndefined();

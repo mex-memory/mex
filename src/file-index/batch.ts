@@ -1,6 +1,7 @@
 import { readFileSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { contentHash, isTestFile, langOf, looksBinary } from "./classify.js";
+import { isTestDataPath } from "../shared/code-corpus.js";
 import { skippedByRule } from "./discover.js";
 import { countPatterns, decodeText, extractFile } from "./extract.js";
 import { prepareTreeSitter } from "./parse-tree-sitter.js";
@@ -47,20 +48,29 @@ function prepareFor(paths: readonly string[]): Promise<void> {
 
 /** Stat every path; read, hash and parse only what changed. */
 export async function processBatch(input: BatchInput): Promise<BatchOutput> {
-  await prepareFor(input.paths);
+  await prepareFor(input.paths.filter(path => !isTestDataPath(path)));
   const source = input.reuse ? new RecordSource(input.sources) : undefined;
   const recount = !input.reuse && input.recount?.length ? new RecordSource(input.recount) : undefined;
   const out: BatchOutput = { rows: [], read: 0, parsed: 0, reused: 0, unchanged: 0 };
   try {
-    for (const path of input.paths) out.rows.push(processPath(input, path, source, out, recount));
+    for (const path of input.paths) {
+      try {
+        out.rows.push(processPath(input, path, source, out, recount));
+      } catch {
+        // Without verified file metadata, retry this path on the next build.
+        out.rows.push({ path, hash: null, lang: null, is_test: isTestFile(path), size: -1, mtime_ns: "0", reason: "parse failed" });
+      }
+    }
   } finally { source?.close(); recount?.close(); }
   return out;
 }
 
 function processPath(input: BatchInput, path: string, source: RecordSource | undefined, out: BatchOutput, recount?: RecordSource): BatchRow {
-  const lang: Lang = langOf(path);
+  // Check before stat-based reuse so the next refresh also drops old fixture records.
+  if (isTestDataPath(path)) return { path, hash: null, lang: null, is_test: true, size: 0, mtime_ns: "0", reason: "test data" };
   const empty: BatchRow = { path, hash: null, lang: null, is_test: isTestFile(path), size: 0, mtime_ns: "0", reason: null };
   if (skippedByRule(path)) return { ...empty, reason: "ignored" };
+  const lang = langOf(path);
   let stat;
   try { stat = statSync(join(input.root, path), { bigint: true }); } catch { return { ...empty, reason: "unreadable" }; }
   if (!stat.isFile()) return { ...empty, reason: "unreadable" };

@@ -241,7 +241,7 @@ describe("inspectGraphStatus", () => {
     expect(status.diagnostics).toContainEqual({
       code: "GRAPH_MANIFEST_CORPUS_LIMIT_EXCEEDED",
       severity: "warning",
-      message: "The graph configuration corpus exceeds MEX's bounded inspection policy.",
+      message: "A config file exceeds the 2,097,152-byte per-file limit. Add folders to graph.ignore in .mex/config.json.",
     });
   });
 

@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { formatSeconds, LiveLine, progressLine, renderDone, renderScreen, renderNext, NOTE_EXAMPLE, screenMode, wrap, type ScreenModel } from "../screen.js";
+import { formatSeconds, LiveLine, progressLine, renderDone, renderFindings, renderScreen, renderNext, NOTE_EXAMPLE, screenMode, wrap, type ScreenModel } from "../screen.js";
 import { resultFindings } from "../finish.js";
+import { Rich } from "../rich.js";
+import { stripVTControlCharacters } from "node:util";
 import type { JobRow } from "../../record/jobs.js";
 import { detectCaller, isAgentCaller } from "../caller.js";
 
@@ -119,9 +121,57 @@ describe("the first screen", () => {
     expect(resultFindings([row("file-index", "failed", 0, "disk full")], undefined)).toEqual([
       { state: "attention", text: "The file index didn't finish: disk full (`mex jobs`)" },
     ]);
+    expect(resultFindings([row("graph-build", "failed", 0, "The graph worker did not become ready before its startup deadline.")], undefined)).toEqual([
+      { state: "attention", text: "The code map didn't finish: The graph worker did not become ready before its startup deadline. (`mex jobs`)" },
+    ]);
     expect(resultFindings([row("code-facts", "done")], { ...facts, skipped: "no commits", change_together: [], layer_rules: [] })).toEqual([
       { state: "ok", text: "Git history: no commits yet" },
     ]);
+    const indexed = { ...row("file-index", "done", 11863), id: "idx" };
+    expect(resultFindings([indexed], facts, new Map([
+      ["idx", "11863 of 12603 files indexed in 4.0 s (11000 parsed, 740 not indexed: 500 ignored, 240 binary)"],
+    ]))).toEqual([
+      { state: "ok", text: "Indexed 11,863 of 12,603 files; 740 left out (500 ignored, 240 binary)" },
+    ]);
+    expect(resultFindings([row("code-facts", "done")], { ...facts, commits_read: 2000, commits_total: 23299 })).toEqual([
+      { state: "ok", text: "Git history (the newest 2,000 of 23,299 commits): 1 file pair changes together, 1 layer rule" },
+    ]);
+    expect(resultFindings([row("file-index", "done", 0)], undefined, new Map(), { folder: true })).toEqual([
+      { state: "ok", text: "No code in this folder yet. MEX's own marker is not your code." },
+    ]);
+  });
+
+  it("shows grouped counts and test data left out in both setup screens", () => {
+    const row = { id: "idx", kind: "file-index", state: "done", results: 12000 } as JobRow;
+    const details = "12,000 of 14,000 files; 2,000 left out (2,000 ignored); test data skipped (12,000 files)";
+    for (const summary of [
+      "12000 of 26000 files indexed in 4.0 s (11000 parsed, 14000 not indexed: 12000 test data files, 2000 ignored)",
+      "12,000 of 26,000 files indexed in 4.0 s (11,000 parsed, 14,000 not indexed: 12,000 test data files, 2,000 ignored)",
+    ]) {
+      const findings = resultFindings([row], undefined, new Map([[row.id, summary]]));
+      expect(renderFindings(findings, screenMode({ stdoutTTY: false, env: {} }))).toEqual([`ok Indexed ${details}`]);
+      expect(new Rich({}, 120).rows(findings).map(stripVTControlCharacters)).toEqual([expect.stringMatching(
+        /^   ✓ Your code\s+12,000 of 14,000 files; 2,000 left out \(2,000 ignored\); test data skipped \(12,000 files\)$/u,
+      )]);
+    }
+  });
+
+  it("names skipped test data on its own when nothing else was left out", () => {
+    const row = { id: "idx", kind: "file-index", state: "done", results: 5799 } as JobRow;
+    const summary = "5,799 of 69,705 files indexed in 3.2 s (5,799 parsed, 63,906 not indexed: 63,906 test data files)";
+    const findings = resultFindings([row], undefined, new Map([[row.id, summary]]));
+    expect(renderFindings(findings, screenMode({ stdoutTTY: false, env: {} }))).toEqual(["ok Indexed 5,799 files; test data skipped (63,906 files)"]);
+    expect(new Rich({}, 120).rows(findings).map(stripVTControlCharacters)).toEqual([expect.stringMatching(
+      /^   ✓ Your code\s+5,799 files indexed · test data skipped \(63,906 files\)$/u,
+    )]);
+  });
+
+  it("keeps the home refusal on word boundaries at 120 columns", () => {
+    const text = "MEX doesn't turn on in your home folder or above it (C:\\work\\home); its hooks would cover every session below. Run `mex` inside a project folder.";
+    const lines = wrap(text, 120, 0);
+    expect(text.length).toBeGreaterThan(120);
+    expect(lines.every(line => line.length <= 120)).toBe(true);
+    expect(lines.some(line => line.includes("every"))).toBe(true);
   });
 
   it("formats measured time", () => {
@@ -137,7 +187,9 @@ describe("caller", () => {
     expect(detectCaller({ env: { CODEX_THREAD_ID: "t" }, stdinTTY: false, stdoutTTY: false })).toBe("agent");
     expect(detectCaller({ env: {}, stdinTTY: false, stdoutTTY: true })).toBe("script");
     expect(detectCaller({ env: { CI: "true" }, stdinTTY: true, stdoutTTY: true })).toBe("script");
-    expect(detectCaller({ env: { TERM: "dumb" }, stdinTTY: true, stdoutTTY: true })).toBe("script");
+    expect(detectCaller({ env: { TERM: "dumb" }, stdinTTY: true, stdoutTTY: true })).toBe("person");
+    expect(detectCaller({ env: { TERM: "dumb" }, stdinTTY: false, stdoutTTY: true })).toBe("script");
+    expect(screenMode({ env: { TERM: "dumb" }, stdoutTTY: true, columns: 100 }).plain).toBe(true);
     expect(detectCaller({ env: {}, stdinTTY: true, stdoutTTY: true })).toBe("person");
     expect(isAgentCaller({ CLAUDECODE: "0" })).toBe(false);
   });
@@ -154,13 +206,30 @@ describe("what happens next", () => {
     expect(text).toContain("To undo: mex off turns MEX off in this repo - mex uninstall removes MEX from this computer.");
     expect(renderNext({ short: false, learning: "off" }, plain).join("\n")).toBe(text);
   });
-  it("discloses the background model and its cap once learning is on", () => {
-    expect(renderNext({ short: false, learning: "on" }, plain).join("\n")).toContain("within 3% of your plan. Turn it off with mex config set learning.statements off.");
+  it.each(["on", "off"])("names the background model without usage figures when learning is %s", learning => {
+    const text = renderNext({ short: false, learning }, plain).join("\n");
+    expect(text).toContain("It uses your agent's smallest model.");
+    expect(text).not.toMatch(/\d+%|\b\d+ tokens\b/u);
+    expect(text).toContain(`mex config set learning.statements ${learning === "on" ? "off" : "on"}`);
   });
   it.each([40, 80])("wraps instructions and inline details at %i columns", columns => {
     const mode = screenMode({ stdoutTTY: true, columns, env: {}, platform: "darwin" });
     const lines = [...renderScreen({ ...model, findings: [{ state: "attention", text: "4 lines need review", details: ["CLAUDE.md:14  Names a command the repo doesn't define.", "… and 1 more: mex rules"] }] }, mode), ...renderNext({ short: false }, mode)];
     for (const line of lines) expect(line.replace(/\x1b\[[0-9;]*m/gu, "").length).toBeLessThanOrEqual(columns);
+  });
+  it("uses the closing summary when no agent is installed, and names a folder as a folder", () => {
+    const plain = screenMode({ stdoutTTY: false, env: {} });
+    const next = renderNext({ short: false, agentsUnavailable: true, summary: ["Read this repo."] }, plain).join("\n");
+    expect(next).toContain("Read this repo.");
+    expect(next.match(/To undo/gu)).toHaveLength(1);
+    expect(next).not.toContain("Claude Code");
+    expect(next).not.toContain("You're set");
+    const slow = renderNext({ short: false, hooksSlow: true }, plain).join("\n");
+    expect(slow).toContain("still starting");
+    expect(slow).not.toContain("Reinstall");
+    const folder = renderNext({ short: false, folder: true }, plain).join("\n");
+    expect(folder).toContain("this folder");
+    expect(folder).not.toContain("this repo");
   });
   it("suggests the person's own fact, not one setup already gave the agents", () => {
     const text = renderNext({ short: false }, screenMode({ stdoutTTY: false, columns: 120, env: {}, platform: "linux" })).join("\n");

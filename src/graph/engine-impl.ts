@@ -2197,7 +2197,7 @@ export async function discoverGraphBuildSources(
   const { stat, read, statAsync, readAsync } = nativeSourceReader(root);
   let listed: string[];
   try { listed = paths(); }
-  catch (error) { throw new GraphSourceStagingError([sourceStagingFailure(".", "discover", error)]); }
+  catch (error) { throw new GraphSourceStagingError([sourceStagingFailure(".", "discover", error)], error); }
   const files: Array<DiscoveredFile & NativeSourceObservation> = [];
   const skipped: GraphSkippedSourceFile[] = [];
   const proofs = new Map<string, { canonical: string; identity: string; hash: string; precise: boolean }>();
@@ -2239,7 +2239,7 @@ export async function discoverGraphBuildSources(
         proofs.set(path, { canonical, identity, hash: observation.contentHash, precise });
       } catch (error) {
         const omitted = skip(path, error);
-        if (!omitted) throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)]);
+        if (!omitted) throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)], error);
         skipped.push(omitted);
       }
     }
@@ -2280,7 +2280,7 @@ export async function discoverGraphBuildSources(
         for (const [path, result] of batch) {
           if ("value" in result && result.value) continue;
           const error = "error" in result ? result.error : new Error("Source identity changed during graph construction.");
-          throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)]);
+          throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)], error);
         }
       }
     },
@@ -2307,7 +2307,7 @@ async function discoverSourceFilesConcurrently(
       ignore: graphCorpusIgnoreGlobs(root),
     }, GRAPH_CORPUS_LIMITS.maxSourceFiles).map(toPosix);
   } catch (error) {
-    throw new GraphSourceStagingError([sourceStagingFailure(".", "discover", error)]);
+    throw new GraphSourceStagingError([sourceStagingFailure(".", "discover", error)], error);
   }
   const canonicalDirectories = new Map<string, string>();
   type Entry = { relPath: string; canonical?: string; containment?: unknown };
@@ -2362,7 +2362,7 @@ async function discoverSourceFilesConcurrently(
         else {
           failures.push(sourceStagingFailure(entry.relPath, "read", error));
           // The corpus limit stops discovery, as the sequential loop does.
-          if (error instanceof GraphCorpusLimitError) throw new GraphSourceStagingError(failures);
+          if (error instanceof GraphCorpusLimitError) throw new GraphSourceStagingError(failures, error);
         }
       }
     }
@@ -2389,7 +2389,7 @@ function discoverSourceFiles(
       ignore: graphCorpusIgnoreGlobs(root),
     }, GRAPH_CORPUS_LIMITS.maxSourceFiles).map(toPosix);
   } catch (error) {
-    throw new GraphSourceStagingError([sourceStagingFailure(".", "discover", error)]);
+    throw new GraphSourceStagingError([sourceStagingFailure(".", "discover", error)], error);
   }
   let sourceBytes = 0;
   const canonicalDirectories = new Map<string, string>();
@@ -2424,7 +2424,7 @@ function discoverSourceFiles(
         else if (isPerFileCorpusLimitError(error)) skipped.push(skippedSourceFile(relPath, error));
         else {
           failures.push(sourceStagingFailure(relPath, "read", error));
-          if (error instanceof GraphCorpusLimitError) break;
+          if (error instanceof GraphCorpusLimitError) throw new GraphSourceStagingError(failures, error);
         }
       }
       continue;
@@ -2465,7 +2465,7 @@ function discoverSourceFiles(
         else if (isPerFileCorpusLimitError(error)) skipped.push(skippedSourceFile(relPath, error));
       else {
         failures.push(sourceStagingFailure(relPath, "read", error));
-        if (error instanceof GraphCorpusLimitError) break;
+        if (error instanceof GraphCorpusLimitError) throw new GraphSourceStagingError(failures, error);
       }
     }
   }

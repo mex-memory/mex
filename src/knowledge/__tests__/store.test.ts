@@ -1,8 +1,9 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openRecord, openRecordReadOnly, projectIdentity } from "../../record/index.js";
 import { recordLocation } from "../../record/location.js";
@@ -144,10 +145,9 @@ describe("personal knowledge", () => {
 const realRanker = process.env.MEX_TEST_REAL_HOOK_BINARY === "1" && spawnSync("go", ["version"], { encoding: "utf8" }).status === 0;
 describe.skipIf(!realRanker)("recall through the real ranker", () => {
   let previous: string | undefined, bin: string;
-  beforeAll(() => {
+  beforeAll(async () => {
     bin = mkdtempSync(join(tmpdir(), "mex-recall-bin-"));
-    const binary = join(bin, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-    execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve(__dirname, "../../../native"), timeout: 240_000, stdio: "pipe" });
+    const binary = await behaviorHookBinary(bin);
     previous = process.env.MEX_HOOK_BINARY; process.env.MEX_HOOK_BINARY = binary;
   }, 300_000);
   afterAll(() => { if (previous === undefined) delete process.env.MEX_HOOK_BINARY; else process.env.MEX_HOOK_BINARY = previous; rmSync(bin, { recursive: true, force: true }); });

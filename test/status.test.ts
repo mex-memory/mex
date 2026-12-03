@@ -199,3 +199,42 @@ it("doctor shows the code map line, and a queued map job reads as building witho
   expect(formatStatus(view, { doctor: true, now, codeMap: { state: "fresh", detail: "built and fresh" } })).toContain("✓ Code map: built and fresh");
   expect(formatStatus(view, { now })).not.toContain("Code map");
 });
+
+it("reports deep analysis for this repo, and nothing when it was never offered or the record cannot be read", () => {
+  const fresh = fixture();
+  expect(formatStatus(readStatus(fresh.options), { now })).not.toContain("Deep analysis");
+
+  const skipped = fixture(), skipWriter = openRecord({ home: skipped.home, isNetwork: () => false });
+  skipWriter.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(skipped.projectId, "learning.deep.skipped", "2026-11-17T09:00:00Z");
+  skipWriter.close();
+  const skippedView = readStatus(skipped.options);
+  expect(skippedView.deepAnalysis).toBe("Deep analysis: skipped · mex learn starts it any time");
+  expect(formatStatus(skippedView, { now })).toContain("Deep analysis: skipped · mex learn starts it any time");
+
+  const states: Array<[string, string | null, string, string]> = [
+    ["running", null, "2026-11-17T09:55:00Z", "Deep analysis: running · 5 min ago"],
+    ["waiting", "the source asked us to wait", "2026-11-17T08:00:00Z", "Deep analysis: waiting · 2 h ago"],
+    ["done", null, "2026-11-17T09:59:30Z", "Deep analysis: done · just now"],
+    ["failed", "the run stopped", "2026-11-17T07:00:00Z", "Deep analysis: failed · 3 h ago"],
+    ["cancelled", null, "2026-11-17T09:40:00Z", "Deep analysis: cancelled · 20 min ago"],
+  ];
+  for (const [state, reason, at, line] of states) {
+    const f = fixture(), writer = openRecord({ home: f.home, isNetwork: () => false });
+    writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(f.projectId, "learning.deep.skipped", "2026-11-17T09:00:00Z");
+    const finished = state === "running" || state === "waiting" ? null : at;
+    writer.db.prepare("INSERT INTO jobs(id,project_id,kind,state,reason,created_at,updated_at,finished_at) VALUES('learn',?,'learn-deeper',?,?,?,?,?)")
+      .run(f.projectId, state, reason, "2026-11-17T06:00:00Z", at, finished);
+    writer.close();
+    const view = readStatus(f.options);
+    expect(view.deepAnalysis).toBe(line);
+    expect(formatStatus(view, { now })).toContain(line);
+    expect(formatStatus(view, { now })).not.toContain("Deep analysis: skipped");
+  }
+
+  const broken = fixture(), brokenWriter = openRecord({ home: broken.home, isNetwork: () => false });
+  brokenWriter.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(broken.projectId, "learning.deep.skipped", "2026-11-17T09:00:00Z");
+  brokenWriter.db.exec("ALTER TABLE jobs RENAME TO jobs_hidden");
+  brokenWriter.close();
+  expect(readStatus(broken.options).deepAnalysis).toBeUndefined();
+  expect(formatStatus(readStatus(broken.options), { now })).not.toContain("Deep analysis");
+});

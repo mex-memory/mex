@@ -12,6 +12,7 @@ import { closeSync, lstatSync, openSync, readSync } from "node:fs";
 import { join } from "node:path";
 import { globToRegExp } from "../../file-index/glob.js";
 import { parseJsonc } from "../../jsonc.js";
+import { isTestDataPath } from "../../shared/code-corpus.js";
 import type { RecordLocation } from "../../record/location.js";
 import type { GateContext, GateResult, Proposal, ProposedCheck } from "../../knowledge/gate.js";
 import { ciMatch, disabledIf, isGenerateLine, linePurpose, packageFor } from "../recipes/ci.js";
@@ -138,7 +139,7 @@ export async function proposeCodeFacts(input: CodeFactEntriesInput, options: Cod
   }
   options.progress?.("turning code facts into entries");
   let tracked: string[];
-  try { tracked = git(checkout, ["ls-files", "-z"]).split("\0").filter(Boolean).slice(0, MAX_TRACKED); }
+  try { tracked = git(checkout, ["ls-files", "-z"]).split("\0").filter(path => path && !isTestDataPath(path)).slice(0, MAX_TRACKED); }
   catch { return { summary: "entries: none saved (git ls-files failed)", complete: false, results: {} }; }
   const generated = new Set(facts.generated.map(item => item.path));
   const sourceFiles = tracked.filter(path => SOURCE.test(path) && !generated.has(path)).length;

@@ -6,7 +6,8 @@ import { describe, expect, it } from "vitest";
 import { additionalUninstallPaths, uninstallAgents } from "../../install/index.js";
 import { openRecord } from "../../record/index.js";
 import { setCheckoutEnabled } from "../../controls/index.js";
-import { DEFAULTS_REPORT, DEFAULTS_SETTING, defaultRuleTexts, defaultsScope, selectAgentDefaults } from "../agent-defaults.js";
+import { DEFAULTS_REPORT, DEFAULTS_SETTING, defaultRuleTexts, defaultsScope, defaultsSummary, defaultsSwitch, selectAgentDefaults } from "../agent-defaults.js";
+import { labelled } from "../../repo-start/rich.js";
 import { serializeEntry } from "../entry.js";
 import { changeNativeFile } from "../native-journal.js";
 import { rebuildNative } from "../native.js";
@@ -79,7 +80,7 @@ describe("agent defaults", () => {
     expect(defaultRuleTexts(report)).toEqual(rules.map(rule => rule.text));
     expect(defaultRuleTexts({ ...report, enabled: false })).toEqual([]);
     expect(defaultRuleTexts(undefined)).toEqual([]);
-    expect(report.unavailable).toEqual(["Cursor", "Gemini CLI", "Kiro", "Antigravity"]);
+    expect(report.unavailable).toEqual([]);
     const result = rebuildNative(f.options, { setupDefaults: {} });
     const reader = openRecord(f.options);
     try {
@@ -209,5 +210,20 @@ describe("agent defaults", () => {
     } finally { writer.close(); }
     expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
     expect(existsSync(path)).toBe(false);
+  });
+});
+
+describe("the defaults line on the setup screen", () => {
+  it("says what was added, where, what was left out and how to remove them", () => {
+    const report = { enabled: true, available: 14, omitted: [{ id: "checks", reason: "repeat" as const, path: "CLAUDE.md" }], unavailable: [] };
+    const line = defaultsSummary(report);
+    expect(line).toBe("Defaults: 14 rules against common agent mistakes, added to your agents' instructions · 1 left out because your rules already cover it");
+    expect(labelled(line)).toEqual({ label: "Defaults", text: line.slice("Defaults: ".length) });
+    expect(defaultsSwitch(report)).toBe("mex config set agent.defaults off removes them");
+    const two = { ...report, available: 13, omitted: [...report.omitted, { id: "scope", reason: "repeat" as const, path: "AGENTS.md" }], unavailable: ["Cursor"] };
+    expect(defaultsSummary(two)).toMatch(/13 rules .* 2 left out because your rules already cover them · not available for Cursor$/u);
+    const off = { enabled: false, available: 0, omitted: [], unavailable: [] };
+    expect(defaultsSummary(off)).toBe("Defaults: off");
+    expect(defaultsSwitch(off)).toBe("mex config set agent.defaults on adds them");
   });
 });

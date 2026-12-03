@@ -15,6 +15,7 @@ import { slashPath } from "../file-index/glob.js";
 import { hasSecret } from "../knowledge/gates.js";
 import { KNOWLEDGE_LIMITS } from "../knowledge/entry.js";
 import type { Proposal, ProposedCheck } from "../knowledge/gate.js";
+import { patternCountKey } from "../knowledge/pattern-check.js";
 import type { DraftSupport } from "./draft-evidence.js";
 import type { Candidate, Region } from "./harvest/types.js";
 import type { ProofResult, ProvenPattern } from "./prove.js";
@@ -107,7 +108,15 @@ export function learnedStatus(gateKept: boolean, refused: boolean, keptQuote: bo
   return gateKept && !refused && keptQuote ? "active" : "proposed";
 }
 
-export interface Routed { proposal: Proposal; sources: Candidate[]; status: "active" | "proposed"; proven: boolean; convertedPitfall: boolean; route: WriterEntry["route"] }
+export interface Routed {
+  proposal: Proposal;
+  sources: Candidate[];
+  status: "active" | "proposed";
+  proven: boolean;
+  convertedPitfall: boolean;
+  route: WriterEntry["route"];
+  patternCounts: ReadonlyMap<string, number>;
+}
 
 /** Build the gate proposal for one proven lesson, or say why there is none. */
 export function routeEntry(proof: ProofResult, plan: { host: string; slug: string }, model: WriterModel, gateKept = true): Routed | { dropped: string } {
@@ -178,11 +187,13 @@ export function routeEntry(proof: ProofResult, plan: { host: string; slug: strin
   const kept = keptQuote(proof);
   const lint = proof.lint && !proven ? [`This repo's linter can enforce it: enable \`${proof.lint.rule}\` in \`${proof.lint.config}\`.`] : [];
   const alternatives = proof.alternatives.map(item => `Considered and ruled out: ${item.option} (${item.reason}).`);
-  // R6: a pattern still common at HEAD is a migration in progress. Say so, or the agent sees the old code and copies it.
-  const migration = stored.some(item => item.migration) ? ["Older code here still does this; don't add more."] : [];
-  const text = [proof.claim, ...proof.reasons, ...migration, ...lint, ...alternatives].join(" ").slice(0, 1000);
+  const newUsesOnly = proven && stored.some(item => item.newUsesOnly);
+  const labelSuffix = newUsesOnly ? " · new uses only" : "";
+  const text = [proof.claim, ...(newUsesOnly ? ["Leave existing uses alone."] : []), ...proof.reasons, ...lint, ...alternatives].join(" ").slice(0, 1000);
   const fixKinds = new Set(["rule", "pitfall", "decision"]);
-  const convertedPitfall = draft.kind === "pitfall" && scopes.length === 1 && scopes[0] === "**" && !proof.symbol && !proven;
+  // A proven stop uses the ordinary rule delivery. The gate also needs the
+  // existing rule fallback for a prose pitfall with no narrow scope or symbol.
+  const convertedPitfall = draft.kind === "pitfall" && (proven || scopes.length === 1 && scopes[0] === "**" && !proof.symbol);
   const status = learnedStatus(gateKept, !!cluster.refused, !!kept);
   const key = JSON.stringify([plan.host, plan.slug.toLowerCase(), "lesson", cluster.key]);
   const proposal: Proposal = {
@@ -193,7 +204,12 @@ export function routeEntry(proof: ProofResult, plan: { host: string; slug: strin
     source: { type: sourceType, ref, ...(kept ? { quote: kept.quote, text: kept.text } : {}) },
     evidenceClass: sourceType, evidence: members.map(candidate => candidate.id).slice(0, 32),
     anchors: { scope: scopes, ...(stored.length ? { when: stored.map(({ type, match, pattern }) => ({ type, match, pattern })) } : {}) },
-    checks, model, label: `${status === "active" ? LEARNED_TRIAL_LABEL : ""}${label(cluster)}${migration.length ? " · migration in progress" : ""}`.slice(0, 80), status,
+    checks, model, label: `${status === "active" ? LEARNED_TRIAL_LABEL : ""}${label(cluster)}`.slice(0, 80 - labelSuffix.length) + labelSuffix, status,
   };
-  return { proposal, sources: members, status, proven, convertedPitfall, route: convertedPitfall ? "code-rule" : draft.route };
+  const patternCounts = new Map<string, number>();
+  for (const item of stored) {
+    if (item.indexCounts?.length !== scopes.length) continue;
+    for (const [i, scope] of scopes.entries()) patternCounts.set(patternCountKey(scope, item.pattern), item.indexCounts[i]!);
+  }
+  return { proposal, sources: members, status, proven, convertedPitfall, route: convertedPitfall ? "code-rule" : draft.route, patternCounts };
 }

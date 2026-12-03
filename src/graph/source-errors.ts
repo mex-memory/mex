@@ -1,4 +1,4 @@
-import { GRAPH_CORPUS_LIMITS } from "./corpus-policy.js";
+import { GRAPH_CORPUS_LIMITS, GraphCorpusLimitError } from "./corpus-policy.js";
 
 export interface GraphSourceStagingFailure {
   filePath: string;
@@ -12,15 +12,21 @@ export class GraphSourceStagingError extends Error {
   readonly code = "GRAPH_SOURCE_STAGING_FAILED";
   readonly failures: GraphSourceStagingFailure[];
 
-  constructor(failures: GraphSourceStagingFailure[]) {
+  constructor(failures: GraphSourceStagingFailure[], cause?: unknown) {
     const boundedFailures = failures.slice(0, GRAPH_CORPUS_LIMITS.maxDiagnostics);
     const omitted = failures.length - boundedFailures.length;
-    super(`Could not stage ${failures.length} source file(s): ${boundedFailures.map((failure) => failure.filePath).join(", ")}${omitted > 0 ? ` (${omitted} more omitted)` : ""}`);
+    super(cause instanceof GraphCorpusLimitError ? cause.message
+      : `Could not stage ${failures.length} source file(s): ${boundedFailures.map((failure) => failure.filePath).join(", ")}${omitted > 0 ? ` (${omitted} more omitted)` : ""}`,
+    { cause });
     this.name = "GraphSourceStagingError";
     this.failures = boundedFailures;
   }
 }
 
+export function graphCorpusLimitFailure(error: unknown): GraphCorpusLimitError | undefined {
+  const cause = error instanceof GraphSourceStagingError ? error.cause : error;
+  return cause instanceof GraphCorpusLimitError ? cause : undefined;
+}
 
 /** A stable per-file read failure; races and containment failures remain fatal. */
 export function unavailableFileReason(error: unknown): "binary" | "unreadable" | "missing" | undefined {

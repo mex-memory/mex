@@ -3,7 +3,7 @@
  * When it can't, callers use the Node fallback (dist/hook.js) instead.
  */
 import { spawnSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join } from "node:path";
 
@@ -17,6 +17,9 @@ const SUPPORTED: ReadonlySet<string> = new Set([
 ]);
 
 const SELF_TEST_TIMEOUT_MS = 3_000;
+/** Windows scans a newly written executable. The first run needs longer than a warm one, and one retry. */
+const FRESH_FOR_MS = 10 * 60 * 1000;
+const FRESH_TIMEOUT_MS = 20_000;
 
 /** The npm package that carries the binary for a platform, or null if there is none. */
 export function platformPackageName(platform: string = process.platform, arch: string = process.arch): string | null {
@@ -56,10 +59,11 @@ export interface SelfTestResult {
   ok: boolean;
   version?: string;
   error?: string;
+  /** The process was stopped for time, not because it failed. */
+  timedOut?: boolean;
 }
 
-/** Runs `<binary> --self-test` and checks it reported ok. */
-export function selfTestBinary(path: string, timeoutMs = SELF_TEST_TIMEOUT_MS): SelfTestResult {
+function runSelfTest(path: string, timeoutMs: number): SelfTestResult {
   const res = spawnSync(path, ["--self-test"], {
     input: "",
     encoding: "utf8",
@@ -67,7 +71,9 @@ export function selfTestBinary(path: string, timeoutMs = SELF_TEST_TIMEOUT_MS): 
     windowsHide: true,
     env: { ...process.env, MEX_BACKGROUND: "1" },
   });
-  if (res.error) return { ok: false, error: res.error.message };
+  const code = (res.error as NodeJS.ErrnoException | undefined)?.code;
+  const timedOut = !!res.error && (code === "ETIMEDOUT" || /ETIMEDOUT/u.test(res.error.message));
+  if (res.error) return { ok: false, error: res.error.message, ...(timedOut ? { timedOut: true } : {}) };
   if (res.status !== 0) return { ok: false, error: `exit code ${res.status ?? res.signal}` };
   try {
     const parsed = JSON.parse(res.stdout) as { ok?: unknown; version?: unknown; error?: unknown };
@@ -76,6 +82,21 @@ export function selfTestBinary(path: string, timeoutMs = SELF_TEST_TIMEOUT_MS): 
   } catch {
     return { ok: false, error: "self-test output is not JSON" };
   }
+}
+
+/** Runs `<binary> --self-test` and checks it reported ok. A just-written binary gets a long first try and one retry. */
+export function selfTestBinary(path: string, timeoutMs = SELF_TEST_TIMEOUT_MS, run: (path: string, timeoutMs: number) => SelfTestResult = runSelfTest): SelfTestResult {
+  let fresh = false;
+  if (timeoutMs === SELF_TEST_TIMEOUT_MS) {
+    try { fresh = Date.now() - statSync(path).mtimeMs < FRESH_FOR_MS; } catch { fresh = false; }
+  }
+  const attempts = fresh ? [FRESH_TIMEOUT_MS, FRESH_TIMEOUT_MS] : [timeoutMs];
+  let last: SelfTestResult = { ok: false, error: "not run" };
+  for (let i = 0; i < attempts.length; i++) {
+    last = run(path, attempts[i]!);
+    if (last.ok || !last.timedOut) return last;
+  }
+  return last;
 }
 
 export type HookRunner =

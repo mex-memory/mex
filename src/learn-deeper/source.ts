@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { firstSecretOffset, hasSecret, stripHidden } from "../knowledge/gates.js";
+import { carriesNoRule } from "./chatter.js";
 import type { Reviewers } from "./reviewers.js";
 
 export type Forge = "github.com" | "gitlab.com";
@@ -138,7 +139,7 @@ export function documentExcerpt(raw: string, reviewers: Reviewers): { excerpt?: 
 export function reviewRelevance(text: string): string | undefined {
   const remaining = text.replace(/^\s*`{3,}suggestion[^\n]*\n[\s\S]*?^\s*`{3,}\s*$/gimu, "").trim();
   if (!remaining || (/\?\s*$/u.test(remaining) && remaining.length < 120 && !/[.!]\s+\S/u.test(remaining))) return undefined;
-  if (/^(?:lgtm|looks good(?: to me)?|approved|thanks(?: so much)?|thank you)[.!]*$/iu.test(remaining)) return undefined;
+  if (carriesNoRule(remaining)) return undefined;
   return remaining;
 }
 

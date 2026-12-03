@@ -10,6 +10,7 @@ import { activityCount } from "../repo-start/analysis-screen.js";
 import { DEEP_STAGES, readActivity } from "../learn-deeper/activity.js";
 import { recordLocation } from "./location.js";
 import { relativeTime } from "../shared/relative-time.js";
+import { usageLimitMessage } from "../learn-deeper/usage-limit.js";
 import "./job-kinds.js";
 
 const STAGE_PROGRESS: Record<(typeof DEEP_STAGES)[number], string> = {
@@ -132,6 +133,14 @@ export function renderJobs(items: readonly JobListItem[], status: BackgroundStat
       const watch = item.kind === "learn-deeper" && item.state === "running" ? project?.name : undefined;
       const number = String(item.position).padStart(2);
       const label = jobLabel(item);
+      if (item.usageLimit) {
+        const wait = usageLimitMessage(item.usageLimit, !!(status?.enabled && status.running && !status.hold));
+        if (rich) out.push(...rich.text([
+          `${rich.dim(number)} ${rich.paint("warn", "!")} ${labelColumn(rich.bold(label))}${rich.commands(wait)}`,
+        ]));
+        else out.push(...wrap(`  ${number} !! ${labelColumn(label)}${plainCommands(wait)}`, plainWidth, 6));
+        continue;
+      }
       const details = options.details ? jobTokenDetails(item) : [];
       if (rich) {
         const running = item.state === "running";
@@ -156,6 +165,7 @@ function backgroundLine(status?: BackgroundStatus): string {
   if (!status) return "Background: not started yet.";
   if (!status.enabled) return "Background: off · run waiting jobs here with `mex jobs run`";
   if (status.running) return `Background: running (since ${new Date(status.startedAt!).toLocaleTimeString()}).`;
+  if (status.hold) return `Background: ${status.hold}`;
   return "Background: not running. It starts when work is waiting; `mex jobs run` runs it here.";
 }
 

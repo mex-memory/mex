@@ -3,6 +3,8 @@ import { spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { PassThrough } from "node:stream";
+import { stripVTControlCharacters } from "node:util";
 import { expect, it, vi } from "vitest";
 import { literalPattern } from "../../file-index/classify.js";
 import { buildIndex } from "../../file-index/build.js";
@@ -18,18 +20,26 @@ import { claimHash } from "../../knowledge/state.js";
 import { runModel } from "../../model-runner/index.js";
 import * as agents from "../../model-runner/agents.js";
 import { CEILING_WAIT, recordedModelSpend } from "../../model-runner/consent.js";
-import { claimModelBatch, enqueueModelBatch, recoverModelBatches, withModelJob } from "../../model-runner/budget-queue.js";
+import { cancelModelBatch, claimModelBatch, enqueueModelBatch, recoverModelBatches, withModelJob } from "../../model-runner/budget-queue.js";
 import { ModelRunError, ModelWaitError } from "../../model-runner/index.js";
 import { openRecord } from "../../record/index.js";
 import { enqueueJob, listJobs, ownerId, recoverInterruptedJobs, registerJobKind, requestJob, requeueReadyJobs, runOneBatch, type JobRow } from "../../record/jobs.js";
 import { ZERO } from "../../record/usage.js";
 import { runRepoStart } from "../../repo-start/command.js";
+import { watchLearnDeeper } from "../../repo-start/deeper-steps.js";
+import { Rich } from "../../repo-start/rich.js";
+import { TerminalBlock } from "../../repo-start/select.js";
+import { renderJobs } from "../../record/jobs-command.js";
+import { backgroundStatus, runBackground } from "../../record/background.js";
+import { formatStatus, readStatus, runStatus } from "../../status.js";
 import { approvedCoverage, coverageKey, noteKey, readTeamCoverage, type SourceRef } from "../coverage.js";
 import { ForgeClient } from "../forge.js";
+import { hosts } from "../hosts.js";
 import { createLearnKind, writerModel } from "../job.js";
 import { chooseAgent, offerLearning } from "../offer.js";
 import { LEARN_KIND, Plan } from "../plan.js";
-import { CURSOR_KEY, reviewRows } from "../pipeline.js";
+import { CURSOR_KEY, initialState, reviewRows } from "../pipeline.js";
+import { CHECKOUT_CHANGED } from "../screen-read.js";
 import { sourceDigest } from "../source.js";
 import { DAY_MS, nextWeeklyAt, queueDueWeekly, saveWeeklySchedule, WEEKLY_KIND, weeklySchedule, weeklyWakeDue } from "../weekly-schedule.js";
 
@@ -52,7 +62,8 @@ it("quotes the ceiling before any model call, accounts for doc writing and evide
   } } }));
   registerJobKind(createLearnKind({ model }));
   const confirm = vi.fn(async (lines: readonly string[], details: readonly string[] = []) => {
-    expect(details.join("\n")).toMatch(/Usage: about [\d,]+ tokens.*\(estimated\).*may exceed the [\d,]+ token ceiling/u);
+    expect(details.join("\n")).not.toMatch(/Usage:|tokens of your plan|token ceiling|% of your recorded/u);
+    expect(details.join("\n")).toMatch(/Time: about .+ \(estimated\)/u);
     expect(lines.join("\n")).toContain("private repo");
     expect(model).not.toHaveBeenCalled();
     return true;
@@ -63,9 +74,6 @@ it("quotes the ceiling before any model call, accounts for doc writing and evide
   try {
     const job = jobRow(writer), plan = Plan.parse(JSON.parse(job.params));
     expect(job.project_id).toBe(result.projectId);
-    const usage = confirm.mock.calls[0]![1]?.find(line => line.startsWith("Usage:"));
-    expect(usage).toContain(`about ${plan.estimate.toLocaleString("en-US")} tokens`);
-    expect(usage).toContain(`${plan.ceiling.toLocaleString("en-US")} token ceiling`);
     expect(plan.ceiling).toBeGreaterThan(Math.floor(plan.estimate * 1.5));
     const done = await advance(writer, job);
     expect(done, String(done.reason)).toMatchObject({ state: "done", results: 1, tokens_used: 2400 });
@@ -113,7 +121,10 @@ it("joins the unfinished job and keeps its pinned docs across a branch switch", 
   registerJobKind(createLearnKind({ model }));
   const writer = openRecord();
   try {
-    expect(await advance(writer, jobRow(writer))).toMatchObject({ state: "done", results: 1 });
+    const done = await advance(writer, jobRow(writer));
+    // The saved GitHub review read does not depend on the branch, so the job uses it and keeps the pinned docs.
+    expect(done).toMatchObject({ state: "done", results: 1 });
+    expect(state(done).gaps).not.toContain(CHECKOUT_CHANGED);
     expect(model.mock.calls.map(([request]) => request.purpose)).toEqual([LEARN_KIND, LEARN_KIND]);
     expect(git("status", "--porcelain")).toBe("");
   } finally { writer.close(); }
@@ -128,7 +139,7 @@ it.each(["offline", "expired login"] as const)("waits and resumes the same harve
   registerJobKind(createLearnKind({ model, now: () => now, client: async plan => new ForgeClient(plan.origin, "forge-fixture-token", async (input, init) => {
     if (available) return fetch(input, init);
     if (problem === "expired login") return new Response(null, { status: 401 });
-    throw new TypeError("fixture network failure");
+    throw new TypeError("fetch failed", { cause: { code: "ENETUNREACH" } });
   }, 0) }));
   const writer = openRecord();
   try {
@@ -148,36 +159,152 @@ it.each(["offline", "expired login"] as const)("waits and resumes the same harve
   } finally { writer.close(); }
 }, 60_000);
 
-it("reuses the completed docs writer when a provider limit stops the gate and the app restarts", async () => {
+it.each([
+  { agent: "claude", name: "Claude Code", limit: "weekly" },
+  { agent: "codex", name: "Codex", limit: "session" },
+] as const)("shows the $name $limit pause and resumes saved work the next time mex runs", async ({ agent, name, limit }) => {
+  const fetch = mockGithub();
+  vi.stubGlobal("fetch", fetch);
   await accept();
-  let now = Date.now(), limited = true;
+  let now = Date.now();
+  const reset = now + 120_000;
   const model = vi.fn<typeof runModel>(async request => {
-    if (isGatePrompt(request.prompt) && limited) throw new ModelRunError("usage_limit", "codex", new Date(now + 2000).toISOString());
+    if (isGatePrompt(request.prompt) && now < reset) throw new ModelRunError("usage_limit", agent, new Date(reset).toISOString(), limit);
     return docReply(request);
   });
   registerJobKind(createLearnKind({ model, now: () => now }));
-  let writer = openRecord();
+  const writer = openRecord();
   try {
     const job = jobRow(writer);
     const waiting = await advance(writer, job);
-    expect(waiting.state).toBe("waiting");
-    expect(waiting.reason).toContain("usage limit");
+    expect(waiting).toMatchObject({ state: "waiting", failures: 0 });
+    expect(state(waiting)).toMatchObject({ retryAt: reset, usageLimit: { agent, kind: limit, resetsAt: reset } });
     expect(state(waiting).v2.phase).toBe("write");
-    expect(model.mock.calls.map(([request]) => request.role)).toEqual(["best", "best"]);
-    writer.close();
-    writer = openRecord();
+    expect(model.mock.calls.map(([request]) => isGatePrompt(request.prompt))).toEqual([false, true]);
     expect(requeueReadyJobs(writer)).toBe(0);
-    now += 3_000;
-    limited = false;
-    expect(requeueReadyJobs(writer)).toBe(1);
-    expect(await advance(writer, job)).toMatchObject({ state: "done", results: 1 });
-    expect(model.mock.calls.map(([request]) => request.role)).toEqual(["best", "best", "best"]);
+    expect(fetch).toHaveBeenCalled();
+    fetch.mockClear();
+    const rich = new Rich();
+    const jobs = listJobs({ all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never });
+    const status = readStatus({ cwd: repo });
+    for (const styled of [false, true]) {
+      const options = styled ? { rich } : { ascii: true };
+      const live: string[] = [], setup: string[] = [];
+      const mode = { plain: !styled, ascii: !styled, color: styled, width: 100 };
+      const input = Object.assign(new PassThrough(), { isTTY: true });
+      const watched = await watchLearnDeeper({
+        root: repo, projectId: job.project_id!, location: writer.location, mode, interactive: true,
+        env: process.env, write: line => live.push(line), ...(styled ? { rich } : {}),
+      }, job.id, { input: input as unknown as NodeJS.ReadStream, capMs: 0, pollMs: 1,
+        ...(styled ? { block: new TerminalBlock(line => live.push(line)) } : {}) });
+      expect(watched?.state).toBe("waiting");
+      await runRepoStart({ cwd: repo, caller: "person", write: line => setup.push(line), install: false, forceRich: styled });
+      for (const screen of [live.join("\n"), setup.join("\n"), renderJobs(jobs, undefined, options).join("\n"), formatStatus(status, options)]) {
+        const plain = stripVTControlCharacters(screen).replace(/\s+/gu, " ");
+        expect(plain).toContain(`${name} reached its ${limit} limit.`);
+        const local = new Date(reset).toLocaleString(undefined, { weekday: "short", month: "short", day: "numeric", hour: "numeric", minute: "2-digit", timeZoneName: "short" });
+        expect(plain).toContain(`Resets ${local.replace(/\s+/gu, " ")}.`);
+        expect(plain).toContain("Your work is saved. Run mex again after it resets and deep analysis continues where it paused.");
+        expect(plain).not.toContain("resumes on its own");
+        if (styled) {
+          expect(screen).toContain(rich.paint("warn", "!"));
+          expect(screen).toContain(rich.cmd("mex"));
+        } else {
+          expect(plain).toContain("!!");
+          expect(screen).not.toContain("\x1b");
+        }
+      }
+    }
+    expect(model).toHaveBeenCalledTimes(2);
+    now = reset + 1;
+    await runRepoStart({ cwd: repo, caller: "person", write: () => {}, install: false });
+    expect(jobRow(writer)).toMatchObject({ id: job.id, state: "done", results: 1 });
+    expect(model.mock.calls.map(([request]) => isGatePrompt(request.prompt))).toEqual([false, true, true]);
+    expect(fetch).not.toHaveBeenCalled();
     expect(rawRows(writer, job)).toEqual([]);
   } finally { writer.close(); }
 }, 60_000);
 
+it("resumes an old usage-window hold at 84% of the weekly window without rereading GitHub", async () => {
+  const fetch = mockGithub();
+  vi.stubGlobal("fetch", fetch);
+  const writer = openRecord();
+  try {
+    writer.db.prepare("INSERT INTO usage_windows VALUES('codex','secondary',?,84,?,'allowed_warning')")
+      .run(new Date().toISOString(), new Date(Date.now() + DAY_MS).toISOString());
+    const { ask } = await accept();
+    expect(ask).toHaveBeenCalledTimes(1);
+    expect(ask.mock.calls[0]![0].join("\n")).not.toContain("usage window needs to reset");
+    const job = jobRow(writer);
+    const model = fixtureModel();
+    const oldModel = vi.fn<typeof runModel>(async request => {
+      if (!isGatePrompt(request.prompt)) return model(request);
+      const held = enqueueModelBatch(writer, { agent: "codex", model: "gpt-6.1-sol", projectPath: repo, consented: request.consented });
+      cancelModelBatch(writer, held, "usage-window");
+      throw new ModelWaitError("usage-window");
+    });
+    registerJobKind(createLearnKind({ model: oldModel }));
+    const waiting = await advance(writer, job);
+    expect(waiting).toMatchObject({ state: "waiting", reason: new ModelWaitError("usage-window").message });
+    expect(state(waiting).v2.phase).toBe("write");
+    fetch.mockClear();
+    registerJobKind(createLearnKind({ model }));
+    await runRepoStart({ cwd: repo, caller: "person", write: () => {}, install: false });
+    expect(jobRow(writer)).toMatchObject({ state: "done", results: 1 });
+    expect(model.mock.calls.map(([request]) => isGatePrompt(request.prompt))).toEqual([false, true]);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally { writer.close(); }
+}, 60_000);
 
-it("conserves unknown timed-out or killed usage, applies the window guard, and blocks an unaffordable retry", async () => {
+it("keeps a background worker available and resumes at the actual reset without a command", async () => {
+  const fetch = mockGithub();
+  vi.stubGlobal("fetch", fetch);
+  await accept();
+  let now = Date.now();
+  const reset = now + 120_000;
+  const model = vi.fn<typeof runModel>(async request => {
+    if (isGatePrompt(request.prompt) && now < reset) throw new ModelRunError("usage_limit", "codex", new Date(reset).toISOString(), "session");
+    return docReply(request);
+  });
+  registerJobKind(createLearnKind({ model, now: () => now }));
+  const writer = openRecord();
+  let worker: ReturnType<typeof runBackground> | undefined;
+  try {
+    const job = jobRow(writer);
+    expect(await advance(writer, job)).toMatchObject({ state: "waiting" });
+    fetch.mockClear();
+    vi.stubEnv("MEX_BACKGROUND", "1");
+    worker = runBackground({ home: writer.location.home, settings: { idleMs: 1, pollMs: 10 }, memory: () => 0 });
+    await vi.waitFor(() => {
+      const background = backgroundStatus(writer);
+      expect(background.running).toBe(true);
+      const jobs = listJobs({ all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never }, 50, { projectId: job.project_id! });
+      const paused = jobs.find(item => item.id === job.id);
+      expect(paused?.state).toBe("waiting");
+      expect(renderJobs([paused!], background).join("\n")).toContain("resumes on its own");
+    }, { timeout: 10_000 });
+    const cwd = vi.spyOn(process, "cwd").mockReturnValue(repo);
+    const output = vi.spyOn(console, "log").mockImplementation(() => {});
+    try {
+      await runStatus();
+      expect(output.mock.calls.flat().join("\n")).toContain("resumes on its own");
+    } finally {
+      cwd.mockRestore();
+      output.mockRestore();
+    }
+    expect(model).toHaveBeenCalledTimes(2);
+    now = reset;
+    await vi.waitFor(() => expect(jobRow(writer)).toMatchObject({ id: job.id, state: "done", results: 1 }), { timeout: 20_000 });
+    expect(model.mock.calls.map(([request]) => isGatePrompt(request.prompt))).toEqual([false, true, true]);
+    expect(fetch).not.toHaveBeenCalled();
+  } finally {
+    vi.stubEnv("MEX_BACKGROUND", "0");
+    await worker;
+    writer.close();
+  }
+}, 60_000);
+
+it("conserves unknown timed-out or killed usage and blocks an unaffordable approved retry", async () => {
   await accept();
   let writer = openRecord();
   try {
@@ -186,12 +313,6 @@ it("conserves unknown timed-out or killed usage, applies the window guard, and b
     const consented = { estimate: { ...ZERO, input: 100, output: 20 }, ceiling: 240 };
     const request = { agent: "codex" as const, projectRoot: plan.checkout, purpose: LEARN_KIND, prompt: "Fixture prompt", consented, timeoutMs: 75 };
     const newCall = () => enqueueModelBatch(writer, { agent: "codex", model: "gpt-6.1-sol", projectPath: repo, consented, job: context });
-    writer.db.prepare("INSERT INTO usage_windows(agent,window,observed_at,used_percent,resets_at,status) VALUES(?,?,?,?,?,?)")
-      .run("codex", "fixture", new Date().toISOString(), 75, new Date(Date.now() + 60_000).toISOString(), "allowed");
-    const held = newCall();
-    expect(claimModelBatch(writer, held)).toBe("usage-window");
-    writer.db.prepare("UPDATE model_batches SET state='cancelled' WHERE id=?").run(held.id);
-    writer.db.exec("DELETE FROM usage_windows");
     await expect(withModelJob(context, () => runModel({ ...request, __internal: { spawn: (_file, _args, options) =>
       spawn(process.execPath, ["-e", "process.stdin.resume(); setInterval(() => {}, 1000)"], options) } })))
       .rejects.toMatchObject({ category: "timeout" });
@@ -607,3 +728,95 @@ it("keeps the weekly gate inside automatic admission and preserves the schedule 
     expect(notes(writer, job)).toEqual([]);
   } finally { writer.close(); }
 }, 60_000);
+
+function savedPlan(checkout: string, head: string, harvest?: Record<string, unknown>) {
+  return Plan.parse({
+    checkout, head, origin: original, source: original, visibility: "private",
+    agent: "codex", setup: "mixed", since: "2025-01-01T00:00:00.000Z", until: "2026-11-01T00:00:00.000Z",
+    preferred: [], pulls: [], docs: [], gaps: [], estimate: 100, ceiling: 150,
+    ...(harvest ? { harvest } : {}),
+  });
+}
+
+async function finishSaved(writer: ReturnType<typeof openWeekly>, params: unknown, checkpoint?: unknown) {
+  const project = writer.checkout(repo)!.project_id;
+  const { job } = enqueueJob(writer, { kind: LEARN_KIND, projectId: project, params });
+  if (checkpoint !== undefined) writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify(checkpoint), job.id);
+  expect(await runOneBatch(writer, ownerId("foreground"), only(job)), job.id).toBe("ran");
+  const row = writer.db.prepare("SELECT state,reason FROM jobs WHERE id=?").get(job.id) as { state: string; reason: string | null };
+  const stored = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary: string } | undefined;
+  const listed = listJobs({ all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never }, 20, { terminal: true, details: true })
+    .find(item => item.id === job.id);
+  return { state: row.state, reason: row.reason, stored: stored?.summary, summary: listed?.summary, details: listed?.details };
+}
+
+it("stops an outdated run without calling it a quote", async () => {
+  const restart = "This run can't continue. Run mex learn to start it again.";
+  const model = vi.fn<typeof runModel>(async () => { throw new Error("no model"); });
+  registerJobKind(createLearnKind({ model, client: async plan => new ForgeClient(plan.origin, "forge-fixture-token", async () => {
+    throw new Error("The fixture should not call the forge.");
+  }) }));
+  const writer = openWeekly();
+  try {
+    const checkout = writer.checkout(repo)!;
+    const head = git("rev-parse", "HEAD");
+    const missing = await finishSaved(writer, savedPlan(checkout.path, head));
+    const unread = await finishSaved(writer, savedPlan(checkout.path, head, { ceiling: 1 }), { gaps: [], v2: { version: 1 } });
+    for (const done of [missing, unread]) {
+      expect(done.state, String(done.reason)).toBe("done with gaps");
+      expect(done.stored).toBe(restart);
+      expect(done.summary).toBe(restart);
+    }
+    expect(restart).not.toMatch(/\bquote\b/iu);
+    expect(model).not.toHaveBeenCalled();
+  } finally { writer.close(); }
+});
+
+it("stops when source access changes, without calling it a quote", async () => {
+  const changed = "Source access changed. Run mex learn to start it again.";
+  const model = vi.fn<typeof runModel>(async () => { throw new Error("no model"); });
+  registerJobKind(createLearnKind({ model, client: async plan => new ForgeClient(plan.origin, "forge-fixture-token", async () => {
+    throw new Error("The fixture should not call the forge.");
+  }) }));
+  vi.spyOn(hosts["github.com"], "access").mockResolvedValue({
+    source: { host: "github.com", slug: "example/other" }, visibility: "public",
+  });
+  const writer = openWeekly();
+  try {
+    const checkout = writer.checkout(repo)!;
+    const done = await finishSaved(writer, savedPlan(checkout.path, git("rev-parse", "HEAD"), { ceiling: 1 }),
+      { gaps: [], v2: initialState() });
+    expect(done.state, String(done.reason)).toBe("done with gaps");
+    expect(done.stored).toBe(changed);
+    expect(done.details).toEqual([changed]);
+    expect(`${done.summary ?? ""}\n${(done.details ?? []).join("\n")}`).not.toMatch(/\bquote\b/iu);
+    expect(model).not.toHaveBeenCalled();
+  } finally { writer.close(); }
+});
+
+it("stops weekly learning when source access changes, without asking for a quote", async () => {
+  const changed = "Source access changed. Run mex learn before weekly learning continues.";
+  const head = git("rev-parse", "HEAD");
+  const fetch = mockGithub({ head: () => head });
+  const model = vi.fn<typeof runModel>(async () => { throw new Error("no model"); });
+  registerJobKind(createLearnKind({
+    model, now: () => Date.now(),
+    client: async () => new ForgeClient(original, "forge-fixture-token", fetch),
+  }, true));
+  vi.spyOn(hosts["github.com"], "access").mockResolvedValue({
+    source: { host: "github.com", slug: "example/other" }, visibility: "public",
+  });
+  const writer = openWeekly();
+  try {
+    const job = due(writer, head, Date.now());
+    const done = await advance(writer, job);
+    expect(done.state, String(done.reason)).toBe("done with gaps");
+    const stored = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary: string };
+    expect(stored.summary).toBe(changed);
+    const listed = listJobs({ all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never }, 20, { terminal: true, details: true })
+      .find(item => item.id === job.id);
+    expect(listed?.summary).toBe(changed);
+    expect(changed).not.toMatch(/\bquote\b/iu);
+    expect(model).not.toHaveBeenCalled();
+  } finally { writer.close(); }
+});

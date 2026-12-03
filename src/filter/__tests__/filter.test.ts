@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { DatabaseSync } from "node:sqlite";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, utimesSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -49,10 +49,9 @@ function add(session: string, text: string, options: { seen?: string; at?: strin
 function queue() { registerJobKind(createFilterKind(deps)); return enqueueJob(writer, { kind: "filter", projectId: project, params: params() }).job.id; }
 async function run(id: string) { await runOneBatch(writer, "filter-test", { only: new Set([id]) }); return row(id); }
 function batches() { return writer.db.prepare("SELECT value FROM settings WHERE scope=? AND key LIKE 'filter.batch.%'").all(project).map(r => JSON.parse(String(r.value))); }
-beforeAll(() => {
+beforeAll(async () => {
   suite = realpathSync(mkdtempSync(join(tmpdir(), "mex-filter-suite-")));
-  binary = join(suite, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+  binary = await behaviorHookBinary(suite);
 }, 300_000);
 afterAll(() => rmSync(suite, { recursive: true, force: true }));
 beforeEach(() => {

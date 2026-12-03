@@ -1,30 +1,33 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { beforeAll, expect, it } from "vitest";
+import { behaviorHookBinary } from "../src/hooks/__tests__/fixtures/behavior-hook.js";
 import { openRecord } from "../src/record/index.js";
 import { recordCheck } from "../src/knowledge/check.js";
 import { serializeEntry, type EntryCheck } from "../src/knowledge/entry.js";
 import { entry } from "../src/knowledge/__tests__/fixtures.js";
+import { DEFAULTS_REPORT, defaultsScope, parseDefaultsReport } from "../src/knowledge/agent-defaults.js";
 
 let binary: string;
-beforeAll(() => {
-  binary = process.env.MEX_HOOK_BINARY ?? join(mkdtempSync(join(tmpdir(), "mex-defaults-hook-")), process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  if (!process.env.MEX_HOOK_BINARY) {
-    execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
-  }
+beforeAll(async () => {
+  binary = await behaviorHookBinary(mkdtempSync(join(tmpdir(), "mex-defaults-hook-")));
 }, 300_000);
 
 it("uses the Codex fallback only for a blocked slot and restores local files on uninstall", () => {
   const base = mkdtempSync(join(tmpdir(), "mex-defaults-cli-")), root = join(base, "repo"), profile = join(base, "profile");
   mkdirSync(profile);
+  const bin = join(base, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, process.platform === "win32" ? "kiro-cli.cmd" : "kiro-cli"), "", { mode: 0o755 });
   execFileSync("git", ["init", "-q", root]);
   const cli = resolve("dist/cli.js");
   const env = {
     ...process.env, MEX_HOME: profile, HOME: profile, USERPROFILE: profile, LOCALAPPDATA: profile,
     CLAUDE_CONFIG_DIR: join(profile, "claude"), CODEX_HOME: join(profile, "codex"), COPILOT_HOME: join(profile, "copilot"),
-    MEX_OFFLINE: "1", MEX_TELEMETRY: "0", MEX_INSTALL_AUTO: "0", MEX_HOOK_BINARY: binary, MEX_BACKGROUND: "0",
+    PATH: [bin, process.env.PATH].filter(Boolean).join(delimiter),
+    MEX_OFFLINE: "1", MEX_TELEMETRY: "0", MEX_INSTALL_AUTO: "0", MEX_HOOK_BINARY: binary, MEX_BACKGROUND: "0", MEX_SETUP_BACKGROUND_AGENTS: "0",
   };
   const run = (...args: string[]) => {
     const result = spawnSync(process.execPath, [cli, ...args], { cwd: root, env, encoding: "utf8", timeout: 30_000 });
@@ -43,13 +46,25 @@ it("uses the Codex fallback only for a blocked slot and restores local files on 
   writeFileSync(agents, original);
   writeFileSync(join(root, "README.md"), docs);
   mkdirSync(join(root, ".codex"));
-  mkdirSync(join(root, ".kiro"));
-  expect(run("--no-wait")).toMatch(/MEX defaults.*14 defaults.*1 left out.*Kiro/u);
+  const setup = run("--no-wait");
+  expect(setup).toMatch(/^ok Defaults: 14 rules .*1 left out.*not available for .*\bKiro\b/mu);
+  expect(setup).toContain("mex config set agent.defaults off removes them");
+  expect(start("after-setup")).toContain("## MEX defaults");
 
   const writer = openRecord({ home: join(profile, ".mex") });
   const projectId = writer.checkout(root)!.project_id;
   try {
     expect(writer.db.prepare("SELECT count(*) AS count FROM model_calls").get()?.count).toBe(0);
+    const scope = defaultsScope(writer.checkout(root)!.path);
+    const report = parseDefaultsReport(writer.setting(scope, DEFAULTS_REPORT))!;
+    // Simulate an older report that took a repository folder as evidence of an install.
+    writer.db.prepare("UPDATE settings SET value=? WHERE scope=? AND key=?")
+      .run(JSON.stringify({ ...report, unavailable: [...report.unavailable, "Devin"] }), scope, DEFAULTS_REPORT);
+    const status = run("status");
+    expect(status).toMatch(/^Defaults: 14 rules .*not available for .*\bKiro\b/mu);
+    expect(status).not.toContain("Devin");
+    const statusJson = JSON.parse(run("status", "--json")) as { defaultsReport: { unavailable: string[] } };
+    expect(statusJson.defaultsReport.unavailable).toEqual(report.unavailable);
     const notes = join(writer.location.home, "projects", projectId, "notes");
     mkdirSync(notes, { recursive: true });
     writeFileSync(join(notes, "mx_person01.md"), serializeEntry(entry("mx_person01", {}, "Use the signed release tag.")));
@@ -62,6 +77,7 @@ it("uses the Codex fallback only for a blocked slot and restores local files on 
     }, learned)));
   } finally { writer.close(); }
   run("rules", "--write", "--now");
+  expect(run("status")).toMatch(/^Defaults: 14 rules .*not available for .*\bKiro\b/mu);
   const settingOff = start("always-on-disabled");
   expect(settingOff).toContain("## MEX rules (Codex fallback)");
   expect(settingOff).toContain("Use the signed release tag.");
@@ -91,6 +107,7 @@ it("uses the Codex fallback only for a blocked slot and restores local files on 
 
   expect(run("config", "set", "agent.defaults", "off")).toContain("Agent defaults off");
   expect(run("status", "--json")).toContain('"agentDefaults": "off"');
+  expect(run("status")).not.toContain("Defaults: 14 rules");
   const disabled = start("disabled");
   expect(disabled).toContain("## MEX rules (Codex fallback)");
   expect(disabled).not.toContain("## MEX defaults");

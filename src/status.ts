@@ -11,8 +11,9 @@ import { openHooksReadOnly, openRecordReadOnly, recordLocation, type CheckoutRow
 import { readHookErrors, type HookErrors } from "./record/hook-errors.js";
 import { realPath } from "./record/project.js";
 import type { LocationOptions } from "./record/location.js";
-import { listJobs } from "./record/jobs.js";
+import { listJobs, type JobRow } from "./record/jobs.js";
 import { modelBudgetSnapshot } from "./model-runner/budget-queue.js";
+import { detectAgents } from "./model-runner/agents.js";
 import { DEFAULT_CAP_BASIS_POINTS } from "./model-runner/budget-policy.js";
 import { weightedTokens } from "./model-runner/budget-policy.js";
 import { modelWeights } from "./model-runner/budget-prices.js";
@@ -22,9 +23,12 @@ import { knowledgeProject, type KnowledgeOptions } from "./knowledge/context.js"
 import { KNOWLEDGE_LIMITS, parseEntry } from "./knowledge/entry.js";
 import { containedDirectory, readEntryFile } from "./knowledge/files.js";
 import { hintStatus } from "./knowledge/hints.js";
-import { DEFAULTS_REPORT, DEFAULTS_SETTING, defaultsScope, defaultsSummary, parseDefaultsReport, type DefaultsReport } from "./knowledge/agent-defaults.js";
+import { DEFAULTS_REPORT, DEFAULTS_SETTING, NO_NATIVE_DEFAULTS, defaultsScope, defaultsSummary, parseDefaultsReport, type DefaultsReport } from "./knowledge/agent-defaults.js";
 import { relativeTime } from "./shared/relative-time.js";
 import type { CodeMapLine } from "./graph/doctor-line.js";
+import { BACKGROUND_RESUME, readUsageLimit, usageLimitMessage } from "./learn-deeper/usage-limit.js";
+import { Rich } from "./repo-start/rich.js";
+import { renderFindings, screenMode, type ScreenMode } from "./repo-start/screen.js";
 
 type Switch = "on" | "off" | "unknown";
 export interface AgentStatus { agent: Agent; installed: boolean | null; events: number | null; lastCall?: string; }
@@ -41,6 +45,13 @@ export interface StatusView {
   knowledge: KnowledgeStatus | null;
   background: { waiting: number; running: number; lastRun?: { name: string; at: string } } | null;
   modelUse: { runs: number; percent: number | null; capPercent: number; estimated: true } | null;
+  /** Latest deep analysis for this repo, or a saved skip. Absent when it was never offered or the record can't be read. */
+  deepAnalysis?: string;
+  deepAnalysisPaused?: true;
+  /** Latest completed file index job for this checkout. */
+  fileIndex?: string;
+  /** Reason from the latest code map job for this checkout, if it failed. */
+  codeMapFailure?: string;
 }
 export interface StatusOptions extends LocationOptions { cwd?: string; env?: NodeJS.ProcessEnv; now?: number; }
 function attempt<T>(read: () => T): T | null { try { return read(); } catch { return null; } }
@@ -137,6 +148,11 @@ export function readStatus(options: StatusOptions = {}): StatusView {
     if (root) {
       view.agentDefaults = root.row && reader?.setting(root.row.project_id, DEFAULTS_SETTING) === "off" ? "off" : "on";
       view.defaultsReport = parseDefaultsReport(reader?.setting(defaultsScope(root.root), DEFAULTS_REPORT));
+      if (view.defaultsReport?.unavailable.length) {
+        // Older reports can contain names inferred from repository files.
+        const installed = new Set(detectAgents({ env, includeSessions: false }).filter(agent => agent.installed).map(agent => agent.name));
+        view.defaultsReport.unavailable = view.defaultsReport.unavailable.filter(name => name === NO_NATIVE_DEFAULTS || installed.has(name));
+      }
       view.repository = attempt(() => {
         // A missing record is a known unregistered checkout. An unreadable record is unknown.
         if (!reader && location && existsSync(location.record)) throw new Error("Unknown controls");
@@ -146,6 +162,24 @@ export function readStatus(options: StatusOptions = {}): StatusView {
         return { state: on && globalOn ? "on" : "off", capture: capture ? "on" : "off" };
       }) ?? { state: "unknown", capture: "unknown" };
       view.knowledge = attempt(() => knowledge({ ...options, projectPath: root.root }));
+      if (root.row && reader) {
+        const projectId = root.row.project_id;
+        const index = attempt(() => reader.get<{ summary: string }>(
+          `SELECT summary FROM job_results WHERE job_id=(
+             SELECT id FROM jobs WHERE project_id=? AND kind='file-index' AND state IN ('done','done with gaps')
+               AND json_extract(params, '$.checkout')=? ORDER BY finished_at DESC, rowid DESC LIMIT 1
+           ) ORDER BY batch DESC LIMIT 1`, projectId, root.root));
+        if (index?.summary) view.fileIndex = index.summary;
+        const deep = attempt(() => deepAnalysisStatus(reader, projectId, now));
+        view.deepAnalysis = deep?.text;
+        if (deep?.paused) view.deepAnalysisPaused = true;
+        const mapJob = attempt(() => reader.get<{ state: string; reason: string | null }>(
+          `SELECT state, reason FROM jobs
+           WHERE project_id=? AND kind IN ('graph-build','graph-refresh')
+             AND json_extract(params, '$.checkout')=? ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+          projectId, root.root));
+        if (mapJob?.state === "failed" && mapJob.reason) view.codeMapFailure = mapJob.reason;
+      }
     }
     const hooks = attempt(() => checkedReader(openHooksReadOnly(options)));
     try {
@@ -227,10 +261,24 @@ function hookErrorDate(at: string): string {
   return new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
+/** One line for this repo. A thrown read means the record is unusable, so the caller prints nothing. */
+function deepAnalysisStatus(reader: RecordReader, projectId: string, now: number): { text: string; paused?: true } | undefined {
+  const job = reader.get<Pick<JobRow, "kind" | "state" | "reason" | "checkpoint" | "updated_at" | "finished_at">>(
+    "SELECT kind, state, reason, checkpoint, updated_at, finished_at FROM jobs WHERE kind='learn-deeper' AND project_id=? ORDER BY created_at DESC LIMIT 1", projectId);
+  if (job) {
+    const pause = readUsageLimit(job);
+    if (pause) return { text: `Deep analysis: ${usageLimitMessage(pause)}`, paused: true };
+    const when = relativeTime(job.finished_at ?? job.updated_at, now);
+    return { text: when ? `Deep analysis: ${job.state} · ${when}` : `Deep analysis: ${job.state}` };
+  }
+  return reader.setting(projectId, "learning.deep.skipped") === undefined ? undefined
+    : { text: "Deep analysis: skipped · mex learn starts it any time" };
+}
+
 function ago(at: string, now: number): string {
   return relativeTime(at, now) ?? "earlier";
 }
-export function formatStatus(view: StatusView, options: { doctor?: boolean; now?: number; ascii?: boolean; codeMap?: CodeMapLine } = {}): string {
+export function formatStatus(view: StatusView, options: { doctor?: boolean; now?: number; ascii?: boolean; codeMap?: CodeMapLine; rich?: Rich; mode?: ScreenMode } = {}): string {
   const now = options.now ?? Date.now(), lines: string[] = [];
   if (view.repository) lines.push(`MEX ${view.version} · ${view.repository.state} in this repo · capture ${view.repository.capture}`, "");
   lines.push(view.outputLevers === "on" ? "Output levers on" : "Output levers off; turn on: mex config set levers.output on", "");
@@ -264,7 +312,13 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
     const k = view.knowledge;
     lines.push(k ? `  ${k.personal} personal notes · ${k.team} team entries · ${k.hints} hints from agent memory` : "  unknown");
     if (k) lines.push(k.checks ? `  Checks (cached): ${k.checks.held} hold · ${k.checks.changed} changed (sent as a pointer) · ${k.checks.broken} broken (held back) · ${k.checks.unknown} not checked yet` : "  Checks: unknown");
+    if (view.deepAnalysis && view.deepAnalysisPaused) {
+      const finding = { state: "attention" as const, text: view.deepAnalysis, commands: true };
+      lines.push(...(options.rich ? options.rich.rows([finding]) : renderFindings([finding], options.mode ?? { plain: true, ascii: !!options.ascii, color: false, width: undefined })));
+    } else if (view.deepAnalysis) lines.push(view.deepAnalysis);
   }
+  if (view.fileIndex) lines.push("", `File index: ${view.fileIndex}`);
+  if (view.codeMapFailure) lines.push("", `! Last code map job failed. ${view.codeMapFailure}`);
   if (options.codeMap) lines.push("", `${options.codeMap.state === "fresh" ? "✓" : "!"} Code map: ${options.codeMap.detail}`);
   lines.push("", "Background");
   const b = view.background, u = view.modelUse;
@@ -281,9 +335,20 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
 }
 export async function runStatus(options: { json?: boolean; doctor?: boolean } = {}): Promise<void> {
   const view = readStatus(), problems = options.doctor ? statusProblems(view) : undefined;
+  if (view.deepAnalysis && view.deepAnalysisPaused && view.repository?.state === "on") {
+    const { backgroundStatus } = await import("./record/background.js");
+    const status = attempt(() => {
+      const reader = openRecordReadOnly();
+      try { return reader && backgroundStatus(reader); }
+      finally { reader?.close(); }
+    });
+    if (status?.enabled && status.running && !status.hold) view.deepAnalysis += BACKGROUND_RESUME;
+  }
   // Only doctor inspects the code map; status stays a read of records.
   const codeMap = options.doctor ? await readCodeMap() : undefined;
+  const mode = screenMode();
+  const rich = !mode.plain && !mode.ascii ? new Rich(process.env, Math.min(mode.width ?? 100, 100)) : undefined;
   console.log(options.json ? JSON.stringify({ ...view, ...(problems ? { problems } : {}), ...(codeMap ? { codeMap } : {}) }, null, 2)
-    : formatStatus(view, { ...options, codeMap, ascii: !process.stdout.isTTY || process.env.TERM === "dumb" }));
+    : formatStatus(view, { ...options, codeMap, mode, rich, ascii: !process.stdout.isTTY || process.env.TERM === "dumb" }));
   if (problems?.length) process.exitCode = 1;
 }

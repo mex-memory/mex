@@ -24,7 +24,8 @@ if (isMainModule) {
   } else if (process.argv[2] === "__background" && process.argv.length === 3) {
     // MEX's own background process: no telemetry, notices or command parsing.
     const { runBackground } = await import("./record/background.js");
-    const reason = await runBackground();
+    // The script is what a memory stop starts again. Without it the worker exits and the job waits.
+    const reason = await runBackground(process.argv[1] ? { entry: process.argv[1] } : {});
     process.exitCode = reason === "error" ? 1 : 0;
   } else if (process.argv[2] === "__ensure-background" && process.argv.length === 3) {
     // Started by the hook shim at session start when work is waiting: start the
@@ -39,9 +40,20 @@ if (isMainModule) {
     console.error(removedCommandMessage(process.argv.slice(2)));
     process.exitCode = 1;
   } else {
+    // Windows: a screen that read keys can leave a console read pending. Under ConPTY (Windows Terminal) the
+    // runtime cannot cancel it while closing stdin, so a finished command never exits. When nothing is left to
+    // run, leave without that close. `beforeExit` only fires once every write and child wait has finished.
+    if (process.platform === "win32" && process.stdin.isTTY) {
+      process.once("beforeExit", code => { process.exit(process.exitCode ?? code); });
+    }
     // Available from runtime 22.8; earlier supported releases use ordinary loading.
     // The runtime validates cached compilation against the module's exact bytes.
     modules.enableCompileCache?.();
+    // The header is one small import. The command bundle is the slow part, so the name is on screen first.
+    try {
+      const { drawEarlyHeader } = await import("./repo-start/early-header.js");
+      drawEarlyHeader();
+    } catch { /* the screen still draws the header once the command is loaded */ }
     const { runCli } = await import("./cli.js");
     runCli();
   }

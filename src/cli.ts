@@ -232,6 +232,14 @@ program
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
   .action(async (options: { folder?: boolean; wait?: boolean }) => {
+    const word = program.args[0];
+    if (word === "help") { program.outputHelp(); return; }
+    if (word) {
+      const closest = closestCommand(word);
+      console.error(`Unknown command "${word}". The closest is \`${closest}\`.`);
+      process.exitCode = 1;
+      return;
+    }
     showFirstRunNotice();
     const { showUpdateNotice } = await import("./telemetry/updates.js");
     await showUpdateNotice();
@@ -1124,17 +1132,21 @@ program
 
 program
   .command("learn")
-  .description("Learn rules from past reviews, fixes and contributor docs after you approve an estimate")
-  .option("--agent <id>", "Choose claude-code, codex, copilot, gemini, cursor, antigravity, opencode, kiro or devin")
+  .description("Learn rules from past reviews, fixes and contributor docs after you start it")
+  .option("--agent <id>", "Choose claude-code or codex")
   .option("--model-setup <setup>", "Choose mixed or best-only")
   .option("--raise-ceiling", "Review a higher token ceiling for a waiting learning job")
   .option("--dry-run", "Read the source inventory and show the estimate without starting a job")
   .addOption(new Option("--sessions").hideHelp())
   .option("--no-weekly", "Run once without enrolling in weekly refresh")
+  .option("--review", "List every rule the newest run learned, to keep or drop")
   .addHelpText("after", [
     "",
-    "After a run finishes, run mex in a terminal to see the review list.",
-    "Passing rules start as trials. Tick a rule to keep it permanently.",
+    "After a skip, mex learn starts deep analysis again.",
+    "",
+    "After a run finishes, the rules MEX is sure of go live for your agents.",
+    "The next mex in a terminal asks about at most 5 rules it isn't sure of;",
+    "the rest stay off. mex learn --review lists every learned rule.",
     "",
     "Weekly refresh checks for new reviews and docs every 7–14 days when idle,",
     "signed in, and within the 3% automatic allowance. Use --no-weekly for a",
@@ -1149,8 +1161,13 @@ program
     "",
     "Set a trial with mex config set <setting> <on|off> --project.",
   ].join("\n"))
-  .action(async (options: { raiseCeiling?: boolean; modelSetup?: string; dryRun?: boolean; sessions?: boolean; weekly?: boolean; agent?: string }) => {
+  .action(async (options: { raiseCeiling?: boolean; modelSetup?: string; dryRun?: boolean; sessions?: boolean; weekly?: boolean; agent?: string; review?: boolean }) => {
     try {
+      if (options.review) {
+        const { runLearnReview } = await import("./repo-start/review-list.js");
+        await runLearnReview();
+        return;
+      }
       const { runLearnCommand } = await import("./learn-deeper/offer.js");
       await runLearnCommand(options);
     } catch (error) {
@@ -1572,6 +1589,35 @@ const publicDescriptions: Record<string, string> = {
   feedback: "Open the feedback form",
 };
 for (const command of program.commands) if (publicDescriptions[command.name()]) command.description(publicDescriptions[command.name()]);
+// Only the root accepts a stray word, so `mex help` and `mex foo` can be answered in one line.
+// Set after subcommands exist: they copy this flag when they are added, and must keep rejecting extras.
+program.allowExcessArguments(true);
+
+/** The public command a mistyped word is nearest to. "help" is included; hidden commands are not. */
+export function closestCommand(word: string, commands: readonly string[] = [...PUBLIC_COMMAND_ORDER, "help"]): string {
+  const target = word.toLowerCase();
+  let best = commands[0] ?? "help";
+  let score = Number.POSITIVE_INFINITY;
+  for (const command of commands) {
+    const next = editDistance(target, command.toLowerCase());
+    if (next < score) { score = next; best = command; }
+  }
+  return best;
+}
+
+function editDistance(left: string, right: string): number {
+  const row = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= left.length; i++) {
+    let diagonal = row[0]!;
+    row[0] = i;
+    for (let j = 1; j <= right.length; j++) {
+      const above = row[j]!;
+      row[j] = left[i - 1] === right[j - 1] ? diagonal : 1 + Math.min(diagonal, above, row[j - 1]!);
+      diagonal = above;
+    }
+  }
+  return row[right.length]!;
+}
 
 // Skip auto-parse when imported (e.g. by tests). The bin entry is built by
 // tsup as ./dist/cli.js with a shebang banner; only run program.parseAsync()

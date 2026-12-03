@@ -2,8 +2,9 @@ import { execFileSync } from "node:child_process";
 import { DatabaseSync } from "node:sqlite";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { openRecord } from "../../record/index.js";
 import { enqueueJob, runOneBatch } from "../../record/jobs.js";
 import { FAIL_PASS_KIND } from "../fail-pass-job.js";
@@ -13,10 +14,9 @@ import { deliver, throughProducerPath, type ProducerPathOptions } from "./produc
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 let suite: string, binary: string, base: string, options: ProducerPathOptions;
 
-beforeAll(() => {
+beforeAll(async () => {
   suite = realpathSync(mkdtempSync(join(tmpdir(), "mex-producer-path-")));
-  binary = join(suite, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+  binary = await behaviorHookBinary(suite);
 }, 300_000);
 afterAll(() => rmSync(suite, { recursive: true, force: true }));
 beforeEach(() => {

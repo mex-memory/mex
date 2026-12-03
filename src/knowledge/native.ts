@@ -19,7 +19,8 @@ import { references } from "./references.js";
 import { teamEntries } from "./team.js";
 import { openRecord, openRecordReadOnly } from "../record/index.js";
 import { checkoutOn } from "../controls/index.js";
-import { DEFAULTS_REPORT, DEFAULTS_SETTING, defaultsScope, parseDefaultsReport, selectAgentDefaults, type DefaultsReport } from "./agent-defaults.js";
+import { detectAgents, type AgentId } from "../model-runner/agents.js";
+import { DEFAULTS_REPORT, DEFAULTS_SETTING, NO_NATIVE_DEFAULTS, defaultsScope, parseDefaultsReport, selectAgentDefaults, type DefaultsReport } from "./agent-defaults.js";
 
 export interface NativeRebuild extends Partial<NativeWrite> {
   /** Set when a session is running: nothing was written. */
@@ -40,7 +41,7 @@ export interface RebuildOptions {
   localOnly?: boolean;
   now?: number;
   /** Setup enables the default pack for this checkout. Later rebuilds keep it in sync. */
-  setupDefaults?: { agents?: readonly string[]; listed?: readonly string[] };
+  setupDefaults?: { installedAgents?: readonly AgentId[]; listed?: readonly string[] };
 }
 
 /** Active personal notes for a project, gated, without retired ones. */
@@ -80,12 +81,18 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
       previous: parseDefaultsReport(reader?.setting(scope, DEFAULTS_REPORT)),
     };
   } finally { reader?.close(); }
+  const defaultsOn = settings.defaultsOn && settings.on;
+  const installedAgents = rebuild.setupDefaults?.installedAgents
+    ?? (settings.registered && defaultsOn && (rebuild.setupDefaults || settings.previous) && !rebuild.sharedOnly
+      ? detectAgents({ env: options.env, includeSessions: false }).filter(agent => agent.installed).map(agent => agent.id)
+      : []);
+  const defaultsOptions = { ...rebuild.setupDefaults, installedAgents, enabled: defaultsOn };
   if (home && !rebuild.force) {
     const live = liveSessions(project.root, home, rebuild.now);
     if (live.length && !rebuild.setupDefaults) return { deferred: { agents: live }, agents, selected: 0, defaults: settings.previous };
     // Keep the setup decision durable so its deferred rebuild knows to install defaults.
     if (live.length) {
-      const defaults = selectAgentDefaults(project.root, { ...rebuild.setupDefaults, enabled: settings.defaultsOn }).report;
+      const defaults = selectAgentDefaults(project.root, defaultsOptions).report;
       const writer = openRecord({ ...options, home, projectPath: undefined });
       try { saveNativeSetting(writer, scope, DEFAULTS_REPORT, defaults); } finally { writer.close(); }
       return { deferred: { agents: live }, agents, selected: 0, defaults };
@@ -100,17 +107,17 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
   const broadScope = learnedScopeClassifier({ checkout: project.root, recordDirectory: project.location.directory, projectId: project.projectId });
   const { selected } = selectNative(candidates, verdicts, { broadScope, learnedAlwaysOn: settings.learnedAlwaysOn && settings.on && !rebuild.sharedOnly });
   const defaults = settings.registered && (rebuild.setupDefaults || settings.previous)
-    ? selectAgentDefaults(project.root, { ...rebuild.setupDefaults, enabled: settings.defaultsOn && settings.on,
+    ? selectAgentDefaults(project.root, { ...defaultsOptions,
       generated: selected.filter(c => c.repoWide || c.entry.mex.scope.includes("**"))
         .map(({ entry, repoWide }) => repoWide ? nativeRuleText(entry, true) : entry.text) })
     : undefined;
   // Team rules turned on by that choice go into this person's local files.
   const planned = selected.map(c => c.level === "team" && c.repoWide ? { ...c, level: "personal" as const } : c);
   const plan = planNative(project.root, agents, planned, settings.prDecisions, defaults?.rules, settings.on && !rebuild.sharedOnly);
-  if (defaults?.rules.length && !agents.length && !defaults.report.unavailable.length) defaults.report.unavailable.push("agents without a native rule file");
-  if (defaults?.rules.length && agents.includes("claude-code") && !plan.files.some(file => file.agents.includes("claude-code") && file.defaultCount)
+  if (defaults?.rules.length && !agents.length && !defaults.report.unavailable.length) defaults.report.unavailable.push(NO_NATIVE_DEFAULTS);
+  if (defaults?.rules.length && installedAgents.includes("claude-code") && agents.includes("claude-code") && !plan.files.some(file => file.agents.includes("claude-code") && file.defaultCount)
     && ownedByPerson(project.root, ".claude/rules/mex-local.md")) defaults.report.unavailable.push("Claude Code");
-  if (defaults?.rules.length && agents.includes("copilot") && !plan.files.some(file => file.agents.includes("copilot") && file.defaultCount)
+  if (defaults?.rules.length && installedAgents.includes("copilot") && agents.includes("copilot") && !plan.files.some(file => file.agents.includes("copilot") && file.defaultCount)
     && ownedByPerson(project.root, ".github/instructions/mex-local.instructions.md")) defaults.report.unavailable.push("Copilot CLI");
   const unchecked = candidates.filter(c => c.entry.mex.checks.length && verdicts.get(`${c.level}/${c.entry.mex.id}`) !== "held").length;
   if (unchecked) plan.notes.push(`${unchecked} checked entries withheld until their current checks hold.`);
@@ -118,7 +125,7 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
   if (rebuild.localOnly) plan.files = plan.files.filter(f => f.sharing === "local");
   const projectDirectory = home && !rebuild.sharedOnly ? containedDirectory(home, ["projects", project.projectId], true) : undefined;
   if (!plan.files.length && !projectDirectory && !existsSync(join(project.root, ".mex/native.json"))) {
-    return { agents, selected: selected.length, notes: plan.notes, defaults: defaults?.report };
+    return { agents, selected: selected.length, notes: plan.notes };
   }
   const writer = openRecord({ ...options, home: project.location.home, projectPath: undefined });
   try {
@@ -126,21 +133,26 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
       .all(project.projectId, project.root).map(row => String(row.path));
     const result = writeNative(plan, { root: project.root, projectDirectory, writer,
       siblingCheckouts: siblings, ...(rebuild.localOnly ? { only: "local" as const } : {}) });
+    let wroteDefaults = plan.files.some(file => file.defaultCount > 0);
     if (settings.registered && !rebuild.sharedOnly) {
-      saveNativeSetting(writer, scope, CODEX_FALLBACK, plan.fallback);
-      if (defaults) saveNativeSetting(writer, scope, DEFAULTS_REPORT, defaults.report);
+      const fallbackSaved = saveNativeSetting(writer, scope, CODEX_FALLBACK, plan.fallback);
+      wroteDefaults ||= fallbackSaved && plan.defaultsViaFallback === true;
+      if (defaults && (wroteDefaults || settings.previous && !defaults.report.enabled)) {
+        saveNativeSetting(writer, scope, DEFAULTS_REPORT, defaults.report);
+      }
     }
-    return { ...result, agents, selected: selected.length, defaults: defaults?.report };
+    return { ...result, agents, selected: selected.length, ...(wroteDefaults ? { defaults: defaults?.report } : {}) };
   } finally { writer.close(); }
 }
 
-function saveNativeSetting(writer: ReturnType<typeof openRecord>, scope: string, key: string, value: unknown): void {
+function saveNativeSetting(writer: ReturnType<typeof openRecord>, scope: string, key: string, value: unknown): boolean {
   const data = value === undefined ? undefined : JSON.stringify(value);
   if (data === undefined || Buffer.byteLength(data) > 256 * 1024) {
     writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(scope, key);
-  } else {
-    saveNativeSettingValue(writer, scope, key, data);
+    return false;
   }
+  saveNativeSettingValue(writer, scope, key, data);
+  return true;
 }
 
 function saveNativeSettingValue(writer: ReturnType<typeof openRecord>, scope: string, key: string, value: string): void {

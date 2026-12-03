@@ -40,19 +40,20 @@ const (
 // toolView is one tool call reduced to what moments need, with the repo
 // resolved from the touched file (or the command's folder), never the shell's.
 type toolView struct {
-	start, end int
-	name       contract.ToolName
-	path       string // absolute, forward slashes
-	rel        string // relative to the checkout, forward slashes
-	command    string
-	removed    string // bounded old edit text
-	added      string // text the call adds: edit new, write content, patch additions
-	created    bool
-	failed     bool
-	unknown    bool // the agent gave no exit status (Codex 0.165 shell output)
-	output     *contract.ToolOutput
-	project    string
-	checkout   string
+	start, end       int
+	name             contract.ToolName
+	path             string // absolute, forward slashes
+	rel              string // relative to the checkout, forward slashes
+	command          string
+	removed          string // bounded old edit text
+	removedTruncated bool
+	added            string // text the call adds: edit new, write content, patch additions
+	created          bool
+	failed           bool
+	unknown          bool // the agent gave no exit status (Codex 0.165 shell output)
+	output           *contract.ToolOutput
+	project          string
+	checkout         string
 }
 
 type candidate struct {
@@ -199,7 +200,9 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 				v.path = slash(f.Path)
 				var b strings.Builder
 				for _, h := range f.Hunks {
-					v.removed += boundedText(h.Old, 32768-len(v.removed))
+					old := boundedText(h.Old, 32768-len(v.removed))
+					v.removedTruncated = v.removedTruncated || len(old) < len(h.Old)
+					v.removed += old
 					b.WriteString(h.New)
 					b.WriteByte('\n')
 				}
@@ -219,6 +222,7 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 			case contract.ToolEdit:
 				if t.Input.Old != nil {
 					base.removed = boundedText(*t.Input.Old, 32768)
+					base.removedTruncated = len(base.removed) < len(*t.Input.Old)
 				}
 				if t.Input.New != nil {
 					base.added = *t.Input.New

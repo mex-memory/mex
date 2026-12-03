@@ -5,6 +5,7 @@ import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { createGraphEngine, GraphSourceStagingError } from "./engine-impl.js";
 import type { GraphEngine } from "./engine.js";
 import { GraphEngineMemoryLimitError } from "./engine-memory.js";
+import { graphCorpusLimitFailure } from "./source-errors.js";
 import {
   boundedCandidateMessage,
   graphCandidateRequest,
@@ -15,6 +16,7 @@ import { startGraphCandidateWatchdog } from "./candidate-watchdog.js";
 import { createGraphCandidateProgressSender } from "./candidate-progress.js";
 import { flushGraphPhaseTimings, timeGraphPhase, timeGraphPhaseAsync } from "./phase-timing.js";
 import { withSourceSpoolBudget } from "./source-memo.js";
+import { withGraphSourceFileLimit } from "./read-discovery.js";
 
 function checkDirectory(path: string, expected: GraphCandidateRequest["workspaceIdentity"]): void {
   const stats = lstatSync(path, { bigint: true });
@@ -99,9 +101,11 @@ async function main(): Promise<void> {
           beforePublication: check,
         },
       } as Parameters<typeof createGraphEngine>[0]);
+      const operate = () => withSourceSpoolBudget(() => request.operation === "refresh" ? engine!.sync([]) : engine!.build());
+      // Both engines must enforce the same source-file limit as the parent that validates the candidate.
       const result = await timeGraphPhaseAsync("candidate.operation", () =>
-        withEngineUsage(engineUsage, () =>
-          withSourceSpoolBudget(() => request.operation === "refresh" ? engine!.sync([]) : engine!.build())));
+        withEngineUsage(engineUsage, () => request.maxSourceFiles === undefined ? operate()
+          : withGraphSourceFileLimit(request.maxSourceFiles, operate)));
       timeGraphPhase("candidate.close", () => engine!.close());
       engine = undefined;
       flushGraphPhaseTimings(`candidate-${request.operation}`, request.projectRoot);
@@ -114,9 +118,11 @@ async function main(): Promise<void> {
     } catch (error) {
       writeFailureDiagnostic(error);
       try { engine?.close(); } catch { /* The supervisor removes the unpublished candidate after close. */ }
+      const corpusLimit = graphCorpusLimitFailure(error);
       outcome = {
         type: "failed", category: failureCategory(error), usage: usage(),
         ...(error instanceof GraphEngineMemoryLimitError ? { engineMemoryLimitMb: error.memoryMb } : {}),
+        ...(corpusLimit ? { corpusLimit: corpusLimit.limit } : {}),
       };
     }
     try {

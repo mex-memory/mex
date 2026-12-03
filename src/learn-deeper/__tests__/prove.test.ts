@@ -1,5 +1,6 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it, vi } from "vitest";
@@ -10,9 +11,9 @@ import type { PinnedTree } from "../git.js";
 import type { Candidate, Region } from "../harvest/types.js";
 import { parseDocs } from "../norm-writer.js";
 import { PIPELINE_LIMITS } from "../pipeline.js";
-import { addedOccurrences, proveEntry, processConfirmed, type ProofContext } from "../prove.js";
+import { addedOccurrences, gitHistory, historyPathspecs, proveEntry, processConfirmed, type ProofContext } from "../prove.js";
 import { keptQuote, routeEntry } from "../route.js";
-import { parsePatterns, type WriterEntry } from "../write.js";
+import { evidencePairs, parsePatterns, patternPrompt, type WriterEntry } from "../write.js";
 
 const sha = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 const region = (path: string, start: number, text: string, commit = "b".repeat(40)): Region =>
@@ -93,6 +94,40 @@ const context = (over: Partial<ProofContext> = {}): ProofContext => ({
   tree: tree(HEAD), check: { projectPath: "." }, patterns: fakePatterns(), history: async () => "", ...over,
 });
 
+it("uses only the acted-on pairs inside scope in both pattern input and proof", async () => {
+  const rules = ".cursor/rules/logging.mdc";
+  const docs = "docs/api-reference/logging.mdx";
+  const instruction = thread(1, rules), other = thread(2, "docs/other.mdx"), inside = thread(3, docs);
+  const unchanged = thread(4, docs, { weights: { ...inside.weights, actedOn: false } });
+  const cluster = clusterOf([instruction, other, inside, unchanged]);
+  const scope = ["docs/api-reference/**"];
+  expect(evidencePairs(cluster.members, scope).map(pair => pair.member)).toEqual([inside.id]);
+  expect(evidencePairs(cluster.members, ["**"]).map(pair => pair.member)).toEqual([other.id, inside.id]);
+  expect(evidencePairs(cluster.members, [".cursor/rules/**"])).toEqual([]);
+  expect(evidencePairs(cluster.members, [rules]).map(pair => pair.member)).toEqual([instruction.id]);
+
+  const proof = await proveEntry(draft(cluster, { scope }), cluster, context({
+    tree: tree({ ...HEAD, [docs]: 'apiLogger.info("list");', [rules]: 'apiLogger.info("list");' }),
+  }));
+  expect(proof.pairs.map(pair => pair.member)).toEqual([inside.id]);
+  expect(proof.when).toEqual([expect.objectContaining({ pairs: [0] })]);
+
+  const broad = clusterOf([instruction]);
+  const barred = await proveEntry(draft(broad, { scope: ["**"] }), broad, context({
+    tree: tree({ ...HEAD, [rules]: 'apiLogger.info("list");' }),
+  }));
+  expect(barred.when).toEqual([]);
+});
+
+it("reports unread history as unknown while keeping independently proven contrast", async () => {
+  const cluster = clusterOf([thread(3, "packages/api/src/users.ts")]);
+  const gaps = new Set<string>();
+  const proof = await proveEntry(draft(cluster), cluster, context({ history: async () => undefined, gaps }));
+  expect(proof.historyAdds).toBeUndefined();
+  expect(proof.when).toHaveLength(1);
+  expect(gaps).toContain("Some later code changes could not be checked.");
+});
+
 function proveDoc(source: string, claim: string, quote: string) {
   const doc = contributorDoc(source);
   const cluster = clusterOf([doc]);
@@ -165,7 +200,7 @@ describe("proving a learned rule", () => {
   });
 
   it.each([
-    ["pitfall", "pitfall", "anti"],
+    ["pitfall", "pitfall", "rejected"],
     ["decision", "decision", "anti"],
     ["rule", "code-rule", "rejected"],
     ["rule", "code-rule", "required"],
@@ -331,9 +366,50 @@ describe("proving a learned rule", () => {
     const history = vi.fn(async () => "");
     const proof = await proveEntry(draft(cluster, { scope: ["packages/api/**/{users,orders}.ts"] }), cluster, context({ history }));
     expect(proof.when).toHaveLength(1);
+    const magic = process.platform === "win32" ? ":(glob,icase)" : ":(glob)";
     expect(history).toHaveBeenCalledWith([
-      ":(literal)packages/api/src/users.ts", ":(literal)packages/api/src/orders.ts",
+      magic + "packages/api/**/users.ts", magic + "packages/api/**/orders.ts",
     ], expect.any(String));
+  });
+
+  it("leaves history unknown when the scoped path list exceeds the process argument limit", async () => {
+    const paths = new Array<string>(12_000).fill(":(literal)src/" + "x".repeat(250));
+    await expect(gitHistory(tree(HEAD))(paths, "2026-01-01")).resolves.toBeUndefined();
+  });
+
+  it("names a wide scope to Git as globs, so its history replay runs instead of listing every file", () => {
+    const none = () => { throw new Error("a glob scope must not list files"); };
+    expect(historyPathspecs(["apps/api/**"], none, "linux")).toEqual([":(glob)apps/api/**"]);
+    expect(historyPathspecs(["apps/api/"], none, "linux")).toEqual([":(glob)apps/api/**"]);
+    expect(historyPathspecs(["src/*.{ts,tsx}", "lib/**/x.ts"], none, "linux"))
+      .toEqual([":(glob)src/*.ts", ":(glob)src/*.tsx", ":(glob)lib/**/x.ts"]);
+    expect(historyPathspecs(["apps/api/**"], none, "win32")).toEqual([":(glob,icase)apps/api/**"]);
+    expect(historyPathspecs(["**", "src/**"], none, "linux")).toEqual(["."]);
+    // Git would read brackets as a class; MEX reads them literally, so those scopes still list their files.
+    expect(historyPathspecs(["src/[id].ts"], () => ["src/[id].ts", "src/i.ts"], "linux")).toEqual([":(literal)src/[id].ts"]);
+  });
+
+  it("replays a wide scope's real history with glob pathspecs", async () => {
+    const root = realPath(mkdtempSync(join(tmpdir(), "mex-prove-history-")));
+    const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.email=t@example.com", "-c", "user.name=t",
+      "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", ...args], { encoding: "utf8" }).trim();
+    try {
+      git("init", "-q");
+      mkdirSync(join(root, "apps", "api", "deep"), { recursive: true });
+      mkdirSync(join(root, "docs"), { recursive: true });
+      for (let i = 0; i < 40; i++) writeFileSync(join(root, "apps", "api", `f${i}.ts`), `export const v${i} = ${i};\n`);
+      writeFileSync(join(root, "docs", "a.md"), "# a\n");
+      git("add", "."); git("commit", "-qm", "init", "--date=2026-01-02T00:00:00Z");
+      writeFileSync(join(root, "apps", "api", "deep", "late.ts"), "useTenantId();\n");
+      writeFileSync(join(root, "docs", "a.md"), "useTenantId();\n");
+      git("add", "."); git("commit", "-qm", "later", "--date=2026-01-03T00:00:00Z");
+      const pinned = { root, head: git("rev-parse", "HEAD") } as PinnedTree;
+      const inScope = await gitHistory(pinned)(historyPathspecs(["apps/api/**"], () => []), "2026-01-01");
+      expect(inScope).toBeDefined();
+      expect(addedOccurrences(inScope!, "useTenantId(")).toBe(1);
+      const outside = await gitHistory(pinned)(historyPathspecs(["apps/web/**"], () => []), "2026-01-01");
+      expect(addedOccurrences(outside ?? "", "useTenantId(")).toBe(0);
+    } finally { rmSync(root, { recursive: true, force: true }); }
   });
 
   it("rejects a pattern that matches its own ok example", async () => {
@@ -343,18 +419,32 @@ describe("proving a learned rule", () => {
     expect(proof.failures.join(" ")).toMatch(/ok" example/u);
   });
 
-  it("narrows or drops a pattern common at HEAD for one PR, and keeps it as a migration for two", async () => {
+  it("drops a pattern common at HEAD even with support from two PRs", async () => {
     const one = clusterOf([thread(3, "packages/api/src/users.ts")]);
     const single = await proveEntry(draft(one), one, context({ patterns: fakePatterns(new Set(["console.log("])) }));
     expect(single.when).toEqual([]);
     expect(single.failures.join(" ")).toContain("6 occurrences in 6 of 10 scoped files). Narrow the scope");
     const two = clusterOf([thread(3, "packages/api/src/users.ts"), thread(40, "packages/api/src/orders.ts")]);
     const double = await proveEntry(draft(two), two, context({ patterns: fakePatterns(new Set(["console.log("])) }));
-    expect(double.when[0]!.migration).toBe(true);
-    const routed = routeEntry(double, { host: "github.com", slug: "acme/app" }, { id: "best", version: "test" });
+    expect(double.when).toEqual([]);
+    expect(double.failures.join(" ")).toContain("6 occurrences in 6 of 10 scoped files). Narrow the scope");
+  });
+
+  it("keeps four existing uses in 4,640 files as new uses only from one PR", async () => {
+    const cluster = clusterOf([thread(3, "packages/api/src/users.ts")]);
+    const proof = await proveEntry(draft(cluster), cluster, context({
+      patterns: candidates => fakePatterns()(candidates).map((verdict, i) => candidates[i]?.type === "required" ? verdict
+        : { ...verdict, files: 4640, matched: 3, occurrences: 4 }),
+      history: async () => ["a", "b", "c"].map(commit => "\u0000commit " + commit + "\n+console.log(value)").join("\n"),
+    }));
+    expect(proof.failures).toEqual([]);
+    expect(proof.when).toMatchObject([{ pattern: "console.log(", newUsesOnly: true }]);
+    expect(proof.historyAdds).toBe(3);
+    expect(proof.notAlwaysFollowed).toBe(false);
+    const routed = routeEntry(proof, { host: "github.com", slug: "acme/app" }, { id: "best", version: "test" });
     if ("dropped" in routed) throw new Error(routed.dropped);
-    expect(routed.proposal.label).toBe("Learned, trial. Learned from 2 PRs, 1 maintainer · migration in progress");
-    expect(routed.proposal.text).toContain("Older code here still does this; don't add more.");
+    expect(routed.proposal.label).toMatch(/new uses only$/u);
+    expect(routed.proposal.text).toContain("Leave existing uses alone.");
   });
 
   it("cannot establish rarity from a partially staged scope", async () => {
@@ -439,6 +529,14 @@ describe("proving a learned rule", () => {
     expect(scoped).toMatchObject({ convertedPitfall: false, route: "pitfall", proposal: { kind: "pitfall" } });
     if ("dropped" in wide || "dropped" in scoped) throw new Error("Both traps need checked quotes.");
     expect(wide.proposal.text).toBe(scoped.proposal.text);
+  });
+
+  it("keeps a proved pitfall's reason and reviewed fix when it becomes a rule", async () => {
+    const support = clusterOf([thread(3, "packages/api/src/users.ts")]);
+    const proof = await proveEntry(draft(support, { kind: "pitfall", route: "pitfall" }), support, context());
+    const routed = routeEntry(proof, { host: "github.com", slug: "acme/app" }, { id: "best", version: "test" });
+    expect(routed).toMatchObject({ route: "code-rule", convertedPitfall: true, proven: true,
+      proposal: { kind: "rule", text: loggingClaim + " " + loggingReason, fix: { snippet: '  apiLogger.info("list");' } } });
   });
 
   it("counts only the members whose quotes back the claim, and hands back the rest", async () => {
@@ -626,6 +724,21 @@ describe("pattern replies", () => {
     expect(parse([{ id: item.id, when: [] }])).toEqual({ fields: new Map([[item.id, { when: [] }]]), failures: new Map() });
     expect(parse([{ id: item.id }]).failures.get(item.id)).toBe("The pattern row was malformed.");
     expect(parse([]).failures.get(item.id)).toBe("The reply omitted this rule's pattern row.");
+  });
+  it("shares identical numbered code while keeping the pair numbers and original rule IDs", () => {
+    const region = { path: "packages/api/log.ts", commit: "a".repeat(40), start: 2, end: 2, text: "log();", hash: "fixture" };
+    const pair = { member: "member", before: region, after: { ...region, text: "apiLogger.info();" }, anchor: "log();" };
+    const second = { ...item, id: "second-rule", pairs: [pair, { ...pair, anchor: "other();" }] };
+    const batch = [{ ...item, pairs: [pair] }, second];
+    const prompt = patternPrompt(batch);
+    const data = JSON.parse(prompt.split("\n").at(-1)!);
+    expect(data[0]).toMatchObject({ id: "p1", pairs: [{ pair: 0, code: "c1", before: "2| log();", after: "2| apiLogger.info();" }] });
+    expect(data[1]).toMatchObject({ id: "p2", pairs: [{ pair: 0, ref: "c1" }, { pair: 1, code: "c2", commented: "other();" }] });
+    expect(patternPrompt([{ ...second, previous: { failures: ["Repair the pattern."] } }]).split("\n").slice(0, -1))
+      .toEqual(prompt.split("\n").slice(0, -1));
+    const parsed = parsePatterns(JSON.stringify({ patterns: [{ id: "p2", when: [anti] }, { id: "p1" }] }), batch);
+    expect([...parsed.fields.keys()]).toEqual([second.id]);
+    expect(parsed.failures.get(item.id)).toBe("The pattern row was malformed.");
   });
 });
 

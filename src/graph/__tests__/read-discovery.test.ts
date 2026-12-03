@@ -23,6 +23,25 @@ function compare(root: string, ignore: string[] = [...GRAPH_CORPUS_IGNORE_GLOBS]
 }
 describe("exact graph read discovery", () => {
   it("matches source/config glob semantics including case, dots, nesting and ignored directories", () => compare(fixture()));
+  it("excludes testdata at every depth from source and config discovery", () => {
+    const root = fixture();
+    for (const folder of ["testdata", "src/testdata", "src/fixtures", "src/__fixtures__"]) {
+      mkdirSync(join(root, folder), { recursive: true });
+      writeFileSync(join(root, folder, "input.ts"), "export const input = true;");
+      writeFileSync(join(root, folder, "package.json"), "{}");
+    }
+    const options = { ...GRAPH_CORPUS_GLOB_OPTIONS, cwd: root, ignore: [...GRAPH_CORPUS_IGNORE_GLOBS] };
+    for (const discover of [discoverGraphReadPaths, (...args: Parameters<typeof discoverGraphReadPaths>) =>
+      withFullGraphDiscovery(() => discoverGraphReadPaths(...args))]) {
+      for (const [pattern, file] of [[GRAPH_SUPPORTED_SOURCE_GLOB, "input.ts"], [GRAPH_CONFIG_GLOBS, "package.json"]] as const) {
+        const paths = discover(pattern, options, 100);
+        expect(paths).toContain(`src/fixtures/${file}`);
+        expect(paths).toContain(`src/__fixtures__/${file}`);
+        expect(paths).not.toContain(`testdata/${file}`);
+        expect(paths).not.toContain(`src/testdata/${file}`);
+      }
+    }
+  });
   it("falls back for configured ignore globs", () => compare(fixture(), [...GRAPH_CORPUS_IGNORE_GLOBS, "src/deep/**", "**/a.py"]));
   it("falls back for directory junctions without traversing ignored dependencies", () => {
     const root = fixture(); symlinkSync(join(root, "src/deep"), join(root, "linked"), "junction"); compare(root);
@@ -35,6 +54,11 @@ describe("exact graph read discovery", () => {
   });
   it("retains corpus count bounds", () => {
     const root = fixture(); const options = { ...GRAPH_CORPUS_GLOB_OPTIONS, cwd: root, ignore: [...GRAPH_CORPUS_IGNORE_GLOBS] };
-    expect(() => discoverGraphReadPaths(GRAPH_SUPPORTED_SOURCE_GLOB, options, 1)).toThrow("maxSourceFiles");
+    for (const run of [() => discoverGraphReadPaths(GRAPH_SUPPORTED_SOURCE_GLOB, options, 1),
+      () => withFullGraphDiscovery(() => discoverGraphReadPaths(GRAPH_SUPPORTED_SOURCE_GLOB, options, 1))]) {
+      expect(run).toThrow("Found at least 2 source files. The limit is 1.");
+    }
+    expect(() => discoverGraphReadPaths(GRAPH_CONFIG_GLOBS, options, 1))
+      .toThrow("Found at least 2 config files. The limit is 1.");
   });
 });

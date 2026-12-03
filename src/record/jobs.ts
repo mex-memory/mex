@@ -5,7 +5,9 @@ import { JOB_STATES, type JobState, type RecordWriter, type RecordReader } from 
 import { recordCounterIn } from "../telemetry/store.js";
 import { automaticWorkEnabled } from "../controls/index.js";
 import { ModelWaitError, modelJobReady, recoverModelBatches, withModelJob } from "../model-runner/budget-queue.js";
+import { readUsageLimit, type UsageLimitPause } from "../learn-deeper/usage-limit.js";
 import { checkpointLearningRows } from "./learning-rows.js";
+import { MEMORY_HOLD_REASON } from "./memory-restart.js";
 
 /**
  * One job model for the whole machine, stored in record.db `jobs` / `job_results`.
@@ -42,6 +44,9 @@ export function canTransition(from: JobState, to: JobState): boolean {
 }
 
 export const MAX_SAME_FAILURES = 3;
+
+/** The job needs an external change before another attempt can help. */
+export class JobPermanentError extends Error {}
 
 export interface JobRow {
   id: string; project_id: string | null; kind: string; state: JobState; reason: string | null;
@@ -148,7 +153,14 @@ function setState(db: DatabaseSync, job: JobRow, to: JobState, fields: Partial<J
   return next;
 }
 
-export interface EnqueueOptions { kind: string; projectId?: string | null; params?: unknown; tokensEstimate?: number; }
+export interface EnqueueOptions {
+  kind: string;
+  projectId?: string | null;
+  params?: unknown;
+  tokensEstimate?: number;
+  /** Runs inside the insert transaction, before any other process can claim the new job. Not called when one is already open. */
+  seed?: (db: DatabaseSync, job: JobRow) => void;
+}
 export type EnqueueResult = { job: JobRow; existing: boolean };
 /**
  * Queue a job. A project job whose kind already has an unfinished job for that project
@@ -171,7 +183,9 @@ export function enqueueJob(writer: RecordWriter, options: EnqueueOptions): Enque
     writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,progress,checkpoint,tokens_used,tokens_estimate,created_at,updated_at,params)
       VALUES(?,?,?,'queued',NULL,NULL,0,?,?,?,?)`).run(id, projectId, kind.name, options.tokensEstimate ?? null, ts, ts,
       JSON.stringify(options.params ?? {}));
-    return { job: getJob(writer.db, id)!, existing: false };
+    const job = getJob(writer.db, id)!;
+    options.seed?.(writer.db, job);
+    return { job, existing: false };
   });
 }
 
@@ -250,9 +264,11 @@ export function recoverInterruptedJobs(writer: RecordWriter, self: string, alive
 }
 
 /** Waiting jobs whose condition cleared go back to the queue. */
-export function requeueReadyJobs(writer: RecordWriter): number {
+export function requeueReadyJobs(writer: RecordWriter, jobId?: string): number {
   recoverModelBatches(writer);
-  const waiting = writer.db.prepare("SELECT * FROM jobs WHERE state='waiting'").all() as unknown as JobRow[];
+  const waiting = (jobId === undefined
+    ? writer.db.prepare("SELECT * FROM jobs WHERE state='waiting'").all()
+    : writer.db.prepare("SELECT * FROM jobs WHERE state='waiting' AND id=?").all(jobId)) as unknown as JobRow[];
   let moved = 0;
   for (const job of waiting) {
     const kind = kinds.get(job.kind);
@@ -263,7 +279,12 @@ export function requeueReadyJobs(writer: RecordWriter): number {
     if (!ready) continue;
     inTransaction(writer.db, () => {
       const current = getJob(writer.db, job.id);
-      if (current?.state === "waiting") { setState(writer.db, current, "queued", { reason: null }); moved++; }
+      if (current?.state === "waiting" && current.updated_at === job.updated_at && current.request === job.request
+        && current.reason === job.reason && current.checkpoint === job.checkpoint && current.params === job.params
+        && current.batch === job.batch) {
+        setState(writer.db, current, "queued", { reason: null });
+        moved++;
+      }
     });
   }
   return moved;
@@ -368,7 +389,7 @@ export async function runOneBatch(writer: RecordWriter, self: string, options: R
     catch { /* progress is only shown, never relied on */ }
   };
   let result: BatchResult | undefined;
-  let failure: string | undefined;
+  let failure: { reason: string; permanent: boolean } | undefined;
   let modelHold: ModelWaitError | undefined;
   let usage: "jobs.completed" | "jobs.failed" | undefined;
   try {
@@ -379,7 +400,7 @@ export async function runOneBatch(writer: RecordWriter, self: string, options: R
     }));
   } catch (error) {
     if (error instanceof ModelWaitError) modelHold = error;
-    else failure = plainCause(error);
+    else failure = { reason: plainCause(error), permanent: error instanceof JobPermanentError };
   }
   const cleanup = inTransaction(writer.db, () => {
     const current = getJob(writer.db, job.id);
@@ -397,14 +418,19 @@ export async function runOneBatch(writer: RecordWriter, self: string, options: R
       return;
     }
     if (failure !== undefined) {
-      const failures = current.reason === failure ? current.failures + 1 : 1;
-      if (failures >= MAX_SAME_FAILURES) {
-        setState(writer.db, current, "failed", { reason: failure, failures });
+      const { reason, permanent } = failure;
+      const failures = current.reason === reason ? current.failures + 1 : 1;
+      if (permanent && current.request === "cancel") {
+        setState(writer.db, current, "cancelled", { reason: null, failures });
+        return;
+      }
+      if (permanent || failures >= MAX_SAME_FAILURES) {
+        setState(writer.db, current, "failed", { reason, failures });
         usage = "jobs.failed";
       }
       else if (current.request === "cancel") setState(writer.db, current, "cancelled", { reason: null, failures });
-      else if (current.request === "pause") setState(writer.db, current, "paused", { reason: failure, failures, request: null });
-      else setState(writer.db, current, "queued", { reason: failure, failures });
+      else if (current.request === "pause") setState(writer.db, current, "paused", { reason, failures, request: null });
+      else setState(writer.db, current, "queued", { reason, failures });
       return;
     }
     const r = result!;
@@ -458,6 +484,7 @@ export interface JobListItem {
   project: { name: string; path: string } | null;
   /** The waiting reason or the failure cause. */
   reason: string | null;
+  usageLimit?: UsageLimitPause;
   /** What it's doing; only for queued, running, paused and waiting jobs. */
   doing: string | null;
   batches: number; results: number;
@@ -510,6 +537,7 @@ export function listJobs(reader: Pick<RecordReader, "all">, limit = 50, options:
         summary = result?.split(";")[0]?.replace(/^(?:Code map (?:built|refreshed): |The code map was )/u, "");
       }
     }
+    const usageLimit = readUsageLimit(row);
     return {
       id: row.id,
       position: row.position,
@@ -518,6 +546,7 @@ export function listJobs(reader: Pick<RecordReader, "all">, limit = 50, options:
       state: row.state,
       project: row.project_id ? { name: projectName(row.root_path ? displayPath(row.root_path) : null), path: row.root_path ? displayPath(row.root_path) : "" } : null,
       reason: row.reason,
+      ...(usageLimit ? { usageLimit } : {}),
       doing: !active ? null : row.state === "running" && runnerGone(row.owner)
         ? "interrupted; resumes from its last batch when the background process starts again"
         : row.progress ?? (options.terminal && row.state === "queued" ? blockedReason(reader, row) ?? null : null),
@@ -545,7 +574,7 @@ export function describeJob(item: JobListItem): string {
   const parts: string[] = [item.state];
   if (item.state === "waiting" && item.reason) parts[0] = `waiting: ${item.reason}`;
   if (item.state === "failed" && item.reason) parts[0] = `failed: ${item.reason}`;
-  if (item.state === "queued" && item.reason) parts[0] = `queued (last try: ${item.reason})`;
+  if (item.state === "queued" && item.reason) parts[0] = item.reason === MEMORY_HOLD_REASON ? item.reason : `queued (last try: ${item.reason})`;
   if (item.pending) parts.push(item.pending === "pause" ? "pausing after this batch" : "cancelling after this batch");
   if (item.doing?.startsWith("interrupted")) parts[0] = item.doing;
   else if (item.doing) parts.push(item.doing);

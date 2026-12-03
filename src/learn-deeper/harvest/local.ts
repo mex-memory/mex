@@ -1,5 +1,7 @@
+import { setTimeout as delay } from "node:timers/promises";
 import { isTestFile } from "../../file-index/classify.js";
-import { command, PinnedTree } from "../git.js";
+import { Stopped } from "../forge.js";
+import { command, GIT_METADATA_MS, historyPrefix, PinnedTree } from "../git.js";
 import { Reviewers } from "../reviewers.js";
 import { sourceDigest, validAt } from "../source.js";
 import { docKind, documentCandidates, documentPathKind } from "./documents.js";
@@ -35,7 +37,7 @@ async function bodyRevertTarget(root: string, record: Commit): Promise<string | 
   if (!target || !record.parent) return undefined;
   // Check the branch as it stood before the revert, even when the object is
   // present on a side branch or the original precedes the inventory window.
-  const ancestor = await command(root, "git", ["merge-base", "--is-ancestor", target, record.parent]);
+  const ancestor = await command(root, "git", ["merge-base", "--is-ancestor", target, record.parent], undefined, 64 << 10, GIT_METADATA_MS);
   return ancestor === undefined ? undefined : target;
 }
 
@@ -58,8 +60,10 @@ function subjectKey(text: string): string {
     .replace(/^["']|["')]+$/gu, "").trim().toLowerCase();
 }
 
-function parseLog(raw: string): Commit[] {
-  return raw.split(/\0(?=(?:[a-f0-9]{40}|[a-f0-9]{64})\0\d+\0)/u).flatMap(row => {
+function parseLog(raw: string, truncated = false): Commit[] {
+  const records = raw.split(/\0(?=(?:[a-f0-9]{40}|[a-f0-9]{64})\0\d+\0)/u);
+  if (truncated) records.pop();
+  return records.flatMap(row => {
     const [id, time, parents, subject, body, firstPath, ...paths] = row.split("\0");
     if (!id || !oid.test(id) || !time || !subject || body === undefined) return [];
     const date = new Date(Number(time) * 1000);
@@ -70,17 +74,20 @@ function parseLog(raw: string): Commit[] {
 }
 
 async function history(options: HarvestOptions, head: string, gaps: Gaps): Promise<Commit[]> {
-  const raw = await command(options.checkout, "git", ["log", "--first-parent", "--diff-merges=first-parent",
+  const raw = await historyPrefix(options.checkout, ["log", "--first-parent", "--diff-merges=first-parent",
     "--name-only", "--no-renames", "-z", "--format=%x00%H%x00%ct%x00%P%x00%s%x00%b",
-    "--since-as-filter=" + options.since, "--until=" + options.until, "-n", String(MAX_COMMITS + 1), head, "--"], undefined, MAX_LOG, 15_000);
+    "--since-as-filter=" + options.since, "--until=" + options.until, "-n", String(MAX_COMMITS + 1), head, "--"], MAX_LOG, 15_000);
   if (raw === undefined) { gaps.messages.add("Local history could not be read within the work limit."); return []; }
-  const records = parseLog(raw);
-  if (records.length > MAX_COMMITS) gaps.messages.add(`Local history was limited to the newest ${MAX_COMMITS} commits.`);
+  const records = parseLog(raw.text, raw.truncated);
+  if (raw.truncated && !records.length) gaps.messages.add("Local history could not be read within the work limit.");
+  else if (raw.truncated && records.length === 1) gaps.messages.add("Local history was limited to the newest commit.");
+  else if (raw.truncated || records.length > MAX_COMMITS) gaps.messages.add(`Local history was limited to the newest ${Math.min(records.length, MAX_COMMITS)} commits.`);
   return records.slice(0, MAX_COMMITS).filter(record => validAt(record.at, options.since, options.until));
 }
 
-export async function localInventory(options: HarvestOptions, defaultHead: string, tree: PinnedTree, gaps: Gaps):
+export async function localInventory(options: HarvestOptions, defaultHead: string, tree: PinnedTree, gaps: Gaps, signal?: AbortSignal):
 Promise<Omit<HarvestPlan["inventory"], "bands">> {
+  if (signal?.aborted) throw new Stopped();
   const commits = await history(options, defaultHead, gaps);
   const headHistory = tree.head === defaultHead ? commits : await history(options, tree.head, gaps);
   const local: Record<LocalSource, HarvestPoint[]> = { revert: [], cause: [], adr: [], doc: [] };
@@ -134,11 +141,15 @@ Promise<Omit<HarvestPlan["inventory"], "bands">> {
     if (kind === "heading") checkHeadings.push(point);
     else if (kind) local[kind].push(point);
   }
-  // Only ambiguous paths need a blob read. Bound the number of Git processes in flight.
-  for (let offset = 0; offset < checkHeadings.length; offset += 8) {
-    const batch = checkHeadings.slice(offset, offset + 8);
-    const kinds = await Promise.all(batch.map(async ({ id }) => docKind(id, await tree.read(id))));
-    for (const [i, kind] of kinds.entries()) if (kind) local[kind].push(batch[i]!);
+  // Ambiguous docs share one git read. Classifying them is synchronous, so yield often enough to notice a stop.
+  const bodies = await tree.readMany(checkHeadings.map(point => point.id));
+  for (let i = 0; i < checkHeadings.length; i++) {
+    if (i % 24 === 0) {
+      if (signal?.aborted) throw new Stopped();
+      await delay(0);
+    }
+    const kind = docKind(checkHeadings[i]!.id, bodies[i]);
+    if (kind) local[kind].push(checkHeadings[i]!);
   }
   const hotPaths = [...paths].filter(([path, meta]) => meta.count >= 2 && productionPath(path) && tree.has(path))
     .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0], "en")).slice(0, 128).map(([path]) => path);
@@ -156,7 +167,7 @@ function rememberSubject(commit: Commit, subjects: Map<string, string>): void {
 
 async function commitAt(root: string, revision: string): Promise<Commit | undefined> {
   if (!/^[a-f0-9]{7,64}$/u.test(revision)) return undefined;
-  const data = await command(root, "git", ["show", "-s", "--format=%x00%H%x00%ct%x00%P%x00%s%x00%b%x00", revision, "--"], undefined, 256 << 10);
+  const data = await command(root, "git", ["show", "-s", "--format=%x00%H%x00%ct%x00%P%x00%s%x00%b%x00", revision, "--"], undefined, 256 << 10, GIT_METADATA_MS);
   return parseLog(data ?? "")[0];
 }
 

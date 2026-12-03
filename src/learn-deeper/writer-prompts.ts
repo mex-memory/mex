@@ -1,6 +1,7 @@
-export const normWriter = `You turn observations of maintainer expectations and decisions, taken from one repository's pull requests, into norms for coding agents that will make future changes in this repository.
+export const normWriter = (legacy: boolean) => `You turn observations of maintainer expectations and decisions, taken from one repository's pull requests, into norms for coding agents that will make future changes in this repository.
 
-Each observation has an id, the pull request, the date, the maintainer's exact quote, a draft norm, the reason given, a kind, a scope, its form (a stated expectation, or a decision with a policy reason), whether the maintainer stated it as a general rule, and how the pull request author responded.
+${legacy ? "Each observation has an id, the pull request, the date, the maintainer's exact quote, a draft norm, the reason given, a kind, a scope, its form (a stated expectation, or a decision with a policy reason), whether the maintainer stated it as a general rule, and how the pull request author responded."
+    : "Each observation is a JSON row. Its obs array is [pull request or null, date, source kind, exact quote, draft norm, norm kind, scope, form, stated_as_rule, author response, reason if given]. Form is a stated expectation or a decision with a policy reason. Use its short id to cite it."}
 
 A norm is the policy behind the observations: what a maintainer would expect of a new, different pull request. Write it at the level of the maintainers' reason, not at the level of the single file, type or option that triggered it. For example, if a maintainer rejected a platform-specific type in one core file because "we don't make the core platform-specific", the norm is about all of the core, and it names the core files. Generalise only as far as the maintainers' own words and reasons go.
 
@@ -19,7 +20,7 @@ Each norm must pass three tests: it names a specific issue in this repository (a
 - Skip only what needs no knowledge of this repository: what the compiler, type checker or a configured linter already rejects. A convention, command, file location or API use specific to this repository is worth a norm even when nearby code shows it.
 
 For each norm give:
-- text: at most three sentences. First the policy as an action an agent takes or avoids, naming the concrete files, directories, APIs, branches or commands it applies to. Then the reason in the maintainers' terms. Then, if it helps, one short example from the observations. Use only what the observations say. Do not add knowledge about this project from elsewhere.
+- text: at most three sentences. First the policy as an action an agent takes or avoids, naming the concrete files, directories, APIs, branches or commands it applies to. Then the reason in the maintainers' terms. Then, if it helps, one short example from the observations. Use only what the observations say. Do not add knowledge about this project from elsewhere.${legacy ? "" : " Do not recap the evidence."}
 - kind
 - scope: "repo", or a list of path globs the norm governs
 - support: the ids of every observation it is built from

@@ -1,7 +1,11 @@
-import { execFile } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtempSync, rmdirSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, rmdir, unlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { looksBinary } from "../file-index/classify.js";
+import { skippedByRule } from "../file-index/discover.js";
+import { globToRegExp } from "../file-index/glob.js";
 import { backgroundEnvironment } from "../filter/environment.js";
 import { containedDirectory } from "../knowledge/files.js";
 import { stripHidden } from "../knowledge/gates.js";
@@ -10,31 +14,96 @@ import { safePath } from "./harvest/evidence.js";
 import { repositoryFromRemote, type Repository } from "./source.js";
 
 const FILE_READ_MS = 2500;
+/**
+ * Setup indexes the whole tree while Git reads the remote URL, HEAD, commit
+ * counts and the pinned tree listing. On a busy disk
+ * those reads take longer than a file-content limit: 2.5s turned "no answer"
+ * into "no GitHub remote" on a large repo. 30s still finishes a cold
+ * `rev-list --count` while the indexer is running, and a stuck git (prompts
+ * are already disabled) cannot hold the offer open for a minute.
+ */
+export const GIT_METADATA_MS = 30_000;
 
 function commandEnvironment(): NodeJS.ProcessEnv {
   return { ...backgroundEnvironment(), GIT_NO_LAZY_FETCH: "1", GIT_OPTIONAL_LOCKS: "0",
     GCM_INTERACTIVE: "never", GIT_ASKPASS: "", SSH_ASKPASS: "", GIT_TERMINAL_PROMPT: "0" };
 }
 
-export async function command(root: string, executable: string, args: string[], input?: string, limit = 64 << 10,
-  timeout = FILE_READ_MS): Promise<string | undefined> {
+interface GitFailure { killed?: boolean; signal?: NodeJS.Signals | null; code?: string | number | null; message: string }
+interface GitOutput { error?: GitFailure; stdout: string; stderr: string }
+
+function git(root: string, executable: string, args: string[], input: string | undefined, limit: number, timeout: number, signal?: AbortSignal): Promise<GitOutput> {
   return new Promise(resolve => {
-    const child = execFile(executable, args, { cwd: root, encoding: "utf8", timeout, maxBuffer: limit,
+    const child = execFile(executable, args, { cwd: root, encoding: "utf8", timeout, maxBuffer: limit, signal,
       windowsHide: true, env: commandEnvironment(),
-    }, (error, stdout) => resolve(error ? undefined : stdout));
+    }, (error, stdout, stderr) => resolve({
+      error: error ?? undefined, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""),
+    }));
     child.stdin?.on("error", () => { /* process failure is reported by execFile */ });
     child.stdin?.end(input);
   });
 }
 
+export async function command(root: string, executable: string, args: string[], input?: string, limit = 64 << 10,
+  timeout = FILE_READ_MS, requireQuiet = false, signal?: AbortSignal): Promise<string | undefined> {
+  const result = await git(root, executable, args, input, limit, timeout, signal);
+  return result.error || (requireQuiet && result.stderr) ? undefined : result.stdout;
+}
+
+/** Optional history may use complete records from the newest end of a bounded sample. */
+export async function historyPrefix(root: string, args: string[], limit: number, timeout: number):
+Promise<{ text: string; truncated: boolean } | undefined> {
+  const { error, stdout, stderr } = await git(root, "git", args, undefined, limit, timeout);
+  if (!error) return { text: stdout, truncated: false };
+  if (!stderr && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && error.message.startsWith("stdout ")) {
+    return { text: stdout, truncated: true };
+  }
+  return undefined;
+}
+
+/** Get Git's hunk positions even when the blobs were read outside the object store. */
+export async function diffText(root: string, before: string, after: string, limit: number): Promise<string | undefined> {
+  const scratch = await mkdtemp(join(tmpdir(), "mex-history-")).catch(() => undefined);
+  if (!scratch) return undefined;
+  const left = join(scratch, "before"), right = join(scratch, "after");
+  try {
+    await writeFile(left, before, { flag: "wx", mode: 0o600 });
+    await writeFile(right, after, { flag: "wx", mode: 0o600 });
+    const result = await git(root, "git", ["-c", "core.autocrlf=false", "-c", "core.safecrlf=false", "diff", "--no-index", "--no-ext-diff", "--no-textconv",
+      "--no-color", "--no-renames", "-U0", "--", left, right], undefined, limit, FILE_READ_MS);
+    // --no-index exits 1 when there is a difference.
+    return !result.stderr && (!result.error || result.error.code === 1) ? result.stdout : undefined;
+  } catch { return undefined; }
+  finally {
+    await Promise.all([unlink(left).catch(() => undefined), unlink(right).catch(() => undefined)]);
+    await rmdir(scratch).catch(() => undefined);
+  }
+}
+
+/** Git answered. `repo` is absent when origin is missing or is not GitHub or GitLab. */
+export type RemoteRead = { ok: true; repo?: Repository } | { ok: false };
+
+/** A timeout or a git failure is not "no remote". Exit 2 is git saying origin is not configured. */
+function remoteIsMissing(error: GitFailure, stderr: string): boolean {
+  if (error.killed || error.signal || error.code === "ETIMEDOUT") return false;
+  return Number(error.code) === 2 || /no such remote/i.test(`${stderr}\n${error.message}`);
+}
+
+export async function readRemote(root: string, signal?: AbortSignal): Promise<RemoteRead> {
+  const result = await git(root, "git", ["remote", "get-url", "origin"], undefined, 64 << 10, GIT_METADATA_MS, signal);
+  if (result.error) return remoteIsMissing(result.error, result.stderr) ? { ok: true } : { ok: false };
+  const repo = repositoryFromRemote(result.stdout.trim());
+  return repo ? { ok: true, repo } : { ok: true };
+}
+
 export async function origin(root: string): Promise<Repository | undefined> {
-  const remote = await command(root, "git", ["remote", "get-url", "origin"]);
-  return remote && repositoryFromRemote(remote.trim()) || undefined;
+  const read = await readRemote(root);
+  return read.ok ? read.repo : undefined;
 }
 
 const SHA = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/u;
 export async function revision(root: string): Promise<string | undefined> {
-  const value = (await command(root, "git", ["rev-parse", "--verify", "HEAD^{commit}"]))?.trim();
+  const value = (await command(root, "git", ["rev-parse", "--verify", "HEAD^{commit}"], undefined, 64 << 10, GIT_METADATA_MS))?.trim();
   return value && SHA.test(value) ? value : undefined;
 }
 
@@ -44,8 +113,11 @@ export function repoPath(value: unknown): value is string {
       && !/^(?:aux|con|nul|prn|com[1-9]|lpt[1-9])(?:\.|$)/iu.test(part));
 }
 
-const FILE_BYTES = 96 << 10;
-const TREE_BYTES = 4 << 20;
+/** A larger blob is not a contributor doc. `cat-file` over this limit is the same as an unread file. */
+export const FILE_BYTES = 96 << 10;
+const TREE_ENTRIES = 1_000_000;
+// Even a 300-character path with a four-byte encoding plus a SHA-256 header fits.
+const TREE_ROW_BYTES = 1_280;
 // The gate reads a verification body up to 1 MB. Rule files get the same
 // bound and a longer read, so a large AGENTS.md is still compared against.
 const RULE_FILE_BYTES = 1 << 20;
@@ -55,11 +127,6 @@ const STAGED_BYTES = 12 << 20;
 // Match the native --pattern-check reader's per-file limit.
 const PATTERN_FILE_BYTES = 512 << 10;
 const PRIVATE_MARKER = /<\s*\/?\s*private\b/iu;
-
-export interface PatternStage {
-  readable: ReadonlySet<string>;
-  binary: ReadonlySet<string>;
-}
 
 function knowledgePath(path: string): boolean {
   return repoPath(path) && /\.mdx?$/iu.test(path)
@@ -127,6 +194,95 @@ export async function clearLearningChecks(home: string, jobId: string): Promise<
   }
 }
 
+function gitBytes(root: string, args: string[], input: string, maxBuffer: number): Promise<Buffer | undefined> {
+  return new Promise(resolve => {
+    const child = execFile("git", args, {
+      cwd: root, encoding: "buffer", timeout: GIT_METADATA_MS, maxBuffer,
+      windowsHide: true, env: commandEnvironment(),
+    }, (error, stdout: Buffer) => resolve(error ? undefined : stdout));
+    child.stdin?.on("error", () => { /* execFile reports the failure */ });
+    child.stdin?.end(input);
+  });
+}
+
+async function blobSizes(root: string, hashes: readonly string[]): Promise<Map<string, number | undefined>> {
+  const packed = await gitBytes(root, ["cat-file", "--batch-check"], hashes.join("\n") + "\n", Math.max(1 << 20, hashes.length * 160));
+  if (!packed) throw new Error("check");
+  const lines = packed.toString("utf8").replace(/\r/gu, "").replace(/\n$/u, "").split("\n");
+  if (lines.length !== hashes.length) throw new Error("check");
+  const sizes = new Map<string, number | undefined>();
+  for (let i = 0; i < hashes.length; i++) {
+    const line = lines[i]!;
+    const hash = hashes[i]!;
+    if (line === `${hash} missing`) { sizes.set(hash, undefined); continue; }
+    const match = /^([a-f0-9]+) blob (\d+)$/u.exec(line);
+    if (!match || match[1] !== hash) throw new Error("check");
+    sizes.set(hash, Number(match[2]));
+  }
+  return sizes;
+}
+
+/** Consume NUL-delimited rows without holding a second copy of the tree in memory. */
+async function listTree(root: string, head: string, visit: (row: string) => void): Promise<boolean> {
+  const child = spawn("git", ["ls-tree", "-rz", "--full-tree", head], {
+    cwd: root, stdio: ["ignore", "pipe", "ignore"], timeout: GIT_METADATA_MS,
+    windowsHide: true, env: commandEnvironment(),
+  });
+  const closed = once(child, "close").then(([code]) => code === 0, () => false);
+  const empty = Buffer.alloc(0);
+  let tail: Buffer = empty;
+  let oversized = false;
+  let entries = 0;
+  try {
+    for await (const chunk of child.stdout as AsyncIterable<Buffer>) {
+      let start = 0;
+      while (start < chunk.length) {
+        const end = chunk.indexOf(0, start);
+        const part = chunk.subarray(start, end < 0 ? chunk.length : end);
+        oversized ||= tail.length + part.length > TREE_ROW_BYTES;
+        if (!oversized) {
+          tail = tail.length ? Buffer.concat([tail, part]) : part;
+        }
+        if (end < 0) break;
+        if (++entries > TREE_ENTRIES) throw new Error("Tree entry limit reached.");
+        if (!oversized) visit(tail.toString("utf8"));
+        tail = empty;
+        oversized = false;
+        start = end + 1;
+      }
+    }
+    return await closed && !tail.length && !oversized;
+  } catch {
+    child.kill();
+    await closed;
+    return false;
+  }
+}
+
+function parseBatch(buffer: Buffer, hashes: readonly string[]): Map<string, Buffer> {
+  const found = new Map<string, Buffer>();
+  let offset = 0;
+  for (const hash of hashes) {
+    const newline = buffer.indexOf(0x0a, offset);
+    if (newline < 0) throw new Error("short");
+    let header = buffer.toString("utf8", offset, newline);
+    if (header.endsWith("\r")) header = header.slice(0, -1);
+    offset = newline + 1;
+    if (header === `${hash} missing`) continue;
+    const match = /^([a-f0-9]+) blob (\d+)$/u.exec(header);
+    if (!match || match[1] !== hash) throw new Error("header");
+    const size = Number(match[2]);
+    if (!Number.isSafeInteger(size) || offset + size > buffer.length) throw new Error("size");
+    const body = Buffer.from(buffer.subarray(offset, offset + size));
+    offset += size;
+    if (buffer[offset] !== 0x0a) throw new Error("separator");
+    offset += 1;
+    found.set(hash, body);
+  }
+  if (offset !== buffer.length) throw new Error("trailing");
+  return found;
+}
+
 /** Limited to regular files in the consented commit, without consulting the working tree. */
 export class PinnedTree {
   constructor(readonly root: string, readonly head: string, private readonly blobs: ReadonlyMap<string, string>,
@@ -134,25 +290,39 @@ export class PinnedTree {
 
   static async open(root: string, head: string): Promise<PinnedTree | undefined> {
     if (!SHA.test(head)) return undefined;
-    const listing = await command(root, "git", ["ls-tree", "-rz", "--full-tree", head], undefined, TREE_BYTES);
-    if (listing === undefined) return undefined;
     const blobs = new Map<string, string>();
     const knowledge = new Map<string, string>();
-    for (const row of listing.split("\0")) {
+    const listed = await listTree(root, head, row => {
       const match = /^100(?:644|755) blob ([a-f0-9]+)\t(.+)$/u.exec(row);
-      if (!match || !SHA.test(match[1])) continue;
+      if (!match || !SHA.test(match[1])) return;
       const [, blob, path] = match;
       if (path.startsWith(".mex/")) {
         const relative = path.slice(5);
         if (knowledgePath(relative)) knowledge.set(relative, blob);
       } else if (repoPath(path)) blobs.set(path, blob);
-    }
-    return new PinnedTree(root, head, blobs, knowledge);
+    });
+    return listed ? new PinnedTree(root, head, blobs, knowledge) : undefined;
   }
 
   has(path: string): boolean { return this.blobs.has(path); }
 
   paths(): Iterable<string> { return this.blobs.keys(); }
+
+  /** Once per path, even when scopes overlap or two files have identical contents. */
+  patternArea(scope: readonly string[]) {
+    const globs = scope.map(globToRegExp);
+    const blobs: string[] = [];
+    const indexScopeMasks: number[] = [];
+    for (const [path, blob] of this.blobs) {
+      let mask = 0;
+      for (const [i, glob] of globs.entries()) if (glob.test(path)) mask |= 1 << i;
+      if (mask) {
+        blobs.push(blob);
+        indexScopeMasks.push(skippedByRule(path) ? 0 : mask);
+      }
+    }
+    return { blobs, scope, indexScopeMasks };
+  }
 
   /** Candidate files only. A matching word is not proof of a declaration. */
   async filesMentioning(identifier: string): Promise<string[]> {
@@ -185,6 +355,57 @@ export class PinnedTree {
     return this.readBlob(this.blobs.get(path));
   }
 
+  /**
+   * One `cat-file` for many blobs. Heading docs used to open a process per file, which
+   * left the offer sitting still. A failed batch falls back to the single-file read so the
+   * counts stay the same.
+   */
+  async readMany(paths: readonly string[]): Promise<Array<string | undefined>> {
+    if (!paths.length) return [];
+    try {
+      return await this.readManyBatch(paths);
+    } catch {
+      return Promise.all(paths.map(path => this.read(path)));
+    }
+  }
+
+  private async readManyBatch(paths: readonly string[]): Promise<Array<string | undefined>> {
+    const hashes = paths.map(path => this.blobs.get(path));
+    const unique = [...new Set(hashes.filter((hash): hash is string => !!hash))];
+    if (!unique.length) return paths.map(() => undefined);
+    const sizes = await blobSizes(this.root, unique);
+    const readable = unique.filter(hash => {
+      const size = sizes.get(hash);
+      return size !== undefined && size <= FILE_BYTES;
+    });
+    const bodies = new Map<string, Buffer>();
+    let chunk: string[] = [];
+    let bytes = 0;
+    const take = async () => {
+      if (!chunk.length) return;
+      const reading = chunk;
+      chunk = [];
+      bytes = 0;
+      const payload = reading.reduce((sum, hash) => sum + (sizes.get(hash) ?? 0), 0);
+      const packed = await gitBytes(this.root, ["cat-file", "--batch"], reading.join("\n") + "\n", payload + reading.length * 80 + (1 << 20));
+      if (!packed) throw new Error("batch");
+      for (const [hash, body] of parseBatch(packed, reading)) bodies.set(hash, body);
+    };
+    for (const hash of readable) {
+      const size = sizes.get(hash) ?? 0;
+      if (chunk.length && bytes + size > (8 << 20)) await take();
+      chunk.push(hash);
+      bytes += size;
+    }
+    await take();
+    return hashes.map(hash => {
+      if (!hash) return undefined;
+      const body = bodies.get(hash);
+      if (body === undefined || body.includes(0)) return undefined;
+      return body.toString("utf8");
+    });
+  }
+
   // Keep canonical knowledge out of the admissible source and check paths.
   knowledgePaths(): string[] { return [...this.knowledgeBlobs.keys()]; }
 
@@ -198,20 +419,16 @@ export class PinnedTree {
     return content?.includes("\0") ? undefined : content;
   }
 
-  private async readPatternBlob(path: string, ruleFile: boolean): Promise<Buffer | "binary" | undefined> {
+  private async readPatternBlob(path: string, ruleFile: boolean): Promise<Buffer | undefined> {
     const blob = this.blobs.get(path);
     if (!blob || !safePath(path)) return undefined;
     return new Promise(resolve => {
       execFile("git", ["cat-file", "blob", blob], { cwd: this.root, encoding: "buffer",
         maxBuffer: ruleFile ? RULE_FILE_BYTES : PATTERN_FILE_BYTES,
         timeout: ruleFile ? RULE_READ_MS : FILE_READ_MS, windowsHide: true, env: commandEnvironment() }, (error, bytes) => {
-        // On overflow execFile retains the bounded prefix. A positive binary
-        // classification is sufficient even when the rest couldn't be read.
-        if (error && error.code !== "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") return resolve(undefined);
-        if (looksBinary(bytes) || (!error && bytes.includes(0))) return resolve("binary");
         // These bytes stay in the local check tree. The evidence pipeline
         // screens any excerpt separately before sending it to a model.
-        resolve(error || PRIVATE_MARKER.test(stripHidden(bytes.toString("utf8"))) ? undefined : bytes);
+        resolve(error || bytes.includes(0) || PRIVATE_MARKER.test(stripHidden(bytes.toString("utf8"))) ? undefined : bytes);
       });
     });
   }
@@ -245,14 +462,14 @@ export class PinnedTree {
     return this.stageCheckTree(home, jobId, paths, (checkout, files, unreadRules) => run(checkout, files, unreadRules));
   }
 
-  /** Use the native reader's limits for pattern proof without changing other staging callers. */
+  /** Use the native reader's larger file bound for checks such as the reviewed fix. */
   async withPatternCheckTree<T>(home: string, jobId: string, paths: readonly string[], maxFiles: number,
-    run: (checkout: string, files: ReadonlySet<string>, unreadRules: readonly string[], coverage: PatternStage) => Promise<T>): Promise<T> {
+    run: (checkout: string, files: ReadonlySet<string>, unreadRules: readonly string[]) => Promise<T>): Promise<T> {
     return this.stageCheckTree(home, jobId, paths, run, maxFiles);
   }
 
   private async stageCheckTree<T>(home: string, jobId: string, paths: readonly string[],
-    run: (checkout: string, files: ReadonlySet<string>, unreadRules: readonly string[], coverage: PatternStage) => Promise<T>,
+    run: (checkout: string, files: ReadonlySet<string>, unreadRules: readonly string[]) => Promise<T>,
     patternMaxFiles?: number): Promise<T> {
     const rules = [...this.paths()].filter(path => ruleFormat(path));
     const references = [...this.paths()].filter(path =>
@@ -262,18 +479,14 @@ export class PinnedTree {
     const ruleSet = new Set(rules);
     return this.withScratch(home, jobId, async dir => {
       const staged = new Set<string>();
-      const readable = new Set<string>(), binary = new Set<string>();
       const files = [...new Set([...rules, ...paths, ...references])].slice(0, patternMaxFiles ?? STAGED_FILES);
       let bytes = 0;
       for (let offset = 0; offset < files.length && bytes < STAGED_BYTES; offset += 8) {
         const chunk = files.slice(offset, offset + 8);
         const bodies = await Promise.all(chunk.map(async path => {
-          if (patternMaxFiles !== undefined) {
-            const body = await this.readPatternBlob(path, ruleSet.has(path));
-            if (body === "binary") binary.add(path);
-            else return body;
-          } else if (ruleSet.has(path)) return this.readBlob(this.blobs.get(path), RULE_FILE_BYTES, RULE_READ_MS);
-          else return this.read(path);
+          if (patternMaxFiles !== undefined) return this.readPatternBlob(path, ruleSet.has(path));
+          if (ruleSet.has(path)) return this.readBlob(this.blobs.get(path), RULE_FILE_BYTES, RULE_READ_MS);
+          return this.read(path);
         }));
         for (const [i, path] of chunk.entries()) {
           const body = bodies[i];
@@ -282,22 +495,22 @@ export class PinnedTree {
           if (bytes + size > STAGED_BYTES) continue;
           await stage(dir, path, body);
           staged.add(path);
-          if (patternMaxFiles !== undefined && size <= PATTERN_FILE_BYTES) readable.add(path);
           bytes += size;
         }
       }
-      return run(dir, staged, rules.filter(path => !staged.has(path)), { readable, binary });
+      return run(dir, staged, rules.filter(path => !staged.has(path)));
     });
   }
 
   private async withScratch<T>(home: string, jobId: string, run: (dir: string) => Promise<T>): Promise<T> {
+    // A sibling can remove the empty parent as it finishes. Create the child in the same turn.
     const parent = scratchPath(home, jobId, true)!;
-    const dir = await mkdtemp(join(parent, "batch-"));
+    const dir = mkdtempSync(join(parent, "batch-"));
     try {
       return await run(dir);
     } finally {
       await removeScratch(dir);
-      try { await rmdir(parent); } catch { /* a sibling batch, or a file Windows still has open */ }
+      try { rmdirSync(parent); } catch { /* a sibling batch, or a file Windows still has open */ }
     }
   }
 }

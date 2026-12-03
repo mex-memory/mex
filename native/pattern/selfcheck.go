@@ -6,9 +6,9 @@ import (
 )
 
 const (
-	MaxAreaOccurrences = 3
-	MaxAreaShare       = 0.01
-	MinAreaMatches     = 2 // One leftover file alone does not establish a norm.
+	MinAreaOccurrenceLimit = 3
+	AreaFilesPerOccurrence = 100
+	MinAreaMatches         = 2 // One leftover file alone does not establish a norm.
 )
 
 // Candidate is a `when:` pattern proposed for an entry, with the review it
@@ -29,10 +29,12 @@ type Candidate struct {
 type Verdict struct {
 	Keep        bool   `json:"keep"`
 	Reason      string `json:"reason"`
-	Common      bool   `json:"common"`      // contrast passed, but the pattern is common in scope
-	Files       int    `json:"files"`       // area files read
-	Matched     int    `json:"matched"`     // of those, files the pattern occurs in
-	Occurrences int    `json:"occurrences"` // non-overlapping matches in those files
+	Common      bool   `json:"common"`                 // contrast passed, but the pattern is common in scope
+	Files       int    `json:"files"`                  // area files read
+	Matched     int    `json:"matched"`                // of those, files the pattern occurs in
+	Occurrences int    `json:"occurrences"`            // non-overlapping matches in those files
+	IndexCounts []int  `json:"index_counts,omitempty"` // literal index baselines, one per requested glob
+	Directive   bool   `json:"directive,omitempty"`
 }
 
 // Area is the code of an area, file by file; nil means it couldn't be read.
@@ -61,7 +63,7 @@ func SelfCheck(c Candidate, area Area) Verdict {
 		if len(reviewed) == 0 {
 			return Verdict{Reason: "it doesn't match the code the reviewer objected to"}
 		}
-		if why := nameCheck(c.Pattern, c.Objected); why != "" && !preciseCodeShape(c.Pattern) {
+		if why := candidateNameCheck(c.Match, c.Pattern, c.Objected); why != "" {
 			return Verdict{Reason: why}
 		}
 		// The reviewer put the comment on a line: a pattern that matches only
@@ -77,7 +79,7 @@ func SelfCheck(c Candidate, area Area) Verdict {
 		if fixed <= len(spans(c.Objected)) {
 			return Verdict{Reason: "the objected code already had it"}
 		}
-		if why := nameCheck(c.Pattern, ""); why != "" && !preciseCodeShape(c.Pattern) {
+		if why := candidateNameCheck(c.Match, c.Pattern, ""); why != "" {
 			return Verdict{Reason: why}
 		}
 		return Verdict{Keep: true, Reason: "the fix adds it"}
@@ -87,15 +89,49 @@ func SelfCheck(c Candidate, area Area) Verdict {
 	if area == nil {
 		return Verdict{Reason: "the full scope couldn't be read, so its frequency is unknown"}
 	}
-	v := Verdict{Files: len(area)}
+	counter := AreaCounter{spans: spans}
 	for _, code := range area {
-		if n := len(spans(NormalizeCode(code))); n > 0 {
-			v.Matched++
-			v.Occurrences += n
-		}
+		counter.Add(NormalizeCode(code))
 	}
-	v.Common = v.Occurrences > MaxAreaOccurrences ||
-		(v.Matched >= MinAreaMatches && float64(v.Matched) > MaxAreaShare*float64(v.Files))
+	return counter.Verdict()
+}
+
+func candidateNameCheck(match, p, code string) string {
+	if match == "literal" && IsDirectiveLiteral(p) || preciseCodeShape(p) {
+		return ""
+	}
+	return nameCheck(p, code)
+}
+
+// AreaCounter measures an area a file at a time with the same matcher as delivery.
+type AreaCounter struct {
+	spans                       func(string) [][2]int
+	files, matched, occurrences int
+}
+
+func NewAreaCounter(match, p string) (*AreaCounter, error) {
+	spans, err := codeMatcher(match, p)
+	if err != nil {
+		return nil, err
+	}
+	return &AreaCounter{spans: spans}, nil
+}
+
+func (a *AreaCounter) Add(normalizedCode string) {
+	a.files++
+	if n := len(a.spans(normalizedCode)); n > 0 {
+		a.matched++
+		a.occurrences += n
+	}
+}
+
+func (a *AreaCounter) Verdict() Verdict {
+	v := Verdict{Files: a.files, Matched: a.matched, Occurrences: a.occurrences}
+	// Allow up to one occurrence per hundred files in large scopes. Keep
+	// the small-scope cap, and check spread separately so a local cluster
+	// and a pattern scattered across the area both have to be rare.
+	v.Common = v.Occurrences > max(MinAreaOccurrenceLimit, v.Files/AreaFilesPerOccurrence) ||
+		(v.Matched >= MinAreaMatches && v.Matched > v.Files/AreaFilesPerOccurrence)
 	unit := "occurrences"
 	if v.Occurrences == 1 {
 		unit = "occurrence"
@@ -153,6 +189,9 @@ func codeMatcher(match, p string) (func(string) [][2]int, error) {
 		p = NormalizeCode(p)
 		if strings.TrimSpace(p) == "" {
 			return nil, ErrPattern
+		}
+		if d := parseDirective(p); d.name != "" {
+			return d.spans, nil
 		}
 		return func(code string) [][2]int { return codeLiteralSpans(p, code) }, nil
 	case "structural":

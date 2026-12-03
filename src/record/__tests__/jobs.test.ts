@@ -118,6 +118,19 @@ describe("batches and checkpoints", () => {
     await runOneBatch(writer, "background:1:x");
     expect(job(queued.id).batch).toBe(1);
   });
+  it("leaves a newer pause in place when a readiness check used the previous one", async () => {
+    registerJobKind({ name: "test-new-pause", label: "Pausing job", scope: "machine", sideEffects: "none",
+      runBatch: () => ({ checkpoint: { retryAt: 1 }, wait: "Waiting for usage" }),
+      ready(row, writer) {
+        // A second runner used the old opening and hit a new limit before this runner claimed it.
+        writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({ retryAt: 2 }), row.id);
+        return true;
+      } });
+    const { job: queued } = enqueueJob(writer, { kind: "test-new-pause" });
+    await runOneBatch(writer, "background:1:x");
+    expect(requeueReadyJobs(writer, queued.id)).toBe(0);
+    expect(job(queued.id)).toMatchObject({ state: "waiting", checkpoint: JSON.stringify({ retryAt: 2 }) });
+  });
   it("applies pause and cancel to a running job after its current batch", async () => {
     let release!: () => void;
     registerJobKind({ name: "test-gate", label: "Gate", scope: "machine", sideEffects: "none",

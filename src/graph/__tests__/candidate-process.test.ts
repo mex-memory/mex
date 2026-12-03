@@ -7,9 +7,9 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { build } from "esbuild";
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
-import { boundedCandidateMessage } from "../candidate-protocol.js";
+import { boundedCandidateMessage, graphCandidateRequest } from "../candidate-protocol.js";
 import { createGraphCandidateProgressSender } from "../candidate-progress.js";
-import { GRAPH_CANDIDATE_DIAGNOSTIC_BYTES, GraphCandidateProcessError, runGraphCandidateProcess } from "../candidate-process.js";
+import { GRAPH_CANDIDATE_DIAGNOSTIC_BYTES, GraphCandidateProcessError, graphWorkerJobReason, runGraphCandidateProcess } from "../candidate-process.js";
 import { GRAPH_CORPUS_LIMITS } from "../corpus-policy.js";
 import { createGraphEngine } from "../engine-impl.js";
 import { rebuildGraph, refreshGraph, type GraphMaintenanceExecutionOptions } from "../maintenance.js";
@@ -371,11 +371,14 @@ describe("isolated graph candidate construction", () => {
   it("enforces its hang deadline even when the worker ignores SIGTERM", async () => {
     const path = root();
     let pid = 0;
+    let spawns = 0;
     await expect(runGraphCandidateProcess({
       projectRoot: path, candidatePath: graphTemporary(graphLocation(path, { create: true })), operation: "rebuild",
-      __internal: { entrypoint: busyEntry, buildTimeoutMs: 500, onSpawn: (value) => { pid = value; } },
+      __internal: { entrypoint: busyEntry, buildTimeoutMs: 500, onSpawn: (value) => { pid = value; spawns++; } },
     })).rejects.toMatchObject({ category: "failed", diagnostic: { reason: "build-timeout" } });
     expect(processAlive(pid)).toBe(false);
+    // A build that already started is not a startup miss, so it is not retried.
+    expect(spawns).toBe(1);
   });
 
   it("stops an orphaned busy worker when its parent is killed without running cleanup", async () => {
@@ -406,6 +409,87 @@ describe("isolated graph candidate construction", () => {
     rmSync(workspace, { recursive: true, force: true });
   });
 
+  it("names a startup timeout as one stable line for the job", () => {
+    const error = new GraphCandidateProcessError("failed", { reason: "startup-timeout", elapsedMs: 15_123 });
+    expect(graphWorkerJobReason(error)).toBe("The graph worker did not become ready before its startup deadline.");
+    expect(graphWorkerJobReason(new GraphCandidateProcessError("failed", { reason: "spawn", elapsedMs: 40 }))).toBe("The graph worker could not start.");
+    expect(graphWorkerJobReason(new GraphCandidateProcessError("failed", { reason: "build-timeout" }))).toBeUndefined();
+  });
+
+  it("finishes when the first start misses its deadline and the next one is ready", async () => {
+    const path = root();
+    const entry = join(path, "retry-worker.cjs");
+    writeFileSync(entry, `
+      setTimeout(() => {
+        process.send({ type: "ready" });
+        process.once("message", () => {
+          process.send({ type: "complete", result: { filesIndexed: 1, nodesCreated: 1, edgesCreated: 0, durationMs: 1 } }, () => process.disconnect());
+        });
+      }, 400);
+    `);
+    let spawns = 0;
+    // The worker waits longer than the first deadline, then becomes ready. The retry
+    // keeps a real startup window, so the same worker finishes on the second start.
+    const result = await runGraphCandidateProcess({
+      projectRoot: path, candidatePath: graphTemporary(graphLocation(path, { create: true })), operation: "rebuild",
+      __internal: { entrypoint: entry, startupTimeoutMs: 50, onSpawn: () => { spawns++; } },
+    });
+    expect(result).toMatchObject({ filesIndexed: 1, nodesCreated: 1, edgesCreated: 0 });
+    expect(spawns).toBe(2);
+  }, 20_000);
+
+  it("fails after two startup timeouts and names the reason", async () => {
+    const path = root();
+    let spawns = 0;
+    const error = await runGraphCandidateProcess({
+      projectRoot: path, candidatePath: graphTemporary(graphLocation(path, { create: true })), operation: "rebuild",
+      __internal: {
+        entrypoint: noReadyEntry, startupTimeoutMs: 50, startupRetryTimeoutMs: 50,
+        onSpawn: () => { spawns++; },
+      },
+    }).catch((caught: unknown) => caught) as GraphCandidateProcessError;
+    expect(spawns, error.message).toBe(2);
+    expect(error, error.message).toMatchObject({ category: "failed", diagnostic: { reason: "startup-timeout" } });
+    expect(error.message).toContain("did not become ready before its startup deadline");
+    expect(graphWorkerJobReason(error)).toBe("The graph worker did not become ready before its startup deadline.");
+  });
+
+  it("retries a spawn failure once and then starts", async () => {
+    const path = root();
+    const entry = join(path, "spawn-worker.cjs");
+    writeFileSync(entry, `
+      process.send({ type: "ready" });
+      process.once("message", () => {
+        process.send({ type: "complete", result: { filesIndexed: 2, nodesCreated: 0, edgesCreated: 0, durationMs: 1 } }, () => process.disconnect());
+      });
+    `);
+    let attempts = 0;
+    const result = await runGraphCandidateProcess({
+      projectRoot: path, candidatePath: graphTemporary(graphLocation(path, { create: true })), operation: "rebuild",
+      __internal: {
+        entrypoint: entry,
+        execPath: (attempt) => { attempts = attempt + 1; return attempt === 0 ? join(path, "missing-node.exe") : process.execPath; },
+      },
+    });
+    expect(attempts).toBe(2);
+    expect(result).toMatchObject({ filesIndexed: 2 });
+  });
+
+  it("fails after two spawn errors and names the reason", async () => {
+    const path = root();
+    let attempts = 0;
+    const error = await runGraphCandidateProcess({
+      projectRoot: path, candidatePath: graphTemporary(graphLocation(path, { create: true })), operation: "rebuild",
+      __internal: {
+        entrypoint: join(path, "unused.js"),
+        execPath: () => { attempts++; return join(path, "missing-node.exe"); },
+      },
+    }).catch((caught: unknown) => caught) as GraphCandidateProcessError;
+    expect(attempts, error.message).toBe(2);
+    expect(error, error.message).toMatchObject({ category: "failed", diagnostic: { reason: "spawn" } });
+    expect(graphWorkerJobReason(error)).toBe("The graph worker could not start.");
+  });
+
   it("rejects unbounded and non-allowlisted protocol values", () => {
     expect(boundedCandidateMessage({ type: "progress", progress: { phase: "parse", completed: 0, total: 0 } })).toBeNull();
     expect(boundedCandidateMessage({ type: "progress", progress: { phase: "parse", total: 10 } })).toBeNull();
@@ -421,6 +505,16 @@ describe("isolated graph candidate construction", () => {
     const engine = { languages: ["python"], files: 1, fallbackFiles: 0, wallMs: 12, peakRssMb: 30 };
     expect(boundedCandidateMessage({ type: "complete", result: { ...result, engine } })).not.toBeNull();
     expect(boundedCandidateMessage({ type: "complete", result: { ...result, engine: { ...engine, path: "src/app.py" } } })).toBeNull();
+  });
+
+  it("lets the request lower the source-file limit but never raise it", () => {
+    const identity = { realPath: "/x", dev: "1", ino: "2" };
+    const request = { version: 1, operation: "rebuild", projectRoot: "/p", candidatePath: "/c", workspace: "/w",
+      workspaceIdentity: identity, mexIdentity: identity };
+    expect(graphCandidateRequest.safeParse(request).success).toBe(true);
+    expect(graphCandidateRequest.safeParse({ ...request, maxSourceFiles: 1 }).success).toBe(true);
+    expect(graphCandidateRequest.safeParse({ ...request, maxSourceFiles: 0 }).success).toBe(false);
+    expect(graphCandidateRequest.safeParse({ ...request, maxSourceFiles: GRAPH_CORPUS_LIMITS.maxSourceFiles + 1 }).success).toBe(false);
   });
 
   it("reports a worker startup crash with its exit code and bounded local stderr", async () => {
@@ -454,7 +548,7 @@ describe("isolated graph candidate construction", () => {
     const path = root();
     await expect(runGraphCandidateProcess({
       projectRoot: path, candidatePath: graphTemporary(graphLocation(path, { create: true })), operation: "rebuild",
-      __internal: { entrypoint: entrypoint(), ...(reason === "startup-timeout" ? { startupTimeoutMs: 100 } : {}) },
+      __internal: { entrypoint: entrypoint(), ...(reason === "startup-timeout" ? { startupTimeoutMs: 100, startupRetryTimeoutMs: 100 } : {}) },
     })).rejects.toMatchObject({ category: "failed", diagnostic: { reason } });
   }, 20_000);
 

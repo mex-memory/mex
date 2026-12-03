@@ -2,7 +2,7 @@ import type { KnowledgeEntry } from "../knowledge/entry.js";
 import { producerEntryId } from "../knowledge/producers.js";
 import { nativeBinary } from "../knowledge/check.js";
 import { MAX_SETUP_RECIPES, refreshSetupRecipes, type KnowledgeOptions } from "../knowledge/store.js";
-import type { Recipe, RecipesFile } from "./recipes/index.js";
+import { primaryTestRecipe, type Recipe, type RecipesFile } from "./recipes/index.js";
 import { knowledgeProject } from "../knowledge/context.js";
 import { answeredTestCommands } from "./questions/answers.js";
 
@@ -24,8 +24,9 @@ export function selectSetupRecipes(file: RecipesFile, chosenTests: ReadonlySet<s
   for (const path of paths) for (const role of ROLES) {
     if (path !== "" && role !== "test" && role !== "build") continue;
     if (role === "test" && chosenTests.has(path)) continue;
-    const recipe = file.recipes.find(recipe => recipe.package === path && recipe.purpose === role
+    const candidates = file.recipes.filter(recipe => recipe.package === path && recipe.purpose === role
       && recipe.local === "yes" && recipe.entry.mex.source.type === "config");
+    const recipe = (role === "test" && candidates.find(candidate => primaryTestRecipe(file, candidate))) || candidates[0];
     if (recipe) out.push(recipe);
     if (out.length === MAX_SETUP_RECIPES) return out;
   }

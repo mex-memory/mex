@@ -27,7 +27,7 @@ const readHead: HeadReader = checkout => {
 };
 
 /** Bumped when the entries made from the same facts change, so the next run proposes them again. */
-export const ENTRIES_VERSION = 1;
+export const ENTRIES_VERSION = 2;
 /** Project setting: `{head, version, complete}` of the last time code facts were proposed as entries. */
 export const ENTRIES_KEY = "code-facts.entries";
 

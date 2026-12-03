@@ -287,17 +287,24 @@ func bumpCandidates(ev contract.Event, env Environment) []bump {
 		if snap == nil {
 			continue
 		}
-		// A Write sends the whole file. The prefix a hunk is bounded to would
-		// hide a pattern added further down, while the file compared against
-		// is read much further.
+		// Both sides have to fit the budget. Comparing prefixes can turn a
+		// moved occurrence into an apparent addition.
 		limit := 32768
-		old := v.removed
 		if v.name == contract.ToolWrite {
 			limit = bumpOldBytes
-			old = currentText(v.path)
 		}
-		added := boundedText(v.added, limit)
-		for _, m := range matchEdit(snap, v.rel, added, old, broad[key]) {
+		if len(v.added) > limit || v.removedTruncated {
+			continue
+		}
+		old := v.removed
+		if v.name == contract.ToolWrite {
+			var known bool
+			old, known = currentText(v.path)
+			if !known {
+				continue
+			}
+		}
+		for _, m := range matchEdit(snap, v.rel, v.added, old, broad[key]) {
 			m.project, m.check = v.project, v.checkout
 			out = append(out, m)
 		}
@@ -456,15 +463,18 @@ func precise(t entries.Trigger) bool {
 }
 
 // currentText is the file a Write replaces, so an anti-pattern it already
-// had isn't counted as introduced. A file that can't be read counts as new.
-func currentText(path string) string {
+// had isn't counted as introduced. Only a missing file has a known empty baseline.
+func currentText(path string) (string, bool) {
 	f, err := os.Open(filepath.FromSlash(path))
 	if err != nil {
-		return ""
+		return "", os.IsNotExist(err)
 	}
 	defer f.Close()
-	data, _ := io.ReadAll(io.LimitReader(f, bumpOldBytes))
-	return string(data)
+	data, err := io.ReadAll(io.LimitReader(f, bumpOldBytes+1))
+	if err != nil || len(data) > bumpOldBytes {
+		return "", false
+	}
+	return string(data), true
 }
 
 const bumpIntro = "MEX stopped this edit once. "

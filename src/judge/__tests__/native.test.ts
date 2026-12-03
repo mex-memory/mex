@@ -1,8 +1,9 @@
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "vitest";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { openRecord } from "../../record/index.js";
 import { enqueueJob, registerJobKind, runOneBatch, requeueReadyJobs } from "../../record/jobs.js";
 import { serializeEntry } from "../../knowledge/entry.js";
@@ -17,15 +18,14 @@ import { buildIndex } from "../../file-index/build.js";
 import { literalPattern } from "../../file-index/classify.js";
 import { indexDirectory, writePatterns } from "../../file-index/store.js";
 import { runJudgeSync } from "../sync.js";
-import { shortHash } from "../../record/project.js";
+import { realPath, shortHash } from "../../record/project.js";
 import { resultKey } from "../result.js";
 import type { NativeReport } from "../../knowledge/check.js";
 
 let base: string, binary: string;
-beforeAll(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), "mex-judge-native-")));
-  binary = join(base, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+beforeAll(async () => {
+  base = realPath(mkdtempSync(join(tmpdir(), "mex-judge-native-")));
+  binary = await behaviorHookBinary(base);
 }, 300_000);
 afterEach(() => vi.unstubAllEnvs());
 afterAll(() => rmSync(base, { recursive: true, force: true }));

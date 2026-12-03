@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { buildIndex } from "../../file-index/build.js";
 import { knowledgeProject } from "../context.js";
 import { checkPatterns, keptPatterns, PATTERN_CHECK_MAX, type PatternCandidate } from "../pattern-check.js";
@@ -35,10 +36,9 @@ const enabled = process.env.MEX_TEST_REAL_HOOK_BINARY === "1" && spawnSync("go",
 
 describe.skipIf(!enabled)("pattern self-check with the native binary", () => {
   let binary: string;
-  beforeAll(() => {
+  beforeAll(async () => {
     const base = mkdtempSync(join(tmpdir(), "mex-pattern-check-bin-")); roots.push(base);
-    binary = join(base, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-    execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve(__dirname, "../../../native"), timeout: 240_000, stdio: "pipe" });
+    binary = await behaviorHookBinary(base);
   }, 300_000);
 
   it("drops a pattern the area already uses and keeps a rare one", async () => {

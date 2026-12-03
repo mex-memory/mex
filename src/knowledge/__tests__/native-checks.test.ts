@@ -1,8 +1,9 @@
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { recordCheck, runNative } from "../check.js";
 import { knowledgeProject } from "../context.js";
 import { serializeEntry, type EntryCheck } from "../entry.js";
@@ -19,10 +20,9 @@ afterEach(() => vi.unstubAllEnvs());
 
 describe.skipIf(!enabled)("current checks before publication", () => {
   let binary: string;
-  beforeAll(() => {
+  beforeAll(async () => {
     const base = mkdtempSync(join(tmpdir(), "mex-native-check-bin-")); roots.push(base);
-    binary = join(base, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-    execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve(__dirname, "../../../native"), timeout: 240_000, stdio: "pipe" });
+    binary = await behaviorHookBinary(base);
   }, 300_000);
 
   function fixture() {

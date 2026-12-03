@@ -36,7 +36,7 @@ export interface CodexFallback {
   defaultsHeading: string;
   defaults: string[];
 }
-export interface NativePlan { files: PlannedFile[]; notes: string[]; fallback?: CodexFallback; }
+export interface NativePlan { files: PlannedFile[]; notes: string[]; fallback?: CodexFallback; defaultsViaFallback?: true; }
 
 const FORBIDDEN = new Set(["CLAUDE.md", "CLAUDE.local.md"]);
 
@@ -87,6 +87,7 @@ export function planNative(root: string, agents: readonly NativeAgent[], selecte
   const files: PlannedFile[] = [], notes: string[] = [];
   const taken = new Set<string>();
   const haveDefaults = new Set<NativeAgent>();
+  let codexRootBlocked = false;
   const add = (file: PlannedFile) => {
     if (FORBIDDEN.has(posix.basename(file.path))) throw new Error(`MEX never creates ${file.path}`);
     if (!file.ids.length && !file.defaultCount) return;
@@ -110,7 +111,9 @@ export function planNative(root: string, agents: readonly NativeAgent[], selecte
         const path = `${folder}AGENTS.md`;
         const takenByTeam = taken.has(path);
         const overridden = codexOverride(root, folder);
-        if (takenByTeam || overridden || ownedByPerson(root, path)) {
+        const blocked = overridden || !takenByTeam && ownedByPerson(root, path);
+        if (!area && blocked) codexRootBlocked = true;
+        if (takenByTeam || blocked) {
           const reason = takenByTeam ? "is already generated from team entries"
             : overridden ? "is shadowed by AGENTS.override.md" : "is yours, so MEX doesn't write into it";
           const fallbacks = [
@@ -170,6 +173,8 @@ export function planNative(root: string, agents: readonly NativeAgent[], selecte
       defaultsHeading: DEFAULTS_HEADING,
       defaults: defaults.map(({ text }) => `- ${text}\n`),
     };
+    // Keep the fallback ready for future overrides, but only count it now if the root slot is blocked.
+    if (codexRootBlocked && defaults.length) plan.defaultsViaFallback = true;
   }
   return plan;
 }

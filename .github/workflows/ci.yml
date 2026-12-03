@@ -152,11 +152,11 @@ jobs:
       - name: Build the release graph engine
         working-directory: native/engine
         run: cargo build --locked --release
-      - name: Build the real Go reader
+      - name: Build the Go reader for behavior tests
         working-directory: native
         env:
           CGO_ENABLED: '0'
-        run: go build -trimpath -o "$env:RUNNER_TEMP/mex-hook.exe" ./cmd/mex-hook
+        run: go build -trimpath -tags=mex_behavior_test -o "$env:RUNNER_TEMP/mex-hook.exe" ./cmd/mex-hook
       - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm run build:node
       # go-graph-read also exercises knowledge check upgrades and relation recording.
@@ -258,6 +258,8 @@ jobs:
         # One package at a time: the timing test starts hundreds of processes,
         # which would starve the record tests' lock deadlines.
         run: go test -count=1 -p 1 -v ./...
+      - name: Check the behavior hook budget
+        run: go test -count=1 -tags=mex_behavior_test -run '^TestBehaviorHookBudget$' ./record
       - name: Record hook timing
         if: always()
         run: cat "$RUNNER_TEMP/hook-timing.txt" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
@@ -278,7 +280,13 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: .
         run: |
-          node scripts/build-hook-binaries.mjs
+          # A developer's test flags must have no effect on the packaged hook.
+          GOFLAGS=-tags=mex_behavior_test node scripts/build-hook-binaries.mjs
+          build_info="$(go version -m npm/hook-linux-x64/bin/mex-hook)"
+          if grep -Fq 'mex_behavior_test' <<< "$build_info"; then
+            echo "The packaged hook includes the behavior test tag."
+            exit 1
+          fi
           npm/hook-linux-x64/bin/mex-hook --self-test | grep '"ok":true'
       - uses: actions/setup-node@v5
         if: runner.os == 'Linux'

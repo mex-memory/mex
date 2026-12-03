@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { LEARNING_AGENTS } from "../model-runner/agents.js";
+import { LEARNING_AGENTS, modelAgent } from "../model-runner/agents.js";
 import { tokenCount } from "../model-runner/consent.js";
 import { ZERO, type Tokens } from "../record/usage.js";
 import type { Pull } from "./forge.js";
@@ -48,6 +48,7 @@ export const Plan = z.object({
   estimate: z.number().int().positive(), ceiling: z.number().int().positive(),
   /** Learn deeper v2: the harvest plan (`harvest/types.ts` HarvestPlan). Its presence selects the v2 pipeline. */
   harvest: z.record(z.string(), z.unknown()).optional(),
+  reviewRead: z.literal(true).optional(),
   procedures: z.literal(true).optional(),
 }).strict();
 export type LearningPlan = z.infer<typeof Plan>;
@@ -74,11 +75,12 @@ function estimateCall(promptTokens: number, agent: LearningPlan["agent"], anchor
 }
 
 export function promptEstimate(prompt: string, agent: LearningPlan["agent"], anchorRules = MAX_LEARNED_PROPOSALS): Tokens {
+  // Count both prompt parts; admission cannot assume the provider will find a cached prefix.
   return estimateCall(Math.ceil(Buffer.byteLength(prompt) / 3), agent, anchorRules);
 }
 
 export function meaningEstimate(prompt: string, agent: LearningPlan["agent"]): Tokens {
-  if (agent === "claude") return promptEstimate(prompt, agent, 0);
+  if (modelAgent(agent) === "claude") return promptEstimate(prompt, agent, 0);
   // The isolated Codex replay reported about 11k input tokens. Give its
   // prefix room and reserve it as uncached because a cache hit isn't assured.
   return { ...ZERO, input: 12_288 + Math.ceil(Buffer.byteLength(prompt) / 3), output: baseOutputAllowance };

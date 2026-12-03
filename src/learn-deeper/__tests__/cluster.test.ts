@@ -1,6 +1,6 @@
 import { expect, it } from "vitest";
 import { parseDocs, parseNorms, packObservations, normPrompt } from "../norm-writer.js";
-import { candidate, observation, fixtureNorm, fixturePath } from "./fixtures/observations.js";
+import { candidate, observation, fixtureNorm, fixturePath, promptObservations } from "./fixtures/observations.js";
 
 const norm = { text: fixtureNorm, kind: "api-design", scope: [fixturePath], patternable: false };
 const parse = (items: ReturnType<typeof observation>[], support = items.map(item => item.id), extra = {}, paths = [fixturePath]) =>
@@ -128,14 +128,35 @@ it("sorts the writer's observations and splits a large input by related kinds", 
   const recent = observation(1, { at: "2026-11-17T00:00:00.000Z" });
   const past = observation(2, { at: "2026-11-16T00:00:00.000Z" });
   const prompt = normPrompt([recent, past], [{ id: "existing", claim: fixtureNorm }]);
-  expect(prompt.indexOf(past.id)).toBeLessThan(prompt.indexOf(recent.id));
-  expect(prompt).toContain("Work in two steps");
+  expect(promptObservations(prompt).map(({ id, pr }) => [id, pr])).toEqual([["o1", past.pull], ["o2", recent.pull]]);
+  // The written policy list is where the model groups observations across pull requests before it writes norms.
+  expect(prompt).toContain("Work in two steps. First list the policies");
+  expect(prompt).toContain('{"policies":[{"policy":"...","support":["o1"],"prs":2}],"norms":[...]}');
+  expect(prompt).not.toContain(past.id);
   expect(prompt).toContain('"id":"existing"');
-  const group = Array.from({ length: 150 }, (_, i) => observation(i + 1, {
+  const group = Array.from({ length: 220 }, (_, i) => observation(i + 1, {
     why: "x".repeat(400), kind: i % 2 ? "api-design" : "tests",
   }));
   const batches = packObservations(group, []);
   expect(batches.length).toBeGreaterThanOrEqual(2);
   expect(batches.flat()).toHaveLength(group.length);
   expect(batches.every(batch => new Set(batch.map(item => item.kind)).size === 1)).toBe(true);
+});
+
+it("resolves short and old references to the same evidence without accepting a missing reference", () => {
+  const items = [observation(1, { at: "2026-11-16T00:00:00.000Z" }), observation(2, { why: "Keep retry dispatch serialized." })];
+  const write = (support: string[], legacy = false) =>
+    parseNorms(JSON.stringify({ norms: [{ ...norm, support }] }), items, [], new Map(), [fixturePath], legacy);
+  expect(write(["o1", items[1]!.id, "o2"])).toEqual(parse(items));
+  expect(write(["o3"]).drops).toEqual({ "unknown-support": 1 });
+  expect(write(["o1"], true).drops).toEqual({ envelope: 1 });
+  const policy = (support: string[], prs: number) => parseNorms(JSON.stringify({ policies: [{ policy: "Serialize retries.", support, prs }],
+    norms: [{ ...norm, support: ["o1", "o2"] }] }), items, [], new Map(), [fixturePath]).drops;
+  expect(policy(["o1", "o2"], 2)).toEqual({});
+  expect(policy(["o1", "o2"], 1)).toEqual({ "policy-support": 1 });
+});
+
+it("keeps sparse observations within the writer reply row limit", () => {
+  const group = Array.from({ length: 257 }, (_, i) => observation(i + 1, { quote: "Retry.", norm: "Retry." }));
+  expect(packObservations(group, []).map(batch => batch.length)).toEqual([256, 1]);
 });

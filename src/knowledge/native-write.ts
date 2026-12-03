@@ -5,7 +5,7 @@
  */
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { existsSync } from "node:fs";
+import { existsSync, statSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { containedDirectory, readBoundedTextFile } from "./files.js";
 import { KnowledgeError } from "./contract.js";
@@ -87,12 +87,46 @@ function tracked(root: string, path: string): boolean {
   } catch (error) { return (error as { status?: number }).status !== 1; }
 }
 
-/** git's per-clone exclude file (worktrees share it). */
-export function excludeFile(root: string): string | undefined {
+function gitPath(root: string, name: string): string | undefined {
   try {
-    const path = execFileSync("git", ["-C", root, "rev-parse", "--git-path", "info/exclude"], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
+    const path = execFileSync("git", ["-C", root, "rev-parse", "--git-path", name], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
     return path ? (path.startsWith("/") || /^[A-Za-z]:/u.test(path) ? path : join(root, path)) : undefined;
   } catch { return undefined; }
+}
+
+/** git's per-clone exclude file (worktrees share it). */
+export function excludeFile(root: string): string | undefined {
+  return gitPath(root, "info/exclude");
+}
+
+function indexRevision(index: string): string | undefined {
+  try {
+    const stat = statSync(index, { bigint: true });
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`;
+  } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : undefined; }
+}
+
+function localTracking(root: string, paths: ReadonlySet<string>): (path: string) => boolean {
+  const check = (path: string) => tracked(root, path);
+  // Paths are preflighted ASCII. Keep the command comfortably inside Windows' command-line limit.
+  if (!paths.size || [...paths].reduce((length, path) => length + path.length + 1, root.length) > 24_000) return check;
+  const index = gitPath(root, "index");
+  if (!index) return check;
+  const revision = indexRevision(index);
+  if (revision === undefined) return check;
+  const matches = new Set<string>();
+  try {
+    const output = execFileSync("git", ["-C", root, "ls-files", "-z", "--", ...paths],
+      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
+    // Like --error-unmatch on a single path, a tracked descendant counts as a match.
+    for (const name of output.split("\0")) {
+      for (let path = name; path && path !== "."; path = posix.dirname(path)) {
+        if (paths.has(path)) matches.add(path);
+      }
+    }
+  } catch { return check; }
+  // Git can stage a file during a rebuild. Recheck against the current index before touching it.
+  return path => indexRevision(index) === revision ? matches.has(path) : check(path);
 }
 
 /** Keep MEX's block in the exclude file listing exactly these paths. */
@@ -163,18 +197,20 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
     const elsewhere = perCheckout ? siblingExclusions(root, manifest, options.siblingCheckouts!) : [];
     // Preflight both planned output and old cleanup paths. A manifest never
     // authorizes following a link, traversing outside, or touching other files.
-    for (const path of new Set([...Object.keys(before.files), ...files.map(f => f.path)])) {
+    const paths = new Set([...Object.keys(before.files), ...files.map(f => f.path)]);
+    for (const path of paths) {
       assertNativePath(path);
       if (existingParent(root, path)) readText(join(root, ...path.split("/")));
     }
-    if (sharing === "local" && !setExcluded(root, [...new Set([...elsewhere, ...Object.keys(before.files), ...files.map(f => f.path)])], options.writer)) {
+    if (sharing === "local" && !setExcluded(root, [...new Set([...elsewhere, ...paths])], options.writer)) {
       if (files.length) result.notes.push("Couldn't hide local rule files; personal files were not written.");
       continue;
     }
+    const isTracked = sharing === "local" ? localTracking(root, paths) : undefined;
     const after: NativeManifest = { version: 1, files: {} };
     const planned = new Set(files.map(f => f.path));
     for (const file of files) {
-      if (sharing === "local" && tracked(root, file.path)) {
+      if (isTracked?.(file.path)) {
         result.kept.push(file.path);
         result.notes.push(`${file.path} is tracked; personal rules were not written.`);
         continue;
@@ -194,7 +230,7 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
     }
     for (const [path, wrote] of Object.entries(before.files)) {
       if (planned.has(path)) continue;
-      if (sharing === "local" && tracked(root, path)) { result.kept.push(path); continue; }
+      if (isTracked?.(path)) { result.kept.push(path); continue; }
       if (!existingParent(root, path)) continue;
       const full = join(root, ...path.split("/"));
       const current = readText(full);

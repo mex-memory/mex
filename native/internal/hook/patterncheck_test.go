@@ -4,7 +4,9 @@ import (
 	"bytes"
 	"database/sql"
 	"encoding/json"
+	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 
@@ -90,5 +92,66 @@ func TestPatternCheckRejectsBadRequests(t *testing.T) {
 	many := patternCheckRequest{Checkout: t.TempDir(), Candidates: make([]pattern.Candidate, patternCheckMax+1)}
 	if code, _ := runPatternCheck(t, many); code != 2 {
 		t.Fatalf("too many candidates: %d", code)
+	}
+}
+
+func TestPatternCheckPinnedBlobs(t *testing.T) {
+	root := t.TempDir()
+	git := func(input string, args ...string) string {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		cmd.Stdin = strings.NewReader(input)
+		out, err := cmd.CombinedOutput()
+		if err != nil {
+			t.Fatalf("git %s: %v", args[0], err)
+		}
+		return strings.TrimSpace(string(out))
+	}
+	git("", "init", "-q")
+	code := git("fallback(x)\r\nsafe_fallback(x)\r\n", "hash-object", "-w", "--stdin")
+	binary := git("fallback(x)\x00", "hash-object", "-w", "--stdin")
+	blobs := []string{code, code, binary}
+	req := patternCheckRequest{Checkout: root, PinnedBlobs: &blobs, Scope: []string{"src/**", "**/*.ts"},
+		IndexScopeMasks: []uint16{3, 2, 1}, Candidates: []pattern.Candidate{
+			{Type: "anti", Match: "literal", Pattern: "fallback(", Objected: "return fallback(x)", Fixed: "return stable(x)"},
+			{Type: "anti", Match: "structural", Pattern: "fallback($$$)", Objected: "return fallback(x)", Fixed: "return stable(x)"},
+		}}
+	exit, got := runPatternCheck(t, req)
+	if exit != 0 || len(got) != 2 {
+		t.Fatalf("exit %d, %+v", exit, got)
+	}
+	for i, v := range got {
+		if !v.Common || v.Files != 2 || v.Matched != 2 || v.Occurrences != 2 {
+			t.Fatalf("candidate %d: %+v", i, v)
+		}
+	}
+	if !slices.Equal(got[0].IndexCounts, []int{2, 4}) || len(got[1].IndexCounts) != 0 {
+		t.Fatalf("index baselines: %+v", got)
+	}
+
+	// A failed object read invalidates the observed prefix too.
+	blobs[1] = strings.Repeat("0", len(code))
+	if _, got := runPatternCheck(t, req); got[0].Keep || got[0].Common || got[0].Files != 0 ||
+		!strings.Contains(got[0].Reason, "frequency is unknown") || len(got[0].IndexCounts) != 0 {
+		t.Fatalf("missing pinned blob: %+v", got[0])
+	}
+}
+
+func TestLargePinnedBlobPrefilter(t *testing.T) {
+	needle := "fallback("
+	prefix := strings.Repeat("x", pinnedReadBuffer-3)
+	for _, tc := range []struct {
+		text             string
+		isText, complete bool
+	}{
+		{prefix + "safeCall(", true, true},
+		{prefix + needle, true, false},
+		{prefix + needle + "\x00", false, true},
+	} {
+		isText, complete := readLargeBlob(strings.NewReader(tc.text), int64(len(tc.text)), [][]byte{[]byte(needle)})
+		if isText != tc.isText || complete != tc.complete {
+			t.Fatalf("text %t, complete %t, want text %t, complete %t", isText, complete, tc.isText, tc.complete)
+		}
 	}
 }

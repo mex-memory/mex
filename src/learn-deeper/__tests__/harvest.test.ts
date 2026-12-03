@@ -1,22 +1,33 @@
 import { execFileSync } from "node:child_process";
-import { readFileSync, mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import * as agents from "../../model-runner/agents.js";
+import { setCheckoutEnabled } from "../../controls/index.js";
+import * as background from "../../record/background.js";
+import { openRecord, type RecordWriter } from "../../record/index.js";
+import { ownerId, registerJobKind, runOneBatch, type JobRow } from "../../record/jobs.js";
 import { ForgeClient } from "../forge.js";
 import { PinnedTree } from "../git.js";
 import { Familiarity } from "../harvest/familiarity.js";
-import { DEFAULT_HARVEST_BUDGET, estimateHarvest, forecastCounts, harvestBatch, planHarvest,
-  type Candidate, type HarvestBatch, type HarvestCursor, type HarvestOptions } from "../harvest/index.js";
+import { DEFAULT_HARVEST_BUDGET, estimateHarvest, forecastCounts, harvestBatch, planHarvest, previewHarvest,
+  type Candidate, type HarvestBatch, type HarvestCursor, type HarvestOptions, type HarvestPlan } from "../harvest/index.js";
+import * as harvestIndex from "../harvest/index.js";
 import { productionPath } from "../harvest/local.js";
-import { addHarvestEvidence, emptyHarvestEvidence, projectHarvestSpend } from "../harvest/estimate.js";
+import { addHarvestEvidence, censusFor, emptyHarvestEvidence, estimateCensus, projectHarvestSpend } from "../harvest/estimate.js";
 import { authored, decides, decisionsFirst, hasDecisionsSection } from "../harvest/description.js";
 import { reviewedFiles, ReviewRead } from "../harvest/forge.js";
 import { Gaps } from "../harvest/evidence.js";
 import { align, hunkSpan, RegionReader, reviewRegions } from "../harvest/regions.js";
+import { offerLearning } from "../offer.js";
+import { createLearnKind } from "../job.js";
+import { Plan } from "../plan.js";
 import { packUnits, prUnits, renderUnits } from "../pr-units.js";
+import { FRESH_MS } from "../review-read.js";
 import { sourceDigest } from "../source.js";
 import { parseTriage, triagePrompt } from "../triage.js";
+import { evidencePairs } from "../write.js";
 
 const source = { host: "github.com", slug: "fiction/transports" } as const;
 const window = { since: "2026-11-01T00:00:00.000Z", until: "2026-11-20T00:00:00.000Z" };
@@ -148,11 +159,21 @@ afterAll(() => {
 const CHOSEN = "We chose one adapter name rather than two.";
 
 function forge({ paging = false, weekly = false, issue = false, reverts = false, textOnly = false, fork = false, mergedCount = 1, deep = false,
-  merged: mergedRow = {}, closed: closedRow = {}, permissions = {} }: {
+  bots = 0, merged: mergedRow = {}, closed: closedRow = {}, permissions = {}, hold, onQuery, refuseOver, gatewayOver, dropOnce }: {
     paging?: boolean; deep?: boolean; weekly?: boolean; issue?: boolean; reverts?: boolean; textOnly?: boolean; fork?: boolean; mergedCount?: number;
-    merged?: object; closed?: object; permissions?: Record<string, string | null>;
+    /** Merged pull requests a bot opened, numbered from 71. People commented on them; nobody reviewed their lines. */
+    bots?: number;
+    merged?: object; closed?: object; permissions?: Record<string, string | null>; hold?: () => Promise<void>;
+    onQuery?: (query: string, variables: Record<string, string>) => void;
+    /** A HarvestChanges query with more pull requests than this answers with a timeout or a resource limit. */
+    refuseOver?: number;
+    /** A HarvestChanges query with more pull requests than this answers HTTP 504. */
+    gatewayOver?: number;
+    /** The first HarvestChanges fetch fails once, the way a dropped connection does. */
+    dropOnce?: boolean;
   } = {}) {
   const captures: string[] = [];
+  let limitRefusals = 0, gateways = 0, dropped = false;
   const data = JSON.parse(raw.replaceAll("OID_ORIGINAL", original).replaceAll("OID_MERGE", merge));
   if (fork) {
     data.merged.headRepository = forkFixture.headRepository;
@@ -183,12 +204,15 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     }
     return row;
   });
+  for (let i = 0; i < bots; i++) merged.push({ ...data.merged, number: 71 + i, mergedAt: `2026-11-14T1${i}:00:00Z`,
+    author: { __typename: "Bot", login: "fern-deps" }, reviewThreads: { nodes: [], totalCount: 0 }, comments: { nodes: [], totalCount: 2 } });
   if (weekly) for (const [number, day] of [[51, 21], [52, 27]]) merged.push({ ...data.merged, number,
     mergedAt: `2026-11-${day}T10:00:00Z`, reviewThreads: { nodes: [] }, body: CHOSEN, author: data.closed[0].timelineItems.nodes[0].actor });
   const issues = issue ? [{ id: "I_fixture61", number: 61, title: "Do not support the older protocol",
     body: "Clients still need the handshake.", stateReason: "NOT_PLANNED", closedAt: "2026-11-19T10:00:00Z",
     comments: { nodes: [{ ...data.closed[0].comments.nodes[0], id: "IC_fixture61", body: "The older protocol has no version handshake." }] } }] : [];
   const request = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+    if (hold) await hold();
     const requestUrl = new URL(String(url));
     const path = requestUrl.pathname;
     if (fork && path.startsWith("/repos/fern-fork/transports/contents/")) {
@@ -204,9 +228,64 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
       const permission = permissions[collaborator];
       return permission === null ? new Response(null, { status: 403 }) : Response.json({ permission: permission ?? "write" });
     }
+    type Row = Record<string, any>;
+    const pulls: Row[] = [...merged, ...data.closed];
+    // The review read at the start of `mex`: the pull request list, the "who spoke" probe and people's text by id.
+    if (path === "/repos/fiction/transports/issues") {
+      captures.push("list");
+      return Response.json(requestUrl.searchParams.get("page") !== "1" ? [] : pulls.map(row => ({
+        number: row.number, pull_request: { merged_at: row.mergedAt ?? null }, closed_at: row.closedAt ?? row.mergedAt,
+        updated_at: row.mergedAt ?? row.closedAt, author_association: row.authorAssociation,
+        user: { type: row.author?.__typename === "Bot" ? "Bot" : "User", login: row.author?.login }, body: row.body })));
+    }
     expect(path).toBe("/graphql");
     const { query, variables }: { query: string; variables: Record<string, string> } = JSON.parse(String(init?.body));
+    const nodesOf = (row: Row): Row[] => [...(row.comments?.nodes ?? []), ...(row.reviews?.nodes ?? []),
+      ...(row.reviewThreads?.nodes ?? []).flatMap((thread: Row) => thread.comments?.nodes ?? [])];
+    if (query.includes("HarvestPeople(")) {
+      captures.push(query.split("(")[0]!);
+      return Response.json({ data: { repository: Object.fromEntries([...query.matchAll(/p(\d+):pullRequest\(number:(\d+)\)/gu)].map(([, index, value]) => {
+        const row = pulls.find(item => item.number === Number(value))!;
+        const lines = (login: string) => (row.reviewThreads?.nodes ?? []).filter((thread: Row) => thread.comments?.nodes?.some((c: Row) => c.author?.login === login)).length;
+        const reviewers = [...new Set((row.reviewThreads?.nodes ?? []).flatMap((thread: Row) => (thread.comments?.nodes ?? []).map((c: Row) => c.author?.login)))];
+        return [`p${index}`, { author: row.author,
+          reviews: { nodes: [...(row.reviews?.nodes ?? []).map((review: Row) => ({ author: review.author, body: review.body ?? "", comments: { totalCount: lines(review.author?.login) } })),
+            ...reviewers.map(login => ({ author: (nodesOf(row).find(c => c.author?.login === login) ?? {}).author, body: "", comments: { totalCount: lines(login as string) } }))] },
+          comments: { nodes: (row.comments?.nodes ?? []).map((c: Row) => ({ author: c.author })) } }];
+      })) } });
+    }
+    if (query.includes("HarvestComment")) {
+      captures.push(query.split("(")[0]!);
+      const all = new Map([...pulls, ...issues].flatMap(row => nodesOf(row)).map(node => [node.id, node]));
+      return Response.json({ data: { nodes: (variables as unknown as { ids: string[] }).ids.map(id => {
+        const node = all.get(id);
+        return node ? { id, body: node.body, diffHunk: node.diffHunk, isMinimized: node.isMinimized ?? false, updatedAt: node.updatedAt ?? node.createdAt } : null;
+      }) } });
+    }
     captures.push(query.split("(")[0]!);
+    onQuery?.(query, variables);
+    if (dropOnce && query.includes("HarvestChanges(") && !dropped) {
+      dropped = true;
+      throw new TypeError("fetch failed");
+    }
+    if (gatewayOver !== undefined && query.includes("HarvestChanges(")) {
+      const count = [...query.matchAll(/pullRequest\(number:/gu)].length;
+      if (count > gatewayOver) {
+        gateways++;
+        return new Response("gateway timeout", { status: 504 });
+      }
+    }
+    if (refuseOver !== undefined && query.includes("HarvestChanges(")) {
+      const count = [...query.matchAll(/pullRequest\(number:/gu)].length;
+      if (count > refuseOver) {
+        const shape = limitRefusals++ % 3;
+        const error = shape === 0
+          ? { type: "TIMEOUT", message: "Something went wrong while executing your query. This may be the result of a timeout." }
+          : shape === 1 ? { type: "RESOURCE_LIMITS", message: "This query exceeded a resource limit." }
+            : { message: "The node limit was exceeded." };
+        return Response.json({ errors: [error] });
+      }
+    }
     if (query.includes("HarvestSearch(")) {
       const aliases = Object.entries(variables).filter(([key]) => key.startsWith("q"));
       return Response.json({ data: Object.fromEntries(aliases.map(([key, term]) => {
@@ -240,9 +319,10 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     }
     if (query.includes("reviewThreads")) {
       expect(query).toContain("pullRequestReview{authorCanPushToRepository author{login}}");
-      expect(query).toContain("id path isResolved isOutdated line originalLine startLine originalStartLine diffSide");
+      expect(query).toContain("id path isOutdated line originalLine startLine originalStartLine diffSide");
     }
-    if (query.includes("pullRequest(number:")) expect(query).toContain("mergeCommit{oid} headRefOid");
+    // A merged change asks for its merge and head commits; a closed one only for its state.
+    if (query.includes("pullRequest(number:")) expect(query).toMatch(/mergeCommit\{oid\} headRefOid|closedAt state/u);
     const repository = Object.fromEntries([...query.matchAll(/p(\d+):(?:pullRequest|issue)\(number:(\d+)\)/gu)].map(([, index, value]) => {
       const row = [...merged, ...data.closed, ...issues].find(row => row.number === Number(value));
       if (paging && row?.number === 31) {
@@ -255,11 +335,29 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     }));
     return Response.json({ data: { repository } });
   });
-  return { client: new ForgeClient(source, "fixture-token", request, 0), captures };
+  return { client: new ForgeClient(source, "fixture-token", request, 0), captures, request, limitRefusals: () => limitRefusals, gateways: () => gateways };
 }
 
 function options(overrides: Partial<HarvestOptions> = {}): HarvestOptions {
   return { ...window, checkout, head, defaultHead: head, source, agent: "claude", ...overrides };
+}
+
+async function serialCensus(plan: HarvestPlan, deps: ReturnType<typeof forge>) {
+  let cursor: HarvestCursor | undefined;
+  const candidates: Candidate[] = [];
+  const gaps = new Set(plan.gaps);
+  for (let i = 0; i < 40; i++) {
+    const batch = await harvestBatch(plan, cursor, { ...deps, tree: pinned, censusOnly: true, included: candidates });
+    candidates.push(...batch.candidates);
+    for (const gap of batch.gaps) gaps.add(gap);
+    if (batch.done) {
+      const census = censusFor(candidates, pinned);
+      const { total: estimate, ceiling } = estimateCensus(census, plan.agent);
+      return { estimate, ceiling, census, gaps: [...gaps], inventory: plan.inventory };
+    }
+    cursor = JSON.parse(JSON.stringify(batch.cursor));
+  }
+  throw new Error("Serial census did not finish.");
 }
 
 async function drain(opts: HarvestOptions, deps: ReturnType<typeof forge>, cursor?: HarvestCursor) {
@@ -267,8 +365,10 @@ async function drain(opts: HarvestOptions, deps: ReturnType<typeof forge>, curso
   const reads = { ...deps, tree };
   const plan = await planHarvest(opts, reads, cursor);
   const batches: HarvestBatch[] = [];
+  const included: Candidate[] = [];
   for (let i = 0; i < 30; i++) {
-    const batch = await harvestBatch(plan, cursor, reads);
+    const batch = await harvestBatch(plan, cursor, { ...reads, included });
+    included.push(...batch.candidates);
     batches.push(batch);
     // This exercises the serialized checkpoint used by the next worker.
     cursor = JSON.parse(JSON.stringify(batch.cursor));
@@ -281,6 +381,20 @@ async function drain(opts: HarvestOptions, deps: ReturnType<typeof forge>, curso
 const thread = (candidates: Candidate[], number: number) => candidates.find(candidate => candidate.id === `gh:thread:PRRT_fixture${number}`)!;
 
 describe("harvest", () => {
+  it.each([["stable", true], ["deferred", false]])("requires the merged code to apply the %s suggestion", async (call, applied) => {
+    const { reviewThreads } = JSON.parse(raw.replaceAll("OID_ORIGINAL", original).replaceAll("OID_MERGE", merge)).merged;
+    reviewThreads.nodes[0].comments.nodes[0].body += "\n\n```suggestion\n  return " + call + "(label);\n```";
+    const { candidates } = await drain(options(reviewWindow), forge({ merged: { reviewThreads } }));
+    const candidate = thread(candidates, 1);
+    expect(candidate.weights.actedOn).toBe(applied);
+    const pairs = evidencePairs([{ candidate }], ["src/**"]);
+    if (applied) {
+      expect(pairs).toHaveLength(1);
+      expect(pairs[0]?.before.text).toContain("return fallback(label);");
+      expect(pairs[0]?.after.text).toContain("return stable(label);");
+    } else expect(pairs).toEqual([]);
+  }, GIT_FIXTURE_TIMEOUT);
+
   it("recovers after regions for the known acted-on fork threads", async () => {
     const deps = forge({ fork: true });
     const { candidates, cursor } = await drain(options({ ...reviewWindow, requestBudget: 6 }), deps);
@@ -319,7 +433,7 @@ describe("harvest", () => {
     expect(thread(candidates, 3)).toMatchObject({ code: { anchor: "  return stable(label);" }, weights: { actedOn: true } });
     expect(thread(candidates, 4)).toMatchObject({ code: { before: { path: "src/old-name.ts" }, after: { path: "src/new-name.ts" } }, weights: { actedOn: true } });
     expect(thread(candidates, 5)).toBeUndefined();
-    expect(gaps).toContain("Privacy checks withheld 1 code regions or hunks.");
+    expect(gaps).toContain("Privacy checks withheld 1 code region or hunk.");
     expect(gaps.some(gap => gap.includes("threads unread"))).toBe(false);
   }, GIT_FIXTURE_TIMEOUT);
 
@@ -400,13 +514,16 @@ describe("harvest", () => {
 
   it("stops at the run allowance, resumes without duplicate IDs, and reads weekly points strictly newer", async () => {
     const deps = forge({ textOnly: true });
-    const budget = 37_500;
+    // The quote of the first evidence is about 56k and the whole fixture about 74k.
+    // 37.5k sat under the old raw bound and now buys nothing: that quote counts stage overhead once.
+    const budget = 60_000;
     const bounds = { since: "2026-11-12T00:00:00Z" };
     const first = await drain(options({ ...bounds, budget }), deps);
     expect(first.candidates.length).toBeGreaterThan(0);
     expect(first.spent).toBeLessThanOrEqual(budget);
-    expect(first.spent).toBe(projectHarvestSpend(first.cursor.run!.evidence, "claude"));
-    expect(first.gaps).toContain("Learning reached its estimated token budget.");
+    expect(projectHarvestSpend(first.cursor.run!.evidence, "claude")).toBeLessThanOrEqual(budget * 3);
+    expect(first.gaps.some(gap => /to stay within its limit|would pass the run's limit/u.test(gap))).toBe(true);
+    expect(first.gaps.join("\n")).not.toContain("reached its limit");
     const second = await drain(options(bounds), deps, first.cursor);
     expect([...first.batches, ...second.batches].reduce((sum, batch) => sum + batch.descriptions.plain, 0)).toBe(2);
     const joined = [...first.candidates, ...second.candidates].map(candidate => candidate.id);
@@ -523,7 +640,7 @@ it("counts presentation characters and charges review pairs and document input t
 it("caps reviewed-file requests per batch and caches missing files", async () => {
   const gaps = new Gaps();
   const get = vi.fn(async (_path: string) => undefined);
-  const read = reviewedFiles({ repo: source, anonymous: false, get, graphql: vi.fn() }, () => true, gaps);
+  const read = reviewedFiles({ repo: source, get }, () => true, gaps);
   const commit = "b".repeat(40);
   await read(commit, "src/first.ts");
   await read(commit, "src/first.ts");
@@ -624,6 +741,44 @@ describe("PR descriptions", () => {
     expect((await read("closed", { comments: nothing, reviews: nothing })).found).toBe(0);
   }, GIT_FIXTURE_TIMEOUT);
 
+  it("skips a pull request a bot opened before the full read, unless someone reviewed its lines", async () => {
+    const zero = { nodes: [], totalCount: 0 };
+    const talked = { nodes: [], totalCount: 3 };
+    const app = { __typename: "Bot", login: "fern-deps" };
+    const appLogin = { __typename: "User", login: "fern-deps[bot]" };
+    const person = { __typename: "User", login: "iris-dev" };
+    const closedWindow = { since: "2026-11-15T00:00:00Z", until: "2026-11-17T00:00:00Z" };
+    type Progress = { done: number; total: number; bots?: number };
+    const read = async (kind: "merged" | "closed", change: object) => {
+      const progress: Progress[] = [];
+      const deps = { ...forge({ textOnly: true, [kind]: change }), onProgress: (item: Progress) => progress.push(item) };
+      const { cursor } = await drain(options(kind === "merged" ? reviewWindow : closedWindow), deps);
+      // A skipped change counts as done, so the job and the next run start after it.
+      expect(cursor.sources[kind]?.newest.at).toBeDefined();
+      const last = progress.at(-1)!;
+      return { detail: deps.captures.filter(query => query === "query HarvestChanges").length, total: last.total, bots: last.bots };
+    };
+    // People talked on it, but nobody reviewed its lines: a dependency update, say.
+    expect(await read("merged", { author: app, reviewThreads: zero, comments: talked, reviews: talked })).toEqual({ detail: 0, total: 0, bots: 1 });
+    expect(await read("merged", { author: appLogin, reviewThreads: zero, comments: talked, reviews: talked })).toEqual({ detail: 0, total: 0, bots: 1 });
+    // An agent's change that people reviewed line by line is read.
+    expect(await read("merged", { author: app })).toEqual({ detail: 1, total: 1, bots: 0 });
+    expect(await read("merged", { author: person, authorAssociation: "MEMBER", reviewThreads: zero, comments: talked, reviews: talked }))
+      .toEqual({ detail: 1, total: 1, bots: 0 });
+    expect(await read("closed", { author: app, reviewThreads: zero })).toEqual({ detail: 0, total: 0, bots: 1 });
+    expect(await read("closed", { author: appLogin, reviewThreads: zero })).toEqual({ detail: 0, total: 0, bots: 1 });
+    expect(await read("closed", { author: app, reviewThreads: { totalCount: 2 } })).toEqual({ detail: 1, total: 1, bots: 0 });
+    expect(await read("closed", { author: person, reviewThreads: zero })).toEqual({ detail: 1, total: 1, bots: 0 });
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("asks the search who opened each pull request and whether its lines were reviewed", async () => {
+    const queries: string[] = [];
+    await drain(options(), forge({ onQuery: query => { if (query.includes("HarvestSearch(") && !query.includes("first:1,")) queries.push(query); } }));
+    const text = queries.join("\n");
+    expect(text).toMatch(/mergedAt authorAssociation\s+author\{__typename login\} reviewThreads\{totalCount\}/u);
+    expect(text).toMatch(/closedAt\s+author\{__typename login\} reviewThreads\{totalCount\}/u);
+  }, GIT_FIXTURE_TIMEOUT);
+
   it("remembers who may push for the whole run, and a review outranks an earlier refusal", async () => {
     const lookups: string[] = [];
     const client = { repo: source, anonymous: false, graphql: async () => ({}),
@@ -719,7 +874,8 @@ describe("PR descriptions", () => {
     const second = { ...first, id: "IC_second", body: "The design discussion is still open.", author };
     const older = { ...second, id: "IC_third", body: "A third close discussion comment.", createdAt: "2026-11-16T09:00:00Z" };
     const { candidates } = await drain(options(closeWindow), forge({
-      closed: { comments: { ...row.comments, nodes: [first, second, older] }, reviews: { nodes: [] } },
+      closed: { comments: { ...row.comments, nodes: [first, second, older] }, reviews: { nodes: [] }, changedFiles: 31,
+        files: { nodes: [{ path: "src/transport.ts" }], pageInfo: { hasNextPage: true } } },
     }));
     const closure = candidates.find(candidate => candidate.kind === "closed-pr")!;
     expect(closure.lines?.map(line => line.id)).toEqual([first.id, second.id]);
@@ -728,12 +884,13 @@ describe("PR descriptions", () => {
     const prompt = triagePrompt(units);
     expect(prompt).toContain("consider a maintainer's reason for declining the change");
     expect(prompt).toContain("maintainer: " + reason);
+    expect(prompt).toContain("\nFiles (31): src/transport.ts and 30 more\n");
     expect(prompt).toContain("Description: This proposal uses a different transport.");
     expect(prompt).not.toContain(older.body);
     const item = [...renderUnits(units).lines.values()].find(line => line.line.id === first.id)!.id;
     const reply = { item, quote: reason, norm: reason, why: "The transport design is still being discussed.", kind: "process",
       scope: "repo", form: "decision", stated_as_rule: false, response: "unknown" };
-    const parse = (row: object) => parseTriage(JSON.stringify({ observations: [row] }), units, new Map([[closure.id, closure]]));
+    const parse = (row: object) => parseTriage(JSON.stringify({ observations: [row] }), units, new Map([[closure.id, closure]]), 24);
     expect(parse(reply).observations[0]).toMatchObject({ sourceKind: "closed-pr", pull: 41,
       quote: reason, source: { node: first.id, hash: sourceDigest(first.body) } });
     expect(parse({ ...reply, why: "" }).drops).toEqual({ "no-policy-reason": 1 });
@@ -795,6 +952,104 @@ describe("PR descriptions", () => {
     expect(prompt({ ...candidate, kind: "review-thread", text: "Keep it.", prText: CHOSEN })).toContain("Description: " + CHOSEN);
   });
 
+  it("keeps the same quote when the preview reads pages together", async () => {
+    const deps = forge({ textOnly: true, mergedCount: 8 });
+    const plan = await planHarvest(options(), { ...deps, tree: pinned });
+    const serial = await serialCensus(structuredClone(plan), deps);
+    const paced = await previewHarvest(structuredClone(plan), { client: forge({ textOnly: true, mergedCount: 8 }).client, tree: pinned });
+    expect(paced.estimate).toBe(serial.estimate);
+    expect(paced.ceiling).toBe(serial.ceiling);
+    expect(paced.census).toEqual(serial.census);
+    expect(paced.gaps).toEqual(serial.gaps);
+    expect(paced.inventory).toEqual(serial.inventory);
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("reads the same pull requests in larger preview queries, and a query GitHub will not finish is split", async () => {
+    const asked = () => {
+      const changes: number[][] = [];
+      const pages: string[] = [];
+      return {
+        changes, pages,
+        onQuery(query: string, variables: Record<string, string>) {
+          const pulls = [...query.matchAll(/pullRequest\(number:(\d+)\)/gu)].map(match => Number(match[1]));
+          if (query.includes("HarvestChanges(")) changes.push(pulls);
+          if (query.includes("HarvestThreadPages(")) pages.push(JSON.stringify({ pulls, after: Object.values(variables).sort() }));
+        },
+      };
+    };
+    const pulls = (batches: number[][]) => [...new Set(batches.flat())].sort((a, b) => a - b);
+    const serialWatch = asked();
+    const serialDeps = forge({ textOnly: true, paging: true, mergedCount: 12, onQuery: serialWatch.onQuery });
+    const plan = await planHarvest(options(), { ...serialDeps, tree: pinned });
+    const serial = await serialCensus(structuredClone(plan), serialDeps);
+    expect(serialWatch.changes.length).toBeGreaterThan(0);
+    expect(Math.max(...serialWatch.changes.map(batch => batch.length))).toBeLessThanOrEqual(4);
+    const previewWatch = asked();
+    const previewDeps = forge({ textOnly: true, paging: true, mergedCount: 12, onQuery: previewWatch.onQuery });
+    const paced = await previewHarvest(structuredClone(plan), { client: previewDeps.client, tree: pinned });
+    expect(paced.estimate).toBe(serial.estimate);
+    expect(paced.ceiling).toBe(serial.ceiling);
+    expect(paced.census).toEqual(serial.census);
+    expect(paced.gaps).toEqual(serial.gaps);
+    expect(paced.inventory).toEqual(serial.inventory);
+    expect(Math.max(...previewWatch.changes.map(batch => batch.length))).toBeGreaterThan(4);
+    expect(pulls(previewWatch.changes)).toEqual(pulls(serialWatch.changes));
+    expect(previewWatch.pages.slice().sort()).toEqual(serialWatch.pages.slice().sort());
+    const limitedWatch = asked();
+    const limited = forge({ textOnly: true, paging: true, mergedCount: 12, refuseOver: 4, onQuery: limitedWatch.onQuery });
+    const split = await previewHarvest(structuredClone(plan), { client: limited.client, tree: pinned });
+    expect(limited.limitRefusals()).toBeGreaterThan(0);
+    expect(split.census).toEqual(serial.census);
+    expect(split.gaps).toEqual(serial.gaps);
+    expect(pulls(limitedWatch.changes.filter(batch => batch.length <= 4))).toEqual(pulls(serialWatch.changes));
+    const stuck = forge({ textOnly: true, mergedCount: 4, refuseOver: 0 });
+    await expect(previewHarvest(structuredClone(plan), { client: stuck.client, tree: pinned })).rejects.toMatchObject({ problem: "limit" });
+    const gatewayWatch = asked();
+    const gateway = forge({ textOnly: true, paging: true, mergedCount: 12, gatewayOver: 4, onQuery: gatewayWatch.onQuery });
+    const recovered = await previewHarvest(structuredClone(plan), { client: gateway.client, tree: pinned });
+    expect(gateway.gateways()).toBeGreaterThan(0);
+    expect(recovered.census).toEqual(serial.census);
+    expect(recovered.gaps).toEqual(serial.gaps);
+    expect(pulls(gatewayWatch.changes.filter(batch => batch.length <= 4))).toEqual(pulls(serialWatch.changes));
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("counts a retried read once and keeps the same checkpoint", async () => {
+    const clean = forge({ textOnly: true, mergedCount: 2 });
+    const first = await drain(options(), clean);
+    const flaky = forge({ textOnly: true, mergedCount: 2, dropOnce: true });
+    const again = await drain(options(), flaky);
+    expect(flaky.request.mock.calls.length).toBe(clean.request.mock.calls.length + 1);
+    expect(again.cursor.run?.requests).toBe(first.cursor.run?.requests);
+    expect(again.candidates.map(candidate => candidate.id).sort()).toEqual(first.candidates.map(candidate => candidate.id).sort());
+    expect(again.cursor.sources).toEqual(first.cursor.sources);
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("retries one dropped pull request and then reports the host as unreachable", async () => {
+    const dropped = forge({ textOnly: true, mergedCount: 1, gatewayOver: 0 });
+    const plan = await planHarvest(options(), { client: dropped.client, tree: pinned });
+    await expect(previewHarvest(plan, { client: dropped.client, tree: pinned })).rejects.toMatchObject({ problem: "offline" });
+    const bodies = dropped.request.mock.calls
+      .map(call => String((call[1] as RequestInit | undefined)?.body ?? ""))
+      .filter(body => body.includes("HarvestChanges("));
+    const counts = new Map<string, number>();
+    for (const body of bodies) counts.set(body, (counts.get(body) ?? 0) + 1);
+    expect(Math.max(...counts.values())).toBe(3);
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("reads a few review pages at once and never more than four", async () => {
+    let active = 0, max = 0;
+    // One preview query holds many pull requests, so a second query is what runs beside the first.
+    const deps = forge({ textOnly: true, mergedCount: 24, hold: async () => {
+      active++;
+      max = Math.max(max, active);
+      await new Promise(resolve => setTimeout(resolve, 30));
+      active--;
+    } });
+    await previewHarvest(await planHarvest(options(), { ...deps, tree: pinned }), { ...deps, tree: pinned });
+    expect(max).toBeGreaterThan(1);
+    expect(max).toBeLessThanOrEqual(4);
+  }, GIT_FIXTURE_TIMEOUT);
+
   it("reads a Decisions section first, so a long description's excerpt keeps it", () => {
     const body = "Adds the export.\n\n## Testing\nRan the suite.\n\n## Decisions\n- Chose streaming over buffering: large exports ran out of memory.\n\n## Notes\nNone.";
     expect(decisionsFirst(body).startsWith("## Decisions\n- Chose streaming over buffering")).toBe(true);
@@ -804,4 +1059,285 @@ describe("PR descriptions", () => {
     expect(hasDecisionsSection(decisionsFirst(body))).toBe(true);
     expect(hasDecisionsSection("## Decisions\n\n## Tests\nRan unit tests.")).toBe(false);
   });
+});
+
+const OFFER_TIMEOUT = 120_000;
+
+function stableCandidates(candidates: Candidate[]): Candidate[] {
+  return (JSON.parse(JSON.stringify(candidates)) as Candidate[]).sort((a, b) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+}
+
+function stableUnits(candidates: Candidate[]) {
+  return prUnits(candidates).map(unit => ({
+    header: unit.header,
+    lines: unit.lines.map(line => JSON.parse(JSON.stringify(line)) as { candidate: string }).sort((a, b) => JSON.stringify(a).localeCompare(JSON.stringify(b))),
+  })).sort((a, b) => a.header.localeCompare(b.header));
+}
+
+/**
+ * A page of the review read: the list, the probe, the pull request rows and people's text. The job still makes its
+ * own small checks (write access, revert reasons), as a fresh read does.
+ */
+function pageKey(url: string, init?: RequestInit): string | undefined {
+  const parsed = new URL(url);
+  if (parsed.pathname === "/graphql") {
+    const body = JSON.parse(String(init?.body ?? "{}")) as { query?: string; variables?: unknown };
+    if (!/Harvest(?:People|Changes|ThreadPages|Comment)/u.test(body.query ?? "")) return undefined;
+    return `graphql\n${body.query ?? ""}\n${JSON.stringify(body.variables ?? {})}`;
+  }
+  if (parsed.pathname.endsWith("/issues")) return `list\n${parsed.search}`;
+  return undefined;
+}
+
+async function freshRead(plan: HarvestPlan): Promise<Candidate[]> {
+  const deps = forge();
+  const tree = await PinnedTree.open(checkout, plan.head);
+  if (!tree) throw new Error("The fixture revision could not be opened.");
+  let cursor: HarvestCursor | undefined;
+  const candidates: Candidate[] = [];
+  for (let i = 0; i < 40; i++) {
+    const batch = await harvestBatch(plan, cursor, { client: deps.client, tree, included: candidates });
+    candidates.push(...batch.candidates);
+    if (batch.done) return candidates;
+    cursor = JSON.parse(JSON.stringify(batch.cursor)) as HarvestCursor;
+  }
+  throw new Error("The fresh read did not finish.");
+}
+
+describe("screen read reused by the job", () => {
+  let home = "";
+  const gate = { record: false, arm: false, count: false, seen: new Set<string>(), jobPages: 0 };
+
+  function installFetch(bots = 0): void {
+    const inner = forge({ bots }).request;
+    vi.stubGlobal("fetch", vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+      const href = String(url);
+      const path = new URL(href).pathname;
+      if (path === "/repos/fiction/transports") return Response.json({ full_name: "fiction/transports", private: false });
+      const key = pageKey(href, init);
+      if (gate.arm && key && gate.seen.has(key)) throw new Error("Job reread a page the quote already read");
+      if (gate.count && key) gate.jobPages++;
+      const response = await inner(url, init);
+      if (gate.record && key) gate.seen.add(key);
+      return response;
+    }));
+  }
+
+  function prepare(bots = 0): { projectId: string; root: string } {
+    home = mkdtempSync(join(tmpdir(), "mex-screen-read-"));
+    mkdirSync(join(home, "bin"));
+    mkdirSync(join(home, "tmp"), { recursive: true });
+    mkdirSync(join(home, "AppData"), { recursive: true });
+    // Off Windows a command on PATH counts only when it is executable.
+    writeFileSync(join(home, "bin", process.platform === "win32" ? "codex.cmd" : "codex"), "", { mode: 0o755 });
+    vi.stubEnv("MEX_HOME", home);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("LOCALAPPDATA", join(home, "AppData"));
+    vi.stubEnv("CLAUDE_CONFIG_DIR", join(home, "claude"));
+    vi.stubEnv("CODEX_HOME", join(home, "codex"));
+    vi.stubEnv("TEMP", join(home, "tmp"));
+    vi.stubEnv("TMP", join(home, "tmp"));
+    vi.stubEnv("MEX_OFF", "");
+    vi.stubEnv("MEX_BACKGROUND", "0");
+    vi.stubEnv("MEX_SETUP_BACKGROUND_AGENTS", "0");
+    vi.stubEnv("GH_TOKEN", "fixture-token");
+    vi.stubEnv("GITHUB_TOKEN", "");
+    vi.stubEnv("MEX_HOOK_BINARY", process.execPath);
+    const detect = agents.detectAgents;
+    vi.spyOn(agents, "detectAgents").mockImplementation(options => detect({ ...options, userHome: home, env: { PATH: join(home, "bin") } }));
+    vi.spyOn(background, "ensureBackground").mockReturnValue({ started: false, reason: "disabled" });
+    if (git(["remote"]).split(/\s+/u).includes("origin")) git(["remote", "remove", "origin"]);
+    git(["remote", "add", "origin", "https://github.com/fiction/transports.git"]);
+    gate.record = false;
+    gate.arm = false;
+    gate.count = false;
+    gate.seen = new Set();
+    gate.jobPages = 0;
+    installFetch(bots);
+    const writer = openRecord({ projectPath: checkout, isNetwork: () => false });
+    try {
+      const registered = setCheckoutEnabled(writer, checkout, true);
+      return { projectId: registered.project_id, root: registered.path };
+    } finally { writer.close(); }
+  }
+
+  function finish(): void {
+    if (git(["remote"]).split(/\s+/u).includes("origin")) git(["remote", "remove", "origin"]);
+    try { git(["update-ref", "HEAD", head]); } catch { /* the fixture ref is unchanged */ }
+    vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
+    vi.restoreAllMocks();
+    registerJobKind(createLearnKind());
+    if (home) rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+    home = "";
+  }
+
+  function writer(): RecordWriter {
+    return openRecord({ isNetwork: () => false });
+  }
+
+  function jobOf(open: RecordWriter): JobRow {
+    const rows = open.db.prepare("SELECT * FROM jobs").all() as unknown as JobRow[];
+    expect(rows, JSON.stringify(rows)).toHaveLength(1);
+    return rows[0]!;
+  }
+
+  function storedCandidates(open: RecordWriter, projectId: string, jobId: string): Candidate[] {
+    const prefix = `learning.deep.v2.${jobId}.cand.`;
+    const rows = open.db.prepare("SELECT key, value FROM settings WHERE scope=? AND key LIKE ?").all(projectId, `${prefix}%`) as { key: string; value: string }[];
+    rows.sort((a, b) => Number(a.key.slice(prefix.length)) - Number(b.key.slice(prefix.length)));
+    return rows.flatMap(row => JSON.parse(row.value) as Candidate[]);
+  }
+
+  async function offer(projectId: string, root: string, confirm: (lines: readonly string[]) => Promise<boolean | "skip" | "start" | "closed">, record = false): Promise<string[]> {
+    gate.record = record;
+    const lines: string[] = [];
+    await offerLearning({
+      root, projectId, write: line => lines.push(line), interactive: true, explicit: true, agent: "codex", confirm,
+    });
+    gate.record = false;
+    return lines;
+  }
+
+  it("the job starts from the review read the offer made and does not request those pages again", async () => {
+    const { projectId, root } = prepare();
+    try {
+      const lines = await offer(projectId, root, async () => true, true);
+      expect(lines.join("\n"), lines.join("\n")).toContain("Deep analysis: queued");
+      const open = writer();
+      try {
+        const job = jobOf(open);
+        expect(Plan.parse(JSON.parse(job.params)).reviewRead).toBe(true);
+        const saved = open.db.prepare("SELECT count(*) AS n FROM settings WHERE scope=? AND key GLOB 'learning.review-read.change.*'").get(projectId) as { n: number };
+        expect(saved.n).toBeGreaterThan(0);
+        gate.count = true;
+        gate.arm = true;
+        gate.jobPages = 0;
+        for (let i = 0; i < 6 && !storedCandidates(open, projectId, job.id).length; i++) {
+          expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) }), JSON.stringify(jobOf(open))).toBe("ran");
+        }
+        const ran = jobOf(open);
+        expect(ran.state).not.toBe("failed");
+        expect(gate.jobPages).toBe(0);
+        const kept = storedCandidates(open, projectId, job.id);
+        expect(kept.length).toBeGreaterThan(0);
+        const fresh = await freshRead(Plan.parse(JSON.parse(ran.params)).harvest as unknown as HarvestPlan);
+        expect(stableCandidates(kept).filter(item => item.id.startsWith("gh:"))).toEqual(stableCandidates(fresh).filter(item => item.id.startsWith("gh:")));
+      } finally { open.close(); }
+    } finally { finish(); }
+  }, OFFER_TIMEOUT);
+
+  it("never reads the pull requests bots opened, on screen or in the job", async () => {
+    const { projectId, root } = prepare(2);
+    const asked = new Set<number>();
+    const inner = vi.mocked(fetch).getMockImplementation()!;
+    vi.mocked(fetch).mockImplementation(async (url, init) => {
+      const query = typeof init?.body === "string" ? (JSON.parse(init.body) as { query?: string }).query ?? "" : "";
+      if (!query.includes("HarvestPeople")) for (const [, number] of query.matchAll(/pullRequest\(number:(\d+)\)/gu)) asked.add(Number(number));
+      return inner(url, init);
+    });
+    try {
+      let intro = "";
+      const lines = await offer(projectId, root, async quote => { intro = quote[0] ?? ""; return true; }, true);
+      expect(lines.join("\n"), lines.join("\n")).toContain("Deep analysis: queued");
+      expect(intro).toContain("2 more had only bot comments or nothing to read");
+      expect(asked.has(31)).toBe(true);
+      expect(asked.has(71) || asked.has(72)).toBe(false);
+      const open = writer();
+      try {
+        const job = jobOf(open);
+        gate.count = true;
+        gate.arm = true;
+        gate.jobPages = 0;
+        expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+        expect(gate.jobPages).toBe(0);
+        expect(asked.has(71) || asked.has(72)).toBe(false);
+        expect(storedCandidates(open, projectId, job.id).some(candidate => candidate.pull === 71 || candidate.pull === 72)).toBe(false);
+      } finally { open.close(); }
+    } finally { finish(); }
+  }, OFFER_TIMEOUT);
+
+  it("queues nothing when the offer is skipped or closed, and keeps the read for the next run", async () => {
+    const { projectId, root } = prepare();
+    try {
+      const closed = await offer(projectId, root, async () => false);
+      expect(closed.join("\n")).toContain("Deep analysis not started");
+      const open = writer();
+      try {
+        expect(open.db.prepare("SELECT count(*) AS n FROM jobs").get()).toEqual({ n: 0 });
+        expect(open.db.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'learning.deep.v2.%'").get()).toEqual({ n: 0 });
+        const read: string[] = [];
+        const inner = vi.mocked(fetch).getMockImplementation()!;
+        vi.mocked(fetch).mockImplementation(async (url, init) => {
+          const query = typeof init?.body === "string" ? (JSON.parse(init.body) as { query: string }).query : "";
+          if (new URL(String(url)).pathname.endsWith("/issues") || /Harvest(?:People|Changes|Comment)/u.test(query)) read.push(String(url));
+          return inner(url, init);
+        });
+        const skipped = await offer(projectId, root, async () => "skip");
+        expect(skipped.join("\n")).toContain("Deep analysis skipped");
+        // The second offer used the saved read: no list, probe, row or text request.
+        expect(read).toEqual([]);
+        expect(open.db.prepare("SELECT count(*) AS n FROM jobs").get()).toEqual({ n: 0 });
+        expect(open.db.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'learning.deep.v2.%'").get()).toEqual({ n: 0 });
+      } finally { open.close(); }
+    } finally { finish(); }
+  }, OFFER_TIMEOUT);
+
+  it("tops up a read older than 15 minutes in the job, and the finished job deletes the saved read", async () => {
+    const { projectId, root } = prepare();
+    try {
+      const lines = await offer(projectId, root, async () => true, true);
+      expect(lines.join("\n"), lines.join("\n")).toContain("Deep analysis: queued");
+      registerJobKind(createLearnKind({ now: () => Date.now() + FRESH_MS + 60_000 }));
+      const open = writer();
+      try {
+        const job = jobOf(open);
+        const asked: string[] = [];
+        const inner = vi.mocked(fetch).getMockImplementation()!;
+        vi.mocked(fetch).mockImplementation(async (url, init) => {
+          const href = new URL(String(url));
+          if (href.pathname.endsWith("/issues")) asked.push("since " + href.searchParams.get("since"));
+          if (typeof init?.body === "string") asked.push((JSON.parse(init.body) as { query: string }).query.split("(")[0]!);
+          return inner(url, init);
+        });
+        expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+        // Only what changed since the read: the list from its end, and a check that the saved text still exists.
+        const plan = Plan.parse(JSON.parse(job.params));
+        expect(asked.filter(item => item.startsWith("since ")).every(item => item > "since " + plan.since.slice(0, 10))).toBe(true);
+        expect(asked).toContain("query HarvestCommentStatus");
+        expect(asked).not.toContain("query HarvestChanges");
+        for (let i = 0; i < 30 && !["done", "done with gaps", "failed"].includes(jobOf(open).state); i++) {
+          if (await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) }) !== "ran") break;
+        }
+        if (["done", "done with gaps"].includes(jobOf(open).state)) {
+          expect(open.db.prepare("SELECT count(*) AS n FROM settings WHERE key GLOB 'learning.review-read.*'").get()).toEqual({ n: 0 });
+        }
+      } finally { open.close(); }
+    } finally { finish(); }
+  }, OFFER_TIMEOUT);
+
+  it("resumes a harvest crash without reading the offer's pages again", async () => {
+    const { projectId, root } = prepare();
+    const spy = vi.spyOn(harvestIndex, "harvestBatch");
+    try {
+      const lines = await offer(projectId, root, async () => true, true);
+      expect(lines.join("\n"), lines.join("\n")).toContain("Deep analysis: queued");
+      spy.mockRejectedValueOnce(new Error("Fixture harvest stopped"));
+      const open = writer();
+      try {
+        const job = jobOf(open);
+        expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+        expect(jobOf(open)).toMatchObject({ state: "queued", failures: 1, reason: "Fixture harvest stopped" });
+        gate.count = true;
+        gate.arm = true;
+        gate.jobPages = 0;
+        for (let i = 0; i < 6 && !storedCandidates(open, projectId, job.id).length; i++) {
+          expect(await runOneBatch(open, ownerId("foreground"), { only: new Set([job.id]) }), JSON.stringify(jobOf(open))).toBe("ran");
+        }
+        expect(gate.jobPages).toBe(0);
+        expect(storedCandidates(open, projectId, job.id).length).toBeGreaterThan(0);
+      } finally { open.close(); }
+    } finally { spy.mockRestore(); finish(); }
+  }, OFFER_TIMEOUT);
 });

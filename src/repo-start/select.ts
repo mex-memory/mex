@@ -1,4 +1,4 @@
-import { readChoiceLine, readKey } from "./keys.js";
+import { leaveRawMode, readChoiceLine, readKey, releaseKeys } from "./keys.js";
 import { MARGIN, pad, Rich, visible, wrappedRows, wrapText } from "./rich.js";
 import { screenMode } from "./screen.js";
 import { stripVTControlCharacters } from "node:util";
@@ -61,30 +61,50 @@ interface SelectOptions {
   columns?: () => number;
   rows?: () => number;
   read?: () => Promise<string>;
+  /** Shown instead of the numbered-menu hint when the terminal is plain. */
+  plainHint?: string;
+  /**
+   * `s` returns {@link selectSkipped} and does not choose a row. A string is also drawn as its
+   * own key line. `true` handles the key without that line, for a screen that puts it in the hint.
+   */
+  skip?: string | true;
+  /** `S` returns {@link selectSkippedRest}. Without this, `S` is the same skip as `s`. */
+  skipRest?: boolean;
 }
+
+/** The person pressed the skip key instead of choosing a row or closing the list. */
+export const selectSkipped: unique symbol = Symbol("select-skipped");
+/** The person pressed `S` to skip every remaining question. Callers that omit `skipRest` never see this. */
+export const selectSkippedRest: unique symbol = Symbol("select-skipped-rest");
 
 interface MultiSelectOptions<T> extends SelectOptions {
   onCheck?: (option: MultiSelectOption<T>) => Promise<boolean | null | undefined>;
   onDropUnticked?: (drop: boolean) => void;
   compact?: boolean;
-  plainHint?: string;
 }
 
-export async function select<T>(options: readonly SelectOption<T>[], settings: SelectOptions = {}): Promise<T | null> {
+export function select<T>(options: readonly SelectOption<T>[], settings: SelectOptions & { skipRest: true }): Promise<T | typeof selectSkipped | typeof selectSkippedRest | null>;
+export function select<T>(options: readonly SelectOption<T>[], settings: SelectOptions & { skip: string | true }): Promise<T | typeof selectSkipped | null>;
+export function select<T>(options: readonly SelectOption<T>[], settings?: SelectOptions): Promise<T | null>;
+export async function select<T>(options: readonly SelectOption<T>[], settings: SelectOptions = {}): Promise<T | typeof selectSkipped | typeof selectSkippedRest | null> {
   const answer = await choose(options, settings);
-  return answer === null ? null : options[answer.focus]!.value;
+  if (answer === "skip") return selectSkipped;
+  if (answer === "skip-rest") return selectSkippedRest;
+  if (answer === null) return null;
+  return options[answer.focus]!.value;
 }
 
 export async function multiSelect<T>(options: readonly MultiSelectOption<T>[], settings: MultiSelectOptions<T> = {}): Promise<T[] | null> {
   const answer = await choose(options, settings, true);
-  return answer === null ? null : options.filter((_, i) => answer.checked.has(i)).map(option => option.value);
+  if (answer === null || answer === "skip" || answer === "skip-rest") return null;
+  return options.filter((_, i) => answer.checked.has(i)).map(option => option.value);
 }
 
 async function choose<T>(
   options: readonly MultiSelectOption<T>[],
   settings: MultiSelectOptions<T>,
   multiple = false,
-): Promise<{ focus: number; checked: Set<number> } | null> {
+): Promise<{ focus: number; checked: Set<number> } | "skip" | "skip-rest" | null> {
   const input = settings.input ?? process.stdin;
   const write = settings.write ?? writeStdout;
   const enabled = options.flatMap((option, i) => option.disabled ? [] : [i]);
@@ -107,6 +127,10 @@ async function choose<T>(
   const hint = decorated
     ? settings.hint ?? (multiple ? "↑↓ move · Space keep or drop · Enter save" : "↑↓ choose · Enter confirm")
     : settings.plainHint ?? (multiple ? "Enter saves. Type a number to keep or drop a rule." : `Enter chooses ${enabled[position]! + 1}.`);
+  const skipLabel = typeof settings.skip === "string" ? settings.skip : undefined;
+  const skipLine = skipLabel
+    ? decorated ? decorated.keys([["s", skipLabel]]) : `[s] ${skipLabel}`
+    : undefined;
   const draw = () => {
     const focus = enabled[position]!;
     const title = [...(settings.title ?? [])];
@@ -138,6 +162,7 @@ async function choose<T>(
     const marked = "Enter drops unticked trials. Press d to undo.";
     const footer = [...(settings.footer ?? []), "",
       ...(dropUnticked ? [decorated ? `${MARGIN}${decorated.dim(marked)}` : marked] : []),
+      ...(skipLine ? [skipLine] : []),
       decorated ? `${MARGIN}${decorated.dim(hint)}` : hint];
     if (block) {
       const budget = Math.max(1, rows() - 1 - terminalRows([...title, ...footer], columns()));
@@ -159,12 +184,20 @@ async function choose<T>(
 
   if (block) write("\x1b[?25l");
   if (block && !settings.columns) process.stdout.on("resize", draw);
+  // Stay in raw mode for the whole menu. Leaving it between keys drops a split arrow.
+  const ownRaw = !settings.read && input.isTTY === true && typeof input.setRawMode === "function";
+  const wasRaw = ownRaw ? input.isRaw === true : false;
+  if (ownRaw && !wasRaw) input.setRawMode(true);
   try {
     for (;;) {
       draw();
       const key = await read();
       const focus = enabled[position]!;
       if (key === "quit" || multiple && key === "q") return null;
+      // A typed line keeps its case (`S` is not `s`). `S` skips the rest only when that was offered.
+      if (settings.skip && key === "s") return "skip";
+      if (settings.skipRest && key === "S") return "skip-rest";
+      if (settings.skip && key === "S") return "skip";
       if (key === "enter") return { focus, checked };
       if (block && (key === "up" || key === "down" || key === "tab")) {
         position = (position + (key === "up" ? enabled.length - 1 : 1)) % enabled.length;
@@ -201,9 +234,12 @@ async function choose<T>(
       }
     }
   } finally {
+    if (ownRaw && !wasRaw) leaveRawMode(input);
     if (block) {
       process.stdout.removeListener("resize", draw);
       try { block.clear(); } finally { write("\x1b[?25h"); }
     }
+    // A menu that read the terminal has to give it back. The next question, and process exit, depend on it.
+    if (!settings.read) releaseKeys(input);
   }
 }

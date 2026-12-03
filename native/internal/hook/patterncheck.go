@@ -24,6 +24,11 @@ type patternCheckRequest struct {
 	RecordDirectory string              `json:"record_directory"`
 	Scope           []string            `json:"scope"` // the entry's scope globs: the area
 	Candidates      []pattern.Candidate `json:"candidates"`
+	// When present, these are the regular blobs in the pinned scope, one ID per file.
+	PinnedBlobs     *[]string `json:"pinned_blobs,omitempty"`
+	IndexScopeMasks []uint16  `json:"index_scope_masks,omitempty"`
+	History         []byte    `json:"history,omitempty"`
+	Directives      []string  `json:"directives,omitempty"`
 }
 
 // patternCheck answers `mex-hook --pattern-check`: the $0 self-check for
@@ -38,10 +43,31 @@ func patternCheck(stdin io.Reader, stdout io.Writer) int {
 		_ = enc.Encode(checkFailure{Error: "invalid request"})
 		return 2
 	}
-	area := readArea(req)
 	results := make([]pattern.Verdict, len(req.Candidates))
+	if len(req.Directives) != 0 {
+		if len(req.Directives) > patternCheckMax || len(req.History) > 4<<20 {
+			_ = enc.Encode(checkFailure{Error: "invalid request"})
+			return 2
+		}
+		_ = enc.Encode(struct {
+			Counts []int `json:"history_adds"`
+		}{pattern.DirectiveHistory(string(req.History), req.Directives)})
+		return 0
+	}
+	if req.PinnedBlobs != nil {
+		if len(req.Scope) > 12 || len(req.IndexScopeMasks) != 0 && len(req.IndexScopeMasks) != len(*req.PinnedBlobs) {
+			_ = enc.Encode(checkFailure{Error: "invalid request"})
+			return 2
+		}
+		results = checkPinnedArea(req.Checkout, *req.PinnedBlobs, req.IndexScopeMasks, len(req.Scope), req.Candidates)
+	} else {
+		area := readArea(req)
+		for i, c := range req.Candidates {
+			results[i] = pattern.SelfCheck(c, area)
+		}
+	}
 	for i, c := range req.Candidates {
-		results[i] = pattern.SelfCheck(c, area)
+		results[i].Directive = c.Match == "literal" && pattern.IsDirectiveLiteral(c.Pattern)
 	}
 	_ = enc.Encode(struct {
 		OK      bool              `json:"ok"`

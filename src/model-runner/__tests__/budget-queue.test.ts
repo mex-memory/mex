@@ -130,6 +130,44 @@ describe("durable model admissions", () => {
     expect(claimModelBatch(writer, second, NOW)).toBeUndefined();
     settleModelBatch(writer, second, usage());
   });
+  it("admits three sibling calls, then gives a waiting independent call its turn", () => {
+    registerJobKind({ name: "parallel-fixture", label: "Parallel fixture", scope: "project", sideEffects: "idempotent", runBatch: () => ({ done: true, checkpoint: null }) });
+    const { job } = enqueueJob(writer, { kind: "parallel-fixture", projectId });
+    const sibling = () => enqueueModelBatch(writer, request({
+      automatic: undefined, consented: { ceiling: 100, estimate: { input: 10, output: 0, cache_read: 0, cache_write: 0 } },
+      job: { jobId: job.id, batch: 0, projectId, parallel: true },
+    }), NOW);
+    const running = Array.from({ length: 3 }, sibling);
+    for (const batch of running) expect(claimModelBatch(writer, batch, NOW)).toBeUndefined();
+    const explicit = enqueueModelBatch(writer, request({ automatic: undefined }), NOW);
+    const fourth = sibling();
+    const automatic = enqueueModelBatch(writer, request(), NOW);
+    expect(claimModelBatch(writer, fourth, NOW)).toBe("queue");
+    expect(claimModelBatch(writer, explicit, NOW)).toBe("queue");
+    expect(claimModelBatch(writer, automatic, NOW)).toBe("queue");
+    for (const batch of running) settleModelBatch(writer, batch, usage({ input: 10, output: 0 }));
+    expect(claimModelBatch(writer, fourth, NOW)).toBe("queue");
+    expect(claimModelBatch(writer, explicit, NOW)).toBeUndefined();
+    settleModelBatch(writer, explicit, usage());
+    expect(claimModelBatch(writer, fourth, NOW)).toBeUndefined();
+  });
+  it("counts unsettled reservations inside the same ceiling transaction", () => {
+    registerJobKind({ name: "ceiling-fixture", label: "Ceiling fixture", scope: "project", sideEffects: "idempotent", runBatch: () => ({ done: true, checkpoint: null }) });
+    const { job } = enqueueJob(writer, { kind: "ceiling-fixture", projectId });
+    const sibling = () => enqueueModelBatch(writer, request({
+      automatic: undefined, consented: { ceiling: 100, estimate: { input: 40, output: 0, cache_read: 0, cache_write: 0 } },
+      job: { jobId: job.id, batch: 0, projectId, parallel: true },
+    }), NOW);
+    const [a, b, c] = [sibling(), sibling(), sibling()];
+    expect(claimModelBatch(writer, a, NOW)).toBeUndefined();
+    expect(claimModelBatch(writer, b, NOW)).toBeUndefined();
+    expect(recordedModelSpend(writer, job.id)).toBe(80);
+    expect(claimModelBatch(writer, c, NOW)).toBe("queue");
+    expect(entry(c.id).admitted_at).toBeNull();
+    settleModelBatch(writer, a, { input: 20, output: 0, cache_read: 0, cache_write: 0, estimated: false, model: "opus" });
+    expect(claimModelBatch(writer, c, NOW)).toBeUndefined();
+    expect(recordedModelSpend(writer, job.id)).toBe(100);
+  });
   it("does not let an automatic hold block an explicit command or another agent", () => {
     writer.db.prepare("INSERT INTO usage_windows VALUES('claude','primary',?,75,?,'allowed')").run(iso(NOW), iso(NOW + 60_000));
     const held = enqueueModelBatch(writer, request(), NOW);
@@ -142,6 +180,21 @@ describe("durable model admissions", () => {
     settleModelBatch(writer, explicit, usage());
     expect(claimModelBatch(writer, held, NOW + 60_000)).toBeUndefined();
     settleModelBatch(writer, held, usage());
+  });
+  it("admits approved deep analysis at 95% while holding automatic work", () => {
+    registerJobKind({ name: "approved-fixture", label: "Approved fixture", scope: "project", sideEffects: "idempotent", runBatch: () => ({ done: true, checkpoint: null }) });
+    const { job } = enqueueJob(writer, { kind: "approved-fixture", projectId });
+    writer.db.prepare("INSERT INTO usage_windows VALUES('claude','seven_day',?,95,?,'allowed_warning')").run(iso(NOW), iso(NOW + 60_000));
+    const automatic = enqueueModelBatch(writer, request(), NOW);
+    const approved = enqueueModelBatch(writer, request({
+      automatic: undefined,
+      consented: { estimate: { ...REFERENCE_BATCH }, ceiling: 10_000_000 },
+      job: { jobId: job.id, batch: 0, projectId },
+    }), NOW);
+    expect(claimModelBatch(writer, automatic, NOW)).toBe("usage-window");
+    expect(claimModelBatch(writer, approved, NOW)).toBeUndefined();
+    settleModelBatch(writer, approved, usage());
+    expect(claimModelBatch(writer, automatic, NOW)).toBe("usage-window");
   });
   it("prefers visible sooner-reset allowance among automatic entries", () => {
     writer.db.prepare("INSERT INTO usage_windows VALUES('claude','primary',?,20,?,'allowed')").run(iso(NOW), iso(NOW + 120_000));
@@ -255,6 +308,16 @@ describe("durable model admissions", () => {
     expect(writer.db.prepare("SELECT used_percent FROM usage_windows WHERE agent=?").get(agent)!.used_percent).toBe(80);
     await expect(runModel(input)).rejects.toMatchObject({ reason: "usage-window" });
     expect(spawn).toHaveBeenCalledTimes(1);
+  });
+  it.each([
+    { agent: "claude", kind: "weekly", event: { type: "rate_limit_event", rate_limit_info: { status: "rejected", rateLimitType: "seven_day", resetsAt: 1796356800 } } },
+    { agent: "codex", kind: "session", event: { type: "event_msg", payload: { rate_limits: { primary: { status: "rejected", window_minutes: 300, resets_at: 1796356800 } } } } },
+    { agent: "codex", kind: "weekly", event: { type: "turn.failed", error: { type: "usage_limit_reached", message: "Weekly limit. Try again at 2026-12-04T04:00:00Z." } } },
+  ] as const)("reports the $agent $kind rejection and exact reset through the runner", async ({ agent, event, kind }) => {
+    const spawn = vi.fn((_command: string, _args: string[], options: any) => crossSpawn(process.execPath,
+      ["-e", "process.stdin.resume();process.stdout.write(process.argv[1]);", JSON.stringify(event)], options)) as unknown as typeof crossSpawn;
+    await expect(runModel({ agent, prompt: "Synthetic task", projectRoot: root, purpose: "test", __internal: { spawn } }))
+      .rejects.toMatchObject({ category: "usage_limit", tool: agent, limitKind: kind, resetTime: new Date(1796356800_000).toISOString() });
   });
 });
 

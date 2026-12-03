@@ -1,4 +1,5 @@
 import { clearObservations } from "../learn-deeper/observations.js";
+import { clearReviewRead } from "../record/learning-rows.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -51,6 +52,8 @@ export interface InstallResult {
   agents: (Agent | PluginAgent)[]; changes: InstallChange[]; notices: string[]; legacyTracked: string[];
   /** The hook command now in agent settings: the native hook, or the Node fallback that only fails open and delivers nothing. */
   runner?: "native" | "node";
+  /** Why the native hook was not used. A timeout is a slow first start, not a broken install. */
+  runnerProblem?: "timeout" | "failed";
 }
 
 export function activeRows(writer: RecordWriter): InstallRow[] {
@@ -173,7 +176,10 @@ export async function installAgents(options: InstallOptions = {}): Promise<Insta
       const binary = options.nativeBinary === undefined ? findNativeBinary() : options.nativeBinary;
       const target = join(bin, binaryFileName(platform));
       const test = options.selfTest ?? selfTestBinary;
-      const native = binary && test(binary).ok ? binary : existsSync(target) && test(target).ok ? target : null;
+      const first = binary ? test(binary) : undefined;
+      const second = !first?.ok && existsSync(target) ? test(target) : undefined;
+      const native = first?.ok && binary ? binary : second?.ok ? target : null;
+      const timedOut = first?.timedOut === true || second?.timedOut === true;
       // Native npm packages are optional: a missing or blocked binary must not prevent install.
       // The Node fallback only fails open; it delivers nothing. So the native command
       // replaces it as soon as a binary passes its self-test, instead of staying stuck on it.
@@ -182,10 +188,17 @@ export async function installAgents(options: InstallOptions = {}): Promise<Insta
       const nodeCommand: HookCommand = { path: "node", args: [fallback] };
       const command: HookCommand = native ? nativeCommand : nodeCommand;
       result.runner = native ? "native" : "node";
-      if (native && previousMode === "node") result.notices.push("MEX's native hook is now available; the hooks switched to it from the fail-open Node fallback.");
+      if (native && previousMode === "node") result.notices.push(options.dryRun
+        ? "MEX's native hook is now available; the hooks would switch to it from the fail-open Node fallback."
+        : "MEX's native hook is now available; the hooks switched to it from the fail-open Node fallback.");
       if (writer) writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('global','install.runner',?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
         .run(command === nodeCommand ? "node" : "native");
-      if (!native) result.notices.push("MEX's native hook isn't installed, so your agents get no MEX knowledge yet (the hooks only fail open). Reinstall MEX to fix it.");
+      if (!native) {
+        result.runnerProblem = timedOut ? "timeout" : "failed";
+        result.notices.push(timedOut
+          ? "MEX's hook is still starting. Run mex again in a moment."
+          : "MEX's native hook isn't installed, so your agents get no MEX knowledge yet (the hooks only fail open). Reinstall MEX to fix it.");
+      }
       const put = (path: string, bytes: Buffer, agent = "mex", kind: InstallChange["kind"] = "runtime", mode?: number, expected?: Snapshot) => {
         path = resolve(path);
         if (bytes.length > (kind === "settings" ? MAX_SETTINGS_BYTES : MAX_RUNTIME_BYTES)) throw new Error(`Installed file would exceed its bound: ${path}`);
@@ -340,7 +353,10 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
           result.restored.push(row.path);
         } catch { blockedPaths.add(row.path); result.conflicts.push(row.path); }
       }
-      if (!result.conflicts.length) clearObservations(writer.db);
+      if (!result.conflicts.length) {
+        clearObservations(writer.db);
+        clearReviewRead(writer.db);
+      }
       writeRecovery(writer);
       if (options.purge && !result.conflicts.length) {
         const models = writer.db.prepare("SELECT DISTINCT pid FROM model_batches WHERE state IN ('queued','running')").all();

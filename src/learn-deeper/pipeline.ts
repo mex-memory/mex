@@ -3,10 +3,12 @@ import { join } from "node:path";
 import { z } from "zod";
 import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { buildIndex } from "../file-index/build.js";
+import { globToRegExp } from "../file-index/glob.js";
 import { indexDirectory } from "../file-index/store.js";
 import { registerLiterals } from "../knowledge/check.js";
 import { isLearnedEntry, parseEntry, serializeEntry } from "../knowledge/entry.js";
-import { propose } from "../knowledge/gate.js";
+import { propose, type Proposal } from "../knowledge/gate.js";
+import type { GateContext } from "../knowledge/gate-types.js";
 import { learnedRefused, learnedRefusalKey, learnedWaitingKey } from "../knowledge/mutations.js";
 import { readNotes, snapshotNotes } from "../knowledge/personal-store.js";
 import { producerEntryId } from "../knowledge/producers.js";
@@ -14,47 +16,54 @@ import { claimHash, retiredClaimHashes, tombstone } from "../knowledge/state.js"
 import { ModelWaitError, type runModel } from "../model-runner/index.js";
 import { modelAgent } from "../model-runner/agents.js";
 import { ModelRunError } from "../model-runner/errors.js";
-import { recoverModelBatches, withModelJob } from "../model-runner/budget-queue.js";
+import { APPROVED_MODEL_PARALLELISM, recoverModelBatches, supportsParallelModelCalls, withModelJob } from "../model-runner/budget-queue.js";
 import { CEILING_WAIT, recordedModelSpend, tokenCount } from "../model-runner/consent.js";
 import type { RecordWriter } from "../record/index.js";
 import type { BatchContext } from "../record/jobs.js";
 import { learningRunPrefix } from "../record/learning-rows.js";
 import { shortHash } from "../record/project.js";
-import { activityFor, sourceSubject, stageOfCall, type DeepActivity, type Subject } from "./activity.js";
+import { activityFor, saveActivity, sourceSubject, stageOfCall, type DeepActivity, type Subject } from "./activity.js";
 import { rememberNote, rememberObservationLinks, rememberObservations, rememberSetting } from "./cancel.js";
 import { coverageKey, learningProof, makeNoteProof, noteKey, readTeamCoverage, saveSourceReads, sourceRead, type SourceRef } from "./coverage.js";
 import { dispositionKey, mergeDispositions, readDispositions, type CandidateDisposition } from "./dispositions.js";
 import type { WriterModel } from "./entries.js";
-import type { PinnedTree } from "./git.js";
-import { PATTERNS_PER_BATCH, packDocumentSources } from "./harvest/estimate.js";
-import { harvestBatch } from "./harvest/index.js";
-import type { Candidate, HarvestCursor, HarvestDeps, HarvestPlan } from "./harvest/types.js";
+import { Stopped } from "./forge.js";
+import { revision, type PinnedTree } from "./git.js";
+import { candidateSignal, mergeGapLines } from "./harvest/evidence.js";
+import { censusQuote, PATTERNS_PER_BATCH, packDocumentSources } from "./harvest/estimate.js";
+import { fillReviewBatch, harvestBatch } from "./harvest/index.js";
+import type { Candidate, HarvestCursor, HarvestDeps, HarvestPlan, ReviewFillEvidence, ReviewFillGroup } from "./harvest/types.js";
 import { branchScope, staleDoc } from "./history-docs.js";
 import { networkGroups, networkProofKey, networkRowKey, readNetworkGroups } from "./network-proof.js";
-import { collectGateEvidence, gateBatches, gatePrompt, parseGate, type GateRule, type GateVerdict } from "./norm-gate.js";
+import { collectGateEvidence, gateBatches, gateParts, gateRuleLimit, parseGate, type GateEvidence, type GateRule, type GateVerdict } from "./norm-gate.js";
 import { defaultRuleTexts, defaultsScope, DEFAULTS_REPORT, DEFAULTS_SETTING, parseDefaultsReport } from "../knowledge/agent-defaults.js";
-import { docsPrompt, normPrompt, packObservations, parseDocs, parseNorms, type Draft, type EarlierNorm } from "./norm-writer.js";
+import { docsParts, normParts, packObservations, parseDocs, parseNorms, type Draft, type EarlierNorm } from "./norm-writer.js";
 import { observationCutoff, readObservations, saveObservations, supportObservations } from "./observations.js";
 import { LEARN_KIND, promptEstimate, type LearningPlan } from "./plan.js";
-import { packUnits, prUnits, renderUnits, type PRUnit } from "./pr-units.js";
-import { procedureProposal, procedureSamples, type ProcedureSample } from "./procedures.js";
-import { gitHistory, proveEntry, stoppingType, type ProofContext, type ProofResult } from "./prove.js";
+import { chunkCandidates, REUSED_READ, REVIEW_FILL_PROGRESS, reviewFillGroup, screenMetaKey, ScreenReviewChanged, takeScreenRead, type ScreenTake } from "./screen-read.js";
+import { promptText, type PromptParts } from "./prompt-parts.js";
+import { packMore, packUnits, reviewUnits, renderUnits, unitKey, type OpenPack, type PRUnit } from "./pr-units.js";
+import { procedureParts, procedureProposal, procedureSamples, type ProcedureSample } from "./procedures.js";
+import { proveEntry, stoppingType, type ProofResult } from "./prove.js";
 import { routeEntry, type Routed } from "./route.js";
 import { sourceDigest, type Repository } from "./source.js";
-import { parseTriage, triagePrompt, type Observation } from "./triage.js";
+import { runStageCalls, type StageCalls, type StageControl } from "./stage-calls.js";
+import { COMPACT_TRIAGE_VERSION, nearEmptyTriage, parseTriage, triageParts, type Observation } from "./triage.js";
 import { replyJson } from "./reply.js";
 import { sessionsActive } from "./weekly-schedule.js";
-import { evidencePairs, parsePatterns, patternPrompt, type PatternInput, type WriterEntry } from "./write.js";
+import { evidencePairs, parsePatterns, patternParts, type PatternInput, type WriterEntry } from "./write.js";
 
 /** A best-model writer or gate call may think past the runner's default five minutes; the process cap is fifteen. */
 const BEST_CALL_TIMEOUT_MS = 12 * 60_000;
 
 export const PIPELINE_LIMITS = { stagedFiles: 2000 } as const;
+const PITFALL_PATTERN_VERSION = 26;
 export const Phase = z.enum(["harvest", "triage", "write", "finish"]);
 export const trialReceiptKey = (jobId: string) => "learning.deep.trials." + jobId;
 type TrialEntry = { id: string; issues?: number; procedure?: true; learned?: true; linter?: true; alternatives?: number };
 export const PipelineState = z.object({
-  version: z.literal(22), phase: Phase, cursor: z.unknown().optional(),
+  version: z.union([z.literal(22), z.literal(23), z.literal(24), z.literal(COMPACT_TRIAGE_VERSION), z.literal(PITFALL_PATTERN_VERSION)]),
+  phase: Phase, cursor: z.unknown().optional(),
   chunks: z.number().int().nonnegative(), harvestDone: z.boolean(), triaged: z.number().int().nonnegative(),
   early: z.boolean(), batches: z.number().int().nonnegative(), written: z.number().int().nonnegative(),
   counts: z.record(z.string().max(64), z.number().finite().nonnegative()),
@@ -70,7 +79,13 @@ export function savedCursor(reader: { setting(scope: string, key: string): strin
 }
 
 export const initialState = (cursor?: HarvestCursor): PipelineState =>
-  ({ version: 22, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
+  // Older jobs keep their prompt bytes so a saved reply still matches.
+  ({ version: PITFALL_PATTERN_VERSION, phase: "harvest", cursor, chunks: 0, triaged: 0, early: false, harvestDone: false, batches: 0, written: 0, counts: {} });
+
+export function canTakeScreenRead(state: PipelineState): boolean {
+  return state.phase === "harvest" && state.chunks === 0 && !state.harvestDone
+    && state.counts["read.reused"] === undefined && state.counts["read.fresh"] === undefined;
+}
 
 export class AgentActive extends Error {}
 
@@ -85,9 +100,12 @@ export interface PipelineDeps {
   now: () => number;
   /** Forge access for the harvest; undefined for local-only runs. */
   client?: HarvestDeps["client"];
+  savedChange?: HarvestDeps["savedChange"];
+  reviewCheckedAt?: () => number | undefined;
   tree: PinnedTree;
   /** Strong candidates that start the first rules, when not the usual number. */
   firstRules?: number;
+  stagedFiles?: number;
 }
 export interface PipelineInput {
   context: Context;
@@ -99,6 +117,8 @@ export interface PipelineInput {
   /** The live view's state for this batch, and what the next model call reads. Observing never holds up the job. */
   activityState?: PipelineState;
   subject?: Subject;
+  activeCalls?: Map<string, NonNullable<DeepActivity["current"]> & { stage: number }>;
+  stageControl?: StageControl;
 }
 
 const key = (job: { id: string }, name: string) => learningRunPrefix(job.id) + name;
@@ -159,16 +179,22 @@ function saveReviewRows(set: ReturnType<RecordWriter["db"]["prepare"]>, project:
   if (rows.length > 200) set.run(project, key + ".overflow", JSON.stringify(rows.slice(0, -200)));
 }
 
-function updateActivity(input: PipelineInput, item?: Subject, result?: string, stage?: number): void {
-  const { context, plan, deps, activityState } = input;
+function updateActivity(input: PipelineInput, item?: Subject, result?: string): void {
+  const { context, plan, activityState } = input;
   if (!activityState) return;
   try {
     const old = load<DeepActivity>(context, "activity");
     const recent = item && result ? [{ ...item, result }, ...(old?.recent ?? [])].slice(0, 5) : old?.recent;
-    const activity = activityFor(activityState, plan.agent, old?.startedAt ?? new Date(deps.now()).toISOString(),
-      recordedModelSpend(context.writer, context.job.id), recent, stage);
-    if (item && !result) activity.current = { ...item, startedAt: new Date(deps.now()).toISOString() };
-    save(context, "activity", activity);
+    const active = [...(input.activeCalls?.values() ?? [])];
+    const first = active[0];
+    const activity = activityFor(activityState, plan.agent, context.job.created_at,
+      recordedModelSpend(context.writer, context.job.id), recent, first?.stage, plan.harvest);
+    if (first) {
+      const { stage, startedAt, subject, title } = first;
+      activity.current = active.length === 1 ? { startedAt, subject, title }
+        : { startedAt, subject: `${active.length} ${stage === 1 ? "source" : "rule"} batches` };
+    }
+    saveActivity(context, activity);
   } catch { /* Observing a job cannot hold up the job. */ }
 }
 
@@ -177,10 +203,11 @@ function replySummary(text: string): string {
   const parsed = replyJson(text);
   const list = (name: string) => {
     const value = parsed && typeof parsed === "object" ? (parsed as Record<string, unknown>)[name] : undefined;
-    return Array.isArray(value) ? value.length : undefined;
+    return Array.isArray(value) ? value : undefined;
   };
-  const observations = list("observations"), norms = list("norms"), rules = list("rules"), patterns = list("patterns"), verdicts = list("verdicts");
-  if (observations !== undefined) return `${observations} observations kept`;
+  const observations = list("observations")?.length ?? list("o")?.filter(row => row && typeof row === "object" && !Array.isArray(row)).length;
+  const norms = list("norms")?.length, rules = list("rules")?.length, patterns = list("patterns")?.length, verdicts = list("verdicts")?.length;
+  if (observations !== undefined) return `${observations} observation${observations === 1 ? "" : "s"} kept`;
   if (norms !== undefined || rules !== undefined) return `${(norms ?? 0) + (rules ?? 0)} rules drafted`;
   if (patterns !== undefined) return `${patterns} patterns proposed`;
   if (verdicts !== undefined) return `${verdicts} rules checked`;
@@ -189,7 +216,19 @@ function replySummary(text: string): string {
 
 /** One model call under the run's consent: the approved ceiling, or weekly's automatic allowance. */
 interface Reply { text: string; model: WriterModel; tokens: number; lost?: true; promptHash?: string }
-async function call(input: PipelineInput, name: string, prompt: string, role: "cheap" | "best", rules: number): Promise<Reply> {
+function fixedOf(parts: PromptParts): string {
+  return parts.evidence ? parts.fixed : "";
+}
+function modelParallelism(input: PipelineInput): number {
+  return !input.weekly && supportsParallelModelCalls(modelAgent(input.plan.agent)) ? APPROVED_MODEL_PARALLELISM : 1;
+}
+function checkCallStop(input: PipelineInput): void {
+  if (input.stageControl?.stopping() || input.context.signal?.aborted) throw new Stopped();
+  if (input.stageControl) checkJobRequest(input);
+}
+
+async function call(input: PipelineInput, name: string, prompt: string, role: "cheap" | "best", rules: number,
+  fixed = "", singleAttempt = false): Promise<Reply> {
   const { context, plan, deps, weekly } = input;
   const promptHash = sourceDigest(prompt);
   const saved = load<Reply>(context, `reply.${name}`);
@@ -199,15 +238,16 @@ async function call(input: PipelineInput, name: string, prompt: string, role: "c
     return saved.promptHash === promptHash ? saved : { ...saved, text: "" };
   }
   const { writer, job } = context;
+  checkCallStop(input);
   const stage = `call.${name}`;
-  const started = load<{ lastBatch: number; rejectedThrough?: number }>(context, stage);
+  const started = load<{ lastBatch: number; rejectedThrough?: number; tagged?: true }>(context, stage);
   const attemptScope = `job_id=? AND id>?
     AND (json_extract(pricing,'$.stage')=? OR (json_extract(pricing,'$.stage') IS NULL AND id>?))`;
   const attempts = writer.db.prepare(`SELECT id,state,charged_units FROM model_batches
     WHERE ${attemptScope} AND (charged_units>0 OR state='running')
-    ORDER BY charged_units DESC LIMIT 1`);
+    ORDER BY state='running' DESC,charged_units DESC LIMIT 1`);
   // Untagged old admissions can only be matched with the saved attempt boundary.
-  const findAttempt = () => attempts.get(job.id, started?.rejectedThrough ?? 0, stage, started?.lastBatch ?? null);
+  const findAttempt = () => attempts.get(job.id, started?.rejectedThrough ?? 0, stage, started?.tagged ? null : started?.lastBatch ?? null);
   let prior = findAttempt();
   // A dead running row must become charged before deciding whether to retry.
   if (prior?.state === "running") {
@@ -222,60 +262,83 @@ async function call(input: PipelineInput, name: string, prompt: string, role: "c
     return reply;
   }
   if (prior?.state === "running") throw new ModelWaitError("queue");
-  const spent = recordedModelSpend(writer, job.id);
   const estimate = promptEstimate(prompt, plan.agent, role === "cheap" ? 0 : rules);
   // Procedure naming is a trial on the automatic allowance, not part of the consented quote.
   const procedure = name.startsWith("procedure.");
-  if (!weekly && !procedure && tokenCount(estimate) > plan.ceiling - spent) throw new ModelWaitError("cap", CEILING_WAIT);
+  const fits = () => tokenCount(estimate) <= plan.ceiling - recordedModelSpend(writer, job.id, undefined, true);
+  if (!weekly && !procedure && !fits()) throw new ModelWaitError("cap", CEILING_WAIT);
   if (weekly && sessionsActive(writer, deps.now())) throw new AgentActive();
-  const lastBatch = started?.lastBatch ?? Number(writer.db.prepare("SELECT max(id) id FROM model_batches WHERE job_id=?").get(job.id)?.id ?? 0);
-  save(context, stage, started ?? { lastBatch });
+  const before = Number(writer.db.prepare("SELECT max(id) id FROM model_batches WHERE job_id=?").get(job.id)?.id ?? 0);
+  const lastBatch = started?.lastBatch ?? before;
+  save(context, stage, started ?? { lastBatch, tagged: true });
+  const attemptSpend = () => writer.db.prepare(`SELECT id FROM model_batches WHERE ${attemptScope} AND admitted_at IS NOT NULL`)
+    .all(job.id, before, stage, started && !started.tagged ? before : null)
+    .reduce((total, row) => total + recordedModelSpend(writer, job.id, Number(row.id)), 0);
   const step = stageOfCall(name);
   const subject = input.subject ?? { subject: "Rules and evidence" };
-  updateActivity(input, subject, undefined, step);
+  const agent = modelAgent(plan.agent);
+  // The measured Claude run wrote far more batch-specific input than these stages read back.
+  // The early and final gate share their repository evidence.
+  const disablePromptCaching = agent === "claude" && input.state.version >= COMPACT_TRIAGE_VERSION
+    && /^(?:triage|norm|docs|pattern)\./u.test(name);
   const ask = () => deps.tree.withCheckFiles(writer.location.home, job.id, [], async executionDirectory => {
+    checkCallStop(input);
     const output = await withModelJob({ jobId: job.id, batch: job.batch, projectId: job.project_id,
-      recordHome: writer.location.home, stage }, () => deps.model({
+      recordHome: writer.location.home, stage, parallel: !!input.stageControl && modelParallelism(input) > 1 }, () => deps.model({
       // Every learning call is text in, JSON out: Codex needs none of its tools or agent instructions.
-      agent: modelAgent(plan.agent), setup: procedure ? "mixed" : plan.setup, role, projectRoot: plan.checkout, executionDirectory, allowNonGit: true, isolatedText: true,
+      agent, setup: procedure ? "mixed" : plan.setup, role, projectRoot: plan.checkout, executionDirectory, allowNonGit: true, isolatedText: true,
       // A best-model writer or gate call over a large window can think for more than the default five minutes.
       ...(role === "best" ? { timeoutMs: BEST_CALL_TIMEOUT_MS } : {}),
       purpose: procedure ? "learn-deeper-procedure" : role === "cheap" ? "learn-deeper-filter" : LEARN_KIND, prompt,
+      ...(fixed ? { fixed } : {}),
+      ...(disablePromptCaching ? { disablePromptCaching } : {}),
+      signal: context.signal,
       ...(weekly || procedure ? { automatic: { estimate, measuredUsageOnly: true } } : { consented: { ceiling: plan.ceiling, estimate } }),
-    }));
+    })).catch(error => {
+      // Stop dispatch before this private directory's cleanup can free a sibling's slot.
+      if (error instanceof ModelRunError && error.category === "usage_limit") input.stageControl?.stop(error);
+      // A provider refusal counts against spend, but can't have left an answer behind.
+      if (error instanceof ModelRunError && (error.category === "usage_limit" || error.category === "authentication")) {
+        const rejected = writer.db.prepare(`SELECT max(id) id FROM model_batches WHERE ${attemptScope}
+          AND state IN ('done','interrupted')`).get(job.id, before, stage, started && !started.tagged ? before : null)?.id;
+        if (rejected != null) save(context, stage, { lastBatch, tagged: true, rejectedThrough: Number(rejected) });
+      }
+      throw error;
+    });
     const { writerModel } = await import("./job.js");
-    const reply: Reply = { text: output.text, model: writerModel(output), tokens: Math.max(0, recordedModelSpend(writer, job.id) - spent), promptHash };
+    const reply: Reply = { text: output.text, model: writerModel(output), tokens: attemptSpend(), promptHash };
     save(context, `reply.${name}`, reply);
     return reply;
-  }).catch(error => {
-    updateActivity(input, subject, "Paused or interrupted", step);
-    // The provider explicitly refused this call. Its charge still counts, but
-    // unlike a dead runner it cannot have left an answer that would be lost.
-    if (error instanceof ModelRunError && (error.category === "usage_limit" || error.category === "authentication")) {
-      const rejected = writer.db.prepare(`SELECT max(id) id FROM model_batches WHERE ${attemptScope}
-        AND state IN ('done','interrupted')`).get(job.id, started?.rejectedThrough ?? 0, stage, lastBatch)?.id;
-      if (rejected != null) save(context, stage, { lastBatch, rejectedThrough: Number(rejected) });
-    }
-    throw error;
   });
   let reply: Reply | undefined;
-  try { reply = await ask(); }
-  catch (error) {
-    // A command that failed or broke off produced no answer, so a resumed job would count the stage as lost.
-    // One more try now, when the allowance covers it, is cheaper than a stage nobody judged.
-    // A hung or slow call loses a whole stage, so a timeout gets the same one retry as a failed command.
-    const transient = error instanceof ModelRunError && (error.category === "failed" || error.category === "protocol" || error.category === "timeout");
-    if (!transient || (!weekly && !procedure && tokenCount(estimate) > plan.ceiling - recordedModelSpend(writer, job.id))) throw error;
-    reply = await ask();
+  input.activeCalls?.set(stage, { ...subject, stage: step, startedAt: new Date(deps.now()).toISOString() });
+  updateActivity(input);
+  try {
+    try { reply = await ask(); }
+    catch (error) {
+      // Try once more while the allowance covers it. Resuming would treat the charged attempt as lost.
+      const transient = error instanceof ModelRunError && (error.category === "failed" || error.category === "protocol" || error.category === "timeout");
+      if (!transient) throw error;
+      if (singleAttempt) {
+        // The caller has an answer to fall back to. Save this outcome for resume.
+        reply = { text: "", model: { id: "unknown", version: "unknown" }, tokens: attemptSpend(), promptHash };
+        save(context, `reply.${name}`, reply);
+        return reply;
+      }
+      if (!weekly && !procedure && !fits()) throw error;
+      reply = await ask();
+    }
+    if (!reply) throw new Error("The model could not start in its private workspace.");
+    return reply;
+  } finally {
+    input.activeCalls?.delete(stage);
+    updateActivity(input, subject, reply ? replySummary(reply.text) : "Paused or interrupted");
   }
-  if (!reply) throw new Error("The model could not start in its private workspace.");
-  updateActivity(input, subject, replySummary(reply.text), step);
-  return reply;
 }
 
 /** One more try at an answer that couldn't be read, when the allowance covers it. Nothing waits for it. */
-async function retry(...[input, name, prompt, role, rules]: Parameters<typeof call>): Promise<Reply | undefined> {
-  try { return await call(input, name, prompt, role, rules); }
+async function retry(...args: Parameters<typeof call>): Promise<Reply | undefined> {
+  try { return await call(...args); }
   catch (error) {
     if (!(error instanceof ModelWaitError && error.reason === "cap")) throw error;
     return undefined;
@@ -291,42 +354,42 @@ function candidateRef(plan: LearningPlan, candidate: Candidate): SourceRef {
   return { id, hash, link: `https://${host}/${slug}/${host === "gitlab.com" ? "-/" : ""}blob/${plan.head}/${path}#${fragment}` };
 }
 
-async function withProofContext<T>(input: PipelineInput, entries: readonly WriterEntry[], areas: readonly string[],
-  run: (context: ProofContext, checked: Pick<ProofContext["check"], "checkTree" | "checkIndex">) => Promise<T>,
-  checkLiterals: readonly string[] = []): Promise<T> {
+type PublicationChecks = Pick<GateContext, "checkTree" | "checkIndex">;
+
+async function withPublicationChecks<T>(input: PipelineInput, proposals: readonly Proposal[], areas: readonly string[],
+  run: (checked: PublicationChecks) => Promise<T>): Promise<T> {
   const { deps, context } = input;
-  const { globToRegExp } = await import("../file-index/glob.js");
-  const { discoverFiles } = await import("../file-index/discover.js");
-  const scopeGlobs = [...new Set(entries.flatMap(entry => entry.scope.filter(scope => scope !== "**" || entry.when.length)))];
-  const scopes = scopeGlobs.flatMap(glob => { try { return [globToRegExp(glob)]; } catch { return []; } });
-  // Keep an exact repair scope readable even if the original glob reaches the staging cap.
-  const wanted = new Set([...scopeGlobs, ...areas, ...entries.flatMap(entry => [entry.symbol?.file, entry.lint?.config, entry.until?.file])]
-    .filter((path): path is string => path !== undefined && deps.tree.has(path)));
+  const maxFiles = deps.stagedFiles ?? PIPELINE_LIMITS.stagedFiles;
+  const scopeGlobs = [...new Set(proposals.flatMap(proposal => proposal.anchors?.scope ?? []))];
+  const checks = proposals.flatMap(proposal => proposal.checks ?? []);
+  const checkPaths = checks.flatMap(check => {
+    if (check.kind === "pattern") return [check.target.scope];
+    return "file" in check.target ? [check.target.file] : [];
+  });
+  const wanted = new Set([...scopeGlobs, ...areas, ...checkPaths].filter(path => deps.tree.has(path)));
+  // The gate needs a witness for each glob, while the pattern baselines come
+  // from the full pinned scan. Prefer the reviewed files, then small samples.
+  const witnesses = scopeGlobs.filter(scope => !deps.tree.has(scope)).map(scope => ({ glob: globToRegExp(scope), left: 4 }));
   for (const path of deps.tree.paths()) {
     if (wanted.has(path)) continue;
-    if (scopes.some(re => re.test(path)) || /(?:^|\/)(?:package\.json|AGENTS\.md|CLAUDE\.md)$/u.test(path)) {
-      if (wanted.size >= PIPELINE_LIMITS.stagedFiles) { input.gaps.add("Some scopes were too large to stage in full for checking."); break; }
-      wanted.add(path);
+    for (const witness of witnesses) {
+      if (witness.left > 0 && witness.glob.test(path)) {
+        wanted.add(path);
+        witness.left--;
+      }
     }
+    if (witnesses.every(witness => witness.left === 0)) break;
   }
-  // A repo-wide prose scope only needs a live file for its presence check.
-  if (entries.some(entry => entry.scope.includes("**")) && !wanted.size) {
-    const first = deps.tree.paths()[Symbol.iterator]().next().value;
-    if (first) wanted.add(first);
-  }
-  const literals = [...checkLiterals, ...entries.flatMap(entry => entry.when.filter(w => w.match === "literal").map(w => w.pattern))];
-  return deps.tree.withPatternCheckTree(context.writer.location.home, context.job.id, [...wanted], PIPELINE_LIMITS.stagedFiles, async (checkTree, _staged, unreadRules, coverage) => {
+  const literals = checks.flatMap(check => check.kind === "pattern" && check.target.match === "literal" ? [check.target.pattern] : []);
+  return deps.tree.withPatternCheckTree(context.writer.location.home, context.job.id, [...wanted], maxFiles, async (checkTree, _staged, unreadRules) => {
     if (unreadRules.length) input.gaps.add("Some rule files could not be read for duplicate checks.");
     const recordDirectory = join(checkTree, ".mex");
     const projectId = "f-" + shortHash(checkTree);
     mkdirSync(indexDirectory(recordDirectory, projectId), { recursive: true });
     registerLiterals(recordDirectory, projectId, literals);
-    const discovered = await discoverFiles(checkTree);
     await buildIndex({ root: checkTree, projectId, recordDirectory, workers: 0 });
-    const checked = { checkTree, checkIndex: { projectId, recordDirectory } };
-    const patternStage = { binary: coverage.binary, readable: new Set(discovered.paths.filter(path => coverage.readable.has(path))) };
-    return run({ tree: deps.tree, check: { projectPath: checkTree, ...checked }, patternStage, history: gitHistory(deps.tree), gaps: input.gaps }, checked);
-  }) as Promise<T>;
+    return run({ checkTree, checkIndex: { projectId, recordDirectory } });
+  });
 }
 
 async function currentCandidates({ deps, gaps }: PipelineInput, candidates: Candidate[]): Promise<Candidate[]> {
@@ -383,11 +446,12 @@ async function writeProcedure(input: PipelineInput, project: string, index: numb
   const id = producerEntryId("learn-deeper", JSON.stringify([plan.origin, "procedure", sample.roles]));
   if (tombstone(context.writer, project, id) || context.writer.setting(project, learnedRefusalKey(id))
     || snapshotNotes(context.writer, project).files.has(id)) return 0;
-  const reply = await call(input, name, sample.prompt, "cheap", 0);
+  const procedurePrompt = procedureParts(sample.prompt);
+  const reply = await call(input, name, promptText(procedurePrompt), "cheap", 0, fixedOf(procedurePrompt));
   const proposal = procedureProposal(sample, reply.text, reply.model, plan);
   if (!proposal) return 0;
   let count = 0;
-  await withProofContext(input, [], sample.paths, async (_proof, checked) => propose([proposal], {
+  await withPublicationChecks(input, [proposal], sample.paths, async checked => propose([proposal], {
     projectPath: plan.checkout, home: context.writer.location.home, ...checked,
     validate(gate) {
       const live = gate.db.prepare("SELECT owner,state FROM jobs WHERE id=?").get(context.job.id);
@@ -447,31 +511,52 @@ function allCandidates(context: Context, state: PipelineState): Candidate[] {
   return [...candidates.values()];
 }
 
+function mergeCandidates(base: readonly Candidate[], extra: readonly Candidate[]): Candidate[] {
+  if (!extra.length) return [...base];
+  const candidates = new Map<string, Candidate>();
+  for (const value of base) candidates.set(value.id, value);
+  for (const value of extra) candidates.set(value.id, value);
+  return [...candidates.values()];
+}
+
+/** One settings value stays a modest chunk. A whole history in one row is read back as one string. */
+function saveCandidates(context: Context, state: PipelineState, fresh: readonly Candidate[]): void {
+  for (const chunk of chunkCandidates(fresh)) save(context, "cand." + state.chunks++, chunk);
+}
+
 const lineKey = (item: PRUnit["lines"][number]) => JSON.stringify([item.candidate, item.line.id]);
 
 async function triage(input: PipelineInput, state: PipelineState, units: readonly PRUnit[],
   candidates: ReadonlyMap<string, Candidate>, name: string, half = false): Promise<Observation[]> {
-  const prompt = triagePrompt(units);
-  const read = async (suffix: string, optional: boolean) => {
-    const result = await (optional ? retry : call)(input, name + suffix, prompt, "cheap", 0);
+  const parts = triageParts(units, state.version);
+  const prompt = promptText(parts);
+  const read = async (suffix: string, optional: boolean, singleAttempt = false) => {
+    const result = await (optional ? retry : call)(input, name + suffix, prompt, "cheap", 0, fixedOf(parts), singleAttempt);
     if (!result) return;
     add(state.counts, "tokens.triage", result.tokens);
     add(state.counts, "calls.triage");
-    return { parsed: parseTriage(result.text, units, candidates), lost: result.lost };
+    return { parsed: parseTriage(result.text, units, candidates, state.version), lost: result.lost };
   };
   const first = await read("", false);
   const invalid = (result: typeof first) => result?.parsed.response !== "valid";
   const empty = (result: typeof first) => !result?.parsed.observations.length;
-  // An empty answer on a large batch can mean the model skimmed it, so the batch is split once. The halves' answers
-  // stand: stretches of PRs with no team expectation are common, and every call has a fixed cost of thousands of tokens.
-  const large = !half && units.length > 1 && renderUnits(units).text.length >= 24_000;
   let result = first;
-  if (!first?.lost && invalid(first)) result = await read(".retry", true) ?? first;
-  if (large && !result?.lost && (invalid(result) || empty(result))) {
-    add(state.counts, "triage-splits");
-    const half = Math.floor(units.length / 2);
-    return [...await triage(input, state, units.slice(0, half), candidates, name + ".a", true),
-      ...await triage(input, state, units.slice(half), candidates, name + ".b", true)];
+  if (first && !first.lost && !half && nearEmptyTriage(units, first.parsed)) {
+    const again = await read(".retry", true, true);
+    if (again) {
+      add(state.counts, "triage-retried");
+      if (again.parsed.observations.length > first.parsed.observations.length) result = again;
+    }
+  } else {
+    if (!first?.lost && invalid(first)) result = await read(".retry", true) ?? first;
+    // A very long batch with few items may still need shorter inputs. The halves do not split again.
+    if (!half && units.length > 1 && !result?.lost && (invalid(result) || empty(result))
+      && renderUnits(units).text.length >= 24_000) {
+      add(state.counts, "triage-splits");
+      const middle = Math.floor(units.length / 2);
+      return [...await triage(input, state, units.slice(0, middle), candidates, name + ".a", true),
+        ...await triage(input, state, units.slice(middle), candidates, name + ".b", true)];
+    }
   }
   for (const [reason, count] of Object.entries(result?.parsed.drops ?? {})) add(state.counts, "triage-dropped." + reason, count);
   if (invalid(result)) {
@@ -507,25 +592,31 @@ function rememberMetrics(counts: PipelineState["counts"], key: string, drops: Re
 }
 
 async function writeDrafts(input: PipelineInput, name: string, counts: PipelineState["counts"], observations: readonly Observation[],
-  candidates: readonly Candidate[], prior: readonly EarlierNorm[]): Promise<Array<Draft & { model: WriterModel }>> {
+  candidates: readonly Candidate[], prior: readonly EarlierNorm[], legacy: boolean): Promise<Array<Draft & { model: WriterModel }>> {
   const paths = [...input.deps.tree.paths()];
   const map = new Map(candidates.map(candidate => [candidate.id, candidate]));
   const drafts: Array<Draft & { model: WriterModel }> = [];
-  for (const [i, batch] of packObservations(observations, prior).entries()) {
-    const reply = await call(input, "norm." + name + "." + i, normPrompt(batch, prior), "best", Math.min(48, Math.ceil(batch.length / 3)));
+  const norms = await runStageCalls(packObservations(observations, prior, legacy).map((batch, i) => async stageControl => {
+    const parts = normParts(batch, prior, legacy);
+    const reply = await call({ ...input, stageControl }, "norm." + name + "." + i, promptText(parts), "best", Math.min(48, Math.ceil(batch.length / 3)), fixedOf(parts));
+    return { reply, parsed: parseNorms(reply.text, batch, prior, map, paths, legacy) };
+  }), modelParallelism(input));
+  for (const { reply, parsed } of norms) {
     add(counts, "tokens.norm", reply.tokens);
     add(counts, "calls.norm");
-    const parsed = parseNorms(reply.text, batch, prior, map, paths);
     rememberMetrics(counts, "norm-dropped", parsed.drops);
     add(counts, "norms", parsed.drafts.length);
     drafts.push(...parsed.drafts.map(draft => ({ ...draft, model: reply.model })));
   }
   const documents = name === "early" ? [] : candidates.filter(candidate => candidate.kind === "doc" && !candidate.document?.consumerUsage);
-  for (const [i, batch] of packDocumentSources(documents).entries()) {
-    const reply = await call(input, "docs." + i, docsPrompt(batch), "best", Math.min(48, batch.length));
+  const docs = await runStageCalls(packDocumentSources(documents).map((batch, i) => async stageControl => {
+    const parts = docsParts(batch);
+    const reply = await call({ ...input, stageControl }, "docs." + i, promptText(parts), "best", Math.min(48, batch.length), fixedOf(parts));
+    return { reply, parsed: parseDocs(reply.text, batch, paths) };
+  }), modelParallelism(input));
+  for (const { reply, parsed } of docs) {
     add(counts, "tokens.docs", reply.tokens);
     add(counts, "calls.docs");
-    const parsed = parseDocs(reply.text, batch, paths);
     rememberMetrics(counts, "doc-dropped", parsed.drops);
     add(counts, "doc-rules", parsed.drafts.length);
     drafts.push(...parsed.drafts.map(draft => ({ ...draft, model: reply.model })));
@@ -533,35 +624,37 @@ async function writeDrafts(input: PipelineInput, name: string, counts: PipelineS
   return drafts;
 }
 
-async function proveDrafts(input: PipelineInput, name: string, counts: PipelineState["counts"], drafts: Awaited<ReturnType<typeof writeDrafts>>) {
+async function proveDrafts(input: PipelineInput, name: string, counts: PipelineState["counts"], drafts: Awaited<ReturnType<typeof writeDrafts>>,
+  legacy: boolean) {
   const queue: PatternInput[] = drafts.flatMap(({ entry, support, patternable }) => {
-    const stop = stoppingType(entry), pairs = evidencePairs(support.members);
+    // Preserve the pattern prompts of jobs that may already have paid for them.
+    if (entry.route === "pitfall" && input.state.version < PITFALL_PATTERN_VERSION) return [];
+    const stop = stoppingType(entry), pairs = evidencePairs(support.members, entry.scope);
     return patternable && stop && pairs.length && !support.earlier ? [{ id: support.key, claim: entry.claim, scope: entry.scope, stop, pairs }] : [];
   });
   const proofs = new Map<string, ProofResult>();
-  const context = { tree: input.deps.tree, check: { projectPath: input.plan.checkout }, gaps: input.gaps };
-  for (let start = 0; start < queue.length; start += PATTERNS_PER_BATCH) {
-    const list = queue.slice(start, start + PATTERNS_PER_BATCH);
-    const stage = "pattern." + name + "." + start;
-    const reply = await call(input, stage, patternPrompt(list), "best", list.length);
+  const context = { tree: input.deps.tree, check: { projectPath: input.plan.checkout }, gaps: input.gaps,
+    pinnedPatterns: { structuralFiles: input.deps.stagedFiles ?? PIPELINE_LIMITS.stagedFiles } };
+  const patternBatches: PatternInput[][] = [];
+  for (let start = 0; start < queue.length; start += PATTERNS_PER_BATCH) patternBatches.push(queue.slice(start, start + PATTERNS_PER_BATCH));
+  await runStageCalls(patternBatches.map((list, index) => async () => {
+    const stage = "pattern." + name + "." + index * PATTERNS_PER_BATCH;
+    const parts = patternParts(list, legacy);
+    const reply = await call(input, stage, promptText(parts), "best", list.length, fixedOf(parts));
     add(counts, "calls.pattern");
     add(counts, "tokens.pattern", reply.tokens);
-    const { fields, failures } = parsePatterns(reply.text, list);
+    const { fields, failures } = parsePatterns(reply.text, list, legacy);
     const prove = async (items: PatternInput[], patterns: typeof fields, acceptPartial: boolean) => {
       const pending = items.flatMap(({ id }) => {
         const pattern = patterns.get(id), draft = drafts.find(item => item.support.key === id);
         return pattern && draft ? [{ support: draft.support, entry: { ...draft.entry, ...pattern } }] : [];
       });
-      if (!pending.length) return;
-      await withProofContext(input, pending.map(item => item.entry), pending.flatMap(item => item.support.members.flatMap(member =>
-        member.candidate.path ? [member.candidate.path] : [])), async proof => {
-        for (const item of pending) {
-          const result = await proveEntry(item.entry, item.support, proof);
-          if (acceptPartial || (result.when.length > 0 && result.when.length === item.entry.when.length)) {
-            proofs.set(item.support.key, result);
-          }
+      for (const item of pending) {
+        const result = await proveEntry(item.entry, item.support, context);
+        if (acceptPartial || (result.when.length > 0 && result.when.length === item.entry.when.length)) {
+          proofs.set(item.support.key, result);
         }
-      });
+      }
     };
     await prove(list, fields, true);
     const repairs = list.flatMap(item => {
@@ -574,54 +667,63 @@ async function proveDrafts(input: PipelineInput, name: string, counts: PipelineS
       return [{ ...item, previous: { fields: previous, failures: proof.failures } }];
     });
     if (repairs.length) {
-      const repair = await retry(input, stage + ".repair", patternPrompt(repairs), "best", repairs.length);
+      const repairParts = patternParts(repairs, legacy);
+      const repair = await retry(input, stage + ".repair", promptText(repairParts), "best", repairs.length, fixedOf(repairParts));
       if (repair) {
         add(counts, "calls.pattern-repair");
         add(counts, "tokens.pattern", repair.tokens);
-        await prove(repairs, parsePatterns(repair.text, repairs).fields, false);
+        await prove(repairs, parsePatterns(repair.text, repairs, legacy).fields, false);
       }
     }
-  }
+  }));
   return Promise.all(drafts.map(async draft => ({
     draft, proof: proofs.get(draft.support.key) ?? await proveEntry(draft.entry, draft.support, context),
   })));
 }
 
 async function evaluateDrafts(input: PipelineInput, name: string, counts: PipelineState["counts"],
-  rules: GateRule[], earlier: readonly EarlierNorm[]): Promise<Map<string, GateVerdict>> {
+  rules: GateRule[], earlier: readonly EarlierNorm[], legacy: boolean): Promise<Map<string, GateVerdict>> {
   const verdicts = new Map<string, GateVerdict>();
   if (!rules.length) return verdicts;
-  const project = input.context.job.project_id;
-  const defaultsOn = !project || input.context.writer.setting(project, DEFAULTS_SETTING) !== "off";
-  const defaults = defaultsOn
-    ? parseDefaultsReport(input.context.writer.setting(defaultsScope(input.plan.checkout), DEFAULTS_REPORT)) : undefined;
-  const evidence = { ...await collectGateEvidence(input.deps.tree, rules, earlier.filter(rule => !rule.refused)),
-    defaults: defaultRuleTexts(defaults) };
-  for (const [i, batch] of gateBatches(rules, evidence).entries()) {
+  const { context } = input, project = context.job.project_id!;
+  const { earlier: compared, drafts, named, ...repository } =
+    await collectGateEvidence(input.deps.tree, rules, earlier.filter(rule => !rule.refused));
+  let shared = load<Omit<GateEvidence, "earlier" | "drafts" | "named">>(context, "gate.shared");
+  if (!shared) {
+    const defaults = context.writer.setting(project, DEFAULTS_SETTING) !== "off"
+      ? parseDefaultsReport(context.writer.setting(defaultsScope(input.plan.checkout), DEFAULTS_REPORT)) : undefined;
+    // Pin the fixed evidence across worker restarts and changes to the checkout's defaults setting.
+    shared = { ...repository, defaults: defaultRuleTexts(defaults) };
+    save(context, "gate.shared", shared);
+  }
+  const evidence = { ...shared, earlier: compared, drafts, named };
+  await runStageCalls(gateBatches(rules, evidence, legacy, gateRuleLimit(input.state.version)).map((batch, i) => async () => {
     const apply = (text: string, requested: readonly GateRule[]) => {
-      const outcome = parseGate(text, requested, evidence);
+      const outcome = parseGate(text, requested, evidence, legacy);
       for (const result of outcome.results) if (requested.some(rule => rule.id === result.id)) verdicts.set(result.id, result.verdict);
       return requested.filter(rule => outcome.missing.includes(rule.id) || !verdicts.has(rule.id));
     };
     const stage = "gate." + name + "." + i;
-    const reply = await call(input, stage, gatePrompt(batch, evidence), "best", batch.length);
+    const parts = gateParts(batch, evidence, legacy);
+    const reply = await call(input, stage, promptText(parts), "best", batch.length, fixedOf(parts));
     add(counts, "calls.gate");
     add(counts, "tokens.gate", reply.tokens);
     const missing = reply.lost ? [...batch] : apply(reply.text, batch);
     if (missing.length && !reply.lost) {
-      const again = await retry(input, stage + ".retry", gatePrompt(missing, evidence), "best", missing.length);
+      const againParts = gateParts(missing, evidence, legacy);
+      const again = await retry(input, stage + ".retry", promptText(againParts), "best", missing.length, fixedOf(againParts));
       if (again) {
         add(counts, "calls.gate");
         add(counts, "tokens.gate", again.tokens);
         if (!again.lost) apply(again.text, missing);
       }
     }
-  }
+  }));
   for (const rule of rules) add(counts, "gate." + (verdicts.get(rule.id) ?? "missing"));
   return verdicts;
 }
 
-type DraftToPublish = { routed: Routed; draft: Draft; proofWhen: WriterEntry["when"]; earlier?: SavedNorm };
+type DraftToPublish = { routed: Routed; draft: Draft; earlier?: SavedNorm };
 
 async function publishDrafts(input: PipelineInput, name: string, drafts: DraftToPublish[], counts: PipelineState["counts"]): Promise<number> {
   const { context, plan, deps } = input, project = context.job.project_id!;
@@ -641,7 +743,9 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
   }));
   const current = new Set(allCandidates(context, input.state).map(candidate => candidate.id));
   let saved = 0;
-  const areas = publications.flatMap(item => item.routed.sources.flatMap(member => member.path ? [member.path] : []));
+  const areas = publications.flatMap(({ routed }) => [routed.proposal.fix?.path, ...routed.sources.map(member => member.path)]
+    .filter((path): path is string => path !== undefined));
+  const pinnedPatternCounts = new Map(publications.flatMap(({ routed }) => [...routed.patternCounts]));
   let live: ReadonlyMap<string, string> | undefined;
   const record = (gate: RecordWriter, item: DraftToPublish, entry: ReturnType<typeof parseEntry>, raw: string, prior?: SavedNorm) => {
     const id = entry.mex.id, support = item.draft.support;
@@ -697,9 +801,9 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
     }
     saved++;
   };
-  const publish = async (checked: Pick<ProofContext["check"], "checkTree" | "checkIndex"> = {}) =>
+  const publish = async (checked: PublicationChecks = {}) =>
     propose(proposals, {
-      projectPath: plan.checkout, home: context.writer.location.home, ...checked,
+      projectPath: plan.checkout, home: context.writer.location.home, ...checked, pinnedPatternCounts,
       validate(gate) {
         ensureOwner(input, gate);
         if (gate.setting(project, key(context.job, name + ".done"))) throw new Error("Learning already saved this batch.");
@@ -728,10 +832,7 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
         set.run(project, key(context.job, name + ".done"), JSON.stringify({ saved, counts, gaps: [...input.gaps] }));
       },
     });
-  const checkLiterals = proposals.flatMap(proposal => (proposal.checks ?? []).flatMap(check =>
-    check.kind === "pattern" && check.target.match === "literal" ? [check.target.pattern] : []));
-  if (proposals.length) await withProofContext(input, publications.map(item => ({ ...item.draft.entry,
-    scope: item.routed.proposal.anchors?.scope ?? [], when: item.proofWhen })), areas, (_proof, checked) => publish(checked), checkLiterals);
+  if (proposals.length) await withPublicationChecks(input, proposals, areas, publish);
   else await publish();
   return saved;
 }
@@ -754,9 +855,11 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
   const savedNorms = priorNorms(input);
   const earlier = savedNorms.slice(0, 128).map(({ id, claim, refused }) => ({ id, claim, refused }));
   const counts = { ...state.counts };
-  const drafts = await writeDrafts(input, name, counts, selected, candidates, earlier);
+  // Version 22 jobs retain their prompt bytes and batch boundaries so paid replies can be recovered.
+  const legacy = state.version === 22;
+  const drafts = await writeDrafts(input, name, counts, selected, candidates, earlier, legacy);
   const unique = [...new Map(drafts.map(draft => [draft.support.key, draft])).values()];
-  const proved = await proveDrafts(input, name, counts, unique);
+  const proved = await proveDrafts(input, name, counts, unique, legacy);
   const queue = proved.flatMap(({ draft, proof }) => {
     const old = savedNorms.find(item => item.id === draft.support.earlier || claimHash(item.claim) === claimHash(draft.entry.claim));
     if (old?.refused) {
@@ -773,7 +876,7 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
       ...(quote ? { document: { path: routed.proposal.source.ref, quote } } : {}) };
     return [{ draft, proof, old, rule }];
   });
-  const verdicts = await evaluateDrafts(input, name, counts, queue.filter(item => !item.old).map(item => item.rule), earlier);
+  const verdicts = await evaluateDrafts(input, name, counts, queue.filter(item => !item.old).map(item => item.rule), earlier, legacy);
   const publish = queue.flatMap(item => {
     const verdict = item.old ? "keep" : verdicts.get(item.rule.id);
     if (verdict && verdict !== "keep") {
@@ -783,7 +886,7 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
       return [];
     }
     const routed = routeEntry(item.proof, input.plan.origin, item.draft.model, verdict === "keep");
-    return "dropped" in routed ? [] : [{ draft: { ...item.draft, support: item.proof.cluster }, routed, proofWhen: item.proof.draft.when, earlier: item.old }];
+    return "dropped" in routed ? [] : [{ draft: { ...item.draft, support: item.proof.cluster }, routed, earlier: item.old }];
   });
   const number = await publishDrafts(input, name, publish, counts);
   state.counts = counts;
@@ -799,15 +902,219 @@ function unitSubject(units: readonly PRUnit[], candidates: ReadonlyMap<string, C
   return { subject: "Pull requests" };
 }
 
-function pendingUnits(context: Context, candidates: Candidate[]): PRUnit[] {
+function pendingUnits(context: Context, candidates: readonly Candidate[], version: number): PRUnit[] {
   const sent = new Set(load<string[]>(context, "early.lines") ?? []);
-  return prUnits(candidates).map(unit => ({ ...unit, lines: unit.lines.filter(item => !sent.has(lineKey(item))) }));
+  return reviewUnits(candidates, version).map(unit => ({ ...unit, lines: unit.lines.filter(item => !sent.has(lineKey(item))) }));
+}
+
+type FillProgress = { next: number; requests?: number; familiarity?: HarvestCursor["familiarity"]; gaps: string[] };
+type FilledThreads = Array<[string, ReviewFillEvidence | null]>;
+
+async function fillScreenReviews(input: PipelineInput, read: Extract<ScreenTake, { kind: "reused" }>,
+  progress: FillProgress = { next: 0, gaps: [] }): Promise<boolean> {
+  const { context, deps, plan } = input, review = read.review!;
+  const checkSnapshot = () => {
+    if (deps.reviewCheckedAt?.() !== review.checkedAt) throw new ScreenReviewChanged();
+  };
+  const filled = new Map<string, ReviewFillEvidence | null>();
+  const pending = context.writer.db.prepare("SELECT request FROM jobs WHERE id=?");
+  const cursor = read.cursor;
+  if (progress.familiarity) cursor.familiarity = progress.familiarity;
+  if (progress.requests !== undefined && cursor.run) cursor.run.requests = progress.requests;
+  for (let index = 0; index < review.groups; index++) {
+    if (context.signal?.aborted) throw new Stopped();
+    // A slow forge read should only delay pause or cancel until the current group is saved.
+    if (pending.get(context.job.id)?.request) return false;
+    checkSnapshot();
+    const row = "screen.fill.code." + index;
+    let evidence: FilledThreads;
+    if (index < progress.next) {
+      const saved = load<FilledThreads>(context, row);
+      if (!saved) throw new ScreenReviewChanged();
+      evidence = saved;
+    } else {
+      const group = load<ReviewFillGroup>(context, reviewFillGroup(index));
+      const result = group && await fillReviewBatch(plan.harvest, group, cursor, { ...deps, signal: context.signal });
+      if (!result) throw new ScreenReviewChanged();
+      progress = { next: index + 1, requests: cursor.run?.requests, familiarity: cursor.familiarity,
+        gaps: mergeGapLines([...progress.gaps, ...result.gaps]) };
+      const { db } = context.writer;
+      db.exec("BEGIN IMMEDIATE");
+      try {
+        checkSnapshot();
+        save(context, row, result.evidence);
+        save(context, REVIEW_FILL_PROGRESS, progress);
+        db.exec("COMMIT");
+      } catch (error) {
+        db.exec("ROLLBACK");
+        throw error;
+      }
+      evidence = result.evidence;
+    }
+    for (const [id, extra] of evidence) filled.set(id, extra);
+  }
+  checkSnapshot();
+  read.candidates = read.candidates.flatMap(candidate => {
+    if (candidate.kind !== "review-thread") return [candidate];
+    const extra = filled.get(candidate.id);
+    if (extra === undefined) throw new ScreenReviewChanged();
+    if (extra === null) return [];
+    const { code, ...reviewWeights } = extra, weights = { ...candidate.weights, ...reviewWeights };
+    return [{ ...candidate, code, weights, signal: candidateSignal(weights, candidate.reviewers) }];
+  });
+  read.gaps = mergeGapLines([...read.gaps, ...progress.gaps]);
+  return true;
+}
+
+async function readHarvestWindow(input: PipelineInput, state: PipelineState, prior: Candidate[],
+  { reused, quote }: { reused?: Extract<ScreenTake, { kind: "reused" }>; quote?: HarvestDeps["quote"] } = {}): Promise<Candidate[]> {
+  const { context, plan, deps } = input, project = context.job.project_id!;
+  const batch = await harvestBatch(plan.harvest, state.cursor as HarvestCursor | undefined, {
+    ...deps, signal: context.signal, quote, included: reused && !reused.done ? reused.candidates : prior, quoteDone: reused?.done === true,
+  });
+  if (reused) {
+    batch.candidates = [...reused.candidates, ...batch.candidates];
+    batch.descriptions = {
+      decisions: batch.descriptions.decisions + reused.descriptions.decisions,
+      plain: batch.descriptions.plain + reused.descriptions.plain,
+    };
+    for (const gap of reused.gaps) input.gaps.add(gap);
+  }
+  for (const gap of batch.gaps) input.gaps.add(gap);
+  const current = await currentCandidates(input, batch.candidates);
+  const fresh = input.weekly ? await unreadCandidates(input, current) : current;
+  if (fresh.length) saveCandidates(context, state, fresh);
+  for (const candidate of batch.candidates) add(state.counts, "harvested." + candidate.kind);
+  add(state.counts, "covered-sources", current.length - fresh.length);
+  add(state.counts, "historical-docs", batch.candidates.length - current.length);
+  if (context.writer.setting(project, "learning.prDecisions") === "true") {
+    add(state.counts, "trial.pr.followed", batch.descriptions.decisions);
+    add(state.counts, "trial.pr.ignored", batch.descriptions.plain);
+  }
+  state.cursor = batch.cursor;
+  state.harvestDone = batch.done;
+  return fresh;
+}
+
+function countUnits(state: PipelineState, candidates: Candidate[]): void {
+  const units = reviewUnits(candidates, state.version);
+  state.counts.units = units.length;
+  state.counts["pr-units"] = units.filter(unit => unit.header.startsWith("=== PR #")).length;
+}
+
+function keepSorted(input: PipelineInput, state: PipelineState, observations: Observation[]): void {
+  saveChecked(input, observations);
+  save(input.context, "observations." + state.triaged, observations.map(item => item.id));
+  for (const observation of observations) add(state.counts, "observations." + observation.sourceKind);
+  add(state.counts, "triage-kept", observations.length);
+  add(state.counts, "trial.issues", observations.filter(item => item.sourceKind === "issue").length);
+  state.triaged++;
+}
+
+const streamKey = (job: Context["job"]) => "stream." + job.batch;
+type ReadCheckpoint = { state: PipelineState; gaps: string[] };
+export function streamedRead(reader: Pick<RecordWriter, "setting">, job: Context["job"]): ReadCheckpoint | undefined {
+  const raw = job.project_id && reader.setting(job.project_id, key(job, streamKey(job)));
+  return raw ? JSON.parse(raw) as ReadCheckpoint : undefined;
+}
+
+function checkJobRequest({ context, plan, deps }: PipelineInput): void {
+  const { writer, job, signal } = context;
+  const live = writer.db.prepare("SELECT owner,state,request FROM jobs WHERE id=?").get(job.id);
+  if (signal?.aborted || live?.request || live?.state !== "running" || live.owner !== job.owner) throw new Stopped();
+  const checkout = writer.checkout(plan.checkout);
+  if (!checkout || !checkoutOn(checkout, deps.now()) || !automaticWorkEnabled(writer, job.project_id, deps.now())) {
+    throw new ModelWaitError("off");
+  }
+}
+
+type SortResult = { observations: Observation[]; counts: PipelineState["counts"]; gaps: Set<string> };
+
+function sortTask(input: PipelineInput, state: PipelineState, index: number, units: PRUnit[],
+  candidates: ReadonlyMap<string, Candidate>) {
+  return async (stageControl: StageControl): Promise<SortResult> => {
+    checkJobRequest(input);
+    const batch = { ...state, counts: {} as PipelineState["counts"] };
+    const gaps = new Set<string>();
+    const observations = await triage({ ...input, gaps, stageControl, subject: unitSubject(units, candidates) },
+      batch, units, candidates, "triage." + index);
+    return { observations, counts: batch.counts, gaps };
+  };
+}
+
+async function sortBatches(input: PipelineInput, state: PipelineState, calls: StageCalls<SortResult>): Promise<void> {
+  for (const batch of await runStageCalls(calls, modelParallelism(input))) {
+    for (const [name, n] of Object.entries(batch.counts)) add(state.counts, name, n);
+    for (const gap of batch.gaps) input.gaps.add(gap);
+    keepSorted(input, state, batch.observations);
+  }
+  state.phase = "write";
+}
+
+async function streamHarvest(input: PipelineInput, state: PipelineState): Promise<void> {
+  const { context, plan } = input;
+  const checkpoint = streamedRead(context.writer, context.job);
+  if (checkpoint) {
+    Object.assign(state, checkpoint.state);
+    for (const gap of checkpoint.gaps) input.gaps.add(gap);
+  }
+  const saveRead = () => save(context, streamKey(context.job), { state, gaps: [...input.gaps] } satisfies ReadCheckpoint);
+  if (!checkpoint) saveRead();
+  let candidates = allCandidates(context, state);
+  const map = new Map(candidates.map(candidate => [candidate.id, candidate]));
+  const first = state.triaged;
+  const packedKeys = new Set<string>();
+  let unpacked = candidates;
+  let open: OpenPack = { batch: [], size: 0 };
+  let ready: PRUnit[][] = [];
+  const quote = censusQuote(plan.harvest.agent);
+  // The first rules still publish before this stream starts. Only sealed packs can
+  // be sent early, so the next window can fill the open pack without changing a prompt.
+  await sortBatches(input, state, async function* (stopping) {
+    let next = first;
+    while (!stopping()) {
+      checkJobRequest(input);
+      const scan = (state.cursor as HarvestCursor | undefined)?.[plan.harvest.mode];
+      if (state.harvestDone || (unpacked.length && !scan?.partial.length)) {
+        const incoming = unpacked.map(unitKey).filter(key => key !== undefined);
+        // The normal walk yields each pull once. A carried read can add to a previous
+        // group, so rebuild the packing in that case, as the harvest quote does.
+        const regroup = incoming.some(key => packedKeys.has(key));
+        if (regroup) {
+          open = { batch: [], size: 0 };
+          ready = [];
+        }
+        const packed = packMore(open, pendingUnits(context, regroup ? candidates : unpacked, state.version));
+        open = packed.open;
+        ready.push(...packed.closed);
+        for (const key of incoming) packedKeys.add(key);
+        unpacked = [];
+        if (state.harvestDone && open.batch.length) ready.push(open.batch);
+        state.batches = first + ready.length;
+        for (; next < state.batches; next++) {
+          if (stopping()) return;
+          yield sortTask(input, state, next, ready[next - first]!, map);
+        }
+      }
+      if (state.harvestDone || stopping()) break;
+      const fresh = await readHarvestWindow(input, state, candidates, { quote });
+      for (const candidate of fresh) map.set(candidate.id, candidate);
+      candidates = [...map.values()];
+      unpacked.push(...fresh);
+      if (state.harvestDone) countUnits(state, candidates);
+      // Persist inputs before another model stage can use them. A killed worker
+      // resumes here even if the surrounding job batch did not return.
+      saveRead();
+      updateActivity(input);
+    }
+  });
 }
 
 /** One checkpointed unit. A paid reply has a name tied to the unit and can be reused after a wait. */
 export async function runPipelineBatch(input: PipelineInput): Promise<{ state: PipelineState; done: boolean; progress: string; results: number }> {
   const { context, plan, deps } = input, state = structuredClone(input.state), project = context.job.project_id!;
   input.activityState = state;
+  input.activeCalls = new Map();
   updateActivity(input);
   const result = (progress: string, results = 0, done = false) => {
     updateActivity(input);
@@ -815,50 +1122,64 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
   };
   switch (state.phase) {
     case "harvest": {
-      const batch = await harvestBatch(plan.harvest, state.cursor as HarvestCursor | undefined, deps);
-      for (const gap of batch.gaps) input.gaps.add(gap);
-      const current = await currentCandidates(input, batch.candidates);
-      const fresh = input.weekly ? await unreadCandidates(input, current) : current;
-      if (fresh.length) save(context, "cand." + state.chunks++, fresh);
-      for (const candidate of batch.candidates) add(state.counts, "harvested." + candidate.kind);
-      add(state.counts, "covered-sources", current.length - fresh.length);
-      add(state.counts, "historical-docs", batch.candidates.length - current.length);
-      if (context.writer.setting(project, "learning.prDecisions") === "true") {
-        add(state.counts, "trial.pr.followed", batch.descriptions.decisions);
-        add(state.counts, "trial.pr.ignored", batch.descriptions.plain);
+      if (!input.weekly && state.early) {
+        await streamHarvest(input, state);
+        return result("Sorted " + state.triaged + " batches of source units");
       }
-      state.cursor = batch.cursor;
-      state.harvestDone = batch.done;
-      if (batch.done || !input.weekly && !state.early) {
-        const candidates = allCandidates(context, state);
-        const units = pendingUnits(context, candidates);
-        if (batch.done || units.length >= (deps.firstRules ?? 30)) {
-          const planned = batch.done ? packUnits(units) : packUnits(units).slice(0, 1);
-          if (batch.done) {
-            const all = prUnits(candidates);
-            state.counts.units = all.length;
-            state.counts["pr-units"] = all.filter(unit => unit.header.startsWith("=== PR #")).length;
+      // The offer already walked these pages. A fresh checkout, window or wait ignores that walk and reads again.
+      let reused: Extract<ScreenTake, { kind: "reused" }> | undefined;
+      if (!input.weekly && canTakeScreenRead(state)
+        && context.writer.setting(project, screenMetaKey(context.job.id)) !== undefined) {
+        const fill = load<FillProgress>(context, REVIEW_FILL_PROGRESS);
+        const taken = takeScreenRead(context.writer, project, context.job.id, plan, deps.now(), plan.reviewRead ? plan.head : await revision(plan.checkout),
+          { reviewCheckedAt: deps.reviewCheckedAt?.(), resumingFill: !!fill });
+        if (taken.kind === "fresh") {
+          input.gaps.add(taken.why);
+          state.counts["read.fresh"] = 1;
+        } else if (taken.kind === "reused") {
+          if (taken.review) {
+            const progress = "Finding the code reviewed in pull requests";
+            context.progress?.(progress);
+            if (!await fillScreenReviews(input, taken, fill)) return result(progress);
           }
-          planned.forEach((unit, i) => save(context, "triage.units." + (state.triaged + i), unit));
-          state.batches = state.triaged + planned.length;
-          state.phase = planned.length ? "triage" : batch.done ? "write" : "harvest";
+          state.cursor = taken.cursor;
+          state.counts["read.reused"] = 1;
+          reused = taken;
         }
       }
-      return result("Reading reviews, past fixes and docs");
+      const prior = allCandidates(context, state);
+      const fresh = await readHarvestWindow(input, state, prior, { reused });
+      if (state.harvestDone || !input.weekly && !state.early) {
+        const candidates = mergeCandidates(prior, fresh);
+        const units = pendingUnits(context, candidates, state.version);
+        if (state.harvestDone || units.length >= (deps.firstRules ?? 30)) {
+          const planned = state.harvestDone ? packUnits(units) : packUnits(units).slice(0, 1);
+          if (state.harvestDone) countUnits(state, candidates);
+          planned.forEach((unit, i) => save(context, "triage.units." + (state.triaged + i), unit));
+          state.batches = state.triaged + planned.length;
+          state.phase = planned.length ? "triage" : state.harvestDone ? "write" : "harvest";
+        }
+      }
+      return result(reused ? REUSED_READ : "Reading reviews, past fixes and docs");
     }
     case "triage": {
       const units = load<PRUnit[]>(context, "triage.units." + state.triaged);
-      if (!units) throw new Error("The run's sources were cleared. Start a new quote.");
+      if (!units) throw new Error("The run's sources were cleared. Start deep analysis again.");
       const candidates = allCandidates(context, state);
       const map = new Map(candidates.map(candidate => [candidate.id, candidate]));
+      if (modelParallelism(input) > 1 && state.early && state.harvestDone && state.batches - state.triaged > 1) {
+        const calls = [];
+        for (let i = state.triaged; i < state.batches; i++) {
+          const planned = load<PRUnit[]>(context, "triage.units." + i);
+          if (!planned) throw new Error("The run's sources were cleared. Start deep analysis again.");
+          calls.push(sortTask(input, state, i, planned, map));
+        }
+        await sortBatches(input, state, calls);
+        return result("Sorted " + state.triaged + " batches of source units");
+      }
       input.subject = unitSubject(units, map);
       const observations = await triage(input, state, units, map, "triage." + state.triaged);
-      saveChecked(input, observations);
-      save(context, "observations." + state.triaged, observations.map(item => item.id));
-      for (const observation of observations) add(state.counts, "observations." + observation.sourceKind);
-      add(state.counts, "triage-kept", observations.length);
-      add(state.counts, "trial.issues", observations.filter(item => item.sourceKind === "issue").length);
-      state.triaged++;
+      keepSorted(input, state, observations);
       let saved = 0;
       if (!state.early && !input.weekly) {
         if (!state.harvestDone || state.batches > state.triaged) saved = await writeWindow(input, state, "early", candidates, observations);

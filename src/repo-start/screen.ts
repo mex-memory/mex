@@ -8,9 +8,10 @@
  * movement, wrapped to the window when its width is known. Legacy Windows
  * consoles get ASCII marks as well.
  */
+import { startSpinner, type Spinner } from "./spinner.js";
 
 export type FindingState = "ok" | "background" | "attention";
-export interface Finding { state: FindingState; text: string; details?: string[]; }
+export interface Finding { state: FindingState; text: string; details?: string[]; commands?: boolean; }
 export interface ScreenModel {
   name: string;
   /** Measured from command start to the screen. */
@@ -129,7 +130,8 @@ export function renderFindings(findings: readonly Finding[], mode: ScreenMode): 
   const width = mode.width === undefined ? undefined : mode.width - margin.length;
   for (const finding of findings) {
     const mark = MARKS[finding.state][mode.ascii ? 1 : 0];
-    const wrapped = wrap(`${mark} ${finding.text}`, width, mark.length + 1);
+    const text = finding.commands ? finding.text.replace(/`/gu, "") : finding.text;
+    const wrapped = wrap(`${mark} ${text}`, width, mark.length + 1);
     const details = (finding.details ?? []).flatMap(detail => wrap(`    ${mode.ascii ? detail.replace(/…/gu, "...") : detail}`, width, 4));
     if (!mode.color) { lines.push(...wrapped, ...details); continue; }
     if (finding.state === "background") { for (const line of wrapped) lines.push(margin + paint.dim(line)); continue; }
@@ -164,20 +166,27 @@ export const NOTE_EXAMPLE = 'mex note "<something your agents keep getting wrong
 export const STATEMENTS_ON = "mex config set learning.statements on";
 export const STATEMENTS_OFF = "mex config set learning.statements off";
 export const STATEMENTS_INTRO = 'MEX can also learn from what you tell your agents, like "we use pnpm here".';
-export const STATEMENTS_USAGE = "it uses your agent's smallest model, within 3% of your plan.";
+export const STATEMENTS_USAGE = "It uses your agent's smallest model.";
 export const UNDO_LINE = "To undo: mex off turns MEX off in this repo · mex uninstall removes MEX from this computer.";
 
-export function renderNext(options: { short: boolean; learning?: string; agents?: readonly string[]; hooksOff?: boolean; summary?: readonly string[] }, mode: ScreenMode): string[] {
+export function renderNext(options: { short: boolean; learning?: string; agents?: readonly string[]; hooksOff?: boolean; hooksSlow?: boolean; agentsUnavailable?: boolean; folder?: boolean; summary?: readonly string[] }, mode: ScreenMode): string[] {
+  const undo = options.folder ? UNDO_LINE.replace("this repo", "this folder") : UNDO_LINE;
+  if (options.agentsUnavailable) return options.summary ? renderNotes([...options.summary, "", undo], mode) : [];
+  // A slow first start is not a broken install. Say so once, and don't promise a session.
+  if (!options.short && options.hooksSlow) return renderNotes([
+    "MEX's hook is still starting. Run mex again in a moment.",
+    ...(options.summary ? ["", ...options.summary, "", undo] : [undo]),
+  ], mode);
   // Without the native hook nothing reaches an agent, so nothing here may promise it.
   if (options.hooksOff) return renderNotes([
     "Nothing reaches your agents yet: MEX's native hook is missing. Reinstall MEX, then run mex install.",
-    ...(options.summary ? ["", ...options.summary, "", UNDO_LINE] : []),
+    ...(options.summary ? ["", ...options.summary, "", undo] : []),
   ], mode);
   if (options.short) return renderNotes(['Saved notes reach new sessions; mex note "<fact>" adds one.'], mode);
   // Learning from typed statements is opt-in; anything but "on" is off.
   const learning = options.learning === "on"
-    ? `${STATEMENTS_INTRO} It's on now: ${STATEMENTS_USAGE} Turn it off with ${STATEMENTS_OFF}.`
-    : `${STATEMENTS_INTRO} It's off now. Turn it on with ${STATEMENTS_ON}: ${STATEMENTS_USAGE}`;
+    ? `${STATEMENTS_INTRO} It's on now. ${STATEMENTS_USAGE} Turn it off with ${STATEMENTS_OFF}.`
+    : `${STATEMENTS_INTRO} It's off now. Turn it on with ${STATEMENTS_ON}. ${STATEMENTS_USAGE}`;
   const agents = options.agents?.length ? options.agents : ["Claude Code", "Codex"];
   const names = (last: string) => agents.length <= 1 ? agents.join("") : `${agents.slice(0, -1).join(", ")} ${last} ${agents.at(-1)}`;
   return renderNotes([
@@ -185,7 +194,7 @@ export function renderNext(options: { short: boolean; learning?: string; agents?
     "· Notes you save reach every new session. A note the code has made false is held back.", `· ${learning}`,
     "", "Try it", `  ${NOTE_EXAMPLE}`,
     `  Then start a new ${names("or")} session and ask about it.`,
-    ...(options.summary ? ["", ...options.summary] : []), "", UNDO_LINE,
+    ...(options.summary ? ["", ...options.summary] : []), "", undo,
   ].map(line => mode.ascii ? line.replace(/·/gu, "-").replace(/…/gu, "...") : line), mode);
 }
 
@@ -203,7 +212,9 @@ const BAR_WIDTH = 20;
 
 /** One live line: a spinner, the step, and a bar when the total is known. Never wider than the window. */
 export function progressLine(step: string, detail: string | undefined, fraction: number | undefined, frame: number, mode: ScreenMode): string {
-  const spin = (mode.ascii ? SPINNER.ascii : SPINNER.unicode)[frame % (mode.ascii ? SPINNER.ascii.length : SPINNER.unicode.length)]!;
+  const glyphs = mode.ascii ? SPINNER.ascii : SPINNER.unicode;
+  // A negative frame is the placeholder a child spinner replaces on its own clock.
+  const spin = frame < 0 ? "\0" : glyphs[frame % glyphs.length]!;
   let bar = "";
   if (fraction !== undefined) {
     const filled = Math.max(0, Math.min(BAR_WIDTH, Math.round(fraction * BAR_WIDTH)));
@@ -226,22 +237,23 @@ export function progressLine(step: string, detail: string | undefined, fraction:
  * that follow take its place.
  */
 export class LiveLine {
-  private frame = 0;
-  private timer: NodeJS.Timeout | undefined;
   private step = "";
   private detail: string | undefined;
   private fraction: number | undefined;
-  constructor(private readonly mode: ScreenMode, private readonly out: (text: string) => void = text => { process.stdout.write(text); }) {}
+  private spinner: Spinner | undefined;
+  constructor(private readonly mode: ScreenMode, private readonly out?: (text: string) => void) {}
   start(step: string): void {
     this.step = step; this.detail = undefined; this.fraction = undefined;
+    this.spinner ??= startSpinner(this.out ? { write: this.out, ascii: this.mode.ascii } : { ascii: this.mode.ascii });
     this.draw();
-    this.timer ??= setInterval(() => { this.frame++; this.draw(); }, 90);
   }
   update(detail: string | undefined, fraction?: number): void { this.detail = detail; this.fraction = fraction; this.draw(); }
-  stop(): void {
-    if (this.timer) clearInterval(this.timer);
-    this.timer = undefined;
-    this.out("\r\x1b[2K");
+  stop(): Promise<void> {
+    const spinner = this.spinner;
+    this.spinner = undefined;
+    return spinner ? spinner.stop() : Promise.resolve();
   }
-  private draw(): void { this.out(`\r\x1b[2K${progressLine(this.step, this.detail, this.fraction, this.frame, this.mode)}`); }
+  private draw(): void {
+    this.spinner?.update(`\r\x1b[2K${progressLine(this.step, this.detail, this.fraction, -1, this.mode)}`);
+  }
 }

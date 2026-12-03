@@ -6,6 +6,7 @@ import { join, resolve } from "node:path";
 import { build } from "tsup";
 import type { RecordWriter } from "../index.js";
 import { setGlobalEnabled } from "../../controls/index.js";
+import { MEMORY_HOLD_REASON, MEMORY_RESTART_LIMIT } from "../memory-restart.js";
 
 /**
  * Real background processes, killed for real. The entry is bundled once into a temp
@@ -45,8 +46,14 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "mex-bg-"));
   writer = records.openRecord({ home: join(home, "record"), isNetwork: () => false });
 });
+const logText = () => {
+  try { return readFileSync(join(writer.location.home, "background.log"), "utf8"); }
+  catch { return ""; }
+};
+const startedPids = (text: string) => [...text.matchAll(/started pid (\d+)/g)].map(match => Number(match[1]));
 afterEach(() => {
-  for (const pid of pids.splice(0)) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
+  const tracked = new Set<number>([...pids.splice(0), ...startedPids(logText())]);
+  for (const pid of tracked) if (pid > 0 && pid !== process.pid) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
   writer.close();
 });
 afterAll(() => vi.unstubAllEnvs());
@@ -183,11 +190,35 @@ describe("the background process, for real", () => {
   it("stops over its memory cap without losing the job, which then runs elsewhere", async () => {
     const queued = queueDemo({ batches: 2, delayMs: 10 });
     const started = start({ MEX_BACKGROUND_MEMORY_MB: "1" }) as { pid: number };
-    await until(() => alive(started.pid), (value) => !value);
-    expect(readFileSync(join(writer.location.home, "background.log"), "utf8")).toContain("stopping: memory");
+    const paused = await until(() => ({ owner: lease().owner, log: logText() }),
+      value => value.owner === null && value.log.includes("memory restarts paused"), 60_000);
+    expect(paused.log).toContain("stopping: memory");
+    expect(paused.log).toContain("handoff after memory");
+    const starts = startedPids(paused.log);
+    expect(starts.length).toBeGreaterThan(1);
+    expect(starts.length).toBeLessThanOrEqual(1 + MEMORY_RESTART_LIMIT);
+    expect(alive(started.pid)).toBe(false);
+    const row = writer.db.prepare("SELECT state, reason FROM jobs WHERE id=?").get(queued.id) as { state: string; reason: string | null };
+    expect(row).toEqual({ state: "queued", reason: MEMORY_HOLD_REASON });
+    // A later command can still start one worker. The restart count only stops a worker replacing itself.
+    const again = start({ MEX_BACKGROUND_MEMORY_MB: "1" });
+    expect(again.started).toBe(true);
+    if (!again.started) return;
+    await until(() => alive(again.pid), value => !value, 60_000);
+    expect(startedPids(logText()).length).toBe(starts.length + 1);
     expect(job(queued.id).state).toBe("queued");
     expect(await mod.runPendingInForeground(writer, 10_000)).toBe(2);
     expect(job(queued.id).state).toBe("done");
+  }, 90_000);
+
+  it("does not start another worker when a memory stop has nothing left to do", async () => {
+    const started = start({ MEX_BACKGROUND_MEMORY_MB: "1" }) as { pid: number };
+    await until(() => alive(started.pid), value => !value);
+    await until(() => logText(), text => text.includes("stopping: memory"));
+    await sleep(500);
+    expect(startedPids(logText())).toHaveLength(1);
+    expect(logText()).not.toContain("handoff after memory");
+    expect(lease().owner).toBeNull();
   }, 30_000);
 
   it("is off with MEX_BACKGROUND=0, and the foreground runner does the work instead", async () => {
@@ -215,5 +246,17 @@ describe("the background process, for real", () => {
     if (result?.started) pids.push(result.pid);
     unlinkSync(join(writer.location.home, "jobs-pending"));
     expect(mod.restartIfPending({ home: writer.location.home, entry: bundle, args: [] })).toBeUndefined();
+  });
+});
+
+describe("the background log from outside the worker", () => {
+  it("appends one timestamped line, rolls an oversized log over, and never throws", () => {
+    const file = join(writer.location.home, "background.log");
+    writeFileSync(file, "x".repeat(mod.LOG_LIMIT_BYTES + 1));
+    mod.appendBackgroundLog(writer.location.home, "Review read failed while reading GitHub reviews (TypeError).");
+    expect(readFileSync(`${file}.1`, "utf8")).toHaveLength(mod.LOG_LIMIT_BYTES + 1);
+    expect(logText()).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z Review read failed while reading GitHub reviews \(TypeError\)\.\n$/u);
+    expect(() => mod.appendBackgroundLog(join(home, "missing", "home"), "lost")).not.toThrow();
+    expect(existsSync(join(home, "missing"))).toBe(false);
   });
 });

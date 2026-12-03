@@ -4,9 +4,10 @@ import { tmpdir } from "node:os";
 import { join, posix, win32 } from "node:path";
 import type { AgentCommand } from "../agent-command.js";
 import { LEAN_CODEX_FEATURES } from "./codex-features.js";
-import { selectModel, type ModelAgent, type ModelSelection } from "./models.js";
+import { selectModelSettings, type ModelAgent, type ModelSelection } from "./models.js";
 
 export const MODEL_SYSTEM_PROMPT = "Perform the supplied MEX task only. Keep the result concise, use the supplied evidence, and do not start unrelated work.";
+export const CLAUDE_EFFORT_FLAG = "--effort";
 export interface ModelCommandOptions extends ModelSelection {
   /** text: no tools (the default for MEX's own work); read: look, never change; workspace: edits allowed. */
   access?: "text" | "read" | "workspace";
@@ -18,6 +19,16 @@ export interface ModelCommandOptions extends ModelSelection {
   codexFeatures?: ReadonlySet<string>;
   /** Read access only: the most agent turns one call may take. */
   maxTurns?: number;
+  /** Claude only: replaces the standing system line. Use the file when the text has newlines or may exceed the command line. */
+  systemPrompt?: string;
+  systemPromptFile?: string;
+  /** Claude only: one-shot prompts with too little repeated input to pay for cache writes. */
+  disablePromptCaching?: boolean;
+}
+
+/** Standing line plus the stage text that every call of one stage shares. */
+export function claudeSystemPrompt(fixed: string): string {
+  return fixed ? MODEL_SYSTEM_PROMPT + "\n\n" + fixed : MODEL_SYSTEM_PROMPT;
 }
 
 /**
@@ -42,19 +53,21 @@ export function readOnlyLimit(maxTurns = READ_ONLY_TURNS): number {
 
 /** Per-run flags only: never edits user config or replaces subscription credentials. */
 export function buildModelCommand(agent: ModelAgent, instruction: string, options: ModelCommandOptions = {}): AgentCommand {
-  const model = selectModel(agent, options);
+  const { model, effort } = selectModelSettings(agent, options);
   const workspace = options.access === "workspace";
   const isolatedText = options.isolatedText && !workspace && options.access !== "read";
   if (agent === "claude") return {
     command: agent,
     args: ["-p", ...(instruction ? [instruction] : []), "--safe-mode", "--no-session-persistence", "--model", model,
-      "--system-prompt", MODEL_SYSTEM_PROMPT,
+      ...(effort ? [CLAUDE_EFFORT_FLAG, effort] : []),
+      ...(options.systemPromptFile ? ["--system-prompt-file", options.systemPromptFile]
+        : ["--system-prompt", options.systemPrompt ?? MODEL_SYSTEM_PROMPT]),
       ...(workspace ? ["--permission-mode", "acceptEdits", "--allowedTools", (options.allowedTools ?? []).join(",")]
         : options.access === "read" ? ["--tools", READ_ONLY_TOOLS.join(","), "--allowedTools", READ_ONLY_TOOLS.join(","),
           "--max-turns", String(readOnlyLimit(options.maxTurns))]
           : ["--tools", ""]),
       "--output-format", "stream-json", "--verbose", "--include-partial-messages"],
-    env: { MEX_BACKGROUND: "1" },
+    env: { MEX_BACKGROUND: "1", ...(options.disablePromptCaching ? { DISABLE_PROMPT_CACHING: "1" } : {}) },
   };
   if (agent === "gemini") return {
     command: agent,
@@ -72,6 +85,7 @@ export function buildModelCommand(agent: ModelAgent, instruction: string, option
       "-c", "project_doc_max_bytes=0",
       "-c", "memories.generate_memories=false", "-c", "memories.use_memories=false",
       "--sandbox", workspace ? "workspace-write" : "read-only", "--model", model,
+      ...(effort ? ["-c", `model_reasoning_effort=${JSON.stringify(effort)}`] : []),
       ...(options.access === "read" || isolatedText ? ["--ignore-user-config", "-c", 'approval_policy="never"', "-c", 'web_search="disabled"', "-c", "mcp_servers={}"] : []),
       ...(isolatedText ? ["--ignore-rules", "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins",
         "--disable", "multi_agent", "--disable", "multi_agent_v2", "--disable", "memories",

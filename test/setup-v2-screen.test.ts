@@ -4,6 +4,7 @@
  * plain and rich screens writing the same answers, entries and rule files. No model, no
  * network: the code map is the real build, and learn deeper is only offered, never run.
  */
+import { stripVTControlCharacters } from "node:util";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
@@ -16,14 +17,17 @@ for (const [key, value] of Object.entries({ MEX_BACKGROUND: "0", MEX_INSTALL_AUT
   ...(existsSync(hook) ? { MEX_HOOK_BINARY: hook } : {}) })) vi.stubEnv(key, value);
 
 const { runRepoStart } = await import("../src/repo-start/command.js");
-const { openRecordReadOnly } = await import("../src/record/index.js");
-const { readSetupSteps } = await import("../src/repo-start/steps.js");
+const { openRecord, openRecordReadOnly } = await import("../src/record/index.js");
+const { listJobs } = await import("../src/record/jobs.js");
+const { readStatus, formatStatus } = await import("../src/status.js");
+const { readSetupSteps, setupFailureDetail } = await import("../src/repo-start/steps.js");
 const { readAnswers } = await import("../src/repo-start/questions/answers.js");
 const { recordLocation } = await import("../src/record/location.js");
 const { readNotes } = await import("../src/knowledge/personal-store.js");
 type Ask = NonNullable<Parameters<typeof runRepoStart>[0]>["answer"];
 
-const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", ...args], { encoding: "utf8" }).trim();
+// Fixture commits must not leave background maintenance racing the copies of .git below.
+const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, "-c", "user.email=t@example.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "-c", "maintenance.auto=false", ...args], { encoding: "utf8" }).trim();
 function put(root: string, files: Record<string, string>) {
   for (const [path, text] of Object.entries(files)) { mkdirSync(dirname(join(root, path)), { recursive: true }); writeFileSync(join(root, path), text); }
 }
@@ -79,9 +83,21 @@ beforeAll(() => { mkdirSync(join(base, "fixtures"), { recursive: true }); });
 afterAll(() => { vi.unstubAllEnvs(); rmSync(base, { recursive: true, force: true, maxRetries: 5 }); });
 
 describe("the setup screen's states", () => {
+  it("reports the same file coverage in setup, status and jobs", async () => {
+    const root = repo("with-test-data", { "src/app.ts": "export const value = 1;", "testdata/broken.ts": "export function (" });
+    const { text } = await setup(root, { answer: enter }, { MEX_TEST_SMALL_MAP_FILES: "0" });
+    expect(text).toContain("Indexed 1 file; test data skipped (1 file)");
+    const reader = openRecordReadOnly()!;
+    try {
+      const summary = listJobs(reader).find(job => job.kind === "file-index")?.summary;
+      expect(summary).toMatch(/^1 of 2 files indexed in \d+\.\d s \(1 parsed, 1 not indexed: 1 test data file\)$/u);
+      expect(formatStatus(readStatus({ cwd: root }))).toContain(`File index: ${summary}`);
+    } finally { reader.close(); }
+  }, 60_000);
+
   it("small repo: the code map finishes on screen, and with no reviews learn deeper costs $0 and starts nothing", async () => {
     const { text, steps } = await setup(FIXTURES.small!(), { answer: enter });
-    expect(steps.map(step => [step.kind, step.state])).toEqual([["file-index", "done"], ["code-facts", "done"], ["graph-build", "done"]]);
+    expect(steps.map(step => [step.kind, step.state]), setupFailureDetail(steps)).toEqual([["file-index", "done"], ["code-facts", "done"], ["graph-build", "done"]]);
     expect(text).toContain("Code map built:");
     expect(text).toContain("no GitHub or GitLab remote, so no pull requests or reviews");
     expect(text).toContain("1 commit, so no reverted fixes");
@@ -90,21 +106,33 @@ describe("the setup screen's states", () => {
     expect(text).not.toMatch(/QUESTION|Question \d/u);
   }, 60_000);
 
-  it("large repo: the code map keeps building in the background and never holds the screen", async () => {
+  it("large repo: the code map stays queued without holding the screen when background work is off", async () => {
     const { text, steps, result } = await setup(FIXTURES.small!(), { answer: enter, forceRich: true }, { MEX_TEST_SMALL_MAP_FILES: "0" });
     expect(result.exitNow).toBeUndefined();
     expect(steps.find(step => step.kind === "graph-build")?.state).toBe("queued");
-    expect(text).toMatch(/Code map\s+building in the background · mex jobs/u);
+    expect(text).toMatch(/Code map\s+queued\.\s+Background work is off\.\s+Run `mex jobs run`\s+to build it\./u);
   }, 60_000);
 
   it("no git: the code map still builds, with no learn deeper and no questions", async () => {
     const folder = join(base, "fixtures", "plain-folder"); mkdirSync(folder, { recursive: true }); writeFileSync(join(folder, "notes.txt"), "hi\n");
     writeFileSync(join(folder, "app.ts"), "export function leaf() { return 1; }\nexport function caller() { return leaf(); }\n");
     const { text, steps } = await setup(folder, { folder: true, answer: enter });
-    expect(steps.map(step => [step.kind, step.state])).toEqual([["file-index", "done"], ["graph-build", "done"]]);
+    expect(steps.map(step => [step.kind, step.state]), setupFailureDetail(steps)).toEqual([["file-index", "done"], ["graph-build", "done"]]);
     expect(text).toContain("Code map built:");
     expect(text).not.toMatch(/Deep analysis|QUESTION/u);
   }, 60_000);
+
+  it("a setup question takes Enter for the suggested answer and shows the skip keys", async () => {
+    const plain = await setup(FIXTURES.monorepo!(), { read: async () => "enter" });
+    expect(plain.text).toContain("↑↓ choose · Enter confirm · s skip");
+    expect(plain.text).not.toContain("S skip the rest");
+    expect(plain.text).toContain("Skip this question");
+    expect(plain.answers.map(answer => answer.choice)).toEqual(["1"]);
+    const rich = await setup(FIXTURES.monorepo!(), { forceRich: true, read: async () => "enter" });
+    expect(rich.text).toContain("↑↓ choose · Enter confirm · s skip");
+    expect(rich.text).toContain("suggested");
+    expect(rich.answers.map(answer => answer.choice)).toEqual(["1"]);
+  }, 90_000);
 
   it("monorepo: asks about the one import that breaks a layer rule, and saves the answer", async () => {
     const asked: string[] = [];
@@ -120,7 +148,7 @@ describe("the setup screen's states", () => {
 describe("the end of setup", () => {
   it.each([false, true])("puts review before the mascot, and leaves both out when detached (%s)", async detached => {
     const screen = await import("../src/repo-start/deeper-steps.js");
-    const review = await import("../src/repo-start/review-list.js");
+    const review = await import("../src/repo-start/rule-questions.js");
     const running = {
       kind: "learn-deeper", jobId: "test-run", label: "Deep analysis", scope: null, state: "running",
       cost: { uncachedInput: 0, cacheWrite: 0, cacheRead: 0, output: 0 }, startedAt: "2026-01-01T00:00:00Z", finishedAt: null,
@@ -133,9 +161,9 @@ describe("the end of setup", () => {
       context.write(detached ? "fixture: detached" : "fixture: analysis finished");
       return detached ? running : { ...running, state: "done" };
     });
-    const showReview = vi.spyOn(review, "reviewLearned").mockImplementation(async context => {
-      context.write("fixture: review saved");
-      return { kept: 2, trials: 0, waiting: 0, dropped: 0 };
+    const showReview = vi.spyOn(review, "settleLearned").mockImplementation(async context => {
+      context.write(`fixture: review saved after ${context.shown} setup questions`);
+      return { live: 2, kept: 0, dropped: 0, waiting: 0 };
     });
     const stdinTTY = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
     Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
@@ -146,7 +174,7 @@ describe("the end of setup", () => {
         expect(text).toContain("fixture: detached");
         expect(text).not.toMatch(/fixture: review saved|FROM NOW ON|TRY IT|To undo/u);
       } else {
-        expect(text).toMatch(/fixture: analysis finished[\s\S]+fixture: review saved[\s\S]+FROM NOW ON[\s\S]+TRY IT[\s\S]+learned 2 team rules/u);
+        expect(text).toMatch(/fixture: analysis finished[\s\S]+fixture: review saved after 1 setup questions[\s\S]+FROM NOW ON[\s\S]+TRY IT[\s\S]+learned 2 team rules/u);
       }
     } finally {
       if (stdinTTY) Object.defineProperty(process.stdin, "isTTY", stdinTTY);
@@ -155,6 +183,272 @@ describe("the end of setup", () => {
       watch.mockRestore();
       showReview.mockRestore();
     }
+  }, 60_000);
+});
+
+describe("a saved deep analysis skip", () => {
+  it.each([false, true])("replaces the next offer and reads no keys (rich %s)", async rich => {
+    const root = repo("skipped", { "README.md": "# s\n" }, r => git(r, "remote", "add", "origin", "https://github.com/acme/widgets.git"));
+    const mexHome = join(base, "homes", `skip-${home++}`);
+    vi.stubEnv("MEX_HOME", mexHome);
+    const fetch = vi.fn(async () => { throw new Error("no network in this test"); });
+    vi.stubGlobal("fetch", fetch);
+    const read = vi.fn(async () => "quit");
+    try {
+      const firstLines: string[] = [];
+      const first = await runRepoStart({ cwd: root, write: line => firstLines.push(line), caller: "script", install: false, wait: false });
+      expect(firstLines.join("\n")).toContain("run `mex learn` in a terminal");
+      const writer = openRecord();
+      try {
+        writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(first.projectId, "learning.deep.skipped", "2026-01-01T00:00:00.000Z");
+      } finally { writer.close(); }
+      const lines: string[] = [];
+      const result = await runRepoStart({
+        cwd: root, write: line => lines.push(line), caller: "person", install: false, wait: false, read, forceRich: rich, answer: enter,
+      });
+      const text = lines.join("\n").replace(/\x1b\[[0-9;]*m/gu, "").replace(/\n/gu, " ");
+      expect(read).not.toHaveBeenCalled();
+      expect(fetch).not.toHaveBeenCalled();
+      expect(text).toContain(rich
+        ? "Deep analysis: skipped · mex learn starts it any time"
+        : "Deep analysis: skipped · `mex learn` starts it any time");
+      if (rich) expect(text).toContain("Deep analysis skipped. mex learn starts it any time.");
+      const reader = openRecordReadOnly();
+      const steps = reader && result.projectId ? readSetupSteps(reader, result.projectId) : [];
+      reader?.close();
+      expect(steps.some(step => step.kind === "learn-deeper")).toBe(false);
+    } finally { vi.unstubAllGlobals(); }
+  }, 60_000);
+});
+
+it.each([false, true])("shows rule-file progress between skipping deep analysis and Defaults (rich %s)", async forceRich => {
+  const root = repo("skip-offer", {
+    "CLAUDE.md": "# Project rules\n",
+    "CONTRIBUTING.md": "# Development\n\nRun tests before releasing.\n",
+  }, r => git(r, "remote", "add", "origin", "https://github.com/acme/widgets.git"));
+  const [agents, reviews, plan] = await Promise.all([
+    import("../src/model-runner/agents.js"), import("../src/learn-deeper/review-read.js"), import("../src/learn-deeper/plan.js"),
+  ]);
+  const bin = join(base, "fake-bin");
+  mkdirSync(bin, { recursive: true });
+  writeFileSync(join(bin, process.platform === "win32" ? "claude.cmd" : "claude"), "", { mode: 0o755 });
+  const detect = agents.detectAgents;
+  const fakeAgent = vi.spyOn(agents, "detectAgents").mockImplementation(options => detect({ ...options, userHome: base, env: { PATH: bin } }));
+  const cancel = new AbortController();
+  const fakeRead = vi.spyOn(reviews, "startReviewRead").mockReturnValue({
+    progress: {}, window: plan.reviewWindow(), signal: cancel.signal, stop: () => cancel.abort(),
+    result: Promise.resolve({ kind: "ready", snapshot: {
+      access: { source: { host: "github.com", slug: "acme/widgets" }, visibility: "public" },
+      items: [], rows: new Map(), listed: 0, checkedAt: Date.now(),
+    } }),
+  });
+  const fetch = vi.fn(async () => { throw new Error("no network in this test"); });
+  vi.stubGlobal("fetch", fetch);
+  const ask = vi.fn(async () => "skip" as const);
+  try {
+    const { lines, steps } = await setup(root, { wait: false, interactive: true, forceRich, ask, answer: enter },
+      { MEX_HOOK_BINARY: process.execPath, MEX_SETUP_BACKGROUND_AGENTS: "0" });
+    const skip = lines.findIndex(line => line.includes("Deep analysis skipped"));
+    const progress = lines.findIndex(line => line.includes("Updating your agents' rule files"));
+    const defaults = lines.findIndex(line => stripVTControlCharacters(line).includes("against common agent mistakes"));
+    expect(ask).toHaveBeenCalledOnce();
+    expect(fetch).not.toHaveBeenCalled();
+    expect(steps.some(step => step.kind === "learn-deeper")).toBe(false);
+    expect(skip).toBeGreaterThanOrEqual(0);
+    expect(progress).toBeGreaterThan(skip);
+    expect(defaults).toBeGreaterThan(progress);
+    if (forceRich) {
+      expect(lines[progress]).toMatch(/^\r\x1b\[2K/u);
+      expect(lines[defaults - 1]).toBe("\r\x1b[2K");
+    } else {
+      expect(lines.filter(line => line.includes("Updating your agents' rule files"))).toEqual(["Updating your agents' rule files"]);
+    }
+  } finally { fakeRead.mockRestore(); fakeAgent.mockRestore(); vi.unstubAllGlobals(); }
+}, 60_000);
+
+it.each([false, true])("only names Cursor in Defaults when setup detects it (installed %s)", async installed => {
+  const root = repo("defaults", {
+    "AGENTS.md": "# Project rules\n",
+    ...(!installed ? { ".cursor/rules/project.mdc": "Use the repository formatter.\n" } : {}),
+  });
+  const bin = join(root, ".git", "test-bin");
+  mkdirSync(bin);
+  if (installed) writeFileSync(join(bin, process.platform === "win32" ? "cursor-agent.cmd" : "cursor-agent"), "", { mode: 0o755 });
+  const agents = await import("../src/model-runner/agents.js");
+  const detect = agents.detectAgents;
+  const detection = vi.spyOn(agents, "detectAgents").mockImplementation(options => detect({ ...options, userHome: base, env: { PATH: bin } }));
+  try {
+    const { text } = await setup(root, { wait: false, interactive: false, install: true });
+    const line = text.split("\n").find(value => value.includes("against common agent mistakes"));
+    expect(line).toBeDefined();
+    if (installed) expect(line).toContain("not available for Cursor");
+    else expect(line).not.toContain("Cursor");
+  } finally { detection.mockRestore(); }
+}, 60_000);
+
+it("keeps the full Codex hook trust instructions in one place", async () => {
+  const root = FIXTURES.small!();
+  const codexHome = join(base, "codex-trust");
+  mkdirSync(codexHome);
+  const [agents, install, { CODEX_TRUST_NOTICE }] = await Promise.all([
+    import("../src/model-runner/agents.js"), import("../src/install/index.js"), import("../src/install/settings.js"),
+  ]);
+  const detect = agents.detectAgents;
+  const detection = vi.spyOn(agents, "detectAgents").mockImplementation(options => detect({
+    ...options, userHome: base, env: { CODEX_HOME: codexHome, PATH: codexHome },
+  }));
+  const installation = vi.spyOn(install, "installAgents").mockResolvedValue({
+    agents: ["codex"], runner: "native", notices: [CODEX_TRUST_NOTICE], legacyTracked: [],
+    changes: [{ path: join(codexHome, "hooks.json"), agent: "codex", kind: "settings", before: { data: null, mode: 0o600 }, after: { data: "e30=", mode: 0o600 } }],
+  });
+  try {
+    const { text } = await setup(root, { forceRich: true, wait: false, interactive: false, install: true }, { CODEX_HOME: codexHome });
+    const visible = text.replace(/\s+/gu, " ");
+    expect(installation).toHaveBeenCalledOnce();
+    expect(visible.match(/trust MEX's hooks once/gu) ?? []).toHaveLength(1);
+    expect(visible).toContain("/hooks in the CLI, or Review hooks beside the message box in the app.");
+  } finally { installation.mockRestore(); detection.mockRestore(); }
+}, 60_000);
+
+it("shows one next action and one undo line when there are no agents", async () => {
+  const root = FIXTURES.conflict!();
+  const agents = await import("../src/model-runner/agents.js");
+  const detect = agents.detectAgents;
+  const empty = join(base, "no-agent");
+  mkdirSync(empty);
+  const detection = vi.spyOn(agents, "detectAgents").mockImplementation(options => detect({ ...options, userHome: empty, env: { PATH: empty } }));
+  try {
+    const { text, answers } = await setup(root, { forceRich: true, wait: false, interactive: false, install: true, answer: async () => "1" });
+    const visible = text.replace(/\s+/gu, " ");
+    expect(answers.map(answer => answer.choice)).toEqual(["1"]);
+    expect(visible.match(/no supported agent found/gu)).toHaveLength(1);
+    expect(visible.match(/To undo:/gu)).toHaveLength(1);
+    expect(visible).toContain("available for supported agents");
+    expect(visible).toContain("Saving repo commands");
+    expect(visible).not.toMatch(/your agents (?:now get|get)|reaches them|for your agents|your agents' memory|added to your agents' instructions|Notes you save reach/iu);
+    if (existsSync(hook)) expect(visible).toContain("saved here");
+  } finally { detection.mockRestore(); }
+}, 60_000);
+
+describe("a deep analysis offer that throws", () => {
+  it("says what happened and setup continues", async () => {
+    const screen = await import("../src/repo-start/deeper-steps.js");
+    const offer = vi.spyOn(screen, "offerLearnDeeper").mockRejectedValue(new Error("the record was busy."));
+    const stdinTTY = Object.getOwnPropertyDescriptor(process.stdin, "isTTY");
+    Object.defineProperty(process.stdin, "isTTY", { configurable: true, value: true });
+    try {
+      const { text } = await setup(FIXTURES.conflict!(), { wait: false, answer: enter });
+      expect(text).toContain("Deep analysis couldn't start: the record was busy. Run `mex learn` to try again.");
+      expect(text).toMatch(/quick question/iu);
+    } finally {
+      offer.mockRestore();
+      if (stdinTTY) Object.defineProperty(process.stdin, "isTTY", stdinTTY);
+      else Reflect.deleteProperty(process.stdin, "isTTY");
+    }
+  }, 90_000);
+});
+
+describe("the early GitHub review read", () => {
+  async function withTerminal(test: () => Promise<void>): Promise<void> {
+    const streams = [process.stdin, process.stdout];
+    const flags = streams.map(stream => Object.getOwnPropertyDescriptor(stream, "isTTY"));
+    try {
+      for (const stream of streams) Object.defineProperty(stream, "isTTY", { configurable: true, value: true });
+      await test();
+    } finally {
+      for (const [i, stream] of streams.entries()) {
+        const flag = flags[i];
+        if (flag) Object.defineProperty(stream, "isTTY", flag);
+        else Reflect.deleteProperty(stream, "isTTY");
+      }
+    }
+  }
+
+  it.each(["skip", "done"] as const)("starts once the header is up and keeps the existing %s note", async previous => {
+    const root = repo("early", { "README.md": "# Fixture\n" }, r => git(r, "remote", "add", "origin", "https://github.com/acme/widgets.git"));
+    const initial = await setup(root, { caller: "script", wait: false });
+    const { enqueueJob } = await import("../src/record/jobs.js");
+    await import("../src/learn-deeper/job.js");
+    const project = initial.result.projectId!;
+    const writer = openRecord();
+    try {
+      if (previous === "skip") writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(project, "learning.deep.skipped", new Date().toISOString());
+      else {
+        const { job } = enqueueJob(writer, { kind: "learn-deeper", projectId: project });
+        writer.db.prepare("UPDATE jobs SET state='done' WHERE id=?").run(job.id);
+      }
+    } finally { writer.close(); }
+    const review = await import("../src/learn-deeper/review-read.js");
+    const lines: string[] = [];
+    const launch = vi.spyOn(review, "startReviewRead").mockImplementation((_root, seen) => {
+      expect(seen).toBe(project);
+      // The header is drawn before any slow step. Nothing else may print before this read starts.
+      expect(lines.map(line => stripVTControlCharacters(line))).toEqual([expect.stringMatching(/^MEX (?:-|·) early-/u)]);
+      expect(lines).toHaveLength(1);
+      const stop = new AbortController();
+      return { window: { since: "", until: "" }, signal: stop.signal, stop: () => stop.abort(), progress: {},
+        result: Promise.resolve({ kind: "none" }) };
+    });
+    const ask = vi.fn(async () => false);
+    try {
+      await withTerminal(async () => {
+        await runRepoStart({ cwd: root, write: line => lines.push(line), caller: "person", install: false, wait: false, ask, answer: enter });
+        expect(launch).toHaveBeenCalledOnce();
+        expect(ask).not.toHaveBeenCalled();
+        expect(lines.join("\n")).toContain(previous === "skip" ? "Deep analysis: skipped" : "Deep analysis already ran");
+        await runRepoStart({ cwd: root, write: () => undefined, caller: "agent", install: false, wait: false });
+        await runRepoStart({ cwd: root, write: () => undefined, caller: "script", install: false, wait: false });
+        const writer = openRecord();
+        try { writer.db.prepare("UPDATE checkouts SET state='off' WHERE project_id=?").run(project); }
+        finally { writer.close(); }
+        await runRepoStart({ cwd: root, write: () => undefined, caller: "person", install: false, wait: false });
+        expect(launch).toHaveBeenCalledOnce();
+      });
+    } finally { launch.mockRestore(); }
+  }, 60_000);
+
+  it("Ctrl+C stops the early read and ends MEX at once, unless a step that handles Ctrl+C itself is running", async () => {
+    const root = repo("interrupt-read", { "README.md": "# Fixture\n" });
+    const review = await import("../src/learn-deeper/review-read.js");
+    const controller = new AbortController();
+    const handlers: Array<() => void> = [];
+    const listen = vi.spyOn(process, "prependOnceListener").mockImplementation(((event: string, handler: () => void) => {
+      if (event === "SIGINT") handlers.push(handler);
+      return process;
+    }) as typeof process.prependOnceListener);
+    const exit = vi.spyOn(process, "exit").mockImplementation((() => undefined) as never);
+    // Only the Ctrl+C listener count is faked; the test runner's own listeners stay as they are.
+    let sigint = 0;
+    const count = process.listenerCount.bind(process);
+    const others = vi.spyOn(process, "listenerCount").mockImplementation(((event: string) => event === "SIGINT" ? sigint : count(event)) as typeof process.listenerCount);
+    const launch = vi.spyOn(review, "startReviewRead").mockImplementation(() => ({ window: { since: "", until: "" }, progress: {},
+      signal: controller.signal, stop: () => controller.abort(),
+      result: new Promise(resolve => controller.signal.addEventListener("abort", () => resolve({ kind: "stopped" }), { once: true })) }));
+    try {
+      await withTerminal(async () => {
+        const running = setup(root, { caller: "person", wait: false, answer: enter });
+        await vi.waitFor(() => expect(handlers).toHaveLength(1));
+        handlers[0]!();
+        await vi.waitFor(() => expect(exit).toHaveBeenCalledWith(130));
+        expect(controller.signal.aborted).toBe(true);
+        await running;
+      });
+      // A step with its own Ctrl+C handling keeps it: only the read stops.
+      exit.mockClear();
+      sigint = 1;
+      const second = new AbortController();
+      launch.mockImplementation(() => ({ window: { since: "", until: "" }, progress: {}, signal: second.signal, stop: () => second.abort(),
+        result: new Promise(resolve => second.signal.addEventListener("abort", () => resolve({ kind: "stopped" }), { once: true })) }));
+      await withTerminal(async () => {
+        const running = setup(root, { caller: "person", wait: false, answer: enter });
+        await vi.waitFor(() => expect(handlers).toHaveLength(2));
+        handlers[1]!();
+        expect(second.signal.aborted).toBe(true);
+        await running;
+        await new Promise(resolve => setTimeout(resolve, 1100));
+        expect(exit).not.toHaveBeenCalled();
+      });
+    } finally { launch.mockRestore(); listen.mockRestore(); exit.mockRestore(); others.mockRestore(); }
   }, 60_000);
 });
 

@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterAll, beforeAll, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { setCheckoutEnabled } from "../../controls/index.js";
 import { buildIndex } from "../../file-index/build.js";
 import { createJudgeKind } from "../../judge/job.js";
@@ -20,19 +21,20 @@ import { shortHash } from "../../record/project.js";
 import { ZERO } from "../../record/usage.js";
 import type { Candidate, HarvestPlan } from "../harvest/types.js";
 import { createLearnKind } from "../job.js";
+import * as gitReads from "../git.js";
 import { initialState, reviewRows, trialReceiptKey } from "../pipeline.js";
 import { prUnits } from "../pr-units.js";
 import { sourceDigest } from "../source.js";
 import { LEARN_KIND, Plan } from "../plan.js";
-import { procedureEstimate, procedureGroups } from "../procedures.js";
+import { procedureEstimate, procedureGroups, procedureSamples } from "../procedures.js";
 import { createStopCheckKind, diffLocations, queueStopChecks, STOP_CHECK, stopCheckFlags } from "../stop-check.js";
 import { setLearningTrial } from "../trial-settings.js";
+import { promptObservations } from "./fixtures/observations.js";
 
 let suite: string, binary: string;
-beforeAll(() => {
+beforeAll(async () => {
   suite = mkdtempSync(join(tmpdir(), "mex-learning-trials-"));
-  binary = process.env.MEX_HOOK_BINARY ?? join(suite, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  if (!process.env.MEX_HOOK_BINARY) execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+  binary = await behaviorHookBinary(suite);
 }, 250_000);
 afterAll(() => { if (suite) rmSync(suite, { recursive: true, force: true }); });
 
@@ -238,6 +240,21 @@ it("discards tests-only, lockfile and generated associations", () => {
   expect(procedureGroups(commits, () => true, new Set(["gen/a.ts"]))).toEqual([]);
 });
 
+it("uses complete commits from an oversized procedure history sample", async () => {
+  const f = fixture();
+  const head = await gitReads.PinnedTree.open(f.root, f.head);
+  const complete = f.git("log", "--no-merges", "--no-renames", "--name-only", "--format=%x1e%H%x1f%ct%x1f%s");
+  const mock = vi.spyOn(gitReads, "historyPrefix").mockResolvedValue({
+    text: complete + "\n\x1e" + "a".repeat(40) + "\x1f1690000000\x1fIncomplete commit\napi/endpoint.ts",
+    truncated: true,
+  });
+  try {
+    const samples = await procedureSamples(f.writer, f.project, head!);
+    expect(samples).toHaveLength(1);
+    expect(samples[0]?.commits).toEqual(f.git("rev-list", "HEAD").split(/\s+/u));
+  } finally { mock.mockRestore(); f.close(); }
+});
+
 it("keeps a separate count of issue candidates that pass sorting", async () => {
   const f = fixture();
   try {
@@ -246,9 +263,8 @@ it("keeps a separate count of issue candidates that pass sorting", async () => {
       signal: "weak", reviewers: [], weights: { actedOn: false, familiar: false, guidelineLink: false, generalising: false, smallPr: false, hotUnknown: false } });
     const model = vi.fn<typeof runModel>(async request => {
       if (request.role === "best") return modelReply({ policies: [], norms: [] });
-      return modelReply({ observations: [{ item: "i1", quote: "The old protocol omits the version handshake.",
-        kind: "api-design", scope: "repo", norm: "Require the version handshake.", why: "",
-        form: "stated", stated_as_rule: false, response: "unknown" }] });
+      return modelReply({ o: [{ i: "i1", q: "The old protocol omits the version handshake.",
+        k: "api-design", s: "repo", n: "Require the version handshake.", f: "stated", g: false, r: "unknown" }] });
     });
     const result = await runLearning(f, model, { ...initialState(), phase: "triage", chunks: 1, batches: 1, harvestDone: true }, [issue(1), issue(2)]);
     expect(model).toHaveBeenCalledTimes(2);
@@ -271,12 +287,12 @@ it("receipts linter suggestions and alternatives only after the gate saves them"
     const lint = review(1, "Avoid console output in `api/endpoint.ts`. It bypasses the structured log.", "api/endpoint.ts");
     const decision = review(2, "Use the local client in `sdk/client.ts`. The team ruled out a remote proxy because offline requests must work.", "sdk/client.ts");
     const model = vi.fn<typeof runModel>(async request => {
-      if (request.role === "cheap") return modelReply({ observations: [lint, decision].map((item, i) => ({
-        item: "i" + (i + 1), quote: item.text, norm: item.text.split(". ")[0] + ".", why: i ? "Offline requests must work." : "",
-        kind: "api-design", scope: [item.path], form: i ? "decision" : "stated", stated_as_rule: true, response: "unknown",
+      if (request.role === "cheap") return modelReply({ o: [lint, decision].map((item, i) => ({
+        i: "i" + (i + 1), q: item.text, n: item.text.split(". ")[0] + ".", ...(i ? { w: "Offline requests must work." } : {}),
+        k: "api-design", s: [item.path], f: i ? "decision" : "stated", g: true, r: "unknown",
       })) });
       if (request.prompt.startsWith("You turn observations")) {
-        const observations = request.prompt.split("\n").filter(line => line.startsWith('{"id":"sha256:')).map(line => JSON.parse(line));
+        const observations = promptObservations(request.prompt);
         return modelReply({ policies: [], norms: observations.map(item => ({
           text: item.norm, kind: item.kind, scope: item.scope, support: [item.id], patternable: false,
           ...(item.pr === 1 ? { lint: { config: ".eslintrc.json", rule: "no-console" } }

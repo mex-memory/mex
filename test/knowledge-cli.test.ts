@@ -72,7 +72,10 @@ describe("shipped knowledge commands", () => {
     expect(existsSync(join(mexBase, ".mex", "config.json"))).toBe(false);
   });
   it("works from a second real worktree with one shared MEX home", () => {
-    const git = (...args: string[]) => execFileSync("git", ["-C", repo, ...args], { stdio: "pipe", timeout: 5000 });
+    // A Windows runner scanning new files can take well over 5 s to check out a worktree, and background
+    // maintenance can still hold the repo when cleanup removes it.
+    const git = (...args: string[]) => execFileSync("git", ["-C", repo, "-c", "maintenance.auto=false", "-c", "gc.auto=0", ...args],
+      { stdio: "pipe", timeout: 30_000 });
     git("init", "-b", "main"); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.test");
     writeFileSync(join(repo, "README.md"), "# Fixture\n"); git("add", "README.md"); git("commit", "-m", "Fixture");
     const second = join(root, "second"); git("worktree", "add", "-b", "feature", second);

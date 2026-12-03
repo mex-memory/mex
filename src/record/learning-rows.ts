@@ -1,6 +1,13 @@
 import { randomUUID } from "node:crypto";
 import type { DatabaseSync } from "node:sqlite";
 
+export const reviewReadPrefix = "learning.review-read.";
+
+export function clearReviewRead(db: DatabaseSync, project?: string): void {
+  if (project) db.prepare("DELETE FROM settings WHERE scope=? AND key GLOB ?").run(project, reviewReadPrefix + "*");
+  else db.prepare("DELETE FROM settings WHERE key GLOB ?").run(reviewReadPrefix + "*");
+}
+
 const pendingKey = "learning.deep.cleanup";
 const changed = new WeakSet<DatabaseSync>();
 

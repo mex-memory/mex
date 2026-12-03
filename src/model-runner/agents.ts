@@ -1,6 +1,6 @@
-import { closeSync, openSync, readSync, realpathSync, statSync } from "node:fs";
+import { closeSync, openSync, readdirSync, readSync, realpathSync, statSync, type Dirent } from "node:fs";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { dirname, resolve } from "node:path";
 import { agentSettings } from "../install/settings.js";
 import { openHooksReadOnly } from "../record/index.js";
 import type { LocationOptions } from "../record/location.js";
@@ -82,19 +82,67 @@ function isCopilotLauncher(path: string): boolean {
   } finally { closeSync(handle); }
 }
 
+/**
+ * One listing per PATH directory, kept briefly. `stat` of every name was a blank screen.
+ * A name maps to its path and whether the listing already showed a regular file. Anything else
+ * (a symlink, as the native Claude Code install and Homebrew use, or a Windows app alias) is
+ * checked with `stat` when it is looked up, exactly as before.
+ */
+interface Command { path: string; regular: boolean; }
+let commandCache: { key: string; at: number; directories: Array<Map<string, Command>> } | undefined;
+/** A long-lived process (a background job) still sees an agent installed after it started. */
+const COMMAND_CACHE_MS = 30_000;
+
+function commandDirectories(env: NodeJS.ProcessEnv, platform: NodeJS.Platform): Array<Map<string, Command>> {
+  const windows = platform === "win32";
+  const key = `${platform}\0${process.cwd()}\0${envValue(env, "PATH") ?? ""}\0${envValue(env, "PATHEXT") ?? ""}`;
+  if (commandCache?.key === key && Date.now() - commandCache.at < COMMAND_CACHE_MS) return commandCache.directories;
+  const directories: Array<Map<string, Command>> = [];
+  const seen = new Set<string>();
+  const entries = (envValue(env, "PATH") ?? "").split(windows ? ";" : ":")
+    .map(path => path.trim().replace(/^"(.*)"$/u, "$1")).filter(Boolean);
+  for (const directory of entries) {
+    const dirKey = windows ? resolve(directory).toLowerCase() : resolve(directory);
+    if (seen.has(dirKey)) continue;
+    seen.add(dirKey);
+    let listing: Dirent[];
+    try { listing = readdirSync(directory, { withFileTypes: true }); }
+    catch { directories.push(new Map()); continue; }
+    const names = new Map<string, Command>();
+    for (const entry of listing) {
+      if (entry.isDirectory()) continue;
+      // Windows names ignore case; other systems match them exactly, as `stat` did.
+      const name = windows ? entry.name.toLowerCase() : entry.name;
+      // First file of this name in the directory wins; later directories are separate maps.
+      if (!names.has(name)) names.set(name, { path: resolve(directory, entry.name), regular: entry.isFile() });
+    }
+    directories.push(names);
+  }
+  commandCache = { key, at: Date.now(), directories };
+  return directories;
+}
+
 function cliPaths(env: NodeJS.ProcessEnv, platform: NodeJS.Platform) {
   const windows = platform === "win32";
-  const directories = (envValue(env, "PATH") ?? "").split(windows ? ";" : ":")
-    .map(path => path.trim().replace(/^"(.*)"$/u, "$1")).filter(Boolean);
-  const extensions = windows ? ["", ...(envValue(env, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)] : [""];
+  const directories = commandDirectories(env, platform);
+  const extensions = (windows ? ["", ...(envValue(env, "PATHEXT") ?? ".COM;.EXE;.BAT;.CMD").split(";").filter(Boolean)] : [""])
+    .map(extension => extension.toLowerCase());
   return (commands: readonly string[]): string | null => {
-    for (const directory of directories) for (const command of commands) for (const extension of extensions) {
-      const path = resolve(directory, command + extension);
-      try {
-        const stat = statSync(path);
-        if (stat.isFile() && (windows || (stat.mode & 0o111) !== 0)
-          && (command !== "copilot" || !isCopilotLauncher(path))) return path;
-      } catch { /* Check the next PATH entry. */ }
+    // Directory, then command, then extension: an earlier folder's later command beats a later folder's earlier one.
+    for (const names of directories) for (const command of commands) for (const extension of extensions) {
+      const found = names.get(windows ? command.toLowerCase() + extension : command + extension);
+      if (!found) continue;
+      const path = found.path;
+      if (!windows || !found.regular) {
+        // `stat` follows a link to what it points at, which must be a file (and executable off Windows).
+        try {
+          const stat = statSync(path);
+          if (!stat.isFile() || (!windows && (stat.mode & 0o111) === 0)) continue;
+        } catch { continue; }
+      }
+      try { if (command === "copilot" && isCopilotLauncher(path)) continue; }
+      catch { continue; }
+      return path;
     }
     return null;
   };

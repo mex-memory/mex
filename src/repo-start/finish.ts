@@ -18,7 +18,9 @@ export interface FinishJob {
 }
 /**
  * The code map finishes on screen up to this many indexed files; a bigger repo keeps building
- * in the background (novu takes about 450 s) and never holds the screen.
+ * in the background and never holds the screen. Re-measured 29 Nov on the Rust engine, Windows
+ * laptop: a cold novu map is about 52 s on its own (10,015 files) and about 160 s beside code
+ * facts at setup; nest (2,468 files) 10 s; Hono 6 s. The limit below is about 12 s on screen.
  */
 export const SMALL_MAP_FILES = 3_000;
 /** Test-only: a lower bound, so a fixture counts as big. */
@@ -39,6 +41,8 @@ export interface FinishOptions {
   onFirstProgress?: () => void;
   /** Lets a caller stop waiting (Ctrl+C); resolves when it wants to stop. */
   interrupt?: Promise<void>;
+  /** A folder that is not a git repo. An empty one is not "your code". */
+  folder?: boolean;
 }
 export interface FinishResult {
   findings: Finding[];
@@ -55,7 +59,12 @@ const POLL_MS = 200;
 const count = (n: number) => n.toLocaleString("en-US");
 
 /** The result lines for finished jobs, in the order they ran. */
-export function resultFindings(rows: readonly JobRow[], facts: CodeFactsFile | undefined, summaries: ReadonlyMap<string, string> = new Map()): Finding[] {
+export function stillRunningLine(kind: string): string {
+  const what = WHAT[kind as FinishJob["kind"]] ?? "The rest";
+  return `${what} finishes in the background (\`mex jobs\` shows it)`;
+}
+
+export function resultFindings(rows: readonly JobRow[], facts: CodeFactsFile | undefined, summaries: ReadonlyMap<string, string> = new Map(), options: { folder?: boolean } = {}): Finding[] {
   const findings: Finding[] = [];
   for (const row of rows) {
     if (row.state === "failed" || row.state === "cancelled") {
@@ -70,7 +79,7 @@ export function resultFindings(rows: readonly JobRow[], facts: CodeFactsFile | u
       continue;
     }
     if (row.kind === "file-index") {
-      findings.push({ state: "ok", text: `Indexed ${count(row.results)} ${row.results === 1 ? "file" : "files"}${row.state === "done with gaps" ? ", some couldn't be read" : ""}` });
+      findings.push({ state: "ok", text: indexLine(row, summaries.get(row.id), options.folder === true) });
     } else if (facts?.skipped === "no commits") {
       findings.push({ state: "ok", text: "Git history: no commits yet" });
     } else if (facts && !facts.skipped) {
@@ -80,14 +89,38 @@ export function resultFindings(rows: readonly JobRow[], facts: CodeFactsFile | u
         ...(facts.layer_rules.length ? [`${count(facts.layer_rules.length)} layer ${facts.layer_rules.length === 1 ? "rule" : "rules"}`] : []),
         ...(facts.generated.length ? [`${count(facts.generated.length)} generated ${facts.generated.length === 1 ? "file" : "files"}`] : []),
       ];
-      findings.push({ state: "ok", text: `Git history (${count(facts.commits_read)} ${facts.commits_read === 1 ? "commit" : "commits"}): ${parts.join(", ")}` });
+      const total = facts.commits_total;
+      const commits = total && total > facts.commits_read
+        ? `the newest ${count(facts.commits_read)} of ${count(total)} commits`
+        : `${count(facts.commits_read)} ${facts.commits_read === 1 ? "commit" : "commits"}`;
+      findings.push({ state: "ok", text: `Git history (${commits}): ${parts.join(", ")}` });
     }
   }
   return findings;
 }
 
+/** The bar counts every discovered file. The summary counts the ones kept, and says why the rest were left out. */
+function indexLine(row: JobRow, summary: string | undefined, folder: boolean): string {
+  const match = summary ? /^([\d,]+) of ([\d,]+) files indexed\b.*\([\d,]+ parsed, ([\d,]+) not indexed(?:: ([^)]*))?\)/u.exec(summary) : null;
+  if (match && match[3] !== "0") {
+    // Completed jobs from earlier versions stored counts without separators.
+    const number = (digits: string) => Number(digits.replace(/,/gu, ""));
+    const parts = (match[4] ?? "").split(", ").filter(Boolean);
+    // Test inputs aren't code: they are skipped, not counted against the code that was left out.
+    const testPart = parts.find(part => /^[\d,]+ test data files?$/u.test(part));
+    const testData = testPart ? number(testPart.split(" ")[0]!) : 0;
+    const others = parts.filter(part => part !== testPart).map(part => part.replace(/\d[\d,]*/gu, digits => count(number(digits))));
+    const found = number(match[1]!), seen = number(match[2]!) - testData, left = number(match[3]!) - testData;
+    const skipped = testData ? `test data skipped (${count(testData)} ${testData === 1 ? "file" : "files"})` : "";
+    if (left > 0) return `Indexed ${count(found)} of ${count(seen)} files; ${count(left)} left out${others.length ? ` (${others.join(", ")})` : ""}${skipped ? `; ${skipped}` : ""}`;
+    return `Indexed ${count(found)} ${found === 1 ? "file" : "files"}; ${skipped}`;
+  }
+  if (folder && row.results === 0) return "No code in this folder yet. MEX's own marker is not your code.";
+  return `Indexed ${count(row.results)} ${row.results === 1 ? "file" : "files"}${row.state === "done with gaps" ? ", some couldn't be read" : ""}`;
+}
+
 export async function finishWork(options: FinishOptions): Promise<FinishResult> {
-  const { ownerId, recoverInterruptedJobs, releaseJobs, runOneBatch } = await import("../record/jobs.js");
+  const { ownerId, recoverInterruptedJobs, releaseJobs, requestJob, runOneBatch } = await import("../record/jobs.js");
   const { writer } = options;
   const self = ownerId("foreground");
   // A run killed while it waited left its jobs running under a dead process: queue them again.
@@ -95,10 +128,17 @@ export async function finishWork(options: FinishOptions): Promise<FinishResult> 
   const only = new Set(options.jobs.map(job => job.id));
   /** Jobs this run leaves to the background process (a big repo's code map). */
   const background = new Set<string>();
+  /** A code map with nothing indexed is cancelled, not reported as unfinished. */
+  const skipped = new Set<string>();
+  const summary = (id: string) => (writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1")
+    .get(id) as { summary: string } | undefined)?.summary;
   const indexed = () => {
     const index = options.jobs.find(job => job.kind === "file-index");
     const found = index && row(index.id);
-    return found && TERMINAL.has(found.state) ? found.results : undefined;
+    if (found?.state !== "done" && found?.state !== "done with gaps") return undefined;
+    if (found.results > 0) return found.results;
+    if (found.state === "done" && /^0 of 0 files indexed\b/u.test(summary(found.id) ?? "")) return 0;
+    return undefined;
   };
   const row = (id: string) => writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(id) as unknown as JobRow | undefined;
   const live = options.live ? new LiveLine(options.mode) : undefined;
@@ -122,10 +162,19 @@ export async function finishWork(options: FinishOptions): Promise<FinishResult> 
         continue;
       }
       const next = pending[0]!;
+      // Only cancel work that another process hasn't picked up.
+      if (next.kind === "graph-build" && indexed() === 0) {
+        const graph = row(next.id);
+        if (graph?.state === "queued" && requestJob(writer, next.id, "cancel", graph).state === "cancelled") {
+          skipped.add(next.id); only.delete(next.id);
+          continue;
+        }
+      }
       show(next);
       const ran = runOneBatch(writer, self, {
         only,
         onProgress: (job, text) => {
+          if (stopped) return;
           if (firstProgress) { firstProgress = false; options.onFirstProgress?.(); }
           const match = /^([\d,]+) of ([\d,]+)/u.exec(text);
           const fraction = match ? Number(match[1]!.replace(/,/gu, "")) / Math.max(1, Number(match[2]!.replace(/,/gu, ""))) : undefined;
@@ -141,35 +190,43 @@ export async function finishWork(options: FinishOptions): Promise<FinishResult> 
         await Promise.race([new Promise(resolve => setTimeout(resolve, POLL_MS)), stop]);
       }
     }
-  } finally { live?.stop(); }
+  } finally { await live?.stop(); }
 
   const summaries = new Map<string, string>();
   for (const job of options.jobs) {
-    const found = writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1").get(job.id) as { summary: string } | undefined;
-    if (found) summaries.set(job.id, found.summary);
+    const found = summary(job.id);
+    if (found) summaries.set(job.id, found);
   }
   const later: Finding[] = [];
   if (background.size) {
     const { ensureBackground } = await import("../record/background.js");
-    try { ensureBackground(); } catch { /* the next command starts it */ }
-    later.push({ state: "background", text: "Code map: building in the background (`mex jobs`)" });
+    const launch = ensureBackground();
+    if (!launch.started && launch.reason === "disabled") {
+      later.push({ state: "attention", text: "Code map: queued. Background work is off. Run `mex jobs run` to build it." });
+    } else if (!launch.started && (launch.reason === "failed" || launch.reason === "no-entry")) {
+      later.push({ state: "attention", text: "Code map: queued. Background work couldn't start. Run `mex jobs run` to build it." });
+    } else {
+      later.push({ state: "background", text: "Code map: building in the background (`mex jobs`)" });
+    }
   }
-  const rows = options.jobs.filter(job => !background.has(job.id)).map(job => row(job.id)).filter((item): item is JobRow => !!item);
+  if (skipped.size) later.push({ state: "ok", text: "Code map: nothing to map yet" });
+  const rows = options.jobs.filter(job => !background.has(job.id) && !skipped.has(job.id)).map(job => row(job.id)).filter((item): item is JobRow => !!item);
   if (rows.some(item => !TERMINAL.has(item.state))) {
     releaseJobs(writer, self);
     const { ensureBackground } = await import("../record/background.js");
     try { ensureBackground(); } catch { /* the next command starts it */ }
     const done = rows.filter(item => TERMINAL.has(item.state));
+    const pending = rows.filter(item => !TERMINAL.has(item.state));
     const facts = await readFacts(options);
     return {
       findings: [
-        ...resultFindings(done, facts, summaries), ...later,
-        { state: "background", text: "The rest finishes in the background (`mex jobs` shows it)" },
+        ...resultFindings(done, facts, summaries, { folder: options.folder }), ...later,
+        ...pending.map(item => ({ state: "background" as const, text: stillRunningLine(item.kind) })),
       ],
       handedOff: true, interrupted,
     };
   }
-  return { findings: [...resultFindings(rows, await readFacts(options), summaries), ...later], handedOff: false, interrupted: false };
+  return { findings: [...resultFindings(rows, await readFacts(options), summaries, { folder: options.folder }), ...later], handedOff: false, interrupted: false };
 }
 
 async function readFacts(options: FinishOptions): Promise<CodeFactsFile | undefined> {
