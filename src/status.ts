@@ -44,6 +44,8 @@ export interface StatusView {
   modelUse: { runs: number; percent: number | null; capPercent: number; estimated: true } | null;
   /** Latest deep analysis for this repo, or a saved skip. Absent when it was never offered or the record can't be read. */
   deepAnalysis?: string;
+  /** Reason from the latest code map job for this checkout, if it failed. */
+  codeMapFailure?: string;
 }
 export interface StatusOptions extends LocationOptions { cwd?: string; env?: NodeJS.ProcessEnv; now?: number; }
 function attempt<T>(read: () => T): T | null { try { return read(); } catch { return null; } }
@@ -157,6 +159,12 @@ export function readStatus(options: StatusOptions = {}): StatusView {
       if (root.row && reader) {
         const projectId = root.row.project_id;
         view.deepAnalysis = attempt(() => deepAnalysisStatus(reader, projectId, now)) ?? undefined;
+        const mapJob = attempt(() => reader.get<{ state: string; reason: string | null }>(
+          `SELECT state, reason FROM jobs
+           WHERE project_id=? AND kind IN ('graph-build','graph-refresh')
+             AND json_extract(params, '$.checkout')=? ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+          projectId, root.root));
+        if (mapJob?.state === "failed" && mapJob.reason) view.codeMapFailure = mapJob.reason;
       }
     }
     const hooks = attempt(() => checkedReader(openHooksReadOnly(options)));
@@ -290,6 +298,7 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
     if (k) lines.push(k.checks ? `  Checks (cached): ${k.checks.held} hold · ${k.checks.changed} changed (sent as a pointer) · ${k.checks.broken} broken (held back) · ${k.checks.unknown} not checked yet` : "  Checks: unknown");
     if (view.deepAnalysis) lines.push(view.deepAnalysis);
   }
+  if (view.codeMapFailure) lines.push("", `! Last code map job failed. ${view.codeMapFailure}`);
   if (options.codeMap) lines.push("", `${options.codeMap.state === "fresh" ? "✓" : "!"} Code map: ${options.codeMap.detail}`);
   lines.push("", "Background");
   const b = view.background, u = view.modelUse;

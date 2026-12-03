@@ -44,6 +44,9 @@ export function canTransition(from: JobState, to: JobState): boolean {
 
 export const MAX_SAME_FAILURES = 3;
 
+/** The job needs an external change before another attempt can help. */
+export class JobPermanentError extends Error {}
+
 export interface JobRow {
   id: string; project_id: string | null; kind: string; state: JobState; reason: string | null;
   progress: string | null; checkpoint: string | null; tokens_used: number; tokens_estimate: number | null;
@@ -378,7 +381,7 @@ export async function runOneBatch(writer: RecordWriter, self: string, options: R
     catch { /* progress is only shown, never relied on */ }
   };
   let result: BatchResult | undefined;
-  let failure: string | undefined;
+  let failure: { reason: string; permanent: boolean } | undefined;
   let modelHold: ModelWaitError | undefined;
   let usage: "jobs.completed" | "jobs.failed" | undefined;
   try {
@@ -389,7 +392,7 @@ export async function runOneBatch(writer: RecordWriter, self: string, options: R
     }));
   } catch (error) {
     if (error instanceof ModelWaitError) modelHold = error;
-    else failure = plainCause(error);
+    else failure = { reason: plainCause(error), permanent: error instanceof JobPermanentError };
   }
   const cleanup = inTransaction(writer.db, () => {
     const current = getJob(writer.db, job.id);
@@ -407,14 +410,19 @@ export async function runOneBatch(writer: RecordWriter, self: string, options: R
       return;
     }
     if (failure !== undefined) {
-      const failures = current.reason === failure ? current.failures + 1 : 1;
-      if (failures >= MAX_SAME_FAILURES) {
-        setState(writer.db, current, "failed", { reason: failure, failures });
+      const { reason, permanent } = failure;
+      const failures = current.reason === reason ? current.failures + 1 : 1;
+      if (permanent && current.request === "cancel") {
+        setState(writer.db, current, "cancelled", { reason: null, failures });
+        return;
+      }
+      if (permanent || failures >= MAX_SAME_FAILURES) {
+        setState(writer.db, current, "failed", { reason, failures });
         usage = "jobs.failed";
       }
       else if (current.request === "cancel") setState(writer.db, current, "cancelled", { reason: null, failures });
-      else if (current.request === "pause") setState(writer.db, current, "paused", { reason: failure, failures, request: null });
-      else setState(writer.db, current, "queued", { reason: failure, failures });
+      else if (current.request === "pause") setState(writer.db, current, "paused", { reason, failures, request: null });
+      else setState(writer.db, current, "queued", { reason, failures });
       return;
     }
     const r = result!;

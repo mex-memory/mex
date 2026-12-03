@@ -6,6 +6,7 @@ import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BuildResult } from "./engine.js";
 import { GraphEngineMemoryLimitError } from "./engine-memory.js";
+import { GraphCorpusLimitError, type GraphCorpusLimitName } from "./corpus-policy.js";
 import {
   boundedCandidateMessage,
   type GraphCandidateProgress,
@@ -262,6 +263,7 @@ function superviseCandidate(
     let result: BuildResult | undefined;
     let failure: GraphCandidateProcessError | undefined;
     let engineMemoryLimitMb: number | undefined;
+    let corpusLimit: GraphCorpusLimitName | undefined;
     let lastProgress: GraphCandidateProgress | undefined;
     const sentSignals = new Set<NodeJS.Signals>();
     child.stderr?.on("data", (chunk: Buffer) => stderr.append(chunk));
@@ -322,6 +324,7 @@ function superviseCandidate(
         result = message.result;
       } else {
         engineMemoryLimitMb = message.engineMemoryLimitMb;
+        corpusLimit = message.corpusLimit;
         stop(fail("worker-error", message.category));
       }
       if ((message.type === "complete" || message.type === "failed") && message.usage) {
@@ -338,6 +341,10 @@ function superviseCandidate(
       if (options.signal?.aborted) failure = fail("cancelled", "cancelled");
       if (engineMemoryLimitMb !== undefined && failure?.diagnostic?.reason === "worker-error") {
         reject(new GraphEngineMemoryLimitError(engineMemoryLimitMb));
+        return;
+      }
+      if (corpusLimit && failure?.diagnostic?.reason === "worker-error") {
+        reject(new GraphCorpusLimitError(corpusLimit));
         return;
       }
       if (failure || code !== 0 || signal || !result) {

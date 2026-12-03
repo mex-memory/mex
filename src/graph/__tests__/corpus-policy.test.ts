@@ -57,7 +57,9 @@ describe("graph corpus policy", () => {
       GRAPH_CORPUS_LIMITS.maxSourceBytes,
       1,
       "source",
-    )).toThrow(GraphCorpusLimitError);
+    )).toThrow("Source files exceed the 536,870,912-byte total limit. Add folders to graph.ignore in .mex/config.json.");
+    expect(() => addGraphCorpusBytes(GRAPH_CORPUS_LIMITS.maxConfigBytes, 1, "config"))
+      .toThrow("Config files exceed the 67,108,864-byte total limit. Add folders to graph.ignore in .mex/config.json.");
   });
 });
 

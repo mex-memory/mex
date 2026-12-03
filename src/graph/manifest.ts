@@ -134,7 +134,7 @@ export function discoverGraphConfigSources(root: string): Map<string, string> {
       ignore: graphCorpusIgnoreGlobs(root),
     }, GRAPH_CORPUS_LIMITS.maxConfigFiles, true).map(toPosix);
   } catch (error) {
-    throw new GraphSourceStagingError([sourceStagingFailure(".", "discover", error)]);
+    throw new GraphSourceStagingError([sourceStagingFailure(".", "discover", error)], error);
   }
   let configBytes = 0;
   const configs = configPaths.map((path) => {
@@ -153,7 +153,7 @@ export function discoverGraphConfigSources(root: string): Map<string, string> {
       );
       return [path, file.source] as const;
     } catch (error) {
-      throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)]);
+      throw new GraphSourceStagingError([sourceStagingFailure(path, "read", error)], error);
     }
   });
   return new Map(configs);
