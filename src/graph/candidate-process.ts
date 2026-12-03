@@ -14,6 +14,7 @@ import {
   type GraphCandidateRequest,
 } from "./candidate-protocol.js";
 import { phaseTimingsWorkerEnv } from "./phase-timing.js";
+import { graphSourceFileLimitOverride } from "./read-discovery.js";
 import { createGraphWorkspace } from "./storage.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -193,6 +194,8 @@ async function runGraphCandidateAttempt(options: GraphCandidateProcessOptions, s
   const workspaceIdentity = identity(workspace);
   let failure: unknown;
   try {
+    // Discovery runs in the child, which cannot see the parent's async context.
+    const maxSourceFiles = graphSourceFileLimitOverride();
     const request: GraphCandidateRequest = {
       version: 1,
       operation: options.operation,
@@ -202,6 +205,7 @@ async function runGraphCandidateAttempt(options: GraphCandidateProcessOptions, s
       workspace,
       workspaceIdentity,
       mexIdentity: identity(dirname(options.candidatePath)),
+      ...(maxSourceFiles !== undefined ? { maxSourceFiles } : {}),
     };
     return await superviseCandidate(options, request, startupTimeoutMs, attempt);
   } catch (error) {
@@ -344,7 +348,9 @@ function superviseCandidate(
         return;
       }
       if (corpusLimit && failure?.diagnostic?.reason === "worker-error") {
-        reject(new GraphCorpusLimitError(corpusLimit));
+        // The message names the limit the child enforced, which can be lower than the policy's.
+        reject(new GraphCorpusLimitError(corpusLimit, undefined,
+          corpusLimit === "maxSourceFiles" ? request.maxSourceFiles : undefined));
         return;
       }
       if (failure || code !== 0 || signal || !result) {

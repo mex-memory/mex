@@ -1,5 +1,5 @@
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, openSync, renameSync, statSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { VERSION } from "../version.js";
 import { openRecord, openRecordReadOnly, type RecordReader, type RecordWriter } from "./index.js";
@@ -183,6 +183,20 @@ function openLog(home: string): number {
   const file = join(home, "background.log");
   try { if (statSync(file).size > LOG_LIMIT_BYTES) renameSync(file, `${file}.1`); } catch { /* new log */ }
   return openSync(file, "a");
+}
+/**
+ * One timestamped line in the background log from outside the worker, such as a failed review read.
+ * Diagnostics must never break the caller, so every failure is swallowed.
+ */
+export function appendBackgroundLog(home: string, message: string): void {
+  let fd: number | undefined;
+  try {
+    fd = openLog(home);
+    writeSync(fd, `${new Date().toISOString()} ${message}
+`);
+  } catch { /* the home or log may be unwritable */ } finally {
+    if (fd !== undefined) try { closeSync(fd); } catch { /* already closed */ }
+  }
 }
 function log(message: string): void {
   try { process.stdout.write(`${new Date().toISOString()} ${message}\n`); } catch { /* log is best effort */ }

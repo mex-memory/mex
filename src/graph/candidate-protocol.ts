@@ -18,6 +18,8 @@ export const graphCandidateRequest = z.object({
   workspace: text,
   workspaceIdentity: identity,
   mexIdentity: identity,
+  // A lowered source-file limit from the parent. Never above the policy limit, so the request cannot widen the corpus.
+  maxSourceFiles: count.positive().max(GRAPH_CORPUS_LIMITS.maxSourceFiles).optional(),
 }).strict();
 export type GraphCandidateRequest = z.infer<typeof graphCandidateRequest>;
 

@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { appendFileSync } from "node:fs";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
+import { appendBackgroundLog } from "../record/background.js";
 import { openRecord, recordLocation, type RecordWriter } from "../record/index.js";
 import { processAlive } from "../record/jobs.js";
 import { reviewReadPrefix as PREFIX } from "../record/learning-rows.js";
@@ -721,8 +721,8 @@ export function startReviewRead(root: string, project: string, window = reviewWi
         const frame = typeof stack === "string" ? stack.split("\n").slice(1)
           .map(line => /(?:[/\\])(review-read\.[jt]s|forge\.[jt]s|cli\.js):(\d+:\d+)\)?$/u.exec(line))
           .find(match => match) : undefined;
-        appendFileSync(join(writer?.location.home ?? recordLocation({ create: false }).home, "background.log"),
-          `${new Date().toISOString()} Review read failed while ${phase} (${detail})${frame ? ` at ${frame[1]}:${frame[2]}` : ""}.\n`);
+        appendBackgroundLog(writer?.location.home ?? recordLocation({ create: false }).home,
+          `Review read failed while ${phase} (${detail})${frame ? ` at ${frame[1]}:${frame[2]}` : ""}.`);
       } catch { /* the record or log may be unwritable */ }
       return { kind: "failed" };
     } finally { if (!holdWriter) finish(); }

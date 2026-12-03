@@ -248,3 +248,15 @@ describe("the background process, for real", () => {
     expect(mod.restartIfPending({ home: writer.location.home, entry: bundle, args: [] })).toBeUndefined();
   });
 });
+
+describe("the background log from outside the worker", () => {
+  it("appends one timestamped line, rolls an oversized log over, and never throws", () => {
+    const file = join(writer.location.home, "background.log");
+    writeFileSync(file, "x".repeat(mod.LOG_LIMIT_BYTES + 1));
+    mod.appendBackgroundLog(writer.location.home, "Review read failed while reading GitHub reviews (TypeError).");
+    expect(readFileSync(`${file}.1`, "utf8")).toHaveLength(mod.LOG_LIMIT_BYTES + 1);
+    expect(logText()).toMatch(/^\d{4}-\d\d-\d\dT[\d:.]+Z Review read failed while reading GitHub reviews \(TypeError\)\.\n$/u);
+    expect(() => mod.appendBackgroundLog(join(home, "missing", "home"), "lost")).not.toThrow();
+    expect(existsSync(join(home, "missing"))).toBe(false);
+  });
+});
