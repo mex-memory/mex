@@ -634,7 +634,11 @@ it("renders saved review counts while the worker is still reading", async () => 
   }));
   registerJobKind(createLearnKind({ model }));
   try {
-    expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    // Where one batch ends depends on machine speed now that sorting starts while reading continues.
+    // Step the job until it reads comment text, as the background worker would.
+    for (let step = 0; step < 5 && !duringRead.mock.calls.length; step++) {
+      expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    }
     expect(duringRead).toHaveBeenCalledWith(5);
     const live = readActivity({ home: writer.location.home }, job.id);
     expect(live).toMatchObject({ startedAt: job.created_at });
