@@ -18,6 +18,8 @@ for (const [key, value] of Object.entries({ MEX_BACKGROUND: "0", MEX_INSTALL_AUT
 
 const { runRepoStart } = await import("../src/repo-start/command.js");
 const { openRecord, openRecordReadOnly } = await import("../src/record/index.js");
+const { listJobs } = await import("../src/record/jobs.js");
+const { readStatus, formatStatus } = await import("../src/status.js");
 const { readSetupSteps, setupFailureDetail } = await import("../src/repo-start/steps.js");
 const { readAnswers } = await import("../src/repo-start/questions/answers.js");
 const { recordLocation } = await import("../src/record/location.js");
@@ -81,6 +83,18 @@ beforeAll(() => { mkdirSync(join(base, "fixtures"), { recursive: true }); });
 afterAll(() => { vi.unstubAllEnvs(); rmSync(base, { recursive: true, force: true, maxRetries: 5 }); });
 
 describe("the setup screen's states", () => {
+  it("reports the same file coverage in setup, status and jobs", async () => {
+    const root = repo("with-test-data", { "src/app.ts": "export const value = 1;", "testdata/broken.ts": "export function (" });
+    const { text } = await setup(root, { answer: enter }, { MEX_TEST_SMALL_MAP_FILES: "0" });
+    expect(text).toContain("Indexed 1 file; test data skipped (1 file)");
+    const reader = openRecordReadOnly()!;
+    try {
+      const summary = listJobs(reader).find(job => job.kind === "file-index")?.summary;
+      expect(summary).toMatch(/^1 of 2 files indexed in \d+\.\d s \(1 parsed, 1 not indexed: 1 test data file\)$/u);
+      expect(formatStatus(readStatus({ cwd: root }))).toContain(`File index: ${summary}`);
+    } finally { reader.close(); }
+  }, 60_000);
+
   it("small repo: the code map finishes on screen, and with no reviews learn deeper costs $0 and starts nothing", async () => {
     const { text, steps } = await setup(FIXTURES.small!(), { answer: enter });
     expect(steps.map(step => [step.kind, step.state]), setupFailureDetail(steps)).toEqual([["file-index", "done"], ["code-facts", "done"], ["graph-build", "done"]]);

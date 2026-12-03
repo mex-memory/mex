@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { globIterateSync, type GlobOptions } from "glob";
 import { isSupportedSourceFile, SUPPORTED_SOURCE_GLOB } from "./extraction/grammars.js";
 import { recallWalk, recordingWalkFs, rememberWalk } from "./source-memo.js";
+import { TEST_DATA_DIRECTORY } from "../shared/code-corpus.js";
 
 /** One source of truth for repository files that participate in graph identity. */
 export const GRAPH_CORPUS_IGNORE_GLOBS = Object.freeze([
@@ -15,7 +16,7 @@ export const GRAPH_CORPUS_IGNORE_GLOBS = Object.freeze([
   "**/coverage/**",
   "**/.next/**",
   "**/out/**",
-  "**/testdata/**",
+  `**/${TEST_DATA_DIRECTORY}/**`,
 ] as const);
 
 /**

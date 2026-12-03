@@ -3,6 +3,7 @@ import { readdirSync, readFileSync, type Dirent } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
 import { promisify } from "node:util";
+import { TEST_DATA_DIRECTORY } from "../shared/code-corpus.js";
 
 const run = promisify(execFile);
 
@@ -14,6 +15,14 @@ const NOT_READ = [/(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnp
 
 export function skippedByRule(path: string): boolean {
   return NOT_READ.some((pattern) => pattern.test(path));
+}
+
+/** Listed for coverage, but excluded from the code corpus. */
+const TEST_DATA_PREFIX = `${TEST_DATA_DIRECTORY}/`;
+const TEST_DATA_SEGMENT = `/${TEST_DATA_PREFIX}`;
+
+export function isTestDataPath(path: string): boolean {
+  return path.startsWith(TEST_DATA_PREFIX) || path.includes(TEST_DATA_SEGMENT);
 }
 
 /** The commit at HEAD, or undefined without git or commits. */

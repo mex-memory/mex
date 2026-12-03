@@ -1,6 +1,8 @@
 import { describe, expect, it } from "vitest";
-import { formatSeconds, LiveLine, progressLine, renderDone, renderScreen, renderNext, NOTE_EXAMPLE, screenMode, wrap, type ScreenModel } from "../screen.js";
+import { formatSeconds, LiveLine, progressLine, renderDone, renderFindings, renderScreen, renderNext, NOTE_EXAMPLE, screenMode, wrap, type ScreenModel } from "../screen.js";
 import { resultFindings } from "../finish.js";
+import { Rich } from "../rich.js";
+import { stripVTControlCharacters } from "node:util";
 import type { JobRow } from "../../record/jobs.js";
 import { detectCaller, isAgentCaller } from "../caller.js";
 
@@ -137,6 +139,31 @@ describe("the first screen", () => {
     expect(resultFindings([row("file-index", "done", 0)], undefined, new Map(), { folder: true })).toEqual([
       { state: "ok", text: "No code in this folder yet. MEX's own marker is not your code." },
     ]);
+  });
+
+  it("shows grouped counts and test data left out in both setup screens", () => {
+    const row = { id: "idx", kind: "file-index", state: "done", results: 12000 } as JobRow;
+    const details = "12,000 of 14,000 files; 2,000 left out (2,000 ignored); test data skipped (12,000 files)";
+    for (const summary of [
+      "12000 of 26000 files indexed in 4.0 s (11000 parsed, 14000 not indexed: 12000 test data files, 2000 ignored)",
+      "12,000 of 26,000 files indexed in 4.0 s (11,000 parsed, 14,000 not indexed: 12,000 test data files, 2,000 ignored)",
+    ]) {
+      const findings = resultFindings([row], undefined, new Map([[row.id, summary]]));
+      expect(renderFindings(findings, screenMode({ stdoutTTY: false, env: {} }))).toEqual([`ok Indexed ${details}`]);
+      expect(new Rich({}, 120).rows(findings).map(stripVTControlCharacters)).toEqual([expect.stringMatching(
+        /^   ✓ Your code\s+12,000 of 14,000 files; 2,000 left out \(2,000 ignored\); test data skipped \(12,000 files\)$/u,
+      )]);
+    }
+  });
+
+  it("names skipped test data on its own when nothing else was left out", () => {
+    const row = { id: "idx", kind: "file-index", state: "done", results: 5799 } as JobRow;
+    const summary = "5,799 of 69,705 files indexed in 3.2 s (5,799 parsed, 63,906 not indexed: 63,906 test data files)";
+    const findings = resultFindings([row], undefined, new Map([[row.id, summary]]));
+    expect(renderFindings(findings, screenMode({ stdoutTTY: false, env: {} }))).toEqual(["ok Indexed 5,799 files; test data skipped (63,906 files)"]);
+    expect(new Rich({}, 120).rows(findings).map(stripVTControlCharacters)).toEqual([expect.stringMatching(
+      /^   ✓ Your code\s+5,799 files indexed · test data skipped \(63,906 files\)$/u,
+    )]);
   });
 
   it("keeps the home refusal on word boundaries at 120 columns", () => {
