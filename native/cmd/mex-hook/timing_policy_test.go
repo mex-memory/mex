@@ -112,7 +112,7 @@ func TestTimingKnownSamples(t *testing.T) {
 		{"earlier, slower Windows counter writer", "windows", true, 32.53, 40.35, 7.96, 10.01, false, false},
 		{"macOS p95 tail", "darwin", true, 8.08, 28.02, 4.21, 8.63, true, false},
 		{"Windows additional 20ms", "windows", true, 35.69, 38.90, 7.38, 9.02, false, false},
-		{"Linux additional 6ms", "linux", true, 8.76, 8.98, 0.82, 0.89, false, true},
+		{"Linux additional 6ms", "linux", true, 11.32, 11.75, 1.18, 1.33, false, true},
 	} {
 		t.Run(sample.name, func(t *testing.T) {
 			duration := func(ms float64) time.Duration { return time.Duration(math.Round(ms * 1e6)) }
