@@ -377,7 +377,11 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		}
 		noteHookError(recordDirectory, ev.Agent, nativeEvent, errorKind(deliveryErr), deliveryErr.Error(), now)
 		failed = true
-		reply = contract.Reply{}
+		// A start brief that couldn't be recorded still goes out.
+		var partial *delivery.PartialError
+		if !errors.As(deliveryErr, &partial) {
+			reply = contract.Reply{}
+		}
 	}
 	// The speed bump, on every agent whose pre-tool hook can deny a call.
 	if ev.Kind == contract.PreTool && !h.levers.raw && !h.levers.noBump && !failed {

@@ -7,9 +7,11 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/internal/contract"
 )
 
@@ -201,4 +203,31 @@ func TestSubagentBrief(t *testing.T) {
 	if budget != 600 {
 		t.Fatal(budget)
 	}
+}
+
+// "Where you left off" runs git several times; on a busy machine that took
+// seconds and held the whole session start. Now what isn't ready in time
+// waits, unshown, for the next new session.
+func TestSlowCarryDoesNotHoldTheSessionStart(t *testing.T) {
+	f := newFixture(t)
+	var calls atomic.Int32
+	gather, wait := gatherCarries, carryWait
+	defer func() { gatherCarries, carryWait = gather, wait }()
+	carryWait = 300 * time.Millisecond
+	gatherCarries = func(contract.Event, Environment) []capture.Carry {
+		if calls.Add(1) == 1 {
+			time.Sleep(3 * time.Second)
+		}
+		text := "Where the person left off on main: the failing login test."
+		return []capture.Carry{{EntryID: "mex:continuity", NoticeID: "continuity:fixture", Text: text, Tokens: 12}}
+	}
+	started := time.Now()
+	if out := f.start("startup"); strings.Contains(out, "left off") {
+		t.Fatalf("a late carry was sent: %s", out)
+	}
+	if took := time.Since(started); took > 2*time.Second {
+		t.Fatalf("a slow carry held the session start for %s", took)
+	}
+	f.session = "s2"
+	mustHave(t, f.start("startup"), "Where the person left off on main")
 }

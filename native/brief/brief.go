@@ -157,6 +157,10 @@ const maxCorrections = 2
 
 const nativeCheckBudget = 25 * time.Millisecond
 
+// clock times the native rule-file check; tests move it to cut a check off
+// mid-way, which real time does only on a busy machine.
+var clock = time.Now
+
 const nativeSetAside = "Correction: set aside the notes in MEX-generated rule files for this session. Check the current code before following them."
 
 func (r Result) Retractions() string {
@@ -232,6 +236,18 @@ func strength(e *entries.Entry) int {
 		return 3
 	}
 	return 4
+}
+
+func noteRank(e *entries.Entry) int {
+	switch e.Kind {
+	case "rule", "pitfall":
+		return 0
+	case "procedure", "recipe":
+		return 1
+	case "decision":
+		return 2
+	}
+	return 3
 }
 
 func inScope(e *entries.Entry, file string) bool {
@@ -379,6 +395,17 @@ func Build(opts Options) (result Result, buildErr error) {
 		if strength(a.entry) != strength(b.entry) {
 			return strength(a.entry) < strength(b.entry)
 		}
+		// When time or room runs short, the person's notes are cut in this
+		// order, not by their random ids: what must not be broken first, then
+		// the newest.
+		if a.level == "personal" {
+			if noteRank(a.entry) != noteRank(b.entry) {
+				return noteRank(a.entry) < noteRank(b.entry)
+			}
+			if a.entry.Created != b.entry.Created {
+				return a.entry.Created > b.entry.Created
+			}
+		}
 		return a.entry.ID < b.entry.ID
 	})
 	evaluator, err := check.NewEvaluator(opts.Checkout)
@@ -490,7 +517,7 @@ func Build(opts Options) (result Result, buildErr error) {
 	// budget. The optional brief can run out of time while opening stores.
 	var nativeDeadline time.Time
 	if !opts.Deadline.IsZero() {
-		nativeDeadline = time.Now().Add(nativeCheckBudget)
+		nativeDeadline = clock().Add(nativeCheckBudget)
 		evaluator.LimitDelivery(nativeDeadline)
 	}
 	retracted, loaded := map[string]bool{}, map[string]bool{}
@@ -502,13 +529,13 @@ func Build(opts Options) (result Result, buildErr error) {
 			if retracted[id] {
 				continue
 			}
-			if !nativeDeadline.IsZero() && !time.Now().Before(nativeDeadline) {
+			if !nativeDeadline.IsZero() && !clock().Before(nativeDeadline) {
 				unverifiedNative = true
 				break
 			}
 			verdict := check.Unknown
 			level, entryHash := "", ""
-			supported := false
+			supported, cutOff := false, false
 			for _, c := range nativeCandidates[id] {
 				e := c.entry
 				line := file.generated[id]
@@ -517,6 +544,14 @@ func Build(opts Options) (result Result, buildErr error) {
 					continue // The generated version can lag the entry itself.
 				}
 				verdict, level, entryHash = verdictOf(c), c.level, c.hash
+				if verdict != check.Held && !nativeDeadline.IsZero() && !time.Now().Before(nativeDeadline) {
+					// Cut off by this check's own deadline, so not checked at
+					// all: no correction for it, and the brief checks it again
+					// without that limit.
+					delete(verdicts, c.level+"/"+c.hash)
+					cutOff = true
+					break
+				}
 				if e.Status == "active" && !retired[id] &&
 					(verdict == check.Held || verdict == check.Unknown && len(e.Checks) == 0 && !e.Learned()) &&
 					ruleChanges.For(id, c.hash) == nil {
@@ -527,6 +562,10 @@ func Build(opts Options) (result Result, buildErr error) {
 					}
 					break
 				}
+			}
+			if cutOff {
+				unverifiedNative = true
+				break
 			}
 			if supported {
 				continue
@@ -603,7 +642,10 @@ func Build(opts Options) (result Result, buildErr error) {
 		if len(visiting) >= 32 {
 			return nil, false
 		}
-		if seen[e.ID] || visiting[e.ID] || fallbackIDs[e.ID] || result.Coverage.Covers(e.ID, opts.Agent, opts.Path) {
+		// Once the rule files are set aside, the person's notes they carried
+		// come in the brief instead, checked, or the agent would have none.
+		covered := result.Coverage.Covers(e.ID, opts.Agent, opts.Path) && !(unverifiedNative && c.level == "personal")
+		if seen[e.ID] || visiting[e.ID] || fallbackIDs[e.ID] || covered {
 			return nil, true
 		}
 		if !usable(c, area) {

@@ -136,7 +136,17 @@ const maxPromptPointers = 2
 // advisory hint and an existing ledger allow follow-ups without a new candidate.
 // With no candidate, covered edit, pending observation, rescue, history notice
 // or lifecycle work, the event returns before SQLite.
+// PartialError: recording failed, but the reply still carries what the agent
+// should get. The hook logs the error and sends the reply.
+type PartialError struct{ Err error }
+
+func (e *PartialError) Error() string { return e.Err.Error() }
+func (e *PartialError) Unwrap() error { return e.Err }
+
 func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr error) {
+	// What the start brief's own transaction gave, once it ran.
+	var startDecided bool
+	var startGiven string
 	if ev.Prompt != nil {
 		prompt := *ev.Prompt
 		prompt.Text = rank.PromptText(prompt.Text)
@@ -171,12 +181,34 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 		isLifecycle = false
 	}
 	var start brief.Result
+	var carries <-chan []capture.Carry
+	carryDeadline := time.Now().Add(carryWait)
+	if isLifecycle && (reason == "startup" || reason == "clear") {
+		carries = startCarries(ev, env)
+	}
 	if isLifecycle && (reason == "startup" || reason == "clear" || reason == "fork" || reason == "resume") {
 		start = prepareStart(ev, env)
-		// Already loaded native instructions need their retraction even if
-		// recording the brief or opening hooks.db times out.
+		// The brief is decided from files before SQLite opens. Recording it is
+		// best effort: when hooks.db is busy, out of time or damaged, the
+		// person's notes still go out, unrecorded, and so are not claimed as
+		// given. Once its own transaction has run, what it gave goes out even
+		// if a later step fails. Already loaded native instructions need their
+		// retraction in every case.
+		newStart := reason != "resume"
 		defer func() {
-			if hookErr != nil && start.NativeStale {
+			if hookErr == nil {
+				return
+			}
+			text := ""
+			if newStart && record.Unavailable(hookErr) {
+				text = startGiven
+				if !startDecided {
+					text = unrecordedStart(ev, env, start)
+				}
+			}
+			if text != "" {
+				reply, hookErr = contract.Reply{Context: text}, &PartialError{Err: hookErr}
+			} else if start.NativeStale {
 				reply, hookErr = contract.Reply{Context: start.Retractions()}, nil
 			}
 		}()
@@ -352,6 +384,9 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 		if err != nil {
 			return contract.Reply{}, err
 		}
+		if reason == "startup" || reason == "clear" || reason == "fork" {
+			startDecided, startGiven = true, text
+		}
 		if reason == "resume" && start.NativeStale {
 			blocks = append(blocks, start.Retractions())
 		}
@@ -360,7 +395,7 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 		}
 		// A new session, not a resume, a fork or a compaction.
 		if reason == "startup" || reason == "clear" {
-			blocks = append(blocks, carryBlocks(h, ev, env)...)
+			blocks = append(blocks, carryBlocks(h, ev, env, carries, carryDeadline)...)
 		}
 	}
 	if lateRecovery {

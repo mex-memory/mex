@@ -343,6 +343,95 @@ func TestBusyHookWriteFailsOpen(t *testing.T) {
 	t.Logf("locked writer returns an ignorable error after %.3f ms (bound %s)", float64(elapsed.Nanoseconds())/1e6, WriterOperationTimeout)
 }
 
+// A hooks.db overwritten with junk used to keep MEX off in every later
+// session. The next open sets it aside and starts a fresh one.
+func TestDamagedHooksDatabaseIsSetAsideAndReplaced(t *testing.T) {
+	location := testLocation(t)
+	junk := []byte("not a database, just text that is long enough to look like a header......")
+	if err := os.WriteFile(location.Hooks, junk, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	hooks, err := openHooks(location, testBudget)
+	if err != nil {
+		t.Fatal("a damaged hooks.db was not replaced:", err)
+	}
+	if err := hooks.PutSession(Session{SessionID: "after", Agent: "codex", ProjectID: "p", Checkout: "/fixture", StartedAt: "now", LastSeenAt: "now"}); err != nil {
+		t.Fatal(err)
+	}
+	hooks.Close()
+	kept, _ := filepath.Glob(location.Hooks + DamagedSuffix + "*")
+	var main []string
+	for _, k := range kept {
+		if !strings.HasSuffix(k, "-wal") && !strings.HasSuffix(k, "-shm") {
+			main = append(main, k)
+		}
+	}
+	if len(main) != 1 {
+		t.Fatal("the damaged file was not kept", kept)
+	}
+	if data, _ := os.ReadFile(main[0]); string(data) != string(junk) {
+		t.Fatal("the kept file is not the damaged one")
+	}
+	// A healthy database is never moved, even when asked.
+	if moved, err := SetAsideDamagedHooks(context.Background(), location.Hooks, time.Now()); moved != "" || err != nil {
+		t.Fatal("a healthy hooks.db was set aside", moved, err)
+	}
+	// A recovery lock left by a hook that died is taken over once it is old.
+	if err := os.WriteFile(location.Hooks+".recover", nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := SetAsideDamagedHooks(context.Background(), location.Hooks, time.Now()); !errors.Is(err, ErrRecoveryBusy) {
+		t.Fatal("a fresh recovery lock was ignored", err)
+	}
+	if _, err := SetAsideDamagedHooks(context.Background(), location.Hooks, time.Now().Add(time.Minute)); err != nil {
+		t.Fatal("a stale recovery lock blocked recovery", err)
+	}
+}
+
+// Several hooks find the same damaged file at once. One sets it aside; none
+// moves the fresh database another made, so every write that succeeded stays.
+func TestDamagedHooksDatabaseRecoversOnceUnderParallelOpens(t *testing.T) {
+	location := testLocation(t)
+	if err := os.WriteFile(location.Hooks, []byte("junk junk junk junk junk junk junk junk junk junk junk junk junk junk junk junk"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	const callers = 8
+	written := make(chan string, callers)
+	done := make(chan struct{})
+	for i := 0; i < callers; i++ {
+		go func(i int) {
+			defer func() { done <- struct{}{} }()
+			hooks, err := openHooks(location, testBudget)
+			if err != nil {
+				return // fails open: the next call gets the fresh file
+			}
+			defer hooks.Close()
+			id := fmt.Sprintf("caller-%d", i)
+			if hooks.PutSession(Session{SessionID: id, Agent: "codex", ProjectID: "p", Checkout: "/fixture", StartedAt: "now", LastSeenAt: "now"}) == nil {
+				written <- id
+			}
+		}(i)
+	}
+	for i := 0; i < callers; i++ {
+		<-done
+	}
+	close(written)
+	hooks, err := openHooks(location, testBudget)
+	if err != nil {
+		t.Fatal("still damaged after parallel opens:", err)
+	}
+	defer hooks.Close()
+	for id := range written {
+		if s, err := hooks.Session(id); err != nil || s == nil {
+			t.Fatal("a fresh database was moved aside: lost", id, err)
+		}
+	}
+	kept, _ := filepath.Glob(location.Hooks + DamagedSuffix + "*")
+	if len(kept) != 1 {
+		t.Fatal("expected one kept file", kept)
+	}
+}
+
 // TestPeer is a test-only process bridge, never shipped as a CLI or shim.
 func TestPeer(t *testing.T) {
 	mode := os.Getenv("MEX_RECORD_TEST_PEER")

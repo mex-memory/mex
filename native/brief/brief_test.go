@@ -101,6 +101,25 @@ func TestBriefKeepsThePersonsNotesPastTheDeadline(t *testing.T) {
 	}
 }
 
+// When time runs short, the notes cut are the least pressing ones, not the
+// ones whose random ids sort last: rules and pitfalls go first, then the
+// newest of the rest.
+func TestBriefCutsTheLeastPressingNotesWhenTimeRunsShort(t *testing.T) {
+	opts := setup(t)
+	for i := 0; i < maxLateNotes+2; i++ {
+		id := fmt.Sprintf("mx_fact%02d", i)
+		put(t, opts.MexHome, "projects/"+project+"/notes/"+id+".md", entry(id, fmt.Sprintf("Fact %d.", i), "fact", "**", "[]"))
+	}
+	put(t, opts.MexHome, "projects/"+project+"/notes/mx_zrule1.md", entry("mx_zrule1", "Never push to main.", "rule", "**", "[]"))
+	newer := strings.Replace(entry("mx_zfact9", "Newest fact.", "fact", "**", "[]"), "created: 2026-11-15", "created: 2026-12-01", 1)
+	put(t, opts.MexHome, "projects/"+project+"/notes/mx_zfact9.md", newer)
+	opts.Deadline = time.Now().Add(-time.Second)
+	r := build(t, opts)
+	if len(r.Items) == 0 || r.Items[0].ID != "mx_zrule1" || r.Items[1].ID != "mx_zfact9" {
+		t.Fatalf("a rule or the newest note was cut ahead of older facts: %s", r.Text)
+	}
+}
+
 // The person's notes have their own budget (MaxNoteTokens) beside the one
 // for team entries and commands (MaxTokens): notes never crowd out the team's
 // lines, and team lines never crowd out the notes.
@@ -414,6 +433,33 @@ func TestStaleNoteInMexRuleFilesIsRetractedAndRebuildAsked(t *testing.T) {
 	}
 	if !strings.Contains(r.Text, "Correction: the MEX note mx_note02") || strings.Contains(r.Text, "vitest") {
 		t.Fatalf("correction must name the note without repeating it: %q", r.Text)
+	}
+}
+
+// On a busy machine the rule-file check can run out of time in the middle
+// of a note. That note wasn't checked: it gets no "no longer matches the
+// code" correction, and since the rule files are then set aside, the brief
+// gives it instead, checked without that limit.
+func TestNoteCutOffByTheRuleFileCheckStillReachesTheBrief(t *testing.T) {
+	opts := setup(t)
+	opts.Agent = "claude-code"
+	checks := "\n    - kind: key\n      role: complete\n      target: {file: package.json, pointer: /scripts/test}\n      saw: {value: vitest}\n      files: {}"
+	put(t, opts.MexHome, "projects/"+project+"/notes/mx_note02.md", entry("mx_note02", "Tests run with vitest.", "fact", "**", checks))
+	text := "<!-- mex:generated -->\n- Tests run with vitest. <!-- mx_note02 -->\n"
+	put(t, opts.Checkout, ".claude/rules/mex-local.md", text)
+	manifest(t, opts.MexHome, "projects/"+project+"/native-local.json", ".claude/rules/mex-local.md", text)
+	put(t, opts.Checkout, "package.json", `{"scripts":{"test":"vitest"}}`)
+	// The check starts in time by its own clock, but its deadline has already
+	// passed for the evaluator: cut off mid-way.
+	clock = func() time.Time { return time.Now().Add(-time.Hour) }
+	defer func() { clock = time.Now }()
+	opts.Deadline = time.Now().Add(time.Hour)
+	r := build(t, opts)
+	if strings.Contains(r.Text, "Correction: the MEX note mx_note02") {
+		t.Fatalf("an unchecked note was called stale: %s", r.Text)
+	}
+	if len(r.Items) != 1 || r.Items[0].ID != "mx_note02" || !strings.Contains(r.Text, nativeSetAside) {
+		t.Fatalf("the note was lost when its check ran out of time: %s", r.Text)
 	}
 }
 

@@ -53,9 +53,22 @@ export interface StatusView {
   fileIndex?: string;
   /** Reason from the latest code map job for this checkout, if it failed. */
   codeMapFailure?: string;
+  /** Damaged hook databases the hooks set aside and replaced, newest last. Absent when there are none. */
+  hooksSetAside?: { path: string; at: string }[];
 }
 export interface StatusOptions extends LocationOptions { cwd?: string; env?: NodeJS.ProcessEnv; now?: number; }
 function attempt<T>(read: () => T): T | null { try { return read(); } catch { return null; } }
+
+/** hooks.db.corrupt-<UTC yyyymmdd-hhmmss>: what the Go hook keeps when it replaces a damaged hooks.db. */
+const SET_ASIDE = /^hooks\.db\.corrupt-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-\d+)?$/u;
+function readSetAside(directory: string): { path: string; at: string }[] {
+  const found: { path: string; at: string }[] = [];
+  for (const name of readdirSync(directory)) {
+    const m = SET_ASIDE.exec(name);
+    if (m) found.push({ path: join(directory, name), at: `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z` });
+  }
+  return found.sort((a, b) => a.at.localeCompare(b.at) || a.path.localeCompare(b.path));
+}
 function checkedReader(reader: RecordReader | undefined): RecordReader | undefined {
   if (reader?.diagnostic) { reader.close(); throw new Error("Unreadable record"); }
   return reader;
@@ -133,6 +146,8 @@ export function readStatus(options: StatusOptions = {}): StatusView {
   const view: StatusView = { version: VERSION, repository: root ? { state: "unknown", capture: "unknown" } : null,
     agents: [], binary: { state: "unknown" }, hookErrors: location ? readHookErrors(location.directory) : null,
     knowledge: null, background: null, modelUse: null };
+  const setAside = location ? attempt(() => readSetAside(location.directory)) : null;
+  if (setAside?.length) view.hooksSetAside = setAside;
   try {
     view.outputLevers = (env.MEX_LEVERS === "on" || env.MEX_LEVERS !== "off" && reader?.setting("global", "levers.output") === "on") ? "on" : "off";
     const detected = detectAgents({ env, includeSessions: false }).filter(agent => agent.installed);
@@ -246,7 +261,7 @@ export function statusProblems(view: StatusView, now = Date.now()): string[] {
   if (view.repository && !view.knowledge) problems.push("Knowledge unknown: run mex check for details");
   if (view.knowledge && !view.knowledge.checks) problems.push("Cached checks unknown: run mex check for details");
   if (!view.background || !view.modelUse) problems.push("Background records unknown: run mex jobs --json for details");
-  const late = lateHookErrors(view.hookErrors, now);
+  const late = lateHookErrors(view.hookErrors, now, view.hooksSetAside);
   if (late.length > 0) {
     problems.push(`${late.length} hook error${late.length === 1 ? "" : "s"} in the last 7 days, since ${hookErrorDate(late[0]!.at)}: see the list above; if they repeat, run mex install and report the details`);
   }
@@ -256,9 +271,22 @@ export function statusProblems(view: StatusView, now = Date.now()): string[] {
 /** A week of hook errors makes a problem; older ones are only listed. */
 const HOOK_ERROR_WINDOW_MS = 7 * 86_400_000;
 
-/** The non-busy errors the file still holds from the last week, oldest first. */
-function lateHookErrors(errors: HookErrors | null, now: number): HookErrors["recent"] {
-  return errors ? errors.recent.filter(error => error.kind !== "busy" && now - Date.parse(error.at) <= HOOK_ERROR_WINDOW_MS) : [];
+/**
+ * The non-busy errors the file still holds from the last week, oldest first.
+ * A damaged hook database the hooks have since replaced is fixed: its errors
+ * are listed, not a problem.
+ */
+function lateHookErrors(errors: HookErrors | null, now: number, setAside: StatusView["hooksSetAside"] = []): HookErrors["recent"] {
+  const replaced = setAside.length ? Date.parse(setAside[setAside.length - 1]!.at) : -Infinity;
+  const fixed = (error: HookErrors["recent"][number]) => Date.parse(error.at) <= replaced && /not a database|malformed/iu.test(error.detail);
+  return errors ? errors.recent.filter(error => error.kind !== "busy" && !fixed(error) && now - Date.parse(error.at) <= HOOK_ERROR_WINDOW_MS) : [];
+}
+
+/** One plain line: the hooks replaced a damaged hook database, and where the old one is kept. */
+function setAsideLine(setAside: NonNullable<StatusView["hooksSetAside"]>): string {
+  const last = setAside[setAside.length - 1]!;
+  const more = setAside.length > 1 ? ` (${setAside.length} times; the older copies are beside it)` : "";
+  return `MEX's hook database was damaged, so on ${hookErrorDate(last.at)} MEX moved it to ${last.path} and started a fresh one${more}. Your notes were not affected; delete the old file when you no longer need it.`;
 }
 
 function hookErrorDate(at: string): string {
@@ -294,7 +322,7 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
   for (const name of view.agentsComingLater ?? []) lines.push(`  ${name} ${AGENT_SUPPORT_LATER}`);
   lines.push(`  ${view.binary.state === "native" ? "✓" : "!"} Hook binary ${view.binary.state === "native" ? `${view.binary.version || "unknown version"} (native)` : view.binary.state}`);
   const errors = view.hookErrors;
-  const late = lateHookErrors(errors, now);
+  const late = lateHookErrors(errors, now, view.hooksSetAside);
   if (errors && (options.doctor ? errors.total > 0 : late.length > 0)) {
     const since = hookErrorDate(errors.first);
     if (options.doctor) {
@@ -312,6 +340,7 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
       lines.push("", `Hook errors: ${late.length} in the last 7 days · see mex doctor for details`);
     }
   }
+  if (options.doctor && view.hooksSetAside?.length) lines.push("", setAsideLine(view.hooksSetAside));
   if (view.repository) {
     lines.push("", "Knowledge here");
     const k = view.knowledge;

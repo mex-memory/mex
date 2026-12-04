@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mex-memory/mex/native/delivery"
 	localrecord "github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
 )
@@ -248,6 +249,7 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	localrecord.UseBehaviorTestBudget()
+	delivery.UseBehaviorTestBudget()
 	os.Exit(m.Run())
 }
 

@@ -137,6 +137,22 @@ it("lists the five newest hook errors and adds one problem for the non-busy coun
   expect(formatStatus(view, { now: later })).not.toContain("Hook errors:");
 });
 
+it("names a damaged hook database the hooks replaced, and drops its fixed errors from the problems", () => {
+  const f = fixture(), before = readStatus(f.options), now = new Date(2026, 11, 4, 12).getTime();
+  expect(before.hooksSetAside).toBeUndefined();
+  const damaged = { at: "2026-12-04T07:12:00.000Z", agent: "codex", event: "SessionStart", kind: "delivery", detail: "record-open: file is not a database (26)" };
+  writeFileSync(join(f.location.directory, "hook-errors.json"), JSON.stringify({ version: 1, counts: { delivery: 1 }, first: damaged.at, recent: [damaged] }));
+  expect(statusProblems(readStatus(f.options), now)).toHaveLength(statusProblems(before, now).length + 1);
+  writeFileSync(join(f.location.directory, "hooks.db.corrupt-20261204-071201"), "junk");
+  writeFileSync(join(f.location.directory, "hooks.db.corrupt-20261204-071201-wal"), "");
+  const view = readStatus(f.options), kept = join(f.location.directory, "hooks.db.corrupt-20261204-071201");
+  expect(view.hooksSetAside).toEqual([{ path: kept, at: "2026-12-04T07:12:01Z" }]);
+  const doctor = formatStatus(view, { doctor: true, now });
+  expect(doctor).toContain(`MEX's hook database was damaged, so on 4 Dec MEX moved it to ${kept} and started a fresh one. Your notes were not affected; delete the old file when you no longer need it.`);
+  expect(formatStatus(view, { now })).not.toContain("hook database was damaged");
+  expect(statusProblems(view, now)).toEqual(statusProblems(before, now));
+});
+
 it("reads repo and capture switches, including a timed off that has ended", () => {
   const f = fixture(), writer = openRecord({ home: f.home, isNetwork: () => false });
   setCheckoutEnabled(writer, f.root, false); setCaptureEnabled(writer, false, f.root); writer.close();

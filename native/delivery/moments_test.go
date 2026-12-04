@@ -722,11 +722,14 @@ func TestFailOpen(t *testing.T) {
 		f.entry(spec{id: "mx_pitfal", kind: "pitfall", scope: "**", oneLine: "Pitfall."})
 		return f, f.event(contract.PostToolBatch, read(f.file("a.ts", "a"), "a"))
 	}
+	// A damaged ledger is never written through: it is set aside, kept, and
+	// the call delivers from a fresh one.
 	t.Run("corrupt hooks.db", func(t *testing.T) {
 		f, ev := setup(t)
 		os.WriteFile(filepath.Join(f.dir, "hooks.db"), []byte("not a database, just text that is long enough to look like a header......"), 0o600)
-		if reply, err := Handle(ev, f.env()); err == nil && reply.Context != "" {
-			t.Fatal("delivered through a corrupt ledger")
+		mustHave(t, f.send(ev), "Pitfall.")
+		if kept, _ := filepath.Glob(filepath.Join(f.dir, "hooks.db"+record.DamagedSuffix+"*")); len(kept) != 1 {
+			t.Fatal("the damaged ledger was not kept", kept)
 		}
 	})
 	t.Run("locked hooks.db", func(t *testing.T) {

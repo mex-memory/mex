@@ -11,5 +11,6 @@ import (
 // and the timing benchmarks hold the production deadlines.
 func TestMain(m *testing.M) {
 	record.UseBehaviorTestBudget()
+	UseBehaviorTestBudget()
 	os.Exit(m.Run())
 }
