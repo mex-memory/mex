@@ -89,6 +89,24 @@ func (s *shapeEnv) evaluator() *check.Evaluator {
 	return s.live
 }
 
+// freshModelHold reports a stored "held" verdict that a model judgment made for the
+// entry's current inputs, the same evidence the "(checked by model)" label needs.
+func (s *shapeEnv) freshModelHold(it *entries.Item) bool {
+	if s == nil || s.hooks == nil {
+		return false
+	}
+	v, ok, err := s.hooks.VerdictOf(s.project, s.checkout, it.Entry.ID)
+	if err != nil || !ok || v.Verdict != held || !judgement.ModelKey(v.InputsHash) {
+		return false
+	}
+	want, valid := s.judgedInputs(it, v.InputsHash)
+	if !valid {
+		return false
+	}
+	current, fresh := check.CurrentInputsHash(s.checkout, s.recordDirectory, s.project, it)
+	return fresh && current == want
+}
+
 // shape applies the sheet 40 table: what each kind becomes under each verdict.
 // Nothing ever goes out with a warning label: a stale entry is a pointer,
 // re-derived, or withheld.
@@ -106,9 +124,14 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 		}
 		if !learned && len(it.Entry.Checks) > 0 {
 			current := live.EvaluateItem(it.Entry).Verdict
-			if current != held {
+			// A model judgment bound to exactly these inputs already decided the change
+			// keeps the fact true; the free checks can't tell a comment edit apart.
+			// Only a cached "held" can be stale here; other verdicts take the shaping below,
+			// with its index freshness guards.
+			if current != held && verdict == held && !(kind == "fact" && env.freshModelHold(it)) {
 				s.verdict = current
-				if kind == "fact" && current != broken && verdict != broken {
+				// The pointer names only the file and symbol, never the note's old words.
+				if kind == "fact" {
 					if text, ok := pointer(it.Entry, env); ok {
 						s.action, s.full, s.oneLine, s.pointer = "replaced", text, text, false
 						s.fullTok = entries.EstimateTokens(text)
