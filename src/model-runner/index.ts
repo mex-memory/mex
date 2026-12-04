@@ -5,7 +5,7 @@ import { jsonLines, object } from "../record/usage.js";
 import { codexFeatures } from "./codex-features.js";
 import { buildModelCommand, claudeSystemPrompt, MODEL_SYSTEM_PROMPT, readOnlyLimit } from "./command.js";
 import { copilotCli } from "./agents.js";
-import { ModelRunError, ModelToolLimitError } from "./errors.js";
+import { BackgroundAgentsDisabledError, ModelRunError, ModelToolLimitError } from "./errors.js";
 import { selectModel, type ModelAgent, type ModelSelection } from "./models.js";
 import { runModelProcess, MAX_PROCESS_TIMEOUT_MS, type ModelProcessOptions, type ModelProcessResult } from "./process.js";
 import type { AutomaticModelBatch } from "./budget-queue.js";
@@ -94,7 +94,7 @@ export interface ModelResult extends ModelProcessResult { text: string; selected
 /** One-shot text task, no session file and no workspace writes. Setup uses the same process owner. */
 export async function runModel(request: ModelRequest): Promise<ModelResult> {
   if (request.signal?.aborted) throw new ModelRunError("cancelled", request.agent);
-  if (process.env.MEX_SETUP_BACKGROUND_AGENTS === "0" && !request.__internal?.spawn) throw new ModelRunError("launch", request.agent);
+  if (process.env.MEX_SETUP_BACKGROUND_AGENTS === "0" && !request.__internal?.spawn) throw new BackgroundAgentsDisabledError(request.agent);
   if (typeof request.prompt !== "string" || request.prompt.trim() === "") throw new ModelRunError("arguments", request.agent);
   const fixed = request.fixed ?? "";
   if (typeof fixed !== "string" || fixed && (!request.prompt.startsWith(fixed) || fixed.length === request.prompt.length)) {

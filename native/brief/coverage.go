@@ -85,8 +85,12 @@ func readRules(root, home *os.Root, opts Options) ruleCache {
 		return ruleCache{}
 	}
 	valid := map[string]bool{}
+	earlyAgents := os.Getenv("MEX_EARLY_AGENTS") == "1"
 	bytes := 0
 	for _, f := range cache.Files {
+		if !earlyAgents && !releaseRulePath(f.Path) {
+			continue
+		}
 		body, err := readFile(root, f.Path, maxRuleBytes)
 		bytes += len(body)
 		if bytes > maxScanBytes {
@@ -110,7 +114,37 @@ func readRules(root, home *os.Root, opts Options) ruleCache {
 		}
 	}
 	cache.Entries = entries
+	if !earlyAgents {
+		review := cache.Review[:0]
+		for _, item := range cache.Review {
+			supported := true
+			for _, name := range item.Paths {
+				if !releaseRulePath(name) {
+					supported = false
+					break
+				}
+			}
+			if supported {
+				review = append(review, item)
+			}
+		}
+		cache.Review = review
+	}
 	return cache
+}
+
+// A scan written before the release filter can still be present on disk.
+func releaseRulePath(name string) bool {
+	for _, dir := range []string{".github/instructions/", ".cursor/rules/", ".kiro/steering/", ".agent/rules/", ".agents/rules/"} {
+		if strings.HasPrefix(name, dir) {
+			return false
+		}
+	}
+	switch path.Base(name) {
+	case "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md":
+		return true
+	}
+	return strings.HasPrefix(name, ".claude/rules/") && strings.HasSuffix(name, ".md")
 }
 
 var entryComment = regexp.MustCompile(`<!-- (?:mex:)?(mx_[a-z0-9]{6,64}) -->`)

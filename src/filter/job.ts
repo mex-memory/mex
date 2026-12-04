@@ -7,6 +7,7 @@ import type { RecordWriter } from "../record/index.js";
 import { ENTRY_KINDS, CheckSchema, assertPersonQuote, validateEntry, type EntryCheck } from "../knowledge/entry.js";
 import { readEntryFile } from "../knowledge/files.js";
 import { assertNoSecrets, stripHidden } from "../knowledge/gates.js";
+import { isModelLaunchError, launchRetryPending, nextLaunchRetry, type LaunchRetry } from "../model-runner/errors.js";
 import { runModel, ModelWaitError, ModelRunError, selectModel, DEFAULT_MODELS, type ModelRequest } from "../model-runner/index.js";
 import { hash, position, samePosition, readSource, type Position } from "../judge/evidence.js";
 import { recordChecks } from "../judge/native.js";
@@ -36,7 +37,7 @@ export interface FilterCandidate extends Omit<Answer, "checks"> {
 }
 interface CachedBatch { version: 1; phase: "draft" | "complete"; input_hash: string; position: Position;
   answers: Answer[]; repair_attempted?: boolean; repair?: Answer[]; candidates?: FilterCandidate[]; model: string; tokens: number; }
-interface Checkpoint { position: Position; scanAfter?: number; carry?: number[]; }
+interface Checkpoint { position: Position; scanAfter?: number; carry?: number[]; launchRetry?: LaunchRetry; }
 export interface FilterDependencies { model: typeof runModel; recordChecks: typeof recordChecks; clock: () => number; cheap?: boolean; publication?: Partial<PublicationDependencies>; aids?: AidRanker; }
 const dependencies: FilterDependencies = { model: runModel, recordChecks, clock: Date.now };
 const BATCH_BYTES = 512 << 10, STORE_BYTES = 8 << 20;
@@ -147,7 +148,7 @@ async function unchanged(writer: RecordWriter, project: string, params: FilterPa
 export function createFilterKind(deps: FilterDependencies = dependencies): JobKind<FilterParams, Checkpoint> {
   return { name: "filter", label: "Memory filter", scope: "project", machineExclusive: true, sideEffects: "idempotent",
     async runBatch({ writer, job, params, checkpoint }) {
-      const project = job.project_id!, at = await position(params.checkout), state = checkpoint ?? { position: at };
+      const project = job.project_id!, at = await position(params.checkout), state: Checkpoint = { ...checkpoint, position: checkpoint?.position ?? at };
       try {
         if (!filterAllowed(writer, project, params)) return { checkpoint: state, wait: "Waiting: capture or MEX is off here" };
         if (project.startsWith("g-") && !at.head) return { checkpoint: state, wait: "Waiting: Git checkout identity is unavailable" };
@@ -176,8 +177,10 @@ export function createFilterKind(deps: FilterDependencies = dependencies): JobKi
         const prompt = filterPrompt(input);
         if (Buffer.byteLength(prompt) > FILTER_LIMITS.promptBytes) throw new Error("The filter's prompt limit was reached.");
         const call = async (prompt: string) => {
-          return await deps.model({ agent: params.agent, role: "cheap", projectRoot: params.checkout, purpose: "filter", prompt,
+          const result = await deps.model({ agent: params.agent, role: "cheap", projectRoot: params.checkout, purpose: "filter", prompt,
             automatic: { estimate: { input: Buffer.byteLength(prompt), cache_write: 0, cache_read: 0, output: 8192 } } });
+          delete state.launchRetry;
+          return result;
         };
         if (!cached) {
           const result = await call(prompt), answers = parse(result.text, input).filter(a => a.label !== "task");
@@ -209,7 +212,7 @@ export function createFilterKind(deps: FilterDependencies = dependencies): JobKi
           let result;
           try { result = await call(retryPrompt); }
           catch (error) {
-            if (error instanceof ModelWaitError) { cached.repair_attempted = false; save(writer, project, cached, job); }
+            if (error instanceof ModelWaitError || isModelLaunchError(error)) { cached.repair_attempted = false; save(writer, project, cached, job); }
             throw error;
           }
           const repaired = parse(result.text, input, new Set(failures.map(a => a.source_id)));
@@ -250,12 +253,14 @@ export function createFilterKind(deps: FilterDependencies = dependencies): JobKi
         return { checkpoint: state, results: candidates.length, tokens: cached.tokens, summary: `${candidates.length} local filter candidates saved` };
       } catch (error) {
         // Preserve the original checkout position even when the very first call waits.
+        if (isModelLaunchError(error)) return { checkpoint: { ...state, launchRetry: nextLaunchRetry(state.launchRetry, deps.clock()) }, wait: error.message };
         if (error instanceof ModelWaitError || (error instanceof ModelRunError && ["authentication", "usage_limit"].includes(error.category)))
           return { checkpoint: state, wait: error.message };
         throw error;
       }
     },
     ready(job, writer) {
+      if (launchRetryPending(job.checkpoint, deps.clock())) return false;
       const params = JSON.parse(job.params) as FilterParams;
       if (!filterAllowed(writer, job.project_id!, params)) return false;
       if (job.reason === PUBLICATION_WAIT) return publicationReady(writer, job);

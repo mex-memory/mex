@@ -1,4 +1,5 @@
 import { isLearnedEntry, KnowledgeError, validateEntry, type KnowledgeEntry } from "./entry.js";
+import { entryProducer } from "./producers.js";
 import { commandExists, ENV_ASSIGNMENTS, withoutEnvironment, type References } from "./references.js";
 
 const PULL_LINK = /^https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/pull\/\d+(?=[/?#]|$)/u;
@@ -143,9 +144,13 @@ export function gateEntry(input: KnowledgeEntry, source: References, keptCheck?:
       : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clean(v)])) : value;
   const entry = validateEntry(clean(input));
   assertNoSecrets(entry);
-  entry.text = sanitizeText(entry.text, source);
-  entry.mex.one_line = sanitizeText(entry.mex.one_line, source);
-  if (entry.mex.source.quote) entry.mex.source.quote = sanitizeText(entry.mex.source.quote, source);
+  // A typed note can warn against a command the repository doesn't verify.
+  // Its checks describe the evidence separately from the person's words.
+  if (entry.mex.source.type !== "person" || entryProducer(entry.mex) !== "note") {
+    entry.text = sanitizeText(entry.text, source);
+    entry.mex.one_line = sanitizeText(entry.mex.one_line, source);
+    if (entry.mex.source.quote) entry.mex.source.quote = sanitizeText(entry.mex.source.quote, source);
+  }
   // source.ref is provenance (for example a reviewed PR), not a payload link.
   // Its source authority is checked by the store/capture boundary.
   // A learned review rule cites the pull requests it was learned from. Those links

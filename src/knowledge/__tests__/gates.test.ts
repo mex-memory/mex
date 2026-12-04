@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { references } from "../references.js";
-import { sanitizeText, stripHidden, hasSecret, assertNoSecrets } from "../gates.js";
+import { gateEntry, sanitizeText, stripHidden, hasSecret, assertNoSecrets } from "../gates.js";
 import { note } from "../store.js";
 import { realPath } from "../../record/project.js";
 
@@ -16,6 +16,22 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 describe("deterministic entry gates", () => {
+  it.each([
+    "To release, run npm run release:prepare and then npm run release:publish; never run npm publish directly, because prepare signs the bundle.",
+    "Run npm run release:prepare; the bundle will be signed.",
+    "Never run npm publish directly.",
+    "Run npm run release:prepare && npm run release:publish.",
+  ])("keeps the exact wording of a typed procedure: %s", text => {
+    writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { "release:prepare": "node prepare.js", "release:publish": "node publish.js" } }));
+    const saved = note({ text, kind: "procedure" }, { projectPath: root, home: join(root, "home"), isNetwork: () => false });
+    expect(saved.entry).toMatchObject({ text, mex: { one_line: text, source: { quote: text } } });
+  });
+  it("recognizes a note saved before producer metadata was retained", () => {
+    const text = "Never run npm publish directly.";
+    const saved = note({ text }, { projectPath: root, home: join(root, "home"), isNetwork: () => false }).entry;
+    delete saved.mex.source.producer;
+    expect(gateEntry(saved, references(root))).toEqual(saved);
+  });
   it("strips hidden and directional characters while retaining ordinary Unicode", () => {
     expect(stripHidden("Café\u200b tests\u202e use\u2066 fixtures\u0007.")).toBe("Café tests use fixtures.");
     const saved = note({ text: "Café\u200b fixtures are reproducible." }, { projectPath: root, home: join(root, "home"), isNetwork: () => false });

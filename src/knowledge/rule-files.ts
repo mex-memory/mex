@@ -14,6 +14,7 @@ import { validateEntry, type KnowledgeEntry } from "./entry.js";
 import { fileHash, sections, textHash } from "./sections.js";
 import { containedDirectory, readBoundedTextFile } from "./files.js";
 import { realPath } from "../record/project.js";
+import { earlyAgentsEnabled } from "../model-runner/agents.js";
 
 export const AGENTS = ["claude-code", "codex", "cursor", "copilot", "gemini", "opencode"] as const;
 export type Agent = (typeof AGENTS)[number];
@@ -24,6 +25,8 @@ const MANAGED_BLOCK = /<!--\s*mex-agent:[\w-]+:start\s*-->[\s\S]*?<!--\s*mex-age
 
 const MAX_RULE_FILES = 200;
 const MAX_RULE_FILE_BYTES = 256 * 1024;
+const EARLY_RULE_DIRECTORIES = [".github/instructions", ".cursor/rules", ".kiro/steering", ".agent/rules", ".agents/rules"];
+export const earlyRuleDirectory = (path: string): boolean => EARLY_RULE_DIRECTORIES.some(dir => path.startsWith(dir + "/"));
 
 export interface RuleFile {
   path: string;
@@ -49,6 +52,12 @@ export function ruleFormat(path: string): RuleFile["format"] | undefined {
   if (/^\.claude\/rules\/.+\.md$/u.test(path)) return "claude-rules";
   if (/^\.cursor\/rules\/.+\.mdc?$/u.test(path)) return "cursor-rules";
   return undefined;
+}
+
+export function releaseRuleFormat(path: string, env = process.env): RuleFile["format"] | undefined {
+  const format = ruleFormat(path);
+  if (!format || earlyAgentsEnabled(env)) return format;
+  if (!earlyRuleDirectory(path) && (format === "claude" || format === "claude-rules" || format === "agents")) return format;
 }
 
 const LIST_ARGS = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"];
@@ -108,7 +117,10 @@ export function listRuleSources(root: string, listed: readonly string[] = listFi
       }
     } catch { /* the rule scanner skips redirected or unreadable files */ }
   }
-  for (const dir of [".claude/rules", ".github/instructions", ".cursor/rules", ".kiro/steering", ".agent/rules", ".agents/rules"]) walk(dir, 8);
+  walk(".claude/rules", 8);
+  if (earlyAgentsEnabled()) {
+    for (const dir of EARLY_RULE_DIRECTORIES) walk(dir, 8);
+  }
   return [...files];
 }
 
@@ -180,12 +192,12 @@ function agentsFor(root: string, path: string, format: RuleFile["format"]): Agen
 }
 
 /** `listed` is the repository's file list when the caller already has it (see listRepositoryFilesAsync). */
-export function discoverRuleFiles(root: string, listed?: readonly string[]): Array<RuleFile & { text: string; data: Record<string, unknown> }> {
+export function discoverRuleFiles(root: string, listed?: readonly string[], env = process.env): Array<RuleFile & { text: string; data: Record<string, unknown> }> {
   root = realPath(root);
   const all = listed ? [...listed] : listFiles(root);
   const out: Array<RuleFile & { text: string; data: Record<string, unknown> }> = [];
   for (const path of all.sort()) {
-    const format = ruleFormat(path);
+    const format = releaseRuleFormat(path, env);
     if (!format) continue;
     if (out.length >= MAX_RULE_FILES) break;
     const full = join(root, path);
@@ -424,9 +436,9 @@ function missingScripts(text: string, scripts: Scripts): string[] {
 }
 
 /** Read every rule file in a checkout. Pure: writes nothing. */
-export function scanRuleFiles(root: string, created = new Date().toISOString().slice(0, 10), listed?: readonly string[], readLines?: (body: string) => void): RuleScan {
+export function scanRuleFiles(root: string, created = new Date().toISOString().slice(0, 10), listed?: readonly string[], readLines?: (body: string) => void, env = process.env): RuleScan {
   listed ??= listFiles(root);
-  const found = discoverRuleFiles(root, listed);
+  const found = discoverRuleFiles(root, listed, env);
   const entries: RuleEntry[] = [], review: ReviewItem[] = [];
   for (const file of found) {
     readLines?.(frontmatter(file.text).body.replace(MANAGED_BLOCK, ""));

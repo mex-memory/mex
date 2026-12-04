@@ -254,6 +254,7 @@ export interface ModelAdmission {
   home: string;
   observe(event: Record<string, unknown>): void;
   finish(usage: Usage, recorded: boolean): void;
+  releaseUnstarted(): void;
   close(): void;
 }
 /** Bounded process-local wait; durable work/checkpoints remain with the existing jobs table. */
@@ -292,10 +293,15 @@ export async function acquireModelAdmission(request: BatchRequest, signal?: Abor
         }
       },
       finish(usage, recorded) { settleModelBatch(writer, owned, usage, recorded, [...observed.values()]); finished = true; },
+      releaseUnstarted() {
+        writer.db.prepare("UPDATE model_batches SET state='cancelled',admitted_at=NULL,finished_at=? WHERE id=? AND owner=? AND state='running'")
+          .run(new Date().toISOString(), owned.id, owned.owner);
+        finished = true;
+      },
       close() {
         try {
           if (!finished) {
-            // A launch/error path with no complete accounting must retain its reservation.
+            // A process that may have run without complete accounting must retain its reservation.
             writer.db.prepare("UPDATE model_batches SET state='interrupted',charged_units=max(charged_units,reserved_units),finished_at=? WHERE id=? AND owner=? AND state='running'")
               .run(new Date().toISOString(), owned.id, owned.owner);
           }

@@ -87,6 +87,10 @@ function runOwnedProcess(
     ? Math.max(1, Math.min(MAX_PROCESS_TIMEOUT_MS, requestedTimeout))
     : MAX_PROCESS_TIMEOUT_MS;
   return new Promise((resolve, reject) => {
+    const launchFailed = () => {
+      try { admission?.releaseUnstarted(); } catch { warnUsageFailure(); }
+      reject(new ModelRunError(options.signal?.aborted ? "cancelled" : "launch", tool));
+    };
     let child: ChildProcess;
     try {
       const env: NodeJS.ProcessEnv = { ...process.env, ...invocation.env, MEX_BACKGROUND: "1" };
@@ -100,7 +104,7 @@ function runOwnedProcess(
         detached: process.platform !== "win32",
       });
     } catch {
-      reject(new ModelRunError("launch", tool));
+      launchFailed();
       return;
     }
     const stdout = boundedDiagnostic();
@@ -172,7 +176,12 @@ function runOwnedProcess(
     wallTimer?.unref();
     process.once("exit", parentExit);
     options.signal?.addEventListener("abort", cancelled, { once: true });
-    child.once("error", () => stop(new ModelRunError("launch", tool)));
+    let unstarted = false;
+    child.once("error", (error: NodeJS.ErrnoException) => {
+      // On Windows the launcher can report ENOENT after its shell exits.
+      unstarted = !child.pid || error.code === "ENOENT";
+      stop(new ModelRunError("launch", tool));
+    });
     child.once("exit", () => {
       // A successful POSIX child must not leave background helpers holding its
       // pipes or editing after the prompt is removed. Windows cancellation uses
@@ -196,6 +205,10 @@ function runOwnedProcess(
       options.signal?.removeEventListener("abort", cancelled);
       await treeCleanup;
       process.removeListener("exit", parentExit);
+      if (unstarted) {
+        launchFailed();
+        return;
+      }
       // A parser rejection preceded any model work. Keep this admission for the retry.
       if (mayRejectEffort && code !== null && code !== 0 && !signal && !failure && !options.signal?.aborted && !stderrLimit
         && !stdout.text() && UNKNOWN_CLAUDE_EFFORT.test(stderr.text())) {

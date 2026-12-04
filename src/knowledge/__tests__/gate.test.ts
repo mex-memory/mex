@@ -107,14 +107,13 @@ describe("producer validation", () => {
     expect(await save(learned(secret, secret))).toMatchObject({ reason: "secret" });
   });
 
-  it("sanitizes a note and verifies inert environment prefixes", async () => {
+  it("keeps typed commands and verifies inert environment prefixes", async () => {
     write("package.json", JSON.stringify({ scripts: { test: "node tests.js" } }));
     const text = "Use `TZ=UTC npm test` before applying the schema. Run `npm run absent` when testing.";
     const result = await save(fact({ producer: "note", text, anchors: undefined, source: { type: "person", ref: "mex note", quote: text, text } }));
-    expect(result).toMatchObject({ status: "accepted", sanitized: ["text", "oneLine", "quote"] });
+    expect(result).toMatchObject({ status: "accepted" });
     if (result.status !== "accepted") throw new Error("Expected a saved note");
-    expect(expandPersonal(result.entryId, context).entry.text).toContain("`TZ=UTC npm test`");
-    expect(expandPersonal(result.entryId, context).entry.text).toContain("[unverified command removed]");
+    expect(expandPersonal(result.entryId, context).entry.text).toBe(text);
     expect(await save(fact({ text: "TZ=UTC npm run absent" }))).toMatchObject({ reason: "undefined-command" });
   });
 

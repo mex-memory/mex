@@ -13,6 +13,30 @@ export class ModelRunError extends Error {
   }
 }
 
+export class BackgroundAgentsDisabledError extends ModelRunError {
+  constructor(tool: string) {
+    super("launch", tool);
+    this.message = "Background agent commands are off.";
+  }
+}
+
+export function isModelLaunchError(error: unknown): error is ModelRunError & { category: "launch" } {
+  return error instanceof ModelRunError && error.category === "launch";
+}
+
+export interface LaunchRetry { failures: number; retryAt: number; }
+
+/** Keep failed launches out of the worker's ordinary poll loop. */
+export function nextLaunchRetry(previous: LaunchRetry | undefined, now: number): LaunchRetry {
+  const failures = Math.min((previous?.failures ?? 0) + 1, 6);
+  return { failures, retryAt: now + Math.min(30_000 * 2 ** (failures - 1), 15 * 60_000) };
+}
+
+export function launchRetryPending(checkpoint: string | null, now: number): boolean {
+  const retry = checkpoint && (JSON.parse(checkpoint) as { launchRetry?: LaunchRetry } | null)?.launchRetry;
+  return !!retry && retry.retryAt > now;
+}
+
 export class ModelToolLimitError extends Error {
   readonly category = "tool_limit";
 

@@ -14,9 +14,9 @@ import { parseEntry } from "../../knowledge/entry.js";
 import { tickLearned } from "../../knowledge/mutations.js";
 import { snapshotNotes } from "../../knowledge/personal-store.js";
 import { recallLearned } from "../../knowledge/recall-learned.js";
-import type { runModel } from "../../model-runner/index.js";
+import { ModelRunError, type runModel } from "../../model-runner/index.js";
 import { openHooksReadOnly, openRecord } from "../../record/index.js";
-import { enqueueJob, ownerId, registerJobKind, runOneBatch, type JobRow } from "../../record/jobs.js";
+import { enqueueJob, ownerId, registerJobKind, requeueReadyJobs, runOneBatch, type JobRow } from "../../record/jobs.js";
 import { shortHash } from "../../record/project.js";
 import { ZERO } from "../../record/usage.js";
 import type { Candidate, HarvestPlan } from "../harvest/types.js";
@@ -344,9 +344,18 @@ it("checks a scoped diff only when idle and settles a once-delivered pointer by 
     await runOneBatch(f.writer, ownerId("foreground"), { only });
     expect(model).not.toHaveBeenCalled();
     clock += 11 * 60_000;
+    model.mockImplementationOnce(async () => { throw new ModelRunError("launch", "claude"); });
     f.writer.db.prepare("UPDATE jobs SET state='queued' WHERE id=?").run(job!.id);
     await runOneBatch(f.writer, ownerId("foreground"), { only });
     expect(model).toHaveBeenCalledTimes(1);
+    expect(f.writer.db.prepare("SELECT state,reason FROM jobs WHERE id=?").get(job!.id)).toMatchObject({
+      state: "waiting", reason: "The model command could not start.",
+    });
+    expect(requeueReadyJobs(f.writer, String(job!.id))).toBe(0);
+    clock += 30_000;
+    expect(requeueReadyJobs(f.writer, String(job!.id))).toBe(1);
+    await runOneBatch(f.writer, ownerId("foreground"), { only });
+    expect(model).toHaveBeenCalledTimes(2);
     const pointerDir = join(f.writer.location.directory, "learn-stop-pointers"), name = shortHash(f.checkout);
     const pointer = JSON.parse(readFileSync(join(pointerDir, `${name}.json`), "utf8"));
     expect(pointer.flags).toMatchObject([{ id, path: "api/endpoint.ts", line: 1 }]);

@@ -10,7 +10,8 @@ import { openRecord } from "../record/index.js";
 import { knowledgeProject, type KnowledgeOptions } from "./context.js";
 import { KnowledgeError } from "./contract.js";
 import { containedDirectory } from "./files.js";
-import { scanRuleFiles, type RuleScan } from "./rule-files.js";
+import { releaseRuleFormat, scanRuleFiles, type RuleScan } from "./rule-files.js";
+import { earlyAgentsEnabled } from "../model-runner/agents.js";
 
 export const RULE_CACHE = "rule-files.json";
 const VERSION = 1;
@@ -20,7 +21,7 @@ export interface RuleCache extends RuleScan { version: number; root: string; }
 /** Scan the checkout's rule files and save the result for the project. */
 export function refreshRuleFiles(options: KnowledgeOptions, now = new Date(), listed?: readonly string[]): RuleCache {
   const project = knowledgeProject(options);
-  const scan = scanRuleFiles(project.root, now.toISOString().slice(0, 10), listed);
+  const scan = scanRuleFiles(project.root, now.toISOString().slice(0, 10), listed, undefined, options.env);
   const cache: RuleCache = { version: VERSION, root: project.root, ...scan };
   const writer = openRecord({ ...options, create: true });
   try {
@@ -42,7 +43,12 @@ export function readRuleFiles(options: KnowledgeOptions): RuleCache | undefined 
   if (!existsSync(file)) return undefined;
   try {
     const cache = JSON.parse(readFileSync(file, "utf8")) as RuleCache;
-    return cache.version === VERSION ? cache : undefined;
+    if (cache.version !== VERSION) return undefined;
+    if (earlyAgentsEnabled(options.env)) return cache;
+    const files = cache.files.filter(file => releaseRuleFormat(file.path, options.env));
+    const allowed = new Set(files.map(file => file.path));
+    return { ...cache, files, entries: cache.entries.filter(entry => allowed.has(entry.path)),
+      review: cache.review.filter(item => item.paths.every(path => allowed.has(path))) };
   } catch { return undefined; }
 }
 

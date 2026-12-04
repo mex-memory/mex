@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openRecord, type RecordWriter } from "../../record/index.js";
 import { enqueueJob, registerJobKind, runOneBatch, requeueReadyJobs, requestJob, type JobRow } from "../../record/jobs.js";
-import { runModel, ModelWaitError, type ModelRequest, type ModelResult } from "../../model-runner/index.js";
+import { runModel, ModelRunError, ModelWaitError, type ModelRequest, type ModelResult } from "../../model-runner/index.js";
 import { enqueueModelBatch, claimModelBatch, settleModelBatch } from "../../model-runner/budget-queue.js";
 import { REFERENCE_BATCH } from "../../model-runner/budget-prices.js";
 import { parseEntry, serializeEntry, type EntryCheck } from "../../knowledge/entry.js";
@@ -96,11 +96,21 @@ describe("judge job and queue", () => {
       expect(deps.model).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
       expect(readJudgement(writer, projectId, root, "mx_paused0")).toBeUndefined();
       await run(id); expect(row(id).state).toBe("waiting");
+      expect(row(id).reason).toBe("The judge is paused for this session.");
       hooks.exec("UPDATE sessions SET paused=0");
       deps.model = vi.fn(async request => answer(request)); registerJobKind(createJudgeKind(deps));
       requestJob(writer, id, "resume");
       expect((await finish(id)).state).toBe("done"); expect(deps.model).toHaveBeenCalledTimes(1);
     } finally { hooks.close(); }
+  });
+  it("waits when the selected model command cannot start", async () => {
+    add("mx_launch0");
+    deps.model = vi.fn(async () => { throw new ModelRunError("launch", "claude"); });
+    const id = queue();
+    await run(id);
+    expect(row(id)).toMatchObject({ state: "waiting", failures: 0, reason: "The model command could not start." });
+    expect(requeueReadyJobs(writer)).toBe(0);
+    expect(deps.model).toHaveBeenCalledTimes(1);
   });
   it("keeps legacy evidence without a file out of the changed source's file baselines", async () => {
     const file = add("mx_legacy01"), value = parseEntry(readFileSync(file, "utf8"));

@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { openRecord, type RecordWriter } from "../../record/index.js";
 import { enqueueJob, registerJobKind, runOneBatch, requeueReadyJobs, type JobRow } from "../../record/jobs.js";
 import { shortHash } from "../../record/project.js";
-import { ModelWaitError, runModel, type ModelRequest, type ModelResult } from "../../model-runner/index.js";
+import { ModelRunError, ModelWaitError, runModel, type ModelRequest, type ModelResult } from "../../model-runner/index.js";
 import { recordChecks } from "../../judge/native.js";
 import { hash } from "../../judge/evidence.js";
 import { enqueueModelBatch, claimModelBatch, settleModelBatch } from "../../model-runner/budget-queue.js";
@@ -314,6 +314,43 @@ describe("filter batches and provenance", () => {
     writeFileSync(join(dir, `${shortHash(root)}.json`), JSON.stringify({ version: 1, project_id: project, checkout: root, agent: "codex", generation: "1" }));
     expect(filterPending(writer.location.directory, writer)).toBe(true);
     registerJobKind(createFilterKind(deps)); expect(queuePendingFilters(writer, enqueueJob)).toBe(1);
+  });
+  it("backs off after a launch failure even when another session requests the filter", async () => {
+    let clock = now;
+    deps.clock = () => clock;
+    const model = vi.fn<typeof runModel>(async () => { throw new ModelRunError("launch", "codex"); });
+    deps.model = model;
+    add("source", "Tests use vitest because the project chose it.");
+    const directory = join(writer.location.directory, "filter-pending"); mkdirSync(directory);
+    const path = join(directory, `${shortHash(root)}.json`);
+    const mark = (generation: string, session_id: string) => writeFileSync(path, JSON.stringify({
+      version: 1, project_id: project, checkout: root, agent: "codex", generation, session_id,
+    }));
+    registerJobKind(createFilterKind(deps));
+    mark("first", "source");
+    expect(queuePendingFilters(writer, enqueueJob)).toBe(1);
+    const id = String(writer.db.prepare("SELECT id FROM jobs WHERE kind='filter'").get()!.id);
+    expect(await run(id)).toMatchObject({ state: "waiting", failures: 0, reason: "The model command could not start." });
+    mark("second", "new-session");
+    for (let poll = 0; poll < 10; poll++) {
+      expect(requeueReadyJobs(writer)).toBe(0);
+      const dispatch = vi.fn(enqueueJob);
+      expect(queuePendingFilters(writer, dispatch, clock)).toBe(0);
+      expect(dispatch).not.toHaveBeenCalled();
+    }
+    expect(model).toHaveBeenCalledTimes(1);
+    clock += 30_000;
+    expect(requeueReadyJobs(writer)).toBe(1);
+    vi.stubEnv("MEX_SETUP_BACKGROUND_AGENTS", "0");
+    model.mockImplementationOnce(runModel);
+    expect(await run(id)).toMatchObject({ state: "waiting", failures: 0, reason: "Background agent commands are off." });
+    clock += 30_000;
+    expect(requeueReadyJobs(writer)).toBe(0);
+    clock += 30_000;
+    expect(requeueReadyJobs(writer)).toBe(1);
+    model.mockImplementation(async request => answer(request));
+    expect((await run(id)).state).toBe("queued");
+    expect(model).toHaveBeenCalledTimes(3);
   });
   it("automatically resumes when consolidation makes room in the candidate store", async () => {
     add("s", "Tests use vitest because the project chose it.");

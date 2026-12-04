@@ -47,7 +47,9 @@ it("uses the Codex fallback only for a blocked slot and restores local files on 
   writeFileSync(join(root, "README.md"), docs);
   mkdirSync(join(root, ".codex"));
   const setup = run("--no-wait");
-  expect(setup).toMatch(/^ok Defaults: 14 rules .*1 left out.*not available for .*\bKiro\b/mu);
+  expect(setup).toMatch(/^ok Defaults: 14 rules .*1 left out/mu);
+  // beta.2 supports Claude Code and Codex; the line does not list other agents.
+  expect(setup).not.toMatch(/not available for/u);
   expect(setup).toContain("mex config set agent.defaults off removes them");
   expect(start("after-setup")).toContain("## MEX defaults");
 

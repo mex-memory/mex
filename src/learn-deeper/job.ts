@@ -4,6 +4,7 @@ import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { KnowledgeError } from "../knowledge/entry.js";
 import { recoverNotes } from "../knowledge/personal-store.js";
 import { ModelRunError, ModelWaitError, runModel, type ModelResult } from "../model-runner/index.js";
+import { isModelLaunchError, nextLaunchRetry } from "../model-runner/errors.js";
 import { CEILING_WAIT, recordedModelSpend, tokenCount } from "../model-runner/consent.js";
 import { registerJobKind, type BatchContext, type BatchResult, type JobKind } from "../record/jobs.js";
 import type { RecordWriter } from "../record/index.js";
@@ -32,6 +33,7 @@ const checkpointSchema = z.object({
   pull: z.number().int().nonnegative().optional(), doc: z.number().int().nonnegative().optional(),
   gaps: z.array(z.string().max(180)).max(24),
   retryAt: z.number().optional(), usageLimit: usageLimitPause.optional(), recovered: z.number().int().nonnegative().optional(),
+  launchRetry: z.object({ failures: z.number().int().min(1).max(6), retryAt: z.number() }).optional(),
   weeklyPlan: Plan.optional(), prepared: Plan.optional(), v2: z.unknown().optional(),
   finish: z.boolean().optional(), home: z.string().optional(), weeklyDue: z.number().optional(), rawPurged: z.literal(true).optional(),
 }).passthrough();
@@ -89,6 +91,10 @@ function pipelineSummary(state: PipelineState, gaps: readonly string[]): string 
 }
 
 function waitOn(error: unknown, state: Checkpoint, now: number): BatchResult<Checkpoint> | undefined {
+  if (isModelLaunchError(error)) {
+    const launchRetry = nextLaunchRetry(state.launchRetry, now);
+    return { checkpoint: { ...state, launchRetry, retryAt: launchRetry.retryAt }, wait: error.message };
+  }
   if (error instanceof SourceError && error.problem !== "unavailable") {
     return { checkpoint: { ...state, retryAt: error.retryAt ?? now + (error.problem === "login" ? 60_000 : 30_000) }, wait: error.message };
   }
@@ -342,7 +348,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
           try { await queuePatternRecount(writer, project, plan.checkout); }
           catch { gaps.add("The learned patterns could not be counted yet."); }
         }
-        const next: Checkpoint = { ...state, retryAt: undefined, v2: out.state, gaps: [...gaps].slice(0, 24), finish: out.done,
+        const next: Checkpoint = { ...state, retryAt: undefined, launchRetry: undefined, v2: out.state, gaps: [...gaps].slice(0, 24), finish: out.done,
           home: out.done ? writer.location.home : undefined };
         if (out.done) next.outcome = outcomeFor(out.state);
         return { checkpoint: next, results: out.results, tokens: spent(), done: out.done,
@@ -357,7 +363,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
             .run(project, screenMetaKey(job.id), job.id, job.owner);
           return { checkpoint: { ...state, prepared: undefined }, progress: "Checking the saved review history again" };
         }
-        if (weekly) {
+        if (weekly && !isModelLaunchError(error)) {
           if (error instanceof AgentActive) return waitForIdle(state, deps.now());
           if (error instanceof ModelWaitError || error instanceof SourceError || error instanceof ModelRunError
             || error instanceof RefreshDeferred || error instanceof KnowledgeError) {

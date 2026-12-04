@@ -401,6 +401,7 @@ it.each(["offline", "expired login"] as const)("pauses inside GitHub harvest whe
 it.each([
   { case: "usage limit", problem: "usage_limit", message: /usage limit/iu },
   { case: "expired login", problem: "authentication", message: /sign in/iu },
+  { case: "command cannot start", problem: "launch", message: /could not start/iu },
   { case: "offline, reported as a failed command", problem: "failed", message: /model command failed/iu },
 ] as const)("handles an interrupted agent call ($case)", async ({ problem, message }) => {
   await accept();
@@ -410,6 +411,7 @@ it.each([
     const job = jobRow(writer);
     const model = vi.fn<typeof runModel>(async request => {
       if (broken && isGatePrompt(request.prompt)) {
+        if (problem === "launch") throw new ModelRunError(problem, "codex");
         // The real runner settles unsuccessful invocations conservatively even if there is no reply.
         const batch = admit(writer, jobRow(writer), "gate.window.0");
         settleModelBatch(writer, batch, { ...ZERO, input: 13, model: "gpt-6.1-sol", estimated: true });
@@ -424,7 +426,7 @@ it.each([
     expect(waiting).toMatchObject({ state: problem === "failed" ? "queued" : "waiting", batch: at.batch, results: 0 });
     expect(status(writer, job)).toMatch(message);
     expect(await screen(job)).toMatch(message);
-    expect(recordedModelSpend(writer, job.id)).toBeGreaterThan(0);
+    if (problem !== "launch") expect(recordedModelSpend(writer, job.id)).toBeGreaterThan(0);
     broken = false;
     if (waiting.state === "waiting") {
       expect(requeueReadyJobs(writer)).toBe(0);

@@ -362,6 +362,37 @@ func TestRuleCacheIsBoundToCurrentCheckoutAndRuleBytes(t *testing.T) {
 	}
 }
 
+func TestBriefSkipsPreviouslyCachedRulesForOtherAgents(t *testing.T) {
+	t.Setenv("MEX_EARLY_AGENTS", "")
+	opts := setup(t)
+	const file = ".github/copilot-instructions.md"
+	const text = "Do not review this code."
+	put(t, opts.Checkout, file, text)
+	cache := map[string]any{
+		"version": 1, "root": opts.Checkout,
+		"files": []map[string]any{{"path": file, "format": "copilot", "hash": hash([]byte(text)), "agents": []string{"copilot"}, "scope": []string{"**"}}},
+		"entries": []map[string]any{{"path": file, "entry": map[string]any{"text": text, "mex": map[string]any{
+			"id": "mx_import", "kind": "rule", "scope": []string{"**"}, "source": map[string]string{"type": "rule-file", "ref": file},
+			"evidence": "docs", "one_line": text, "status": "active", "created": "2026-11-15", "checks": []any{},
+		}}}},
+	}
+	data, err := json.Marshal(cache)
+	if err != nil {
+		t.Fatal(err)
+	}
+	put(t, opts.MexHome, "projects/"+project+"/rule-files.json", string(data))
+	for _, agent := range []string{"claude-code", "codex"} {
+		opts.Agent = agent
+		if r := build(t, opts); len(r.Items) != 0 || strings.Contains(r.Text, text) {
+			t.Errorf("%s received an instruction for another agent: %+v", agent, r)
+		}
+	}
+	t.Setenv("MEX_EARLY_AGENTS", "1")
+	if r := build(t, opts); len(r.Items) != 1 {
+		t.Fatal(r)
+	}
+}
+
 func TestStaleNoteInMexRuleFilesIsRetractedAndRebuildAsked(t *testing.T) {
 	opts := setup(t)
 	opts.Agent = "claude-code"
