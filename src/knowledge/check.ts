@@ -362,7 +362,8 @@ export function formatCheck(report: CheckReport, root: string): string {
   if (!report.entries.length) lines.push("No knowledge entries here yet.");
   else lines.push(`${report.counts.held} held, ${report.counts.changed} being checked, ${report.counts.broken} withheld, ${report.counts.unknown} unknown`);
   for (const e of report.entries.filter(e => e.verdict !== "held").sort((a, b) => a.verdict.localeCompare(b.verdict))) {
-    lines.push(`  ${MARK[e.verdict].padEnd(13)} ${e.id} [${e.level}] ${e.one_line}`);
+    // 0.8 notes link symbols as [`name()`](mex://function:<hash>): show the name, not the hash.
+    lines.push(`  ${MARK[e.verdict].padEnd(13)} ${e.id} [${e.level}] ${e.one_line.replace(/\[([^\]\n]*)\]\(mex:\/\/[^)\s]*\)/gu, "$1")}`);
     for (const c of e.checks.filter(c => c.status !== "pass" && c.reason)) lines.push(`      ${c.role} ${c.kind}: ${c.reason}`);
   }
   for (const kind of ["store", "conformance", "diff"] as const) {

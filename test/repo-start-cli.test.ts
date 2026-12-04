@@ -250,6 +250,19 @@ describe("bare mex in a repository", () => {
     expect(f.status()).toBe("M .mex/ROUTER.md");
   });
 
+  it("sets up a teammate's checkout of a merged upgrade, whose config records it, as a 0.9 repo", () => {
+    const f = fixture();
+    mkdirSync(join(f.root, ".mex", "context"), { recursive: true });
+    writeFileSync(join(f.root, ".mex", "ROUTER.md"), "# Router\n");
+    writeFileSync(join(f.root, ".mex", "context", "architecture.md"), "# Architecture\n");
+    writeFileSync(join(f.root, ".mex", "config.json"), JSON.stringify({ knowledge: { version: 1, shared: true }, upgrade: { from: "0.8" } }, null, 2) + "\n");
+    git(f.root, "add", "."); git(f.root, "commit", "-qm", "upgraded from 0.8");
+    const result = f.run();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("MEX 0.8 files");
+    expect(existsSync(f.home)).toBe(true);
+  });
+
   it("never turns an off repo back on and leaves its exclude file alone", () => {
     const f = fixture();
     expect(f.run().status).toBe(0);

@@ -165,6 +165,30 @@ export function expandTeam(id: string, options: KnowledgeOptions): TeamEntry | u
   return { level: "team", label: entryLabel(entry, "team"), branch: branchStatus(item!.path, found.content, defaultEntries(root)), entry };
 }
 
+/**
+ * Many entries into a throwaway scratch checkout (the upgrade preview), with
+ * the same gates as prepareTeamWrite but one identity, reference and folder
+ * read for the batch. Never replaces an existing entry; returns each path.
+ */
+export function writeScratchTeamEntries(inputs: readonly KnowledgeEntry[], options: KnowledgeOptions, context?: References): string[] {
+  // The scratch may hold only part of the checkout; the caller passes the references of the whole one.
+  const root = rootFor(options);
+  context ??= references(root);
+  const existing = new Map(teamFiles(root).map(item => [item.id, item]));
+  const paths: string[] = [];
+  for (const input of inputs) {
+    const entry = gateEntry(teamEntry(input), context);
+    verifyEvidence(entry, root);
+    if (!existing.has(entry.mex.id) && entry.mex.source.type === "person") throw new KnowledgeError("UNVERIFIED_SOURCE", "A new person-sourced team entry requires the actual typed text.");
+    const item = existing.get(entry.mex.id), path = item?.path ?? `${ROOT}/${entry.mex.id}.md`;
+    const before = item ? readAt(root, item)?.content ?? null : null, after = serializeEntry(entry);
+    if (before !== null && before !== after) throw new KnowledgeError("UPGRADE_COLLISION", `An entry already uses ${entry.mex.id}; review it before upgrading.`);
+    if (before === null) atomicCreateArtifact(root, path as RepoRelativePath, after);
+    paths.push(path);
+  }
+  return paths;
+}
+
 /** Pure preparation: callers must show the exact diff before applying it. */
 export function prepareTeamWrite(input: KnowledgeEntry, options: KnowledgeOptions, typedText?: string): TeamPreview {
   const root = rootFor(options), context = references(root);

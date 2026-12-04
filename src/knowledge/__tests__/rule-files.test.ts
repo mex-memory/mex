@@ -62,6 +62,11 @@ describe("rule files", () => {
     expect(scanRuleFiles(root).files).toEqual([]);
     expect(scanRuleFiles(root).entries).toEqual([]);
   });
+  it("reads no rule file inside MEX's own folder, such as the 0.8 anchor an upgrade already imported", () => {
+    const root = repo({ "AGENTS.md": "# Project\n\nUse the shared pool.\n", ".mex/AGENTS.md": "# Anchor\n\nUse `.mex/graph.db` for discovery.\n" });
+    execFileSync("git", ["-C", root, "add", "."]);
+    expect(scanRuleFiles(root).files.map(file => file.path)).toEqual(["AGENTS.md"]);
+  });
   it("knows each format", () => {
     expect(ruleFormat("CLAUDE.md")).toBe("claude");
     expect(ruleFormat("apps/api/AGENTS.md")).toBe("agents");

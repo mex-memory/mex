@@ -6,6 +6,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { serializeEntry } from "../entry.js";
 import { rebuildNative } from "../native.js";
 import { note } from "../store.js";
+import { nativeUninstallPaths } from "../native-journal.js";
+import { openRecordReadOnly } from "../../record/index.js";
 import { entry } from "./fixtures.js";
 
 const dirs: string[] = [];
@@ -66,6 +68,18 @@ describe("rebuilding native files", () => {
     const { root } = setup();
     note({ text: "My own note, because reasons." }, { projectPath: root });
     expect(rebuildNative({ projectPath: root }, { sharedOnly: true }).written).toEqual([".claude/rules/mex.md"]);
+  });
+
+  it("a scratch checkout: writes its files without a record row for uninstall to restore later", () => {
+    const { root } = setup();
+    note({ text: "My own note, because reasons." }, { projectPath: root });
+    const journaled = () => {
+      const reader = openRecordReadOnly()!;
+      try { return nativeUninstallPaths(reader); } finally { reader.close(); }
+    };
+    const before = journaled();
+    expect(rebuildNative({ projectPath: root }, { sharedOnly: true, force: true, scratch: true }).written).toEqual([".claude/rules/mex.md"]);
+    expect(journaled()).toEqual(before);
   });
 });
 

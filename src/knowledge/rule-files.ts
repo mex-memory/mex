@@ -198,7 +198,9 @@ export function discoverRuleFiles(root: string, listed?: readonly string[], env 
   const out: Array<RuleFile & { text: string; data: Record<string, unknown> }> = [];
   for (const path of all.sort()) {
     const format = releaseRuleFormat(path, env);
-    if (!format) continue;
+    // MEX's own folder holds entries, not agent rules. A 0.8 anchor left there
+    // (.mex/AGENTS.md) was imported by the upgrade and describes the old workflow.
+    if (!format || path.startsWith(".mex/")) continue;
     if (out.length >= MAX_RULE_FILES) break;
     const full = join(root, path);
     let text: string;

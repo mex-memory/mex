@@ -39,6 +39,8 @@ export interface RebuildOptions {
   sharedOnly?: boolean;
   /** Only the person's hidden local files: their own notes changed. */
   localOnly?: boolean;
+  /** A throwaway scratch checkout: no record, no journal, so uninstall never sees it. */
+  scratch?: boolean;
   now?: number;
   /** Setup enables the default pack for this checkout. Later rebuilds keep it in sync. */
   setupDefaults?: { installedAgents?: readonly AgentId[]; listed?: readonly string[] };
@@ -132,6 +134,7 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
   if (!plan.files.length && !projectDirectory && !existsSync(join(project.root, ".mex/native.json"))) {
     return { agents, selected: selected.length, notes: plan.notes };
   }
+  if (rebuild.scratch) return { ...writeNative(plan, { root: project.root, projectDirectory: undefined, writer: undefined }), agents, selected: selected.length };
   const writer = openRecord({ ...options, home: project.location.home, projectPath: undefined });
   try {
     const siblings = !projectDirectory ? [] : writer.db.prepare("SELECT path FROM checkouts WHERE project_id=? AND path<>? ORDER BY path LIMIT 256")

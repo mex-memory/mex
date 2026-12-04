@@ -8,15 +8,14 @@ import { realPath } from "../record/project.js";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
 import { containedDirectory, createEntryFile } from "../knowledge/files.js";
 import { KnowledgeError, parseEntry } from "../knowledge/entry.js";
-import { git, defaultBase, requireGitIdentity } from "../knowledge/share-plan.js";
+import { git, requireGitIdentity } from "../knowledge/share-plan.js";
 import { firstLink, removeWorktree } from "../knowledge/share-state.js";
 import { atomicCreateArtifact, atomicReplaceArtifact, withContainedArtifactLock } from "../team/artifacts/filesystem.js";
 import { revisionOf } from "../team/artifacts/revision.js";
 import type { RepoRelativePath } from "../team/contracts/shared.js";
 import { CACHE_PATHS, cacheRemoval } from "./local-plan.js";
-import { prepareUpgrade, type UpgradePlan } from "./plan.js";
-import { readLegacyScaffold } from "./legacy-reader.js";
-import { seedOwnedCheckout } from "./checkout.js";
+import { OUTPUT, prepareUpgrade, readScaffold, type UpgradePlan } from "./plan.js";
+import { addUpgradeWorktree, seedOwnedCheckout } from "./checkout.js";
 import { applyChange, artifactLocation, digest, readBytes, readText, safePath } from "./safe-files.js";
 import type { UpgradeFileChange } from "./cleanup-plan.js";
 
@@ -27,13 +26,16 @@ export interface UpgradeRun {
   /** Internal deterministic publication seam; never set by CLI arguments. */
   gh?: (root: string, args: string[]) => string;
 }
-export interface UpgradeResult { branch: string; commit: string | null; base: string; files: string[]; personal: number; local: number; pr?: string; }
+export interface UpgradeResult {
+  branch: string; commit: string | null; base: string; files: string[]; personal: number; local: number; pr?: string;
+  /** Uncommitted edits in this checkout that the commit also holds. */
+  carried?: string[];
+}
 interface State { version: 1; plan: UpgradePlan; worktree: string; step: UpgradeStep; commit?: string; pr?: string; }
 const STATE = "upgrade.json";
 const receipt = (root: string) => `upgrade-done-${digest(root).slice(0, 24)}.json`;
 const JOURNAL_LIMIT = 16 * 1024 * 1024;
-const OWN = /^(?:\.mex\/(?:AGENTS\.md|SETUP\.md|SYNC\.md|config\.json|sources\.json|native\.json|learned\/(?:[a-z]+\/)?mx_[a-z0-9]{6,64}\.md)|(?:\.agents|\.claude|\.codex)\/skills\/(?:mex-inbox|mex-relay)\/.+|\.claude\/rules\/mex[\w-]*\.md|(?:[^/]+\/)*(?:AGENTS|CLAUDE)\.md)$/u;
-const LOCAL = /^(?:\.mex\/(?:AGENTS|SETUP|SYNC)\.md|(?:AGENTS|CLAUDE)\.md|(?:\.agents|\.claude|\.codex)\/skills\/(?:mex-inbox|mex-relay)\/.+)$/u;
+const LOCAL = /^(?:\.mex\/(?:AGENTS\.md|SETUP\.md|SYNC\.md|config\.json)|(?:AGENTS|CLAUDE)\.md|(?:\.agents|\.claude|\.codex)\/skills\/(?:mex-inbox|mex-relay)\/.+)$/u;
 
 function projectDirectory(options: KnowledgeOptions, create: boolean): string | undefined {
   if (create) {
@@ -63,11 +65,15 @@ function clear(dir: string): void {
 function assertState(value: unknown, options: KnowledgeOptions, dir: string): State {
   const s = value as State, p = knowledgeProject(options);
   const validChange = (c: UpgradeFileChange) => c && safePath(c.path) && (c.before === null || typeof c.before === "string") && (c.after === null || typeof c.after === "string");
-  const changes = (list: UpgradeFileChange[], pattern: RegExp) => Array.isArray(list) && list.length <= 20_000 && list.every(c => validChange(c) && pattern.test(c.path));
+  const changes = (list: UpgradeFileChange[], allowed: (path: string) => boolean) => Array.isArray(list) && list.length <= 20_000 && list.every(c => validChange(c) && allowed(c.path));
   const plan = s?.plan;
+  // A tracked change is generated output, or one of the 0.8 sources it was read from (carried uncommitted edits).
+  const output = (path: string) => OUTPUT.test(path) || Object.hasOwn(plan.sources ?? {}, path);
   if (s?.version !== 1 || !STEPS.includes(s.step) || !plan || !plan.ready || plan.root !== p.root || plan.home !== p.location.home || plan.projectId !== p.projectId
     || !/^[a-f0-9]{40,64}$/u.test(plan.base) || !/^[a-f0-9]{40,64}$/u.test(plan.head) || !/^mex\/upgrade-\d{4}-\d{2}-\d{2}(?:-\d+)?$/u.test(plan.branch)
-    || !changes(plan.tracked, OWN) || !changes(plan.local, LOCAL) || !changes(plan.personal, /^mx_[a-z0-9]{6,64}\.md$/u)
+    || !changes(plan.tracked, output) || !changes(plan.local, path => LOCAL.test(path)) || !changes(plan.personal, path => /^mx_[a-z0-9]{6,64}\.md$/u.test(path))
+    || !plan.seen || plan.tracked.some(c => !Object.hasOwn(plan.seen, c.path)) || Object.values(plan.seen).some(hash => hash !== null && !/^[a-f0-9]{64}$/u.test(hash))
+    || plan.head !== plan.base || typeof plan.upgraded !== "boolean"
     || !plan.sources || Object.entries(plan.sources).some(([path, hash]) => !safePath(path) || typeof hash !== "string" || !/^sha256:[a-f0-9]{64}$/u.test(hash))
     || !plan.assets || plan.assets.gitDirectory !== resolve(p.root, git(p.root, "rev-parse", "--git-common-dir"))
     || !Array.isArray(plan.assets.caches) || plan.assets.caches.length > CACHE_PATHS.length || plan.assets.caches.some(c => !CACHE_PATHS.includes(c.path) || !Number.isSafeInteger(c.bytes) || c.bytes < 0 || !/^[a-f0-9]{64}$/u.test(c.hash))
@@ -93,20 +99,23 @@ export function completedUpgrade(options: KnowledgeOptions): UpgradeResult | und
   return value?.version === 1 && value.root === knowledgeProject(options).root ? value.result : undefined;
 }
 function inputs(plan: UpgradePlan): void {
-  if (git(plan.root, "rev-parse", "HEAD") !== plan.head || defaultBase(plan.root).sha !== plan.base) throw new KnowledgeError("STALE_PREVIEW", "The checkout or default branch changed; preview the upgrade again.");
-  const snapshot = readLegacyScaffold(plan.root);
+  if (git(plan.root, "rev-parse", "HEAD") !== plan.head) throw new KnowledgeError("STALE_PREVIEW", "The checkout moved to another commit; preview the upgrade again.");
+  const snapshot = readScaffold(plan.root, plan.upgraded);
   if (!snapshot.complete) throw new KnowledgeError("STALE_PREVIEW", "Legacy sources are incomplete or changed.");
   const current = Object.fromEntries([...snapshot.documents, ...snapshot.retained, ...snapshot.config ? [snapshot.config] : [], ...snapshot.log ? [snapshot.log] : []].map(s => [s.path, s.hash]));
-  const expected = { ...plan.sources };
+  const expected = { ...plan.sources }, seen = { ...plan.seen };
   // Local changes deliberately apply before the tracked PR. A recovery may
   // observe any of these exact approved outputs, without accepting new input.
-  for (const c of plan.local) if (c.path in expected && readText(plan.root, c.path) === c.after) {
-    if (c.after === null) delete expected[c.path];
-    else expected[c.path] = `sha256:${digest(c.after)}`;
+  for (const c of plan.local) if (readText(plan.root, c.path) === c.after) {
+    const after = c.after === null ? null : digest(c.after);
+    if (c.path in expected) { if (after === null) delete expected[c.path]; else expected[c.path] = `sha256:${after}`; }
+    if (c.path in seen) seen[c.path] = after;
   }
   if (JSON.stringify(Object.entries(current).sort()) !== JSON.stringify(Object.entries(expected).sort())) throw new KnowledgeError("STALE_PREVIEW", "Legacy sources changed; discard the pending tracked change and preview again.");
-  const staged = new Set(git(plan.root, "diff", "--cached", "--name-only").split("\n"));
-  for (const c of plan.tracked) if (readText(plan.root, c.path) !== c.before || staged.has(c.path)) throw new KnowledgeError("STALE_PREVIEW", `Upgrade target changed: ${c.path}`);
+  for (const c of plan.tracked) {
+    const text = readText(plan.root, c.path);
+    if ((text === null ? null : digest(text)) !== seen[c.path]) throw new KnowledgeError("STALE_PREVIEW", `Upgrade target changed: ${c.path}`);
+  }
 }
 function local(plan: UpgradePlan): void {
   const writer = openRecord({ home: plan.home, projectPath: plan.root });
@@ -174,8 +183,7 @@ function complete(dir: string, state: State, run: UpgradeRun): UpgradeResult {
         let existing: string | undefined;
         try { existing = git(plan.root, "rev-parse", "--verify", "--quiet", `refs/heads/${plan.branch}`); } catch { existing = undefined; }
         if (existing !== undefined && existing !== plan.base) throw new KnowledgeError("UPGRADE_CHANGED", "The upgrade branch changed; it was kept for review.");
-        git(plan.root, "-c", `core.hooksPath=${join(state.worktree, ".git", "upgrade-disabled")}`, "worktree", "add", "--quiet",
-          ...(existing === undefined ? ["-b", plan.branch, state.worktree, plan.base] : [state.worktree, plan.branch]));
+        addUpgradeWorktree(plan.root, state.worktree, existing === undefined ? ["-b", plan.branch, state.worktree, plan.base] : [state.worktree, plan.branch]);
       }
       worktree(state);
       seedOwnedCheckout(state.worktree, plan.base, plan.tracked);
@@ -194,10 +202,10 @@ function complete(dir: string, state: State, run: UpgradeRun): UpgradeResult {
       } else {
         for (const c of plan.tracked) applyChange(state.worktree, c);
         checkpoint(dir, state, "written", run);
-        for (const c of plan.tracked) {
-          if (readText(state.worktree, c.path) !== c.after) throw new KnowledgeError("UPGRADE_CHANGED", `Upgrade output changed: ${c.path}`);
-          git(state.worktree, "-c", `core.hooksPath=${join(state.worktree, ".git", "upgrade-disabled")}`, "add", "--force", "--", c.path);
-        }
+        for (const c of plan.tracked) if (readText(state.worktree, c.path) !== c.after) throw new KnowledgeError("UPGRADE_CHANGED", `Upgrade output changed: ${c.path}`);
+        // One add for every path: a real upgrade writes hundreds of files.
+        execFileSync("git", ["-C", state.worktree, "-c", `core.hooksPath=${join(state.worktree, ".git", "upgrade-disabled")}`, "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"],
+          { input: plan.tracked.map(c => c.path).join("\0"), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
         // Repo hooks are unrelated to importing knowledge and may modify it.
         git(state.worktree, "-c", `core.hooksPath=${join(state.worktree, ".git", "upgrade-disabled")}`, "commit", "-q", "-m", "Upgrade MEX knowledge from 0.8");
         state.commit = git(state.worktree, "rev-parse", "HEAD"); checkpoint(dir, state, "committed", run);
@@ -208,7 +216,8 @@ function complete(dir: string, state: State, run: UpgradeRun): UpgradeResult {
     if (run.pr && !state.pr) { state.pr = publish(state, run); save(dir, STATE, state); }
   }
   const result: UpgradeResult = { branch: plan.branch, commit: state.commit ?? null, base: plan.base, files: plan.tracked.map(c => c.path), personal: plan.personal.length,
-    local: plan.local.length + plan.assets.caches.length + Number(!!plan.assets.hook), ...(state.pr ? { pr: state.pr } : {}) };
+    local: plan.local.length + plan.assets.caches.length + Number(!!plan.assets.hook), ...(state.pr ? { pr: state.pr } : {}),
+    ...(state.commit && plan.carried.length ? { carried: plan.carried } : {}) };
   save(dir, receipt(plan.root), { version: 1, root: plan.root, created: plan.created, result });
   clear(dir);
   return result;
@@ -217,7 +226,8 @@ export async function runUpgrade(options: KnowledgeOptions, expected: string, ru
   if (completedUpgrade(options)) throw new KnowledgeError("UPGRADE_DONE", "This checkout already has an upgrade; review its recorded branch.");
   // Prepare and compare before initializing the local record or journal.
   const plan = prepareUpgrade(options, run.now);
-  if (!plan.ready || plan.revision !== expected) throw new KnowledgeError("STALE_PREVIEW", "The upgrade changed or has blockers; run mex upgrade again.");
+  if (!plan.ready) throw new KnowledgeError("STALE_PREVIEW", "The upgrade isn't ready yet. Run mex upgrade to see what needs you first.");
+  if (plan.revision !== expected) throw new KnowledgeError("STALE_PREVIEW", "Something changed since that preview. Run mex upgrade for a fresh one, then apply it.");
   if (!plan.tracked.length && !plan.local.length && !plan.personal.length && !plan.assets.caches.length && !plan.assets.hook) throw new KnowledgeError("UPGRADE_NOTHING", "Nothing needs upgrading.");
   if (plan.tracked.length) requireGitIdentity(plan.root);
   const dir = projectDirectory(options, true)!;

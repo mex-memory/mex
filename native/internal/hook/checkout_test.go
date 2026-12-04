@@ -149,6 +149,24 @@ func TestOffNoticeCodexFormat(t *testing.T) {
 	}
 }
 
+func TestOffNoticeNamesTheUpgradeInA08Repo(t *testing.T) {
+	_, env := fakeHome(t, true)
+	legacy := repo(t, t.TempDir())
+	write(t, filepath.Join(legacy, ".mex", "ROUTER.md"), "# Router\n")
+	upgraded := repo(t, t.TempDir())
+	write(t, filepath.Join(upgraded, ".mex", "ROUTER.md"), "# Router\n")
+	write(t, filepath.Join(upgraded, ".mex", "config.json"), `{"knowledge":{"version":1,"shared":true},"upgrade":{"from":"0.8"}}`)
+	for root, want := range map[string]string{legacy: legacyNotice, upgraded: offNotice} {
+		_, out := run(t, []string{"claude-code", "SessionStart"}, strings.NewReader(sessionStart(root)), env)
+		var reply struct {
+			SystemMessage string `json:"systemMessage"`
+		}
+		if err := json.Unmarshal([]byte(out), &reply); err != nil || reply.SystemMessage != want {
+			t.Errorf("%s: got %q, want %q", root, out, want)
+		}
+	}
+}
+
 func TestNoNoticeWhenSwitchedOffOrInSubagentOrWithoutMex(t *testing.T) {
 	h, env := fakeHome(t, true)
 	root := repo(t, t.TempDir())

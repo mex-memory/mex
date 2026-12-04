@@ -9,6 +9,7 @@ import { oldAssets } from "../local-plan.js";
 import { digest } from "../safe-files.js";
 import { prepareUpgrade } from "../plan.js";
 import { completedUpgrade, discardUpgrade, finishUpgrade, pendingUpgrade, runUpgrade, type UpgradeStep } from "../run.js";
+import { legacyPending } from "../marker.js";
 
 const now = new Date("2026-11-15T12:00:00Z");
 const ID = "mx_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -228,6 +229,92 @@ describe("reviewed legacy upgrade", () => {
     await expect(finishUpgrade(f.options)).rejects.toBeDefined();
     await expect(discardUpgrade(f.options)).rejects.toMatchObject({ code: "UPGRADE_CHANGED" });
     expect(readFileSync(join(state.worktree, path), "utf8")).toBe("Human correction.\n");
+  });
+
+  it("starts from an unpushed 0.8 setup commit, not the default branch it is ahead of", async () => {
+    const f = fixture(), remote = join(f.root, "..", "ahead.git");
+    execFileSync("git", ["init", "--quiet", "--bare", remote]);
+    f.git("remote", "add", "origin", remote); f.git("push", "--quiet", "origin", "HEAD~1:refs/heads/main");
+    f.git("fetch", "--quiet", "origin"); f.git("remote", "set-head", "origin", "main");
+    const head = f.git("rev-parse", "HEAD");
+    const p = prepareUpgrade(f.options, now);
+    expect(p.issues.filter(i => i.blocking)).toEqual([]);
+    expect(p).toMatchObject({ ready: true, base: head, baseName: "origin/main" });
+    const result = await runUpgrade(f.options, p.revision, { now });
+    expect(f.git("rev-parse", `${result.branch}^`)).toBe(head);
+    expect(execFileSync("git", ["--git-dir", remote, "for-each-ref", "--format=%(refname)"]).toString().trim()).toBe("refs/heads/main");
+  });
+
+  it("starts from a checkout that is behind its default branch", () => {
+    const f = fixture(), head = f.git("rev-parse", "HEAD");
+    put(f.root, ".mex/context/cache.md", "# Cache\nA teammate rewrote this upstream.\n");
+    f.git("commit", "-qam", "upstream change"); f.git("update-ref", "refs/remotes/origin/main", "HEAD");
+    f.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"); f.git("reset", "-q", "--hard", head);
+    const p = prepareUpgrade(f.options, now);
+    expect(p).toMatchObject({ ready: true, base: head });
+    expect(p.tracked.find(c => c.path.endsWith(`${ID.toLowerCase()}.md`))?.after).toContain("Original_CASE");
+  });
+
+  it("carries an uncommitted 0.8 edit onto the branch and leaves the checkout as it was", async () => {
+    const f = fixture(), path = ".mex/context/cache.md", original = readFileSync(join(f.root, path), "utf8");
+    const edited = original.replace("original documentation", "edited documentation");
+    put(f.root, path, edited);
+    // An instruction file the upgrade rewrites, with an uncommitted edit of its own.
+    put(f.root, "AGENTS.md", readFileSync(join(f.root, "AGENTS.md"), "utf8").replace("Human suffix.", "Human suffix, edited."));
+    const status = f.git("status", "--porcelain=v1");
+    const p = prepareUpgrade(f.options, now);
+    expect(p.ready).toBe(true);
+    expect([...p.carried].sort()).toEqual([path, "AGENTS.md"].sort());
+    expect(p.tracked.find(c => c.path === path)).toMatchObject({ after: edited });
+    expect(p.tracked.find(c => c.path === path)?.before?.replace(/\r\n/gu, "\n")).toBe(original);
+    const result = await runUpgrade(f.options, p.revision, { now });
+    expect(f.git("show", `${result.branch}:${path}`)).toContain("edited documentation");
+    expect(f.git("show", `${result.branch}:.mex/learned/${ID.toLowerCase()}.md`)).toContain("edited documentation");
+    expect(readFileSync(join(f.root, path), "utf8")).toBe(edited);
+    expect(f.git("status", "--porcelain=v1")).toBe(status.split("\n").filter(line => !line.includes("wiki.db")).join("\n"));
+    // The one step the apply prints, then the branch merges here with the edit in it.
+    expect(result.carried?.sort()).toEqual([path, "AGENTS.md"].sort());
+    f.git("checkout", "--", ...result.carried!); f.git("merge", "--quiet", "--ff-only", result.branch);
+    expect(readFileSync(join(f.root, path), "utf8").replace(/\r\n/gu, "\n")).toBe(edited);
+    expect(readFileSync(join(f.root, "AGENTS.md"), "utf8")).toContain("Human suffix, edited.");
+  });
+
+  it("builds the 0.9 config on 0.8's untracked one and clears the local copy so the merged branch pulls cleanly", async () => {
+    const f = fixture(), old = '{\n  "scaffold_id": "kept-id",\n  "origin": null\n}\n';
+    put(f.root, ".mex/config.json", old);
+    const p = prepareUpgrade(f.options, now);
+    expect(p.issues.filter(i => i.blocking)).toEqual([]);
+    expect(p.local).toContainEqual({ path: ".mex/config.json", before: old, after: null });
+    const result = await runUpgrade(f.options, p.revision, { now });
+    expect(JSON.parse(f.git("show", `${result.branch}:.mex/config.json`))).toMatchObject({ scaffold_id: "kept-id", upgrade: { from: "0.8" } });
+    expect(existsSync(join(f.root, ".mex/config.json"))).toBe(false);
+    f.git("merge", "--quiet", "--ff-only", result.branch);
+  });
+
+  it("treats every checkout of the merged upgrade branch as a 0.9 repo", async () => {
+    const f = fixture();
+    expect(legacyPending(f.root)).toBe(true);
+    const p = prepareUpgrade(f.options, now), result = await runUpgrade(f.options, p.revision, { now });
+    f.git("merge", "--quiet", "--ff-only", result.branch);
+    const fresh = join(f.root, "..", "teammate");
+    execFileSync("git", ["clone", "--quiet", f.root, fresh]);
+    vi.stubEnv("MEX_HOME", join(f.root, "..", "teammate-home"));
+    expect(legacyPending(fresh)).toBe(false);
+    const again = prepareUpgrade({ projectPath: fresh }, new Date("2026-11-20T12:00:00Z"));
+    expect(again).toMatchObject({ upgraded: true, ready: true, tracked: [], personal: [], entries: [] });
+    await expect(runUpgrade({ projectPath: fresh }, again.revision, { now: new Date("2026-11-20T12:00:00Z") })).rejects.toMatchObject({ code: "UPGRADE_NOTHING" });
+  });
+
+  it("reads neither nested repositories nor what the person keeps out of Git in a tracked scaffold", () => {
+    const f = fixture(), copy = readFileSync(join(f.root, ".mex/context/cache.md"), "utf8");
+    put(f.root, ".mex/surface/publication-worktree/.git", "gitdir: elsewhere\n");
+    put(f.root, ".mex/surface/publication-worktree/.mex/context/cache.md", copy);
+    put(f.root, ".mex/scratch/.mex/context/cache.md", copy);
+    put(f.root, ".mex/runs/report.md", "# Report\nAn agent's scratch report.\n");
+    put(f.root, ".gitignore", ".mex/runs/\n"); f.git("add", ".gitignore"); f.git("commit", "-qm", "ignore scratch");
+    const p = prepareUpgrade(f.options, now);
+    expect(p.issues.filter(i => i.blocking)).toEqual([]);
+    expect(Object.keys(p.sources).filter(path => /surface|scratch|runs/u.test(path))).toEqual([]);
   });
 
   it("removes only an unchanged managed skill and reports user edits", () => {

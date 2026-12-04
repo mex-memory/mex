@@ -384,8 +384,8 @@ async function runSetup(options: RepoStartOptions,
   }
   killAt("installed", env);
 
-  if (place.kind === "git" && (existsSync(join(place.root, ".mex", "ROUTER.md"))
-    || existsSync(join(place.root, ".mex", "context")))) {
+  // A merged upgrade branch records itself in the repo's config: its checkouts are 0.9 repos.
+  if (place.kind === "git" && (await import("../upgrade/marker.js")).legacyPending(place.root)) {
     const { completedUpgrade } = await import("../upgrade/run.js");
     const done = await Promise.resolve().then(() => completedUpgrade({ projectPath: place.root })).catch(() => undefined);
     if (!done) {
