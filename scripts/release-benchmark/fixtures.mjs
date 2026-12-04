@@ -298,10 +298,17 @@ export function initializeReleaseFixtureGit(root, environment) {
   return run("git", ["rev-parse", "HEAD"], root, environment).trim();
 }
 
-export function copyReleaseFixture(source, destination) {
+/**
+ * Copy a fixture to a new checkout and give it a current code graph. The graph
+ * lives in the MEX home, keyed by checkout path, so a copied folder starts
+ * without one; `mex graph` reuses the source checkout's base for the copy.
+ */
+export function copyReleaseFixture(source, destination, { cliPath, environment }) {
   if (existsSync(destination)) throw new Error(`Fixture copy destination already exists: ${destination}`);
   cpSync(source, destination, { recursive: true, preserveTimestamps: true });
-  return resolve(destination);
+  const root = resolve(destination);
+  run(process.execPath, [cliPath, "graph", "--root", root, "--json"], root, environment, 180_000);
+  return root;
 }
 
 export function toggleWikiRefreshMarker(root, relativePath) {
