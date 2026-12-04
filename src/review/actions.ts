@@ -38,7 +38,7 @@ interface Prepared { preview: ReviewPreview; group: ReviewGroup; entry: Knowledg
 const stale = () => new KnowledgeError("STALE_PREVIEW", "Review inputs changed; preview the action again.");
 function trackedNames(root: string): string {
   return execFileSync("git", ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-    { env: backgroundEnvironment(), encoding: "utf8", timeout: 1500, maxBuffer: 1 << 20, stdio: ["ignore", "pipe", "ignore"] });
+    { windowsHide: true, env: backgroundEnvironment(), encoding: "utf8", timeout: 1500, maxBuffer: 1 << 20, stdio: ["ignore", "pipe", "ignore"] });
 }
 function choose(groups: ReviewGroup[], selector: string): ReviewGroup {
   const visible = groups.slice(0, REVIEW_VISIBLE);

@@ -380,6 +380,7 @@ function isSourceFile(path: string): boolean {
 function listFilesWithGit(projectRoot: string): string[] | null {
   try {
     const output = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+      windowsHide: true,
       cwd: projectRoot, encoding: "utf8", maxBuffer: SUBSYSTEM_LIMITS.gitListBytes, timeout: SUBSYSTEM_LIMITS.gitTimeoutMs,
       stdio: ["ignore", "pipe", "ignore"],
     });
@@ -459,6 +460,7 @@ export function readGitCommitFiles(projectRoot: string, options: GitHistoryOptio
       ...(revision === undefined ? [] : [revision]), "--",
     ];
     const output = execFileSync("git", args, {
+      windowsHide: true,
       cwd: options.gitRoot ?? projectRoot, encoding: "utf8", maxBuffer: SUBSYSTEM_LIMITS.gitLogBytes,
       timeout: SUBSYSTEM_LIMITS.gitTimeoutMs, stdio: ["ignore", "pipe", "ignore"],
     });

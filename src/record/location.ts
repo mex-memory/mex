@@ -42,7 +42,7 @@ export function isNetworkHome(home: string): boolean {
   }
   existing = realPath(existing);
   if (process.platform === "darwin") {
-    const mounts = execFileSync("/sbin/mount", [], { encoding: "utf8", timeout: 1000 });
+    const mounts = execFileSync("/sbin/mount", [], { windowsHide: true, encoding: "utf8", timeout: 1000 });
     return darwinNetworkMount(existing, mounts);
   }
   return [0x6969, 0x517b, 0xff534d42, 0xfe534d42].includes(Number(statfsSync(existing).type) >>> 0);

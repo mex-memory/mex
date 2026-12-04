@@ -12,6 +12,8 @@ import (
 	"syscall"
 	"time"
 	"unicode/utf16"
+
+	"github.com/mex-memory/mex/native/internal/proc"
 )
 
 // RunOptions is one wrapped command.
@@ -78,7 +80,7 @@ func shellCommand(shell, command string) (*exec.Cmd, error) {
 		if err != nil {
 			return nil, err
 		}
-		return exec.Command(path, "-c", command), nil
+		return proc.Hide(exec.Command(path, "-c", command)), nil
 	case ShellPowerShell, ShellPwsh:
 		name := "powershell.exe"
 		if shell == ShellPwsh {
@@ -90,7 +92,7 @@ func shellCommand(shell, command string) (*exec.Cmd, error) {
 		}
 		// -EncodedCommand passes the text exactly: no Windows argument
 		// quoting sits between the original and PowerShell's parser.
-		return exec.Command(path, "-NoProfile", "-NonInteractive", "-EncodedCommand", EncodePowerShell(command)), nil
+		return proc.Hide(exec.Command(path, "-NoProfile", "-NonInteractive", "-EncodedCommand", EncodePowerShell(command))), nil
 	}
 	return nil, fmt.Errorf("unknown shell %q", shell)
 }

@@ -146,7 +146,7 @@ function processStartedAt(pid: number): string | null {
         `(Get-Process -Id ${pid} -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')`],
       { encoding: "utf8", timeout: 5000, maxBuffer: 4096, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] })
       : execFileSync("ps", ["-p", String(pid), "-o", "lstart="],
-        { encoding: "utf8", timeout: 5000, maxBuffer: 4096, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C" } });
+        { windowsHide: true, encoding: "utf8", timeout: 5000, maxBuffer: 4096, stdio: ["ignore", "pipe", "ignore"], env: { ...process.env, LC_ALL: "C" } });
     const date = new Date(out.trim());
     return Number.isFinite(date.getTime()) ? date.toISOString() : null;
   } catch {

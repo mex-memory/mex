@@ -250,7 +250,7 @@ function isIgnored(projectRoot: string, path: string): boolean {
   const checked = spawnSync(
     "git",
     ["check-ignore", "--no-index", "--quiet", "--", path],
-    { cwd: projectRoot, encoding: "utf8" },
+    { windowsHide: true, cwd: projectRoot, encoding: "utf8" },
   );
   if (checked.error) {
     throw new SetupIgnoreProtectionError("Could not run Git to verify local MEX data protection.", {

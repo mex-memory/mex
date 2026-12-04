@@ -27,7 +27,7 @@ const normalized = (text: string) => text.normalize("NFKC").trim().replace(/\s+/
 const terms = (text: string) => new Set(text.toLocaleLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []);
 function currentPosition(checkout: string): Position {
   const read = (args: string[]) => {
-    try { return execFileSync("git", ["--literal-pathspecs", "-C", checkout, ...args], { encoding: "utf8", timeout: 1500, maxBuffer: 4096, stdio: ["ignore", "pipe", "ignore"], env: backgroundEnvironment() }).trim() || null; }
+    try { return execFileSync("git", ["--literal-pathspecs", "-C", checkout, ...args], { windowsHide: true, encoding: "utf8", timeout: 1500, maxBuffer: 4096, stdio: ["ignore", "pipe", "ignore"], env: backgroundEnvironment() }).trim() || null; }
     catch { return null; }
   };
   return { branch: read(["symbolic-ref", "--quiet", "HEAD"]), head: read(["rev-parse", "--verify", "HEAD"]) };

@@ -115,7 +115,7 @@ export function recordCheck(binary: string, request: { checkout: string; project
 }
 
 function git(root: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", root, "-c", "core.quotePath=off", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+  return execFileSync("git", ["-C", root, "-c", "core.quotePath=off", ...args], { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
 }
 
 function entryFiles(directory: string, depth: number): string[] {

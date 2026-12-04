@@ -28,7 +28,7 @@ function scratchOnly(path: string, repository?: string) {
 /** Hand the rendered image to the desktop's default viewer without waiting on it. */
 function openImage(path: string): boolean {
   const [file, args] = process.platform === "win32" ? ["explorer.exe", [path]] : process.platform === "darwin" ? ["open", [path]] : ["xdg-open", [path]];
-  try { const child = spawn(file, args, { detached: true, stdio: "ignore" }); child.on("error", () => { /* No viewer; the printed path remains. */ }); child.unref(); return true; } catch { return false; }
+  try { const child = spawn(file, args, { windowsHide: true, detached: true, stdio: "ignore" }); child.on("error", () => { /* No viewer; the printed path remains. */ }); child.unref(); return true; } catch { return false; }
 }
 // Rendering may install its pinned image packages once; that gets a longer cap than TLC.
 const RENDER_MS = 180_000;

@@ -20,7 +20,7 @@ export const PUBLIC_COMMAND_ORDER = [
 export function isCliAvailable(cmd: string): boolean {
   const probe = process.platform === "win32" ? "where" : "which";
   try {
-    execSync(`${probe} ${cmd}`, { stdio: "ignore" });
+    execSync(`${probe} ${cmd}`, { windowsHide: true, stdio: "ignore" });
     return true;
   } catch {
     return false;
