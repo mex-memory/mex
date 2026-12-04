@@ -30,6 +30,10 @@ type CoverageFile struct {
 type Coverage struct {
 	Files            []CoverageFile `json:"files"`
 	nativeUnverified bool
+	// movedAreas are folders whose generated AGENTS.md is gone with the
+	// folder itself, most often renamed along with it. The notes scoped to
+	// that folder are what the file carried.
+	movedAreas []string
 }
 
 func contains(values []string, want string) bool {
@@ -222,8 +226,10 @@ func readCoverage(root, home *os.Root, opts Options, cache ruleCache) Coverage {
 			if err != nil {
 				// A directory rename can carry its generated AGENTS.md along.
 				if path.Base(name) == "AGENTS.md" && path.Dir(name) != "." && safePath(name) {
-					if _, err := root.Stat(path.Dir(name)); os.IsNotExist(err) {
-						c.nativeUnverified = true
+					// Claude Code reads no AGENTS.md under a CLAUDE.md.
+					_, err := root.Stat(path.Dir(name))
+					if os.IsNotExist(err) && !(opts.Agent == "claude-code" && claudeFileOnPath(root, path.Dir(name))) {
+						c.movedAreas = append(c.movedAreas, path.Dir(name))
 					}
 				}
 				continue
@@ -282,6 +288,7 @@ func readCoverage(root, home *os.Root, opts Options, cache ruleCache) Coverage {
 		}
 	}
 	sort.Slice(c.Files, func(i, j int) bool { return c.Files[i].Path < c.Files[j].Path })
+	sort.Strings(c.movedAreas)
 	addObserved(&c, root, opts)
 	if opts.NativeCwd != "" {
 		cwd, err := place.RealPath(opts.NativeCwd)

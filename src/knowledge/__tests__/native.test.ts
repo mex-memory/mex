@@ -164,4 +164,31 @@ describe("the background rebuild", () => {
       expect(q({ checkout: join(root, "..", "other") }).existing).toBe(false);
     } finally { writer.close(); }
   });
+
+  it("runs a rebuild for a stale line ahead of slower work queued before it; a plain rebuild keeps its place", async () => {
+    const { root } = setup();
+    await import("../../record/job-kinds.js");
+    const { openRecord } = await import("../../record/index.js");
+    const { queueJob } = await import("../../record/background.js");
+    const { registerJobKind, runOneBatch } = await import("../../record/jobs.js");
+    const ran: string[] = [];
+    // Stands in for a model batch, which can take tens of seconds.
+    registerJobKind({ name: "test-model-batch", label: "Model", scope: "project", sideEffects: "none",
+      runBatch() { ran.push("model"); return { checkpoint: null, done: true }; } });
+    const writer = openRecord({ create: true, projectPath: root });
+    try {
+      const projectId = writer.checkout(root)!.project_id;
+      queueJob(writer, { kind: "test-model-batch", projectId, params: {} });
+      queueJob(writer, { kind: "native-files", projectId, params: { checkout: root, stale: true } });
+      expect(await runOneBatch(writer, "background:1:x")).toBe("ran");
+      expect(ran).toEqual([]);
+      expect((writer.db.prepare("SELECT state FROM jobs WHERE kind='native-files'").get() as { state: string }).state).toBe("done");
+      await runOneBatch(writer, "background:1:x");
+      queueJob(writer, { kind: "test-model-batch", projectId, params: { again: true } });
+      queueJob(writer, { kind: "native-files", projectId, params: { checkout: root, local: true } });
+      await runOneBatch(writer, "background:1:x");
+      expect(ran).toEqual(["model", "model"]);
+    } finally { writer.close(); }
+    expect(readFileSync(join(root, ".claude/rules/mex.md"), "utf8")).toContain("mx_team01");
+  }, 60_000);
 });

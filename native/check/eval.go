@@ -172,6 +172,10 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 	if len(e.Checks) == 0 {
 		raise(Unknown)
 	}
+	// Every script the entry names is gone: nothing is left for it to be
+	// about, so no judgment is needed and it is broken however the checks
+	// were weighted.
+	scriptsGone := len(e.Checks) > 0
 	for i, c := range e.Checks {
 		if ev.overdue() {
 			res.Verdict = Unknown
@@ -202,13 +206,27 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 				raise(Unknown)
 			}
 		}
+		scriptsGone = scriptsGone && r.Status == Gone && namesScript(c)
 		res.Checks = append(res.Checks, r)
+	}
+	if scriptsGone {
+		raise(Broken)
 	}
 	res.Verdict = verdict
 	if ev.overdue() {
 		res.Verdict = Unknown
 	}
 	return res
+}
+
+// namesScript reports a check that only asks whether a named script or
+// target exists, so its absence says the claim has nothing left to stand on.
+func namesScript(c Check) bool {
+	if c.Kind == "command" {
+		return true
+	}
+	_, member := c.Target["member"]
+	return c.Kind == "key" && !member && strings.HasPrefix(str(c.Target, "pointer"), "/scripts/")
 }
 
 func rank(v string) int {

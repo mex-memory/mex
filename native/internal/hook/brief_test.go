@@ -323,7 +323,8 @@ mex:
 			write(t, filepath.Join(h.recordDirectory(), "hooks.db"), "unreadable database")
 			payload, _ := json.Marshal(map[string]any{"session_id": "stale-rules", "hook_event_name": "SessionStart", "source": "startup", "cwd": root})
 			code, out := run(t, []string{tc.agent, "SessionStart"}, strings.NewReader(string(payload)), env)
-			if code != 0 || !strings.Contains(out, "Correction:") || strings.Contains(out, old) {
+			// The old line comes back only quoted inside its correction.
+			if code != 0 || !strings.Contains(out, `- \"`+old+`\": `+"`package.json` has no `obsolete` script now") || strings.Count(out, old) != 1 {
 				t.Fatalf("stale rule left unretracted: %d %s", code, out)
 			}
 			pending, err := os.ReadDir(filepath.Join(h.recordDirectory(), "native-pending"))

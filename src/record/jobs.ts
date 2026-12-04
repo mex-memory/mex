@@ -112,6 +112,11 @@ export interface JobKind<P = unknown, C = unknown> {
   joins?(open: JobRow, params: P): boolean;
   /** A reserved kind is registered but never queued: queuing it is refused with this reason. */
   reserved?: string;
+  /**
+   * Run before other queued work. For quick work agents are waiting on, such as rewriting a rule file
+   * that already tells them something false: a model batch ahead of it can take tens of seconds.
+   */
+  urgent?(job: JobRow): boolean;
 }
 
 const kinds = new Map<string, JobKind<any, any>>();
@@ -297,6 +302,9 @@ export function requeueReadyJobs(writer: RecordWriter, jobId?: string): number {
 function claim(writer: RecordWriter, self: string, only?: ReadonlySet<string>): JobRow | undefined {
   return inTransaction(writer.db, () => {
     const queued = writer.db.prepare("SELECT * FROM jobs WHERE state='queued' ORDER BY updated_at,created_at").all() as unknown as JobRow[];
+    const urgent = (job: JobRow) => { try { return kinds.get(job.kind)?.urgent?.(job) === true; } catch { return false; } };
+    // Urgent work first; each group keeps queue order (the sort is stable).
+    queued.sort((a, b) => Number(urgent(b)) - Number(urgent(a)));
     for (const job of queued) {
       if (only && !only.has(job.id)) continue;
       const kind = kinds.get(job.kind);

@@ -431,8 +431,11 @@ func TestStaleNoteInMexRuleFilesIsRetractedAndRebuildAsked(t *testing.T) {
 	if !r.NativeStale || len(r.Corrections) != 1 || r.Corrections[0].ID != "mx_note02" || len(r.Items) != 0 {
 		t.Fatalf("stale loaded note not retracted: %+v", r)
 	}
-	if !strings.Contains(r.Text, "Correction: the MEX note mx_note02") || strings.Contains(r.Text, "vitest") {
-		t.Fatalf("correction must name the note without repeating it: %q", r.Text)
+	// The agent already has the old line: the correction quotes it so the
+	// agent can tell which one to drop, and says what the code holds now.
+	want := correctionHead + "\n- \"Tests run with vitest.\": the `test` script in `package.json` now runs `jest`."
+	if !strings.Contains(r.Text, want) || strings.Count(r.Text, "vitest") != 1 || strings.Contains(r.Text, nativeSetAside) {
+		t.Fatalf("correction must quote the stale line and give today's value: %q", r.Text)
 	}
 }
 
@@ -566,12 +569,105 @@ func TestBriefRetractsGeneratedTextWhenEntryAlreadyUsesTheNewScript(t *testing.T
 		manifest(t, opts.MexHome, "projects/"+project+"/native-local.json", "AGENTS.md", text)
 	}
 	rules(old)
-	if result := build(t, opts); !result.NativeStale || !strings.Contains(result.Text, "Correction:") || strings.Contains(result.Text, old) {
+	if result := build(t, opts); !result.NativeStale || !strings.Contains(result.Text, `- "`+old+`": it now reads "Run the new quick tests".`) || strings.Count(result.Text, old) != 1 {
 		t.Fatalf("old generated version left unretracted: %s", result.Text)
 	}
 	rules(fresh)
 	opts.Deadline = time.Now().Add(-time.Second)
 	if result := build(t, opts); result.NativeStale || len(result.Corrections) > 0 {
 		t.Fatalf("current generated version retracted: %s", result.Text)
+	}
+}
+
+// The first session after a commit that renames both test scripts, changes
+// the port and renames a folder: the agent has already loaded every old line
+// from MEX's rule files. Each one is named, quoted, with what holds now; the
+// scoped file that moved with its folder too. The general line is not used.
+func TestEveryStaleRuleFileLineIsNamedAfterACommit(t *testing.T) {
+	opts := setup(t)
+	put(t, opts.Checkout, "package.json", `{"scripts":{"dev":"vite","test":"vitest run","test:unit":"vitest run --dir src"}}`)
+	put(t, opts.Checkout, "src/config.ts", "export const PORT = 3412\n")
+	put(t, opts.Checkout, "src/generated/types.ts", "export const x = 1\n")
+	notes := []struct{ id, line, kind, scope, checks string }{
+		{"mx_tests01", "Tests: `npm run test`", "recipe", "**", "\n    - kind: command\n      role: complete\n      target: {file: package.json, pointer: /scripts/test, run: npm run test}\n      saw: {exists: true}\n      files: {}"},
+		{"mx_quick01", "Run npm run test:unit before pushing; the full npm test suite needs Docker and only runs in CI.", "recipe", "**",
+			"\n    - kind: key\n      role: supporting\n      target: {file: package.json, pointer: '/scripts/test:unit'}\n      saw: {value: 'vitest run --dir src'}\n      files: {}" +
+				"\n    - kind: key\n      role: supporting\n      target: {file: package.json, pointer: /scripts/test}\n      saw: {value: 'vitest run'}\n      files: {}"},
+		{"mx_port01", "The dev server listens on port 3412 (PORT in src/config.ts).", "fact", "**", "\n    - kind: value\n      role: complete\n      target: {file: src/config.ts, symbol: PORT}\n      saw: {value: 3412}\n      files: {}"},
+		{"mx_keep01", "Keep commits small.", "rule", "**", "[]"},
+		{"mx_gen0001", "Files in src/generated are overwritten by codegen.", "pitfall", "src/generated/**", "[]"},
+	}
+	root, scoped := "<!-- mex:generated -->\n", "<!-- mex:generated -->\n"
+	for _, n := range notes {
+		put(t, opts.MexHome, "projects/"+project+"/notes/"+n.id+".md", entry(n.id, n.line, n.kind, n.scope, n.checks))
+		if n.scope == "**" {
+			root += "- " + n.line + " <!-- mex:" + n.id + " -->\n"
+		} else {
+			scoped += "- " + n.line + " <!-- mex:" + n.id + " -->\n"
+		}
+	}
+	put(t, opts.Checkout, "AGENTS.md", root)
+	put(t, opts.Checkout, "src/generated/AGENTS.md", scoped)
+	data, _ := json.Marshal(map[string]any{"version": 1, "files": map[string]string{"AGENTS.md": hash([]byte(root)), "src/generated/AGENTS.md": hash([]byte(scoped))}})
+	put(t, opts.MexHome, "projects/"+project+"/native-local.json", string(data))
+	opts.Deadline = time.Now().Add(time.Hour)
+	if r := build(t, opts); len(r.Corrections) != 0 {
+		t.Fatalf("nothing is stale yet: %s", r.Text)
+	}
+	put(t, opts.Checkout, "package.json", `{"scripts":{"dev":"vite","test:ci":"vitest run","test:quick":"vitest run --dir src"}}`)
+	put(t, opts.Checkout, "src/config.ts", "export const PORT = 5100\n")
+	if err := os.Rename(filepath.Join(opts.Checkout, "src/generated"), filepath.Join(opts.Checkout, "src/gen")); err != nil {
+		t.Fatal(err)
+	}
+	r := build(t, opts)
+	scripts := "its scripts now: `dev`, `test:ci`, `test:quick`."
+	for _, want := range []string{
+		correctionHead,
+		"- \"Tests: `npm run test`\": `package.json` has no `test` script now; " + scripts,
+		"- \"Run npm run test:unit before pushing; the full npm test suite needs Docker and only runs in CI.\": `package.json` has no `test:unit` or `test` scripts now.",
+		"- \"The dev server listens on port 3412 (PORT in src/config.ts).\": `PORT` in `src/config.ts` is now `5100`.",
+		"- \"Files in src/generated are overwritten by codegen.\": `src/generated` no longer exists.",
+	} {
+		if !strings.Contains(r.Text, want) {
+			t.Errorf("missing %q in:\n%s", want, r.Text)
+		}
+	}
+	if !r.NativeStale || len(r.Corrections) != 4 || strings.Contains(r.Text, nativeSetAside) || strings.Contains(r.Text, nativeUnchecked) || strings.Contains(r.Text, "Keep commits small") {
+		t.Fatalf("only the stale lines, each named, and nothing general:\n%s", r.Text)
+	}
+	// Claude Code reads no AGENTS.md under a CLAUDE.md, so the moved file
+	// was never its own: it gets the root file's lines only.
+	opts.Agent = "claude-code"
+	put(t, opts.Checkout, "CLAUDE.md", "# Ours\n")
+	if r := build(t, opts); len(r.Corrections) != 0 {
+		t.Fatalf("an agent that loads none of these files got corrections:\n%s", r.Text)
+	}
+}
+
+// More stale lines than the brief has room for: as many as fit are named,
+// and one general line covers the rest.
+func TestStaleRuleFileLinesPastTheirRoomGetOneGeneralLine(t *testing.T) {
+	opts := setup(t)
+	opts.Agent = "claude-code"
+	put(t, opts.Checkout, "package.json", `{"scripts":{}}`)
+	text := "<!-- mex:generated -->\n"
+	for i := 0; i < 12; i++ {
+		id := fmt.Sprintf("mx_gone%04d", i)
+		line := fmt.Sprintf("Run npm run step%d before every release so the bundle is signed and the changelog is complete.", i)
+		checks := fmt.Sprintf("\n    - kind: command\n      role: complete\n      target: {file: package.json, pointer: /scripts/step%d, run: npm run step%d}\n      saw: {exists: true}\n      files: {}", i, i)
+		put(t, opts.MexHome, "projects/"+project+"/notes/"+id+".md", entry(id, line, "recipe", "**", checks))
+		text += "- " + line + " <!-- mex:" + id + " -->\n"
+	}
+	put(t, opts.Checkout, ".claude/rules/mex-local.md", text)
+	manifest(t, opts.MexHome, "projects/"+project+"/native-local.json", ".claude/rules/mex-local.md", text)
+	r := build(t, opts)
+	named := 0
+	for _, c := range r.Corrections {
+		if c.ID != "" {
+			named++
+		}
+	}
+	if named < 2 || named == 12 || !strings.HasSuffix(r.Retractions(), "\n"+nativeUnchecked) || strings.Contains(r.Text, nativeSetAside) {
+		t.Fatalf("named %d of 12:\n%s", named, r.Text)
 	}
 }

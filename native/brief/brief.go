@@ -151,11 +151,10 @@ type Result struct {
 	CodexFallback string `json:"-"`
 }
 
-// maxCorrections bounds the retractions in one brief; the rule files are
-// rebuilt before the next session, so a few lines cover the gap.
-const maxCorrections = 2
-
-const nativeCheckBudget = 25 * time.Millisecond
+// nativeCheckBudget bounds the check of what the agent already loaded from
+// MEX's rule files. It runs once per session, and every stale line it finds
+// is named; what it can't reach gets the general line.
+const nativeCheckBudget = 60 * time.Millisecond
 
 // clock times the native rule-file check; tests move it to cut a check off
 // mid-way, which real time does only on a busy machine.
@@ -163,10 +162,22 @@ var clock = time.Now
 
 const nativeSetAside = "Correction: set aside the notes in MEX-generated rule files for this session. Check the current code before following them."
 
+// Retractions renders the named corrections under one heading, then any
+// general line.
 func (r Result) Retractions() string {
-	lines := make([]string, 0, len(r.Corrections))
+	lines := make([]string, 0, len(r.Corrections)+1)
 	for _, item := range r.Corrections {
-		lines = append(lines, item.Line)
+		if item.ID != "" {
+			if len(lines) == 0 {
+				lines = append(lines, correctionHead)
+			}
+			lines = append(lines, item.Line)
+		}
+	}
+	for _, item := range r.Corrections {
+		if item.ID == "" {
+			lines = append(lines, item.Line)
+		}
 	}
 	return strings.Join(lines, "\n")
 }
@@ -175,11 +186,6 @@ func (r Result) Retractions() string {
 // passed. Only two or three fit in the brief; this covers retired or
 // out-of-area ones ahead of them without letting a large store run long.
 const maxLateNotes = 8
-
-// correctionLine names the note without repeating its stale claim.
-func correctionLine(id string) string {
-	return "Correction: the MEX note " + id + " in your rule files no longer matches the code; set it aside."
-}
 
 // Render restricts a result to the ids accepted by the receipt transaction.
 func (r Result) Render(accepted []string) string {
@@ -444,13 +450,16 @@ func Build(opts Options) (result Result, buildErr error) {
 	ruleChanges := rulechange.Read(opts.RecordDirectory, opts.ProjectID, opts.Checkout)
 	// One verdict per entry version, shared by every selection below.
 	verdicts := map[string]string{}
+	// What the checks read, kept so a correction can say what is true now.
+	results := map[string]*check.Result{}
 	verdictOf := func(c candidate) string {
 		key := c.level + "/" + c.hash
 		v, ok := verdicts[key]
 		if !ok {
 			v = check.Broken
 			if !evaluator.MissingScope(c.entry.Scope) {
-				v = evaluator.EvaluateItem(c.entry).Verdict
+				res := evaluator.EvaluateItem(c.entry)
+				v, results[key] = res.Verdict, &res
 			}
 			verdicts[key] = v
 		}
@@ -521,6 +530,26 @@ func Build(opts Options) (result Result, buildErr error) {
 		evaluator.LimitDelivery(nativeDeadline)
 	}
 	retracted, loaded := map[string]bool{}, map[string]bool{}
+	// Corrections take the team entries' room first: the rule files are
+	// rebuilt before the next session, and until then a stale line matters
+	// more than another entry.
+	correctionRoom := MaxTokens - TokenBound(Priority) - 32 - TokenBound("\n"+nativeUnchecked)
+	correctionTokens := 0
+	listed := map[string]bool{}
+	retract := func(id, quote, why, level, verdict, entryHash string) bool {
+		line := namedCorrection(quote, why)
+		tokens := TokenBound("\n" + line)
+		if len(result.Corrections) == 0 {
+			tokens += TokenBound("\n" + correctionHead)
+		}
+		if correctionTokens+tokens > correctionRoom {
+			return false
+		}
+		correctionTokens += tokens
+		result.Corrections = append(result.Corrections, Item{ID: id, Line: line, Level: level, Verdict: verdict, Tokens: tokens, Hash: entryHash})
+		retracted[id] = true
+		return true
+	}
 	for _, file := range result.Coverage.Files {
 		if len(file.generated) == 0 || !contains(file.Agents, opts.Agent) {
 			continue
@@ -535,6 +564,7 @@ func Build(opts Options) (result Result, buildErr error) {
 			}
 			verdict := check.Unknown
 			level, entryHash := "", ""
+			var matched *candidate
 			supported, cutOff := false, false
 			for _, c := range nativeCandidates[id] {
 				e := c.entry
@@ -549,9 +579,11 @@ func Build(opts Options) (result Result, buildErr error) {
 					// all: no correction for it, and the brief checks it again
 					// without that limit.
 					delete(verdicts, c.level+"/"+c.hash)
+					delete(results, c.level+"/"+c.hash)
 					cutOff = true
 					break
 				}
+				matched = &c
 				if e.Status == "active" && !retired[id] &&
 					(verdict == check.Held || verdict == check.Unknown && len(e.Checks) == 0 && !e.Learned()) &&
 					ruleChanges.For(id, c.hash) == nil {
@@ -570,23 +602,83 @@ func Build(opts Options) (result Result, buildErr error) {
 			if supported {
 				continue
 			}
-			if len(result.Corrections) >= maxCorrections {
+			why := ""
+			switch {
+			case matched != nil:
+				key := matched.level + "/" + matched.hash
+				area := ""
+				if results[key] == nil && verdict == check.Broken {
+					area = missingArea(root, matched.entry.Scope)
+				}
+				switch {
+				case retired[id] || matched.entry.Status != "active":
+					why = "MEX no longer keeps this note."
+				default:
+					why = staleWhy(root, matched.entry, results[key], area, listed)
+				}
+			case len(nativeCandidates[id]) == 0:
+				why = "MEX no longer keeps this note."
+			default:
+				// The file lags the note: give its current wording when that holds.
+				why = "MEX has changed this note since; check the code before relying on it."
+				for _, c := range nativeCandidates[id] {
+					if c.entry.Status == "active" && !retired[id] && verdictOf(c) == check.Held && validLine(c.entry.OneLine) {
+						why = `it now reads "` + strings.TrimSuffix(correctionQuote(c.entry.OneLine), ".") + `".`
+						break
+					}
+				}
+			}
+			if !retract(id, file.generated[id], why, level, verdict, entryHash) {
 				unverifiedNative = true
 				break
 			}
-			line := correctionLine(id)
-			result.Corrections = append(result.Corrections, Item{ID: id, Line: line, Level: level, Verdict: verdict, Tokens: TokenBound("\n" + line), Hash: entryHash})
-			retracted[id] = true
 		}
 		if unverifiedNative {
 			break
+		}
+	}
+	// A scoped rule file that moved with its renamed folder can't be read
+	// where MEX wrote it. It carried the notes scoped to that folder.
+	for _, area := range result.Coverage.movedAreas {
+		if unverifiedNative {
+			break
+		}
+		ids := make([]string, 0, len(nativeCandidates))
+		for id := range nativeCandidates {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		named := false
+		for _, id := range ids {
+			for _, c := range nativeCandidates[id] {
+				e := c.entry
+				if retracted[id] || retired[id] || e.Status != "active" || e.Learned() || !withinArea(e.Scope, area) || !validLine(e.OneLine) {
+					continue
+				}
+				if !retract(id, e.OneLine, "`"+area+"` no longer exists.", c.level, check.Broken, c.hash) {
+					unverifiedNative = true
+					break
+				}
+				named = true
+			}
+			if unverifiedNative {
+				break
+			}
+		}
+		if !named {
+			unverifiedNative = true
 		}
 	}
 	if !nativeDeadline.IsZero() {
 		evaluator.LimitDelivery(time.Time{})
 	}
 	if unverifiedNative {
-		result.Corrections = []Item{{Line: nativeSetAside, Tokens: TokenBound("\n" + nativeSetAside)}}
+		// The general line is the last resort: lines already named stay named.
+		if len(result.Corrections) == 0 {
+			result.Corrections = []Item{{Line: nativeSetAside, Tokens: TokenBound("\n" + nativeSetAside)}}
+		} else {
+			result.Corrections = append(result.Corrections, Item{Line: nativeUnchecked, Tokens: TokenBound("\n" + nativeUnchecked)})
+		}
 	}
 	result.NativeStale = len(result.Corrections) > 0
 	tokens := TokenBound(Priority) + 32

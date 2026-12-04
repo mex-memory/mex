@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -13,6 +14,7 @@ import (
 
 	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/record/place"
 )
 
 func (f *fixture) start(source string) string {
@@ -230,4 +232,51 @@ func TestSlowCarryDoesNotHoldTheSessionStart(t *testing.T) {
 	}
 	f.session = "s2"
 	mustHave(t, f.start("startup"), "Where the person left off on main")
+}
+
+// The first session after a commit that removes the scripts three loaded
+// lines name: the start names all three, each quoted with what holds now,
+// and asks for the rule files to be rebuilt.
+func TestSessionStartNamesEveryStaleRuleFileLine(t *testing.T) {
+	f := newFixture(t)
+	f.project, f.agent = "g-0123456789abcdef01234567", "codex"
+	real, err := place.RealPath(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.root = real
+	f.file("package.json", `{"scripts":{"test":"vitest","test:unit":"vitest --dir src","lint":"eslint ."}}`)
+	key := func(script string) string {
+		return fmt.Sprintf("    - kind: key\n      role: supporting\n      target: {file: package.json, pointer: \"/scripts/%s\"}\n      saw: {value: %q}\n      files: {}\n", script, map[string]string{"test": "vitest", "test:unit": "vitest --dir src"}[script])
+	}
+	lines := map[string]spec{
+		"mx_quick0001": {kind: "recipe", oneLine: "Run npm run test:unit before pushing; npm test needs Docker.", checks: []string{key("test:unit"), key("test")}},
+		"mx_lint00001": {kind: "recipe", oneLine: "Lint with npm run lint.", checks: []string{commandCheck("npm run lint", "lint")}},
+		"mx_full00001": {kind: "recipe", oneLine: "The full suite: npm run test.", checks: []string{commandCheck("npm run test", "test")}},
+	}
+	rules := "<!-- mex:generated -->\n"
+	for _, id := range []string{"mx_full00001", "mx_lint00001", "mx_quick0001"} {
+		s := lines[id]
+		s.id, s.level, s.text = id, "personal", s.oneLine
+		f.entry(s)
+		rules += "- " + s.oneLine + " <!-- mex:" + id + " -->\n"
+	}
+	f.file("AGENTS.md", rules)
+	manifest, _ := json.Marshal(map[string]any{"version": 1, "files": map[string]string{"AGENTS.md": fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(rules)))}})
+	if err := os.WriteFile(filepath.Join(f.home, "projects", f.project, "native-local.json"), manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.file("package.json", `{"scripts":{"test:ci":"vitest","test:quick":"vitest --dir src"}}`)
+	ctx := f.start("startup")
+	mustHave(t, ctx, "Correction: these lines in MEX's rule files no longer match the code.",
+		"- \"Run npm run test:unit before pushing; npm test needs Docker.\": `package.json` has no `test:unit` or `test` scripts now",
+		"- \"Lint with npm run lint.\": `package.json` has no `lint` script now",
+		"- \"The full suite: npm run test.\": `package.json` has no `test` script now",
+		"`test:ci`, `test:quick`")
+	if strings.Contains(ctx, "set aside the notes") {
+		t.Fatalf("the general line was used with every stale line named:\n%s", ctx)
+	}
+	if pending, err := os.ReadDir(filepath.Join(f.dir, NativePendingFolder)); err != nil || len(pending) != 1 {
+		t.Fatalf("no rule-file rebuild asked for: %v %v", pending, err)
+	}
 }
