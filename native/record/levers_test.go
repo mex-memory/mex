@@ -1,6 +1,7 @@
 package record
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strconv"
@@ -24,7 +25,8 @@ func TestLeverTransactionsAndPrune(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			c, e := openHooks(loc, testBudget)
+			// Sixteen writers at once can outlast the hook's 200 ms busy wait on a slow disk; this test is about lost updates.
+			c, e := openHookDatabaseWithin(context.Background(), loc, testBudget, false, 5000)
 			if e != nil {
 				errs <- e
 				return
