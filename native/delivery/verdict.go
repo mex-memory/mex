@@ -79,6 +79,9 @@ func (s *shapeEnv) close() {
 }
 
 func (s *shapeEnv) evaluator() *check.Evaluator {
+	if s == nil {
+		return nil
+	}
 	if !s.liveTried {
 		s.liveTried = true
 		s.live, _ = check.NewEvaluator(s.checkout)
@@ -116,9 +119,10 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 	kind := it.Entry.Kind
 	withhold := func() shaped { s.action, s.full, s.oneLine, s.fullTok, s.lineTok = "withheld", "", "", 0, 0; return s }
 	learned := it.Entry.Learned()
-	if env != nil {
-		live := env.evaluator()
-		if live == nil || live.MissingScope(it.Entry.Scope) {
+	// Without a live evaluator (the checkout can't be opened) the stored verdicts
+	// below decide, as before; the recheck only ever tightens them.
+	if live := env.evaluator(); live != nil {
+		if live.MissingScope(it.Entry.Scope) {
 			s.verdict = broken
 			return withhold()
 		}
@@ -128,7 +132,9 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 			// keeps the fact true; the free checks can't tell a comment edit apart.
 			// Only a cached "held" can be stale here; other verdicts take the shaping below,
 			// with its index freshness guards.
-			if current != held && verdict == held && !(kind == "fact" && env.freshModelHold(it)) {
+			// Only definite evidence tightens a cached "held": a recheck that ran out of
+			// time (unknown) leaves the stored verdict in charge.
+			if (current == changed || current == broken) && verdict == held && !(kind == "fact" && env.freshModelHold(it)) {
 				s.verdict = current
 				// The pointer names only the file and symbol, never the note's old words.
 				if kind == "fact" {
