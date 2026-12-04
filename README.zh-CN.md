@@ -1,5 +1,3 @@
-> [英文 README](README.md) 介绍当前版本（0.9）。此译文正在更新。
-
 <div align="center">
 
 <h1 id="mex">
@@ -12,14 +10,13 @@
 
 [English](README.md) | **简体中文** | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md)
 
-[![npm next](https://img.shields.io/npm/v/mex-agent/next.svg?label=npm%40next)](https://www.npmjs.com/package/mex-agent?activeTab=versions)
-[![npm latest](https://img.shields.io/npm/v/mex-agent.svg?label=npm%40latest)](https://www.npmjs.com/package/mex-agent)
+[![npm](https://img.shields.io/npm/v/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
 [![GitHub stars](https://img.shields.io/github/stars/mex-memory/mex?style=flat)](https://github.com/mex-memory/mex/stargazers)
 [![网站](https://img.shields.io/badge/website-mexmemory.com-4f7cff)](https://mexmemory.com)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/FEdNsQ4Qt4)
 [![许可证：MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/mex-memory/mex/actions/workflows/ci.yml/badge.svg)](https://github.com/mex-memory/mex/actions/workflows/ci.yml)
-[![Node.js >=22.5](https://img.shields.io/badge/Node.js-%3E%3D22.5-339933?logo=node.js&logoColor=white)](package.json)
+[![Node.js >=22.17](https://img.shields.io/badge/Node.js-%3E%3D22.17-339933?logo=node.js&logoColor=white)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178c6)](package.json)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-d97757)](#install)
 [![Codex](https://img.shields.io/badge/Codex-hooks-10a37f)](#install)
@@ -44,7 +41,7 @@
 需要 Node 22.5 或更高版本（带 `node:sqlite`），支持 Windows、macOS 和 Linux，并需要 Claude Code 或 Codex。
 
 ```sh
-npm i -g mex-agent
+npm i -g mex-agent@next
 cd your-repo
 mex
 ```
@@ -189,7 +186,7 @@ apps/api tests use mocha, not jest, despite the root jest.config.js
 在你运行 `mex share` 之前，什么都不会被跟踪；`mex share` 会在新分支上提交 `.mex/learned/*.md`、生成的规则文件，以及 `.mex/config.json`、`sources.json` 和 `native.json`。`mex handoff` 写入 `.mex/handoffs/`，由你提交。你的笔记和 MEX 的数据库保存在仓库之外的 MEX 主目录中。
 
 **Hub、Wiki 和 MCP 去哪了？**
-它们不在这个 beta 里。重建的 Hub 计划在 0.9.0 推出，beta 没有 MCP 服务器。MEX 0.8.5 的说明见其 [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.zh-CN.md)。在 0.8 的仓库里，`mex hub` 仍会打开你的 0.8 页面。
+它们不在这个 beta 里。重建的 Hub 计划在 0.9.0 推出，beta 没有 MCP 服务器。MEX 0.8.5 仍在 npm 的 `latest` 标签上，见它的 [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.zh-CN.md)。在 0.8 的仓库里，`mex hub` 仍会打开你的 0.8 页面。
 
 ## 已知限制
 
@@ -210,7 +207,7 @@ apps/api tests use mocha, not jest, despite the root jest.config.js
 ## 从 0.8 升级
 
 ```sh
-npm i -g mex-agent
+npm i -g mex-agent@next
 cd your-0.8-repo
 mex upgrade          # 仅预览
 ```

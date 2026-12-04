@@ -1,5 +1,3 @@
-> El [README en inglés](README.md) describe la versión actual (0.9). Esta traducción se está actualizando.
-
 <div align="center">
 
 <h1 id="mex">
@@ -12,14 +10,13 @@ Los agentes olvidan entre sesiones, y las notas que les dejas quedan obsoletas c
 
 [English](README.md) | [简体中文](README.zh-CN.md) | **Español** | [Português (Brasil)](README.pt-BR.md)
 
-[![npm next](https://img.shields.io/npm/v/mex-agent/next.svg?label=npm%40next)](https://www.npmjs.com/package/mex-agent?activeTab=versions)
-[![npm latest](https://img.shields.io/npm/v/mex-agent.svg?label=npm%40latest)](https://www.npmjs.com/package/mex-agent)
+[![npm](https://img.shields.io/npm/v/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
 [![GitHub stars](https://img.shields.io/github/stars/mex-memory/mex?style=flat)](https://github.com/mex-memory/mex/stargazers)
 [![Sitio web](https://img.shields.io/badge/website-mexmemory.com-4f7cff)](https://mexmemory.com)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/FEdNsQ4Qt4)
 [![Licencia: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/mex-memory/mex/actions/workflows/ci.yml/badge.svg)](https://github.com/mex-memory/mex/actions/workflows/ci.yml)
-[![Node.js >=22.5](https://img.shields.io/badge/Node.js-%3E%3D22.5-339933?logo=node.js&logoColor=white)](package.json)
+[![Node.js >=22.17](https://img.shields.io/badge/Node.js-%3E%3D22.17-339933?logo=node.js&logoColor=white)](package.json)
 [![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178c6)](package.json)
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-d97757)](#install)
 [![Codex](https://img.shields.io/badge/Codex-hooks-10a37f)](#install)
@@ -44,7 +41,7 @@ Los agentes olvidan entre sesiones, y las notas que les dejas quedan obsoletas c
 Necesita Node 22.5 o posterior (con `node:sqlite`) en Windows, macOS o Linux, además de Claude Code o Codex.
 
 ```sh
-npm i -g mex-agent
+npm i -g mex-agent@next
 cd your-repo
 mex
 ```
@@ -189,7 +186,7 @@ No. MEX lee tus archivos de reglas y señala las líneas que parecen desactualiz
 Nada queda bajo seguimiento hasta que ejecutas `mex share`, que hace commit de `.mex/learned/*.md`, los archivos de reglas generados y `.mex/config.json`, `sources.json` y `native.json` en una nueva rama. `mex handoff` escribe `.mex/handoffs/` para que tú hagas el commit. Tus notas y las bases de datos de MEX viven en la carpeta de MEX, fuera del repo.
 
 **¿Dónde están el Hub, la Wiki y MCP?**
-No están en la beta. Hay un Hub reconstruido previsto para 0.9.0, y la beta no tiene servidor MCP. Para MEX 0.8.5, consulta su [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.es.md). En un repo 0.8, `mex hub` sigue abriendo tus páginas de 0.8.
+No están en la beta. Hay un Hub reconstruido previsto para 0.9.0, y la beta no tiene servidor MCP. MEX 0.8.5 sigue en la etiqueta `latest` de npm con su [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.es.md). En un repo 0.8, `mex hub` sigue abriendo tus páginas de 0.8.
 
 ## Limitaciones conocidas
 
@@ -210,7 +207,7 @@ Esta beta es la primera parte de 0.9.0. La versión completa añade:
 ## Actualizar desde 0.8
 
 ```sh
-npm i -g mex-agent
+npm i -g mex-agent@next
 cd your-0.8-repo
 mex upgrade          # solo vista previa
 ```
