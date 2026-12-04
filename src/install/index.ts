@@ -12,9 +12,9 @@ import { recordLocation, type LocationOptions } from "../record/location.js";
 import { withContainedArtifactLock } from "../team/artifacts/filesystem.js";
 import { binaryFileName, findNativeBinary, selfTestBinary, type SelfTestResult } from "../hooks/shim/binary.js";
 import { cliEntryPath, launcherFile } from "../hooks/shim/launcher.js";
-import { assertUntracked, equalSnapshot, installPath, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, readSnapshot, replaceFile, samePath, snapshotBytes, type Snapshot } from "./files.js";
+import { assertUntracked, digest, equalSnapshot, installPath, isDigest, matchesRecorded, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
 import { agentSettings, CODEX_TRUST_NOTICE, FAILURE_BLOCKS, installSettings, withoutSettings, isLegacyHandler, parseSettings, removeHandlers, type Agent, type HookCommand } from "./settings.js";
-import { decodeSnapshot, restoreSettings } from "./recovery.js";
+import { decodeRecorded, restoreSettings } from "./recovery.js";
 import { opencodePlugin, OPENCODE_PLUGIN_MARKER } from "./opencode-plugin.js";
 import { journaledExcludeFiles, restoreExcludeBlocks } from "../repo-start/exclude.js";
 import { nativeUninstallPaths, restoreNativeFiles } from "../knowledge/native-journal.js";
@@ -79,8 +79,12 @@ function writeRecovery(writer: RecordWriter): void {
 function recordChange(writer: RecordWriter, change: InstallChange, options: InstallOptions): void {
   if (equalSnapshot(change.before, change.after)) return;
   if (activeRows(writer).length >= MAX_CHANGES) throw new Error("Installation history is full; uninstall before reinstalling.");
+  const runtime = change.kind === "runtime";
+  // Settings belong to the person and keep their bytes. A runtime file MEX
+  // created, or one MEX wrote earlier, is recorded by hash only.
+  const before = runtime && change.before.data !== null && writtenByMex(writer, change.path, change.before) ? digest(change.before) : change.before;
   const intent = writer.db.prepare("INSERT INTO installs(agent,path,key,old_value,new_value,ts) VALUES(?,?,?,?,?,?)")
-    .run(change.agent, change.path, `${PREFIX}${change.kind}`, JSON.stringify(change.before), JSON.stringify(change.after), new Date().toISOString());
+    .run(change.agent, change.path, `${PREFIX}${change.kind}`, JSON.stringify(before), JSON.stringify(runtime ? digest(change.after) : change.after), new Date().toISOString());
   // Commit the record and its recovery mirror before touching settings.
   writeRecovery(writer);
   options.beforeWrite?.(change);
@@ -95,6 +99,69 @@ function recordChange(writer: RecordWriter, change: InstallChange, options: Inst
     throw error;
   }
 }
+
+/** Whether the file's current bytes are what MEX's last active install of this path wrote. */
+function writtenByMex(writer: RecordWriter, path: string, current: Snapshot): boolean {
+  const row = writer.db.prepare("SELECT new_value FROM installs WHERE key=? AND path=? ORDER BY id DESC LIMIT 1")
+    .get(`${PREFIX}runtime`, path) as { new_value?: string } | undefined;
+  try { return typeof row?.new_value === "string" && matchesRecorded(current, decodeRecorded(row.new_value)); }
+  catch { return false; }
+}
+
+/** Runtime rows larger than this still carry file bytes from before journaling by hash. */
+const COMPACT_ROW_BYTES = 64 << 10;
+/** Rebuild the record file only when compaction freed at least this much. */
+const VACUUM_FREED_BYTES = 8 << 20;
+
+/**
+ * Records written before runtime files were journaled by hash keep a full copy
+ * of every installed hook binary. Replace those copies with hashes wherever
+ * uninstall can still do its job: always for finished rows, and for an active
+ * row's earlier contents only when an older active row shows MEX wrote them.
+ * Returns the number of rows rewritten.
+ */
+export function compactInstallJournal(writer: RecordWriter): number {
+  const rows = writer.db.prepare(`SELECT id,path,key,old_value,new_value FROM installs
+    WHERE key IN (?,?,?) ORDER BY id`).all(`${PREFIX}runtime`, `restored:${PREFIX}runtime`, `cancelled:${PREFIX}runtime`) as unknown as InstallRow[];
+  const update = writer.db.prepare("UPDATE installs SET old_value=?,new_value=? WHERE id=?");
+  const lastWritten = new Map<string, Recorded>();
+  let changed = 0;
+  writer.db.exec("BEGIN IMMEDIATE");
+  try {
+    for (const row of rows) {
+      let before: Recorded, after: Recorded;
+      try { before = decodeRecorded(row.old_value); after = decodeRecorded(row.new_value); }
+      catch { continue; }
+      const active = row.key === `${PREFIX}runtime`;
+      const big = row.old_value.length + row.new_value.length > COMPACT_ROW_BYTES;
+      if (big) {
+        const previous = lastWritten.get(foldPath(row.path));
+        const mexBefore = !active || (!isDigest(before) && previous !== undefined && matchesRecorded(before, previous));
+        const oldValue = JSON.stringify(mexBefore && !isDigest(before) ? digest(before) : before);
+        const newValue = JSON.stringify(isDigest(after) ? after : digest(after));
+        if (oldValue !== row.old_value || newValue !== row.new_value) { update.run(oldValue, newValue, row.id); changed++; }
+      }
+      if (active) lastWritten.set(foldPath(row.path), after);
+    }
+    writer.db.exec("COMMIT");
+  } catch (error) { try { writer.db.exec("ROLLBACK"); } catch { /* already rolled back */ } throw error; }
+  if (changed) reclaimSpace(writer);
+  return changed;
+}
+
+/** Give freed pages back to the disk. Never waits on another process: a busy record keeps its size until next time. */
+function reclaimSpace(writer: RecordWriter): void {
+  try {
+    const free = writer.db.prepare("SELECT (SELECT freelist_count FROM pragma_freelist_count) * (SELECT page_size FROM pragma_page_size) AS bytes").get() as { bytes: number };
+    if (Number(free.bytes) < VACUUM_FREED_BYTES) return;
+    const timeout = (writer.db.prepare("PRAGMA busy_timeout").get() as { timeout: number }).timeout;
+    writer.db.exec("PRAGMA busy_timeout=0");
+    try { writer.db.exec("VACUUM"); writer.db.exec("PRAGMA wal_checkpoint(TRUNCATE)"); }
+    finally { writer.db.exec(`PRAGMA busy_timeout=${Number(timeout) || 0}`); }
+  } catch { /* Freed pages are still reused by later writes. */ }
+}
+
+function foldPath(path: string): string { return process.platform === "win32" ? resolve(path).toLowerCase() : resolve(path); }
 
 /** OpenCode loads every file in its global plugin folder. */
 export function opencodePluginPath(user: string, env: NodeJS.ProcessEnv): string {
@@ -254,6 +321,7 @@ export async function installAgents(options: InstallOptions = {}): Promise<Insta
   const writer = openRecord(location);
   try {
     return await withContainedArtifactLock(writer.location.home, "install", ".install.lock", () => {
+      try { compactInstallJournal(writer); } catch { /* Old copies only cost disk space. */ }
       const installed = planAndApply(writer);
       if (installed.agents.length) writer.db.prepare("DELETE FROM settings WHERE scope='background' AND key='uninstalled'").run();
       return installed;
@@ -363,16 +431,27 @@ function installationRunner(options: LocationOptions): string | undefined {
 export interface UninstallResult { restored: string[]; conflicts: string[]; purged: boolean; }
 
 export function restoreChange(row: InstallRow): void {
-  assertUntracked(row.path);
-  if (row.key === `${PREFIX}settings`) { restoreSettings(row); return; }
-  const before = decodeSnapshot(row.old_value);
-  const after = decodeSnapshot(row.new_value);
-  const current = readSnapshot(row.path);
-  if (equalSnapshot(current, before)) return; // Interrupted install or already-restored uninstall.
-  if (!equalSnapshot(current, after)) {
-    throw new Error(`Changed file kept: ${row.path}`);
+  if (row.key === `${PREFIX}settings`) { assertUntracked(row.path); restoreSettings(row); return; }
+  restoreRuntime([row]);
+}
+
+/**
+ * Undo every active install of one runtime path at once, newest row first.
+ * Only the oldest row's earlier contents matter: that is the file as it was
+ * before MEX first wrote it, either absent or the person's own bytes. Any
+ * version MEX wrote in between is recognised by its hash and replaced.
+ */
+function restoreRuntime(rows: InstallRow[]): void {
+  const path = rows[0].path;
+  assertUntracked(path);
+  const steps = rows.map(row => ({ before: decodeRecorded(row.old_value), after: decodeRecorded(row.new_value) }));
+  const original = steps[steps.length - 1].before;
+  const current = readSnapshot(path);
+  if (matchesRecorded(current, original)) return; // Interrupted install or already-restored uninstall.
+  if (isDigest(original) || !steps.some(step => matchesRecorded(current, step.after) || matchesRecorded(current, step.before))) {
+    throw new Error(`Changed file kept: ${path}`);
   }
-  replaceFile(row.path, current, before);
+  replaceFile(path, current, original);
 }
 
 export async function uninstallAgents(options: LocationOptions & { purge?: boolean; backgroundProcess?: BackgroundProcess } = {}): Promise<UninstallResult> {
@@ -405,14 +484,16 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
         } catch { blockedPaths.add(row.path); result.conflicts.push(row.path); }
       }
       if (blockedPaths.size) return; // Keep every runner until hooks are safely removed.
-      for (const row of runtime) {
-        if (blockedPaths.has(row.path)) continue;
+      const byPath = new Map<string, InstallRow[]>();
+      for (const row of runtime) byPath.set(foldPath(row.path), [...byPath.get(foldPath(row.path)) ?? [], row]);
+      for (const group of byPath.values()) {
         try {
-          restoreChange(row);
-          writer.db.prepare("UPDATE installs SET key=? WHERE id=?").run(`restored:${row.key}`, row.id);
-          result.restored.push(row.path);
-        } catch { blockedPaths.add(row.path); result.conflicts.push(row.path); }
+          restoreRuntime(group);
+          for (const row of group) writer.db.prepare("UPDATE installs SET key=? WHERE id=?").run(`restored:${row.key}`, row.id);
+          result.restored.push(group[0].path);
+        } catch { result.conflicts.push(group[0].path); }
       }
+      try { compactInstallJournal(writer); } catch { /* The record keeps old copies; uninstall itself succeeded. */ }
       if (!result.conflicts.length) {
         clearObservations(writer.db);
         clearReviewRead(writer.db);

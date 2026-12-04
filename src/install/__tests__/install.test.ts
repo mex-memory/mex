@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -33,6 +33,10 @@ function fixture() {
     nativeBinary: binary, selfTest: () => ({ ok: true }), available: agent => agent === "claude-code" || agent === "codex", env: {} };
   const copilot = join(user, ".copilot", "hooks.json");
   return { base, user, home, repo, entry, fallback, binary, claude, codex, copilot, options };
+}
+/** The record's size on disk, write-ahead log included. */
+function recordBytes(home: string): number {
+  return ["record.db", "record.db-wal"].reduce((sum, name) => sum + (existsSync(join(home, name)) ? statSync(join(home, name)).size : 0), 0);
 }
 function git(root: string, ...args: string[]) { return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
 
@@ -124,6 +128,48 @@ describe("machine-wide hook installation", () => {
     expect(readFileSync(join(f.home, "bin", "launcher.json"), "utf8")).toBe("original launcher bytes\n");
     expect(installationChanges({ home: f.home })).toEqual([]);
     expect(existsSync(join(f.home, "record.db"))).toBe(true);
+  });
+
+  it("keeps the record flat across install and uninstall cycles instead of copying the hook binary into it", async () => {
+    const f = fixture();
+    write(f.binary, Buffer.alloc(3 << 20, 7));
+    const runtime = join(f.home, "bin", process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
+    const sizes: number[] = [];
+    for (let cycle = 0; cycle < 3; cycle++) {
+      await installAgents(f.options);
+      expect(readFileSync(runtime).equals(readFileSync(f.binary))).toBe(true);
+      expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+      expect(existsSync(runtime)).toBe(false);
+      sizes.push(recordBytes(f.home));
+    }
+    expect(sizes[2] - sizes[0]).toBeLessThan(64 << 10);
+    expect(sizes[2]).toBeLessThan(1 << 20);
+  });
+
+  it("uninstalls a record that still holds full binary copies, then gives that space back", async () => {
+    const f = fixture();
+    write(f.binary, Buffer.alloc(3 << 20, 1));
+    await installAgents(f.options);
+    write(f.binary, Buffer.alloc(3 << 20, 2));
+    await installAgents(f.options);
+    const runtime = join(f.home, "bin", process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
+    // Rewrite the journal the way older versions stored it: base64 of every version, plus a finished cycle.
+    const writer = openRecord({ home: f.home });
+    try {
+      const full = (bytes: Buffer | null) => JSON.stringify({ data: bytes ? bytes.toString("base64") : null, mode: bytes ? 0o700 : 0o600 });
+      const rows = writer.db.prepare("SELECT id FROM installs WHERE key='file-v1:runtime' AND path=? ORDER BY id").all(runtime) as Array<{ id: number }>;
+      expect(rows).toHaveLength(2);
+      const update = writer.db.prepare("UPDATE installs SET old_value=?,new_value=? WHERE id=?");
+      update.run(full(null), full(Buffer.alloc(3 << 20, 1)), rows[0].id);
+      update.run(full(Buffer.alloc(3 << 20, 1)), full(Buffer.alloc(3 << 20, 2)), rows[1].id);
+      writer.db.prepare("INSERT INTO installs(agent,path,key,old_value,new_value,ts) VALUES('mex',?,'restored:file-v1:runtime',?,?,?)")
+        .run(runtime, full(null), full(Buffer.alloc(3 << 20, 3)), new Date(0).toISOString());
+    } finally { writer.close(); }
+    expect(recordBytes(f.home)).toBeGreaterThan(12 << 20);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(runtime)).toBe(false);
+    expect(existsSync(f.claude)).toBe(false);
+    expect(recordBytes(f.home)).toBeLessThan(1 << 20);
   });
 
   it("removes learn-deeper observations on uninstall while keeping the local record", async () => {

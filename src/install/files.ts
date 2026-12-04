@@ -1,5 +1,5 @@
 import { spawnSync } from "node:child_process";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -39,9 +39,31 @@ export function readSnapshot(path: string, maxBytes = MAX_RUNTIME_BYTES): Snapsh
 }
 
 export function snapshotBytes(snapshot: Snapshot): Buffer | null { return snapshot.data === null ? null : Buffer.from(snapshot.data, "base64"); }
+function sameMode(a: number, b: number): boolean { return process.platform === "win32" ? (a & 0o200) === (b & 0o200) : a === b; }
 export function equalSnapshot(a: Snapshot, b: Snapshot): boolean {
-  const sameMode = process.platform === "win32" ? (a.mode & 0o200) === (b.mode & 0o200) : a.mode === b.mode;
-  return a.data === b.data && (a.data === null || sameMode);
+  return a.data === b.data && (a.data === null || sameMode(a.mode, b.mode));
+}
+
+/**
+ * A file MEX writes for itself (the hook binary, its launcher, the fallback) is
+ * journaled by content hash: uninstall only has to recognise it to delete it.
+ * Copying an 11 MB binary into the record on every install grew it without bound.
+ * There is deliberately no `data` field, so an older MEX refuses the row
+ * instead of reading it as "the file was absent".
+ */
+export interface Digest { sha256: string; size: number; mode: number; }
+export type Recorded = Snapshot | Digest;
+export function isDigest(value: Recorded): value is Digest { return "sha256" in value; }
+export function digest(snapshot: Snapshot): Recorded {
+  if (snapshot.data === null) return snapshot;
+  const bytes = Buffer.from(snapshot.data, "base64");
+  return { sha256: createHash("sha256").update(bytes).digest("hex"), size: bytes.length, mode: snapshot.mode };
+}
+export function matchesRecorded(current: Snapshot, recorded: Recorded): boolean {
+  if (!isDigest(recorded)) return equalSnapshot(current, recorded);
+  if (current.data === null || !sameMode(current.mode, recorded.mode)) return false;
+  const mine = digest(current) as Digest;
+  return mine.size === recorded.size && mine.sha256 === recorded.sha256;
 }
 
 /** A settings directory can itself belong to a dotfiles repo. Never edit tracked files. */
