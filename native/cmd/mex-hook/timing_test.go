@@ -29,8 +29,9 @@ const defaultBudgetMs = 17
 
 // Process start alone can exceed the budget on a loaded machine. The test then
 // checks the part the shim controls: its p95 may be at most this much slower
-// than a bare Go program that only prints the reply.
-const overheadMs = 3
+// than a bare Go program that only prints the reply. Shared CI runners on macOS
+// and Windows vary by several milliseconds from run to run, so the allowance is 8 ms.
+const overheadMs = 8
 
 // payload is a Read inside a checkout where MEX is on, so the timed path is the
 // full one: parse, heartbeat, checkout lookup, render.

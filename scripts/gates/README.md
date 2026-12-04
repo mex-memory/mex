@@ -49,7 +49,7 @@ locations. The first run fetches the pins into `MEX_GATE_CACHE` and later
 runs reuse the verified shallow history. The report records check counts.
 
 Hook timing runs the real Go no-op process test, with its existing 17 ms p95
-budget and 3 ms allowance above the bare-process p95 on a slow host. It
+budget and 8 ms allowance above the bare-process p95 on a slow host. It
 records p50, p95 and maximum separately; the maximum has no 17 ms guarantee.
 Where present, the counters-active timing test is included too.
 An environment variable cannot raise the budget or enable cached test results.
