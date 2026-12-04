@@ -345,44 +345,39 @@ func measureNoOp(t *testing.T, counters bool) {
 		}
 	}
 	const runs = 200
-	// Measure actual captured calls. A write that misses its production
-	// deadline is kept in the pending file and added by a later call, so allow
-	// a fixed number of extra fixture attempts. Every retained latency still
-	// comes from a call whose counter write landed.
-	const maxCounterSkips = 10
-	limit := runs
-	if counters {
-		limit += maxCounterSkips
-	}
+	// Every call is measured, including the calls that write the batched
+	// counts to hooks.db, so their cost is in the percentiles.
 	shimRuns := make([]time.Duration, 0, runs)
 	floorRuns := make([]time.Duration, 0, runs)
-	attempts, last := 0, committedBefore
-	for attempts < limit && len(shimRuns) < runs {
+	attempts, last, writes := 0, committedBefore, 0
+	for len(shimRuns) < runs {
 		attempts++
 		shimTime := callOnce(t, shim, mexHome)
 		floorTime := callOnce(t, floor, mexHome)
 		if counters {
 			count := readHookCount(t, observer)
-			if count == last {
-				continue // deferred to a later call
-			}
 			if count < last || count-before > attempts {
 				t.Fatalf("counter count changed unexpectedly: before=%d after=%d attempts=%d", last, count, attempts)
+			}
+			if count > last {
+				writes++
 			}
 			last = count
 		}
 		shimRuns = append(shimRuns, shimTime)
 		floorRuns = append(floorRuns, floorTime)
 	}
-	if len(shimRuns) != runs {
-		t.Fatalf("counter capture samples: recorded=%d want=%d attempted=%d limit=%d", len(shimRuns), runs, attempts, limit)
-	}
 	if counters {
-		// No call is lost: every attempt is either counted or still pending.
+		// No call is lost: every call is either counted or still pending.
 		if count, pending := readHookCount(t, observer)-before, pendingHookCalls(t, location); count+pending != attempts {
 			t.Fatalf("counter calls: counted=%d pending=%d attempts=%d", count, pending, attempts)
 		}
-		t.Logf("counter capture samples: recorded=%d attempted=%d skipped=%d limit=%d", runs, attempts, attempts-runs, limit)
+		// Calls batch their counts: hooks.db is written every few dozen calls,
+		// not on every call.
+		if writes == 0 || writes > runs/10 {
+			t.Fatalf("counter writes to hooks.db: %d in %d calls", writes, runs)
+		}
+		t.Logf("counter writes to hooks.db: %d in %d calls", writes, runs)
 	}
 
 	s, f := summarize(shimRuns), summarize(floorRuns)

@@ -111,6 +111,26 @@ describe("v3 reporting boundary", () => {
     expect(inspectReports().pending).toEqual([]);
   });
 
+  it("adds a closed day's counts still in the hooks' pending file, and sends that day once", async () => {
+    record(); disclose();
+    const go = new DatabaseSync(writer!.location.hooks);
+    go.exec("PRAGMA user_version=1; CREATE TABLE counters_go(day TEXT,name TEXT,value INTEGER,PRIMARY KEY(day,name))");
+    go.prepare("INSERT INTO counters_go VALUES('2026-11-12',?,?)").run("agent:codex:hook.calls", 15);
+    const pending = join(writer!.location.directory, "counters-pending");
+    writeFileSync(pending, ["2026-11-12\tagent:codex:hook.calls\t10", "2026-11-12\tagent:codex:sessions\t1",
+      "2026-11-13\tagent:codex:hook.calls\t99", "2026-11-12\tprivate/repository/name\t3", "2026-11-12\tagent:codex:sessions\t1\textra", "junk", ""].join("\n"));
+    expect(await sendUsageReports(record(), NOW)).toBe(1);
+    expect(sent).toEqual([{ event: "daily", properties: expect.objectContaining({
+      counts: { sessions: "1", "hook.calls": "21–100" },
+      by_agent: { codex: { counts: { sessions: "1", "hook.calls": "21–100" } } },
+    }) }]);
+    expect(JSON.stringify(sent)).not.toContain("private/repository");
+    // A hook writes the file into hooks.db later: the day isn't sent again.
+    go.prepare("UPDATE counters_go SET value=25 WHERE day='2026-11-12'").run(); go.close();
+    rmSync(pending);
+    expect(await sendUsageReports(record(), NOW)).toBe(0);
+  });
+
   it("does not send today's unfinished daily total", async () => {
     disclose(); recordCounter("commands", 3, undefined, NOW);
     expect(await sendUsageReports(record(), NOW)).toBe(0);
