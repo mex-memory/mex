@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { automaticWorkEnabled } from "../controls/index.js";
-import { EntryIdSchema, KnowledgeError, isLearnedEntry, serializeEntry, parseEntry, type KnowledgeEntry } from "../knowledge/entry.js";
+import { EntryIdSchema, KnowledgeError, isLearnedEntry, serializeEntry, parseEntry, type EntryCheck, type KnowledgeEntry } from "../knowledge/entry.js";
 import { stageReview, reviewQuiet } from "../review/state.js";
 import { learningMetadata } from "../filter/metadata.js";
 import { containedDirectory, replaceEntryFile } from "../knowledge/files.js";
@@ -12,7 +12,7 @@ import type { NativeReport } from "../knowledge/check.js";
 import { openHooksReadOnly, type RecordWriter } from "../record/index.js";
 import type { JobRow } from "../record/jobs.js";
 import { shortHash } from "../record/project.js";
-import { git, hash, position, readCandidate, readSource, samePosition, entryFiles, type Candidate, type Position } from "./evidence.js";
+import { git, hash, isNormative, position, readCandidate, readSource, samePosition, entryFiles, type Candidate, type Position } from "./evidence.js";
 import { JudgementSchema, type Judgement } from "./result.js";
 import { ownsChanges, judgeActor } from "./ownership.js";
 import type { JudgeParams } from "./pending.js";
@@ -40,6 +40,24 @@ const set = (writer: RecordWriter, scope: string, key: string, value: unknown) =
 
 export function needsRouting(writer: RecordWriter, projectId: string, result: Judgement): boolean {
   return (result.result !== "still-true" || !!result.rewrite) && writer.setting(projectId, keyFor(result)) === undefined;
+}
+
+const canonical = (value: unknown): string => Array.isArray(value) ? `[${value.map(canonical).join(",")}]`
+  : value && typeof value === "object" ? `{${Object.keys(value).sort().map(key => `${JSON.stringify(key)}:${canonical((value as Record<string, unknown>)[key])}`).join(",")}}`
+  : JSON.stringify(value);
+const counted = (check: EntryCheck) => "saw" in check && typeof (check.saw as { count?: unknown }).count === "number" ? (check.saw as { count: number }).count : undefined;
+
+/** A model rewrite must not quietly loosen a rule or decision: drop one of its
+ * complete checks, or let a check that allowed none of something allow some.
+ * Such a change waits in Review for the person. A renewal after the model
+ * confirmed the rule keeps every check in place and only takes today's
+ * observation (a moved quote, a new hash), so only a count may not open up. */
+export function loosensRule(before: KnowledgeEntry, after: KnowledgeEntry, renewal = false): boolean {
+  if (!isNormative(before)) return false;
+  const opens = (old: EntryCheck, now: EntryCheck) => counted(old) === 0 && counted(now) !== 0;
+  if (renewal) return before.mex.checks.some((old, i) => old.role === "complete" && (!after.mex.checks[i] || opens(old, after.mex.checks[i]!)));
+  return before.mex.checks.some(old => old.role === "complete" && !after.mex.checks.some(now => now.role === "complete" && now.kind === old.kind
+    && canonical(now.target) === canonical(old.target) && !opens(old, now)));
 }
 
 /** Queue drafts in the judgement transaction. Routing vets them before offering a preview or Review. */
@@ -172,6 +190,11 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
       }
       const rewrite = vettedRewrite = vetted.entry;
       const reviewRewrite = (reason: string) => review(writer, job, key, fix, reason, rewrite);
+      // A move only re-points checks; a judged rewrite may not loosen a rule on its own.
+      if (!fix.relink && loosensRule(parseEntry(fix.before), rewrite, result.result === "still-true")) {
+        reviewRewrite(`The proposed wording would loosen this ${parseEntry(fix.before).mex.kind}. MEX keeps it as it is until you accept or reject the change`);
+        gaps = true; continue;
+      }
       if (branch !== null) { reviewRewrite(branch ? `An existing mex/fix-${fix.item.id} branch already owns this fix` : "Fix branches could not be checked"); gaps = true; continue; }
       if (!samePosition(result.position, at) || !samePosition(result.position, syncPosition(checkout)) || !filesMatch(fix)) {
         reviewRewrite("The checkout or judge inputs changed before the fix could land"); gaps = true; continue;

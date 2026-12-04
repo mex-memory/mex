@@ -8,7 +8,7 @@ import { recordVerified } from "../knowledge/gate.js";
 import { assertNoSecrets, hasSecret } from "../knowledge/gates.js";
 import { runModel, ModelRunError, ModelWaitError, type ModelRequest, type ModelResult } from "../model-runner/index.js";
 import { isModelLaunchError, launchRetryPending, nextLaunchRetry, type LaunchRetry } from "../model-runner/errors.js";
-import { JUDGE_LIMITS, hash, readCandidate, entryFiles, readSource, distance, orderCandidates, nextBatch, evidence, position, samePosition, unchanged, coherent, type Candidate, type Evidence, type Position } from "./evidence.js";
+import { JUDGE_LIMITS, hash, readCandidate, entryFiles, readSource, distance, orderCandidates, nextBatch, evidence, position, samePosition, unchanged, coherent, uncommittedRules, type Candidate, type Evidence, type Position } from "./evidence.js";
 import { evaluate, recordChecks, recordChecksDetailed } from "./native.js";
 import { emitDiagnostic, parseAnswers, resolveAnswers, type JudgeDiagnostic } from "./replies.js";
 import { pendingJudgeRequest, type JudgeParams } from "./pending.js";
@@ -272,7 +272,9 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
       if (stageRelinks(writer, projectId, job, params, at, report, sessionId)) {
         return { checkpoint: state, summary: "Preparing updates for moved symbols" };
       }
-      const all = judgeCandidates(report, { ...params, near }, writer.location.home, projectId, writer);
+      const found = judgeCandidates(report, { ...params, near }, writer.location.home, projectId, writer);
+      const deferred = await uncommittedRules(params.checkout, found, at);
+      const all = found.filter(c => !deferred.has(c.item.id));
       // Slice-1 results survive an upgrade or a lost checkpoint. Route them
       // without paying for another judgment of the same exact inputs.
       const unrouted = all.filter(c => known(writer, projectId, c, params.checkout, at)).map(c => readJudgement(writer, projectId, params.checkout, c.item.id)!)
@@ -282,7 +284,9 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
         return { checkpoint: state, summary: "Routing previously checked knowledge fixes" };
       }
       const pending = all.filter(c => !state.skipped.includes(c.item.id) && !known(writer, projectId, c, params.checkout, at));
-      if (!pending.length) return { checkpoint: state, done: true, gaps: state.gaps, summary: "Knowledge judge caught up" };
+      if (!pending.length) return { checkpoint: state, done: true, gaps: state.gaps, summary: deferred.size
+        ? `Knowledge judge caught up; ${deferred.size} ${deferred.size === 1 ? "rule waits" : "rules wait"} until the edits near ${deferred.size === 1 ? "it are" : "them are"} committed`
+        : "Knowledge judge caught up" };
       let batch = nextBatch(pending), snapshot: Evidence, prompt: string;
       // Split a group when its complete evidence won't fit; never truncate evidence silently.
       for (;;) {
