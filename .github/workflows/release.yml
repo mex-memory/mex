@@ -250,10 +250,9 @@ jobs:
           node "$cli" --version
           repo=$(mktemp -d); cd "$repo"
           git init -q -b main; git config user.email ci@example.invalid; git config user.name ci
-          printf '{ "name": "floor", "scripts": { "test": "node -e 0" } }
-' > package.json
+          echo '{ "name": "floor", "scripts": { "test": "node -e 0" } }' > package.json
           git add .; git commit -qm init
-          export MEX_HOME="$RUNNER_TEMP/floor-home" MEX_TELEMETRY=0 MEX_INSTALL_AUTO=0 MEX_SETUP_BACKGROUND_AGENTS=0
+          export MEX_HOME="$RUNNER_TEMP/floor-home" MEX_TELEMETRY=0 MEX_INSTALL_AUTO=0
           node "$cli" < /dev/null
           node "$cli" note "The dev server runs on port 3000."
           node "$cli" check
