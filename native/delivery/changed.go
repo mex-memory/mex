@@ -47,6 +47,10 @@ func (c ChangedLines) RecordWorktreeDiff(changes ChangedLines) {
 // file index records them; earlier spans move with the edit. An edit that
 // couldn't be placed marks the whole file.
 func (c ChangedLines) Apply(path string, ranges []shift.Range, placed bool) {
+	c.apply(path, ranges, placed, true, false)
+}
+
+func (c ChangedLines) apply(path string, ranges []shift.Range, placed, include, forStop bool) {
 	spans, known := c[path]
 	if !known && len(c) >= maxChangedFiles {
 		return
@@ -74,22 +78,56 @@ func (c ChangedLines) Apply(path string, ranges []shift.Range, placed bool) {
 	}
 	out := make([]LineSpan, 0, len(spans)+len(sorted))
 	for _, s := range spans {
+		if forStop && s.To != math.MaxInt32 {
+			from, fromOK := shift.MapLine(s.From, sorted)
+			to, toOK := shift.MapLine(s.To, sorted)
+			if fromOK && toOK {
+				out = append(out, LineSpan{From: from, To: to})
+			}
+			continue
+		}
 		out = append(out, LineSpan{From: move(s.From), To: move(s.To)})
 	}
 	added := 0 // lines added by earlier ranges of this edit
 	for _, r := range sorted {
+		if !include {
+			break
+		}
 		from := r.From + added
 		to := r.To + added + r.Delta
 		if to < from {
-			to = from // a deletion: mark where the lines were
+			if forStop {
+				added += r.Delta
+				continue // The following line can belong to an untouched definition.
+			}
+			to = from
 		}
 		out = append(out, LineSpan{From: max(from, 1), To: max(to, 1)})
 		added += r.Delta
 	}
-	c[path] = mergeSpans(out)
+	c[path] = coalesceSpans(out)
+	if len(c[path]) > maxChangedSpans {
+		if forStop {
+			c[path] = wholeFile()
+		} else {
+			c[path] = spanEnvelope(c[path])
+		}
+	}
 }
 
 func mergeSpans(spans []LineSpan) []LineSpan {
+	spans = coalesceSpans(spans)
+	if len(spans) > maxChangedSpans {
+		return spanEnvelope(spans)
+	}
+	return spans
+}
+
+func spanEnvelope(spans []LineSpan) []LineSpan {
+	return []LineSpan{{From: spans[0].From, To: spans[len(spans)-1].To}}
+}
+
+func coalesceSpans(spans []LineSpan) []LineSpan {
 	sort.Slice(spans, func(i, j int) bool { return spans[i].From < spans[j].From })
 	var out []LineSpan
 	for _, s := range spans {
@@ -98,10 +136,6 @@ func mergeSpans(spans []LineSpan) []LineSpan {
 			continue
 		}
 		out = append(out, s)
-	}
-	if len(out) > maxChangedSpans {
-		// Too scattered to track line by line: one span over all of it.
-		out = []LineSpan{{From: out[0].From, To: out[len(out)-1].To}}
 	}
 	return out
 }

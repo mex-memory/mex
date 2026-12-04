@@ -332,7 +332,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		return profile.EmptyReply(nativeEvent)
 	}
 	noteJudgeEdits(ev, recordDirectory)
-	noteChanged(ev, recordDirectory, noteEdit(ev, recordDirectory))
+	noteChanged(ev, recordDirectory, noteEdit(ev, recordDirectory), now)
 	pruneChanged(ev, recordDirectory, now)
 	freeStage(ev, h, recordDirectory)
 	judgeReady := false
@@ -390,7 +390,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	if ev.Kind == contract.Stop && (ev.Agent == "claude-code" || ev.Agent == "codex" || h.getenv("MEX_EARLY_AGENTS") == "1") && !h.levers.raw && !h.levers.noStop && !failed && reply.Decision != contract.Deny {
 		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.Deny {
 			senv := denv
-			senv.Changed = loadChanged(changedPath(recordDirectory, ev)).Lines
+			senv.StopEdits = loadChanged(changedPath(recordDirectory, ev)).StopEdits
 			reply = mergeReplies(reply, delivery.StopChecks(ev, senv))
 		}
 	}

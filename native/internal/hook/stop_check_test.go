@@ -38,7 +38,7 @@ mex:
 Use structured events so consumers can filter by type.
 `)
 	event := contract.Event{Agent: "claude-code", SessionID: "first"}
-	noteChanged(event, h.mex, []fileEdit{{path: file}})
+	noteChanged(event, h.mex, []fileEdit{{indexed: true, path: file}}, time.Now())
 	call := func(session, name string) string {
 		body, _ := json.Marshal(map[string]any{"session_id": session, "hook_event_name": name, "source": "startup", "cwd": root, "prompt": "Continue the work"})
 		code, out := run(t, []string{"claude-code", name}, bytes.NewReader(body), env)
@@ -107,7 +107,7 @@ Use structured events so consumers can filter by type.
 	write(t, filepath.Join(h.mex, "hook-delivery", projectID+".json"), `{"version":1,"stop_check":true}`)
 	now := time.Now()
 	ev := contract.Event{Agent: "claude-code", SessionID: "first", ProjectID: projectID, Checkout: root}
-	noteChanged(ev, h.mex, []fileEdit{{path: file}})
+	noteChanged(ev, h.mex, []fileEdit{{indexed: true, path: file}}, time.Now())
 	if requestStopCheck(ev, h, h.mex, now) {
 		t.Fatal("a broad prose rule queued a Stop check")
 	}

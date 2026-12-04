@@ -98,8 +98,8 @@ func editRows(ev contract.Event) []record.JournalRow {
 	var out []record.JournalRow
 	seen := map[string]bool{}
 	for _, p := range paths {
-		rel, ok := checkoutRelative(ev.Checkout, p)
-		if !ok || seen[rel] || len(rel) > MaxEditPath || !utf8.ValidString(rel) || HasSecret(rel) {
+		rel, ok := EditPath(ev.Checkout, p)
+		if !ok || seen[rel] {
 			continue
 		}
 		seen[rel] = true
@@ -134,9 +134,20 @@ func claudeEditPaths(ev contract.Event, t *contract.Tool) []string {
 	return []string{shellparse.Resolve(ev.Cwd, p)}
 }
 
-// checkoutRelative is p relative to the checkout, slash-separated. The plain
-// comparison usually settles it; links and OS aliases (macOS /var, Windows
-// short names) are resolved only when it doesn't.
+// EditPath is the checkout-relative path the journal would keep for an edit.
+// It keeps the tool's spelling when a lexical checkout match is possible,
+// and resolves OS aliases when that comparison fails.
+func EditPath(checkout, p string) (string, bool) {
+	if checkout == "" {
+		return "", false
+	}
+	rel, ok := checkoutRelative(checkout, p)
+	if !ok || len(rel) > MaxEditPath || !utf8.ValidString(rel) || HasSecret(rel) {
+		return "", false
+	}
+	return rel, true
+}
+
 func checkoutRelative(checkout, p string) (string, bool) {
 	if p == "" {
 		return "", false

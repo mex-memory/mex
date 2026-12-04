@@ -217,3 +217,25 @@ func TestStopChecksTimingWithFileChecks(t *testing.T) {
 
 	checkStopTiming(f, generatedVerdicts)
 }
+
+func TestStopSkipsCIForDocumentationFiles(t *testing.T) {
+	for _, test := range []struct {
+		name, file string
+		deny       bool
+	}{
+		{"readme", "packages/api/README.md", false},
+		{"documentation", "packages/api/docs/reference.rst", false},
+		{"runnable example", "packages/api/docs/example.ts", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+			apiObligation(f)
+			f.start("startup")
+			f.journal(editRow(test.file))
+			r := stopNow(f)
+			if (r.Decision == contract.Deny) != test.deny {
+				t.Fatalf("unexpected Stop decision: %+v", r)
+			}
+		})
+	}
+}

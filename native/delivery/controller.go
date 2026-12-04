@@ -45,6 +45,7 @@ type Environment struct {
 	Resolve Resolver
 	// Changed holds session edits for signature and test cards.
 	Changed            ChangedLines
+	StopEdits          []StopEdit
 	ShellMtimes        map[string]int64
 	RecordShellChanges func(ChangedLines, map[string]int64)
 	shellChanges       ChangedLines

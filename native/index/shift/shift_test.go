@@ -92,3 +92,37 @@ func TestChangesNesting(t *testing.T) {
 		}
 	}
 }
+
+func TestRangesFromCRLFHunkKeepsInteriorContext(t *testing.T) {
+	after := "a()\r\nnew first\r\nuntouched definition\r\nnew last\r\nz()\r\n"
+	ranges, ok := RangesFromHunks(after, []Hunk{{
+		Old: "a()\nold first\nuntouched definition\nold last\nz()\n",
+		New: "a()\nnew first\nuntouched definition\nnew last\nz()\n",
+	}}, "other")
+	want := []Range{{From: 2, To: 2}, {From: 4, To: 4}}
+	if !ok || !reflect.DeepEqual(ranges, want) {
+		t.Fatalf("got %+v %v want %+v", ranges, ok, want)
+	}
+}
+
+func TestDocumentationOnlyKeepsExecutableText(t *testing.T) {
+	for _, test := range []struct {
+		name, file, after, old, new string
+		want                        bool
+	}{
+		{"JSDoc body", "file.ts", "/**\n * New text.\n */\ncompute()\n", " * Old text.\n", " * New text.\n", true},
+		{"line comment", "file.ts", "compute() // New text.\n", "// Old text.", "// New text.", true},
+		{"changed expression", "file.ts", "compute(2) // New text.\n", "compute(1) // Old text.", "compute(2) // New text.", false},
+		{"directive", "file.ts", "// @ts-ignore\ncompute()\n", "// @ts-expect-error", "// @ts-ignore", false},
+		{"template literal", "file.ts", "const value = `\n/* New text. */\n`\n", "/* Old text. */", "/* New text. */", false},
+		{"module docstring", "file.py", "\"\"\"New text.\"\"\"\nVALUE = 1\n", "Old text.", "New text.", true},
+		{"function docstring", "file.py", "def run():\n    'New text.'\n    return 1\n", "Old text.", "New text.", true},
+		{"assigned triple literal", "file.py", "VALUE = \"\"\"\nNew text.\n\"\"\"\n", "Old text.", "New text.", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := DocumentationOnly(test.file, test.after, "", []Hunk{{Old: test.old, New: test.new}}); got != test.want {
+				t.Fatalf("documentation only = %t, want %t", got, test.want)
+			}
+		})
+	}
+}

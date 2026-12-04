@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -246,4 +247,101 @@ Regenerate files under src/gen/ after changing their inputs.
 			assertEmptyReply(t, code, out)
 		})
 	}
+}
+
+func TestStopProofForCodeAndDocumentationEdits(t *testing.T) {
+	const session = "stop-edit"
+	cases := []struct {
+		name, agent, rel, before, after string
+		argv, structured, block         bool
+	}{
+		{name: "Codex JSDoc in CRLF", agent: "codex", rel: "packages/api/routes.ts",
+			before: "export const route = '/';\n", after: "/** Describes the route. */\nexport const route = '/';\n"},
+		{name: "Codex argv code in CRLF", agent: "codex", rel: "packages/api/routes.ts",
+			before: "export const route = '/';\nexport const other = '/help';\n",
+			after:  "export const route = '/orders';\nexport const other = '/help';\n", argv: true, block: true},
+		{name: "Claude Python docstring", agent: "claude-code", rel: "packages/api/routes.py",
+			before: "    old text\n", after: "    clearer text\n"},
+		{name: "Claude structured Python docstring", agent: "claude-code", rel: "packages/api/routes.py",
+			before: "    old text\n", after: "    clearer text\n", structured: true},
+		{name: "Claude code", agent: "claude-code", rel: "packages/api/routes.py",
+			before: "    return '/old'\n", after: "    return '/'\n", block: true},
+		{name: "Codex unplaced edit", agent: "codex", rel: "packages/api/routes.ts",
+			before: "export const route = '/';\n", after: "export const route = '/orders';\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			h, env := fakeHome(t, true)
+			root, err := place.RealPath(repo(t, t.TempDir()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			register(t, h, root, projectID, "on", "")
+			seedStopProof(t, h, root, c.agent, "seed")
+			file := filepath.Join(root, filepath.FromSlash(c.rel))
+			payload := map[string]any{"session_id": session, "cwd": root, "hook_event_name": "PostToolUse"}
+			if c.agent == "codex" {
+				content := strings.ReplaceAll(c.after, "\n", "\r\n")
+				if c.name == "Codex unplaced edit" {
+					content += content // With no context there are two possible locations.
+				}
+				write(t, file, content)
+				patchPath := c.rel
+				if runtime.GOOS == "windows" && c.name == "Codex JSDoc in CRLF" {
+					patchPath = "packages/api/Routes.ts"
+				}
+				var patch strings.Builder
+				patch.WriteString("*** Begin Patch\n*** Update File: " + patchPath + "\n@@\n")
+				for _, line := range strings.Split(strings.TrimSuffix(c.before, "\n"), "\n") {
+					patch.WriteString("-" + line + "\n")
+				}
+				for _, line := range strings.Split(strings.TrimSuffix(c.after, "\n"), "\n") {
+					patch.WriteString("+" + line + "\n")
+				}
+				patch.WriteString("*** End Patch")
+				var command any = patch.String()
+				if c.argv {
+					command = []string{"bash", "-lc", patch.String()}
+				}
+				payload["tool_name"] = "apply_patch"
+				payload["tool_input"] = map[string]any{"command": command}
+				payload["tool_response"] = "Success. Updated the following files:\nM " + c.rel
+			} else {
+				content := "def route():\n    \"\"\"\n    clearer text\n    \"\"\"\n    return '/'\n"
+				payload["tool_name"] = "Edit"
+				payload["tool_input"] = map[string]any{"file_path": file, "old_string": c.before, "new_string": c.after}
+				payload["tool_response"] = map[string]any{"filePath": file}
+				if c.structured {
+					payload["tool_response"] = map[string]any{"structuredPatch": []map[string]any{
+						{"oldStart": 3, "newStart": 3, "lines": []string{"-    old text", "+    clearer text"}},
+					}}
+				}
+				write(t, file, content)
+			}
+			send(t, env, c.agent, "PostToolUse", payload)
+			out := sendStopPayload(t, env, c.agent, root, session)
+			if c.block {
+				if !strings.Contains(out, stopProofCommand) {
+					t.Fatalf("expected CI send-back, got %s", out)
+				}
+			} else if out != "{}" {
+				t.Fatalf("expected a quiet Stop, got %s", out)
+			}
+		})
+	}
+}
+
+func sendStopPayload(t *testing.T, env Env, agent, root, session string) string {
+	t.Helper()
+	payload, err := json.Marshal(map[string]any{
+		"session_id": session, "cwd": root, "hook_event_name": "Stop", "stop_hook_active": false,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	code, out := run(t, []string{agent, "Stop"}, bytes.NewReader(payload), env)
+	if code != 0 {
+		t.Fatalf("Stop exit code %d: %s", code, out)
+	}
+	return strings.TrimSpace(out)
 }
