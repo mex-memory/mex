@@ -285,7 +285,7 @@ it("ships distinct judge/deep CLI paths and a noninitializing dry run with no la
     mkdirSync(join(root, ".mex")); writeFileSync(join(root, ".mex/ROUTER.md"), "---\nname: router\ndescription: Fixture\n---\n# Fixture\n");
     const deep = run("--deep", "--dry-run", "--warnings"); expect(deep.status, deep.stderr + deep.stdout).toBe(0); expect(deep.stdout).toContain("Running drift check"); expect(deep.stdout).not.toContain("Knowledge judge:");
     expect(existsSync(join(root, ".mex/config.json"))).toBe(false);
-    const help = run("--help"); expect(help.stdout).toContain("--deep");
+    const help = run("--help"); expect(help.stdout).not.toContain("--deep");
   } finally { writer.close(); }
 });
 
