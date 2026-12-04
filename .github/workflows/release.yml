@@ -239,14 +239,14 @@ jobs:
       - if: matrix.os == 'ubuntu-24.04'
         uses: actions/setup-node@v5
         with:
-          node-version: '22.13.0'
+          node-version: '22.17.0'
       - name: Run the installed CLI on the oldest supported Node
         if: matrix.os == 'ubuntu-24.04'
         shell: bash
         run: |
           work=$(sed -n 's/^Retained isolated consumer: //p' "$RUNNER_TEMP/smoke.log")
           cli="$work/project/node_modules/mex-agent/dist/cli.js"
-          test "$(node --version)" = "v22.13.0"
+          test "$(node --version)" = "v22.17.0"
           node "$cli" --version
           repo=$(mktemp -d); cd "$repo"
           git init -q -b main; git config user.email ci@example.invalid; git config user.name ci

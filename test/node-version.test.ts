@@ -15,14 +15,14 @@ describe("Node.js version check (#275)", () => {
     expect(pkg.engines.node).toBe(`>=${MINIMUM_NODE_VERSION}`);
   });
 
-  it.each(["16.20.2", "18.20.4", "20.18.0", "22.0.0", "22.4.1", "22.5.0", "22.12.0"])("refuses Node.js %s and names both versions", (version) => {
+  it.each(["16.20.2", "18.20.4", "20.18.0", "22.0.0", "22.4.1", "22.5.0", "22.12.0", "22.13.0", "22.16.0"])("refuses Node.js %s and names both versions", (version) => {
     const message = unsupportedNodeMessage(version);
     expect(message).toContain(`requires Node.js ${MINIMUM_NODE_VERSION} or newer`);
     expect(message).toContain(`You are running Node.js ${version}.`);
     expect(message).toContain("https://nodejs.org");
   });
 
-  it.each(["22.13.0", "22.22.0", "23.0.0", "24.0.0", "25.1.0"])("accepts Node.js %s", (version) => {
+  it.each(["22.17.0", "22.22.0", "23.0.0", "24.0.0", "25.1.0"])("accepts Node.js %s", (version) => {
     expect(unsupportedNodeMessage(version)).toBeNull();
   });
 

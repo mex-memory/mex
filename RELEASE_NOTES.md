@@ -1,6 +1,6 @@
 # MEX 0.9.0-beta.2
 
-Install with `npm i -g mex-agent` and run `mex` in your repo. Use Node.js 22.13 or newer.
+Install with `npm i -g mex-agent` and run `mex` in your repo. Use Node.js 22.17 or newer.
 
 ## What's new
 

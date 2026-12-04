@@ -1,8 +1,10 @@
 /**
  * Minimum Node.js release, matching `engines.node` in package.json. npm only
- * warns when engines are unmet. Node 22.13 provides SQLite without an extra flag.
+ * warns when engines are unmet. Node 22.13 provides SQLite without an extra flag, and
+ * 22.17 is the first 22.x whose file identity checks agree on Windows (lstat and fstat
+ * report the same volume), which install and note writes rely on.
  */
-export const MINIMUM_NODE_VERSION = "22.13.0";
+export const MINIMUM_NODE_VERSION = "22.17.0";
 
 /**
  * Return the message to print when `version` (as in `process.versions.node`)

@@ -110,8 +110,8 @@ Antigravity and Gemini CLI are from the docs only until the live smoke test
 
 ## Runtime and operating systems
 
-- Node 22.13 or later. Earlier 22.x releases need a flag for the built-in
-  `node:sqlite` module, which MEX uses.
+- Node 22.17 or later. Earlier 22.x releases either need a flag for the
+  built-in `node:sqlite` module or, on Windows, disagree about file identity.
 - Windows, macOS and Linux, on x64 and arm64. On Windows on Arm the code map
   uses a slower built-in engine.
 - Native hook packages are selected for the platform. If the native binary is

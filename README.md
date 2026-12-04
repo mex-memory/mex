@@ -8,7 +8,7 @@ This release supports **Claude Code and Codex**. Full support for other agents c
 
 ## Get started
 
-Use **Node.js 22.13 or newer**. Install MEX and run it from a repo.
+Use **Node.js 22.17 or newer**. Install MEX and run it from a repo.
 
 ```sh
 npm i -g mex-agent
