@@ -24,7 +24,7 @@ const (
 	// shellCatchWindow: only files changed this recently can be the
 	// command's work.
 	shellCatchWindow = 2 * time.Minute
-	// shellCatchBudget bounds the file checks one command may cost.
+	// shellCatchBudget bounds the file checks one command may cost, after the first.
 	shellCatchBudget = 8 * time.Millisecond
 	shellCatchPaths  = 2000
 	shellCatchBytes  = 1 << 20
@@ -81,7 +81,7 @@ func shellCaught(v toolView, env Environment, snap *entries.Snapshot) []candidat
 				continue
 			}
 			for _, rel := range paths {
-				if time.Now().After(deadline) {
+				if len(checked) > 0 && time.Now().After(deadline) { // the first file is always checked, so a slow disk still gets an answer
 					return out
 				}
 				if !checked[rel] {
@@ -151,7 +151,7 @@ func shellProcedures(v toolView, env Environment, snap *entries.Snapshot, broadL
 				continue
 			}
 			for _, rel := range paths {
-				if time.Now().After(deadline) {
+				if len(changed) > 0 && time.Now().After(deadline) {
 					return out
 				}
 				was, seen := changed[rel]

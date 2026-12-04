@@ -68,10 +68,11 @@ describe("bare mex in a repository", () => {
     writeFileSync(join(f.root, ".mex", "ROUTER.md"), "# Old router\n");
     const normal = f.run(["check"]);
     expect(normal.stdout).toContain("0.8 scaffold");
-    for (const flags of [["--quiet"], ["--quiet", "--json"]]) {
+    // The 0.8 hook prints whatever comes back unless it is a perfect score.
+    for (const [flags, stdout] of [[["--quiet"], "100/100\n"], [["--quiet", "--json"], ""]] as const) {
       const quiet = f.run(["check", ...flags]);
       expect(quiet.status).toBe(0);
-      expect(quiet.stdout).toBe("");
+      expect(quiet.stdout).toBe(stdout);
       expect(quiet.stderr).toBe("");
     }
   });
