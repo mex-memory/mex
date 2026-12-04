@@ -1,16 +1,19 @@
 /** Read-only machine and checkout status. No refresh, registration or model work. */
 import { existsSync, lstatSync, readdirSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { stripVTControlCharacters } from "node:util";
 import { VERSION } from "./version.js";
-import { installationChanges, type InstallRow } from "./install/index.js";
+import { AGENT_NAMES as NAMES, installationChanges, type InstallRow } from "./install/index.js";
 import { MAX_SETTINGS_BYTES, readSnapshot, snapshotBytes } from "./install/files.js";
 import { EVENTS, installSettings, object, parseSettings, type Agent } from "./install/settings.js";
 import { binaryFileName, selfTestBinary } from "./hooks/shim/binary.js";
 import { openHooksReadOnly, openRecordReadOnly, recordLocation, type CheckoutRow, type RecordReader } from "./record/index.js";
+import { readHookErrors, type HookErrors } from "./record/hook-errors.js";
 import { realPath } from "./record/project.js";
 import type { LocationOptions } from "./record/location.js";
-import { listJobs } from "./record/jobs.js";
+import { listJobs, type JobRow } from "./record/jobs.js";
 import { modelBudgetSnapshot } from "./model-runner/budget-queue.js";
+import { AGENT_SUPPORT_LATER, detectAgents, releaseAgent } from "./model-runner/agents.js";
 import { DEFAULT_CAP_BASIS_POINTS } from "./model-runner/budget-policy.js";
 import { weightedTokens } from "./model-runner/budget-policy.js";
 import { modelWeights } from "./model-runner/budget-prices.js";
@@ -20,22 +23,52 @@ import { knowledgeProject, type KnowledgeOptions } from "./knowledge/context.js"
 import { KNOWLEDGE_LIMITS, parseEntry } from "./knowledge/entry.js";
 import { containedDirectory, readEntryFile } from "./knowledge/files.js";
 import { hintStatus } from "./knowledge/hints.js";
+import { DEFAULTS_REPORT, DEFAULTS_SETTING, NO_NATIVE_DEFAULTS, defaultsScope, defaultsSummary, parseDefaultsReport, type DefaultsReport } from "./knowledge/agent-defaults.js";
+import { relativeTime } from "./shared/relative-time.js";
+import type { CodeMapLine } from "./graph/doctor-line.js";
+import { BACKGROUND_RESUME, readUsageLimit, usageLimitMessage } from "./learn-deeper/usage-limit.js";
+import { Rich } from "./repo-start/rich.js";
+import { renderFindings, screenMode, type ScreenMode } from "./repo-start/screen.js";
 
 type Switch = "on" | "off" | "unknown";
 export interface AgentStatus { agent: Agent; installed: boolean | null; events: number | null; lastCall?: string; }
 export interface KnowledgeStatus { personal: number; team: number; hints: number; checks: Record<Verdict, number> | null; }
 export interface StatusView {
   version: string;
+  outputLevers?: "on" | "off";
+  agentDefaults?: "on" | "off";
+  defaultsReport?: DefaultsReport;
   repository: { state: Switch; capture: Switch } | null;
   agents: AgentStatus[];
+  agentsComingLater?: string[];
   binary: { state: "native" | "missing" | "unknown"; version?: string };
+  hookErrors: HookErrors | null;
   knowledge: KnowledgeStatus | null;
   background: { waiting: number; running: number; lastRun?: { name: string; at: string } } | null;
   modelUse: { runs: number; percent: number | null; capPercent: number; estimated: true } | null;
+  /** Latest deep analysis for this repo, or a saved skip. Absent when it was never offered or the record can't be read. */
+  deepAnalysis?: string;
+  deepAnalysisPaused?: true;
+  /** Latest completed file index job for this checkout. */
+  fileIndex?: string;
+  /** Reason from the latest code map job for this checkout, if it failed. */
+  codeMapFailure?: string;
+  /** Damaged hook databases the hooks set aside and replaced, newest last. Absent when there are none. */
+  hooksSetAside?: { path: string; at: string }[];
 }
 export interface StatusOptions extends LocationOptions { cwd?: string; env?: NodeJS.ProcessEnv; now?: number; }
-const NAMES = { "claude-code": "Claude Code", codex: "Codex" };
 function attempt<T>(read: () => T): T | null { try { return read(); } catch { return null; } }
+
+/** hooks.db.corrupt-<UTC yyyymmdd-hhmmss>: what the Go hook keeps when it replaces a damaged hooks.db. */
+const SET_ASIDE = /^hooks\.db\.corrupt-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})(?:-\d+)?$/u;
+function readSetAside(directory: string): { path: string; at: string }[] {
+  const found: { path: string; at: string }[] = [];
+  for (const name of readdirSync(directory)) {
+    const m = SET_ASIDE.exec(name);
+    if (m) found.push({ path: join(directory, name), at: `${m[1]}-${m[2]}-${m[3]}T${m[4]}:${m[5]}:${m[6]}Z` });
+  }
+  return found.sort((a, b) => a.at.localeCompare(b.at) || a.path.localeCompare(b.path));
+}
 function checkedReader(reader: RecordReader | undefined): RecordReader | undefined {
   if (reader?.diagnostic) { reader.close(); throw new Error("Unreadable record"); }
   return reader;
@@ -111,8 +144,15 @@ export function readStatus(options: StatusOptions = {}): StatusView {
   const reader = attempt(() => checkedReader(openRecordReadOnly(options))) ?? undefined;
   const root = attempt(() => checkoutRoot(options.cwd ?? process.cwd(), reader));
   const view: StatusView = { version: VERSION, repository: root ? { state: "unknown", capture: "unknown" } : null,
-    agents: [], binary: { state: "unknown" }, knowledge: null, background: null, modelUse: null };
+    agents: [], binary: { state: "unknown" }, hookErrors: location ? readHookErrors(location.directory) : null,
+    knowledge: null, background: null, modelUse: null };
+  const setAside = location ? attempt(() => readSetAside(location.directory)) : null;
+  if (setAside?.length) view.hooksSetAside = setAside;
   try {
+    view.outputLevers = (env.MEX_LEVERS === "on" || env.MEX_LEVERS !== "off" && reader?.setting("global", "levers.output") === "on") ? "on" : "off";
+    const detected = detectAgents({ env, includeSessions: false }).filter(agent => agent.installed);
+    const agentsComingLater = detected.filter(agent => !releaseAgent(agent.id, env)).map(agent => agent.name);
+    if (agentsComingLater.length) view.agentsComingLater = agentsComingLater;
     const rows = attempt(() => installationChanges(options));
     for (const agent of ["claude-code", "codex"] as const) {
       view.agents.push((rows && attempt(() => installedAgent(agent, rows))) || { agent, installed: null, events: null });
@@ -125,6 +165,13 @@ export function readStatus(options: StatusOptions = {}): StatusView {
       return result.ok ? { state: "native" as const, version: result.version } : { state: "unknown" as const };
     }) ?? { state: "unknown" };
     if (root) {
+      view.agentDefaults = root.row && reader?.setting(root.row.project_id, DEFAULTS_SETTING) === "off" ? "off" : "on";
+      view.defaultsReport = parseDefaultsReport(reader?.setting(defaultsScope(root.root), DEFAULTS_REPORT));
+      if (view.defaultsReport?.unavailable.length) {
+        // Older reports can contain names inferred from repository files.
+        const installed = new Set(detected.filter(agent => releaseAgent(agent.id, env)).map(agent => agent.name));
+        view.defaultsReport.unavailable = view.defaultsReport.unavailable.filter(name => name === NO_NATIVE_DEFAULTS || installed.has(name));
+      }
       view.repository = attempt(() => {
         // A missing record is a known unregistered checkout. An unreadable record is unknown.
         if (!reader && location && existsSync(location.record)) throw new Error("Unknown controls");
@@ -134,6 +181,24 @@ export function readStatus(options: StatusOptions = {}): StatusView {
         return { state: on && globalOn ? "on" : "off", capture: capture ? "on" : "off" };
       }) ?? { state: "unknown", capture: "unknown" };
       view.knowledge = attempt(() => knowledge({ ...options, projectPath: root.root }));
+      if (root.row && reader) {
+        const projectId = root.row.project_id;
+        const index = attempt(() => reader.get<{ summary: string }>(
+          `SELECT summary FROM job_results WHERE job_id=(
+             SELECT id FROM jobs WHERE project_id=? AND kind='file-index' AND state IN ('done','done with gaps')
+               AND json_extract(params, '$.checkout')=? ORDER BY finished_at DESC, rowid DESC LIMIT 1
+           ) ORDER BY batch DESC LIMIT 1`, projectId, root.root));
+        if (index?.summary) view.fileIndex = index.summary;
+        const deep = attempt(() => deepAnalysisStatus(reader, projectId, now));
+        view.deepAnalysis = deep?.text;
+        if (deep?.paused) view.deepAnalysisPaused = true;
+        const mapJob = attempt(() => reader.get<{ state: string; reason: string | null }>(
+          `SELECT state, reason FROM jobs
+           WHERE project_id=? AND kind IN ('graph-build','graph-refresh')
+             AND json_extract(params, '$.checkout')=? ORDER BY created_at DESC, rowid DESC LIMIT 1`,
+          projectId, root.root));
+        if (mapJob?.state === "failed" && mapJob.reason) view.codeMapFailure = mapJob.reason;
+      }
     }
     const hooks = attempt(() => checkedReader(openHooksReadOnly(options)));
     try {
@@ -168,7 +233,24 @@ export function readStatus(options: StatusOptions = {}): StatusView {
   } finally { reader?.close(); }
 }
 
-export function statusProblems(view: StatusView): string[] {
+/**
+ * The code map line for `mex doctor`: a running or queued map job, else the
+ * status the Hub's Health reads. Undefined outside a checkout. Never builds.
+ */
+export async function readCodeMap(options: StatusOptions = {}): Promise<CodeMapLine | undefined> {
+  const reader = attempt(() => checkedReader(openRecordReadOnly(options))) ?? undefined;
+  let root: ReturnType<typeof checkoutRoot> | null, building = false;
+  try {
+    root = attempt(() => checkoutRoot(options.cwd ?? process.cwd(), reader));
+    if (!root) return undefined;
+    const projectId = root.row?.project_id;
+    building = !!projectId && !!attempt(() => reader?.get("SELECT 1 FROM jobs WHERE project_id=? AND kind IN ('graph-build','graph-refresh') AND state IN ('queued','running') LIMIT 1", projectId));
+  } finally { reader?.close(); }
+  const { readCodeMapLine } = await import("./graph/doctor-line.js");
+  return readCodeMapLine(root.root, building);
+}
+
+export function statusProblems(view: StatusView, now = Date.now()): string[] {
   const problems: string[] = [];
   for (const agent of view.agents) {
     if (agent.installed === false) problems.push(`${NAMES[agent.agent]} hooks missing or incomplete: run mex install`);
@@ -179,31 +261,105 @@ export function statusProblems(view: StatusView): string[] {
   if (view.repository && !view.knowledge) problems.push("Knowledge unknown: run mex check for details");
   if (view.knowledge && !view.knowledge.checks) problems.push("Cached checks unknown: run mex check for details");
   if (!view.background || !view.modelUse) problems.push("Background records unknown: run mex jobs --json for details");
+  const late = lateHookErrors(view.hookErrors, now, view.hooksSetAside);
+  if (late.length > 0) {
+    problems.push(`${late.length} hook error${late.length === 1 ? "" : "s"} in the last 7 days, since ${hookErrorDate(late[0]!.at)}: see the list above; if they repeat, run mex install and report the details`);
+  }
   return problems;
 }
 
-function ago(at: string, now: number): string {
-  const minutes = Math.max(0, Math.floor((now - Date.parse(at)) / 60_000));
-  return minutes < 1 ? "less than 1 min ago" : minutes < 60 ? `${minutes} min ago` : minutes < 1440 ? `${Math.floor(minutes / 60)} h ago` : `${Math.floor(minutes / 1440)} d ago`;
+/** A week of hook errors makes a problem; older ones are only listed. */
+const HOOK_ERROR_WINDOW_MS = 7 * 86_400_000;
+
+/**
+ * The non-busy errors the file still holds from the last week, oldest first.
+ * A damaged hook database the hooks have since replaced is fixed: its errors
+ * are listed, not a problem.
+ */
+function lateHookErrors(errors: HookErrors | null, now: number, setAside: StatusView["hooksSetAside"] = []): HookErrors["recent"] {
+  const replaced = setAside.length ? Date.parse(setAside[setAside.length - 1]!.at) : -Infinity;
+  const fixed = (error: HookErrors["recent"][number]) => Date.parse(error.at) <= replaced && /not a database|malformed/iu.test(error.detail);
+  return errors ? errors.recent.filter(error => error.kind !== "busy" && !fixed(error) && now - Date.parse(error.at) <= HOOK_ERROR_WINDOW_MS) : [];
 }
-export function formatStatus(view: StatusView, options: { doctor?: boolean; now?: number; ascii?: boolean } = {}): string {
+
+/** One plain line: the hooks replaced a damaged hook database, and where the old one is kept. */
+function setAsideLine(setAside: NonNullable<StatusView["hooksSetAside"]>): string {
+  const last = setAside[setAside.length - 1]!;
+  const more = setAside.length > 1 ? ` (${setAside.length} times; the older copies are beside it)` : "";
+  return `MEX's hook database was damaged, so on ${hookErrorDate(last.at)} MEX moved it to ${last.path} and started a fresh one${more}. Your notes were not affected; delete the old file when you no longer need it.`;
+}
+
+function hookErrorDate(at: string): string {
+  return new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
+}
+
+/** One line for this repo. A thrown read means the record is unusable, so the caller prints nothing. */
+function deepAnalysisStatus(reader: RecordReader, projectId: string, now: number): { text: string; paused?: true } | undefined {
+  const job = reader.get<Pick<JobRow, "kind" | "state" | "reason" | "checkpoint" | "updated_at" | "finished_at">>(
+    "SELECT kind, state, reason, checkpoint, updated_at, finished_at FROM jobs WHERE kind='learn-deeper' AND project_id=? ORDER BY created_at DESC LIMIT 1", projectId);
+  if (job) {
+    const pause = readUsageLimit(job);
+    if (pause) return { text: `Deep analysis: ${usageLimitMessage(pause)}`, paused: true };
+    const when = relativeTime(job.finished_at ?? job.updated_at, now);
+    return { text: when ? `Deep analysis: ${job.state} · ${when}` : `Deep analysis: ${job.state}` };
+  }
+  return reader.setting(projectId, "learning.deep.skipped") === undefined ? undefined
+    : { text: "Deep analysis: skipped · mex learn starts it any time" };
+}
+
+function ago(at: string, now: number): string {
+  return relativeTime(at, now) ?? "earlier";
+}
+export function formatStatus(view: StatusView, options: { doctor?: boolean; now?: number; ascii?: boolean; codeMap?: CodeMapLine; rich?: Rich; mode?: ScreenMode } = {}): string {
   const now = options.now ?? Date.now(), lines: string[] = [];
   if (view.repository) lines.push(`MEX ${view.version} · ${view.repository.state} in this repo · capture ${view.repository.capture}`, "");
+  lines.push(view.outputLevers === "on" ? "Output levers on" : "Output levers off; turn on: mex config set levers.output on", "");
+  if (view.agentDefaults) lines.push(
+    `Agent defaults ${view.agentDefaults}. Change with mex config set agent.defaults ${view.agentDefaults === "on" ? "off" : "on"}.`,
+    ...(view.repository?.state === "on" && view.defaultsReport?.enabled ? [defaultsSummary(view.defaultsReport)] : []), "");
   lines.push("Agents");
   for (const agent of view.agents) lines.push(`  ${agent.installed ? "✓" : "!"} ${NAMES[agent.agent]}: ${agent.installed === null ? "unknown" : agent.installed ? `hooks installed (${agent.events} events)` : `hooks not installed or incomplete (${agent.events} events)`}${agent.lastCall ? ` · last call ${ago(agent.lastCall, now)}` : ""}${agent.agent === "codex" && agent.installed ? " · trust them once in Codex (/hooks, or Review hooks in the app)" : ""}`);
+  for (const name of view.agentsComingLater ?? []) lines.push(`  ${name} ${AGENT_SUPPORT_LATER}`);
   lines.push(`  ${view.binary.state === "native" ? "✓" : "!"} Hook binary ${view.binary.state === "native" ? `${view.binary.version || "unknown version"} (native)` : view.binary.state}`);
+  const errors = view.hookErrors;
+  const late = lateHookErrors(errors, now, view.hooksSetAside);
+  if (errors && (options.doctor ? errors.total > 0 : late.length > 0)) {
+    const since = hookErrorDate(errors.first);
+    if (options.doctor) {
+      const counts = Object.entries(errors.counts)
+        .filter(([, count]) => count > 0)
+        .map(([kind, count]) => `${count} ${kind}${kind === "busy" ? " (a locked database; expected under load)" : ""}`);
+      lines.push("", `Hook errors: ${errors.total} since ${since} (${counts.join(", ")}) · your agents kept working`);
+      for (const error of errors.recent.slice(-5).reverse()) {
+        const time = new Date(error.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
+        const text = stripVTControlCharacters(`${error.agent} ${error.event}  ${error.kind}  ${error.detail}`)
+          .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, " ").trimEnd();
+        lines.push(`  ${hookErrorDate(error.at)} ${time}  ${text}`);
+      }
+    } else {
+      lines.push("", `Hook errors: ${late.length} in the last 7 days · see mex doctor for details`);
+    }
+  }
+  if (options.doctor && view.hooksSetAside?.length) lines.push("", setAsideLine(view.hooksSetAside));
   if (view.repository) {
     lines.push("", "Knowledge here");
     const k = view.knowledge;
     lines.push(k ? `  ${k.personal} personal notes · ${k.team} team entries · ${k.hints} hints from agent memory` : "  unknown");
     if (k) lines.push(k.checks ? `  Checks (cached): ${k.checks.held} hold · ${k.checks.changed} changed (sent as a pointer) · ${k.checks.broken} broken (held back) · ${k.checks.unknown} not checked yet` : "  Checks: unknown");
+    if (view.deepAnalysis && view.deepAnalysisPaused) {
+      const finding = { state: "attention" as const, text: view.deepAnalysis, commands: true };
+      lines.push(...(options.rich ? options.rich.rows([finding]) : renderFindings([finding], options.mode ?? { plain: true, ascii: !!options.ascii, color: false, width: undefined })));
+    } else if (view.deepAnalysis) lines.push(view.deepAnalysis);
   }
+  if (view.fileIndex) lines.push("", `File index: ${view.fileIndex}`);
+  if (view.codeMapFailure) lines.push("", `! Last code map job failed. ${view.codeMapFailure}`);
+  if (options.codeMap) lines.push("", `${options.codeMap.state === "fresh" ? "✓" : "!"} Code map: ${options.codeMap.detail}`);
   lines.push("", "Background");
   const b = view.background, u = view.modelUse;
   lines.push(b ? `  ${b.waiting ? `${b.waiting} jobs waiting` : "No jobs waiting"}${b.running ? ` · ${b.running} running` : ""} · last run: ${b.lastRun ? `${b.lastRun.name}, ${ago(b.lastRun.at, now)}` : "none recorded"}` : "  Jobs: unknown");
   lines.push(u ? `  Model use for MEX this week: ${u.runs} runs, ${u.percent === null ? "share of your usage unknown" : `${u.percent.toFixed(1)}% of your usage (estimate)`} (cap ${u.capPercent}%)` : "  Model use: unknown");
   if (options.doctor) {
-    const problems = statusProblems(view);
+    const problems = statusProblems(view, now);
     lines.push("", "Problems", ...(problems.length ? problems.map(problem => `  ✗ ${problem}`) : ["  No recorded problems."]));
     if (view.agents.some(agent => agent.agent === "codex" && agent.installed && !agent.lastCall)) lines.push("  Codex hook trust is unknown: open Codex, run /hooks.");
   }
@@ -211,8 +367,22 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
   const text = lines.join("\n");
   return options.ascii ? text.replace(/·/gu, "-").replace(/✓/gu, "ok").replace(/✗/gu, "!") : text;
 }
-export function runStatus(options: { json?: boolean; doctor?: boolean } = {}): void {
+export async function runStatus(options: { json?: boolean; doctor?: boolean } = {}): Promise<void> {
   const view = readStatus(), problems = options.doctor ? statusProblems(view) : undefined;
-  console.log(options.json ? JSON.stringify({ ...view, ...(problems ? { problems } : {}) }, null, 2) : formatStatus(view, { ...options, ascii: !process.stdout.isTTY || process.env.TERM === "dumb" }));
+  if (view.deepAnalysis && view.deepAnalysisPaused && view.repository?.state === "on") {
+    const { backgroundStatus } = await import("./record/background.js");
+    const status = attempt(() => {
+      const reader = openRecordReadOnly();
+      try { return reader && backgroundStatus(reader); }
+      finally { reader?.close(); }
+    });
+    if (status?.enabled && status.running && !status.hold) view.deepAnalysis += BACKGROUND_RESUME;
+  }
+  // Only doctor inspects the code map; status stays a read of records.
+  const codeMap = options.doctor ? await readCodeMap() : undefined;
+  const mode = screenMode();
+  const rich = !mode.plain && !mode.ascii ? new Rich(process.env, Math.min(mode.width ?? 100, 100)) : undefined;
+  console.log(options.json ? JSON.stringify({ ...view, ...(problems ? { problems } : {}), ...(codeMap ? { codeMap } : {}) }, null, 2)
+    : formatStatus(view, { ...options, codeMap, mode, rich, ascii: !process.stdout.isTTY || process.env.TERM === "dumb" }));
   if (problems?.length) process.exitCode = 1;
 }

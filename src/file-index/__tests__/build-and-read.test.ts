@@ -1,14 +1,22 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { once } from "node:events";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
+import { Worker } from "node:worker_threads";
+import { buildSync } from "esbuild";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { processBatch, type BatchInput } from "../batch.js";
+import * as extract from "../extract.js";
 import { buildIndex } from "../build.js";
 import { literalPattern } from "../classify.js";
 import { openIndex } from "../read.js";
 import { writeShift } from "../shifts.js";
-import { checkoutKey, indexDirectory, writePatterns } from "../store.js";
+import { checkoutKey, indexDirectory, writePatterns, writePointer } from "../store.js";
 import { realPath } from "../../record/project.js";
+import { openRecord } from "../../record/index.js";
+import { queueBehindHead } from "../pending.js";
 import type { OutlineAnswer } from "../read.js";
 
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
@@ -161,6 +169,91 @@ function reader() {
   if (!index) throw new Error("no index");
   return index;
 }
+
+it.each(["git", "walk"] as const)("leaves test data unread on %s builds and refreshes", async via => {
+  const repo = join(root, `test-data-${via}`);
+  const valid = "export const value = 1;";
+  const invalid = "export function (";
+  for (const [path, content] of [
+    ["testdata/code.ts", valid], ["nested/testdata/broken.ts", invalid],
+    ["testdata/package-lock.json", "{}"], ["testdata-copy/code.ts", valid], ["src/broken.ts", invalid],
+  ] as const) {
+    const file = join(repo, path);
+    mkdirSync(join(file, ".."), { recursive: true });
+    writeFileSync(file, content);
+  }
+  if (via === "git") {
+    git(repo, "init", "-q");
+    git(repo, "add", "testdata");
+  }
+  const options = { root: repo, projectId: `g-data-${via}`, recordDirectory: records, workers: 0 };
+  const first = await buildIndex(options);
+  const coverage = { files: 5, indexed: 1, notIndexed: { "test data": 3, "parse failed": 1 } };
+  expect(first).toMatchObject({ ...coverage, via, read: 2, parsed: 2 });
+
+  // Model a snapshot that indexed a fixture before the directory exclusion.
+  const stat = statSync(join(repo, "testdata/code.ts"), { bigint: true });
+  const db = new DatabaseSync(join(first.directory, first.pointer.snapshot));
+  try {
+    db.prepare(`UPDATE paths SET reason=NULL, lang='ts', size=?, mtime_ns=?,
+      hash=(SELECT hash FROM paths WHERE path='testdata-copy/code.ts') WHERE path='testdata/code.ts'`)
+      .run(stat.size, stat.mtimeNs.toString());
+  } finally { db.close(); }
+  expect(await buildIndex(options)).toMatchObject({ ...coverage, read: 0, parsed: 0, unchanged: 2 });
+  const index = openIndex({ ...options, checkout: repo })!;
+  try {
+    expect(index.indexedPaths()).toEqual(["testdata-copy/code.ts"]);
+    expect(index.coverage("**")).toEqual({ files: 5, indexed: 1, not_indexed: coverage.notIndexed });
+  } finally { index.close(); }
+});
+
+it("isolates a lazy parser error in a worker batch and in the main thread", async () => {
+  const repo = join(root, "parser-errors");
+  mkdirSync(repo);
+  writeFileSync(join(repo, "bad.tsx"), String.raw`<m\u{61} />`);
+  writeFileSync(join(repo, "good.ts"), "export const healthy = true;");
+  const input: BatchInput = { root: repo, paths: ["bad.tsx", "good.ts"], previous: {}, sources: [], patterns: [], reuse: false };
+  const bundle = join(root, "index-worker.mjs");
+  buildSync({ entryPoints: [resolve("src/file-index/worker-entry.ts")], outfile: bundle, bundle: true, platform: "node", format: "esm" });
+  const worker = new Worker(bundle, { env: { ...process.env, NODE_PATH: resolve("node_modules") } });
+  try {
+    const reply = once(worker, "message");
+    worker.postMessage({ id: 0, input });
+    const main = await processBatch(input);
+    expect(main.rows[0]).toMatchObject({ path: "bad.tsx", reason: "parse failed", record: { parse_error: expect.stringMatching(/Unicode escape/u) } });
+    expect(main.rows[1]).toMatchObject({ path: "good.ts", reason: null, record: { exports: ["healthy"] } });
+    await expect(reply).resolves.toEqual([{ id: 0, output: main }]);
+  } finally { await worker.terminate(); }
+  const result = await buildIndex({ root: repo, projectId: "g-parse", recordDirectory: records, workers: 0 });
+  expect(result).toMatchObject({ files: 2, indexed: 1, notIndexed: { "parse failed": 1 } });
+});
+
+it("keeps indexing the batch when one file throws outside its parser", async () => {
+  const failure = vi.spyOn(extract, "extractFile").mockImplementationOnce(() => { throw new Error("Unexpected extraction error"); });
+  try {
+    const result = await processBatch({ root: checkout, paths: ["src/shapes.ts", "README.md"], previous: {}, sources: [], patterns: [], reuse: false });
+    expect(result.rows.map(row => [row.path, row.reason])).toEqual([["src/shapes.ts", "parse failed"], ["README.md", null]]);
+  } finally { failure.mockRestore(); }
+});
+
+it("does not reuse records from another checkout with the old extractor", async () => {
+  const first = join(root, "old-extractor");
+  const second = join(root, "new-extractor");
+  for (const repo of [first, second]) {
+    mkdirSync(repo);
+    writeFileSync(join(repo, "code.ts"), "export const value = 1;");
+  }
+  const options = { projectId: "g-extractor", recordDirectory: records, workers: 0 };
+  const old = await buildIndex({ ...options, root: first });
+  for (const name of [old.pointer.snapshot, old.pointer.base]) {
+    const db = new DatabaseSync(join(old.directory, name));
+    try { db.exec("UPDATE meta SET value='1' WHERE key='extractor_version'"); }
+    finally { db.close(); }
+  }
+  writePointer(old.directory, old.key, { ...old.pointer, extractor: 1 });
+  const fresh = await buildIndex({ ...options, root: second });
+  expect(fresh).toMatchObject({ parsed: 1, reused: 0, indexed: 1 });
+});
 
 describe("file index build and reads", () => {
   it("outlines TypeScript with exact spans, members, namespaces and exports", () => {
@@ -342,6 +435,8 @@ describe("discovery and refresh", () => {
     mkdirSync(join(folder, "dist"));
     writeFileSync(join(folder, "dist", "bundle.js"), "x\n");
     writeFileSync(join(folder, "node_modules", "dep", "index.js"), "x\n");
+    mkdirSync(join(folder, ".mex"));
+    writeFileSync(join(folder, ".mex", "project.json"), "{}\n");
     const { walk } = await import("../discover.js");
     expect(walk(folder)).toEqual([".gitignore", "src/.gitignore", "src/a.ts", "src/keep.log"]);
     const result = await buildIndex({ root: folder, projectId: "f-plain", recordDirectory: records, workers: 0 });
@@ -370,5 +465,53 @@ describe("discovery and refresh", () => {
     const back = await buildIndex({ root: repo, projectId: "g-branches", recordDirectory: records, workers: 0 });
     // f3.ts changes back: read again, but its content is already indexed.
     expect(back).toMatchObject({ files: 20, read: 1, parsed: 0, reused: 1 });
+  });
+
+  it("counts newly listed literals on the next refresh without parsing again", async () => {
+    const repo = join(root, "recount");
+    mkdirSync(repo);
+    git(repo, "init", "-q");
+    writeFileSync(join(repo, "a.ts"), "// DO NOT EDIT\nexport function a() { return 1; }\n");
+    writeFileSync(join(repo, "b.py"), "# DO NOT EDIT\n# DO NOT EDIT\ndef b():\n    return 2\n");
+    writeFileSync(join(repo, "c.ts"), "export const c = 3;\n");
+    const first = await buildIndex({ root: repo, projectId: "g-recount", recordDirectory: records, workers: 0 });
+    expect(first).toMatchObject({ files: 3, parsed: 3 });
+    const marker = literalPattern("DO NOT EDIT");
+    writePatterns(indexDirectory(records, "g-recount"), [marker]);
+    const again = await buildIndex({ root: repo, projectId: "g-recount", recordDirectory: records, workers: 0 });
+    expect(again).toMatchObject({ files: 3, read: 3, parsed: 0, reused: 3 });
+    const index = openIndex({ recordDirectory: records, projectId: "g-recount", checkout: repo })!;
+    try {
+      expect(index.patternCounts("**", [marker.id])).toEqual({ [marker.id]: 3 });
+      expect(index.patternCounts("*.ts", [marker.id])).toEqual({ [marker.id]: 1 });
+      expect(index.symbolsNamed("a")).toEqual([{ path: "a.ts", start: 2, end: 2, kind: "function" }]);
+    } finally { index.close(); }
+  });
+
+  it("records HEAD, and the background pass refreshes an index a commit outside a session left behind", async () => {
+    const base = realPath(mkdtempSync(join(tmpdir(), "mex-index-head-")));
+    try {
+      const repo = join(base, "repo");
+      mkdirSync(repo);
+      git(repo, "init", "-q");
+      writeFileSync(join(repo, "a.ts"), "export const a = 1;\n");
+      const commit = (message: string) => { git(repo, "add", "-A"); git(repo, "-c", "user.email=t@e.com", "-c", "user.name=t", "-c", "commit.gpgsign=false", "commit", "-qm", message); };
+      commit("one");
+      const writer = openRecord({ home: join(base, "home"), projectPath: repo, isNetwork: () => false });
+      try {
+        const projectId = writer.checkout(repo)!.project_id;
+        const head = () => git(repo, "rev-parse", "HEAD").trim();
+        const built = await buildIndex({ root: repo, projectId, recordDirectory: writer.location.directory, workers: 0 });
+        expect(built.pointer.head).toBe(head());
+        expect(queueBehindHead(writer)).toBe(0);
+        writeFileSync(join(repo, "b.ts"), "import { x } from \"@acme/api\";\n");
+        commit("two, outside any session");
+        expect(queueBehindHead(writer)).toBe(1);
+        // One open refresh per checkout.
+        expect(queueBehindHead(writer)).toBe(0);
+        const again = await buildIndex({ root: repo, projectId, recordDirectory: writer.location.directory, workers: 0 });
+        expect(again.pointer.head).toBe(head());
+      } finally { writer.close(); }
+    } finally { rmSync(base, { recursive: true, force: true }); }
   });
 });

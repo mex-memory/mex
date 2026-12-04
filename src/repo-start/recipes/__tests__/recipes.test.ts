@@ -1,9 +1,9 @@
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { execFile, spawnSync } from "node:child_process";
+import { behaviorHookBinary } from "../../../hooks/__tests__/fixtures/behavior-hook.js";
+import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { dirname, join, resolve } from "node:path";
-import { promisify } from "node:util";
+import { dirname, join } from "node:path";
 import { ciMatch, firstPurposeLine, linePurpose } from "../ci.js";
 import { conflictingTests, recipeSummary, recordChecks, scanRecipes, type RecipesFile } from "../index.js";
 import { buildOrder, scriptCommand } from "../node.js";
@@ -136,6 +136,17 @@ describe("edge cases from real repositories", () => {
     expect(file.packages.map(pkg => pkg.path)).toEqual(["", "packages/a"]);
   });
 
+  it("reads a workspace listing '.' as the root, not a package at '.'", () => {
+    // Hono's pnpm-workspace.yaml: `packages: ['.', 'adapters/*']`.
+    const root = repo({
+      "package.json": json({ name: "hono", scripts: { test: "vitest" } }),
+      "pnpm-workspace.yaml": "packages:\n  - '.'\n  - './adapters/*'\n",
+      "pnpm-lock.yaml": "",
+      "adapters/bun/package.json": json({ name: "@hono/bun", scripts: { test: "t" } }),
+    });
+    expect(scanRecipes({ root, binary: null }).packages.map(pkg => [pkg.path, pkg.name])).toEqual([["", "hono"], ["adapters/bun", "@hono/bun"]]);
+  });
+
   it("flags two test commands only within one tool family", () => {
     const django = scanRecipes({ root: repo({
       "package.json": json({ name: "django", scripts: { test: "grunt test" } }),
@@ -247,8 +258,7 @@ describe.skipIf(!real)("checks recorded through the real evaluator", () => {
   let hook: string;
   beforeAll(async () => {
     const base = mkdtempSync(join(tmpdir(), "mex-recipes-hook-")); temps.push(base);
-    hook = join(base, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-    await promisify(execFile)("go", ["build", "-o", hook, "./cmd/mex-hook"], { cwd: resolve("native"), env: { ...process.env, CGO_ENABLED: "0" }, timeout: 240_000 });
+    hook = await behaviorHookBinary(base);
   }, 300_000);
 
   it("records checks that hold on the fixture and no longer hold once a script is removed", () => {

@@ -6,6 +6,7 @@ import { requestJob, type EnqueueOptions, type EnqueueResult } from "../record/j
 import { shortHash } from "../record/project.js";
 import { containedDirectory, readBoundedTextFile } from "../knowledge/files.js";
 import { filterAllowed, type FilterParams } from "./input.js";
+import { launchRetryPending } from "../model-runner/errors.js";
 
 const Request = z.object({ version: z.literal(1), project_id: z.string().regex(/^[gf]-[a-f0-9]{24}$/u),
   checkout: z.string().max(4096).refine(isAbsolute), agent: z.enum(["claude-code", "codex"]), generation: z.string().min(1).max(128),
@@ -32,7 +33,7 @@ export function filterPending(directory: string, writer?: RecordWriter): boolean
   } catch { return false; }
 }
 /** Requests remain until their exact generation finishes. No destructive claim window. */
-export function queuePendingFilters(writer: RecordWriter, queue: (writer: RecordWriter, options: EnqueueOptions) => EnqueueResult): number {
+export function queuePendingFilters(writer: RecordWriter, queue: (writer: RecordWriter, options: EnqueueOptions) => EnqueueResult, now = Date.now()): number {
   const directory = containedDirectory(writer.location.directory, ["filter-pending"]);
   if (!directory) return 0;
   const files: string[] = [], handle = opendirSync(directory);
@@ -43,6 +44,7 @@ export function queuePendingFilters(writer: RecordWriter, queue: (writer: Record
   files.sort();
   const cursor = writer.setting("filter", "requests.after") ?? "";
   const ordered = [...files.filter(f => f > cursor), ...files.filter(f => f <= cursor)].slice(0, 32);
+  const waiting = writer.db.prepare("SELECT params,checkpoint FROM jobs WHERE kind='filter' AND project_id=? AND state='waiting' LIMIT 1");
   let queued = 0;
   for (const name of ordered) try {
     const raw = readBoundedTextFile(join(directory, name), 16 << 10);
@@ -51,12 +53,17 @@ export function queuePendingFilters(writer: RecordWriter, queue: (writer: Record
     const params: FilterParams = { checkout: r.checkout, agent: r.agent === "claude-code" ? "claude" : "codex", generation: r.generation,
       ...(r.session_id ? { sessionId: r.session_id } : {}) };
     if (name !== `${shortHash(r.checkout)}.json` || !filterAllowed(writer, r.project_id, params)) continue;
+    // A new request on the same host cannot make its CLI start. Avoid both a
+    // replacement and a write transaction on each worker poll.
+    const held = waiting.get(r.project_id) as { params: string; checkpoint: string | null } | undefined;
+    if (held && launchRetryPending(held.checkpoint, now) && (JSON.parse(held.params) as FilterParams).agent === params.agent) continue;
     let result = queue(writer, { kind: "filter", projectId: r.project_id, params });
     // A host/account or checkout hold must not pin this repo to an older
     // session forever. A fresh eligible request can replace automatic waiting
     // work; running and explicitly paused jobs retain their owner's intent.
     if (result.existing && result.job.state === "waiting") {
       const previous = JSON.parse(result.job.params) as FilterParams;
+      if (previous.agent === params.agent && launchRetryPending(result.job.checkpoint, now)) continue;
       if (previous.checkout !== params.checkout || previous.agent !== params.agent || previous.sessionId !== params.sessionId) {
         const cancelled = requestJob(writer, result.job.id, "cancel", { state: "waiting", params: result.job.params });
         if (cancelled.state !== "cancelled") continue;
@@ -66,7 +73,8 @@ export function queuePendingFilters(writer: RecordWriter, queue: (writer: Record
     }
     if (!result.existing) queued++;
   } catch { /* A bounded later pass retries unavailable requests. */ }
-  if (ordered.length) writer.db.prepare("INSERT INTO settings VALUES('filter','requests.after',?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value").run(ordered.at(-1)!);
+  const last = ordered.at(-1);
+  if (last && last !== cursor) writer.db.prepare("INSERT INTO settings VALUES('filter','requests.after',?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value").run(last);
   return queued;
 }
 export function finishRequest(writer: RecordWriter, params: FilterParams): void {

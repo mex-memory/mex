@@ -1,3 +1,4 @@
+import { isLearningTrial, learningTrials, setLearningTrial } from "./learn-deeper/trial-settings.js";
 import chalk from "chalk";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { existsSync, realpathSync } from "node:fs";
@@ -5,13 +6,13 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { findConfig, getScaffoldIdentity } from "./config.js";
 import { reportConsole, reportQuiet, reportJSON, reportVerbose } from "./reporter.js";
-import { registerRemovedCommands, removedCommandMessage } from "./removed-commands.js";
+import { registerRemovedCommands, runRemovedCommand } from "./removed-commands.js";
 import { VERSION } from "./version.js";
 import { PUBLIC_COMMAND_ORDER } from "./cli-tools.js";
 import { buildKnowledgeCommands } from "./knowledge/cli.js";
 import { buildUpgradeCommand } from "./upgrade/cli.js";
 import { unsupportedNodeMessage } from "./node-version.js";
-import { captureEvent, flush, isEnabled, getProjectTelemetryContext, getTelemetryInspection, disableTelemetry, enableTelemetry, showFirstRunNotice } from "./telemetry/index.js";
+import { captureEvent, flush, isEnabled, getProjectTelemetryContext, getTelemetryInspection, disableTelemetry, enableTelemetry, showFirstRunNotice, reportingHeldUntil } from "./telemetry/index.js";
 import { mexHomeDir, setGlobalConfigKey } from "./global-config.js";
 import { createCliTelemetry, telemetryProjectLocation } from "./cli-telemetry.js";
 export { isTelemetryExemptCommand } from "./cli-telemetry.js";
@@ -118,7 +119,7 @@ export function isFirstRunNoticeExemptCommand(commandName?: string): boolean {
     || commandName === "what" || commandName === "report"
     || commandName === "hints" || commandName === "rules" || commandName === "share" || commandName === "brief" || commandName === "upgrade"
     || commandName === "skills" || commandName === "install" || commandName === "uninstall"
-    || commandName === "off" || commandName === "on" || commandName === "capture" || commandName === "handoff"
+    || commandName === "off" || commandName === "on" || commandName === "capture" || commandName === "handoff" || commandName === "compact"
     || commandName === "status" || commandName === "doctor";
 }
 
@@ -169,7 +170,7 @@ const cliTelemetry = createCliTelemetry(captureEvent, flush, undefined, (command
 program.hook("preAction", (_thisCommand, actionCommand) => {
   let family = actionCommand;
   while (family.parent && family.parent !== program) family = family.parent;
-  if (family.name() === "sync" && family.opts().dryRun) return;
+  if (["sync", "learn"].includes(family.name()) && family.opts().dryRun) return;
   if (cliStarted && !isFirstRunNoticeExemptCommand(family === program ? undefined : family.name())) showFirstRunNotice();
   cliTelemetry.start(actionCommand);
 });
@@ -178,9 +179,11 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
   let family = actionCommand;
   while (family.parent && family.parent !== program) family = family.parent;
   // Uninstall must not recreate the launcher or restart pending jobs.
-  if (family.name() === "uninstall" || family.name() === "off" || family.name() === "capture" || family.name() === "status" || family.name() === "doctor"
+  if (family.name() === "uninstall" || family.name() === "off" || family.name() === "capture" || family.name() === "compact"
+    || family.name() === "status" || family.name() === "doctor"
+    || (family.name() === "report" && (family.opts().ledger || family.opts().holdout))
     || (family.name() === "upgrade" && (Number(process.exitCode ?? 0) !== 0 || (!family.opts().apply && !family.opts().finish)))
-    || (["install", "sync"].includes(family.name()) && family.opts().dryRun)) return;
+    || (["install", "sync", "learn"].includes(family.name()) && family.opts().dryRun)) return;
   // Keep the hook shim's launcher pointing at this CLI.
   try {
     const { writeLauncher } = await import("./hooks/shim/launcher.js");
@@ -229,6 +232,14 @@ program
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
   .action(async (options: { folder?: boolean; wait?: boolean }) => {
+    const word = program.args[0];
+    if (word === "help") { program.outputHelp(); return; }
+    if (word) {
+      const closest = closestCommand(word);
+      console.error(`Unknown command "${word}". The closest is \`${closest}\`.`);
+      process.exitCode = 1;
+      return;
+    }
     showFirstRunNotice();
     const { showUpdateNotice } = await import("./telemetry/updates.js");
     await showUpdateNotice();
@@ -267,9 +278,23 @@ program.command("off")
 program.command("on")
   .description("Turn MEX back on for this registered repo")
   .option("--all", "Clear global off; repo and session switches still apply")
+  .option("--lever <name>", "Turn a ledger-paused lever back on for a fresh trial")
   .option("--json", "Print the saved switch state")
-  .action(async (options: { all?: boolean; json?: boolean }) => {
+  .action(async (options: { all?: boolean; lever?: string; json?: boolean }) => {
     try { const { runCheckoutSwitch } = await import("./controls/cli.js"); runCheckoutSwitch(true, options); }
+    catch (error) { console.error((error as Error).message); process.exitCode = 1; }
+  });
+
+program.command("compact [action]")
+  .description("Review, accept, or restore measured host compaction settings")
+  .option("--agent <agent>", "Select claude-code or codex")
+  .option("--model <model>", "Select a model from measured sessions")
+  .option("--scope <scope>", "Write user settings or a Git-ignored repo settings file")
+  .option("--choice <choice>", "Choose window, idle, or post-turn")
+  .option("--offer <id>", "Accept the exact offer shown by mex compact")
+  .option("--json", "Print the offer or outcome as JSON")
+  .action(async (action: string | undefined, options) => {
+    try { const { runCompact } = await import("./compaction/command.js"); await runCompact(action, options); }
     catch (error) { console.error((error as Error).message); process.exitCode = 1; }
   });
 
@@ -283,7 +308,7 @@ program.command("capture <state>")
   });
 
 program
-  .command("hub")
+  .command("hub", { hidden: true })
   .description("Show the 0.9 Hub notice; open the Hub in a 0.8 repo")
   .option("--port <n>", "Bind a specific loopback port", parsePortArg)
   .option("--no-open", "Do not open the browser automatically")
@@ -433,7 +458,7 @@ program
   .option("--json", "Output the report as JSON")
   .option("--diff <base>", "Check this branch against <base> for pre-push and CI; needs no graph and stores nothing")
   .option("--legacy", "Run the 0.8 prose checkers on an old scaffold, without the file-age checks")
-  .option("--quiet", "With --legacy: single-line summary only")
+  .option("--quiet", "Print nothing and skip the check. With --legacy, print a single-line summary.")
   .option("--fix", "With --legacy: run sync to fix any issues found")
   .option("--verbose", "With --legacy: show detailed diagnostic output")
   .action(async (opts) => {
@@ -442,6 +467,8 @@ program
         await runLegacyCheck(opts);
         return;
       }
+      // Old post-commit hooks call this on every commit and echo any diagnostics.
+      if (opts.quiet) return;
       const { runCheck, formatCheck, hasLegacyScaffold } = await import("./knowledge/check.js");
       const report = runCheck({ projectPath: process.cwd(), diff: opts.diff });
       if (opts.json) console.log(JSON.stringify(report));
@@ -529,6 +556,31 @@ graphCommand
       return;
     }
   });
+
+for (const [question, description] of [
+  ["callers", "Who calls a symbol, re-checked against today's files"],
+  ["callees", "What a symbol calls, including from functions nested in it"],
+  ["impact", "Callers two levels up: what a change to a symbol reaches"],
+  ["tests", "Tests that cover a symbol, directly or through a tested caller"],
+] as const) {
+  graphCommand
+    .command(`${question} <symbol>`)
+    .description(`${description}. Name it as name, Owner.name or path/to/file.ts:name`)
+    .option("--json", "Output the answer as JSON")
+    .option("--root <dir>", "Project root (defaults to current directory)")
+    .action(async (symbol: string, opts) => {
+      try {
+        const { runGraphRead } = await import("./graph/cli-read.js");
+        await runGraphRead(question, symbol, {
+          root: opts.root ?? graphCommand.opts().root,
+          json: opts.json ?? graphCommand.opts().json,
+        });
+      } catch (err) {
+        console.error((err as Error).message);
+        process.exitCode = 1;
+      }
+    });
+}
 
 graphCommand
   .command("refresh")
@@ -982,7 +1034,31 @@ program
   });
 
 // ── Knowledge entries ──
-for (const command of buildKnowledgeCommands()) program.addCommand(command);
+for (const command of buildKnowledgeCommands()) {
+  if (command.name() !== "rules") {
+    program.addCommand(command);
+    continue;
+  }
+  // The original command still owns rule-file scanning and its write and JSON options.
+  const learning = new Command(command.name()).description(command.description())
+    .option("--learned", "List learned rules with their ids and status");
+  for (const option of command.options) learning.addOption(option);
+  learning.action(async (options: { learned?: boolean; json?: boolean; now?: boolean; write?: boolean }) => {
+    if (!options.learned) {
+      await command.parseAsync([...(options.json ? ["--json"] : []), ...(options.now ? ["--now"] : []), ...(options.write ? ["--write"] : [])], { from: "user" });
+      return;
+    }
+    try {
+      if (options.write || options.now) throw new Error("Use --learned separately from --write and --now.");
+      const { listLearnedRules } = await import("./repo-start/review-list.js");
+      await listLearnedRules(process.cwd(), options.json);
+    } catch (error) {
+      console.error((error as Error).message);
+      process.exitCode = 1;
+    }
+  });
+  program.addCommand(learning);
+}
 program.addCommand(buildUpgradeCommand({ afterUpgrade: showFirstRunNotice }));
 
 // ── File index ──
@@ -1028,18 +1104,107 @@ indexCommand
     }
   });
 
+// ── Saved output ──
+program
+  .command("out [number]")
+  .description("Show the full output MEX saved when it shortened a command's output; with no number, list them")
+  .option("--grep <pattern>", "Only the lines matching this pattern (a regular expression), with line numbers")
+  .option("-i, --ignore-case", "Match --grep without regard to case")
+  .option("-C, --context <n>", "Lines of context around each --grep match", parseIntArg)
+  .option("--json", "Print as JSON")
+  .action(async (number: string | undefined, options: { grep?: string; ignoreCase?: boolean; context?: number; json?: boolean }) => {
+    try {
+      const { runOut } = await import("./output/command.js");
+      process.exitCode = runOut(number, options);
+    } catch (err) {
+      console.error((err as Error).message);
+      process.exitCode = 1;
+    }
+  });
+
+program
+  .command("run")
+  .description("Run a command the way the Codex wrapper does: print it, run it, keep its exit code, shorten long successful output")
+  .requiredOption("--shell <shell>", "bash, zsh, sh, powershell or pwsh")
+  .argument("<command>", "The exact command, as one argument after --")
+  .action(async (command: string, options: { shell: string }) => {
+    const { runWrapped } = await import("./output/run.js");
+    process.exitCode = runWrapped(options.shell, command);
+  });
+
+program
+  .command("learn")
+  .description("Learn rules from past reviews, fixes and contributor docs after you start it")
+  .option("--agent <id>", "Choose claude-code or codex")
+  .option("--model-setup <setup>", "Choose mixed or best-only")
+  .option("--raise-ceiling", "Review a higher token ceiling for a waiting learning job")
+  .option("--dry-run", "Read the source inventory and show the estimate without starting a job")
+  .addOption(new Option("--sessions").hideHelp())
+  .option("--no-weekly", "Run once without enrolling in weekly refresh")
+  .option("--review", "List every rule the newest run learned, to keep or drop")
+  .addHelpText("after", [
+    "",
+    "After a skip, mex learn starts deep analysis again.",
+    "",
+    "After a run finishes, the rules MEX is sure of go live for your agents.",
+    "The next mex in a terminal asks about at most 5 rules it isn't sure of;",
+    "the rest stay off. mex learn --review lists every learned rule.",
+    "",
+    "Weekly refresh checks for new reviews and docs every 7–14 days when idle,",
+    "signed in, and within the 3% automatic allowance. Use --no-weekly for a",
+    "one-time run. To pause an existing refresh, mex off turns MEX off here.",
+    "",
+    "Project trials",
+    "  learning.stopCheck     Check scoped prose rules after an agent session.",
+    "  learning.procedures    Learn procedures from files that change together.",
+    "  learning.prDecisions   Ask for a Decisions section in PR descriptions.",
+    "  learning.alwaysOn      Load repo-wide learned rules. Off by default to save tokens.",
+    "  learning.deep.issues   Include qualifying closed issues as sources.",
+    "",
+    "Set a trial with mex config set <setting> <on|off> --project.",
+  ].join("\n"))
+  .action(async (options: { raiseCeiling?: boolean; modelSetup?: string; dryRun?: boolean; sessions?: boolean; weekly?: boolean; agent?: string; review?: boolean }) => {
+    try {
+      if (options.review) {
+        const { runLearnReview } = await import("./repo-start/review-list.js");
+        await runLearnReview();
+        return;
+      }
+      const { runLearnCommand } = await import("./learn-deeper/offer.js");
+      await runLearnCommand(options);
+    } catch (error) {
+      console.error((error as Error).message);
+      process.exitCode = 1;
+    }
+  });
+
 // ── Background jobs ──
 const jobsCommand = program
   .command("jobs")
   .description("List MEX's background jobs on this machine; pause, resume or cancel one")
   .option("--json", "Print the jobs as JSON")
   .option("--all", "Include older jobs")
-  .action(async (options: { json?: boolean; all?: boolean }) => {
+  .option("--details", "Show job notes and token counts")
+  .action(async (options: { json?: boolean; all?: boolean; details?: boolean }) => {
     try {
       const { runJobsList } = await import("./record/jobs-command.js");
-      runJobsList(options);
+      await runJobsList(options);
     } catch (err) {
       console.error((err as Error).message);
+      process.exitCode = 1;
+    }
+  });
+program
+  .command("cancel")
+  .description("Stop live jobs in this repository")
+  .option("--all", "Stop live jobs on this computer")
+  .option("--yes", "Confirm without a prompt")
+  .action(async (options: { all?: boolean; yes?: boolean }) => {
+    try {
+      const { runCancel } = await import("./record/jobs-command.js");
+      process.exitCode = await runCancel(options);
+    } catch (error) {
+      console.error((error as Error).message);
       process.exitCode = 1;
     }
   });
@@ -1090,7 +1255,7 @@ program.command("status", { hidden: true })
   .option("--json", "Print the same status as an object")
   .action(async (options: { json?: boolean }) => {
     const { runStatus } = await import("./status.js");
-    runStatus(options);
+    await runStatus(options);
   });
 
 program
@@ -1102,7 +1267,7 @@ program
     try {
       const { runDoctor, runStatusDoctor } = await import("./doctor.js");
       if (options.legacy) await runDoctor(loadConfig());
-      else runStatusDoctor(options);
+      else await runStatusDoctor(options);
     } catch (err) {
       console.error((err as Error).message);
       process.exitCode = 1;
@@ -1113,10 +1278,10 @@ program
 // ── Knowledge freshness ──
 program
   .command("sync")
-  .description("Run the knowledge judge now; use --deep for the interactive AI sync session")
-  .option("--deep", "Run the legacy drift check and interactive AI session")
+  .description("Run the knowledge judge now")
+  .addOption(new Option("--deep", "Run the legacy drift check and interactive AI session").hideHelp())
   .option("--dry-run", "Show what would be synced without executing")
-  .option("--warnings", "With --deep: include warning-only files")
+  .addOption(new Option("--warnings", "With --deep: include warning-only files").hideHelp())
   .action(async (opts) => {
     try {
       if (opts.deep) {
@@ -1256,6 +1421,8 @@ telemetryCmd
     const result = isEnabled();
     if (result.enabled) {
       console.log("Telemetry: enabled");
+      const held = reportingHeldUntil();
+      if (held !== undefined) console.log(`Nothing has been sent yet. The first counts go out after ${new Date(held).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`);
       console.log("Turn it off with `mex telemetry off`, DO_NOT_TRACK=1, MEX_TELEMETRY=0, or MEX_OFFLINE=1.");
       return;
     }
@@ -1271,12 +1438,33 @@ const configCmd = program
 
 configCmd
   .command("set <key> <value>")
-  .description("Set a config value (e.g. learning.statements on|off, telemetry on|off)")
-  .option("--project", "Set delivery.scorer, delivery.surface.<id> or learning.sharing for the registered project")
+  .description("Set a config value (e.g. agent.defaults on|off, telemetry on|off)")
+  .option("--project", `Set agent.defaults, delivery.scorer, delivery.surface.<id>, learning.agent, learning.sharing or ${learningTrials.join(", ")} for the registered project`)
   .action(async (key: string, value: string, options: { project?: boolean }) => {
     try {
-      if (options.project && !["delivery.scorer", "learning.sharing"].includes(key) && !key.startsWith("delivery.surface.")) throw new Error("--project is supported for delivery.scorer, delivery.surface.<id> and learning.sharing.");
-      if (key.startsWith("delivery.surface.")) {
+      if (options.project && !isLearningTrial(key) && !["agent.defaults", "delivery.scorer", "learning.agent", "learning.sharing"].includes(key) && !key.startsWith("delivery.surface.")) {
+        throw new Error(`--project is supported for agent.defaults, delivery.scorer, delivery.surface.<id>, learning.agent, learning.sharing and ${learningTrials.join(", ")}.`);
+      }
+      if (isLearningTrial(key)) {
+        if (!options.project) throw new Error(`Use --project to set ${key} for this repository.`);
+        const { openRecord } = await import("./record/index.js");
+        const writer = openRecord();
+        try {
+          const { confirmation, project } = setLearningTrial(writer, key, value, process.cwd());
+          if (key === "learning.prDecisions" || key === "learning.alwaysOn") {
+            const { queueJob, ensureBackground } = await import("./record/background.js");
+            for (const checkout of writer.db.prepare("SELECT path FROM checkouts WHERE project_id=?").all(project)) {
+              queueJob(writer, { kind: "native-files", projectId: project, params: { checkout: String(checkout.path), local: true } });
+            }
+            ensureBackground({ home: writer.location.home });
+          }
+          console.log(confirmation);
+        } finally { writer.close(); }
+      } else if (key === "agent.defaults") {
+        const { configureAgentDefaults } = await import("./knowledge/native.js");
+        configureAgentDefaults(process.cwd(), value);
+        console.log(`Agent defaults ${value} for this project.`);
+      } else if (key.startsWith("delivery.surface.")) {
         const { openRecord } = await import("./record/index.js");
         const { setDeliverySurface } = await import("./controls/index.js");
         const writer = openRecord();
@@ -1290,6 +1478,10 @@ configCmd
         const writer = openRecord();
         try { setLearningSharing(writer, value, process.cwd()); } finally { writer.close(); }
         console.log(value === "manual" ? "Learned notes stay personal until mex share." : "Eligible learned notes can reach this shared repository after their diff is shown.");
+      } else if (key === "learning.agent") {
+        const { setAnalysisAgent } = await import("./learn-deeper/offer.js");
+        const name = setAnalysisAgent(value, options.project ? process.cwd() : undefined);
+        console.log(`Deep analysis agent set to ${name} ${options.project ? "for this repo" : "for this computer"}.`);
       } else if (key === "learning.statements") {
         if (value !== "on" && value !== "off") throw new Error("Use on or off for learning.statements.");
         const { openRecord } = await import("./record/index.js");
@@ -1300,6 +1492,21 @@ configCmd
         console.log(value === "on"
           ? "MEX now learns lasting statements from what you type, in the background with your agent's smallest model, at most 3% of your usage. Turn off: mex config set learning.statements off"
           : "MEX no longer learns from what you type. Notes you save with mex note still get their checks.");
+      } else if (key === "learning.sessions") {
+        const { sessionLearningRefusal, setSessionLearning } = await import("./knowledge/session-learning.js");
+        const refused = sessionLearningRefusal(value);
+        if (refused) throw new Error(refused);
+        const { openRecord } = await import("./record/index.js");
+        const writer = openRecord({ create: true });
+        try { setSessionLearning(writer, value); } finally { writer.close(); }
+        console.log("Learning from past sessions is off.");
+      } else if (key === "levers.output") {
+        const { openRecord } = await import("./record/index.js");
+        const { setOutputLevers } = await import("./controls/index.js");
+        if (value !== "on" && value !== "off") throw new Error("Use on or off for levers.output.");
+        const writer = openRecord();
+        try { setOutputLevers(writer, value); } finally { writer.close(); }
+        console.log(`Output levers ${value}.`);
       } else if (key === "delivery.aliases") {
         const { openRecord } = await import("./record/index.js");
         const { setDeliveryAliases } = await import("./controls/index.js");
@@ -1334,7 +1541,7 @@ configCmd
         else enableInvite();
         console.log(`Feedback invite ${value === "off" ? "hidden" : "re-enabled"}.`);
       } else {
-        console.error(`Unknown config key "${key}". Supported keys: telemetry, feedback, learning.statements, delivery.scorer, delivery.surface.<id>, learning.sharing, delivery.aliases`);
+        console.error(`Unknown config key "${key}". Supported keys: telemetry, feedback, learning.agent, learning.statements, learning.sessions, delivery.scorer, delivery.surface.<id>, learning.sharing, delivery.aliases, levers.output, agent.defaults, ${learningTrials.join(", ")}`);
         process.exitCode = 1;
         return;
       }
@@ -1372,7 +1579,6 @@ const publicDescriptions: Record<string, string> = {
   recall: "Find a note by words, without a model call",
   expand: "Read a note, its source and its checks",
   edit: "Correct a note; preview changes to team entries",
-  wrong: "Retire an incorrect note and keep the reason",
   forget: "Remove a note from future sessions",
   check: "Check which notes still hold against the code",
   review: "Review learned notes before sharing them",
@@ -1387,6 +1593,35 @@ const publicDescriptions: Record<string, string> = {
   feedback: "Open the feedback form",
 };
 for (const command of program.commands) if (publicDescriptions[command.name()]) command.description(publicDescriptions[command.name()]);
+// Only the root accepts a stray word, so `mex help` and `mex foo` can be answered in one line.
+// Set after subcommands exist: they copy this flag when they are added, and must keep rejecting extras.
+program.allowExcessArguments(true);
+
+/** The public command a mistyped word is nearest to. "help" is included; hidden commands are not. */
+export function closestCommand(word: string, commands: readonly string[] = [...PUBLIC_COMMAND_ORDER, "help"]): string {
+  const target = word.toLowerCase();
+  let best = commands[0] ?? "help";
+  let score = Number.POSITIVE_INFINITY;
+  for (const command of commands) {
+    const next = editDistance(target, command.toLowerCase());
+    if (next < score) { score = next; best = command; }
+  }
+  return best;
+}
+
+function editDistance(left: string, right: string): number {
+  const row = Array.from({ length: right.length + 1 }, (_, index) => index);
+  for (let i = 1; i <= left.length; i++) {
+    let diagonal = row[0]!;
+    row[0] = i;
+    for (let j = 1; j <= right.length; j++) {
+      const above = row[j]!;
+      row[j] = left[i - 1] === right[j - 1] ? diagonal : 1 + Math.min(diagonal, above, row[j - 1]!);
+      diagonal = above;
+    }
+  }
+  return row[right.length]!;
+}
 
 // Skip auto-parse when imported (e.g. by tests). The bin entry is built by
 // tsup as ./dist/cli.js with a shebang banner; only run program.parseAsync()
@@ -1413,12 +1648,7 @@ export function runCli(): void {
     console.error(unsupportedNode);
     process.exitCode = 1;
   } else {
-    const removed = removedCommandMessage(process.argv.slice(2));
-    if (removed !== null) {
-      console.error(removed);
-      process.exitCode = 1;
-      return;
-    }
+    if (runRemovedCommand(process.argv.slice(2))) return;
     const commandArgv = process.argv.slice(2);
     const teamJsonContext = inspectTeamJsonInvocation(commandArgv);
     if (teamJsonContext !== null && hasMissingTeamApplyValue(commandArgv)) {

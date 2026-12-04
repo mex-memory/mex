@@ -172,6 +172,16 @@ describe("legacy conversion candidates", () => {
     expect(result.candidates.map(c => c.entry.mex.one_line.split(":")[0]).sort()).toEqual(["Commands", "What This Is"]);
   });
 
+  it("skips an unfilled template's comment-only sections and imports rules copied into two files once", () => {
+    const template = "# [Project Name]\n\n## What This Is\n\n<!-- One sentence. What does this project do?\n     Length: 1 sentence maximum. -->\n\n"
+      + "## Commands\n\n<!-- The exact commands needed to work on this project. -->\n";
+    expect(convertLegacy(snapshot(document(template, "instructions", "CLAUDE.md")), TODAY).candidates).toEqual([]);
+    const rules = "# Build guide\n\n## Hard rules\nNever delete and reinsert a node row.\n\n## Stack\nTypeScript with SQLite.\n";
+    const result = convertLegacy(snapshot(document(rules, "instructions", "AGENTS.md"), document(rules, "instructions", "CLAUDE.md")), TODAY);
+    expect(result.candidates.map(c => [c.source.path, c.entry.mex.one_line])).toEqual([
+      ["AGENTS.md", "Hard rules: Never delete and reinsert a node row."], ["AGENTS.md", "Stack: TypeScript with SQLite."]]);
+  });
+
   it("imports a 0.8 pattern as one procedure, without its scaffold-upkeep step", () => {
     const text = "# Add Route Group\n\n## Context\nRoutes are copied when `app.route()` runs.\n\n## Steps\n1. Build the sub-app as its own `new Hono()`.\n2. Mount it.\n\n"
       + "## Gotchas\n- Add routes before mounting.\n\n## Update Scaffold\n- [ ] Update `.mex/ROUTER.md`.\n";

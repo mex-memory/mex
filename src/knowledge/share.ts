@@ -8,12 +8,16 @@ import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { createHash, randomBytes } from "node:crypto";
+import { fileURLToPath } from "node:url";
+import { MANIFEST_BYTES, MANIFEST_PATH, parseManifest, type SharedCoverage } from "../learn-deeper/coverage.js";
+import { openRecordReadOnly } from "../record/index.js";
 import { absolutePath } from "../record/project.js";
+import { networkProofKey, readNetworkGroups } from "../learn-deeper/network-proof.js";
 import { knowledgeProject, type KnowledgeOptions } from "./context.js";
 import { KnowledgeError } from "./contract.js";
-import { serializeEntry } from "./entry.js";
+import { isLearnedEntry, serializeEntry } from "./entry.js";
 import { containedDirectory, readBoundedTextFile } from "./files.js";
-import { currentVerdicts } from "./check.js";
+import { currentVerdicts, registerLiterals } from "./check.js";
 import { rebuildNative } from "./native.js";
 import { scanRuleFiles } from "./rule-files.js";
 import { git, prepareShare, requireGitIdentity, type SharePlan } from "./share-plan.js";
@@ -54,17 +58,41 @@ function writeConfig(worktree: string): void {
 }
 
 /** What was read to build the team's knowledge, so teammates don't pay to read it again. */
-function writeSources(worktree: string): void {
+function sharedNetwork(options: KnowledgeOptions, approved: SharedCoverage[]): Array<{ id: string; url: string; hash: string; nodes: string[]; commentHashes?: Record<string, string> }> {
+  if (!approved.length) return [];
+  let project;
+  try { project = knowledgeProject(options); } catch { return []; }
+  let reader;
+  try { reader = openRecordReadOnly(options); } catch { return []; }
+  if (!reader) return [];
+  try {
+    const rows = [];
+    for (const item of approved) {
+      for (const group of readNetworkGroups(reader.setting(project.projectId, networkProofKey(item.id)) ?? "[]")) {
+        rows.push({ id: item.id, url: group.url, hash: group.hash, nodes: group.nodes, ...(group.commentHashes ? { commentHashes: group.commentHashes } : {}) });
+      }
+    }
+    return rows.slice(0, 2048);
+  } finally { reader.close(); }
+}
+
+function writeSources(worktree: string, approved: SharedCoverage[], network: ReturnType<typeof sharedNetwork> = []): void {
   const scan = scanRuleFiles(worktree);
-  const sources = { version: 1, rule_files: scan.files.map(f => ({ path: f.path, hash: f.hash, agents: f.agents })) };
-  writeMetadata(join(worktree, ".mex", "sources.json"), sources);
+  const path = join(worktree, MANIFEST_PATH);
+  const existing = parseManifest(readBoundedTextFile(path, MANIFEST_BYTES));
+  const coverage = [...new Map([...(existing?.learn_deeper ?? []), ...approved].map(item => [item.id, item])).values()];
+  const sources = { ...existing, version: 1, rule_files: scan.files.map(f => ({ path: f.path, hash: f.hash, agents: f.agents })),
+    ...(coverage.length ? { learn_deeper: coverage } : {}),
+    ...(network.length ? { learn_deeper_network: network } : {}) };
+  parseManifest(`${JSON.stringify(sources, null, 2)}\n`);
+  writeMetadata(path, sources);
 }
 
 /** Shared metadata and native files, also used by upgrade's reviewed worktree. */
-export function writeSharedKnowledgeFiles(options: KnowledgeOptions): string[] {
+export function writeSharedKnowledgeFiles(options: KnowledgeOptions, approved: SharedCoverage[] = [], scratch = false): string[] {
   writeConfig(options.projectPath);
-  writeSources(options.projectPath);
-  const native = rebuildNative(options, { sharedOnly: true, force: true });
+  writeSources(options.projectPath, approved, sharedNetwork(options, approved));
+  const native = rebuildNative(options, { sharedOnly: true, force: true, scratch });
   return [".mex/config.json", ".mex/sources.json", ...(existsSync(join(options.projectPath, ".mex/native.json")) ? [".mex/native.json"] : []), ...native.written ?? [], ...native.removed ?? [], ...native.unchanged ?? []];
 }
 
@@ -83,19 +111,46 @@ const digest = (text: string | Buffer) => createHash("sha256").update(text).dige
 function writeShare(worktree: string, plan: SharePlan, originalOptions: KnowledgeOptions): Record<string, string | null> {
   const options = { ...originalOptions, projectPath: worktree };
   if (plan.entries.some(c => c.entry.mex.checks.length)) {
-    const verdicts = currentVerdicts(options, knowledgeProject(options));
-    if (plan.entries.some(c => c.entry.mex.checks.length && verdicts?.get(`personal/${c.entry.mex.id}`) !== "held")) {
+    const project = knowledgeProject(options);
+    const held = () => {
+      const verdicts = currentVerdicts(options, project);
+      return plan.entries.every(c => !c.entry.mex.checks.length || verdicts?.get(`personal/${c.entry.mex.id}`) === "held");
+    };
+    if (!held() && (!prepareShareIndex(worktree, plan, project) || !held())) {
       throw new KnowledgeError("SHARE_CHECKS", "A note's checks do not hold on the default branch; update the note or the default branch before sharing.");
     }
   }
   const paths = new Set([".mex/config.json", ".mex/sources.json"]);
   for (const c of plan.entries) {
-    const preview = prepareTeamWrite(c.entry, options, c.entry.mex.source.quote);
-    applyTeamWrite(preview, preview.revision, options, c.entry.mex.source.quote);
+    const { mex } = c.entry;
+    const { quote, ...source } = mex.source;
+    const learned = isLearnedEntry(mex);
+    const entry = learned ? { ...c.entry, mex: { ...mex, source } } : c.entry;
+    const preview = prepareTeamWrite(entry, options, learned ? undefined : quote);
+    applyTeamWrite(preview, preview.revision, options, learned ? undefined : quote);
     paths.add(preview.path);
   }
-  for (const path of writeSharedKnowledgeFiles(options)) paths.add(path);
+  // The share worktree is removed after its commit: nothing for uninstall to restore.
+  for (const path of writeSharedKnowledgeFiles(options, plan.coverage, true)) paths.add(path);
   return Object.fromEntries([...paths].map(path => [path, existsSync(join(worktree, path)) ? digest(readFileSync(join(worktree, path))) : null]));
+}
+
+/** The temporary share worktree has a different index key from the editor checkout. */
+function prepareShareIndex(worktree: string, plan: SharePlan, project: ReturnType<typeof knowledgeProject>): boolean {
+  const checks = plan.entries.flatMap(c => isLearnedEntry(c.entry.mex) ? c.entry.mex.checks : []);
+  if (!checks.some(c => c.kind === "scope" || c.kind === "pattern" || c.kind === "symbol")) return false;
+  const cli = fileURLToPath(new URL("./cli.js", import.meta.url));
+  if (!existsSync(cli)) return false;
+  try {
+    if (git(worktree, "rev-parse", "HEAD") !== plan.base || git(worktree, "status", "--porcelain", "--untracked-files=all")) return false;
+    const literals = checks.flatMap(c => c.kind === "pattern" && (c.target.match ?? "literal") === "literal" ? [c.target.pattern] : []);
+    if (literals.length) registerLiterals(project.location.directory, project.projectId, literals);
+    execFileSync(process.execPath, [cli, "index", "--json", "--workers", "0"], {
+      cwd: worktree, env: { ...process.env, MEX_HOME: dirname(project.location.home), MEX_BACKGROUND: "1" },
+      stdio: ["ignore", "pipe", "pipe"], timeout: 60_000, maxBuffer: 1024 * 1024, windowsHide: true,
+    });
+    return true;
+  } catch { return false; }
 }
 
 function commit(worktree: string, count: number, files: ShareState["files"]): string {
@@ -142,6 +197,7 @@ export function runShare(options: KnowledgeOptions, expected: string, run: Share
     version: 1, branch: plan.branch, base: plan.base, step: "started", ids: plan.entries.map(e => e.entry.mex.id),
     worktree: join(dir, `share-${randomBytes(4).toString("hex")}`), started: (run.now ?? new Date()).toISOString().slice(0, 10),
     baseName: plan.baseName, entryHashes: Object.fromEntries(plan.entries.map(e => [e.entry.mex.id, digest(serializeEntry(e.entry))])),
+    coverageHash: digest(JSON.stringify(plan.coverage)),
   };
   saveShareState(dir, state);
   if (run.stopAfter === "started") throw new KnowledgeError("SHARE_STOPPED", "Stopped after started.");
@@ -196,7 +252,9 @@ export function finishShare(options: KnowledgeOptions, run: ShareRun = {}): Shar
   if (ORDER.indexOf(state.step) < ORDER.indexOf("written")) {
     plan = prepareShare(options, { now: run.now });
     plan.entries = plan.entries.filter(e => state.ids.includes(e.entry.mex.id));
+    plan.coverage = state.coverageHash ? plan.coverage.filter(item => state.ids.includes(item.id)) : [];
     if (plan.base !== state.base || plan.entries.length !== state.ids.length || !state.entryHashes
+      || state.coverageHash && state.coverageHash !== digest(JSON.stringify(plan.coverage))
       || plan.entries.some(e => state.entryHashes![e.entry.mex.id] !== digest(serializeEntry(e.entry)))) plan = undefined;
   }
   return complete(dir, root, state, plan, run, options);

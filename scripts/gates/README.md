@@ -1,6 +1,6 @@
 # Release gates
 
-`npm run gates` runs the seven free gates and prints one table. A passing
+`npm run gates` runs the free gates and prints one table. A passing
 check requires real, nonempty evidence. There are no model calls or paid runs.
 
 ```
@@ -10,15 +10,14 @@ npm run gates:test
 
 The release profile follows the features included in that release:
 
-| Gate | beta.1 | beta.2 and final |
-| --- | --- | --- |
-| Knowledge bench | required | required |
-| Graph quality | later | required |
-| Compiler call graph | later | required |
-| Saved-session replay | later | required |
-| Overlay equals fresh build | later | required |
-| Hook timing | required | required |
-| Three-repo upgrade | required | required |
+| Gate | beta.1 | beta.2 | final |
+| --- | --- | --- | --- |
+| Knowledge bench | required | required | required |
+| Saved-session replay | later | required | required |
+| Hook timing | required | required | required |
+| Three-repo upgrade | required | required | required |
+| Compiler call graph | later | later | required |
+| Overlay replay | later | later | required |
 
 Later adapters remain visibly **not built** until implemented. Missing
 required adapters block release. An implemented gate that fails blocks every
@@ -27,16 +26,59 @@ tool also blocks. Dirty checkouts cannot provide release evidence.
 
 ## Current adapters
 
+**Compiler call graph and overlay replay.** Both gates become required at
+0.9.0 and its release candidates. The release workflow prepares their
+artifacts for the final profile. With those artifacts present locally, beta
+profiles can run the graph gates as well.
+
+The call graph gate uses the TypeScript language service as its answer key
+and the built Go hook to query the graph. Both pinned checkouts, Hono and
+zod, must pass the benchmark's F1 and precision comparison against careful
+grep. The overlay gate uses the same pinned Hono tip and runs 30 first-parent
+edits and 17 synthetic edits. Every step compares the one-shot refresh and
+resident edit graphs with an independent cold rebuild. Both arms must
+publish overlays and all 94 comparisons must agree.
+
+Run `npm run build:node`, build the native engine with
+`cargo build --locked --release` from `native/engine`, and build the hook
+with `go build -trimpath -o bin/mex-hook ./cmd/mex-hook` from `native`
+(use `bin/mex-hook.exe` on Windows). Bundle `refresh-replay.ts` to
+`dist/graph-refresh-replay.mjs` using the esbuild options in the release
+workflow. `MEX_GRAPH_ENGINE` and `MEX_HOOK_BINARY` can select other
+locations. The first run fetches the pins into `MEX_GATE_CACHE` and later
+runs reuse the verified shallow history. The report records check counts.
+
 Hook timing runs the real Go no-op process test, with its existing 17 ms p95
 budget and 3 ms allowance above the bare-process p95 on a slow host. It
 records p50, p95 and maximum separately; the maximum has no 17 ms guarantee.
 Where present, the counters-active timing test is included too.
 An environment variable cannot raise the budget or enable cached test results.
 
-The knowledge bench (`knowledge.mjs`) and the three-repo upgrade
-(`upgrade.mjs`) are live. The other four benchmark adapters are **not built**.
+The knowledge bench (`knowledge.mjs`), saved-session replay (`replay.mjs`),
+and three-repo upgrade (`upgrade.mjs`) are live.
 Supplied historical reports can describe an older release; a current pass
 requires the live product checks on the release commit.
+
+**Saved-session replay.** [`replay-corpus/`](replay-corpus/README.md) holds a
+public fixture checkout, checked entries, and native Claude Code and Codex
+JSONL recordings. Its manifest pins the data and the expected replies. The
+adapter builds the hook, indexes a fresh copy of the fixture, stores the
+entry verdicts, and feeds the recordings into the agents' hook entry points
+in fresh homes. It replays the recorded tool inputs and results as data.
+
+Each session runs twice. All replies must match the reviewed expected bytes
+in the same event order. The comparison replaces per-run receipt IDs with a
+fixed marker. The adapter checks that stale and broken entries contribute
+no claim text or full delivery receipts. It also probes the delivery
+verdict for each of those entries and prices each session's input, cache
+write, cache read, and output with `scripts/delivery-replay/cost.mjs`.
+The search span trial is set to `on` for this replay to exercise delivery.
+
+Run `node scripts/gates/replay.mjs` for local diagnostics. Build the CLI and
+install the Go modules beforehand. The replay needs only those local tools
+and the committed corpus. The [corpus README](replay-corpus/README.md) shows
+how to add a public harness session and regenerate and review the manifest.
+Gate reports contain only the outcome and counted checks.
 
 **Three-repo upgrade.** `upgrade-corpus/` holds preserved MEX 0.8 scaffolds as
 data, one JSON bundle per project, pinned by `manifest.json`, whose digest is
@@ -114,7 +156,7 @@ checkouts, and successful producer jobs. Missing or malformed evidence fails
 closed. The full test suite remains in the existing Linux CI jobs.
 
 For tagged runs, package version and tag must match. beta.1 and beta.2 tags
-select their own scope; RC and final tags require all seven gates. A manual
+select their own scope. RC and final tags require all six gates. A manual
 profile cannot reduce a tagged release's requirements. This workflow does not
 publish a package: the release procedure must require a green `release-gates`
 check on the tagged commit before publication.

@@ -14,13 +14,14 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mex-memory/mex/native/internal/sqliteuri"
 	"modernc.org/sqlite"
 )
 
-const SchemaVersion = 10
+const SchemaVersion = 15
 
-// Node's additive model-admission migration does not change the tables read here.
-const RecordSchemaVersion = 5
+// Node's model admission slots do not change the tables read here.
+const RecordSchemaVersion = 8
 const ReaderBusyTimeoutMS = 10
 const WriterBusyTimeoutMS = 200
 const WriterOperationTimeout = 250 * time.Millisecond
@@ -44,6 +45,13 @@ func UseBehaviorTestBudget() {
 
 //go:embed schema/hooks/*.sql
 var schemas embed.FS
+
+var hookMigrationFiles = [...]string{
+	"0001_init.sql", "0002_delivery.sql", "0003_followups.sql", "0004_rendering.sql",
+	"0005_probes.sql", "0006_intent.sql", "0007_surfaces.sql", "0008_search_answers.sql",
+	"0009_budget_lanes.sql", "0010_false_send_counts.sql", "0011_ledger_settlements.sql", "0012_ledger_pricing.sql",
+	"0013_ledger_session_metrics.sql", "0014_output_levers.sql", "0015_journal_edits.sql",
+}
 
 type migration struct {
 	version int
@@ -118,7 +126,7 @@ func migrate(ctx context.Context, db *sql.DB, migrations []migration) error {
 }
 
 // A genuinely empty database has no intermediate versions to preserve. Build
-// the same embedded schema atomically, avoiding seven first-use commits. An
+// the same embedded schema atomically, avoiding a commit per first-use migration. An
 // existing store still upgrades one numbered transaction at a time.
 func initializeEmptyHooks(ctx context.Context, db *sql.DB, steps []migration) (bool, error) {
 	conn, err := db.Conn(ctx)
@@ -178,11 +186,7 @@ func databaseURI(path string) (url.URL, error) {
 	if err != nil {
 		return url.URL{}, err
 	}
-	slash := filepath.ToSlash(absolute)
-	if !strings.HasPrefix(slash, "/") {
-		slash = "/" + slash
-	}
-	return url.URL{Scheme: "file", Path: slash}, nil
+	return sqliteuri.File(absolute), nil
 }
 
 func openDatabaseWithBusyTimeout(path string, readOnly bool, busyTimeout int) (*sql.DB, error) {
@@ -234,13 +238,14 @@ func openCounterReader(path string) (*sql.DB, error) {
 }
 
 type Hooks struct {
-	directory     string
-	newID         func() (string, error)      // deterministic receipt identities in fixtures
-	Trace         func(string, time.Duration) // explicit diagnostics only
-	db            *sql.DB
-	budget        budget
-	counterOnly   bool
-	counterReader *sql.DB
+	directory        string
+	newID            func() (string, error)      // deterministic receipt identities in fixtures
+	Trace            func(string, time.Duration) // explicit diagnostics only
+	db               *sql.DB
+	budget           budget
+	connectionBusyMS int
+	counterOnly      bool
+	counterReader    *sql.DB
 }
 
 func OpenHooks(location Location) (*Hooks, error) {
@@ -262,24 +267,50 @@ func PrepareHooks(location Location) error {
 	return h.Close()
 }
 
+// OpenHooksUnhurried opens hooks.db for MEX's own runs, which nothing waits
+// on, with the generous budget PrepareHooks uses. The first open of a record
+// creates the schema, and on a busy machine that alone can outlast a hook's
+// 250 ms.
+func OpenHooksUnhurried(location Location) (*Hooks, error) {
+	return openHooks(location, prepareBudget)
+}
+
 func openHooks(location Location, limits budget) (*Hooks, error) {
 	return openHookDatabase(location, limits, false)
 }
 
 func openHookDatabase(location Location, limits budget, counterOnly bool) (*Hooks, error) {
-	if location.Directory == "" {
-		location.Directory = filepath.Dir(location.Hooks)
-	}
 	busyTimeout := WriterBusyTimeoutMS
 	if counterOnly {
 		busyTimeout = 1
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), limits.writer)
+	defer cancel()
+	return openHookDatabaseWithin(ctx, location, limits, counterOnly, busyTimeout)
+}
+
+// A hooks.db that isn't a database, or whose structure SQLite can't read,
+// would turn MEX off in every later session. It is set aside (kept, never
+// deleted) and a fresh one is made in the same call.
+func openHookDatabaseWithin(ctx context.Context, location Location, limits budget, counterOnly bool, busyTimeout int) (*Hooks, error) {
+	if location.Directory == "" {
+		location.Directory = filepath.Dir(location.Hooks)
+	}
+	hooks, err := openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout)
+	if err == nil || !Damaged(err) {
+		return hooks, err
+	}
+	if _, moveErr := SetAsideDamagedHooks(ctx, location.Hooks, time.Now()); moveErr != nil {
+		return nil, fmt.Errorf("%w; %w", err, moveErr)
+	}
+	return openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout)
+}
+
+func openHookDatabaseOnce(ctx context.Context, location Location, limits budget, counterOnly bool, busyTimeout int) (*Hooks, error) {
 	db, err := openDatabaseWithBusyTimeout(location.Hooks, false, busyTimeout)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), limits.writer)
-	defer cancel()
 	var counterReader *sql.DB
 	if counterOnly {
 		// Keep sidecars across short-lived counter writers.
@@ -315,7 +346,7 @@ func openHookDatabase(location Location, limits budget, counterOnly bool) (*Hook
 	}
 	if err == nil && version < SchemaVersion {
 		var steps []migration
-		for i, name := range []string{"0001_init.sql", "0002_delivery.sql", "0003_followups.sql", "0004_rendering.sql", "0005_probes.sql", "0006_intent.sql", "0007_surfaces.sql", "0008_search_answers.sql", "0009_budget_lanes.sql", "0010_false_send_counts.sql"} {
+		for i, name := range hookMigrationFiles {
 			var data []byte
 			data, err = schemas.ReadFile("schema/hooks/" + name)
 			if err != nil {
@@ -353,7 +384,112 @@ func openHookDatabase(location Location, limits budget, counterOnly bool) (*Hook
 		}
 		return nil, err
 	}
-	return &Hooks{directory: location.Directory, db: db, budget: limits, counterOnly: counterOnly, counterReader: counterReader}, nil
+	return &Hooks{directory: location.Directory, db: db, budget: limits, connectionBusyMS: busyTimeout, counterOnly: counterOnly, counterReader: counterReader}, nil
+}
+
+// Damaged reports SQLite saying the file is not a database or is malformed.
+func Damaged(err error) bool {
+	var sqliteErr *sqlite.Error
+	if !errors.As(err, &sqliteErr) {
+		return false
+	}
+	switch sqliteErr.Code() & 255 {
+	case 11, 26: // SQLITE_CORRUPT, SQLITE_NOTADB
+		return true
+	}
+	return false
+}
+
+// Unavailable reports a hooks.db that couldn't be used for this call: busy,
+// locked, out of time, damaged or unreadable. It says nothing about the
+// knowledge the call would send, which lives in files.
+func Unavailable(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, ErrRecoveryBusy) || Damaged(err) {
+		return true
+	}
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) {
+		switch sqliteErr.Code() & 255 {
+		case 5, 6, 10, 13, 14: // BUSY, LOCKED, IOERR, FULL, CANTOPEN
+			return true
+		}
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "database is locked") || strings.Contains(text, "sqlite_busy")
+}
+
+// ErrRecoveryBusy: another hook is setting the damaged file aside right now.
+var ErrRecoveryBusy = errors.New("hooks.db is being replaced by another call")
+
+// DamagedSuffix names a hooks.db that was set aside: hooks.db.corrupt-<UTC time>.
+const DamagedSuffix = ".corrupt-"
+
+// A recovery lock older than this belongs to a hook that died mid-move.
+const staleRecovery = 30 * time.Second
+
+// SetAsideDamagedHooks renames a damaged hooks.db, with its WAL and shared
+// memory files, to hooks.db.corrupt-<time> and returns the new name. Hooks
+// run in parallel, so one call at a time does it, under a lock file, and only
+// after checking again that the file is still damaged: another call may
+// already have made a fresh one, which must never be moved. An empty name
+// with no error means there was nothing left to move.
+func SetAsideDamagedHooks(ctx context.Context, path string, now time.Time) (string, error) {
+	lock := path + ".recover"
+	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	if err != nil {
+		info, statErr := os.Stat(lock)
+		if statErr != nil || now.Sub(info.ModTime()) < staleRecovery || os.Remove(lock) != nil {
+			return "", ErrRecoveryBusy
+		}
+		if f, err = os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err != nil {
+			return "", ErrRecoveryBusy
+		}
+	}
+	_ = f.Close()
+	defer os.Remove(lock)
+	if damaged, err := stillDamaged(ctx, path); err != nil || !damaged {
+		return "", err
+	}
+	stamp := path + DamagedSuffix + now.UTC().Format("20060102-150405")
+	target := stamp
+	for i := 2; ; i++ {
+		if _, err := os.Lstat(target); os.IsNotExist(err) {
+			break
+		}
+		target = fmt.Sprintf("%s-%d", stamp, i)
+	}
+	// The log first: a fresh database must never replay the damaged one's WAL.
+	for _, suffix := range []string{"-wal", "-shm"} {
+		if _, err := os.Lstat(path + suffix); err == nil {
+			if err := os.Rename(path+suffix, target+suffix); err != nil {
+				return "", err
+			}
+		}
+	}
+	if err := os.Rename(path, target); err != nil {
+		return "", err
+	}
+	return target, nil
+}
+
+func stillDamaged(ctx context.Context, path string) (bool, error) {
+	if _, err := os.Lstat(path); os.IsNotExist(err) {
+		return false, nil
+	}
+	db, err := openDatabaseWithBusyTimeout(path, true, ReaderBusyTimeoutMS)
+	if err != nil {
+		return false, err
+	}
+	defer db.Close()
+	var tables int
+	err = db.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&tables)
+	if Damaged(err) {
+		return true, nil
+	}
+	return false, err
 }
 
 func (hooks *Hooks) Close() error {
@@ -365,10 +501,7 @@ func (hooks *Hooks) Close() error {
 }
 
 func (hooks *Hooks) busyTimeout() int {
-	if hooks.counterOnly {
-		return 1
-	}
-	return WriterBusyTimeoutMS
+	return hooks.connectionBusyMS
 }
 
 type Session struct {
@@ -482,6 +615,16 @@ type Project struct {
 
 // Missing/busy/incompatible files return errors quickly; callers ignore them and allow the call.
 func OpenRecord(location Location) (*Reader, error) { return openRecord(location, hookBudget) }
+
+// evaluationReader is the read budget of a check someone asked for: long
+// enough to open and read the record on a loaded machine.
+const evaluationReader = 2 * time.Second
+
+// OpenEvaluationRecord opens the record for an explicit check. Live hooks use
+// OpenRecord, whose budget keeps an agent's tool call fast.
+func OpenEvaluationRecord(location Location) (*Reader, error) {
+	return openRecord(location, budget{reader: evaluationReader})
+}
 
 func openRecord(location Location, limits budget) (*Reader, error) {
 	if _, err := os.Stat(location.Record); err != nil {

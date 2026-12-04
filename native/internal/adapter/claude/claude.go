@@ -89,11 +89,13 @@ type payload struct {
 	AgentType      string          `json:"agent_type"`
 	Prompt         string          `json:"prompt"`
 	ToolName       string          `json:"tool_name"`
+	ToolUseID      string          `json:"tool_use_id"`
 	ToolInput      json.RawMessage `json:"tool_input"`
 	ToolResponse   json.RawMessage `json:"tool_response"`
 	Error          string          `json:"error"`
 	IsInterrupt    bool            `json:"is_interrupt"`
 	CompactSummary string          `json:"compact_summary"`
+	StopHookActive bool            `json:"stop_hook_active"`
 	ToolCalls      []batchCall     `json:"tool_calls"`
 }
 
@@ -125,6 +127,8 @@ func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
 	switch kind {
 	case contract.PostCompact:
 		ev.Summary = p.CompactSummary
+	case contract.Stop:
+		ev.StopActive = p.StopHookActive
 	case contract.SessionStart:
 		ev.Source = p.Source
 	case contract.Prompt:
@@ -135,7 +139,8 @@ func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
 		ev.Tool = &t
 	case contract.PostTool:
 		t := parseTool(p.ToolName, p.ToolInput, p.Cwd)
-		t.Output = &contract.ToolOutput{Text: responseText(p.ToolResponse), OK: true}
+		t.Output = &contract.ToolOutput{Text: responseText(p.ToolResponse), OK: true,
+			Background: t.Name == contract.ToolShell && backgrounded(p.ToolInput, p.ToolResponse)}
 		ev.Tool = &t
 	case contract.PostToolFailure:
 		t := parseTool(p.ToolName, p.ToolInput, p.Cwd)
@@ -148,6 +153,9 @@ func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
 			t.Output = &contract.ToolOutput{Text: responseText(c.ToolResponse), OK: true}
 			ev.Batch = append(ev.Batch, t)
 		}
+	}
+	if ev.Tool != nil {
+		ev.Tool.UseID = p.ToolUseID
 	}
 	return ev, nil
 }
@@ -220,6 +228,22 @@ func responseText(raw json.RawMessage) string {
 		return *shell.Stdout + "\n" + shell.Stderr
 	}
 	return string(raw)
+}
+
+// backgrounded reports a Bash call run with run_in_background, or one whose
+// response names the background task it became. Its success only means the
+// command started.
+func backgrounded(input, response json.RawMessage) bool {
+	var in struct {
+		RunInBackground bool `json:"run_in_background"`
+	}
+	if len(input) > 0 && json.Unmarshal(input, &in) == nil && in.RunInBackground {
+		return true
+	}
+	var out struct {
+		BackgroundTaskID string `json:"backgroundTaskId"`
+	}
+	return len(response) > 0 && json.Unmarshal(response, &out) == nil && out.BackgroundTaskID != ""
 }
 
 // exitCode reads "Exit code N" from the first line of a shell failure.
@@ -388,15 +412,56 @@ func replaceInput(support adapter.KindSupport, tool *contract.Tool, in contract.
 }
 
 // replaceOutput builds updatedToolOutput. Its value must match the tool's own
-// output shape, which MEX only knows for the shell tools.
+// output shape, which MEX knows for the shell tools and for Read of a text
+// file, where the replacement becomes the file content the model sees.
 func replaceOutput(support adapter.KindSupport, tool *contract.Tool, out contract.ToolOutput) (json.RawMessage, bool) {
-	if !support.ReplaceOutput || tool == nil || tool.Name != contract.ToolShell {
+	if !support.ReplaceOutput || tool == nil {
 		return nil, false
 	}
-	b, err := json.Marshal(map[string]any{
-		"stdout": out.Text, "stderr": "", "interrupted": false, "isImage": false,
-	})
-	return b, err == nil
+	switch tool.Name {
+	case contract.ToolShell:
+		b, err := json.Marshal(map[string]any{
+			"stdout": out.Text, "stderr": "", "interrupted": false, "isImage": false,
+		})
+		return b, err == nil
+	case contract.ToolRead:
+		if tool.Output == nil {
+			return nil, false
+		}
+		var resp map[string]json.RawMessage
+		if json.Unmarshal([]byte(tool.Output.Text), &resp) != nil {
+			return nil, false
+		}
+		var kind string
+		var file map[string]any
+		if json.Unmarshal(resp["type"], &kind) != nil {
+			return nil, false
+		}
+		if kind == "text" {
+			if json.Unmarshal(resp["file"], &file) != nil || file == nil {
+				return nil, false
+			}
+		} else {
+			resp = map[string]json.RawMessage{"type": json.RawMessage(`"text"`)}
+			file = map[string]any{"filePath": tool.Input.Path}
+		}
+		lines := strings.Count(out.Text, "\n")
+		if out.Text != "" && !strings.HasSuffix(out.Text, "\n") {
+			lines++
+		}
+		file["content"], file["numLines"], file["startLine"] = out.Text, lines, 1
+		if kind != "text" {
+			file["totalLines"] = max(lines, out.ReadTotalLines)
+		}
+		encoded, err := json.Marshal(file)
+		if err != nil {
+			return nil, false
+		}
+		resp["file"] = encoded
+		b, err := json.Marshal(resp)
+		return b, err == nil
+	}
+	return nil, false
 }
 
 // absPath gives tool paths one form across agents and OSes; "" stays "".

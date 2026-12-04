@@ -15,7 +15,25 @@ export function telemetryEnabled(): { enabled: boolean; reason?: string } {
   return { enabled: true };
 }
 
+/**
+ * After the notice, nothing is sent for this long, so the person can read it
+ * and turn telemetry off first. What is recorded meanwhile is held, not lost.
+ */
+export const TELEMETRY_NOTICE_GRACE_MS = 60 * 60 * 1000;
+
+/** When held reports may first be sent; undefined once they may. */
+export function reportingHeldUntil(now = Date.now()): number | undefined {
+  const shown = readGlobalConfig().telemetryNoticeShownAt;
+  // A notice shown before this marker existed was seen long ago.
+  const at = typeof shown === "string" ? Date.parse(shown) : NaN;
+  if (!Number.isFinite(at)) return undefined;
+  const until = at + TELEMETRY_NOTICE_GRACE_MS;
+  // A clock that jumped back must not hold reports for good.
+  return now < until && at <= now + TELEMETRY_NOTICE_GRACE_MS ? until : undefined;
+}
+
 /** The old v2 notice is insufficient: upgrading users see the new explanation once. */
 export function reportingAllowed(): boolean {
-  return telemetryEnabled().enabled && readGlobalConfig().telemetryNoticeVersion === TELEMETRY_NOTICE_VERSION;
+  return telemetryEnabled().enabled && readGlobalConfig().telemetryNoticeVersion === TELEMETRY_NOTICE_VERSION
+    && reportingHeldUntil() === undefined;
 }

@@ -3,16 +3,39 @@ import { ENTRY_KINDS, KnowledgeError } from "./contract.js";
 import { buildReviewCommand } from "../review/cli.js";
 
 export function buildKnowledgeCommands(): Command[] {
-  const adviceReport = new Command("report").description("Read local advisories about advice already used on this branch")
-    .option("--json", "Print local advisories as JSON")
+  const adviceReport = new Command("report").description("Read local advisories or session cost estimates")
+    .option("--json", "Print the report as JSON")
+    .option("--ledger", "Show session cost, context footprint and holdout comparisons")
+    .addOption(new Option("--holdout <on|off>", "Set the local randomized holdout study").choices(["on", "off"]))
     .action(async opts => run(opts.json, async () => {
+      if (opts.ledger && opts.holdout) throw new KnowledgeError("INVALID_OPTION", "Set the holdout study and read the ledger in separate commands.");
+      if (opts.holdout) {
+        const { setLedgerHoldout } = await import("../controls/index.js");
+        const { openRecord } = await import("../record/index.js");
+        const writer = openRecord();
+        const enabled = opts.holdout === "on";
+        try { setLedgerHoldout(writer, enabled); } finally { writer.close(); }
+        if (opts.json) console.log(JSON.stringify({ ok: true, holdoutEnabled: enabled }));
+        else console.log(enabled ? "MEX holdout study is on. About 10% of new eligible sessions will run without MEX hooks." : "MEX holdout study is off.");
+        return;
+      }
+      if (opts.ledger) {
+        const { ledgerReport, formatLedgerReport } = await import("../ledger/report.js");
+        const result = ledgerReport(process.cwd());
+        if (opts.json) console.log(JSON.stringify({ ok: true, ...result }));
+        else console.log(formatLedgerReport(result));
+        return;
+      }
       const { adviceReport, formatAdvice } = await import("../judge/advice.js");
+      const { patternReport, formatPatternReport } = await import("./pattern-report.js");
       const result = await adviceReport({ projectPath: process.cwd() });
-      if (opts.json) console.log(JSON.stringify({ ok: true, ...result }));
+      const patterns = patternReport({ projectPath: process.cwd() });
+      if (opts.json) console.log(JSON.stringify({ ok: true, ...result, patterns }));
       else {
         if (!result.advisories.length) console.log("No local advice advisories on this branch.");
         for (const item of result.advisories) console.log(formatAdvice(item)+"\n");
         if (result.partial) console.log("More advisories exist; this view reached its limit.");
+        for (const line of formatPatternReport(patterns)) console.log(line);
       }
     }));
   const sessionWhat = new Command("what").description("Read what MEX gave or withheld this session")
@@ -78,21 +101,37 @@ export function buildKnowledgeCommands(): Command[] {
       });
     });
   const search = new Command("recall")
-    .description("Search knowledge by words, without AI")
-    .argument("<words>", "Words to find")
+    .description("Search knowledge by words or read a learned entry by id")
+    .argument("<words-or-id>", "Words to find or a learned entry id")
     .option("--limit <n>", "Maximum results, 1-100", "20")
     .option("--agent <name>", "Recipient agent; include hints from other agents only")
     .option("--json", "Print matching entries as JSON")
     .action(async (query, opts) => {
       await run(opts.json, async () => {
         const { recall } = await import("./store.js");
-        if (!/^[0-9]+$/u.test(opts.limit)) throw new KnowledgeError("INVALID_LIMIT", "Search limit must be between 1 and 100.");
-        const result = recall(query, { projectPath: process.cwd(), consumerAgent: opts.agent }, Number(opts.limit));
+        const limit = Number(opts.limit);
+        if (!/^[0-9]+$/u.test(opts.limit) || limit < 1 || limit > 100) {
+          throw new KnowledgeError("INVALID_LIMIT", "Search limit must be between 1 and 100.");
+        }
+        const options = { projectPath: process.cwd(), consumerAgent: opts.agent };
+        const { EntryIdSchema } = await import("./entry.js");
+        if (EntryIdSchema.safeParse(query).success) {
+          const { recallLearned, formatLearnedRecall, noteLearnedRecall } = await import("./recall-learned.js");
+          const item = recallLearned(query, options);
+          if (item) {
+            if (opts.json) console.log(JSON.stringify({ ok: true, ...item }));
+            else console.log(formatLearnedRecall(item));
+            noteLearnedRecall(item, options);
+            return;
+          }
+        }
+        const result = recall(query, options, limit);
         if (opts.json) console.log(JSON.stringify({ ok: true, ...result }));
         else {
           if (!result.entries.length) console.log("No matching knowledge entries.");
-          for (const item of result.entries) console.log(`${item.id} ${item.label}${item.branch && item.branch !== "default" ? ` [${item.branch === "branch" ? "not on default branch" : "default branch unverified"}]` : ""}\n${item.one_line}\nmore: mex expand ${item.id}\n`);
+          for (const item of result.entries) console.log(`${item.id} ${item.label}${item.branch && item.branch !== "default" ? ` [${item.branch === "branch" ? "not on default branch" : "default branch unverified"}]` : ""}${item.verdict === "changed" ? " [being checked: the code it names changed]" : ""}\n${item.one_line}\nmore: mex expand ${item.id}\n`);
           if (result.truncated) console.log("More notes matched; narrow the words or increase --limit.");
+          if (result.stale) console.log(`${result.stale} matching ${result.stale === 1 ? "entry was" : "entries were"} left out: the code no longer matches ${result.stale === 1 ? "it" : "them"} (see mex check).`);
           if (result.withheld) console.log(`${result.withheld} entries withheld by storage checks.`);
           if (result.hintsPartial) console.log("Hint source checking reached its work limit; results are partial.");
         }
@@ -105,13 +144,35 @@ export function buildKnowledgeCommands(): Command[] {
     .option("--json", "Print the full entry as JSON")
     .action(async (id, opts) => {
       await run(opts.json, async () => {
-        const { expand } = await import("./store.js");
-        const item = expand(id, { projectPath: process.cwd(), consumerAgent: opts.agent });
+        const { agentEntryVerdict, entryVerdict, expand } = await import("./store.js");
+        const options = { projectPath: process.cwd(), consumerAgent: opts.agent };
+        const item = expand(id, options);
+        const { describeLearnedRecall, formatLearnedRecall, noteLearnedRecall } = await import("./recall-learned.js");
+        const learned = describeLearnedRecall(item, options);
+        if (learned) {
+          if (opts.json) console.log(JSON.stringify({ ok: true, ...learned }));
+          else console.log(formatLearnedRecall(learned));
+          noteLearnedRecall(learned, options);
+          return;
+        }
  const {noteProbe}=await import("./what.js");noteProbe(id,"opened",{projectPath:process.cwd()});
-        if (opts.json) console.log(JSON.stringify({ ok: true, ...item }));
+        // The truth gate: an agent never reads an entry the code no longer
+        // matches; a person sees it with that status.
+        const { isAgentCaller } = await import("../repo-start/caller.js");
+        const agent = opts.agent || isAgentCaller();
+        const verdict = (agent ? agentEntryVerdict(item, options) : undefined) ?? entryVerdict(id, options);
+        if (agent && (verdict === "broken" || verdict === "changed" || (verdict === "unknown" && item.entry.mex.checks.length))) {
+          const message = `MEX withheld ${id}: its checks do not confirm it. Read the current code or run mex check for details.`;
+          if (opts.json) console.log(JSON.stringify({ ok: true, id, withheld: true, verdict, message }));
+          else console.log(message);
+          return;
+        }
+        const status = verdict === "broken" ? " [withheld from agents: the code no longer matches it]"
+          : verdict === "changed" ? " [being checked: the code it names changed]" : "";
+        if (opts.json) console.log(JSON.stringify({ ok: true, ...item, ...(verdict ? { verdict } : {}) }));
         else {
           const { serializeEntry } = await import("./entry.js");
-          console.log(`${item.label}${item.entry.mex.status === "proposed" ? " [not yet accepted]" : ""}${item.level === "team" && item.branch !== "default" ? " [not verified on default branch]" : ""}\n${serializeEntry(item.entry)}`);
+          console.log(`${item.label}${item.entry.mex.status === "proposed" ? " [not yet accepted]" : ""}${item.level === "team" && item.branch !== "default" ? " [not verified on default branch]" : ""}${status}\n${serializeEntry(item.entry)}`);
         }
       });
     });
@@ -160,11 +221,13 @@ export function buildKnowledgeCommands(): Command[] {
       });
     });
   const retire = (["wrong", "forget"] as const).map(action => new Command(action)
-    .description(action === "wrong" ? "Retire an incorrect note and keep its reason" : "Hide a note permanently, keeping a local tombstone")
+    .description(action === "wrong" ? "Report or retire an incorrect note" : "Hide a note permanently, keeping a local tombstone")
     .argument("<id>", "Stable entry id")
     // `mex forget <id>` is what MEX tells people after an agent saves a note,
     // so forget's reason is optional; wrong keeps it, since the reason is the point.
-    .argument(action === "wrong" ? "<reason>" : "[reason]", action === "wrong" ? "What is wrong with this entry" : "Why this entry should no longer be used (optional)")
+    .argument(action === "wrong" ? "<reason>" : "[reason]", action === "wrong"
+      ? "contradicted <file:line>, rejected-by-ci, not-applicable, or free text"
+      : "Why this entry should no longer be used (optional)")
     .option("--apply", "Apply the reviewed team-entry retirement")
     .option("--expect <revision>", "The exact revision printed by the team preview")
     .option("--json", "Print the retirement record as JSON")
@@ -173,9 +236,23 @@ export function buildKnowledgeCommands(): Command[] {
       const reason = given?.trim() ? given : "Removed with mex forget";
       await run(opts.json, async () => {
         if (opts.allAlong && action !== "wrong") throw new KnowledgeError("INVALID_ENTRY", "--all-along is only valid with mex wrong.");
+        const options = { projectPath: process.cwd() };
+        if (action === "wrong") {
+          const { isAgentCaller } = await import("../repo-start/caller.js");
+          const { parseWrongReason, reportWrong } = await import("./agent-report.js");
+          const { knowledgeProject } = await import("./context.js");
+          const agent = isAgentCaller();
+          const parsed = parseWrongReason(agent ? given ?? "" : reason, knowledgeProject(options).root, agent);
+          if (agent) {
+            const job = await reportWrong(id, parsed, options);
+            if (opts.json) console.log(JSON.stringify({ ok: true, id, status: "proposed", reason: parsed.reason, kind: parsed.kind, job }));
+            else console.log("MEX will re-check this rule; nothing was retired.");
+            (await import("../record/background.js")).ensureBackground();
+            return;
+          }
+        }
         const { forget, wrong } = await import("./mutations.js");
         const { expand } = await import("./store.js");
-        const options = { projectPath: process.cwd() };
         let current;
         try { current = expand(id, options); }
         catch (error) {
@@ -290,6 +367,8 @@ export function buildKnowledgeCommands(): Command[] {
       if (opts.json) { const { entries: _entries, ...shown } = plan; console.log(JSON.stringify({ ok: true, applied: false, ...shown })); return; }
       const lines = [plan.share.length ? `Share ${plan.share.length} with the team, on a new branch ${plan.branch} from ${plan.baseName}:` : "Nothing to share yet."];
       for (const item of plan.share) lines.push(`  ${item.id}  ${item.one_line}`);
+      const covered = plan.coverage.filter(item => item.sources.length).length;
+      if (covered) lines.push(`Source IDs, hashes, and links for ${covered} selected ${covered === 1 ? "entry go" : "entries go"} in .mex/sources.json. Use --json to review them.`);
       if (plan.blocked.length) { lines.push("", "Held back:"); for (const b of plan.blocked) lines.push(`  ${b.id}  ${b.reason}`); }
       if (plan.skipped.length) { lines.push("", "Not offered:"); for (const s of plan.skipped) lines.push(`  ${s.id}  ${s.reason}`); }
       if (plan.share.length) lines.push("", "Leave one out with --skip <id>. To share exactly this:", `  mex share --apply --expect ${plan.revision}    (add --pr to open a pull request)`);

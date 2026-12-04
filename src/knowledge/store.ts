@@ -1,17 +1,21 @@
-import { randomBytes } from "node:crypto";
-import { existsSync, opendirSync, readdirSync } from "node:fs";
+import { existsSync, opendirSync } from "node:fs";
 import { join } from "node:path";
-import { openRecord, openRecordReadOnly, projectIdentity, projectDataDirectory } from "../record/index.js";
-import { assertPersonQuote, EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, serializeEntry, type EntryKind, type KnowledgeEntry } from "./entry.js";
-import { containedDirectory, createEntryFile, readEntryFile, personalReadGuard, replaceEntryFile } from "./files.js";
+import { openRecordReadOnly, projectIdentity } from "../record/index.js";
+import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, serializeEntry, type EntryKind, type KnowledgeEntry } from "./entry.js";
+import { containedDirectory, readEntryFile, personalReadGuard, scopePathExists } from "./files.js";
 import { knowledgeProject, type KnowledgeOptions, type KnowledgeProject } from "./context.js";
 import { references, type References } from "./references.js";
-import { gateEntry, sanitizeText } from "./gates.js";
+import { gateStoredEntry } from "./gates.js";
 import { entryLabel, KNOWLEDGE_PRIORITY, type KnowledgeLevel } from "./labels.js";
 import { expandTeam, teamEntries, type TeamEntry } from "./team.js";
 import { readHints, type HintEntry } from "./hints.js";
 import { aidsEnabled, rankNative } from "./native-rank.js";
 import { deriveNoteChecks } from "./note-checks.js";
+import { cachedVerdicts, currentVerdicts, type Verdict } from "./check.js";
+import { proposalFromEntry, proposeNote, proposeSync, type GateResult } from "./gate.js";
+import { isLearned } from "./native-select.js";
+import { isAgentCaller } from "../repo-start/caller.js";
+import { producerEntryId } from "./producers.js";
 export type { KnowledgeOptions } from "./context.js";
 
 export interface PersonalEntry { level: "personal"; label: string; entry: KnowledgeEntry; }
@@ -39,97 +43,41 @@ export function isSetupRecipe(entry: KnowledgeEntry): boolean {
  */
 export const MAX_SETUP_RECIPES = 120;
 
-/** Refresh only setup-owned personal entries, through the note store's gates and publication locks. */
-export function refreshSetupRecipes(entries: KnowledgeEntry[], options: KnowledgeOptions, retireMissing = true, now = new Date()): number {
+/** Refresh only setup-owned personal entries. */
+export function refreshSetupRecipes(entries: KnowledgeEntry[], options: KnowledgeOptions, retireMissing = true, now = new Date()): GateResult[] {
   if (entries.length > MAX_SETUP_RECIPES || entries.some(entry => !isSetupRecipe(entry) || entry.mex.status !== "active"
     || entry.mex.checks.length !== 1 || entry.mex.checks[0]?.kind !== "command" || entry.mex.checks[0]?.role !== "complete")) {
     throw new KnowledgeError("INVALID_ENTRY", `Setup requires at most ${MAX_SETUP_RECIPES} recipes with complete command checks.`);
   }
-  const source = references(projectIdentity(options.projectPath).rootPath);
-  const gated = entries.map(entry => {
-    const clean = gateEntry(entry, source);
-    if (clean.text !== entry.text || clean.mex.one_line !== entry.mex.one_line || clean.mex.checks.length !== 1) {
-      throw new KnowledgeError("UNVERIFIED_SOURCE", "A setup command could not be verified.");
-    }
-    serializeEntry(clean);
-    return clean;
+  return proposeSync(entries.map(entry => proposalFromEntry(entry, "setup-recipe")), {
+    ...options, now, ...(retireMissing ? { sweep: { producer: "setup-recipe" } } : {}),
   });
-  const writer = openRecord({ ...options, create: true });
-  try {
-    writer.db.exec("BEGIN IMMEDIATE");
-    const projectId = writer.checkout(options.projectPath)?.project_id;
-    if (!projectId || !/^[gf]-[a-f0-9]{24}$/u.test(projectId)) throw new KnowledgeError("RECORD_UNAVAILABLE", "The project could not be registered.");
-    containedDirectory(writer.location.home, ["projects", projectId]);
-    projectDataDirectory(writer.location, projectId);
-    const directory = containedDirectory(writer.location.home, ["projects", projectId, "notes"], true)!;
-    const project = knowledgeProject(options);
-    const wanted = new Map(gated.map(entry => [entry.mex.id, entry]));
-    const names = readdirSync(directory);
-    if (names.length > KNOWLEDGE_LIMITS.entries) throw new KnowledgeError("STORE_LIMIT", "Personal note directory exceeds the scan limit.");
-    let bytes = 0, saved = 0;
-    for (const name of names.filter(name => /^mx_setup[a-f0-9]{24}\.md$/u.test(name))) {
-      const content = readEntryFile(join(directory, name));
-      if (!content) continue;
-      bytes += Buffer.byteLength(content);
-      if (bytes > KNOWLEDGE_LIMITS.scanBytes) throw new KnowledgeError("STORE_LIMIT", "Setup recipes exceed the byte scan limit.");
-      const before = parseEntry(content), id = name.slice(0, -3), next = wanted.get(id);
-      wanted.delete(id);
-      // A person can edit or forget a setup entry. Setup never takes it back.
-      if (before.mex.id !== id || !isSetupRecipe(before) || project.retired.has(id)
-        || (before.mex.status !== "active" && before.mex.retired?.by !== "mex setup")) continue;
-      if (next) {
-        next.mex.created = before.mex.created;
-        const updated = serializeEntry(next);
-        if (updated !== content) replaceEntryFile(directory, id, content, updated);
-        saved++;
-      } else if (retireMissing && before.mex.status === "active") {
-        before.mex.status = "retired";
-        before.mex.retired = { by: "mex setup", at: now.toISOString().slice(0, 10), reason: "This command is no longer in the setup recipes." };
-        replaceEntryFile(directory, id, content, serializeEntry(before));
-      }
-    }
-    for (const entry of wanted.values()) {
-      if (project.retired.has(entry.mex.id)) continue;
-      createEntryFile(directory, entry.mex.id, serializeEntry(entry));
-      saved++;
-    }
-    return saved;
-  } finally {
-    try { writer.db.exec("ROLLBACK"); } finally { writer.close(); }
-  }
 }
+
 /** Explicit note creation uses the same gates and personal store as setup. */
 export function note(input: NoteInput & DecisionInput, options: KnowledgeOptions, now = new Date()): PersonalEntry {
   const created = now.toISOString().slice(0, 10);
   const entry: KnowledgeEntry = {
     mex: {
-      id: `mx_${randomBytes(12).toString("hex")}`, kind: input.kind ?? "rule", scope: input.scope ?? ["**"],
+      id: producerEntryId("note"), kind: input.kind ?? "rule", scope: input.scope ?? ["**"],
       source: { type: "person", ref: input.savedBy ? `mex note by ${input.savedBy} ${created}` : `mex note ${created}`, quote: input.text }, evidence: "person",
       one_line: input.oneLine ?? input.text.trim().replace(/\s+/gu, " "), checks: [], status: input.commit ? "proposed" : "active", created,
       ...(input.commit ? { commit: input.commit } : {}), ...(input.supersedes?.length ? { supersedes: input.supersedes } : {}),
     }, text: input.text.trim().replace(/\r\n/g, "\n"),
   };
-  // Reject bad input before initializing any persistent state.
   serializeEntry(entry);
-  const rootPath = projectIdentity(options.projectPath).rootPath;
-  const source = references(rootPath);
-  // Free checks from what the note names; none found leaves it to the background filter.
-  if (!input.commit) entry.mex.checks = deriveNoteChecks(entry.text, rootPath);
-  const gated = gateEntry(entry, source);
-  const bytes = serializeEntry(gated);
-  assertPersonQuote(gated, sanitizeText(input.text, source));
-  const writer = openRecord({ ...options, create: true });
-  writer.db.exec("BEGIN IMMEDIATE");
-  try {
-    const projectId = writer.checkout(options.projectPath)?.project_id;
-    if (!projectId || !/^[gf]-[a-f0-9]{24}$/u.test(projectId)) throw new KnowledgeError("RECORD_UNAVAILABLE", "The project could not be registered.");
-    // Check existing components before asking the record owner to create its project folder.
-    containedDirectory(writer.location.home, ["projects", projectId]);
-    projectDataDirectory(writer.location, projectId);
-    const directory = containedDirectory(writer.location.home, ["projects", projectId, "notes"], true)!;
-    createEntryFile(directory, gated.mex.id, bytes);
-    return display(gated);
-  } finally { writer.db.exec("ROLLBACK"); writer.close(); }
+  const root = projectIdentity(options.projectPath).rootPath;
+  if (!input.commit) entry.mex.checks = deriveNoteChecks(entry.text, root, { env: options.env });
+  const result = proposeNote(proposalFromEntry(entry, "note", { sourceText: input.text }), entry, { ...options, now });
+  if (result.status === "accepted") return expandPersonal(result.entryId, options);
+  if (result.status === "review") throw new KnowledgeError("CONTRADICTION", "That note conflicts with an existing entry. Run mex review.");
+  if (result.reason === "secret") throw new KnowledgeError("SECRET_FOUND", "The entry contains a possible secret and was withheld.");
+  if (result.reason === "quote-not-found") throw new KnowledgeError("UNVERIFIED_SOURCE", "The person quote was not found in the supplied typed text.");
+  if (result.reason === "checks-unavailable") throw new KnowledgeError("CHECKS_UNAVAILABLE", "The check evaluator gave no answer.");
+  if (result.reason === "duplicate-entry") throw new KnowledgeError("DUPLICATE_ENTRY", "That note matches an existing entry.");
+  if (result.reason === "duplicate-rule-line") throw new KnowledgeError("DUPLICATE_RULE_LINE", "That note matches an existing repository rule.");
+  if (result.reason === "forgotten") throw new KnowledgeError("RETIRED_ENTRY", "That note matches an entry you retired.");
+  throw new KnowledgeError("INVALID_ENTRY", result.detail ?? "The note could not be saved.");
 }
 function words(text: string): string[] { return text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []; }
 function load(directory: string, id: string): KnowledgeEntry | undefined {
@@ -148,7 +96,7 @@ export function personalSnapshot(id: string, options: KnowledgeOptions, project 
   const entry = parseEntry(content);
   if (entry.mex.id !== id) throw new KnowledgeError("INVALID_ENTRY", "Entry id does not match its filename.");
   if (entry.mex.status !== "active" && !(proposed && entry.mex.status === "proposed")) throw new KnowledgeError("NOT_FOUND", "No active personal note has that id in this project.");
-  return { ...display(gated ? gateEntry(entry, source ?? references(project.root)) : entry), directory, content };
+  return { ...display(gated ? gateStoredEntry(entry, source ?? references(project.root)) : entry), directory, content };
 }
 export function expandPersonal(id: string, options: KnowledgeOptions, project = knowledgeProject(options), source?: References): PersonalEntry {
   const { level, label, entry } = personalSnapshot(id, options, project, source, true, true);
@@ -173,8 +121,57 @@ export interface RecallItem {
   branch?: TeamEntry["branch"];
   score?: number;
   why?: { matched: string[]; exact: boolean };
+  /** "changed": the code it names changed since it was written; it's being checked. */
+  verdict?: "changed";
 }
-export interface RecallResult { entries: RecallItem[]; truncated: boolean; withheld?: number; hintsPartial?: boolean; ranking?: { engine: "native" | "legacy"; reason?: string }; }
+export interface RecallResult {
+  entries: RecallItem[]; truncated: boolean; withheld?: number;
+  /** Entries left out because the code no longer matches them (their check fails). */
+  stale?: number;
+  hintsPartial?: boolean; ranking?: { engine: "native" | "legacy"; reason?: string };
+}
+
+/** Explicit reads by agents must use the same live evidence as a hook. */
+export function agentEntryVerdict(item: StoredEntry, options: KnowledgeOptions,
+  project = knowledgeProject(options), live = () => currentVerdicts(options, project)): Verdict | undefined {
+  const { mex } = item.entry;
+  if (!mex.scope.every(scope => scopePathExists(project.root, scope))) return "broken";
+  if (mex.checks.length) return live()?.get(`${item.level}/${mex.id}`) ?? "unknown";
+  return undefined;
+}
+
+/** People can inspect old claims. Agent search only offers current text. */
+export function gateRecall(items: RecallItem[], options: KnowledgeOptions, project: KnowledgeProject,
+  learned: ReadonlySet<string> = new Set(), entries?: ReadonlyMap<string, StoredEntry>): { kept: RecallItem[]; stale: number } {
+  const verdicts = cachedVerdicts(options, project.projectId, project.root);
+  const agent = options.consumerAgent || isAgentCaller(options.env);
+  let live: ReturnType<typeof currentVerdicts> | null = null;
+  const evaluate = () => live === null ? (live = currentVerdicts(options, project)) : live;
+  let stale = 0;
+  const kept: RecallItem[] = [];
+  for (const item of items) {
+    const entry = entries?.get(item.id);
+    const current = agent && entry ? agentEntryVerdict(entry, options, project, evaluate) : undefined;
+    const verdict = current ?? verdicts?.get(item.id);
+    if (verdict === "broken" || agent && !learned.has(item.id) && (verdict === "changed" || current === "unknown")) {
+      stale++;
+      continue;
+    }
+    if (learned.has(item.id) && verdict !== "held") {
+      if (verdict === "changed") kept.push({ ...item, verdict, one_line: "MEX is re-checking this learned entry.",
+        source: { type: item.source.type, ref: "" }, why: undefined });
+      continue;
+    }
+    kept.push(verdict === "changed" ? { ...item, verdict: "changed" } : item);
+  }
+  return { kept, stale };
+}
+
+/** The cached verdict of one entry in this checkout, if the evaluator has one. */
+export function entryVerdict(id: string, options: KnowledgeOptions): string | undefined {
+  const project = knowledgeProject(options);
+  return cachedVerdicts(options, project.projectId, project.root)?.get(id);
+}
 export function recallItem(item: { level: KnowledgeLevel; label: string; entry: KnowledgeEntry; branch?: TeamEntry["branch"] }): RecallItem {
   const { id, kind, one_line, scope, source, evidence, created } = item.entry.mex;
   return { id, level: item.level, label: item.label, kind, one_line, scope, source: { type: source.type, ref: source.ref }, evidence, created, ...(item.branch ? { branch: item.branch } : {}) };
@@ -214,7 +211,7 @@ export function recallPersonal(query: string, options: KnowledgeOptions, limit =
     if (entry.mex.id !== id) throw new KnowledgeError("INVALID_ENTRY", "Entry id does not match its filename.");
     if (entry.mex.status !== "active") continue;
     source ??= references(project.root);
-    entry = gateEntry(entry, source);
+    entry = gateStoredEntry(entry, source);
     collect?.(entry);
     const searchable = new Set(words([entry.text, entry.mex.one_line, entry.mex.kind, ...entry.mex.scope].join(" ")));
     if (terms.every(term => searchable.has(term))) {
@@ -236,6 +233,7 @@ export function recall(query: string, options: KnowledgeOptions, limit = 20): Re
   const candidates = [...personalEntries, ...team.entries, ...hints.entries].filter(item => !project.retired.has(item.entry.mex.id));
   const byId = new Map<string, StoredEntry>();
   for (const item of candidates) if (!byId.has(item.entry.mex.id)) byId.set(item.entry.mex.id, item);
+  const learned = new Set([...byId.values()].filter(item => isLearned(item.entry)).map(item => item.entry.mex.id));
   const reader = openRecordReadOnly(options);
   let setting: string | undefined;
   try { setting = reader?.setting("global", "delivery.aliases"); } finally { reader?.close(); }
@@ -243,14 +241,15 @@ export function recall(query: string, options: KnowledgeOptions, limit = 20): Re
   // The ranker leaves out words most entries share, so with a few notes a word
   // they all use ("staging") finds nothing; the literal match then answers.
   if (ranked.hits?.length) {
-    const found = ranked.hits.map(hit => ({ ...recallItem(byId.get(hit.id)!), score: hit.score, why: { matched: hit.matched, exact: hit.exact } }));
-    return { entries: found.slice(0, limit), truncated: found.length > limit, withheld: team.withheld + hints.withheld, ...(hints.partial ? { hintsPartial: true } : {}), ranking: { engine: "native" } };
+    const { kept: found, stale } = gateRecall(ranked.hits.map(hit => ({ ...recallItem(byId.get(hit.id)!), score: hit.score, why: { matched: hit.matched, exact: hit.exact } })), options, project, learned, byId);
+    return { entries: found.slice(0, limit), truncated: found.length > limit, withheld: team.withheld + hints.withheld, ...(stale ? { stale } : {}), ...(hints.partial ? { hintsPartial: true } : {}), ranking: { engine: "native" } };
   }
   const items = [...personal.entries, ...[...team.entries, ...hints.entries].filter(item => !project.retired.has(item.entry.mex.id) && matchesQuery(item.entry, query)).map(recallItem)];
   const seen = new Set<string>();
-  const entries = items.filter(item => !seen.has(item.id) && !!seen.add(item.id));
-  entries.sort((a, b) => KNOWLEDGE_PRIORITY.indexOf(a.level) - KNOWLEDGE_PRIORITY.indexOf(b.level)
+  const unique = items.filter(item => !seen.has(item.id) && !!seen.add(item.id));
+  unique.sort((a, b) => KNOWLEDGE_PRIORITY.indexOf(a.level) - KNOWLEDGE_PRIORITY.indexOf(b.level)
     || b.created.localeCompare(a.created) || a.id.localeCompare(b.id));
+  const { kept: entries, stale } = gateRecall(unique, options, project, learned, byId);
   const withheld = team.withheld + hints.withheld;
-  return { entries: entries.slice(0, limit), truncated: personal.truncated || entries.length > limit, ...(withheld ? { withheld } : {}), ...(hints.partial ? { hintsPartial: true } : {}), ranking: { engine: "legacy", reason: ranked.reason ?? "no-native-hits" } };
+  return { entries: entries.slice(0, limit), truncated: personal.truncated || entries.length > limit, ...(withheld ? { withheld } : {}), ...(stale ? { stale } : {}), ...(hints.partial ? { hintsPartial: true } : {}), ranking: { engine: "legacy", reason: ranked.reason ?? "no-native-hits" } };
 }

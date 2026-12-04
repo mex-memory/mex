@@ -195,27 +195,57 @@ func repoRoot(folder string) string {
 	}
 }
 
-// firstOffNotice reports whether this is the first time the notice would show
-// for the repo holding cwd, and records that it was shown. Errors mean "don't
-// show": a missing notice is better than a repeated one.
-func firstOffNotice(recordDirectory, cwd string) bool {
+// legacyNotice replaces it in a repo that still has MEX 0.8 files: there,
+// bare `mex` only explains the upgrade, so the upgrade is the step to name.
+const legacyNotice = "This repo has MEX 0.8 files. Run `mex upgrade` to bring them to 0.9."
+
+// legacyRepo mirrors src/upgrade/marker.ts: 0.8 left a router or context
+// folder, and the repo's own config doesn't record a finished upgrade.
+func legacyRepo(root string) bool {
+	if !exists(filepath.Join(root, ".mex", "ROUTER.md")) && !exists(filepath.Join(root, ".mex", "context")) {
+		return false
+	}
+	path := filepath.Join(root, ".mex", "config.json")
+	if info, err := os.Lstat(path); err != nil || !info.Mode().IsRegular() || info.Size() > 1<<20 {
+		return true
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return true
+	}
+	var config struct {
+		Upgrade struct {
+			From string `json:"from"`
+		} `json:"upgrade"`
+	}
+	return json.Unmarshal([]byte(strings.TrimPrefix(string(data), "\uFEFF")), &config) != nil || config.Upgrade.From != "0.8"
+}
+
+// firstOffNotice returns the notice when this is the first time one would
+// show for the repo holding cwd, and records that it was shown. Errors mean
+// "don't show": a missing notice is better than a repeated one.
+func firstOffNotice(recordDirectory, cwd string) string {
 	folder := existingFolder(cwd)
 	if recordDirectory == "" || folder == "" {
-		return false
+		return ""
 	}
 	real, err := place.RealPath(folder)
 	if err != nil {
-		return false
+		return ""
 	}
 	dir := filepath.Join(recordDirectory, "hook-notices")
 	if os.MkdirAll(dir, 0o700) != nil {
-		return false
+		return ""
 	}
-	f, err := os.OpenFile(filepath.Join(dir, "off-"+place.ShortHash(repoRoot(real))), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	root := repoRoot(real)
+	f, err := os.OpenFile(filepath.Join(dir, "off-"+place.ShortHash(root)), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
-		return false
+		return ""
 	}
-	_, _ = f.WriteString(repoRoot(real) + "\n")
+	_, _ = f.WriteString(root + "\n")
 	_ = f.Close()
-	return true
+	if legacyRepo(root) {
+		return legacyNotice
+	}
+	return offNotice
 }

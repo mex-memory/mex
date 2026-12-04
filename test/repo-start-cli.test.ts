@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { realPath } from "../src/record/project.js";
 import { KILL_AT_VARIABLE, KILL_POINTS } from "../src/repo-start/command.js";
+import { AGENT_VARIABLES } from "../src/repo-start/caller.js";
 
 const cli = resolve("dist/cli.js"), temps: string[] = [];
 afterEach(() => { for (const path of temps.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -19,12 +20,14 @@ function fixture() {
   writeFileSync(join(root, "README.md"), "# demo\n");
   git(root, "add", "."); git(root, "commit", "-qm", "init");
   const env: NodeJS.ProcessEnv = { ...process.env, MEX_HOME: base, HOME: base, USERPROFILE: base, MEX_TELEMETRY: "0", MEX_BACKGROUND: "0", MEX_INSTALL_AUTO: "0", MEX_OFFLINE: "1" };
-  delete env.CLAUDECODE; delete env.CODEX_THREAD_ID; delete env.NO_COLOR;
+  // Tests run from inside agents too: none of their variables may make this run an agent's.
+  for (const key of AGENT_VARIABLES) delete env[key];
+  delete env.NO_COLOR;
   const exclude = join(root, ".git", "info", "exclude");
   return {
     base, root, env, exclude, home: join(base, ".mex"),
-    run: (args: string[] = [], options: { cwd?: string; env?: NodeJS.ProcessEnv } = {}) =>
-      spawnSync(process.execPath, [cli, ...args], { cwd: options.cwd ?? root, env: { ...env, ...options.env }, encoding: "utf8", timeout: 20_000 }),
+    run: (args: string[] = [], options: { cwd?: string; env?: NodeJS.ProcessEnv; timeout?: number } = {}) =>
+      spawnSync(process.execPath, [cli, ...args], { cwd: options.cwd ?? root, env: { ...env, ...options.env }, encoding: "utf8", timeout: options.timeout ?? 20_000 }),
     status: (cwd = root) => git(cwd, "status", "--porcelain", "--untracked-files=all"),
   };
 }
@@ -37,14 +40,16 @@ function localState(root: string): void {
 }
 /**
  * A run stopped by `process.kill(pid, "SIGKILL")`: Windows ends it with exit code 1 and no signal.
- * Killed while waiting, the first screen was already shown; it never got to "Done".
+ * The header is already up; the run never got to "Done".
  */
-function expectKilled(result: ReturnType<typeof spawnSync>, screenShown = false): void {
+function expectKilled(result: ReturnType<typeof spawnSync>, setup = true): void {
   if (process.platform === "win32") {
     expect(result.signal).toBeNull();
     expect(result.status).toBe(1);
   } else expect(result.signal).toBe("SIGKILL");
-  if (!screenShown) expect(String(result.stdout)).not.toMatch(/^MEX [-·] /mu);
+  // The name is on screen before the slow steps. A kill there still must not look finished.
+  // Only bare setup draws the header; `mex jobs run` has none.
+  if (setup) expect(String(result.stdout)).toMatch(/^MEX - repo/u);
   expect(String(result.stdout)).not.toMatch(/^Done in |Ran \d+ batch/mu);
 }
 function leftovers(f: ReturnType<typeof fixture>): string[] {
@@ -57,6 +62,21 @@ function leftovers(f: ReturnType<typeof fixture>): string[] {
 }
 
 describe("bare mex in a repository", () => {
+  it("silences the command used by the old post-commit hook", () => {
+    const f = fixture();
+    mkdirSync(join(f.root, ".mex"));
+    writeFileSync(join(f.root, ".mex", "ROUTER.md"), "# Old router\n");
+    const normal = f.run(["check"]);
+    expect(normal.stdout).toContain("0.8 scaffold");
+    // The 0.8 hook prints whatever comes back unless it is a perfect score.
+    for (const [flags, stdout] of [[["--quiet"], "100/100\n"], [["--quiet", "--json"], ""]] as const) {
+      const quiet = f.run(["check", ...flags]);
+      expect(quiet.status).toBe(0);
+      expect(quiet.stdout).toBe(stdout);
+      expect(quiet.stderr).toBe("");
+    }
+  });
+
   it("gives agent callers the short next step", () => {
     const f = fixture();
     const result = f.run([], { env: { CLAUDECODE: "1" } });
@@ -72,7 +92,7 @@ describe("bare mex in a repository", () => {
     expect(result.status, result.stderr).toBe(0);
     const lines = result.stdout.trimEnd().split("\n");
     // The time is on the closing line only, once everything is done.
-    expect(lines[0]).toBe("MEX - repo - $0 - nothing added to git");
+    expect(lines[0]).toBe("MEX - repo");
     expect(lines).toContain("ok No test or build commands found in config");
     // `mex` waits for the file index and git history, then says what they found.
     expect(lines).toContainEqual(expect.stringMatching(/^ok Indexed \d+ files?$/u));
@@ -96,7 +116,7 @@ describe("bare mex in a repository", () => {
     // `mex setup` is an alias; a second run journals nothing new.
     const again = f.run(["setup"], { env: { CLAUDECODE: "1" } });
     expect(again.status, again.stderr).toBe(0);
-    expect(again.stdout.split("\n")[0]).toMatch(/^MEX - repo - /u);
+    expect(again.stdout.split("\n")[0]).toBe("MEX - repo");
 
     // Uninstall gives the exclude file back byte for byte.
     const uninstall = f.run(["uninstall"]);
@@ -139,27 +159,29 @@ describe("bare mex in a repository", () => {
     expect(first.status).toBe(0);
     expect(first.stdout).toContain(".. Git history and the file index: in the background (`mex jobs`)");
     // Not waiting, the header keeps the time to the first screen.
-    expect(first.stdout).toMatch(/^MEX - repo - \d+\.\d s - \$0 - nothing added to git$/mu);
+    expect(first.stdout).toMatch(/^MEX - repo$/mu);
     expect(first.stdout).not.toContain("Done in");
     const projects = join(f.home, "projects");
     const facts = () => join(projects, readdirSync(projects)[0]!, "code-facts.json");
-    const killed = f.run(["jobs", "run"], { env: { [KILL_AT_VARIABLE]: "code-facts" } });
-    expectKilled(killed);
+    // `jobs run` also builds the code map setup queued after code facts, so it gets longer.
+    const killed = f.run(["jobs", "run"], { env: { [KILL_AT_VARIABLE]: "code-facts" }, timeout: 90_000 });
+    expectKilled(killed, false);
     expect(existsSync(facts())).toBe(false);
-    const again = f.run(["jobs", "run"]);
+    const again = f.run(["jobs", "run"], { timeout: 90_000 });
     expect(again.status, again.stderr).toBe(0);
     const mined = JSON.parse(readFileSync(facts(), "utf8"));
     expect(mined).toMatchObject({ version: 1, skipped: null, commits_read: 5 });
     expect(mined.change_together).toContainEqual({ a: "schema.ts", b: "types.ts", confidence: 1, support: 4, kind: "related" });
     expect(leftovers(f)).toEqual([]);
     expect(f.status()).toBe("");
-  });
+  }, 200_000);
 
   it("stops waiting at its time cap and leaves the rest to the background, where it finishes", () => {
     const f = fixture();
     const result = f.run([], { env: { MEX_TEST_WAIT_CAP_MS: "0" } });
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain(".. The rest finishes in the background (`mex jobs` shows it)");
+    expect(result.stdout).toMatch(/finishes in the background \(`mex jobs` shows it\)/);
+    expect(result.stdout).not.toContain("The rest finishes");
     expect(result.stdout).not.toContain("Done in");
     const finished = f.run(["jobs", "run"]);
     expect(finished.stdout).toMatch(/^Ran \d+ batch/mu);
@@ -220,11 +242,26 @@ describe("bare mex in a repository", () => {
     git(f.root, "add", "."); git(f.root, "commit", "-qm", "0.8 scaffold");
     const result = f.run();
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("This repo has MEX 0.8 files. Run mex upgrade to bring them into 0.9 (preview first, nothing changes until you apply).");
+    expect(result.stdout).toContain("This repo has MEX 0.8 files.");
+    expect(result.stdout).toContain("See the full preview with mex upgrade.");
+    expect(existsSync(f.home)).toBe(false);
     localState(f.root);
     expect(f.status()).toBe("");
     writeFileSync(join(f.root, ".mex", "ROUTER.md"), "# Router, edited\n");
     expect(f.status()).toBe("M .mex/ROUTER.md");
+  });
+
+  it("sets up a teammate's checkout of a merged upgrade, whose config records it, as a 0.9 repo", () => {
+    const f = fixture();
+    mkdirSync(join(f.root, ".mex", "context"), { recursive: true });
+    writeFileSync(join(f.root, ".mex", "ROUTER.md"), "# Router\n");
+    writeFileSync(join(f.root, ".mex", "context", "architecture.md"), "# Architecture\n");
+    writeFileSync(join(f.root, ".mex", "config.json"), JSON.stringify({ knowledge: { version: 1, shared: true }, upgrade: { from: "0.8" } }, null, 2) + "\n");
+    git(f.root, "add", "."); git(f.root, "commit", "-qm", "upgraded from 0.8");
+    const result = f.run();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("MEX 0.8 files");
+    expect(existsSync(f.home)).toBe(true);
   });
 
   it("never turns an off repo back on and leaves its exclude file alone", () => {
@@ -261,7 +298,7 @@ describe("bare mex in a repository", () => {
     const on = f.run(["--folder"], { cwd: plain });
     expect(on.status, on.stderr).toBe(0);
     const lines = on.stdout.trimEnd().split("\n");
-    expect(lines[0]).toBe("MEX - notes - $0");
+    expect(lines[0]).toBe("MEX - notes");
     // Saved for the agents only where the native evaluator is installed.
     expect(lines).toContainEqual(expect.stringMatching(/^ok Test and build commands for this folder( · your agents get these from now on)?$/u));
     expect(lines).toContainEqual(expect.stringMatching(/^ok Indexed \d+ files?$/u));
@@ -272,7 +309,7 @@ describe("bare mex in a repository", () => {
     expect(facts).toMatchObject({ skipped: "no git" });
     // Once on, no question and no flag are needed.
     const again = f.run([], { cwd: plain });
-    expect(again.stdout.split("\n")[0]).toMatch(/^MEX - notes - /u);
+    expect(again.stdout.split("\n")[0]).toBe("MEX - notes");
     // A subfolder is not covered yet: it gets its own question.
     mkdirSync(join(plain, "sub"));
     expect(f.run([], { cwd: join(plain, "sub") }).stdout).toContain("run: mex --folder");
@@ -311,14 +348,14 @@ describe("bare mex in a repository", () => {
     const f = fixture();
     const before = readFileSync(f.exclude);
     const killed = f.run([], { env: { [KILL_AT_VARIABLE]: point } });
-    expectKilled(killed, point === "waiting");
+    expectKilled(killed);
     expect(leftovers(f)).toEqual([]);
     expect(f.status()).toBe("");
     const after = readFileSync(f.exclude);
     expect(after.equals(before) || after.toString("utf8").includes("# mex: repo-start end\n")).toBe(true);
     const next = f.run();
     expect(next.status, next.stderr).toBe(0);
-    expect(next.stdout).toMatch(/^MEX - repo - .* - nothing added to git\n/u);
+    expect(next.stdout).toMatch(/^MEX - repo\r?\n/u);
     // The work a killed wait left behind is picked up and finished.
     expect(next.stdout).toMatch(/^Done in /mu);
     localState(f.root);

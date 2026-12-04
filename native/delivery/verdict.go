@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/mex-memory/mex/native/check"
 	"github.com/mex-memory/mex/native/delivery/entries"
@@ -52,6 +53,9 @@ type shapeEnv struct {
 	hooks           *record.Hooks
 	judged          *judgement.Reader
 	judgedTried     bool
+	learnedDeadline time.Time
+	live            *check.Evaluator
+	liveTried       bool
 }
 
 func (s *shapeEnv) reader() *index.Reader {
@@ -66,9 +70,44 @@ func (s *shapeEnv) reader() *index.Reader {
 
 func (s *shapeEnv) close() {
 	s.judged.Close()
+	if s.live != nil {
+		_ = s.live.Close()
+	}
 	if s.index != nil {
 		_ = s.index.Close()
 	}
+}
+
+func (s *shapeEnv) evaluator() *check.Evaluator {
+	if s == nil {
+		return nil
+	}
+	if !s.liveTried {
+		s.liveTried = true
+		s.live, _ = check.NewEvaluator(s.checkout)
+		if s.live != nil {
+			s.live.LimitDelivery(time.Now().Add(record.ReaderOperationTimeout))
+		}
+	}
+	return s.live
+}
+
+// freshModelHold reports a stored "held" verdict that a model judgment made for the
+// entry's current inputs, the same evidence the "(checked by model)" label needs.
+func (s *shapeEnv) freshModelHold(it *entries.Item) bool {
+	if s == nil || s.hooks == nil {
+		return false
+	}
+	v, ok, err := s.hooks.VerdictOf(s.project, s.checkout, it.Entry.ID)
+	if err != nil || !ok || v.Verdict != held || !judgement.ModelKey(v.InputsHash) {
+		return false
+	}
+	want, valid := s.judgedInputs(it, v.InputsHash)
+	if !valid {
+		return false
+	}
+	current, fresh := check.CurrentInputsHash(s.checkout, s.recordDirectory, s.project, it)
+	return fresh && current == want
 }
 
 // shape applies the sheet 40 table: what each kind becomes under each verdict.
@@ -77,18 +116,66 @@ func (s *shapeEnv) close() {
 func shape(c candidate, verdict string, env *shapeEnv) shaped {
 	it := c.item
 	s := shaped{candidate: c, verdict: verdict, action: "given", full: it.Full, oneLine: it.OneLine, fullTok: it.FullTokens, lineTok: it.OneLineTokens}
-	if verdict == held && it.Entry.Kind == "fact" && env != nil && env.hooks != nil {
+	kind := it.Entry.Kind
+	withhold := func() shaped { s.action, s.full, s.oneLine, s.fullTok, s.lineTok = "withheld", "", "", 0, 0; return s }
+	learned := it.Entry.Learned()
+	// Without a live evaluator (the checkout can't be opened) the stored verdicts
+	// below decide, as before; the recheck only ever tightens them.
+	if live := env.evaluator(); live != nil {
+		if live.MissingScope(it.Entry.Scope) {
+			s.verdict = broken
+			return withhold()
+		}
+		if !learned && len(it.Entry.Checks) > 0 {
+			current := live.EvaluateItem(it.Entry).Verdict
+			// A model judgment bound to exactly these inputs already decided the change
+			// keeps the fact true; the free checks can't tell a comment edit apart.
+			// Only a cached "held" can be stale here; other verdicts take the shaping below,
+			// with its index freshness guards.
+			// Only definite evidence tightens a cached "held": a recheck that ran out of
+			// time (unknown) leaves the stored verdict in charge.
+			if (current == changed || current == broken) && verdict == held && !(kind == "fact" && env.freshModelHold(it)) {
+				s.verdict = current
+				// The pointer names only the file and symbol, never the note's old words.
+				if kind == "fact" {
+					if text, ok := pointer(it.Entry, env); ok {
+						s.action, s.full, s.oneLine, s.pointer = "replaced", text, text, false
+						s.fullTok = entries.EstimateTokens(text)
+						s.lineTok = s.fullTok
+						return s
+					}
+				}
+				if kind == "recipe" && current == broken && len(it.Entry.Checks) == 1 && it.Entry.Checks[0].Kind == "command" {
+					if full, line, ok := rederive(it, env.checkout); ok {
+						s.action, s.full, s.oneLine, s.pointer = "replaced", full, line, false
+						s.fullTok, s.lineTok = entries.EstimateTokens(full), entries.EstimateTokens(line)
+						return s
+					}
+				}
+				return withhold()
+			}
+		}
+	}
+	learnedHold := learned && verdict == held
+	modelConfirmed := false
+	unverified := false
+	if c.lineOnly && s.oneLine != "" {
+		s.full, s.fullTok = s.oneLine, s.lineTok
+	}
+	if learnedHold {
+		verdict, modelConfirmed = env.learnedVerdict(c)
+		unverified = verdict == unknown
+		if unverified {
+			verdict = changed
+		}
+	} else if verdict == held && kind == "fact" && env != nil && env.hooks != nil {
 		v, ok, err := env.hooks.VerdictOf(env.project, env.checkout, it.Entry.ID)
 		if err != nil || !ok {
 			verdict = unknown
 		} else if v.Verdict != held {
 			verdict = v.Verdict
 		} else if judgement.ModelKey(v.InputsHash) {
-			if !env.judgedTried {
-				env.judgedTried = true
-				env.judged = judgement.Open(env.recordDirectory, env.project, env.checkout)
-			}
-			want, valid := env.judged.HeldInputs(it.Entry.ID, it.Hash, v.InputsHash)
+			want, valid := env.judgedInputs(it, v.InputsHash)
 			current, fresh := "", false
 			if valid {
 				current, fresh = check.CurrentInputsHash(env.checkout, env.recordDirectory, env.project, it)
@@ -102,10 +189,54 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 				verdict = changed
 			}
 		}
-		s.verdict = verdict
 	}
-	withhold := func() shaped { s.action, s.full, s.oneLine, s.fullTok, s.lineTok = "withheld", "", "", 0, 0; return s }
-	kind := it.Entry.Kind
+	s.verdict = verdict
+	if learned && (learnedHold || kind == "rule" || kind == "decision" || kind == "pitfall" || kind == "procedure") {
+		scopePass := false
+		if verdict == unknown && env != nil && len(it.Entry.Checks) > 0 {
+			var ix check.Index
+			if reader := env.reader(); reader != nil {
+				ix = reader
+			}
+			verdict, scopePass = check.CandidateVerdict(env.checkout, env.recordDirectory, env.project, ix, it.Entry)
+		}
+		if verdict != broken && !modelConfirmed && env != nil {
+			if !env.rulesTried {
+				env.rulesTried = true
+				env.rules = rulechange.Read(env.recordDirectory, env.project, env.checkout)
+			}
+			if env.rules.For(it.Entry.ID, it.Hash) != nil {
+				verdict = changed
+			}
+		}
+		s.verdict = verdict
+		switch verdict {
+		case held:
+			return s
+		case changed:
+			text := learnedPointer(it.Entry.ID)
+			if env != nil && !unverified {
+				code := entries.Entry{}
+				for _, c := range it.Entry.Checks {
+					if symbol, _ := c.Target["symbol"].(string); symbol != "" {
+						code.Checks = append(code.Checks, c)
+					}
+				}
+				if current, ok := pointer(&code, env); ok {
+					text = current
+				}
+			}
+			s.action, s.full, s.oneLine, s.pointer = "replaced", text, text, false
+			s.fullTok = entries.EstimateTokens(text)
+			s.lineTok = s.fullTok
+			return s
+		case unknown:
+			if scopePass {
+				return s
+			}
+		}
+		return withhold()
+	}
 	if it.Level == "team" && verdict != broken && env != nil && (kind == "rule" || kind == "decision" || kind == "pitfall") {
 		if !env.rulesTried {
 			env.rulesTried = true
@@ -119,7 +250,7 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 			if !ok {
 				return withhold()
 			}
-			s.action, s.verdict, s.full, s.oneLine = "replaced", changed, text, text
+			s.action, s.verdict, s.full, s.oneLine, s.pointer = "replaced", changed, text, text, false
 			s.fullTok = entries.EstimateTokens(text)
 			s.lineTok = s.fullTok
 			return s
@@ -149,7 +280,7 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 			if !ok {
 				return withhold()
 			}
-			s.action, s.full, s.oneLine = "replaced", text, text
+			s.action, s.full, s.oneLine, s.pointer = "replaced", text, text, false
 			s.fullTok = entries.EstimateTokens(text)
 			s.lineTok = s.fullTok
 			return s
@@ -177,7 +308,7 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 			if !ok {
 				return withhold()
 			}
-			s.action, s.full, s.oneLine = "replaced", text, text
+			s.action, s.full, s.oneLine, s.pointer = "replaced", text, text, false
 			s.fullTok = entries.EstimateTokens(text)
 			s.lineTok = s.fullTok
 			return s
@@ -200,7 +331,7 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 			}
 			return withhold()
 		}
-		s.action, s.full, s.oneLine = "replaced", full, line
+		s.action, s.full, s.oneLine, s.pointer = "replaced", full, line, false
 		s.fullTok, s.lineTok = entries.EstimateTokens(full), entries.EstimateTokens(line)
 		return s
 	default: // rule, decision, pitfall, procedure
@@ -209,6 +340,44 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 		}
 		return s
 	}
+}
+
+func learnedPointer(id string) string {
+	return fmt.Sprintf("MEX is re-checking a learned rule: `mex recall %s`", id)
+}
+
+func (s *shapeEnv) judgedInputs(it *entries.Item, cached string) (string, bool) {
+	if !s.judgedTried {
+		s.judgedTried = true
+		s.judged = judgement.Open(s.recordDirectory, s.project, s.checkout)
+	}
+	return s.judged.HeldInputs(it.Entry.ID, it.Hash, cached)
+}
+
+func (s *shapeEnv) learnedVerdict(c candidate) (string, bool) {
+	if s == nil || s.hooks == nil {
+		return unknown, false
+	}
+	if s.learnedDeadline.IsZero() {
+		s.learnedDeadline = time.Now().Add(50 * time.Millisecond)
+	}
+	if time.Now().After(s.learnedDeadline) {
+		return unknown, false
+	}
+	it := c.item
+	v, ok, err := s.hooks.VerdictOf(s.project, s.checkout, it.Entry.ID)
+	if err != nil || !ok || v.Verdict != held {
+		return unknown, false
+	}
+	inputs, model := v.InputsHash, judgement.ModelKey(v.InputsHash)
+	if model {
+		inputs, ok = s.judgedInputs(it, inputs)
+		if !ok {
+			return unknown, false
+		}
+	}
+	verdict := check.CurrentLearnedVerdict(s.checkout, s.recordDirectory, s.project, it, c.rel, inputs, model, s.learnedDeadline)
+	return verdict, model && verdict == held
 }
 
 // pointer names where today's code is, from the entry's own checks. It never
@@ -387,24 +556,29 @@ func rederive(it *entries.Item, checkout string) (full, line string, ok bool) {
 		return "", "", false
 	}
 	best := options[0]
-	newRun := strings.Replace(run, script, best.name, 1)
-	if best.dir != "." && best.dir != path.Dir(file) {
+	recorded := words(run)
+	if len(recorded) < 2 || !runners[recorded[0]] || strings.HasPrefix(best.name, "-") ||
+		strings.ContainsFunc(best.name, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(":_-.", r))
+		}) {
+		return "", "", false
+	}
+	// A script rename does not prove the old arguments or surrounding advice.
+	newRun := recorded[0] + " "
+	if recorded[0] == "npm" || recorded[1] == "run" || recorded[1] == "run-script" {
+		newRun += "run "
+	}
+	newRun += best.name
+	if best.dir != "." && best.dir != path.Dir(file) && !strings.ContainsFunc(best.dir, unsafeWorkspacePath) {
 		newRun = "cd " + best.dir + " && " + newRun
 	}
-	replace := func(s string) string {
-		s = strings.ReplaceAll(s, run, newRun)
-		return strings.ReplaceAll(s, "`"+script+"`", "`"+best.name+"`")
-	}
-	label := strings.TrimSpace(strings.TrimSuffix(it.OneLine, e.OneLine))
-	line = label + " " + replace(e.OneLine)
-	if !strings.Contains(line, newRun) {
-		line += " Run: `" + newRun + "`."
-	}
-	full = label + " " + replace(e.Text)
-	if !strings.Contains(full, newRun) {
-		full += " Run: `" + newRun + "`."
-	}
-	return full, line, true
+	manifest := path.Join(best.dir, "package.json")
+	line = fmt.Sprintf("MEX found a possible replacement in `%s`: `%s`. Check the script before running it.", manifest, newRun)
+	return line, line, true
+}
+
+func unsafeWorkspacePath(r rune) bool {
+	return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/_-.", r))
 }
 
 func nameParts(name string) []string {

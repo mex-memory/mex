@@ -1330,6 +1330,7 @@ The worker drains the durable queue.
       schemaVersion: 2,
       extractorVersion: "extractor-1",
       grammarVersion: "grammar-1",
+      engineMemoryLimitMb: 1024,
       parseHealth: {
         total: 2,
         ok: 1,
@@ -1350,6 +1351,10 @@ The worker drains the durable queue.
         grammarChanged: false,
       },
       diagnostics: [{
+        code: "GRAPH_ENGINE_MEMORY_LIMIT",
+        severity: "warning" as const,
+        message: "private detail /Users/alice/project",
+      }, {
         code: "GRAPH_INDEX_BRANCH_CHANGED",
         severity: "warning" as const,
         message: "private detail /Users/alice/project",
@@ -1466,6 +1471,11 @@ The worker drains the durable queue.
     expect(graphHealth).toMatchObject({
       status: "degraded",
       repairJobKind: "graph_refresh",
+      diagnostics: expect.arrayContaining([{
+        code: "GRAPH_ENGINE_MEMORY_LIMIT",
+        severity: "warning",
+        message: "The Rust graph engine needed more memory than its 1024 MiB cap.",
+      }]),
       graph: {
         indexStatus: "stale",
         allowedJobKinds: ["graph_refresh"],
@@ -1537,6 +1547,47 @@ The worker drains the durable queue.
       status: "unavailable",
     });
     expect(JSON.stringify(health)).not.toContain("/Users/alice");
+  });
+
+  it("names the graph engine only when a map read source files", async () => {
+    const status = (files: number, engineRuntime: "node" | "native") => ({
+      status: "fresh" as const,
+      observedAt: NOW.toISOString(),
+      currentRepo: { branch: "main", head: null, dirty: false, observedAt: NOW.toISOString() },
+      lastSuccessfulIndexAt: NOW.toISOString(),
+      indexedAt: NOW.toISOString(),
+      indexedBranch: "main",
+      indexedHead: null,
+      schemaVersion: 5,
+      extractorVersion: "test",
+      grammarVersion: "test",
+      engineRuntime,
+      parseHealth: { total: files, ok: files, partial: 0, failed: 0, failedPaths: [], failedPathsTruncated: false },
+      changes: {
+        total: 0, added: [], modified: [], deleted: [], truncated: false,
+        branchChanged: false, manifestChanged: false, configChanged: false, grammarChanged: false,
+      },
+      diagnostics: [],
+    });
+    const summary = async (files: number, engineRuntime: "node" | "native") => {
+      const services = createLocalHubReadServices({
+        projectRoot,
+        scaffoldId: "scaffold-local",
+        git,
+        graph: {
+          inspectStatus: async () => status(files, engineRuntime),
+          searchBundle: async () => { throw new Error("unused"); },
+          readSymbolWorkspace: async () => { throw new Error("unused"); },
+        },
+        jobs: { list: () => ({ items: [] }) },
+        now: () => new Date(NOW),
+      });
+      return (await services.health()).components.find((component) => component.id === "graph")!.summary;
+    };
+    const empty = await summary(0, "node");
+    expect(empty).toContain("No supported source files, so no graph engine was needed.");
+    expect(empty).not.toContain("Node tree-sitter");
+    expect(await summary(3, "native")).toContain("Graph engine used native (Rust).");
   });
 
   it("lets the durable job manager retain its authoritative active-job conflict", async () => {

@@ -1,3 +1,4 @@
+import { currentGraphPath } from "../src/graph/storage.js";
 import {
   existsSync,
   mkdirSync,
@@ -9,7 +10,7 @@ import {
 } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { runImpact, type AgentCommandDeps } from "../src/graph/cli-agent.js";
 import { openGraphDatabase } from "../src/graph/db/database.js";
 import { createGraphEngine } from "../src/graph/engine-impl.js";
@@ -27,7 +28,11 @@ import { knowledgeRecordsFor } from "../src/wiki/cli/for-code.js";
 
 const roots: string[] = [];
 
+// These fixtures exercise the writable v4 layout.
+beforeEach(() => vi.stubEnv("MEX_GRAPH_STORAGE", "v4"));
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) {
     try {
       rmSync(root, { recursive: true, force: true });
@@ -62,7 +67,7 @@ async function built(prefix: string): Promise<Built> {
   const parent = engine.searchNodes("parent").find((node) => node.name === "parent" && node.kind === "function");
   engine.close();
   if (!leaf || !parent) throw new Error("fixture nodes missing");
-  const dbPath = join(root, ".mex", "graph.db");
+  const dbPath = currentGraphPath(root);
   for (const suffix of ["-wal", "-shm"]) {
     const path = `${dbPath}${suffix}`;
     if (existsSync(path) && statSync(path).size === 0) rmSync(path, { force: true });

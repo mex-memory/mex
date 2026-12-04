@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -9,11 +9,14 @@ import { fromNpxCache, installAgents, installationChanges, recoveryFile, uninsta
 import { applyOrphanRecovery } from "../recovery.js";
 import { readSnapshot } from "../files.js";
 import { EVENTS, installSettings, parseSettings } from "../settings.js";
+import { readObservations, saveObservations } from "../../learn-deeper/observations.js";
+import { fixtureAt, observation } from "../../learn-deeper/__tests__/fixtures/observations.js";
 import { openRecord } from "../../record/index.js";
 import { enqueueModelBatch, claimModelBatch, settleModelBatch } from "../../model-runner/budget-queue.js";
+import { acceptCompact, prepareCompact, type CompactSelection } from "../../compaction/control.js";
 
 const temps: string[] = [];
-afterEach(() => { vi.restoreAllMocks(); for (const path of temps.splice(0)) rmSync(path, { recursive: true, force: true }); });
+afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); for (const path of temps.splice(0)) rmSync(path, { recursive: true, force: true }); });
 function write(path: string, value: string | Buffer) { mkdirSync(dirname(path), { recursive: true }); writeFileSync(path, value); }
 function fixture() {
   const base = realpathSync.native(mkdtempSync(join(tmpdir(), "mex-install-"))); temps.push(base);
@@ -27,12 +30,54 @@ function fixture() {
   const claude = join(user, ".claude", "settings.json");
   const codex = join(user, ".codex", "hooks.json");
   const options: InstallOptions = { home, userHome: user, cwd: repo, entry, fallbackFile: fallback,
-    nativeBinary: binary, selfTest: () => ({ ok: true }), available: () => true, env: {} };
-  return { base, user, home, repo, entry, fallback, binary, claude, codex, options };
+    nativeBinary: binary, selfTest: () => ({ ok: true }), available: agent => agent === "claude-code" || agent === "codex", env: {} };
+  const copilot = join(user, ".copilot", "hooks.json");
+  return { base, user, home, repo, entry, fallback, binary, claude, codex, copilot, options };
+}
+/** The record's size on disk, write-ahead log included. */
+function recordBytes(home: string): number {
+  return ["record.db", "record.db-wal"].reduce((sum, name) => sum + (existsSync(join(home, name)) ? statSync(join(home, name)).size : 0), 0);
 }
 function git(root: string, ...args: string[]) { return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
 
 describe("machine-wide hook installation", () => {
+  it("installs just Claude Code and Codex when other agents are on PATH", async () => {
+    const f = fixture();
+    const bin = join(f.base, "bin");
+    for (const name of ["claude", "codex", "copilot", "opencode", "cursor-agent"]) {
+      const file = join(bin, process.platform === "win32" ? `${name}.exe` : name);
+      write(file, "");
+      chmodSync(file, 0o755);
+    }
+    const result = await installAgents({ ...f.options, available: undefined, env: { PATH: bin } });
+    expect(result.agents).toEqual(["claude-code", "codex"]);
+    expect(result.notices.filter(line => line.includes("full support"))).toEqual([
+      "Cursor found · full support comes in MEX 0.9.0",
+      "Copilot CLI found · full support comes in MEX 0.9.0",
+      "OpenCode found · full support comes in MEX 0.9.0",
+    ]);
+    expect(existsSync(f.copilot)).toBe(false);
+    expect(existsSync(join(f.user, ".config"))).toBe(false);
+  });
+
+  it("retires old hooks even with no supported agent found and keeps unrelated hooks", async () => {
+    const f = fixture();
+    const plugin = join(f.user, ".config", "opencode", "plugin", "mex.js");
+    const other = { type: "command", bash: "./local-check.sh" };
+    write(f.copilot, JSON.stringify({ version: 1, hooks: { preToolUse: [other] } }));
+    const early = await installAgents({ ...f.options, available: () => true, env: { MEX_EARLY_AGENTS: "1" } });
+    expect(early.agents).toEqual(["claude-code", "codex", "copilot", "opencode"]);
+    const cleanup = { ...f.options, available: () => false };
+    expect((await installAgents({ ...cleanup, dryRun: true })).changes.map(change => change.path)).toEqual([f.copilot, plugin]);
+    expect(existsSync(plugin)).toBe(true);
+    await installAgents(cleanup);
+    expect(existsSync(plugin)).toBe(false);
+    expect(JSON.parse(readFileSync(f.copilot, "utf8")).hooks).toEqual({ preToolUse: [other] });
+    expect((await installAgents(cleanup)).changes).toEqual([]);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(JSON.parse(readFileSync(f.copilot, "utf8")).hooks).toEqual({ preToolUse: [other] });
+  });
+
   it("previews without creating a home, record, runtime or settings", async () => {
     const f = fixture();
     const result = await installAgents({ ...f.options, dryRun: true });
@@ -85,6 +130,63 @@ describe("machine-wide hook installation", () => {
     expect(existsSync(join(f.home, "record.db"))).toBe(true);
   });
 
+  it("keeps the record flat across install and uninstall cycles instead of copying the hook binary into it", async () => {
+    const f = fixture();
+    write(f.binary, Buffer.alloc(3 << 20, 7));
+    const runtime = join(f.home, "bin", process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
+    const sizes: number[] = [];
+    for (let cycle = 0; cycle < 3; cycle++) {
+      await installAgents(f.options);
+      expect(readFileSync(runtime).equals(readFileSync(f.binary))).toBe(true);
+      expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+      expect(existsSync(runtime)).toBe(false);
+      sizes.push(recordBytes(f.home));
+    }
+    expect(sizes[2] - sizes[0]).toBeLessThan(64 << 10);
+    expect(sizes[2]).toBeLessThan(1 << 20);
+  });
+
+  it("uninstalls a record that still holds full binary copies, then gives that space back", async () => {
+    const f = fixture();
+    write(f.binary, Buffer.alloc(3 << 20, 1));
+    await installAgents(f.options);
+    write(f.binary, Buffer.alloc(3 << 20, 2));
+    await installAgents(f.options);
+    const runtime = join(f.home, "bin", process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
+    // Rewrite the journal the way older versions stored it: base64 of every version, plus a finished cycle.
+    const writer = openRecord({ home: f.home });
+    try {
+      const full = (bytes: Buffer | null) => JSON.stringify({ data: bytes ? bytes.toString("base64") : null, mode: bytes ? 0o700 : 0o600 });
+      const rows = writer.db.prepare("SELECT id FROM installs WHERE key='file-v1:runtime' AND path=? ORDER BY id").all(runtime) as Array<{ id: number }>;
+      expect(rows).toHaveLength(2);
+      const update = writer.db.prepare("UPDATE installs SET old_value=?,new_value=? WHERE id=?");
+      update.run(full(null), full(Buffer.alloc(3 << 20, 1)), rows[0].id);
+      update.run(full(Buffer.alloc(3 << 20, 1)), full(Buffer.alloc(3 << 20, 2)), rows[1].id);
+      writer.db.prepare("INSERT INTO installs(agent,path,key,old_value,new_value,ts) VALUES('mex',?,'restored:file-v1:runtime',?,?,?)")
+        .run(runtime, full(null), full(Buffer.alloc(3 << 20, 3)), new Date(0).toISOString());
+    } finally { writer.close(); }
+    expect(recordBytes(f.home)).toBeGreaterThan(12 << 20);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(runtime)).toBe(false);
+    expect(existsSync(f.claude)).toBe(false);
+    expect(recordBytes(f.home)).toBeLessThan(1 << 20);
+  });
+
+  it("removes learn-deeper observations on uninstall while keeping the local record", async () => {
+    const f = fixture();
+    await installAgents(f.options);
+    const writer = openRecord({ home: f.home, projectPath: f.repo, isNetwork: () => false });
+    const project = writer.checkout(f.repo)!.project_id;
+    try {
+      saveObservations(writer.db, project, [observation(1)], fixtureAt);
+      expect(readObservations(writer.db, project, fixtureAt)).toHaveLength(1);
+    } finally { writer.close(); }
+    expect(await uninstallAgents({ home: f.home })).toMatchObject({ conflicts: [], purged: false });
+    const restored = openRecord({ home: f.home, isNetwork: () => false });
+    try { expect(readObservations(restored.db, project, fixtureAt)).toEqual([]); }
+    finally { restored.close(); }
+  });
+
   it("is idempotent and retains original bytes rather than a serialized equivalent", async () => {
     const f = fixture();
     await installAgents(f.options);
@@ -110,6 +212,33 @@ describe("machine-wide hook installation", () => {
     const result = await uninstallAgents({ home: f.home });
     expect(result.conflicts).toEqual([]);
     expect(JSON.parse(readFileSync(f.claude, "utf8"))).toEqual({ env: { OLD: "kept", NEW: "user-added" }, hooks: { SessionStart: [{ hooks: [{ type: "command", command: "user-added-hook" }] }] } });
+  });
+
+  it("removes hooks and the runtime when a compaction setting in the same file was edited", async () => {
+    const f = fixture();
+    await installAgents(f.options);
+    vi.stubEnv("CLAUDE_CONFIG_DIR", dirname(f.claude));
+    const selected: CompactSelection = { agent: "claude-code", model: "claude-opus-4-6", scope: "user",
+      choice: "window", checkout: f.repo, value: 240_000 };
+    const writer = openRecord({ home: f.home });
+    try { await acceptCompact(writer, selected, prepareCompact(selected).offer); }
+    finally { writer.close(); }
+    const settings = JSON.parse(readFileSync(f.claude, "utf8"));
+    settings.modelSettings[selected.model].autoCompactWindow = 260_000;
+    write(f.claude, JSON.stringify(settings));
+
+    const result = await uninstallAgents({ home: f.home, purge: true });
+    expect(result.conflicts).toEqual([f.claude]);
+    expect(result.purged).toBe(false);
+    expect(JSON.parse(readFileSync(f.claude, "utf8"))).toEqual({
+      modelSettings: { [selected.model]: { autoCompactWindow: 260_000 } },
+    });
+    expect(existsSync(f.codex)).toBe(false);
+    expect(existsSync(join(f.home, "bin", process.platform === "win32" ? "mex-hook.exe" : "mex-hook"))).toBe(false);
+    expect(installationChanges({ home: f.home })).toEqual([]);
+    const record = openRecord({ home: f.home });
+    try { expect(record.db.prepare("SELECT 1 FROM settings WHERE scope='compaction'").get()).toBeDefined(); }
+    finally { record.close(); }
   });
 
   it("retains runtime and data when a hook was changed and needs manual recovery", async () => {
@@ -153,16 +282,37 @@ describe("machine-wide hook installation", () => {
     expect(readFileSync(f.claude, "utf8")).toBe(concurrent);
   });
 
-  it("uses the Node fallback when a binary is missing or fails self-test", async () => {
+  it("does not say to reinstall when a new binary only times out", async () => {
+    const f = fixture();
+    const slow = await installAgents({ ...f.options, selfTest: () => ({ ok: false, error: "timed out", timedOut: true }) });
+    expect(slow.runner).toBe("node");
+    expect(slow.runnerProblem).toBe("timeout");
+    expect(slow.notices.join("\n")).toContain("still starting");
+    expect(slow.notices.join("\n")).not.toContain("Reinstall");
+  });
+
+  it("uses the Node fallback when a binary is missing or fails self-test, and leaves it once a binary works", async () => {
     for (const missing of [true, false]) {
       const f = fixture();
-      await installAgents({ ...f.options, nativeBinary: missing ? null : f.binary, selfTest: () => ({ ok: false }) });
+      const broken = { ...f.options, nativeBinary: missing ? null : f.binary, selfTest: () => ({ ok: false }) };
+      const fallback = await installAgents(broken);
+      expect(fallback.notices.join("\n")).toContain("your agents get no MEX knowledge yet");
       const handler = JSON.parse(readFileSync(f.claude, "utf8")).hooks.SessionStart[0].hooks[0];
       expect(handler.command).toBe("node");
       expect(handler.args).toEqual([join(f.home, "bin", "mex-hook.cjs"), "claude-code", "SessionStart"]);
       const first = readFileSync(f.claude);
-      await installAgents(f.options);
+      await installAgents(broken);
       expect(readFileSync(f.claude)).toEqual(first);
+      // The fallback delivers nothing, so a working binary replaces it. A dry run only says it would.
+      const preview = await installAgents({ ...f.options, dryRun: true });
+      expect(preview.notices.join("\n")).toContain("the hooks would switch to it from the fail-open Node fallback");
+      expect(preview.notices.join("\n")).not.toContain("the hooks switched");
+      expect(JSON.parse(readFileSync(f.claude, "utf8")).hooks.SessionStart[0].hooks[0].command).toBe("node");
+      const upgraded = await installAgents(f.options);
+      expect(upgraded.notices.join("\n")).toContain("switched to it from the fail-open Node fallback");
+      const events = JSON.parse(readFileSync(f.claude, "utf8")).hooks.SessionStart;
+      expect(events).toHaveLength(1);
+      expect(events[0].hooks[0].command).toBe(join(f.home, "bin", process.platform === "win32" ? "mex-hook.exe" : "mex-hook"));
       expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
     }
   });
@@ -370,7 +520,89 @@ describe("installing from npx", () => {
     const saved = process.argv[1];
     process.argv[1] = join(tmpdir(), "_npx", "1f2e", "node_modules", "mex-agent", "dist", "cli.js");
     try {
-      await expect(installAgents({ dryRun: true })).rejects.toThrow("npm i -g mex-agent@next");
+      await expect(installAgents({ dryRun: true })).rejects.toThrow("npm i -g mex-agent`, then");
     } finally { process.argv[1] = saved; }
+  });
+});
+
+describe("Copilot CLI: registered only after the hook command proves it runs", () => {
+  const withCopilot = (f: ReturnType<typeof fixture>, extra: Partial<InstallOptions> = {}): InstallOptions =>
+    ({ ...f.options, env: { MEX_EARLY_AGENTS: "1" }, available: () => true, commandTest: () => ({ ok: true }), ...extra });
+
+  it("registers every Copilot event with bash and powershell commands and a short timeout", async () => {
+    const f = fixture();
+    const result = await installAgents(withCopilot(f));
+    expect(result.agents).toContain("copilot");
+    const settings = JSON.parse(readFileSync(f.copilot, "utf8"));
+    expect(settings.version).toBe(1);
+    expect(Object.keys(settings.hooks)).toEqual([...EVENTS.copilot]);
+    const handler = settings.hooks.preToolUse[0];
+    expect(handler.type).toBe("command");
+    expect(handler.bash).toMatch(/'copilot' 'preToolUse'$/);
+    expect(handler.powershell).toMatch(/^& .*'copilot' 'preToolUse'$/);
+    expect(handler.timeoutSec).toBeLessThanOrEqual(10);
+    // A repeated install leaves the file's bytes alone.
+    const bytes = readFileSync(f.copilot);
+    expect((await installAgents(withCopilot(f))).changes).toEqual([]);
+    expect(readFileSync(f.copilot)).toEqual(bytes);
+  });
+
+  it("leaves Copilot without MEX hooks when the hook command can't run, so the agent keeps working", async () => {
+    const f = fixture();
+    const other = { type: "command", bash: "./someone-elses-check.sh", timeoutSec: 30 };
+    write(f.copilot, JSON.stringify({ version: 1, hooks: { preToolUse: [other] } }));
+    const result = await installAgents(withCopilot(f, { nativeBinary: null, commandTest: () => ({ ok: false, error: "node: not found" }) }));
+    expect(result.agents).not.toContain("copilot");
+    expect(result.agents).toEqual(["claude-code", "codex", "opencode"]);
+    expect(result.notices.some(line => line.includes("Copilot CLI") && line.includes("node: not found") && line.includes("mex doctor"))).toBe(true);
+    expect(JSON.parse(readFileSync(f.copilot, "utf8"))).toEqual({ version: 1, hooks: { preToolUse: [other] } });
+  });
+
+  it("removes earlier MEX Copilot hooks when a later self-test fails, and keeps other hooks", async () => {
+    const f = fixture();
+    const other = { type: "command", bash: "./someone-elses-check.sh", timeoutSec: 30 };
+    write(f.copilot, JSON.stringify({ version: 1, hooks: { preToolUse: [other] } }));
+    await installAgents(withCopilot(f));
+    expect(JSON.parse(readFileSync(f.copilot, "utf8")).hooks.preToolUse).toHaveLength(2);
+    await installAgents(withCopilot(f, { commandTest: () => ({ ok: false, error: "blocked by policy" }) }));
+    const settings = JSON.parse(readFileSync(f.copilot, "utf8"));
+    expect(settings.hooks).toEqual({ preToolUse: [other] });
+  });
+
+  it("restores the original Copilot file on uninstall", async () => {
+    const f = fixture();
+    await installAgents(withCopilot(f));
+    expect(existsSync(f.copilot)).toBe(true);
+    const result = await uninstallAgents({ home: f.home });
+    expect(result.conflicts).toEqual([]);
+    expect(existsSync(f.copilot)).toBe(false);
+  });
+
+  it("proves the Node fallback starts from PATH before trusting it", async () => {
+    const { testCommand } = await import("../index.js");
+    const f = fixture();
+    const script = Buffer.from("process.stdout.write('{}\\n')\n");
+    expect(testCommand({ path: process.execPath, args: [join(f.base, "not-yet-written.cjs")] }, process.env, script)).toEqual({ ok: true });
+    const broken = testCommand({ path: process.execPath, args: [join(f.base, "x.cjs")] }, process.env, Buffer.from("process.exit(3)\n"));
+    expect(broken.ok).toBe(false);
+    const missing = testCommand({ path: join(f.base, "no-such-node"), args: [join(f.base, "x.cjs")] }, process.env, script);
+    expect(missing.ok).toBe(false);
+  });
+});
+
+describe("OpenCode: one plugin file, removed on uninstall", () => {
+  it("writes the plugin with the hook command and removes it again", async () => {
+    const f = fixture();
+    const xdg = join(f.user, "xdg");
+    const plugin = join(xdg, "opencode", "plugin", "mex.js");
+    const options: InstallOptions = { ...f.options, env: { XDG_CONFIG_HOME: xdg, MEX_EARLY_AGENTS: "1" }, available: agent => agent === "opencode" };
+    const result = await installAgents(options);
+    expect(result.agents).toEqual(["opencode"]);
+    const text = readFileSync(plugin, "utf8");
+    expect(text).toContain("MEX hook plugin for OpenCode");
+    expect(text).toContain(JSON.stringify(join(f.home, "bin", process.platform === "win32" ? "mex-hook.exe" : "mex-hook")));
+    expect((await installAgents(options)).changes).toEqual([]);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(plugin)).toBe(false);
   });
 });

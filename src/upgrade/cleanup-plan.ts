@@ -1,6 +1,8 @@
 /** Exact tracked-file cleanup proposals. This module never writes a file. */
+import { execFileSync } from "node:child_process";
 import { planManagedBlockEdit } from "../managed-block.js";
 import { parseDocument } from "../wiki/markdown/parse.js";
+import { readText } from "./safe-files.js";
 import type { LegacySnapshot } from "./legacy-reader.js";
 
 export interface UpgradeFileChange { path: string; before: string | null; after: string | null; }
@@ -8,6 +10,9 @@ export interface CleanupPlan {
   changes: UpgradeFileChange[];
   issues: Array<{ code: "INCOMPLETE_LEGACY_INPUT" | "INSTRUCTION_BLOCK_REVIEW"; path: string }>;
 }
+
+const OBSOLETE = [".mex/SETUP.md", ".mex/SYNC.md"];
+const INSTRUCTIONS = ["AGENTS.md", "CLAUDE.md", ".mex/AGENTS.md"];
 
 const SKILLS = { start: "<!-- mex-agent:skills:start -->", end: "<!-- mex-agent:skills:end -->" };
 const ANCHOR = { start: "<!-- mex-anchor:start -->", end: "<!-- mex-anchor:end -->" };
@@ -39,6 +44,29 @@ export function planInstructionRewrite(text: string): { after?: string; review: 
     if (plan.desiredBytes) after = Buffer.from(plan.desiredBytes).toString("utf8");
   }
   return { review: false, ...(after !== text ? { after } : {}) };
+}
+
+/** Setup can count known tracked cleanups without scanning or converting the old notes. */
+export function upgradeSetupLines(root: string): string[] {
+  let count = 0;
+  try {
+    const tracked = execFileSync("git", ["-C", root, "ls-files", "-z", "--", ...OBSOLETE, ...INSTRUCTIONS],
+      { encoding: "utf8", timeout: 700, maxBuffer: 4096, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    for (const path of tracked.split("\0").filter(Boolean)) {
+      try {
+        const text = readText(root, path);
+        if (text !== null && (OBSOLETE.includes(path) || planInstructionRewrite(text).after !== undefined)) count++;
+      } catch { /* The full preview reports files that need review. */ }
+    }
+  } catch { /* Setup can still show what upgrade does without a file count. */ }
+  return [
+    "This repo has MEX 0.8 files.",
+    count ? `Upgrade changes at least ${count} tracked ${count === 1 ? "file" : "files"} on a new branch and pushes nothing.`
+      : "Upgrade prepares changes on a new branch and pushes nothing.",
+    "On this machine, it clears old caches, the old MEX commit hook, and unmodified Inbox and Relay skills where present.",
+    "Teammates can keep using MEX 0.8 until they update.",
+    "See the full preview with mex upgrade.",
+  ];
 }
 
 export function planLegacyCleanup(snapshot: LegacySnapshot): CleanupPlan {

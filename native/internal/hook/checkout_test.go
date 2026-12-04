@@ -9,6 +9,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mex-memory/mex/native/delivery"
 	localrecord "github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
 )
@@ -149,6 +150,24 @@ func TestOffNoticeCodexFormat(t *testing.T) {
 	}
 }
 
+func TestOffNoticeNamesTheUpgradeInA08Repo(t *testing.T) {
+	_, env := fakeHome(t, true)
+	legacy := repo(t, t.TempDir())
+	write(t, filepath.Join(legacy, ".mex", "ROUTER.md"), "# Router\n")
+	upgraded := repo(t, t.TempDir())
+	write(t, filepath.Join(upgraded, ".mex", "ROUTER.md"), "# Router\n")
+	write(t, filepath.Join(upgraded, ".mex", "config.json"), `{"knowledge":{"version":1,"shared":true},"upgrade":{"from":"0.8"}}`)
+	for root, want := range map[string]string{legacy: legacyNotice, upgraded: offNotice} {
+		_, out := run(t, []string{"claude-code", "SessionStart"}, strings.NewReader(sessionStart(root)), env)
+		var reply struct {
+			SystemMessage string `json:"systemMessage"`
+		}
+		if err := json.Unmarshal([]byte(out), &reply); err != nil || reply.SystemMessage != want {
+			t.Errorf("%s: got %q, want %q", root, out, want)
+		}
+	}
+}
+
 func TestNoNoticeWhenSwitchedOffOrInSubagentOrWithoutMex(t *testing.T) {
 	h, env := fakeHome(t, true)
 	root := repo(t, t.TempDir())
@@ -202,6 +221,26 @@ func TestBackgroundStartsOnlyWhereMexIsOnAndWorkWaits(t *testing.T) {
 	}
 }
 
+func TestWeeklyBackgroundWakesOnDueTimestamp(t *testing.T) {
+	h, _ := fakeHome(t, true)
+	wake := filepath.Join(h.mex, "learning-refresh-due")
+	write(t, wake, "")
+	future := time.Now().Add(time.Hour)
+	if err := os.Chtimes(wake, future, future); err != nil {
+		t.Fatal(err)
+	}
+	if workWaiting(h, h.mex) {
+		t.Fatal("a future refresh woke the worker")
+	}
+	past := time.Now().Add(-time.Hour)
+	if err := os.Chtimes(wake, past, past); err != nil {
+		t.Fatal(err)
+	}
+	if !workWaiting(h, h.mex) {
+		t.Fatal("a due refresh did not wake the worker")
+	}
+}
+
 // TestMain doubles as the fake `node` the background start runs: with
 // MEX_HOOK_FAKE_NODE set it records its arguments and exits.
 func TestMain(m *testing.M) {
@@ -210,6 +249,7 @@ func TestMain(m *testing.M) {
 		os.Exit(0)
 	}
 	localrecord.UseBehaviorTestBudget()
+	delivery.UseBehaviorTestBudget()
 	os.Exit(m.Run())
 }
 

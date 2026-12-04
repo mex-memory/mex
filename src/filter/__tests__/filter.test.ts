@@ -1,13 +1,13 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { DatabaseSync } from "node:sqlite";
-import { execFileSync } from "node:child_process";
 import { mkdtempSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync, utimesSync, lstatSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { openRecord, type RecordWriter } from "../../record/index.js";
 import { enqueueJob, registerJobKind, runOneBatch, requeueReadyJobs, type JobRow } from "../../record/jobs.js";
 import { shortHash } from "../../record/project.js";
-import { ModelWaitError, runModel, type ModelRequest, type ModelResult } from "../../model-runner/index.js";
+import { ModelRunError, ModelWaitError, runModel, type ModelRequest, type ModelResult } from "../../model-runner/index.js";
 import { recordChecks } from "../../judge/native.js";
 import { hash } from "../../judge/evidence.js";
 import { enqueueModelBatch, claimModelBatch, settleModelBatch } from "../../model-runner/budget-queue.js";
@@ -49,10 +49,9 @@ function add(session: string, text: string, options: { seen?: string; at?: strin
 function queue() { registerJobKind(createFilterKind(deps)); return enqueueJob(writer, { kind: "filter", projectId: project, params: params() }).job.id; }
 async function run(id: string) { await runOneBatch(writer, "filter-test", { only: new Set([id]) }); return row(id); }
 function batches() { return writer.db.prepare("SELECT value FROM settings WHERE scope=? AND key LIKE 'filter.batch.%'").all(project).map(r => JSON.parse(String(r.value))); }
-beforeAll(() => {
+beforeAll(async () => {
   suite = realpathSync(mkdtempSync(join(tmpdir(), "mex-filter-suite-")));
-  binary = join(suite, process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+  binary = await behaviorHookBinary(suite);
 }, 300_000);
 afterAll(() => rmSync(suite, { recursive: true, force: true }));
 beforeEach(() => {
@@ -89,6 +88,24 @@ describe("filter batches and provenance", () => {
     add("later", "Builds use tsup because it bundles fast.", { finished: true });
     expect(filterInput(writer, project, params(), true, now)?.messages.map(m => m.text)).toEqual(["Builds use tsup because it bundles fast."]);
   });
+  it("acknowledges typed rows after the consumed cursor, earliest sessions first, so the cursor keeps moving", () => {
+    writer.db.prepare("DELETE FROM settings WHERE scope='global' AND key='learning.statements'").run();
+    // Consumed rows stay in the journal now. More sessions than one pass reads,
+    // named so that their names sort opposite to their rows.
+    const ids: number[] = [];
+    hooks.exec("BEGIN");
+    for (let i = 0; i < 4100; i++) ids.push(add(`s${9999 - i}`, `typed ${i}`));
+    hooks.exec("COMMIT");
+    const consumed = () => Number(writer.setting(project, "journal.consumed") ?? 0);
+    acknowledgeTyped(writer, project, root);
+    expect(consumed()).toBe(ids[4095]);
+    acknowledgeTyped(writer, project, root);
+    expect(consumed()).toBe(ids.at(-1));
+    // Rows at or before the cursor are not read again.
+    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key LIKE 'filter.session.%'").run(project);
+    acknowledgeTyped(writer, project, root);
+    expect(writer.db.prepare("SELECT count(*) n FROM settings WHERE scope=? AND key LIKE 'filter.session.%'").get(project)).toEqual({ n: 0 });
+  }, 60_000);
   it("skips recently active sessions but admits an explicit SessionEnd", () => {
     add("active", "active ask", { seen: new Date(now).toISOString() });
     expect(filterInput(writer, project, params(), true, now)).toBeUndefined();
@@ -297,6 +314,43 @@ describe("filter batches and provenance", () => {
     writeFileSync(join(dir, `${shortHash(root)}.json`), JSON.stringify({ version: 1, project_id: project, checkout: root, agent: "codex", generation: "1" }));
     expect(filterPending(writer.location.directory, writer)).toBe(true);
     registerJobKind(createFilterKind(deps)); expect(queuePendingFilters(writer, enqueueJob)).toBe(1);
+  });
+  it("backs off after a launch failure even when another session requests the filter", async () => {
+    let clock = now;
+    deps.clock = () => clock;
+    const model = vi.fn<typeof runModel>(async () => { throw new ModelRunError("launch", "codex"); });
+    deps.model = model;
+    add("source", "Tests use vitest because the project chose it.");
+    const directory = join(writer.location.directory, "filter-pending"); mkdirSync(directory);
+    const path = join(directory, `${shortHash(root)}.json`);
+    const mark = (generation: string, session_id: string) => writeFileSync(path, JSON.stringify({
+      version: 1, project_id: project, checkout: root, agent: "codex", generation, session_id,
+    }));
+    registerJobKind(createFilterKind(deps));
+    mark("first", "source");
+    expect(queuePendingFilters(writer, enqueueJob)).toBe(1);
+    const id = String(writer.db.prepare("SELECT id FROM jobs WHERE kind='filter'").get()!.id);
+    expect(await run(id)).toMatchObject({ state: "waiting", failures: 0, reason: "The model command could not start." });
+    mark("second", "new-session");
+    for (let poll = 0; poll < 10; poll++) {
+      expect(requeueReadyJobs(writer)).toBe(0);
+      const dispatch = vi.fn(enqueueJob);
+      expect(queuePendingFilters(writer, dispatch, clock)).toBe(0);
+      expect(dispatch).not.toHaveBeenCalled();
+    }
+    expect(model).toHaveBeenCalledTimes(1);
+    clock += 30_000;
+    expect(requeueReadyJobs(writer)).toBe(1);
+    vi.stubEnv("MEX_SETUP_BACKGROUND_AGENTS", "0");
+    model.mockImplementationOnce(runModel);
+    expect(await run(id)).toMatchObject({ state: "waiting", failures: 0, reason: "Background agent commands are off." });
+    clock += 30_000;
+    expect(requeueReadyJobs(writer)).toBe(0);
+    clock += 30_000;
+    expect(requeueReadyJobs(writer)).toBe(1);
+    model.mockImplementation(async request => answer(request));
+    expect((await run(id)).state).toBe("queued");
+    expect(model).toHaveBeenCalledTimes(3);
   });
   it("automatically resumes when consolidation makes room in the candidate store", async () => {
     add("s", "Tests use vitest because the project chose it.");

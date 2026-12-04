@@ -2,9 +2,10 @@ import type { DatabaseSync, SQLInputValue } from "node:sqlite";
 import { createRequire } from "node:module";
 import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { recordLocation, moveProjectData, type LocationOptions, type RecordLocation } from "./location.js";
 import { projectIdentity, realPath, type ProjectIdentity, type GitRunner } from "./project.js";
-import { RECORD_SCHEMA_VERSION, recordMigrations, type Migration } from "./schema.js";
+import { HOOKS_SCHEMA_VERSION, RECORD_SCHEMA_VERSION, recordMigrations, type Migration } from "./schema.js";
 import { HOOK_CHECKOUTS_DIRECTORY, writeHookCheckouts } from "./hook-checkouts.js";
 import { repairControlMirrors } from "../controls/mirrors.js";
 
@@ -58,6 +59,20 @@ export function migrateRecord(db: DatabaseSync, migrations: readonly Migration[]
   }
 }
 
+/** Find a registered checkout without Git, stopping at an unregistered nested repo. */
+function registeredCheckout(directory: string, read: (path: string) => CheckoutRow | undefined): CheckoutRow | undefined {
+  const requested = realPath(directory);
+  let current = requested;
+  while (true) {
+    const row = read(current);
+    if (row && (current === requested || row.project_id.startsWith("g-") || row.provisional || existsSync(join(current, ".git")))) return row;
+    if (existsSync(join(current, ".git"))) return undefined;
+    const parent = dirname(current);
+    if (parent === current) return undefined;
+    current = parent;
+  }
+}
+
 /** Read-only by construction, including SQL supplied by future consumers. Never immutable: WAL stays visible. */
 export class RecordReader {
   readonly version: number;
@@ -65,12 +80,15 @@ export class RecordReader {
   constructor(protected readonly db: DatabaseSync, file: string) {
     db.exec(`PRAGMA busy_timeout=${READER_TIMEOUT_MS}; PRAGMA query_only=ON`);
     this.version = schemaVersion(db);
-    const supported = file === "hooks.db" ? 10 : RECORD_SCHEMA_VERSION;
+    const supported = file === "hooks.db" ? HOOKS_SCHEMA_VERSION : RECORD_SCHEMA_VERSION;
     this.diagnostic = this.version > supported ? newer(file, this.version, supported).message : undefined;
   }
   get<T>(sql: string, ...values: SQLInputValue[]): T | undefined { return this.db.prepare(sql).get(...values) as T | undefined; }
   all<T>(sql: string, ...values: SQLInputValue[]): T[] { return this.db.prepare(sql).all(...values) as T[]; }
   project(id: string): ProjectRow | undefined { return this.get<ProjectRow>("SELECT * FROM projects WHERE id=?", id); }
+  checkout(directory: string): CheckoutRow | undefined {
+    return registeredCheckout(directory, path => this.get<CheckoutRow>("SELECT * FROM checkouts WHERE path=?", path));
+  }
   setting(scope: string, key: string): string | undefined {
     return this.get<{ value: string }>("SELECT value FROM settings WHERE scope=? AND key=?", scope, key)?.value;
   }
@@ -85,16 +103,7 @@ export class RecordWriter {
   }
   /** Find a registered checkout without Git; stop at an unregistered nested repository. */
   checkout(directory: string): CheckoutRow | undefined {
-    const requested = realPath(directory);
-    let current = requested;
-    while (true) {
-      const row = this.db.prepare("SELECT * FROM checkouts WHERE path=?").get(current) as unknown as CheckoutRow | undefined;
-      if (row && (current === requested || row.project_id.startsWith("g-") || row.provisional || existsSync(join(current, ".git")))) return row;
-      if (existsSync(join(current, ".git"))) return undefined;
-      const parent = dirname(current);
-      if (parent === current) return undefined;
-      current = parent;
-    }
+    return registeredCheckout(directory, path => this.db.prepare("SELECT * FROM checkouts WHERE path=?").get(path) as unknown as CheckoutRow | undefined);
   }
   /** Stable registrations are authoritative, even if HEAD subsequently changes histories. */
   register(project: ProjectIdentity): ProjectRow {
@@ -132,6 +141,11 @@ export class RecordWriter {
       this.db.prepare(`UPDATE ${table} SET project_id=? WHERE project_id=?`).run(project.id, oldId);
     }
     this.db.prepare("UPDATE checkouts SET project_id=?,provisional=NULL WHERE project_id=?").run(project.id, oldId);
+    this.db.prepare(`INSERT INTO learning_observations SELECT ?,id,at,payload,norm_id,forgotten
+      FROM learning_observations WHERE project_id=? AND true
+      ON CONFLICT(project_id,id) DO UPDATE SET forgotten=max(excluded.forgotten,learning_observations.forgotten),
+      norm_id=coalesce(learning_observations.norm_id,excluded.norm_id)`).run(project.id, oldId);
+    this.db.prepare("DELETE FROM learning_observations WHERE project_id=?").run(oldId);
     // Preserve colliding records under the retired id, linked by the alias below.
     this.db.prepare(`INSERT OR IGNORE INTO judgements SELECT ?,entry_id,inputs_hash,result,at FROM judgements WHERE project_id=?`).run(project.id, oldId);
     this.db.prepare(`DELETE FROM judgements WHERE project_id=? AND EXISTS
@@ -173,16 +187,21 @@ export class RecordWriter {
 }
 
 /** A command explicitly opens its writable record; existing commands are not changed by this module. */
-export function openRecord(options: LocationOptions & { projectPath?: string; git?: GitRunner; busyTimeoutMs?: number } = {}): RecordWriter {
+export function openRecord(options: LocationOptions & {
+  projectPath?: string; git?: GitRunner; busyTimeoutMs?: number; existingOnly?: boolean;
+} = {}): RecordWriter {
   const timeout = options.busyTimeoutMs ?? WRITER_TIMEOUT_MS;
   if (!Number.isSafeInteger(timeout) || timeout < 0 || timeout > WRITER_TIMEOUT_MS) throw new Error("Invalid record writer timeout");
-  const location = recordLocation(options);
-  const db = database(location.record);
+  const location = recordLocation(options.existingOnly ? { ...options, create: false } : options);
+  // mode=rw closes the gap between detecting an existing record and opening it
+  // after another process purges it.
+  const db = database(options.existingOnly ? `${pathToFileURL(location.record).href}?mode=rw` : location.record);
   try {
     db.exec(`PRAGMA busy_timeout=${timeout}`);
     if (schemaVersion(db) > RECORD_SCHEMA_VERSION) throw newer("record.db", schemaVersion(db));
     // NORMAL sync in WAL: a crash loses nothing; a power loss can drop the last commits, and a job then redoes one batch.
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON");
+    // Learning rows may be overwritten or deleted by any record writer.
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=NORMAL; PRAGMA foreign_keys=ON; PRAGMA secure_delete=ON");
     migrateRecord(db);
     const writer = new RecordWriter(db, location);
     if (options.projectPath) {

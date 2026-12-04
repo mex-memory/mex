@@ -20,7 +20,7 @@ import (
 // SurfaceIDs is the closed vocabulary used by receipts, controls and reports.
 // New ids must declare a default and an acted definition before they can send.
 func SurfaceIDs() []string {
-	return []string{"read-pitfall", "read-risk", "edit", "command-recipe", "failure-fix", "prompt", "prompt-anchor", "search-span", "start-brief", "recovery", "rescue-wrong-path", "rescue-search", "rescue-wide", "rescue-glob-timeout", "bug-history", "start-brief-working-set", "graph-card", "carry", "unknown"}
+	return []string{"read-pitfall", "read-risk", "edit", "command-recipe", "failure-fix", "prompt", "prompt-anchor", "search-span", "start-brief", "recovery", "rescue-wrong-path", "rescue-search", "rescue-wide", "rescue-glob-timeout", "bug-history", "start-brief-working-set", "graph-card", "carry", "area-digest", "prompt-vocabulary", "create-sibling", "unknown"}
 }
 func ValidSurface(s string) bool {
 	for _, id := range SurfaceIDs() {
@@ -31,12 +31,16 @@ func ValidSurface(s string) bool {
 	return false
 }
 
-// SurfaceDefault: surfaces that sent before the ledger existed stay on. New ones
-// start in trial: shadow until the base rate is measured, then a randomized
-// share of sessions, until the gate turns them on or off.
+// SurfaceDefault: surfaces that fire on an exact anchor are on: a pitfall at
+// the first read, a rule at the edit that breaks it, the recipe at its command,
+// the fix at its failure, a prompt pointer, a symbol the prompt names, a graph
+// card. Speculative ones (the area digest, the working-set brief, rescues, bug
+// history, vocabulary pointers) start in trial: shadow until the base rate is
+// measured, then a randomized share of sessions, until the gate turns them on
+// or off. Any surface, on or in trial, is turned off after its gate fails twice.
 func SurfaceDefault(s string) string {
 	switch s {
-	case "read-pitfall", "read-risk", "edit", "command-recipe", "failure-fix", "prompt", "start-brief", "recovery", "carry":
+	case "read-pitfall", "read-risk", "edit", "command-recipe", "failure-fix", "prompt", "prompt-anchor", "graph-card", "start-brief", "recovery", "carry":
 		return "on"
 	case "unknown":
 		// A delivery path the ledger doesn't know yet keeps sending: the
@@ -97,6 +101,8 @@ func SurfaceForMoment(s string) string {
 		return "read-risk"
 	case "edit", "rejected", "create":
 		return "edit"
+	case "digest":
+		return "area-digest"
 	case "command":
 		return "command-recipe"
 	case "failure":
@@ -149,6 +155,26 @@ type SurfaceTool struct {
 
 // Acted is deliberately positive evidence. Unknown outcomes and missing edit
 // text never prove avoidance. Paths must already be checkout-relative.
+func scopedSurfaceTool(project, checkout string, raw SurfaceTool, sessionProject, sessionCheckout string) (SurfaceTool, bool) {
+	if len(raw.Scoped) > 0 {
+		scoped, ok := raw.Scoped[project+"\n"+checkout]
+		return scoped, ok
+	}
+	return raw, project == sessionProject && checkout == sessionCheckout
+}
+
+// LearnedProcedureConflict is true when one edit matches more than one learned procedure.
+// None of those procedures may record the edit as their own follow.
+func LearnedProcedureConflict(targets []SurfaceTarget, tool SurfaceTool) bool {
+	n := 0
+	for _, target := range targets {
+		if strings.HasPrefix(target.Origin, "learned-procedure") && Acted("edit", target, tool) {
+			n++
+		}
+	}
+	return n > 1
+}
+
 func Acted(surface string, target SurfaceTarget, tool SurfaceTool) bool {
 	command := func() bool {
 		for _, c := range target.Commands {
@@ -204,9 +230,12 @@ func Acted(surface string, target SurfaceTarget, tool SurfaceTool) bool {
 	}
 	touch := func() bool { return namedTouch() || scopeTouch() }
 	switch surface {
-	case "prompt-anchor":
+	case "prompt-anchor", "prompt-vocabulary":
 		return (tool.Open || tool.Edit) && namedTouch()
-	case "read-pitfall", "read-risk", "edit":
+	case "read-pitfall", "read-risk", "edit", "area-digest":
+		if surface == "edit" && strings.HasPrefix(target.Origin, "learned-procedure") {
+			return tool.Edit && scopeTouch()
+		}
 		if !tool.Edit || !touch() {
 			return false
 		}
@@ -224,7 +253,7 @@ func Acted(surface string, target SurfaceTarget, tool SurfaceTool) bool {
 		return true
 	case "prompt", "start-brief", "start-brief-working-set", "recovery", "carry":
 		return (tool.Open || tool.Edit) && scopeTouch()
-	case "rescue-wrong-path", "rescue-search", "rescue-wide", "rescue-glob-timeout":
+	case "rescue-wrong-path", "rescue-search", "rescue-wide", "rescue-glob-timeout", "create-sibling":
 		if namedTouch() {
 			return true
 		}
@@ -579,7 +608,27 @@ func settleSurfaceWindows(ctx context.Context, c *sql.Conn, req DeliveryRequest,
 				}
 			}
 			if Acted(p.surface, target, tool) {
-				acted = 1
+				skip := false
+				if strings.HasPrefix(target.Origin, "learned-procedure") && offset < len(req.SurfaceTools) {
+					matched := make([]SurfaceTarget, 0, 2)
+					for _, other := range pendingRows {
+						if other.surface != "edit" || e.ToolCalls+offset >= other.expires {
+							continue
+						}
+						var otherTarget SurfaceTarget
+						if json.Unmarshal([]byte(other.target), &otherTarget) != nil || !strings.HasPrefix(otherTarget.Origin, "learned-procedure") {
+							continue
+						}
+						otherTool, ok := scopedSurfaceTool(other.project, other.checkout, req.SurfaceTools[offset], req.Session.ProjectID, req.Session.Checkout)
+						if ok && Acted("edit", otherTarget, otherTool) {
+							matched = append(matched, otherTarget)
+						}
+					}
+					skip = LearnedProcedureConflict(matched, tool)
+				}
+				if !skip {
+					acted = 1
+				}
 			}
 			if tool.Success && tool.Edit && (p.surface == "read-pitfall" || p.surface == "read-risk" || p.surface == "edit") {
 				for _, path := range tool.Paths {

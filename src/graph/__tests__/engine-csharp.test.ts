@@ -1,7 +1,8 @@
+import { currentGraphPath } from "../storage.js";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterAll, beforeAll, describe, expect, it } from "vitest";
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import { openSqlite } from "../db/sqlite.js";
 import { createGraphEngine } from "../engine-impl.js";
 import type { GraphEngine } from "../engine.js";
@@ -10,6 +11,8 @@ let root: string;
 let engine: GraphEngine;
 
 beforeAll(async () => {
+  vi.stubEnv("MEX_GRAPH_STORAGE", "v4");
+  vi.stubEnv("MEX_GRAPH_ENGINE_LANGUAGES", "javascript,typescript");
   root = mkdtempSync(join(tmpdir(), "mex-csharp-graph-"));
   writeFileSync(join(root, "sample.cs"), `
 namespace Example;
@@ -80,6 +83,7 @@ class NoUsing : Sink { void Go() { Sink.Emit(); } }
 });
 
 afterAll(() => {
+  vi.unstubAllEnvs();
   engine?.close();
   if (root) rmSync(root, { recursive: true, force: true });
 });
@@ -103,7 +107,7 @@ describe("C# graph persistence and resolution", () => {
     const caller = symbol("Example.A.Start");
     expect(engine.getCallees(caller.id).map((node) => node.qualifiedName).sort())
       .toEqual(["Example.A.GetOther", "Example.StaticB.Run"]);
-    const db = openSqlite(join(root, ".mex", "graph.db"));
+    const db = openSqlite(currentGraphPath(root));
     try {
       expect(db.prepare(`
         SELECT reference_name, receiver, status, target_id, confidence
@@ -184,7 +188,7 @@ describe("C# graph persistence and resolution", () => {
   it("does not discard the recursive overload before deciding whether a call is ambiguous", () => {
     const caller = symbol("Recursion.Overloaded.Run", "()");
     expect(engine.getCallees(caller.id)).toEqual([]);
-    const db = openSqlite(join(root, ".mex", "graph.db"));
+    const db = openSqlite(currentGraphPath(root));
     try {
       const references = db.prepare(`
         SELECT reference_name, status, target_id, confidence

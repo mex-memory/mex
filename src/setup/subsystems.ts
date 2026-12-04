@@ -1,3 +1,4 @@
+import { currentGraphPath } from "../graph/storage.js";
 /**
  * The subsystem plan for setup coverage.
  *
@@ -349,7 +350,7 @@ export function rankSubsystemCandidates(inputs: SubsystemInputs): SubsystemPlan 
 
 /** Indexed source file paths and distinct file-to-file edges from the built graph; `null` when the graph cannot be read. */
 export function readGraphSubsystemInputs(projectRoot: string): SubsystemInputs | null {
-  const databasePath = resolve(projectRoot, ".mex", "graph.db");
+  const databasePath = currentGraphPath(projectRoot);
   if (!existsSync(databasePath)) return null;
   let database: ReturnType<typeof openGraphDatabase> | undefined;
   try {
@@ -379,6 +380,7 @@ function isSourceFile(path: string): boolean {
 function listFilesWithGit(projectRoot: string): string[] | null {
   try {
     const output = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
+      windowsHide: true,
       cwd: projectRoot, encoding: "utf8", maxBuffer: SUBSYSTEM_LIMITS.gitListBytes, timeout: SUBSYSTEM_LIMITS.gitTimeoutMs,
       stdio: ["ignore", "pipe", "ignore"],
     });
@@ -458,6 +460,7 @@ export function readGitCommitFiles(projectRoot: string, options: GitHistoryOptio
       ...(revision === undefined ? [] : [revision]), "--",
     ];
     const output = execFileSync("git", args, {
+      windowsHide: true,
       cwd: options.gitRoot ?? projectRoot, encoding: "utf8", maxBuffer: SUBSYSTEM_LIMITS.gitLogBytes,
       timeout: SUBSYSTEM_LIMITS.gitTimeoutMs, stdio: ["ignore", "pipe", "ignore"],
     });

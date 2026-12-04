@@ -1,5 +1,56 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
+exports[`explains the learning review list, refresh, preview and project trials 1`] = `
+"Usage: mex learn [options]
+
+Learn rules from past reviews, fixes and contributor docs after you start it
+
+Options:
+  --agent <id>           Choose claude-code or codex
+  --model-setup <setup>  Choose mixed or best-only
+  --raise-ceiling        Review a higher token ceiling for a waiting learning
+                         job
+  --dry-run              Read the source inventory and show the estimate without
+                         starting a job
+  --no-weekly            Run once without enrolling in weekly refresh
+  --review               List every rule the newest run learned, to keep or drop
+  -h, --help             display help for command
+
+After a skip, mex learn starts deep analysis again.
+
+After a run finishes, the rules MEX is sure of go live for your agents.
+The next mex in a terminal asks about at most 5 rules it isn't sure of;
+the rest stay off. mex learn --review lists every learned rule.
+
+Weekly refresh checks for new reviews and docs every 7–14 days when idle,
+signed in, and within the 3% automatic allowance. Use --no-weekly for a
+one-time run. To pause an existing refresh, mex off turns MEX off here.
+
+Project trials
+  learning.stopCheck     Check scoped prose rules after an agent session.
+  learning.procedures    Learn procedures from files that change together.
+  learning.prDecisions   Ask for a Decisions section in PR descriptions.
+  learning.alwaysOn      Load repo-wide learned rules. Off by default to save tokens.
+  learning.deep.issues   Include qualifying closed issues as sources.
+
+Set a trial with mex config set <setting> <on|off> --project.
+"
+`;
+
+exports[`lists the project learning trials in config set help 1`] = `
+"Usage: mex config set [options] <key> <value>
+
+Set a config value (e.g. agent.defaults on|off, telemetry on|off)
+
+Options:
+  --project   Set agent.defaults, delivery.scorer, delivery.surface.<id>,
+              learning.agent, learning.sharing or learning.stopCheck,
+              learning.procedures, learning.prDecisions, learning.alwaysOn,
+              learning.deep.issues for the registered project
+  -h, --help  display help for command
+"
+`;
+
 exports[`shows the 0.9 manual in command order 1`] = `
 "Usage: mex [options] [command]
 
@@ -25,16 +76,17 @@ Commands:
                                         repo
   capture [options] <state>             Turn capture off or on without changing
                                         delivery
+  compact [options] [action]            Review, accept, or restore measured host
+                                        compaction settings
   setup [options]                       Turn MEX on for this repo (the same as
                                         \`mex\`)
   note|log [options] <text>             Save a personal note and why it matters
-  recall [options] <words>              Find a note by words, without a model
+  recall [options] <words-or-id>        Find a note by words, without a model
                                         call
   expand [options] <id>                 Read a note, its source and its checks
   edit [options] <id> <text>            Correct a note; preview changes to team
                                         entries
-  wrong [options] <id> <reason>         Retire an incorrect note and keep the
-                                        reason
+  wrong [options] <id> <reason>         Report or retire an incorrect note
   forget [options] <id> [reason]        Remove a note from future sessions
   check [options]                       Check which notes still hold against the
                                         code
@@ -49,18 +101,20 @@ Commands:
   what [options]                        Show what MEX gave or held back this
                                         session
   brief [options]                       Preview what a new session will receive
+  learn [options]                       Learn rules from past reviews, fixes and
+                                        contributor docs after you start it
   jobs [options]                        List MEX's background jobs on this
                                         machine; pause, resume or cancel one
+  cancel [options]                      Stop live jobs in this repository
   config                                Change MEX settings
   telemetry                             Inspect anonymous usage counts or turn
                                         them off
   feedback                              Open the feedback form
-  sync [options]                        Run the knowledge judge now; use --deep
-                                        for the interactive AI sync session
+  sync [options]                        Run the knowledge judge now
   hints                                 Explicitly refresh or expire read-only
                                         agent-memory hints
-  report [options]                      Read local advisories about advice
-                                        already used on this branch
+  report [options]                      Read local advisories or session cost
+                                        estimates
   alias [options] <id> <action> <text>  Add or remove a short name or symptom
                                         people use for an entry (kept only if it
                                         finds that entry first)
@@ -72,7 +126,11 @@ Commands:
                                         are in force: proposed until the commit
                                         lands on the default branch, withdrawn
                                         on a revert
-  hub [options]                         Show the 0.9 Hub notice; open the Hub in
-                                        a 0.8 repo
+  out [options] [number]                Show the full output MEX saved when it
+                                        shortened a command's output; with no
+                                        number, list them
+  run [options] <command>               Run a command the way the Codex wrapper
+                                        does: print it, run it, keep its exit
+                                        code, shorten long successful output
 "
 `;

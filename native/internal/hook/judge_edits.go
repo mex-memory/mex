@@ -135,7 +135,7 @@ func noteJudgeEdits(ev contract.Event, directory string) {
 	if observed.Output == nil {
 		observed.Output = &contract.ToolOutput{}
 	}
-	edits := editsOf(observed)
+	edits := editsOf(observed, ev.Cwd)
 	if len(edits) == 0 || len(edits) > 128 {
 		return
 	}

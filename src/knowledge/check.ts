@@ -15,7 +15,7 @@ import { KnowledgeError } from "./contract.js";
 import { parseEntry, type KnowledgeEntry } from "./entry.js";
 import { readEntryFile } from "./files.js";
 import { handoffLeftovers } from "./handoff.js";
-import { hasSecret, sanitizeText, stripHidden } from "./gates.js";
+import { hasSecret, ownWords, sanitizeText, stripHidden } from "./gates.js";
 import { references, type References } from "./references.js";
 import { claimHash } from "./state.js";
 
@@ -115,7 +115,7 @@ export function recordCheck(binary: string, request: { checkout: string; project
 }
 
 function git(root: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", root, "-c", "core.quotePath=off", ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+  return execFileSync("git", ["-C", root, "-c", "core.quotePath=off", ...args], { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
 }
 
 function entryFiles(directory: string, depth: number): string[] {
@@ -149,7 +149,8 @@ export function storeGates(files: Array<{ path: string; level: Level }>, source:
     const id = entry.mex.id;
     if (hasSecret(raw)) findings.push({ kind: "store", id, path, message: "holds a possible secret", proven: true });
     if (stripHidden(raw) !== raw) findings.push({ kind: "store", id, path, message: "holds hidden characters", proven: team });
-    if (team) {
+    // The team's own document words are kept as written, like a person's note.
+    if (team && !ownWords(entry.mex)) {
       const removed = sanitizeText(entry.text, source) !== entry.text || sanitizeText(entry.mex.one_line, source) !== entry.mex.one_line;
       if (removed) findings.push({ kind: "store", id, path, message: "names a command or link the repo doesn't have", proven: false });
     }
@@ -165,20 +166,22 @@ export function storeGates(files: Array<{ path: string; level: Level }>, source:
 
 /** List the literal patterns entries count, so the file index counts them. */
 export function registerPatterns(recordDirectory: string, projectId: string, entries: KnowledgeEntry[]): boolean {
+  return registerLiterals(recordDirectory, projectId, entries.flatMap(entry => [
+    ...entry.mex.checks.flatMap(c => c.kind === "pattern" && (c.target.match ?? "literal") === "literal" ? [c.target.pattern] : []),
+    ...(entry.mex.when ?? []).flatMap(w => w.match === "literal" ? [w.pattern] : []),
+  ]));
+}
+
+/** Add literal patterns for the file index to count. True when the set grew (the next refresh counts them). */
+export function registerLiterals(recordDirectory: string, projectId: string, literals: readonly string[]): boolean {
   const directory = indexDirectory(recordDirectory, projectId);
   if (!existsSync(directory)) return false;
   const known = readPatterns(directory);
   const ids = new Set(known.map(p => p.id));
   const add = [...known];
-  for (const entry of entries) {
-    const patterns = [
-      ...entry.mex.checks.flatMap(c => c.kind === "pattern" && (c.target.match ?? "literal") === "literal" ? [c.target.pattern] : []),
-      ...(entry.mex.when ?? []).flatMap(w => w.match === "literal" ? [w.pattern] : []),
-    ];
-    for (const pattern of patterns) {
-      const id = patternId(pattern);
-      if (!ids.has(id)) { ids.add(id); add.push({ id, match: "literal", pattern }); }
-    }
+  for (const pattern of literals) {
+    const id = patternId(pattern);
+    if (!ids.has(id)) { ids.add(id); add.push({ id, match: "literal", pattern }); }
   }
   return add.length !== known.length && writePatterns(directory, add);
 }
@@ -303,7 +306,9 @@ export function runCheck(options: CheckOptions): CheckReport {
       report.findings.push({ kind: diff ? "diff" : "store", id: e.id, path: e.path, message: `no longer true${why ? `: ${why}` : ""}`, proven: true });
     }
   }
-  report.findings.push(...storeGates(files, references(root)));
+  const source = references(root);
+  report.findings.push(...storeGates(files, source));
+  for (const gap of source.gaps) report.findings.push({ kind: "store", path: root, message: gap, proven: false });
   const withEntries = [...parsed.entries()].map(([path, entry]) => ({ path, entry }));
   if (!diff && homeExists) report.findings.push(...conformance(project.location.directory, project.projectId, root, withEntries, files.filter(f => f.level === "team").map(f => f.path)));
   if (diff) report.findings.push(...diffConformance(root, diff, withEntries));
@@ -358,7 +363,8 @@ export function formatCheck(report: CheckReport, root: string): string {
   if (!report.entries.length) lines.push("No knowledge entries here yet.");
   else lines.push(`${report.counts.held} held, ${report.counts.changed} being checked, ${report.counts.broken} withheld, ${report.counts.unknown} unknown`);
   for (const e of report.entries.filter(e => e.verdict !== "held").sort((a, b) => a.verdict.localeCompare(b.verdict))) {
-    lines.push(`  ${MARK[e.verdict].padEnd(13)} ${e.id} [${e.level}] ${e.one_line}`);
+    // 0.8 notes link symbols as [`name()`](mex://function:<hash>): show the name, not the hash.
+    lines.push(`  ${MARK[e.verdict].padEnd(13)} ${e.id} [${e.level}] ${e.one_line.replace(/\[([^\]\n]*)\]\(mex:\/\/[^)\s]*\)/gu, "$1")}`);
     for (const c of e.checks.filter(c => c.status !== "pass" && c.reason)) lines.push(`      ${c.role} ${c.kind}: ${c.reason}`);
   }
   for (const kind of ["store", "conformance", "diff"] as const) {

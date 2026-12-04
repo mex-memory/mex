@@ -31,6 +31,10 @@ it("converts and replays the same synthetic session byte for byte for every scor
       mkdirSync(join(checkout, ".mex", "learned"), {
         recursive: true
       });
+      // The pitfall is scoped to src/**; a scope whose folder is gone is withheld.
+      mkdirSync(join(checkout, "src"), {
+        recursive: true
+      });
       mkdirSync(mex, {
         recursive: true
       });
@@ -75,7 +79,7 @@ it("never remaps a path outside the historical checkout into the fixture", () =>
 
 it("replays shadow receipts silently and reads the shared surface ledger", async () => {
   const home=join(work,"shadow-home"),mex=join(home,".mex"),checkout=join(work,"shadow-repo");
-  mkdirSync(mex,{recursive:true});mkdirSync(join(checkout,".mex","learned"),{recursive:true});
+  mkdirSync(mex,{recursive:true});mkdirSync(join(checkout,".mex","learned"),{recursive:true});mkdirSync(join(checkout,"src"),{recursive:true});
   writeFileSync(join(checkout,".mex","learned","mx_poolaa.md"),"---\nmex:\n  id: mx_poolaa\n  kind: pitfall\n  scope: [\"src/**\"]\n  source: {type: docs, ref: README.md}\n  evidence: docs\n  one_line: Keep the shared pool open.\n  checks: []\n  status: active\n  created: 2026-11-03\n---\nKeep the shared pool open because later requests reuse it.\n");
   const records=await transcript(resolve("scripts/delivery-replay/fixture.jsonl"));
   const events=convert(records,{session:"shadow-fixture",project:"project",checkout,oldRoot:"/repo"});

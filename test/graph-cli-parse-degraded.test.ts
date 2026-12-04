@@ -1,7 +1,8 @@
+import { currentGraphPath } from "../src/graph/storage.js";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentCommandDeps } from "../src/graph/cli-agent.js";
 import { runGraphQuery, runImpact } from "../src/graph/cli-agent.js";
 import { openSqlite } from "../src/graph/db/sqlite.js";
@@ -16,7 +17,11 @@ import { inspectGraphStatus } from "../src/graph/status.js";
 const roots: string[] = [];
 type Rec = Record<string, unknown>;
 
+// These fixtures exercise the writable v4 layout.
+beforeEach(() => vi.stubEnv("MEX_GRAPH_STORAGE", "v4"));
+
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -41,7 +46,7 @@ async function parseDegradedFixture(): Promise<string> {
   const engine = createGraphEngine({ rootDir: root });
   await engine.build();
   engine.close();
-  const db = openSqlite(join(root, ".mex", "graph.db"));
+  const db = openSqlite(currentGraphPath(root));
   try {
     db.prepare("UPDATE files SET parse_status = 'partial' WHERE path = ?").run("src/b.ts");
     // The snapshot records parse health too, and a snapshot that disagrees
@@ -126,7 +131,7 @@ describe("graph reads from a parse-degraded store", () => {
 
   it("still refuses when the store is degraded for a reason it cannot bound", async () => {
     const root = await parseDegradedFixture();
-    const db = openSqlite(join(root, ".mex", "graph.db"));
+    const db = openSqlite(currentGraphPath(root));
     try {
       const row = db.prepare("SELECT value FROM project_metadata WHERE key = ?")
         .get(GRAPH_SNAPSHOT_METADATA_KEY) as { value: string };

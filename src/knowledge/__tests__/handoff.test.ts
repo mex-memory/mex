@@ -1,24 +1,26 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { closeHandoff, draftHandoff, handoffLeftovers, handoffSlug, newWords, writeHandoff } from "../handoff.js";
 import { runHandoff } from "../handoff-cli.js";
+import { realPath } from "../../record/project.js";
 
 let root: string, repo: string, home: string;
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000 });
 const options = () => ({ projectPath: repo, home, isNetwork: () => false });
 function snapshot(value: Record<string, unknown>): void {
-  const name = createHash("sha256").update(`${repo}\0feat/billing`, "utf8").digest("hex").slice(0, 24);
+  // The hook keys continuity by its normalized checkout path on both sides of the record.
+  const checkout = realPath(repo);
+  const name = createHash("sha256").update(`${checkout}\0feat/billing`, "utf8").digest("hex").slice(0, 24);
   mkdirSync(join(home, "continuity"), { recursive: true });
-  writeFileSync(join(home, "continuity", `${name}.json`), JSON.stringify({ version: 1, checkout: repo, branch: "feat/billing", updated: "2026-11-15T10:00:00Z", ...value }));
+  writeFileSync(join(home, "continuity", `${name}.json`), JSON.stringify({ version: 1, checkout, branch: "feat/billing", updated: "2026-11-15T10:00:00Z", ...value }));
 }
 beforeEach(() => {
-  root = mkdtempSync(join(tmpdir(), "mex-handoff-")); repo = join(root, "repo"); home = join(root, "user", ".mex");
+  root = mkdtempSync(join(tmpdir(), "mex-handoff-")); repo = join(root, "Repo"); home = join(root, "user", ".mex");
   mkdirSync(repo); mkdirSync(home, { recursive: true });
-  repo = realpathSync(repo);
   git(repo, "init", "-b", "main"); git(repo, "config", "user.name", "Alex"); git(repo, "config", "user.email", "alex@example.test");
   writeFileSync(join(repo, "README.md"), "# Billing\nDeploys go to api.example.com.\n"); git(repo, "add", "README.md"); git(repo, "commit", "-m", "init");
   git(repo, "checkout", "-b", "feat/billing");

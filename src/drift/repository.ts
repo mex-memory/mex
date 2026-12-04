@@ -28,6 +28,7 @@ export class RepositoryInventory {
   private listFiles(): string[] | null {
     try {
       const output = execFileSync("git", ["ls-files", "-z", "--cached"], {
+        windowsHide: true,
         cwd: this.root, encoding: "utf8", maxBuffer: 16 * 1024 * 1024, stdio: ["ignore", "pipe", "ignore"],
       });
       const files = [...new Set(output.split("\0").filter(Boolean))];
