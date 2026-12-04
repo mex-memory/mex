@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
 import { KnowledgeError, serializeEntry } from "../knowledge/entry.js";
-import { gateEntry } from "../knowledge/gates.js";
+import { commandChecks, gateEntry } from "../knowledge/gates.js";
 import { containedDirectory } from "../knowledge/files.js";
 import { references } from "../knowledge/references.js";
 import { defaultBase, git } from "../knowledge/share-plan.js";
@@ -20,6 +20,9 @@ import { markUpgraded, upgradedRepo } from "./marker.js";
 import { addUpgradeWorktree, seedOwnedCheckout } from "./checkout.js";
 import { oldAssets, type OldAssets, type UpgradeIssue } from "./local-plan.js";
 import { applyChange, digest, readText, safePath } from "./safe-files.js";
+
+/** An entry holds at most this many checks. */
+const MAX_CHECKS = 32;
 
 /** Files the upgrade branch may write besides its 0.8 sources (run.ts checks the same set). */
 export const OUTPUT = /^(?:\.mex\/(?:AGENTS\.md|SETUP\.md|SYNC\.md|config\.json|sources\.json|native\.json|learned\/(?:[a-z]+\/)?mx_[a-z0-9]{6,64}\.md)|(?:\.agents|\.claude|\.codex)\/skills\/(?:mex-inbox|mex-relay)\/.+|\.claude\/rules\/mex[\w-]*\.md|(?:[^/]+\/)*(?:AGENTS|CLAUDE)\.md)$/u;
@@ -113,10 +116,14 @@ export function prepareUpgrade(options: KnowledgeOptions, now = new Date()): Upg
     const level = !candidate.source.line && tracked(candidate.source.path) ? "team" : "personal";
     if (project.retired.has(candidate.entry.mex.id)) { plan.issues.push({ code: "RETIRED_ENTRY", path: candidate.source.path }); continue; }
     try {
-      const entry = gateEntry(candidate.entry, context);
-      // Sanitizing prose is visible in the entry diff, but old evidence may
-      // never be transformed by a gate while being imported.
+      // The team's 0.8 words stay as written. A command the whole checkout
+      // defines gets a check, so the entry is flagged once that script goes.
+      const checks = [...candidate.entry.mex.checks, ...commandChecks(candidate.entry.text, context)].slice(0, MAX_CHECKS);
+      const entry = gateEntry({ ...candidate.entry, mex: { ...candidate.entry.mex, checks } }, context);
+      // Old evidence may never be transformed by a gate while being imported.
       if (JSON.stringify(entry.mex.checks.filter(c => c.kind === "legacy-grounding")) !== JSON.stringify(candidate.entry.mex.checks.filter(c => c.kind === "legacy-grounding"))) throw new Error("altered grounding");
+      // Any change to the words themselves is listed in the preview.
+      if (entry.text !== candidate.entry.text || entry.mex.one_line !== candidate.entry.mex.one_line) plan.issues.push({ code: "ENTRY_TEXT_CHANGED", path: candidate.source.path });
       if (level === "team") team.push(entry);
       else {
         const path = `${entry.mex.id}.md`, after = serializeEntry(entry);

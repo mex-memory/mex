@@ -46,6 +46,14 @@ describe("removed command pointers", () => {
     expect(plain.stdout.trim().split("\n")).toEqual([expect.stringContaining("mex upgrade")]);
   });
 
+  it("keeps the 0.8 commit hook silent: its check answers with the score the hook stays quiet on", () => {
+    const result = run(["check", "--quiet"]);
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stderr).toBe("");
+    // The hook echoes the output unless it contains 100/100; an empty answer printed a blank line on every commit.
+    expect(result.stdout).toBe("100/100\n");
+  });
+
   it("keeps unrelated removed commands as errors inside agents", () => {
     const result = run(["watch", "--json"], { CODEX_THREAD_ID: "fixture" });
     expect(result.status).toBe(1);

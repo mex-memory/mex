@@ -38,6 +38,7 @@ const REVIEW: Record<string, string> = {
   WATCH_HOOK_REVIEW: "mixed with your own hook lines; remove the MEX lines yourself",
   CACHE_REVIEW: "not a plain file, so it stays",
   ENTRY_GATE_REVIEW: "didn't pass the checks for a shared note",
+  ENTRY_TEXT_CHANGED: "its note differs from what the file says; mex upgrade --diff shows how",
   RETIRED_ENTRY: "was marked wrong before, so it isn't imported again",
 };
 
@@ -79,7 +80,7 @@ function printPreview(plan: UpgradePlan, full: boolean): void {
   const review = [...new Set(open.filter(issue => issue.code === "ENTRY_NEEDS_REVIEW").map(issue => issue.path))];
   list("Part of these could not become notes; the files stay as they are. Save what still matters with mex note", review);
   list("Kept for you to check", open.filter(issue => REVIEW[issue.code]).map(issue => `${issue.path}: ${REVIEW[issue.code]}`));
-  if (plan.ready && (plan.diff || plan.personal.length)) console.log(`To apply exactly this: mex upgrade --apply --expect ${plan.revision}\n${plan.tracked.length ? "Applying commits to a new local branch and pushes nothing. Add --pr only if you want it pushed with a pull request." : "Applying changes only this machine; it commits nothing."}`);
+  if (plan.ready && (plan.diff || plan.personal.length)) console.log(`To apply exactly this: mex upgrade --apply --expect ${plan.revision}\n${plan.tracked.length ? "This commits to a new branch on this machine and pushes nothing. Add --pr to push it and open a pull request." : "This changes files on this machine only and commits nothing."}`);
   else if (plan.ready && plan.upgraded) console.log("Nothing left to do here.");
 }
 

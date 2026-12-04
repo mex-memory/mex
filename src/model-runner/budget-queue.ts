@@ -14,7 +14,7 @@ export type ModelWaitReason = "cap" | "fallback" | "usage-window" | "off" | "que
 export const USAGE_WINDOW_WAIT = "Waiting: the selected agent's usage window needs to reset";
 const REASONS: Record<ModelWaitReason, string> = {
   cap: "Waiting: MEX's automatic model allowance is used up",
-  fallback: "Waiting: the seven automatic batches for unreadable usage are used up",
+  fallback: "Waiting: MEX can't see your agent's usage, so background work is held to 7 batches a week; the next runs once the oldest is a week old",
   "usage-window": USAGE_WINDOW_WAIT,
   off: "Waiting: MEX is off here", queue: "Waiting: another MEX model batch is running",
   storage: "Waiting: MEX could not reserve model allowance",

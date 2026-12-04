@@ -37,7 +37,9 @@ if (isMainModule) {
     const { runHookNote } = await import("./knowledge/hook-note.js");
     await runHookNote();
   } else if (process.argv.length === 4 && process.argv[2] === "check" && process.argv[3] === "--quiet") {
-    // The 0.8 post-commit hook calls this on every commit.
+    // The 0.8 post-commit hook calls this on every commit and prints whatever
+    // comes back unless it holds a perfect score, so a perfect score keeps it quiet.
+    process.stdout.write("100/100\n");
     process.exitCode = 0;
   } else if (!runRemovedCommand(process.argv.slice(2))) {
     // Windows: a screen that read keys can leave a console read pending. Under ConPTY (Windows Terminal) the

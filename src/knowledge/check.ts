@@ -15,7 +15,7 @@ import { KnowledgeError } from "./contract.js";
 import { parseEntry, type KnowledgeEntry } from "./entry.js";
 import { readEntryFile } from "./files.js";
 import { handoffLeftovers } from "./handoff.js";
-import { hasSecret, sanitizeText, stripHidden } from "./gates.js";
+import { hasSecret, ownWords, sanitizeText, stripHidden } from "./gates.js";
 import { references, type References } from "./references.js";
 import { claimHash } from "./state.js";
 
@@ -149,7 +149,8 @@ export function storeGates(files: Array<{ path: string; level: Level }>, source:
     const id = entry.mex.id;
     if (hasSecret(raw)) findings.push({ kind: "store", id, path, message: "holds a possible secret", proven: true });
     if (stripHidden(raw) !== raw) findings.push({ kind: "store", id, path, message: "holds hidden characters", proven: team });
-    if (team) {
+    // The team's own document words are kept as written, like a person's note.
+    if (team && !ownWords(entry.mex)) {
       const removed = sanitizeText(entry.text, source) !== entry.text || sanitizeText(entry.mex.one_line, source) !== entry.mex.one_line;
       if (removed) findings.push({ kind: "store", id, path, message: "names a command or link the repo doesn't have", proven: false });
     }

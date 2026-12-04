@@ -46,6 +46,15 @@ describe("root upgrade command", () => {
   // Preview and apply each prepare a Git worktree, then apply creates a branch and commit.
   // Windows runs of the whole sequence have taken up to 66 seconds.
   }, 90_000);
+  it("says in plain words what applying does and lists a note whose text it changed", async () => {
+    const f = fixture();
+    writeFileSync(join(f.root, ".mex/context/rules.md"), "# Rules\nA cache is​ disposable.\n");
+    f.git("commit", "-qam", "hidden character");
+    await buildUpgradeCommand().parseAsync([], { from: "user" });
+    const text = f.lines.join("\n");
+    expect(text).toContain("This commits to a new branch on this machine and pushes nothing. Add --pr to push it and open a pull request.");
+    expect(text).toContain(".mex/context/rules.md: its note differs from what the file says; mex upgrade --diff shows how");
+  }, 60_000);
   it.each([{ flags: ["--pr"] }, { flags: ["--apply"] }, { flags: ["--finish", "--discard"] }, { flags: ["--expect", "unapproved"] }])("refuses incomplete or conflicting flags $flags", async ({ flags }) => {
     const f = fixture();
     await buildUpgradeCommand().parseAsync([...flags, "--json"], { from: "user" });

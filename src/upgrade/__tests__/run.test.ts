@@ -10,6 +10,7 @@ import { digest } from "../safe-files.js";
 import { prepareUpgrade } from "../plan.js";
 import { completedUpgrade, discardUpgrade, finishUpgrade, pendingUpgrade, runUpgrade, type UpgradeStep } from "../run.js";
 import { legacyPending } from "../marker.js";
+import { teamEntries } from "../../knowledge/team.js";
 
 const now = new Date("2026-11-15T12:00:00Z");
 const ID = "mx_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -303,6 +304,43 @@ describe("reviewed legacy upgrade", () => {
     const again = prepareUpgrade({ projectPath: fresh }, new Date("2026-11-20T12:00:00Z"));
     expect(again).toMatchObject({ upgraded: true, ready: true, tracked: [], personal: [], entries: [] });
     await expect(runUpgrade({ projectPath: fresh }, again.revision, { now: new Date("2026-11-20T12:00:00Z") })).rejects.toMatchObject({ code: "UPGRADE_NOTHING" });
+  });
+
+  it("keeps the team's written commands as they are and checks the ones the repo defines", async () => {
+    const f = fixture();
+    put(f.root, "package.json", JSON.stringify({ name: "app", scripts: { test: "vitest --run" } }));
+    const pattern = ".mex/patterns/database-ops.md";
+    put(f.root, pattern, "# Database ops\n\n## Task: Enable RLS\n1. Enable RLS: `alter table public.<table> enable row level security;`\n"
+      + "2. Run the tests with `bun run test` or `npx vitest --run`.\n3. CI runs `npm test`.\n\n```sql\ncreate unique index idx_t_c on public.t(c);\n```\n");
+    f.git("add", "package.json", pattern); f.git("commit", "-qm", "team patterns");
+    const p = prepareUpgrade(f.options, now);
+    expect(p.ready).toBe(true);
+    expect(p.diff).not.toContain("unverified");
+    expect(p.issues.map(i => i.code)).not.toContain("ENTRY_TEXT_CHANGED");
+    const change = p.tracked.find(c => c.path.startsWith(".mex/learned/") && c.after?.includes(pattern))!;
+    const entry = parseEntry(change.after!);
+    for (const words of ["`alter table public.<table> enable row level security;`", "`bun run test` or `npx vitest --run`", "create unique index idx_t_c on public.t(c);"]) expect(entry.text).toContain(words);
+    // Only commands the whole checkout defines get a check; SQL and npx get none.
+    expect(entry.mex.checks.filter(c => c.kind === "command").map(c => c.target)).toEqual([
+      { run: "bun run test", file: "package.json", pointer: "/scripts/test" },
+      { run: "npm test", file: "package.json", pointer: "/scripts/test" },
+    ]);
+    const result = await runUpgrade(f.options, p.revision, { now });
+    // git grep exits 1 when nothing on the branch matches.
+    expect(() => f.git("grep", "-q", "unverified", result.branch)).toThrow();
+    // A teammate on the merged branch reads the same words.
+    f.git("merge", "--quiet", "--ff-only", result.branch);
+    const team = teamEntries(f.options).entries.find(e => e.entry.mex.id === entry.mex.id)!;
+    expect(team.entry.text).toBe(entry.text);
+    expect(team.entry.mex.checks.filter(c => c.kind === "command")).toHaveLength(2);
+  });
+
+  it("lists an imported entry whose text it had to change", () => {
+    const f = fixture();
+    put(f.root, ".mex/context/notes.md", "# Notes\n\n## Builds\nThe build​ cache lives in dist.\n");
+    f.git("add", ".mex/context/notes.md"); f.git("commit", "-qm", "hidden character");
+    const p = prepareUpgrade(f.options, now);
+    expect(p.issues).toContainEqual({ code: "ENTRY_TEXT_CHANGED", path: ".mex/context/notes.md" });
   });
 
   it("reads neither nested repositories nor what the person keeps out of Git in a tracked scaffold", () => {

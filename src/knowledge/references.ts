@@ -248,3 +248,22 @@ export function commandExists(command: string, source: References): boolean {
   const script = /^(?:(?:node|python3?|bash|sh|pwsh)\s+)?((?:\.\/)?(?:[A-Za-z0-9_-]+\/)+[A-Za-z0-9_.-]+\.(?:[cm]?js|py|sh|ps1))(?:\s+[^;&|<>$`\r\n]*)?$/u.exec(trimmed);
   return !!script && !!repoFile(source.root, script[1]);
 }
+
+const pointerPart = (name: string) => name.replace(/~/gu, "~0").replace(/\//gu, "~1");
+
+/**
+ * Where the repository defines a command, for a check that fails once it is
+ * gone: a root package script (`npm test`, `bun run lint`) or a make target.
+ * Undefined when the definition can't be pinned to one file.
+ */
+export function commandCheckTarget(command: string, source: References): { file: string; pointer: string } | undefined {
+  const trimmed = withoutEnvironment(command.trim());
+  if (/[;&|<>$`\r\n]/u.test(trimmed)) return undefined;
+  const runner = RUNNERS.exec(trimmed);
+  const name = runner && !/^(?:pnpm|yarn)\s+(?:--filter|-F)|^yarn workspace /u.test(trimmed) ? runner[1] : /^npm (test|start|stop|restart)$/u.exec(trimmed)?.[1];
+  if (name !== undefined) return source.packageScripts.get("")?.has(name) && repoFile(source.root, "package.json") ? { file: "package.json", pointer: `/scripts/${pointerPart(name)}` } : undefined;
+  const target = /^make ([\w][\w./-]{0,100})$/u.exec(trimmed)?.[1];
+  if (target === undefined || !source.commands.has(`make ${target}`)) return undefined;
+  const makefile = ["Makefile", "makefile", "GNUmakefile"].find(file => repoFile(source.root, file));
+  return makefile ? { file: makefile, pointer: `/${pointerPart(target)}` } : undefined;
+}

@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { references } from "../references.js";
-import { gateEntry, sanitizeText, stripHidden, hasSecret, assertNoSecrets } from "../gates.js";
+import { commandChecks, gateEntry, sanitizeText, stripHidden, hasSecret, assertNoSecrets } from "../gates.js";
+import type { KnowledgeEntry } from "../entry.js";
 import { note } from "../store.js";
 import { realPath } from "../../record/project.js";
 
@@ -99,6 +100,21 @@ describe("deterministic entry gates", () => {
     mkdirSync(join(root, ".mex/learned"), { recursive: true });
     writeFileSync(join(root, ".mex/learned/mx_self001.md"), "`npm missing`\n");
     expect(sanitizeText("`npm missing`", references(root))).toBe("[unverified command removed]");
+  });
+  it("keeps a team document's words as written, and gates the same words from a model or MEX", () => {
+    const text = "Enable RLS: `alter table public.t enable row level security;` then `npx vitest --run` and `npm test`.";
+    const doc = (id: string, over: Partial<KnowledgeEntry["mex"]["source"]> = {}): KnowledgeEntry => ({ text, mex: { id, kind: "procedure", scope: ["**"],
+      source: { type: "docs", ref: ".mex/patterns/db.md", ...over }, evidence: "docs", one_line: text, checks: [], status: "active", created: "2026-11-15" } });
+    const source = references(root);
+    expect(gateEntry(doc("mx_r0994a0d5f56a3e8f99ac"), source).text).toBe(text);
+    expect(gateEntry(doc("mx_r0994a0d5f56a3e8f99ac", { type: "rule-file", ref: "AGENTS.md" }), source).text).toBe(text);
+    // A secret is still refused.
+    expect(() => gateEntry({ ...doc("mx_r0994a0d5f56a3e8f99ac"), text: `Use api_key=${"y".repeat(24)}.` }, source)).toThrow(/secret/u);
+    const gated = "Enable RLS: [unverified command removed] then [unverified command removed] and `npm test`.";
+    expect(gateEntry(doc(`mx_deep${"a".repeat(32)}`), source).text).toBe(gated);
+    expect(gateEntry(doc(`mx_judge${"a".repeat(32)}`), source).text).toBe(gated);
+    expect(gateEntry(doc("mx_r0994a0d5f56a3e8f99ac", { producer: "learn-deeper" }), source).text).toBe(gated);
+    expect(commandChecks(text, source)).toEqual([{ kind: "command", role: "supporting", target: { run: "npm test", file: "package.json", pointer: "/scripts/test" }, saw: { exists: true }, files: {} }]);
   });
   it("refuses synthetic secrets before initializing the local record", () => {
     const home = join(root, "home");
