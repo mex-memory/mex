@@ -1,5 +1,6 @@
-import { isLearnedEntry, KnowledgeError, validateEntry, type KnowledgeEntry } from "./entry.js";
-import { commandExists, ENV_ASSIGNMENTS, withoutEnvironment, type References } from "./references.js";
+import { isLearnedEntry, KnowledgeError, validateEntry, type EntryCheck, type KnowledgeEntry } from "./entry.js";
+import { entryProducer, ownsEntryId, producer, PRODUCER_IDS } from "./producers.js";
+import { commandCheckTarget, commandExists, ENV_ASSIGNMENTS, withoutEnvironment, type References } from "./references.js";
 
 const PULL_LINK = /^https:\/\/github\.com\/[^/?#]+\/[^/?#]+\/pull\/\d+(?=[/?#]|$)/u;
 
@@ -136,16 +137,58 @@ const PROSE_AFTER_PROGRAM = new Set(["in", "on", "at", "for", "to", "from", "wit
   "it", "this", "that", "these", "those", "we", "you", "our", "your", "its", "so", "also", "too", "rather", "than", "like", "unless",
   "when", "before", "after", "because", "if", "version", "versions", "anymore", "any", "all", "everything"]);
 
+/**
+ * Words people wrote themselves: a typed `mex note`, or a section of the team's
+ * own documents (a 0.8 scaffold or an instruction file) imported as it is. No
+ * gate rewrites them; secrets and hidden characters are still refused. Text a
+ * model or MEX wrote, even from a document, always passes the text gates.
+ */
+export function ownWords(mex: KnowledgeEntry["mex"]): boolean {
+  if (mex.source.type === "person") return entryProducer(mex) === "note";
+  if (mex.evidence !== "docs" || (mex.source.type !== "docs" && mex.source.type !== "rule-file")) return false;
+  return entryProducer(mex) === "unknown" && !isLearnedEntry(mex)
+    && !PRODUCER_IDS.some(id => id !== "note" && ownsEntryId(mex.id, producer(id)));
+}
+
+/**
+ * A command check for each command in the text that the repository defines as
+ * a package script or make target, so the entry is flagged once it is gone.
+ * Code spans and code block lines only; an unverifiable command gets nothing.
+ */
+export function commandChecks(text: string, source: References): EntryCheck[] {
+  const found = new Map<string, EntryCheck>();
+  const consider = (command: string) => {
+    const run = command.trim().replace(/^\$\s+/u, "");
+    if (!run || found.has(run) || !looksLikeCommand(run) || !commandExists(run, source)) return;
+    const target = commandCheckTarget(run, source);
+    if (target) found.set(run, { kind: "command", role: "supporting", target: { run, ...target }, saw: { exists: true }, files: {} });
+  };
+  const fences = /```[^\n]*\n([\s\S]*?)```/gu;
+  for (const match of text.matchAll(fences)) for (const line of match[1].split(/\r?\n/u)) consider(line);
+  for (const match of text.replace(fences, "").matchAll(/`([^`\n]+)`/gu)) consider(match[1]);
+  return [...found.values()];
+}
+
+/** Keep recorded command checks so a removed script can still fail its check. */
+export function gateStoredEntry(input: KnowledgeEntry, source: References): KnowledgeEntry {
+  return gateEntry(input, source, undefined, true);
+}
+
 /** Gates apply on writes and reads; editing learned files by hand cannot bypass them. */
-export function gateEntry(input: KnowledgeEntry, source: References, keptCheck?: (index: number) => void): KnowledgeEntry {
+export function gateEntry(input: KnowledgeEntry, source: References, keptCheck?: (index: number) => void, keepRecordedCommands = false): KnowledgeEntry {
   const clean = (value: unknown): unknown => typeof value === "string" ? stripHidden(value)
     : Array.isArray(value) ? value.map(clean)
       : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clean(v)])) : value;
   const entry = validateEntry(clean(input));
   assertNoSecrets(entry);
-  entry.text = sanitizeText(entry.text, source);
-  entry.mex.one_line = sanitizeText(entry.mex.one_line, source);
-  if (entry.mex.source.quote) entry.mex.source.quote = sanitizeText(entry.mex.source.quote, source);
+  // A typed note can warn against a command the repository doesn't verify, and
+  // a team document can show SQL or a tool call. Their checks describe the
+  // evidence separately from the people's words.
+  if (!ownWords(entry.mex)) {
+    entry.text = sanitizeText(entry.text, source);
+    entry.mex.one_line = sanitizeText(entry.mex.one_line, source);
+    if (entry.mex.source.quote) entry.mex.source.quote = sanitizeText(entry.mex.source.quote, source);
+  }
   // source.ref is provenance (for example a reviewed PR), not a payload link.
   // Its source authority is checked by the store/capture boundary.
   // A learned review rule cites the pull requests it was learned from. Those links
@@ -153,7 +196,7 @@ export function gateEntry(input: KnowledgeEntry, source: References, keptCheck?:
   // same repository as the entry's own source: a check, never delivered text.
   const ownPulls = isLearnedEntry(entry.mex) && entry.mex.evidence === "review" ? pullRepository(entry.mex.source.ref) : undefined;
   entry.mex.checks = entry.mex.checks.filter((check, index) => {
-    const kept = check.kind === "command" ? commandExists(check.target.run, source)
+    const kept = check.kind === "command" ? keepRecordedCommands || commandExists(check.target.run, source)
       : check.kind === "source" && "url" in check.target
         ? source.links.has(check.target.url) || (ownPulls !== undefined && pullRepository(check.target.url) === ownPulls)
         : true;

@@ -26,7 +26,7 @@ import { USAGE_WINDOW_WAIT } from "../model-runner/budget-queue.js";
 import { readBoundedTextFile } from "../knowledge/files.js";
 import type { RuleScan } from "../knowledge/rule-files.js";
 import type { NativeAgent } from "../knowledge/agents-in-use.js";
-import { detectAgents, type AgentId, type AgentStatus } from "../model-runner/agents.js";
+import { AGENT_SUPPORT_LATER, detectAgents, releaseAgent, type AgentId, type AgentStatus } from "../model-runner/agents.js";
 import type { PluginAgent } from "../install/index.js";
 import type { Agent } from "../install/settings.js";
 import { clearEarlyHeader, headerAlreadyDrawn } from "./early-header.js";
@@ -124,10 +124,10 @@ interface HookSummary {
   /** No supported agent's command-line tool is installed. */
   absent?: boolean;
 }
-/** Hook status for the Agents row. Deep-analysis limits are not hook problems, so a runner that cannot read is left off. */
-export function agentHookLines(statuses: readonly Pick<AgentStatus, "id" | "name" | "installed" | "hooks" | "runner">[], hooked: readonly string[]): string[] {
-  return statuses.filter(status => status.installed && status.runner.ok && !hooked.includes(status.id))
-    .map(status => `${status.name} · deep analysis only${status.hooks === "none" ? " · MEX hooks don't support it yet" : " · run mex install to add hooks"}`);
+export function agentHookLines(statuses: readonly Pick<AgentStatus, "id" | "name" | "installed" | "hooks">[], hooked: readonly string[], env = process.env): string[] {
+  return statuses.filter(status => status.installed && !hooked.includes(status.id)).map(status =>
+    !releaseAgent(status.id, env) || status.hooks === "none" ? `${status.name} ${AGENT_SUPPORT_LATER}`
+      : `${status.name} found · run mex install to add hooks`);
 }
 
 async function installHooks(env: NodeJS.ProcessEnv): Promise<HookSummary> {
@@ -136,20 +136,17 @@ async function installHooks(env: NodeJS.ProcessEnv): Promise<HookSummary> {
   let installedAgents: AgentId[] | undefined;
   try {
     const detected = detectAgents({ env, includeSessions: false });
-    installedAgents = detected.filter(agent => agent.installed).map(agent => agent.id);
+    installedAgents = detected.filter(agent => agent.installed && releaseAgent(agent.id, env)).map(agent => agent.id);
     const { installAgents, AGENT_NAMES } = await import("../install/index.js");
     // A settings folder is enough for hooks: the VS Code extension and the desktop apps read the same
     // settings and have no command on PATH. Only deep analysis needs the command-line tool, and it says so.
     const withHooks = detected.filter(agent => agent.installed && agent.hooks === "supported");
-    if (!withHooks.length) {
-      return { note: "Agents: no supported agent found. Install Claude Code or Codex, then run mex.", notices: [], absent: true, installedAgents };
-    }
     const result = await installAgents({
       env, available: id => withHooks.some(agent => agent.id === id),
       ...(env.MEX_TEST_CLI_ENTRY ? { entry: env.MEX_TEST_CLI_ENTRY } : {}),
     });
-    const details = agentHookLines(detected, result.agents);
-    if (!result.agents.length) return { note: "Agents: no hooks installed. Install a supported agent, then run mex install.", notices: [], details, absent: true, installedAgents };
+    const details = agentHookLines(detected, result.agents, env);
+    if (!result.agents.length) return { note: "Agents: no supported agent found. Open Claude Code or Codex, then run mex.", notices: result.notices, details, absent: true, installedAgents };
     const where = result.agents.map(agent => AGENT_NAMES[agent]);
     const slow = result.runnerProblem === "timeout";
     const off = result.runner === "node" && !slow;
@@ -160,7 +157,8 @@ async function installHooks(env: NodeJS.ProcessEnv): Promise<HookSummary> {
         : off ? `Agents: ${list(where)} · MEX's native hook is missing, so nothing reaches them yet. Reinstall MEX.`
           : `Agents: ${list(where)} · hooks installed in your user settings`,
       // The trust and timing notices matter when hooks first change; repeat runs stay quiet.
-      notices: result.changes.length ? result.notices.filter(notice => !/native hook isn't installed|still starting/u.test(notice)) : [],
+      notices: result.notices.filter(notice => notice.startsWith("Review ")
+        || result.changes.length > 0 && !/native hook isn't installed|still starting/u.test(notice)),
     };
   } catch (error) {
     return { note: agentInstallNote(error), notices: [], installedAgents };
@@ -386,6 +384,19 @@ async function runSetup(options: RepoStartOptions,
   }
   killAt("installed", env);
 
+  // A merged upgrade branch records itself in the repo's config: its checkouts are 0.9 repos.
+  if (place.kind === "git" && (await import("../upgrade/marker.js")).legacyPending(place.root)) {
+    const { completedUpgrade } = await import("../upgrade/run.js");
+    const done = await Promise.resolve().then(() => completedUpgrade({ projectPath: place.root })).catch(() => undefined);
+    if (!done) {
+      const { upgradeSetupLines } = await import("../upgrade/cleanup-plan.js");
+      const notices = [...(hooks.note ? [hooks.note] : []), ...(hooks.details ?? []), ...hooks.notices];
+      const lines = [...notices, ...upgradeSetupLines(place.root)];
+      for (const line of rich ? rich.notes(lines) : renderNotes(lines, fit())) write(line);
+      return { exitCode: 0, place: place.kind, turnedOn: false };
+    }
+  }
+
   const findings: Finding[] = [];
   let shown = 0, commandsSaved = false;
   /** Rich: print the findings added since the last step, as the run goes. */
@@ -490,7 +501,7 @@ async function runSetup(options: RepoStartOptions,
         if (!atTerminal && current.usageLimit) await showAnalysisPause(context, current.usageLimit);
         const watched = atTerminal && isAnalysisActive(current) ? await watchLearnDeeper(context, current.jobId) : current;
         if (!watched || isAnalysisActive(watched)) return { exitCode: 0, place: place.kind, projectId, turnedOn: true };
-        const after = [...hooks.notices, ...(hooks.absent && hooks.note ? [hooks.note] : [])];
+        const after = [...hooks.notices, ...(hooks.details ?? []), ...(hooks.absent && hooks.note ? [hooks.note] : [])];
         const learned = await reviewAfterAnalysis(context, watched.jobId, 0, after);
         for (const line of rich ? rich.notes(after) : renderNotes(after, mode)) write(line);
         const summary = (rich ?? new Rich()).summary({ name, ms: elapsed(), commandsSaved: !!setup?.found?.recipes, findings: hookAttention(hooks), learned, hooksOff: hooks.off, agentsUnavailable: hooks.absent });
@@ -626,7 +637,6 @@ async function runSetup(options: RepoStartOptions,
     if (finishJobs.length) { try { (await import("../record/background.js")).ensureBackground(); } catch { /* the next command starts it */ } }
     return { exitCode: 130, place: place.kind, projectId, turnedOn: true, exitNow: true };
   }
-  if (git && existsSync(join(checkout.path, ".mex", "ROUTER.md"))) notes.push("This repo has MEX 0.8 files. Run mex upgrade to bring them into 0.9 (preview first, nothing changes until you apply).");
   notes.push(...hooks.notices);
   const name = basename(displayPath(checkout.path));
   if (rich) {
@@ -666,7 +676,7 @@ async function runSetup(options: RepoStartOptions,
     }
   }
   if (exitCode === 130 || stop.asked) return { exitCode: 130, place: place.kind, projectId, turnedOn: true, exitNow: true };
-  if (hooks.note && (rebuildRules || hooks.absent)) {
+  if (hooks.note && (rebuildRules || hooks.absent || hooks.details?.length)) {
     const agents = [{
       state: hooks.agents?.length && !hooks.off && !hooks.slow && !hooks.absent ? "ok" : "attention", text: hooks.note,
       details: hooks.details?.map(line => rich?.dim(line) ?? line),

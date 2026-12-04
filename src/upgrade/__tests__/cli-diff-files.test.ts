@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { diffFiles } from "../cli.js";
+import { blockerLine, diffFiles } from "../cli.js";
 
 describe("upgrade preview summary", () => {
   it("lists each file a diff touches with what happens to it", () => {
@@ -13,5 +13,16 @@ describe("upgrade preview summary", () => {
       { path: ".mex/learned/mx_a.md", change: "new" },
       { path: "AGENTS.md", change: "changed" },
     ]);
+  });
+});
+
+describe("upgrade blockers", () => {
+  it("says in one line what to do about each", () => {
+    for (const code of ["UNCOMMITTED_OUTPUT", "DESTINATION_EXISTS", "TRACKED_CACHE_REVIEW", "LEGACY_DUPLICATE_ENTITY_ID", "SOMETHING_NEW"]) {
+      const line = blockerLine({ code, path: ".mex/x.md", blocking: true });
+      expect(line).not.toContain("\n");
+      expect(line).toMatch(/run mex upgrade again\.$/u);
+    }
+    expect(blockerLine({ code: "UNCOMMITTED_OUTPUT", path: ".claude/rules/mex.md" })).toBe("Commit or undo your change to .claude/rules/mex.md; MEX writes that file. Then run mex upgrade again.");
   });
 });

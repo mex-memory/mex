@@ -1,16 +1,20 @@
 package delivery
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/record/place"
 )
 
 func (f *fixture) start(source string) string {
@@ -200,5 +204,79 @@ func TestSubagentBrief(t *testing.T) {
 	db.QueryRow("SELECT budget FROM epochs WHERE agent_id='agent-2'").Scan(&budget)
 	if budget != 600 {
 		t.Fatal(budget)
+	}
+}
+
+// "Where you left off" runs git several times; on a busy machine that took
+// seconds and held the whole session start. Now what isn't ready in time
+// waits, unshown, for the next new session.
+func TestSlowCarryDoesNotHoldTheSessionStart(t *testing.T) {
+	f := newFixture(t)
+	var calls atomic.Int32
+	gather, wait := gatherCarries, carryWait
+	defer func() { gatherCarries, carryWait = gather, wait }()
+	carryWait = 300 * time.Millisecond
+	gatherCarries = func(contract.Event, Environment) []capture.Carry {
+		if calls.Add(1) == 1 {
+			time.Sleep(3 * time.Second)
+		}
+		text := "Where the person left off on main: the failing login test."
+		return []capture.Carry{{EntryID: "mex:continuity", NoticeID: "continuity:fixture", Text: text, Tokens: 12}}
+	}
+	started := time.Now()
+	if out := f.start("startup"); strings.Contains(out, "left off") {
+		t.Fatalf("a late carry was sent: %s", out)
+	}
+	if took := time.Since(started); took > 2*time.Second {
+		t.Fatalf("a slow carry held the session start for %s", took)
+	}
+	f.session = "s2"
+	mustHave(t, f.start("startup"), "Where the person left off on main")
+}
+
+// The first session after a commit that removes the scripts three loaded
+// lines name: the start names all three, each quoted with what holds now,
+// and asks for the rule files to be rebuilt.
+func TestSessionStartNamesEveryStaleRuleFileLine(t *testing.T) {
+	f := newFixture(t)
+	f.project, f.agent = "g-0123456789abcdef01234567", "codex"
+	real, err := place.RealPath(f.root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	f.root = real
+	f.file("package.json", `{"scripts":{"test":"vitest","test:unit":"vitest --dir src","lint":"eslint ."}}`)
+	key := func(script string) string {
+		return fmt.Sprintf("    - kind: key\n      role: supporting\n      target: {file: package.json, pointer: \"/scripts/%s\"}\n      saw: {value: %q}\n      files: {}\n", script, map[string]string{"test": "vitest", "test:unit": "vitest --dir src"}[script])
+	}
+	lines := map[string]spec{
+		"mx_quick0001": {kind: "recipe", oneLine: "Run npm run test:unit before pushing; npm test needs Docker.", checks: []string{key("test:unit"), key("test")}},
+		"mx_lint00001": {kind: "recipe", oneLine: "Lint with npm run lint.", checks: []string{commandCheck("npm run lint", "lint")}},
+		"mx_full00001": {kind: "recipe", oneLine: "The full suite: npm run test.", checks: []string{commandCheck("npm run test", "test")}},
+	}
+	rules := "<!-- mex:generated -->\n"
+	for _, id := range []string{"mx_full00001", "mx_lint00001", "mx_quick0001"} {
+		s := lines[id]
+		s.id, s.level, s.text = id, "personal", s.oneLine
+		f.entry(s)
+		rules += "- " + s.oneLine + " <!-- mex:" + id + " -->\n"
+	}
+	f.file("AGENTS.md", rules)
+	manifest, _ := json.Marshal(map[string]any{"version": 1, "files": map[string]string{"AGENTS.md": fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(rules)))}})
+	if err := os.WriteFile(filepath.Join(f.home, "projects", f.project, "native-local.json"), manifest, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	f.file("package.json", `{"scripts":{"test:ci":"vitest","test:quick":"vitest --dir src"}}`)
+	ctx := f.start("startup")
+	mustHave(t, ctx, "Correction: these lines in MEX's rule files no longer match the code.",
+		"- \"Run npm run test:unit before pushing; npm test needs Docker.\": `package.json` has no `test:unit` or `test` scripts now",
+		"- \"Lint with npm run lint.\": `package.json` has no `lint` script now",
+		"- \"The full suite: npm run test.\": `package.json` has no `test` script now",
+		"`test:ci`, `test:quick`")
+	if strings.Contains(ctx, "set aside the notes") {
+		t.Fatalf("the general line was used with every stale line named:\n%s", ctx)
+	}
+	if pending, err := os.ReadDir(filepath.Join(f.dir, NativePendingFolder)); err != nil || len(pending) != 1 {
+		t.Fatalf("no rule-file rebuild asked for: %v %v", pending, err)
 	}
 }

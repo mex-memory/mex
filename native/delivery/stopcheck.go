@@ -17,6 +17,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"math"
 	"os"
 	"path"
 	"path/filepath"
@@ -26,6 +27,7 @@ import (
 
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/graph"
+	"github.com/mex-memory/mex/native/index/shift"
 	"github.com/mex-memory/mex/native/internal/contract"
 	"github.com/mex-memory/mex/native/internal/shellparse"
 	"github.com/mex-memory/mex/native/record"
@@ -60,6 +62,8 @@ type stopTurn struct {
 	// time that row was written, after the edit.
 	lastEdit   map[string]int64
 	lastEditAt map[string]time.Time
+	proofEdits map[string]int64
+	changed    ChangedLines
 	// commands is true when the turn ran a shell command.
 	commands bool
 	// since is when the turn began: the previous stop, else the session's
@@ -100,7 +104,7 @@ func StopChecks(ev contract.Event, env Environment) contract.Reply {
 	if saveStopCursor(cursorFile, stopCursor{Last: rows[len(rows)-1].ID, At: now.UTC().Format(time.RFC3339Nano)}) != nil {
 		return contract.Reply{} // without a cursor the next stop could read this turn again
 	}
-	turn := readTurn(rows)
+	turn := readTurn(rows, env.StopEdits)
 	if (len(turn.lastEdit) == 0 && !turn.commands) || ev.StopActive {
 		return contract.Reply{} // a turn that changed nothing, or a stop already sent back
 	}
@@ -143,7 +147,15 @@ func StopChecks(ev contract.Event, env Environment) contract.Reply {
 					return false
 				}
 				if !e.Learned() {
-					return e.Evidence != "mined" || (ok && v.Verdict == held)
+					if e.Evidence == "mined" && (!ok || v.Verdict != held) {
+						return false
+					}
+					item := fullItem(it)
+					verdict := unknown
+					if ok {
+						verdict = v.Verdict
+					}
+					return item != nil && shape(candidate{item: item, rel: rel}, verdict, senv).action == "given"
 				}
 				// A Stop finding sends the agent back. A pointer cannot justify
 				// that decision, even when the finding otherwise matched.
@@ -185,12 +197,39 @@ func StopChecks(ev contract.Event, env Environment) contract.Reply {
 }
 
 // readTurn indexes a turn's edit rows. Commands are matched in order later.
-func readTurn(rows []record.JournalEntry) stopTurn {
-	t := stopTurn{rows: rows, lastEdit: map[string]int64{}, lastEditAt: map[string]time.Time{}}
+// StopEdit is bounded, local metadata about a journal edit, without file text.
+type StopEdit struct {
+	Path          string        `json:"path"`
+	At            string        `json:"at"`
+	Ranges        []shift.Range `json:"ranges,omitempty"`
+	Placed        bool          `json:"placed,omitempty"`
+	Documentation bool          `json:"documentation,omitempty"`
+	Whole         bool          `json:"whole,omitempty"`
+}
+
+func readTurn(rows []record.JournalEntry, edits []StopEdit) stopTurn {
+	t := stopTurn{rows: rows, lastEdit: map[string]int64{}, lastEditAt: map[string]time.Time{},
+		proofEdits: map[string]int64{}, changed: ChangedLines{}}
+	byTool := make(map[[2]string]StopEdit, len(edits))
+	for _, edit := range edits {
+		key := [2]string{edit.Path, edit.At}
+		if _, exists := byTool[key]; exists {
+			byTool[key] = StopEdit{} // Can't tell which ranges belong to which edit.
+		} else {
+			byTool[key] = edit
+		}
+	}
 	for _, r := range rows {
 		switch {
 		case r.Kind == "edit" && r.Text != "":
 			t.lastEdit[r.Text] = r.ID
+			if !shift.DocumentationPath(r.Text) {
+				edit, known := byTool[[2]string{r.Text, r.TS}]
+				if !known || !edit.Documentation && (edit.Placed || edit.Whole) {
+					t.proofEdits[r.Text] = r.ID
+				}
+				t.changed.apply(r.Text, edit.Ranges, edit.Placed, !edit.Documentation, true)
+			}
 			if at, err := time.Parse(time.RFC3339Nano, r.TS); err == nil {
 				t.lastEditAt[r.Text] = at
 			}
@@ -230,7 +269,7 @@ func (t stopTurn) ranAfter(after int64, match func(segment string) bool) bool {
 	return false
 }
 
-// ── CI obligations ──
+// â”€â”€ CI obligations â”€â”€
 
 // obligationFindings: knowledge-08's CI path obligations ("after changes in
 // X, run Y") whose area the turn edited, where none of their commands ran
@@ -249,7 +288,7 @@ func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState,
 		}
 		var last int64
 		var edited []string
-		for rel, id := range turn.lastEdit {
+		for rel, id := range turn.proofEdits {
 			if inScope(it, rel) {
 				edited = append(edited, rel)
 				last = max(last, id)
@@ -386,7 +425,7 @@ func scriptOf(words []string) (manager, script string) {
 	return "", ""
 }
 
-// ── Direct tests ──
+// â”€â”€ Direct tests â”€â”€
 
 // directTestsFinding: the definitions this turn changed have tests that call
 // them directly, and no test command after the last edit to those files ran
@@ -399,18 +438,25 @@ func directTestsFinding(ev contract.Event, env Environment, turn stopTurn, oblig
 			covered[rel] = true
 		}
 	}
-	changed := map[string][]LineSpan{}
+	changed := ChangedLines{}
 	var last int64
-	for file, spans := range env.Changed {
-		rel, ok := place.RelativeToCheckout(ev.Checkout, file)
-		if !ok || covered[rel] {
+	turnChanges := turn.changed
+	if env.Changed != nil {
+		// Direct callers can supply their own exact ranges.
+		turnChanges = ChangedLines{}
+		for file, spans := range env.Changed {
+			if rel, ok := place.RelativeToCheckout(ev.Checkout, file); ok {
+				turnChanges[rel] = spans
+			}
+		}
+	}
+	for rel, spans := range turnChanges {
+		id, editedNow := turn.proofEdits[rel]
+		if !editedNow || covered[rel] || graph.TestPath(rel) || len(spans) == 0 ||
+			spans[len(spans)-1].To == math.MaxInt32 {
 			continue
 		}
-		id, editedNow := turn.lastEdit[rel]
-		if !editedNow || graph.TestPath(rel) {
-			continue
-		}
-		changed[rel] = append(changed[rel], spans...)
+		changed[rel] = spans
 		last = max(last, id)
 	}
 	if len(changed) == 0 {
@@ -425,43 +471,18 @@ func directTestsFinding(ev contract.Event, env Environment, turn stopTurn, oblig
 		return stopFinding{}, false
 	}
 	defer done()
-	symbols := changedDefinitions(view, ix, changed)
-	direct := directTests(view, symbols)
+	symbols := changedDefinitions(view, ix, changed, true)
+	direct, names := directTests(view, symbols)
 	if len(direct) == 0 {
 		return stopFinding{}, false
 	}
 	if turn.ranAfter(last, func(segment string) bool { return testCommand(segment) && namesAny(segment, direct) }) {
 		return stopFinding{}, false
 	}
-	names := make([]string, 0, len(symbols))
-	for _, s := range symbols {
-		if !contains(names, s.Name) {
-			names = append(names, s.Name)
-		}
-	}
 	line := fmt.Sprintf("You changed %s. No test run since your last edit included the %s that %s %s directly: %s. Run %s now.",
 		namedFiles(names), pick(len(direct), "test", "tests"), pick(len(direct), "calls", "call"), pick(len(names), "it", "them"),
 		namedFiles(direct), pick(len(direct), "it", "them"))
 	return stopFinding{rule: stopTestsRule, line: line}, true
-}
-
-// directTests are the test files that call the changed definitions directly.
-func directTests(view graph.View, symbols []graph.Symbol) []string {
-	var out []string
-	for _, def := range symbols {
-		tests, err := view.R.Tests(def.ID)
-		if err != nil {
-			return nil
-		}
-		tests, _ = graph.KeepTests(tests, def.Name, view.R, view.Files, view.Src)
-		for _, t := range tests {
-			if t.Reach == graph.Direct && !contains(out, t.Test.Path) {
-				out = append(out, t.Test.Path)
-			}
-		}
-	}
-	sort.Strings(out)
-	return out
 }
 
 // namesAny reports a command word naming one of the test files: the path,
@@ -488,7 +509,7 @@ func namesAny(segment string, tests []string) bool {
 	return false
 }
 
-// ── The reason ──
+// â”€â”€ The reason â”€â”€
 
 func stopMessage(found []stopFinding) string {
 	var b strings.Builder
@@ -535,7 +556,7 @@ func pick(n int, one, many string) string {
 	return many
 }
 
-// ── The turn cursor ──
+// â”€â”€ The turn cursor â”€â”€
 
 // stopCursor is the last journal row a stop in this session has read, and
 // when that stop ran.

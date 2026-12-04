@@ -173,6 +173,40 @@ function siblingExclusions(root: string, manifest: NativeManifest, checkouts: re
   return [...others];
 }
 
+/** A folder rename can carry an ignored AGENTS.md into Git. Only an exact
+ * copy of a generated file whose old folder disappeared can be removed. */
+function removeMovedRules(root: string, before: Record<string, string>, planned: Set<string>, result: NativeWrite, writer?: RecordWriter): string[] {
+  const missing = Object.entries(before).filter(([name]) =>
+    name.endsWith("/AGENTS.md") && !existsSync(join(root, posix.dirname(name))));
+  if (!missing.length) return [];
+  const byHash = new Map<string, string[]>();
+  for (const [name, digest] of missing) byHash.set(digest, [...byHash.get(digest) ?? [], name]);
+  let names: string[];
+  try {
+    names = execFileSync("git", ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", ":(glob)**/AGENTS.md"],
+      { encoding: "utf8", windowsHide: true, timeout: 2000, maxBuffer: 256 * 1024 }).split("\0");
+  } catch { return missing.map(([name]) => name); }
+  const retry: string[] = [];
+  for (const name of new Set(names)) {
+    if (!name.endsWith("/AGENTS.md") || planned.has(name) || Object.hasOwn(before, name)) continue;
+    let original: string[] | undefined;
+    try {
+      assertNativePath(name);
+      if (!existingParent(root, name)) continue;
+      const full = join(root, name);
+      const current = readText(full);
+      if (current === undefined || !current.includes(GENERATED_MARK)) continue;
+      original = byHash.get(hash(current.replace(/\r\n/gu, "\n")));
+      if (!original) continue;
+      writeExact(writer, full, current, undefined);
+      result.removed.push(name);
+    } catch {
+      if (original) retry.push(...original);
+    }
+  }
+  return retry;
+}
+
 /** Apply a plan. Shared files go to the working tree; local ones too, hidden from git. */
 export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrite {
   // A checkout root may use the OS's ordinary alias (/var on macOS). Resolve
@@ -209,6 +243,10 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
     const isTracked = sharing === "local" ? localTracking(root, paths) : undefined;
     const after: NativeManifest = { version: 1, files: {} };
     const planned = new Set(files.map(f => f.path));
+    for (const name of removeMovedRules(root, before.files, planned, result, options.writer)) {
+      // Keep the ownership proof so a later rebuild can finish the cleanup.
+      after.files[name] = before.files[name];
+    }
     for (const file of files) {
       if (isTracked?.(file.path)) {
         result.kept.push(file.path);

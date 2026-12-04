@@ -20,6 +20,8 @@ import (
 
 // apiObligation is knowledge-08's CI path obligation for packages/api.
 func apiObligation(f *fixture) {
+	f.file(".github/workflows/api.yml", "on:\n  pull_request:\n    paths: ['packages/api/**']\n")
+	f.file("packages/api/package.json", `{"scripts":{"test":"vitest run"}}`)
 	f.entry(ciObligationSpec("mx_factapi", "packages/api", ".github/workflows/api.yml"))
 	f.verdict("mx_factapi", held)
 }
@@ -247,7 +249,7 @@ func stopTestFixture(t *testing.T, indexed bool) *fixture {
 		plantStopTestGraph(t, f)
 	}
 	f.file(stopSourceFile, "export function parseRoute(route: string) {\n  return route.trim();\n}\n")
-	f.file(stopTestFile, "import { parseRoute } from '../src/routes';\nfunction testParseRoute() {\n  return parseRoute('/orders');\n}\n")
+	f.file(stopTestFile, "import { parseRoute } from '../src/routes';\ntest('parseRoute trims input', () => {\n  expect(parseRoute('/orders')).toBe('/orders');\n});\n")
 	f.start("startup")
 	return f
 }
@@ -276,7 +278,7 @@ CREATE TABLE edges(source TEXT, target TEXT, kind TEXT, line INT, resolution_met
 CREATE TABLE unresolved_refs(reference_name TEXT, from_node_id TEXT, status TEXT, reference_kind TEXT, candidates TEXT, line INT);`)
 	execSQL(`INSERT INTO nodes VALUES
 		('parseRoute', 'parseRoute', ?, 1, 3, 'function', 1, '', '', NULL),
-		('testParseRoute', 'testParseRoute', ?, 2, 4, 'function', 0, '', '', NULL)`, stopSourceFile, stopTestFile)
+		('testParseRoute', '<callback:2>', ?, 2, 4, 'function', 0, '', '', NULL)`, stopSourceFile, stopTestFile)
 	execSQL(`INSERT INTO edges VALUES('testParseRoute', 'parseRoute', 'calls', 3, 'explicit-import', NULL)`)
 	pointer, err := json.Marshal(map[string]any{"version": 1, "root": f.root, "base": base, "as_of": "2026-11-15T00:00:00Z"})
 	if err != nil {
@@ -568,5 +570,112 @@ func TestStopLearnedObligationNeedsCurrentInputs(t *testing.T) {
 				t.Fatalf("stale obligation text reached the agent: %+v", r)
 			}
 		})
+	}
+}
+
+func TestStopDirectTestsIgnoresHelperCallers(t *testing.T) {
+	for _, test := range []struct{ name, file, source string }{
+		{"helper path", "packages/api/tests/base.ts", "test('parseRoute', () => {\n  return parseRoute('/');\n});\n"},
+		{"helper function", stopTestFile, "function helper() {\n  return parseRoute('/');\n}\n"},
+		{"unrelated case", stopTestFile, "test('builds an order', () => {\n  return parseRoute('/');\n});\n"},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := stopTestFixture(t, true)
+			f.file(test.file, "\n"+test.source)
+			db, err := sql.Open("sqlite", filepath.Join(index.Directory(f.dir, f.project), "graph-base-test.db"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := db.Exec("UPDATE nodes SET file_path=? WHERE id='testParseRoute'", test.file); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			f.journal(editRow(stopSourceFile))
+			if r := stopWithChangedFile(f, stopSourceFile); r != (contract.Reply{}) {
+				t.Fatalf("a helper triggered Stop: %+v", r)
+			}
+		})
+	}
+}
+
+func TestStopDirectTestsKeepsChangeInsideDefinition(t *testing.T) {
+	for _, test := range []struct {
+		name, source string
+		span         LineSpan
+		deny         bool
+	}{
+		{"unplaced edit", "export function parseRoute(route: string) {\n  return route.trim();\n}\n", wholeFile()[0], false},
+		{"new neighboring function", "export function parseRoute(route: string) {\n  return route.trim();\n}\nexport function buildRoute() { return '/'; }\n", LineSpan{4, 4}, false},
+		{"changed function", "export function parseRoute(route: string) {\n  return route.toLowerCase();\n}\n", LineSpan{2, 2}, true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := stopTestFixture(t, true)
+			f.file(stopSourceFile, test.source)
+			f.journal(editRow(stopSourceFile))
+			env := f.env()
+			env.Changed = ChangedLines{filepath.Join(f.root, stopSourceFile): {test.span}}
+			r := StopChecks(f.event(contract.Stop), env)
+			if (r.Decision == contract.Deny) != test.deny {
+				t.Fatalf("unexpected Stop decision: %+v", r)
+			}
+		})
+	}
+}
+
+func TestStopPrefersTestsNamedForTheChangedPythonSymbol(t *testing.T) {
+	f := stopTestFixture(t, true)
+	const (
+		source    = "src/text.py"
+		dedicated = "tests/test_capfirst.py"
+		common    = "tests/test_strings.py"
+		helper    = "tests/test_forms.py"
+	)
+	f.file(source, "def capfirst(value):\n    return value[0].upper() + value[1:]\n")
+	f.file(dedicated, "def test_capfirst():\n    assert capfirst('word') == 'Word'\n")
+	f.file(common, "def test_capfirst_in_a_list():\n    assert capfirst('word') == 'Word'\n")
+	f.file(helper, "def test_form_label():\n    assert label(capfirst('word')) == 'Word'\n")
+	db, err := sql.Open("sqlite", filepath.Join(index.Directory(f.dir, f.project), "graph-base-test.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO nodes VALUES
+		('capfirst', 'capfirst', ?, 1, 2, 'function', 1, '', '', NULL),
+		('dedicated', 'test_capfirst', ?, 1, 2, 'function', 0, '', '', NULL),
+		('common', 'test_capfirst_in_a_list', ?, 1, 2, 'function', 0, '', '', NULL),
+		('helper', 'test_form_label', ?, 1, 2, 'function', 0, '', '', NULL);
+		INSERT INTO edges VALUES
+		('dedicated', 'capfirst', 'calls', 2, 'explicit-import', NULL),
+		('common', 'capfirst', 'calls', 2, 'explicit-import', NULL),
+		('helper', 'capfirst', 'calls', 2, 'explicit-import', NULL)`, source, dedicated, common, helper); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	f.journal(editRow(source))
+	r := stopWithChangedFile(f, source)
+	if r.Decision != contract.Deny || !strings.Contains(r.Reason, dedicated) ||
+		strings.Contains(r.Reason, common) || strings.Contains(r.Reason, helper) {
+		t.Fatalf("want only the dedicated test, got %+v", r)
+	}
+}
+
+func TestStopCIUsesTheLastCodeEdit(t *testing.T) {
+	f := newFixture(t)
+	apiObligation(f)
+	f.start("startup")
+	f.journal(editRow(stopSourceFile))
+	codeAt := f.now.UTC().Format(time.RFC3339Nano)
+	f.journal(commandRow("npm run -w packages/api test", 0))
+	f.journal(editRow(stopSourceFile))
+	env := f.env()
+	env.StopEdits = []StopEdit{
+		{Path: stopSourceFile, At: codeAt, Placed: true},
+		{Path: stopSourceFile, At: f.now.UTC().Format(time.RFC3339Nano), Placed: true, Documentation: true},
+	}
+	if r := StopChecks(f.event(contract.Stop), env); r != (contract.Reply{}) {
+		t.Fatalf("documentation restarted the CI obligation: %+v", r)
 	}
 }

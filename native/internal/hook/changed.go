@@ -20,11 +20,13 @@ import (
 const (
 	changedMaxAge  = 7 * 24 * time.Hour
 	maxShellMtimes = 64
+	maxStopEdits   = 128
 )
 
 type changeState struct {
 	Lines       delivery.ChangedLines `json:"lines"`
 	ShellMtimes map[string]int64      `json:"shell_mtimes,omitempty"`
+	StopEdits   []delivery.StopEdit   `json:"stop_edits,omitempty"`
 }
 
 func changedPath(recordDirectory string, ev contract.Event) string {
@@ -50,17 +52,30 @@ func loadChanged(file string) changeState {
 	return changeState{Lines: delivery.ChangedLines{}}
 }
 
-// noteChanged adds placed edits to the session's changed lines. Only edits
-// in an indexed checkout arrive here, so nothing else is kept. Two edits at
-// once can lose one update; the card then names fewer tests, never wrong ones.
-func noteChanged(ev contract.Event, recordDirectory string, edits []fileEdit) {
+// noteChanged keeps ranges for cards and edit metadata for Stop's journal
+// turn. A missing metadata update can't supply a range for a Stop finding.
+func noteChanged(ev contract.Event, recordDirectory string, edits []fileEdit, now time.Time) {
 	if len(edits) == 0 || recordDirectory == "" || ev.SessionID == "" {
 		return
 	}
 	file := changedPath(recordDirectory, ev)
 	state := loadChanged(file)
 	for _, edit := range edits {
-		state.Lines.Apply(edit.path, edit.ranges, edit.placed)
+		if edit.indexed {
+			state.Lines.Apply(edit.path, edit.ranges, edit.placed)
+		}
+		if edit.rel != "" {
+			if len(edit.ranges) > 64 {
+				edit.ranges, edit.placed = nil, false
+			}
+			state.StopEdits = append(state.StopEdits, delivery.StopEdit{
+				Path: edit.rel, At: now.UTC().Format(time.RFC3339Nano), Ranges: edit.ranges,
+				Placed: edit.placed, Documentation: edit.documentation, Whole: edit.whole,
+			})
+		}
+	}
+	if len(state.StopEdits) > maxStopEdits {
+		state.StopEdits = state.StopEdits[len(state.StopEdits)-maxStopEdits:]
 	}
 	writeChanged(file, state)
 }

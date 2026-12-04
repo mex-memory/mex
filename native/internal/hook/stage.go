@@ -80,7 +80,7 @@ func stageTrigger(ev contract.Event) (run bool, paths []string, budget time.Dura
 			case contract.ToolRead:
 				add(tool.Input.Path)
 			default:
-				for _, edit := range editsOf(tool) {
+				for _, edit := range editsOf(tool, ev.Cwd) {
 					readsOnly = false
 					add(edit.path)
 				}

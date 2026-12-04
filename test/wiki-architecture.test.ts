@@ -859,6 +859,8 @@ describe("no unscoped scaffold writes", () => {
       "src/team/local-state/receipt-signer.ts": "atomically provisions the bounded local-only C preview signing credential",
       "src/team/relay/cli/local-preview.ts": "removes only the exact contained checkout-local Relay receipt after successful apply",
       "src/telemetry/store.ts": "writes only the empty jobs-pending marker in the machine record home; never a project file",
+      "src/upgrade/checkout.ts": "writes only the sparse-checkout list inside its own temporary upgrade worktree's git folder; never the person's repo config",
+      "src/upgrade/marker.ts": "writes the upgraded marker into .mex/config.json of its own temporary upgrade worktree, which becomes the reviewed upgrade branch",
       "src/upgrade/run.ts": "writes its exact approved upgrade journal/receipt and personal imports in machine state; unlinks only previewed disposable Wiki caches after hash checks; tracked publication stays in its owned temporary worktree",
       "src/upgrade/safe-files.ts": "applies only byte-rechecked preview outputs through contained atomic publication; deletes only exact approved obsolete files, with no recursive removal",
     };

@@ -176,6 +176,20 @@ describe("concurrency rules", () => {
     const { job: learning } = enqueueJob(writer, { kind: "test-learning", projectId: project("repo-c") });
     expect(blockedReason(reader(), learning)).toBe("Waiting: learning is running in repo-b");
   });
+  it("runs urgent work ahead of work queued before it, and the rest in queue order", async () => {
+    const a = project("repo-a"), b = project("repo-b");
+    const order: string[] = [];
+    registerJobKind<{ name: string; now?: boolean }, null>({ name: "test-order", label: "Order", scope: "project", sideEffects: "none",
+      runBatch({ params }) { order.push(params.name); return { checkpoint: null, done: true }; },
+      urgent: (row) => (JSON.parse(row.params) as { now?: boolean }).now === true });
+    registerJobKind<{ name: string }, null>({ name: "test-order-model", label: "Model", scope: "project", sideEffects: "none",
+      runBatch({ params }) { order.push(params.name); return { checkpoint: null, done: true }; } });
+    enqueueJob(writer, { kind: "test-order-model", projectId: a, params: { name: "model a" } });
+    enqueueJob(writer, { kind: "test-order", projectId: b, params: { name: "plain b" } });
+    enqueueJob(writer, { kind: "test-order", projectId: a, params: { name: "urgent a", now: true } });
+    while (await runOneBatch(writer, "background:1:x") === "ran") { /* drain */ }
+    expect(order).toEqual(["urgent a", "model a", "plain b"]);
+  });
   it("returns the open job instead of queuing a second one for the same project and kind", () => {
     const a = project("repo-a");
     const first = enqueueJob(writer, { kind: "test-batches", projectId: a });

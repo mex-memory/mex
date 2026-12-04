@@ -89,10 +89,10 @@ function writeSources(worktree: string, approved: SharedCoverage[], network: Ret
 }
 
 /** Shared metadata and native files, also used by upgrade's reviewed worktree. */
-export function writeSharedKnowledgeFiles(options: KnowledgeOptions, approved: SharedCoverage[] = []): string[] {
+export function writeSharedKnowledgeFiles(options: KnowledgeOptions, approved: SharedCoverage[] = [], scratch = false): string[] {
   writeConfig(options.projectPath);
   writeSources(options.projectPath, approved, sharedNetwork(options, approved));
-  const native = rebuildNative(options, { sharedOnly: true, force: true });
+  const native = rebuildNative(options, { sharedOnly: true, force: true, scratch });
   return [".mex/config.json", ".mex/sources.json", ...(existsSync(join(options.projectPath, ".mex/native.json")) ? [".mex/native.json"] : []), ...native.written ?? [], ...native.removed ?? [], ...native.unchanged ?? []];
 }
 
@@ -130,7 +130,8 @@ function writeShare(worktree: string, plan: SharePlan, originalOptions: Knowledg
     applyTeamWrite(preview, preview.revision, options, learned ? undefined : quote);
     paths.add(preview.path);
   }
-  for (const path of writeSharedKnowledgeFiles(options, plan.coverage)) paths.add(path);
+  // The share worktree is removed after its commit: nothing for uninstall to restore.
+  for (const path of writeSharedKnowledgeFiles(options, plan.coverage, true)) paths.add(path);
   return Object.fromEntries([...paths].map(path => [path, existsSync(join(worktree, path)) ? digest(readFileSync(join(worktree, path))) : null]));
 }
 

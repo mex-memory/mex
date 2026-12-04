@@ -1,3 +1,5 @@
+> [英文 README](README.md) 介绍当前版本（0.9）。此译文正在更新。
+
 <div align="center">
 
 <h1 id="mex">
@@ -42,7 +44,7 @@
 需要 Node 22.5 或更高版本（带 `node:sqlite`），支持 Windows、macOS 和 Linux，并需要 Claude Code 或 Codex。
 
 ```sh
-npm i -g mex-agent@next
+npm i -g mex-agent
 cd your-repo
 mex
 ```
@@ -187,7 +189,7 @@ apps/api tests use mocha, not jest, despite the root jest.config.js
 在你运行 `mex share` 之前，什么都不会被跟踪；`mex share` 会在新分支上提交 `.mex/learned/*.md`、生成的规则文件，以及 `.mex/config.json`、`sources.json` 和 `native.json`。`mex handoff` 写入 `.mex/handoffs/`，由你提交。你的笔记和 MEX 的数据库保存在仓库之外的 MEX 主目录中。
 
 **Hub、Wiki 和 MCP 去哪了？**
-它们不在这个 beta 里。重建的 Hub 计划在 0.9.0 推出，beta 没有 MCP 服务器。MEX 0.8.5 仍在 npm 的 `latest` 标签上，见它的 [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.zh-CN.md)。在 0.8 的仓库里，`mex hub` 仍会打开你的 0.8 页面。
+它们不在这个 beta 里。重建的 Hub 计划在 0.9.0 推出，beta 没有 MCP 服务器。MEX 0.8.5 的说明见其 [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.zh-CN.md)。在 0.8 的仓库里，`mex hub` 仍会打开你的 0.8 页面。
 
 ## 已知限制
 
@@ -208,7 +210,7 @@ apps/api tests use mocha, not jest, despite the root jest.config.js
 ## 从 0.8 升级
 
 ```sh
-npm i -g mex-agent@next
+npm i -g mex-agent
 cd your-0.8-repo
 mex upgrade          # 仅预览
 ```

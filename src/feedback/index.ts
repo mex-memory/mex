@@ -38,7 +38,7 @@ function defaultOpen(url: string): void {
     os === "darwin" ? ["open", [url]] as const :
     os === "win32" ? ["cmd", ["/c", "start", "", url]] as const :
     ["xdg-open", [url]] as const;
-  const child = spawn(cmd, args, { stdio: "ignore", detached: true });
+  const child = spawn(cmd, args, { windowsHide: true, stdio: "ignore", detached: true });
   // No browser / no DISPLAY — swallow; opening is best-effort.
   child.on("error", () => {});
   child.unref();

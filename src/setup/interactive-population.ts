@@ -248,6 +248,7 @@ function ownProcessTree(child: ChildProcess, options: InteractivePopulationOptio
 function snapshotProcesses(): Promise<readonly ProcessIdentity[] | null> {
   return new Promise((resolve) => {
     execFile("ps", ["-A", "-o", "pid=,ppid=,lstart="], {
+      windowsHide: true,
       encoding: "utf8", env: { ...process.env, LC_ALL: "C" },
       timeout: PROCESS_SNAPSHOT_TIMEOUT_MS, maxBuffer: PROCESS_SNAPSHOT_BYTES, killSignal: "SIGKILL",
     }, (error, stdout) => {

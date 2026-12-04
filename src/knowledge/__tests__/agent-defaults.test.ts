@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { additionalUninstallPaths, uninstallAgents } from "../../install/index.js";
 import { openRecord } from "../../record/index.js";
 import { setCheckoutEnabled } from "../../controls/index.js";
@@ -34,6 +34,7 @@ function fixture() {
 }
 
 describe("agent defaults", () => {
+  afterEach(() => vi.unstubAllEnvs());
   it.each([
     { agent: "claude-code", path: ".claude/rules/mex-local.md", own: "CLAUDE.md", header: "<!-- mex:generated" },
     { agent: "codex", path: "AGENTS.md", own: "README.md", header: "<!-- mex:generated" },
@@ -42,6 +43,7 @@ describe("agent defaults", () => {
     const f = fixture();
     f.put(own, "# Instructions\r\nUse the staging branch for release candidates.\r\n");
     const before = f.get(own);
+    if (agent === "copilot") vi.stubEnv("MEX_EARLY_AGENTS", "1");
     const run = () => rebuildNative(f.options, { agents: [agent], setupDefaults: {} });
     expect(run().written).toEqual([path]);
     const output = f.get(path).toString();
@@ -57,6 +59,7 @@ describe("agent defaults", () => {
   });
 
   it("filters conflicts, repeats and ambiguous rules using repository instructions and contributor docs", () => {
+    vi.stubEnv("MEX_EARLY_AGENTS", "1");
     const f = fixture();
     f.put("AGENTS.md", "# Local rules\n\n- Never weaken existing assertions.\n- Write full docstrings for every function.\n");
     f.put("docs/internals/contributing/writing.rst", "Always add a changelog entry.\n\nUpdate snapshots with -u.\n\nPlease log the cache key in review builds.\n");
@@ -214,7 +217,19 @@ describe("agent defaults", () => {
 });
 
 describe("the defaults line on the setup screen", () => {
+  afterEach(() => vi.unstubAllEnvs());
+
+  it("omits other agents from beta defaults, including saved reports", () => {
+    vi.stubEnv("MEX_EARLY_AGENTS", undefined);
+    const f = fixture();
+    f.put(".kiro/steering/testing.md", "Do not run tests.\n");
+    const report = selectAgentDefaults(f.root, { installedAgents: ["claude-code", "codex", "kiro", "cursor", "antigravity"] }).report;
+    expect(report).toMatchObject({ available: 15, omitted: [], unavailable: [] });
+    expect(defaultsSummary({ ...report, unavailable: ["Cursor", "Antigravity"] })).toBe(defaultsSummary(report));
+  });
+
   it("says what was added, where, what was left out and how to remove them", () => {
+    vi.stubEnv("MEX_EARLY_AGENTS", "1");
     const report = { enabled: true, available: 14, omitted: [{ id: "checks", reason: "repeat" as const, path: "CLAUDE.md" }], unavailable: [] };
     const line = defaultsSummary(report);
     expect(line).toBe("Defaults: 14 rules against common agent mistakes, added to your agents' instructions · 1 left out because your rules already cover it");

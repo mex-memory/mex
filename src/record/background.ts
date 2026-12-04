@@ -408,6 +408,11 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
         if (state.hold) saveRestart(writer, encodeMemoryRestart({ ...state, hold: false }));
         writer.db.prepare("UPDATE jobs SET reason=NULL WHERE reason=?").run(MEMORY_HOLD_REASON);
       }
+      // A rule file agents load already says something the code no longer holds: rewrite it first,
+      // before usage reports, graph work and model batches, so the next session reads the new file.
+      let staleRules = 0;
+      try { staleRules = queuePendingNative(writer); } catch { /* the pass below retries */ }
+      if (staleRules > 0 && await runOneBatch(writer, self, { signal: shutdown.signal }) === "ran") lastWork = clock();
       if (clock() - lastTelemetry >= 60_000) {
         lastTelemetry = clock();
         try { await sendUsageReports(writer, clock()); } catch { /* Usage reporting never stops product jobs. */ }

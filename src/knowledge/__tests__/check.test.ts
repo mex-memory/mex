@@ -96,6 +96,12 @@ describe("mex check without the native binary", () => {
     expect(formatCheck(report, "/")).toMatch(/^3 held, 1 being checked, 0 withheld, 0 unknown/u);
     expect(formatCheck(report, "/")).not.toMatch(/\/100|score/u);
   });
+  it("shows an imported 0.8 note's symbol links as their names", () => {
+    const report: CheckReport = { ok: true, source: "native", entries: [], counts: { held: 0, changed: 0, broken: 0, unknown: 1 }, findings: [], problems: 0 };
+    report.entries.push({ id: "mx_a00001", level: "team", path: "x", kind: "fact", verdict: "unknown", checks: [],
+      one_line: "[`planEviction()`](mex://function:a60f01ded9e82a451126abd7ad5eef63) owns eligibility; [docs](https://example.test) stay." });
+    expect(formatCheck(report, "/")).toContain("`planEviction()` owns eligibility; [docs](https://example.test) stay.");
+  });
 });
 
 // The real evaluator. Building Go is slow, so this runs where the Go CI job

@@ -10,6 +10,7 @@ import (
 
 	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/proc"
 )
 
 // noteTimeout bounds the in-session note. Prompt hooks have 10 s on both
@@ -33,7 +34,7 @@ var runNote = func(h home, checkout, text string) noteResult {
 	ctx, cancel := context.WithTimeout(context.Background(), noteTimeout)
 	defer cancel()
 	body, _ := json.Marshal(map[string]string{"project": checkout, "text": text})
-	cmd := exec.CommandContext(ctx, l.Node, l.Entry, "__hook-note")
+	cmd := proc.Hide(exec.CommandContext(ctx, l.Node, l.Entry, "__hook-note"))
 	cmd.Dir = checkout
 	cmd.Stdin = bytes.NewReader(body)
 	// The CLI must not start hooks, setup or background work for this.

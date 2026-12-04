@@ -30,10 +30,10 @@ var readOnlyAgents = map[string]bool{"explore": true, "plan": true, "claude-code
 
 // lifecycleBlock builds the recovery block (after compaction), the resume
 // corrections, or the subagent brief, and records them in the ledger.
-func lifecycleBlock(h *record.Hooks, ev contract.Event, env Environment, reason string, signal int, epoch record.Epoch) (string, error) {
+func lifecycleBlock(h *record.Hooks, ev contract.Event, env Environment, reason string, signal int, epoch record.Epoch, start brief.Result) (string, error) {
 	switch {
 	case reason == "startup" || reason == "clear" || reason == "fork":
-		return startBlock(h, ev, env)
+		return startBlock(h, ev, env, start)
 	case reason == "compact" && signal == 1:
 		var checked string
 		if ev.Agent == "claude-code" {

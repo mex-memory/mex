@@ -2,6 +2,7 @@ import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
 import { mkdtempSync, rmSync, mkdirSync, writeFileSync, readFileSync, existsSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
+import { AGENT_VARIABLES } from "../src/repo-start/caller.js";
 
 // We test via the module's public exports. Each test gets a fresh MEX_HOME
 // so the global config / telemetry-id files are isolated. We use MEX_HOME (not
@@ -36,7 +37,7 @@ function restoreCwd(): void {
 
 beforeEach(() => {
   // These exercise a personal installation even when the suite runs on CI.
-  for (const key of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "TF_BUILD", "BUILDKITE", "CIRCLECI", "JENKINS_URL", "MEX_OFFLINE"]) vi.stubEnv(key, "");
+  for (const key of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "TF_BUILD", "BUILDKITE", "CIRCLECI", "JENKINS_URL", "MEX_OFFLINE", ...AGENT_VARIABLES]) vi.stubEnv(key, "");
   originalMexHome = process.env.MEX_HOME;
   originalDoNotTrack = process.env.DO_NOT_TRACK;
   originalMexTelemetry = process.env.MEX_TELEMETRY;

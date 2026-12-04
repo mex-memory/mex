@@ -285,7 +285,7 @@ it("ships distinct judge/deep CLI paths and a noninitializing dry run with no la
     mkdirSync(join(root, ".mex")); writeFileSync(join(root, ".mex/ROUTER.md"), "---\nname: router\ndescription: Fixture\n---\n# Fixture\n");
     const deep = run("--deep", "--dry-run", "--warnings"); expect(deep.status, deep.stderr + deep.stdout).toBe(0); expect(deep.stdout).toContain("Running drift check"); expect(deep.stdout).not.toContain("Knowledge judge:");
     expect(existsSync(join(root, ".mex/config.json"))).toBe(false);
-    const help = run("--help"); expect(help.stdout).toContain("--deep");
+    const help = run("--help"); expect(help.stdout).not.toContain("--deep");
   } finally { writer.close(); }
 });
 
@@ -326,7 +326,8 @@ it("publishes free rule evidence and Review before the cap, invalidates new file
       {kind:"pattern",role:"supporting",target:{scope:"src/**",pattern:"datefns(",match:"literal"},saw:{count:2},files:{}}
     ]},"Dates use datefns because that is the convention.");
     const file=join(root,".mex/learned/mx_policy0.md"),original=serializeEntry(value);writeFileSync(file,original);
-    writeFileSync(join(root,"src/dates.ts"),"moment();datefns();\n");
+    // Committed: a rule is judged on committed code, never on an uncommitted edit.
+    writeFileSync(join(root,"src/dates.ts"),"moment();datefns();\n");git("add","src");git("commit","-qm","Use moment once");
     writePatterns(indexDirectory(writer.location.directory,projectId),[literalPattern("moment("),literalPattern("datefns(")]);
     await buildIndex({root,projectId,recordDirectory:writer.location.directory,workers:0});
     const model=vi.fn(async(_request: {prompt:string})=>{throw new ModelWaitError("cap");});

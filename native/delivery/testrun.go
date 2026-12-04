@@ -92,7 +92,7 @@ func testRunCards(ev contract.Event, env Environment) []answerCard {
 		return nil
 	}
 	defer done()
-	symbols := changedDefinitions(view, ix, changed)
+	symbols := changedDefinitions(view, ix, changed, false)
 	if len(symbols) == 0 {
 		return nil
 	}
@@ -134,7 +134,7 @@ func abs(n int) int {
 // changedDefinitions lists the innermost definitions the changed lines
 // touch, outside test files, at most maxChangedSymbols of them, each with
 // the file's hash today.
-func changedDefinitions(view graph.View, ix *index.Reader, changed map[string][]LineSpan) []graph.Symbol {
+func changedDefinitions(view graph.View, ix *index.Reader, changed map[string][]LineSpan, forStop bool) []graph.Symbol {
 	isTest := func(path string) bool {
 		if t, known := ix.TestFlag(path); known {
 			return t
@@ -197,7 +197,11 @@ func changedDefinitions(view graph.View, ix *index.Reader, changed map[string][]
 					if inOutline[d.Name] || d.Kind == "class" || d.Kind == "interface" {
 						continue
 					}
-					if now, ok := graph.DeclaredIn(lines, d); ok && overlaps(spans, now.Start, now.End) {
+					now, ok := graph.DeclaredIn(lines, d)
+					if ok && forStop {
+						now.End, ok = stopDefinitionEnd(lines, now)
+					}
+					if ok && overlaps(spans, now.Start, now.End) {
 						d.Hash = hash
 						fromGraph = append(fromGraph, d)
 					}

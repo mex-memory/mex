@@ -62,6 +62,21 @@ function leftovers(f: ReturnType<typeof fixture>): string[] {
 }
 
 describe("bare mex in a repository", () => {
+  it("silences the command used by the old post-commit hook", () => {
+    const f = fixture();
+    mkdirSync(join(f.root, ".mex"));
+    writeFileSync(join(f.root, ".mex", "ROUTER.md"), "# Old router\n");
+    const normal = f.run(["check"]);
+    expect(normal.stdout).toContain("0.8 scaffold");
+    // The 0.8 hook prints whatever comes back unless it is a perfect score.
+    for (const [flags, stdout] of [[["--quiet"], "100/100\n"], [["--quiet", "--json"], ""]] as const) {
+      const quiet = f.run(["check", ...flags]);
+      expect(quiet.status).toBe(0);
+      expect(quiet.stdout).toBe(stdout);
+      expect(quiet.stderr).toBe("");
+    }
+  });
+
   it("gives agent callers the short next step", () => {
     const f = fixture();
     const result = f.run([], { env: { CLAUDECODE: "1" } });
@@ -227,11 +242,26 @@ describe("bare mex in a repository", () => {
     git(f.root, "add", "."); git(f.root, "commit", "-qm", "0.8 scaffold");
     const result = f.run();
     expect(result.status, result.stderr).toBe(0);
-    expect(result.stdout).toContain("This repo has MEX 0.8 files. Run mex upgrade to bring them into 0.9 (preview first, nothing changes until you apply).");
+    expect(result.stdout).toContain("This repo has MEX 0.8 files.");
+    expect(result.stdout).toContain("See the full preview with mex upgrade.");
+    expect(existsSync(f.home)).toBe(false);
     localState(f.root);
     expect(f.status()).toBe("");
     writeFileSync(join(f.root, ".mex", "ROUTER.md"), "# Router, edited\n");
     expect(f.status()).toBe("M .mex/ROUTER.md");
+  });
+
+  it("sets up a teammate's checkout of a merged upgrade, whose config records it, as a 0.9 repo", () => {
+    const f = fixture();
+    mkdirSync(join(f.root, ".mex", "context"), { recursive: true });
+    writeFileSync(join(f.root, ".mex", "ROUTER.md"), "# Router\n");
+    writeFileSync(join(f.root, ".mex", "context", "architecture.md"), "# Architecture\n");
+    writeFileSync(join(f.root, ".mex", "config.json"), JSON.stringify({ knowledge: { version: 1, shared: true }, upgrade: { from: "0.8" } }, null, 2) + "\n");
+    git(f.root, "add", "."); git(f.root, "commit", "-qm", "upgraded from 0.8");
+    const result = f.run();
+    expect(result.status, result.stderr).toBe(0);
+    expect(result.stdout).not.toContain("MEX 0.8 files");
+    expect(existsSync(f.home)).toBe(true);
   });
 
   it("never turns an off repo back on and leaves its exclude file alone", () => {

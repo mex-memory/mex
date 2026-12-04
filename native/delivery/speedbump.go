@@ -139,7 +139,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 		if err != nil || (ok && (v.Verdict == broken || v.Verdict == changed)) {
 			continue // a rule the code no longer supports never stops an edit
 		}
-		if b.item.Entry.Learned() {
+		{
 			it := fullItem(b)
 			if it == nil {
 				continue
@@ -150,7 +150,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 			}
 			shaped := shapeBump(b, it, verdict)
 			if shaped.action != "given" {
-				if shaped.action == "replaced" && rechecking == "" {
+				if it.Entry.Learned() && shaped.action == "replaced" && rechecking == "" {
 					rechecking = learnedPointer(id)
 				}
 				continue

@@ -18,7 +18,7 @@ export async function boundedProcess(file: string, args: string[], options: { cw
     const stop = (reason: "cancelled" | "resource-limited") => {
       stopped ??= reason;
       if (!child.pid) return;
-      try { if (process.platform === "win32") { spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { stdio: "ignore" }).on("error", () => child.kill("SIGKILL")); } else process.kill(-child.pid, "SIGKILL"); } catch { /* Process already settled. */ }
+      try { if (process.platform === "win32") { spawn("taskkill", ["/pid", String(child.pid), "/T", "/F"], { windowsHide: true, stdio: "ignore" }).on("error", () => child.kill("SIGKILL")); } else process.kill(-child.pid, "SIGKILL"); } catch { /* Process already settled. */ }
     };
     const abort = () => stop("cancelled"); options.signal?.addEventListener("abort", abort, { once: true });
     if (options.signal?.aborted) abort();

@@ -8,6 +8,7 @@ import { blockedReason, ownerId, recoverInterruptedJobs, requestJob, runOneBatch
 import { ensureBackground, queueJob } from "../record/background.js";
 import { judgeCandidates } from "./job.js";
 import { evaluate } from "./native.js";
+import { position, uncommittedRules } from "./evidence.js";
 import { pendingJudgeRequest, type JudgeParams } from "./pending.js";
 import { sessionWorkEnabled } from "./session.js";
 
@@ -73,8 +74,11 @@ export async function runJudgeSync(options: KnowledgeOptions & { dryRun?: boolea
     if (options.dryRun) {
       const report = await (dependencies.evaluate ?? evaluate)({ checkout: project.root, project_id: project.projectId,
         mex_home: project.location.home, record_directory: project.location.directory });
-      const candidates = judgeCandidates(report, params, project.location.home, project.projectId, reader!);
+      const found = judgeCandidates(report, params, project.location.home, project.projectId, reader!);
+      const waiting = await uncommittedRules(project.root, found, await position(project.root));
+      const candidates = found.filter(c => !waiting.has(c.item.id));
       write(`Would run the knowledge judge: ${candidates.filter(c => !c.spare).length} changed or broken entries; ${candidates.filter(c => c.spare).length} complete entries with changed files, only with spare allowance.`);
+      if (waiting.size) write(`${waiting.size} ${waiting.size === 1 ? "rule waits" : "rules wait"} until the edits near ${waiting.size === 1 ? "it are" : "them are"} committed.`);
       write("Free rule evidence and corrections run first. Cached judgments, safe evidence and the model cap determine which calls can run.");
       write(selectedAgent ? `Runner: ${selectedAgent}, cheap model, inside the cap.` : "Install the current host's CLI, or Claude Code or Codex in a standalone terminal, to run the judge.");
       write("Dry run: no job queued, model called or knowledge changed. Use `mex sync --deep` for the interactive session.");

@@ -17,7 +17,10 @@ The older `disable` and `enable` names remain aliases. `mex config set telemetry
 
 The CLI shows this explanation once for the new reporting version, including after an upgrade from 0.8:
 
-> MEX sends anonymous usage counts to help improve it: never code, file paths, prompts or repo names. Turn off any time: mex telemetry off (or DO_NOT_TRACK=1)
+> MEX sends anonymous usage counts to help improve it: never code, file paths, prompts or repo names. Inspect: mex telemetry inspect
+> Nothing has been sent yet. Turn it off now or any time: mex telemetry off (or DO_NOT_TRACK=1)
+
+Nothing is sent for the first hour after this notice, so you can read it and turn telemetry off first. Counts recorded in that hour are held, not sent; turning telemetry off drops them. `mex telemetry status` says when the first send can happen, and `mex telemetry inspect` shows it as `held_until`. Runs without a terminal, such as agents and scripts, never show the notice, so they never start sending.
 
 The installation ID is random and permits repeat-use measurement. This is pseudonymous data; the notice does not mean that successive reports are unlinkable.
 

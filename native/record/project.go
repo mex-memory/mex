@@ -7,6 +7,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/mex-memory/mex/native/internal/proc"
 )
 
 type ProjectIdentity struct {
@@ -21,7 +23,7 @@ type GitRunner func(directory string, args ...string) (string, error)
 func runGit(directory string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), 1500*time.Millisecond)
 	defer cancel()
-	cmd := exec.CommandContext(ctx, "git", append([]string{"-C", directory}, args...)...)
+	cmd := proc.Hide(exec.CommandContext(ctx, "git", append([]string{"-C", directory}, args...)...))
 	output, err := cmd.Output()
 	return strings.TrimSpace(string(output)), err
 }

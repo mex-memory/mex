@@ -30,7 +30,7 @@ export function handoffSlug(branch: string): string {
 export function handoffPath(branch: string): string { return `${HANDOFF_DIR}/${handoffSlug(branch)}.md`; }
 
 function git(root: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" } });
+  return execFileSync("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" } });
 }
 function tryGit(root: string, ...args: string[]): string | undefined {
   try { return git(root, ...args); } catch { return undefined; }

@@ -261,6 +261,7 @@ export function renderPlanProgress(state: SetupPlanState): string {
 export function discoverSkippedSourceFolders(projectRoot: string): string[] {
   try {
     const paths = execFileSync("git", ["ls-files", "-z", "--cached"], {
+      windowsHide: true,
       cwd: projectRoot, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, timeout: 5_000,
       stdio: ["ignore", "pipe", "ignore"],
     }).split("\0").filter((path) => isSupportedSourceFile(path)

@@ -16,8 +16,8 @@ import (
 func TestChangedLinesPerSession(t *testing.T) {
 	dir := t.TempDir()
 	ev := contract.Event{Agent: "claude-code", SessionID: "s1", Kind: contract.PostTool}
-	noteChanged(ev, dir, []fileEdit{{path: "/repo/a.ts", ranges: []shift.Range{{From: 3, To: 4}}, placed: true}})
-	noteChanged(ev, dir, []fileEdit{{path: "/repo/b.ts", placed: false}})
+	noteChanged(ev, dir, []fileEdit{{indexed: true, path: "/repo/a.ts", ranges: []shift.Range{{From: 3, To: 4}}, placed: true}}, time.Now())
+	noteChanged(ev, dir, []fileEdit{{indexed: true, path: "/repo/b.ts", placed: false}}, time.Now())
 
 	pre := ev
 	pre.Kind = contract.PostTool
@@ -51,14 +51,14 @@ func TestShellChangedUpdatesLegacySession(t *testing.T) {
 func TestChangedFilesPrunedAfterAWeek(t *testing.T) {
 	dir := t.TempDir()
 	ev := contract.Event{Agent: "claude-code", SessionID: "old", Kind: contract.PostTool}
-	noteChanged(ev, dir, []fileEdit{{path: "/repo/a.ts", ranges: []shift.Range{{From: 1, To: 1}}, placed: true}})
+	noteChanged(ev, dir, []fileEdit{{indexed: true, path: "/repo/a.ts", ranges: []shift.Range{{From: 1, To: 1}}, placed: true}}, time.Now())
 	file := changedPath(dir, ev)
 	old := time.Now().Add(-8 * 24 * time.Hour)
 	if err := os.Chtimes(file, old, old); err != nil {
 		t.Fatal(err)
 	}
 	fresh := contract.Event{Agent: "claude-code", SessionID: "new", Kind: contract.PostTool}
-	noteChanged(fresh, dir, []fileEdit{{path: "/repo/a.ts", ranges: []shift.Range{{From: 1, To: 1}}, placed: true}})
+	noteChanged(fresh, dir, []fileEdit{{indexed: true, path: "/repo/a.ts", ranges: []shift.Range{{From: 1, To: 1}}, placed: true}}, time.Now())
 	pruneChanged(contract.Event{Agent: "claude-code", SessionID: "new", Kind: contract.SessionStart, Source: "startup"}, dir, time.Now())
 	if _, err := os.Stat(file); !os.IsNotExist(err) {
 		t.Fatal("week-old file kept")

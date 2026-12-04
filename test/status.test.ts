@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-vi.mock("../src/hooks/shim/binary.js", async original => ({ ...await original<typeof import("../src/hooks/shim/binary.js")>(), selfTestBinary: () => ({ ok: true, version: "0.9.0-beta.1.1" }) }));
+vi.mock("../src/hooks/shim/binary.js", async original => ({ ...await original<typeof import("../src/hooks/shim/binary.js")>(), selfTestBinary: () => ({ ok: true, version: "0.9.0-beta.2" }) }));
 import { formatStatus, readCodeMap, readStatus, statusProblems } from "../src/status.js";
 import { installAgents } from "../src/install/index.js";
 import { openRecord } from "../src/record/index.js";
@@ -19,14 +19,14 @@ function fixture(network = false) {
   const writer = openRecord({ ...storage, projectPath: root, git: () => { throw new Error("No git"); } });
   const projectId = writer.checkout(root)!.project_id, location = writer.location;
   writer.close();
-  const env = { ...process.env, CLAUDE_CONFIG_DIR: join(base, "claude"), CODEX_HOME: join(base, "codex"), MEX_OFF: "0" };
+  const env = { ...process.env, PATH: base, CLAUDE_CONFIG_DIR: join(base, "claude"), CODEX_HOME: join(base, "codex"), MEX_OFF: "0" };
   return { base, home, root, projectId, location, env, options: { ...storage, cwd: root, env, now } };
 }
 
 it("reads installed agents, cached verdicts and last hook call without writing", async () => {
   const f = fixture(), binary = join(f.base, "native"), entry = join(f.base, "cli.js"), fallback = join(f.base, "fallback.cjs");
   writeFileSync(binary, "fixture"); writeFileSync(entry, ""); writeFileSync(fallback, "");
-  await installAgents({ home: f.home, userHome: f.base, cwd: f.root, env: f.env, available: () => true, nativeBinary: binary, entry, fallbackFile: fallback, selfTest: () => ({ ok: true, version: "0.9.0-beta.1.1" }) });
+  await installAgents({ home: f.home, userHome: f.base, cwd: f.root, env: f.env, available: () => true, nativeBinary: binary, entry, fallbackFile: fallback, selfTest: () => ({ ok: true, version: "0.9.0-beta.2" }) });
   const writer = openRecord({ home: f.home, isNetwork: () => false });
   writer.db.prepare("INSERT INTO jobs(id,kind,state,created_at,updated_at,finished_at) VALUES('fixture','memory-filter','done',?,?,?)").run("2026-11-17T08:00:00Z", "2026-11-17T08:00:00Z", "2026-11-17T08:00:00Z");
   writer.close();
@@ -44,7 +44,7 @@ it("reads installed agents, cached verdicts and last hook call without writing",
   expect(view.agents).toEqual([{ agent: "claude-code", installed: true, events: 12, lastCall: "2026-11-17T09:57:00Z" }, { agent: "codex", installed: true, events: 9 }]);
   expect(view.knowledge).toMatchObject({ personal: 1, team: 0, hints: 0, checks: { broken: 1, held: 0 } });
   expect(view.background).toMatchObject({ waiting: 0, running: 0, lastRun: { name: "memory-filter" } });
-  expect(view.binary).toEqual({ state: "native", version: "0.9.0-beta.1.1" });
+  expect(view.binary).toEqual({ state: "native", version: "0.9.0-beta.2" });
   expect(readFileSync(f.location.record)).toEqual(before);
   expect(formatStatus(view, { now })).toContain("last call 3 min ago");
   expect(formatStatus(view, { now: now - 2 * 60_000 - 1000 })).toContain("last call just now");
@@ -135,6 +135,22 @@ it("lists the five newest hook errors and adds one problem for the non-busy coun
   expect(statusProblems(view, later)).toEqual(statusProblems(before, later));
   expect(formatStatus(view, { doctor: true, now: later })).toContain("Hook errors: 6 since 24 Nov");
   expect(formatStatus(view, { now: later })).not.toContain("Hook errors:");
+});
+
+it("names a damaged hook database the hooks replaced, and drops its fixed errors from the problems", () => {
+  const f = fixture(), before = readStatus(f.options), now = new Date(2026, 11, 4, 12).getTime();
+  expect(before.hooksSetAside).toBeUndefined();
+  const damaged = { at: "2026-12-04T07:12:00.000Z", agent: "codex", event: "SessionStart", kind: "delivery", detail: "record-open: file is not a database (26)" };
+  writeFileSync(join(f.location.directory, "hook-errors.json"), JSON.stringify({ version: 1, counts: { delivery: 1 }, first: damaged.at, recent: [damaged] }));
+  expect(statusProblems(readStatus(f.options), now)).toHaveLength(statusProblems(before, now).length + 1);
+  writeFileSync(join(f.location.directory, "hooks.db.corrupt-20261204-071201"), "junk");
+  writeFileSync(join(f.location.directory, "hooks.db.corrupt-20261204-071201-wal"), "");
+  const view = readStatus(f.options), kept = join(f.location.directory, "hooks.db.corrupt-20261204-071201");
+  expect(view.hooksSetAside).toEqual([{ path: kept, at: "2026-12-04T07:12:01Z" }]);
+  const doctor = formatStatus(view, { doctor: true, now });
+  expect(doctor).toContain(`MEX's hook database was damaged, so on 4 Dec MEX moved it to ${kept} and started a fresh one. Your notes were not affected; delete the old file when you no longer need it.`);
+  expect(formatStatus(view, { now })).not.toContain("hook database was damaged");
+  expect(statusProblems(view, now)).toEqual(statusProblems(before, now));
 });
 
 it("reads repo and capture switches, including a timed off that has ended", () => {

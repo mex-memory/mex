@@ -388,14 +388,18 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
     writeFileSync(join(root, peerPath), reviewed.join("\n").replace("fallback(label)", "rawEncode(label)") + "\n");
   }
   writeFileSync(join(root, adapter), reviewed.join("\n") + "\n");
-  const before = commit("Prepare the adapter change", "2026-11-11T10:00:00Z");
+  // The native evaluator reads the wall clock (a linked source checked over 14 days ago is stale), so the
+  // story is moved forward in whole weeks to end at most a week before today.
+  const week = 7 * 86_400_000, shift = Math.max(0, Math.floor((Date.now() - Date.parse("2026-11-20T10:00:00Z")) / week)) * week;
+  const at = (iso: string) => new Date(Date.parse(iso) + shift).toISOString();
+  const before = commit("Prepare the adapter change", at("2026-11-11T10:00:00Z"));
   writeFileSync(join(root, adapter), reviewed.join("\n").replace("fallback(label)", "stable(label)") + "\n");
   if (peer) writeFileSync(join(root, peerPath), reviewed.join("\n").replace("fallback(label)", "checkedEncode(label)") + "\n");
-  const after = commit("Wire the stable adapter (#31)", "2026-11-13T10:00:00Z");
-  const first = pull(31, "2026-11-13T10:00:00Z", [
-    discussion(101, guidance, "2026-11-12T12:00:00Z"), discussion(102, weeklyHint, "2026-11-12T13:00:00Z"),
-    discussion(103, duplicate, "2026-11-12T14:00:00Z"), discussion(104, missingQuote, "2026-11-12T15:00:00Z"),
-    discussion(105, "Please delete the verification report.", "2026-11-12T16:00:00Z", false),
+  const after = commit("Wire the stable adapter (#31)", at("2026-11-13T10:00:00Z"));
+  const first = pull(31, at("2026-11-13T10:00:00Z"), [
+    discussion(101, guidance, at("2026-11-12T12:00:00Z")), discussion(102, weeklyHint, at("2026-11-12T13:00:00Z")),
+    discussion(103, duplicate, at("2026-11-12T14:00:00Z")), discussion(104, missingQuote, at("2026-11-12T15:00:00Z")),
+    discussion(105, "Please delete the verification report.", at("2026-11-12T16:00:00Z"), false),
   ], { before, after }, true);
   if (peer) {
     const thread = JSON.parse(JSON.stringify(first.reviewThreads.nodes[0])
@@ -406,9 +410,9 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
     first.files.nodes.push({ path: peerPath });
     first.changedFiles++;
   }
-  const second = pull(40, "2026-11-19T10:00:00Z", [discussion(201, repeatGuidance, "2026-11-18T10:00:00Z")], { before, after });
-  const later = pull(53, "2026-11-24T10:00:00Z", [discussion(301, weeklyRepeat, "2026-11-23T10:00:00Z")], { before, after });
-  let head = after, pulls = [first, second], now = Date.parse("2026-11-20T10:00:00Z");
+  const second = pull(40, at("2026-11-19T10:00:00Z"), [discussion(201, repeatGuidance, at("2026-11-18T10:00:00Z"))], { before, after });
+  const later = pull(53, at("2026-11-24T10:00:00Z"), [discussion(301, weeklyRepeat, at("2026-11-23T10:00:00Z"))], { before, after });
+  let head = after, pulls = [first, second], now = Date.parse(at("2026-11-20T10:00:00Z"));
   const client = fixtureClient(() => ({ head, pulls }));
   const patternCalls: Array<{ id: string; claim: string; previous?: { fields?: { when: unknown[] }; failures: string[] } }> = [];
   const model = vi.fn<typeof runModel>(async request => {
@@ -477,7 +481,7 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
     await index();
     registerJobKind(createLearnKind({ client: async () => client, model, now: () => now, stagedFiles: 16 }));
     registerJobKind(createLearnKind({ client: async () => client, model, now: () => now }, true));
-    const window = { since: "2026-11-01T00:00:00.000Z", until: new Date(now).toISOString() };
+    const window = { since: at("2026-11-01T00:00:00.000Z"), until: new Date(now).toISOString() };
     const tree = (await PinnedTree.open(checkout, head))!;
     const harvest = await previewHarvest(await planHarvest({ checkout, head, source, agent: "codex", ...window }, { client, tree }), { client, tree });
     const plan = Plan.parse({ checkout, head, origin: source, source, agent: "codex", setup: "mixed", visibility: "public", ...window,
@@ -591,7 +595,7 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
     tickLearned(initial.rows.find(row => row.claim === missingClaim)!.entryId, { home, projectPath: checkout });
     writeFileSync(join(checkout, adapter), readFileSync(join(checkout, adapter), "utf8").replace("stable(label)", "transport(label)"));
     writeFileSync(join(checkout, "CONTRIBUTING.md"), "# Development\n\nRenderer rules moved.\n");
-    head = commit("Remove the old adapter and renderer guidance", "2026-11-23T10:00:00Z");
+    head = commit("Remove the old adapter and renderer guidance", at("2026-11-23T10:00:00Z"));
     await index();
     hook("after", "SessionStart", { source: "startup" });
     expect(hook("after", "PreToolUse", edit("transport"))).not.toContain("deny");
@@ -602,7 +606,7 @@ it.each(patternCases)("$name", async ({ initial: triggers, repair, failure, repa
 
     // The hook stamps sessions with the wall clock, so "a week later" must also be past the real session
     // idle window, or the weekly run waits for agents that are only this test's own hook calls.
-    now = Math.max(Date.parse("2026-11-27T10:00:00Z"), Date.now() + 11 * 60_000);
+    now = Math.max(Date.parse(at("2026-11-27T10:00:00Z")), Date.now() + 11 * 60_000);
     pulls = [first, second, later];
     const weekly = await run(WEEKLY_KIND, JSON.parse(writer.setting(project, SCHEDULE)!));
     expect(weekly.rows).toMatchObject([{ claim: weeklyClaim, support: 2, status: "active" }]);

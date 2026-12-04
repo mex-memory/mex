@@ -1,9 +1,9 @@
 import { join, posix } from "node:path";
 import { z } from "zod";
-import { agentName, type AgentId } from "../model-runner/agents.js";
+import { agentName, earlyAgentsEnabled, type AgentId } from "../model-runner/agents.js";
 import pack from "./agent-defaults-v1.json" with { type: "json" };
 import { containedDirectory, readBoundedTextFile } from "./files.js";
-import { discoverRuleFiles, GENERATED_MARK, listRuleSources, ruleBody } from "./rule-files.js";
+import { discoverRuleFiles, earlyRuleDirectory, GENERATED_MARK, listRuleSources, ruleBody } from "./rule-files.js";
 
 export const DEFAULTS_SETTING = "agent.defaults";
 export const DEFAULTS_HEADING = "\n## MEX defaults\n\nFollow the repository's own instructions where they differ.\n\n";
@@ -119,13 +119,15 @@ export function selectAgentDefaults(root: string, options: {
 } = {}): AgentDefaults {
   const enabled = options.enabled !== false;
   if (!enabled) return { rules: [], report: { enabled, available: 0, omitted: [], unavailable: [] } };
-  const unavailable = unsupported.filter(agent => options.installedAgents?.includes(agent)).map(agentName);
+  const earlyAgents = earlyAgentsEnabled();
+  const unavailable = earlyAgents ? unsupported.filter(agent => options.installedAgents?.includes(agent)).map(agentName) : [];
   const listed = listRuleSources(root, options.listed);
   function* sources() {
     for (const file of discoverRuleFiles(root, listed)) yield { path: file.path, body: ruleBody(file.text) };
     let bytes = 0;
     for (const name of [...new Set(listed)].sort()) {
-      if (!contributorPath.test(name) && !extraInstructions.test(name)) continue;
+      if (!contributorPath.test(name) && !(earlyAgents && extraInstructions.test(name))) continue;
+      if (!earlyAgents && earlyRuleDirectory(name)) continue;
       if (/(?:^|\/)(?:node_modules|vendor|fixtures?)\//u.test(name)) continue;
       try {
         const parent = posix.dirname(name);
@@ -163,7 +165,9 @@ export function defaultsSummary(report: DefaultsReport, agentInstructions = true
   const count = report.available === 1 ? "1 rule" : `${report.available} rules`;
   const left = report.omitted.length;
   const omitted = left ? ` · ${left} left out because your rules already cover ${left === 1 ? "it" : "them"}` : "";
-  const unavailable = report.unavailable.length ? ` · not available for ${report.unavailable.join(", ")}` : "";
+  const agents = earlyAgentsEnabled() ? report.unavailable : report.unavailable.filter(name =>
+    name === agentName("claude-code") || name === agentName("codex") || name === NO_NATIVE_DEFAULTS);
+  const unavailable = agents.length ? ` · not available for ${agents.join(", ")}` : "";
   const where = agentInstructions ? "added to your agents' instructions" : "available for supported agents";
   return `Defaults: ${count} against common agent mistakes, ${where}${omitted}${unavailable}`;
 }

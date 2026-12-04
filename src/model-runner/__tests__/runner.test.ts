@@ -193,7 +193,9 @@ describe("one-shot model runner with fake agents", () => {
     await expect(runModel({agent:"claude",prompt:"task",projectRoot:root,purpose:"test",signal:c.signal,__internal:{spawn}})).rejects.toMatchObject({category:"cancelled"});
     expect(spawn).not.toHaveBeenCalled(); expect(saved()).toHaveLength(0);
     vi.stubEnv("MEX_SETUP_BACKGROUND_AGENTS","0");
-    await expect(runModel({agent:"codex",prompt:"task",projectRoot:root,purpose:"test"})).rejects.toMatchObject({category:"launch"});
+    await expect(runModel({agent:"codex",prompt:"task",projectRoot:root,purpose:"test"})).rejects.toMatchObject({
+      category:"launch", message:"Background agent commands are off.",
+    });
   });
   it("rejects invalid requests before spawning or accounting", async () => {
     const root=fixture(), spawn=transport("process.exit(99)");
@@ -202,6 +204,22 @@ describe("one-shot model runner with fake agents", () => {
       await expect(runModel({...base,...invalid})).rejects.toMatchObject({category:"arguments"});
     }
     expect(spawn).not.toHaveBeenCalled(); expect(saved()).toHaveLength(0);
+  });
+  it("releases the reservation without recording usage when no child starts", async () => {
+    const root = fixture();
+    const spawn = vi.fn((_command: string, _args: readonly string[], options: Parameters<typeof crossSpawn>[2]) =>
+      crossSpawn(join(root, "missing-executable"), [], options));
+    await expect(runModel({ agent: "codex", prompt: "task", projectRoot: root, purpose: "test",
+      automatic: { estimate: { input: 100, cache_write: 0, cache_read: 0, output: 100 } },
+      __internal: { spawn },
+    })).rejects.toMatchObject({ category: "launch" });
+    expect(spawn).toHaveBeenCalledTimes(1);
+    expect(saved()).toEqual([]);
+    const reader = openRecordReadOnly()!;
+    try {
+      expect(reader.all("SELECT state, admitted_at, charged_units FROM model_batches"))
+        .toEqual([{ state: "cancelled", admitted_at: null, charged_units: 0 }]);
+    } finally { reader.close(); }
   });
   it.each(["claude","codex"] as const)("accepts a complete large %s result within its declared bound", async agent => {
     const root=fixture(), text="x".repeat(MAX_MODEL_RESULT_BYTES);

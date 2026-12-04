@@ -9,7 +9,7 @@ import { canonicalFileDiff } from "../team/artifacts/unified-diff.js";
 import type { RepoRelativePath } from "../team/contracts/shared.js";
 import { ENTRY_KINDS, EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, assertPersonQuote, isLearnedEntry, parseEntry, serializeEntry, type KnowledgeEntry } from "./entry.js";
 import { containedDirectory, readEntryFile } from "./files.js";
-import { gateEntry, sanitizeText, assertNoSecrets } from "./gates.js";
+import { gateEntry, gateStoredEntry, sanitizeText, assertNoSecrets } from "./gates.js";
 import { entryLabel } from "./labels.js";
 import { references, repoFile, type References } from "./references.js";
 import type { KnowledgeOptions } from "./store.js";
@@ -145,7 +145,7 @@ export function teamEntries(options: KnowledgeOptions, source?: References): { e
     if (bytes > KNOWLEDGE_LIMITS.scanBytes) throw new KnowledgeError("STORE_LIMIT", "Team entries exceed the byte scan limit.");
     if (found.entry.mex.status === "retired") continue;
     try {
-      const entry = gateEntry(found.entry, context);
+      const entry = gateStoredEntry(found.entry, context);
       verifyEvidence(entry, root);
       entries.push({ level: "team", label: entryLabel(entry, "team"), branch: branchStatus(item.path, found.content, baseline), entry });
     } catch (error) {
@@ -160,15 +160,44 @@ export function expandTeam(id: string, options: KnowledgeOptions): TeamEntry | u
   const root = rootFor(options), item = teamFiles(root).find(item => item.id === id);
   const found = item && readAt(root, item);
   if (!found || found.entry.mex.status !== "active") return undefined;
-  const entry = gateEntry(found.entry, references(root));
+  const entry = gateStoredEntry(found.entry, references(root));
   verifyEvidence(entry, root);
   return { level: "team", label: entryLabel(entry, "team"), branch: branchStatus(item!.path, found.content, defaultEntries(root)), entry };
+}
+
+/**
+ * Many entries into a throwaway scratch checkout (the upgrade preview), with
+ * the same gates as prepareTeamWrite but one identity, reference and folder
+ * read for the batch. Never replaces an existing entry; returns each path.
+ */
+export function writeScratchTeamEntries(inputs: readonly KnowledgeEntry[], options: KnowledgeOptions, context?: References): string[] {
+  // The scratch may hold only part of the checkout; the caller passes the references of the whole one.
+  const root = rootFor(options);
+  context ??= references(root);
+  const existing = new Map(teamFiles(root).map(item => [item.id, item]));
+  const paths: string[] = [];
+  for (const input of inputs) {
+    const entry = gateEntry(teamEntry(input), context);
+    verifyEvidence(entry, root);
+    if (!existing.has(entry.mex.id) && entry.mex.source.type === "person") throw new KnowledgeError("UNVERIFIED_SOURCE", "A new person-sourced team entry requires the actual typed text.");
+    const item = existing.get(entry.mex.id), path = item?.path ?? `${ROOT}/${entry.mex.id}.md`;
+    const before = item ? readAt(root, item)?.content ?? null : null, after = serializeEntry(entry);
+    if (before !== null && before !== after) throw new KnowledgeError("UPGRADE_COLLISION", `An entry already uses ${entry.mex.id}; review it before upgrading.`);
+    if (before === null) atomicCreateArtifact(root, path as RepoRelativePath, after);
+    paths.push(path);
+  }
+  return paths;
 }
 
 /** Pure preparation: callers must show the exact diff before applying it. */
 export function prepareTeamWrite(input: KnowledgeEntry, options: KnowledgeOptions, typedText?: string): TeamPreview {
   const root = rootFor(options), context = references(root);
   const entry = gateEntry(teamEntry(input), context);
+  // A person's own note keeps their exact words. A shared entry always passes the
+  // write gates, so a change they make holds the share instead of publishing it.
+  entry.text = sanitizeText(entry.text, context);
+  entry.mex.one_line = sanitizeText(entry.mex.one_line, context);
+  if (entry.mex.source.quote) entry.mex.source.quote = sanitizeText(entry.mex.source.quote, context);
   verifyEvidence(entry, root, typedText === undefined ? undefined : sanitizeText(typedText, context));
   const existing = teamFiles(root).find(item => item.id === entry.mex.id);
   const path = existing?.path ?? `${ROOT}/${entry.mex.id}.md`;

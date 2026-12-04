@@ -62,6 +62,11 @@ describe("rule files", () => {
     expect(scanRuleFiles(root).files).toEqual([]);
     expect(scanRuleFiles(root).entries).toEqual([]);
   });
+  it("reads no rule file inside MEX's own folder, such as the 0.8 anchor an upgrade already imported", () => {
+    const root = repo({ "AGENTS.md": "# Project\n\nUse the shared pool.\n", ".mex/AGENTS.md": "# Anchor\n\nUse `.mex/graph.db` for discovery.\n" });
+    execFileSync("git", ["-C", root, "add", "."]);
+    expect(scanRuleFiles(root).files.map(file => file.path)).toEqual(["AGENTS.md"]);
+  });
   it("knows each format", () => {
     expect(ruleFormat("CLAUDE.md")).toBe("claude");
     expect(ruleFormat("apps/api/AGENTS.md")).toBe("agents");
@@ -116,7 +121,7 @@ describe("rule files", () => {
       ".github/instructions/db.instructions.md": "---\napplyTo: \"db/**\"\n---\nUse migrations.\n",
       ".claude/rules/api.md": "---\npaths:\n  - apps/api/**\n---\n# API\n\nValidate input.\n",
     });
-    const scan = scanRuleFiles(root);
+    const scan = scanRuleFiles(root, undefined, undefined, undefined, { MEX_EARLY_AGENTS: "1" });
     const by = (path: string) => scan.files.find(f => f.path === path)!;
     expect(by("CLAUDE.md").agents).toEqual(["claude-code"]);
     expect(by("AGENTS.md").agents).toEqual(["codex", "cursor", "copilot", "opencode"]);
@@ -129,6 +134,22 @@ describe("rule files", () => {
     expect(by(".claude/rules/api.md").scope).toEqual(["apps/api/**"]);
     expect(entriesFor(scan, "codex").map(e => e.path).sort()).toEqual([".claude/rules/api.md", ".cursor/rules/ts.mdc", ".github/instructions/db.instructions.md", "CLAUDE.md"]);
     expect(entriesFor(scan, "claude-code").map(e => e.path)).not.toContain("CLAUDE.md");
+  });
+
+  it("reads only supported rule files and ignores other agents' stale instructions", () => {
+    const root = repo({
+      "CLAUDE.md": "# Claude\n\nUse narrow types.\n",
+      "AGENTS.md": "# Shared\n\nKeep fixtures small.\n",
+      ".claude/rules/api.md": "# API\n\nValidate input.\n",
+      ...Object.fromEntries([".github/copilot-instructions.md", ".github/instructions/db.instructions.md", ".github/instructions/AGENTS.md",
+        ".cursorrules", ".cursor/rules/ts.mdc", ".windsurfrules", "GEMINI.md", ".kiro/steering/rules.md",
+        ".agent/rules/extra.md", ".agents/rules/extra.md"].map(path => [path, "## Claude\n\nRun `npm run absent`.\n"])),
+      "package.json": "{}",
+    });
+    const scan = scanRuleFiles(root);
+    expect(scan.files.map(file => file.path)).toEqual([".claude/rules/api.md", "AGENTS.md", "CLAUDE.md"]);
+    expect(scan.entries.map(entry => entry.path)).toEqual(scan.files.map(file => file.path));
+    expect(scan.review).toEqual([]);
   });
 
   it("sends disagreements and stale mentions to Review", () => {
@@ -156,7 +177,7 @@ describe("rule files", () => {
         "## Gone", "", "Use `pnpm tools:missing`. See `docs/removed/page.mdx`.", "",
       ].join("\n"),
     });
-    const stale = scanRuleFiles(root).review.filter(r => r.kind === "stale").map(r => r.message);
+    const stale = scanRuleFiles(root, undefined, undefined, undefined, { MEX_EARLY_AGENTS: "1" }).review.filter(r => r.kind === "stale").map(r => r.message);
     expect(stale).toEqual(['Names the command "pnpm tools:missing", which the repo doesn\'t define.', "Mentions docs/removed/page.mdx, which doesn't exist."]);
   });
 

@@ -36,6 +36,19 @@ beforeEach(async () => {
 afterEach(() => { writer.close(); vi.unstubAllEnvs(); });
 
 const text = "Endpoint handlers must never block on the blue widget queue."; // the prompt below never says "must never block"
+it("stores the release procedure verbatim with checks for both named scripts", () => {
+  const text = "To release, run npm run release:prepare and then npm run release:publish; never run npm publish directly, because prepare signs the bundle.";
+  writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { "release:prepare": "node prepare.js", "release:publish": "node publish.js" } }));
+  const saved = note({ text, kind: "procedure" }, options);
+  const path = join(home, "projects", writer.checkout(root)!.project_id, "notes", `${saved.entry.mex.id}.md`);
+  const entry = parseEntry(readFileSync(path, "utf8"));
+  expect(entry.text).toBe(text);
+  expect(entry.mex.checks.map(check => check.target)).toEqual([
+    { file: "package.json", pointer: "/scripts/release:prepare" },
+    { file: "package.json", pointer: "/scripts/release:publish" },
+  ]);
+});
+
 let session = 0;
 function delivered() {
   const id = `s${++session}`;

@@ -1,17 +1,18 @@
 # Compatibility
 
-## MEX 0.9.0-beta.1
+## MEX 0.9.0-beta.2
 
-This is a pre-release on npm's `next` tag. MEX 0.8.5 stays on `latest`.
-The beta rebuilds setup, notes, checks, sharing and agent hooks. The rebuilt Hub
-arrives in 0.9.0; a 0.9 checkout does not start the 0.8 Hub.
+This is the release npm installs (`latest`). It supports **Claude Code and Codex**;
+every other agent below gets full support in MEX 0.9.0, and beta.2 writes nothing
+for them. The beta rebuilds setup, notes, checks, sharing and agent hooks. The
+rebuilt Hub arrives in 0.9.0; a 0.9 checkout does not start the 0.8 Hub.
 
-## Agents in 0.9 (planned after beta.1)
+## Agents in 0.9 (Claude Code and Codex in beta.2; the rest in 0.9.0)
 
 What MEX can do in each coding agent. Each agent gets its strongest channel;
 where a cell says "next tool result", MEX's text waits for the agent's next tool
-call because the agent offers no better moment. Rows marked *pending OSS-48*
-state what that ticket specifies and are confirmed there.
+call because the agent offers no better moment. Rows other than Claude Code and
+Codex describe 0.9.0 and are not switched on in beta.2.
 
 Every hook profile answers in its agent's own format, exits 0, and sends the
 agent's "do nothing" reply on any error, so a MEX failure never stops the agent.
@@ -23,10 +24,10 @@ agent's "do nothing" reply on any error, so a MEX failure never stops the agent.
 | Cursor | Session start, after a tool (added to the tool result). No prompt moment | No post-compaction event: next tool result | `preToolUse` deny, `agent_message` to the model | Allow or deny only; no brief | `beforeSubmitPrompt` block | `user_message` on a block and before compaction |
 | Antigravity | Session start and the first model call of each turn, as an ephemeral system step (never a user message) | No compaction events | `PreToolUse` deny with reason | None: no subagent ids | `PreInvocation` terminate | None: `errorMessage` would fail a `-p` run |
 | Gemini CLI (API key, Vertex AI, Code Assist) | Session start, prompt (this turn only), after a tool | `PreCompress` shows a line; nothing reaches the model | `BeforeTool` deny with reason | No subagent event | `BeforeAgent` stops the turn | `systemMessage` |
-| Copilot CLI *(pending OSS-48)* | Session start; after a tool, added to the tool result | No post event: next tool result | Pre-tool deny with reason; a crash also denies, so MEX registers it only after a self-test | `agentId` on events | None: hooks can't block a prompt | Progress lines |
-| OpenCode *(pending OSS-48)* | Plugin events; no prompt hook | Compaction hook can add context | `tool.execute.before` throws | Child sessions | None | To check |
-| Devin (CLI and Desktop) *(pending OSS-48)* | Session start, prompt, after a tool | Next tool result | Pre-tool block, reason to the model | To check | To check | None documented |
-| Kiro *(pending OSS-48)* | Session start, prompt | PreCompact adds context | Pre-tool exit 2, reason to the model | To check | To check | Stop confirm dialog |
+| Copilot CLI *(0.9.0)* | Session start; after a tool, added to the tool result | No post event: next tool result | Pre-tool deny with reason; a crash also denies, so MEX registers it only after a self-test | `agentId` on events | None: hooks can't block a prompt | Progress lines |
+| OpenCode *(0.9.0)* | Plugin events; no prompt hook | Compaction hook can add context | `tool.execute.before` throws | Child sessions | None | To check |
+| Devin (CLI and Desktop) *(0.9.0)* | Session start, prompt, after a tool | Next tool result | Pre-tool block, reason to the model | To check | To check | None documented |
+| Kiro *(0.9.0)* | Session start, prompt | PreCompact adds context | Pre-tool exit 2, reason to the model | To check | To check | Stop confirm dialog |
 
 Stop proof checks (continue the turn with a reason the model reads) work on
 Claude Code, Codex, Cursor (`followup_message`), Antigravity (`decision:
@@ -39,6 +40,8 @@ can't be learned there, and text after a tool waits for the next turn. Cursor's
 
 ### Hooks files MEX writes
 
+In beta.2 MEX writes hooks for Claude Code (`~/.claude/settings.json`) and Codex
+(its user hooks configuration) only. The files below are planned for 0.9.0.
 User-level files only; a tracked hook file is never edited. One install path
 per agent.
 
@@ -63,10 +66,10 @@ an agent in use, never in both, because some agents read several files.
 | Cursor | `AGENTS.md` | `.cursor/rules/*.mdc` with `globs:` |
 | Antigravity | `AGENTS.md` | `.agents/rules/*.md` with a glob |
 | Gemini CLI | `GEMINI.md` by folder (set `context.fileName` to read `AGENTS.md`) | Nested `GEMINI.md` |
-| Copilot CLI *(OSS-48)* | `AGENTS.md`, also `CLAUDE.md` | `.github/instructions/*.instructions.md` with `applyTo` |
-| OpenCode *(OSS-48)* | Root `AGENTS.md` (nested not loaded) | None |
-| Devin *(OSS-48)* | `AGENTS.md` | Native glob rules |
-| Kiro *(OSS-48)* | `AGENTS.md` | Always-on steering only (its CLI ignores `fileMatch`) |
+| Copilot CLI *(0.9.0)* | `AGENTS.md`, also `CLAUDE.md` | `.github/instructions/*.instructions.md` with `applyTo` |
+| OpenCode *(0.9.0)* | Root `AGENTS.md` (nested not loaded) | None |
+| Devin *(0.9.0)* | `AGENTS.md` | Native glob rules |
+| Kiro *(0.9.0)* | `AGENTS.md` | Always-on steering only (its CLI ignores `fileMatch`) |
 | Cline | `AGENTS.md`, `.clinerules` | `.clinerules` |
 | Amp | `AGENTS.md` | None |
 | Aider | Rule files passed with `--read` | None |
@@ -79,7 +82,7 @@ an agent in use, never in both, because some agents read several files.
   MEX hooks are on demand, not in 0.9.
 - **Aider:** rule files only. No hooks.
 - **Devin Desktop** (Windsurf until 2 Jun 2026): native rule files; its hooks
-  are covered with Devin by OSS-48.
+  are covered with Devin in 0.9.0.
 - Cloud sessions and teammates without MEX get the committed rule files only.
 
 ### Models per agent
@@ -107,8 +110,10 @@ Antigravity and Gemini CLI are from the docs only until the live smoke test
 
 ## Runtime and operating systems
 
-- Node 22.5 or later, with the built-in `node:sqlite` module.
-- Windows, macOS and Linux.
+- Node 22.17 or later. Earlier 22.x releases either need a flag for the
+  built-in `node:sqlite` module or, on Windows, disagree about file identity.
+- Windows, macOS and Linux, on x64 and arm64. On Windows on Arm the code map
+  uses a slower built-in engine.
 - Native hook packages are selected for the platform. If the native binary is
   unavailable, installation reports the Node fallback.
 - `mex status` reads installation state and runs the native binary's self-test.
@@ -116,19 +121,19 @@ Antigravity and Gemini CLI are from the docs only until the live smoke test
 
 ### Tested agent versions
 
-| Agent | Version used for beta.1 qualification |
+| Agent | Version used for beta.2 qualification |
 | --- | --- |
-| Claude Code | 2.1.326 (live sessions on Windows 11, 17 Nov 2026) |
-| Codex | 0.165 (live sessions on Windows 11, 17 Nov 2026) |
+| Claude Code | 2.1.335 (live sessions on Windows 11, Dec 2026) |
+| Codex | 0.170 (live sessions on Windows 11, Dec 2026) |
 
-Claude Code and Codex are the supported agents in beta.1. More agents are planned
-for 0.9.0. In Codex, review and trust MEX's hooks once: `/hooks` in the CLI, or **Review hooks** beside the message box in the app. Until then Codex skips them.
+Claude Code and Codex are the supported agents in beta.2. Full support for the
+others comes in 0.9.0. In Codex, review and trust MEX's hooks once: `/hooks` in the CLI, or **Review hooks** beside the message box in the app. Until then Codex skips them.
 A note saved with `mex note` reached a new session on both agents (6 of 6 on each), and a note the code had made false was held back on both. See `docs/design/0.9.0-release-plan.md`.
 
 ## Install and undo
 
 ```sh
-npm i -g mex-agent@next
+npm i -g mex-agent
 cd your-repo && mex
 ```
 

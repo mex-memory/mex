@@ -299,6 +299,7 @@ func TestSpeedBumpOneStopForEveryRuleTheEditBreaks(t *testing.T) {
 // decision's scope or in a manifest, where a dependency comes back.
 func TestSpeedBumpRejectedDecision(t *testing.T) {
 	f := newFixture(t)
+	f.file("apps/api/main.ts", "export {}")
 	f.entry(spec{id: "mx_orm001", kind: "decision", scope: "apps/api/**", oneLine: "We chose Drizzle over Prisma for the API.",
 		text: "The API uses Drizzle, not Prisma: Prisma's engine binary broke the Lambda builds.", when: []string{"rejected:\"prisma\""}})
 	f.start("startup")
@@ -326,7 +327,7 @@ func TestSpeedBumpMinedRuleNeedsAHeldCompleteCheck(t *testing.T) {
 	f := newFixture(t)
 	datesRule(f, mined)
 	f.start("startup")
-	add := edited(f, "apps/api/dates.ts", "export {}", "import m from 'moment'")
+	add := edited(f, "apps/api/dates.ts", "export const x = 1", "import m from 'moment'")
 	if r := preEdit(f, add); r.Decision != "" {
 		t.Fatalf("no verdict yet: %+v", r)
 	}
@@ -364,10 +365,11 @@ func TestSpeedBumpCountsUses(t *testing.T) {
 // relative path looks like from the edited file.
 func TestSpeedBumpImportRelation(t *testing.T) {
 	layer := func(f *fixture) {
+		f.file("core/baseline.ts", "export const baseline = 1")
 		f.entry(spec{id: "mx_layer1", kind: "rule", scope: "core/**", evidence: "mined", source: "mined",
 			oneLine: "`core` never imports `app`; keep the dependency one-way.",
 			text:    "`core` never imports `app`: 3 imports go from `app` into `core` and none go back.",
-			checks:  []string{"    - kind: relation\n      role: complete\n      target: {query: imports, from: \"core/**\", to: \"app/**\"}\n      saw: {count: 0}\n      files: {}\n"}})
+			checks:  []string{"    - kind: relation\n      role: complete\n      target: {query: imports, from: \"core/**\", to: \"app/**\"}\n      saw: {count: 0}\n      files: {core/baseline.ts: " + contentHash("export const baseline = 1") + "}\n"}})
 		f.verdict("mx_layer1", "held")
 		f.start("startup")
 	}

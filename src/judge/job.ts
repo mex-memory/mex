@@ -1,13 +1,14 @@
 import { registerJobKind, type BatchContext, type JobKind, type JobRow } from "../record/jobs.js";
 import { openHooksReadOnly, type RecordWriter } from "../record/index.js";
-import { automaticWorkEnabled } from "../controls/index.js";
+import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { globToRegExp } from "../file-index/glob.js";
 import { nativeBinary, type NativeReport } from "../knowledge/check.js";
 import { isLearnedEntry, validateEntry, type EntryCheck } from "../knowledge/entry.js";
 import { recordVerified } from "../knowledge/gate.js";
 import { assertNoSecrets, hasSecret } from "../knowledge/gates.js";
 import { runModel, ModelRunError, ModelWaitError, type ModelRequest, type ModelResult } from "../model-runner/index.js";
-import { JUDGE_LIMITS, hash, readCandidate, entryFiles, readSource, distance, orderCandidates, nextBatch, evidence, position, samePosition, unchanged, coherent, type Candidate, type Evidence, type Position } from "./evidence.js";
+import { isModelLaunchError, launchRetryPending, nextLaunchRetry, type LaunchRetry } from "../model-runner/errors.js";
+import { JUDGE_LIMITS, hash, readCandidate, entryFiles, readSource, distance, orderCandidates, nextBatch, evidence, position, samePosition, unchanged, coherent, uncommittedRules, type Candidate, type Evidence, type Position } from "./evidence.js";
 import { evaluate, recordChecks, recordChecksDetailed } from "./native.js";
 import { emitDiagnostic, parseAnswers, resolveAnswers, type JudgeDiagnostic } from "./replies.js";
 import { pendingJudgeRequest, type JudgeParams } from "./pending.js";
@@ -18,7 +19,7 @@ import { refreshRuleChanges } from "./rule-change.js";
 import { refreshAdvice, modelAdvice } from "./advice.js";
 export { readJudgement, type Judgement } from "./result.js";
 
-export interface JudgeCheckpoint { position: Position; skipped: string[]; gaps: boolean; }
+export interface JudgeCheckpoint { position: Position; skipped: string[]; gaps: boolean; launchRetry?: LaunchRetry; }
 export interface JudgeDependencies {
   evaluate: typeof evaluate; recordChecks: typeof recordChecks; recordChecksDetailed?: typeof recordChecksDetailed;
   diagnostic?: (event: JudgeDiagnostic) => void; model: (request: ModelRequest) => Promise<ModelResult>;
@@ -201,14 +202,16 @@ function matchingRequest(writer: RecordWriter, params: JudgeParams, projectId: s
   return latest?.project_id === projectId && latest.agent === (params.agent === "claude" ? "claude-code" : "codex")
     && (!params.sessionId || latest.session_id === params.sessionId) ? latest : undefined;
 }
-function allowed(writer: RecordWriter, params: JudgeParams, projectId: string): boolean {
+function judgeHold(writer: RecordWriter, params: JudgeParams, projectId: string): string | undefined {
   const checkout = writer.checkout(params.checkout);
+  if (checkout?.path !== params.checkout || checkout.project_id !== projectId) return "The checkout is unavailable.";
+  if (!checkoutOn(checkout) || !automaticWorkEnabled(writer, projectId)) return "MEX is off here.";
   const latest = matchingRequest(writer, params, projectId);
-  return checkout?.path === params.checkout && checkout.project_id === projectId && checkout.state !== "off"
-    && !(checkout.state === "off until" && Date.parse(checkout.off_until ?? "") > Date.now())
-    && automaticWorkEnabled(writer, projectId) && sessionWorkEnabled(writer, params.agent, params.sessionId)
-    && (!latest || sessionWorkEnabled(writer, params.agent, latest.session_id));
+  if (!sessionWorkEnabled(writer, params.agent, params.sessionId) || (latest && !sessionWorkEnabled(writer, params.agent, latest.session_id))) {
+    return "The judge is paused for this session.";
+  }
 }
+const allowed = (writer: RecordWriter, params: JudgeParams, projectId: string) => judgeHold(writer, params, projectId) === undefined;
 const IDLE_WAIT = "Waiting: the checkout is still being edited";
 function idle(writer: RecordWriter, params: JudgeParams, immediate = false): boolean {
   if (immediate) return true;
@@ -226,9 +229,10 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
     },
     async runBatch({ params, checkpoint, writer, job, progress, immediate }: BatchContext<JudgeParams, JudgeCheckpoint>) {
       const projectId = job.project_id!;
-      if (!allowed(writer, params, projectId)) return { checkpoint: checkpoint ?? { position: await position(params.checkout), skipped: [], gaps: false }, wait: "Waiting: MEX is off here" };
+      const hold = judgeHold(writer, params, projectId);
+      if (hold) return { checkpoint: checkpoint ?? { position: await position(params.checkout), skipped: [], gaps: false }, wait: hold };
       const at = await position(params.checkout);
-      const state = checkpoint ?? { position: at, skipped: [], gaps: false };
+      const state = checkpoint ? { ...checkpoint } : { position: at, skipped: [], gaps: false };
       if (hasPendingFixes(writer, job)) {
         const routed = await routeFixes(writer, job, await deps.evaluate(request(params, writer, projectId)));
         return { checkpoint: { ...state, gaps: state.gaps || routed.gaps }, ...(routed.waiting ? { wait: PREVIEW_WAIT } : {}),
@@ -243,7 +247,7 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
         const current=writer.db.prepare("SELECT state,owner,request FROM jobs WHERE id=?").get(job.id);
         return allowed(writer,params,projectId) && current?.state==="running" && current.owner===job.owner && current.request===null;
       });
-      if(rules.stopped) return {checkpoint:state,wait:"Waiting: MEX is off here or the judge was stopped"};
+      if (rules.stopped) return { checkpoint: state, wait: judgeHold(writer, params, projectId) ?? "The judge was stopped." };
       state.gaps ||= rules.limited;
       if(rules.more) return {checkpoint:state,summary:"Checking the next page of free rule evidence"};
       // Re-evaluate with the just-published free evidence, before model/cap
@@ -268,7 +272,9 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
       if (stageRelinks(writer, projectId, job, params, at, report, sessionId)) {
         return { checkpoint: state, summary: "Preparing updates for moved symbols" };
       }
-      const all = judgeCandidates(report, { ...params, near }, writer.location.home, projectId, writer);
+      const found = judgeCandidates(report, { ...params, near }, writer.location.home, projectId, writer);
+      const deferred = await uncommittedRules(params.checkout, found, at);
+      const all = found.filter(c => !deferred.has(c.item.id));
       // Slice-1 results survive an upgrade or a lost checkpoint. Route them
       // without paying for another judgment of the same exact inputs.
       const unrouted = all.filter(c => known(writer, projectId, c, params.checkout, at)).map(c => readJudgement(writer, projectId, params.checkout, c.item.id)!)
@@ -278,7 +284,9 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
         return { checkpoint: state, summary: "Routing previously checked knowledge fixes" };
       }
       const pending = all.filter(c => !state.skipped.includes(c.item.id) && !known(writer, projectId, c, params.checkout, at));
-      if (!pending.length) return { checkpoint: state, done: true, gaps: state.gaps, summary: "Knowledge judge caught up" };
+      if (!pending.length) return { checkpoint: state, done: true, gaps: state.gaps, summary: deferred.size
+        ? `Knowledge judge caught up; ${deferred.size} ${deferred.size === 1 ? "rule waits" : "rules wait"} until the edits near ${deferred.size === 1 ? "it are" : "them are"} committed`
+        : "Knowledge judge caught up" };
       let batch = nextBatch(pending), snapshot: Evidence, prompt: string;
       // Split a group when its complete evidence won't fit; never truncate evidence silently.
       for (;;) {
@@ -301,7 +309,8 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
       if (!coherent(batch, snapshot)) return { checkpoint: state, summary: "Inputs changed after evaluation; checking again" };
       if (!await unchanged(params.checkout, writer.location.home, projectId, batch, snapshot)) return { checkpoint: state, summary: "Code changed before judgment; checking again" };
       if (!idle(writer, params, immediate)) return { checkpoint: state, wait: IDLE_WAIT };
-      if (!allowed(writer, params, projectId)) return { checkpoint: state, wait: "Waiting: MEX is off here" };
+      const currentHold = judgeHold(writer, params, projectId);
+      if (currentHold) return { checkpoint: state, wait: currentHold };
       progress?.(`checking ${batch.length} ${batch.length === 1 ? "entry" : "entries"}${batch[0]!.spare ? " with spare allowance" : ""}`);
       let result: ModelResult;
       try {
@@ -310,10 +319,12 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
       } catch (error) {
         // Keep the checkout position even before the first admitted batch.
         // The generic runner's wait result persists this checkpoint atomically.
+        if (isModelLaunchError(error)) return { checkpoint: { ...state, launchRetry: nextLaunchRetry(state.launchRetry, Date.now()) }, wait: error.message };
         if (error instanceof ModelWaitError) return { checkpoint: state, wait: error.message };
         if (error instanceof ModelRunError && (error.category === "authentication" || error.category === "usage_limit")) return { checkpoint: state, wait: error.message };
         throw error;
       }
+      delete state.launchRetry;
       let answers;
       try { answers = parseAnswers(result.text, batch.map(c => c.item.id)); }
       catch {
@@ -393,6 +404,8 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
       if (job.reason === PREVIEW_WAIT) return fixPreviewReady(writer, job) || Date.now() - Date.parse(job.updated_at) >= 60_000;
       if (job.reason === "Waiting: the judge needs the installed check evaluator") return !!nativeBinary();
       if (job.reason === IDLE_WAIT) return idle(writer, JSON.parse(job.params) as JudgeParams);
+      if (launchRetryPending(job.checkpoint, Date.now())) return false;
+      if (!allowed(writer, JSON.parse(job.params) as JudgeParams, job.project_id!)) return false;
       // Authentication and plan limits are checked again after a short backoff.
       return Date.now() - Date.parse(job.updated_at) >= 60_000;
     },

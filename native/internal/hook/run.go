@@ -300,8 +300,8 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}
 	if state != switchedOn {
 		reply := contract.Reply{}
-		if state == unregistered && ev.Kind == contract.SessionStart && ev.AgentID == "" && firstOffNotice(recordDirectory, ev.Cwd) {
-			reply.PersonLine = offNotice
+		if state == unregistered && ev.Kind == contract.SessionStart && ev.AgentID == "" {
+			reply.PersonLine = firstOffNotice(recordDirectory, ev.Cwd)
 		}
 		out, _ := profile.Render(ev, reply)
 		return out
@@ -332,7 +332,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		return profile.EmptyReply(nativeEvent)
 	}
 	noteJudgeEdits(ev, recordDirectory)
-	noteChanged(ev, recordDirectory, noteEdit(ev, recordDirectory))
+	noteChanged(ev, recordDirectory, noteEdit(ev, recordDirectory), now)
 	pruneChanged(ev, recordDirectory, now)
 	freeStage(ev, h, recordDirectory)
 	judgeReady := false
@@ -377,7 +377,11 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		}
 		noteHookError(recordDirectory, ev.Agent, nativeEvent, errorKind(deliveryErr), deliveryErr.Error(), now)
 		failed = true
-		reply = contract.Reply{}
+		// A start brief that couldn't be recorded still goes out.
+		var partial *delivery.PartialError
+		if !errors.As(deliveryErr, &partial) {
+			reply = contract.Reply{}
+		}
 	}
 	// The speed bump, on every agent whose pre-tool hook can deny a call.
 	if ev.Kind == contract.PreTool && !h.levers.raw && !h.levers.noBump && !failed {
@@ -387,10 +391,10 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}
 	// Proof checks at Stop, on every agent that can send the agent back.
 	// They read the session's changed lines, which other stops don't load.
-	if ev.Kind == contract.Stop && !h.levers.raw && !h.levers.noStop && !failed && reply.Decision != contract.Deny {
+	if ev.Kind == contract.Stop && (ev.Agent == "claude-code" || ev.Agent == "codex" || h.getenv("MEX_EARLY_AGENTS") == "1") && !h.levers.raw && !h.levers.noStop && !failed && reply.Decision != contract.Deny {
 		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.Deny {
 			senv := denv
-			senv.Changed = loadChanged(changedPath(recordDirectory, ev)).Lines
+			senv.StopEdits = loadChanged(changedPath(recordDirectory, ev)).StopEdits
 			reply = mergeReplies(reply, delivery.StopChecks(ev, senv))
 		}
 	}

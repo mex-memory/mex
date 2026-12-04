@@ -11,8 +11,9 @@ import { checkManifest, verifyBundle } from './bundle.mjs';
 import { publishBundle, githubReleaseArgs } from './publish.mjs';
 import { localRegistry } from './registry.mjs';
 import { npm, run, npmEnvironment } from './commands.mjs';
+import { executePromotion, planPromotion, promoteCli } from './promote.mjs';
 
-const commit = 'a'.repeat(40), version = '0.9.0-beta.1';
+const commit = 'a'.repeat(40), version = '0.9.0-beta.2';
 const platformCount = packagesFor(version).length - 1;
 const input = (extra = {}) => ({ event: 'pull_request', version, commit, platformVersions: Array(platformCount).fill(extra.version || version), ...extra });
 const plan = makePlan(input());
@@ -134,6 +135,13 @@ test('read-only registry installs only the selected platform, including Windows 
       });
       assert.deepEqual(installed, plan.packages.filter((entry) => entry.target === selected));
     }
+    const defaultConsumer = join(directory, 'consumer-default'); mkdirSync(defaultConsumer);
+    writeFileSync(join(defaultConsumer, 'package.json'), '{"private":true}');
+    await npm(['install', 'mex-agent', '--registry', registry.origin, '--cache', join(directory, 'cache'), '--ignore-scripts', '--no-audit', '--no-fund'], {
+      cwd: defaultConsumer, env: npmEnvironment(),
+    });
+    const defaultInstall = JSON.parse(readFileSync(join(defaultConsumer, 'package-lock.json')));
+    assert.equal(defaultInstall.packages['node_modules/mex-agent'].version, version);
   } finally { await registry.close(); }
 });
 
@@ -159,4 +167,111 @@ test('workflow authorization, reusable gates, credentials and fast-disk topology
   assert.ok(gates.jobs['release-gates']); assert.equal(gates.jobs.gates.steps[0].name, 'Keep temporary files on the fast disk');
   assert.ok(githubReleaseArgs('/bundle', plan).includes('--prerelease'));
   assert.ok(githubReleaseArgs('/bundle', plan).includes('--verify-tag'));
+});
+
+const promotionVersion = version;
+const retired = '0.9.0-beta.1 || 0.9.0-beta.1.1';
+
+test('promotion moves every platform tag before the corresponding root tag and retires only the supplied versions', () => {
+  const { commands, names } = planPromotion({ version: promotionVersion, retireRange: retired });
+  assert.deepEqual(names, packagesFor(promotionVersion).map(({ name }) => name));
+  assert.equal(names.length, 12);
+  assert.equal(names.at(-1), 'mex-agent');
+  assert.deepEqual(commands, [
+    ...names.map(name => ['npm', 'dist-tag', 'add', `${name}@${promotionVersion}`, 'latest']),
+    ...names.map(name => ['npm', 'dist-tag', 'add', `${name}@${promotionVersion}`, 'next']),
+    ['npm', 'deprecate', `mex-agent@${retired}`, 'Install mex-agent to get the current release.'],
+    ['gh', 'release', 'edit', `v${promotionVersion}`, '--prerelease=false', '--latest'],
+  ]);
+  assert.equal(planPromotion({ version: promotionVersion }).commands.some(command => command[1] === 'deprecate'), false);
+  for (const version of ['latest', 'v0.9.0-beta.2', '0.9.0-alpha.2', '0.9.0-beta.02', '0.9.0-beta.2+local', '0.8.5']) {
+    assert.throws(() => planPromotion({ version }), /release version/);
+  }
+  for (const retireRange of ['*', '0.9.0', promotionVersion, retired + ' ||']) {
+    assert.throws(() => planPromotion({ version: promotionVersion, retireRange }), /retire range/);
+  }
+});
+
+test('promotion dry run prints commands without checking or changing the registry or GitHub', async () => {
+  const lines = [];
+  await promoteCli(['--dry-run', `--retire-range=${retired}`, '--', promotionVersion], {
+    log: line => lines.push(line),
+    invoke: () => assert.fail('dry run attempted a command'),
+  });
+  assert.equal(lines.length, 26);
+  assert.equal(lines[11], `npm dist-tag add mex-agent@${promotionVersion} latest`);
+  assert.equal(lines[23], `npm dist-tag add mex-agent@${promotionVersion} next`);
+  assert.equal(lines[24], `npm deprecate "mex-agent@${retired}" "Install mex-agent to get the current release."`);
+  assert.equal(lines[25], `gh release edit v${promotionVersion} --prerelease=false --latest`);
+});
+
+test('rollback preflights and verifies only latest for the root package', async () => {
+  const rollback = planPromotion({ rollbackTo: '0.8.5' });
+  assert.deepEqual(rollback.commands, [['npm', 'dist-tag', 'add', 'mex-agent@0.8.5', 'latest']]);
+  assert.throws(() => planPromotion({ version: promotionVersion, rollbackTo: '0.8.5' }), /without a promotion version/);
+  assert.throws(() => planPromotion({ rollbackTo: 'next' }), /release version/);
+  const calls = [];
+  const responses = ['"0.8.5"', '', '{"latest":"0.8.5","next":"0.9.0-beta.2"}'];
+  await promoteCli(['--rollback-to', '0.8.5'], {
+    invoke: async command => { calls.push(command); return responses.shift(); },
+    log: () => {},
+  });
+  assert.deepEqual(calls, [
+    ['npm', 'view', 'mex-agent@0.8.5', 'version', '--json', '--prefer-online'],
+    ...rollback.commands,
+    ['npm', 'view', 'mex-agent', 'dist-tags', '--json', '--prefer-online'],
+  ]);
+});
+
+test('promotion checks all versions before writing and verifies both tags for all packages', async () => {
+  const plan = planPromotion({ version: promotionVersion, retireRange: retired });
+  const calls = [];
+  const invoke = async command => {
+    calls.push(command);
+    if (command[3] === 'version') return JSON.stringify(promotionVersion);
+    if (command[3] === 'dist-tags') return JSON.stringify({ latest: promotionVersion, next: promotionVersion });
+    return '';
+  };
+  await executePromotion(plan, { invoke, log: () => {} });
+  assert.deepEqual(calls, [
+    ...plan.names.map(name => ['npm', 'view', `${name}@${promotionVersion}`, 'version', '--json', '--prefer-online']),
+    ...plan.commands,
+    ...plan.names.map(name => ['npm', 'view', name, 'dist-tags', '--json', '--prefer-online']),
+  ]);
+});
+
+test('missing packages, partial writes and verification mismatches stop with a recovery report', async () => {
+  const plan = planPromotion({ version: promotionVersion });
+  for (const failure of ['preflight', 'write', 'verification']) {
+    const calls = [], lines = [];
+    const invoke = async command => {
+      calls.push(command);
+      if (command[3] === 'version') return JSON.stringify(failure === 'preflight' && calls.length === 12 ? '0.8.5' : promotionVersion);
+      if (command[3] === 'dist-tags') return JSON.stringify({ latest: promotionVersion });
+      if (failure === 'write' && command === plan.commands[1]) throw new Error('registry unavailable');
+      return '';
+    };
+    await assert.rejects(executePromotion(plan, { invoke, log: line => lines.push(line) }),
+      { message: /exact published version|registry unavailable|next tag/ });
+    assert.equal(calls.length, { preflight: 12, write: 14, verification: 38 }[failure]);
+    const completed = lines.slice(lines.indexOf('Completed changes:') + 1, lines.indexOf('Unconfirmed changes:'));
+    assert.equal(completed.length, failure === 'verification' ? plan.commands.length : 1);
+    assert.equal(completed[0], failure === 'preflight' ? '(none confirmed)' : plan.commands[0].join(' '));
+    assert.match(lines[0], /^Stopped at: /);
+    assert.ok(lines.at(-1).includes(failure === 'verification' ? 'verification did not finish' : 'gh release edit'));
+  }
+});
+
+test('promotion has a manual dry-run default and uses the protected publishing environment', () => {
+  const workflow = parse(readFileSync(new URL('../../.github/workflows/promote.yml', import.meta.url), 'utf8'));
+  assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch']);
+  assert.equal(workflow.on.workflow_dispatch.inputs.dry_run.default, true);
+  assert.equal(workflow.concurrency['cancel-in-progress'], false);
+  const job = workflow.jobs.promote;
+  assert.equal(job.environment, 'npm-publish');
+  assert.equal(job.permissions.contents, 'write');
+  const entry = job.steps.at(-1);
+  assert.match(entry.env.NODE_AUTH_TOKEN, /secrets\.NPM_TOKEN/);
+  assert.match(entry.env.GH_TOKEN, /github\.token/);
+  assert.match(entry.run, /promote\.mjs/);
 });

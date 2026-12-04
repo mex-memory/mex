@@ -8,6 +8,16 @@ import { AGENT_MODELS, type ModelAgent } from "./models.js";
 
 export type AgentId = "claude-code" | "codex" | "gemini" | "cursor" | "antigravity" | "copilot" | "opencode" | "kiro" | "devin";
 
+export const AGENT_SUPPORT_LATER = "found · full support comes in MEX 0.9.0";
+
+export function earlyAgentsEnabled(env = process.env): boolean {
+  return env.MEX_EARLY_AGENTS === "1";
+}
+
+export function releaseAgent(id: AgentId, env = process.env): boolean {
+  return id === "claude-code" || id === "codex" || earlyAgentsEnabled(env);
+}
+
 const modelRunners = {
   "claude-code": "claude", codex: "codex", gemini: "gemini", copilot: "copilot",
 } as const satisfies Partial<Record<AgentId, ModelAgent>>;
@@ -53,7 +63,7 @@ const agents: ReadonlyArray<{
     runner: { reason: "can't be limited to reading yet: its plugins can still run" } },
   { id: "kiro", name: "Kiro", commands: ["kiro-cli"],
     runner: { reason: "can't be limited to reading yet: its hooks can still run commands" } },
-  { id: "devin", name: "Devin", commands: [], runner: { reason: "MEX can't run Devin from the terminal yet" } },
+  { id: "devin", name: "Devin", commands: ["devin"], runner: { reason: "MEX can't run Devin from the terminal yet" } },
 ];
 
 interface DetectionOptions {
@@ -182,7 +192,7 @@ export function detectAgents(options: DetectionOptions & { userHome?: string; in
       catch { /* The desktop application's settings directory is absent. */ }
     }
     return {
-      id, name, cli, installed, hooks: hooks ? "supported" : "none", sessions7d: counts.get(id) ?? 0,
+      id, name, cli, installed, hooks: hooks && releaseAgent(id, env) ? "supported" : "none", sessions7d: counts.get(id) ?? 0,
       runner: "reason" in runner ? { ok: false, reason: runner.reason }
         : !cli ? { ok: false, reason: `install the ${name} command-line tool to run deep analysis` }
           : { ok: true, best: AGENT_MODELS[id]?.best ?? null, cheap: AGENT_MODELS[id]?.cheap ?? null, ...runner },

@@ -7,7 +7,8 @@ import { ensureBackground, markPending } from "../record/background.js";
 import { eventAttributes, type TelemetryAttributes, type TelemetryEventName, type TelemetryProjectContext } from "./schema.js";
 import { purgeOutbox, closeOutbox } from "./outbox.js";
 import { readSharedProjectTelemetryContext, setupTelemetryKey } from "./project-context.js";
-import { telemetryEnabled, reportingAllowed, isCI, TELEMETRY_NOTICE_VERSION } from "./policy.js";
+import { isAgentCaller } from "../repo-start/caller.js";
+import { telemetryEnabled, reportingAllowed, reportingHeldUntil, isCI, TELEMETRY_NOTICE_VERSION } from "./policy.js";
 import { REPORT_EVENTS, COUNTER_NAMES, COUNT_RANGES, REPORT_COMMANDS, REPORT_AGENTS, countRange } from "./report-schema.js";
 import { recordCounter, recordLifecycle, withTelemetryRecord, pendingReports, dailyCounters, inspectReports, clearPendingReports, REPORT_QUEUE_LIMIT, REPORT_HISTORY_LIMIT } from "./store.js";
 import { abortReporting, flushCiReport, queueCiReport, noteCiDisclosure, ciDisclosureShown, resetReporting, setReportingSink } from "./reporting.js";
@@ -16,7 +17,7 @@ export type { TelemetryAttributes, TelemetryEventName, TelemetryEvent } from "./
 export { TELEMETRY_ACTIONS, TELEMETRY_COMMANDS, TELEMETRY_EVENTS, TELEMETRY_JOB_KINDS, TELEMETRY_PAGES } from "./schema.js";
 export { recordCounter, recordLifecycle } from "./store.js";
 export { sendUsageReports } from "./reporting.js";
-export { isCI } from "./policy.js";
+export { isCI, reportingHeldUntil } from "./policy.js";
 export const TELEMETRY_FLUSH_GRACE_MS = 25;
 export const HUB_TELEMETRY_INTERVAL_MS = 60_000;
 export const isEnabled = telemetryEnabled;
@@ -105,12 +106,18 @@ export function enableTelemetry(): void {
 }
 /** Inspection never records usage, creates an ID, repairs storage, or sends. */
 export function getTelemetryInspection(): Record<string, unknown> {
+  const heldUntil = reportingHeldUntil();
   return { schema_version: 3, ...telemetryEnabled(), notice_shown: readGlobalConfig().telemetryNoticeVersion === TELEMETRY_NOTICE_VERSION,
+    ...(heldUntil === undefined ? {} : { held_until: new Date(heldUntil).toISOString() }),
     endpoint: TELEMETRY_ENDPOINT, installation_id: isCI() ? null : readMachineId() ?? null, ci: isCI(),
     ...inspectReports(), limits: { queue: REPORT_QUEUE_LIMIT, history: REPORT_HISTORY_LIMIT, retention_days: 7 },
     catalog: { events: REPORT_EVENTS, counters: COUNTER_NAMES, count_ranges: COUNT_RANGES, agents: REPORT_AGENTS },
   };
 }
+/** Shown once to a person at a terminal. Nothing is sent until the grace after it ends. */
+export const TELEMETRY_NOTICE = "MEX sends anonymous usage counts to help improve it: never code, file paths,\n"
+  + "prompts or repo names. Inspect: mex telemetry inspect\n"
+  + "Nothing has been sent yet. Turn it off now or any time: mex telemetry off (or DO_NOT_TRACK=1)";
 export function showFirstRunNotice(): boolean {
   try {
     if (!telemetryEnabled().enabled) return false;
@@ -119,12 +126,16 @@ export function showFirstRunNotice(): boolean {
       process.stderr.write("mex: anonymous usage counts on · set MEX_TELEMETRY=0 to turn off\n");
       noteCiDisclosure(); return true;
     }
-    if (!process.stderr.isTTY || readGlobalConfig().telemetryNoticeVersion === TELEMETRY_NOTICE_VERSION) return false;
-    process.stderr.write("\nMEX sends anonymous usage counts to help improve it: never code, file paths,\nprompts or repo names. Turn off any time: mex telemetry off (or DO_NOT_TRACK=1)\nInspect: mex telemetry inspect\n\n");
+    // Some agents run commands in a terminal; the notice is for the person, so an agent never counts as having seen it.
+    if (!process.stderr.isTTY || isAgentCaller() || readGlobalConfig().telemetryNoticeVersion === TELEMETRY_NOTICE_VERSION) return false;
+    process.stderr.write(`\n${TELEMETRY_NOTICE}\n\n`);
+    // The time goes first: if the next write fails, reports stay unsent, never sent unheld.
+    setGlobalConfigKey("telemetryNoticeShownAt", new Date().toISOString());
     setGlobalConfigKey("telemetryNoticeVersion", TELEMETRY_NOTICE_VERSION);
     setGlobalConfigKey("firstRunNoticeShown", true);
+    // Held with everything else until the grace ends; a later command or the background sends it.
     recordLifecycle("install.first_run", {}, Date.now(), "install");
-    wakeTelemetry(); return true;
+    return true;
   } catch { return false; }
 }
 export function captureCommand(command: string, _scaffoldId?: string): void { captureEvent("cli.command_started", { command: command.replaceAll(" ", ".") }); }

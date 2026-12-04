@@ -25,6 +25,25 @@ function repo(): string {
 }
 
 describe("the saved rule-file scan", () => {
+  it("hides a previously scanned instruction and its conflicts in beta", () => {
+    const root = repo();
+    const path = ".github/copilot-instructions.md";
+    mkdirSync(join(root, ".github"));
+    writeFileSync(join(root, path), "# Testing\n\nDo not run tests.\n");
+    const options = { projectPath: root };
+    vi.stubEnv("MEX_EARLY_AGENTS", "1");
+    const saved = refreshRuleFiles(options);
+    expect(saved.entries.some(entry => entry.path === path)).toBe(true);
+    expect(saved.review.some(item => item.paths.includes(path))).toBe(true);
+    vi.stubEnv("MEX_EARLY_AGENTS", undefined);
+    const cache = readRuleFiles(options)!;
+    expect(cache.files.map(file => file.path)).toEqual(["AGENTS.md", "CLAUDE.md"]);
+    expect(cache.entries.every(entry => entry.path !== path)).toBe(true);
+    expect(cache.review.some(item => item.paths.includes(path))).toBe(false);
+    vi.stubEnv("MEX_EARLY_AGENTS", "1");
+    expect(readRuleFiles(options)).toEqual(saved);
+  });
+
   it("is written per project and read back without scanning", () => {
     const root = repo();
     expect(readRuleFiles({ projectPath: root })).toBeUndefined();
@@ -45,6 +64,7 @@ const enabled = process.env.MEX_TEST_REAL_HOOK_BINARY === "1" && spawnSync("go",
 describe.skipIf(!enabled)("section checks against the Go evaluator", () => {
   it("every check written from a rule file holds there", async () => {
     const root = repo();
+    vi.stubEnv("MEX_EARLY_AGENTS", "1");
     writeFileSync(join(root, ".cursorrules"), "Preamble only.\n");
     mkdirSync(join(root, ".cursor", "rules"), { recursive: true });
     writeFileSync(join(root, ".cursor", "rules", "ts.mdc"), "---\nglobs: src/**\n---\n# TS\n\nStrict.\n\nSetext\n------\n\nBody.\n");

@@ -6,13 +6,13 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { findConfig, getScaffoldIdentity } from "./config.js";
 import { reportConsole, reportQuiet, reportJSON, reportVerbose } from "./reporter.js";
-import { registerRemovedCommands, removedCommandMessage } from "./removed-commands.js";
+import { registerRemovedCommands, runRemovedCommand } from "./removed-commands.js";
 import { VERSION } from "./version.js";
 import { PUBLIC_COMMAND_ORDER } from "./cli-tools.js";
 import { buildKnowledgeCommands } from "./knowledge/cli.js";
 import { buildUpgradeCommand } from "./upgrade/cli.js";
 import { unsupportedNodeMessage } from "./node-version.js";
-import { captureEvent, flush, isEnabled, getProjectTelemetryContext, getTelemetryInspection, disableTelemetry, enableTelemetry, showFirstRunNotice } from "./telemetry/index.js";
+import { captureEvent, flush, isEnabled, getProjectTelemetryContext, getTelemetryInspection, disableTelemetry, enableTelemetry, showFirstRunNotice, reportingHeldUntil } from "./telemetry/index.js";
 import { mexHomeDir, setGlobalConfigKey } from "./global-config.js";
 import { createCliTelemetry, telemetryProjectLocation } from "./cli-telemetry.js";
 export { isTelemetryExemptCommand } from "./cli-telemetry.js";
@@ -308,7 +308,7 @@ program.command("capture <state>")
   });
 
 program
-  .command("hub")
+  .command("hub", { hidden: true })
   .description("Show the 0.9 Hub notice; open the Hub in a 0.8 repo")
   .option("--port <n>", "Bind a specific loopback port", parsePortArg)
   .option("--no-open", "Do not open the browser automatically")
@@ -458,7 +458,7 @@ program
   .option("--json", "Output the report as JSON")
   .option("--diff <base>", "Check this branch against <base> for pre-push and CI; needs no graph and stores nothing")
   .option("--legacy", "Run the 0.8 prose checkers on an old scaffold, without the file-age checks")
-  .option("--quiet", "With --legacy: single-line summary only")
+  .option("--quiet", "Print nothing and skip the check. With --legacy, print a single-line summary.")
   .option("--fix", "With --legacy: run sync to fix any issues found")
   .option("--verbose", "With --legacy: show detailed diagnostic output")
   .action(async (opts) => {
@@ -467,6 +467,8 @@ program
         await runLegacyCheck(opts);
         return;
       }
+      // Old post-commit hooks call this on every commit and echo any diagnostics.
+      if (opts.quiet) return;
       const { runCheck, formatCheck, hasLegacyScaffold } = await import("./knowledge/check.js");
       const report = runCheck({ projectPath: process.cwd(), diff: opts.diff });
       if (opts.json) console.log(JSON.stringify(report));
@@ -1276,10 +1278,10 @@ program
 // ── Knowledge freshness ──
 program
   .command("sync")
-  .description("Run the knowledge judge now; use --deep for the interactive AI sync session")
-  .option("--deep", "Run the legacy drift check and interactive AI session")
+  .description("Run the knowledge judge now")
+  .addOption(new Option("--deep", "Run the legacy drift check and interactive AI session").hideHelp())
   .option("--dry-run", "Show what would be synced without executing")
-  .option("--warnings", "With --deep: include warning-only files")
+  .addOption(new Option("--warnings", "With --deep: include warning-only files").hideHelp())
   .action(async (opts) => {
     try {
       if (opts.deep) {
@@ -1419,6 +1421,8 @@ telemetryCmd
     const result = isEnabled();
     if (result.enabled) {
       console.log("Telemetry: enabled");
+      const held = reportingHeldUntil();
+      if (held !== undefined) console.log(`Nothing has been sent yet. The first counts go out after ${new Date(held).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })}.`);
       console.log("Turn it off with `mex telemetry off`, DO_NOT_TRACK=1, MEX_TELEMETRY=0, or MEX_OFFLINE=1.");
       return;
     }
@@ -1644,12 +1648,7 @@ export function runCli(): void {
     console.error(unsupportedNode);
     process.exitCode = 1;
   } else {
-    const removed = removedCommandMessage(process.argv.slice(2));
-    if (removed !== null) {
-      console.error(removed);
-      process.exitCode = 1;
-      return;
-    }
+    if (runRemovedCommand(process.argv.slice(2))) return;
     const commandArgv = process.argv.slice(2);
     const teamJsonContext = inspectTeamJsonInvocation(commandArgv);
     if (teamJsonContext !== null && hasMissingTeamApplyValue(commandArgv)) {

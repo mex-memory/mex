@@ -510,7 +510,9 @@ func shapeDirect(t *testing.T, f *fixture, verdict string) string {
 	if err != nil || len(snap.Items) != 1 {
 		t.Fatal(snap, err)
 	}
-	s := shape(candidate{item: &snap.Items[0], moment: momentRead, tier: tierFile}, verdict, &shapeEnv{recordDirectory: f.dir, project: f.project, checkout: f.root})
+	env := &shapeEnv{recordDirectory: f.dir, project: f.project, checkout: f.root}
+	defer env.close()
+	s := shape(candidate{item: &snap.Items[0], moment: momentRead, tier: tierFile}, verdict, env)
 	if s.action == "withheld" {
 		return "withheld"
 	}
@@ -617,6 +619,7 @@ func TestOneMomentFullFormsUnderTarget(t *testing.T) {
 
 func TestCompanionsTravel(t *testing.T) {
 	f := newFixture(t)
+	f.file("lib/a.ts", "export {}")
 	f.entry(spec{id: "mx_mainpf", kind: "pitfall", scope: "src/x.ts", oneLine: "Main pitfall.", companions: []string{"mx_compan"}})
 	f.entry(spec{id: "mx_compan", kind: "rule", scope: "lib/**", oneLine: "Its companion rule."})
 	mustHave(t, f.send(f.event(contract.PostToolBatch, read(f.file("src/x.ts", "x"), "x"))), "Main pitfall.", "Its companion rule.")
@@ -719,11 +722,14 @@ func TestFailOpen(t *testing.T) {
 		f.entry(spec{id: "mx_pitfal", kind: "pitfall", scope: "**", oneLine: "Pitfall."})
 		return f, f.event(contract.PostToolBatch, read(f.file("a.ts", "a"), "a"))
 	}
+	// A damaged ledger is never written through: it is set aside, kept, and
+	// the call delivers from a fresh one.
 	t.Run("corrupt hooks.db", func(t *testing.T) {
 		f, ev := setup(t)
 		os.WriteFile(filepath.Join(f.dir, "hooks.db"), []byte("not a database, just text that is long enough to look like a header......"), 0o600)
-		if reply, err := Handle(ev, f.env()); err == nil && reply.Context != "" {
-			t.Fatal("delivered through a corrupt ledger")
+		mustHave(t, f.send(ev), "Pitfall.")
+		if kept, _ := filepath.Glob(filepath.Join(f.dir, "hooks.db"+record.DamagedSuffix+"*")); len(kept) != 1 {
+			t.Fatal("the damaged ledger was not kept", kept)
 		}
 	})
 	t.Run("locked hooks.db", func(t *testing.T) {
@@ -873,5 +879,41 @@ func TestRelToKeepsTheFileSystemsSpelling(t *testing.T) {
 	}
 	if got, ok := relTo(root, filepath.Join(filepath.Dir(root), "Outside.ts")); ok {
 		t.Errorf("a file outside the checkout became %q", got)
+	}
+}
+func TestLiveChecksOverrideHeldDeliveryAfterWorktreeChanges(t *testing.T) {
+	command := commandCheck("npm run test:unit", "test:unit")
+	cases := []struct {
+		name, kind, scope, beforeFile, before, after, checks string
+	}{
+		{"renamed script", "recipe", "**", "package.json", `{"scripts":{"test:unit":"vitest"}}`, `{"scripts":{"test:unit:ci":"vitest"}}`, command},
+		{"removed script", "procedure", "**", "package.json", `{"scripts":{"test:unit":"vitest"}}`, `{"scripts":{}}`, strings.Replace(command, "complete", "supporting", 1)},
+		{"renamed folder", "pitfall", "src/generated/**", "src/generated/types.ts", "export const x = 1", "", ""},
+		{"changed value", "fact", "**", "src/config.ts", "export const PORT = 3412", "export const PORT = 5100", "    - kind: value\n      role: complete\n      target: {file: src/config.ts, symbol: PORT}\n      saw: {value: 3412}\n      files: {}\n"},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.file(c.beforeFile, c.before)
+			const line = "The original guidance still applies."
+			s := spec{id: "mx_drift01", kind: c.kind, level: "personal", scope: c.scope, oneLine: line}
+			if c.checks != "" {
+				s.checks = []string{c.checks}
+			}
+			f.entry(s)
+			if got := shapeDirect(t, f, held); !strings.Contains(got, line) {
+				t.Fatalf("fresh note missing: %s", got)
+			}
+			if c.name == "renamed folder" {
+				if err := os.Rename(filepath.Join(f.root, "src/generated"), filepath.Join(f.root, "src/gen")); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				f.file(c.beforeFile, c.after)
+			}
+			if got := shapeDirect(t, f, held); strings.Contains(got, line) {
+				t.Fatalf("stale note reached delivery: %s", got)
+			}
+		})
 	}
 }

@@ -151,26 +151,49 @@ type Result struct {
 	CodexFallback string `json:"-"`
 }
 
-// maxCorrections bounds the retractions in one brief; the rule files are
-// rebuilt before the next session, so a few lines cover the gap.
-const maxCorrections = 2
+// nativeCheckBudget bounds the check of what the agent already loaded from
+// MEX's rule files. It runs once per session, and every stale line it finds
+// is named; what it can't reach gets the general line.
+const nativeCheckBudget = 60 * time.Millisecond
+
+// clock times the native rule-file check; tests move it to cut a check off
+// mid-way, which real time does only on a busy machine.
+var clock = time.Now
+
+const nativeSetAside = "Correction: set aside the notes in MEX-generated rule files for this session. Check the current code before following them."
+
+// Retractions renders the named corrections under one heading, then any
+// general line.
+func (r Result) Retractions() string {
+	lines := make([]string, 0, len(r.Corrections)+1)
+	for _, item := range r.Corrections {
+		if item.ID != "" {
+			if len(lines) == 0 {
+				lines = append(lines, correctionHead)
+			}
+			lines = append(lines, item.Line)
+		}
+	}
+	for _, item := range r.Corrections {
+		if item.ID == "" {
+			lines = append(lines, item.Line)
+		}
+	}
+	return strings.Join(lines, "\n")
+}
 
 // maxLateNotes bounds the person's notes still checked once the deadline has
 // passed. Only two or three fit in the brief; this covers retired or
 // out-of-area ones ahead of them without letting a large store run long.
 const maxLateNotes = 8
 
-// correctionLine names the note without repeating its stale claim.
-func correctionLine(id string) string {
-	return "Correction: the MEX note " + id + " in your rule files no longer matches the code; set it aside."
-}
-
 // Render restricts a result to the ids accepted by the receipt transaction.
 func (r Result) Render(accepted []string) string {
-	text := "[mex start-preview]\n" + Priority
-	for _, item := range r.Corrections {
-		text += "\n" + item.Line
+	text := "[mex start-preview]\n"
+	if corrections := r.Retractions(); corrections != "" {
+		text += corrections + "\n"
 	}
+	text += Priority
 	for _, item := range r.Items {
 		if contains(accepted, item.ID) {
 			text += "\n" + item.Line + " (" + item.ID + ")"
@@ -221,6 +244,18 @@ func strength(e *entries.Entry) int {
 	return 4
 }
 
+func noteRank(e *entries.Entry) int {
+	switch e.Kind {
+	case "rule", "pitfall":
+		return 0
+	case "procedure", "recipe":
+		return 1
+	case "decision":
+		return 2
+	}
+	return 3
+}
+
 func inScope(e *entries.Entry, file string) bool {
 	if len(e.Scope) == 0 || len(e.Scope) > 32 {
 		return false
@@ -245,13 +280,11 @@ func allowed(e *entries.Entry, verdict, level string) bool {
 	if setupRecipe(e) {
 		return false
 	}
-	if e.Status != "active" || verdict == check.Broken || !validLine(e.OneLine) || strength(e) == 4 {
+	if e.Status != "active" || verdict == check.Broken || (len(e.Checks) > 0 && verdict != check.Held) || !validLine(e.OneLine) || strength(e) == 4 {
 		return false
 	}
 	if level == "personal" && e.Kind != "hint" {
-		// A personal fact whose checks say the code changed is not restated;
-		// the moment it matters, delivery points at today's code instead.
-		return !(e.Kind == "fact" && verdict == check.Changed && len(e.Checks) > 0)
+		return true
 	}
 	switch e.Kind {
 	case "rule", "decision", "pitfall", "procedure":
@@ -264,8 +297,8 @@ func allowed(e *entries.Entry, verdict, level string) bool {
 
 // Build is a read-only projection. No verdict cache can authorize stale text:
 // every eligible candidate is evaluated against the current checkout here.
-func Build(opts Options) (Result, error) {
-	result := Result{Items: []Item{}}
+func Build(opts Options) (result Result, buildErr error) {
+	result = Result{Items: []Item{}}
 	canonical, err := place.RealPath(opts.Checkout)
 	if err != nil {
 		return result, err
@@ -295,6 +328,21 @@ func Build(opts Options) (Result, error) {
 	cache := readRules(root, home, opts)
 	inForce := entries.InForce(opts.MexHome, opts.ProjectID)
 	result.Coverage = readCoverage(root, home, opts, cache)
+	defer func() {
+		if buildErr == nil {
+			return
+		}
+		for _, f := range result.Coverage.Files {
+			if len(f.generated) > 0 && contains(f.Agents, opts.Agent) {
+				result.Coverage.nativeUnverified = true
+				break
+			}
+		}
+		if result.Coverage.nativeUnverified {
+			result.NativeStale = true
+			result.Corrections = []Item{{Line: nativeSetAside, Tokens: TokenBound("\n" + nativeSetAside)}}
+		}
+	}()
 	all := []candidate{}
 	retired, sourceIDs := map[string]bool{}, map[string]bool{}
 	duplicate := false
@@ -353,6 +401,17 @@ func Build(opts Options) (Result, error) {
 		if strength(a.entry) != strength(b.entry) {
 			return strength(a.entry) < strength(b.entry)
 		}
+		// When time or room runs short, the person's notes are cut in this
+		// order, not by their random ids: what must not be broken first, then
+		// the newest.
+		if a.level == "personal" {
+			if noteRank(a.entry) != noteRank(b.entry) {
+				return noteRank(a.entry) < noteRank(b.entry)
+			}
+			if a.entry.Created != b.entry.Created {
+				return a.entry.Created > b.entry.Created
+			}
+		}
 		return a.entry.ID < b.entry.ID
 	})
 	evaluator, err := check.NewEvaluator(opts.Checkout)
@@ -379,7 +438,11 @@ func Build(opts Options) (Result, error) {
 		}
 	}
 	byID := map[string]candidate{}
+	nativeCandidates := map[string][]candidate{}
 	for _, c := range all {
+		if c.level == "team" || c.level == "personal" {
+			nativeCandidates[c.entry.ID] = append(nativeCandidates[c.entry.ID], c)
+		}
 		if _, exists := byID[c.entry.ID]; !exists {
 			byID[c.entry.ID] = c
 		}
@@ -387,11 +450,17 @@ func Build(opts Options) (Result, error) {
 	ruleChanges := rulechange.Read(opts.RecordDirectory, opts.ProjectID, opts.Checkout)
 	// One verdict per entry version, shared by every selection below.
 	verdicts := map[string]string{}
+	// What the checks read, kept so a correction can say what is true now.
+	results := map[string]*check.Result{}
 	verdictOf := func(c candidate) string {
 		key := c.level + "/" + c.hash
 		v, ok := verdicts[key]
 		if !ok {
-			v = evaluator.Evaluate(checkEntry(c.entry)).Verdict
+			v = check.Broken
+			if !evaluator.MissingScope(c.entry.Scope) {
+				res := evaluator.EvaluateItem(c.entry)
+				v, results[key] = res.Verdict, &res
+			}
 			verdicts[key] = v
 		}
 		return v
@@ -449,6 +518,173 @@ func Build(opts Options) (Result, error) {
 		}
 		return inTime(c)
 	}
+	// The agent may already have loaded a generated file, including scoped
+	// rules it will read later. An incomplete check gets one blanket retraction.
+	broadLearned := entries.CheckoutBroadLearned(directory, opts.ProjectID, opts.Checkout)
+	unverifiedNative := result.Coverage.nativeUnverified
+	// Verification of text already loaded by the agent has its own small
+	// budget. The optional brief can run out of time while opening stores.
+	var nativeDeadline time.Time
+	if !opts.Deadline.IsZero() {
+		nativeDeadline = clock().Add(nativeCheckBudget)
+		evaluator.LimitDelivery(nativeDeadline)
+	}
+	retracted, loaded := map[string]bool{}, map[string]bool{}
+	// Corrections take the team entries' room first: the rule files are
+	// rebuilt before the next session, and until then a stale line matters
+	// more than another entry.
+	correctionRoom := MaxTokens - TokenBound(Priority) - 32 - TokenBound("\n"+nativeUnchecked)
+	correctionTokens := 0
+	listed := map[string]bool{}
+	retract := func(id, quote, why, level, verdict, entryHash string) bool {
+		line := namedCorrection(quote, why)
+		tokens := TokenBound("\n" + line)
+		if len(result.Corrections) == 0 {
+			tokens += TokenBound("\n" + correctionHead)
+		}
+		if correctionTokens+tokens > correctionRoom {
+			return false
+		}
+		correctionTokens += tokens
+		result.Corrections = append(result.Corrections, Item{ID: id, Line: line, Level: level, Verdict: verdict, Tokens: tokens, Hash: entryHash})
+		retracted[id] = true
+		return true
+	}
+	for _, file := range result.Coverage.Files {
+		if len(file.generated) == 0 || !contains(file.Agents, opts.Agent) {
+			continue
+		}
+		for _, id := range file.IDs {
+			if retracted[id] {
+				continue
+			}
+			if !nativeDeadline.IsZero() && !clock().Before(nativeDeadline) {
+				unverifiedNative = true
+				break
+			}
+			verdict := check.Unknown
+			level, entryHash := "", ""
+			var matched *candidate
+			supported, cutOff := false, false
+			for _, c := range nativeCandidates[id] {
+				e := c.entry
+				line := file.generated[id]
+				body, claim := normalizeFallbackText(e.Text), normalizeFallbackText(e.OneLine)
+				if line != "- "+body && !(line == "- "+claim && strings.HasPrefix(body, claim+" ") && broadLearned(e)) {
+					continue // The generated version can lag the entry itself.
+				}
+				verdict, level, entryHash = verdictOf(c), c.level, c.hash
+				if verdict != check.Held && !nativeDeadline.IsZero() && !time.Now().Before(nativeDeadline) {
+					// Cut off by this check's own deadline, so not checked at
+					// all: no correction for it, and the brief checks it again
+					// without that limit.
+					delete(verdicts, c.level+"/"+c.hash)
+					delete(results, c.level+"/"+c.hash)
+					cutOff = true
+					break
+				}
+				matched = &c
+				if e.Status == "active" && !retired[id] &&
+					(verdict == check.Held || verdict == check.Unknown && len(e.Checks) == 0 && !e.Learned()) &&
+					ruleChanges.For(id, c.hash) == nil {
+					supported = true
+					if !loaded[id] && len(e.When) == 0 && broadLearned(e) && result.Coverage.Covers(id, opts.Agent, opts.Path) {
+						loaded[id] = true
+						result.NativeLoaded = append(result.NativeLoaded, Item{ID: id, Level: c.level})
+					}
+					break
+				}
+			}
+			if cutOff {
+				unverifiedNative = true
+				break
+			}
+			if supported {
+				continue
+			}
+			why := ""
+			switch {
+			case matched != nil:
+				key := matched.level + "/" + matched.hash
+				area := ""
+				if results[key] == nil && verdict == check.Broken {
+					area = missingArea(root, matched.entry.Scope)
+				}
+				switch {
+				case retired[id] || matched.entry.Status != "active":
+					why = "MEX no longer keeps this note."
+				default:
+					why = staleWhy(root, matched.entry, results[key], area, listed)
+				}
+			case len(nativeCandidates[id]) == 0:
+				why = "MEX no longer keeps this note."
+			default:
+				// The file lags the note: give its current wording when that holds.
+				why = "MEX has changed this note since; check the code before relying on it."
+				for _, c := range nativeCandidates[id] {
+					if c.entry.Status == "active" && !retired[id] && verdictOf(c) == check.Held && validLine(c.entry.OneLine) {
+						why = `it now reads "` + strings.TrimSuffix(correctionQuote(c.entry.OneLine), ".") + `".`
+						break
+					}
+				}
+			}
+			if !retract(id, file.generated[id], why, level, verdict, entryHash) {
+				unverifiedNative = true
+				break
+			}
+		}
+		if unverifiedNative {
+			break
+		}
+	}
+	// A scoped rule file that moved with its renamed folder can't be read
+	// where MEX wrote it. It carried the notes scoped to that folder.
+	for _, area := range result.Coverage.movedAreas {
+		if unverifiedNative {
+			break
+		}
+		ids := make([]string, 0, len(nativeCandidates))
+		for id := range nativeCandidates {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		named := false
+		for _, id := range ids {
+			for _, c := range nativeCandidates[id] {
+				e := c.entry
+				if retracted[id] || retired[id] || e.Status != "active" || e.Learned() || !withinArea(e.Scope, area) || !validLine(e.OneLine) {
+					continue
+				}
+				if !retract(id, e.OneLine, "`"+area+"` no longer exists.", c.level, check.Broken, c.hash) {
+					unverifiedNative = true
+					break
+				}
+				named = true
+			}
+			if unverifiedNative {
+				break
+			}
+		}
+		if !named {
+			unverifiedNative = true
+		}
+	}
+	if !nativeDeadline.IsZero() {
+		evaluator.LimitDelivery(time.Time{})
+	}
+	if unverifiedNative {
+		// The general line is the last resort: lines already named stay named.
+		if len(result.Corrections) == 0 {
+			result.Corrections = []Item{{Line: nativeSetAside, Tokens: TokenBound("\n" + nativeSetAside)}}
+		} else {
+			result.Corrections = append(result.Corrections, Item{Line: nativeUnchecked, Tokens: TokenBound("\n" + nativeUnchecked)})
+		}
+	}
+	result.NativeStale = len(result.Corrections) > 0
+	tokens := TokenBound(Priority) + 32
+	for _, correction := range result.Corrections {
+		tokens += correction.Tokens
+	}
 	fallbackIDs := map[string]bool{}
 	var fallbackEntries []fallbackEntry
 	result.CodexFallback, fallbackEntries = codexFallback(root, opts, personalState, func(item fallbackEntry, area string) bool {
@@ -477,7 +713,7 @@ func Build(opts Options) (Result, error) {
 		if c.level == "team" && ruleChanges.For(e.ID, c.hash) != nil {
 			return false
 		}
-		return (len(e.Checks) == 0 && !e.Learned()) || verdictOf(c) == check.Held
+		return verdictOf(c) == check.Held || (len(e.Checks) == 0 && !e.Learned() && verdictOf(c) == check.Unknown)
 	})
 	for _, item := range fallbackEntries {
 		fallbackIDs[item.ID] = true
@@ -498,7 +734,10 @@ func Build(opts Options) (Result, error) {
 		if len(visiting) >= 32 {
 			return nil, false
 		}
-		if seen[e.ID] || visiting[e.ID] || fallbackIDs[e.ID] || result.Coverage.Covers(e.ID, opts.Agent, opts.Path) {
+		// Once the rule files are set aside, the person's notes they carried
+		// come in the brief instead, checked, or the agent would have none.
+		covered := result.Coverage.Covers(e.ID, opts.Agent, opts.Path) && !(unverifiedNative && c.level == "personal")
+		if seen[e.ID] || visiting[e.ID] || fallbackIDs[e.ID] || covered {
 			return nil, true
 		}
 		if !usable(c, area) {
@@ -525,44 +764,6 @@ func Build(opts Options) (Result, error) {
 			items = append(items, extra...)
 		}
 		return items, true
-	}
-	tokens := TokenBound(Priority) + 32
-	// MEX's own rule files are rebuilt between sessions, from verdicts. If
-	// the code moved since (a pull, an edit in another session), a note the
-	// agent just loaded from them may no longer hold: retract it here and ask
-	// for a rebuild. Imported rule files are the person's own and untouched.
-	broadLearned := entries.CheckoutBroadLearned(directory, opts.ProjectID, opts.Checkout)
-	for _, c := range all {
-		if len(result.Corrections) >= maxCorrections {
-			break
-		}
-		e := c.entry
-		if (c.level != "personal" && c.level != "team") || retired[e.ID] || !result.Coverage.Covers(e.ID, opts.Agent, opts.Path) || !inTime(c) {
-			continue
-		}
-		if e.Status == "active" && len(e.When) == 0 && broadLearned(e) {
-			result.NativeLoaded = append(result.NativeLoaded, Item{ID: e.ID, Level: c.level})
-		}
-		if len(e.Checks) == 0 {
-			continue
-		}
-		verdict := verdictOf(c)
-		if verdict != check.Changed && verdict != check.Broken {
-			continue
-		}
-		result.NativeStale = true
-		if setupRecipe(e) {
-			// Still request the rebuild, without spending the person's brief room.
-			continue
-		}
-		if verdict == check.Broken || e.Kind == "fact" || e.Learned() {
-			line := correctionLine(e.ID)
-			if tokens+TokenBound("\n"+line) > MaxTokens {
-				break
-			}
-			result.Corrections = append(result.Corrections, Item{ID: e.ID, Line: line, Level: c.level, Verdict: verdict, Tokens: TokenBound("\n" + line), Hash: c.hash})
-			tokens += TokenBound("\n" + line)
-		}
 	}
 	// The area selection: personal notes first, then at most three entries
 	// whose scope covers the folder the session starts in.
@@ -663,13 +864,4 @@ func Build(opts Options) (Result, error) {
 	result.Text = result.Render(ids)
 	result.Tokens = TokenBound(result.Text)
 	return result, nil
-}
-
-// The full delivery codec authorizes metadata; the evaluator only needs checks.
-func checkEntry(e *entries.Entry) *check.Entry {
-	out := &check.Entry{ID: e.ID, Kind: e.Kind, Scope: e.Scope, Status: e.Status}
-	for _, c := range e.Checks {
-		out.Checks = append(out.Checks, check.Check{Kind: c.Kind, Role: c.Role, Target: c.Target, Saw: c.Saw, Files: c.Files})
-	}
-	return out
 }

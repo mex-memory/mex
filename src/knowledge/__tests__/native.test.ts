@@ -6,6 +6,8 @@ import { afterAll, afterEach, describe, expect, it, vi } from "vitest";
 import { serializeEntry } from "../entry.js";
 import { rebuildNative } from "../native.js";
 import { note } from "../store.js";
+import { nativeUninstallPaths } from "../native-journal.js";
+import { openRecordReadOnly } from "../../record/index.js";
 import { entry } from "./fixtures.js";
 
 const dirs: string[] = [];
@@ -66,6 +68,18 @@ describe("rebuilding native files", () => {
     const { root } = setup();
     note({ text: "My own note, because reasons." }, { projectPath: root });
     expect(rebuildNative({ projectPath: root }, { sharedOnly: true }).written).toEqual([".claude/rules/mex.md"]);
+  });
+
+  it("a scratch checkout: writes its files without a record row for uninstall to restore later", () => {
+    const { root } = setup();
+    note({ text: "My own note, because reasons." }, { projectPath: root });
+    const journaled = () => {
+      const reader = openRecordReadOnly()!;
+      try { return nativeUninstallPaths(reader); } finally { reader.close(); }
+    };
+    const before = journaled();
+    expect(rebuildNative({ projectPath: root }, { sharedOnly: true, force: true, scratch: true }).written).toEqual([".claude/rules/mex.md"]);
+    expect(journaled()).toEqual(before);
   });
 });
 
@@ -150,4 +164,31 @@ describe("the background rebuild", () => {
       expect(q({ checkout: join(root, "..", "other") }).existing).toBe(false);
     } finally { writer.close(); }
   });
+
+  it("runs a rebuild for a stale line ahead of slower work queued before it; a plain rebuild keeps its place", async () => {
+    const { root } = setup();
+    await import("../../record/job-kinds.js");
+    const { openRecord } = await import("../../record/index.js");
+    const { queueJob } = await import("../../record/background.js");
+    const { registerJobKind, runOneBatch } = await import("../../record/jobs.js");
+    const ran: string[] = [];
+    // Stands in for a model batch, which can take tens of seconds.
+    registerJobKind({ name: "test-model-batch", label: "Model", scope: "project", sideEffects: "none",
+      runBatch() { ran.push("model"); return { checkpoint: null, done: true }; } });
+    const writer = openRecord({ create: true, projectPath: root });
+    try {
+      const projectId = writer.checkout(root)!.project_id;
+      queueJob(writer, { kind: "test-model-batch", projectId, params: {} });
+      queueJob(writer, { kind: "native-files", projectId, params: { checkout: root, stale: true } });
+      expect(await runOneBatch(writer, "background:1:x")).toBe("ran");
+      expect(ran).toEqual([]);
+      expect((writer.db.prepare("SELECT state FROM jobs WHERE kind='native-files'").get() as { state: string }).state).toBe("done");
+      await runOneBatch(writer, "background:1:x");
+      queueJob(writer, { kind: "test-model-batch", projectId, params: { again: true } });
+      queueJob(writer, { kind: "native-files", projectId, params: { checkout: root, local: true } });
+      await runOneBatch(writer, "background:1:x");
+      expect(ran).toEqual(["model", "model"]);
+    } finally { writer.close(); }
+    expect(readFileSync(join(root, ".claude/rules/mex.md"), "utf8")).toContain("mx_team01");
+  }, 60_000);
 });

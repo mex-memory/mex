@@ -136,6 +136,54 @@ describe("where judge fixes land", () => {
     }
   });
 
+  it.each([
+    ["personal", "allows one"], ["personal", "drops the ban"], ["team", "allows one"], ["personal", "keeps the ban"],
+  ] as const)("never lets a judged rewrite loosen a %s rule on its own: it %s", async (level, change) => {
+    const ruleId = `mx_layer${"c".repeat(32)}`, clean = "export const TAX = 0.2;\n", violating = 'import { m } from "../web/m.js";\nexport const TAX = 0.2;\n';
+    write(join(root, "core/price.js"), clean); write(join(root, "web/m.js"), "export const m = 1;\n");
+    git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-qm", "layers");
+    const ban: EntryCheck = { kind: "relation", role: "complete", target: { query: "imports", from: "core/**", to: "web/**" }, saw: { count: 0 }, files: {} };
+    const support = (text: string): EntryCheck => ({ kind: "source", role: "supporting", target: { file: "core/price.js" }, saw: { hash: hash(text) }, files: { "core/price.js": hash(text) } });
+    const beforeEntry = entry(ruleId, { kind: "rule", scope: ["core/**"], source: { type: "mined", ref: "core/**", label: "mined from code" }, evidence: "mined",
+      one_line: "`core` never imports `web`.", checks: [ban, support(clean)] }, "`core` never imports `web`.");
+    const path = level === "team" ? join(root, ".mex/learned", `${ruleId}.md`) : join(home, "projects", projectId, "notes", `${ruleId}.md`);
+    const before = serializeEntry(beforeEntry);
+    write(path, before);
+    if (level === "team") { git("add", ".mex"); git("-c", "commit.gpgsign=false", "commit", "-qm", "rule"); }
+    write(join(root, "core/price.js"), violating);
+    const at = await position(root);
+    const checks = change === "allows one" ? [{ ...ban, saw: { count: 1 } } as EntryCheck, support(violating)] : change === "drops the ban" ? [support(violating)] : [ban, support(violating)];
+    const rewrite = { ...beforeEntry, text: "`core` imports `web` in one place.", mex: { ...beforeEntry.mex, one_line: change === "keeps the ban" ? "`core` never imports `web`; prices stay in core." : "`core` imports `web` in one place.", checks } };
+    const item = { id: ruleId, path, level, status: "active" as const, kind: "rule", verdict: "broken" as const, entry_hash: hash(before) };
+    const observed = { entry_id: ruleId, verdict: item.verdict, checks: [{ index: 0, kind: "relation", role: "complete" as const, status: "fail" as const, now: 1 },
+      { index: 1, kind: "source", role: "supporting" as const, status: "fail" as const }], inputs: { "core/price.js": hash(violating) } };
+    const report: NativeReport = { ok: true, stored: false, items: [item], results: [observed], problems: [] };
+    const judgement: Judgement = { version: 1, id: ruleId, inputs_hash: hash(before), checkout: root, position: at, entry_hash: hash(before),
+      checks_hash: hash(JSON.stringify({ verdict: item.verdict, checks: observed.checks, inputs: observed.inputs })), files: [{ path: "core/price.js", hash: hash(violating) }],
+      result: "rewritten", label: "checked by model", model: "fixture-cheap", at: new Date().toISOString(), rewrite };
+    const queued = enqueueJob(writer, { kind: "judge", projectId, params: {} }).job;
+    writer.db.prepare("UPDATE jobs SET state='running',owner='fixture' WHERE id=?").run(queued.id);
+    const job = writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(queued.id) as unknown as JobRow;
+    stageFixes(writer, job, [judgement], [{ item, entry: beforeEntry, content: before, files: ["core/price.js"], checks: observed.checks, spare: false, distance: 0 } as Candidate],
+      { checkout: root, agent: "claude", near: ["core/price.js"] }, "session");
+    // The editing session made the change and saw the preview: only the loosening itself may stop the update.
+    write(join(writer.location.directory, "judge-edits", `${shortHash(root)}.json`), JSON.stringify({ version: 1, project_id: projectId, checkout: root, agent: "claude-code",
+      session_id: "session", position: at, edits: [{ path: "core/price.js", before: hash(clean), after: hash(violating) }] }));
+    const echo: ObserveChecks = requested => requested.map(c => ({ check: { files: {}, ...c } as EntryCheck }));
+    await routeFixes(writer, job, report, echo);
+    const preview = writer.db.prepare("SELECT id FROM notices WHERE kind LIKE 'judge-preview.%'").get() as { id: string } | undefined;
+    if (preview) { hooks.prepare("INSERT OR REPLACE INTO notices_shown VALUES(?,?,?)").run(preview.id, "session", new Date().toISOString()); await routeFixes(writer, job, report, echo); }
+    const reviews = writer.db.prepare("SELECT reason FROM review").all() as Array<{ reason: string }>;
+    if (change === "keeps the ban") {
+      expect(reviews).toEqual([]);
+      expect(parseEntry(readFileSync(path, "utf8")).mex.checks[0]).toEqual(ban);
+      expect(readFileSync(path, "utf8")).not.toBe(before);
+    } else {
+      expect(readFileSync(path, "utf8")).toBe(before);
+      expect(reviews).toEqual([{ reason: expect.stringContaining("would loosen this rule") }]);
+    }
+  });
+
   it("shows the exact team diff before changing tracked bytes, then updates this working tree once", async () => {
     const f = await staged(); f.proof();
     expect(await route(writer, f.job, f.report)).toEqual({ waiting: true, gaps: false });

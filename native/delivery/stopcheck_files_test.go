@@ -16,6 +16,7 @@ import (
 // generatedPitfall is knowledge-08's pitfall for files with a generated header.
 func generatedPitfall(f *fixture) {
 	const id = "mx_factgen"
+	f.file(".gitattributes", "src/gen/** linguist-generated=true\n")
 	f.entry(generatedPitfallSpec(id, "src/gen"))
 	f.verdict(id, held)
 }
@@ -29,8 +30,8 @@ func generatedPitfallSpec(id, folder string) spec {
       role: supporting
       target: {scope: %q, pattern: "DO NOT EDIT", match: literal}
       saw: {count: 2}
-      files: {}
-`, scope)},
+      files: {.gitattributes: %s}
+`, scope, contentHash("src/gen/** linguist-generated=true\n"))},
 	}
 }
 
@@ -216,4 +217,26 @@ func TestStopChecksTimingWithFileChecks(t *testing.T) {
 	recipesFacts(f, string(facts))
 
 	checkStopTiming(f, generatedVerdicts)
+}
+
+func TestStopSkipsCIForDocumentationFiles(t *testing.T) {
+	for _, test := range []struct {
+		name, file string
+		deny       bool
+	}{
+		{"readme", "packages/api/README.md", false},
+		{"documentation", "packages/api/docs/reference.rst", false},
+		{"runnable example", "packages/api/docs/example.ts", true},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			f := newFixture(t)
+			apiObligation(f)
+			f.start("startup")
+			f.journal(editRow(test.file))
+			r := stopNow(f)
+			if (r.Decision == contract.Deny) != test.deny {
+				t.Fatalf("unexpected Stop decision: %+v", r)
+			}
+		})
+	}
 }

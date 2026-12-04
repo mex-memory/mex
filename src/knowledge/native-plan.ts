@@ -18,6 +18,7 @@
  */
 import { createHash } from "node:crypto";
 import { join, posix } from "node:path";
+import { releaseAgent } from "../model-runner/agents.js";
 import type { NativeAgent } from "./agents-in-use.js";
 import { byStrength, CODEX_FRAME_BYTES, PR_DECISIONS_LINE, renderNative, type NativeFormat, type Rendered } from "./native-render.js";
 import { areaOf, isLearned, nativeItem, type Candidate } from "./native-select.js";
@@ -130,7 +131,7 @@ export function planNative(root: string, agents: readonly NativeAgent[], selecte
       }
       const generatedAgents = codexCovers ? files[files.length - 1] : undefined;
       if (generatedAgents?.defaultCount) haveDefaults.add("codex");
-      if (agents.includes("copilot")) {
+      if (agents.includes("copilot") && releaseAgent("copilot")) {
         if (generatedAgents) generatedAgents.agents.push("copilot");
         if (generatedAgents?.defaultCount) haveDefaults.add("copilot");
         const standalone = sharing === "local" && !haveDefaults.has("copilot") ? pack : [];

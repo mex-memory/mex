@@ -15,7 +15,7 @@ import { producerEntryId } from "../knowledge/producers.js";
 import { claimHash, retiredClaimHashes, tombstone } from "../knowledge/state.js";
 import { ModelWaitError, type runModel } from "../model-runner/index.js";
 import { modelAgent } from "../model-runner/agents.js";
-import { ModelRunError } from "../model-runner/errors.js";
+import { isModelLaunchError, ModelRunError } from "../model-runner/errors.js";
 import { APPROVED_MODEL_PARALLELISM, recoverModelBatches, supportsParallelModelCalls, withModelJob } from "../model-runner/budget-queue.js";
 import { CEILING_WAIT, recordedModelSpend, tokenCount } from "../model-runner/consent.js";
 import type { RecordWriter } from "../record/index.js";
@@ -296,7 +296,7 @@ async function call(input: PipelineInput, name: string, prompt: string, role: "c
       ...(weekly || procedure ? { automatic: { estimate, measuredUsageOnly: true } } : { consented: { ceiling: plan.ceiling, estimate } }),
     })).catch(error => {
       // Stop dispatch before this private directory's cleanup can free a sibling's slot.
-      if (error instanceof ModelRunError && error.category === "usage_limit") input.stageControl?.stop(error);
+      if (isModelLaunchError(error) || (error instanceof ModelRunError && error.category === "usage_limit")) input.stageControl?.stop(error);
       // A provider refusal counts against spend, but can't have left an answer behind.
       if (error instanceof ModelRunError && (error.category === "usage_limit" || error.category === "authentication")) {
         const rejected = writer.db.prepare(`SELECT max(id) id FROM model_batches WHERE ${attemptScope}

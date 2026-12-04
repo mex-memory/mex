@@ -96,6 +96,12 @@ func TestDeliveryThroughTheHook(t *testing.T) {
 	os.Remove(filepath.Join(h.mex, "hooks.db-wal"))
 	os.Remove(filepath.Join(h.mex, "hooks.db-shm"))
 	os.WriteFile(filepath.Join(h.mex, "hooks.db"), bytes.Repeat([]byte("x"), 4096), 0o600)
+	// A damaged ledger is set aside and kept; the call delivers from a fresh one.
 	code, out := run(t, []string{"claude-code", "PostToolBatch"}, bytes.NewReader(batch("s2")), env)
-	assertEmptyReply(t, code, out)
+	if code != 0 || !strings.Contains(out, "formatted on commit") {
+		t.Fatalf("no delivery after a damaged ledger: %d %s", code, out)
+	}
+	if kept, _ := filepath.Glob(filepath.Join(h.mex, "hooks.db.corrupt-*")); len(kept) != 1 {
+		t.Fatal("the damaged ledger was not kept", kept)
+	}
 }

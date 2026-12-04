@@ -2872,6 +2872,7 @@ export async function inspectRepoState(
       // 260-character limit, and a spawn that fails on it raises an
       // unhandled socket error instead of rejecting.
       const { stdout } = await execFileAsync("git", args, {
+        windowsHide: true,
         env,
         encoding: "utf8",
         signal,

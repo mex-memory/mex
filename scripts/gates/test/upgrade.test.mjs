@@ -16,10 +16,10 @@ function copy() {
   return dir;
 }
 
-test('the pinned corpus loads: three real projects, four scenarios, every bundle hashed', () => {
+test('the pinned corpus loads: three real projects, six scenarios, every bundle hashed', () => {
   const { manifest, bundles } = loadCorpus();
   assert.deepEqual(manifest.subjects.map((s) => s.id), ['hono', 'novu', 'mex']);
-  assert.equal(manifest.scenarios.length, 4);
+  assert.equal(manifest.scenarios.length, 6);
   assert.equal(Object.keys(bundles['hono.json'].files).length, 25);
   assert.equal(Object.values(groundings(bundles['hono.json'].files)).flat().length, 58);
   for (const scenario of manifest.scenarios.filter((s) => s.expect.ready)) {
@@ -70,7 +70,8 @@ test('fixture clones check out main even when the cached bare HEAD names a missi
     const head = git(seed, 'rev-parse', 'HEAD');
     git(dir, 'clone', '--bare', seed, base);
     git(base, 'symbolic-ref', 'HEAD', 'refs/heads/master');
-    const { checkout } = project(join(dir, 'work'), base, {}, {}, { scaffold: 'uncommitted', autocrlf: false });
+    const { checkout } = project(join(dir, 'work'), base, {}, {}, { scaffold: 'uncommitted', autocrlf: false, graphCache: true });
+    assert.equal(readFileSync(join(checkout, '.mex', 'graph.db'), 'utf8'), 'Old graph cache\n');
     assert.equal(git(checkout, 'rev-parse', 'HEAD'), head);
     assert.equal(git(checkout, 'branch', '--show-current'), 'main');
     assert.equal(readFileSync(join(checkout, 'README.md'), 'utf8'), 'Pinned source\n');

@@ -47,7 +47,9 @@ it("uses the Codex fallback only for a blocked slot and restores local files on 
   writeFileSync(join(root, "README.md"), docs);
   mkdirSync(join(root, ".codex"));
   const setup = run("--no-wait");
-  expect(setup).toMatch(/^ok Defaults: 14 rules .*1 left out.*not available for .*\bKiro\b/mu);
+  expect(setup).toMatch(/^ok Defaults: 14 rules .*1 left out/mu);
+  // beta.2 supports Claude Code and Codex; the line does not list other agents.
+  expect(setup).not.toMatch(/not available for/u);
   expect(setup).toContain("mex config set agent.defaults off removes them");
   expect(start("after-setup")).toContain("## MEX defaults");
 
@@ -61,10 +63,13 @@ it("uses the Codex fallback only for a blocked slot and restores local files on 
     writer.db.prepare("UPDATE settings SET value=? WHERE scope=? AND key=?")
       .run(JSON.stringify({ ...report, unavailable: [...report.unavailable, "Devin"] }), scope, DEFAULTS_REPORT);
     const status = run("status");
-    expect(status).toMatch(/^Defaults: 14 rules .*not available for .*\bKiro\b/mu);
+    expect(status).toMatch(/^Defaults: 14 rules /mu);
+    expect(status.split("\n").filter(line => line.includes("Kiro"))).toEqual(["  Kiro found - full support comes in MEX 0.9.0"]);
     expect(status).not.toContain("Devin");
-    const statusJson = JSON.parse(run("status", "--json")) as { defaultsReport: { unavailable: string[] } };
-    expect(statusJson.defaultsReport.unavailable).toEqual(report.unavailable);
+    const statusJson = JSON.parse(run("status", "--json")) as { defaultsReport: { unavailable: string[] }; agentsComingLater: string[] };
+    expect(statusJson.defaultsReport.unavailable).toEqual([]);
+    expect(statusJson.agentsComingLater).toContain("Kiro");
+    expect(statusJson.agentsComingLater).not.toContain("Devin");
     const notes = join(writer.location.home, "projects", projectId, "notes");
     mkdirSync(notes, { recursive: true });
     writeFileSync(join(notes, "mx_person01.md"), serializeEntry(entry("mx_person01", {}, "Use the signed release tag.")));
@@ -77,7 +82,9 @@ it("uses the Codex fallback only for a blocked slot and restores local files on 
     }, learned)));
   } finally { writer.close(); }
   run("rules", "--write", "--now");
-  expect(run("status")).toMatch(/^Defaults: 14 rules .*not available for .*\bKiro\b/mu);
+  const refreshed = run("status");
+  expect(refreshed).toMatch(/^Defaults: 14 rules /mu);
+  expect(refreshed.split("\n").filter(line => line.includes("Kiro"))).toEqual(["  Kiro found - full support comes in MEX 0.9.0"]);
   const settingOff = start("always-on-disabled");
   expect(settingOff).toContain("## MEX rules (Codex fallback)");
   expect(settingOff).toContain("Use the signed release tag.");

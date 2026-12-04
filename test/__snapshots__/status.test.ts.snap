@@ -1,7 +1,7 @@
 // Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
 
 exports[`reads installed agents, cached verdicts and last hook call without writing 1`] = `
-"MEX 0.9.0-beta.1.1 · on in this repo · capture on
+"MEX 0.9.0-beta.2 · on in this repo · capture on
 
 Output levers off; turn on: mex config set levers.output on
 
@@ -10,7 +10,7 @@ Agent defaults on. Change with mex config set agent.defaults off.
 Agents
   ✓ Claude Code: hooks installed (12 events) · last call 3 min ago
   ✓ Codex: hooks installed (9 events) · trust them once in Codex (/hooks, or Review hooks in the app)
-  ✓ Hook binary 0.9.0-beta.1.1 (native)
+  ✓ Hook binary 0.9.0-beta.2 (native)
 
 Knowledge here
   1 personal notes · 0 team entries · 0 hints from agent memory
