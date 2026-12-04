@@ -24,7 +24,8 @@ describe.skipIf(!enabled)("brief previews through the real native evaluator", ()
     const base = mkdtempSync(join(tmpdir(), "mex-brief-")); roots.push(base);
     const root = join(base, "repo"), home = join(base, "home"); mkdirSync(root);
     execFileSync("git", ["init", "-q", root]);
-    return { root, home, options: { projectPath: root, env: { ...process.env, MEX_HOME: home, MEX_HOOK_BINARY: binary } } };
+    // Node reads its record from options.home; without it, notes land in the run-wide home other test files write to.
+    return { root, home, options: { projectPath: root, home, env: { ...process.env, MEX_HOME: home, MEX_HOOK_BINARY: binary } } };
   }
 
   it("reads an empty checkout without provisioning storage or a delivery ledger", () => {
