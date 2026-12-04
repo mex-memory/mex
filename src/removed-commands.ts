@@ -1,4 +1,5 @@
 import { Command } from "commander";
+import { isAgentCaller } from "./repo-start/caller.js";
 
 /** Compatibility pointers only; these commands never load project state. */
 export const REMOVED_COMMANDS: Readonly<Record<string, string>> = {
@@ -24,16 +25,33 @@ export function removedCommandMessage(argv: readonly string[]): string | null {
     : null;
 }
 
+// These removed commands are still named by the 0.8 managed instructions and skills.
+const LEGACY_AGENT_COMMANDS = new Set(["logging", "timeline", "inbox", "spec", "workstream"]);
+// Agents read this; the upgrade changes the repo, so it stays the person's call.
+const LEGACY_AGENT_NOTICE = "MEX 0.9 no longer uses this command, so there is nothing to do. The person can run mex upgrade later to remove the old MEX 0.8 instructions.";
+
+export function runRemovedCommand(argv: readonly string[]): boolean {
+  const pointer = removedCommandMessage(argv);
+  if (pointer === null) return false;
+  if (LEGACY_AGENT_COMMANDS.has(argv[0] ?? "") && isAgentCaller()) {
+    console.log(argv.includes("--json")
+      ? JSON.stringify({ ok: true, skipped: true, message: LEGACY_AGENT_NOTICE })
+      : LEGACY_AGENT_NOTICE);
+    process.exitCode = 0;
+  } else {
+    console.error(pointer);
+    process.exitCode = 1;
+  }
+  return true;
+}
+
 export function registerRemovedCommands(program: Command): void {
-  for (const [name, message] of Object.entries(REMOVED_COMMANDS)) {
+  for (const name of Object.keys(REMOVED_COMMANDS)) {
     program.addCommand(new Command(name)
       .argument("[args...]")
       .allowUnknownOption()
       .allowExcessArguments()
       .helpOption(false)
-      .action(() => {
-        console.error(message);
-        process.exitCode = 1;
-      }), { hidden: true });
+      .action((args: string[]) => { runRemovedCommand([name, ...args]); }), { hidden: true });
   }
 }

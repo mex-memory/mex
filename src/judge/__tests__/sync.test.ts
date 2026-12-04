@@ -202,7 +202,7 @@ it.each(["readable", "unreadable"])("retains the real exhausted allowance with %
   dependencies.model = request => runModel({ ...request, __internal: { spawn: spawn as never } });
   pending();
   const first = await sync(); expect(first).toMatchObject({ state: "waiting", results: 0 });
-  expect(first!.reason).toBe(status === "readable" ? "Waiting: MEX's automatic model allowance is used up" : "Waiting: the seven automatic batches for unreadable usage are used up");
+  expect(first!.reason).toBe(status === "readable" ? "Waiting: MEX's automatic model allowance is used up" : "Waiting: MEX can't see your agent's usage, so background work is held to 7 batches a week; the next runs once the oldest is a week old");
   expect(await sync()).toMatchObject({ id: first!.id, state: "waiting", results: 0 });
   expect(spawn).not.toHaveBeenCalled();
 });

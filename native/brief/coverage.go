@@ -1,6 +1,7 @@
 package brief
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path"
@@ -18,15 +19,21 @@ import (
 
 // CoverageFile records exact, currently present native text, not a plan to write it.
 type CoverageFile struct {
-	Path   string   `json:"path"`
-	Agents []string `json:"agents"`
-	Scope  []string `json:"scope"`
-	IDs    []string `json:"ids"`
-	Hash   string   `json:"hash"`
+	Path      string   `json:"path"`
+	Agents    []string `json:"agents"`
+	Scope     []string `json:"scope"`
+	IDs       []string `json:"ids"`
+	Hash      string   `json:"hash"`
+	generated map[string]string
 }
 
 type Coverage struct {
-	Files []CoverageFile `json:"files"`
+	Files            []CoverageFile `json:"files"`
+	nativeUnverified bool
+	// movedAreas are folders whose generated AGENTS.md is gone with the
+	// folder itself, most often renamed along with it. The notes scoped to
+	// that folder are what the file carried.
+	movedAreas []string
 }
 
 func contains(values []string, want string) bool {
@@ -85,8 +92,12 @@ func readRules(root, home *os.Root, opts Options) ruleCache {
 		return ruleCache{}
 	}
 	valid := map[string]bool{}
+	earlyAgents := os.Getenv("MEX_EARLY_AGENTS") == "1"
 	bytes := 0
 	for _, f := range cache.Files {
+		if !earlyAgents && !releaseRulePath(f.Path) {
+			continue
+		}
 		body, err := readFile(root, f.Path, maxRuleBytes)
 		bytes += len(body)
 		if bytes > maxScanBytes {
@@ -110,7 +121,37 @@ func readRules(root, home *os.Root, opts Options) ruleCache {
 		}
 	}
 	cache.Entries = entries
+	if !earlyAgents {
+		review := cache.Review[:0]
+		for _, item := range cache.Review {
+			supported := true
+			for _, name := range item.Paths {
+				if !releaseRulePath(name) {
+					supported = false
+					break
+				}
+			}
+			if supported {
+				review = append(review, item)
+			}
+		}
+		cache.Review = review
+	}
 	return cache
+}
+
+// A scan written before the release filter can still be present on disk.
+func releaseRulePath(name string) bool {
+	for _, dir := range []string{".github/instructions/", ".cursor/rules/", ".kiro/steering/", ".agent/rules/", ".agents/rules/"} {
+		if strings.HasPrefix(name, dir) {
+			return false
+		}
+	}
+	switch path.Base(name) {
+	case "CLAUDE.md", "CLAUDE.local.md", "AGENTS.md", "AGENTS.override.md":
+		return true
+	}
+	return strings.HasPrefix(name, ".claude/rules/") && strings.HasSuffix(name, ".md")
 }
 
 var entryComment = regexp.MustCompile(`<!-- (?:mex:)?(mx_[a-z0-9]{6,64}) -->`)
@@ -159,29 +200,55 @@ func readCoverage(root, home *os.Root, opts Options, cache ruleCache) Coverage {
 			}
 		}
 		agents := nativeAgents(root, f.Path, f.Agents)
-		c.Files = append(c.Files, CoverageFile{f.Path, agents, f.Scope, ids, f.Hash})
+		c.Files = append(c.Files, CoverageFile{Path: f.Path, Agents: agents, Scope: f.Scope, IDs: ids, Hash: f.Hash})
 	}
 	for _, source := range []struct {
 		root *os.Root
 		file string
 	}{{root, ".mex/native.json"}, {home, "projects/" + opts.ProjectID + "/native-local.json"}} {
 		var manifest struct {
-			Version int               `json:"version"`
-			Files   map[string]string `json:"files"`
+			Version   int                          `json:"version"`
+			Files     map[string]string            `json:"files"`
+			Checkouts map[string]map[string]string `json:"checkouts"`
 		}
 		data, err := readFile(source.root, source.file, 128<<10)
-		if err != nil || json.Unmarshal(data, &manifest) != nil || manifest.Version != 1 || len(manifest.Files) > maxFiles {
+		if err != nil || json.Unmarshal(data, &manifest) != nil || manifest.Version != 1 {
+			continue
+		}
+		if files, ok := manifest.Checkouts[opts.Checkout]; source.root == home && ok {
+			manifest.Files = files
+		}
+		if len(manifest.Files) > maxFiles {
 			continue
 		}
 		for name, want := range manifest.Files {
 			body, err := readFile(root, name, 8<<10)
-			if err != nil || hash(body) != want || !strings.Contains(string(body), "<!-- mex:generated") {
+			if err != nil {
+				// A directory rename can carry its generated AGENTS.md along.
+				if path.Base(name) == "AGENTS.md" && path.Dir(name) != "." && safePath(name) {
+					// Claude Code reads no AGENTS.md under a CLAUDE.md.
+					_, err := root.Stat(path.Dir(name))
+					if os.IsNotExist(err) && !(opts.Agent == "claude-code" && claudeFileOnPath(root, path.Dir(name))) {
+						c.movedAreas = append(c.movedAreas, path.Dir(name))
+					}
+				}
 				continue
 			}
-			f := CoverageFile{Path: name, Hash: want}
+			if !strings.Contains(string(body), "<!-- mex:generated") {
+				continue
+			}
+			body = []byte(strings.ReplaceAll(string(body), "\r\n", "\n"))
+			if hash(body) != want {
+				c.nativeUnverified = true
+				continue
+			}
+			f := CoverageFile{Path: name, Hash: want, generated: map[string]string{}}
 			switch {
 			case path.Base(name) == "AGENTS.md":
 				f.Agents = nativeAgents(root, name, []string{"codex", "claude-code"})
+				if path.Dir(name) == "." {
+					f.Agents = append(f.Agents, "copilot")
+				}
 				area := path.Dir(name)
 				f.Scope = []string{"**"}
 				if area != "." {
@@ -199,16 +266,29 @@ func readCoverage(root, home *os.Root, opts Options, cache ruleCache) Coverage {
 					}
 					f.Scope = front.Paths
 				}
+			case strings.HasPrefix(name, ".github/instructions/") && strings.HasSuffix(name, ".instructions.md"):
+				head, _, ok := strings.Cut(strings.TrimPrefix(string(body), "---\n"), "\n---\n")
+				var front struct {
+					ApplyTo string `yaml:"applyTo"`
+				}
+				if !ok || yaml.Unmarshal([]byte(head), &front) != nil || front.ApplyTo == "" {
+					continue
+				}
+				f.Agents, f.Scope = []string{"copilot"}, []string{front.ApplyTo}
 			default:
 				continue
 			}
-			for _, match := range entryComment.FindAllSubmatch(body, -1) {
-				f.IDs = append(f.IDs, string(match[1]))
+			for _, match := range entryComment.FindAllSubmatchIndex(body, -1) {
+				id := string(body[match[2]:match[3]])
+				f.IDs = append(f.IDs, id)
+				start := bytes.LastIndexByte(body[:match[0]], '\n') + 1
+				f.generated[id] = normalizeFallbackText(string(body[start:match[0]]))
 			}
 			c.Files = append(c.Files, f)
 		}
 	}
 	sort.Slice(c.Files, func(i, j int) bool { return c.Files[i].Path < c.Files[j].Path })
+	sort.Strings(c.movedAreas)
 	addObserved(&c, root, opts)
 	if opts.NativeCwd != "" {
 		cwd, err := place.RealPath(opts.NativeCwd)

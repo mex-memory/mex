@@ -1,20 +1,20 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdtempSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, mkdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openRecord, type RecordWriter } from "../../record/index.js";
 import { enqueueJob, registerJobKind, runOneBatch, requeueReadyJobs, requestJob, type JobRow } from "../../record/jobs.js";
-import { runModel, ModelWaitError, type ModelRequest, type ModelResult } from "../../model-runner/index.js";
+import { runModel, ModelRunError, ModelWaitError, type ModelRequest, type ModelResult } from "../../model-runner/index.js";
 import { enqueueModelBatch, claimModelBatch, settleModelBatch } from "../../model-runner/budget-queue.js";
 import { REFERENCE_BATCH } from "../../model-runner/budget-prices.js";
 import { parseEntry, serializeEntry, type EntryCheck } from "../../knowledge/entry.js";
 import { entry } from "../../knowledge/__tests__/fixtures.js";
 import type { NativeReport } from "../../knowledge/check.js";
 import { createJudgeKind, readJudgement, type JudgeDependencies } from "../job.js";
-import { entryFiles, hash, nextBatch, type Candidate } from "../evidence.js";
-import { shortHash } from "../../record/project.js";
+import { entryFiles, hash, nextBatch, position, uncommittedRules, type Candidate } from "../evidence.js";
+import { realPath, shortHash } from "../../record/project.js";
 
 let base: string, root: string, home: string, writer: RecordWriter, projectId: string;
 let report: NativeReport, calls: ModelRequest[], deps: JudgeDependencies;
@@ -60,7 +60,7 @@ async function finish(id: string) {
   return row(id);
 }
 beforeEach(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(), "mex-judge-")));
+  base = realPath(mkdtempSync(join(tmpdir(), "mex-judge-")));
   root = join(base, "repo"); home = join(base, "home"); mkdirSync(root);
   git("init", "-q", "-b", "main"); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.invalid");
   source("src/api.ts", "old\n"); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-qm", "baseline");
@@ -96,11 +96,21 @@ describe("judge job and queue", () => {
       expect(deps.model).toHaveBeenCalledTimes(when === "before" ? 0 : 1);
       expect(readJudgement(writer, projectId, root, "mx_paused0")).toBeUndefined();
       await run(id); expect(row(id).state).toBe("waiting");
+      expect(row(id).reason).toBe("The judge is paused for this session.");
       hooks.exec("UPDATE sessions SET paused=0");
       deps.model = vi.fn(async request => answer(request)); registerJobKind(createJudgeKind(deps));
       requestJob(writer, id, "resume");
       expect((await finish(id)).state).toBe("done"); expect(deps.model).toHaveBeenCalledTimes(1);
     } finally { hooks.close(); }
+  });
+  it("waits when the selected model command cannot start", async () => {
+    add("mx_launch0");
+    deps.model = vi.fn(async () => { throw new ModelRunError("launch", "claude"); });
+    const id = queue();
+    await run(id);
+    expect(row(id)).toMatchObject({ state: "waiting", failures: 0, reason: "The model command could not start." });
+    expect(requeueReadyJobs(writer)).toBe(0);
+    expect(deps.model).toHaveBeenCalledTimes(1);
   });
   it("keeps legacy evidence without a file out of the changed source's file baselines", async () => {
     const file = add("mx_legacy01"), value = parseEntry(readFileSync(file, "utf8"));
@@ -312,6 +322,79 @@ describe("judge job and queue", () => {
     deps.model = vi.fn(async () => ({ text: '{"results":[],"private":"not for logs"}', selectedModel: "test", usage }));
     const bad = queue(); expect((await finish(bad)).state).toBe("failed");
     expect(row(bad).reason).toBe("The judge did not return one valid answer per entry.");
+  });
+});
+
+describe("a rule and an uncommitted edit", () => {
+  const ruleId = "mx_layer0000", ban: EntryCheck = { kind: "relation", role: "complete", target: { query: "imports", from: "core/**", to: "web/**" }, saw: { count: 0 }, files: {} };
+  const clean = "export const TAX = 0.2;\n", violating = 'import { money } from "../web/money.js";\nexport const TAX = 0.2;\nexport const show = c => money(c);\n';
+  // The layer rule mined from code, kept in personal storage as setup leaves it.
+  function addRule(): string {
+    source("core/price.js", clean); source("web/money.js", "export const money = c => `${c}`;\n");
+    git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-qm", "layers");
+    const value = entry(ruleId, { kind: "rule", scope: ["core/**"], source: { type: "mined", ref: "core/**", label: "mined from code: imports go web to core" }, evidence: "mined",
+      one_line: "`core` never imports `web`.", checks: [ban, { kind: "source", role: "supporting", target: { file: "core/price.js" }, saw: { hash: hash(clean) }, files: { "core/price.js": hash(clean) } }] },
+    "`core` never imports `web`. Keep the dependency one-way.");
+    const directory = join(home, "projects", projectId, "notes"); mkdirSync(directory, { recursive: true });
+    const file = join(directory, `${ruleId}.md`); writeFileSync(file, serializeEntry(value));
+    report.items!.push({ id: ruleId, path: file, level: "personal", status: "active", kind: "rule", verdict: "broken" });
+    report.results!.push({ entry_id: ruleId, verdict: "broken", checks: [{ index: 0, kind: "relation", role: "complete", status: "fail", now: 1 }, { index: 1, kind: "source", role: "supporting", status: "fail" }] });
+    deps.model = vi.fn(async request => { calls.push(request); return { ...answer(request), text: JSON.stringify({ results: [{ id: ruleId, result: "rewritten",
+      one_line: "`core` imports `web` in one place.", text: "core/price.js imports web/money.js.", checks: [{ kind: "relation", role: "complete", target: ban.target }] }] }) }; });
+    deps.recordChecks = vi.fn(async (): Promise<EntryCheck[]> => [{ ...ban, saw: { count: 1 } } as EntryCheck]);
+    return file;
+  }
+  const stillBans = (file: string) => {
+    const value = parseEntry(readFileSync(file, "utf8"));
+    // What the speed bump needs: an active mined rule with its complete import check, still at zero.
+    expect(value.mex).toMatchObject({ kind: "rule", status: "active", evidence: "mined", one_line: "`core` never imports `web`." });
+    expect(value.mex.checks.filter(check => check.role === "complete")).toEqual([ban]);
+  };
+
+  it("leaves the rule and its checks alone while the edit that breaks it is uncommitted", async () => {
+    const file = addRule(), before = readFileSync(file, "utf8");
+    source("core/price.js", violating);
+    const id = queue(["core/price.js"]);
+    expect((await finish(id)).state).toBe("done");
+    expect(writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC").get(id)!.summary).toContain("1 rule waits until the edits near it are committed");
+    expect(calls).toHaveLength(0);
+    expect(readJudgement(writer, projectId, root, ruleId)).toBeUndefined();
+    expect(readFileSync(file, "utf8")).toBe(before); stillBans(file);
+    expect(writer.db.prepare("SELECT count(*) n FROM review").get()!.n).toBe(0);
+  });
+  it("still protects the rule after the edit is reverted", async () => {
+    const file = addRule(), before = readFileSync(file, "utf8");
+    source("core/price.js", violating); await finish(queue(["core/price.js"]));
+    source("core/price.js", clean);
+    report.items![0]!.verdict = "held"; report.results![0]!.verdict = "held";
+    report.results![0]!.checks = report.results![0]!.checks.map(check => ({ ...check, status: "pass", now: undefined }));
+    await finish(queue(["core/price.js"]));
+    expect(calls).toHaveLength(0);
+    expect(readFileSync(file, "utf8")).toBe(before); stillBans(file);
+  });
+  it("reads a nested checkout's own edits, waits when Git cannot answer, and never waits on facts", async () => {
+    source("app/core/a.js", "a\n"); source("core/a.js", "a\n"); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-qm", "nested");
+    const nested = join(root, "app"), at = await position(nested);
+    const candidate = (kind: "rule" | "fact") => ({ item: { id: `mx_${kind}` }, files: [], entry: entry(`mx_${kind}`, { kind, scope: ["core/**"], checks: [ban] }) }) as unknown as Candidate;
+    const both = [candidate("rule"), candidate("fact")];
+    source("core/a.js", "outside this checkout\n");
+    expect([...await uncommittedRules(nested, both, at)]).toEqual([]);
+    source("app/core/new.js", "untracked\n");
+    expect([...await uncommittedRules(nested, both, at)]).toEqual(["mx_rule"]);
+    vi.stubEnv("PATH", "");
+    expect([...await uncommittedRules(nested, both, at)]).toEqual(["mx_rule"]);
+    expect([...await uncommittedRules(nested, both, { branch: null, head: null })]).toEqual([]);
+  });
+  it("judges the rule as before once the change is committed, and leaves the rewrite to Review", async () => {
+    const file = addRule(), before = readFileSync(file, "utf8");
+    source("core/price.js", violating); git("add", "."); git("-c", "commit.gpgsign=false", "commit", "-qm", "price shows money");
+    // Unrelated uncommitted work elsewhere does not hold the rule back.
+    source("docs/notes.txt", "draft\n");
+    await finish(queue(["core/price.js"]));
+    expect(calls).toHaveLength(1);
+    expect(readJudgement(writer, projectId, root, ruleId)).toMatchObject({ result: "rewritten", rewrite: { mex: { checks: [{ kind: "relation", saw: { count: 1 } }] } } });
+    expect(readFileSync(file, "utf8")).toBe(before);
+    expect(writer.db.prepare("SELECT count(*) n FROM review").get()!.n).toBe(1);
   });
 });
 

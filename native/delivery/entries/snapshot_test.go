@@ -44,6 +44,30 @@ func TestCodecParityFixtures(t *testing.T) {
 		})
 	}
 }
+func TestProducerMetadata(t *testing.T) {
+	raw, err := os.ReadFile("testdata/producer.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	e, err := Parse(raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if e.Source.Producer != "code-facts" || e.Source.Model == nil || *e.Source.Model != (Model{ID: "fixture", Version: "1"}) {
+		t.Fatalf("unexpected producer metadata: %+v", e.Source)
+	}
+	if got := Label(e, "personal"); got != "[mined from code, 9 of 10 sites]" {
+		t.Fatalf("unexpected label: %q", got)
+	}
+	light, err := decodeLight(encodeLight(lightFile{Version: lightVersion, Items: []Item{lighten(Item{Entry: e, Level: "personal"})}}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := Label(light.Items[0].Entry, "personal"); got != "[mined from code, 9 of 10 sites]" {
+		t.Fatalf("unexpected cached label: %q", got)
+	}
+}
+
 func TestSnapshotStoresAndInvalidation(t *testing.T) {
 	root, home, dir := t.TempDir(), t.TempDir(), t.TempDir()
 	team := filepath.Join(root, ".mex", "learned", "rule")
@@ -255,6 +279,7 @@ func TestConfigLabelsGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	var cases []struct {
+		ID         string `json:"id"`
 		SourceType string `json:"source_type"`
 		Ref        string `json:"ref"`
 		Evidence   string `json:"evidence"`
@@ -265,7 +290,7 @@ func TestConfigLabelsGolden(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, tc := range cases {
-		e := &Entry{Created: "2026-11-15", Source: Source{Type: tc.SourceType, Ref: tc.Ref}, Evidence: tc.Evidence}
+		e := &Entry{ID: tc.ID, Created: "2026-11-15", Source: Source{Type: tc.SourceType, Ref: tc.Ref}, Evidence: tc.Evidence}
 		if got := Label(e, tc.Level); got != tc.Expected {
 			t.Fatalf("%s %s: got %q, want %q", tc.Level, tc.Ref, got, tc.Expected)
 		}

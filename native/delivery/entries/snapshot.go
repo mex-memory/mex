@@ -43,6 +43,8 @@ type Snapshot struct {
 	Items          []Item
 	Retired        []string
 	Parsed, Reused int
+
+	patterns *Patterns // built on first use by Patterns()
 }
 type fileCache struct {
 	Size  int64
@@ -348,8 +350,13 @@ func saveCache(path string, c cacheFile) {
 // EstimateTokens prices authored prose. Code and tool output use tokens.Code.
 func EstimateTokens(s string) int { return tokens.Prose(s) }
 
+var learnedID = lazy(`^mx_deep[a-f0-9]{32}$`)
+
 // Label is shared by every delivery form, so content hashes agree on resume.
 func Label(e *Entry, level string) string {
+	if (e.Evidence == "mined" || e.Evidence == "observed") && e.Source.Label != "" {
+		return "[" + e.Source.Label + "]"
+	}
 	switch level {
 	case "hint":
 		return "[hint, seen once]"
@@ -365,6 +372,12 @@ func Label(e *Entry, level string) string {
 	default:
 		if e.Source.Type == "config" {
 			return "[repo, from " + e.Source.Ref + "]"
+		}
+		if (e.Source.Type == "review" || e.Source.Type == "docs" || e.Source.Type == "person") && learnedID().MatchString(e.ID) {
+			if strings.HasPrefix(e.Source.Label, "Learned, trial. ") {
+				return "[learned, trial]"
+			}
+			return "[learned, not shared]"
 		}
 		if e.Source.Type != "person" {
 			return "[personal, from " + e.Evidence + "]"

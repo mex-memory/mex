@@ -7,7 +7,7 @@ import { absolutePath, shortHash } from "../record/project.js";
 import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, serializeEntry, type KnowledgeEntry } from "./entry.js";
 import { knowledgeProject } from "./context.js";
 import { containedDirectory, createEntryFile, readEntryFile, replaceEntryFile } from "./files.js";
-import { gateEntry, sanitizeText, stripHidden, hasSecret } from "./gates.js";
+import { gateEntry, gateStoredEntry, sanitizeText, stripHidden, hasSecret } from "./gates.js";
 import { entryLabel } from "./labels.js";
 import { references } from "./references.js";
 import { claimHash, saveTombstone, saveHashedTombstone, tombstone, localSettings, retiredClaimHashes, type Tombstone } from "./state.js";
@@ -123,7 +123,7 @@ export function readHints(options: MemoryOptions, now = new Date()): HintRead {
       }
       if (!checked.get(key)) { withheld++; continue; }
       try {
-        const entry = gateEntry(found.entry, context);
+        const entry = gateStoredEntry(found.entry, context);
         const observations = state.observations.length;
         entries.push({ level: "hint", label: observations >= 128 ? "[hint, seen at least 128 times]" : entryLabel(entry, "hint", observations), origin: state.agent, observations, entry });
       } catch (error) {

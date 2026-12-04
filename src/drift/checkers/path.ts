@@ -123,6 +123,7 @@ function collectSourceLiterals(issues: DriftIssue[], repository: RepositoryInven
   if (!candidates.length || candidates.length > 64 || candidates.join("\n").length > 16_384) return found;
   try {
     const output = execFileSync("git", ["grep", "-l", "-z", "-F", "-f", "-", "--", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.py", "*.go", "*.rs"], {
+      windowsHide: true,
       cwd: repository.root, input: candidates.join("\n") + "\n", encoding: "utf8",
       maxBuffer: 1_048_576, timeout: 5000, stdio: ["pipe", "pipe", "ignore"],
     });
@@ -205,6 +206,7 @@ function collectIgnoredPaths(values: string[], projectRoot: string): Set<string>
 
   try {
     const output = execFileSync("git", ["check-ignore", "--stdin"], {
+      windowsHide: true,
       cwd: projectRoot,
       input: candidates.join("\n"),
       encoding: "utf-8",

@@ -20,6 +20,7 @@
  * closed by evidence and the handoff records which is which.
  */
 
+import { currentGraphPath } from "../../graph/storage.js";
 import { describe, it, expect, afterEach } from "vitest";
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -165,9 +166,9 @@ async function buildGraph(project: Project): Promise<void> {
 }
 
 function withGraph<T>(project: Project, body: (graph: GroundingGraph, db: ReturnType<typeof openGraphDatabase>) => T): T {
-  const dbPath = join(project.root, ".mex", "graph.db");
-  const engine = createGraphEngine({ rootDir: project.root, dbPath });
-  const db = openGraphDatabase(dbPath);
+  const dbPath = currentGraphPath(project.root);
+  const engine = createGraphEngine({ rootDir: project.root });
+  const db = openGraphDatabase(dbPath, { readOnly: true, immutable: true });
   try {
     return body(createGroundingGraph(engine, new MinHashReconciler(new FingerprintStore(db)), db), db);
   } finally {
@@ -177,9 +178,9 @@ function withGraph<T>(project: Project, body: (graph: GroundingGraph, db: Return
 }
 
 function nodeIdOf(project: Project, name: string): string {
-  const dbPath = join(project.root, ".mex", "graph.db");
-  const engine = createGraphEngine({ rootDir: project.root, dbPath });
-  const db = openGraphDatabase(dbPath);
+  const dbPath = currentGraphPath(project.root);
+  const engine = createGraphEngine({ rootDir: project.root });
+  const db = openGraphDatabase(dbPath, { readOnly: true, immutable: true });
   try {
     const graph = createSynthesisGraph(engine, db);
     const found = graph.nodesInFile("src/auth.ts").find((node) => graph.describeNode(node.id)?.name === name);

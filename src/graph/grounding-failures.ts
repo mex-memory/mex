@@ -76,6 +76,7 @@ const GIT_READ_LIMIT_BYTES = 8 * 1024 * 1024;
 
 function git(projectRoot: string, args: string[]) {
   return spawnSync("git", ["--no-optional-locks", "-C", projectRoot, ...args], {
+    windowsHide: true,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     timeout: 10_000,

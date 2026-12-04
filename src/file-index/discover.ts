@@ -6,14 +6,23 @@ import { promisify } from "node:util";
 
 const run = promisify(execFile);
 
-/** Folders never walked when there is no git. */
-const ALWAYS_SKIPPED = new Set([".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".tox"]);
+/** Folders never walked when there is no git. `.mex` is MEX's own marker, not the person's code. */
+const ALWAYS_SKIPPED = new Set([".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mex"]);
 
 /** Listed but never read: lockfiles, maps and minified bundles. Their reason is `ignored`. */
 const NOT_READ = [/(^|\/)(package-lock\.json|npm-shrinkwrap\.json|yarn\.lock|pnpm-lock\.yaml|bun\.lockb?|Cargo\.lock|poetry\.lock|composer\.lock|Gemfile\.lock|go\.sum)$/, /\.min\.(js|css)$/, /\.map$/];
 
 export function skippedByRule(path: string): boolean {
   return NOT_READ.some((pattern) => pattern.test(path));
+}
+
+/** The commit at HEAD, or undefined without git or commits. */
+export async function gitHead(root: string): Promise<string | undefined> {
+  try {
+    const { stdout } = await run("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: root, windowsHide: true, timeout: 10_000, encoding: "utf8" });
+    const head = stdout.trim();
+    return /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(head) ? head : undefined;
+  } catch { return undefined; }
 }
 
 export interface Discovered {

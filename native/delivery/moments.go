@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/index"
@@ -33,24 +34,26 @@ const (
 	momentRejected = "rejected"
 	momentCreate   = "create"
 	momentPrompt   = "prompt"
+	momentAnchor   = "anchor-touch"
 )
 
 // toolView is one tool call reduced to what moments need, with the repo
 // resolved from the touched file (or the command's folder), never the shell's.
 type toolView struct {
-	start, end int
-	name       contract.ToolName
-	path       string // absolute, forward slashes
-	rel        string // relative to the checkout, forward slashes
-	command    string
-	removed    string // bounded old edit text
-	added      string // text the call adds: edit new, write content, patch additions
-	created    bool
-	failed     bool
-	unknown    bool // the agent gave no exit status (Codex 0.165 shell output)
-	output     *contract.ToolOutput
-	project    string
-	checkout   string
+	start, end       int
+	name             contract.ToolName
+	path             string // absolute, forward slashes
+	rel              string // relative to the checkout, forward slashes
+	command          string
+	removed          string // bounded old edit text
+	removedTruncated bool
+	added            string // text the call adds: edit new, write content, patch additions
+	created          bool
+	failed           bool
+	unknown          bool // the agent gave no exit status (Codex 0.165 shell output)
+	output           *contract.ToolOutput
+	project          string
+	checkout         string
 }
 
 type candidate struct {
@@ -64,6 +67,10 @@ type candidate struct {
 	rel           string
 	resend        bool // the ledger has it, but the agent's transcript no longer does
 	control       bool // the same eligible moment suppressed by epoch dedupe
+	lineOnly      bool // always the one-line form: a moment recipe (~40 tokens)
+	// pointer: a prompt-time item goes out as its one line and the command
+	// that reads it in full, never as its whole text.
+	pointer bool
 }
 
 // Resolver finds the registered checkout for a path. isFile is false for a
@@ -73,22 +80,38 @@ type Resolver func(path string, isFile bool) (project, checkout string)
 func slash(p string) string { return strings.ReplaceAll(p, "\\", "/") }
 
 // relTo resolves OS aliases and links before comparing containment, including
-// a prospective file whose parent exists. Checkout mirrors use real paths.
+// a prospective file whose parent exists. Checkout mirrors use real paths. The
+// result keeps the file system's own spelling, as git and entry scopes write
+// it: a record path is lower-cased on Windows, and a scope is not.
 func relTo(checkout, p string) (string, bool) {
 	if checkout == "" || p == "" {
 		return "", false
 	}
 	// Checkout mirrors use real paths; payloads can use an OS alias such as
 	// /var on macOS. Resolve the same anchor before comparing containment.
+	root := checkout
 	if real, err := place.RealPath(checkout); err == nil {
-		checkout = real
+		root = real
+	}
+	if rel, ok := place.RelativeToCheckout(root, p); ok {
+		return rel, true
+	}
+	// A file the call is about to create: its folder has the real spelling.
+	if parent, err := place.RealPath(filepath.Dir(p)); err == nil {
+		if parent == root {
+			if _, err := os.Lstat(filepath.FromSlash(p)); os.IsNotExist(err) {
+				return filepath.Base(filepath.FromSlash(p)), true
+			}
+		} else if rel, ok := place.RelativeToCheckout(root, filepath.Dir(p)); ok {
+			return path.Join(rel, filepath.Base(filepath.FromSlash(p))), true
+		}
 	}
 	if real, err := place.RealPath(p); err == nil {
 		p = real
 	} else if parent, err := place.RealPath(filepath.Dir(p)); err == nil {
 		p = filepath.Join(parent, filepath.Base(p))
 	}
-	return plainRel(checkout, p)
+	return plainRel(root, p)
 }
 
 func plainRel(checkout, p string) (string, bool) {
@@ -177,7 +200,9 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 				v.path = slash(f.Path)
 				var b strings.Builder
 				for _, h := range f.Hunks {
-					v.removed += boundedText(h.Old, 32768-len(v.removed))
+					old := boundedText(h.Old, 32768-len(v.removed))
+					v.removedTruncated = v.removedTruncated || len(old) < len(h.Old)
+					v.removed += old
 					b.WriteString(h.New)
 					b.WriteByte('\n')
 				}
@@ -197,6 +222,7 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 			case contract.ToolEdit:
 				if t.Input.Old != nil {
 					base.removed = boundedText(*t.Input.Old, 32768)
+					base.removedTruncated = len(base.removed) < len(*t.Input.Old)
 				}
 				if t.Input.New != nil {
 					base.added = *t.Input.New
@@ -285,15 +311,6 @@ func triggers(item *entries.Item, kind string) []entries.Trigger {
 	return out
 }
 
-func containsAny(text string, ts []entries.Trigger) bool {
-	for _, t := range ts {
-		if strings.Contains(text, t.Pattern) {
-			return true
-		}
-	}
-	return false
-}
-
 // recipeCommands are the commands a recipe runs: its command checks first,
 // then commands quoted in backticks in its one-line form.
 func recipeCommands(e *entries.Entry) []string {
@@ -329,7 +346,7 @@ func backticked(s string) []string {
 var promptWordRE = lazy(`(?i)\b(test|tests|testing|build|lint|typecheck|type-check|format|migrate|deploy|bench|benchmark)\b`)
 
 // moments finds the candidates for one tool call in one snapshot.
-func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool) []candidate {
+func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool, suppressed func(string, string) bool, broadLearned func(*entries.Entry) bool) []candidate {
 	var out []candidate
 	readText := ""
 	if v.name == contract.ToolRead && v.output != nil {
@@ -351,6 +368,22 @@ func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool
 		add := func(moment string, tier int, exempt, reserve bool) {
 			out = append(out, candidate{item: it, moment: moment, tier: tier, exempt: exempt, reserve: reserve, rel: v.rel})
 		}
+		if e.Learned() {
+			prose := false
+			if learnedProse(e) && v.rel != "" && ((v.name == contract.ToolRead && !v.failed) || isEdit(v)) && inScope(it, v.rel) {
+				prose = (len(e.When) == 0 || suppressed(v.project, e.ID)) && !broadLearned(e)
+			}
+			if prose {
+				out = append(out, candidate{item: it, moment: momentAnchor, tier: scopeTier(it, v.rel), rel: v.rel,
+					exempt: true, anchorRelease: true, anchorPaths: []string{v.rel}})
+			}
+			// Past this point a learned entry reaches only the edit moments that carry its own proof: a decision's
+			// rejected pattern coming back, or a procedure's `creates` role. One delivered as prose (no pattern, or a
+			// pattern silenced as noisy) is done here.
+			if prose || e.Kind != "decision" && e.Kind != "procedure" || !isEdit(v) {
+				continue
+			}
+		}
 		switch v.name {
 		case contract.ToolRead:
 			if v.checkout == "" || !inScope(it, v.rel) {
@@ -360,7 +393,7 @@ func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool
 			case "pitfall":
 				add(momentRead, scopeTier(it, v.rel), true, false)
 			case "rule":
-				if ts := triggers(it, "anti"); len(ts) > 0 && readText != "" && containsAny(readText, ts) {
+				if snap.Patterns().Has(readText, it, "anti") {
 					add(momentReadRisk, tierPattern, true, false)
 				}
 			}
@@ -374,12 +407,16 @@ func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool
 					add(momentEdit, scopeTier(it, v.rel), false, false)
 				}
 			case "decision":
-				if ts := triggers(it, "rejected"); len(ts) > 0 && v.added != "" && containsAny(v.added, ts) && (inScope(it, v.rel) || isManifest(v.rel)) {
+				if snap.Patterns().InEdit(v.added, it, "rejected") && (inScope(it, v.rel) || isManifest(v.rel)) {
 					add(momentRejected, tierPattern, true, false)
 				}
 			case "procedure":
 				if v.created && createsMatch(it, v.rel) {
 					add(momentCreate, tierFile, false, false)
+				} else if momentRecipe(it, v.rel) && !broadLearned(e) {
+					// A co-change or generator rule, at the first edit in its
+					// area: "after changes in internal/ls, run ...".
+					out = append(out, candidate{item: it, moment: momentEdit, tier: scopeTier(it, v.rel), rel: v.rel, lineOnly: true})
 				}
 			}
 		case contract.ToolShell:
@@ -415,8 +452,20 @@ func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool
 	return out
 }
 
-// promptMoments: a typed prompt that names a rejected option brings its
-// decision; one that asks to test or build brings the matching recipe.
+func learnedProse(e *entries.Entry) bool {
+	if e.Status != "active" {
+		return false
+	}
+	switch e.Kind {
+	case "rule", "decision", "pitfall", "procedure":
+		return true
+	default:
+		return false
+	}
+}
+
+// A typed prompt that names a rejected option brings its decision; one that
+// asks to test or build brings the matching recipe.
 func promptMoments(text string, snap *entries.Snapshot) []candidate {
 	var out []candidate
 	if len(text) > 32*1024 {
@@ -428,14 +477,14 @@ func promptMoments(text string, snap *entries.Snapshot) []candidate {
 	}
 	for i := range snap.Items {
 		it := &snap.Items[i]
-		if it.NeedsHintGate {
+		if it.NeedsHintGate || it.Entry.Learned() {
 			continue
 		}
 		switch it.Entry.Kind {
 		case "decision":
 			for _, t := range triggers(it, "rejected") {
 				if len(t.Pattern) >= 3 && wordIn(text, t.Pattern) {
-					out = append(out, candidate{item: it, moment: momentPrompt, tier: tierPattern, exempt: true})
+					out = append(out, candidate{item: it, moment: momentPrompt, tier: tierPattern, exempt: true, pointer: true})
 					break
 				}
 			}
@@ -454,7 +503,7 @@ func promptMoments(text string, snap *entries.Snapshot) []candidate {
 					}
 				}
 				if hit {
-					out = append(out, candidate{item: it, moment: momentPrompt, tier: tierPrompt})
+					out = append(out, candidate{item: it, moment: momentPrompt, tier: tierPrompt, pointer: true})
 					break
 				}
 			}
@@ -491,12 +540,88 @@ func wordIn(text, word string) bool {
 	return err == nil && re.MatchString(text)
 }
 
+// promptAnchored: the prompt names the entry exactly, not just shares words
+// with it: one of its `when:` patterns (a rejected option, an error string, a
+// pattern the person pasted), one of its commands written out, or a file in
+// its scope (unless the scope is the whole repo; a pitfall waits for the
+// file's first read, where it always fires). Word overlap alone (BM25) never
+// sends anything at prompt time; it only filters these.
+func promptAnchored(it *entries.Item, text string) bool {
+	if it == nil || it.Entry == nil {
+		return false
+	}
+	if it.Entry.Kind != "pitfall" && narrowScope(it.Entry) {
+		for _, p := range promptPathRE().FindAllString(text, 16) {
+			if inScope(it, strings.TrimPrefix(p, "./")) {
+				return true
+			}
+		}
+	}
+	for _, w := range it.Entry.When {
+		if w.Match != "literal" || len(strings.TrimSpace(w.Pattern)) < 3 || w.Type == "creates" {
+			continue
+		}
+		if isWordLike(w.Pattern) {
+			if wordIn(text, w.Pattern) {
+				return true
+			}
+		} else if strings.Contains(text, w.Pattern) {
+			return true
+		}
+	}
+	prompt := " " + strings.Join(normalizeCommand(text), " ") + " "
+	for _, c := range recipeCommands(it.Entry) {
+		if w := normalizeCommand(c); len(w) >= 2 && strings.Contains(prompt, " "+strings.Join(w, " ")+" ") {
+			return true
+		}
+	}
+	return false
+}
+
+var promptPathRE = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`(?:\.?/)?(?:[A-Za-z0-9_.@-]+/)+[A-Za-z0-9_.@-]+|[A-Za-z0-9_-]+\.[A-Za-z][A-Za-z0-9]{0,5}`)
+})
+
+func narrowScope(e *entries.Entry) bool {
+	for _, s := range e.Scope {
+		if s != "**" && s != "" {
+			return true
+		}
+	}
+	return false
+}
+
+func isWordLike(p string) bool {
+	for _, r := range p {
+		if !(r == '_' || r == '-' || r == '.' || r >= '0' && r <= '9' || r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z') {
+			return false
+		}
+	}
+	return true
+}
+
 var manifests = map[string]bool{"package.json": true, "go.mod": true, "Cargo.toml": true, "pyproject.toml": true, "requirements.txt": true, "Gemfile": true, "pom.xml": true, "build.gradle": true, "composer.json": true}
 
 func isManifest(rel string) bool { return manifests[path.Base(rel)] }
 
 // createsMatch uses `when: creates` globs when the procedure has them, else
 // its scope.
+// momentRecipe: a procedure tied to an area, not to new files, fires at an
+// edit inside that area. Repo-wide procedures belong to the start brief.
+func momentRecipe(it *entries.Item, rel string) bool {
+	for _, w := range it.Entry.When {
+		if w.Type == "creates" {
+			return false
+		}
+	}
+	for _, s := range it.Entry.Scope {
+		if s == "**" || s == "**/*" || s == "*" {
+			return false
+		}
+	}
+	return inScope(it, rel)
+}
+
 func createsMatch(it *entries.Item, rel string) bool {
 	ts := triggers(it, "creates")
 	if len(ts) == 0 {

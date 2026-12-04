@@ -60,12 +60,14 @@ it("drains a completed staged batch through the filter before finishing, without
   await apply(); expect(deps.model).toHaveBeenCalledTimes(1);
 });
 it("classifies an explicit note under its original id and retains recorded checks", async () => {
-  const original = note({ text: "Tests use vitest." }, { home, projectPath: root }, new Date(old));
+  const text = "Tests use vitest; never run npm publish directly.";
+  const original = note({ text }, { home, projectPath: root }, new Date(old));
   const id = original.entry.mex.id, before = snapshotNotes(writer, project);
-  const c = candidate(); c.source = { ...c.source, session: null, row: null, note_id: id, note_hash: hash(before.files.get(id)!) };
+  const c = candidate(); c.quote = "Tests use vitest"; c.source = { ...c.source, session: null, row: null, note_id: id, note_hash: hash(before.files.get(id)!) };
   c.checks = [{ kind: "key", role: "complete", target: { file: "package.json", pointer: "/scripts/test" }, saw: { value: "vitest" }, files: { "package.json": hash(readFileSync(join(root, "package.json"), "utf8")) } }]; c.needs_checks = false;
   batch("b".repeat(64), [c]); grouping([{ members: [0], target: id, relation: "duplicate" }]);
-  await apply(); expect(notes()).toHaveLength(1); expect(notes()[0]!.mex).toMatchObject({ id, checks: c.checks });
+  await apply();
+  expect(notes()).toMatchObject([{ text, mex: { id, one_line: text, source: original.entry.mex.source, checks: c.checks } }]);
 });
 it("merges duplicates and preserves a later correction with both dates and a current label", async () => {
   const original = note({ text: "Tests use the old runner." }, { home, projectPath: root }, new Date(old));

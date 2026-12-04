@@ -1,16 +1,21 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, lstatSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, lstatSync, realpathSync, rmSync } from "node:fs";
 import { tmpdir, totalmem, freemem } from "node:os";
 import { getHeapStatistics } from "node:v8";
-import { dirname, join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { BuildResult } from "./engine.js";
+import { GraphEngineMemoryLimitError } from "./engine-memory.js";
+import { GraphCorpusLimitError, type GraphCorpusLimitName } from "./corpus-policy.js";
 import {
   boundedCandidateMessage,
   type GraphCandidateProgress,
+  type GraphCandidateUsage,
   type GraphCandidateRequest,
 } from "./candidate-protocol.js";
 import { phaseTimingsWorkerEnv } from "./phase-timing.js";
+import { graphSourceFileLimitOverride } from "./read-discovery.js";
+import { createGraphWorkspace } from "./storage.js";
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const STARTUP_TIMEOUT_MS = 15_000;
@@ -22,7 +27,7 @@ const NODE_HEAP_FAILURE = /^FATAL ERROR: (?:Reached heap limit|Ineffective mark-
 
 /**
  * Keep explicit user heap flags; otherwise allow a share of machine memory, leaving room for
- * native/compiler work. The heap is a ceiling: free memory at spawn does not cap it, because a
+ * native work. The heap is a ceiling: free memory at spawn does not cap it, because a
  * large repository that needs more than is free would otherwise fail outright instead of paging.
  */
 export function graphWorkerHeap(input: {
@@ -90,14 +95,26 @@ export interface GraphCandidateProcessOptions {
   projectRoot: string;
   candidatePath: string;
   operation: "refresh" | "rebuild";
+  engineFallbackReason?: string;
   signal?: AbortSignal;
   onProgress?: (progress: GraphCandidateProgress) => void;
+  /** CPU time and peak memory of the candidate process. */
+  onUsage?: (usage: GraphCandidateUsage) => void;
   /** Deterministic subprocess fault seams; never exposed by the GraphPort. */
   __internal?: {
     entrypoint?: string;
     onSpawn?: (pid: number, workspace: string) => void;
     buildTimeoutMs?: number;
     startupTimeoutMs?: number;
+    /**
+     * Deadline for the one retry after a startup timeout or a spawn miss.
+     * When unset, the retry is at least double the normal startup budget, so a
+     * test can force the first miss with a tiny deadline without shrinking the
+     * recovery window a real worker needs.
+     */
+    startupRetryTimeoutMs?: number;
+    /** Test-only executable. A function receives the 0-based attempt. */
+    execPath?: string | ((attempt: number) => string);
   };
 }
 
@@ -125,32 +142,98 @@ function candidateEntrypoint(): string {
   return entrypoint;
 }
 
+const RETRYABLE_WORKER_START = new Set<GraphCandidateProcessDiagnostic["reason"]>(["startup-timeout", "spawn"]);
+
+function startupMilliseconds(value: number | undefined, fallback: number): number {
+  return value !== undefined && Number.isFinite(value) && value >= 1 ? Math.floor(value) : fallback;
+}
+
+function retryableWorkerStart(error: unknown): error is GraphCandidateProcessError {
+  return error instanceof GraphCandidateProcessError
+    && error.category === "failed"
+    && error.diagnostic !== undefined
+    && RETRYABLE_WORKER_START.has(error.diagnostic.reason);
+}
+
+function workerExecutable(options: GraphCandidateProcessOptions, attempt: number): string {
+  const override = options.__internal?.execPath;
+  if (typeof override === "function") return override(attempt);
+  return override ?? process.execPath;
+}
+
+/**
+ * One plain line for the code map job. Startup and spawn omit the elapsed time
+ * so a repeat is the same failure; the deadline itself is the reason.
+ */
+export function graphWorkerJobReason(error: GraphCandidateProcessError): string | undefined {
+  const reason = error.diagnostic?.reason;
+  if (reason !== "startup-timeout" && reason !== "spawn") return undefined;
+  return diagnosticMessage({ reason }).split("\n")[0];
+}
+
 /** Construct only the parent's candidate. Lease and publication stay in maintenance. */
 export async function runGraphCandidateProcess(options: GraphCandidateProcessOptions): Promise<BuildResult> {
   if (options.signal?.aborted) throw new GraphCandidateProcessError("cancelled");
-  const workspace = mkdtempSync(join(tmpdir(), "mex-graph-candidate-"));
-  const workspaceIdentity = identity(workspace);
+  const first = startupMilliseconds(options.__internal?.startupTimeoutMs, STARTUP_TIMEOUT_MS);
   try {
+    return await runGraphCandidateAttempt(options, first, 0);
+  } catch (error) {
+    // A cold worker can miss its first start while the machine is busy opening
+    // the files a new Node process loads. One longer start covers that. A build
+    // that has already started (build-timeout) is not a startup miss.
+    if (!retryableWorkerStart(error) || options.signal?.aborted) throw error;
+    const second = startupMilliseconds(options.__internal?.startupRetryTimeoutMs, Math.max(first * 2, STARTUP_TIMEOUT_MS * 2));
+    return await runGraphCandidateAttempt(options, second, 1);
+  }
+}
+
+async function runGraphCandidateAttempt(options: GraphCandidateProcessOptions, startupTimeoutMs: number, attempt: number): Promise<BuildResult> {
+  const workspace = createGraphWorkspace(/^graph-tmp-\d+-[a-z0-9-]+\.db$/u.test(basename(options.candidatePath))
+    ? options.candidatePath + ".worker-"
+    : join(tmpdir(), "mex-graph-candidate-"));
+  const workspaceIdentity = identity(workspace);
+  let failure: unknown;
+  try {
+    // Discovery runs in the child, which cannot see the parent's async context.
+    const maxSourceFiles = graphSourceFileLimitOverride();
     const request: GraphCandidateRequest = {
       version: 1,
       operation: options.operation,
+      ...(options.engineFallbackReason ? { engineFallbackReason: options.engineFallbackReason } : {}),
       projectRoot: options.projectRoot,
       candidatePath: options.candidatePath,
       workspace,
       workspaceIdentity,
       mexIdentity: identity(dirname(options.candidatePath)),
+      ...(maxSourceFiles !== undefined ? { maxSourceFiles } : {}),
     };
-    return await superviseCandidate(options, request);
+    return await superviseCandidate(options, request, startupTimeoutMs, attempt);
+  } catch (error) {
+    failure = error;
+    throw error;
   } finally {
     // Never remove a replaced/symlinked directory. Wait for `close` (not just an
     // IPC result or `exit`) before deleting anything: SQLite/WASM may hold files
     // until the OS has closed the child's handles, particularly on Windows.
-    if (!sameDirectory(workspace, workspaceIdentity)) throw new GraphCandidateProcessError("unsafe");
-    rmSync(workspace, { recursive: true, force: false });
+    // A temp folder that is still locked must not replace a startup or spawn
+    // failure, or the one retry never runs.
+    let cleanup: unknown;
+    try {
+      if (!sameDirectory(workspace, workspaceIdentity)) throw new GraphCandidateProcessError("unsafe");
+      rmSync(workspace, { recursive: true, force: false });
+    } catch (error) {
+      cleanup = error;
+    }
+    if (cleanup && (!failure || cleanup instanceof GraphCandidateProcessError)) throw cleanup;
   }
 }
 
-function superviseCandidate(options: GraphCandidateProcessOptions, request: GraphCandidateRequest): Promise<BuildResult> {
+function superviseCandidate(
+  options: GraphCandidateProcessOptions,
+  request: GraphCandidateRequest,
+  startupTimeoutMs: number,
+  attempt: number,
+): Promise<BuildResult> {
   return new Promise((resolve, reject) => {
     const startedAt = performance.now();
     const stderr = boundedWorkerDiagnostic();
@@ -159,12 +242,15 @@ function superviseCandidate(options: GraphCandidateProcessOptions, request: Grap
       nodeOptions: process.env.NODE_OPTIONS, execArgv: process.execArgv });
     let child: ChildProcess;
     try {
-      // --expose-gc lets extraction collect each released compiler program.
-      child = spawn(process.execPath, [...heap.args, "--expose-gc", options.__internal?.entrypoint ?? candidateEntrypoint()], {
-        cwd: options.projectRoot,
+      child = spawn(workerExecutable(options, attempt), [...heap.args, options.__internal?.entrypoint ?? candidateEntrypoint()], {
+        // The worker reads only absolute paths. Its own workspace is a short
+        // folder MEX owns; a checkout can pass Windows' 260-character limit on
+        // a child's working folder, and that spawn fails with an unhandled
+        // socket error.
+        cwd: request.workspace,
         env: { ...process.env, ...phaseTimingsWorkerEnv(), MEX_TELEMETRY: "0", DO_NOT_TRACK: "1" },
         // FD 4 is a lifeline. A watchdog in the child observes EOF even while
-        // its main thread is inside synchronous TypeScript or SQLite work.
+        // its main thread is inside synchronous extraction or SQLite work.
         // Overlapped enables asynchronous reads on the inherited Windows
         // lifeline handle; it is identical to `pipe` on Unix.
         stdio: ["ignore", "ignore", "pipe", "ipc", "overlapped"],
@@ -180,6 +266,8 @@ function superviseCandidate(options: GraphCandidateProcessOptions, request: Grap
     let ready = false;
     let result: BuildResult | undefined;
     let failure: GraphCandidateProcessError | undefined;
+    let engineMemoryLimitMb: number | undefined;
+    let corpusLimit: GraphCorpusLimitName | undefined;
     let lastProgress: GraphCandidateProgress | undefined;
     const sentSignals = new Set<NodeJS.Signals>();
     child.stderr?.on("data", (chunk: Buffer) => stderr.append(chunk));
@@ -198,7 +286,7 @@ function superviseCandidate(options: GraphCandidateProcessOptions, request: Grap
     };
     const cancelled = () => stop(fail("cancelled", "cancelled"));
     const parentExit = () => child.kill("SIGKILL");
-    const startupTimer = setTimeout(() => stop(fail("startup-timeout")), options.__internal?.startupTimeoutMs ?? STARTUP_TIMEOUT_MS);
+    const startupTimer = setTimeout(() => stop(fail("startup-timeout")), startupTimeoutMs);
     const buildTimer = setTimeout(
       () => stop(fail("build-timeout")),
       options.__internal?.buildTimeoutMs ?? BUILD_TIMEOUT_MS,
@@ -239,7 +327,12 @@ function superviseCandidate(options: GraphCandidateProcessOptions, request: Grap
       } else if (message.type === "complete") {
         result = message.result;
       } else {
+        engineMemoryLimitMb = message.engineMemoryLimitMb;
+        corpusLimit = message.corpusLimit;
         stop(fail("worker-error", message.category));
+      }
+      if ((message.type === "complete" || message.type === "failed") && message.usage) {
+        try { options.onUsage?.(message.usage); } catch { /* the usage log never fails a build */ }
       }
     });
     child.once("close", (code, signal) => {
@@ -250,6 +343,16 @@ function superviseCandidate(options: GraphCandidateProcessOptions, request: Grap
       options.signal?.removeEventListener("abort", cancelled);
       child.stdio[4]?.destroy();
       if (options.signal?.aborted) failure = fail("cancelled", "cancelled");
+      if (engineMemoryLimitMb !== undefined && failure?.diagnostic?.reason === "worker-error") {
+        reject(new GraphEngineMemoryLimitError(engineMemoryLimitMb));
+        return;
+      }
+      if (corpusLimit && failure?.diagnostic?.reason === "worker-error") {
+        // The message names the limit the child enforced, which can be lower than the policy's.
+        reject(new GraphCorpusLimitError(corpusLimit, undefined,
+          corpusLimit === "maxSourceFiles" ? request.maxSourceFiles : undefined));
+        return;
+      }
       if (failure || code !== 0 || signal || !result) {
         let reason = failure?.diagnostic?.reason ?? "exit";
         const diagnosticOutput = stderr.text();

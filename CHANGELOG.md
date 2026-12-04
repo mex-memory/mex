@@ -13,6 +13,15 @@ All notable changes to this project will be documented in this file.
 
 - Dependency and version claims can carry optional `ecosystem: "npm" | "python"` evidence. Existing unlabelled claims remain valid; generic headings and familiar package names do not establish an ecosystem. This is an additive change to the exported `Claim` type.
 
+## [0.9.0-beta.2]
+
+- Setup reads repo commands, instructions and code facts for free, then asks a few questions where it needs your help.
+- Optional deep analysis learns rules from past reviews, fixes and contributor docs after you approve its use of your agent plan.
+- Stop checks can send an agent back once for a missed CI step, untested code, a hand-edited generated file or the wrong lockfile.
+- Agent defaults help keep edits focused. Turn them off with `mex config set agent.defaults off`.
+- The code map has a new native engine and a built-in fallback. Windows on Arm uses the slower built-in engine.
+- This release supports Claude Code and Codex. Full support for other agents comes in MEX 0.9.0.
+
 ## [0.9.0-beta.1.1] - 2026-11-18
 
 A fix release on the `next` tag; 0.8.5 stays on `latest`.

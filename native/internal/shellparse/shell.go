@@ -61,9 +61,13 @@ func Segments(command string) []string {
 
 var wordRe = lazyRegexp(`"[^"\n]*"|'[^'\n]*'|[^\s]+`)
 
+// RawWords splits one segment into the same words as Words, keeping their
+// quotes, so a caller can tell a quoted value from one the shell would expand.
+func RawWords(segment string) []string { return wordRe().FindAllString(segment, -1) }
+
 // Words splits one segment into words, dropping the outer quotes.
 func Words(segment string) []string {
-	raw := wordRe().FindAllString(segment, -1)
+	raw := RawWords(segment)
 	out := make([]string, len(raw))
 	for i, w := range raw {
 		out[i] = unquote(w)
@@ -137,7 +141,7 @@ func SearchCwd(command, cwd string) string {
 	return cwd
 }
 
-var takesValue = lazyRegexp(`^(--glob|--iglob|--type|--type-not|--max-count|--max-columns|-g|-t|-T|-A|-B|-C|-m|-f|--file)$`)
+var takesValue = lazyRegexp(`^(--glob|--iglob|--type|--type-not|--type-add|--include|--exclude|--exclude-dir|--exclude-from|--max-count|--max-columns|-g|-t|-T|-A|-B|-C|-m|-f|--file)$`)
 var psTakesValue = lazyRegexp(`(?i)^-(?:LiteralPath|Path|Encoding|Context)$`)
 
 // SearchPattern is the pattern of the first search, including when a later

@@ -5,6 +5,7 @@ on:
     branches:
       - main
       - next
+      - next2
   pull_request:
 
 permissions:
@@ -49,6 +50,11 @@ jobs:
       matrix:
         node-version: ['22.22.0', '24']
         shard: [1, 2]
+        include:
+          - node-version: '22.22.0'
+            native-engine: true
+          - node-version: '24'
+            native-engine: false
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
@@ -61,6 +67,26 @@ jobs:
         with:
           go-version-file: native/go.mod
           cache-dependency-path: native/go.sum
+      - name: Install the pinned Rust toolchain
+        if: matrix.native-engine
+        working-directory: native/engine
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        if: matrix.native-engine
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/engine/target
+          key: rust-check-${{ runner.os }}-${{ hashFiles('native/engine/Cargo.lock', 'native/engine/rust-toolchain.toml') }}
+          restore-keys: rust-check-${{ runner.os }}-
+      - name: Build the release graph engine
+        if: matrix.native-engine
+        working-directory: native/engine
+        run: cargo build --locked --release
+      - name: Build the host Go hook
+        if: matrix.native-engine
+        run: node scripts/build-hook-binaries.mjs --host
       - run: npm ci --prefer-offline --no-audit --no-fund
       # Preserve the CLI suite's build condition and 240-second deadline, before
       # parallel suites consume the same dist workers and grammars.
@@ -69,10 +95,81 @@ jobs:
         timeout-minutes: 4
         env:
           NODE_ENV: test
-      - name: Test the completed app build
+      - name: Test with the native graph engine and real Go readers
+        if: matrix.native-engine
         run: npm run test -- --shard=${{ matrix.shard }}/2
         env:
           MEX_TEST_PREBUILT: '1'
+          MEX_GRAPH_ENGINE: ${{ github.workspace }}/native/engine/target/release/mex-graph
+          MEX_TEST_REAL_HOOK_BINARY: '1'
+      - name: Test the Node graph fallback
+        if: ${{ !matrix.native-engine }}
+        run: npm run test -- --shard=${{ matrix.shard }}/2
+        env:
+          MEX_TEST_PREBUILT: '1'
+          MEX_GRAPH_ENGINE: ${{ runner.temp }}/no-mex-graph.wasm
+
+  windows-graph:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    name: Windows graph (${{ matrix.shard }}/3)
+    runs-on: windows-2022
+    # Estimate per shard: 10–15 minutes with cached builds, 20–30 cold.
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Put build caches and test fixtures on the fast disk
+        shell: pwsh
+        run: |
+          $temp = Join-Path $env:RUNNER_TEMP 'graph-tmp'
+          New-Item -ItemType Directory -Force $temp | Out-Null
+          "TEMP=$temp" >> $env:GITHUB_ENV
+          "TMP=$temp" >> $env:GITHUB_ENV
+          "CARGO_HOME=$(Join-Path $env:RUNNER_TEMP 'cargo')" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'cargo-target')" >> $env:GITHUB_ENV
+          "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build')" >> $env:GITHUB_ENV
+          "GOMODCACHE=$(Join-Path $env:RUNNER_TEMP 'go-mod')" >> $env:GITHUB_ENV
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.CARGO_HOME }}/registry
+            ${{ env.CARGO_HOME }}/git
+            ${{ env.CARGO_TARGET_DIR }}
+          key: rust-graph-release-${{ runner.os }}-${{ hashFiles('native/engine/Cargo.lock', 'native/engine/rust-toolchain.toml') }}
+          restore-keys: rust-graph-release-${{ runner.os }}-
+      - name: Build the release graph engine
+        working-directory: native/engine
+        run: cargo build --locked --release
+      - name: Build the Go reader for behavior tests
+        working-directory: native
+        env:
+          CGO_ENABLED: '0'
+        run: go build -trimpath -tags=mex_behavior_test -o "$env:RUNNER_TEMP/mex-hook.exe" ./cmd/mex-hook
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: npm run build:node
+      # go-graph-read also exercises knowledge check upgrades and relation recording.
+      - name: Test the graph with the native engine and Go reader
+        env:
+          MEX_TEST_PREBUILT: '1'
+          MEX_GRAPH_ENGINE: ${{ env.CARGO_TARGET_DIR }}/release/mex-graph.exe
+          MEX_TEST_REAL_HOOK_BINARY: '1'
+          MEX_HOOK_BINARY: ${{ runner.temp }}/mex-hook.exe
+        run: >-
+          node node_modules/vitest/vitest.mjs run
+          src/graph src/knowledge/__tests__/entry.test.ts src/repo-start/__tests__/setup-steps.test.ts
+          --shard=${{ matrix.shard }}/3 --maxWorkers=4 --testTimeout=60000 --hookTimeout=60000
 
   package:
     needs: changes
@@ -161,6 +258,8 @@ jobs:
         # One package at a time: the timing test starts hundreds of processes,
         # which would starve the record tests' lock deadlines.
         run: go test -count=1 -p 1 -v ./...
+      - name: Check the behavior hook budget
+        run: go test -count=1 -tags=mex_behavior_test -run '^TestBehaviorHookBudget$' ./record
       - name: Record hook timing
         if: always()
         run: cat "$RUNNER_TEMP/hook-timing.txt" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
@@ -181,7 +280,13 @@ jobs:
         if: runner.os == 'Linux'
         working-directory: .
         run: |
-          node scripts/build-hook-binaries.mjs
+          # A developer's test flags must have no effect on the packaged hook.
+          GOFLAGS=-tags=mex_behavior_test node scripts/build-hook-binaries.mjs
+          build_info="$(go version -m npm/hook-linux-x64/bin/mex-hook)"
+          if grep -Fq 'mex_behavior_test' <<< "$build_info"; then
+            echo "The packaged hook includes the behavior test tag."
+            exit 1
+          fi
           npm/hook-linux-x64/bin/mex-hook --self-test | grep '"ok":true'
       - uses: actions/setup-node@v5
         if: runner.os == 'Linux'
@@ -197,6 +302,52 @@ jobs:
           npm ci --prefer-offline --no-audit --no-fund
           # Keep other native process tests out of the capture deadline.
           npx vitest run --maxWorkers=1 src/hooks/shim/__tests__/binary.test.ts src/telemetry/__tests__/background.test.ts src/file-index/__tests__/go-parity.test.ts src/knowledge/__tests__/check.test.ts src/knowledge/__tests__/rule-cache.test.ts src/knowledge/__tests__/native-checks.test.ts src/knowledge/__tests__/brief.test.ts
+
+  # The Rust graph engine (OSS-73): format, lint and tests on every OS.
+  rust:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    defaults:
+      run:
+        working-directory: native/engine
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      # As for Go: the default C: disk is about twice as slow on hosted Windows
+      # runners, so cargo's home and build output live under RUNNER_TEMP (D:).
+      - name: Keep cargo's files on the fast disk
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "CARGO_HOME=$(Join-Path $env:RUNNER_TEMP 'cargo')" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'cargo-target')" >> $env:GITHUB_ENV
+          "PATH=$(Join-Path $env:RUNNER_TEMP 'cargo\bin');$env:PATH" >> $env:GITHUB_ENV
+      # rust-toolchain.toml pins the version; rustup installs it on first use.
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.CARGO_HOME || '~/.cargo' }}/registry
+            ${{ env.CARGO_HOME || '~/.cargo' }}/git
+            ${{ env.CARGO_TARGET_DIR || 'native/engine/target' }}
+          key: rust-${{ runner.os }}-${{ hashFiles('native/engine/Cargo.lock', 'native/engine/rust-toolchain.toml') }}
+          restore-keys: rust-${{ runner.os }}-
+      - name: rustfmt
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
+      - name: clippy
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo test
+        run: cargo test --locked
 
   storage-portability:
     needs: changes
@@ -358,8 +509,52 @@ jobs:
           if-no-files-found: ignore
           retention-days: 7
 
+  joined:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    name: joined (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Keep temporary files on the fast disk
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $temp = Join-Path $env:RUNNER_TEMP 'tmp'
+          New-Item -ItemType Directory -Force $temp | Out-Null
+          "TEMP=$temp" >> $env:GITHUB_ENV
+          "TMP=$temp" >> $env:GITHUB_ENV
+          "npm_config_cache=$(Join-Path $env:RUNNER_TEMP 'npm-cache')" >> $env:GITHUB_ENV
+          "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build')" >> $env:GITHUB_ENV
+          "GOMODCACHE=$(Join-Path $env:RUNNER_TEMP 'go-mod')" >> $env:GITHUB_ENV
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.22.0
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: npm run build:node
+      - name: Build the hook
+        working-directory: native
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: go build -trimpath -o ".scratch/mex-hook$([ "$RUNNER_OS" = Windows ] && echo .exe)" ./cmd/mex-hook
+      # Setup, index, graph, the producer gate, a replayed search, the card,
+      # its receipt and never-stale, through the built CLI and hook.
+      - name: Joined fixture test
+        run: npm run test:joined
+
   ci-passed:
-    needs: [changes, check, package, go, storage-portability, hub-browser]
+    needs: [changes, check, windows-graph, package, go, rust, storage-portability, hub-browser, joined]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5

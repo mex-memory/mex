@@ -27,7 +27,7 @@ const normalized = (text: string) => text.normalize("NFKC").trim().replace(/\s+/
 const terms = (text: string) => new Set(text.toLocaleLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []);
 function currentPosition(checkout: string): Position {
   const read = (args: string[]) => {
-    try { return execFileSync("git", ["--literal-pathspecs", "-C", checkout, ...args], { encoding: "utf8", timeout: 1500, maxBuffer: 4096, stdio: ["ignore", "pipe", "ignore"], env: backgroundEnvironment() }).trim() || null; }
+    try { return execFileSync("git", ["--literal-pathspecs", "-C", checkout, ...args], { windowsHide: true, encoding: "utf8", timeout: 1500, maxBuffer: 4096, stdio: ["ignore", "pipe", "ignore"], env: backgroundEnvironment() }).trim() || null; }
     catch { return null; }
   };
   return { branch: read(["symbolic-ref", "--quiet", "HEAD"]), head: read(["rev-parse", "--verify", "HEAD"]) };
@@ -236,11 +236,14 @@ Input follows as JSON:\n${JSON.stringify({ candidates, notes: inventory })}`;
     // statements, never for what someone wrote down on purpose.
     const explicit = !!target && c.source.note_id === target.mex.id;
     const text = explicit ? target.text : c.text, oneLine = explicit ? target.mex.one_line : c.one_line;
+    const source = explicit ? target.mex.source : {
+      type: "person", quote: c.quote, ref: `capture ${day} session ${hash(c.source.session ?? "note").slice(7, 23)} row ${c.source.row ?? 0}`,
+    } as const;
     const entry = validateEntry({ text, mex: { id, kind: c.kind, scope: c.scope, checks: c.checks,
-      source: { type: "person", quote: c.quote, ref: c.source.note_id && target ? target.mex.source.ref : `capture ${day} session ${hash(c.source.session ?? "note").slice(7, 23)} row ${c.source.row ?? 0}` },
+      source,
       evidence: "person", one_line: oneLine, created: target ? target.mex.created : day, status: "active" } });
     const gated = gateEntry(entry, refs);
-    if (gated.mex.source.quote !== c.quote || gated.text !== text || gated.mex.checks.length !== c.checks.length) { group.members.forEach(i => deferred.add(i)); continue; }
+    if (gated.mex.source.quote !== source.quote || gated.text !== text || gated.mex.checks.length !== c.checks.length) { group.members.forEach(i => deferred.add(i)); continue; }
     // Corrections retain a canonical retired copy with the original creation
     // date and replacement date, without extending the entry-file contract.
     if (target && normalized(target.text) !== normalized(gated.text)) {

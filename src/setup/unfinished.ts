@@ -12,6 +12,7 @@
  */
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { resolve } from "node:path";
+import { earlyAgentsEnabled } from "../model-runner/agents.js";
 import { planManagedBlockEdit } from "../managed-block.js";
 import {
   ANCHOR_FILES,
@@ -118,7 +119,9 @@ export function managedInstructionFiles(projectRoot: string): string[] {
 export function syncSetupNotice(projectRoot: string, progress: { done: number; total: number } | null): string[] {
   const root = resolve(projectRoot);
   const changed: string[] = [];
+  const early = earlyAgentsEnabled();
   for (const path of managedInstructionFiles(root)) {
+    if (!early && path !== "CLAUDE.md" && path !== "AGENTS.md") continue;
     const absolute = resolve(root, path);
     let bytes: Buffer;
     try { bytes = readFileSync(absolute); } catch { continue; }

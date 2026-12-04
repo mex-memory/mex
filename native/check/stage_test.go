@@ -117,10 +117,14 @@ func TestStage(t *testing.T) {
 	if r.Evaluated != 1 || r.Results[0].EntryID != "mx_devbox" || r.Results[0].Verdict != Broken || store.rows["mx_devbox"].Verdict != Broken {
 		t.Fatalf("edit: %+v", r)
 	}
-	// Editing the entry itself re-runs it.
+	// Held to broken is a flip: rule files carrying the entry get rebuilt.
+	if len(r.Flipped) != 1 || r.Flipped[0] != "mx_devbox" {
+		t.Fatalf("flipped: %v", r.Flipped)
+	}
+	// Editing the entry itself re-runs it, and back to held flips again.
 	teamEntry(t, root, "mx_devbox", record(t, root, "section", Complete, map[string]any{"file": "CONTRIBUTING.md", "heading": "Dev container"}))
 	edited.Paths = []string{".mex/learned/mx_devbox.md"}
-	if r, _ := RunStage(edited); r.Evaluated != 1 || store.rows["mx_devbox"].Verdict != Held {
+	if r, _ := RunStage(edited); r.Evaluated != 1 || store.rows["mx_devbox"].Verdict != Held || len(r.Flipped) != 1 {
 		t.Fatalf("entry edit: %+v", r)
 	}
 
@@ -203,5 +207,27 @@ func TestEntryCache(t *testing.T) {
 	c.written = info.ModTime().UnixNano() + int64(time.Second)
 	if l := c.read(entry, Team, info); l.Err == nil || !c.dirty {
 		t.Fatalf("racy entry served from the cache: %+v", l)
+	}
+}
+
+// A check someone asked for must not report a verdict on evidence it couldn't
+// read; a live hook must not fail on it.
+func TestExplicitCheckFailsOnAnUnreadableRecord(t *testing.T) {
+	root, home, records := t.TempDir(), t.TempDir(), t.TempDir()
+	if err := os.WriteFile(filepath.Join(records, "record.db"), []byte("not a database"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	opts := StageOptions{Checkout: root, ProjectID: "g-project", MexHome: home, RecordDirectory: records, Force: true}
+	if _, err := RunStage(opts); err != nil {
+		t.Fatalf("a live hook's stage failed on an unreadable record: %v", err)
+	}
+	opts.Explicit = true
+	if _, err := RunStage(opts); err == nil || !strings.Contains(err.Error(), "rule-change evidence") {
+		t.Fatalf("an explicit check passed over a record it couldn't read: %v", err)
+	}
+	// No record at all is not a failure: MEX may not be set up here.
+	opts.RecordDirectory = t.TempDir()
+	if _, err := RunStage(opts); err != nil {
+		t.Fatalf("an explicit check without a record failed: %v", err)
 	}
 }

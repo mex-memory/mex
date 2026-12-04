@@ -118,6 +118,19 @@ describe("batches and checkpoints", () => {
     await runOneBatch(writer, "background:1:x");
     expect(job(queued.id).batch).toBe(1);
   });
+  it("leaves a newer pause in place when a readiness check used the previous one", async () => {
+    registerJobKind({ name: "test-new-pause", label: "Pausing job", scope: "machine", sideEffects: "none",
+      runBatch: () => ({ checkpoint: { retryAt: 1 }, wait: "Waiting for usage" }),
+      ready(row, writer) {
+        // A second runner used the old opening and hit a new limit before this runner claimed it.
+        writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({ retryAt: 2 }), row.id);
+        return true;
+      } });
+    const { job: queued } = enqueueJob(writer, { kind: "test-new-pause" });
+    await runOneBatch(writer, "background:1:x");
+    expect(requeueReadyJobs(writer, queued.id)).toBe(0);
+    expect(job(queued.id)).toMatchObject({ state: "waiting", checkpoint: JSON.stringify({ retryAt: 2 }) });
+  });
   it("applies pause and cancel to a running job after its current batch", async () => {
     let release!: () => void;
     registerJobKind({ name: "test-gate", label: "Gate", scope: "machine", sideEffects: "none",
@@ -162,6 +175,20 @@ describe("concurrency rules", () => {
     writer.db.prepare("INSERT INTO jobs(id,project_id,kind,state,owner,tokens_used,created_at,updated_at) VALUES('l1',?, 'test-learning','running','background:1:x',0,'2026','2026')").run(b);
     const { job: learning } = enqueueJob(writer, { kind: "test-learning", projectId: project("repo-c") });
     expect(blockedReason(reader(), learning)).toBe("Waiting: learning is running in repo-b");
+  });
+  it("runs urgent work ahead of work queued before it, and the rest in queue order", async () => {
+    const a = project("repo-a"), b = project("repo-b");
+    const order: string[] = [];
+    registerJobKind<{ name: string; now?: boolean }, null>({ name: "test-order", label: "Order", scope: "project", sideEffects: "none",
+      runBatch({ params }) { order.push(params.name); return { checkpoint: null, done: true }; },
+      urgent: (row) => (JSON.parse(row.params) as { now?: boolean }).now === true });
+    registerJobKind<{ name: string }, null>({ name: "test-order-model", label: "Model", scope: "project", sideEffects: "none",
+      runBatch({ params }) { order.push(params.name); return { checkpoint: null, done: true }; } });
+    enqueueJob(writer, { kind: "test-order-model", projectId: a, params: { name: "model a" } });
+    enqueueJob(writer, { kind: "test-order", projectId: b, params: { name: "plain b" } });
+    enqueueJob(writer, { kind: "test-order", projectId: a, params: { name: "urgent a", now: true } });
+    while (await runOneBatch(writer, "background:1:x") === "ran") { /* drain */ }
+    expect(order).toEqual(["urgent a", "model a", "plain b"]);
   });
   it("returns the open job instead of queuing a second one for the same project and kind", () => {
     const a = project("repo-a");
@@ -213,9 +240,10 @@ describe("the jobs list", () => {
       expect(text).not.toMatch(/job-\d|[0-9a-f]{8}-[0-9a-f]{4}/);
       expect(text).not.toContain("387 / 387");
       expect(text).toContain(" 1  Unknown job (needs a newer MEX) · this machine");
-      expect(text).toContain("    running · batch 3 of 10 · 1 result so far · 100 of about 5,000 tokens");
-      expect(text).toContain("    waiting: Waiting for your 5-hour limit to reset at 3:10 pm · batch 2 of 4 · 3 results so far · 300 tokens");
-      expect(text).toContain("    failed: Claude Code is logged out · 6 results · 600 tokens");
+      expect(text).toContain("    running · batch 3 of 10 · 1 result so far");
+      expect(text).toContain("    waiting: Waiting for your 5-hour limit to reset at 3:10 pm · batch 2 of 4 · 3 results so far");
+      expect(text).toContain("    failed: Claude Code is logged out · 6 results");
+      expect(text).not.toContain(" tokens");
       expect(text).toContain(`Test batches · repo-a (${join(home, "repo-a")})`);
       const json = JSON.parse(JSON.stringify(items.map(({ id: _id, ...item }) => item)));
       expect(json[7]).toMatchObject({ position: 8, state: "running", doing: "batch 3 of 10", tokens: { used: 100, estimate: 5000 } });

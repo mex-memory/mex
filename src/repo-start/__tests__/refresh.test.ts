@@ -1,8 +1,9 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { afterEach, beforeAll, describe, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { knowledgeProject } from "../../knowledge/context.js";
 import { expand } from "../../knowledge/store.js";
 import { openRecord } from "../../record/index.js";
@@ -12,9 +13,8 @@ import { scanRecipes } from "../recipes/index.js";
 import { queuePendingSetupRefresh, refreshSetup, REFRESH_PENDING_DIRECTORY, REFRESH_STAMP_DIRECTORY } from "../refresh.js";
 
 let binary: string;
-beforeAll(() => {
-  binary = join(mkdtempSync(join(tmpdir(), "mex-refresh-binary-")), process.platform === "win32" ? "mex-hook.exe" : "mex-hook");
-  execFileSync("go", ["build", "-o", binary, "./cmd/mex-hook"], { cwd: resolve("native"), timeout: 240_000, stdio: "pipe" });
+beforeAll(async () => {
+  binary = await behaviorHookBinary(mkdtempSync(join(tmpdir(), "mex-refresh-binary-")));
 }, 300_000);
 afterEach(() => { vi.unstubAllEnvs(); });
 

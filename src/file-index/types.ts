@@ -45,7 +45,7 @@ export interface FileRecord {
 }
 
 /** Why a file has no record. A path with no row at all isn't in the checkout. */
-export type NotIndexedReason = "too big" | "binary" | "ignored" | "parse failed" | "unreadable" | "changed since the last parse";
+export type NotIndexedReason = "test data" | "too big" | "binary" | "ignored" | "parse failed" | "unreadable" | "changed since the last parse";
 
 /** Why a read has no answer: a reason for a listed file, or no listing at all. */
 export type ReadMiss = NotIndexedReason | "not in the index" | "no index";
@@ -54,7 +54,7 @@ export type ReadMiss = NotIndexedReason | "not in the index" | "no index";
 export interface IndexPattern { id: string; match: "literal"; pattern: string }
 
 /** Bump when extraction output changes, so stored records are rebuilt. */
-export const EXTRACTOR_VERSION = 1;
+export const EXTRACTOR_VERSION = 2;
 
 /** Files larger than this are listed as `too big` and not read. */
 export const MAX_FILE_BYTES = 4 * 1024 * 1024;

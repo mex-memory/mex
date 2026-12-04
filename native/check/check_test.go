@@ -229,6 +229,29 @@ func TestVerdictOrder(t *testing.T) {
 	}
 }
 
+// A note that names two scripts holds them as supporting checks. With both
+// scripts gone the free checks decide it is broken; nothing waits for a judge.
+// One script left, or a gone key that is not a script, still goes to one.
+func TestEveryNamedScriptGoneIsBroken(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "package.json", `{"name":"shop","scripts":{"test":"vitest","test:unit":"vitest --dir src","lint":"eslint ."}}`)
+	unit := record(t, root, "key", Supporting, map[string]any{"file": "package.json", "pointer": "/scripts/test:unit"})
+	full := record(t, root, "key", Supporting, map[string]any{"file": "package.json", "pointer": "/scripts/test"})
+	run := record(t, root, "command", Supporting, map[string]any{"file": "package.json", "pointer": "/scripts/lint", "run": "npm run lint"})
+	name := record(t, root, "key", Supporting, map[string]any{"file": "package.json", "pointer": "/name"})
+	write(t, root, "package.json", `{"scripts":{"test":"vitest run","test:quick":"vitest --dir src","lint":"eslint ."}}`)
+	if r := verdict(t, root, unit, full); r.Verdict != Changed {
+		t.Fatalf("one script left: %+v", r)
+	}
+	write(t, root, "package.json", `{"scripts":{"test:ci":"vitest","test:quick":"vitest --dir src"}}`)
+	if r := verdict(t, root, unit, full, run); r.Verdict != Broken {
+		t.Fatalf("every named script gone: %+v", r)
+	}
+	if r := verdict(t, root, unit, name); r.Verdict != Changed {
+		t.Fatalf("a gone key that is not a script is left to the judge: %+v", r)
+	}
+}
+
 func TestReadsStayInTheCheckout(t *testing.T) {
 	parent := t.TempDir()
 	root := filepath.Join(parent, "repo")

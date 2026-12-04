@@ -10,6 +10,7 @@ import type { RepoRelativePath } from "../team/contracts/shared.js";
 import { assertNoSecrets } from "../knowledge/gates.js";
 import { loadOxc, parseJs } from "../file-index/parse-js.js";
 import { contentHash } from "../file-index/classify.js";
+import { globToRegExp } from "../file-index/glob.js";
 import { openIndex, type OpenOptions } from "../file-index/read.js";
 import type { OutlineItem } from "../file-index/types.js";
 
@@ -179,7 +180,7 @@ export async function position(checkout: string): Promise<Position> {
 export function samePosition(a: Position, b: Position): boolean { return a.branch === b.branch && a.head === b.head; }
 
 /** Check every parent of native-supplied paths, including personal storage. */
-export function readCandidate(item: NativeItem, checkout: string, home: string, projectId: string): { content: string; entry: KnowledgeEntry } | undefined {
+export function readCandidate<T extends Pick<NativeItem, "level" | "path" | "id">>(item: T, checkout: string, home: string, projectId: string): { content: string; entry: KnowledgeEntry } | undefined {
   const base = item.level === "team" ? containedDirectory(checkout, [".mex", "learned"])
     : item.level === "personal" ? containedDirectory(home, ["projects", projectId, "notes"]) : undefined;
   if (!base) return undefined;
@@ -258,6 +259,54 @@ export async function evidence(checkout: string, candidates: Candidate[], at: Po
   const symbols = indexedSymbols(files, index);
   return { checkout, position: at, entries: candidates.map(c => ({ id: c.item.id, entry: c.entry, checks_now: c.checks,
     ...(c.item.rule_evidence?.length ? { rule_change: c.item.rule_evidence } : {}) })), files, ...(symbols ? { symbols } : {}) };
+}
+
+/** Rules and decisions say what the team intends, so code that breaks one is
+ * not by itself proof that the intent changed. */
+export const isNormative = (entry: KnowledgeEntry) => entry.mex.kind === "rule" || entry.mex.kind === "decision";
+
+function reach(candidate: Candidate): string[] {
+  const globs = candidate.entry.mex.checks.flatMap(check => check.kind === "relation" ? [check.target.from, check.target.to]
+    : check.kind === "pattern" ? [check.target.scope] : check.kind === "scope" ? [check.target.glob] : []);
+  // The judge's evidence, not the rule's whole scope: an unrelated edit elsewhere never holds a rule back.
+  return [...new Set([...candidate.files, ...globs])];
+}
+/** The documents that state a rule. Editing one changes the rule's own words,
+ * which is judged as before; only code that breaks the rule has to wait. */
+function statedIn(entry: KnowledgeEntry): Set<string> {
+  const { source, checks } = entry.mex;
+  return new Set([...checks.flatMap(check => check.kind === "quote" ? Object.keys(check.files) : []),
+    ...["docs", "rule-file", "config"].includes(source.type) ? [source.ref] : []]);
+}
+const literalPrefix = (glob: string) => {
+  const parts = glob.split("/"), out: string[] = [];
+  for (const part of parts) { if (/[*?[\]{}!]/u.test(part)) break; out.push(part); }
+  return out.join("/");
+};
+
+/** The rules and decisions whose files have uncommitted edits. An agent's
+ * working-tree edit, even a deliberate one the person asked for, is a one-time
+ * exception, not a reason to rewrite the team's rule: the judge leaves these
+ * until the edits are committed (or reverted) and judges them then. When Git
+ * cannot say, the rule waits too. A checkout without Git has no commits to wait for. */
+export async function uncommittedRules(checkout: string, candidates: Candidate[], at: Position): Promise<Set<string>> {
+  const rules = candidates.filter(candidate => isNormative(candidate.entry));
+  if (!rules.length || !at.head) return new Set();
+  const all = () => new Set(rules.map(candidate => candidate.item.id));
+  const reaches = new Map(rules.map(candidate => [candidate.item.id, reach(candidate).map(globToRegExp)]));
+  const specs = [...new Set(rules.flatMap(reach).map(literalPrefix))].map(spec => spec || ".").sort();
+  const prefix = await git(checkout, ["rev-parse", "--show-prefix"], 8 << 10);
+  const status = prefix === undefined ? undefined : await git(checkout, ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all",
+    "--ignore-submodules=all", "--", ...specs.length > 256 ? ["."] : specs], 1 << 20);
+  if (prefix === undefined || status === undefined) return all();
+  const base = prefix.trim();
+  // Porcelain paths are relative to the repository root, not this checkout.
+  const dirty = status.split("\0").filter(line => line.length > 3).map(line => line.slice(3))
+    .filter(path => path.startsWith(base)).map(path => path.slice(base.length)).filter(path => path && !path.startsWith(".mex/"));
+  return new Set(rules.filter(candidate => {
+    const stated = statedIn(candidate.entry);
+    return dirty.some(path => !stated.has(path) && reaches.get(candidate.item.id)!.some(glob => glob.test(path)));
+  }).map(candidate => candidate.item.id));
 }
 
 /** Exact proof immediately before persisting a response; no result survives a checkout switch. */

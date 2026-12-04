@@ -2,13 +2,16 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { GRAPH_ENGINE_LANGUAGES_ENV } from "../../graph/engine-languages.js";
 import type { GraphMaintenanceProgress } from "../../team/contracts/graph.js";
 import { runHeadlessSetup, type SetupProgressStep } from "../headless.js";
 import { buildSetupGraph } from "../phases.js";
+import { currentGraphPath } from "../../graph/storage.js";
 
 const roots: string[] = [];
 afterEach(() => {
+  vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
@@ -20,7 +23,7 @@ describe("real setup graph progress", () => {
     await buildSetupGraph(root, options);
     expect(updates.some(update => update.phase === "stage")).toBe(true);
     if (background) expect(updates.some(update => update.phase === "parse")).toBe(true);
-    const database = join(root, ".mex/graph.db");
+    const database = currentGraphPath(root);
     const bytes = readFileSync(database);
     const stats = statSync(database);
     updates.length = 0;
@@ -39,7 +42,7 @@ describe("real setup graph progress", () => {
   it("cancels reuse when the freshness progress observer aborts", async () => {
     const root = fixture();
     await buildSetupGraph(root);
-    const database = join(root, ".mex/graph.db");
+    const database = currentGraphPath(root);
     const bytes = readFileSync(database);
     const controller = new AbortController();
     await expect(buildSetupGraph(root, {
@@ -49,6 +52,10 @@ describe("real setup graph progress", () => {
   });
 
   it("forwards isolated worker phases and file counts while the parent remains responsive", async () => {
+    // This heartbeat exercises the isolated Node candidate worker. A standalone
+    // v5 job can parse these three files within a single interval tick.
+    vi.stubEnv("MEX_GRAPH_STORAGE", "v4");
+    vi.stubEnv(GRAPH_ENGINE_LANGUAGES_ENV, "");
     const root = fixture();
     const setupSteps: SetupProgressStep[] = [];
     const updates: GraphMaintenanceProgress[] = [];
@@ -80,7 +87,7 @@ describe("real setup graph progress", () => {
     expect(beatsDuringParsing).toBeGreaterThan(0);
     expect(JSON.stringify(updates)).not.toContain(root);
     expect(JSON.stringify(updates)).not.toContain("private-calculation.ts");
-    expect(existsSync(join(root, ".mex/graph.db"))).toBe(true);
+    expect(existsSync(currentGraphPath(root))).toBe(true);
     // A paused setup keeps a provisional Wiki index over the unmigrated scaffold, so the Wiki
     // reads as valid rather than `migration_required` (#268); finalize migrates and rebuilds it.
     expect(existsSync(join(root, ".mex/wiki.db"))).toBe(true);
@@ -94,7 +101,7 @@ describe("real setup graph progress", () => {
     await runHeadlessSetup({ projectRoot: root, mode: "agent-memory", tools: [], confirmPopulation: true,
       onGraphProgress: update => updates.push(update) });
     expect(updates).toEqual([]);
-    expect(existsSync(join(root, ".mex/graph.db"))).toBe(false);
+    expect(existsSync(currentGraphPath(root))).toBe(false);
   });
 });
 

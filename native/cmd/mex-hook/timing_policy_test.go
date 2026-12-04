@@ -68,7 +68,7 @@ func TestTimingPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		p95, bare float64
 		pass      bool
-	}{{17, 3, true}, {17.01, 3, false}, {20, 17, true}, {20.01, 17, false}} {
+	}{{17, 3, true}, {17.01, 3, false}, {25, 17, true}, {25.01, 17, false}} {
 		_, err := timingVerdict("", "windows", true, stats{p95: duration(tc.p95)}, stats{p95: duration(tc.bare)}, 17*time.Millisecond)
 		if (err == nil) != tc.pass {
 			t.Fatalf("strict p95=%v bare=%v: %v", tc.p95, tc.bare, err)

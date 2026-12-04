@@ -1,5 +1,8 @@
+import { clearObservations } from "../learn-deeper/observations.js";
+import { randomBytes } from "node:crypto";
 import type { CheckoutRow, RecordWriter } from "../record/index.js";
 import { writeHookCheckout } from "../record/hook-checkouts.js";
+import { clearReviewRead } from "../record/learning-rows.js";
 import { publishControlMirrors } from "./mirrors.js";
 
 /** A duration is explicit and bounded; malformed input must never turn into a permanent off. */
@@ -23,6 +26,10 @@ export function setCheckoutEnabled(writer: RecordWriter, directory: string, enab
     if (!previous) throw new Error("MEX is not registered here. Run `mex` first.");
     const next: CheckoutRow = { ...previous, state: enabled ? "on" : until ? "off until" : "off", off_until: until };
     writer.db.prepare("UPDATE checkouts SET state=?,off_until=? WHERE path=?").run(next.state, next.off_until, next.path);
+    if (!enabled && !automaticWorkEnabled(writer, next.project_id)) {
+      clearObservations(writer.db, next.project_id);
+      clearReviewRead(writer.db, next.project_id);
+    }
     writeHookCheckout(next, writer.location.directory);
     writer.db.exec("COMMIT");
     return next;
@@ -63,13 +70,18 @@ export function setLearningSharing(writer: RecordWriter, value: string, director
 }
 
 /** Whether typed-prompt ranking uses entries' written aliases and asks. Machine-wide. */
+export function setOutputLevers(writer: RecordWriter, value: string): void {
+  if (value !== "on" && value !== "off") throw new Error("Use on or off for levers.output.");
+  setPolicy(writer, "global", "levers.output", value);
+}
+
 export function setDeliveryAliases(writer: RecordWriter, value: string): void {
   if (value !== "on" && value !== "off") throw new Error("Use on or off for delivery.aliases.");
   setPolicy(writer, "global", "delivery.aliases", value);
 }
 
 export function setDeliverySurface(writer: RecordWriter, surface: string, value: string, directory?: string): string {
-  if (!["read-pitfall", "read-risk", "edit", "command-recipe", "failure-fix", "prompt", "prompt-anchor", "search-span", "start-brief", "recovery", "rescue-wrong-path", "rescue-search", "rescue-wide", "rescue-glob-timeout", "bug-history", "start-brief-working-set", "graph-card", "carry"].includes(surface)) throw new Error("Unknown delivery surface.");
+  if (!["read-pitfall", "read-risk", "edit", "command-recipe", "failure-fix", "prompt", "prompt-anchor", "search-span", "start-brief", "recovery", "rescue-wrong-path", "rescue-search", "rescue-wide", "rescue-glob-timeout", "bug-history", "start-brief-working-set", "graph-card", "carry", "area-digest", "prompt-vocabulary", "create-sibling"].includes(surface)) throw new Error("Unknown delivery surface.");
   if (!["on", "shadow", "trial", "off"].includes(value)) throw new Error("Use on, shadow, trial or off for a delivery surface.");
   const scope = directory === undefined ? "global" : writer.checkout(directory)?.project_id;
   if (!scope) throw new Error("MEX is not registered here. Run mex first.");
@@ -77,11 +89,21 @@ export function setDeliverySurface(writer: RecordWriter, surface: string, value:
   return scope;
 }
 
-function setPolicy(writer: RecordWriter, scope: string, key: string, enabled: boolean | string): void {
+export function setLedgerHoldout(writer: RecordWriter, enabled: boolean): void {
+  setPolicy(writer, "global", "ledger.holdout", previous =>
+    enabled ? (previous && /^[0-9a-f]{32}$/u.test(previous) ? previous : randomBytes(16).toString("hex")) : "");
+}
+
+export function setPolicy(writer: RecordWriter, scope: string, key: string, enabled: boolean | string | ((previous: string | undefined) => string)): void {
   writer.db.exec("BEGIN IMMEDIATE");
   try {
+    const value = typeof enabled === "function" ? enabled(writer.setting(scope, key)) : String(enabled);
     writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
-      .run(scope, key, String(enabled));
+      .run(scope, key, value);
+    if (scope === "global" && key === "enabled" && value === "false") {
+      clearObservations(writer.db);
+      clearReviewRead(writer.db);
+    }
     publishControlMirrors(writer.db, writer.location, scope);
     writer.db.exec("COMMIT");
   } catch (error) {
@@ -100,5 +122,9 @@ export function automaticWorkEnabled(writer: Pick<RecordWriter, "setting" | "db"
   if (process.env.MEX_OFF === "1" || writer.setting("global", "enabled") === "false") return false;
   if (!projectId) return true;
   const rows = writer.db.prepare("SELECT state,off_until FROM checkouts WHERE project_id=?").all(projectId);
-  return rows.some(row => row.state === "on" || (row.state === "off until" && Number.isFinite(Date.parse(String(row.off_until))) && Date.parse(String(row.off_until)) <= now));
+  return rows.some(row => checkoutOn(row, now));
+}
+
+export function checkoutOn(row: { state?: unknown; off_until?: unknown }, now = Date.now()): boolean {
+  return row.state === "on" || row.state === "off until" && Date.parse(String(row.off_until)) <= now;
 }

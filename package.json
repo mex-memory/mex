@@ -1,6 +1,6 @@
 {
   "name": "mex-agent",
-  "version": "0.9.0-beta.1.1",
+  "version": "0.9.0-beta.2",
   "description": "Persistent project memory and deterministic local code graphs for AI coding agents",
   "type": "module",
   "main": "./dist/index.js",
@@ -51,7 +51,7 @@
   "license": "MIT",
   "homepage": "https://github.com/mex-memory/mex#readme",
   "engines": {
-    "node": ">=22.5"
+    "node": ">=22.17.0"
   },
   "scripts": {
     "build": "npm run build:node && npm run build:hub",
@@ -62,6 +62,7 @@
     "test": "vitest run",
     "gates": "node scripts/gates/cli.mjs",
     "gates:test": "node --test scripts/gates/test/*.test.mjs",
+    "test:joined": "vite-node scripts/joined-fixture/run.ts",
     "test:hub:web": "npm run test --workspace @mex/hub-web",
     "test:hub:e2e": "npm run build && playwright test",
     "test:hub:package": "node scripts/hub-pack-smoke.mjs",
@@ -98,9 +99,6 @@
     "remark-parse": "^11.0.0",
     "simple-git": "^3.27.0",
     "smol-toml": "1.9.1",
-    "tsrs": "0.25.0-ts7.1.0-beta",
-    "typescript": "5.9.3",
-    "typescript-7": "npm:typescript@7.1.0-beta",
     "unified": "^11.0.5",
     "unist-util-visit": "^5.0.0",
     "web-tree-sitter": "^0.25.10",
@@ -119,6 +117,7 @@
     "remark-gfm": "^4.0.1",
     "tree-sitter-wasms": "^0.1.12",
     "tsup": "^8.4.0",
+    "typescript": "5.9.3",
     "vitest": "^3.0.0"
   }
 }

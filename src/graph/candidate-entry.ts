@@ -1,7 +1,11 @@
+import { ownUsage, withEngineUsage, type ProcessUsage } from "./process-stats.js";
+import { graphStoragePathAllowed } from "./storage.js";
 import { existsSync, lstatSync, realpathSync, writeSync } from "node:fs";
 import { basename, dirname, isAbsolute, join, relative } from "node:path";
 import { createGraphEngine, GraphSourceStagingError } from "./engine-impl.js";
 import type { GraphEngine } from "./engine.js";
+import { GraphEngineMemoryLimitError } from "./engine-memory.js";
+import { graphCorpusLimitFailure } from "./source-errors.js";
 import {
   boundedCandidateMessage,
   graphCandidateRequest,
@@ -12,6 +16,7 @@ import { startGraphCandidateWatchdog } from "./candidate-watchdog.js";
 import { createGraphCandidateProgressSender } from "./candidate-progress.js";
 import { flushGraphPhaseTimings, timeGraphPhase, timeGraphPhaseAsync } from "./phase-timing.js";
 import { withSourceSpoolBudget } from "./source-memo.js";
+import { withGraphSourceFileLimit } from "./read-discovery.js";
 
 function checkDirectory(path: string, expected: GraphCandidateRequest["workspaceIdentity"]): void {
   const stats = lstatSync(path, { bigint: true });
@@ -22,16 +27,12 @@ function checkDirectory(path: string, expected: GraphCandidateRequest["workspace
 
 function checkPaths(request: GraphCandidateRequest): void {
   if (!isAbsolute(request.projectRoot) || !isAbsolute(request.workspace)
-    || dirname(request.candidatePath) !== join(request.projectRoot, ".mex")
-    || !/^graph\.db\.candidate-[a-f0-9]{32,128}$/u.test(basename(request.candidatePath))) {
+    || !graphStoragePathAllowed(request.projectRoot, request.candidatePath)
+    || !/^graph-tmp-\d+-[a-z0-9-]+\.db$/u.test(basename(request.candidatePath))) {
     throw new Error("Invalid candidate path.");
   }
   checkDirectory(dirname(request.candidatePath), request.mexIdentity);
   checkDirectory(request.workspace, request.workspaceIdentity);
-  const path = relative(realpathSync(request.projectRoot), request.mexIdentity.realPath);
-  if (isAbsolute(path) || path === ".." || path.startsWith("../") || path.startsWith("..\\")) {
-    throw new Error("Candidate escaped the project.");
-  }
   if (existsSync(request.candidatePath)) {
     const stats = lstatSync(request.candidatePath);
     if (!stats.isFile() || stats.isSymbolicLink()) throw new Error("Unsafe candidate file.");
@@ -77,6 +78,12 @@ async function main(): Promise<void> {
   process.once("message", async (raw: unknown) => {
     let engine: GraphEngine | undefined;
     let outcome: GraphCandidateMessage;
+    const engineUsage: ProcessUsage = { cpuMs: 0, peakRssMb: 0 };
+    const usage = () => {
+      const own = ownUsage();
+      return { cpuMs: own.cpuMs + engineUsage.cpuMs, peakRssMb: own.peakRssMb + engineUsage.peakRssMb,
+        enginePeakRssMb: engineUsage.peakRssMb };
+    };
     try {
       const request = graphCandidateRequest.parse(raw);
       checkPaths(request);
@@ -88,22 +95,35 @@ async function main(): Promise<void> {
           sourceSpoolDirectory: request.workspace,
           onBuildProgress: createGraphCandidateProgressSender(),
           beforeDatabaseOpen: check,
-          afterSemanticInputsStaged: check,
-          afterCompilerExtraction: check,
+          engineFallbackReason: request.engineFallbackReason,
+          afterSourcesStaged: check,
+          afterExtraction: check,
           beforePublication: check,
         },
       } as Parameters<typeof createGraphEngine>[0]);
+      const operate = () => withSourceSpoolBudget(() => request.operation === "refresh" ? engine!.sync([]) : engine!.build());
+      // Both engines must enforce the same source-file limit as the parent that validates the candidate.
       const result = await timeGraphPhaseAsync("candidate.operation", () =>
-        withSourceSpoolBudget(() => request.operation === "refresh" ? engine!.sync([]) : engine!.build()));
+        withEngineUsage(engineUsage, () => request.maxSourceFiles === undefined ? operate()
+          : withGraphSourceFileLimit(request.maxSourceFiles, operate)));
       timeGraphPhase("candidate.close", () => engine!.close());
       engine = undefined;
       flushGraphPhaseTimings(`candidate-${request.operation}`, request.projectRoot);
-      outcome = { type: "complete", result };
+      outcome = {
+        type: "complete",
+        result,
+        usage: usage(),
+      };
       if (!boundedCandidateMessage(outcome)) throw new Error("Graph result exceeded its private message bound.");
     } catch (error) {
       writeFailureDiagnostic(error);
       try { engine?.close(); } catch { /* The supervisor removes the unpublished candidate after close. */ }
-      outcome = { type: "failed", category: failureCategory(error) };
+      const corpusLimit = graphCorpusLimitFailure(error);
+      outcome = {
+        type: "failed", category: failureCategory(error), usage: usage(),
+        ...(error instanceof GraphEngineMemoryLimitError ? { engineMemoryLimitMb: error.memoryMb } : {}),
+        ...(corpusLimit ? { corpusLimit: corpusLimit.limit } : {}),
+      };
     }
     try {
       await send(outcome);

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { truncateSync, chmodSync, existsSync, mkdirSync, readFileSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { shareRepo } from "../../knowledge/__tests__/share-fixtures.js";
@@ -9,6 +9,8 @@ import { oldAssets } from "../local-plan.js";
 import { digest } from "../safe-files.js";
 import { prepareUpgrade } from "../plan.js";
 import { completedUpgrade, discardUpgrade, finishUpgrade, pendingUpgrade, runUpgrade, type UpgradeStep } from "../run.js";
+import { legacyPending } from "../marker.js";
+import { teamEntries } from "../../knowledge/team.js";
 
 const now = new Date("2026-11-15T12:00:00Z");
 const ID = "mx_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -230,6 +232,129 @@ describe("reviewed legacy upgrade", () => {
     expect(readFileSync(join(state.worktree, path), "utf8")).toBe("Human correction.\n");
   });
 
+  it("starts from an unpushed 0.8 setup commit, not the default branch it is ahead of", async () => {
+    const f = fixture(), remote = join(f.root, "..", "ahead.git");
+    execFileSync("git", ["init", "--quiet", "--bare", remote]);
+    f.git("remote", "add", "origin", remote); f.git("push", "--quiet", "origin", "HEAD~1:refs/heads/main");
+    f.git("fetch", "--quiet", "origin"); f.git("remote", "set-head", "origin", "main");
+    const head = f.git("rev-parse", "HEAD");
+    const p = prepareUpgrade(f.options, now);
+    expect(p.issues.filter(i => i.blocking)).toEqual([]);
+    expect(p).toMatchObject({ ready: true, base: head, baseName: "origin/main" });
+    const result = await runUpgrade(f.options, p.revision, { now });
+    expect(f.git("rev-parse", `${result.branch}^`)).toBe(head);
+    expect(execFileSync("git", ["--git-dir", remote, "for-each-ref", "--format=%(refname)"]).toString().trim()).toBe("refs/heads/main");
+  });
+
+  it("starts from a checkout that is behind its default branch", () => {
+    const f = fixture(), head = f.git("rev-parse", "HEAD");
+    put(f.root, ".mex/context/cache.md", "# Cache\nA teammate rewrote this upstream.\n");
+    f.git("commit", "-qam", "upstream change"); f.git("update-ref", "refs/remotes/origin/main", "HEAD");
+    f.git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/main"); f.git("reset", "-q", "--hard", head);
+    const p = prepareUpgrade(f.options, now);
+    expect(p).toMatchObject({ ready: true, base: head });
+    expect(p.tracked.find(c => c.path.endsWith(`${ID.toLowerCase()}.md`))?.after).toContain("Original_CASE");
+  });
+
+  it("carries an uncommitted 0.8 edit onto the branch and leaves the checkout as it was", async () => {
+    const f = fixture(), path = ".mex/context/cache.md", original = readFileSync(join(f.root, path), "utf8");
+    const edited = original.replace("original documentation", "edited documentation");
+    put(f.root, path, edited);
+    // An instruction file the upgrade rewrites, with an uncommitted edit of its own.
+    put(f.root, "AGENTS.md", readFileSync(join(f.root, "AGENTS.md"), "utf8").replace("Human suffix.", "Human suffix, edited."));
+    const status = f.git("status", "--porcelain=v1");
+    const p = prepareUpgrade(f.options, now);
+    expect(p.ready).toBe(true);
+    expect([...p.carried].sort()).toEqual([path, "AGENTS.md"].sort());
+    expect(p.tracked.find(c => c.path === path)).toMatchObject({ after: edited });
+    expect(p.tracked.find(c => c.path === path)?.before?.replace(/\r\n/gu, "\n")).toBe(original);
+    const result = await runUpgrade(f.options, p.revision, { now });
+    expect(f.git("show", `${result.branch}:${path}`)).toContain("edited documentation");
+    expect(f.git("show", `${result.branch}:.mex/learned/${ID.toLowerCase()}.md`)).toContain("edited documentation");
+    expect(readFileSync(join(f.root, path), "utf8")).toBe(edited);
+    expect(f.git("status", "--porcelain=v1")).toBe(status.split("\n").filter(line => !line.includes("wiki.db")).join("\n"));
+    // The one step the apply prints, then the branch merges here with the edit in it.
+    expect(result.carried?.sort()).toEqual([path, "AGENTS.md"].sort());
+    f.git("checkout", "--", ...result.carried!); f.git("merge", "--quiet", "--ff-only", result.branch);
+    expect(readFileSync(join(f.root, path), "utf8").replace(/\r\n/gu, "\n")).toBe(edited);
+    expect(readFileSync(join(f.root, "AGENTS.md"), "utf8")).toContain("Human suffix, edited.");
+  });
+
+  it("builds the 0.9 config on 0.8's untracked one and clears the local copy so the merged branch pulls cleanly", async () => {
+    const f = fixture(), old = '{\n  "scaffold_id": "kept-id",\n  "origin": null\n}\n';
+    put(f.root, ".mex/config.json", old);
+    const p = prepareUpgrade(f.options, now);
+    expect(p.issues.filter(i => i.blocking)).toEqual([]);
+    expect(p.local).toContainEqual({ path: ".mex/config.json", before: old, after: null });
+    const result = await runUpgrade(f.options, p.revision, { now });
+    expect(JSON.parse(f.git("show", `${result.branch}:.mex/config.json`))).toMatchObject({ scaffold_id: "kept-id", upgrade: { from: "0.8" } });
+    expect(existsSync(join(f.root, ".mex/config.json"))).toBe(false);
+    f.git("merge", "--quiet", "--ff-only", result.branch);
+  });
+
+  it("treats every checkout of the merged upgrade branch as a 0.9 repo", async () => {
+    const f = fixture();
+    expect(legacyPending(f.root)).toBe(true);
+    const p = prepareUpgrade(f.options, now), result = await runUpgrade(f.options, p.revision, { now });
+    f.git("merge", "--quiet", "--ff-only", result.branch);
+    const fresh = join(f.root, "..", "teammate");
+    execFileSync("git", ["clone", "--quiet", f.root, fresh]);
+    vi.stubEnv("MEX_HOME", join(f.root, "..", "teammate-home"));
+    expect(legacyPending(fresh)).toBe(false);
+    const again = prepareUpgrade({ projectPath: fresh }, new Date("2026-11-20T12:00:00Z"));
+    expect(again).toMatchObject({ upgraded: true, ready: true, tracked: [], personal: [], entries: [] });
+    await expect(runUpgrade({ projectPath: fresh }, again.revision, { now: new Date("2026-11-20T12:00:00Z") })).rejects.toMatchObject({ code: "UPGRADE_NOTHING" });
+  });
+
+  it("keeps the team's written commands as they are and checks the ones the repo defines", async () => {
+    const f = fixture();
+    put(f.root, "package.json", JSON.stringify({ name: "app", scripts: { test: "vitest --run" } }));
+    const pattern = ".mex/patterns/database-ops.md";
+    put(f.root, pattern, "# Database ops\n\n## Task: Enable RLS\n1. Enable RLS: `alter table public.<table> enable row level security;`\n"
+      + "2. Run the tests with `bun run test` or `npx vitest --run`.\n3. CI runs `npm test`.\n\n```sql\ncreate unique index idx_t_c on public.t(c);\n```\n");
+    f.git("add", "package.json", pattern); f.git("commit", "-qm", "team patterns");
+    const p = prepareUpgrade(f.options, now);
+    expect(p.ready).toBe(true);
+    expect(p.diff).not.toContain("unverified");
+    expect(p.issues.map(i => i.code)).not.toContain("ENTRY_TEXT_CHANGED");
+    const change = p.tracked.find(c => c.path.startsWith(".mex/learned/") && c.after?.includes(pattern))!;
+    const entry = parseEntry(change.after!);
+    for (const words of ["`alter table public.<table> enable row level security;`", "`bun run test` or `npx vitest --run`", "create unique index idx_t_c on public.t(c);"]) expect(entry.text).toContain(words);
+    // Only commands the whole checkout defines get a check; SQL and npx get none.
+    expect(entry.mex.checks.filter(c => c.kind === "command").map(c => c.target)).toEqual([
+      { run: "bun run test", file: "package.json", pointer: "/scripts/test" },
+      { run: "npm test", file: "package.json", pointer: "/scripts/test" },
+    ]);
+    const result = await runUpgrade(f.options, p.revision, { now });
+    // git grep exits 1 when nothing on the branch matches.
+    expect(() => f.git("grep", "-q", "unverified", result.branch)).toThrow();
+    // A teammate on the merged branch reads the same words.
+    f.git("merge", "--quiet", "--ff-only", result.branch);
+    const team = teamEntries(f.options).entries.find(e => e.entry.mex.id === entry.mex.id)!;
+    expect(team.entry.text).toBe(entry.text);
+    expect(team.entry.mex.checks.filter(c => c.kind === "command")).toHaveLength(2);
+  });
+
+  it("lists an imported entry whose text it had to change", () => {
+    const f = fixture();
+    put(f.root, ".mex/context/notes.md", "# Notes\n\n## Builds\nThe build​ cache lives in dist.\n");
+    f.git("add", ".mex/context/notes.md"); f.git("commit", "-qm", "hidden character");
+    const p = prepareUpgrade(f.options, now);
+    expect(p.issues).toContainEqual({ code: "ENTRY_TEXT_CHANGED", path: ".mex/context/notes.md" });
+  });
+
+  it("reads neither nested repositories nor what the person keeps out of Git in a tracked scaffold", () => {
+    const f = fixture(), copy = readFileSync(join(f.root, ".mex/context/cache.md"), "utf8");
+    put(f.root, ".mex/surface/publication-worktree/.git", "gitdir: elsewhere\n");
+    put(f.root, ".mex/surface/publication-worktree/.mex/context/cache.md", copy);
+    put(f.root, ".mex/scratch/.mex/context/cache.md", copy);
+    put(f.root, ".mex/runs/report.md", "# Report\nAn agent's scratch report.\n");
+    put(f.root, ".gitignore", ".mex/runs/\n"); f.git("add", ".gitignore"); f.git("commit", "-qm", "ignore scratch");
+    const p = prepareUpgrade(f.options, now);
+    expect(p.issues.filter(i => i.blocking)).toEqual([]);
+    expect(Object.keys(p.sources).filter(path => /surface|scratch|runs/u.test(path))).toEqual([]);
+  });
+
   it("removes only an unchanged managed skill and reports user edits", () => {
     const f = fixture(), path = ".agents/skills/mex-inbox";
     put(f.root, `${path}/SKILL.md`, "Managed instructions.\n");
@@ -238,6 +363,17 @@ describe("reviewed legacy upgrade", () => {
     put(f.root, `${path}/SKILL.md`, "A human edit.\n");
     expect(oldAssets(f.root).skills).toEqual([]);
     expect(oldAssets(f.root).issues).toContainEqual({ code: "SKILL_REVIEW", path });
+  });
+
+  it("sizes a large graph and its sidecars without reading them", () => {
+    const f = fixture();
+    const path = ".mex/graph.db", size = 65 * 1024 * 1024;
+    put(f.root, path, "");
+    truncateSync(join(f.root, path), size);
+    put(f.root, path + "-wal", "wal");
+    put(f.root, path + "-shm", "shm");
+    const caches = oldAssets(f.root).caches.filter(cache => cache.path.startsWith(path));
+    expect(caches.map(cache => [cache.path, cache.bytes])).toEqual([[path, size], [path + "-wal", 3], [path + "-shm", 3]]);
   });
 
   it("refuses a cache symlink without reading or deleting its target", () => {

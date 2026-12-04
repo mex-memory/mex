@@ -1,14 +1,18 @@
 /**
  * The `code-facts` job: one `git log` pass over the newest 2,000 commits,
- * then code-facts.json under the machine record. One batch, idempotent: a run
- * killed at any point leaves the previous file (written atomically) and the
- * runner redoes the batch.
+ * then code-facts.json under the machine record, then those facts as entries
+ * through the producer gate (entries.ts). One batch, idempotent: a run killed
+ * at any point leaves the previous file (written atomically) and the runner
+ * redoes the batch; the gate leaves unchanged entries as they are.
  */
 import { closeSync, openSync, readSync } from "node:fs";
 import { execFile, execFileSync } from "node:child_process";
 import { join } from "node:path";
-import { registerJobKind } from "../../record/jobs.js";
+import type { RecordWriter } from "../../record/index.js";
+import { registerJobKind, type JobRow } from "../../record/jobs.js";
 import type { RecordLocation } from "../../record/location.js";
+import { ENTRIES_KEY, ENTRIES_VERSION, entriesProposedAt } from "./freshness.js";
+import { isTestDataPath } from "../../shared/code-corpus.js";
 
 export interface CodeFactsParams { checkout: string; }
 export interface CodeFactsFile {
@@ -18,12 +22,18 @@ export interface CodeFactsFile {
   checkout?: string;
   head: string | null;
   commits_read: number;
+  /** Set when the repo has more commits than the ones read. Those are the newest. */
+  commits_total?: number;
   skipped: null | "shallow clone" | "no git" | "no commits";
   change_together: Array<{ a: string; b: string; confidence: number; support: number; kind: "test" | "mirror" | "related" }>;
   layer_rules: Array<{ from: string; to: string; imports: number }>;
+  /** Near-rules the code breaks in a few places today; setup asks whether those imports are allowed. */
+  layer_exceptions?: Array<{ from: string; to: string; imports: number; back: number; files: string[] }>;
   generated: Array<{ path: string; signal: "marker" | "gitattributes" | "history" }>;
+  /** Generated files that commits changed on their own; setup asks whether that is allowed. */
+  hand_edited?: Array<{ path: string; commits: number }>;
   /** Why layer rules are empty when they couldn't be computed. */
-  layers_skipped?: "no file index";
+  layers_skipped?: "no file index" | "file index not refreshed";
 }
 
 const MAX_FILES = 50_000;
@@ -59,6 +69,12 @@ function readHead(path: string): string {
   finally { if (fd !== undefined) closeSync(fd); }
 }
 
+/** Test-only: a smaller window, so a fixture can prove the "newest of" wording. */
+function historyCap(limit: number): number {
+  const value = Number(process.env.MEX_TEST_HISTORY_COMMITS);
+  return process.env.MEX_TEST_HISTORY_COMMITS !== undefined && Number.isInteger(value) && value > 0 ? value : limit;
+}
+
 export function skippedFacts(skipped: NonNullable<CodeFactsFile["skipped"]>, head: string | null = null): CodeFactsFile {
   return { version: 1, built_at: new Date().toISOString(), head, commits_read: 0, skipped, change_together: [], layer_rules: [], generated: [] };
 }
@@ -78,11 +94,21 @@ export async function buildCodeFacts(root: string, projectId: string, location: 
   }
   // Separate commits, not merged pull requests as one change: on flask, where pull requests land
   // as merges, pairs learned from the merges' whole diffs held 0.82 against 0.93 from the commits.
-  progress?.("reading the last 2,000 commits");
-  const commits = mine.parseLog(await gitAsync(root, ["log", "--no-renames", "--no-merges", "--name-only", "--format=%x1e%H%x1f%ct%x1f%s", "-n", String(mine.HISTORY_LIMITS.commits), head]));
-  if (!commits.length) return skippedFacts("no commits", head);
-  onCommits?.(commits.map(commit => ({ files: commit.files, time: commit.time ?? 0, subject: commit.subject ?? "" })));
-  const tracked = (await gitAsync(root, ["ls-files", "-z"])).split("\0").filter(Boolean).slice(0, MAX_FILES);
+  const cap = historyCap(mine.HISTORY_LIMITS.commits);
+  let total: number | undefined;
+  try {
+    const parsed = Number((await gitAsync(root, ["rev-list", "--count", "--no-merges", head])).trim());
+    if (Number.isInteger(parsed) && parsed >= 0) total = parsed;
+  } catch { /* the log still says how many commits it reads */ }
+  progress?.(total !== undefined && total > cap
+    ? `reading the newest ${cap.toLocaleString("en-US")} of ${total.toLocaleString("en-US")} commits`
+    : `reading the last ${cap.toLocaleString("en-US")} commits`);
+  const history = mine.parseLog(await gitAsync(root, ["log", "--no-renames", "--no-merges", "--name-only", "--format=%x1e%H%x1f%ct%x1f%s", "-n", String(cap), head]));
+  if (!history.length) return skippedFacts("no commits", head);
+  onCommits?.(history.map(commit => ({ files: commit.files, time: commit.time ?? 0, subject: commit.subject ?? "" })));
+  const commits = history.map(commit => ({ ...commit, files: commit.files.filter(path => !isTestDataPath(path)) }));
+  const tracked = (await gitAsync(root, ["ls-files", "-z"])).split("\0")
+    .filter(path => path && !isTestDataPath(path)).slice(0, MAX_FILES);
   const current = new Set(tracked);
   const keep = (path: string) => current.has(path);
 
@@ -106,16 +132,29 @@ export async function buildCodeFacts(root: string, projectId: string, location: 
   // Layer rules from the file index's import lists, at the package or top-level-folder grain.
   const { readFactFile } = await import("../facts.js");
   const recipes = readFactFile<{ version: number; packages?: Array<{ path: string; name: string }> }>(location, projectId, "recipes.json");
-  const packages = (recipes?.packages ?? []).filter(pkg => pkg.path !== "");
+  // The root package is no unit: its path is "", or "." in recipes.json files written before pnpm's `packages: ['.']` was read as the root.
+  const packages = (recipes?.packages ?? []).filter(pkg => pkg.path !== "" && pkg.path !== "." && !isTestDataPath(`${pkg.path}/`));
   let layerRules: CodeFactsFile["layer_rules"] = [];
+  let layerExceptions: NonNullable<CodeFactsFile["layer_exceptions"]> = [];
   let layersSkipped: CodeFactsFile["layers_skipped"];
-  const { openIndex } = await import("../../file-index/read.js");
-  const index = openIndex({ recordDirectory: location.directory, projectId, checkout: root });
-  if (!index) layersSkipped = "no file index";
+  const [{ openIndex }, { buildIndex }] = await Promise.all([import("../../file-index/read.js"), import("../../file-index/build.js")]);
+  // The index can lag the checkout: a file the agent edited and git then reverted outside a session
+  // keeps its edited imports until a refresh. Mining from that would retire a rule the code still
+  // agrees with, so refresh first (a background job; unchanged files reuse their parse). Without a
+  // refresh there are no layer rules this run, and the entries step keeps the existing ones.
+  let index = openIndex({ recordDirectory: location.directory, projectId, checkout: root });
+  if (index) {
+    index.close();
+    try { await buildIndex({ root, projectId, recordDirectory: location.directory }); index = openIndex({ recordDirectory: location.directory, projectId, checkout: root }); }
+    catch { index = undefined; layersSkipped = "file index not refreshed"; }
+  }
+  if (!index) layersSkipped ??= "no file index";
   else {
     try {
       const edges = new Map<string, Map<string, number>>();
+      const files = new Map<string, string[]>();
       for (const file of index.importsByFile(MAX_FILES)) {
+        if (isTestDataPath(file.path)) continue;
         const from = mine.unitOf(file.path, packages.map(pkg => pkg.path));
         if (!from) continue;
         for (const source of file.from) {
@@ -124,16 +163,23 @@ export async function buildCodeFacts(root: string, projectId: string, location: 
           let row = edges.get(from);
           if (!row) edges.set(from, row = new Map());
           row.set(to, (row.get(to) ?? 0) + 1);
+          const pair = files.get(`${from}\0${to}`);
+          if (!pair) files.set(`${from}\0${to}`, [file.path]);
+          else if (pair.length < 3 && !pair.includes(file.path)) pair.push(file.path);
         }
       }
       layerRules = mine.layerRules(edges);
+      layerExceptions = mine.layerExceptions(edges, files);
     } finally { index.close(); }
   }
 
   return {
     version: 1, built_at: new Date().toISOString(), checkout: root, head, commits_read: commits.length, skipped: null,
+    ...(total !== undefined && total > commits.length && commits.length >= cap ? { commits_total: total } : {}),
     change_together: mine.changeTogether(commits, keep, mine.PAIR_PARAMS, path => generated.has(path)),
     layer_rules: layerRules,
+    layer_exceptions: layerExceptions,
+    hand_edited: mine.handEdited(commits, generated),
     generated: [...generated].map(([path, signal]) => ({ path, signal })).sort((a, b) => a.path.localeCompare(b.path)).slice(0, mine.HISTORY_LIMITS.generated),
     ...(layersSkipped ? { layers_skipped: layersSkipped } : {}),
   };
@@ -147,28 +193,67 @@ registerJobKind<CodeFactsParams, { builds: number }>({
   sideEffects: "idempotent",
   async runBatch({ job, params, checkpoint, writer, progress }) {
     const { readFactFile, writeFactFile } = await import("../facts.js");
-    // HEAD hasn't moved since these facts were read from this checkout: nothing to re-read.
-    const previous = readFactFile<CodeFactsFile>(writer.location, job.project_id!, "code-facts.json");
+    const projectId = job.project_id!;
+    // HEAD hasn't moved since these facts were read from this checkout, and their entries were
+    // proposed at that HEAD: nothing to re-read.
+    const previous = readFactFile<CodeFactsFile>(writer.location, projectId, "code-facts.json");
     if (previous && !previous.skipped && previous.head && previous.checkout === params.checkout) {
       let head: string | undefined;
       try { head = git(params.checkout, ["rev-parse", "--verify", "-q", "HEAD"]).trim(); } catch { head = undefined; }
-      if (head === previous.head) {
+      if (head === previous.head && entriesProposedAt(writer, projectId) === head) {
         return { checkpoint: { builds: checkpoint?.builds ?? 0 }, done: true, results: 0, summary: `unchanged since ${head.slice(0, 7)}` };
       }
     }
     const { writeFixTable } = await import("../../working-set/compute.js");
-    const facts = await buildCodeFacts(params.checkout, job.project_id!, writer.location, progress,
-      commits => { try { writeFixTable(writer.location.directory, job.project_id!, params.checkout, commits); } catch { /* history notices wait for the next pass */ } });
+    let read: Array<{ files: string[] }> | undefined;
+    const facts = await buildCodeFacts(params.checkout, projectId, writer.location, progress, commits => {
+      read = commits;
+      try { writeFixTable(writer.location.directory, projectId, params.checkout, commits); } catch { /* history notices wait for the next pass */ }
+    });
     // Test-only: prove a run killed mid-batch is redone and leaves no half-written file.
     if (process.env.MEX_REPO_START_KILL_AT === "code-facts") process.kill(process.pid, "SIGKILL");
-    writeFactFile(writer.location, job.project_id!, "code-facts.json", facts);
+    writeFactFile(writer.location, projectId, "code-facts.json", facts);
+    const entries = await proposeFactEntries(writer, job, params.checkout, facts, read, progress);
     return {
       checkpoint: { builds: (checkpoint?.builds ?? 0) + 1 },
       done: true,
       results: facts.change_together.length + facts.layer_rules.length + facts.generated.length,
       summary: facts.skipped
         ? `skipped: ${facts.skipped}`
-        : `${facts.commits_read} commits read: ${facts.change_together.length} change-together pairs, ${facts.layer_rules.length} layer rules, ${facts.generated.length} generated files`,
+        : `${facts.commits_read} commits read: ${facts.change_together.length} change-together pairs, ${facts.layer_rules.length} layer rules, ${facts.generated.length} generated files${entries ? `; ${entries}` : ""}`,
     };
   },
 });
+
+/** Record that this version tried to propose the entries at `head`, and whether it finished. */
+function markEntriesProposed(writer: RecordWriter, projectId: string, head: string, complete: boolean): void {
+  writer.db.prepare("INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
+    .run(projectId, ENTRIES_KEY, JSON.stringify({ head, version: ENTRIES_VERSION, complete }));
+}
+
+/**
+ * The facts as entries, through the producer gate, in the same run. The facts file is
+ * already written: a failure here is reported in the summary and retried on the next run,
+ * never a failed history read.
+ */
+async function proposeFactEntries(writer: RecordWriter, job: JobRow, checkout: string, facts: CodeFactsFile,
+  commits: Array<{ files: string[] }> | undefined, progress?: (text: string) => void): Promise<string> {
+  if (facts.skipped) return "";
+  try {
+    const { proposeCodeFacts } = await import("./entries.js");
+    const result = await proposeCodeFacts({ checkout, projectId: job.project_id!, location: writer.location, facts, commits }, {
+      progress,
+      // The gate saves under the record's write lock; a job taken over meanwhile saves nothing.
+      validate: gateWriter => {
+        const row = gateWriter.db.prepare("SELECT state, owner FROM jobs WHERE id=?").get(job.id) as { state?: string; owner?: string | null } | undefined;
+        if (row?.state !== "running" || row.owner !== job.owner) throw new Error("The code-facts job was taken over before its entries were saved.");
+      },
+    });
+    // Incomplete is recorded too, so the background pass doesn't re-read history for it before HEAD moves.
+    if (facts.head) markEntriesProposed(writer, job.project_id!, facts.head, result.complete);
+    return result.summary;
+  } catch (error) {
+    if (facts.head) { try { markEntriesProposed(writer, job.project_id!, facts.head, false); } catch { /* the next run retries */ } }
+    return `entries not saved: ${(error instanceof Error ? error.message : String(error)).split(/\r?\n/u)[0]!.slice(0, 200)}`;
+  }
+}

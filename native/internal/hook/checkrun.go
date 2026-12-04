@@ -5,6 +5,7 @@ import (
 	"io"
 
 	"github.com/mex-memory/mex/native/check"
+	"github.com/mex-memory/mex/native/graph"
 	"github.com/mex-memory/mex/native/index"
 	localrecord "github.com/mex-memory/mex/native/record"
 )
@@ -81,10 +82,14 @@ func checkRun(stdin io.Reader, stdout io.Writer) int {
 	case "evaluate":
 		opts := check.StageOptions{
 			Checkout: req.Checkout, ProjectID: req.ProjectID, MexHome: req.MexHome,
-			RecordDirectory: req.RecordDirectory, Force: true, TeamOnly: req.TeamOnly,
+			RecordDirectory: req.RecordDirectory, Force: true, TeamOnly: req.TeamOnly, Explicit: true,
 		}
 		if req.Store && req.RecordDirectory != "" && req.ProjectID != "" {
-			if hooks, err := localrecord.OpenHooks(hooksLocation(home{mex: req.MexHome}, req.RecordDirectory)); err == nil {
+			// Storing is best effort: a store that can't be opened answers
+			// "stored": false and the checks still run. The generous budget keeps
+			// a first open, which also creates the schema, from timing out on a
+			// busy machine. Callers that need the verdicts check "stored".
+			if hooks, err := localrecord.OpenHooksUnhurried(hooksLocation(home{mex: req.MexHome}, req.RecordDirectory)); err == nil {
 				defer hooks.Close()
 				opts.Store = hooks
 			}
@@ -93,6 +98,9 @@ func checkRun(stdin io.Reader, stdout io.Writer) int {
 		if err != nil {
 			_ = enc.Encode(checkFailure{Error: err.Error()})
 			return 1
+		}
+		if opts.Store != nil {
+			rebuildOnFlip(report, req.RecordDirectory, req.ProjectID, req.Checkout)
 		}
 		_ = enc.Encode(struct {
 			OK     bool `json:"ok"`
@@ -115,6 +123,10 @@ func checkRun(stdin io.Reader, stdout io.Writer) int {
 			if ix, err := index.Open(req.RecordDirectory, req.ProjectID, req.Checkout); err == nil {
 				defer ix.Close()
 				ev.UseIndex(ix)
+			}
+			if g, err := graph.OpenStore(req.RecordDirectory, req.ProjectID, req.Checkout, nil); err == nil {
+				defer g.Close()
+				ev.UseGraph(g)
 			}
 		}
 		if req.Action == "record-batch" {

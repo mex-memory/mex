@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
+
+	"github.com/mex-memory/mex/native/delivery/entries"
 )
 
 // Roles.
@@ -48,7 +51,8 @@ type CheckResult struct {
 	Now any `json:"now,omitempty"`
 	// FilesChanged lists recorded files whose hash differs today, or that
 	// are missing.
-	FilesChanged []string `json:"files_changed,omitempty"`
+	FilesChanged []string      `json:"files_changed,omitempty"`
+	Relink       *SymbolRelink `json:"relink,omitempty"`
 }
 
 // Result is one entry's verdict and why.
@@ -65,8 +69,17 @@ type Result struct {
 
 // Evaluator evaluates entries against one checkout. It reads each file once.
 type Evaluator struct {
-	files *files
-	index Index
+	files        *files
+	scopeMissing map[string]bool
+	deadline     time.Time
+	index        Index
+	graph        Graph
+	// behind caches whether the index predates the checkout's HEAD: 0 unread, 1 no, 2 yes.
+	behind    int
+	urlSource func(url, capturedHash string) (urlObservation, bool)
+	// A delivery check proves scope membership on disk and uses only exact
+	// symbol spans. It cannot wait for an index refresh or search for moves.
+	deliveryScopes map[string]bool
 }
 
 // NewEvaluator opens a checkout for reading. Reads never leave it.
@@ -78,8 +91,61 @@ func NewEvaluator(checkout string) (*Evaluator, error) {
 	return &Evaluator{files: f}, nil
 }
 
+// LimitDelivery bounds synchronous candidate verification apart from the
+// background evaluator, which can inspect larger evidence files.
+func (ev *Evaluator) LimitDelivery(deadline time.Time) {
+	ev.deadline = deadline
+	ev.files.maxBytes = deliveryFileBytes
+	ev.deliveryScopes = map[string]bool{}
+}
+
+func (ev *Evaluator) overdue() bool {
+	return !ev.deadline.IsZero() && !time.Now().Before(ev.deadline)
+}
+
+// MissingScope checks the concrete path named by a scope without walking the
+// checkout. A glob with no fixed prefix has no path to disprove this way.
+func (ev *Evaluator) MissingScope(scopes []string) bool {
+	for _, scope := range scopes {
+		prefix := scope
+		if i := strings.IndexAny(prefix, "*?[]{}"); i >= 0 {
+			slash := strings.LastIndex(prefix[:i], "/")
+			if slash < 0 {
+				continue
+			}
+			prefix = prefix[:slash]
+		}
+		if !safeRelative(prefix) {
+			continue
+		}
+		if ev.scopeMissing == nil {
+			ev.scopeMissing = map[string]bool{}
+		}
+		missing, seen := ev.scopeMissing[scope]
+		if !seen {
+			info, err := ev.files.root.Stat(prefix)
+			missing = err != nil || (prefix != scope && !info.IsDir())
+			ev.scopeMissing[scope] = missing
+		}
+		if missing {
+			return true
+		}
+	}
+	return false
+}
+
 // Close releases the checkout.
 func (ev *Evaluator) Close() error { return ev.files.Close() }
+
+// EvaluateItem projects the delivery codec onto the evaluator, preserving
+// trigger-dependent checks as well as the ordinary file checks.
+func (ev *Evaluator) EvaluateItem(e *entries.Entry) Result {
+	entry := Entry{ID: e.ID, Status: e.Status, When: e.When}
+	for _, c := range e.Checks {
+		entry.Checks = append(entry.Checks, Check(c))
+	}
+	return ev.Evaluate(&entry)
+}
 
 // Evaluate gives one entry its verdict.
 //
@@ -106,15 +172,28 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 	if len(e.Checks) == 0 {
 		raise(Unknown)
 	}
+	// Every script the entry names is gone: nothing is left for it to be
+	// about, so no judgment is needed and it is broken however the checks
+	// were weighted.
+	scriptsGone := len(e.Checks) > 0
 	for i, c := range e.Checks {
-		r := ev.run(c)
+		if ev.overdue() {
+			res.Verdict = Unknown
+			return res
+		}
+		r := ev.runWithTriggers(c, e.When)
 		r.Index, r.Kind, r.Role = i, c.Kind, c.Role
-		if c.Kind != "legacy-grounding" {
+		if c.Kind != "legacy-grounding" && c.Kind != "fixture" {
 			r.FilesChanged = ev.floor(c, res.Inputs)
+		}
+		if r.Relink != nil {
+			res.Inputs[r.Relink.File] = inputState(ev.files.read(r.Relink.File))
 		}
 		switch r.Status {
 		case Fail, Gone:
-			if c.Role == Complete {
+			// A relocated but edited quote needs interpretation even if it
+			// is the entire evidence. A missing complete quote still breaks.
+			if c.Role == Complete && !(c.Kind == "quote" && r.Status == Fail) {
 				raise(Broken)
 			} else {
 				raise(Changed)
@@ -127,10 +206,27 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 				raise(Unknown)
 			}
 		}
+		scriptsGone = scriptsGone && r.Status == Gone && namesScript(c)
 		res.Checks = append(res.Checks, r)
 	}
+	if scriptsGone {
+		raise(Broken)
+	}
 	res.Verdict = verdict
+	if ev.overdue() {
+		res.Verdict = Unknown
+	}
 	return res
+}
+
+// namesScript reports a check that only asks whether a named script or
+// target exists, so its absence says the claim has nothing left to stand on.
+func namesScript(c Check) bool {
+	if c.Kind == "command" {
+		return true
+	}
+	_, member := c.Target["member"]
+	return c.Kind == "key" && !member && strings.HasPrefix(str(c.Target, "pointer"), "/scripts/")
 }
 
 func rank(v string) int {
@@ -150,9 +246,12 @@ func rank(v string) int {
 func (ev *Evaluator) floor(c Check, inputs map[string]string) []string {
 	var changed []string
 	for path, want := range c.Files {
+		if ev.overdue() {
+			break
+		}
 		r := ev.files.read(path)
 		inputs[path] = inputState(r)
-		if r.hash != want {
+		if !r.same(want) {
 			changed = append(changed, path)
 		}
 	}
@@ -180,7 +279,9 @@ func inputState(r fileRead) string {
 	return r.hash
 }
 
-func (ev *Evaluator) run(c Check) CheckResult {
+func (ev *Evaluator) run(c Check) CheckResult { return ev.runWithTriggers(c, nil) }
+
+func (ev *Evaluator) runWithTriggers(c Check, when []entries.Trigger) CheckResult {
 	switch c.Kind {
 	case "key":
 		return ev.key(c)
@@ -198,6 +299,16 @@ func (ev *Evaluator) run(c Check) CheckResult {
 		return CheckResult{Status: Floor, Reason: "legacy grounding needs review"}
 	case "pattern":
 		return ev.patternCheck(c)
+	case "relation":
+		return ev.relationCheck(c)
+	case "fixture":
+		return fixtureCheck(c, when)
+	case "scope":
+		return ev.scopeCheck(c)
+	case "quote":
+		return ev.quoteCheck(c)
+	case "until":
+		return ev.untilCheck(c)
 	}
 	return CheckResult{Status: Floor, Reason: fmt.Sprintf("%s checks are not evaluated yet", c.Kind)}
 }
@@ -311,7 +422,7 @@ func (ev *Evaluator) section(c Check) CheckResult {
 func (ev *Evaluator) source(c Check) CheckResult {
 	file := str(c.Target, "file")
 	if file == "" {
-		return CheckResult{Status: Floor, Reason: "URL sources are checked by the weekly network pass"}
+		return ev.urlCheck(c)
 	}
 	data, res, ok := ev.readTarget(file)
 	if !ok {

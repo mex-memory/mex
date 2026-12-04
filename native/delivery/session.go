@@ -15,9 +15,12 @@ import (
 // was given; nothing here is a new moment.
 
 const (
-	recoveryBudget = 400
-	subagentBrief  = 600
-	maxIDList      = 20
+	recoveryBudget        = 400
+	recoveryNotesReserve  = 150
+	recoverySeparatorCost = 1
+	checkedRecoveryBudget = recoveryBudget - recoveryNotesReserve - recoverySeparatorCost
+	subagentBrief         = 600
+	maxIDList             = 20
 )
 
 // readOnlyAgents are subagent types that only look: they get moment items,
@@ -27,12 +30,34 @@ var readOnlyAgents = map[string]bool{"explore": true, "plan": true, "claude-code
 
 // lifecycleBlock builds the recovery block (after compaction), the resume
 // corrections, or the subagent brief, and records them in the ledger.
-func lifecycleBlock(h *record.Hooks, ev contract.Event, env Environment, reason string, signal int, epoch record.Epoch) (string, error) {
+func lifecycleBlock(h *record.Hooks, ev contract.Event, env Environment, reason string, signal int, epoch record.Epoch, start brief.Result) (string, error) {
 	switch {
 	case reason == "startup" || reason == "clear" || reason == "fork":
-		return startBlock(h, ev, env)
-	case reason == "compact" && signal == 1 && epoch.Number > 0:
-		return recovery(h, ev, env, epoch.Number-1)
+		return startBlock(h, ev, env, start)
+	case reason == "compact" && signal == 1:
+		var checked string
+		if ev.Agent == "claude-code" {
+			checked = checkedRecovery(h, ev, env, epoch.Number)
+		}
+		if epoch.Number == 0 {
+			return checked, nil
+		}
+		budget := recoveryBudget
+		if checked != "" {
+			budget -= entries.EstimateTokens(checked) + recoverySeparatorCost
+		} else if ev.Agent == "claude-code" && !env.CaptureDisabled && epoch.CompactSignals&2 == 0 {
+			// PostCompact can arrive after SessionStart. Leave the same room
+			// for its checked items even when the blocks use separate replies.
+			budget = recoveryNotesReserve
+		}
+		notes, err := recovery(h, ev, env, epoch.Number-1, budget)
+		if checked == "" {
+			return notes, err
+		}
+		if notes == "" || err != nil {
+			return checked, nil
+		}
+		return checked + "\n\n" + notes, nil
 	case reason == "resume":
 		return resumeCorrections(h, ev, env)
 	case reason == "subagent" && !readOnlyAgents[strings.ToLower(ev.AgentType)]:
@@ -42,12 +67,13 @@ func lifecycleBlock(h *record.Hooks, ev contract.Event, env Environment, reason 
 }
 
 type known struct {
-	snap  *entries.Snapshot
-	byID  map[string]*entries.Item
-	senv  *shapeEnv
-	h     *record.Hooks
-	ev    contract.Event
-	cache map[string]string
+	snap        *entries.Snapshot
+	byID        map[string]*entries.Item
+	senv        *shapeEnv
+	retirements entries.Retirements
+	h           *record.Hooks
+	ev          contract.Event
+	cache       map[string]string
 }
 
 func loadKnown(h *record.Hooks, ev contract.Event, env Environment) (*known, error) {
@@ -56,6 +82,7 @@ func loadKnown(h *record.Hooks, ev contract.Event, env Environment) (*known, err
 		return nil, err
 	}
 	k := &known{snap: &snap, byID: map[string]*entries.Item{}, senv: &shapeEnv{recordDirectory: env.RecordDirectory, project: ev.ProjectID, checkout: ev.Checkout, hooks: h}, h: h, ev: ev, cache: map[string]string{}}
+	k.retirements.Directory = env.RecordDirectory
 	for i := range snap.Items {
 		k.byID[snap.Items[i].Entry.ID] = &snap.Items[i]
 	}
@@ -64,6 +91,11 @@ func loadKnown(h *record.Hooks, ev contract.Event, env Environment) (*known, err
 		k.byID[it.Entry.ID] = &it
 	}
 	return k, nil
+}
+
+func (k *known) close() {
+	k.senv.close()
+	k.retirements.Close()
 }
 
 func (k *known) verdict(id string) string {
@@ -83,7 +115,7 @@ func (k *known) verdict(id string) string {
 // a pointer or a re-derived recipe, or nothing when the verdict withholds it.
 func (k *known) oneLine(id, moment string) (shaped, bool) {
 	it := k.byID[id]
-	if it == nil {
+	if it == nil || it.Entry.Learned() || !k.retirements.Allows(k.ev.ProjectID, it) {
 		return shaped{}, false
 	}
 	s := shape(candidate{item: it, moment: moment, tier: tierFile, exempt: true}, k.verdict(id), k.senv)
@@ -121,7 +153,12 @@ func commit(h *record.Hooks, ev contract.Event, env Environment, header string, 
 // previous epoch whose scope covers a file edited in it, verdicts re-checked,
 // within 400 tokens, plus the ids of the rest. Everything else comes back at
 // its next moment.
-func recovery(h *record.Hooks, ev contract.Event, env Environment, previous int) (string, error) {
+func recovery(h *record.Hooks, ev contract.Event, env Environment, previous, budget int) (string, error) {
+	const header = brief.Priority + "\nMEX notes for the files you were editing:"
+	used := entries.EstimateTokens("[mex 000000000000000000000000]\n" + header)
+	if used >= budget {
+		return "", nil
+	}
 	given, _, err := h.EpochSelected(ev.SessionID, ev.AgentID, ev.ProjectID, ev.Checkout, previous, surfaceSetting(env, ev.ProjectID, "recovery") == "shadow")
 	if err != nil || len(given) == 0 {
 		return "", err
@@ -134,13 +171,15 @@ func recovery(h *record.Hooks, ev contract.Event, env Environment, previous int)
 	if err != nil {
 		return "", err
 	}
-	defer k.senv.close()
+	defer k.close()
 	var plan []planned
 	var rest []string
-	used := 0
 	for i := len(given) - 1; i >= 0; i-- { // newest first
 		g := given[i]
 		it := k.byID[g.EntryID]
+		if it != nil && (it.Entry.Learned() || !k.retirements.Allows(ev.ProjectID, it)) {
+			continue
+		}
 		if it == nil || !coversAny(it, files) {
 			if it != nil && k.verdict(g.EntryID) != broken {
 				rest = append(rest, g.EntryID)
@@ -151,21 +190,23 @@ func recovery(h *record.Hooks, ev contract.Event, env Environment, previous int)
 		if !ok {
 			continue
 		}
-		if used+s.lineTok > recoveryBudget {
+		lineCost := entries.EstimateTokens("\n" + strings.TrimSpace(s.oneLine) + " (" + g.EntryID + ")")
+		if used+lineCost > budget {
 			rest = append(rest, g.EntryID)
 			continue
 		}
-		used += s.lineTok
+		used += lineCost
 		plan = append(plan, planned{shaped: s, form: "one-line", text: s.oneLine, tokens: s.lineTok})
 	}
 	tail := ""
-	if len(rest) > 0 {
-		if len(rest) > maxIDList {
-			rest = rest[:maxIDList]
+	for count := min(len(rest), maxIDList); count > 0; count-- {
+		candidate := "Also given before compaction, back when they apply: " + strings.Join(rest[:count], ", ") + "."
+		if used+entries.EstimateTokens("\n"+candidate) <= budget {
+			tail = candidate
+			break
 		}
-		tail = "Also given before compaction, back when they apply: " + strings.Join(rest, ", ") + "."
 	}
-	return commit(h, ev, env, brief.Priority+"\nMEX notes for the files you were editing:", plan, tail)
+	return commit(h, ev, env, header, plan, tail)
 }
 
 func coversAny(it *entries.Item, files []string) bool {
@@ -196,7 +237,7 @@ func resumeCorrections(h *record.Hooks, ev contract.Event, env Environment) (str
 	if err != nil {
 		return "", err
 	}
-	defer k.senv.close()
+	defer k.close()
 	var plan []planned
 	used := 0
 	for _, g := range given {
@@ -204,6 +245,9 @@ func resumeCorrections(h *record.Hooks, ev contract.Event, env Environment) (str
 			continue
 		}
 		it := k.byID[g.EntryID]
+		if it != nil && !k.retirements.Allows(ev.ProjectID, it) {
+			continue
+		}
 		var p planned
 		switch {
 		case it == nil || k.verdict(g.EntryID) == broken:
@@ -245,7 +289,7 @@ func subagentStartBrief(h *record.Hooks, ev contract.Event, env Environment) (st
 	if err != nil {
 		return "", err
 	}
-	defer k.senv.close()
+	defer k.close()
 	var plan []planned
 	used := entries.EstimateTokens(brief.Priority)
 	for i := len(given) - 1; i >= 0; i-- {

@@ -8,9 +8,10 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"net/url"
 	"os"
 	"path/filepath"
+	"regexp"
+	"runtime"
 	"sort"
 	"strconv"
 	"strings"
@@ -18,6 +19,7 @@ import (
 	_ "modernc.org/sqlite"
 
 	"github.com/mex-memory/mex/native/index/shift"
+	"github.com/mex-memory/mex/native/internal/sqliteuri"
 	"github.com/mex-memory/mex/native/record/place"
 )
 
@@ -31,6 +33,8 @@ type Pointer struct {
 	Snapshot string `json:"snapshot"`
 	Base     string `json:"base"`
 	AsOf     string `json:"as_of"`
+	// Head is the commit at HEAD when the files were listed ("" without git, or from an older build).
+	Head string `json:"head,omitempty"`
 }
 
 type Symbol = shift.Symbol
@@ -102,16 +106,7 @@ func HasIndex(directory, key string) bool {
 	return ok
 }
 
-func immutableURI(file string) string {
-	slash := filepath.ToSlash(file)
-	if !strings.HasPrefix(slash, "/") {
-		slash = "/" + slash
-	}
-	u := url.URL{Scheme: "file", Path: slash, RawQuery: "mode=ro&immutable=1"}
-	return u.String()
-}
-
-// Reader answers the six reads for one checkout. Close it when done.
+// Reader answers the seven reads for one checkout. Close it when done.
 type Reader struct {
 	db         *sql.DB
 	pointer    Pointer
@@ -119,6 +114,8 @@ type Reader struct {
 	key        string
 	root       string
 	patternIDs map[string]bool
+	// known is every indexed path, read once for import resolution.
+	known map[string]bool
 }
 
 // Open opens a checkout's index read-only. Snapshots never change once
@@ -134,12 +131,12 @@ func Open(recordDirectory, projectID, checkout string) (*Reader, error) {
 	if !ok {
 		return nil, ErrNoIndex
 	}
-	db, err := sql.Open("sqlite", immutableURI(filepath.Join(directory, pointer.Snapshot)))
+	db, err := sql.Open("sqlite", sqliteuri.Immutable(filepath.Join(directory, pointer.Snapshot)))
 	if err != nil {
 		return nil, err
 	}
 	db.SetMaxOpenConns(1)
-	if _, err := db.Exec("ATTACH DATABASE ? AS base", immutableURI(filepath.Join(directory, pointer.Base))); err != nil {
+	if _, err := db.Exec("ATTACH DATABASE ? AS base", sqliteuri.Immutable(filepath.Join(directory, pointer.Base))); err != nil {
 		db.Close()
 		return nil, err
 	}
@@ -150,6 +147,27 @@ func (r *Reader) Close() error { return r.db.Close() }
 
 // AsOf is when the snapshot was written.
 func (r *Reader) AsOf() string { return r.pointer.AsOf }
+
+// Head is the commit HEAD named when the snapshot's files were listed; "" when unknown.
+func (r *Reader) Head() string { return r.pointer.Head }
+
+// IndexedPaths returns paths with a usable record in this immutable snapshot.
+func (r *Reader) IndexedPaths() ([]string, error) {
+	rows, err := r.db.Query("SELECT path FROM paths WHERE reason IS NULL AND hash IS NOT NULL AND lang IS NOT NULL")
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var paths []string
+	for rows.Next() {
+		var path string
+		if err := rows.Scan(&path); err != nil {
+			return nil, err
+		}
+		paths = append(paths, path)
+	}
+	return paths, rows.Err()
+}
 
 // relative turns a path into the index's form: relative to the checkout, '/'.
 func (r *Reader) relative(path string) (string, bool) {
@@ -231,6 +249,21 @@ func (r *Reader) Outline(path string) (*OutlineAnswer, *Miss) {
 	return &OutlineAnswer{Path: rel, AsOf: r.pointer.AsOf, Symbols: symbols, Dropped: dropped}, nil
 }
 
+// Exact reports whether path's outline holds for the file whose content has
+// this hash: either it is the content the index parsed, or the hook has
+// written line shifts for it since. A file changed some other way (a branch
+// switch, an editor) reads as not exact until the re-parse.
+func (r *Reader) Exact(path, hash string) bool {
+	rel, row, miss := r.row(path)
+	if miss != nil {
+		return false
+	}
+	if row.hash.String == hash {
+		return true
+	}
+	return len(shift.Pending(r.directory, r.key, rel, row.mtime)) > 0
+}
+
 // FileInfo is a file's language, test flag, size in tokens and lines, and hash.
 func (r *Reader) FileInfo(path string) (*FileInfoAnswer, *Miss) {
 	rel, row, miss := r.row(path)
@@ -305,7 +338,19 @@ func (r *Reader) scoped(glob string) ([]pathRow, error) {
 		return nil, err
 	}
 	prefix := globPrefix(glob)
-	var rows *sql.Rows
+	out, err := r.scopedQuery(pattern, prefix)
+	if err != nil || len(out) > 0 || prefix == "" || runtime.GOOS != "windows" {
+		return out, err
+	}
+	// The prefix range is case-sensitive, so Src/ is missing when the scope says src/.
+	return r.scopedQuery(pattern, "")
+}
+
+func (r *Reader) scopedQuery(pattern *regexp.Regexp, prefix string) ([]pathRow, error) {
+	var (
+		rows *sql.Rows
+		err  error
+	)
 	if prefix != "" {
 		rows, err = r.db.Query("SELECT path,hash,lang,is_test,mtime_ns,reason FROM paths WHERE path>=? AND path<? ORDER BY path", prefix, prefix+"\U0010FFFF")
 	} else {
@@ -321,7 +366,7 @@ func (r *Reader) scoped(glob string) ([]pathRow, error) {
 		if err := rows.Scan(&row.path, &row.hash, &row.lang, &row.isTest, &row.mtime, &row.why); err != nil {
 			return nil, err
 		}
-		if pattern.MatchString(row.path) {
+		if pattern.MatchString(strings.ReplaceAll(row.path, `\`, "/")) {
 			out = append(out, row)
 		}
 	}
@@ -432,12 +477,9 @@ func (r *Reader) Coverage(pathOrGlob string) (*CoverageAnswer, error) {
 	return answer, nil
 }
 
-// PathsMatching lists indexed paths a glob matches, in path order, at most
-// limit of them, and whether more matched. Brace expansion is not supported.
+// PathsMatching lists indexed paths a scope glob matches, in path order, at
+// most limit of them, and whether more matched.
 func (r *Reader) PathsMatching(glob string, limit int) ([]string, bool, error) {
-	if strings.ContainsAny(glob, "{}") {
-		return nil, false, errors.New("brace expansion is not supported")
-	}
 	rows, err := r.scoped(glob)
 	if err != nil {
 		return nil, false, err

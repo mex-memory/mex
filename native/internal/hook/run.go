@@ -6,11 +6,13 @@
 package hook
 
 import (
+	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -18,8 +20,15 @@ import (
 	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/delivery"
 	"github.com/mex-memory/mex/native/internal/adapter"
-	_ "github.com/mex-memory/mex/native/internal/adapter/claude" // registers the profile
-	_ "github.com/mex-memory/mex/native/internal/adapter/codex"  // registers the profile
+	_ "github.com/mex-memory/mex/native/internal/adapter/antigravity" // registers the profile
+	_ "github.com/mex-memory/mex/native/internal/adapter/claude"      // registers the profile
+	_ "github.com/mex-memory/mex/native/internal/adapter/codex"       // registers the profile
+	_ "github.com/mex-memory/mex/native/internal/adapter/copilot"     // registers the profile
+	_ "github.com/mex-memory/mex/native/internal/adapter/cursor"      // registers the profile
+	_ "github.com/mex-memory/mex/native/internal/adapter/devin"       // registers the profile
+	_ "github.com/mex-memory/mex/native/internal/adapter/gemini"      // registers the profile
+	_ "github.com/mex-memory/mex/native/internal/adapter/kiro"        // registers the profile
+	_ "github.com/mex-memory/mex/native/internal/adapter/opencode"    // registers the profile
 	"github.com/mex-memory/mex/native/internal/contract"
 	localrecord "github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
@@ -49,6 +58,9 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 		if r := recover(); r != nil {
 			code = 0
 			_, _ = stdout.Write(emptyReply)
+			if len(args) >= 2 {
+				notePanic(getenv, args[0], args[1], r)
+			}
 		}
 	}()
 
@@ -70,12 +82,16 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 			return checkStage(args[1:], getenv)
 		case "--check-run":
 			return checkRun(stdin, stdout)
+		case "--graph-read":
+			return graphRead(stdin, stdout)
 		case "--delivery-probe":
 			return deliveryProbe(stdin, stdout)
 		case "--brief-run":
 			return briefRun(stdin, stdout)
 		case "--delivery-replay":
 			return deliveryReplay(stdin, stdout, getenv)
+		case "--ledger-settle":
+			return settleLedger(stdin, stdout, getenv)
 		case "--surfaces":
 			return surfaceReport(stdin, stdout, getenv)
 		case "--span-study":
@@ -88,6 +104,13 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 			return explicitProbe(stdin, stdout, getenv)
 		case "--recall":
 			return recallRank(stdin, stdout)
+		case "--pattern-check":
+			return patternCheck(stdin, stdout)
+		case "--would-fire":
+			return wouldFire(stdin, stdout)
+		case "run":
+			// The Codex wrapper: the command always runs, whatever MEX's state.
+			return runWrapped(args, stdin, stdout, stderr, getenv)
 		}
 	}
 
@@ -134,16 +157,18 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 	}
 	resolveUsage := sync.OnceValues(func() (place.Location, bool) { return hookUsageLocation(h, getenv) })
 	h.usageLocation = resolveUsage
-	var afterOutput func()
-	h.afterOutput = func(done func()) { afterOutput = done }
+	var afterOutput []func()
+	h.afterOutput = func(done func()) { afterOutput = append(afterOutput, done) }
 	out := handle(agent, nativeEvent, payload, ok, h, time.Now(), func(actual string, sessionStart, failed bool) {
 		usageLocation, usageEnabled := resolveUsage()
 		if usageEnabled {
 			recordHookUsage(usageLocation, actual, sessionStart, failed, time.Since(started))
 		}
 	})
-	if n, err := stdout.Write(out); err == nil && n == len(out) && afterOutput != nil {
-		afterOutput()
+	if n, err := stdout.Write(out); err == nil && n == len(out) {
+		for _, done := range afterOutput {
+			done()
+		}
 	}
 	return 0
 }
@@ -179,6 +204,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		return emptyReply
 	}
 	global := h.controls()
+	h.cacheOutputLevers(global)
 	observeAllowed := !global.Off
 	sessionStart, failed := false, false
 	defer func() {
@@ -194,8 +220,14 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			ev, err, instruction = load.Event, loadErr, &load
 		}
 	}
+	if errors.Is(err, adapter.ErrSkip) {
+		return profile.EmptyReply(nativeEvent)
+	}
 	if err != nil {
 		failed = true
+		if !errors.Is(err, adapter.ErrUnknownEvent) {
+			noteHookError(h.recordDirectory(), agent, nativeEvent, errParse, err.Error(), now)
+		}
 		return profile.EmptyReply(nativeEvent)
 	}
 	sessionStart = ev.Kind == contract.SessionStart
@@ -268,8 +300,8 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}
 	if state != switchedOn {
 		reply := contract.Reply{}
-		if state == unregistered && ev.Kind == contract.SessionStart && ev.AgentID == "" && firstOffNotice(recordDirectory, ev.Cwd) {
-			reply.PersonLine = offNotice
+		if state == unregistered && ev.Kind == contract.SessionStart && ev.AgentID == "" {
+			reply.PersonLine = firstOffNotice(recordDirectory, ev.Cwd)
 		}
 		out, _ := profile.Render(ev, reply)
 		return out
@@ -279,21 +311,34 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		return profile.EmptyReply(nativeEvent)
 	}
 
+	// Explicit note commands apply in both study arms.
 	if reply, handled := typedNote(ev, h); handled {
 		out, _ := profile.Render(ev, reply)
 		return out
 	}
-	// Capture runs before delivery: typed text is saved before the reply
-	// starts, whatever delivery does next.
-	if captureEnabled(recordDirectory, ev.ProjectID, global) {
-		capture.Hook(ev, capture.Env{RecordDirectory: recordDirectory, Now: now, Getenv: h.env})
+	captureOn := captureEnabled(recordDirectory, ev.ProjectID, global)
+	holdout := ledgerHoldout(ev, h, recordDirectory, global.LedgerHoldout, captureOn, now)
+	// Both study arms keep the local capture and filter inputs.
+	captureEnv := capture.Env{RecordDirectory: recordDirectory, Now: now, Getenv: h.env}
+	captureLifecycle := ev.Kind == contract.SessionStart || ev.Kind == contract.SessionEnd || ev.Kind == contract.PreCompact
+	if captureOn {
+		capture.Hook(ev, captureEnv)
+	}
+	if holdout {
+		if captureOn && captureLifecycle {
+			capture.StageLedgerFinish(ev, captureEnv, global.LedgerHoldout)
+			startBackground(h, recordDirectory)
+		}
+		return profile.EmptyReply(nativeEvent)
 	}
 	noteJudgeEdits(ev, recordDirectory)
-	noteEdit(ev, recordDirectory)
+	noteChanged(ev, recordDirectory, noteEdit(ev, recordDirectory), now)
+	pruneChanged(ev, recordDirectory, now)
 	freeStage(ev, h, recordDirectory)
 	judgeReady := false
 	if ev.Kind == contract.Stop {
 		judgeReady = requestJudge(ev, recordDirectory, nil)
+		judgeReady = requestStopCheck(ev, h, recordDirectory, now) || judgeReady
 	}
 	canNotice := false
 	switch ev.Kind {
@@ -306,7 +351,11 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			canNotice = support.PersonLine
 		}
 	}
-	reply, deliveryErr := delivery.Handle(ev, delivery.Environment{Notices: canNotice, Trace: h.deliveryTrace, Scorer: h.scorer, Aids: h.aids, Surfaces: h.surfaces, Home: h.mex, RecordDirectory: recordDirectory, Now: now, KeepSession: func(agent, id string) bool {
+	toModel, known := profile.Capabilities().Support(ev.Kind)
+	changes := sessionChanged(ev, recordDirectory)
+	denv := delivery.Environment{Notices: canNotice, NoContext: !known || toModel.Context == adapter.ChannelNone, CaptureDisabled: !captureOn, Trace: h.deliveryTrace, Scorer: h.scorer, Aids: h.aids, Surfaces: h.surfaces, Home: h.mex, RecordDirectory: recordDirectory, Now: now, Changed: changes.Lines, ShellMtimes: changes.ShellMtimes, RecordShellChanges: func(changed delivery.ChangedLines, mtimes map[string]int64) {
+		noteShellChanged(changedPath(recordDirectory, ev), changed, mtimes)
+	}, KeepSession: func(agent, id string) bool {
 		info, err := os.Stat(filepath.Join(h.heartbeatDir(agent), safeName(id)))
 		if err != nil {
 			return !os.IsNotExist(err)
@@ -320,14 +369,40 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			return "", ""
 		}
 		return c.ProjectID, c.Root
-	}})
+	}}
+	reply, deliveryErr := delivery.Handle(originalBatchReads(ev, h, recordDirectory), denv)
 	if deliveryErr != nil {
 		if h.deliveryError != nil {
 			h.deliveryError(deliveryErr)
 		}
+		noteHookError(recordDirectory, ev.Agent, nativeEvent, errorKind(deliveryErr), deliveryErr.Error(), now)
 		failed = true
-		reply = contract.Reply{}
+		// A start brief that couldn't be recorded still goes out.
+		var partial *delivery.PartialError
+		if !errors.As(deliveryErr, &partial) {
+			reply = contract.Reply{}
+		}
 	}
+	// The speed bump, on every agent whose pre-tool hook can deny a call.
+	if ev.Kind == contract.PreTool && !h.levers.raw && !h.levers.noBump && !failed {
+		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.Deny {
+			reply = mergeReplies(reply, delivery.SpeedBump(ev, denv))
+		}
+	}
+	// Proof checks at Stop, on every agent that can send the agent back.
+	// They read the session's changed lines, which other stops don't load.
+	if ev.Kind == contract.Stop && (ev.Agent == "claude-code" || ev.Agent == "codex" || h.getenv("MEX_EARLY_AGENTS") == "1") && !h.levers.raw && !h.levers.noStop && !failed && reply.Decision != contract.Deny {
+		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.Deny {
+			senv := denv
+			senv.StopEdits = loadChanged(changedPath(recordDirectory, ev)).StopEdits
+			reply = mergeReplies(reply, delivery.StopChecks(ev, senv))
+		}
+	}
+	leverStart := time.Now()
+	leverReply, measured := levers(ev, h, recordDirectory, now, captureOn)
+	leverTime := time.Since(leverStart)
+	leverDenied := reply.Decision != contract.Deny
+	reply = mergeReplies(reply, leverReply)
 	// One line, once per session, after a commit that reads like a decision.
 	if line := delivery.DecisionPrompt(ev, recordDirectory); line != "" {
 		if reply.Context != "" {
@@ -361,8 +436,72 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			}
 			reply.PersonLine += text
 		}
+		if captureOn {
+			if text := compactOfferNotice(ev, h, recordDirectory, now); text != "" {
+				if reply.PersonLine != "" {
+					reply.PersonLine += "\n"
+				}
+				reply.PersonLine += text
+			}
+		}
+		if text := ledgerNotice(ev, h, recordDirectory, now); text != "" {
+			if reply.PersonLine != "" {
+				reply.PersonLine += "\n"
+			}
+			reply.PersonLine += text
+		}
+	}
+	var completeStopPointer func(bool)
+	if ev.Kind == contract.Prompt && !failed && known && toModel.Context != adapter.ChannelNone && h.afterOutput != nil {
+		if pointer, complete := stopCheckPrompt(ev, h, recordDirectory, now); pointer != "" {
+			if reply.Context != "" {
+				reply.Context += "\n\n"
+			}
+			reply.Context += pointer
+			completeStopPointer = complete
+		}
+	}
+	// Calm errors: one line at a session start names hook errors since the
+	// line last ran, and points to mex doctor.
+	errorsMark := ""
+	if ev.Kind == contract.SessionStart && ev.AgentID == "" && !failed {
+		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.PersonLine {
+			if line, mark := errorsNotice(recordDirectory, now); line != "" {
+				errorsMark = mark
+				if reply.PersonLine != "" {
+					reply.PersonLine += "\n"
+				}
+				reply.PersonLine += line
+			}
+		}
 	}
 	out, dropped := profile.Render(ev, reply)
+	if completeStopPointer != nil {
+		if slices.Contains(dropped, "all") || slices.Contains(dropped, "context") {
+			completeStopPointer(false)
+		} else {
+			h.afterOutput(func() { completeStopPointer(true) })
+		}
+	}
+	if errorsMark != "" && !slices.Contains(dropped, "person_line") && !slices.Contains(dropped, "all") {
+		markErrorsShown(recordDirectory, errorsMark)
+	}
+	if captureOn && h.afterOutput != nil && !failed {
+		first := ev.Kind == contract.SessionStart && ev.Source == "startup"
+		context := reply.Context
+		if slices.Contains(dropped, "context") || slices.Contains(dropped, "all") {
+			context = ""
+		}
+		if first || context != "" {
+			h.afterOutput(func() { recordLedgerContext(ev, h, recordDirectory, now, context, first) })
+		}
+	}
+	if measured != nil && !failed && h.afterOutput != nil && !slices.Contains(dropped, "all") {
+		if (measured.Kind != "saving" || (reply.ReplaceOutput == leverReply.ReplaceOutput && !slices.Contains(dropped, "replace_output"))) &&
+			(measured.Kind != "denial" || (leverDenied && !slices.Contains(dropped, "decision"))) {
+			h.afterOutput(func() { recordLeverObservation(ev, h, recordDirectory, now, leverTime, *measured) })
+		}
+	}
 	if noticeID != "" || len(adviceNoticeIDs) > 0 {
 		for _, part := range dropped {
 			if part == "person_line" {
@@ -384,7 +523,10 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	// Session setup and free checks precede discovery. Preview receipts wake it
 	// separately, after the complete reply has reached stdout.
 	// SessionEnd too: rule files waiting for this session can be rebuilt now.
-	if ev.Kind == contract.SessionStart || ev.Kind == contract.SessionEnd || ev.Kind == contract.PreCompact || judgeReady {
+	offerReady := captureOn && requestCompactOffer(ev, h, recordDirectory)
+	ledgerReady := captureOn && capture.StageLedgerFinish(ev, captureEnv, global.LedgerHoldout)
+	if captureLifecycle || judgeReady ||
+		offerReady || ledgerReady || (ev.Kind == contract.PostCompact && watchingCompaction(recordDirectory)) {
 		startBackground(h, recordDirectory)
 	}
 	return out

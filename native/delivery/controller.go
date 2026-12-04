@@ -9,10 +9,12 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 
 	"github.com/mex-memory/mex/native/brief"
+	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/delivery/rank"
 	"github.com/mex-memory/mex/native/internal/contract"
@@ -30,13 +32,23 @@ type Environment struct {
 	Scorer                string // environment override, resolved without I/O
 	Surfaces              string // all-surface state or JSON map, test override
 	Offline               bool
-	Notices               bool   // adapter supports person-facing output on this event
-	Aids                  string // MEX_DELIVERY_ALIASES override: on or off, no I/O
-	Trace                 func(string, time.Duration)
-	KeepSession           func(agent, sessionID string) bool
+	CaptureDisabled       bool
+	Notices               bool // adapter supports person-facing output on this event
+	// NoContext: the agent's profile has no channel to the model for this
+	// event, so moments must not be sent or recorded as given.
+	NoContext   bool
+	Aids        string // MEX_DELIVERY_ALIASES override: on or off, no I/O
+	Trace       func(string, time.Duration)
+	KeepSession func(agent, sessionID string) bool
 	// Resolve finds the registered checkout of a touched path; nil means
 	// every tool uses the event's own checkout.
 	Resolve Resolver
+	// Changed holds session edits for signature and test cards.
+	Changed            ChangedLines
+	StopEdits          []StopEdit
+	ShellMtimes        map[string]int64
+	RecordShellChanges func(ChangedLines, map[string]int64)
+	shellChanges       ChangedLines
 }
 
 // EpochBudget uses conservative window anchors. An absent or unknown model
@@ -101,6 +113,7 @@ func momentKind(ev contract.Event) bool {
 type group struct {
 	project, checkout string
 	snap              *entries.Snapshot
+	broadLearned      func(*entries.Entry) bool
 	cands             []candidate
 	firstRel          string
 	ranked            []rank.Result
@@ -109,15 +122,31 @@ type group struct {
 	edits             []string   // files edited in this call that some entry covers
 	cards             []answerCard
 	cardsConsumed     bool
-	reservedUsed      int // correction tokens already sent in this moment
+	reservedUsed      int             // correction tokens already sent in this moment
+	deliberate        map[string]bool // rules the agent went past a speed bump for this epoch
+	shellEdits        []string        // files a shell command changed against a strong rule or in a procedure's area
 }
+
+// maxPromptPointers bounds what a prompt brings: pointers, never full text,
+// because text injected mid-session is paid again on every later turn.
+const maxPromptPointers = 2
 
 // Handle must be called after checkout, consent and pause resolution. Events
 // with no moment, lifecycle or correction work return before SQLite. A bounded
 // advisory hint and an existing ledger allow follow-ups without a new candidate.
 // With no candidate, covered edit, pending observation, rescue, history notice
 // or lifecycle work, the event returns before SQLite.
-func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
+// PartialError: recording failed, but the reply still carries what the agent
+// should get. The hook logs the error and sends the reply.
+type PartialError struct{ Err error }
+
+func (e *PartialError) Error() string { return e.Err.Error() }
+func (e *PartialError) Unwrap() error { return e.Err }
+
+func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr error) {
+	// What the start brief's own transaction gave, once it ran.
+	var startDecided bool
+	var startGiven string
 	if ev.Prompt != nil {
 		prompt := *ev.Prompt
 		prompt.Text = rank.PromptText(prompt.Text)
@@ -125,8 +154,11 @@ func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
 	}
 	reason, signal, isLifecycle := lifecycle(ev)
 	isMoment := momentKind(ev)
+	lateRecovery := ev.Kind == contract.Prompt && ev.Agent == "claude-code" && ev.ProjectID != "" &&
+		env.RecordDirectory != "" && capture.CompactionPending(ev, env.RecordDirectory)
 	isEnd := ev.Kind == contract.SessionEnd
 	isSearch := searchEvent(ev)
+	isTestRun := len(env.Changed) > 0 && fullTestRun(ev)
 	var adviceIDs []string
 	if isMoment || ev.Kind == contract.SessionStart || ev.Kind == contract.SubagentStart || (ev.Kind == contract.Stop && ev.Agent == "claude-code") {
 		adviceIDs = record.AdviceIDs(env.RecordDirectory, ev.Checkout)
@@ -136,7 +168,7 @@ func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
 			return contract.Reply{}, nil
 		}
 	}
-	if !isLifecycle && !isMoment && !isSearch && !isEnd && len(adviceIDs) == 0 {
+	if !isLifecycle && !isMoment && !isSearch && !isTestRun && !isEnd && !lateRecovery && len(adviceIDs) == 0 {
 		return contract.Reply{}, nil
 	}
 	if ev.SessionID == "" || env.RecordDirectory == "" {
@@ -148,14 +180,73 @@ func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
 	if isLifecycle && (ev.ProjectID == "" || ev.Checkout == "") {
 		isLifecycle = false
 	}
+	var start brief.Result
+	var carries <-chan []capture.Carry
+	carryDeadline := time.Now().Add(carryWait)
+	if isLifecycle && (reason == "startup" || reason == "clear") {
+		carries = startCarries(ev, env)
+	}
+	if isLifecycle && (reason == "startup" || reason == "clear" || reason == "fork" || reason == "resume") {
+		start = prepareStart(ev, env)
+		// The brief is decided from files before SQLite opens. Recording it is
+		// best effort: when hooks.db is busy, out of time or damaged, the
+		// person's notes still go out, unrecorded, and so are not claimed as
+		// given. Once its own transaction has run, what it gave goes out even
+		// if a later step fails. Already loaded native instructions need their
+		// retraction in every case.
+		newStart := reason != "resume"
+		defer func() {
+			if hookErr == nil {
+				return
+			}
+			text := ""
+			if newStart && record.Unavailable(hookErr) {
+				text = startGiven
+				if !startDecided {
+					text = unrecordedStart(ev, env, start)
+				}
+			}
+			if text != "" {
+				reply, hookErr = contract.Reply{Context: text}, &PartialError{Err: hookErr}
+			} else if start.NativeStale {
+				reply, hookErr = contract.Reply{Context: start.Retractions()}, nil
+			}
+		}()
+	}
 	var indexes fileIndexCache
 	env.fileIndexes = &indexes
 	defer indexes.close()
 	var policies policyCache
 	env.policy = &policies
+	if isMoment && !env.Offline && ev.Kind != contract.Prompt {
+		// An unfinished scan records nothing. An edit tool's note in the same
+		// batch still goes out: its callers do use the definition, and at worst
+		// it lists one the command already updated.
+		changes, mtimes, _ := shellEdits(ev, env)
+		env.shellChanges = changes
+		if len(mtimes) > 0 {
+			updates := shellLineChanges(ev.Checkout, changes)
+			if env.Changed == nil {
+				env.Changed = ChangedLines{}
+			}
+			env.Changed.RecordWorktreeDiff(updates)
+			isTestRun = len(env.Changed) > 0 && fullTestRun(ev)
+			if env.RecordShellChanges != nil {
+				env.RecordShellChanges(updates, mtimes)
+			}
+		}
+	}
 	var groups []*group
 	var anchors []Anchor
+	retirements := entries.Retirements{Directory: env.RecordDirectory}
+	defer retirements.Close()
 	cards := searchCards(ev, env)
+	if isMoment {
+		cards = append(cards, graphCards(ev, env)...)
+	}
+	if isTestRun {
+		cards = append(cards, testRunCards(ev, env)...)
+	}
 	if isMoment {
 		if ev.Kind == contract.Prompt && surfaceSetting(env, ev.ProjectID, "prompt-anchor") != "off" {
 			anchors = VerifyAnchors(ev, env)
@@ -163,16 +254,19 @@ func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
 		}
 		var vocabulary []answerCard
 		var vocabularyOut *[]answerCard
-		if ev.Kind == contract.Prompt && surfaceSetting(env, ev.ProjectID, "prompt-anchor") != "off" {
+		if ev.Kind == contract.Prompt && surfaceSetting(env, ev.ProjectID, "prompt-vocabulary") != "off" {
 			vocabularyOut = &vocabulary
 		}
-		groups = collect(ev, env, anchors, vocabularyOut)
+		groups = collect(ev, env, anchors, vocabularyOut, &retirements)
 		if ev.Kind == contract.Prompt {
 			var kept []*group
 			for _, g := range groups {
 				var prose []candidate
 				for _, c := range g.cands {
 					if c.moment == "prompt-arm" {
+						if !retirements.Allows(g.project, c.item) {
+							continue
+						}
 						arm := c
 						cards = append(cards, answerCard{surface: "prompt-anchor", id: c.item.Entry.ID, arm: &arm})
 					} else {
@@ -195,7 +289,26 @@ func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
 		stuck = findRescue(ev, env)
 		history = findHistory(ev, env)
 	}
-	if !isLifecycle && !isEnd && len(groups) == 0 && len(cards) == 0 && len(adviceIDs) == 0 && !pending && stuck == nil && len(history) == 0 {
+	// The agent's profile says text on this event can't reach the model
+	// (Cursor's and Copilot's prompt hooks, Antigravity's and Kiro's tool
+	// results). Nothing is sent, so nothing is recorded as given, and each
+	// entry stays due for a moment the agent can receive. Edits are still
+	// noted, and a prompt still arms entries for the first read of the files
+	// it names: an armed entry is held back now, not given.
+	if env.NoContext && !isLifecycle {
+		stuck, history = nil, nil
+		var armed []answerCard
+		for _, c := range cards {
+			if c.arm != nil {
+				armed = append(armed, c)
+			}
+		}
+		cards = armed
+		for _, g := range groups {
+			g.cands = nil
+		}
+	}
+	if !isLifecycle && !isEnd && !lateRecovery && len(groups) == 0 && len(cards) == 0 && len(adviceIDs) == 0 && !pending && stuck == nil && len(history) == 0 {
 		return contract.Reply{}, nil
 	}
 	// A call that delivers nothing only adds evidence to open acted windows:
@@ -264,21 +377,46 @@ func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
 		if isEnd {
 			return contract.Reply{PersonLine: strings.Join(res.Notices, " ")}, nil
 		}
-		text, err := lifecycleBlock(h, ev, env, reason, signal, res.Epoch)
+		if ev.Agent == "claude-code" && ev.Kind == contract.PostCompact {
+			checkCompaction(h, ev, env, res.Epoch.Number)
+		}
+		text, err := lifecycleBlock(h, ev, env, reason, signal, res.Epoch, start)
 		if err != nil {
 			return contract.Reply{}, err
+		}
+		if reason == "startup" || reason == "clear" || reason == "fork" {
+			startDecided, startGiven = true, text
+		}
+		if reason == "resume" && start.NativeStale {
+			blocks = append(blocks, start.Retractions())
 		}
 		if text != "" {
 			blocks = append(blocks, text)
 		}
 		// A new session, not a resume, a fork or a compaction.
 		if reason == "startup" || reason == "clear" {
-			blocks = append(blocks, carryBlocks(h, ev, env)...)
+			blocks = append(blocks, carryBlocks(h, ev, env, carries, carryDeadline)...)
+		}
+	}
+	if lateRecovery {
+		if epoch, ok, err := h.CurrentEpoch(ev.SessionID, ev.AgentID); err == nil && ok {
+			if text := checkedRecovery(h, ev, env, epoch.Number); text != "" {
+				blocks = append(blocks, text)
+			}
 		}
 	}
 
+	if isMoment && ev.Kind != contract.Prompt {
+		cards = attachSymbolCards(groups, ev.Checkout, cards)
+	}
 	adviceHandled := false
 	for _, g := range groups {
+		if g.snap == nil {
+			if err := noteCompactionEdits(h, ev, g); err != nil {
+				return contract.Reply{}, err
+			}
+			continue
+		}
 		if ev.Kind == contract.Prompt && g.project == ev.ProjectID && g.checkout == ev.Checkout {
 			g.cards = cards
 		}
@@ -296,6 +434,11 @@ func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
 			return contract.Reply{}, fmt.Errorf("record-probes: %w", err)
 		}
 		commands, failed := commandObservations(g)
+		if hasEdit(g.views) {
+			if e, _, err := h.CurrentEpoch(ev.SessionID, ev.AgentID); err == nil {
+				g.deliberate = Deliberate(env.RecordDirectory, ev, e.Number)
+			}
+		}
 		if len(commands) > 0 || len(obs) > 0 || len(probes) > 0 || len(touches) > 0 || observeIntent(previous, ev, g) != previous {
 			req := baseRequest(ev, env, g.project, g.checkout)
 			req.Observations = obs
@@ -306,10 +449,8 @@ func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
 				return contract.Reply{}, err
 			}
 		}
-		if len(g.edits) > 0 {
-			if err := h.NoteEdits(record.Session{SessionID: ev.SessionID, Agent: ev.Agent, ProjectID: g.project, Checkout: g.checkout}, ev.AgentID, g.edits); err != nil {
-				return contract.Reply{}, err
-			}
+		if err := noteCompactionEdits(h, ev, g); err != nil {
+			return contract.Reply{}, err
 		}
 		if err := releaseHeldRules(h, ev, g); err != nil {
 			return contract.Reply{}, fmt.Errorf("record-holdbacks: %w", err)
@@ -329,9 +470,9 @@ func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
 		if len(g.cands) == 0 {
 			continue
 		}
-		text, err := deliver(h, ev, env, g)
+		text, err := deliver(h, ev, env, g, &retirements)
 		if g.cardsConsumed {
-			cards = nil
+			cards = withoutCards(cards, g.cards)
 		}
 		if err != nil {
 			return contract.Reply{}, err
@@ -375,6 +516,14 @@ func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
 	return contract.Reply{Context: strings.Join(blocks, "\n\n"), PersonLine: strings.Join(notices, " ")}, nil
 }
 
+func noteCompactionEdits(h *record.Hooks, ev contract.Event, g *group) error {
+	if len(g.edits) == 0 {
+		return nil
+	}
+	session := record.Session{SessionID: ev.SessionID, Agent: ev.Agent, ProjectID: g.project, Checkout: g.checkout}
+	return h.NoteEdits(session, ev.AgentID, g.edits)
+}
+
 func baseRequest(ev contract.Event, env Environment, project, checkout string) record.DeliveryRequest {
 	at, _ := gitstate.Read(checkout)
 	return record.DeliveryRequest{
@@ -391,7 +540,7 @@ func baseRequest(ev contract.Event, env Environment, project, checkout string) r
 
 // collect finds candidates per checkout without touching SQLite. Snapshots
 // load once per checkout per call.
-func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[]answerCard) []*group {
+func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[]answerCard, retirements *entries.Retirements) []*group {
 	byCheckout := map[string]*group{}
 	var order []*group
 	get := func(project, checkout string) *group {
@@ -406,6 +555,7 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 		finish := phase(env.Trace, "snapshot-load")
 		if snap, err := entries.LoadLight(env.RecordDirectory, env.Home, project, checkout); err == nil && len(snap.Items) > 0 {
 			g.snap = &snap
+			g.broadLearned = entries.CheckoutBroadLearned(env.RecordDirectory, project, checkout)
 		}
 		finish()
 		byCheckout[key] = g
@@ -441,8 +591,8 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 				}
 				if possible {
 					for _, r := range g.ranked {
-						if it := byID[r.ID]; it != nil {
-							g.cands = append(g.cands, candidate{item: it, moment: momentPrompt, tier: tierPrompt})
+						if it := byID[r.ID]; it != nil && !it.Entry.Learned() {
+							g.cands = append(g.cands, candidate{item: it, moment: momentPrompt, tier: tierPrompt, pointer: true})
 						}
 					}
 				}
@@ -450,14 +600,34 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 			g.text = boundedText(ev.Prompt.Text, 64*1024)
 			g.cands = append(g.cands, armAnchors(anchors, g.snap)...)
 			if vocabulary != nil {
-				*vocabulary = vocabularyCards(ev, env, g.snap, hintGate(env.RecordDirectory, g.project, ev.Agent, env.Now))
+				// Vocabulary pointers bypass the delivery packer, so check their
+				// source entries before handing the cards to the renderer.
+				pointers := vocabularyPointers(ev, env, g.snap, hintGate(env.RecordDirectory, g.project, ev.Agent, env.Now))
+				for _, p := range pointers {
+					for i := range g.snap.Items {
+						it := &g.snap.Items[i]
+						if it.Entry.ID == p.entry && retirements.Allows(g.project, it) {
+							*vocabulary = append(*vocabulary, p.card)
+							break
+						}
+					}
+				}
 			}
 		}
 	} else {
 		hintGates := map[string]func(*entries.Item) bool{}
+		noise := noiseReader{directory: env.RecordDirectory}
+		defer noise.close()
 		for _, v := range views(ev, env.Resolve) {
 			g := get(v.project, v.checkout)
-			if g == nil || g.snap == nil {
+			if g == nil {
+				continue
+			}
+			if isEdit(v) && ((ev.Agent == "claude-code" && ev.Kind == contract.PostToolBatch &&
+				v.output != nil && v.output.OK) || (g.snap != nil && covered(g.snap, v.rel))) {
+				g.edits = append(g.edits, v.rel)
+			}
+			if g.snap == nil {
 				continue
 			}
 			gate := hintGates[g.project]
@@ -466,15 +636,27 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 				hintGates[g.project] = gate
 			}
 			g.views = append(g.views, v)
-			found := moments(v, g.snap, gate)
+			found := moments(v, g.snap, gate, noise.suppressed, g.broadLearned)
 			if len(found) > 0 && g.firstRel == "" {
 				g.firstRel = v.rel
 			}
 			g.cands = append(g.cands, found...)
-			if isEdit(v) && covered(g.snap, v.rel) {
-				g.edits = append(g.edits, v.rel)
+			if caught := shellCaught(v, env, g.snap); len(caught) > 0 {
+				g.cands = append(g.cands, caught...)
+				for _, c := range caught {
+					g.shellEdits = append(g.shellEdits, c.rel)
+				}
+			}
+			if procs := shellProcedures(v, env, g.snap, g.broadLearned); len(procs) > 0 {
+				g.cands = append(g.cands, procs...)
+				for _, c := range procs {
+					g.shellEdits = append(g.shellEdits, c.rel)
+				}
 			}
 		}
+	}
+	for _, g := range order {
+		monitorGroup(env, g)
 	}
 	var out []*group
 	_, ledgerErr := os.Stat(filepath.Join(env.RecordDirectory, "hooks.db"))
@@ -495,6 +677,15 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 	return out
 }
 
+func hasEdit(vs []toolView) bool {
+	for _, v := range vs {
+		if isEdit(v) {
+			return true
+		}
+	}
+	return false
+}
+
 func isEdit(v toolView) bool {
 	return v.rel != "" && (v.name == contract.ToolEdit || v.name == contract.ToolWrite || v.name == contract.ToolPatch) && (v.output == nil || v.output.OK)
 }
@@ -512,7 +703,7 @@ func covered(snap *entries.Snapshot, rel string) bool {
 
 // deliver runs the hard gates that need storage, the verdict table, packing
 // and the ledger for one checkout, and renders what the ledger gave.
-func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group) (string, error) {
+func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group, retirements *entries.Retirements) (string, error) {
 	verdicts := map[string]string{}
 	verdictOf := func(id string) string {
 		if v, ok := verdicts[id]; ok {
@@ -549,6 +740,9 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group) (str
 	fresh := g.cands[:0:0]
 	var onBranch blockState
 	for _, c := range g.cands {
+		if c.tier != tierPrompt && !retirements.Allows(g.project, c.item) {
+			continue
+		}
 		id := c.item.Entry.ID
 		carried := present[id]
 		if len(carried) == 0 || verdictOf(id) == broken {
@@ -580,7 +774,11 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group) (str
 	if len(g.cands) == 0 {
 		return "", nil
 	}
-	cov := loadCoverage(ev.Agent, g.checkout, g.firstRel, brief.Options{Checkout: g.checkout, MexHome: env.Home, ProjectID: g.project, Agent: ev.Agent, RecordDirectory: env.RecordDirectory, SessionID: ev.SessionID, AgentID: ev.AgentID, NativeCwd: ev.Cwd})
+	opts := brief.Options{Checkout: g.checkout, MexHome: env.Home, ProjectID: g.project, Agent: ev.Agent, RecordDirectory: env.RecordDirectory, SessionID: ev.SessionID, AgentID: ev.AgentID, NativeCwd: ev.Cwd}
+	cov := loadCoverage(ev.Agent, g.checkout, g.firstRel, opts)
+	pathCoverage := map[string]coverage{g.firstRel: cov}
+	var ruleFiles []record.DeliveryCandidate
+	coveredIDs := map[string]bool{}
 	senv := &shapeEnv{recordDirectory: env.RecordDirectory, project: g.project, checkout: g.checkout, hooks: h}
 	defer senv.close()
 	// Strongest moment per entry, then the verdict decides the form.
@@ -588,7 +786,20 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group) (str
 	var ids []string
 	for _, c := range g.cands {
 		id := c.item.Entry.ID
-		if cov.covers(c.item) {
+		if c.moment == momentAnchor && c.item.Entry.Learned() {
+			byPath, ok := pathCoverage[c.rel]
+			if !ok {
+				byPath = loadCoverage(ev.Agent, g.checkout, c.rel, opts)
+				pathCoverage[c.rel] = byPath
+			}
+			if byPath.covers(c.item) {
+				if !coveredIDs[id] {
+					ruleFiles = append(ruleFiles, ruleFileReceipt(id, c.item.Entry.Kind, c.item.Level))
+					coveredIDs[id] = true
+				}
+				continue
+			}
+		} else if cov.covers(c.item) {
 			continue
 		}
 		old, ok := best[id]
@@ -598,6 +809,11 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group) (str
 		if !ok || c.tier < old.tier || (c.reserve && !old.reserve) {
 			best[id] = c
 		}
+	}
+	if len(ruleFiles) > 0 {
+		req := baseRequest(ev, env, g.project, g.checkout)
+		req.Candidates = ruleFiles
+		_, _ = h.CheckAndMark(req)
 	}
 	if len(ids) == 0 {
 		return "", nil
@@ -619,9 +835,15 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group) (str
 		var kept []string
 		for _, id := range ids {
 			c := best[id]
-			if c.tier != tierPrompt || allowed[id] {
+			// Word overlap filters; only an exact anchor sends.
+			if c.tier != tierPrompt || (allowed[id] && promptAnchored(c.item, g.text) && retirements.Allows(g.project, c.item)) {
 				kept = append(kept, id)
 			}
+		}
+		// At most two pointers per prompt, the most exact first.
+		sort.SliceStable(kept, func(i, j int) bool { return best[kept[i]].tier < best[kept[j]].tier })
+		if len(kept) > maxPromptPointers {
+			kept = kept[:maxPromptPointers]
 		}
 		ids = kept
 		if len(ids) == 0 {
@@ -670,6 +892,9 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group) (str
 	correctionTokens := 0
 	for _, id := range ids {
 		s := shape(best[id], verdictOf(id), senv)
+		if s.pointer && s.action == "given" && s.oneLine != "" {
+			s.full, s.fullTok = s.oneLine, s.lineTok
+		}
 		if s.action == "given" && s.moment == "prompt-arm" {
 			s.action, s.detail = "held-back", "prompt-anchor"
 		}
@@ -678,7 +903,7 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group) (str
 		}
 		if s.action == "given" && s.item.Entry.Kind == "rule" && intent == "changing" {
 			for _, v := range g.views {
-				if isEdit(v) && inScope(s.item, v.rel) && containsAny(v.removed, triggers(s.item, "anti")) && !containsAny(v.added, triggers(s.item, "anti")) {
+				if isEdit(v) && inScope(s.item, v.rel) && g.snap.Patterns().InEdit(v.removed, s.item, "anti") && !g.snap.Patterns().InEdit(v.added, s.item, "anti") {
 					s.full = "Current convention: " + s.oneLine
 					s.oneLine = s.full
 					s.fullTok = entries.EstimateTokens(s.full)
@@ -708,7 +933,7 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group) (str
 	}
 	companion := func(id string) *shaped {
 		it := byID[id]
-		if it == nil || cov.covers(it) {
+		if it == nil || it.Entry.Learned() || cov.covers(it) || !retirements.Allows(g.project, it) {
 			return nil
 		}
 		s := shape(candidate{item: it, moment: "companion", tier: tierFolder}, verdictOf(id), senv)
@@ -782,7 +1007,7 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group) (str
 	}
 	for i := range items {
 		if items[i].action == "given" && !items[i].resend {
-			duplicate := nativeSimilar(items[i].item.Entry.OneLine+" "+items[i].item.Entry.Text, cov.texts)
+			duplicate := nativeSimilar(entryClaim(items[i].item.Entry), cov.texts)
 			for _, row := range known {
 				if it := validPrior(row); it != nil && itemSimilar(items[i].item, it) {
 					duplicate = true
@@ -848,13 +1073,18 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group) (str
 	if len(res.Receipts) == 0 {
 		return "", nil
 	}
-	text := render(res.Receipts[0].BlockID, plan, res.Receipts)
-	lines := cardLines(g.cards, res.Receipts)
-	if lines != "" {
-		if text == "" {
-			text = "[mex " + res.Receipts[0].BlockID + "]"
+	// Cards first: a card about a symbol carries the notes about it.
+	lines, folded := mergedCards(g.cards, plan, res.Receipts)
+	rest := plan[:0:0]
+	for _, p := range plan {
+		if !folded[p.item.Entry.ID] {
+			rest = append(rest, p)
 		}
-		text += "\n" + lines
+	}
+	text := render(res.Receipts[0].BlockID, rest, res.Receipts)
+	if lines != "" {
+		head := "[mex " + res.Receipts[0].BlockID + "]"
+		text = head + "\n" + lines + strings.TrimPrefix(text, head)
 	}
 	return text, nil
 }

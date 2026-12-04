@@ -60,8 +60,12 @@ type Event struct {
 	Batch        []Tool    `json:"batch,omitempty"`
 	Transcript   string    `json:"transcript"`
 	// Summary is the compaction summary on post_compact, where the agent gives it.
-	Summary    string `json:"summary,omitempty"`
-	Background bool   `json:"background"`
+	Summary string `json:"summary,omitempty"`
+	// StopActive is true on a stop when the agent is already continuing
+	// because a stop hook sent it back (Claude Code's stop_hook_active).
+	// Nothing may send it back again.
+	StopActive bool `json:"stop_active,omitempty"`
+	Background bool `json:"background"`
 }
 
 type PromptIn struct {
@@ -78,6 +82,8 @@ type Tool struct {
 	// RawInput is the agent's own tool input, kept so a profile can rebuild
 	// it when a reply replaces part of the input. Not part of the contract.
 	RawInput json.RawMessage `json:"-"`
+	// UseID deduplicates native receipts when the host identifies a tool use.
+	UseID string `json:"-"`
 }
 
 // ToolInput is a union: which fields are set depends on Tool.Name.
@@ -107,11 +113,17 @@ type Hunk struct {
 }
 
 type ToolOutput struct {
-	Text     string `json:"text"`
-	OK       bool   `json:"ok"`
-	ExitCode *int   `json:"exit_code,omitempty"`
+	// ReadTotalLines is renderer-only metadata for a recovered Read prefix.
+	// It never changes the normalized event or reply wire format.
+	ReadTotalLines int    `json:"-"`
+	Text           string `json:"text"`
+	OK             bool   `json:"ok"`
+	ExitCode       *int   `json:"exit_code,omitempty"`
 	// Interrupted is set on a failure the person caused by stopping the tool.
 	Interrupted bool `json:"interrupted,omitempty"`
+	// Background is set when the host moved a shell command to the
+	// background: OK then only says it started, not how it ended.
+	Background bool `json:"-"`
 }
 
 type Decision string

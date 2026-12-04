@@ -32,6 +32,10 @@ registerJobKind<NativeJobParams, Record<string, never>>({
     const changed = (result.written?.length ?? 0) + (result.removed?.length ?? 0);
     return { checkpoint: {}, done: true, results: changed, summary: changed ? `${changed} rule files updated` : "Rule files already match the entries" };
   },
+  // A stale line is already in a file agents load: rewrite it ahead of model batches.
+  urgent(job) {
+    try { return (JSON.parse(job.params) as NativeJobParams).stale === true; } catch { return false; }
+  },
   ready(job) {
     try {
       const { checkout, stale, local } = JSON.parse(job.params) as NativeJobParams;

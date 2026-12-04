@@ -11,7 +11,7 @@ import { hasSecret } from "../../knowledge/gates.js";
 import { readGitHub, readGitLab } from "./ci.js";
 import { readNode, type Manager } from "./node.js";
 import { readCargo, readGradle, readMake, readPython } from "./other.js";
-import { RepoFiles, SCAN_LIMITS, type Found, type Local, type Origin, type Package, type PlannedCheck, type Purpose, type ReviewItem } from "./source.js";
+import { record, RepoFiles, SCAN_LIMITS, type Found, type Local, type Origin, type Package, type PlannedCheck, type Purpose, type ReviewItem } from "./source.js";
 
 export type { Purpose, Local, Package, ReviewItem } from "./source.js";
 
@@ -28,6 +28,8 @@ export interface RecipesFile {
   scanned_at: string;
   root: string;
   manager: Manager | null;
+  /** The root project manifest identifies the main suite among multiple toolchains. */
+  primaryTestFamily?: "python";
   packages: Package[];
   build_order: string[];
   recipes: Recipe[];
@@ -45,6 +47,7 @@ export interface ScanOptions {
   projectId?: string;
   recordDirectory?: string;
   now?: Date;
+  disabledWorkflows?: ReadonlySet<string>;
 }
 
 const VERBS: Record<Purpose, string> = { test: "Test", build: "Build", lint: "Lint", typecheck: "Type-check", format: "Check formatting of" };
@@ -82,6 +85,10 @@ export function toolFamily(command: string): string | undefined {
   if (tool === "cargo") return "rust";
   if (["./gradlew", "gradlew", "gradle"].includes(tool)) return "gradle";
   return undefined;
+}
+
+export function primaryTestRecipe(file: RecipesFile, recipe: Recipe): boolean {
+  return recipe.package === "" && file.primaryTestFamily !== undefined && toolFamily(recipe.command) === file.primaryTestFamily;
 }
 
 /**
@@ -140,8 +147,11 @@ export function scanRecipes(options: ScanOptions): RecipesFile {
   const files = new RepoFiles(options.root);
   const node = readNode(files);
   const make = readMake(files), python = readPython(files), cargo = readCargo(files), gradle = readGradle(files);
+  // A private JS manifest can support a Python distribution's front-end tests.
+  const pythonProject = record(files.toml("pyproject.toml")?.project);
+  const primaryPython = typeof pythonProject?.name === "string" && files.json("package.json")?.private === true;
   const packages: Package[] = [...node.packages, ...cargo.packages, ...python.packages, ...gradle.packages, ...make.packages];
-  const ci = [...readGitHub(files, packages), ...readGitLab(files, packages)];
+  const ci = [...readGitHub(files, packages, options.disabledWorkflows), ...readGitLab(files, packages)];
   const merged = merge([...node.found, ...make.found, ...python.found, ...cargo.found, ...gradle.found, ...ci])
     .filter(item => item.command.length <= MAX_COMMAND && !hasSecret(item.command) && !/[\x00-\x1f\x7f]/u.test(item.command))
     .slice(0, SCAN_LIMITS.recipes);
@@ -186,7 +196,7 @@ export function scanRecipes(options: ScanOptions): RecipesFile {
 
   return {
     version: 1, scanned_at: (options.now ?? new Date()).toISOString(), root: options.root, manager: node.manager, packages,
-    build_order: node.buildOrder, recipes,
+    build_order: node.buildOrder, recipes, ...(primaryPython ? { primaryTestFamily: "python" as const } : {}),
     review: [...node.review, ...twoTestCommands(recipes.filter(r => r.entry.mex.source.type === "config").map(r => ({ ...r, origins: r.origin })))].slice(0, 32),
     partial: files.truncated, checks: status,
   };

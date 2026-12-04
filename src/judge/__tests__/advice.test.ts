@@ -1,10 +1,12 @@
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync, symlinkSync, unlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { openRecord, type RecordWriter } from "../../record/index.js";
+import { realPath } from "../../record/project.js";
 import { serializeEntry } from "../../knowledge/entry.js";
 import { entry } from "../../knowledge/__tests__/fixtures.js";
 import type { NativeReport } from "../../knowledge/check.js";
@@ -23,12 +25,12 @@ function receipt(id: string, head: string, branch = "refs/heads/work", entryHash
 }
 function report(): NativeReport { return { ok: true, stored: false, problems: [], items: [{ id: "mx_advice", path: join(root,".mex/learned/mx_advice.md"), level: "team", kind: "fact", status: "active", verdict: "broken", entry_hash: hash(content) }],
   results: [{ entry_id: "mx_advice", verdict: "broken", checks: [{ index: 0, kind: "key", role: "complete", status: "fail" }], inputs: { "package.json": hash(readFileSync(join(root,"package.json"),"utf8")) } }] }; }
-beforeAll(() => {
-  base = realpathSync(mkdtempSync(join(tmpdir(),"mex-advice-"))); binary=join(base,process.platform==="win32"?"mex-hook.exe":"mex-hook");
-  execFileSync("go",["build","-o",binary,"./cmd/mex-hook"],{cwd:resolve("native"),stdio:"pipe",timeout:240_000});
+beforeAll(async () => {
+  base = realPath(mkdtempSync(join(tmpdir(),"mex-advice-")));
+  binary = await behaviorHookBinary(base);
 },300_000);
 beforeEach(() => {
-  const folder=realpathSync(mkdtempSync(join(base,"case-"))); root=join(folder,"repo"); home=join(folder,"home"); mkdirSync(root);
+  const folder=realPath(mkdtempSync(join(base,"case-"))); root=join(folder,"repo"); home=join(folder,"home"); mkdirSync(root);
   git("init","-q","-b","work"); git("config","user.name","Fixture"); git("config","user.email","fixture@example.invalid");
   writeFileSync(join(root,"package.json"),old); baseline=commit("baseline");
   content=serializeEntry(note()); mkdirSync(join(root,".mex/learned"),{recursive:true}); writeFileSync(join(root,".mex/learned/mx_advice.md"),content);

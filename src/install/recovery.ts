@@ -1,7 +1,7 @@
 import { isAbsolute, join } from "node:path";
 import { statSync } from "node:fs";
 import { withContainedArtifactLock } from "../team/artifacts/filesystem.js";
-import { equalSnapshot, MAX_SETTINGS_BYTES, readSnapshot, replaceFile, samePath, snapshotBytes, type Snapshot } from "./files.js";
+import { equalSnapshot, MAX_SETTINGS_BYTES, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
 import { object, undoSettings } from "./settings.js";
 
 export interface RecoveryRow { path: string; old_value: string; new_value: string; }
@@ -11,6 +11,17 @@ export function decodeSnapshot(value: string): Snapshot {
   if (!object(result) || (result.data !== null && typeof result.data !== "string") || !Number.isInteger(result.mode)
     || Number(result.mode) < 0 || Number(result.mode) > 0o777) throw new Error("Invalid installation snapshot.");
   return result as unknown as Snapshot;
+}
+
+/** A runtime journal value: a full snapshot (older records, unknown files) or a content hash. */
+export function decodeRecorded(value: string): Recorded {
+  const result: unknown = JSON.parse(value);
+  if (object(result) && !("data" in result)) {
+    if (typeof result.sha256 !== "string" || !/^[a-f0-9]{64}$/u.test(result.sha256) || !Number.isSafeInteger(result.size) || Number(result.size) < 0
+      || !Number.isInteger(result.mode) || Number(result.mode) < 0 || Number(result.mode) > 0o777) throw new Error("Invalid installation snapshot.");
+    return { sha256: result.sha256, size: Number(result.size), mode: Number(result.mode) };
+  }
+  return decodeSnapshot(value);
 }
 
 /** No database, Git, repository commands or package imports on this path. */
@@ -52,7 +63,7 @@ export async function applyOrphanRecovery(home: string): Promise<boolean> {
     const recovery = JSON.parse(bytes.toString("utf8"));
     if (!object(recovery) || recovery.version !== 1 || typeof recovery.home !== "string" || !samePath(recovery.home, home) || !Array.isArray(recovery.rows) || recovery.rows.length > 512) return false;
     for (const row of recovery.rows) {
-      if (!object(row) || !["claude-code", "codex"].includes(String(row.agent)) || typeof row.path !== "string"
+      if (!object(row) || !["claude-code", "codex", "copilot"].includes(String(row.agent)) || typeof row.path !== "string"
         || typeof row.old_value !== "string" || typeof row.new_value !== "string") return false;
     }
     const blocked = new Set<string>();

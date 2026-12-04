@@ -32,6 +32,7 @@ type home struct {
 	// checkout lookup and counters share the validated location.
 	usageLocation func() (place.Location, bool)
 	capture       func(contract.Event, string, controls)
+	levers        leverOptions
 	// getenv is the hook's environment, for marks such as a scripted prompt.
 	getenv Env
 }
@@ -45,6 +46,7 @@ func homeFrom(getenv Env) home {
 	}
 	h := home{user: user, getenv: getenv, scorer: getenv("MEX_DELIVERY_SCORER"), aids: getenv("MEX_DELIVERY_ALIASES")}
 	h.surfaces = getenv("MEX_DELIVERY_SURFACES")
+	h.levers = leverOptions{raw: getenv("MEX_RAW") == "1", noOutline: getenv("MEX_OUTLINE") == "0", noBump: getenv("MEX_SPEED_BUMP") == "0", noStop: getenv("MEX_STOP_CHECKS") == "0", shell: getenv("SHELL")}
 	h.claude = strings.TrimSpace(getenv("CLAUDE_CONFIG_DIR"))
 	if h.claude == "" && user != "" {
 		h.claude = filepath.Join(user, ".claude")
@@ -248,6 +250,11 @@ func (h home) hooksOff(agent, goos string) []string {
 				off = append(off, file+": allow_managed_hooks_only = true")
 			}
 		}
+	case "copilot":
+		cfg := filepath.Join(h.user, ".copilot", "config.json")
+		if jsonTrue(cfg, "disableAllHooks") {
+			off = append(off, cfg+": disableAllHooks")
+		}
 	}
 	return off
 }
@@ -312,6 +319,10 @@ func (h home) ownHookFiles(agent string) []string {
 		return []string{filepath.Join(h.user, ".cursor", "hooks.json")}
 	case "copilot":
 		return []string{filepath.Join(h.user, ".copilot", "hooks.json")}
+	case "antigravity":
+		return []string{filepath.Join(h.user, ".gemini", "config", "hooks.json")}
+	case "gemini":
+		return []string{filepath.Join(h.user, ".gemini", "settings.json")}
 	}
 	return nil
 }

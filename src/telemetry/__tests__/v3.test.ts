@@ -15,6 +15,7 @@ import { recordCounter, recordLifecycle, inspectReports, pruneReports, pendingRe
 import { makeReport, validateReport, countRange, reportAttributes } from "../report-schema.js";
 import { readSharedProjectTelemetryContext as readTelemetryProjectContext } from "../project-context.js";
 import { sendBatch } from "../transport.js";
+import { AGENT_VARIABLES } from "../../repo-start/caller.js";
 
 const NOW = Date.parse("2026-11-13T09:00:00.000Z");
 const YESTERDAY = NOW - 86_400_000;
@@ -27,7 +28,7 @@ const stderrTty = Object.getOwnPropertyDescriptor(process.stderr, "isTTY");
 beforeEach(() => {
   root = mkdtempSync(join(tmpdir(), "mex-v3-")); cwd = process.cwd(); process.chdir(root);
   vi.stubEnv("MEX_HOME", root); vi.stubEnv("MEX_DEV", ""); vi.stubEnv("MEX_BACKGROUND", "0");
-  for (const key of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "TF_BUILD", "BUILDKITE", "CIRCLECI", "JENKINS_URL", "DO_NOT_TRACK", "MEX_TELEMETRY", "MEX_OFFLINE"]) vi.stubEnv(key, "");
+  for (const key of ["CI", "CONTINUOUS_INTEGRATION", "GITHUB_ACTIONS", "GITLAB_CI", "TF_BUILD", "BUILDKITE", "CIRCLECI", "JENKINS_URL", "DO_NOT_TRACK", "MEX_TELEMETRY", "MEX_OFFLINE", ...AGENT_VARIABLES]) vi.stubEnv(key, "");
   __resetTelemetryForTest(); sent = [];
   __setTransport((event, properties) => sent.push({ event, properties }));
 });
@@ -163,6 +164,54 @@ describe("v3 reporting boundary", () => {
     expect(showFirstRunNotice()).toBe(true); expect(showFirstRunNotice()).toBe(false);
     expect(write.mock.calls.flat().join("")).toContain("mex telemetry off");
     expect(inspectReports().pending.filter((r) => r.event === "install.first_run")).toHaveLength(1);
+    expect(sent).toEqual([]);
+  });
+
+  it("sends nothing in the command that shows the notice, and says so", async () => {
+    Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: true });
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    recordCounter("commands", 2, undefined, Date.now() - 86_400_000);
+    expect(showFirstRunNotice()).toBe(true);
+    expect(write.mock.calls.flat().join("")).toContain("Nothing has been sent yet. Turn it off now or any time: mex telemetry off");
+    captureEvent("cli.command_started", { command: "check" });
+    await flush();
+    // Neither this process nor a background pass in the same minute reports anything.
+    expect(record().db.prepare("SELECT count(*) AS n FROM jobs WHERE kind='telemetry'").get()?.n).toBe(0);
+    expect(await sendUsageReports(record(), Date.now())).toBe(0);
+    expect(sent).toEqual([]);
+    expect(existsSync(join(mexHomeDir(), "telemetry-id"))).toBe(false);
+    expect(getTelemetryInspection()).toHaveProperty("held_until");
+    // Once the person has had their chance, the held reports go out.
+    setGlobalConfigKey("telemetryNoticeShownAt", new Date(Date.now() - 61 * 60_000).toISOString());
+    expect(getTelemetryInspection()).not.toHaveProperty("held_until");
+    expect(await sendUsageReports(record(), Date.now())).toBe(2);
+    expect(sent.map((report) => report.event).sort()).toEqual(["daily", "install.first_run"]);
+  });
+
+  it("never shows the notice to an agent running in a terminal, so its runs never start sending", async () => {
+    Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: true });
+    const write = vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    vi.stubEnv("CODEX_THREAD_ID", "fixture-thread");
+    recordCounter("commands", 2, undefined, Date.now() - 86_400_000);
+    expect(showFirstRunNotice()).toBe(false);
+    expect(write).not.toHaveBeenCalled();
+    setGlobalConfigKey("telemetryNoticeShownAt", new Date(Date.now() - 61 * 60_000).toISOString());
+    expect(await sendUsageReports(record(), Date.now())).toBe(0);
+    expect(sent).toEqual([]);
+  });
+
+  it("drops held reports for good when telemetry is turned off before the grace ends", async () => {
+    Object.defineProperty(process.stderr, "isTTY", { configurable: true, value: true });
+    vi.spyOn(process.stderr, "write").mockImplementation(() => true);
+    recordCounter("commands", 2, undefined, Date.now() - 86_400_000);
+    expect(showFirstRunNotice()).toBe(true);
+    expect(await sendUsageReports(record(), Date.now())).toBe(0);
+    disableTelemetry();
+    expect(inspectReports().pending).toEqual([]);
+    // Even turned back on after the grace, nothing recorded before the opt-out leaves.
+    setGlobalConfigKey("telemetryNoticeShownAt", new Date(Date.now() - 61 * 60_000).toISOString());
+    setGlobalConfigKey("telemetry", "on");
+    expect(await sendUsageReports(record(), Date.now())).toBe(0);
     expect(sent).toEqual([]);
   });
 

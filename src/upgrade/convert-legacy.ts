@@ -135,7 +135,7 @@ export function convertLegacy(snapshot: LegacySnapshot, created: string): Legacy
     result.issues.push({ code: "INCOMPLETE_LEGACY_INPUT", path: ".mex" });
     return result;
   }
-  const seen = new Set<string>();
+  const seen = new Set<string>(), claims = new Set<string>();
   let bytes = 0, limited = false;
   const issue = (value: ConversionIssue): void => {
     if (result.issues.length < 100) result.issues.push(value);
@@ -185,6 +185,12 @@ export function convertLegacy(snapshot: LegacySnapshot, created: string): Legacy
         // The retired 0.8 workflow stays in the document for people, but it is
         // not project knowledge and must never be delivered as a rule.
         if (document.kind === "instructions" && workflowSection(heading(item))) continue;
+        // An unfilled 0.8 template section holds only its HTML-comment guidance.
+        if (!/[\p{L}\p{N}]/u.test(item.entry.text.replace(/<!--[\s\S]*?-->/gu, ""))) continue;
+        // The same rules in two files (AGENTS.md and a copied CLAUDE.md) are one entry.
+        const claim = flat(item.entry.text);
+        if (claims.has(claim)) continue;
+        claims.add(claim);
         // Context/pattern Markdown stays for people; agents no longer load it
         // through ROUTER. Only actual root instructions are already delivered.
         if (document.path !== "AGENTS.md" && document.path !== "CLAUDE.md") item.entry.mex.source.type = "docs";

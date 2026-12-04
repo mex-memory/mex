@@ -3,7 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { references } from "../references.js";
-import { sanitizeText, stripHidden, hasSecret, assertNoSecrets } from "../gates.js";
+import { commandChecks, gateEntry, sanitizeText, stripHidden, hasSecret, assertNoSecrets } from "../gates.js";
+import type { KnowledgeEntry } from "../entry.js";
 import { note } from "../store.js";
 import { realPath } from "../../record/project.js";
 
@@ -16,6 +17,22 @@ beforeEach(() => {
 });
 afterEach(() => rmSync(root, { recursive: true, force: true }));
 describe("deterministic entry gates", () => {
+  it.each([
+    "To release, run npm run release:prepare and then npm run release:publish; never run npm publish directly, because prepare signs the bundle.",
+    "Run npm run release:prepare; the bundle will be signed.",
+    "Never run npm publish directly.",
+    "Run npm run release:prepare && npm run release:publish.",
+  ])("keeps the exact wording of a typed procedure: %s", text => {
+    writeFileSync(join(root, "package.json"), JSON.stringify({ scripts: { "release:prepare": "node prepare.js", "release:publish": "node publish.js" } }));
+    const saved = note({ text, kind: "procedure" }, { projectPath: root, home: join(root, "home"), isNetwork: () => false });
+    expect(saved.entry).toMatchObject({ text, mex: { one_line: text, source: { quote: text } } });
+  });
+  it("recognizes a note saved before producer metadata was retained", () => {
+    const text = "Never run npm publish directly.";
+    const saved = note({ text }, { projectPath: root, home: join(root, "home"), isNetwork: () => false }).entry;
+    delete saved.mex.source.producer;
+    expect(gateEntry(saved, references(root))).toEqual(saved);
+  });
   it("strips hidden and directional characters while retaining ordinary Unicode", () => {
     expect(stripHidden("Café\u200b tests\u202e use\u2066 fixtures\u0007.")).toBe("Café tests use fixtures.");
     const saved = note({ text: "Café\u200b fixtures are reproducible." }, { projectPath: root, home: join(root, "home"), isNetwork: () => false });
@@ -84,6 +101,21 @@ describe("deterministic entry gates", () => {
     writeFileSync(join(root, ".mex/learned/mx_self001.md"), "`npm missing`\n");
     expect(sanitizeText("`npm missing`", references(root))).toBe("[unverified command removed]");
   });
+  it("keeps a team document's words as written, and gates the same words from a model or MEX", () => {
+    const text = "Enable RLS: `alter table public.t enable row level security;` then `npx vitest --run` and `npm test`.";
+    const doc = (id: string, over: Partial<KnowledgeEntry["mex"]["source"]> = {}): KnowledgeEntry => ({ text, mex: { id, kind: "procedure", scope: ["**"],
+      source: { type: "docs", ref: ".mex/patterns/db.md", ...over }, evidence: "docs", one_line: text, checks: [], status: "active", created: "2026-11-15" } });
+    const source = references(root);
+    expect(gateEntry(doc("mx_r0994a0d5f56a3e8f99ac"), source).text).toBe(text);
+    expect(gateEntry(doc("mx_r0994a0d5f56a3e8f99ac", { type: "rule-file", ref: "AGENTS.md" }), source).text).toBe(text);
+    // A secret is still refused.
+    expect(() => gateEntry({ ...doc("mx_r0994a0d5f56a3e8f99ac"), text: `Use api_key=${"y".repeat(24)}.` }, source)).toThrow(/secret/u);
+    const gated = "Enable RLS: [unverified command removed] then [unverified command removed] and `npm test`.";
+    expect(gateEntry(doc(`mx_deep${"a".repeat(32)}`), source).text).toBe(gated);
+    expect(gateEntry(doc(`mx_judge${"a".repeat(32)}`), source).text).toBe(gated);
+    expect(gateEntry(doc("mx_r0994a0d5f56a3e8f99ac", { producer: "learn-deeper" }), source).text).toBe(gated);
+    expect(commandChecks(text, source)).toEqual([{ kind: "command", role: "supporting", target: { run: "npm test", file: "package.json", pointer: "/scripts/test" }, saw: { exists: true }, files: {} }]);
+  });
   it("refuses synthetic secrets before initializing the local record", () => {
     const home = join(root, "home");
     for (const secret of ["ghp_" + "x".repeat(36), "api_key=" + "y".repeat(24), "-----BEGIN PRIVATE KEY-----"]) {
@@ -93,5 +125,12 @@ describe("deterministic entry gates", () => {
     expect(existsSync(home)).toBe(false);
     expect(() => assertNoSecrets({ saw: { value: { api_key: "a-synthetic-credential" } } })).toThrow(/possible secret/);
     expect(() => assertNoSecrets({ quote: 'password="a-synthetic-credential"' })).toThrow(/possible secret/);
+  });
+  it("finds prefixed secret names and passwords in any URL scheme, not ordinary words", () => {
+    for (const secret of ["DB_PASSWORD=hunter2hunter2", "STRIPE_API_KEY=sk_live_abcdefghijklmnop1234", "GITHUB_TOKEN=abcdefgh12345678",
+      "PGPASSWORD=s3cretPassw0rd", "postgres://app:s3cretPassw0rd@db:5432/app", "redis://:s3cretPassw0rd@localhost:6379"]) expect(hasSecret(secret), secret).toBe(true);
+    for (const plain of ["KEYBOARD=us-international-layout", "SORT_KEY=createdAtDescending", "PASSWORD_FILE=/run/secrets/database",
+      "pass --password-file ./secrets.txt to passthrough mode", "postgres://localhost:5432/app", "ssh://git@github.com:22/org/repo.git",
+      "max_tokens=4096", "token: undefined", "the secret: rotation happens nightly"]) expect(hasSecret(plain), plain).toBe(false);
   });
 });

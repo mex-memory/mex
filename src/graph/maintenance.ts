@@ -1,3 +1,8 @@
+import { materializeOverlay } from "./overlay-materialize.js";
+import { logGraphUsage, startGraphUsage } from "./usage.js";
+import type { GraphCandidateUsage } from "./candidate-protocol.js";
+import { acquireGraphWriter, adoptSiblingBase, assertGraphDirectory, cloneGraph, collectGraphGarbage, currentGraphPath, discardGraphTemporary, enforceIndexCap, finalizeGraph, graphLocation, graphLocatorMoved, graphStoragePathAllowed, verifiedGraphLocation, graphTemporary, publishGraph, publishGraphOverlay, publishGraphPointer, readGraphPointer, siblingBase, siblingBases, withGraphStorageContext, type GraphLocation } from "./storage.js";
+import { overlayTooLarge, planOverlay, writeOverlay, type OverlayPlan } from "./overlay-write.js";
 import { createHash, randomBytes } from "node:crypto";
 import {
   closeSync,
@@ -19,6 +24,7 @@ import {
   writeSync,
   type Stats,
 } from "node:fs";
+import { open as openFile } from "node:fs/promises";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import type {
   Diagnostic,
@@ -29,31 +35,34 @@ import type {
   GraphRefreshResult,
   GraphStatus,
 } from "../team/contracts/graph.js";
-import { DB_SCHEMA_VERSION, upgradeGraphDatabase } from "./db/database.js";
+import { DB_SCHEMA_VERSION, openGraphDatabase, upgradeGraphDatabase } from "./db/database.js";
 import { openSqlite } from "./db/sqlite.js";
-import { auditRecordProvenInProcess, recordAuditedDatabase } from "./audit-record.js";
+import { ENGINE_GRAPH_SCHEMA_VERSION, hasV5GraphSchema, inspectV5GraphInvariants, inspectV5GraphSchema, v5Rows } from "./db/v5.js";
+import { GraphStore } from "./db/store.js";
+import { FingerprintStore, transferGroundingBaselines } from "./fingerprint-store.js";
+import { installGraphViews, overlayBase } from "./overlay.js";
+import { NativeGraphJobError, prepareNativeGraphBuild, type NativeGraphBuild, type NativeGraphFile, type NativeGraphRefresh } from "./native-build.js";
+import { hasGraphEngine, type GraphEngineBuildMetadata } from "./native-engine.js";
+import { graphStorageV5 } from "./engine-languages.js";
+import {
+  GRAPH_ENGINE_MEMORY_LIMIT, GraphEngineMemoryLimitError, graphEngineMemoryDiagnostic, recordGraphMemoryFailure,
+} from "./engine-memory.js";
+import { withEngineUsage, type ProcessUsage } from "./process-stats.js";
+import { auditRecordProvenInProcess, holdsAuditedBytes, recordAuditedDatabase } from "./audit-record.js";
 import { recallDigest, rememberDigest, withSourceMemo } from "./source-memo.js";
-import { createGraphEngine, deltaAuditScope, GraphSourceStagingError, refreshWouldPublishNothing } from "./engine-impl.js";
+import { createGraphEngine, deltaAuditScope, GraphSourceStagingError, refreshWouldPublishNothing, restoreGraphAliases, restoreOverlayAliases } from "./engine-impl.js";
 import type { BuildResult, GraphEngine } from "./engine.js";
 import {
   inspectGraphSidecars,
   inspectGraphStatus,
+  quickCheck,
+  type GraphMaintenanceInputs,
 } from "./status.js";
-import { GRAPH_SNAPSHOT_METADATA_KEY } from "./snapshot.js";
-import { tryEnsureSetupIgnoreProtection } from "../setup/ignore.js";
+import { gitProvenanceChanged, GRAPH_SNAPSHOT_METADATA_KEY, readGraphGitProvenance } from "./snapshot.js";
 import { GraphCandidateProcessError, runGraphCandidateProcess, type GraphCandidateProcessOptions } from "./candidate-process.js";
-import { flushGraphPhaseTimings, timeGraphPhase, timeGraphPhaseAsync } from "./phase-timing.js";
+import { flushGraphPhaseTimings, recordGraphPhase, timeGraphPhase, timeGraphPhaseAsync } from "./phase-timing.js";
 
-const LOCK_FILE = "graph.db.lock";
-const LOCK_GATE_FILE = "graph.db.lock.gate";
-const MAX_LOCK_BYTES = 4 * 1024;
 const HASH_CHUNK_BYTES = 1024 * 1024;
-const CANDIDATE_PREFIX = "graph.db.candidate-";
-const OWNED_DATABASE_PREFIXES = [
-  CANDIDATE_PREFIX,
-  "graph.db.rollback-",
-  "graph.db.recovery-",
-] as const;
 
 export type GraphMaintenanceErrorCode =
   | "GRAPH_INDEX_MISSING"
@@ -65,6 +74,7 @@ export type GraphMaintenanceErrorCode =
   | "GRAPH_MAINTENANCE_PATH_UNSAFE"
   | "GRAPH_MAINTENANCE_RACE"
   | "GRAPH_CANDIDATE_INVALID"
+  | typeof GRAPH_ENGINE_MEMORY_LIMIT
   | "GRAPH_PUBLICATION_FAILED";
 
 /** Internal typed failure used by the CLI and the future GraphPort adapter. */
@@ -104,6 +114,7 @@ export interface GraphRepairResult {
 
 interface MaintenancePaths {
   projectRoot: string;
+  location: GraphLocation;
   projectRootReal: string;
   mexDir: string;
   mexDirReal: string;
@@ -112,6 +123,7 @@ interface MaintenancePaths {
   database: string;
   lock: string;
   lockGate: string;
+  writer?: { assertOwned(): void };
 }
 
 interface DatabaseIdentity {
@@ -121,28 +133,6 @@ interface DatabaseIdentity {
   mtimeMs: number;
   ctimeMs: number;
   digest: string;
-}
-
-interface RepairSourceIdentity {
-  database: DatabaseIdentity;
-  wal: DatabaseIdentity | null;
-  shm: DatabaseIdentity | null;
-}
-
-interface LiveShmSnapshot {
-  livePath: string;
-  backupPath: string | null;
-  backupIdentity: DatabaseIdentity | null;
-  databaseIdentity: DatabaseIdentity;
-  restoreState: "pending" | "live_removed" | "backup_renamed" | "complete";
-}
-
-interface DetachedLiveSidecars {
-  readonly entries: readonly {
-    livePath: string;
-    detachedPath: string;
-    identity: DatabaseIdentity;
-  }[];
 }
 
 interface StatIdentity {
@@ -158,24 +148,14 @@ interface ValidatedCandidate {
   identity: DatabaseIdentity;
 }
 
-interface LockOwner {
-  pid: number;
-  token: string;
-  startedAt: string;
-}
-
-interface MaintenanceLock {
-  owner: LockOwner;
-  identity: StatIdentity;
-  release(): void;
-}
-
 interface GraphMaintenanceInternalHooks {
   candidateProcess?: GraphCandidateProcessOptions["__internal"];
   token?: () => string;
   now?: () => Date;
   inspectStatus?: typeof inspectGraphStatus;
   afterLockAcquired?: () => void | Promise<void>;
+  /** Publish a refresh as a new base even when an overlay would do (the writable grounding runtime). */
+  publishAsBase?: boolean;
   afterCandidateBuilt?: (candidatePath: string) => void | Promise<void>;
   afterCandidateValidated?: (candidatePath: string, status: GraphStatus) => void | Promise<void>;
   beforeRepairCandidateMaterialize?: (candidatePath: string) => void;
@@ -194,11 +174,15 @@ interface GraphMaintenanceInternalHooks {
 /** Internal execution policy; the CLI retains its existing in-process default. */
 export type GraphMaintenanceExecutionOptions = GraphMaintenanceOptions & {
   candidateExecution?: "process";
+  /** A background runner rechecks its shutdown request before publishing. */
+  beforePublish?: () => void;
 };
 
 type InternalMaintenanceOptions = GraphMaintenanceExecutionOptions & {
   /** Deterministic fault/race seams. Deliberately absent from public declarations. */
   __internal?: GraphMaintenanceInternalHooks;
+  /** Where the candidate process reports its usage for the usage log. */
+  __usage?: { candidate?: GraphCandidateUsage };
 };
 
 interface CandidatePublicationInput {
@@ -210,6 +194,8 @@ interface CandidatePublicationInput {
   retainRecovery: boolean;
   options: InternalMaintenanceOptions;
   assertStatus?: (status: GraphStatus) => void;
+  overlay?: { base: string; identity: DatabaseIdentity; counts: { nodes: number; edges: number }; files: number };
+  assertInputsUnchanged?: () => void | Promise<void>;
 }
 
 interface CandidatePublicationResult {
@@ -242,7 +228,7 @@ export function acquireGraphMaintenanceLease(
   const internalOptions = options as InternalMaintenanceOptions;
   const paths = resolveMaintenancePaths(projectRoot, mode === "rebuild");
   assertMaintenanceDirectoryUnchanged(paths);
-  if (mode !== "rebuild" && !existsSync(paths.database)) {
+  if (mode !== "rebuild" && !existsSync(paths.database) && !siblingBase(paths.location)) {
     throw new GraphMaintenanceError(
       "GRAPH_INDEX_MISSING",
       "The graph index does not exist. Run `mex graph rebuild` first.",
@@ -254,17 +240,16 @@ export function acquireGraphMaintenanceLease(
   // that never went through `mex setup` (issue #110). Deliberately after the
   // missing-index refusal, so a mistyped `refresh` in an unindexed checkout
   // leaves nothing behind.
-  const protection = tryEnsureSetupIgnoreProtection(projectRoot);
-  if (!protection.ok) {
-    // Reported, never fatal: the store is still valid, the checkout is merely
-    // unprotected. Emitted directly rather than through `progress` so it cannot
-    // turn an already-cancelled signal into a throw before the lease exists.
-    options.onProgress?.({
-      phase: "discover",
-      message: `Could not ignore local MEX data: ${protection.reason}`,
-    });
-  }
+  // The graph lives in the MEX home, not the checkout, so a graph writer no
+  // longer writes ignore rules into the user's repository.
   const lock = acquireMaintenanceLock(paths, internalOptions);
+  paths.writer = lock;
+  if (mode !== "rebuild" && !existsSync(paths.database)) {
+    try {
+      adoptSiblingBase(paths.location);
+      paths.database = currentGraphPath(projectRoot);
+    } catch (error) { lock.release(); throw error; }
+  }
   let released = false;
   let active = false;
   const run = async (
@@ -288,6 +273,7 @@ export function acquireGraphMaintenanceLease(
         ...operationOptions,
         candidateExecution: resolved.candidateExecution ?? internalOptions.candidateExecution,
         __internal: resolved.__internal ?? internalOptions.__internal,
+        __usage: {},
       } as InternalMaintenanceOptions;
       await merged.__internal?.afterLockAcquired?.();
       assertMaintenanceDirectoryUnchanged(paths);
@@ -296,16 +282,37 @@ export function acquireGraphMaintenanceLease(
       // concurrent run can own one: any candidate still present is an orphan.
       sweepOrphanCandidates(paths);
       // One operation reads each unchanged source once; see source-memo.
-      if (operation === "refresh") return await withSourceMemo(() => refreshGraphWithLease(paths, merged));
-      if (operation === "repair") return await withSourceMemo(() => repairGraphWithLease(paths, merged));
-      return await withSourceMemo(() => rebuildGraphWithLease(paths, merged));
+      if (operation === "repair") return await withGraphStorageContext(() => withSourceMemo(() => repairGraphWithLease(paths, merged)));
+      const meter = startGraphUsage();
+      const engineUsage: ProcessUsage = { cpuMs: 0, peakRssMb: 0 };
+      let outcome: GraphMaintenanceResult | undefined;
+      try {
+        outcome = await withEngineUsage(engineUsage, () => operation === "refresh"
+          ? withGraphStorageContext(() => withSourceMemo(() => refreshGraphWithLease(paths, merged)))
+          : withGraphStorageContext(() => withSourceMemo(() => rebuildGraphWithLease(paths, merged))));
+        return outcome;
+      } catch (error) {
+        if (!(error instanceof GraphEngineMemoryLimitError)) throw error;
+        assertNotAborted(merged.signal);
+        assertMaintenanceDirectoryUnchanged(paths);
+        paths.writer?.assertOwned();
+        try { recordGraphMemoryFailure(paths.location, error.memoryMb); }
+        catch { /* Keep the operation's diagnostic if the local status record cannot be saved. */ }
+        const diagnostic = graphEngineMemoryDiagnostic(error.memoryMb);
+        throw new GraphMaintenanceError(GRAPH_ENGINE_MEMORY_LIMIT, diagnostic.message, [diagnostic]);
+      } finally {
+        const candidate = merged.__usage?.candidate;
+        const unchanged = outcome?.filesIndexed === 0 && outcome.nodesCreated === 0 && !candidate;
+        logGraphUsage(paths.location, operation === "rebuild" ? "build" : "refresh", meter, engineUsage, candidate,
+          outcome?.refresh?.filesChanged ?? outcome?.filesIndexed ?? 0, !outcome ? "failed" : unchanged ? "unchanged" : "ok");
+      }
     } finally {
       active = false;
     }
   };
   return {
     projectRoot: paths.projectRoot,
-    databasePath: paths.database,
+    get databasePath() { return paths.database; },
     refresh: (operationOptions = {}) => run("refresh", operationOptions) as Promise<GraphMaintenanceResult>,
     rebuild: (operationOptions = {}) => run("rebuild", operationOptions) as Promise<GraphMaintenanceResult>,
     repair: (operationOptions = {}) => run("repair", operationOptions) as Promise<GraphRepairResult>,
@@ -328,7 +335,7 @@ export async function ensureGraphCurrent(
   if (options.force) return { ...await rebuildGraph(projectRoot, options), operation: "rebuild" };
   const status = await inspectGraphStatus({ projectRoot });
   assertNotAborted(options.signal);
-  if (status.status === "fresh") {
+  if (status.status === "fresh" && !shouldRetryEngine(status)) {
     return {
       ...maintenanceResult(started, new Date(), {
         filesIndexed: 0, nodesCreated: 0, edgesCreated: 0, durationMs: 0,
@@ -340,9 +347,15 @@ export async function ensureGraphCurrent(
     assertRefreshable(status);
   } catch (error) {
     if (!(error instanceof GraphMaintenanceError)) throw error;
-    return { ...await rebuildGraph(projectRoot, options), operation: "rebuild" };
+    let sibling = false;
+    try { sibling = status.status === "missing" && !!siblingBase(graphLocation(projectRoot)); } catch { /* no index folder */ }
+    if (!sibling) return { ...await rebuildGraph(projectRoot, options), operation: "rebuild" };
   }
   return { ...await refreshGraph(projectRoot, options), operation: "refresh" };
+}
+
+function shouldRetryEngine(status: GraphStatus): boolean {
+  return status.engineFallback !== undefined && hasGraphEngine();
 }
 
 /** Explicit correctness-first refresh. Reads never call this function. */
@@ -376,136 +389,19 @@ export async function repairGraph(
   }
 }
 
-async function repairGraphWithLease(
-  paths: MaintenancePaths,
-  options: InternalMaintenanceOptions,
-): Promise<GraphRepairResult> {
+async function repairGraphWithLease(paths: MaintenancePaths, options: InternalMaintenanceOptions): Promise<GraphRepairResult> {
   const started = currentDate(options);
-  let candidatePath: string | null = null;
-  let detachedSidecars: DetachedLiveSidecars | null = null;
-  let liveShmSnapshot: LiveShmSnapshot | null = null;
-  let liveShmExpected: DatabaseIdentity | null | undefined;
-  let repairSource: RepairSourceIdentity | null = null;
-  let livePublished = false;
+  const candidatePath = graphTemporary(paths.location);
   try {
-    assertNotAborted(options.signal);
-    progress(options, "discover", "Inspecting the graph database and recovery state.");
-    const priorStatus = await inspect(options, paths.projectRoot, paths.database);
-    assertMaintenanceDirectoryUnchanged(paths);
-    assertRepairSourceSafe(priorStatus);
-
-    candidatePath = ownedPath(paths, "candidate", createToken(options));
-    progress(options, "stage", "Materializing the exact live SQLite view into an isolated candidate.");
-    // Bind the complete recovery namespace before SQLite is allowed to read
-    // it. A failed VACUUM can still touch SHM, so the outer recovery path must
-    // never infer safety from the unchanged main database alone.
-    repairSource = captureRepairSource(paths);
-    liveShmExpected = repairSource.shm;
-    liveShmSnapshot = preserveLiveShm(paths, options);
-    const copied = materializeRepairCandidate(paths, candidatePath, repairSource, options);
-    repairSource = copied.source;
-    liveShmExpected = copied.source.shm;
-    assertNotAborted(options.signal);
-
-    let upgrade: ReturnType<typeof upgradeGraphDatabase>;
-    try {
-      upgrade = upgradeGraphDatabase(candidatePath);
-    } catch {
-      throw new GraphMaintenanceError(
-        "GRAPH_INDEX_NOT_REPAIRABLE",
-        "The graph schema lineage is ambiguous, malformed, or cannot be upgraded losslessly. Run `mex graph rebuild`.",
-        priorStatus.diagnostics,
-      );
-    }
-    if (upgrade.requiresRebuild) {
-      throw new GraphMaintenanceError(
-        "GRAPH_INDEX_NOT_REPAIRABLE",
-        "The graph uses a lineage that cannot be upgraded losslessly. Run `mex graph rebuild`.",
-        priorStatus.diagnostics,
-      );
-    }
-    checkpointRepairCandidate(candidatePath);
-    await options.__internal?.afterCandidateBuilt?.(candidatePath);
-    assertMaintenanceDirectoryUnchanged(paths);
-    assertNotAborted(options.signal);
-
-    progress(options, "validate", "Validating the repaired graph candidate.");
-    const candidate = await validateCandidate(
-      options,
-      paths,
-      candidatePath,
-      assertRepairPublishableCandidate,
-    );
-    await options.__internal?.afterCandidateValidated?.(candidatePath, candidate.status);
-    assertMaintenanceDirectoryUnchanged(paths);
-
-    // SQLite may update its ephemeral shared-memory header while reading the
-    // stranded WAL. Restore the exact pre-repair SHM bytes (or prior absence)
-    // before binding and detaching the publication namespace.
-    restoreLiveShmSnapshot(paths, liveShmSnapshot, copied.source.shm, copied.source.database, options);
-    liveShmSnapshot = null;
-    liveShmExpected = undefined;
-    // The candidate was built from this exact main-file/WAL view. Bind that
-    // view again before detaching recovery sidecars from the publication name.
-    revalidateRepairSource(paths, copied.source);
-    detachedSidecars = detachLiveSidecars(paths, copied.source, options);
-    const published = await publishCandidate({
-      paths,
-      candidatePath,
-      candidate,
-      priorStatus,
-      priorIdentity: copied.source.database,
-      retainRecovery: false,
-      options,
-      assertStatus: assertRepairPublishableCandidate,
-    });
-    livePublished = true;
-    candidatePath = null;
-    const cleanupDiagnostics = cleanupDetachedSidecars(paths, detachedSidecars, options);
-    detachedSidecars = null;
-
-    const finished = currentDate(options);
-    return {
-      state: "succeeded",
-      startedAt: started.toISOString(),
-      finishedAt: finished.toISOString(),
-      durationMs: Math.max(0, finished.getTime() - started.getTime()),
-      diagnostics: [...published.diagnostics, ...cleanupDiagnostics],
-      status: published.status,
-      fromSchemaVersion: upgrade.fromVersion,
-      toSchemaVersion: upgrade.toVersion,
-      lineage: upgrade.lineage,
-      upgraded: upgrade.changed,
-      recoveredWalBytes: copied.walBytes,
-    };
-  } catch (error) {
-    if (detachedSidecars && !livePublished) {
-      restoreDetachedSidecars(paths, detachedSidecars, repairSource?.database);
-    } else if (liveShmSnapshot) {
-      try {
-        if (repairSource) revalidateRepairSource(paths, repairSource);
-        restoreLiveShmSnapshot(
-          paths,
-          liveShmSnapshot,
-          liveShmExpected,
-          repairSource?.database ?? liveShmSnapshot.databaseIdentity,
-          options,
-        );
-      } catch (restoreError) {
-        if (liveShmSnapshot.backupPath && existsSync(liveShmSnapshot.backupPath)) {
-          throw retainedRecoveryError(
-            paths,
-            [liveShmSnapshot.backupPath],
-            "The live graph recovery namespace changed before its exact shared-memory snapshot could be restored.",
-          );
-        }
-        throw restoreError;
-      }
-    }
-    throw error;
-  } finally {
-    if (candidatePath) cleanupOwnedDatabase(paths, candidatePath);
-  }
+    const prior = captureDatabaseIdentity(paths.database);
+    cloneGraph(paths.database, candidatePath);
+    const upgrade = upgradeGraphDatabase(candidatePath);
+    if (upgrade.requiresRebuild) throw new GraphMaintenanceError("GRAPH_INDEX_NOT_REPAIRABLE", "Run `mex graph rebuild`.");
+    finalizeGraph(candidatePath);
+    const candidate = await validateCandidate(options, paths, candidatePath, assertRepairPublishableCandidate);
+    const published = await publishCandidate({ paths, candidatePath, candidate, priorStatus: candidate.status, priorIdentity: prior, retainRecovery: false, options });
+    return { state: "succeeded", startedAt: started.toISOString(), finishedAt: currentDate(options).toISOString(), durationMs: currentDate(options).getTime() - started.getTime(), diagnostics: published.diagnostics, status: published.status, fromSchemaVersion: upgrade.fromVersion, toSchemaVersion: upgrade.toVersion, lineage: upgrade.lineage, upgraded: upgrade.changed, recoveredWalBytes: 0 };
+  } finally { discardGraphTemporary(candidatePath); }
 }
 
 async function refreshGraphWithLease(
@@ -514,19 +410,24 @@ async function refreshGraphWithLease(
 ): Promise<GraphMaintenanceResult> {
   const started = currentDate(options);
   let candidatePath: string | null = null;
+  let native: NativeGraphBuild | undefined;
   try {
     assertNotAborted(options.signal);
     // The candidate mostly keeps the live graph's fingerprints; its audit
     // reuses their band hashes instead of deriving them again.
     const bandHashMemo = new Map<string, readonly string[]>();
     const statBeforeInspect = liveDatabaseStat(paths.database);
+    const v5Pointer = graphStorageV5() && !options.__internal?.publishAsBase
+      ? readGraphPointer(paths.location) : undefined;
+    const v5Base = v5Pointer ? join(paths.location.directory, v5Pointer.base) : undefined;
+    const v5Identity = v5Base ? captureDatabaseIdentity(v5Base) : undefined;
+    native = await prepareNativeGraphBuild(paths.projectRoot, v5Base, paths.database);
     const priorStatus = await timeGraphPhaseAsync("envelope.inspect", () =>
-      inspect(options, paths.projectRoot, paths.database, bandHashMemo));
+      inspect(options, paths.projectRoot, paths.database, bandHashMemo, undefined, native?.observation));
     assertMaintenanceDirectoryUnchanged(paths);
     assertRefreshable(priorStatus);
     assertClearSidecars(paths.database);
     progress(options, "discover", "Inspecting the current graph snapshot and source corpus.");
-
     // A refresh that would publish nothing, not even coverage or HEAD, needs
     // no candidate (issue #209): the live graph is already what a candidate
     // would become, and it is left byte-identical. Anything else, including a
@@ -536,10 +437,16 @@ async function refreshGraphWithLease(
     // A degraded graph differs from a fresh one only by partially parsed
     // files, which unchanged sources would parse the same way again.
     const statBefore = liveDatabaseStat(paths.database);
-    if ((priorStatus.status === "fresh" || priorStatus.status === "degraded")
+    const sameStorage = priorStatus.schemaVersion === ENGINE_GRAPH_SCHEMA_VERSION
+      ? Boolean(v5Pointer && native && native.runtime === priorStatus.engineRuntime)
+      : !native;
+    if (sameStorage && !shouldRetryEngine(priorStatus)
+      && (priorStatus.status === "fresh" || priorStatus.status === "degraded")
       && timeGraphPhase("envelope.noOpCheck", () => refreshWouldPublishNothing(paths.projectRoot, paths.database, {
         sourcesInspected: !options.__internal?.inspectStatus && sameLiveDatabaseStat(statBeforeInspect, statBefore),
       }))) {
+      await native?.assertInputsUnchanged();
+      assertNotAborted(options.signal);
       assertMaintenanceDirectoryUnchanged(paths);
       assertClearSidecars(paths.database);
       if (sameLiveDatabaseStat(statBefore, liveDatabaseStat(paths.database))) {
@@ -547,10 +454,10 @@ async function refreshGraphWithLease(
         // bytes of an earlier audit. Recording them spares the next
         // inspection that audit, as a publication's record does.
         if (!options.__internal?.inspectStatus && sameLiveDatabaseStat(statBeforeInspect, statBefore)
-          && !auditRecordProvenInProcess(realpathSync(paths.database), statBefore!)) {
+          && !auditRecordProvenInProcess(realpathSync.native(paths.database), statBefore!)) {
           const audited = captureDatabaseIdentity(paths.database);
           if (sameLiveDatabaseStat(statBeforeInspect, audited)) {
-            recordAuditedDatabase(realpathSync(paths.database), audited.size, audited.digest);
+            recordAuditedDatabase(realpathSync.native(paths.database), audited.size, audited.digest);
           }
         }
         const finished = currentDate(options);
@@ -562,11 +469,90 @@ async function refreshGraphWithLease(
         );
       }
     }
+
+    if (native || priorStatus.schemaVersion === ENGINE_GRAPH_SCHEMA_VERSION || shouldRetryEngine(priorStatus)) {
+      const priorIdentity = captureDatabaseIdentity(paths.database);
+      candidatePath = ownedPath(paths, "candidate", createToken(options));
+      let patch: NativeGraphRefresh | undefined;
+      let chosenBase: { name: string; identity: DatabaseIdentity } | undefined;
+      let buildResult: BuildResult;
+      try {
+        if (native && priorStatus.schemaVersion === ENGINE_GRAPH_SCHEMA_VERSION && v5Base && v5Identity) {
+          progress(options, "stage", "Preparing an isolated schema v5 refresh candidate.");
+          options.__internal?.beforeCandidateDatabaseOpen?.(candidatePath);
+          assertMaintenanceDirectoryUnchanged(paths);
+          revalidateLiveDatabase(v5Base, v5Identity);
+          patch = await native.refresh(candidatePath, options, v5Base);
+          if (patch) chosenBase = { name: basename(v5Base), identity: v5Identity };
+          if (patch && overlayTooLarge(patch.shadowedFiles, patch.result.filesIndexed)) {
+            cleanupOwnedDatabase(paths, candidatePath);
+            patch = undefined;
+            chosenBase = undefined;
+            // A checkout returning from a large branch can share its sibling's
+            // base again when that base admits a bounded overlay.
+            for (const name of siblingBases(paths.location, basename(v5Base))) {
+              assertNotAborted(options.signal);
+              const path = join(paths.location.directory, name);
+              const identity = captureDatabaseIdentity(path);
+              revalidateLiveDatabase(path, identity);
+              const attempt = await native.refresh(candidatePath, options, path);
+              if (!attempt) continue;
+              if (!overlayTooLarge(attempt.shadowedFiles, attempt.result.filesIndexed)) {
+                patch = attempt;
+                chosenBase = { name, identity };
+                break;
+              }
+              cleanupOwnedDatabase(paths, candidatePath);
+            }
+          }
+        }
+        // A format switch, a legacy v5 base, and an oversized patch all start
+        // from an empty candidate. The same captured inputs and facts cache apply.
+        buildResult = patch?.result ?? await buildStandaloneCandidate(paths, candidatePath, options, native);
+      } catch (error) {
+        assertNotAborted(options.signal);
+        if (!(error instanceof NativeGraphJobError)) throw error;
+        patch = undefined;
+        chosenBase = undefined;
+        buildResult = await rebuildAfterEngineFailure(paths, candidatePath, options, error);
+      }
+      assertMaintenanceDirectoryUnchanged(paths);
+      revalidateLiveDatabase(paths.database, priorIdentity);
+      timeGraphPhase("native.continuity", () => restoreStandaloneContinuity(paths.database, candidatePath!, chosenBase?.name === v5Pointer?.base && !!patch));
+      await options.__internal?.afterCandidateBuilt?.(candidatePath);
+      progress(options, "validate", "Validating the refreshed graph candidate.");
+      const candidate = await validateCandidate(options, paths, candidatePath, undefined, undefined, undefined, native?.observation);
+      await options.__internal?.afterCandidateValidated?.(candidatePath, candidate.status);
+      const published = await publishCandidate({
+        paths, candidatePath, candidate, priorStatus, priorIdentity, retainRecovery: false, options,
+        assertInputsUnchanged: native?.assertInputsUnchanged
+          ?? (() => assertCandidateGitUnchanged(paths.projectRoot, candidate.status)),
+        ...(patch && chosenBase ? { overlay: {
+          base: chosenBase.name, identity: chosenBase.identity, files: patch.shadowedFiles,
+          counts: { nodes: buildResult.nodesCreated, edges: buildResult.edgesCreated },
+        } } : {}),
+      });
+      candidatePath = null;
+      return maintenanceResult(started, currentDate(options), {
+        ...buildResult,
+        refresh: {
+          mode: patch ? "incremental" : "full", publication: patch ? "delta" : "full", filesChanged: priorStatus.changes.total,
+          filesReextracted: patch?.filesReextracted ?? native?.filesReextracted ?? buildResult.filesIndexed,
+          filesRewritten: patch?.shadowedFiles ?? buildResult.filesIndexed,
+        },
+      }, published);
+    }
+
     const priorIdentity = captureDatabaseIdentity(paths.database);
+    // A checkout reads its base plus its overlay; the refresh starts from the
+    // base alone, so the result can be published as an overlay over that base.
+    const pointer = readGraphPointer(paths.location);
+    const startFrom = pointer?.overlay ? join(paths.location.directory, pointer.base) : paths.database;
+    const startIdentity = startFrom === paths.database ? priorIdentity : captureDatabaseIdentity(startFrom);
 
     candidatePath = ownedPath(paths, "candidate", createToken(options));
     const copyPath = candidatePath;
-    timeGraphPhase("envelope.copy", () => copyExactDatabase(paths, paths.database, copyPath, priorIdentity, false));
+    timeGraphPhase("envelope.copy", () => copyExactDatabase(paths, startFrom, copyPath, startIdentity, false));
     const buildResult = await timeGraphPhaseAsync("envelope.candidate", () =>
       refreshCandidate(paths, copyPath, options));
     await options.__internal?.afterCandidateBuilt?.(candidatePath);
@@ -583,7 +569,7 @@ async function refreshGraphWithLease(
     await options.__internal?.afterCandidateValidated?.(candidatePath, candidate.status);
     assertMaintenanceDirectoryUnchanged(paths);
 
-    const published = await timeGraphPhaseAsync("envelope.publish", () => publishCandidate({
+    const publication = {
       paths,
       candidatePath: copyPath,
       candidate,
@@ -591,11 +577,17 @@ async function refreshGraphWithLease(
       priorIdentity,
       retainRecovery: false,
       options,
-    }));
+      assertInputsUnchanged: () => assertCandidateGitUnchanged(paths.projectRoot, candidate.status),
+    };
+    const published = (pointer && !options.__internal?.publishAsBase
+      ? await timeGraphPhaseAsync("envelope.overlay", () => publishOverlay(publication, pointer.base))
+      : undefined)
+      ?? await timeGraphPhaseAsync("envelope.publish", () => publishCandidate(publication));
     candidatePath = null;
     const finished = currentDate(options);
     return maintenanceResult(started, finished, buildResult, published);
   } finally {
+    native?.dispose();
     if (candidatePath) cleanupOwnedDatabase(paths, candidatePath);
     flushGraphPhaseTimings("refresh", paths.projectRoot);
   }
@@ -620,25 +612,42 @@ async function rebuildGraphWithLease(
 ): Promise<GraphMaintenanceResult> {
   const started = currentDate(options);
   let candidatePath: string | null = null;
+  let native: NativeGraphBuild | undefined;
   try {
     assertNotAborted(options.signal);
     progress(options, "discover", "Inspecting graph recovery prerequisites.");
+    native = await prepareNativeGraphBuild(paths.projectRoot);
     const priorStatus = await timeGraphPhaseAsync("envelope.inspect", () =>
-      inspect(options, paths.projectRoot, paths.database));
+      inspect(options, paths.projectRoot, paths.database, undefined, undefined, native?.observation));
     assertMaintenanceDirectoryUnchanged(paths);
     const databaseExists = existsSync(paths.database);
     if (databaseExists) assertClearSidecars(paths.database);
     const priorIdentity = databaseExists ? captureDatabaseIdentity(paths.database) : null;
 
-    const cloneForContinuity = Boolean(priorIdentity && shouldCloneForContinuity(priorStatus));
+    const cloneForContinuity = Boolean(!native && priorIdentity && shouldCloneForContinuity(priorStatus));
     let continuityFallback = false;
     candidatePath = ownedPath(paths, "candidate", createToken(options));
     if (priorIdentity && cloneForContinuity) {
-      copyExactDatabase(paths, paths.database, candidatePath, priorIdentity, false);
+      // Continuity needs the whole graph: an overlay alone holds only the
+      // files it changed, so its base is copied and the overlay applied.
+      const pointer = readGraphPointer(paths.location);
+      if (pointer?.overlay && paths.database === join(paths.location.directory, pointer.overlay)) {
+        const base = join(paths.location.directory, pointer.base);
+        copyExactDatabase(paths, base, candidatePath, captureDatabaseIdentity(base), false);
+        const clone = openSqlite(candidatePath);
+        try { materializeOverlay(clone, paths.database); } finally { clone.close(); }
+      } else {
+        copyExactDatabase(paths, paths.database, candidatePath, priorIdentity, false);
+      }
     }
     let buildResult: BuildResult;
     try {
-      buildResult = await timeGraphPhaseAsync("envelope.build", () => rebuildCandidate(paths, candidatePath!, options));
+      try {
+        buildResult = await timeGraphPhaseAsync("envelope.build", () => buildStandaloneCandidate(paths, candidatePath!, options, native));
+      } catch (error) {
+        if (!(error instanceof NativeGraphJobError)) throw error;
+        buildResult = await rebuildAfterEngineFailure(paths, candidatePath!, options, error);
+      }
     } catch (error) {
       if (!cloneForContinuity || !isContinuityCloneCompatibilityFailure(error)) throw error;
       // An older database may be readable enough to identify its version yet
@@ -660,12 +669,20 @@ async function rebuildGraphWithLease(
         }]);
       }
     }
+    if (priorIdentity && !cloneForContinuity && (
+      priorStatus.schemaVersion === DB_SCHEMA_VERSION || priorStatus.schemaVersion === ENGINE_GRAPH_SCHEMA_VERSION
+    ) && (priorStatus.status === "fresh" || priorStatus.status === "stale" || priorStatus.status === "degraded")) {
+      assertMaintenanceDirectoryUnchanged(paths);
+      revalidateLiveDatabase(paths.database, priorIdentity);
+      restoreStandaloneContinuity(paths.database, candidatePath);
+    }
     await options.__internal?.afterCandidateBuilt?.(candidatePath);
     assertMaintenanceDirectoryUnchanged(paths);
     assertNotAborted(options.signal);
 
     progress(options, "validate", "Validating the isolated graph rebuild candidate.");
-    const candidate = await timeGraphPhaseAsync("envelope.validate", () => validateCandidate(options, paths, candidatePath!));
+    const candidate = await timeGraphPhaseAsync("envelope.validate", () =>
+      validateCandidate(options, paths, candidatePath!, undefined, undefined, undefined, native?.observation));
     await options.__internal?.afterCandidateValidated?.(candidatePath, candidate.status);
     assertMaintenanceDirectoryUnchanged(paths);
 
@@ -679,6 +696,8 @@ async function rebuildGraphWithLease(
       priorIdentity,
       retainRecovery,
       options,
+      assertInputsUnchanged: native?.assertInputsUnchanged
+        ?? (() => assertCandidateGitUnchanged(paths.projectRoot, candidate.status)),
     }));
     const published = continuityFallback
       ? {
@@ -697,9 +716,98 @@ async function rebuildGraphWithLease(
     const finished = currentDate(options);
     return maintenanceResult(started, finished, buildResult, published);
   } finally {
+    native?.dispose();
     if (candidatePath) cleanupOwnedDatabase(paths, candidatePath);
     flushGraphPhaseTimings("rebuild", paths.projectRoot);
   }
+}
+
+async function buildStandaloneCandidate(
+  paths: MaintenancePaths,
+  candidate: string,
+  options: InternalMaintenanceOptions,
+  native: NativeGraphBuild | undefined,
+): Promise<BuildResult> {
+  if (!native) return rebuildCandidate(paths, candidate, options);
+  progress(options, "stage", "Building a schema v5 graph in a standalone candidate.");
+  options.__internal?.beforeCandidateDatabaseOpen?.(candidate);
+  assertMaintenanceDirectoryUnchanged(paths);
+  assertNotAborted(options.signal);
+  try {
+    return await native.build(candidate, options);
+  } catch (error) {
+    assertNotAborted(options.signal);
+    throw error;
+  }
+}
+
+async function rebuildAfterEngineFailure(
+  paths: MaintenancePaths, candidate: string, options: InternalMaintenanceOptions, error: NativeGraphJobError,
+): Promise<BuildResult> {
+  assertNotAborted(options.signal);
+  cleanupOwnedDatabase(paths, candidate);
+  return rebuildCandidate(paths, candidate, options, error.fallbackReason);
+}
+
+function restoreStandaloneContinuity(previous: string, candidate: string, delta = false): void {
+  assertRegularNonSymlink(candidate, "graph candidate");
+  assertClearSidecars(candidate);
+  const source = openGraphDatabase(previous, { readOnly: true, immutable: true });
+  try {
+    const destination = openGraphDatabase(candidate, { allowV5ContinuityWrites: true });
+    try {
+      const destinationFingerprints = new FingerprintStore(destination);
+      destination.transaction(() => {
+        if (delta) {
+          const paths = overlayShadowPaths(source, destination);
+          const missing = overlayMissingNodeIds(source, destination, paths);
+          if (missing.size) {
+            restoreOverlayAliases(source, destination, missing, destinationFingerprints);
+          } else if (source.prepare("SELECT 1 FROM main.aliases LIMIT 1").get()) {
+            const sourceStore = new GraphStore(source);
+            const destinationStore = new GraphStore(destination);
+            for (const alias of sourceStore.getAllAliases()) {
+              destinationStore.insertAlias(alias.aliasId, alias.canonicalNodeId, alias.matchMethod, alias.confidence);
+            }
+          }
+        } else restoreGraphAliases(new GraphStore(source), new GraphStore(destination),
+          new FingerprintStore(source), destinationFingerprints);
+        transferGroundingBaselines(source, destinationFingerprints);
+      });
+    } finally { destination.close(); }
+  } finally { source.close(); }
+}
+
+function overlayShadowPaths(source: ReturnType<typeof openSqlite>, destination: ReturnType<typeof openSqlite>): string[] {
+  const shadows = (db: typeof source) => overlayBase(db)
+    ? db.prepare("SELECT path FROM main.shadow_files").all().map(row => (row as { path: string }).path) : [];
+  return [...new Set([...shadows(source), ...shadows(destination)])];
+}
+
+function overlayMissingNodeIds(
+  source: ReturnType<typeof openSqlite>, destination: ReturnType<typeof openSqlite>, paths: readonly string[],
+): Map<string, Set<string>> {
+  const missing = new Map<string, Set<string>>();
+  if (paths.length === 0) return missing;
+  const prior = source.prepare(`SELECT f.path, lower(hex(n.public_id)) AS id FROM ${v5Rows(source, "files")} f
+    CROSS JOIN ${v5Rows(source, "nodes")} n ON n.file = f.id
+    WHERE f.path IN (SELECT value FROM json_each(?))`).all(JSON.stringify(paths)) as Array<{ path: string; id: string }>;
+  if (prior.length === 0) return missing;
+  // A standalone prior can only lose identities on shadowed paths. Every
+  // surviving node on those paths is physically present in the new patch.
+  const retainedSide = overlayBase(source) ? v5Rows(destination, "nodes") : "main.nodes";
+  const retained = destination.prepare(`SELECT lower(hex(public_id)) AS id FROM ${retainedSide}
+    WHERE public_id IN (SELECT unhex(value) FROM json_each(?))`)
+    .all(JSON.stringify(prior.map(row => row.id))) as Array<{ id: string }>;
+  if (retained.length === prior.length) return missing;
+  const available = new Set(retained.map(row => row.id));
+  for (const { path, id } of prior) {
+    if (available.has(id)) continue;
+    const ids = missing.get(path) ?? new Set<string>();
+    ids.add(id);
+    missing.set(path, ids);
+  }
+  return missing;
 }
 
 async function refreshCandidate(
@@ -711,9 +819,8 @@ async function refreshCandidate(
   if (options.candidateExecution === "process") return runIsolatedCandidate(paths, candidatePath, "refresh", options);
   const engine = maintenanceEngine(paths, candidatePath, options);
   try {
-    // The empty-hint sync path performs the exact corpus, semantic-input,
-    // manifest, and branch handshake. It no-ops only when all provenance still
-    // matches; otherwise it securely restages the whole semantic corpus.
+    // The empty-hint sync path checks the exact corpus, manifest and branch
+    // before deciding whether the graph needs to be restaged.
     return await engine.sync([]);
   } finally {
     engine.close();
@@ -724,10 +831,11 @@ async function rebuildCandidate(
   paths: MaintenancePaths,
   candidatePath: string,
   options: InternalMaintenanceOptions,
+  engineFallbackReason?: string,
 ): Promise<BuildResult> {
   progress(options, "stage", "Building the graph in an isolated same-directory candidate.");
-  if (options.candidateExecution === "process") return runIsolatedCandidate(paths, candidatePath, "rebuild", options);
-  const engine = maintenanceEngine(paths, candidatePath, options);
+  if (options.candidateExecution === "process") return runIsolatedCandidate(paths, candidatePath, "rebuild", options, engineFallbackReason);
+  const engine = maintenanceEngine(paths, candidatePath, options, engineFallbackReason);
   try {
     return await engine.build(paths.projectRoot);
   } finally {
@@ -740,6 +848,7 @@ async function runIsolatedCandidate(
   candidatePath: string,
   operation: "refresh" | "rebuild",
   options: InternalMaintenanceOptions,
+  engineFallbackReason?: string,
 ): Promise<BuildResult> {
   options.__internal?.beforeCandidateDatabaseOpen?.(candidatePath);
   assertMaintenanceDirectoryUnchanged(paths);
@@ -749,6 +858,7 @@ async function runIsolatedCandidate(
       projectRoot: paths.projectRoot,
       candidatePath,
       operation,
+      engineFallbackReason,
       signal: options.signal,
       onProgress: (update) => {
         assertNotAborted(options.signal);
@@ -760,6 +870,7 @@ async function runIsolatedCandidate(
         });
       },
       __internal: options.__internal?.candidateProcess,
+      onUsage: (usage) => { if (options.__usage) options.__usage.candidate = usage; },
     });
   } catch (error) {
     if (error instanceof GraphCandidateProcessError) {
@@ -770,437 +881,11 @@ async function runIsolatedCandidate(
   }
 }
 
-function materializeRepairCandidate(
-  paths: MaintenancePaths,
-  candidatePath: string,
-  expectedSource: RepairSourceIdentity,
-  options: InternalMaintenanceOptions,
-): { source: RepairSourceIdentity; walBytes: number } {
-  assertMaintenanceDirectoryUnchanged(paths);
-  assertOwnedDatabasePath(candidatePath);
-  if (existsSync(candidatePath)) {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_PATH_UNSAFE",
-      `Refusing to overwrite an existing owned maintenance path (${basename(candidatePath)}).`,
-    );
-  }
-  let before: RepairSourceIdentity;
-  let db: ReturnType<typeof openSqlite> | null = null;
-  try {
-    options.__internal?.beforeRepairCandidateMaterialize?.(candidatePath);
-    before = captureRepairSource(paths);
-    if (!sameRepairSourceIncludingShm(expectedSource, before)) {
-      throw new GraphMaintenanceError(
-        "GRAPH_MAINTENANCE_RACE",
-        "The live graph recovery namespace changed before candidate materialization.",
-      );
-    }
-    // VACUUM INTO reads one coherent SQLite snapshot, including committed WAL
-    // pages, while writing only the maintenance-owned candidate.
-    db = openSqlite(paths.database, { readOnly: true });
-    db.pragma("busy_timeout = 5000");
-    db.prepare("VACUUM INTO ?").run(candidatePath);
-  } catch (error) {
-    cleanupOwnedDatabase(paths, candidatePath);
-    if (error instanceof GraphMaintenanceError) throw error;
-    throw new GraphMaintenanceError(
-      "GRAPH_INDEX_NOT_REPAIRABLE",
-      "The graph recovery state could not be materialized safely. Run `mex graph rebuild`.",
-    );
-  } finally {
-    db?.close();
-  }
-  const after = captureRepairSource(paths);
-  if (!sameRepairSource(before, after)) {
-    cleanupOwnedDatabase(paths, candidatePath);
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_RACE",
-      "The live graph or its WAL changed while the repair candidate was being materialized.",
-    );
-  }
-  assertOwnedCopyUnchanged(candidatePath, captureDatabaseIdentity(candidatePath));
-  fsyncFile(candidatePath);
-  return { source: after, walBytes: after.wal?.size ?? 0 };
-}
-
-function checkpointRepairCandidate(candidatePath: string): void {
-  let db: ReturnType<typeof openSqlite> | null = null;
-  try {
-    db = openSqlite(candidatePath);
-    db.pragma("busy_timeout = 5000");
-    db.pragma("wal_checkpoint(TRUNCATE)");
-    const rows = db.prepare("PRAGMA integrity_check").all() as Array<{ integrity_check?: unknown }>;
-    const failures = rows
-      .map((row) => row.integrity_check)
-      .filter((value): value is string => typeof value === "string" && value !== "ok");
-    if (failures.length > 0) {
-      throw new GraphMaintenanceError(
-        "GRAPH_CANDIDATE_INVALID",
-        `The repaired graph candidate failed SQLite integrity validation: ${failures.join("; ")}.`,
-      );
-    }
-  } finally {
-    db?.close();
-  }
-}
-
-function preserveLiveShm(
-  paths: MaintenancePaths,
-  options: InternalMaintenanceOptions,
-): LiveShmSnapshot {
-  assertMaintenanceDirectoryUnchanged(paths);
-  const databaseBefore = captureDatabaseIdentity(paths.database);
-  const livePath = `${paths.database}-shm`;
-  const stats = safeLstat(livePath);
-  if (!stats) {
-    return {
-      livePath,
-      backupPath: null,
-      backupIdentity: null,
-      databaseIdentity: databaseBefore,
-      restoreState: "pending",
-    };
-  }
-  if (!stats.isFile() || stats.isSymbolicLink()) {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_PATH_UNSAFE",
-      "The graph shared-memory sidecar is not a contained regular file.",
-    );
-  }
-  const sourceIdentity = captureDatabaseIdentity(livePath);
-  const base = ownedPath(paths, "recovery", createToken(options));
-  const backupPath = `${base}.source-shm`;
-  const backupIdentity = copyExactDatabase(paths, livePath, backupPath, sourceIdentity);
-  const databaseAfter = captureDatabaseIdentity(paths.database);
-  if (!sameDatabaseIdentity(databaseBefore, databaseAfter)) {
-    cleanupOwnedDatabasePath(paths, backupPath);
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_RACE",
-      "The live graph changed while its shared-memory recovery snapshot was captured.",
-    );
-  }
-  return {
-    livePath,
-    backupPath,
-    backupIdentity,
-    databaseIdentity: databaseAfter,
-    restoreState: "pending",
-  };
-}
-
-function restoreLiveShmSnapshot(
-  paths: MaintenancePaths,
-  snapshot: LiveShmSnapshot,
-  expectedCurrent?: DatabaseIdentity | null,
-  expectedDatabase: DatabaseIdentity = snapshot.databaseIdentity,
-  options?: InternalMaintenanceOptions,
-): void {
-  assertMaintenanceDirectoryUnchanged(paths);
-  assertRepairBaseContents(paths, expectedDatabase, snapshot.backupPath ? [snapshot.backupPath] : []);
-  if (snapshot.restoreState === "complete") return;
-
-  if (snapshot.restoreState === "backup_renamed") {
-    if (!snapshot.backupIdentity || !existsSync(snapshot.livePath)) {
-      throw new GraphMaintenanceError(
-        "GRAPH_PUBLICATION_FAILED",
-        "The exact shared-memory recovery snapshot became unavailable during restoration.",
-      );
-    }
-    const restored = captureDatabaseIdentity(snapshot.livePath);
-    if (restored.size !== snapshot.backupIdentity.size
-      || restored.digest !== snapshot.backupIdentity.digest) {
-      throw new GraphMaintenanceError(
-        "GRAPH_PUBLICATION_FAILED",
-        "The restored shared-memory sidecar no longer matches its exact recovery bytes.",
-      );
-    }
-    fsyncMaintenanceDirectory(paths);
-    snapshot.restoreState = "complete";
-    return;
-  }
-
-  if (snapshot.restoreState === "pending") {
-    const current = safeLstat(snapshot.livePath);
-    if (current) {
-      if (!current.isFile() || current.isSymbolicLink()) {
-        throw new GraphMaintenanceError(
-          "GRAPH_MAINTENANCE_PATH_UNSAFE",
-          "The graph shared-memory sidecar changed to an unsafe path during repair.",
-        );
-      }
-      const currentIdentity = captureDatabaseIdentity(snapshot.livePath);
-      if (expectedCurrent !== undefined
-        && (expectedCurrent === null || !sameDatabaseIdentity(currentIdentity, expectedCurrent))) {
-        throw new GraphMaintenanceError(
-          "GRAPH_MAINTENANCE_RACE",
-          "The graph shared-memory sidecar changed after candidate materialization.",
-        );
-      }
-      unlinkSync(snapshot.livePath);
-    } else if (expectedCurrent !== undefined && expectedCurrent !== null) {
-      throw new GraphMaintenanceError(
-        "GRAPH_MAINTENANCE_RACE",
-        "The graph shared-memory sidecar disappeared after candidate materialization.",
-      );
-    }
-    snapshot.restoreState = "live_removed";
-    options?.__internal?.afterRepairShmRemoved?.();
-  }
-
-  if (snapshot.backupPath && snapshot.backupIdentity) {
-    assertOwnedCopyUnchanged(snapshot.backupPath, snapshot.backupIdentity);
-    if (existsSync(snapshot.livePath)) {
-      throw new GraphMaintenanceError(
-        "GRAPH_PUBLICATION_FAILED",
-        "The graph shared-memory publication name was occupied during restoration.",
-      );
-    }
-    renameSync(snapshot.backupPath, snapshot.livePath);
-    snapshot.restoreState = "backup_renamed";
-    options?.__internal?.afterRepairShmRestored?.();
-  }
-  fsyncMaintenanceDirectory(paths);
-  snapshot.restoreState = "complete";
-}
-
-function captureRepairSource(paths: MaintenancePaths): RepairSourceIdentity {
-  assertMaintenanceDirectoryUnchanged(paths);
-  const journalPath = `${paths.database}-journal`;
-  const journal = safeLstat(journalPath);
-  if (journal) {
-    if (!journal.isFile() || journal.isSymbolicLink() || journal.size !== 0) {
-      throw new GraphMaintenanceError(
-        "GRAPH_INDEX_NOT_REPAIRABLE",
-        "A rollback journal is active; wait for its writer to finish or run `mex graph rebuild`.",
-      );
-    }
-  }
-  const walPath = `${paths.database}-wal`;
-  const walStats = safeLstat(walPath);
-  if (walStats && (!walStats.isFile() || walStats.isSymbolicLink())) {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_PATH_UNSAFE",
-      "The graph WAL is not a contained regular file.",
-    );
-  }
-  const shmPath = `${paths.database}-shm`;
-  const shmStats = safeLstat(shmPath);
-  if (shmStats && (!shmStats.isFile() || shmStats.isSymbolicLink())) {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_PATH_UNSAFE",
-      "The graph shared-memory sidecar is not a contained regular file.",
-    );
-  }
-  return {
-    database: captureDatabaseIdentity(paths.database),
-    wal: walStats && walStats.size > 0 ? captureDatabaseIdentity(walPath) : null,
-    shm: shmStats ? captureDatabaseIdentity(shmPath) : null,
-  };
-}
-
-function revalidateRepairSource(paths: MaintenancePaths, expected: RepairSourceIdentity): void {
-  const current = captureRepairSource(paths);
-  if (!sameRepairSource(current, expected)) {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_RACE",
-      "The live graph or its WAL changed before repaired candidate publication.",
-    );
-  }
-}
-
-function sameRepairSource(left: RepairSourceIdentity, right: RepairSourceIdentity): boolean {
-  return sameDatabaseIdentity(left.database, right.database)
-    && (left.wal === null
-      ? right.wal === null
-      : right.wal !== null && sameDatabaseIdentity(left.wal, right.wal));
-}
-
-function sameRepairSourceIncludingShm(
-  left: RepairSourceIdentity,
-  right: RepairSourceIdentity,
-): boolean {
-  return sameRepairSource(left, right)
-    && (left.shm === null
-      ? right.shm === null
-      : right.shm !== null && sameDatabaseIdentity(left.shm, right.shm));
-}
-
-function detachLiveSidecars(
-  paths: MaintenancePaths,
-  source: RepairSourceIdentity,
-  options: InternalMaintenanceOptions,
-): DetachedLiveSidecars {
-  revalidateRepairSource(paths, source);
-  const base = ownedPath(paths, "recovery", createToken(options));
-  const entries: Array<{
-    livePath: string;
-    detachedPath: string;
-    identity: DatabaseIdentity;
-  }> = [];
-  try {
-    for (const suffix of ["-wal", "-shm", "-journal"] as const) {
-      const livePath = `${paths.database}${suffix}`;
-      const stats = safeLstat(livePath);
-      if (!stats) continue;
-      if (!stats.isFile() || stats.isSymbolicLink()) {
-        throw new GraphMaintenanceError(
-          "GRAPH_MAINTENANCE_PATH_UNSAFE",
-          `The graph recovery sidecar ${basename(livePath)} is not a regular file.`,
-        );
-      }
-      const identity = captureDatabaseIdentity(livePath);
-      if (suffix === "-wal" && identity.size > 0
-        && (!source.wal || !sameDatabaseIdentity(identity, source.wal))) {
-        throw new GraphMaintenanceError(
-          "GRAPH_MAINTENANCE_RACE",
-          "The graph WAL changed before repaired candidate publication.",
-        );
-      }
-      const detachedPath = `${base}${suffix}`;
-      if (existsSync(detachedPath)) {
-        throw new GraphMaintenanceError(
-          "GRAPH_MAINTENANCE_PATH_UNSAFE",
-          `Refusing to overwrite an existing recovery path (${basename(detachedPath)}).`,
-        );
-      }
-      assertMaintenanceDirectoryUnchanged(paths);
-      renameSync(livePath, detachedPath);
-      const detachedIdentity = captureDatabaseIdentity(detachedPath);
-      entries.push({ livePath, detachedPath, identity: detachedIdentity });
-      if (identity.dev !== detachedIdentity.dev
-        || identity.ino !== detachedIdentity.ino
-        || identity.size !== detachedIdentity.size
-        || identity.digest !== detachedIdentity.digest) {
-        throw new GraphMaintenanceError(
-          "GRAPH_MAINTENANCE_RACE",
-          `The graph recovery sidecar ${basename(livePath)} changed while it was detached.`,
-        );
-      }
-    }
-    revalidateLiveDatabase(paths.database, source.database);
-    fsyncMaintenanceDirectory(paths);
-    return { entries };
-  } catch (error) {
-    restoreDetachedSidecars(paths, { entries }, source.database);
-    throw error;
-  }
-}
-
-function restoreDetachedSidecars(
-  paths: MaintenancePaths,
-  detached: DetachedLiveSidecars,
-  expectedDatabase: DatabaseIdentity | undefined,
-): void {
-  if (!expectedDatabase) {
-    throw retainedSidecarRecoveryError(paths, detached, "The prior graph identity is unavailable.");
-  }
-  assertRepairBaseContents(
-    paths,
-    expectedDatabase,
-    detached.entries.map((entry) => entry.detachedPath),
-  );
-  for (const entry of [...detached.entries].reverse()) {
-    if (!existsSync(entry.detachedPath)) continue;
-    assertOwnedCopyUnchanged(entry.detachedPath, entry.identity);
-    if (existsSync(entry.livePath)) {
-      throw new GraphMaintenanceError(
-        "GRAPH_PUBLICATION_FAILED",
-        `A graph recovery sidecar reappeared before rollback (${basename(entry.livePath)}); the exact prior sidecar remains at ${toRepoRelative(paths.projectRoot, entry.detachedPath)}.`,
-      );
-    }
-    assertMaintenanceDirectoryUnchanged(paths);
-    renameSync(entry.detachedPath, entry.livePath);
-  }
-  fsyncMaintenanceDirectory(paths);
-}
-
-function assertRepairBaseContents(
-  paths: MaintenancePaths,
-  expected: DatabaseIdentity,
-  retainedPaths: readonly string[],
-): void {
-  let current: DatabaseIdentity;
-  try {
-    current = captureDatabaseIdentity(paths.database);
-  } catch {
-    throw retainedRecoveryError(paths, retainedPaths, "The live graph is unavailable.");
-  }
-  if (current.size !== expected.size || current.digest !== expected.digest) {
-    throw retainedRecoveryError(
-      paths,
-      retainedPaths,
-      "The live graph no longer matches the exact prior database.",
-    );
-  }
-}
-
-function retainedSidecarRecoveryError(
-  paths: MaintenancePaths,
-  detached: DetachedLiveSidecars,
-  reason: string,
-): GraphMaintenanceError {
-  return retainedRecoveryError(paths, detached.entries.map((entry) => entry.detachedPath), reason);
-}
-
-function retainedRecoveryError(
-  paths: MaintenancePaths,
-  retainedPaths: readonly string[],
-  reason: string,
-): GraphMaintenanceError {
-  const first = retainedPaths.find((path) => existsSync(path));
-  const recoveryPath = first ? toRepoRelative(paths.projectRoot, first) : undefined;
-  return new GraphMaintenanceError(
-    "GRAPH_PUBLICATION_FAILED",
-    `${reason} Exact prior recovery sidecars were not attached to it.`
-      + (recoveryPath ? ` Recovery data remains at ${recoveryPath}.` : ""),
-    recoveryPath
-      ? [recoveryRetainedDiagnostic(
-          recoveryPath,
-          "Exact prior graph recovery sidecars were retained because the live graph identity changed.",
-        )]
-      : [],
-    recoveryPath,
-  );
-}
-
-function cleanupDetachedSidecars(
-  paths: MaintenancePaths,
-  detached: DetachedLiveSidecars,
-  options: InternalMaintenanceOptions,
-): Diagnostic[] {
-  const diagnostics: Diagnostic[] = [];
-  detached.entries.forEach((entry, index) => {
-    try {
-      options.__internal?.beforeRepairSidecarCleanup?.(entry.detachedPath, index);
-      if (!existsSync(entry.detachedPath)) return;
-      assertOwnedCopyUnchanged(entry.detachedPath, entry.identity);
-      assertMaintenanceDirectoryUnchanged(paths);
-      unlinkSync(entry.detachedPath);
-    } catch {
-      diagnostics.push({
-        code: "GRAPH_INDEX_RECOVERY_CLEANUP_INCOMPLETE",
-        severity: "warning",
-        message: "The repaired graph was published, but an exact prior recovery sidecar could not be removed automatically.",
-        path: toRepoRelative(paths.projectRoot, entry.detachedPath),
-      });
-    }
-  });
-  try {
-    fsyncMaintenanceDirectory(paths);
-  } catch {
-    diagnostics.push({
-      code: "GRAPH_INDEX_RECOVERY_CLEANUP_INCOMPLETE",
-      severity: "warning",
-      message: "The repaired graph was published, but recovery cleanup durability could not be confirmed.",
-    });
-  }
-  return diagnostics;
-}
-
 function maintenanceEngine(
   paths: MaintenancePaths,
   candidatePath: string,
   options: InternalMaintenanceOptions,
+  engineFallbackReason?: string,
 ): GraphEngine {
   assertMaintenanceDirectoryUnchanged(paths);
   const check = () => {
@@ -1215,246 +900,128 @@ function maintenanceEngine(
         options.__internal?.beforeCandidateDatabaseOpen?.(candidatePath);
         check();
       },
-      afterSemanticInputsStaged: check,
-      afterCompilerExtraction: check,
+      engineFallbackReason,
+      sourceSpoolDirectory: paths.location.directory,
+      sourceSpoolPrefix: basename(candidatePath) + ".sources-",
+      afterSourcesStaged: check,
+      afterExtraction: check,
       beforePublication: check,
     },
   } as Parameters<typeof createGraphEngine>[0]);
 }
 
 async function publishCandidate(input: CandidatePublicationInput): Promise<CandidatePublicationResult> {
-  const { paths, options } = input;
-  let rollbackPath: string | null = null;
-  let rollbackIdentity: DatabaseIdentity | null = null;
-  let published = false;
-  try {
-    assertMaintenanceDirectoryUnchanged(paths);
-    assertNotAborted(options.signal);
-    await options.__internal?.beforeLiveRevalidation?.();
-    assertMaintenanceDirectoryUnchanged(paths);
-    revalidateLiveDatabase(paths.database, input.priorIdentity);
-    assertClearSidecarsIfPresent(paths.database);
-    assertCandidateUnchanged(input.candidatePath, input.candidate);
-
-    if (input.priorIdentity) {
-      rollbackPath = ownedPath(
-        paths,
-        "recovery",
-        createToken(options),
-      );
-      rollbackIdentity = copyExactDatabase(
-        paths,
-        paths.database,
-        rollbackPath,
-        input.priorIdentity,
-        input.retainRecovery,
-      );
-      await options.__internal?.afterRollbackCreated?.(rollbackPath);
-      assertMaintenanceDirectoryUnchanged(paths);
-      revalidateLiveDatabase(paths.database, input.priorIdentity);
-      assertClearSidecars(paths.database);
-      assertOwnedCopyUnchanged(rollbackPath, rollbackIdentity);
-    }
-    assertNotAborted(options.signal);
-    assertCandidateUnchanged(input.candidatePath, input.candidate);
-    cleanupCheckpointedOwnedSidecars(paths, input.candidatePath);
-    assertMaintenanceDirectoryUnchanged(paths);
-    fsyncFile(input.candidatePath);
-    fsyncMaintenanceDirectory(paths);
-    progress(options, "publish", "Publishing the validated graph candidate atomically.");
-    // Progress callbacks are caller code and may take arbitrary time. Bind both
-    // sides again at the final synchronous publication boundary.
-    revalidateLiveDatabase(paths.database, input.priorIdentity);
-    assertClearSidecarsIfPresent(paths.database);
-    assertCandidateUnchanged(input.candidatePath, input.candidate);
-    if (rollbackPath && rollbackIdentity) assertOwnedCopyUnchanged(rollbackPath, rollbackIdentity);
-    assertMaintenanceDirectoryUnchanged(paths);
-    renameSync(input.candidatePath, paths.database);
-    published = true;
-    fsyncMaintenanceDirectory(paths);
-    await options.__internal?.afterPublish?.(paths.database);
-    assertMaintenanceDirectoryUnchanged(paths);
-    assertNotAborted(options.signal);
-
-    // The published file must be the validated candidate itself: the same file
-    // object holding the same bytes (issue #209). Its status is then exactly
-    // the status validation inspected, so the full inspection is not repeated.
-    assertClearSidecars(paths.database);
-    if (!samePublishedDatabase(captureDatabaseIdentity(paths.database), input.candidate.identity)) {
-      throw new GraphMaintenanceError(
-        "GRAPH_CANDIDATE_INVALID",
-        "The published graph is not the validated candidate.",
-        input.candidate.status.diagnostics,
-      );
-    }
-    assertMaintenanceDirectoryUnchanged(paths);
-    const status = input.candidate.status;
-    (input.assertStatus ?? assertPublishableCandidate)(status);
-    // A fresh or degraded validation ran the full structural audit over
-    // exactly these bytes (degraded reports parse health only); the next
-    // inspection of them need not repeat it.
-    if (status.status === "fresh" || status.status === "degraded") {
-      recordAuditedDatabase(
-        realpathSync(paths.database),
-        input.candidate.identity.size,
-        input.candidate.identity.digest,
-      );
-    }
-    const diagnostics: Diagnostic[] = [...status.diagnostics];
-    let recoveryPath: string | undefined;
-    if (rollbackPath && input.retainRecovery) {
-      if (rollbackIdentity) assertOwnedCopyUnchanged(rollbackPath, rollbackIdentity);
-      recoveryPath = toRepoRelative(paths.projectRoot, rollbackPath);
-      diagnostics.push(recoveryRetainedDiagnostic(
-        recoveryPath,
-        "The replaced incompatible or corrupt graph database was retained as ignored local recovery data.",
-      ));
-      rollbackPath = null;
-      rollbackIdentity = null;
-    } else if (rollbackPath) {
-      cleanupOwnedDatabase(paths, rollbackPath);
-      rollbackPath = null;
-      rollbackIdentity = null;
-    }
-    return { status, recoveryPath, diagnostics };
-  } catch (error) {
-    if (published && rollbackPath) {
-      try {
-        assertMaintenanceDirectoryUnchanged(paths);
-        if (!existsSync(rollbackPath)) throw new Error("The rollback copy disappeared.");
-        if (!rollbackIdentity) throw new Error("The rollback copy has no bound identity.");
-        assertOwnedCopyUnchanged(rollbackPath, rollbackIdentity);
-        assertPublishedCandidateOwnsLivePath(paths, input.candidate);
-        await options.__internal?.beforeRollbackRestore?.(rollbackPath, paths.database);
-        assertMaintenanceDirectoryUnchanged(paths);
-        assertOwnedCopyUnchanged(rollbackPath, rollbackIdentity);
-        assertPublishedCandidateOwnsLivePath(paths, input.candidate);
-        fsyncFile(rollbackPath);
-        renameSync(rollbackPath, paths.database);
-        rollbackPath = null;
-        rollbackIdentity = null;
-        fsyncMaintenanceDirectory(paths);
-      } catch {
-        const retainedPath = rollbackPath && rollbackIdentity
-          ? retainBoundRollbackCopy(paths, rollbackPath, rollbackIdentity)
-          : undefined;
-        // Never let the outer finally delete the only prior snapshot after a
-        // restore failure. Even when directory safety prevents a trustworthy
-        // path projection, leaving the copy untouched is safer than deletion.
-        rollbackPath = null;
-        rollbackIdentity = null;
-        const diagnostics = retainedPath
-          ? [
-              ...input.candidate.status.diagnostics,
-              recoveryRetainedDiagnostic(retainedPath, "Automatic rollback failed; the exact prior graph bytes were retained for manual recovery."),
-            ]
-          : input.candidate.status.diagnostics;
-        throw new GraphMaintenanceError(
-          "GRAPH_PUBLICATION_FAILED",
-          "The graph candidate failed validation and automatic rollback could not be completed safely."
-            + (retainedPath ? ` Exact prior bytes remain at ${retainedPath}.` : ""),
-          diagnostics,
-          retainedPath,
-        );
-      }
-    } else if (published && input.priorIdentity === null) {
-      // A failed first build has no prior file to rename back. Restore the
-      // exact prior `missing` state, but only while the live path is still the
-      // same file object that we published. If another writer replaced it, it
-      // is safer to leave that path alone and report the failed rollback.
-      try {
-        restoreMissingDatabaseState(input);
-      } catch {
-        throw new GraphMaintenanceError(
-          "GRAPH_PUBLICATION_FAILED",
-          "The first graph candidate failed validation and the prior missing state could not be restored safely.",
-          input.candidate.status.diagnostics,
-        );
-      }
-    }
-    if (error instanceof GraphMaintenanceError) throw error;
-    throw new GraphMaintenanceError(
-      published ? "GRAPH_PUBLICATION_FAILED" : "GRAPH_MAINTENANCE_RACE",
-      published
-        ? "The graph candidate could not be published safely."
-        : "The live graph changed before candidate publication.",
-      input.priorStatus.diagnostics,
-    );
-  } finally {
-    if (rollbackPath) cleanupOwnedDatabase(paths, rollbackPath);
-  }
-}
-
-function retainBoundRollbackCopy(
-  paths: MaintenancePaths,
-  rollbackPath: string,
-  rollbackIdentity: DatabaseIdentity,
-): string | undefined {
-  try {
-    assertMaintenanceDirectoryUnchanged(paths);
-    assertOwnedCopyUnchanged(rollbackPath, rollbackIdentity);
-    fsyncFile(rollbackPath);
-    return toRepoRelative(paths.projectRoot, rollbackPath);
-  } catch {
-    return undefined;
-  }
-}
-
-function recoveryRetainedDiagnostic(path: string, message: string): Diagnostic {
-  return {
-    code: "GRAPH_INDEX_RECOVERY_RETAINED",
-    severity: "info",
-    message,
-    path,
+  const { paths, options, candidate } = input;
+  const revalidateBase = () => {
+    if (input.overlay) revalidateLiveDatabase(join(paths.location.directory, input.overlay.base), input.overlay.identity);
   };
+  assertMaintenanceDirectoryUnchanged(paths);
+  assertNotAborted(options.signal);
+  await options.__internal?.beforeLiveRevalidation?.();
+  revalidateLiveDatabase(paths.database, input.priorIdentity);
+  revalidateBase();
+  if (currentGraphPath(paths.projectRoot) !== paths.database) throw new GraphMaintenanceError("GRAPH_MAINTENANCE_RACE", "The graph pointer changed during construction.");
+  assertCandidateUnchanged(input.candidatePath, candidate);
+  progress(options, "publish", "Publishing the validated graph pointer.");
+  assertMaintenanceDirectoryUnchanged(paths);
+  assertNotAborted(options.signal);
+  if (input.assertInputsUnchanged) await timeGraphPhaseAsync("native.verifyInputs", async () => input.assertInputsUnchanged!());
+  revalidateLiveDatabase(paths.database, input.priorIdentity);
+  revalidateBase();
+  assertCandidateUnchanged(input.candidatePath, candidate);
+  let counts = input.overlay?.counts;
+  if (!counts) {
+    const countsDb = openSqlite(input.candidatePath, { readOnly: true, immutable: true });
+    try { counts = countsDb.prepare("SELECT (SELECT count(*) FROM nodes) nodes, (SELECT count(*) FROM edges) edges").get() as typeof counts; }
+    finally { countsDb.close(); }
+  }
+  const data = {
+    head: input.assertInputsUnchanged ? candidate.status.indexedHead : candidate.status.currentRepo.head,
+    files: candidate.status.parseHealth.ok + candidate.status.parseHealth.partial + candidate.status.parseHealth.failed,
+    nodes: counts!.nodes, edges: counts!.edges,
+    build: { finishedAt: currentDate(options).toISOString(), ...(input.overlay ? { overlayFiles: input.overlay.files } : {}) },
+  };
+  const auditedBase = input.overlay ? {
+    canonicalDbPath: realpathSync.native(join(paths.location.directory, input.overlay.base)),
+    size: input.overlay.identity.size, digest: input.overlay.identity.digest,
+  } : undefined;
+  options.beforePublish?.();
+  const database = input.overlay
+    ? publishGraphOverlay(paths.location, input.candidatePath, input.overlay.base, data)
+    : publishGraph(paths.location, input.candidatePath, data);
+  paths.database = database;
+  recordAuditedDatabase(realpathSync.native(database), candidate.identity.size, candidate.identity.digest, auditedBase);
+  collectGraphGarbage(paths.location);
+  enforceIndexCap(paths.location);
+  await options.__internal?.afterPublish?.(database);
+  return { status: candidate.status, diagnostics: candidate.status.diagnostics };
 }
 
-function assertPublishedCandidateOwnsLivePath(
-  paths: MaintenancePaths,
-  candidate: ValidatedCandidate,
-): void {
+/**
+ * Publish a refreshed candidate as this checkout's overlay over `base`, or
+ * as the base alone when their files are equal. Undefined when an overlay
+ * can't be trusted or the change is large; the caller then publishes the
+ * candidate as a new base.
+ */
+async function publishOverlay(input: CandidatePublicationInput, base: string): Promise<CandidatePublicationResult | undefined> {
+  const { paths, options, candidate } = input;
   assertMaintenanceDirectoryUnchanged(paths);
-  const active = safeLstat(paths.database);
-  if (!active
-    || !active.isFile()
-    || active.isSymbolicLink()
-    || active.dev !== candidate.identity.dev
-    || active.ino !== candidate.identity.ino) {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_RACE",
-      "The published candidate was replaced before rollback; the replacement live path was not overwritten.",
-    );
+  assertNotAborted(options.signal);
+  await options.__internal?.beforeLiveRevalidation?.();
+  revalidateLiveDatabase(paths.database, input.priorIdentity);
+  assertCandidateUnchanged(input.candidatePath, candidate);
+  // The overlay goes over whichever base needs the fewest files: a worktree
+  // that switches back to a branch near a sibling's base returns to sharing it
+  // in place of keeping a base of its own.
+  let chosen: { base: string; plan: OverlayPlan } | undefined;
+  for (const option of [base, ...siblingBases(paths.location, base)]) {
+    const plan = timeGraphPhase("overlay.plan", () => planOverlay(join(paths.location.directory, option), input.candidatePath));
+    if ("reason" in plan || overlayTooLarge(plan.files.length, plan.total)) continue;
+    if (!chosen || plan.files.length < chosen.plan.files.length) chosen = { base: option, plan };
   }
-  assertClearSidecars(paths.database);
-}
-
-function restoreMissingDatabaseState(input: CandidatePublicationInput): void {
-  const { paths, candidatePath, candidate } = input;
+  if (!chosen) return undefined;
+  ({ base } = chosen);
+  const { plan } = chosen;
+  const basePath = join(paths.location.directory, base);
   assertMaintenanceDirectoryUnchanged(paths);
-  if (!existsSync(paths.database)) {
-    fsyncMaintenanceDirectory(paths);
-    return;
+  assertNotAborted(options.signal);
+  revalidateLiveDatabase(paths.database, input.priorIdentity);
+  if (currentGraphPath(paths.projectRoot) !== paths.database) throw new GraphMaintenanceError("GRAPH_MAINTENANCE_RACE", "The graph pointer changed during construction.");
+  assertCandidateUnchanged(input.candidatePath, candidate);
+  const countsDb = openSqlite(input.candidatePath, { readOnly: true, immutable: true });
+  let counts: { nodes: number; edges: number };
+  try { counts = countsDb.prepare("SELECT (SELECT count(*) FROM nodes) nodes, (SELECT count(*) FROM edges) edges").get() as typeof counts; } finally { countsDb.close(); }
+  const data = {
+    head: candidate.status.indexedHead, files: candidate.status.parseHealth.ok + candidate.status.parseHealth.partial + candidate.status.parseHealth.failed,
+    ...counts, build: { finishedAt: currentDate(options).toISOString(), overlayFiles: plan.files.length },
+  };
+  progress(options, "publish", "Publishing the validated graph pointer.");
+  if (plan.files.length === 0 && !plan.whole) {
+    await input.assertInputsUnchanged?.();
+    options.beforePublish?.();
+    publishGraphPointer(paths.location, base, null, data);
+    paths.database = basePath;
+  } else {
+    const overlay = graphTemporary(paths.location);
+    try {
+      const failed = timeGraphPhase("overlay.write", () => writeOverlay({ base: basePath, refreshed: input.candidatePath, target: overlay, root: paths.projectRoot, files: plan.files }));
+      if (failed) return undefined;
+      finalizeGraph(overlay);
+      await input.assertInputsUnchanged?.();
+      options.beforePublish?.();
+      paths.database = publishGraphOverlay(paths.location, overlay, base, data);
+    } finally { discardGraphTemporary(overlay); }
+    // The candidate the overlay came from passed the full audit, and base plus
+    // overlay reads exactly its rows: readers need not audit them again.
+    const published = captureDatabaseIdentity(paths.database);
+    recordAuditedDatabase(realpathSync.native(paths.database), published.size, published.digest);
   }
-  const active = lstatSync(paths.database);
-  if (!active.isFile()
-    || active.isSymbolicLink()
-    || active.dev !== candidate.identity.dev
-    || active.ino !== candidate.identity.ino) {
-    throw new GraphMaintenanceError(
-      "GRAPH_PUBLICATION_FAILED",
-      "The published graph path was replaced before the prior missing state could be restored.",
-    );
-  }
-  assertClearSidecars(paths.database);
-  if (existsSync(candidatePath)) {
-    throw new GraphMaintenanceError(
-      "GRAPH_PUBLICATION_FAILED",
-      "The owned candidate path was unexpectedly occupied during missing-state restoration.",
-    );
-  }
-  assertMaintenanceDirectoryUnchanged(paths);
-  renameSync(paths.database, candidatePath);
-  fsyncMaintenanceDirectory(paths);
+  // The refreshed candidate was only the means to the overlay.
+  cleanupOwnedDatabase(paths, input.candidatePath);
+  collectGraphGarbage(paths.location);
+  enforceIndexCap(paths.location);
+  await options.__internal?.afterPublish?.(paths.database);
+  return { status: candidate.status, diagnostics: candidate.status.diagnostics };
 }
 
 function maintenanceResult(
@@ -1463,6 +1030,7 @@ function maintenanceResult(
   build: BuildResult,
   published: CandidatePublicationResult,
 ): GraphMaintenanceResult {
+  const engine = build.engine ?? published.status.engineFallback;
   return {
     state: "succeeded",
     startedAt: started.toISOString(),
@@ -1474,291 +1042,182 @@ function maintenanceResult(
     nodesCreated: build.nodesCreated,
     edgesCreated: build.edgesCreated,
     ...(build.skipped && build.skipped.length > 0 ? { skipped: build.skipped } : {}),
-    ...(build.declinedInputs && build.declinedInputs.length > 0
-      ? { declinedInputs: build.declinedInputs }
-      : {}),
-    ...(build.typescript ? { typescript: build.typescript } : {}),
+    ...(engine ? { engine } : {}),
     ...(build.refresh ? { refresh: build.refresh } : {}),
     ...(published.recoveryPath ? { recoveryPath: published.recoveryPath } : {}),
   };
 }
 
-function resolveMaintenancePaths(projectRoot: string, createMexDir: boolean): MaintenancePaths {
-  const root = resolve(projectRoot);
-  let rootReal: string;
-  try {
-    rootReal = realpathSync(root);
-  } catch {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_PATH_UNSAFE",
-      "The project root could not be resolved safely.",
-    );
+function resolveMaintenancePaths(projectRoot: string, create: boolean): MaintenancePaths {
+  const location = create ? verifiedGraphLocation(projectRoot) : graphLocation(projectRoot, { create });
+  assertGraphDirectory(location.directory);
+  if (!existsSync(location.directory)) {
+    if (!create) throw new GraphMaintenanceError("GRAPH_INDEX_MISSING", "Run `mex graph rebuild` first.");
+    mkdirSync(location.directory, { recursive: true, mode: 0o700 });
   }
-  const mexDir = join(root, ".mex");
-  if (!existsSync(mexDir)) {
-    if (!createMexDir) {
-      throw new GraphMaintenanceError(
-        "GRAPH_INDEX_MISSING",
-        "The graph index does not exist. Run `mex graph rebuild` first.",
-      );
-    }
-    mkdirSync(mexDir, { recursive: true, mode: 0o700 });
+  const stats = lstatSync(location.directory);
+  return { projectRoot: resolve(projectRoot), projectRootReal: realpathSync(projectRoot), location,
+    mexDir: location.directory, mexDirReal: realpathSync(location.directory), mexDirDev: stats.dev, mexDirIno: stats.ino,
+    database: currentGraphPath(projectRoot), lock: join(location.directory, "graph.lock"), lockGate: "" };
+}
+function acquireMaintenanceLock(paths: MaintenancePaths, _options: InternalMaintenanceOptions): { assertOwned(): void; release(): void } {
+  try { return acquireGraphWriter(paths.location); }
+  catch (error) { throw new GraphMaintenanceError((error as { code?: string }).code === "GRAPH_MAINTENANCE_LOCKED" ? "GRAPH_MAINTENANCE_LOCKED" : "GRAPH_MAINTENANCE_PATH_UNSAFE", errorMessage(error)); }
+}
+
+export interface WarmGraphArtifact {
+  path: string;
+  canonicalPath: string;
+  size: number;
+  digest: string;
+  assertCurrent(): void;
+}
+
+/** Bind a resident checkout once to the audited base and overlay byte identities. */
+export function pinWarmGraphArtifact(path: string, base?: WarmGraphArtifact): WarmGraphArtifact {
+  assertClearSidecars(path);
+  const canonical = realpathSync.native(path);
+  const before = lstatSync(path, { bigint: true });
+  const stat = lstatSync(path);
+  if (!before.isFile()) throw new Error("The published graph is not a regular file.");
+  const identity = captureDatabaseIdentity(path);
+  const artifact = holdWarmGraphArtifact(path, canonical, identity, before);
+  if (!holdsAuditedBytes(canonical, stat, base?.canonicalPath)) {
+    const db = openSqlite(path, { readOnly: true, immutable: true });
+    try {
+      if (!hasV5GraphSchema(db) || overlayBase(db) !== (base && basename(base.path))) {
+        throw new Error("The published graph has the wrong base or schema.");
+      }
+      installGraphViews(db, path);
+      const problems = [...inspectV5GraphSchema(db), ...quickCheck(db), ...inspectV5GraphInvariants(db)];
+      if (problems.length) throw new Error(`Invalid published graph: ${problems.join(", ")}.`);
+    } finally { db.close(); }
+    base?.assertCurrent();
   }
-  const mexStats = lstatSync(mexDir);
-  if (!mexStats.isDirectory() || mexStats.isSymbolicLink()) {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_PATH_UNSAFE",
-      "The .mex maintenance directory must be a contained, non-symlink directory.",
-    );
-  }
-  const mexReal = realpathSync(mexDir);
-  if (!isContained(rootReal, mexReal)) {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_PATH_UNSAFE",
-      "The .mex maintenance directory resolves outside the project root.",
-    );
-  }
-  const database = join(mexDir, "graph.db");
-  if (existsSync(database)) assertRegularNonSymlink(database, "graph database");
+  artifact.assertCurrent();
+  return artifact;
+}
+
+function holdWarmGraphArtifact(
+  path: string, canonicalPath: string, identity: DatabaseIdentity, stamp = lstatSync(path, { bigint: true }),
+): WarmGraphArtifact {
+  // Keep the pointer spelling for name and identity checks. Only audit records
+  // use native realpaths, whose directory case may differ on Windows.
   return {
-    projectRoot: root,
-    projectRootReal: rootReal,
-    mexDir,
-    mexDirReal: mexReal,
-    mexDirDev: mexStats.dev,
-    mexDirIno: mexStats.ino,
-    database,
-    lock: join(mexDir, LOCK_FILE),
-    lockGate: join(mexDir, LOCK_GATE_FILE),
+    path, canonicalPath, size: identity.size, digest: identity.digest,
+    assertCurrent() {
+      assertClearSidecars(path);
+      const now = lstatSync(path, { bigint: true });
+      if (!now.isFile() || now.ino !== stamp.ino || now.dev !== stamp.dev || now.size !== stamp.size
+        || now.mtimeNs !== stamp.mtimeNs || now.ctimeNs !== stamp.ctimeNs
+        || ((now.ino === 0n || now.ctimeNs % 1_000_000n === 0n) && captureDatabaseIdentityUntimed(path, undefined, false).digest !== identity.digest)) {
+        throw new Error("The published graph changed since the resident engine opened it.");
+      }
+    },
   };
 }
 
-function acquireMaintenanceLock(
-  paths: MaintenancePaths,
-  options: InternalMaintenanceOptions,
-): MaintenanceLock {
-  const owner: LockOwner = {
-    pid: process.pid,
-    token: createToken(options),
-    startedAt: currentDate(options).toISOString(),
-  };
-  const gate = acquireLockGate(paths, owner);
+/** The current pointer must name the same files the resident session opened. */
+export function assertWarmGraphPublication(location: GraphLocation, base: WarmGraphArtifact, live: WarmGraphArtifact): void {
+  const pointer = readGraphPointer(location);
+  if (graphLocatorMoved(location) || !pointer || join(location.directory, pointer.base) !== base.path
+    || join(location.directory, pointer.overlay ?? pointer.base) !== live.path) {
+    throw new Error("The graph was published by another writer.");
+  }
+  base.assertCurrent();
+  if (live !== base) live.assertCurrent();
+}
+
+interface NativeWarmPublication {
+  location: GraphLocation;
+  base: WarmGraphArtifact;
+  previous: WarmGraphArtifact;
+  output: string;
+  result: { files: number; nodes: number; edges: number; shadowedFiles?: number | null };
+  expected: ReadonlyMap<string, NativeGraphFile>;
+  requiredShadows: ReadonlySet<string>;
+  metadata: GraphEngineBuildMetadata;
+  assertCurrent(): void;
+  verifyInputs(): Promise<boolean>;
+}
+
+/** Audit changed rows against the pinned base, then publish under the caller's writer lease. */
+export async function publishNativeWarmOverlay(input: NativeWarmPublication): Promise<{
+  artifact: WarmGraphArtifact; publishedAt: number;
+} | undefined> {
+  const { location, base, previous, output, result, expected, requiredShadows, metadata } = input;
+  input.assertCurrent();
+  timeGraphPhase("native.warm.continuity", () => restoreStandaloneContinuity(previous.path, output, true));
+  assertClearSidecars(output);
+  const identity = captureDatabaseIdentity(output);
+  const validating = performance.now();
+  const db = openSqlite(output, { readOnly: true, immutable: true });
   try {
-    options.__internal?.afterLockGateAcquired?.(paths.lockGate);
-    assertMaintenanceDirectoryUnchanged(paths);
-    assertLockOwned(paths.lockGate, gate.owner, gate.identity);
-    for (let attempt = 0; attempt < 2; attempt += 1) {
-      let fd: number | null = null;
-      try {
-        assertMaintenanceDirectoryUnchanged(paths);
-        assertLockOwned(paths.lockGate, gate.owner, gate.identity);
-        const noFollow = "O_NOFOLLOW" in constants ? constants.O_NOFOLLOW : 0;
-        fd = openSync(
-          paths.lock,
-          constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | noFollow,
-          0o600,
-        );
-        writeFileSync(fd, `${JSON.stringify(owner)}\n`, "utf8");
-        fsyncSync(fd);
-        closeSync(fd);
-        fd = null;
-        const identity = captureLockIdentity(paths.lock);
-        assertLockOwned(paths.lockGate, gate.owner, gate.identity);
-        fsyncMaintenanceDirectory(paths);
-        return {
-          owner,
-          identity,
-          release: () => releaseMaintenanceLock(paths, owner, identity),
-        };
-      } catch (error) {
-        if (fd !== null) closeSync(fd);
-        if (errorCode(error) !== "EEXIST") throw error;
-        if (attempt === 0 && reclaimDeadLock(paths, paths.lock, gate, options)) continue;
-        throw new GraphMaintenanceError(
-          "GRAPH_MAINTENANCE_LOCKED",
-          "Another graph maintenance operation is already active for this project.",
-        );
-      }
+    if (!hasV5GraphSchema(db) || overlayBase(db) !== basename(base.path)) throw new Error("The resident candidate has the wrong base or schema.");
+    installGraphViews(db, output);
+    const problems = [...inspectV5GraphSchema(db), ...quickCheck(db), ...inspectV5GraphInvariants(db)];
+    if (problems.length) throw new Error(`Invalid resident graph candidate: ${problems.join(", ")}.`);
+
+    const snapshot = db.prepare(`SELECT indexed_at AS indexedAt, indexed_branch AS indexedBranch,
+      lower(hex(indexed_head)) AS head, compiler_version AS compilerVersion, extractor_version AS extractorVersion,
+      resolver_version AS resolverVersion, lower(hex(grammar_hash)) AS grammarHash, lower(hex(config_hash)) AS configHash,
+      lower(hex(manifest_hash)) AS manifestHash, lower(hex(corpus_digest)) AS sourceCorpusDigest,
+      source_count AS sources FROM main.snapshot`).get() as Partial<GraphEngineBuildMetadata> & { head: string; sources: number };
+    if (!snapshot || snapshot.sources !== expected.size || result.files !== expected.size || (snapshot.head || null) !== metadata.indexedHead
+      || (["indexedAt", "indexedBranch", "compilerVersion", "extractorVersion", "resolverVersion", "grammarHash",
+        "configHash", "manifestHash", "sourceCorpusDigest"] as const).some(key => snapshot[key] !== metadata[key])) {
+      throw new Error("The resident graph candidate does not describe the observed checkout.");
     }
-  } finally {
-    gate.release();
-  }
-  throw new GraphMaintenanceError(
-    "GRAPH_MAINTENANCE_LOCKED",
-    "Another graph maintenance operation is already active for this project.",
-  );
-}
-
-function acquireLockGate(paths: MaintenancePaths, owner: LockOwner): MaintenanceLock {
-  assertMaintenanceDirectoryUnchanged(paths);
-  let fd: number | null = null;
-  try {
-    const noFollow = "O_NOFOLLOW" in constants ? constants.O_NOFOLLOW : 0;
-    fd = openSync(
-      paths.lockGate,
-      constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | noFollow,
-      0o600,
-    );
-    writeFileSync(fd, `${JSON.stringify(owner)}\n`, "utf8");
-    fsyncSync(fd);
-    closeSync(fd);
-    fd = null;
-    const identity = captureLockIdentity(paths.lockGate);
-    fsyncMaintenanceDirectory(paths);
-    return {
-      owner,
-      identity,
-      release: () => releaseLockGate(paths, owner, identity),
-    };
-  } catch (error) {
-    if (fd !== null) closeSync(fd);
-    if (errorCode(error) === "EEXIST") {
-      const existing = readLockOwner(paths.lockGate);
-      if (!existing || !processIsAlive(existing.pid)) {
-        const path = toRepoRelative(paths.projectRoot, paths.lockGate);
-        const message = "A prior graph lock acquisition was interrupted and left its acquisition gate behind. Verify no mex process is running, remove the reported gate path, and retry.";
-        throw new GraphMaintenanceError(
-          "GRAPH_MAINTENANCE_GATE_STALE",
-          `${message} Gate: ${path}.`,
-          [{
-            code: "GRAPH_MAINTENANCE_GATE_STALE",
-            severity: "error",
-            message,
-            path,
-          }],
-        );
+    const shadows = new Set<string>();
+    const files = db.prepare(`SELECT s.path, lower(hex(f.content_hash)) AS hash, f.size, f.extractor_version AS extractor
+      FROM main.shadow_files s LEFT JOIN main.files f USING(path)`).iterate() as Iterable<{
+      path: string; hash: string; size: number | null; extractor: string | null;
+    }>;
+    for (const row of files) {
+      const wanted = expected.get(row.path);
+      if (wanted ? row.hash !== wanted.contentHash || row.size !== wanted.size || row.extractor !== wanted.extractorVersion : row.size !== null) {
+        throw new Error("The resident overlay has an unexpected source row.");
       }
-      throw new GraphMaintenanceError(
-        "GRAPH_MAINTENANCE_LOCKED",
-        "Another graph maintenance lock acquisition is already in progress for this project.",
-      );
+      shadows.add(row.path);
     }
-    throw error;
-  }
+    if (shadows.size !== result.shadowedFiles || [...requiredShadows].some(path => !shadows.has(path))) {
+      throw new Error("The resident overlay omitted a changed source.");
+    }
+  } finally { db.close(); }
+  recordGraphPhase("native.warm.validate", performance.now() - validating);
+  revalidateLiveDatabase(output, identity);
+  // The engine and the continuity writer both closed their transactions.
+  // Flush the sidecar-free candidate while the engine proves source stamps.
+  const synced = timeGraphPhaseAsync("native.warm.finalize", async () => {
+    const handle = await openFile(output, constants.O_RDWR | (constants.O_NOFOLLOW ?? 0));
+    try { await handle.sync(); } finally { await handle.close(); }
+  });
+  const [verified, durable] = await Promise.allSettled([input.verifyInputs(), synced]);
+  if (durable.status === "rejected") throw durable.reason;
+  if (verified.status === "rejected") throw verified.reason;
+  if (!verified.value) return undefined;
+  input.assertCurrent();
+  assertClearSidecars(output);
+  revalidateLiveDatabase(output, identity);
+  const file = timeGraphPhase("native.warm.publish", () => publishGraphOverlay(location, output, basename(base.path), {
+    head: metadata.indexedHead, files: result.files, nodes: result.nodes, edges: result.edges,
+    build: { finishedAt: new Date().toISOString(), overlayFiles: result.shadowedFiles },
+  }));
+  const publishedAt = performance.now();
+  const canonical = realpathSync.native(file);
+  recordAuditedDatabase(canonical, identity.size, identity.digest, {
+    canonicalDbPath: base.canonicalPath, size: base.size, digest: base.digest,
+  });
+  return { artifact: holdWarmGraphArtifact(file, canonical, identity), publishedAt };
 }
 
-function releaseLockGate(
-  paths: MaintenancePaths,
-  owner: LockOwner,
-  identity: StatIdentity,
-): void {
-  try {
-    assertMaintenanceDirectoryUnchanged(paths);
-    assertLockOwned(paths.lockGate, owner, identity);
-    unlinkSync(paths.lockGate);
-    fsyncMaintenanceDirectory(paths);
-  } catch {
-    // A replaced directory or gate is never deleted through a stale owner.
-  }
-}
-
-function reclaimDeadLock(
-  paths: MaintenancePaths,
-  lockPath: string,
-  gate: MaintenanceLock,
-  options: InternalMaintenanceOptions,
-): boolean {
-  assertMaintenanceDirectoryUnchanged(paths);
-  const owner = readLockOwner(lockPath);
-  if (!owner || processIsAlive(owner.pid)) return false;
-  options.__internal?.beforeDeadLockReclaim?.(lockPath);
-  assertMaintenanceDirectoryUnchanged(paths);
-  const before = safeLstat(lockPath);
-  if (!before || !before.isFile() || before.isSymbolicLink()) return false;
-  const current = readLockOwner(lockPath);
-  const after = safeLstat(lockPath);
-  if (!current || current.token !== owner.token || !after || !sameStatIdentity(before, after)) return false;
-  try {
-    // Every cooperating creator holds lockGate from its O_EXCL lock creation
-    // through this reclaim decision. The final token/inode check is therefore
-    // a compare-and-delete with respect to concurrent MEX reclaimers/creators.
-    assertMaintenanceDirectoryUnchanged(paths);
-    assertLockOwned(paths.lockGate, gate.owner, gate.identity);
-    unlinkSync(lockPath);
-    fsyncMaintenanceDirectory(paths);
-    return true;
-  } catch (error) {
-    if (error instanceof GraphMaintenanceError) throw error;
-    return false;
-  }
-}
-
-function releaseMaintenanceLock(
-  paths: MaintenancePaths,
-  owner: LockOwner,
-  identity: StatIdentity,
-): void {
-  try {
-    assertMaintenanceDirectoryUnchanged(paths);
-    assertLockOwned(paths.lock, owner, identity);
-    unlinkSync(paths.lock);
-    fsyncMaintenanceDirectory(paths);
-  } catch {
-    // A lost or replaced owner token is safer to leave for explicit diagnosis.
-  }
-}
-
-function readLockOwner(lockPath: string): LockOwner | null {
-  let fd: number | null = null;
-  try {
-    const before = lstatSync(lockPath);
-    if (!before.isFile() || before.isSymbolicLink() || before.size > MAX_LOCK_BYTES) return null;
-    const noFollow = "O_NOFOLLOW" in constants ? constants.O_NOFOLLOW : 0;
-    fd = openSync(lockPath, constants.O_RDONLY | noFollow);
-    const opened = fstatSync(fd);
-    if (!sameStatIdentity(before, opened)) return null;
-    const raw = readFileSync(fd, "utf8");
-    const after = fstatSync(fd);
-    if (!sameStatIdentity(opened, after)) return null;
-    const parsed = JSON.parse(raw) as Partial<LockOwner>;
-    if (!Number.isInteger(parsed.pid) || Number(parsed.pid) <= 0
-      || typeof parsed.token !== "string" || !/^[a-f0-9]{32,128}$/u.test(parsed.token)
-      || typeof parsed.startedAt !== "string" || !Number.isFinite(Date.parse(parsed.startedAt))) return null;
-    return { pid: Number(parsed.pid), token: parsed.token, startedAt: parsed.startedAt };
-  } catch {
-    return null;
-  } finally {
-    if (fd !== null) closeSync(fd);
-  }
-}
-
-function captureLockIdentity(lockPath: string): StatIdentity {
-  const stats = lstatSync(lockPath);
-  if (!stats.isFile() || stats.isSymbolicLink() || stats.size > MAX_LOCK_BYTES) {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_PATH_UNSAFE",
-      `The maintenance lock ${basename(lockPath)} is not a bounded regular file.`,
-    );
-  }
-  return stats;
-}
-
-function assertLockOwned(
-  lockPath: string,
-  owner: LockOwner,
-  identity: StatIdentity,
-): void {
-  const current = readLockOwner(lockPath);
-  const stats = safeLstat(lockPath);
-  if (!current
-    || current.pid !== owner.pid
-    || current.token !== owner.token
-    || !stats
-    || !sameStatIdentity(stats, identity)) {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_RACE",
-      `The maintenance lock ${basename(lockPath)} changed ownership unexpectedly.`,
-    );
-  }
-}
-
-function processIsAlive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return errorCode(error) !== "ESRCH";
-  }
+/**
+ * Record a graph file this process wrote and checked as audited, so readers
+ * need not audit it again. @internal
+ */
+export function recordWrittenGraphAudited(path: string): void {
+  const identity = captureDatabaseIdentity(path);
+  recordAuditedDatabase(realpathSync.native(path), identity.size, identity.digest);
 }
 
 function captureDatabaseIdentity(path: string): DatabaseIdentity {
@@ -1770,14 +1229,14 @@ function captureDatabaseIdentity(path: string): DatabaseIdentity {
  * that are hashed are also written to that descriptor, so the copy is bound
  * to the digest in one read.
  */
-function captureDatabaseIdentityUntimed(path: string, copyTo?: number): DatabaseIdentity {
+function captureDatabaseIdentityUntimed(path: string, copyTo?: number, useMemo = true): DatabaseIdentity {
   assertRegularNonSymlink(path, "graph database");
   const noFollow = "O_NOFOLLOW" in constants ? constants.O_NOFOLLOW : 0;
   const fd = openSync(path, constants.O_RDONLY | noFollow);
   try {
     const before = fstatSync(fd);
     // Bytes this operation already hashed with the identity unchanged since.
-    const remembered = copyTo === undefined ? recallDigest(path, before) : undefined;
+    const remembered = useMemo && copyTo === undefined ? recallDigest(path, before) : undefined;
     if (remembered !== undefined) {
       const pathNow = lstatSync(path);
       if (sameStatIdentity(before, pathNow) && !pathNow.isSymbolicLink()) {
@@ -1830,73 +1289,14 @@ function captureDatabaseIdentityUntimed(path: string, copyTo?: number): Database
   }
 }
 
-function copyExactDatabase(
-  paths: MaintenancePaths,
-  sourcePath: string,
-  destinationPath: string,
-  expected: DatabaseIdentity,
-  // Whether the copy must be durable on return. A candidate is fsynced again
-  // before it is published, and a rollback copy before it is restored or
-  // retained, so neither needs it until then.
-  durable = true,
-): DatabaseIdentity {
+function copyExactDatabase(paths: MaintenancePaths, source: string, destination: string, expected: DatabaseIdentity, _durable = true): DatabaseIdentity {
   assertMaintenanceDirectoryUnchanged(paths);
-  assertOwnedDatabasePath(destinationPath);
-  if (existsSync(destinationPath)) {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_PATH_UNSAFE",
-      `Refusing to overwrite an existing owned maintenance path (${basename(destinationPath)}).`,
-    );
-  }
-  assertMaintenanceDirectoryUnchanged(paths);
-  // One read hashes the source and writes the copy: the source identity is
-  // captured across the whole copy (stat stable from open to close), and the
-  // copy is then read back and must carry the expected digest.
-  const noFollow = "O_NOFOLLOW" in constants ? constants.O_NOFOLLOW : 0;
-  const destination = openSync(
-    destinationPath,
-    constants.O_CREAT | constants.O_EXCL | constants.O_WRONLY | noFollow,
-    0o600,
-  );
-  let source: DatabaseIdentity;
-  try {
-    // Keep the source's permission bits, as a file copy would.
-    fchmodSync(destination, lstatSync(sourcePath).mode & 0o777);
-    source = timeGraphPhase("envelope.dbIdentityHash", () => captureDatabaseIdentityUntimed(sourcePath, destination));
-  } catch (error) {
-    closeSync(destination);
-    cleanupOwnedDatabasePath(paths, destinationPath);
-    throw error;
-  }
-  closeSync(destination);
-  if (!sameDatabaseIdentity(source, expected)) {
-    cleanupOwnedDatabasePath(paths, destinationPath);
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_RACE",
-      "The live graph changed before it could be copied safely.",
-    );
-  }
-  const copied = captureDatabaseIdentity(destinationPath);
-  if (copied.digest !== expected.digest || copied.size !== expected.size) {
-    cleanupOwnedDatabasePath(paths, destinationPath);
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_RACE",
-      "The graph database changed while an exact maintenance copy was being created.",
-    );
-  }
-  assertMaintenanceDirectoryUnchanged(paths);
-  if (durable) fsyncFile(destinationPath);
+  revalidateLiveDatabase(source, expected);
+  cloneGraph(source, destination);
+  revalidateLiveDatabase(source, expected);
+  const copied = captureDatabaseIdentity(destination);
+  if (copied.digest !== expected.digest || copied.size !== expected.size) throw new GraphMaintenanceError("GRAPH_MAINTENANCE_RACE", "The graph clone differs from its source.");
   return copied;
-}
-
-function assertOwnedCopyUnchanged(path: string, expected: DatabaseIdentity): void {
-  assertOwnedDatabasePath(path);
-  if (!existsSync(path) || !sameDatabaseIdentity(captureDatabaseIdentity(path), expected)) {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_RACE",
-      `The owned maintenance copy ${basename(path)} changed after its exact bytes were bound.`,
-    );
-  }
 }
 
 function revalidateLiveDatabase(path: string, expected: DatabaseIdentity | null): void {
@@ -1924,11 +1324,14 @@ async function validateCandidate(
   assertStatus: (status: GraphStatus) => void = assertPublishableCandidate,
   bandHashMemo?: Map<string, readonly string[]>,
   fingerprintScope?: readonly string[],
+  maintenanceInputs?: GraphMaintenanceInputs,
 ): Promise<ValidatedCandidate> {
   assertMaintenanceDirectoryUnchanged(paths);
+  finalizeGraph(candidatePath);
   assertClearSidecars(candidatePath);
   const identityBefore = captureDatabaseIdentity(candidatePath);
-  const status = await inspect(options, paths.projectRoot, candidatePath, bandHashMemo, fingerprintScope);
+  const status = await inspect(options, paths.projectRoot, candidatePath, bandHashMemo, fingerprintScope,
+    maintenanceInputs, assertStatus === assertPublishableCandidate ? true : undefined);
   assertMaintenanceDirectoryUnchanged(paths);
   assertStatus(status);
   assertClearSidecars(candidatePath);
@@ -1974,6 +1377,7 @@ function assertSnapshotWithinIdentityCheck(path: string): void {
   assertClearSidecars(path);
   const db = openSqlite(path, { readOnly: true, immutable: true });
   try {
+    if (hasV5GraphSchema(db)) installGraphViews(db, path);
     const row = db.prepare(
       "SELECT value FROM project_metadata WHERE key = ?",
     ).get(GRAPH_SNAPSHOT_METADATA_KEY) as { value?: unknown } | undefined;
@@ -2030,11 +1434,10 @@ function assertRefreshable(status: GraphStatus): void {
     "GRAPH_INDEX_PATH_UNAVAILABLE",
     "GRAPH_SOURCE_INSPECTION_INCOMPLETE",
     "GRAPH_SEMANTIC_INPUT_INSPECTION_INCOMPLETE",
-    "GRAPH_REPO_INSPECTION_INCOMPLETE",
     "GRAPH_MANIFEST_INSPECTION_FAILED",
     "GRAPH_STATUS_OBSERVATION_RACE",
   ]);
-  if (status.schemaVersion !== DB_SCHEMA_VERSION
+  if ((status.schemaVersion !== DB_SCHEMA_VERSION && status.schemaVersion !== ENGINE_GRAPH_SCHEMA_VERSION)
     || status.status === "corrupt"
     || status.status === "rebuild_required"
     || status.diagnostics.some((diagnostic) => blockedCodes.has(diagnostic.code))) {
@@ -2082,7 +1485,7 @@ function assertRepairSourceSafe(status: GraphStatus): void {
 
 function assertRepairPublishableCandidate(status: GraphStatus): void {
   if (status.status === "stale") return;
-  assertPublishableCandidate(status);
+  assertPublishableCandidate(status, true);
 }
 
 /**
@@ -2095,13 +1498,15 @@ function assertRepairPublishableCandidate(status: GraphStatus): void {
  * a rebuild would reproduce exactly, which leaves the repository with no graph
  * at all rather than a graph with a documented hole.
  *
- * Corpus-*wide* breaches and incomplete inspections are deliberately absent:
- * those mean the observation itself is untrustworthy, not that one file is
- * missing from a trustworthy one.
+ * A Git status failure leaves dirtiness unknown. Publication checks refs
+ * independently and still requires complete source and manifest observations.
  */
 const PUBLISHABLE_DEGRADED_CODES = new Set([
   "GRAPH_PARSE_DEGRADED",
-  "GRAPH_INDEX_HEAD_CHANGED",
+  "GRAPH_ENGINE_FALLBACK",
+  "GRAPH_ENGINE_WASI",
+  "GRAPH_REPO_STATE_UNAVAILABLE",
+  "GRAPH_REPO_INSPECTION_INCOMPLETE",
   // Added by the per-file skip path. Without it the publish gate discarded the
   // candidate that path exists to produce.
   "GRAPH_SOURCE_FILE_SKIPPED",
@@ -2110,8 +1515,9 @@ const PUBLISHABLE_DEGRADED_CODES = new Set([
   "GRAPH_SOURCE_DIAGNOSTICS_TRUNCATED",
 ]);
 
-function assertPublishableCandidate(status: GraphStatus): void {
-  if (status.status === "fresh") return;
+function assertPublishableCandidate(status: GraphStatus, allowHeadChange = false): void {
+  const headChanged = status.diagnostics.some(diagnostic => diagnostic.code === "GRAPH_INDEX_HEAD_CHANGED");
+  if (status.status === "fresh" && (!headChanged || allowHeadChange)) return;
   const degradedOnlyByKnownGaps = status.status === "degraded"
     && status.changes.total === 0
     && !status.changes.branchChanged
@@ -2119,7 +1525,8 @@ function assertPublishableCandidate(status: GraphStatus): void {
     && !status.changes.configChanged
     && !status.changes.grammarChanged
     && status.diagnostics.every((diagnostic) => (
-      diagnostic.severity !== "error" && PUBLISHABLE_DEGRADED_CODES.has(diagnostic.code)
+      diagnostic.severity !== "error" && (PUBLISHABLE_DEGRADED_CODES.has(diagnostic.code)
+        || (allowHeadChange && diagnostic.code === "GRAPH_INDEX_HEAD_CHANGED"))
     ));
   if (degradedOnlyByKnownGaps) return;
   throw new GraphMaintenanceError(
@@ -2127,6 +1534,17 @@ function assertPublishableCandidate(status: GraphStatus): void {
     `The isolated graph candidate validated as ${status.status}; the live graph was not replaced.`,
     status.diagnostics,
   );
+}
+
+function assertCandidateGitUnchanged(root: string, status: GraphStatus): void {
+  const { indexedBranch: branch, indexedHead: head } = status;
+  if (branch === null && head === null
+    && status.diagnostics.some(diagnostic => diagnostic.code === "GRAPH_REPO_STATE_UNAVAILABLE")) return;
+  if (gitProvenanceChanged({ branch, head }, readGraphGitProvenance(root))) {
+    throw new GraphSourceStagingError([{
+      filePath: ".git/HEAD", operation: "discover", message: "Git branch or HEAD changed during graph construction.",
+    }]);
+  }
 }
 
 function assertClearSidecarsIfPresent(path: string): void {
@@ -2167,12 +1585,16 @@ async function inspect(
   database: string,
   bandHashMemo?: Map<string, readonly string[]>,
   fingerprintScope?: readonly string[],
+  maintenanceInputs?: GraphMaintenanceInputs,
+  candidateValidation?: true,
 ): Promise<GraphStatus> {
   return (options.__internal?.inspectStatus ?? inspectGraphStatus)({
     projectRoot,
     dbPath: database,
     ...(bandHashMemo ? { bandHashMemo } : {}),
     ...(fingerprintScope ? { fingerprintScope } : {}),
+    ...(maintenanceInputs ? { maintenanceInputs } : {}),
+    ...(candidateValidation ? { candidateValidation } : {}),
   });
 }
 
@@ -2190,157 +1612,20 @@ function createToken(options: InternalMaintenanceOptions): string {
   return value;
 }
 
-function ownedPath(paths: MaintenancePaths, kind: "candidate" | "rollback" | "recovery", token: string): string {
+function ownedPath(paths: MaintenancePaths, _kind: "candidate" | "rollback" | "recovery", _token: string): string {
   assertMaintenanceDirectoryUnchanged(paths);
-  const path = join(paths.mexDir, `graph.db.${kind}-${token}`);
-  assertOwnedDatabasePath(path);
-  return path;
+  return graphTemporary(paths.location);
 }
-
-function cleanupOwnedDatabase(paths: MaintenancePaths, path: string): void {
+function cleanupOwnedDatabase(paths: MaintenancePaths, file: string): void {
   assertMaintenanceDirectoryUnchanged(paths);
-  if (dirname(path) !== paths.mexDir) return;
-  cleanupOwnedDatabasePath(paths, path);
-  cleanupDiscardedOwnedSidecars(paths, path);
+  discardGraphTemporary(file);
 }
-
-/**
- * Remove build candidates (and their SQLite sidecars) left behind by a
- * maintenance run that never reached its own cleanup: Ctrl+C, a CI timeout, or
- * a crash (issue #205). Call only while holding the maintenance lease.
- *
- * Recovery copies are deliberately retained and are never swept here.
- */
-function sweepOrphanCandidates(paths: MaintenancePaths): void {
-  assertMaintenanceDirectoryUnchanged(paths);
-  for (const name of readdirSync(paths.mexDir)) {
-    if (!name.startsWith(CANDIDATE_PREFIX)) continue;
-    const path = join(paths.mexDir, name);
-    const stats = safeLstat(path);
-    if (!stats || !stats.isFile() || stats.isSymbolicLink()) continue;
-    try {
-      cleanupOwnedDatabasePath(paths, path);
-    } catch (error) {
-      // A surviving writer or an open Windows handle may still hold the file.
-      // Leave it visible to status and retry on the next maintenance run.
-      if (!["EBUSY", "EPERM", "EACCES"].includes(errorCode(error))) throw error;
-    }
-  }
-}
-
-export interface OrphanGraphFiles {
-  /** Leftover build candidates the next maintenance run removes. */
-  candidates: string[];
-  /** Retained recovery copies; never removed automatically. */
-  retained: string[];
-  /** A live maintenance run holds the lock and may own the candidates. */
-  maintenanceActive: boolean;
-}
-
-/** Read-only listing of owned graph files under `.mex/`; never modifies anything. */
+function sweepOrphanCandidates(paths: MaintenancePaths): void { collectGraphGarbage(paths.location); }
+export interface OrphanGraphFiles { candidates: string[]; retained: string[]; maintenanceActive: boolean; }
 export function inspectOrphanGraphFiles(projectRoot: string): OrphanGraphFiles {
-  const mexDir = join(resolve(projectRoot), ".mex");
-  const result: OrphanGraphFiles = { candidates: [], retained: [], maintenanceActive: false };
-  const mexStats = safeLstat(mexDir);
-  if (!mexStats || !mexStats.isDirectory() || mexStats.isSymbolicLink()) return result;
-  let names: string[];
-  try {
-    names = readdirSync(mexDir);
-  } catch {
-    return result;
-  }
-  for (const name of names.sort()) {
-    if (!OWNED_DATABASE_PREFIXES.some((prefix) => name.startsWith(prefix))) continue;
-    const stats = safeLstat(join(mexDir, name));
-    if (!stats || !stats.isFile() || stats.isSymbolicLink()) continue;
-    (name.startsWith(CANDIDATE_PREFIX) ? result.candidates : result.retained).push(`.mex/${name}`);
-  }
-  const owner = readLockOwner(join(mexDir, LOCK_FILE));
-  result.maintenanceActive = owner !== null && processIsAlive(owner.pid);
-  return result;
-}
-
-function cleanupOwnedDatabasePath(paths: MaintenancePaths, path: string): void {
-  assertMaintenanceDirectoryUnchanged(paths);
-  assertOwnedDatabasePath(path);
-  try {
-    unlinkSync(path);
-  } catch (error) {
-    if (errorCode(error) !== "ENOENT") throw error;
-  }
-}
-
-function cleanupCheckpointedOwnedSidecars(paths: MaintenancePaths, databasePath: string): void {
-  assertMaintenanceDirectoryUnchanged(paths);
-  if (dirname(databasePath) !== paths.mexDir) return;
-  assertOwnedDatabasePath(databasePath);
-  // Re-probe immediately before unlinking. A non-empty WAL/journal can contain
-  // authoritative candidate data and must never be silently discarded or
-  // separated from the main file selected for publication.
-  const probe = inspectGraphSidecars(databasePath);
-  if (probe.state !== "clear") {
-    throw new GraphMaintenanceError(
-      "GRAPH_CANDIDATE_INVALID",
-      "The validated graph candidate acquired SQLite recovery state before publication.",
-    );
-  }
-  for (const suffix of ["-wal", "-journal"] as const) {
-    const path = `${databasePath}${suffix}`;
-    try {
-      const stats = lstatSync(path);
-      if (!stats.isFile() || stats.isSymbolicLink() || stats.size !== 0) {
-        throw new GraphMaintenanceError(
-          "GRAPH_CANDIDATE_INVALID",
-          `The candidate sidecar ${basename(path)} was not a checkpointed empty regular file.`,
-        );
-      }
-      assertMaintenanceDirectoryUnchanged(paths);
-      unlinkSync(path);
-    } catch (error) {
-      if (errorCode(error) !== "ENOENT") throw error;
-    }
-  }
-  // A shared-memory file contains no authoritative pages without a WAL. It is
-  // still removed only after the WAL/journal probe above proved the closed
-  // candidate checkpointed.
-  const shmPath = `${databasePath}-shm`;
-  try {
-    const stats = lstatSync(shmPath);
-    if (!stats.isFile() || stats.isSymbolicLink()) {
-      throw new GraphMaintenanceError(
-        "GRAPH_CANDIDATE_INVALID",
-        `The candidate sidecar ${basename(shmPath)} is not a regular file.`,
-      );
-    }
-    assertMaintenanceDirectoryUnchanged(paths);
-    unlinkSync(shmPath);
-  } catch (error) {
-    if (errorCode(error) !== "ENOENT") throw error;
-  }
-}
-
-/** Cleanup only after the owned candidate main file has been discarded. */
-function cleanupDiscardedOwnedSidecars(paths: MaintenancePaths, databasePath: string): void {
-  assertMaintenanceDirectoryUnchanged(paths);
-  if (dirname(databasePath) !== paths.mexDir) return;
-  assertOwnedDatabasePath(databasePath);
-  for (const suffix of ["-wal", "-shm", "-journal"] as const) {
-    try {
-      assertMaintenanceDirectoryUnchanged(paths);
-      unlinkSync(`${databasePath}${suffix}`);
-    } catch (error) {
-      if (errorCode(error) !== "ENOENT") throw error;
-    }
-  }
-}
-
-function assertOwnedDatabasePath(path: string): void {
-  if (!OWNED_DATABASE_PREFIXES.some((prefix) => basename(path).startsWith(prefix))) {
-    throw new GraphMaintenanceError(
-      "GRAPH_MAINTENANCE_PATH_UNSAFE",
-      "Refusing to modify a path not owned by graph maintenance.",
-    );
-  }
+  const location = graphLocation(projectRoot);
+  collectGraphGarbage(location);
+  return { candidates: [], retained: [], maintenanceActive: existsSync(join(location.directory, "graph.lock")) };
 }
 
 function assertRegularNonSymlink(path: string, label: string): void {
@@ -2354,6 +1639,7 @@ function assertRegularNonSymlink(path: string, label: string): void {
 }
 
 function assertMaintenanceDirectoryUnchanged(paths: MaintenancePaths): void {
+  paths.writer?.assertOwned();
   let stats: Stats;
   let real: string;
   try {
@@ -2370,7 +1656,7 @@ function assertMaintenanceDirectoryUnchanged(paths: MaintenancePaths): void {
     || stats.dev !== paths.mexDirDev
     || stats.ino !== paths.mexDirIno
     || real !== paths.mexDirReal
-    || !isContained(paths.projectRootReal, real)) {
+    || !graphStoragePathAllowed(paths.projectRoot, join(real, "graph-missing.db"))) {
     throw new GraphMaintenanceError(
       "GRAPH_MAINTENANCE_PATH_UNSAFE",
       "The bound .mex maintenance directory changed or escaped the project; no further filesystem mutation was attempted.",

@@ -1,7 +1,7 @@
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { checkToolConfigSync } from "../../drift/checkers/tool-config-sync.js";
 import { MEX_ANCHOR_END, MEX_ANCHOR_START } from "../../tool-config.js";
 import { createPlanState, savePlanState } from "../subsystem-state.js";
@@ -18,7 +18,7 @@ import {
 } from "../unfinished.js";
 
 const roots: string[] = [];
-afterEach(() => { for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
+afterEach(() => { vi.unstubAllEnvs(); for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true }); });
 
 function project(): string {
   const root = mkdtempSync(join(tmpdir(), "mex-unfinished-"));
@@ -46,7 +46,10 @@ describe("the managed setup block", () => {
     writeFileSync(join(root, ".windsurfrules"), windsurf);
     expect(managedInstructionFiles(root).sort()).toEqual([".cursorrules", "CLAUDE.md"]);
 
-    expect(syncSetupNotice(root, { done: 2, total: 9 }).sort()).toEqual([".cursorrules", "CLAUDE.md"]);
+    expect(syncSetupNotice(root, { done: 2, total: 9 })).toEqual(["CLAUDE.md"]);
+    expect(readFileSync(join(root, ".cursorrules"), "utf8")).toBe(cursor);
+    vi.stubEnv("MEX_EARLY_AGENTS", "1");
+    expect(syncSetupNotice(root, { done: 2, total: 9 })).toEqual([".cursorrules"]);
     const withBlock = readFileSync(join(root, "CLAUDE.md"), "utf8");
     expect(withBlock).toBe(`${claude}\n${MEX_SETUP_NOTICE_START}\nMEX setup is not finished (2/9). Run \`mex setup next --start\` first and do what it prints; repeat until it says setup is complete.\n${MEX_SETUP_NOTICE_END}\n`);
     expect(readFileSync(join(root, ".cursorrules"), "utf8")).toContain(`\r\n${MEX_SETUP_NOTICE_END}\r\n`);

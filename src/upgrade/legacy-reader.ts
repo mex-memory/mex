@@ -9,6 +9,8 @@ import { parseDocument } from "../wiki/markdown/parse.js";
 import { validateGrounding } from "../wiki/model/grounding.js";
 import { rootContext } from "../wiki/model/validate.js";
 import YAML from "yaml";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
 import { matchesAnyGlob } from "../wiki/index/discover.js";
 import { LegacyFiles, LegacyReadError, LEGACY_LIMITS, type LegacySource } from "./legacy-files.js";
 
@@ -50,6 +52,8 @@ export interface LegacySnapshot {
 const RESERVED = new Set(["team", "workstreams", "inbox", "relays", "playbooks"]);
 const SKIP = new Set(["local", "eval-results", "diagrams", "learned", "node_modules", ".git"]);
 const ROOT_INSTRUCTIONS = ["AGENTS.md", "CLAUDE.md"];
+/** The mark MEX 0.9 puts in every file it writes from its entries (knowledge/rule-files.ts). */
+const GENERATED_MARK = "<!-- mex:generated";
 
 function record(value: unknown): value is Record<string, unknown> {
   return value !== null && typeof value === "object" && !Array.isArray(value);
@@ -64,11 +68,16 @@ function kind(path: string): LegacyDocument["kind"] {
   return "wiki";
 }
 
+export interface LegacyReadOptions {
+  /** Paths the person keeps out of Git inside a tracked scaffold: their scratch, not its knowledge. */
+  ignored?: (path: string) => boolean;
+}
+
 /**
  * Returns original source and parsed entities/groundings, never a new baseline
  * or a freshness verdict. Works without Git, any database, or a MEX home.
  */
-export function readLegacyScaffold(projectRoot: string): LegacySnapshot {
+export function readLegacyScaffold(projectRoot: string, options: LegacyReadOptions = {}): LegacySnapshot {
   const snapshot: LegacySnapshot = { present: false, complete: true, documents: [], logRows: [], retained: [], excluded: [], diagnostics: [] };
   let omitted = 0;
   const report = (code: string, path: string, line?: number, severity: LegacyDiagnostic["severity"] = "error"): void => {
@@ -106,6 +115,8 @@ export function readLegacyScaffold(projectRoot: string): LegacySnapshot {
     }
     const ids = new Set<string>();
     const document = (source: LegacySource, path: string, type = kind(path)): void => {
+      // MEX 0.9 wrote it from its own entries; importing it would copy them back.
+      if (source.text.includes(GENERATED_MARK)) return;
       const parsed = parseWikiMarkdown({ path, text: source.text });
       // A document the parser can't read stays where it is for people and
       // yields no entries; it doesn't hold up every other document's upgrade.
@@ -151,7 +162,11 @@ export function readLegacyScaffold(projectRoot: string): LegacySnapshot {
       for (const entry of entries ?? []) {
         const path = entry.path.slice(".mex/".length);
         const parts = path.split("/");
-        if (SKIP.has(parts[0]) || parts.includes("node_modules") || parts.includes(".git")) continue;
+        if (SKIP.has(parts[0]) || parts.includes("node_modules") || parts.includes(".git") || parts.includes(".mex")) continue;
+        if (options.ignored?.(entry.path)) continue;
+        // A nested repository or worktree (its own .git) holds another
+        // checkout's scaffold, never this one's.
+        if (entry.directory && lstatSync(join(files.root, ...entry.path.split("/"), ".git"), { throwIfNoEntry: false })) continue;
         if (entry.unsafe) { report("LEGACY_UNSAFE_PATH", entry.path); continue; }
         const retained = RESERVED.has(parts[0]) || path.startsWith("events/activity/");
         const excluded = !retained && exclude.some(pattern => matchesAnyGlob(path, [pattern])
