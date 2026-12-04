@@ -21,23 +21,20 @@ func ruleFileReceipt(id, kind, level string) record.DeliveryCandidate {
 		Kind: kind, Level: level, Mode: "on", Exempt: true}
 }
 
-// startBlock fills the lifecycle's start slot using the same CheckAndMark
-// transaction as moment delivery. Its marker and entry receipts debit one
-// ledger, so resumes and parallel starts cannot send a different brief.
-func startBlock(h *record.Hooks, ev contract.Event, env Environment) (string, error) {
+func prepareStart(ev contract.Event, env Environment) brief.Result {
 	if ev.AgentID != "" {
-		return "", nil
+		return brief.Result{}
 	}
 	cwd, err := place.RealPath(ev.Cwd)
 	if err != nil {
-		return "", nil // unavailable source cannot authorize a brief
+		return brief.Result{} // unavailable source cannot authorize a brief
 	}
 	area := ""
 	if filepath.Clean(cwd) != filepath.Clean(ev.Checkout) {
 		var ok bool
 		area, ok = place.RelativeToCheckout(ev.Checkout, cwd)
 		if !ok {
-			return "", nil
+			return brief.Result{}
 		}
 	}
 	// The working-set choice is itself on trial: each session gets it or the
@@ -51,11 +48,8 @@ func startBlock(h *record.Hooks, ev contract.Event, env Environment) (string, er
 		ws = workingSet(ev, env)
 	}
 	hints := hintGate(env.RecordDirectory, ev.ProjectID, ev.Agent, env.Now)
-	result, err := brief.Build(brief.Options{Checkout: ev.Checkout, MexHome: env.Home, ProjectID: ev.ProjectID, Agent: ev.Agent, Path: area, RecordDirectory: env.RecordDirectory, SessionID: ev.SessionID, AgentID: ev.AgentID, NativeCwd: ev.Cwd, Deadline: time.Now().Add(100 * time.Millisecond),
+	result, _ := brief.Build(brief.Options{Checkout: ev.Checkout, MexHome: env.Home, ProjectID: ev.ProjectID, Agent: ev.Agent, Path: area, RecordDirectory: env.RecordDirectory, SessionID: ev.SessionID, AgentID: ev.AgentID, NativeCwd: ev.Cwd, Deadline: time.Now().Add(100 * time.Millisecond),
 		IncludeCodexFallback: true, WorkingSet: ws, HintAllowed: func(id string) bool { return hints(&entries.Item{Entry: &entries.Entry{ID: id}}) }})
-	if err != nil {
-		return "", nil
-	}
 	if result.NativeStale {
 		// Best effort: the background process rebuilds MEX's rule files
 		// before the next session. The corrections cover this one.
@@ -64,6 +58,16 @@ func startBlock(h *record.Hooks, ev contract.Event, env Environment) (string, er
 	// Best effort: new commands, rule-file sections and agent memory reach
 	// the agents from the next session, without anyone running mex again.
 	_ = RequestSetupRefresh(env.RecordDirectory, ev.ProjectID, ev.Checkout, env.Now)
+	return result
+}
+
+// startBlock fills the lifecycle's start slot using the same CheckAndMark
+// transaction as moment delivery. Its marker and entry receipts debit one
+// ledger, so resumes and parallel starts cannot send a different brief.
+func startBlock(h *record.Hooks, ev contract.Event, env Environment, result brief.Result) (string, error) {
+	if result.Text == "" {
+		return result.Retractions(), nil
+	}
 	req := baseRequest(ev, env, ev.ProjectID, ev.Checkout)
 	req.OnceEntry = startMarker
 	req.Candidates = []record.DeliveryCandidate{{EntryID: startMarker, Moment: "start-brief", Form: "one-line", Action: "given", Tokens: brief.TokenBound(brief.Priority) + 32, ContentHash: contentHash(brief.Priority)}}
@@ -83,6 +87,7 @@ func startBlock(h *record.Hooks, ev contract.Event, env Environment) (string, er
 	sentSurface, otherSurface := "start-brief", workingSetSurface
 	lane := result.Lane
 	if result.Folder != nil {
+		mode := surfaceSetting(env, ev.ProjectID, workingSetSurface)
 		useWorkingSet := mode == "on" || (mode == "trial" && record.TrialArm(ev.SessionID, ev.AgentID, workingSetSurface) == "on")
 		if useWorkingSet {
 			sent, other = result.Items, result.Folder
@@ -124,6 +129,9 @@ func startBlock(h *record.Hooks, ev contract.Event, env Environment) (string, er
 	}
 	res, err := h.CheckAndMark(req)
 	if err != nil {
+		if result.NativeStale {
+			return result.Retractions(), nil
+		}
 		return "", err
 	}
 	var ids []string

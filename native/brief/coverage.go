@@ -1,6 +1,7 @@
 package brief
 
 import (
+	"bytes"
 	"encoding/json"
 	"os"
 	"path"
@@ -18,15 +19,17 @@ import (
 
 // CoverageFile records exact, currently present native text, not a plan to write it.
 type CoverageFile struct {
-	Path   string   `json:"path"`
-	Agents []string `json:"agents"`
-	Scope  []string `json:"scope"`
-	IDs    []string `json:"ids"`
-	Hash   string   `json:"hash"`
+	Path      string   `json:"path"`
+	Agents    []string `json:"agents"`
+	Scope     []string `json:"scope"`
+	IDs       []string `json:"ids"`
+	Hash      string   `json:"hash"`
+	generated map[string]string
 }
 
 type Coverage struct {
-	Files []CoverageFile `json:"files"`
+	Files            []CoverageFile `json:"files"`
+	nativeUnverified bool
 }
 
 func contains(values []string, want string) bool {
@@ -193,7 +196,7 @@ func readCoverage(root, home *os.Root, opts Options, cache ruleCache) Coverage {
 			}
 		}
 		agents := nativeAgents(root, f.Path, f.Agents)
-		c.Files = append(c.Files, CoverageFile{f.Path, agents, f.Scope, ids, f.Hash})
+		c.Files = append(c.Files, CoverageFile{Path: f.Path, Agents: agents, Scope: f.Scope, IDs: ids, Hash: f.Hash})
 	}
 	for _, source := range []struct {
 		root *os.Root
@@ -216,10 +219,24 @@ func readCoverage(root, home *os.Root, opts Options, cache ruleCache) Coverage {
 		}
 		for name, want := range manifest.Files {
 			body, err := readFile(root, name, 8<<10)
-			if err != nil || hash(body) != want || !strings.Contains(string(body), "<!-- mex:generated") {
+			if err != nil {
+				// A directory rename can carry its generated AGENTS.md along.
+				if path.Base(name) == "AGENTS.md" && path.Dir(name) != "." && safePath(name) {
+					if _, err := root.Stat(path.Dir(name)); os.IsNotExist(err) {
+						c.nativeUnverified = true
+					}
+				}
 				continue
 			}
-			f := CoverageFile{Path: name, Hash: want}
+			if !strings.Contains(string(body), "<!-- mex:generated") {
+				continue
+			}
+			body = []byte(strings.ReplaceAll(string(body), "\r\n", "\n"))
+			if hash(body) != want {
+				c.nativeUnverified = true
+				continue
+			}
+			f := CoverageFile{Path: name, Hash: want, generated: map[string]string{}}
 			switch {
 			case path.Base(name) == "AGENTS.md":
 				f.Agents = nativeAgents(root, name, []string{"codex", "claude-code"})
@@ -255,8 +272,11 @@ func readCoverage(root, home *os.Root, opts Options, cache ruleCache) Coverage {
 			default:
 				continue
 			}
-			for _, match := range entryComment.FindAllSubmatch(body, -1) {
-				f.IDs = append(f.IDs, string(match[1]))
+			for _, match := range entryComment.FindAllSubmatchIndex(body, -1) {
+				id := string(body[match[2]:match[3]])
+				f.IDs = append(f.IDs, id)
+				start := bytes.LastIndexByte(body[:match[0]], '\n') + 1
+				f.generated[id] = normalizeFallbackText(string(body[start:match[0]]))
 			}
 			c.Files = append(c.Files, f)
 		}

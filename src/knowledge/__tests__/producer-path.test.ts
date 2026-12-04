@@ -26,6 +26,8 @@ beforeEach(() => {
   git(base, "init", "-q", "repo");
   git(root, "config", "user.email", "t@example.test"); git(root, "config", "user.name", "T"); git(root, "config", "core.autocrlf", "false");
   writeFileSync(join(root, "package.json"), JSON.stringify({ name: "fixture", scripts: { test: "vitest run" } }, null, 2));
+  mkdirSync(join(root, "src"));
+  writeFileSync(join(root, "src/main.ts"), "export {};");
   git(root, "add", "."); git(root, "commit", "-qm", "init");
   vi.stubEnv("MEX_HOME", home); vi.stubEnv("MEX_HOOK_BINARY", binary);
   options = { projectPath: root, home, binary };

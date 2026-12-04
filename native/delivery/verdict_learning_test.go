@@ -61,6 +61,7 @@ func TestLearnedHeldNeedsCurrentInputs(t *testing.T) {
 			} {
 				t.Run(level+"/"+kind+"/"+tc.name, func(t *testing.T) {
 					f := newFixture(t)
+					f.file("src/a.ts", "export {}")
 					id := "mx_deep" + strings.Repeat("b", 32)
 					f.heldLearned(spec{id: id, kind: kind, level: level, scope: "src/**", source: "review", evidence: "review",
 						producer: "learn-deeper", oneLine: "Use the checked loader."})

@@ -50,6 +50,7 @@ func build(t *testing.T, opts Options) Result {
 func TestBriefPriorityPersonalThenAtMostThreeAreaClaims(t *testing.T) {
 	opts := setup(t)
 	opts.Path = "apps/api/handler.ts"
+	put(t, opts.Checkout, opts.Path, "")
 	for _, id := range []string{"mx_rule01", "mx_rule02", "mx_rule03", "mx_rule04"} {
 		put(t, opts.Checkout, ".mex/learned/"+id+".md", entry(id, "Small claim.", "rule", "apps/api/**", "[]"))
 	}
@@ -211,7 +212,7 @@ func TestSetupRecipesLeaveRoomForPersonalNotes(t *testing.T) {
 	put(t, opts.Checkout, "AGENTS.md", text)
 	manifest(t, opts.MexHome, "projects/"+project+"/native-local.json", "AGENTS.md", text)
 	r = build(t, opts)
-	if !r.NativeStale || len(r.Corrections) != 0 || len(r.Items) != 1 || r.Items[0].ID != "mx_person" {
+	if !r.NativeStale || len(r.Corrections) != 1 || r.Corrections[0].ID != id || len(r.Items) != 1 || r.Items[0].ID != "mx_person" {
 		t.Fatalf("setup recipe consumed brief room: %+v", r)
 	}
 }
@@ -474,5 +475,57 @@ func TestLearnedEntriesStayOutOfStartAndWorkingSetBriefs(t *testing.T) {
 				t.Fatalf("learned entry selected: %+v", item)
 			}
 		}
+	}
+}
+func TestBriefWithholdsUnsupportedNotesAfterWorktreeChanges(t *testing.T) {
+	opts := setup(t)
+	put(t, opts.Checkout, "src/generated/types.ts", "export const x = 1")
+	put(t, opts.Checkout, "src/config.ts", "export const PORT = 3412")
+	put(t, opts.Checkout, "package.json", `{"scripts":{"test":"vitest","test:unit":"vitest run"}}`)
+	cases := []struct{ id, claim, kind, scope, check string }{
+		{"mx_quick01", "Before pushing, run npm run test:unit.", "rule", "**", "\n    - kind: key\n      role: supporting\n      target: {file: package.json, pointer: '/scripts/test:unit'}\n      saw: {value: 'vitest run'}\n      files: {}"},
+		{"mx_scoped1", "Generated types are read-only.", "pitfall", "src/generated/**", "[]"},
+		{"mx_port01", "Use port 3412.", "fact", "**", "\n    - kind: value\n      role: complete\n      target: {file: src/config.ts, symbol: PORT}\n      saw: {value: 3412}\n      files: {}"},
+	}
+	for _, c := range cases {
+		put(t, opts.MexHome, "projects/"+project+"/notes/"+c.id+".md", entry(c.id, c.claim, c.kind, c.scope, c.check))
+	}
+	if before := build(t, opts); len(before.Items) != len(cases) {
+		t.Fatalf("missing fresh notes: %s", before.Text)
+	}
+	put(t, opts.Checkout, "package.json", `{"scripts":{"test:ci":"vitest"}}`)
+	put(t, opts.Checkout, "src/config.ts", "export const PORT = 5100")
+	if err := os.Rename(filepath.Join(opts.Checkout, "src/generated"), filepath.Join(opts.Checkout, "src/gen")); err != nil {
+		t.Fatal(err)
+	}
+	after := build(t, opts)
+	for _, c := range cases {
+		if strings.Contains(after.Text, c.claim) {
+			t.Fatalf("stale note %s reached brief: %s", c.id, after.Text)
+		}
+	}
+}
+
+func TestBriefRetractsGeneratedTextWhenEntryAlreadyUsesTheNewScript(t *testing.T) {
+	opts := setup(t)
+	const id = "mx_recipe1"
+	const old = "Run the old quick tests."
+	const fresh = "Run the new quick tests."
+	checks := "\n    - kind: command\n      role: complete\n      target: {file: package.json, pointer: '/scripts/test:quick', run: npm run test:quick}\n      saw: {exists: true}\n      files: {}"
+	put(t, opts.Checkout, "package.json", `{"scripts":{"test:quick":"vitest"}}`)
+	put(t, opts.MexHome, "projects/"+project+"/notes/"+id+".md", entry(id, fresh, "recipe", "**", checks))
+	rules := func(line string) {
+		text := "<!-- mex:generated -->\n- " + line + " <!-- mex:" + id + " -->\n"
+		put(t, opts.Checkout, "AGENTS.md", text)
+		manifest(t, opts.MexHome, "projects/"+project+"/native-local.json", "AGENTS.md", text)
+	}
+	rules(old)
+	if result := build(t, opts); !result.NativeStale || !strings.Contains(result.Text, "Correction:") || strings.Contains(result.Text, old) {
+		t.Fatalf("old generated version left unretracted: %s", result.Text)
+	}
+	rules(fresh)
+	opts.Deadline = time.Now().Add(-time.Second)
+	if result := build(t, opts); result.NativeStale || len(result.Corrections) > 0 {
+		t.Fatalf("current generated version retracted: %s", result.Text)
 	}
 }

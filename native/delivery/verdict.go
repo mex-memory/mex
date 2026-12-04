@@ -54,6 +54,8 @@ type shapeEnv struct {
 	judged          *judgement.Reader
 	judgedTried     bool
 	learnedDeadline time.Time
+	live            *check.Evaluator
+	liveTried       bool
 }
 
 func (s *shapeEnv) reader() *index.Reader {
@@ -68,9 +70,23 @@ func (s *shapeEnv) reader() *index.Reader {
 
 func (s *shapeEnv) close() {
 	s.judged.Close()
+	if s.live != nil {
+		_ = s.live.Close()
+	}
 	if s.index != nil {
 		_ = s.index.Close()
 	}
+}
+
+func (s *shapeEnv) evaluator() *check.Evaluator {
+	if !s.liveTried {
+		s.liveTried = true
+		s.live, _ = check.NewEvaluator(s.checkout)
+		if s.live != nil {
+			s.live.LimitDelivery(time.Now().Add(record.ReaderOperationTimeout))
+		}
+	}
+	return s.live
 }
 
 // shape applies the sheet 40 table: what each kind becomes under each verdict.
@@ -80,7 +96,37 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 	it := c.item
 	s := shaped{candidate: c, verdict: verdict, action: "given", full: it.Full, oneLine: it.OneLine, fullTok: it.FullTokens, lineTok: it.OneLineTokens}
 	kind := it.Entry.Kind
+	withhold := func() shaped { s.action, s.full, s.oneLine, s.fullTok, s.lineTok = "withheld", "", "", 0, 0; return s }
 	learned := it.Entry.Learned()
+	if env != nil {
+		live := env.evaluator()
+		if live == nil || live.MissingScope(it.Entry.Scope) {
+			s.verdict = broken
+			return withhold()
+		}
+		if !learned && len(it.Entry.Checks) > 0 {
+			current := live.EvaluateItem(it.Entry).Verdict
+			if current != held {
+				s.verdict = current
+				if kind == "fact" && current != broken && verdict != broken {
+					if text, ok := pointer(it.Entry, env); ok {
+						s.action, s.full, s.oneLine, s.pointer = "replaced", text, text, false
+						s.fullTok = entries.EstimateTokens(text)
+						s.lineTok = s.fullTok
+						return s
+					}
+				}
+				if kind == "recipe" && current == broken && len(it.Entry.Checks) == 1 && it.Entry.Checks[0].Kind == "command" {
+					if full, line, ok := rederive(it, env.checkout); ok {
+						s.action, s.full, s.oneLine, s.pointer = "replaced", full, line, false
+						s.fullTok, s.lineTok = entries.EstimateTokens(full), entries.EstimateTokens(line)
+						return s
+					}
+				}
+				return withhold()
+			}
+		}
+	}
 	learnedHold := learned && verdict == held
 	modelConfirmed := false
 	unverified := false
@@ -116,7 +162,6 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 		}
 	}
 	s.verdict = verdict
-	withhold := func() shaped { s.action, s.full, s.oneLine, s.fullTok, s.lineTok = "withheld", "", "", 0, 0; return s }
 	if learned && (learnedHold || kind == "rule" || kind == "decision" || kind == "pitfall" || kind == "procedure") {
 		scopePass := false
 		if verdict == unknown && env != nil && len(it.Entry.Checks) > 0 {
@@ -152,7 +197,7 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 					text = current
 				}
 			}
-			s.action, s.full, s.oneLine = "replaced", text, text
+			s.action, s.full, s.oneLine, s.pointer = "replaced", text, text, false
 			s.fullTok = entries.EstimateTokens(text)
 			s.lineTok = s.fullTok
 			return s
@@ -176,7 +221,7 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 			if !ok {
 				return withhold()
 			}
-			s.action, s.verdict, s.full, s.oneLine = "replaced", changed, text, text
+			s.action, s.verdict, s.full, s.oneLine, s.pointer = "replaced", changed, text, text, false
 			s.fullTok = entries.EstimateTokens(text)
 			s.lineTok = s.fullTok
 			return s
@@ -206,7 +251,7 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 			if !ok {
 				return withhold()
 			}
-			s.action, s.full, s.oneLine = "replaced", text, text
+			s.action, s.full, s.oneLine, s.pointer = "replaced", text, text, false
 			s.fullTok = entries.EstimateTokens(text)
 			s.lineTok = s.fullTok
 			return s
@@ -234,7 +279,7 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 			if !ok {
 				return withhold()
 			}
-			s.action, s.full, s.oneLine = "replaced", text, text
+			s.action, s.full, s.oneLine, s.pointer = "replaced", text, text, false
 			s.fullTok = entries.EstimateTokens(text)
 			s.lineTok = s.fullTok
 			return s
@@ -257,7 +302,7 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 			}
 			return withhold()
 		}
-		s.action, s.full, s.oneLine = "replaced", full, line
+		s.action, s.full, s.oneLine, s.pointer = "replaced", full, line, false
 		s.fullTok, s.lineTok = entries.EstimateTokens(full), entries.EstimateTokens(line)
 		return s
 	default: // rule, decision, pitfall, procedure
@@ -482,24 +527,29 @@ func rederive(it *entries.Item, checkout string) (full, line string, ok bool) {
 		return "", "", false
 	}
 	best := options[0]
-	newRun := strings.Replace(run, script, best.name, 1)
-	if best.dir != "." && best.dir != path.Dir(file) {
+	recorded := words(run)
+	if len(recorded) < 2 || !runners[recorded[0]] || strings.HasPrefix(best.name, "-") ||
+		strings.ContainsFunc(best.name, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(":_-.", r))
+		}) {
+		return "", "", false
+	}
+	// A script rename does not prove the old arguments or surrounding advice.
+	newRun := recorded[0] + " "
+	if recorded[0] == "npm" || recorded[1] == "run" || recorded[1] == "run-script" {
+		newRun += "run "
+	}
+	newRun += best.name
+	if best.dir != "." && best.dir != path.Dir(file) && !strings.ContainsFunc(best.dir, unsafeWorkspacePath) {
 		newRun = "cd " + best.dir + " && " + newRun
 	}
-	replace := func(s string) string {
-		s = strings.ReplaceAll(s, run, newRun)
-		return strings.ReplaceAll(s, "`"+script+"`", "`"+best.name+"`")
-	}
-	label := strings.TrimSpace(strings.TrimSuffix(it.OneLine, e.OneLine))
-	line = label + " " + replace(e.OneLine)
-	if !strings.Contains(line, newRun) {
-		line += " Run: `" + newRun + "`."
-	}
-	full = label + " " + replace(e.Text)
-	if !strings.Contains(full, newRun) {
-		full += " Run: `" + newRun + "`."
-	}
-	return full, line, true
+	manifest := path.Join(best.dir, "package.json")
+	line = fmt.Sprintf("MEX found a possible replacement in `%s`: `%s`. Check the script before running it.", manifest, newRun)
+	return line, line, true
+}
+
+func unsafeWorkspacePath(r rune) bool {
+	return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune("/_-.", r))
 }
 
 func nameParts(name string) []string {

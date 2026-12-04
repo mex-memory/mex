@@ -18,7 +18,7 @@ func TestRuleChangeBecomesPointerWithoutRepeatingClaim(t *testing.T) {
 	for _, kind := range []string{"rule", "decision", "pitfall"} {
 		t.Run(kind, func(t *testing.T) {
 			f := newFixture(t)
-			f.entry(spec{id: "mx_policy0", kind: kind, oneLine: "The old policy is full text.", checks: []string{fmt.Sprintf("    - kind: source\n      role: supporting\n      target: {file: src/main.ts}\n      saw: {hash: sha256:%s}\n      files: {}\n", strings.Repeat("a", 64))}})
+			f.entry(spec{id: "mx_policy0", kind: kind, oneLine: "The old policy is full text.", checks: []string{fmt.Sprintf("    - kind: source\n      role: supporting\n      target: {file: src/main.ts}\n      saw: {hash: %s}\n      files: {}\n", contentHash("current code"))}})
 			f.file("src/main.ts", "current code\n")
 			head := strings.Repeat("a", 40)
 			f.file(".git/HEAD", "ref: refs/heads/work\n")
@@ -35,6 +35,7 @@ func TestRuleChangeBecomesPointerWithoutRepeatingClaim(t *testing.T) {
 			h := "sha256:" + hex.EncodeToString(sum[:])
 			it := entries.Item{Entry: e, Hash: h, Full: "The secret old policy is full text.", OneLine: e.OneLine, Level: "team"}
 			senv := &shapeEnv{checkout: f.root, rulesTried: true, rules: &rulechange.Snapshot{Version: 1, Checkout: f.root, Position: gitstate.Position{Branch: "refs/heads/work", Head: head}, Entries: []rulechange.Signal{{ID: e.ID, EntryHash: h, Reasons: []string{"changed"}}}}}
+			defer senv.close()
 			got := shape(candidate{item: &it}, held, senv)
 			if got.action != "replaced" || !strings.Contains(got.full, "src/main.ts") || strings.Contains(got.full, "secret old policy") {
 				t.Fatalf("%#v", got)

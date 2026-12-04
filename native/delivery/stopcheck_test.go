@@ -20,6 +20,8 @@ import (
 
 // apiObligation is knowledge-08's CI path obligation for packages/api.
 func apiObligation(f *fixture) {
+	f.file(".github/workflows/api.yml", "on:\n  pull_request:\n    paths: ['packages/api/**']\n")
+	f.file("packages/api/package.json", `{"scripts":{"test":"vitest run"}}`)
 	f.entry(ciObligationSpec("mx_factapi", "packages/api", ".github/workflows/api.yml"))
 	f.verdict("mx_factapi", held)
 }

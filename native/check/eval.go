@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+	"time"
 
 	"github.com/mex-memory/mex/native/delivery/entries"
 )
@@ -68,9 +69,11 @@ type Result struct {
 
 // Evaluator evaluates entries against one checkout. It reads each file once.
 type Evaluator struct {
-	files *files
-	index Index
-	graph Graph
+	files        *files
+	scopeMissing map[string]bool
+	deadline     time.Time
+	index        Index
+	graph        Graph
 	// behind caches whether the index predates the checkout's HEAD: 0 unread, 1 no, 2 yes.
 	behind    int
 	urlSource func(url, capturedHash string) (urlObservation, bool)
@@ -88,8 +91,61 @@ func NewEvaluator(checkout string) (*Evaluator, error) {
 	return &Evaluator{files: f}, nil
 }
 
+// LimitDelivery bounds synchronous candidate verification apart from the
+// background evaluator, which can inspect larger evidence files.
+func (ev *Evaluator) LimitDelivery(deadline time.Time) {
+	ev.deadline = deadline
+	ev.files.maxBytes = deliveryFileBytes
+	ev.deliveryScopes = map[string]bool{}
+}
+
+func (ev *Evaluator) overdue() bool {
+	return !ev.deadline.IsZero() && !time.Now().Before(ev.deadline)
+}
+
+// MissingScope checks the concrete path named by a scope without walking the
+// checkout. A glob with no fixed prefix has no path to disprove this way.
+func (ev *Evaluator) MissingScope(scopes []string) bool {
+	for _, scope := range scopes {
+		prefix := scope
+		if i := strings.IndexAny(prefix, "*?[]{}"); i >= 0 {
+			slash := strings.LastIndex(prefix[:i], "/")
+			if slash < 0 {
+				continue
+			}
+			prefix = prefix[:slash]
+		}
+		if !safeRelative(prefix) {
+			continue
+		}
+		if ev.scopeMissing == nil {
+			ev.scopeMissing = map[string]bool{}
+		}
+		missing, seen := ev.scopeMissing[scope]
+		if !seen {
+			info, err := ev.files.root.Stat(prefix)
+			missing = err != nil || (prefix != scope && !info.IsDir())
+			ev.scopeMissing[scope] = missing
+		}
+		if missing {
+			return true
+		}
+	}
+	return false
+}
+
 // Close releases the checkout.
 func (ev *Evaluator) Close() error { return ev.files.Close() }
+
+// EvaluateItem projects the delivery codec onto the evaluator, preserving
+// trigger-dependent checks as well as the ordinary file checks.
+func (ev *Evaluator) EvaluateItem(e *entries.Entry) Result {
+	entry := Entry{ID: e.ID, Status: e.Status, When: e.When}
+	for _, c := range e.Checks {
+		entry.Checks = append(entry.Checks, Check(c))
+	}
+	return ev.Evaluate(&entry)
+}
 
 // Evaluate gives one entry its verdict.
 //
@@ -117,6 +173,10 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 		raise(Unknown)
 	}
 	for i, c := range e.Checks {
+		if ev.overdue() {
+			res.Verdict = Unknown
+			return res
+		}
 		r := ev.runWithTriggers(c, e.When)
 		r.Index, r.Kind, r.Role = i, c.Kind, c.Role
 		if c.Kind != "legacy-grounding" && c.Kind != "fixture" {
@@ -145,6 +205,9 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 		res.Checks = append(res.Checks, r)
 	}
 	res.Verdict = verdict
+	if ev.overdue() {
+		res.Verdict = Unknown
+	}
 	return res
 }
 
@@ -165,6 +228,9 @@ func rank(v string) int {
 func (ev *Evaluator) floor(c Check, inputs map[string]string) []string {
 	var changed []string
 	for path, want := range c.Files {
+		if ev.overdue() {
+			break
+		}
 		r := ev.files.read(path)
 		inputs[path] = inputState(r)
 		if !r.same(want) {

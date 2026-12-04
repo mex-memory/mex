@@ -136,7 +136,7 @@ const maxPromptPointers = 2
 // advisory hint and an existing ledger allow follow-ups without a new candidate.
 // With no candidate, covered edit, pending observation, rescue, history notice
 // or lifecycle work, the event returns before SQLite.
-func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
+func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr error) {
 	if ev.Prompt != nil {
 		prompt := *ev.Prompt
 		prompt.Text = rank.PromptText(prompt.Text)
@@ -169,6 +169,17 @@ func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
 	}
 	if isLifecycle && (ev.ProjectID == "" || ev.Checkout == "") {
 		isLifecycle = false
+	}
+	var start brief.Result
+	if isLifecycle && (reason == "startup" || reason == "clear" || reason == "fork" || reason == "resume") {
+		start = prepareStart(ev, env)
+		// Already loaded native instructions need their retraction even if
+		// recording the brief or opening hooks.db times out.
+		defer func() {
+			if hookErr != nil && start.NativeStale {
+				reply, hookErr = contract.Reply{Context: start.Retractions()}, nil
+			}
+		}()
 	}
 	var indexes fileIndexCache
 	env.fileIndexes = &indexes
@@ -337,9 +348,12 @@ func Handle(ev contract.Event, env Environment) (contract.Reply, error) {
 		if ev.Agent == "claude-code" && ev.Kind == contract.PostCompact {
 			checkCompaction(h, ev, env, res.Epoch.Number)
 		}
-		text, err := lifecycleBlock(h, ev, env, reason, signal, res.Epoch)
+		text, err := lifecycleBlock(h, ev, env, reason, signal, res.Epoch, start)
 		if err != nil {
 			return contract.Reply{}, err
+		}
+		if reason == "resume" && start.NativeStale {
+			blocks = append(blocks, start.Retractions())
 		}
 		if text != "" {
 			blocks = append(blocks, text)

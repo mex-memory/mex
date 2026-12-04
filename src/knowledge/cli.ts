@@ -144,7 +144,7 @@ export function buildKnowledgeCommands(): Command[] {
     .option("--json", "Print the full entry as JSON")
     .action(async (id, opts) => {
       await run(opts.json, async () => {
-        const { entryVerdict, expand } = await import("./store.js");
+        const { agentEntryVerdict, entryVerdict, expand } = await import("./store.js");
         const options = { projectPath: process.cwd(), consumerAgent: opts.agent };
         const item = expand(id, options);
         const { describeLearnedRecall, formatLearnedRecall, noteLearnedRecall } = await import("./recall-learned.js");
@@ -158,10 +158,11 @@ export function buildKnowledgeCommands(): Command[] {
  const {noteProbe}=await import("./what.js");noteProbe(id,"opened",{projectPath:process.cwd()});
         // The truth gate: an agent never reads an entry the code no longer
         // matches; a person sees it with that status.
-        const verdict = entryVerdict(id, options);
         const { isAgentCaller } = await import("../repo-start/caller.js");
-        if (verdict === "broken" && (opts.agent || isAgentCaller())) {
-          const message = `MEX withheld ${id}: the code no longer matches it. Read the current code instead; \`mex check\` shows which check fails.`;
+        const agent = opts.agent || isAgentCaller();
+        const verdict = (agent ? agentEntryVerdict(item, options) : undefined) ?? entryVerdict(id, options);
+        if (agent && (verdict === "broken" || verdict === "changed" || (verdict === "unknown" && item.entry.mex.checks.length))) {
+          const message = `MEX withheld ${id}: its checks do not confirm it. Read the current code or run mex check for details.`;
           if (opts.json) console.log(JSON.stringify({ ok: true, id, withheld: true, verdict, message }));
           else console.log(message);
           return;

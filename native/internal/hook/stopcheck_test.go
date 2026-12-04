@@ -19,6 +19,8 @@ const stopProofCommand = "npm run -w packages/api test"
 func seedStopProof(t *testing.T, h home, root, agent, session string) {
 	t.Helper()
 	const entryID = "mx_stopproof"
+	write(t, filepath.Join(root, ".github/workflows/api.yml"), "on:\n  pull_request:\n    paths: ['packages/api/**']\n")
+	write(t, filepath.Join(root, "packages/api/package.json"), `{"scripts":{"test":"vitest run"}}`)
 	hooks := seedStopEntry(t, h, root, entryID, `---
 mex:
   id: `+entryID+`
@@ -202,7 +204,7 @@ mex:
   checks:
     - kind: pattern
       role: supporting
-      target: {scope: "src/gen/**", pattern: "DO NOT EDIT", match: literal}
+      target: {scope: "src/gen/api.ts", pattern: "DO NOT EDIT", match: literal}
       saw: {count: 1}
       files: {}
   status: active

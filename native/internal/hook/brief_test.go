@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"crypto/sha256"
 	"database/sql"
 	"encoding/json"
 	"fmt"
@@ -103,6 +104,7 @@ func TestSessionStartChoosesByWorkingSetAndAsksForAFreshOne(t *testing.T) {
 	rule := func(id, scope, line string) {
 		write(t, filepath.Join(root, ".mex/learned/"+id+".md"), "---\nmex:\n  id: "+id+"\n  kind: rule\n  scope: ['"+scope+"']\n  source: {type: docs, ref: README.md}\n  evidence: docs\n  one_line: "+line+"\n  checks: []\n  status: active\n  created: 2026-11-15\n---\n"+line+"\n")
 	}
+	write(t, filepath.Join(root, "src/pay.ts"), "export {}")
 	rule("mx_seedrl", "src/pay.ts", "Retry payments twice.")
 	rule("mx_glob01", "**", "Global one.")
 	rule("mx_glob02", "**", "Global two.")
@@ -161,5 +163,56 @@ func TestSessionStartChoosesByWorkingSetAndAsksForAFreshOne(t *testing.T) {
 	start("ws-2")
 	if _, err = os.Stat(workset.PendingMarker(directory)); err != nil {
 		t.Fatal("an old working set didn't ask for a refresh")
+	}
+}
+
+func TestSessionStartRetractsGeneratedCommandsEvenWhenLedgerIsUnavailable(t *testing.T) {
+	for _, tc := range []struct{ agent, ruleFile string }{
+		{"claude-code", ".claude/rules/mex-local.md"},
+		{"codex", "AGENTS.md"},
+	} {
+		t.Run(tc.agent, func(t *testing.T) {
+			h, env := fakeHome(t, true)
+			root := repo(t, t.TempDir())
+			register(t, h, root, projectID, "on", "")
+			const id = "mx_setup0123456789abcdef01234567"
+			const old = "Tests: npm run obsolete."
+			const note = `---
+mex:
+  id: ` + id + `
+  kind: recipe
+  scope: ["**"]
+  source: {type: config, ref: package.json}
+  evidence: docs
+  one_line: "Tests: npm run obsolete."
+  checks:
+    - kind: command
+      role: complete
+      target: {file: package.json, pointer: /scripts/obsolete, run: npm run obsolete}
+      saw: {exists: true}
+      files: {}
+  status: active
+  created: 2026-11-15
+---
+` + old + "\n"
+			write(t, filepath.Join(h.mex, "projects", projectID, "notes", id+".md"), note)
+			const rules = "<!-- mex:generated -->\n- " + old + " <!-- mex:" + id + " -->\n"
+			write(t, filepath.Join(root, tc.ruleFile), rules)
+			manifest, _ := json.Marshal(map[string]any{"version": 1, "files": map[string]string{
+				tc.ruleFile: fmt.Sprintf("sha256:%x", sha256.Sum256([]byte(rules))),
+			}})
+			write(t, filepath.Join(h.mex, "projects", projectID, "native-local.json"), string(manifest))
+			write(t, filepath.Join(root, "package.json"), `{"scripts":{"test:ci":"vitest"}}`)
+			write(t, filepath.Join(h.recordDirectory(), "hooks.db"), "unreadable database")
+			payload, _ := json.Marshal(map[string]any{"session_id": "stale-rules", "hook_event_name": "SessionStart", "source": "startup", "cwd": root})
+			code, out := run(t, []string{tc.agent, "SessionStart"}, strings.NewReader(string(payload)), env)
+			if code != 0 || !strings.Contains(out, "Correction:") || strings.Contains(out, old) {
+				t.Fatalf("stale rule left unretracted: %d %s", code, out)
+			}
+			pending, err := os.ReadDir(filepath.Join(h.recordDirectory(), "native-pending"))
+			if err != nil || len(pending) != 1 {
+				t.Fatalf("no recorded rebuild request: %v %v", pending, err)
+			}
+		})
 	}
 }

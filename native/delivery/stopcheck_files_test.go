@@ -16,6 +16,7 @@ import (
 // generatedPitfall is knowledge-08's pitfall for files with a generated header.
 func generatedPitfall(f *fixture) {
 	const id = "mx_factgen"
+	f.file(".gitattributes", "src/gen/** linguist-generated=true\n")
 	f.entry(generatedPitfallSpec(id, "src/gen"))
 	f.verdict(id, held)
 }
@@ -29,8 +30,8 @@ func generatedPitfallSpec(id, folder string) spec {
       role: supporting
       target: {scope: %q, pattern: "DO NOT EDIT", match: literal}
       saw: {count: 2}
-      files: {}
-`, scope)},
+      files: {.gitattributes: %s}
+`, scope, contentHash("src/gen/** linguist-generated=true\n"))},
 	}
 }
 

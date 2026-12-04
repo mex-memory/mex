@@ -137,8 +137,13 @@ const PROSE_AFTER_PROGRAM = new Set(["in", "on", "at", "for", "to", "from", "wit
   "it", "this", "that", "these", "those", "we", "you", "our", "your", "its", "so", "also", "too", "rather", "than", "like", "unless",
   "when", "before", "after", "because", "if", "version", "versions", "anymore", "any", "all", "everything"]);
 
+/** Keep recorded command checks so a removed script can still fail its check. */
+export function gateStoredEntry(input: KnowledgeEntry, source: References): KnowledgeEntry {
+  return gateEntry(input, source, undefined, true);
+}
+
 /** Gates apply on writes and reads; editing learned files by hand cannot bypass them. */
-export function gateEntry(input: KnowledgeEntry, source: References, keptCheck?: (index: number) => void): KnowledgeEntry {
+export function gateEntry(input: KnowledgeEntry, source: References, keptCheck?: (index: number) => void, keepRecordedCommands = false): KnowledgeEntry {
   const clean = (value: unknown): unknown => typeof value === "string" ? stripHidden(value)
     : Array.isArray(value) ? value.map(clean)
       : value && typeof value === "object" ? Object.fromEntries(Object.entries(value).map(([k, v]) => [k, clean(v)])) : value;
@@ -158,7 +163,7 @@ export function gateEntry(input: KnowledgeEntry, source: References, keptCheck?:
   // same repository as the entry's own source: a check, never delivered text.
   const ownPulls = isLearnedEntry(entry.mex) && entry.mex.evidence === "review" ? pullRepository(entry.mex.source.ref) : undefined;
   entry.mex.checks = entry.mex.checks.filter((check, index) => {
-    const kept = check.kind === "command" ? commandExists(check.target.run, source)
+    const kept = check.kind === "command" ? keepRecordedCommands || commandExists(check.target.run, source)
       : check.kind === "source" && "url" in check.target
         ? source.links.has(check.target.url) || (ownPulls !== undefined && pullRepository(check.target.url) === ownPulls)
         : true;

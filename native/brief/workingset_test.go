@@ -21,6 +21,13 @@ func hint(id, line, scope string) string {
 
 func TestWorkingSetScoresFloorsCapsAndOrders(t *testing.T) {
 	opts := setup(t)
+	put(t, opts.Checkout, "src/a.ts", "")
+	put(t, opts.Checkout, "src/b.ts", "")
+	put(t, opts.Checkout, "src/lib/x.ts", "")
+	put(t, opts.Checkout, "src/zzz.ts", "")
+	put(t, opts.Checkout, "docs/x.md", "")
+	put(t, opts.Checkout, "docs/y.md", "")
+	put(t, opts.Checkout, "docs/z.md", "")
 	learned := func(id, line, scope string) {
 		put(t, opts.Checkout, ".mex/learned/"+id+".md", entry(id, line, "rule", scope, "[]"))
 	}
@@ -65,6 +72,8 @@ func TestWorkingSetScoresFloorsCapsAndOrders(t *testing.T) {
 
 func TestWorkingSetSkipsWhatDoesNotFitAndKeepsGoing(t *testing.T) {
 	opts := setup(t)
+	put(t, opts.Checkout, "src/a.ts", "")
+	put(t, opts.Checkout, "src/lib/y.ts", "")
 	put(t, opts.Checkout, ".mex/learned/mx_toolng.md", entry("mx_toolng", strings.Repeat("Long words here. ", 80), "rule", "src/a.ts", "[]"))
 	put(t, opts.Checkout, ".mex/learned/mx_fitsok.md", entry("mx_fitsok", "Short one.", "rule", "src/lib/**", "[]"))
 	opts.WorkingSet = &workset.Set{Version: 1, Seeds: []string{"src/a.ts", "src/lib/y.ts"}}
@@ -76,6 +85,7 @@ func TestWorkingSetSkipsWhatDoesNotFitAndKeepsGoing(t *testing.T) {
 
 func TestWorkingSetFloorDropsWeakLinks(t *testing.T) {
 	opts := setup(t)
+	put(t, opts.Checkout, "src/lib/z.ts", "")
 	// A directory scope one hop away: 0.3 × 0.5 × confidence × freshness < 0.20.
 	put(t, opts.Checkout, ".mex/learned/mx_weakhp.md", entry("mx_weakhp", "Weak hop.", "rule", "src/lib/**", "[]"))
 	opts.WorkingSet = &workset.Set{Version: 1, Seeds: []string{"README.md"}, Hops: []string{"src/lib/z.ts"}}
@@ -99,6 +109,8 @@ func TestWorkingSetPersonalNotesAreNotCappedAsGlobal(t *testing.T) {
 
 func TestWorkingSetLaneHoldsOnlyAllowedHintsApart(t *testing.T) {
 	opts := setup(t)
+	put(t, opts.Checkout, "src/a.ts", "")
+	put(t, opts.Checkout, "src/other.ts", "")
 	put(t, opts.Checkout, ".mex/learned/mx_accept.md", entry("mx_accept", "Accepted rule.", "rule", "src/a.ts", "[]"))
 	put(t, opts.MexHome, "projects/"+project+"/hints/mx_hint01.md", hint("mx_hint01", "Observed once.", "src/a.ts"))
 	put(t, opts.MexHome, "projects/"+project+"/hints/mx_hint02.md", hint("mx_hint02", "Blocked hint.", "src/a.ts"))
@@ -124,6 +136,7 @@ func TestWorkingSetLaneHoldsOnlyAllowedHintsApart(t *testing.T) {
 
 func TestWorkingSetLaneHoldsProposedDecisionsUntilInForce(t *testing.T) {
 	opts := setup(t)
+	put(t, opts.Checkout, "src/a.ts", "")
 	sha := strings.Repeat("c", 40)
 	proposed := strings.Replace(entry("mx_decide1", "Use date-fns.", "decision", "src/a.ts", "[]"), "  status: active\n", "  status: proposed\n  commit: {sha: \""+sha+"\"}\n", 1)
 	put(t, opts.Checkout, ".mex/learned/mx_decide1.md", proposed)
@@ -158,6 +171,8 @@ func TestWorkingSetLaneHoldsProposedDecisionsUntilInForce(t *testing.T) {
 // A team entry with the same scope still waits for its files.
 func TestThePersonsScopedNotesReachEveryNewSession(t *testing.T) {
 	opts := setup(t)
+	put(t, opts.Checkout, ".env", "")
+	put(t, opts.Checkout, "src/a.ts", "")
 	put(t, opts.MexHome, "projects/"+project+"/notes/mx_envnote.md", entry("mx_envnote", "Staging password rotates on Mondays.", "rule", ".env", "[]"))
 	put(t, opts.MexHome, "projects/"+project+"/notes/mx_srcnote.md", entry("mx_srcnote", "Keep handlers small.", "rule", "src/a.ts", "[]"))
 	put(t, opts.Checkout, ".mex/learned/mx_teamenv.md", entry("mx_teamenv", "Team env rule.", "rule", ".env", "[]"))
@@ -185,6 +200,7 @@ func TestThePersonsScopedNotesReachEveryNewSession(t *testing.T) {
 
 func TestEmptyWorkingSetKeepsTheAreaSelection(t *testing.T) {
 	opts := setup(t)
+	put(t, opts.Checkout, "apps/api/handler.ts", "")
 	opts.Path = "apps/api/handler.ts"
 	put(t, opts.Checkout, ".mex/learned/mx_area01.md", entry("mx_area01", "Area rule.", "rule", "apps/api/**", "[]"))
 	plain := build(t, opts)

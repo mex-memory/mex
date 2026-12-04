@@ -1,4 +1,4 @@
-import { constants, openSync, closeSync, fstatSync, readSync, lstatSync, mkdirSync, writeSync, linkSync, unlinkSync, renameSync, fsyncSync } from "node:fs";
+import { constants, statSync, openSync, closeSync, fstatSync, readSync, lstatSync, mkdirSync, writeSync, linkSync, unlinkSync, renameSync, fsyncSync } from "node:fs";
 import { join, relative, isAbsolute, sep, dirname, basename } from "node:path";
 import { randomBytes } from "node:crypto";
 import { absolutePath, realPath } from "../record/project.js";
@@ -33,6 +33,19 @@ export function containedDirectory(home: string, parts: string[], create = false
   }
   return current;
 }
+export function scopePathExists(root: string, scope: string): boolean {
+  const wildcard = scope.search(/[*?\[\]{}]/u);
+  const prefix = wildcard < 0 ? scope : scope.slice(0, wildcard).split("/").slice(0, -1).join("/");
+  if (!prefix) return true;
+  try {
+    const target = realPath(join(root, prefix));
+    const within = relative(root, target);
+    if (isAbsolute(within) || within === ".." || within.startsWith(`..${sep}`)) return false;
+    const info = statSync(target);
+    return wildcard < 0 || info.isDirectory();
+  } catch { return false; }
+}
+
 /** Exact regular-file read, bounded even if the file grows while it is open. */
 export function readEntryFile(path: string): string | undefined {
   const check = personalReadGuard(dirname(path));

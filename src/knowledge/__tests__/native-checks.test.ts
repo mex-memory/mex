@@ -1,5 +1,5 @@
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
@@ -10,7 +10,7 @@ import { serializeEntry, type EntryCheck } from "../entry.js";
 import { rebuildNative } from "../native.js";
 import { prepareShare } from "../share-plan.js";
 import { discardShare, pendingShare, runShare } from "../share.js";
-import { note } from "../store.js";
+import { note, recall } from "../store.js";
 import { entry } from "./fixtures.js";
 
 const enabled = process.env.MEX_TEST_REAL_HOOK_BINARY === "1" && spawnSync("go", ["version"]).status === 0;
@@ -48,6 +48,31 @@ describe.skipIf(!enabled)("current checks before publication", () => {
     expect(rebuildNative(options).selected).toBe(1);
     writeFileSync(file, JSON.stringify({ scripts: {} }));
     expect(rebuildNative(options).removed).toContain(".claude/rules/mex.md");
+  });
+
+  it.each([
+    ["script rename", "command", "complete", { file: "package.json", pointer: "/scripts/test", run: "npm run test" }, { scripts: { "test:ci": "vitest" } }],
+    ["script removal", "key", "supporting", { file: "package.json", pointer: "/scripts/test" }, { scripts: {} }],
+    ["value change", "value", "complete", { file: "package.json", symbol: "port" }, { scripts: { test: "vitest" }, port: 5100 }],
+    ["folder rename", undefined, undefined, undefined, undefined],
+  ] as const)("withholds an agent's search result immediately after a %s", (_name, kind, role, target, next) => {
+    const { root, file, options } = fixture();
+    writeFileSync(file, JSON.stringify({ scripts: { test: "vitest" }, port: 3412 }));
+    mkdirSync(join(root, "src/generated"), { recursive: true });
+    writeFileSync(join(root, "src/generated/types.ts"), "export const typeName = 'item';");
+    const claim = "Use the canary workflow for this repository.";
+    const scope = kind ? ["**"] : ["src/generated/**"];
+    const saved = note({ text: claim, scope }, options).entry;
+    const project = knowledgeProject(options);
+    const checks = kind ? [recordCheck(binary, { checkout: root, kind, role, target }) as EntryCheck] : [];
+    writeFileSync(join(project.location.home, "projects", project.projectId, "notes", `${saved.mex.id}.md`),
+      serializeEntry({ ...saved, mex: { ...saved.mex, checks } }));
+    const agent = { ...options, consumerAgent: "codex" };
+    expect(recall("canary", agent).entries.map(item => item.one_line)).toContain(claim);
+    if (next) writeFileSync(file, JSON.stringify(next));
+    else renameSync(join(root, "src/generated"), join(root, "src/gen"));
+    expect(recall("canary", agent).entries).toEqual([]);
+    expect(recall("canary", options).entries.map(item => item.one_line)).toContain(claim);
   });
 
   it("keeps imported legacy baselines unknown and out of generated rules in the real binary", () => {

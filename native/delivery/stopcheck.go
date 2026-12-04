@@ -147,7 +147,15 @@ func StopChecks(ev contract.Event, env Environment) contract.Reply {
 					return false
 				}
 				if !e.Learned() {
-					return e.Evidence != "mined" || (ok && v.Verdict == held)
+					if e.Evidence == "mined" && (!ok || v.Verdict != held) {
+						return false
+					}
+					item := fullItem(it)
+					verdict := unknown
+					if ok {
+						verdict = v.Verdict
+					}
+					return item != nil && shape(candidate{item: item, rel: rel}, verdict, senv).action == "given"
 				}
 				// A Stop finding sends the agent back. A pointer cannot justify
 				// that decision, even when the finding otherwise matched.

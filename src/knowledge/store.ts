@@ -2,18 +2,19 @@ import { existsSync, opendirSync } from "node:fs";
 import { join } from "node:path";
 import { openRecordReadOnly, projectIdentity } from "../record/index.js";
 import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, serializeEntry, type EntryKind, type KnowledgeEntry } from "./entry.js";
-import { containedDirectory, readEntryFile, personalReadGuard } from "./files.js";
+import { containedDirectory, readEntryFile, personalReadGuard, scopePathExists } from "./files.js";
 import { knowledgeProject, type KnowledgeOptions, type KnowledgeProject } from "./context.js";
 import { references, type References } from "./references.js";
-import { gateEntry } from "./gates.js";
+import { gateStoredEntry } from "./gates.js";
 import { entryLabel, KNOWLEDGE_PRIORITY, type KnowledgeLevel } from "./labels.js";
 import { expandTeam, teamEntries, type TeamEntry } from "./team.js";
 import { readHints, type HintEntry } from "./hints.js";
 import { aidsEnabled, rankNative } from "./native-rank.js";
 import { deriveNoteChecks } from "./note-checks.js";
-import { cachedVerdicts } from "./check.js";
+import { cachedVerdicts, currentVerdicts, type Verdict } from "./check.js";
 import { proposalFromEntry, proposeNote, proposeSync, type GateResult } from "./gate.js";
 import { isLearned } from "./native-select.js";
+import { isAgentCaller } from "../repo-start/caller.js";
 import { producerEntryId } from "./producers.js";
 export type { KnowledgeOptions } from "./context.js";
 
@@ -95,7 +96,7 @@ export function personalSnapshot(id: string, options: KnowledgeOptions, project 
   const entry = parseEntry(content);
   if (entry.mex.id !== id) throw new KnowledgeError("INVALID_ENTRY", "Entry id does not match its filename.");
   if (entry.mex.status !== "active" && !(proposed && entry.mex.status === "proposed")) throw new KnowledgeError("NOT_FOUND", "No active personal note has that id in this project.");
-  return { ...display(gated ? gateEntry(entry, source ?? references(project.root)) : entry), directory, content };
+  return { ...display(gated ? gateStoredEntry(entry, source ?? references(project.root)) : entry), directory, content };
 }
 export function expandPersonal(id: string, options: KnowledgeOptions, project = knowledgeProject(options), source?: References): PersonalEntry {
   const { level, label, entry } = personalSnapshot(id, options, project, source, true, true);
@@ -130,17 +131,32 @@ export interface RecallResult {
   hintsPartial?: boolean; ranking?: { engine: "native" | "legacy"; reason?: string };
 }
 
-/**
- * Search uses the cached verdicts. Broken entries are left out; a changed
- * learned entry offers an exact-id lookup, where its checks run again.
- */
-export function gateRecall(items: RecallItem[], options: KnowledgeOptions, project: KnowledgeProject, learned: ReadonlySet<string> = new Set()): { kept: RecallItem[]; stale: number } {
+/** Explicit reads by agents must use the same live evidence as a hook. */
+export function agentEntryVerdict(item: StoredEntry, options: KnowledgeOptions,
+  project = knowledgeProject(options), live = () => currentVerdicts(options, project)): Verdict | undefined {
+  const { mex } = item.entry;
+  if (!mex.scope.every(scope => scopePathExists(project.root, scope))) return "broken";
+  if (mex.checks.length) return live()?.get(`${item.level}/${mex.id}`) ?? "unknown";
+  return undefined;
+}
+
+/** People can inspect old claims. Agent search only offers current text. */
+export function gateRecall(items: RecallItem[], options: KnowledgeOptions, project: KnowledgeProject,
+  learned: ReadonlySet<string> = new Set(), entries?: ReadonlyMap<string, StoredEntry>): { kept: RecallItem[]; stale: number } {
   const verdicts = cachedVerdicts(options, project.projectId, project.root);
+  const agent = options.consumerAgent || isAgentCaller(options.env);
+  let live: ReturnType<typeof currentVerdicts> | null = null;
+  const evaluate = () => live === null ? (live = currentVerdicts(options, project)) : live;
   let stale = 0;
   const kept: RecallItem[] = [];
   for (const item of items) {
-    const verdict = verdicts?.get(item.id);
-    if (verdict === "broken") { stale++; continue; }
+    const entry = entries?.get(item.id);
+    const current = agent && entry ? agentEntryVerdict(entry, options, project, evaluate) : undefined;
+    const verdict = current ?? verdicts?.get(item.id);
+    if (verdict === "broken" || agent && !learned.has(item.id) && (verdict === "changed" || current === "unknown")) {
+      stale++;
+      continue;
+    }
     if (learned.has(item.id) && verdict !== "held") {
       if (verdict === "changed") kept.push({ ...item, verdict, one_line: "MEX is re-checking this learned entry.",
         source: { type: item.source.type, ref: "" }, why: undefined });
@@ -195,7 +211,7 @@ export function recallPersonal(query: string, options: KnowledgeOptions, limit =
     if (entry.mex.id !== id) throw new KnowledgeError("INVALID_ENTRY", "Entry id does not match its filename.");
     if (entry.mex.status !== "active") continue;
     source ??= references(project.root);
-    entry = gateEntry(entry, source);
+    entry = gateStoredEntry(entry, source);
     collect?.(entry);
     const searchable = new Set(words([entry.text, entry.mex.one_line, entry.mex.kind, ...entry.mex.scope].join(" ")));
     if (terms.every(term => searchable.has(term))) {
@@ -225,7 +241,7 @@ export function recall(query: string, options: KnowledgeOptions, limit = 20): Re
   // The ranker leaves out words most entries share, so with a few notes a word
   // they all use ("staging") finds nothing; the literal match then answers.
   if (ranked.hits?.length) {
-    const { kept: found, stale } = gateRecall(ranked.hits.map(hit => ({ ...recallItem(byId.get(hit.id)!), score: hit.score, why: { matched: hit.matched, exact: hit.exact } })), options, project, learned);
+    const { kept: found, stale } = gateRecall(ranked.hits.map(hit => ({ ...recallItem(byId.get(hit.id)!), score: hit.score, why: { matched: hit.matched, exact: hit.exact } })), options, project, learned, byId);
     return { entries: found.slice(0, limit), truncated: found.length > limit, withheld: team.withheld + hints.withheld, ...(stale ? { stale } : {}), ...(hints.partial ? { hintsPartial: true } : {}), ranking: { engine: "native" } };
   }
   const items = [...personal.entries, ...[...team.entries, ...hints.entries].filter(item => !project.retired.has(item.entry.mex.id) && matchesQuery(item.entry, query)).map(recallItem)];
@@ -233,7 +249,7 @@ export function recall(query: string, options: KnowledgeOptions, limit = 20): Re
   const unique = items.filter(item => !seen.has(item.id) && !!seen.add(item.id));
   unique.sort((a, b) => KNOWLEDGE_PRIORITY.indexOf(a.level) - KNOWLEDGE_PRIORITY.indexOf(b.level)
     || b.created.localeCompare(a.created) || a.id.localeCompare(b.id));
-  const { kept: entries, stale } = gateRecall(unique, options, project, learned);
+  const { kept: entries, stale } = gateRecall(unique, options, project, learned, byId);
   const withheld = team.withheld + hints.withheld;
   return { entries: entries.slice(0, limit), truncated: personal.truncated || entries.length > limit, ...(withheld ? { withheld } : {}), ...(stale ? { stale } : {}), ...(hints.partial ? { hintsPartial: true } : {}), ranking: { engine: "legacy", reason: ranked.reason ?? "no-native-hits" } };
 }

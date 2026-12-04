@@ -9,8 +9,8 @@ import { agentsInUse, liveSessions, type NativeAgent } from "./agents-in-use.js"
 import { currentVerdicts } from "./check.js";
 import { knowledgeProject, type KnowledgeOptions } from "./context.js";
 import { parseEntry } from "./entry.js";
-import { containedDirectory, readEntryFile, personalReadGuard } from "./files.js";
-import { gateEntry } from "./gates.js";
+import { containedDirectory, readEntryFile, personalReadGuard, scopePathExists } from "./files.js";
+import { gateStoredEntry } from "./gates.js";
 import { CODEX_FALLBACK, ownedByPerson, planNative } from "./native-plan.js";
 import { learnedScopeClassifier } from "./learned-scope.js";
 import { LEARNED_ALWAYS_ON_SETTING, nativeRuleText, selectNative, type Candidate } from "./native-select.js";
@@ -55,7 +55,7 @@ export function personalNotes(home: string, projectId: string, retired: Set<stri
     try {
       const text = readEntryFile(join(directory, name));
       if (!text) continue;
-      const entry = gateEntry(parseEntry(text), source);
+      const entry = gateStoredEntry(parseEntry(text), source);
       if (entry.mex.status === "active" && !retired.has(entry.mex.id)) out.push({ level: "personal", entry });
     } catch { /* an unreadable note is never written into a rule file */ }
   }
@@ -105,7 +105,12 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
   const verdicts = candidates.some(c => c.entry.mex.checks.length) ? currentVerdicts(options, project) ?? new Map() : new Map();
   // A person's choice, so it never reaches shared files, and nothing while MEX is off here.
   const broadScope = learnedScopeClassifier({ checkout: project.root, recordDirectory: project.location.directory, projectId: project.projectId });
-  const { selected } = selectNative(candidates, verdicts, { broadScope, learnedAlwaysOn: settings.learnedAlwaysOn && settings.on && !rebuild.sharedOnly });
+  const scopes = new Map<string, boolean>();
+  const anchored = candidates.filter(({ entry }) => entry.mex.scope.every(scope => {
+    if (!scopes.has(scope)) scopes.set(scope, scopePathExists(project.root, scope));
+    return scopes.get(scope);
+  }));
+  const { selected } = selectNative(anchored, verdicts, { broadScope, learnedAlwaysOn: settings.learnedAlwaysOn && settings.on && !rebuild.sharedOnly });
   const defaults = settings.registered && (rebuild.setupDefaults || settings.previous)
     ? selectAgentDefaults(project.root, { ...defaultsOptions,
       generated: selected.filter(c => c.repoWide || c.entry.mex.scope.includes("**"))

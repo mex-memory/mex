@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -81,6 +81,34 @@ describe("writing native files", () => {
     expect(read(root, path)).toBe(before);
     expect(result.kept).toContain(path);
     expect(result.written).toEqual([]);
+  });
+
+  it("removes a tracked copy moved with its vanished scope and keeps an edited copy", () => {
+    const { root, project } = setup();
+    const options = { root, projectDirectory: project };
+    const note = { ...mine("mx_moved01"), entry: entry("mx_moved01", { scope: ["src/generated/**"] }, "Keep generated files untouched.") };
+    writeNative(planNative(root, ["codex"], [note]), options);
+    renameSync(join(root, "src/generated"), join(root, "src/gen"));
+    execFileSync("git", ["-C", root, "add", "--", "src/gen/AGENTS.md"]);
+    mkdirSync(join(root, "src/other"));
+    const edited = read(root, "src/gen/AGENTS.md") + "\nAn authored instruction.\n";
+    writeFileSync(join(root, "src/other/AGENTS.md"), edited);
+
+    const git = vi.mocked(execFileSync);
+    const run = git.getMockImplementation()!;
+    git.mockImplementation(((file: string, args: readonly string[], opts: Parameters<typeof execFileSync>[2]) => {
+      if (args.includes(":(glob)**/AGENTS.md")) throw new Error("Git temporarily unavailable");
+      return run(file, args, opts);
+    }) as typeof execFileSync);
+    try { writeNative(planNative(root, ["codex"], []), options); }
+    finally { git.mockImplementation(run); }
+    expect(existsSync(join(root, "src/gen/AGENTS.md"))).toBe(true);
+
+    const rebuilt = writeNative(planNative(root, ["codex"], []), options);
+
+    expect(rebuilt.removed).toContain("src/gen/AGENTS.md");
+    expect(existsSync(join(root, "src/gen/AGENTS.md"))).toBe(false);
+    expect(read(root, "src/other/AGENTS.md")).toBe(edited);
   });
 
   it("checks planned and obsolete local paths in one Git call", () => {
