@@ -169,6 +169,11 @@ export function expandTeam(id: string, options: KnowledgeOptions): TeamEntry | u
 export function prepareTeamWrite(input: KnowledgeEntry, options: KnowledgeOptions, typedText?: string): TeamPreview {
   const root = rootFor(options), context = references(root);
   const entry = gateEntry(teamEntry(input), context);
+  // A person's own note keeps their exact words. A shared entry always passes the
+  // write gates, so a change they make holds the share instead of publishing it.
+  entry.text = sanitizeText(entry.text, context);
+  entry.mex.one_line = sanitizeText(entry.mex.one_line, context);
+  if (entry.mex.source.quote) entry.mex.source.quote = sanitizeText(entry.mex.source.quote, context);
   verifyEvidence(entry, root, typedText === undefined ? undefined : sanitizeText(typedText, context));
   const existing = teamFiles(root).find(item => item.id === entry.mex.id);
   const path = existing?.path ?? `${ROOT}/${entry.mex.id}.md`;
