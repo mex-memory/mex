@@ -50,6 +50,9 @@ const PACKAGE_NAME = /^@?[A-Za-z0-9][A-Za-z0-9._/-]*$/;
  */
 const CODE_IDENTIFIER = /^[a-z][a-z0-9]*[A-Z]/;
 
+/** A dotted member reference such as `src/auth/login.validateToken`. */
+const DOTTED_CODE_SYMBOL = /(?:^|\/)(?:[A-Za-z_$][A-Za-z0-9_$]*\.)+[a-z][A-Za-z0-9_$]*[A-Z][A-Za-z0-9_$]*$/;
+
 /** Things that look like paths but are actually code snippets, URL routes, or other non-path content */
 function isNotAPath(value: string): boolean {
   // URL routes: /voice/incoming, /api/users — start with / but have no file extension
@@ -69,6 +72,9 @@ function isNotAPath(value: string): boolean {
 
   // Annotation/config keys with slash-separated namespaces: argocd.argoproj.io/sync-wave
   if (DOTTED_KEY_WITH_SLASH.test(value)) return true;
+
+  // Dotted member references name a symbol, not a source file with an extension.
+  if (DOTTED_CODE_SYMBOL.test(value)) return true;
 
   // Code snippets: contains =, (), ;, or other code-like characters
   if (/[=();,]/.test(value)) return true;
