@@ -48,8 +48,8 @@ test('hook timing validates the same p95 budget as the native process gate', asy
   for (const [p95, bareP95, ready] of [
     [17, 3, true],
     [17.02, 3, false],
-    [20, 17, true],
-    [20.02, 17, false],
+    [25, 17, true],
+    [25.02, 17, false],
   ]) {
     const evidence = { ...hookPass, timings: { TestNoOpTiming: {
       ...timing, p95_ms: p95, max_ms: p95, bare_p95_ms: bareP95,

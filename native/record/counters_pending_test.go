@@ -60,13 +60,25 @@ func TestMissedCounterWriteIsAddedByTheNextCall(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// Each write has the hook's 10 ms deadline, and a busy machine can miss
-	// it: that call defers its counts too, and a later call adds them all.
-	// Count every call made until one lands.
-	calls := 1
+	// Ordinary calls only append to the file.
+	calls, starts := 1, 1
+	for i := 0; i < 3; i++ {
+		calls++
+		if err := RecordHookUsageOrDefer(location, "2026-11-14", "claude-code", false, false, 3); err != nil {
+			t.Fatal("an ordinary call tried hooks.db:", err)
+		}
+	}
+	if got := counterTotals(t, location); len(got) != 0 {
+		t.Fatalf("ordinary calls wrote to hooks.db: %v", got)
+	}
+	// The next session start writes everything. Each write has the hook's
+	// 10 ms deadline, and a busy machine can miss it: that call defers its
+	// counts too, and a later one adds them all. Count every call made until
+	// one lands.
 	for {
 		calls++
-		err := RecordHookUsageOrDefer(location, "2026-11-14", "claude-code", false, false, 3)
+		starts++
+		err := RecordHookUsageOrDefer(location, "2026-11-14", "claude-code", true, false, 3)
 		if err == nil {
 			break
 		}
@@ -75,7 +87,7 @@ func TestMissedCounterWriteIsAddedByTheNextCall(t *testing.T) {
 		}
 	}
 	got := counterTotals(t, location)
-	if got["agent:claude-code:hook.calls"] != calls || got["agent:claude-code:sessions"] != 1 || got["agent:claude-code:hook.ms.2"] != calls {
+	if got["agent:claude-code:hook.calls"] != calls || got["agent:claude-code:sessions"] != starts || got["agent:claude-code:hook.ms.2"] != calls {
 		t.Fatalf("counts after %d calls: %v", calls, got)
 	}
 	if _, err := os.Stat(filepath.Join(location.Directory, PendingCountersName)); !os.IsNotExist(err) {
@@ -105,6 +117,69 @@ func TestPendingCountersAcceptOnlyHookCounters(t *testing.T) {
 }
 
 // The file is bounded: past the limit, missed counts are dropped as before.
+// Ordinary calls don't open hooks.db: the call that fills the file to
+// counterFlushBytes writes every count at once, and none is lost.
+func TestOrdinaryCallsWriteHooksDBOnlyWhenTheFileIsFull(t *testing.T) {
+	location := testLocation(t)
+	initial, err := openHooks(location, testBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Kept open, as an agent session keeps hooks.db in use: a cold open can
+	// take longer than the hook's 10 ms on a slow machine.
+	defer initial.Close()
+	path := filepath.Join(location.Directory, PendingCountersName)
+	calls := 0
+	for {
+		calls++
+		_ = RecordHookUsageOrDefer(location, "2026-11-14", "codex", false, false, 3)
+		if calls == 10 {
+			if got := counterTotals(t, location); len(got) != 0 {
+				t.Fatalf("hooks.db written before the file filled: %v", got)
+			}
+		}
+		if _, err := os.Stat(path); os.IsNotExist(err) {
+			break // a write landed and took the whole file
+		}
+		if calls > 400 {
+			t.Fatal("the pending file was never written to hooks.db")
+		}
+	}
+	if calls*len("2026-11-14\tagent:codex:hook.calls\t1\n") < counterFlushBytes/2 {
+		t.Fatalf("hooks.db written after only %d calls", calls)
+	}
+	if got := counterTotals(t, location); got["agent:codex:hook.calls"] != calls || got["agent:codex:hook.ms.2"] != calls {
+		t.Fatalf("counts after %d calls: %v", calls, got)
+	}
+}
+
+// A call that can't append to the file writes its counts directly.
+func TestACallThatCantAppendWritesDirectly(t *testing.T) {
+	location := testLocation(t)
+	initial, err := openHooks(location, testBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Kept open, as an agent session keeps hooks.db in use: a cold open can
+	// take longer than the hook's 10 ms on a slow machine.
+	defer initial.Close()
+	path := filepath.Join(location.Directory, PendingCountersName)
+	for calls := 1; ; calls++ {
+		if err := os.WriteFile(path, make([]byte, maxPendingBytes), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if RecordHookUsageOrDefer(location, "2026-11-14", "codex", false, false, 3) == nil {
+			break
+		}
+		if calls > 50 {
+			t.Fatal("no direct write landed in 50 calls")
+		}
+	}
+	if got := counterTotals(t, location); got["agent:codex:hook.calls"] < 1 {
+		t.Fatalf("a full file lost the call: %v", got)
+	}
+}
+
 func TestPendingCountersAreBounded(t *testing.T) {
 	location := testLocation(t)
 	if err := os.MkdirAll(location.Directory, 0o700); err != nil {

@@ -46,7 +46,7 @@ try {
     for (let index = 0; index < 10; index++) {
       try {
         const samplePath = join(workRoot, "sample-" + index + ".json");
-        const projectRoot = copyReleaseFixture(fixture.root, join(workRoot, "cold-" + index));
+        const projectRoot = copyReleaseFixture(fixture.root, join(workRoot, "cold-" + index), { cliPath, environment });
         active = await startHub({
           projectRoot, cliPath: fileURLToPath(new URL("./startup-probe.mjs", import.meta.url)),
           startupTimeoutMs: 10_000,

@@ -8,7 +8,16 @@ export async function hookTiming({ root, run = runProcess }) {
       GOARCH: { x64: 'amd64', arm64: 'arm64' }[process.arch], MEX_HOOK_TIMING_MODE: '', MEX_HOOK_BUDGET_MS: '', MEX_HOOK_TIMING_OUT: '', MEX_TELEMETRY: '0', DO_NOT_TRACK: '1', MEX_OFFLINE: '1' },
   });
   if (result.reason) return { status: result.reason === 'tool-unavailable' ? 'unavailable' : 'fail', reason: result.reason };
-  if (result.code !== 0) return { status: 'fail', reason: 'checks-failed' };
+  if (result.code !== 0) {
+    // A red gate must say why: the timing lines and the failure itself.
+    for (const line of (result.stdout ?? '').split('\n')) {
+      try {
+        const output = JSON.parse(line).Output;
+        if (typeof output === 'string' && /no-op on|strict rule|report mode|counter|FAIL|timing_test|panic/.test(output)) process.stderr.write(`hook timing: ${output.trimEnd()}\n`);
+      } catch { /* not a go test event */ }
+    }
+    return { status: 'fail', reason: 'checks-failed' };
+  }
   const expectedPackage = 'github.com/mex-memory/mex/native/cmd/mex-hook';
   const passes = new Set(), started = new Set();
   let packagePassed = false, invalid = false;

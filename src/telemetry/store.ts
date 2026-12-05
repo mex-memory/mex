@@ -1,6 +1,6 @@
 /** Local counters and bounded report history, using Node's existing record.db. */
 import { randomUUID } from "node:crypto";
-import { existsSync, lstatSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { mexHomeDir } from "../global-config.js";
 import { openRecord, openRecordReadOnly, openHooksReadOnly, recordLocation, type RecordWriter, type RecordReader } from "../record/index.js";
@@ -129,10 +129,38 @@ export function recordLifecycle(event: ReportName, attributes: ReportAttributes 
   return withTelemetryRecord((writer) => transaction(writer, () => enqueueReport(writer, event, attributes, now, dedup))) ?? false;
 }
 
-/** This reads Go's file only. Unknown/future counters never become outgoing fields. */
+/** Counts a hook appended beside hooks.db but hasn't written into it yet. */
+export const PENDING_HOOK_COUNTERS = "counters-pending";
+const PENDING_HOOK_COUNTER_BYTES = 68 * 1024;
+
+/**
+ * Hooks batch their counts in this file and write it to hooks.db every few
+ * dozen calls, so a day's last counts can still be here when its report is
+ * made. A day is reported once, so counts that reach hooks.db later are never
+ * sent twice.
+ */
+function pendingHookCounters(from: string, until: string): CounterRow[] {
+  const path = join(recordLocation({ create: false }).directory, PENDING_HOOK_COUNTERS);
+  let text: string;
+  try {
+    const st = lstatSync(path);
+    if (!st.isFile() || st.isSymbolicLink() || st.size > PENDING_HOOK_COUNTER_BYTES) return [];
+    text = readFileSync(path, "utf8");
+  } catch { return []; }
+  const rows: CounterRow[] = [];
+  for (const line of text.split("\n")) {
+    const [day = "", name = "", count = "", ...extra] = line.split("\t");
+    if (extra.length || !/^\d{4}-\d\d-\d\d$/.test(day) || day < from || day >= until || !validCounterKey(name) || !/^\d{1,10}$/.test(count)) continue;
+    rows.push({ day, name, value: Number(count) });
+  }
+  return rows;
+}
+
+/** This reads Go's file and its pending counts only. Unknown/future counters never become outgoing fields. */
 export function dailyCounters(now = Date.now()): CounterRow[] {
   const rows: CounterRow[] = [];
   safeFiles();
+  rows.push(...pendingHookCounters(cutoffDay(now), utcDay(now)));
   for (const open of [openRecordReadOnly, openHooksReadOnly]) {
     let reader: RecordReader | undefined;
     try {
