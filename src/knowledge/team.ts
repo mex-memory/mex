@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { opendirSync } from "node:fs";
 import { join } from "node:path";
-import { projectIdentity } from "../record/project.js";
+import { repositoryRoot } from "../record/project.js";
 import { atomicCreateArtifact, atomicReplaceArtifact } from "../team/artifacts/filesystem.js";
 import { revisionOf } from "../team/artifacts/revision.js";
 import { canonicalFileDiff } from "../team/artifacts/unified-diff.js";
@@ -18,7 +18,7 @@ export interface TeamEntry { level: "team"; label: string; branch: "default" | "
 export interface TeamPreview { id: string; path: string; revision: string; before: string | null; after: string; diff: string; }
 const ROOT = ".mex/learned";
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
-const rootFor = (options: KnowledgeOptions) => projectIdentity(options.projectPath).rootPath;
+const rootFor = (options: KnowledgeOptions) => repositoryRoot(options.projectPath);
 const GIT_MS = 1500;
 
 /** `answered` is false when git timed out, was stopped, or never started. A non-zero exit still answered. */

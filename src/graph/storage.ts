@@ -4,7 +4,7 @@ import { closeSync, constants, copyFileSync, existsSync, fsyncSync, linkSync, ls
 import { basename, dirname, join, resolve } from "node:path";
 import { checkoutKey, indexDirectory, writeAtomic, writeLocator } from "../file-index/store.js";
 import { recordLocation, type LocationOptions } from "../record/location.js";
-import { absolutePath, projectIdentity, realPath } from "../record/project.js";
+import { absolutePath, projectIdentity, realPath, UnresolvedProject } from "../record/project.js";
 import { openSqlite, type SqliteDatabase } from "./db/sqlite.js";
 import { installGraphViews } from "./overlay.js";
 
@@ -71,6 +71,7 @@ export function graphLocation(root: string, options: LocationOptions = {}): Grap
   } catch { /* fall back to the project identity, which reports a missing folder */ }
   if (!result) {
     const project = projectIdentity(root);
+    if (project.kind === "unknown") throw new UnresolvedProject(project, "open this repo's index");
     result = locationFor(location, realPath(root), project.id);
   }
   cache?.set(cacheKey, result);
@@ -81,6 +82,8 @@ export function graphLocation(root: string, options: LocationOptions = {}): Grap
 export function verifiedGraphLocation(root: string, options: LocationOptions = {}): GraphLocation {
   const location = recordLocation({ ...options, create: options.create ?? true });
   const project = projectIdentity(root);
+  // A guessed folder id would point this checkout at a different index.
+  if (project.kind === "unknown") throw new UnresolvedProject(project, "open this repo's index");
   // The checkout is the folder being indexed (as for the file index), which
   // may sit below Git's top level; the project id still comes from Git.
   const result = locationFor(location, realPath(root), project.id);

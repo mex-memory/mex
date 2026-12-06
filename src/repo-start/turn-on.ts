@@ -1,8 +1,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
-import type { CheckoutRow, RecordWriter } from "../record/index.js";
-import { projectIdentity, realPath, type GitRunner, type KnownRepository } from "../record/project.js";
+import type { CheckoutRow, ProjectRow, RecordWriter } from "../record/index.js";
+import { projectIdentity, realPath, UnresolvedProject, type GitRunner, type KnownRepository, type ProjectIdentity } from "../record/project.js";
 
 export interface TurnOnResult {
   projectId: string;
@@ -13,8 +13,8 @@ export interface TurnOnResult {
   worktrees: number;
 }
 
-const runGit: GitRunner = (directory, args) => execFileSync("git", ["-C", directory, ...args], {
-  encoding: "utf8", timeout: 1500, maxBuffer: 4 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+const runGit: GitRunner = (directory, args, timeoutMs = 1500) => execFileSync("git", ["-C", directory, ...args], {
+  encoding: "utf8", timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
 }).trim();
 
 const MAX_WORKTREES = 256;
@@ -45,8 +45,20 @@ export interface KnownPlace extends KnownRepository {
  */
 export function turnOnRepository(writer: RecordWriter, root: string, git: GitRunner = runGit, known: KnownPlace = {}): TurnOnResult {
   const existing = writer.checkout(root);
-  const registered = !existing || !!existing.provisional;
-  const project = registered ? writer.register(projectIdentity(root, git, known)) : writer.project(existing.project_id)!;
+  let project: ProjectRow;
+  let registered = false;
+  if (existing && !existing.provisional) project = writer.project(existing.project_id)!;
+  else {
+    const identity = projectIdentity(root, git, known);
+    if (identity.kind === "unknown") {
+      // Keep a provisional id. A checkout that was never registered gets no guessed one.
+      if (!existing) throw new UnresolvedProject(identity, "turn it on");
+      project = writer.project(existing.project_id)!;
+    } else {
+      project = writer.register(identity);
+      registered = true;
+    }
+  }
   const checkout = writer.checkout(root)!;
   let worktrees = 0;
   let listed: string[] = [];
@@ -61,7 +73,12 @@ export function turnOnRepository(writer: RecordWriter, root: string, git: GitRun
     if (real === checkout.path) continue;
     const row = writer.db.prepare("SELECT * FROM checkouts WHERE path=?").get(real) as unknown as CheckoutRow | undefined;
     if (row && !row.provisional) continue;
-    try { writer.register(projectIdentity(real, git)); worktrees++; } catch { /* one unreadable worktree doesn't stop the yes */ }
+    try {
+      const identity: ProjectIdentity = projectIdentity(real, git);
+      if (identity.kind === "unknown") continue;
+      writer.register(identity);
+      worktrees++;
+    } catch { /* one unreadable worktree doesn't stop the yes */ }
   }
   return { projectId: project.id, checkout: writer.checkout(root)!, registered, worktrees };
 }

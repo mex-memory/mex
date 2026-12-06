@@ -1,4 +1,4 @@
-import { openRecord, openRecordReadOnly, projectIdentity, type RecordWriter } from "./index.js";
+import { openRecord, openRecordReadOnly, projectIdentity, UnresolvedProject, type RecordWriter } from "./index.js";
 import { backgroundStatus, ensureBackground, markPending, queueJob, runPendingInForeground, type EnsureResult } from "./background.js";
 import { describeJob, jobKind, jobTokenDetails, listJobs, requestJob, TERMINAL_STATES, type JobListItem, type JobRow } from "./jobs.js";
 import { detectCaller } from "../repo-start/caller.js";
@@ -297,7 +297,10 @@ export async function runJobsHere(options: { minutes?: number }): Promise<void> 
 export function runJobsDemo(options: { batches?: number; delay?: number; failAt?: number; waitFile?: string; traceFile?: string }): void {
   const writer = openRecord({ projectPath: process.cwd() });
   try {
-    const project = writer.checkout(process.cwd())?.project_id ?? projectIdentity(process.cwd()).id;
+    const stored = writer.checkout(process.cwd())?.project_id;
+    const identity = stored ? undefined : projectIdentity(process.cwd());
+    if (identity?.kind === "unknown") throw new UnresolvedProject(identity);
+    const project = stored ?? identity!.id;
     const { existing } = queueJob(writer, { kind: "demo", projectId: project, params: {
       batches: options.batches, delayMs: options.delay, failAt: options.failAt, waitFile: options.waitFile, traceFile: options.traceFile,
     } });
