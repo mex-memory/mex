@@ -36,6 +36,11 @@ if (isMainModule) {
     // `mex note: ...` typed in a session, saved by the hook shim at once.
     const { runHookNote } = await import("./knowledge/hook-note.js");
     await runHookNote();
+  } else if (process.argv[2] === "__heal-personal-rules" && process.argv.length === 3) {
+    // The hook asks for this after a personal rule leaves the path Git ignores.
+    // It never reaches command parsing, so it cannot start another repair.
+    const { runHealPersonalRules } = await import("./knowledge/personal-exclude.js");
+    await runHealPersonalRules();
   } else if (process.argv.length === 4 && process.argv[2] === "check" && process.argv[3] === "--quiet") {
     // The 0.8 post-commit hook calls this on every commit and prints whatever
     // comes back unless it holds a perfect score, so a perfect score keeps it quiet.

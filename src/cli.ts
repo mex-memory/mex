@@ -167,7 +167,16 @@ const cliTelemetry = createCliTelemetry(captureEvent, flush, undefined, (command
   const { root, discovery } = telemetryProjectLocation(command);
   return getProjectTelemetryContext(root, discovery);
 });
-program.hook("preAction", (_thisCommand, actionCommand) => {
+program.hook("preAction", async (_thisCommand, actionCommand) => {
+  // A personal rule that moved is hidden again before the command, including a
+  // dry run. The check reads files only; Git runs when a recorded file is gone.
+  try {
+    const { commandNeedsPersonalExcludeHeal } = await import("./knowledge/personal-exclude-fast.js");
+    if (commandNeedsPersonalExcludeHeal(process.cwd())) {
+      const { healPersonalRulesIn } = await import("./knowledge/personal-exclude.js");
+      for (const note of healPersonalRulesIn(process.cwd())) console.error(note);
+    }
+  } catch { /* the command still runs */ }
   let family = actionCommand;
   while (family.parent && family.parent !== program) family = family.parent;
   if (["sync", "learn"].includes(family.name()) && family.opts().dryRun) return;
