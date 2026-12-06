@@ -34,8 +34,9 @@ export interface RunGitOptions {
 
 /**
  * Shared across one process. `patient` means a longer look already succeeded, so the next
- * cheap read starts there. `spent` means a longer look still did not answer: further cheap
- * reads take only the short look, so one stuck git does not stall every later step.
+ * cheap read starts there and returns when git returns. `spent` means a longer look still
+ * did not answer. The next cheap read gets one look at that same long ceiling, not another
+ * short one: a git that is only slow still answers, and a hang is not started twice.
  */
 type Pace = "quick" | "patient" | "spent";
 let pace: Pace = "quick";
@@ -70,6 +71,13 @@ export function gitMissingSentence(didNot: string): string {
 /** What to print when git exited with its own error. The line is git's, unchanged. */
 export function gitRefusedSentence(stderr: string, didNot: string): string {
   return `Git said "${fatalLine(stderr)}". MEX didn't ${didNot}. Fix that, then run this again.`;
+}
+
+/** The sentence for a result that is not a complete answer. An `ok` result has no sentence. */
+export function gitMissSentence(result: GitResult, didNot: string): string {
+  if (result.kind === "missing") return gitMissingSentence(didNot);
+  if (result.kind === "exit") return gitRefusedSentence(result.stderr, didNot);
+  return gitSlowSentence(didNot);
 }
 
 function classify(error: unknown): GitResult {
@@ -113,9 +121,9 @@ function once(options: RunGitOptions, timeoutMs: number): GitResult {
 export function runGit(options: RunGitOptions): GitResult {
   if ((options.mode ?? "patient") === "once") return once(options, options.timeoutMs ?? PATIENT_MS);
   if (pace === "spent") {
-    const result = once(options, QUICK_MS);
-    // A short answer means git is responding again. The next miss may have one longer look.
-    if (result.kind !== "unanswered") pace = "quick";
+    // One look, long enough for a slow git. A hang costs this once and is not started again.
+    const result = once(options, PATIENT_MS);
+    if (result.kind !== "unanswered") pace = "patient";
     return result;
   }
   const firstMs = pace === "patient" ? PATIENT_MS : QUICK_MS;

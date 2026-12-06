@@ -68,19 +68,27 @@ describe("runGit", () => {
     }
   });
 
-  it("does not stack long looks after git still does not answer", () => {
-    scripted.results = ["timeout", "timeout", "timeout"];
+  it("after a full miss, a later call still gets one long look", () => {
+    scripted.results = ["timeout", "timeout", "ok", "timeout"];
     expect(runGit({ args: ["status"] })).toMatchObject({ kind: "unanswered", cause: "timeout" });
-    expect(runGit({ args: ["status"] })).toMatchObject({ kind: "unanswered", cause: "timeout" });
-    expect(calls.map(call => call.timeout)).toEqual([1_500, 10_000, 1_500]);
+    expect(runGit({ args: ["status"] }).kind).toBe("ok");
+    // The later look is one call at the long ceiling, not another 1.5s miss.
+    expect(calls.map(call => call.timeout)).toEqual([1_500, 10_000, 10_000]);
+    expect(runGit({ args: ["status"] })).toMatchObject({ kind: "unanswered" });
+    expect(calls.map(call => call.timeout)).toEqual([1_500, 10_000, 10_000, 10_000]);
   });
 
-  it("allows one longer look again after a short answer", () => {
+  it("keeps the long ceiling after a slow answer, and a fast git still uses one short look", () => {
     markGitSpent();
-    scripted.results = ["ok", "timeout", "ok"];
+    scripted.results = ["ok", "ok"];
     expect(runGit({ args: ["status"] }).kind).toBe("ok");
     expect(runGit({ args: ["status"] }).kind).toBe("ok");
-    expect(calls.map(call => call.timeout)).toEqual([1_500, 1_500, 10_000]);
+    expect(calls.map(call => call.timeout)).toEqual([10_000, 10_000]);
+    resetGitPace();
+    calls.length = 0;
+    scripted.results = ["ok"];
+    expect(runGit({ args: ["status"] }).kind).toBe("ok");
+    expect(calls.map(call => call.timeout)).toEqual([1_500]);
   });
 
   it("does not look twice for a single-attempt command, and does not spend the longer look", () => {
