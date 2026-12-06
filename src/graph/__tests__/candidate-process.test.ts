@@ -1,7 +1,8 @@
 import { currentGraphPath, graphLocation, graphTemporary } from "../storage.js";
 import { createHash } from "node:crypto";
 import { spawn, type ChildProcess } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -24,6 +25,7 @@ beforeEach(() => {
 });
 afterEach(() => vi.unstubAllEnvs());
 const children = new Set<ChildProcess>();
+const orphanWorkspaces: string[] = [];
 let bundleDir: string;
 let realEntry: string;
 let busyEntry: string;
@@ -131,7 +133,18 @@ afterEach(() => {
   children.clear();
   for (const path of roots.splice(0)) rmSync(path, { recursive: true, force: true });
 });
-afterAll(() => { if (bundleDir) rmSync(bundleDir, { recursive: true, force: true }); });
+afterAll(async () => {
+  if (bundleDir) {
+    const dependencies = join(bundleDir, "node_modules");
+    if (existsSync(dependencies)) unlinkSync(dependencies);
+    rmSync(bundleDir, { recursive: true, force: true });
+  }
+  // A terminated Windows worker can still hold its working directory during
+  // teardown. Give the OS time to release it outside the exit assertion.
+  for (const workspace of orphanWorkspaces) {
+    await rm(workspace, { recursive: true, force: true, maxRetries: 3 });
+  }
+});
 
 function hash(path: string): string { return createHash("sha256").update(readFileSync(path)).digest("hex"); }
 function artifacts(path: string): string[] {
@@ -406,8 +419,7 @@ describe("isolated graph candidate construction", () => {
     // A fatally killed parent cannot run finally. Its private workspace is
     // retained instead of deleting files while a Windows writer might be alive.
     expect(existsSync(workspace)).toBe(true);
-    // Windows can report that the process exited before releasing its file handles.
-    rmSync(workspace, { recursive: true, force: true, maxRetries: 3 });
+    orphanWorkspaces.push(workspace);
   });
 
   it("names a startup timeout as one stable line for the job", () => {
