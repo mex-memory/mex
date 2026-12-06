@@ -406,7 +406,8 @@ describe("isolated graph candidate construction", () => {
     // A fatally killed parent cannot run finally. Its private workspace is
     // retained instead of deleting files while a Windows writer might be alive.
     expect(existsSync(workspace)).toBe(true);
-    rmSync(workspace, { recursive: true, force: true });
+    // Windows can report that the process exited before releasing its file handles.
+    rmSync(workspace, { recursive: true, force: true, maxRetries: 3 });
   });
 
   it("names a startup timeout as one stable line for the job", () => {
