@@ -7,17 +7,21 @@ import (
 	"github.com/mex-memory/mex/native/internal/contract"
 )
 
-// A rule stated in passing ("always use pnpm", "we always use pnpm here") is
-// easy for an agent to act on for the task and forget to keep. RulePrompt quotes
-// it back to the agent for this turn, so it can save it with `mex note`; the
-// agent judges whether it is a lasting rule, and the person approves the
-// command. No model, no cost unless a sentence matches.
+// A rule or fact stated in passing ("always use pnpm", "money is stored as
+// cents") is easy for an agent to use for the task and forget to keep.
+// RulePrompt quotes it back for this turn, so the agent can save it with
+// `mex note`. The agent decides, and the person approves the command. No
+// model, no cost unless a sentence matches.
+//
+// The decision is a kind of sentence, not a list of verbs or nouns. A new
+// verb ("pin", "format") or a new noun ("vendor", "cents") still matches.
+// What stays closed is grammar: a tie to this task, a container word such as
+// "folder", and the words that are not objects.
 var (
 	// "From now on" says the habit outlives the task, so it wins over a tie
 	// such as "don't commit this yet". "In this repo" does not: it also shows
 	// up on ordinary tasks ("run the tests in this repo").
 	policyFrame = regexp.MustCompile(`(?i)\b(?:from now on|going forward|in future|in the future|as a rule)\b`)
-	directive   = regexp.MustCompile(`(?i)\b(?:always|never|don'?t|do not|must|prefer|avoid|commit|push|use|run)\b`)
 
 	// A team habit is the point of the sentence ("We don't use yarn"), not a
 	// relative clause ("the parser we don't use").
@@ -26,16 +30,25 @@ var (
 	explicitHabit = regexp.MustCompile(`(?i)\bwe (?:always|never|prefer|avoid|don'?t use|do not use)\b`)
 	weNeed        = regexp.MustCompile(`(?i)\bwe (?:don'?t|do not) need\b`)
 
-	// Points at the work in front of the agent. "this repo" is not in here.
+	// Points at the work in front of the agent. "this repo" is not in here;
+	// a bare "this" plus whatever noun follows is handled by thisTie.
 	hardDeicticRe = regexp.MustCompile(`(?i)` +
 		`\b(?:this time|right now|for now|just this|this once|yet)\b` +
-		`|\bthis (?:function|file|change|method|class|component|module|line|test|diff|patch|bug|task|snippet|helper|type|interface|code|pr|commit|pull|approach|one|version|implementation)\b` +
 		`|\b(?:this|that)[.!?]?$` +
-		`|\byou(?:'re| are) (?:writing|editing|changing|adding|building|working on)\b` +
 		`|\bin your (?:answer|reply|response|message)\b` +
 		`|\bbefore you (?:finish|are done|'re done)\b` +
 		`|\bwhen you(?:'re| are) done\b` +
 		`|\buntil you finish\b`)
+	// "the function you're fixing" and "the function you're writing" are the
+	// same tie: the verb is whatever they are doing right now.
+	youDoing = regexp.MustCompile(`(?i)\byou(?:'re| are) (?:\w+ )?\w+ing\b`)
+	// "for this run", "for this column", "for this" at the end.
+	forThis = regexp.MustCompile(`(?i)\bfor this\b`)
+	// "this" plus the next word. A whole-repo word is where a practice lives,
+	// not the task in front of the agent.
+	thisMention = regexp.MustCompile(`(?i)\bthis(?:\s+([a-z0-9]+))?`)
+	nowWord     = regexp.MustCompile(`(?i)\bnow\b`)
+
 	// "the fix" is this change. A condition ("without a test") means it still applies later.
 	specificWork      = regexp.MustCompile(`(?i)\bthe fix\b`)
 	practiceCondition = regexp.MustCompile(`(?i)\b(?:without|unless)\b|\bbefore you (?:commit|push|merge)\b`)
@@ -69,7 +82,8 @@ var (
 	// The object of a bare "don't commit" when it is this task's work, not a class
 	// ("lockfiles", "to main"). "files under" is matched separately and still counts.
 	currentWork = regexp.MustCompile(`(?i)\bthe (?:fix|fixes|change|changes|diff|patch|pr|branch|branches|commit|bug|bugs|test|tests|type|types|migration|build|file|files|function|helper|button|page|snapshot)\b`)
-	// A kind of thing: a folder, a file class, a pattern, a language. Not "the button".
+	// A class marker a single path does not have. "src/app.ts" is this file.
+	// "src/generated/api.ts" is a class because of "generated".
 	generalShape = regexp.MustCompile(`(?i)` +
 		`\bfiles?\s+under\b` +
 		`|\bgenerated\b` +
@@ -89,12 +103,22 @@ var (
 	definiteThat = regexp.MustCompile(`(?i)\bthe (?:tests?|types?|migration|migrations|build|builds|bug|bugs|fix|fixes|file|files|function|functions|change|changes|diff|diffs|button|buttons|page|pages|helper|helpers|snapshot|snapshots|error|errors|failure|failures|branch|branches)\s+that\b`)
 	classCue     = regexp.MustCompile(`(?i)\b(?:that|which)\b`)
 
+	// A bound is a practice whatever the verb is: "keep functions under 50 lines".
+	numericBound = regexp.MustCompile(`(?i)\b(?:under|below|above|over|within|at most|at least|no more than|fewer than)\s+\d+\b`)
+	// A fact about the repo, not an instruction. The participle keeps
+	// "the bug is in the parser" from looking like "stored as".
+	storedAs  = regexp.MustCompile(`(?i)\b(?:is|are|was|were)\s+(?:stored|kept|saved|recorded|measured|represented|expressed|counted|defined)\s+(?:as|in)\b`)
+	shipsFrom = regexp.MustCompile(`(?i)\b(?:deploy|ship|release|deploys|ships|releases|builds)\s+from\b`)
+	isNumber  = regexp.MustCompile(`(?i)\bis\s+\d{2,6}\b`)
+	// The subject of "is 404" when the number is this run's result, not a setting.
+	taskSubject = regexp.MustCompile(`(?i)\b(?:tests?|bugs?|failures?|answers?|results?|diffs?|assertions?)\b`)
+
 	neverMind  = regexp.MustCompile(`(?i)\bnever mind\b`)
 	confession = regexp.MustCompile(`(?i)\bI (?:always|never) (?:forget|forgot|remember|miss|wanted|thought)\b`)
 
 	ruleSentence = regexp.MustCompile(`[^.!?\n]+[.!?]?`)
 	ruleFence    = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`")
-	// Periods inside a token (.env, console.log, 4.17.21) are not sentence ends.
+	// Periods inside a token (.env, console.log, shipping.js) are not sentence ends.
 	internalDot = regexp.MustCompile(`([A-Za-z0-9_])\.([A-Za-z0-9_])`)
 	leadingDot  = regexp.MustCompile("(^|[\\s\"'(`])\\.([A-Za-z0-9_])")
 )
@@ -117,10 +141,77 @@ var functionWord = map[string]bool{
 	"them": true,
 }
 
+// wholePlace is "this <word>" when the word names the whole repo. Anywhere
+// else, "this <word>" is the thing in front of the agent.
+var wholePlace = map[string]bool{
+	"repo": true, "repository": true, "project": true, "codebase": true,
+}
+
+// filler is a lead-in, not the verb of an imperative ("Hey, use tabs for Go").
+var filler = map[string]bool{
+	"hey": true, "hi": true, "oh": true, "please": true, "pls": true, "plz": true,
+	"just": true, "also": true, "so": true, "and": true, "but": true, "quick": true,
+	"ok": true, "okay": true, "remember": true, "note": true, "fyi": true,
+	"always": true, "never": true, "do": true, "dont": true, "don't": true,
+	"not": true, "we": true, "you": true, "i": true, "lets": true, "let's": true,
+}
+
+// relationWord joins a general object to a general complement: "use X for Y",
+// "store X as Y", "put X in Y", "keep X under N".
+var relationWord = map[string]bool{
+	"as": true, "for": true, "in": true, "inside": true, "into": true,
+	"under": true, "onto": true, "within": true,
+}
+
+// placeHead is a container. The name in front of it is open: "vendor folder",
+// "view layer", "deploy tree".
+var placeHead = map[string]bool{
+	"folder": true, "folders": true,
+	"directory": true, "directories": true,
+	"dir": true, "dirs": true,
+	"tree": true, "trees": true,
+	"layer": true, "layers": true,
+	"package": true, "packages": true,
+	"module": true, "modules": true,
+	"schema": true, "schemas": true,
+	"table": true, "tables": true,
+	"loop": true, "loops": true,
+	"handler": true, "handlers": true,
+}
+
+// locativeStop is a complement that is not a place ("from scratch", "in parallel").
+var locativeStop = map[string]bool{
+	"scratch": true, "start": true, "parallel": true, "vain": true, "half": true,
+	"again": true, "later": true, "first": true, "once": true, "today": true,
+	"tonight": true, "now": true, "here": true, "there": true, "me": true,
+	"you": true, "them": true, "it": true, "person": true, "turn": true,
+	"place": true, "time": true, "fact": true, "order": true, "short": true,
+	"full": true, "private": true, "public": true, "particular": true,
+	"general": true, "minute": true, "minutes": true, "second": true,
+	"seconds": true, "moment": true, "bit": true, "while": true, "hour": true,
+	"hours": true, "day": true, "days": true, "sec": true,
+}
+
+// clauseBreak ends the object of a prohibition. "so that it matches" is not
+// a second practice. "errors and ignore them" still keeps "errors".
+var clauseBreak = map[string]bool{
+	"so": true, "and": true, "but": true, "or": true, "just": true, "then": true,
+	"because": true, "when": true, "if": true, "before": true, "after": true,
+	"until": true, "unless": true, "while": true, "that": true, "i'll": true,
+	"i": true, "please": true, "without": true,
+}
+
+// nonPlural ends in s and is not a kind of thing.
+var nonPlural = map[string]bool{
+	"this": true, "does": true, "has": true, "is": true, "as": true, "his": true,
+	"was": true, "always": true, "needs": true, "towards": true, "besides": true,
+	"across": true, "plus": true, "yes": true, "us": true, "matches": true,
+}
+
 const maxRuleQuote = 200
 
 // RulePrompt returns one line for a prompt that states what looks like a
-// lasting rule, or "" when none does.
+// lasting rule or fact, or "" when none does.
 func RulePrompt(ev contract.Event) string {
 	if ev.Kind != contract.Prompt || ev.Prompt == nil || !ev.Prompt.Typed || ev.ProjectID == "" || ev.AgentID != "" || ev.Background {
 		return ""
@@ -129,7 +220,9 @@ func RulePrompt(ev contract.Event) string {
 	if sentence == "" {
 		return ""
 	}
-	return `MEX: the person said "` + strings.TrimRight(sentence, ".!") + `". If that is a lasting rule or fact about this repo, not a one-off request, save it in their words with mex note "<their words>" and tell them.`
+	// "do nothing" is the other branch. A line that only says to save is easy
+	// to follow on a one-off, and the nudge itself saves nothing.
+	return `MEX: the person said "` + strings.TrimRight(sentence, ".!") + `". If it is a lasting rule or fact for later sessions, save it in their words with mex note "<their words>" and tell them. If it is only this task, do nothing.`
 }
 
 func ruleSentenceIn(text string) string {
@@ -191,9 +284,11 @@ func normalizeRuleText(s string) string {
 	return s
 }
 
-// looksLikeLastingRule reports whether the sentence points at a practice that
-// should outlive this task. What it points at decides, not the opening word:
-// "Always use pnpm" is a practice, "Always use pnpm here" points at this task.
+// looksLikeLastingRule reports whether the sentence is a practice or a fact
+// that should outlive this task. A tie to this task wins, except a policy
+// frame, which already says the habit outlives the task. When the shape is a
+// practice or a fact and nothing ties it to this task, it is offered: a
+// missed rule is not saved, and a nudge on a one-off is one judgement.
 func looksLikeLastingRule(sentence string) bool {
 	// "never mind" is not the word "never". "I always forget" is not a directive.
 	sentence = strings.TrimSpace(neverMind.ReplaceAllString(sentence, " "))
@@ -201,7 +296,7 @@ func looksLikeLastingRule(sentence string) bool {
 	if len(strings.Fields(sentence)) < 3 {
 		return false
 	}
-	if (policyFrame.MatchString(sentence) && directive.MatchString(sentence)) || habit(sentence) {
+	if policySentence(sentence) || habit(sentence) {
 		return true
 	}
 	if taskTied(sentence) {
@@ -213,7 +308,28 @@ func looksLikeLastingRule(sentence string) bool {
 	if strongPractice.MatchString(sentence) || rememberUse.MatchString(sentence) || hasStandingGate(sentence) {
 		return true
 	}
-	return weakPractice(sentence)
+	if imperativeRelation(sentence) || numericBound.MatchString(sentence) || contrastNot(sentence) {
+		return true
+	}
+	if weakPractice(sentence) || statedFact(sentence) {
+		return true
+	}
+	return false
+}
+
+// policySentence is "from now on" (and the same kind of frame) plus a real
+// instruction. The frame alone ("From now on.") is not a practice.
+func policySentence(sentence string) bool {
+	if !policyFrame.MatchString(sentence) {
+		return false
+	}
+	rest := policyFrame.ReplaceAllString(sentence, " ")
+	for _, w := range wordsOf(rest) {
+		if !functionWord[w] && !filler[w] {
+			return true
+		}
+	}
+	return false
 }
 
 func habit(sentence string) bool {
@@ -228,14 +344,14 @@ func habit(sentence string) bool {
 	if specificWork.MatchString(sentence) && !practiceCondition.MatchString(sentence) && !generalShape.MatchString(sentence) {
 		return false
 	}
-	if mentionsHere(sentence) && !explicitHabit.MatchString(sentence) {
+	if (mentionsHere(sentence) || mentionsNow(sentence)) && !explicitHabit.MatchString(sentence) {
 		return false
 	}
 	return true
 }
 
 func taskTied(sentence string) bool {
-	if hardDeictic(sentence) || mentionsHere(sentence) {
+	if hardDeictic(sentence) || mentionsHere(sentence) || mentionsNow(sentence) {
 		return true
 	}
 	if specificWork.MatchString(sentence) && !practiceCondition.MatchString(sentence) && !generalShape.MatchString(sentence) {
@@ -245,7 +361,21 @@ func taskTied(sentence string) bool {
 }
 
 func hardDeictic(sentence string) bool {
-	return hardDeicticRe.MatchString(sentence) || pronounObject(sentence)
+	return hardDeicticRe.MatchString(sentence) || youDoing.MatchString(sentence) || forThis.MatchString(sentence) || thisTie(sentence) || pronounObject(sentence)
+}
+
+// thisTie is "this" used as a pointer. "this repo" is not a pointer at the task.
+func thisTie(sentence string) bool {
+	for _, m := range thisMention.FindAllStringSubmatch(sentence, -1) {
+		noun := ""
+		if len(m) > 1 {
+			noun = strings.ToLower(m[1])
+		}
+		if !wholePlace[noun] {
+			return true
+		}
+	}
+	return false
 }
 
 // mentionsHere reports a "here" that means this place in the task. "Here's the
@@ -256,6 +386,14 @@ func mentionsHere(sentence string) bool {
 	folded = hereIs.ReplaceAllString(folded, " ")
 	folded = leadingHere.ReplaceAllString(folded, " ")
 	return hereWord.MatchString(folded)
+}
+
+// mentionsNow is "now" as this moment. "from now on" is a policy frame, not a moment.
+func mentionsNow(sentence string) bool {
+	if policyFrame.MatchString(sentence) {
+		return false
+	}
+	return nowWord.MatchString(sentence)
 }
 
 func pronounObject(sentence string) bool {
@@ -291,19 +429,284 @@ func hasStandingGate(sentence string) bool {
 	return false
 }
 
-// weakPractice is a "don't" whose object is a class of thing, not "don't run
-// the tests" and not "don't change the button".
+// imperativeRelation is "<verb> <general object> <as|for|in|under> <complement>".
+// The verb and the nouns are whatever the person said.
+func imperativeRelation(sentence string) bool {
+	words := wordsOf(sentence)
+	for i, w := range words {
+		if !relationWord[w] || badRelation(words, i) {
+			continue
+		}
+		verb, object := clauseVerbObject(words[:i])
+		if verb == "" || !generalObject(object) || !generalComplement(words[i+1:]) {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func badRelation(words []string, i int) bool {
+	next := ""
+	if i+1 < len(words) {
+		next = words[i+1]
+	}
+	switch words[i] {
+	case "for":
+		return next == "now" || next == "this" || next == "that" || next == ""
+	case "as":
+		return next == "well" || next == "if" || next == ""
+	case "in", "into", "inside", "within":
+		return next == "your" || next == "this" || next == "that" || next == "here" || next == "my" || next == "our" || next == ""
+	default:
+		return next == ""
+	}
+}
+
+func clauseVerbObject(before []string) (string, []string) {
+	i := 0
+	for i < len(before) && filler[before[i]] {
+		i++
+	}
+	if i >= len(before) {
+		return "", nil
+	}
+	verb := before[i]
+	if functionWord[verb] {
+		return "", nil
+	}
+	object := before[i+1:]
+	if len(object) == 0 || len(object) > 6 {
+		return "", nil
+	}
+	return verb, object
+}
+
+func generalObject(object []string) bool {
+	if len(object) == 0 || len(object) > 6 {
+		return false
+	}
+	switch object[0] {
+	case "the", "this", "that", "these", "those", "my", "your", "our", "its":
+		return false
+	default:
+		return true
+	}
+}
+
+func generalComplement(words []string) bool {
+	if len(words) == 0 {
+		return false
+	}
+	switch words[0] {
+	case "this", "that", "these", "those", "your", "here", "my", "our":
+		return false
+	default:
+		return true
+	}
+}
+
+// contrastNot is "use pnpm, not npm" and "pin actions to a sha, not a tag".
+func contrastNot(sentence string) bool {
+	lower := strings.ToLower(sentence)
+	loc := strings.Index(lower, ", not ")
+	if loc < 0 {
+		return false
+	}
+	left := strings.TrimSpace(sentence[:loc])
+	if len(strings.Fields(left)) < 2 {
+		return false
+	}
+	return !stepCommand.MatchString(left)
+}
+
+var stepCommand = regexp.MustCompile(`(?i)^(?:(?:please|pls|plz)\s+)?(?:do not|don't)\s+(?:run|fix|change|stop|start|commit|push)\b`)
+
+// weakPractice is a "don't" whose object is a class or a place, not "don't
+// run the tests" and not "don't change the button".
 func weakPractice(sentence string) bool {
 	if !dontRe.MatchString(sentence) && !standingBan.MatchString(sentence) {
 		return false
 	}
-	if generalShape.MatchString(sentence) {
+	if generalShape.MatchString(sentence) || hasClassClause(sentence) {
 		return true
 	}
-	if hasClassClause(sentence) {
+	if standingBan.MatchString(sentence) && !currentWork.MatchString(sentence) {
 		return true
 	}
-	return standingBan.MatchString(sentence) && !currentWork.MatchString(sentence)
+	if !dontRe.MatchString(sentence) {
+		return false
+	}
+	if practiceCondition.MatchString(sentence) || generalLocative(sentence) || prohibitedKind(sentence) {
+		return true
+	}
+	return false
+}
+
+func generalLocative(sentence string) bool {
+	words := wordsOf(sentence)
+	for i, w := range words {
+		if !isPrep(w) {
+			continue
+		}
+		phrase := phraseAfter(words, i+1)
+		if len(phrase) == 0 || deicticWord(phrase[0]) {
+			continue
+		}
+		if locativePhraseGeneral(phrase) {
+			return true
+		}
+	}
+	return false
+}
+
+func phraseAfter(words []string, start int) []string {
+	var out []string
+	for _, w := range words[start:] {
+		if isPrep(w) && len(out) > 0 {
+			break
+		}
+		out = append(out, w)
+		if len(out) == 4 {
+			break
+		}
+	}
+	return out
+}
+
+func locativePhraseGeneral(phrase []string) bool {
+	det := ""
+	ws := phrase
+	if ws[0] == "a" || ws[0] == "an" || ws[0] == "the" {
+		det = ws[0]
+		ws = ws[1:]
+	}
+	if len(ws) == 0 {
+		return false
+	}
+	head := ws[len(ws)-1]
+	if strings.ContainsAny(head, "/\\") || strings.Contains(strings.Join(ws, "/"), "/") {
+		return true
+	}
+	if placeHead[head] || kindPlural(head) {
+		return true
+	}
+	if (det == "a" || det == "an") && !locativeStop[head] {
+		return true
+	}
+	if det == "" && len(ws) == 1 && !locativeStop[head] {
+		return true
+	}
+	return false
+}
+
+func prohibitedKind(sentence string) bool {
+	rest := afterProhibition(wordsOf(sentence))
+	if len(rest) == 0 {
+		return false
+	}
+	// The first word is the verb ("touch", "allow", "mock").
+	rest = rest[1:]
+	rest = cutTail(rest)
+	if len(rest) == 0 || deicticWord(rest[0]) {
+		return false
+	}
+	prev := ""
+	for _, w := range rest {
+		if placeHead[w] && !deicticWord(prev) {
+			return true
+		}
+		if kindPlural(w) && !determinerWord(prev) {
+			return true
+		}
+		// "new dependencies" is a class. "the new button" is this task.
+		if w == "new" && !determinerWord(prev) {
+			return true
+		}
+		prev = w
+	}
+	return false
+}
+
+func afterProhibition(words []string) []string {
+	for i := 0; i < len(words); i++ {
+		if words[i] == "don't" || words[i] == "dont" {
+			return words[i+1:]
+		}
+		if words[i] == "do" && i+1 < len(words) && words[i+1] == "not" {
+			return words[i+2:]
+		}
+	}
+	return nil
+}
+
+func cutTail(words []string) []string {
+	for i, w := range words {
+		if clauseBreak[w] {
+			return words[:i]
+		}
+	}
+	return words
+}
+
+func kindPlural(w string) bool {
+	if len(w) <= 3 || !strings.HasSuffix(w, "s") || functionWord[w] || nonPlural[w] {
+		return false
+	}
+	if strings.ContainsAny(w, "./\\") {
+		return false
+	}
+	return true
+}
+
+func isPrep(w string) bool {
+	switch w {
+	case "from", "inside", "within", "into", "under", "onto", "in":
+		return true
+	default:
+		return false
+	}
+}
+
+func deicticWord(w string) bool {
+	switch w {
+	case "this", "that", "these", "those", "your", "here", "my", "our", "now":
+		return true
+	default:
+		return false
+	}
+}
+
+func determinerWord(w string) bool {
+	switch w {
+	case "the", "this", "that", "these", "those", "my", "your", "our", "its", "a", "an":
+		return true
+	default:
+		return false
+	}
+}
+
+func statedFact(sentence string) bool {
+	if storedAs.MatchString(sentence) || shipsFrom.MatchString(sentence) {
+		return true
+	}
+	loc := isNumber.FindStringIndex(sentence)
+	if loc == nil {
+		return false
+	}
+	return !taskSubject.MatchString(sentence[:loc[0]])
+}
+
+func wordsOf(sentence string) []string {
+	fields := strings.Fields(sentence)
+	out := make([]string, 0, len(fields))
+	for _, f := range fields {
+		w := strings.ToLower(strings.Trim(f, ".,!?;:\"'()[]"))
+		if w != "" {
+			out = append(out, w)
+		}
+	}
+	return out
 }
 
 // determinerVerb is the verb in "need that helper" / "fix that bug". The

@@ -301,3 +301,17 @@ func TestRulePromptTellsALastingRuleFromAOneOff(t *testing.T) {
 		}
 	}
 }
+
+// A bare plural after "don't" is a class ("errors"). "the new button" is this task.
+func TestRulePromptClassNotThisThing(t *testing.T) {
+	ev := func(text string) contract.Event {
+		return contract.Event{Kind: contract.Prompt, ProjectID: "p", SessionID: "s", Prompt: &contract.PromptIn{Text: text, Typed: true}}
+	}
+	got := RulePrompt(ev("Don't catch errors and ignore them."))
+	if !strings.Contains(got, "mex note") || !strings.Contains(got, "catch errors") {
+		t.Fatalf("class: %s", got)
+	}
+	if got := RulePrompt(ev("Don't add the new button.")); got != "" {
+		t.Fatalf("this thing: %s", got)
+	}
+}
