@@ -23,6 +23,8 @@ export function refreshRuleFiles(options: KnowledgeOptions, now = new Date(), li
   const project = knowledgeProject(options);
   const scan = scanRuleFiles(project.root, now.toISOString().slice(0, 10), listed, undefined, options.env);
   const cache: RuleCache = { version: VERSION, root: project.root, ...scan };
+  // A missed list is not "this repo has no rule files". Leave the last good scan in place.
+  if (scan.note && scan.files.length === 0) return cache;
   const writer = openRecord({ ...options, create: true });
   try {
     const projectId = writer.checkout(options.projectPath)?.project_id;
@@ -54,7 +56,7 @@ export function readRuleFiles(options: KnowledgeOptions): RuleCache | undefined 
 
 export function formatRules(cache: RuleScan): string {
   const lines: string[] = [];
-  if (!cache.files.length) return "No rule files found.";
+  if (!cache.files.length) return cache.note ?? "No rule files found.";
   lines.push(`${cache.files.length} rule files, ${cache.entries.length} entries`);
   for (const file of cache.files) {
     const count = cache.entries.filter(e => e.path === file.path).length;

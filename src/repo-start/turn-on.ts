@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
+import { gitMissSentence, runGit as runSharedGit } from "../git-run.js";
 import type { CheckoutRow, ProjectRow, RecordWriter } from "../record/index.js";
 import { projectIdentity, realPath, UnresolvedProject, type GitRunner, type KnownRepository, type ProjectIdentity } from "../record/project.js";
 
@@ -11,6 +12,8 @@ export interface TurnOnResult {
   registered: boolean;
   /** Other worktrees of the repository this run registered. */
   worktrees: number;
+  /** Set when the other checkouts could not be listed. This checkout is still registered. */
+  note?: string;
 }
 
 const runGit: GitRunner = (directory, args, timeoutMs = 1500) => execFileSync("git", ["-C", directory, ...args], {
@@ -64,8 +67,14 @@ export function turnOnRepository(writer: RecordWriter, root: string, git: GitRun
   let listed: string[] = [];
   // Git keeps each linked worktree under <common dir>/worktrees; with none there, skip the git start.
   const linked = known.commonDir === undefined || existsSync(join(known.commonDir, "worktrees"));
+  let note: string | undefined;
   if (linked) {
-    try { listed = parseWorktrees(git(root, ["worktree", "list", "--porcelain"])); } catch { /* git too old or busy: only this checkout */ }
+    // Patient: a 1.5s miss must not drop the other checkouts without saying so.
+    const result = runSharedGit({ args: ["-C", root, "worktree", "list", "--porcelain"], maxBuffer: 4 * 1024 * 1024 });
+    if (result.kind === "ok") listed = parseWorktrees(result.stdout);
+    else if (result.kind === "unanswered") note = "Git didn't finish, so MEX didn't list the other checkouts of this repo. They'll be added the next time you run this.";
+    else if (result.kind === "exit" && /is not a git command|unknown option/i.test(result.stderr)) note = undefined;
+    else note = gitMissSentence(result, "list the other checkouts of this repo");
   }
   for (const path of listed) {
     let real: string;
@@ -80,5 +89,5 @@ export function turnOnRepository(writer: RecordWriter, root: string, git: GitRun
       worktrees++;
     } catch { /* one unreadable worktree doesn't stop the yes */ }
   }
-  return { projectId: project.id, checkout: writer.checkout(root)!, registered, worktrees };
+  return { projectId: project.id, checkout: writer.checkout(root)!, registered, worktrees, ...(note ? { note } : {}) };
 }

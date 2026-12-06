@@ -5,8 +5,8 @@
  * what it doesn't load itself. Disagreements and stale mentions go to Review.
  */
 import { createHash } from "node:crypto";
-import { execFile, execFileSync } from "node:child_process";
-import { runGit } from "../git-run.js";
+import { execFile } from "node:child_process";
+import { gitMissSentence, runGit } from "../git-run.js";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -39,7 +39,7 @@ export interface RuleFile {
 }
 export interface RuleEntry { path: string; agents: Agent[]; entry: KnowledgeEntry; }
 export interface ReviewItem { kind: "conflict" | "stale" | "note"; paths: string[]; heading: string; message: string; }
-export interface RuleScan { files: RuleFile[]; entries: RuleEntry[]; review: ReviewItem[]; }
+export interface RuleScan { files: RuleFile[]; entries: RuleEntry[]; review: ReviewItem[]; /** Set when git didn't list files, so this scan is not "there are no rule files". */ note?: string; }
 
 /** Which format a repository path is, if it is a rule file. */
 export function ruleFormat(path: string): RuleFile["format"] | undefined {
@@ -63,6 +63,9 @@ export function releaseRuleFormat(path: string, env = process.env): RuleFile["fo
 
 const LIST_ARGS = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"];
 const LIST_MAX_BUFFER = 64 * 1024 * 1024;
+/** Same weight as the setup file list: one look, not a second walk of the tree. */
+const FILE_LIST_MS = 15_000;
+const SKIPPED_WALK_NAMES = new Set([".git", "node_modules", "__pycache__", ".venv"]);
 
 /**
  * The same list as the scan reads, started without waiting: finding untracked files walks the
@@ -72,36 +75,128 @@ const LIST_MAX_BUFFER = 64 * 1024 * 1024;
 export function listRepositoryFilesAsync(root: string): Promise<string[] | undefined> {
   return new Promise(resolve => {
     try {
-      execFile("git", ["-C", root, ...LIST_ARGS], { cwd: root, encoding: "utf8", maxBuffer: LIST_MAX_BUFFER, windowsHide: true },
+      execFile("git", ["-C", root, ...LIST_ARGS], { cwd: root, encoding: "utf8", maxBuffer: LIST_MAX_BUFFER, timeout: FILE_LIST_MS, windowsHide: true },
         (error, stdout) => resolve(error ? undefined : stdout.split("\0").filter(Boolean)));
     } catch { resolve(undefined); }
   });
 }
 
-/** Repository files git would list, without ignored ones. */
-function listFiles(root: string): string[] {
-  try {
-    return execFileSync("git", ["-C", root, ...LIST_ARGS],
-      { encoding: "utf8", maxBuffer: LIST_MAX_BUFFER, stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
-      .split("\0").filter(Boolean);
-  } catch {
-    const out: string[] = [];
-    const walk = (dir: string, depth: number) => {
-      if (depth > 8 || out.length > 20_000) return;
-      for (const child of readdirSync(join(root, dir), { withFileTypes: true })) {
-        if (child.isSymbolicLink() || [".git", "node_modules", "__pycache__", ".venv"].includes(child.name)) continue;
-        const path = dir ? `${dir}/${child.name}` : child.name;
-        if (child.isDirectory()) walk(path, depth + 1); else if (child.isFile()) out.push(path);
-      }
-    };
-    walk("", 0);
-    return out;
+interface IgnoreRule { negative: boolean; expression: RegExp }
+
+/** Turn one gitignore line into a match against a path relative to that file. Unsupported lines abort the walk. */
+function compileIgnoreLine(line: string): IgnoreRule | "skip" | undefined {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("#")) return "skip";
+  if (/[\[\\]/.test(trimmed)) return undefined;
+  let body = trimmed;
+  let negative = false;
+  if (body.startsWith("!")) {
+    negative = true;
+    body = body.slice(1);
+    if (!body) return undefined;
   }
+  const directoryOnly = body.endsWith("/");
+  if (directoryOnly) body = body.slice(0, -1);
+  if (!body) return undefined;
+  const anchored = body.startsWith("/") || body.includes("/");
+  if (body.startsWith("/")) body = body.slice(1);
+  let source = "";
+  let index = 0;
+  while (index < body.length) {
+    if (body.startsWith("**/", index)) { source += "(?:.*/)?"; index += 3; continue; }
+    if (body.startsWith("**", index)) { source += ".*"; index += 2; continue; }
+    const char = body[index]!;
+    index += 1;
+    if (char === "*") { source += "[^/]*"; continue; }
+    if (char === "?") { source += "[^/]"; continue; }
+    source += /[.+^${}()|]/.test(char) ? `\\${char}` : char;
+  }
+  const tail = directoryOnly ? "(?:/.+)$" : "(?:/.*)?$";
+  try {
+    const expression = anchored ? new RegExp(`^${source}${tail}`, "u") : new RegExp(`^(?:.*/)?${source}${tail}`, "u");
+    return { negative, expression };
+  } catch { return undefined; }
+}
+
+function readIgnoreRules(directory: string): IgnoreRule[] | undefined | null {
+  let text: string;
+  try { text = readFileSync(join(directory, ".gitignore"), "utf8"); }
+  catch { return null; }
+  const rules: IgnoreRule[] = [];
+  for (const line of text.split(/\r?\n/u)) {
+    const compiled = compileIgnoreLine(line);
+    if (compiled === undefined) return undefined;
+    if (compiled !== "skip") rules.push(compiled);
+  }
+  return rules;
+}
+
+/**
+ * Files a checkout holds when git cannot list them because this folder is not a
+ * repository. A pattern this walk can't apply means the list is abandoned:
+ * publishing a guess would include ignored paths. `undefined` is that abandon.
+ */
+function listWithoutGit(root: string): string[] | undefined {
+  const rootRules = readIgnoreRules(root);
+  if (rootRules === undefined) return undefined;
+  const layers: Array<{ prefix: string; rules: IgnoreRule[] }> = [{ prefix: "", rules: rootRules ?? [] }];
+  const out: string[] = [];
+  const ignored = (path: string): boolean => {
+    let skip = false;
+    for (const layer of layers) {
+      const relative = layer.prefix === "" ? path : path === layer.prefix || path.startsWith(`${layer.prefix}/`)
+        ? path.slice(layer.prefix.length).replace(/^\//u, "") : null;
+      if (relative === null || relative === "") continue;
+      for (const rule of layer.rules) if (rule.expression.test(relative)) skip = !rule.negative;
+    }
+    return skip;
+  };
+  const walk = (dir: string, depth: number): void => {
+    if (depth > 8 || out.length > 20_000) return;
+    let children;
+    try { children = readdirSync(join(root, dir), { withFileTypes: true }); }
+    catch { return; }
+    const folder = dir ? join(root, dir) : root;
+    let pushed = false;
+    if (dir) {
+      const own = readIgnoreRules(folder);
+      // A nested ignore file we can't read safely: leave the whole folder out.
+      if (own === undefined) return;
+      if (own && own.length > 0) { layers.push({ prefix: dir, rules: own }); pushed = true; }
+    }
+    try {
+      for (const child of children) {
+        if (child.isSymbolicLink() || SKIPPED_WALK_NAMES.has(child.name) || child.name === ".gitignore") continue;
+        const path = dir ? `${dir}/${child.name}` : child.name;
+        if (ignored(path)) continue;
+        if (child.isDirectory()) walk(path, depth + 1);
+        else if (child.isFile()) out.push(path);
+      }
+    } finally { if (pushed) layers.pop(); }
+  };
+  walk("", 0);
+  return out;
+}
+
+/** Repository files git would list, without ignored ones. A miss does not walk the disk. */
+function listFiles(root: string): { files: string[]; note?: string } {
+  const result = runGit({
+    args: ["-C", root, ...LIST_ARGS],
+    mode: "once", timeoutMs: FILE_LIST_MS, maxBuffer: LIST_MAX_BUFFER,
+  });
+  if (result.kind === "ok") return { files: result.stdout.split("\0").filter(Boolean) };
+  const notARepo = result.kind === "exit" && /not a git repository/i.test(result.stderr);
+  // No index to ask. The ignore files on disk are the whole rule, when we can apply them.
+  if (notARepo || result.kind === "missing") {
+    const walked = listWithoutGit(root);
+    if (walked !== undefined) return { files: walked };
+  }
+  return { files: [], note: gitMissSentence(result, "list this repo's files") };
 }
 
 /** Agent files can be loaded even when Git ignores them. */
-export function listRuleSources(root: string, listed: readonly string[] = listFiles(root)): string[] {
-  const files = new Set(listed);
+export function listRuleSources(root: string, listed?: readonly string[]): string[] {
+  const files = new Set(listed ?? listFiles(root).files);
   for (const name of ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md",
     "GEMINI.md", ".cursorrules", ".github/copilot-instructions.md"]) files.add(name);
   let walked = 0;
@@ -195,7 +290,7 @@ function agentsFor(root: string, path: string, format: RuleFile["format"]): Agen
 /** `listed` is the repository's file list when the caller already has it (see listRepositoryFilesAsync). */
 export function discoverRuleFiles(root: string, listed?: readonly string[], env = process.env): Array<RuleFile & { text: string; data: Record<string, unknown> }> {
   root = realPath(root);
-  const all = listed ? [...listed] : listFiles(root);
+  const all = listed ? [...listed] : listFiles(root).files;
   const out: Array<RuleFile & { text: string; data: Record<string, unknown> }> = [];
   for (const path of all.sort()) {
     const format = releaseRuleFormat(path, env);
@@ -599,7 +694,12 @@ function missingScripts(text: string, scripts: Scripts): string[] {
 
 /** Read every rule file in a checkout. Pure: writes nothing. */
 export function scanRuleFiles(root: string, created = new Date().toISOString().slice(0, 10), listed?: readonly string[], readLines?: (body: string) => void, env = process.env): RuleScan {
-  listed ??= listFiles(root);
+  let note: string | undefined;
+  if (listed === undefined) {
+    const result = listFiles(root);
+    listed = result.files;
+    note = result.note;
+  }
   const found = discoverRuleFiles(root, listed, env);
   const entries: RuleEntry[] = [], review: ReviewItem[] = [];
   for (const file of found) {
@@ -609,7 +709,7 @@ export function scanRuleFiles(root: string, created = new Date().toISOString().s
     review.push(...result.review);
   }
   review.push(...reviewItems(entries, root, listed));
-  return { files: found.map(({ text: _text, data: _data, ...file }) => file), entries, review };
+  return { files: found.map(({ text: _text, data: _data, ...file }) => file), entries, review, ...(note ? { note } : {}) };
 }
 
 /** Entries an agent doesn't already load from its own files. */

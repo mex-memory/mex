@@ -186,6 +186,7 @@ export async function readAgentMemory(root: string): Promise<NotesFound | undefi
 
 /** Read the repo's rule files (knowledge-05) and save their scan; the line names `mex rules` when some need review. */
 export function ruleFindings(cache: RuleScan, root: string, resolved: readonly string[] = []): Finding[] {
+  if (cache.note && cache.files.length === 0) return [{ state: "attention", text: cache.note }];
   const review = cache.review.filter(item =>
     item.kind === "stale" || item.kind === "conflict" && !resolved.includes([...item.paths, item.heading].join("\n")));
   const stale = review.filter(item => item.kind === "stale").length;
@@ -435,7 +436,7 @@ async function runSetup(options: RepoStartOptions,
   let reviewRun: import("../learn-deeper/review-read.js").ReviewRun | undefined;
   let remoteRead: Promise<import("../learn-deeper/git.js").RemoteRead> | undefined;
   try {
-    let turnedOn: { projectId: string; checkout: CheckoutRow };
+    let turnedOn: { projectId: string; checkout: CheckoutRow; note?: string };
     try {
       if (place.kind === "git") {
         const { turnOnRepository } = await import("./turn-on.js");
@@ -452,6 +453,7 @@ async function runSetup(options: RepoStartOptions,
       throw error;
     }
     projectId = turnedOn.projectId; checkout = turnedOn.checkout;
+    if (turnedOn.note) notes.push(turnedOn.note);
     killAt("registered", env);
     learning = writer.setting("global", "learning.statements");
     const { checkoutOn } = await import("../controls/index.js");
@@ -611,7 +613,7 @@ async function runSetup(options: RepoStartOptions,
       settledConflicts = settledRuleConflicts(rulesHome(), projectId);
       const rules = await live("Reading rule files", () => readRules(checkout.path, listing, settledConflicts));
       ruleSources = await listing;
-      if (rules && rules.files > 0) findings.push(...rules.findings);
+      if (rules && (rules.files > 0 || rules.scan.note)) findings.push(...rules.findings);
       ruleScan = rules?.scan;
       showNew();
       const memory = hooks.absent ? undefined : await live("Reading your agents' memory", () => readAgentMemory(checkout.path));
