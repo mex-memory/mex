@@ -2,14 +2,19 @@ package hook
 
 import (
 	"bytes"
+	"database/sql"
 	"encoding/json"
 	"os"
+	"path"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/mex-memory/mex/native/index"
+	"github.com/mex-memory/mex/native/index/shift"
 	localrecord "github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
 )
@@ -397,6 +402,166 @@ CI runs npm run check.
 			t.Fatalf("check already ran, got %s", out)
 		}
 	})
+	t.Run("a covering check settles direct tests", func(t *testing.T) {
+		out := stopDirectTests(t, "stop-direct-cover", "node scripts/check.mjs", "execFileSync(process.execPath, ['--test'])\n")
+		if out != "{}" {
+			t.Fatalf("a check that runs the tests was sent back: %s", out)
+		}
+	})
+	t.Run("a lint-only check does not settle direct tests", func(t *testing.T) {
+		out := stopDirectTests(t, "stop-direct-lint", "eslint .", "")
+		if !strings.Contains(out, "packages/api/tests/routes.test.ts") || !strings.Contains(out, "parseRoute") {
+			t.Fatalf("lint-only check did not name the test: %s", out)
+		}
+		if strings.Contains(out, "CI runs") {
+			t.Fatalf("the CI obligation fired after the check ran: %s", out)
+		}
+	})
+}
+
+// stopDirectTests plants the test graph the stop hook reads, edits a placed
+// range of parseRoute, and runs npm run check. The reply is the Stop payload.
+func stopDirectTests(t *testing.T, session, script, body string) string {
+	t.Helper()
+	h, env := fakeHome(t, true)
+	root, err := place.RealPath(repo(t, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	register(t, h, root, projectID, "on", "")
+	const source = "packages/api/src/routes.ts"
+	const testFile = "packages/api/tests/routes.test.ts"
+	write(t, filepath.Join(root, "package.json"), `{"scripts":{"check":"`+script+`"}}`)
+	if body != "" {
+		write(t, filepath.Join(root, "scripts", "check.mjs"), body)
+	}
+	sourceText := "export function parseRoute(route: string) {\n  return route.trim();\n}\n"
+	testText := "import { parseRoute } from '../src/routes';\ntest('parseRoute trims input', () => {\n  expect(parseRoute('/orders')).toBe('/orders');\n});\n"
+	write(t, filepath.Join(root, filepath.FromSlash(source)), sourceText)
+	write(t, filepath.Join(root, filepath.FromSlash(testFile)), testText)
+	plantHookDirectGraph(t, h.mex, root, source, sourceText)
+	hooks := seedStopEntry(t, h, root, "mx_checkcmd", `---
+mex:
+  id: mx_checkcmd
+  kind: procedure
+  scope:
+    - "**"
+  source:
+    type: ci
+    ref: .github/workflows/ci.yml
+  evidence: mined
+  one_line: "CI runs npm run check on push and pull request."
+  checks:
+    - kind: command
+      role: supporting
+      target: {run: "npm run check", file: package.json, pointer: /scripts/check}
+      saw: {exists: true}
+      files: {}
+  status: active
+  created: 2026-11-03
+---
+CI runs npm run check.
+`)
+	sess := localrecord.Session{SessionID: session, Agent: "codex", ProjectID: projectID, Checkout: root}
+	at := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := hooks.AppendJournal(sess, at, []localrecord.JournalRow{{Kind: "edit", Text: source}}); err != nil {
+		t.Fatal(err)
+	}
+	notePlacedEdit(t, h.mex, "codex", session, source, at)
+	appendStopCommand(t, hooks, sess, "npm run check")
+	return sendStopPayload(t, env, "codex", root, session)
+}
+
+func notePlacedEdit(t *testing.T, recordDirectory, agent, session, rel, at string) {
+	t.Helper()
+	file := filepath.Join(recordDirectory, "changed", agent, session+".json")
+	payload, err := json.Marshal(map[string]any{
+		"lines": map[string]any{},
+		"stop_edits": []map[string]any{{
+			"path": rel, "at": at, "placed": true,
+			"ranges": []shift.Range{{From: 2, To: 2, Delta: 0}},
+		}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, file, string(payload))
+}
+
+func plantHookDirectGraph(t *testing.T, recordDirectory, root, source, sourceText string) {
+	t.Helper()
+	real, err := place.RealPath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := index.Directory(recordDirectory, projectID)
+	if err := os.MkdirAll(filepath.Join(dir, "checkouts"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	info, err := os.Stat(filepath.Join(root, filepath.FromSlash(source)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	open := func(name, tables string) *sql.DB {
+		t.Helper()
+		db, err := sql.Open("sqlite", filepath.Join(dir, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tables != "" {
+			if _, err := db.Exec(tables); err != nil {
+				t.Fatal(err)
+			}
+		}
+		return db
+	}
+	base := open("base-test.db", `CREATE TABLE records(hash TEXT NOT NULL, lang TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(hash, lang)) WITHOUT ROWID;
+CREATE TABLE symbols(name TEXT NOT NULL, hash TEXT NOT NULL, lang TEXT NOT NULL, ord INTEGER NOT NULL, kind TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, PRIMARY KEY(name, hash, lang, ord)) WITHOUT ROWID;
+CREATE TABLE counts(hash TEXT NOT NULL, lang TEXT NOT NULL, pattern TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(hash, lang, pattern)) WITHOUT ROWID;
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;`)
+	base.Close()
+	snap := open("c-test.db", `CREATE TABLE records(hash TEXT NOT NULL, lang TEXT NOT NULL, data TEXT NOT NULL, PRIMARY KEY(hash, lang)) WITHOUT ROWID;
+CREATE TABLE symbols(name TEXT NOT NULL, hash TEXT NOT NULL, lang TEXT NOT NULL, ord INTEGER NOT NULL, kind TEXT NOT NULL, start INTEGER NOT NULL, end INTEGER NOT NULL, PRIMARY KEY(name, hash, lang, ord)) WITHOUT ROWID;
+CREATE TABLE counts(hash TEXT NOT NULL, lang TEXT NOT NULL, pattern TEXT NOT NULL, count INTEGER NOT NULL, PRIMARY KEY(hash, lang, pattern)) WITHOUT ROWID;
+CREATE TABLE meta(key TEXT PRIMARY KEY, value TEXT NOT NULL) WITHOUT ROWID;
+CREATE TABLE paths(path TEXT PRIMARY KEY, hash TEXT, lang TEXT, is_test INTEGER NOT NULL, size INTEGER NOT NULL, mtime_ns TEXT NOT NULL, reason TEXT, name TEXT NOT NULL) WITHOUT ROWID;`)
+	const hash = "h-routes"
+	if _, err := snap.Exec(`INSERT INTO paths VALUES(?,?,?,0,?,?,NULL,?)`, source, hash, "ts", len(sourceText), strconv.FormatInt(info.ModTime().UnixNano(), 10), path.Base(source)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snap.Exec(`INSERT INTO records VALUES(?,?,?)`, hash, "ts", `{"outline":[{"name":"parseRoute","kind":"function","start":1,"end":3}],"imports":[],"exports":[],"names":[],"patterns":{},"tokens":1,"lines":3}`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snap.Exec(`INSERT INTO symbols VALUES(?,?,?,?,?,?,?)`, "parseRoute", hash, "ts", 0, "function", 1, 3); err != nil {
+		t.Fatal(err)
+	}
+	snap.Close()
+	pointer, err := json.Marshal(index.Pointer{Version: index.StoreVersion, Root: real, Snapshot: "c-test.db", Base: "base-test.db", AsOf: "2026-11-15T00:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "checkouts", place.ShortHash(real)+".json"), string(pointer))
+
+	const graphBase = "graph-base-test.db"
+	db := open(graphBase, `CREATE TABLE files(path TEXT PRIMARY KEY, content_hash TEXT);
+CREATE TABLE nodes(id TEXT PRIMARY KEY, name TEXT, file_path TEXT, start_line INT, end_line INT, kind TEXT, is_exported INT, signature TEXT, body_hash TEXT, container_id TEXT);
+CREATE TABLE edges(source TEXT, target TEXT, kind TEXT, line INT, resolution_method TEXT, provenance TEXT);
+CREATE TABLE unresolved_refs(reference_name TEXT, from_node_id TEXT, status TEXT, reference_kind TEXT, candidates TEXT, line INT);`)
+	testFile := "packages/api/tests/routes.test.ts"
+	if _, err := db.Exec(`INSERT INTO nodes VALUES
+		('parseRoute', 'parseRoute', ?, 1, 3, 'function', 1, '', '', NULL),
+		('testParseRoute', '<callback:2>', ?, 2, 4, 'function', 0, '', '', NULL)`, source, testFile); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO edges VALUES('testParseRoute', 'parseRoute', 'calls', 3, 'explicit-import', NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	db.Close()
+	graphPointer, err := json.Marshal(map[string]any{"version": 1, "root": real, "base": graphBase, "as_of": "2026-11-15T00:00:00Z"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(dir, "graph-checkouts", place.ShortHash(real)+".json"), string(graphPointer))
 }
 
 func appendStopCommand(t *testing.T, hooks *localrecord.Hooks, session localrecord.Session, command string) {
