@@ -39,10 +39,22 @@ Plain text for now, in `mex rules`:
 
 - **conflict:** two files have a section with the same heading and different
   text.
-- **stale:** a section names `npm`/`pnpm`/`yarn`/`bun` scripts or `make`
-  targets the repo doesn't define (checked against `package.json` and the
-  `Makefile` only, never against the rule files themselves), or a path in
-  code quotes that doesn't exist, or it is too long to be one entry.
+- **stale:** a section names an `npm`/`pnpm`/`yarn`/`bun` script or a `make`
+  target the repo doesn't define (checked against `package.json` and
+  `Makefile`s, never against the rule files), or a quoted path that is not
+  in the checkout. A mention is reported only when it is very likely a real
+  file or command the agent would try to use: the line is not telling the
+  agent to avoid it or to use something else, the name is not a placeholder
+  (`xx.ts`, `NN-topic.ts`, `YYYY-MM-DD.yaml`, `MyTest.cs`), Git would not
+  ignore it, it is not inside a submodule, the line is not about another
+  repository, the rule file is not under `vendor/`, `third_party/`, or
+  `third-party/`, and the path is not under a hidden directory other than
+  the ones projects commit (such as `.github` or `.claude`). A name whose
+  suffix is only digits (`release/v4.6`) is a branch, not a file. Git is
+  asked once per scan (`check-ignore`); if it does not answer within 3
+  seconds, only plain names from the root `.gitignore` are used.
+- **note:** a section is too long for one entry, or it can't be read as an
+  entry. `mex rules` shows the note. Setup does not call it out of date.
 
 ## Where it is kept
 
