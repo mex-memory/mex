@@ -310,6 +310,7 @@ function readPlan(value: unknown, allowEmpty = false): SubsystemPlan | null {
   return {
     source: value.source === "graph" ? "graph" : "tree",
     ranking: value.ranking === "activity" ? "activity" : "size",
+    ...(value.history === "unread" ? { history: "unread" as const } : {}),
     sourceFiles: value.sourceFiles,
     target: { min: value.target.min, max: value.target.max },
     candidates,
