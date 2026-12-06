@@ -132,6 +132,34 @@ describe("mex jobs", () => {
       } finally { writer.close(); }
     } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
+  it("does not stop jobs when git refuses, and quotes what git said", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "mex-cancel-refused-"));
+    const line = "fatal: detected dubious ownership in repository at 'C:/Keep/This Path'";
+    let calls = 0;
+    try {
+      const code = await runCancel({
+        cwd,
+        git: () => {
+          calls += 1;
+          throw Object.assign(new Error(line), { status: 128, signal: null, stderr: `warning: extra\n${line}\nTo add an exception\n` });
+        },
+      });
+      expect(code).toBe(1);
+      expect(calls).toBe(1);
+      expect(lines.join("\n")).toBe(`Git said "${line}". MEX didn't stop any jobs. Fix that, then run \`mex cancel\` again.`);
+      expect(lines.join("\n")).not.toContain("Git didn't answer");
+      expect(lines.join("\n")).not.toContain("--all");
+      expect(lines.join("\n")).not.toContain("c:/keep/this path");
+      const writer = openRecord();
+      try {
+        expect(writer.db.prepare("SELECT id, state FROM jobs ORDER BY id").all()).toEqual([
+          { id: "mid", state: "waiting" },
+          { id: "new", state: "queued" },
+          { id: "old", state: "done" },
+        ]);
+      } finally { writer.close(); }
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
   it("still points at cancel --all in a folder that is not a repo", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "mex-cancel-plain-"));
     try {

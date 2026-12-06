@@ -14,7 +14,7 @@ import { stripVTControlCharacters } from "node:util";
 import { relativeTime } from "../shared/relative-time.js";
 import type { CheckoutRow, RecordWriter } from "../record/index.js";
 import { detectCaller, type Caller } from "./caller.js";
-import { classifyPlace, displayPath, type Place, type PlaceGit } from "./place.js";
+import { classifyPlace, displayPath, gitRefusedLine, type Place, type PlaceGit } from "./place.js";
 import { renderDone, renderFindings, renderHeader, renderNotes, renderNext, screenMode, wrap, type Finding, type ScreenMode } from "./screen.js";
 import { Rich, RichStep, RICH_MIN_COLUMNS } from "./rich.js";
 import type { AnalysisAnswer } from "./analysis-screen.js";
@@ -356,6 +356,10 @@ async function runSetup(options: RepoStartOptions,
   }
   if (place.kind === "unanswered") {
     write(`Git didn't answer for ${displayPath(place.root)}, so MEX didn't change anything here. Run \`mex\` again.`);
+    return { exitCode: 1, place: place.kind, turnedOn: false };
+  }
+  if (place.kind === "git-error") {
+    write(gitRefusedLine(place.detail, "change anything here", "run `mex` again"));
     return { exitCode: 1, place: place.kind, turnedOn: false };
   }
 

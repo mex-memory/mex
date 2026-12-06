@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
-import { absolutePath, realPath } from "../record/project.js";
+import { absolutePath, gitFatalLine, realPath } from "../record/project.js";
 export { displayPath } from "../record/project.js";
 
 /**
@@ -13,7 +13,10 @@ export { displayPath } from "../record/project.js";
  * - `folder`: git ran and said this is not a work tree, or git is not installed.
  *   Turning it on needs a question (a later step).
  * - `unanswered`: git did not answer (too slow, stopped, or it failed to start).
- *   Nothing is turned on or off.
+ *   One longer look, then stop. Nothing is turned on or off.
+ * - `git-error`: git ran and refused for some other reason, such as dubious
+ *   ownership. Running again will not help until that is fixed, so there is
+ *   no longer look. Nothing is turned on or off.
  * - `refused`: the home folder, a folder above it, or a drive root. Hooks fire
  *   in every session below such a folder, so MEX never turns on there.
  */
@@ -21,7 +24,13 @@ export type Place =
   | { kind: "git"; root: string; excludeFile: string; shallow: boolean; commonDir: string }
   | { kind: "folder"; root: string }
   | { kind: "unanswered"; root: string }
+  | { kind: "git-error"; root: string; detail: string }
   | { kind: "refused"; root: string; reason: "home" | "above-home" | "drive-root" };
+
+/** What to print when git exited with its own error. `detail` is git's line, unchanged. */
+export function gitRefusedLine(detail: string, didNot: string, next: string): string {
+  return `Git said "${detail}". MEX didn't ${didNot}. Fix that, then ${next}.`;
+}
 
 /** `timeoutMs` is the bound for this attempt. Fakes may ignore it. */
 export type PlaceGit = (directory: string, args: string[], timeoutMs?: number) => string;
@@ -43,7 +52,8 @@ function textOf(value: unknown): string {
 /**
  * Git said this is not a work tree, or there is no git program.
  * A missing program is a folder: `mex --folder` must still turn a notes folder on.
- * A timeout, a signal, or any other failed start leaves the place unanswered.
+ * A timeout, a signal, or a failed start leaves the place unanswered.
+ * Any other exit is git's own error: quote it, and do not look again.
  */
 function folderFailure(error: unknown): boolean {
   const err = error as NodeJS.ErrnoException & { status?: number | null; signal?: NodeJS.Signals | null; stderr?: unknown; stdout?: unknown };
@@ -52,6 +62,16 @@ function folderFailure(error: unknown): boolean {
   if (typeof err.status !== "number") return false;
   if (/not a git repository|must be run in a work tree/i.test(textOf(err.stderr))) return true;
   return /^false(?:\r?\n|$)/.test(textOf(err.stdout));
+}
+
+/**
+ * Git exited and the failure is not "this is not a work tree".
+ * Undefined when git did not answer, so the caller may look once more.
+ */
+function answeredGitError(error: unknown): string | undefined {
+  const err = error as NodeJS.ErrnoException & { status?: number | null; signal?: NodeJS.Signals | null; stderr?: unknown };
+  if (err.code === "ETIMEDOUT" || err.signal || typeof err.status !== "number") return undefined;
+  return gitFatalLine(textOf(err.stderr));
 }
 
 function within(base: string, path: string): boolean {
@@ -100,6 +120,9 @@ export function classifyPlace(directory: string = process.cwd(), options: { git?
       return { kind: "git", ...found };
     } catch (error) {
       if (folderFailure(error)) return { kind: "folder", root: start };
+      const detail = answeredGitError(error);
+      // An answered refusal will fail the same way on a longer look.
+      if (detail !== undefined) return { kind: "git-error", root: start, detail };
     }
   }
   return { kind: "unanswered", root: start };

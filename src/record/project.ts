@@ -20,6 +20,14 @@ export function displayPath(path: string): string {
   if (process.platform !== "win32") return path;
   try { return realpathSync.native(path); } catch { return path; }
 }
+/**
+ * Git's own diagnosis, whitespace trimmed and nothing else rewritten.
+ * The path inside the line stays the way Git printed it.
+ */
+export function gitFatalLine(stderr: string): string {
+  const lines = stderr.split(/\r?\n/u).map(line => line.trim()).filter(line => line.length > 0);
+  return lines.find(line => /^fatal:/i.test(line)) ?? lines[0] ?? "Git exited with an error.";
+}
 export interface ProjectIdentity { id: string; kind: "git" | "folder"; rootPath: string; provisional?: "unborn" | "shallow"; }
 /** Answers a caller already has from git for this directory: its top level and whether the clone is shallow. */
 export interface KnownRepository { top?: string; shallow?: boolean; }

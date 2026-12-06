@@ -1,4 +1,5 @@
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -32,7 +33,11 @@ const missing = () => gitFail({ code: "ENOENT", status: null, signal: null });
 const stopped = () => gitFail({ status: null, signal: "SIGKILL" });
 const notRepo = () => gitFail({ status: 128, signal: null, stderr: "fatal: not a git repository (or any of the parent directories): .git\n" });
 const notWorkTree = () => gitFail({ status: 128, signal: null, stdout: "false\n", stderr: "fatal: this operation must be run in a work tree\n" });
-const ownership = () => gitFail({ status: 128, signal: null, stderr: "fatal: detected dubious ownership in repository at '/work'\n" });
+const OWNERSHIP_LINE = "fatal: detected dubious ownership in repository at 'C:/Keep/This Path'";
+const ownership = () => gitFail({
+  status: 128, signal: null,
+  stderr: `warning: extra\n${OWNERSHIP_LINE}\nTo add an exception for this directory, call:\n\tgit config --global --add safe.directory C:/Keep/This Path\nfatal: second\n`,
+});
 
 function recorded(body: (call: number) => string): { git: PlaceGit; calls: number[] } {
   const calls: number[] = [];
@@ -91,11 +96,29 @@ describe("classifyPlace", () => {
 
   it("stays unanswered when git times out, fails to start, or is stopped", () => {
     const { cwd, home } = scratch();
-    for (const fail of [timeout, spawned, stopped, ownership]) {
+    for (const fail of [timeout, spawned, stopped]) {
       const { git, calls } = recorded(() => { throw fail(); });
       expect(classifyPlace(cwd, { home, git })).toEqual({ kind: "unanswered", root: realPath(cwd) });
       expect(calls).toEqual([1500, 10_000]);
     }
+  });
+
+  it("quotes git's first fatal line and does not look again", () => {
+    const { cwd, home } = scratch();
+    const { git, calls } = recorded(() => { throw ownership(); });
+    const place = classifyPlace(cwd, { home, git });
+    expect(place).toEqual({ kind: "git-error", root: realPath(cwd), detail: OWNERSHIP_LINE });
+    expect(calls).toEqual([1500]);
+    if (place.kind === "git-error") {
+      expect(place.detail).not.toContain("To add an exception");
+      expect(place.detail).not.toContain("fatal: second");
+      expect(place.detail).not.toContain("c:/keep/this path");
+    }
+    const quiet = recorded(() => { throw gitFail({ status: 1, signal: null, stderr: "" }); });
+    expect(classifyPlace(cwd, { home, git: quiet.git })).toEqual({
+      kind: "git-error", root: realPath(cwd), detail: "Git exited with an error.",
+    });
+    expect(quiet.calls).toEqual([1500]);
   });
 
   it("refuses the home folder without asking git", () => {
@@ -160,11 +183,84 @@ describe("setup when git does not answer", () => {
     expect(calls).toEqual([1500]);
   });
 
+  it("tells you what git said, and does not turn anything on", async () => {
+    const { cwd, home } = scratch();
+    const env = isolate(home);
+    const lines: string[] = [];
+    const { git, calls } = recorded(() => { throw ownership(); });
+    const result = await runRepoStart({
+      cwd, home, git, folder: true, caller: "script", install: false, env, write: line => lines.push(line),
+    });
+    const text = lines.join("\n");
+    expect(result).toMatchObject({ exitCode: 1, turnedOn: false, place: "git-error" });
+    expect(text).toBe(`Git said "${OWNERSHIP_LINE}". MEX didn't change anything here. Fix that, then run \`mex\` again.`);
+    expect(text).not.toContain("Git didn't answer");
+    expect(text).not.toContain("isn't a git repo");
+    expect(text).not.toContain("To add an exception");
+    expect(text).not.toContain("c:/keep/this path");
+    expect(calls).toEqual([1500]);
+    expect(existsSync(join(home, ".mex"))).toBe(false);
+    expect(existsSync(join(cwd, ".mex"))).toBe(false);
+  });
+
+  it("does not draw the header when git refuses, even with --folder", () => {
+    const { cwd, home } = scratch();
+    const seen: number[] = [];
+    const git: PlaceGit = (_directory, _args, timeoutMs) => { seen.push(timeoutMs ?? 0); throw ownership(); };
+    expect(drawEarlyHeader({ argv: ["--folder"], cwd, env: { HOME: home }, git, write: () => { throw new Error("wrote"); } })).toBe(false);
+    expect(seen).toEqual([1500]);
+  });
+
   it("does not draw the header when git does not answer, even with --folder", () => {
     const { cwd, home } = scratch();
     const seen: number[] = [];
     const git: PlaceGit = (_directory, _args, timeoutMs) => { seen.push(timeoutMs ?? 0); throw timeout(); };
     expect(drawEarlyHeader({ argv: ["--folder"], cwd, env: { HOME: home }, git, write: () => { throw new Error("wrote"); } })).toBe(false);
     expect(seen).toEqual([1500]);
+  });
+});
+
+describe("git's own refusal in a real repository", () => {
+  function isolate(home: string): NodeJS.ProcessEnv {
+    vi.stubEnv("MEX_HOME", home);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("MEX_INSTALL_AUTO", "0");
+    return { ...process.env, MEX_HOME: home, HOME: home, USERPROFILE: home, MEX_INSTALL_AUTO: "0" };
+  }
+
+  it("quotes the fatal line git printed and does not turn the repo on", async () => {
+    const { cwd, home } = scratch();
+    execFileSync("git", ["init", "-q", "-b", "main"], { cwd, windowsHide: true });
+    execFileSync("git", ["-C", cwd, "-c", "user.name=Fixture", "-c", "user.email=fixture.invalid", "-c", "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "root"], { windowsHide: true });
+    writeFileSync(join(home, "gitconfig"), "");
+    vi.stubEnv("GIT_CONFIG_NOSYSTEM", "1");
+    vi.stubEnv("GIT_CONFIG_GLOBAL", join(home, "gitconfig"));
+    vi.stubEnv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1");
+    const env = isolate(home);
+    let stderr = "";
+    try {
+      execFileSync("git", ["-C", cwd, "rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-path", "info/exclude", "--is-shallow-repository", "--git-common-dir"], {
+        encoding: "utf8", windowsHide: true, stdio: ["ignore", "pipe", "pipe"], timeout: 1500,
+      });
+    } catch (error) {
+      stderr = String((error as { stderr?: unknown }).stderr ?? "");
+    }
+    const fatal = stderr.split(/\r?\n/).map(line => line.trim()).find(line => line.startsWith("fatal:"));
+    expect(fatal).toMatch(/^fatal: detected dubious ownership in repository at '/);
+    expect(classifyPlace(cwd, { home })).toMatchObject({ kind: "git-error", detail: fatal });
+    const lines: string[] = [];
+    const result = await runRepoStart({
+      cwd, home, folder: true, caller: "script", install: false, env, write: line => lines.push(line),
+    });
+    const text = lines.join("\n");
+    expect(result).toMatchObject({ exitCode: 1, turnedOn: false, place: "git-error" });
+    expect(text).toContain(`Git said "${fatal}".`);
+    expect(text).toContain("Fix that, then run `mex` again.");
+    expect(text).not.toMatch(/again\.\./u);
+    expect(text).not.toContain("Git didn't answer");
+    expect(text).not.toContain("isn't a git repo");
+    expect(existsSync(join(cwd, ".mex"))).toBe(false);
+    expect(existsSync(join(home, ".mex"))).toBe(false);
   });
 });
