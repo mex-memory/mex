@@ -138,108 +138,30 @@ function localTracking(root: string, paths: ReadonlySet<string>): (path: string)
 
 /** A scoped AGENTS.md normally travels with its own directory ignore file.
  * Other personal rule files, and a scoped AGENTS.md whose folder already has
- * a Git ignore file, are listed by exact path. */
+ * a Git ignore file, are listed by exact path. A bare `AGENTS.md` pattern is
+ * never written: it would hide a file of that name the person adds later. */
 function excludePatterns(path: string): string[] {
   const name = posix.basename(path);
   if (namedScopedRule(path)) return [name];
-  // The exact path hides the file where it is. The bare name still hides it after the folder moves.
-  if (name === "AGENTS.md" && path.includes("/")) return [`/${path}`, "AGENTS.md"];
   return [`/${path}`];
 }
 
-function negationPattern(path: string): string {
-  return `!/${path.replace(/[\\*?[\]]/gu, match => `\\${match}`)}`;
+/** Exact paths and the unique basenames of named local rules. A bare name or a
+ * re-include would hide, or unhide, files MEX did not write. */
+export function allowedExcludeLine(line: string): boolean {
+  if (!line || line === "AGENTS.md" || line.startsWith("!") || line.startsWith("#") || /[\r\n*?[\]\\]/u.test(line)) return false;
+  const rel = line.startsWith("/") ? line.slice(1) : line;
+  return rel.split("/").every(part => part !== "." && part !== ".." && /^[A-Za-z0-9._-]+$/u.test(part));
 }
 
-/** Other AGENTS.md files must stay visible. Undefined means the list could not be read; the caller then keeps exact paths only. */
-function listAgentsMd(root: string): string[] | undefined {
-  try {
-    // `--ignored` lists only ignored files, so a visible AGENTS.md needs its own call.
-    const list = (flags: string[]) => execFileSync("git", ["-C", root, "-c", "core.quotepath=off", "ls-files", "-z", ...flags, "--exclude-standard", "--", ":(glob)**/AGENTS.md", ":(glob)AGENTS.md"],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 2000, maxBuffer: 256 * 1024 }).split("\0");
-    return [...new Set([...list(["--cached"]), ...list(["--others"]), ...list(["--others", "--ignored"])])].filter(Boolean);
-  } catch { return undefined; }
-}
-
-/** Line numbers of patterns inside MEX's own exclude block. A person's `AGENTS.md` line outside it still hides files. */
-function ourBlanketLines(root: string): Set<number> {
-  const file = excludeFile(root);
-  const lines = new Set<number>();
-  if (!file) return lines;
-  const text = snapshotBytes(readSnapshot(file, 1024 * 1024))?.toString("latin1") ?? "";
-  const rows = text.split(/\r?\n/u);
-  let inside = false;
-  for (let i = 0; i < rows.length; i++) {
-    if (rows[i] === EXCLUDE_START) { inside = true; continue; }
-    if (rows[i] === EXCLUDE_END) inside = false;
-    else if (inside) lines.add(i + 1);
-  }
-  return lines;
-}
-
-/** Paths the bare `AGENTS.md` pattern would hide, and that nothing else already hides. Undefined when Git did not answer. */
-function filesToUnhide(root: string, paths: readonly string[]): Set<string> | undefined {
-  const want = new Set(paths);
-  if (!want.size) return want;
-  let output = "";
-  try {
-    output = execFileSync("git", ["-C", root, "-c", "core.quotepath=off", "check-ignore", "-v", "-z", "--no-index", "--stdin"],
-      { input: [...want].join("\0") + "\0", encoding: "utf8", stdio: ["pipe", "pipe", "ignore"], windowsHide: true, timeout: 2000, maxBuffer: 1024 * 1024 });
-  } catch (error) {
-    const failed = error as { status?: number; stdout?: string };
-    if (failed.status !== 1) return undefined;
-    output = String(failed.stdout ?? "");
-  }
-  const ours = ourBlanketLines(root);
-  const unhide = new Set<string>();
-  const seen = new Set<string>();
-  const records = output.split("\0");
-  for (let i = 0; i + 3 < records.length; i += 4) {
-    const source = records[i].replace(/\\/gu, "/");
-    const line = Number(records[i + 1]);
-    const pattern = records[i + 2];
-    const path = records[i + 3].replace(/\\/gu, "/");
-    if (!want.has(path)) continue;
-    seen.add(path);
-    // Verbose check-ignore prints a re-include too. A leading ! means the file stays visible.
-    if (pattern.startsWith("!")) unhide.add(path);
-    else if (source.endsWith(".git/info/exclude") && ours.has(line) && pattern === "AGENTS.md") unhide.add(path);
-  }
-  for (const path of want) if (!seen.has(path)) unhide.add(path);
-  return unhide;
-}
-
-function excludeLines(root: string, paths: readonly string[], protectedHashes: ReadonlySet<string>): string[] {
-  const positives = [...new Set(paths.flatMap(excludePatterns))].sort();
-  if (!positives.includes("AGENTS.md")) return positives;
-  const found = listAgentsMd(root);
-  if (!found || found.length > 256) return positives.filter(pattern => pattern !== "AGENTS.md");
-  const personal = new Set(paths);
-  const candidates: string[] = [];
-  for (const rel of found) {
-    const path = rel.replace(/\\/gu, "/");
-    if (!path || path.includes("\n") || path.split("/").some(part => !part || part === "." || part === "..")) continue;
-    if (posix.basename(path) !== "AGENTS.md" || personal.has(path)) continue;
-    let text: string | undefined;
-    try { text = readText(join(root, path)); } catch { text = undefined; }
-    // Unreadable, or a moved copy of a personal rule: leave the blanket in place.
-    if (text === undefined || text.includes(GENERATED_MARK) && protectedHashes.has(hash(text))) continue;
-    candidates.push(path);
-  }
-  const unhide = filesToUnhide(root, candidates);
-  if (!unhide) return positives.filter(pattern => pattern !== "AGENTS.md");
-  const negations = [...new Set(candidates.filter(path => unhide.has(path)).map(negationPattern))].sort();
-  return [...positives, ...negations];
-}
-
-export function setExcluded(root: string, paths: string[], writer?: RecordWriter, protectedHashes: ReadonlySet<string> = new Set()): boolean {
-  const file = excludeFile(root);
-  if (!file) return false;
+/** Replace MEX's block in this exclude file. `file` is the path Git uses, so
+ * uninstall restores the same file the rule writer journaled. */
+export function writeExcludeBlockAt(file: string, patterns: readonly string[], writer?: RecordWriter): boolean {
   const before = readSnapshot(file, 1024 * 1024);
   const current = snapshotBytes(before)?.toString("latin1") ?? "";
   const found = nativeExcludeBlock(current);
-  const patterns = excludeLines(root, paths, protectedHashes);
-  const block = patterns.length ? `${EXCLUDE_START}\n${patterns.join("\n")}\n${EXCLUDE_END}\n` : "";
+  const lines = [...new Set(patterns.filter(allowedExcludeLine))].sort();
+  const block = lines.length ? `${EXCLUDE_START}\n${lines.join("\n")}\n${EXCLUDE_END}\n` : "";
   let next = found ? current.slice(0, found.index) + block + current.slice(found.index + found[0].length)
     : current + (block && current && !current.endsWith("\n") ? "\n" : "") + block;
   let restoreAbsent = false;
@@ -253,6 +175,12 @@ export function setExcluded(root: string, paths: string[], writer?: RecordWriter
   if (!existsSync(dirname(file))) return false;
   changeNativeFile(writer, file, before, { data: restoreAbsent ? null : Buffer.from(next, "latin1").toString("base64"), mode: before.mode }, "exclude");
   return true;
+}
+
+export function setExcluded(root: string, paths: string[], writer?: RecordWriter): boolean {
+  const file = excludeFile(root);
+  if (!file) return false;
+  return writeExcludeBlockAt(file, [...new Set(paths.flatMap(excludePatterns))].sort(), writer);
 }
 
 const scopedAgents = (path: string) => path.endsWith("/AGENTS.md");
@@ -279,7 +207,7 @@ function excludeLists(root: string, path: string): boolean {
   const lines = nativeExcludeBlock(text)?.[0].split(/\r?\n/u) ?? [];
   if (lines.includes(`/${path}`)) return true;
   const name = posix.basename(path);
-  return lines.includes(name) && (namedScopedRule(path) || name === "AGENTS.md" && path.includes("/"));
+  return lines.includes(name) && namedScopedRule(path);
 }
 
 /** `visible` means a rule in this repo forces the file into Git. `unknown` means Git did not answer. */
@@ -445,9 +373,6 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
     const isTracked = local ? localTracking(root, new Set([...paths, ...[...paths].filter(scopedAgents).map(scopeIgnorePath)])) : undefined;
     const fallbackScopes = new Set<string>();
     const protectedScopes = new Set<string>();
-    const protectedRules = new Set<string>();
-    for (const file of files) if (posix.basename(file.path) === "AGENTS.md") protectedRules.add(hash(file.text));
-    for (const [path, wrote] of Object.entries(before.files)) if (posix.basename(path) === "AGENTS.md") protectedRules.add(wrote);
     if (isTracked) for (const path of paths) {
       if (scopedAgents(path) && unownedScopeIgnore(root, path, isTracked)) fallbackScopes.add(path);
     }
@@ -455,7 +380,7 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
       ...elsewhere.filter(needsExclude),
       ...[...names].filter(path => !protectedScopes.has(path) && (needsExclude(path) || fallbackScopes.has(path))),
     ];
-    if (local && !setExcluded(root, personalExcludePaths(paths), options.writer, protectedRules)) {
+    if (local && !setExcluded(root, personalExcludePaths(paths), options.writer)) {
       if (files.length) result.notes.push("Couldn't hide local rule files; personal files were not written.");
       continue;
     }
@@ -488,7 +413,7 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
         if (protectScope(root, file.path, isTracked, options.writer)) protectedScopes.add(file.path);
         else if (unownedScopeIgnore(root, file.path, isTracked)) {
           fallbackScopes.add(file.path);
-          if (!setExcluded(root, personalExcludePaths(paths), options.writer, protectedRules)) {
+          if (!setExcluded(root, personalExcludePaths(paths), options.writer)) {
             fallbackScopes.delete(file.path);
             result.notes.push(`${file.path} needs its own Git ignore file; personal rules were not written.`);
             planned.delete(file.path);
@@ -539,7 +464,7 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
       if (Buffer.byteLength(text) > 128 * 1024) throw new KnowledgeError("STORE_LIMIT", "The generated-file manifest is full.");
       writeExact(options.writer, manifestFile, currentManifest, text);
     }
-    if (local && !setExcluded(root, personalExcludePaths(Object.keys(after.files)), options.writer, protectedRules)) {
+    if (local && !setExcluded(root, personalExcludePaths(Object.keys(after.files)), options.writer)) {
       if (Object.keys(after.files).length) result.notes.push("Couldn't hide local rule files: no git exclude file here.");
     }
   }

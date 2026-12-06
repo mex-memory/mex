@@ -186,8 +186,8 @@ describe("writing native files", () => {
     expect(readFileSync(join(area, ".gitignore"))).toEqual(original);
     const hidden = readFileSync(excludeFile(root)!, "utf8");
     expect(hidden).toContain("\n/src/original/AGENTS.md\n");
-    expect(hidden).toContain("\nAGENTS.md\n");
-    expect(hidden.indexOf("\nAGENTS.md\n")).toBeLessThan(hidden.indexOf("\n!/src/shared/AGENTS.md\n"));
+    expect(hidden).not.toMatch(/(^|\n)AGENTS\.md\n/u);
+    expect(hidden).not.toContain("\n!");
     expect(hidden).not.toContain("src/original/.gitignore");
     expect(existsSync(join(root, "src/shared/.gitignore"))).toBe(false);
     const rebuilt = writeNative(plan, options);
@@ -425,7 +425,7 @@ describe("writing native files", () => {
     ["moving the scope into a subfolder", "src/original", "nested/original", "nested/original"],
     ["renaming the parent", "src", "renamed", "renamed/original"],
     ["changing only the folder case", "src/original", "src/Original", "src/Original"],
-  ])("keeps a personal rule beside someone else's Git ignore out of Git after %s", (_label, from, to, target) => {
+  ])("shows a personal rule beside someone else's Git ignore after %s until MEX runs again", (_label, from, to, target) => {
     const { root, project } = setup();
     const area = join(root, "src/original");
     mkdirSync(area, { recursive: true });
@@ -436,18 +436,24 @@ describe("writing native files", () => {
     writeFileSync(join(root, "notes/AGENTS.md"), authored);
     const plan = planNative(root, ["codex"], [scoped(), team("mx_team01", "team/shared/**")]);
     const options = { root, projectDirectory: project };
+    gitIn(root, "config", "core.ignorecase", "false");
     writeNative(plan, options);
     mkdirSync(dirname(join(root, to)), { recursive: true });
     renameSync(join(root, from), join(root, "move-tmp"));
     renameSync(join(root, "move-tmp"), join(root, to));
 
+    // Nothing has run since the move, so Git shows the personal rule. Hiding
+    // every AGENTS.md would also hide a file the person creates afterwards.
+    expect(status(root)).toContain(`${target}/AGENTS.md`);
     gitIn(root, "add", "-A");
     const staged = gitIn(root, "diff", "--cached", "--name-only", "-z").split("\0").filter(Boolean);
     expect(staged).toContain("notes/AGENTS.md");
     expect(staged).toContain("team/shared/AGENTS.md");
-    expect(staged).not.toContain(`${target}/AGENTS.md`);
+    expect(staged).toContain(`${target}/AGENTS.md`);
     expect(readFileSync(join(root, target, ".gitignore"))).toEqual(ignore);
     expect(readFileSync(join(root, "notes/AGENTS.md"))).toEqual(authored);
+    expect(readFileSync(excludeFile(root)!, "utf8")).not.toMatch(/(^|\n)AGENTS\.md\n/u);
+    gitIn(root, "rm", "-q", "--cached", "-r", "--", ".");
 
     const cleaned = writeNative({ files: [], notes: [] }, options);
     expect(cleaned.notes.join("\n")).not.toContain("out of this repo");
@@ -456,7 +462,7 @@ describe("writing native files", () => {
     expect(readFileSync(join(root, "notes/AGENTS.md"))).toEqual(authored);
   });
 
-  it("unhides an AGENTS.md the person adds after the personal rule was hidden", () => {
+  it("shows an AGENTS.md the person adds after the personal rule was hidden", () => {
     const { root, project } = setup();
     const area = join(root, "src/original");
     mkdirSync(area, { recursive: true });
@@ -465,18 +471,26 @@ describe("writing native files", () => {
     const plan = planNative(root, ["codex"], [scoped()]);
     const options = { root, projectDirectory: project };
     writeNative(plan, options);
-    mkdirSync(join(root, "extra"));
     const authored = Buffer.from("# Added later\n");
-    writeFileSync(join(root, "extra/AGENTS.md"), authored);
+    const added = ["AGENTS.md", "src/original/nested/AGENTS.md", "src/sibling/AGENTS.md", "new-folder/AGENTS.md"];
+    for (const path of added) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), authored);
+    }
 
-    writeNative(plan, options);
-    expect(readFileSync(excludeFile(root)!, "utf8")).toContain("\n!/extra/AGENTS.md\n");
+    const porcelain = status(root);
+    for (const path of added) expect(porcelain).toContain(path);
+    expect(porcelain).not.toContain("src/original/AGENTS.md");
     gitIn(root, "add", "-A");
     const staged = gitIn(root, "diff", "--cached", "--name-only", "-z").split("\0").filter(Boolean);
-    expect(staged).toContain("extra/AGENTS.md");
+    for (const path of added) expect(staged).toContain(path);
     expect(staged).not.toContain("src/original/AGENTS.md");
+    const hidden = readFileSync(excludeFile(root)!, "utf8");
+    expect(hidden).toContain("\n/src/original/AGENTS.md\n");
+    expect(hidden).not.toMatch(/(^|\n)AGENTS\.md\n/u);
+    expect(hidden).not.toContain("\n!");
     expect(readFileSync(join(area, ".gitignore"))).toEqual(ignore);
-    expect(readFileSync(join(root, "extra/AGENTS.md"))).toEqual(authored);
+    for (const path of added) expect(readFileSync(join(root, path))).toEqual(authored);
   });
 
   it("does not write a personal rule when the folder's Git ignore shows AGENTS.md", () => {
