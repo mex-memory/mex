@@ -552,10 +552,43 @@ func rederive(it *entries.Item, checkout string) (full, line string, ok bool) {
 		}
 		return options[i].dir+options[i].name < options[j].dir+options[j].name
 	})
-	if len(options) == 0 || options[0].score < 0.6 || (len(options) > 1 && options[0].score-options[1].score < 0.2) {
+	if len(options) == 0 {
 		return "", "", false
 	}
-	best := options[0]
+	bestIndex := 0
+	clear := options[0].score >= 0.6 && (len(options) == 1 || options[0].score-options[1].score >= 0.2)
+	if !clear && len(want) > 0 {
+		// `test` inside only `test:ci` scores 0.5. Use it when nothing else
+		// contains the old name and the next script is clearly behind.
+		// Several `test:*` scripts stay withheld.
+		found, ambiguous := -1, false
+		for i, opt := range options {
+			if !containsAll(nameParts(opt.name), want) {
+				continue
+			}
+			if found >= 0 {
+				ambiguous = true
+				break
+			}
+			found = i
+		}
+		if found >= 0 && !ambiguous {
+			next := 0.0
+			for j, opt := range options {
+				if j != found && opt.score > next {
+					next = opt.score
+				}
+			}
+			if options[found].score >= 0.5 && (len(options) == 1 || options[found].score-next >= 0.2) {
+				bestIndex = found
+				clear = true
+			}
+		}
+	}
+	if !clear {
+		return "", "", false
+	}
+	best := options[bestIndex]
 	recorded := words(run)
 	if len(recorded) < 2 || !runners[recorded[0]] || strings.HasPrefix(best.name, "-") ||
 		strings.ContainsFunc(best.name, func(r rune) bool {
@@ -597,6 +630,15 @@ func overlap(a, b []string) float64 {
 	}
 	union := len(a) + len(b) - n
 	return float64(n) / float64(union)
+}
+
+func containsAll(got, want []string) bool {
+	for _, w := range want {
+		if !contains(got, w) {
+			return false
+		}
+	}
+	return true
 }
 
 func contains(list []string, s string) bool {
