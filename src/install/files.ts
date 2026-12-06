@@ -1,5 +1,5 @@
-import { spawnSync } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
+import { gitRefusedSentence, gitSlowSentence, runGit } from "../git-run.js";
 import { chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -73,11 +73,17 @@ export function assertUntracked(path: string): void {
     try { lstatSync(parent); break; }
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; parent = dirname(parent); }
   }
-  const result = spawnSync("git", ["-C", parent, "ls-files", "--error-unmatch", "--", path], { encoding: "utf8", timeout: 1500, windowsHide: true });
-  if (result.status === 0) throw new Error(`MEX will not edit a tracked file: ${path}`);
-  if (result.error || result.signal || (result.status !== 1 && !(result.status === 128 && /not a git repository/i.test(result.stderr)))) {
-    throw new Error(`Could not check whether this settings file is tracked: ${path}`);
+  // A slow git used to be reported as "could not check" and the whole install stopped.
+  // One longer look still gets the real answer. A miss is not "untracked".
+  const result = runGit({ args: ["-C", parent, "ls-files", "--error-unmatch", "--", path] });
+  if (result.kind === "ok") throw new Error(`MEX will not edit a tracked file: ${path}`);
+  if (result.kind === "missing") return;
+  if (result.kind === "exit") {
+    if (result.status === 1) return;
+    if (result.status === 128 && /not a git repository/i.test(result.stderr)) return;
+    throw new Error(gitRefusedSentence(result.stderr, `change ${path}`));
   }
+  throw new Error(gitSlowSentence(`change ${path}`));
 }
 
 /** Compare again immediately before replacement, and preserve permissions. */
