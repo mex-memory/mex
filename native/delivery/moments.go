@@ -509,8 +509,14 @@ func promptMoments(text string, snap *entries.Snapshot) []candidate {
 			}
 		}
 	}
-	// A unique matching build intent retains the original recipe moment.
-	// Ambiguous intents go through the lexical gate instead of sending every recipe.
+	return promoteRootRecipes(out, text, intents)
+}
+
+// promoteRootRecipes keeps one recipe when the prompt asks to test or build.
+// A single match is that recipe. Several matches keep the root `test` or
+// `build` script (scope `**`) and drop the others, unless the prompt writes
+// their command. Two root scripts for the same intent are not guessed.
+func promoteRootRecipes(out []candidate, text string, intents map[string]bool) []candidate {
 	var recipeIndexes []int
 	for i, c := range out {
 		if c.item.Entry.Kind == "recipe" {
@@ -519,8 +525,71 @@ func promptMoments(text string, snap *entries.Snapshot) []candidate {
 	}
 	if len(recipeIndexes) == 1 {
 		out[recipeIndexes[0]].tier = tierCommand
+		return out
 	}
-	return out
+	if len(recipeIndexes) == 0 {
+		return out
+	}
+	promoted := map[int]bool{}
+	for _, intent := range []string{"test", "build"} {
+		if !intents[intent] {
+			continue
+		}
+		match := -1
+		for _, i := range recipeIndexes {
+			e := out[i].item.Entry
+			if recipeScriptName(e) == intent && repoWideScope(e) {
+				if match >= 0 {
+					match = -1
+					break
+				}
+				match = i
+			}
+		}
+		if match >= 0 {
+			promoted[match] = true
+		}
+	}
+	if len(promoted) == 0 {
+		return out
+	}
+	kept := make([]candidate, 0, len(out))
+	for i, c := range out {
+		if c.item.Entry.Kind != "recipe" {
+			kept = append(kept, c)
+			continue
+		}
+		if promoted[i] {
+			c.tier = tierCommand
+			kept = append(kept, c)
+			continue
+		}
+		if promptAnchored(c.item, text) {
+			kept = append(kept, c)
+		}
+	}
+	return kept
+}
+
+func recipeScriptName(e *entries.Entry) string {
+	for _, c := range recipeCommands(e) {
+		if _, script := scriptOf(commandWords(c)); script != "" {
+			return strings.ToLower(script)
+		}
+	}
+	return ""
+}
+
+func repoWideScope(e *entries.Entry) bool {
+	if e == nil || len(e.Scope) == 0 {
+		return false
+	}
+	for _, s := range e.Scope {
+		if s != "**" && s != "**/*" && s != "*" {
+			return false
+		}
+	}
+	return true
 }
 
 func stem(w string) string {
