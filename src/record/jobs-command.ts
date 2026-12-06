@@ -1,5 +1,5 @@
 import { openRecord, openRecordReadOnly, projectIdentity, UnresolvedProject, type RecordWriter } from "./index.js";
-import { backgroundStatus, ensureBackground, markPending, queueJob, runPendingInForeground, type EnsureResult } from "./background.js";
+import { backgroundReport, backgroundStatus, describeBackground, ensureBackground, markPending, queueJob, runPendingInForeground, type EnsureResult } from "./background.js";
 import { describeJob, jobKind, jobTokenDetails, listJobs, requestJob, TERMINAL_STATES, type JobListItem, type JobRow } from "./jobs.js";
 import { detectCaller } from "../repo-start/caller.js";
 import { classifyPlace, gitRefusedLine, type PlaceGit } from "../repo-start/place.js";
@@ -35,7 +35,7 @@ export async function runJobsList(options: { json?: boolean; all?: boolean; deta
   }
   if (options.json) {
     const visible = items.map(({ id: _id, ...item }) => item);
-    console.log(JSON.stringify({ background: status ?? { running: false, enabled: true }, jobs: visible }, null, 2));
+    console.log(JSON.stringify({ background: backgroundReport(status), jobs: visible }, null, 2));
     return;
   }
   if (items.some(item => item.kind === "learn-deeper" && item.state === "running")) {
@@ -109,10 +109,8 @@ export function renderJobs(items: readonly JobListItem[], status: BackgroundStat
   const { rich } = options;
   const now = options.now ?? Date.now();
   const plainWidth = options.width ? Math.min(100, options.width - 1) : undefined;
-  const subtitle = status?.running && status.startedAt
-    ? `background process running since ${new Date(status.startedAt).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" })}`
-    : backgroundLine(status);
-  const out = rich ? [`${rich.pill("MEX JOBS", "orange")}  ${rich.commands(subtitle)}`] : wrap(plainCommands(backgroundLine(status)), plainWidth, 4);
+  const subtitle = describeBackground(status, now);
+  const out = rich ? [`${rich.pill("MEX JOBS", "orange")}  ${rich.commands(subtitle)}`] : wrap(plainCommands(subtitle), plainWidth, 4);
   if (!items.length) return [...out, ...(rich ? ["", ...rich.text(["No jobs yet."], true)] : ["No jobs yet."])];
   out.push("");
   const groups = new Map<string, JobListItem[]>();
@@ -159,14 +157,6 @@ export function renderJobs(items: readonly JobListItem[], status: BackgroundStat
   }
   return [...out, ...(rich ? rich.text(JOBS_FOOTER.map(line => rich.commands(line)))
     : JOBS_FOOTER.flatMap(line => wrap(plainCommands(line), plainWidth, 4))), ""];
-}
-
-function backgroundLine(status?: BackgroundStatus): string {
-  if (!status) return "Background: not started yet.";
-  if (!status.enabled) return "Background: off · run waiting jobs here with `mex jobs run`";
-  if (status.running) return `Background: running (since ${new Date(status.startedAt!).toLocaleTimeString()}).`;
-  if (status.hold) return `Background: ${status.hold}`;
-  return "Background: not running. It starts when work is waiting; `mex jobs run` runs it here.";
 }
 
 function pick(writer: RecordWriter, position: string): { id: string; item: JobListItem } {

@@ -12,6 +12,7 @@ import { readHookErrors, type HookErrors } from "./record/hook-errors.js";
 import { realPath } from "./record/project.js";
 import type { LocationOptions } from "./record/location.js";
 import { listJobs, ownerPid, processAlive, type JobRow } from "./record/jobs.js";
+import { backgroundStatus, describeBackground } from "./record/background.js";
 import { modelBudgetSnapshot } from "./model-runner/budget-queue.js";
 import { AGENT_SUPPORT_LATER, detectAgents, releaseAgent } from "./model-runner/agents.js";
 import { DEFAULT_CAP_BASIS_POINTS } from "./model-runner/budget-policy.js";
@@ -44,7 +45,7 @@ export interface StatusView {
   binary: { state: "native" | "missing" | "unknown"; version?: string };
   hookErrors: HookErrors | null;
   knowledge: KnowledgeStatus | null;
-  background: { waiting: number; running: number; lastRun?: { name: string; at: string } } | null;
+  background: { waiting: number; running: number; lastRun?: { name: string; at: string }; helper?: string } | null;
   modelUse: { runs: number; percent: number | null; capPercent: number; estimated: true } | null;
   /** Latest deep analysis for this repo, or a saved skip. Absent when it was never offered or the record can't be read. */
   deepAnalysis?: string;
@@ -213,7 +214,9 @@ export function readStatus(options: StatusOptions = {}): StatusView {
         const last = reader.get<{ kind: string; at: string }>("SELECT kind,finished_at at FROM jobs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1");
         // listJobs owns user-facing job names; a bounded lookup never runs a job.
         const label = last && listJobs(reader, 500).find(job => job.kind === last.kind)?.label;
-        return { ...pending, ...(last ? { lastRun: { name: label?.startsWith("Unknown job") ? last.kind : label ?? last.kind, at: last.at } } : {}) };
+        const process = backgroundStatus(reader, now);
+        const helper = process.running ? describeBackground(process, now) : undefined;
+        return { ...pending, ...(last ? { lastRun: { name: label?.startsWith("Unknown job") ? last.kind : label ?? last.kind, at: last.at } } : {}), ...(helper ? { helper } : {}) };
       });
       view.modelUse = attempt(() => {
         const budget = modelBudgetSnapshot(reader, now);
@@ -366,6 +369,7 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
   lines.push("", "Background");
   const b = view.background, u = view.modelUse;
   lines.push(b ? `  ${b.waiting ? `${b.waiting} ${b.waiting === 1 ? "job" : "jobs"} waiting` : "No jobs waiting"}${b.running ? ` · ${b.running} running` : ""} · last run: ${b.lastRun ? `${b.lastRun.name}, ${ago(b.lastRun.at, now)}` : "none recorded"}` : "  Jobs: unknown");
+  if (b?.helper) lines.push(`  ${b.helper}`);
   lines.push(u ? `  Model use for MEX this week: ${u.runs} runs, ${u.percent === null ? "share of your usage unknown" : `${u.percent.toFixed(1)}% of your usage (estimate)`} (cap ${u.capPercent}%)` : "  Model use: unknown");
   if (options.doctor) {
     const problems = statusProblems(view, now);
