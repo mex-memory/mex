@@ -3,27 +3,34 @@ package delivery
 import (
 	"context"
 	"io"
-	"maps"
 	"math"
 	"os"
 	"path/filepath"
-	"slices"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/mex-memory/mex/native/capture"
+	"github.com/mex-memory/mex/native/index"
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/shellparse"
 )
 
 const (
 	maxShellChanged = 32
-	// The scan deadline covers index range queries and file stats.
-	shellScanBudget = 18 * time.Millisecond
-	// Git runs only after a command changed indexed code. On a 10,000-file
-	// Windows checkout one diff took 160-170 ms, nearly all process startup;
-	// leave room for a busy machine, under one deadline for all Git reads.
+	// Git runs only after a command that might have written a file. On a
+	// 10,000-file Windows checkout one diff took 160-170 ms, nearly all
+	// process startup; leave room for a busy machine, under one deadline
+	// for every Git read of that command.
 	shellDiffBudget = 500 * time.Millisecond
+)
+
+// snapshotWorktree and diffTracked are the git reads a shell command may
+// start. Tests replace them to prove a read-only command never does.
+var (
+	snapshotWorktree = capture.WorktreeSnapshot
+	diffTracked      = capture.WorktreePatch
 )
 
 // shellHunk is the text a worktree diff added and removed in one file.
@@ -34,111 +41,242 @@ type shellHunk struct {
 }
 
 // shellEdits runs once for the event's checkout, even with several shell
-// commands in a batch. Hunks use today's line numbers. Files the command
-// names are diffed even when the file index is missing or the file is not
-// code, so a write of routes.json is still seen.
+// commands in a batch. Hunks use today's line numbers. Any command that is
+// not proven read-only is diffed, not only the paths its text names, so a
+// script that reads the path from an argument or a helper is still an edit.
+// A tree move (stash, checkout of a branch, merge) is not the agent writing
+// code. A read-only command never starts git.
 func shellEdits(ev contract.Event, env Environment) (ChangedLines, map[string]int64, map[string]shellHunk, bool) {
 	if ev.ProjectID == "" || ev.Checkout == "" {
 		return nil, nil, nil, true
 	}
-	targets, write, bounded := shellTargets(ev)
-	if !write || !bounded {
-		return nil, nil, nil, bounded
+	commands := succeededShells(ev)
+	if len(commands) == 0 || shellsAreReadOnly(commands) {
+		return nil, nil, nil, true
 	}
-	explicit := recentExplicitWrites(ev, env.Now)
-	session := map[string]bool{}
+	now := env.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	named := recentExplicitWrites(ev, now)
+	discover := !shellsMoveTheTree(commands)
+	if !discover && len(named) == 0 {
+		return nil, nil, nil, true
+	}
 	observed := map[string]int64{}
-	for file := range env.Changed {
-		if rel, ok := shellRelative(ev.Checkout, file); ok && rel != "." {
-			session[rel] = true
-		}
-	}
 	for file, mtime := range env.ShellMtimes {
 		if rel, ok := shellRelative(ev.Checkout, file); ok && rel != "." {
 			observed[rel] = mtime
-			session[rel] = true
 		}
 	}
-	if len(targets)+len(session)+len(explicit) == 0 {
-		return nil, nil, nil, true
-	}
-	ix := openRescueIndex(env, ev)
-	var files []indexFile
-	complete := true
-	if ix == nil {
-		if len(explicit) == 0 {
-			return nil, nil, nil, false
-		}
-	} else {
-		defer closeRescueIndex(env, ix)
-		ctx, cancel := context.WithTimeout(context.Background(), shellScanBudget)
-		recent, ok := ix.RecentlyChangedCode(ctx, targets, slices.Collect(maps.Keys(session)), env.Now.Add(-shellCatchWindow), env.Now, maxShellChanged, observed)
-		cancel()
-		complete = ok
-		files = make([]indexFile, len(recent))
-		for i, file := range recent {
-			files[i] = indexFile{path: file.Path, mtime: file.Mtime}
-		}
-	}
-	seen := map[string]bool{}
-	paths := make([]string, 0, len(files)+len(explicit))
-	for _, file := range files {
-		seen[file.path] = true
-		paths = append(paths, file.path)
-	}
-	for _, rel := range explicit {
-		if seen[rel] {
+	beforeNamed := map[string]int64{}
+	for _, rel := range named {
+		info, err := os.Lstat(filepath.Join(ev.Checkout, filepath.FromSlash(rel)))
+		if err != nil || !info.Mode().IsRegular() {
 			continue
 		}
-		seen[rel] = true
-		paths = append(paths, rel)
-	}
-	if len(paths) == 0 {
-		return nil, nil, nil, complete
+		beforeNamed[rel] = info.ModTime().UnixNano()
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), shellDiffBudget)
 	defer cancel()
-	patch, whole, ok := capture.WorktreePatch(ctx, ev.Checkout, paths)
-	if !ok || ctx.Err() != nil {
-		return nil, nil, nil, false
+	started := time.Now()
+	// Wide snapshot first: one diff covers every file, named or not. When it
+	// cannot run, the paths the command itself names are still diffed.
+	var patch string
+	var untracked []string
+	var ok bool
+	if discover {
+		patch, untracked, ok = snapshotWorktree(ctx, ev.Checkout)
 	}
-	edits, ok := diffSpans(patch)
 	if !ok {
+		if len(named) == 0 || ctx.Err() != nil {
+			return nil, nil, nil, false
+		}
+		var whole []string
+		patch, whole, ok = diffTracked(ctx, ev.Checkout, named)
+		if !ok || ctx.Err() != nil {
+			return nil, nil, nil, false
+		}
+		untracked = whole
+	}
+	spans, spansOK := diffSpans(patch)
+	if !spansOK {
 		return nil, nil, nil, false
 	}
-	hunks := diffHunkText(patch)
-	for _, rel := range whole {
-		edits[rel] = wholeFile()
-		if text, read := readShellFile(ev.Checkout, rel); read {
-			hunks[rel] = shellHunk{added: text}
+	allHunks := diffHunkText(patch)
+	for rel := range beforeNamed {
+		info, err := os.Lstat(filepath.Join(ev.Checkout, filepath.FromSlash(rel)))
+		if err != nil || !info.Mode().IsRegular() || info.ModTime().UnixNano() != beforeNamed[rel] {
+			// The file changed while git was reading it. The diff and the
+			// bytes on disk are not one version, so neither is safe to use.
+			return nil, nil, nil, false
 		}
 	}
+	var dirty []string
+	seenDirty := map[string]bool{}
+	for rel := range spans {
+		seenDirty[rel] = true
+		dirty = append(dirty, rel)
+	}
+	for _, rel := range untracked {
+		if !seenDirty[rel] {
+			dirty = append(dirty, rel)
+		}
+	}
+	ix := openRescueIndex(env, ev)
+	if ix != nil {
+		defer closeRescueIndex(env, ix)
+	}
+	paths, _ := pickShellFiles(ev, env, ix, named, dirty, observed, now)
+	edits := ChangedLines{}
+	hunks := map[string]shellHunk{}
 	mtimes := map[string]int64{}
-	for _, file := range files {
-		full := filepath.Join(ev.Checkout, filepath.FromSlash(file.path))
-		info, err := os.Lstat(full)
-		if err != nil || !info.Mode().IsRegular() || info.ModTime().UnixNano() != file.mtime {
-			return nil, nil, nil, false // the worktree moved while Git read it
-		}
-		mtimes[full] = file.mtime
+	untrackedSet := map[string]bool{}
+	for _, rel := range untracked {
+		untrackedSet[filepath.ToSlash(rel)] = true
 	}
-	for _, rel := range explicit {
+	for _, rel := range paths {
 		full := filepath.Join(ev.Checkout, filepath.FromSlash(rel))
-		if _, ok := mtimes[full]; ok {
-			continue
-		}
 		info, err := os.Lstat(full)
 		if err != nil || !info.Mode().IsRegular() {
 			continue
+		}
+		// A discovered file touched while git was reading is not the version
+		// the diff describes. A named file was already compared above.
+		if _, namedFile := beforeNamed[rel]; !namedFile && info.ModTime().After(started) {
+			continue
+		}
+		if span, found := spans[rel]; found && len(span) > 0 {
+			edits[rel] = span
+			hunks[rel] = allHunks[rel]
+		} else if untrackedSet[rel] {
+			edits[rel] = fileLineSpan(ev.Checkout, rel)
+			if text, read := readShellFile(ev.Checkout, rel); read {
+				hunks[rel] = shellHunk{added: text}
+			}
 		}
 		mtimes[full] = info.ModTime().UnixNano()
 	}
 	return edits, mtimes, hunks, true
 }
 
-type indexFile struct {
-	path  string
-	mtime int64
+func succeededShells(ev contract.Event) []string {
+	var out []string
+	add := func(tool contract.Tool) {
+		if tool.Name != contract.ToolShell || tool.Output == nil || !tool.Output.OK || tool.Output.Interrupted {
+			return
+		}
+		if strings.TrimSpace(tool.Input.Command) == "" {
+			return
+		}
+		out = append(out, tool.Input.Command)
+	}
+	if ev.Tool != nil {
+		add(*ev.Tool)
+	}
+	for _, tool := range ev.Batch[:min(len(ev.Batch), 64)] {
+		add(tool)
+	}
+	return out
+}
+
+func shellsAreReadOnly(commands []string) bool {
+	for _, command := range commands {
+		if !shellparse.ProvenReadOnly(command) {
+			return false
+		}
+	}
+	return true
+}
+
+func shellsMoveTheTree(commands []string) bool {
+	for _, command := range commands {
+		if shellparse.TreeMove(command) {
+			return true
+		}
+	}
+	return false
+}
+
+// pickShellFiles keeps files this command can have written. A file the
+// session already recorded at the same bytes is left out. More files than
+// the cap means a bulk change, not the agent writing each one: only paths
+// the command itself names are kept.
+func pickShellFiles(ev contract.Event, env Environment, ix *index.Reader, named, dirty []string, observed map[string]int64, now time.Time) ([]string, map[string]int64) {
+	namedSet := map[string]bool{}
+	for _, rel := range named {
+		namedSet[rel] = true
+	}
+	since := now.Add(-shellCatchWindow)
+	seen := map[string]bool{}
+	before := map[string]int64{}
+	var out []string
+	add := func(rel string, mtime int64, have bool) {
+		if rel == "" || rel == "." || seen[rel] || shellparse.Scratch(rel) || strings.HasSuffix(rel, "/") {
+			return
+		}
+		if !filepath.IsLocal(filepath.FromSlash(rel)) {
+			return
+		}
+		seen[rel] = true
+		out = append(out, rel)
+		if have {
+			before[rel] = mtime
+		}
+	}
+	fresh := 0
+	for _, rel := range dirty {
+		rel = filepath.ToSlash(rel)
+		if namedSet[rel] || shellparse.Scratch(rel) {
+			continue
+		}
+		full := filepath.Join(ev.Checkout, filepath.FromSlash(rel))
+		info, err := os.Lstat(full)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		mod := info.ModTime()
+		if mod.Before(since) || mod.After(now.Add(2*time.Second)) || observed[rel] == mod.UnixNano() {
+			continue
+		}
+		if recordedEdit(ix, env, ev.Checkout, rel, since) {
+			continue
+		}
+		fresh++
+		if fresh > maxShellChanged {
+			// The rest of the tree moved. Fall through to named files only.
+			out, before, seen = nil, map[string]int64{}, map[string]bool{}
+			break
+		}
+		add(rel, mod.UnixNano(), true)
+	}
+	for _, rel := range named {
+		full := filepath.Join(ev.Checkout, filepath.FromSlash(rel))
+		info, err := os.Lstat(full)
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		add(rel, info.ModTime().UnixNano(), true)
+	}
+	return out, before
+}
+
+// recordedEdit reports a dirty file the edit tool already shifted, or one
+// this session already attributed when there is no file index to say so.
+// A script that writes the file again has a newer mtime than that shift.
+func recordedEdit(ix *index.Reader, env Environment, checkout, rel string, since time.Time) bool {
+	if ix != nil {
+		if _, known := ix.TestFlag(rel); known {
+			return !ix.RecentlyChanged(rel, since, 1<<62)
+		}
+		return false
+	}
+	full := filepath.Join(checkout, filepath.FromSlash(rel))
+	if _, ok := env.Changed[full]; ok {
+		return true
+	}
+	_, ok := env.Changed[filepath.ToSlash(full)]
+	return ok
 }
 
 // recentExplicitWrites keeps a named write only when the file changed while
@@ -224,6 +362,82 @@ func wholeFile() []LineSpan {
 	return []LineSpan{{From: 1, To: math.MaxInt32}}
 }
 
+// fileLineSpan is every line of a file git is not tracking yet. A file too
+// large to count keeps the unknown whole-file span, which end-of-turn checks
+// skip rather than guess.
+func fileLineSpan(checkout, rel string) []LineSpan {
+	f, err := os.Open(filepath.Join(checkout, filepath.FromSlash(rel)))
+	if err != nil {
+		return wholeFile()
+	}
+	defer f.Close()
+	data, err := io.ReadAll(io.LimitReader(f, bumpOldBytes+1))
+	if err != nil || len(data) > bumpOldBytes {
+		return wholeFile()
+	}
+	if len(data) == 0 {
+		return []LineSpan{{From: 1, To: 1}}
+	}
+	n := strings.Count(string(data), "\n")
+	if data[len(data)-1] != '\n' {
+		n++
+	}
+	if n < 1 {
+		n = 1
+	}
+	return []LineSpan{{From: 1, To: n}}
+}
+
+// shellDiffViews is an edit for each file the post-command diff found that
+// the command text did not name. Rules, follow-ups and the journal then see
+// the same kind of write an Edit would.
+func shellDiffViews(ev contract.Event, env Environment, have []toolView) []toolView {
+	if len(env.shellChanges) == 0 {
+		return nil
+	}
+	seen := map[string]bool{}
+	for _, v := range have {
+		if v.rel != "" && (v.name == contract.ToolEdit || v.name == contract.ToolWrite || v.name == contract.ToolPatch) {
+			seen[v.rel] = true
+		}
+	}
+	rels := make([]string, 0, len(env.shellChanges))
+	for rel := range env.shellChanges {
+		rels = append(rels, rel)
+	}
+	sort.Strings(rels)
+	var out []toolView
+	for _, rel := range rels {
+		if seen[rel] {
+			continue
+		}
+		gitRel := rel
+		path := slash(filepath.Join(filepath.FromSlash(ev.Checkout), filepath.FromSlash(rel)))
+		project, checkout := ev.ProjectID, ev.Checkout
+		if env.Resolve != nil {
+			project, checkout = env.Resolve(path, true)
+			if checkout == "" {
+				continue
+			}
+		}
+		if r, ok := relTo(checkout, path); ok {
+			rel = r
+		}
+		if seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		h := env.shellHunks[gitRel]
+		out = append(out, toolView{
+			name: contract.ToolWrite, path: path, rel: rel,
+			project: project, checkout: checkout,
+			added: h.added, removed: h.removed, blind: true,
+			output: &contract.ToolOutput{OK: true},
+		})
+	}
+	return out
+}
+
 func shellLineChanges(checkout string, edits ChangedLines) ChangedLines {
 	changed := ChangedLines{}
 	for rel, spans := range edits {
@@ -244,14 +458,12 @@ func shellLineChanges(checkout string, edits ChangedLines) ChangedLines {
 func diffSpans(patch string) (ChangedLines, bool) {
 	changed := ChangedLines{}
 	var rel string
-	var newFile, inHunk bool
+	var inHunk bool
 	for line := range strings.SplitSeq(patch, "\n") {
 		line = strings.TrimSuffix(line, "\r")
 		switch {
 		case strings.HasPrefix(line, "diff --git "):
-			rel, newFile, inHunk = "", false, false
-		case !inHunk && line == "--- /dev/null":
-			newFile = true
+			rel, inHunk = "", false
 		case !inHunk && strings.HasPrefix(line, "+++ "):
 			if line == "+++ /dev/null" {
 				continue
@@ -261,16 +473,15 @@ func diffSpans(patch string) (ChangedLines, bool) {
 			if !ok {
 				return nil, false
 			}
-			if newFile {
-				changed[rel] = wholeFile()
-			}
 		case strings.HasPrefix(line, "@@ "):
 			inHunk = true
 			span, ok := diffHunkSpan(line)
 			if !ok {
 				return nil, false
 			}
-			if rel != "" && !newFile {
+			// A new file's hunks are its lines. An unknown whole-file span
+			// would hide the edit from checks that need an exact range.
+			if rel != "" {
 				changed[rel] = append(changed[rel], span)
 			}
 		}

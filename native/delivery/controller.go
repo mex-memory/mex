@@ -620,7 +620,9 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 		hintGates := map[string]func(*entries.Item) bool{}
 		noise := noiseReader{directory: env.RecordDirectory}
 		defer noise.close()
-		for _, v := range views(ev, env.Resolve) {
+		vs := views(ev, env.Resolve)
+		vs = append(vs, shellDiffViews(ev, env, vs)...)
+		for _, v := range vs {
 			if v.blind {
 				if h, ok := env.shellHunks[v.rel]; ok {
 					v.added, v.removed = h.added, h.removed

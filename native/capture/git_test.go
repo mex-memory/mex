@@ -182,3 +182,96 @@ func TestGitMetadataIgnoresInheritedRouting(t *testing.T) {
 		t.Fatalf("inherited Git configuration redirected the read: %q %v", value, err)
 	}
 }
+
+func TestWideDiffDoesNotRunAContentFilter(t *testing.T) {
+	root := captureRepo(t)
+	marker := filepath.Join(root, ".git", "executed")
+	script := filepath.Join(root, ".git", "configured helper.sh")
+	body := "#!/bin/sh\nprintf called >> " + shellQuote(marker) + "\ncat\n"
+	if err := os.WriteFile(script, []byte(body), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	captureGit(t, root, "config", "filter.probe.clean", "sh "+shellQuote(script))
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("changed\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := WorktreeSnapshot(t.Context(), root); ok {
+		t.Fatal("wide diff ran where a content filter could")
+	}
+	if _, err := os.Stat(marker); !os.IsNotExist(err) {
+		t.Fatalf("wide diff ran the clean filter: %v", err)
+	}
+}
+
+func TestAttributesWithoutAFilterStillDiff(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root := t.TempDir()
+	captureGit(t, root, "init", "-q", "-b", "main")
+	captureGit(t, root, "config", "user.name", "Alex")
+	captureGit(t, root, "config", "user.email", "alex@example.test")
+	if err := os.WriteFile(filepath.Join(root, ".gitattributes"), []byte("* text eol=lf\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("initial\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	captureGit(t, root, "add", ".")
+	captureGit(t, root, "commit", "-q", "-m", "initial")
+	gitDir, _, ok := gitDirs(root)
+	if !ok {
+		t.Fatal("no git dir")
+	}
+	rels, unknown := indexAttributePaths(filepath.Join(gitDir, "index"))
+	if unknown || !reflect.DeepEqual(rels, []string{".gitattributes"}) {
+		t.Fatalf("attribute paths: %v unknown %v", rels, unknown)
+	}
+	if diffFiltersPossible(root, gitDir) {
+		t.Fatal("a line-ending attribute was treated as a content filter")
+	}
+	if err := os.WriteFile(filepath.Join(root, "README.md"), []byte("revised\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	patch, _, ok := WorktreeSnapshot(t.Context(), root)
+	if !ok || !strings.Contains(patch, "+revised") {
+		t.Fatalf("snapshot: ok %v patch %q", ok, patch)
+	}
+}
+
+func TestIndexVersion4FindsCompressedAttributePaths(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root := t.TempDir()
+	captureGit(t, root, "init", "-q", "-b", "main")
+	captureGit(t, root, "config", "user.name", "Alex")
+	captureGit(t, root, "config", "user.email", "alex@example.test")
+	captureGit(t, root, "config", "index.version", "4")
+	for path, text := range map[string]string{
+		".gitattributes":         "* text eol=lf\n",
+		"sub/a.txt":              "a\n",
+		"sub/b.txt":              "b\n",
+		"sub/dir/.gitattributes": "* filter=probe\n",
+	} {
+		full := filepath.Join(root, filepath.FromSlash(path))
+		if err := os.MkdirAll(filepath.Dir(full), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(full, []byte(text), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	captureGit(t, root, "add", ".")
+	captureGit(t, root, "commit", "-q", "-m", "initial")
+	gitDir, _, ok := gitDirs(root)
+	if !ok {
+		t.Fatal("no git dir")
+	}
+	rels, unknown := indexAttributePaths(filepath.Join(gitDir, "index"))
+	want := []string{".gitattributes", "sub/dir/.gitattributes"}
+	if unknown || !reflect.DeepEqual(rels, want) {
+		t.Fatalf("attribute paths: %v unknown %v", rels, unknown)
+	}
+	if !diffFiltersPossible(root, gitDir) {
+		t.Fatal("a filter in a prefix-compressed attributes path was missed")
+	}
+}
