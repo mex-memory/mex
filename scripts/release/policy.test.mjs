@@ -86,9 +86,9 @@ function missingPackageText(names) {
   return `Missing npm ${label}: ${names.join(', ')}. Publish a placeholder version under ${each}, then add a trusted publisher for release.yml in the npm-publish environment. See docs/design/ci.md.`;
 }
 
-function trackRegistry(respond) {
+function trackRegistry(respond, target = realPlan) {
   const requested = [];
-  const promise = checkRegistryPrerequisites(realPlan, async (url, options) => {
+  const promise = checkRegistryPrerequisites(target, async (url, options) => {
     assert.equal(options.method, 'HEAD');
     assert.equal(new Headers(options.headers).has('authorization'), false);
     assert.equal(options.signal instanceof AbortSignal, true);
@@ -116,9 +116,29 @@ async function expectRegistryFailure(respond, message, check) {
   assert.deepEqual(requested, packageNames);
 }
 
-test('registry pre-check skips a dry run', async () => {
+test('a dry run warns with the same words and stays quiet when every name exists', async () => {
   assert.equal(plan.dryRun, true);
-  await checkRegistryPrerequisites(plan, () => assert.fail('rehearsal contacted npm'));
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const present = trackRegistry(async () => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await Promise.resolve();
+    inFlight -= 1;
+    return new Response(null, { status: 200 });
+  }, plan);
+  assert.equal(await present.promise, undefined);
+  assert.deepEqual(present.requested, packageNames);
+  assert.equal(maxInFlight, 4);
+  const missing = [packageNames[2], packageNames[11]];
+  const absent = trackRegistry((name) => new Response(null, { status: missing.includes(name) ? 404 : 200 }), plan);
+  assert.equal(await absent.promise, missingPackageText(missing));
+  assert.deepEqual(absent.requested, packageNames);
+  const failed = packageNames[5];
+  const down = trackRegistry((name) => new Response(null, { status: name === failed ? 503 : 200 }), plan);
+  assert.equal(await down.promise, `Could not check ${failed} on npm: HTTP 503.`);
+  const cli = readFileSync(new URL('./cli.mjs', import.meta.url), 'utf8');
+  assert.match(cli, /const warning = await checkRegistryPrerequisites\(plan\);\s*if \(warning\) summary\(warning\);/);
 });
 
 test('registry pre-check passes when every package name exists', async () => {

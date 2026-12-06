@@ -79,7 +79,10 @@ design. Neither this cost nor strict timing failures qualify for a retry.
 PR rehearsals skip the expensive gates, prove that absent same-commit evidence
 refuses a real release, and say so in the summary. They build and smoke all 13
 packages, run `npm publish --dry-run` in order, then print the GitHub release
-command. No credentials or environment approval are needed.
+command. No credentials or environment approval are needed. A rehearsal also
+looks up every package name with an anonymous request. A missing name, or a
+lookup that does not succeed, is a warning in the summary. The rehearsal
+continues.
 
 The graph checks are not release-gate rows. Graph-04 measured accuracy and the
 call graph, and the suite checks that an overlay matches a fresh build. A
@@ -140,9 +143,12 @@ The Node build already copies the WASI runner into `dist`.
 - Create `npm-publish` with required maintainer reviewers and release-ref restrictions.
 - A new package name has to exist before npm will link a trusted publisher.
   Publish a placeholder version under the name, then add a trusted publisher for
-  `release.yml` in the `npm-publish` environment. A real release looks up every
+  `release.yml` in the `npm-publish` environment. A pull-request rehearsal looks
+  up every package name with an anonymous request and warns with the same
+  instructions. It does not stop the rehearsal. A real release looks up every
   package name in the plan and lists every missing name before the gates run.
   Any other registry or network error stops the release and names the package.
+  The same failure warns during a rehearsal and does not stop it.
 - Configure trusted publishing for all 13 packages in this repository with
   `release.yml`, environment `npm-publish`. Alternatively set an authorized
   publishing token as the environment's `NPM_TOKEN` secret (supplied as
