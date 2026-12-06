@@ -96,7 +96,8 @@ describe("the setup screen's states", () => {
     const visible = text.replace(/\s+/gu, " ");
     expect(visible).toContain("Upgrade changes at least 2 tracked files on a new branch and pushes nothing.");
     expect(visible).toContain("clears old caches, the old MEX commit hook, and unmodified Inbox and Relay skills");
-    expect(visible).toContain("Teammates can keep using MEX 0.8 until they update.");
+    expect(visible).toContain("Everyone working in this repo needs MEX 0.9 (`npm i -g mex-agent`) before this branch merges; on 0.8 their agents are told to use commands they don't have.");
+    expect(visible).not.toContain("can keep using MEX 0.8");
     expect(visible.match(/mex upgrade/gu)).toHaveLength(1);
     expect(result.turnedOn).toBe(false);
     expect(existsSync(recordLocation().record)).toBe(false);

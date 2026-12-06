@@ -4,6 +4,7 @@ import { planManagedBlockEdit } from "../managed-block.js";
 import { parseDocument } from "../wiki/markdown/parse.js";
 import { readText } from "./safe-files.js";
 import type { LegacySnapshot } from "./legacy-reader.js";
+import { UPGRADE_TEAM_NOTICE } from "./team-notice.js";
 
 export interface UpgradeFileChange { path: string; before: string | null; after: string | null; }
 export interface CleanupPlan {
@@ -64,7 +65,8 @@ export function upgradeSetupLines(root: string): string[] {
     count ? `Upgrade changes at least ${count} tracked ${count === 1 ? "file" : "files"} on a new branch and pushes nothing.`
       : "Upgrade prepares changes on a new branch and pushes nothing.",
     "On this machine, it clears old caches, the old MEX commit hook, and unmodified Inbox and Relay skills where present.",
-    "Teammates can keep using MEX 0.8 until they update.",
+    // 0.8 rejects the commands the upgraded instructions name.
+    UPGRADE_TEAM_NOTICE,
     "See the full preview with mex upgrade.",
   ];
 }

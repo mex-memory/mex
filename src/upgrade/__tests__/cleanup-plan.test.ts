@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { planInstructionRewrite, planLegacyCleanup } from "../cleanup-plan.js";
+import { shareRepo } from "../../knowledge/__tests__/share-fixtures.js";
+import { planInstructionRewrite, planLegacyCleanup, upgradeSetupLines } from "../cleanup-plan.js";
+import { UPGRADE_TEAM_NOTICE } from "../team-notice.js";
 import type { LegacySnapshot } from "../legacy-reader.js";
 import { parseWikiMarkdown } from "../../wiki/markdown/contract.js";
 
@@ -51,5 +53,11 @@ describe("upgrade tracked cleanup preview", () => {
     ], issues: [] });
     snapshot.complete = false;
     expect(planLegacyCleanup(snapshot).changes).toEqual([]);
+  });
+
+  it("tells the team to update before the upgrade branch merges", () => {
+    const lines = upgradeSetupLines(shareRepo().root);
+    expect(lines).toContain(UPGRADE_TEAM_NOTICE);
+    expect(lines.join("\n")).not.toContain("can keep using MEX 0.8");
   });
 });
