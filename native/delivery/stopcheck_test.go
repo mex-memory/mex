@@ -333,7 +333,10 @@ func TestStopDirectTests(t *testing.T) {
 			if r.Decision != contract.Deny {
 				t.Fatalf("missed direct tests did not deny: %+v", r)
 			}
-			for _, want := range []string{"`parseRoute`", "`" + stopTestFile + "`", "Run it now"} {
+			if strings.Contains(r.Reason, "You changed `parseRoute`") {
+				t.Fatalf("an overlapping edit does not prove the named function changed: %s", r.Reason)
+			}
+			for _, want := range []string{"Your edit is near `parseRoute`", "`" + stopTestFile + "`", "Run it now"} {
 				if !strings.Contains(r.Reason, want) {
 					t.Fatalf("reason lacks %q:\n%s", want, r.Reason)
 				}
