@@ -9,6 +9,7 @@ import { commandChecks, gateEntry } from "../knowledge/gates.js";
 import { containedDirectory } from "../knowledge/files.js";
 import { references } from "../knowledge/references.js";
 import { defaultBase, git } from "../knowledge/share-plan.js";
+import { localDateStamp } from "../shared/local-date.js";
 import { firstLink, removeWorktree } from "../knowledge/share-state.js";
 import { writeSharedKnowledgeFiles } from "../knowledge/share.js";
 import { writeScratchTeamEntries } from "../knowledge/team.js";
@@ -86,7 +87,9 @@ export function prepareUpgrade(options: KnowledgeOptions, now = new Date()): Upg
   const project = knowledgeProject(options), root = project.root;
   // The upgrade starts from what the person has: their commit plus their
   // uncommitted 0.8 edits, never a default branch they may be ahead of or behind.
-  const head = headCommit(root), baseName = defaultBase(root).name, created = now.toISOString().slice(0, 10);
+  const head = headCommit(root), baseName = defaultBase(root).name;
+  // Entries keep the UTC day they already store. The branch name is the local day, which is what a person reads.
+  const created = now.toISOString().slice(0, 10);
   const current = (() => { try { return git(root, "symbolic-ref", "--quiet", "--short", "HEAD"); } catch { return undefined; } })();
   const inHead = new Set(list(root, "ls-tree", "-r", "-z", "--name-only", head));
   const indexed = new Set(list(root, "ls-files", "-z"));
@@ -99,7 +102,7 @@ export function prepareUpgrade(options: KnowledgeOptions, now = new Date()): Upg
   const cleanup = planLegacyCleanup(snapshot), conversion = convertLegacy(snapshot, created);
   const plan: UpgradePlan = { root, projectId: project.projectId, home: project.location.home, head, base: head, baseName,
     ...(current && current !== baseName.replace(/^origin\//u, "") ? { from: current } : {}),
-    branch: branch(root, created), created, ready: snapshot.complete, present: snapshot.present, upgraded, revision: "", sources: {},
+    branch: branch(root, localDateStamp(now)), created, ready: snapshot.complete, present: snapshot.present, upgraded, revision: "", sources: {},
     tracked: [], local: [], personal: [], seen: {}, carried: [], assets, issues: [...snapshot.diagnostics.map(d => ({ code: d.code, path: d.path, blocking: d.severity !== "info" })), ...cleanup.issues, ...conversion.issues, ...assets.issues],
     retained: [...snapshot.retained.map(s => s.path), ...conversion.preserved, ...snapshot.excluded], entries: [], diff: "" };
   for (const source of [...snapshot.documents, ...snapshot.retained, ...snapshot.config ? [snapshot.config] : [], ...snapshot.log ? [snapshot.log] : []]) plan.sources[source.path] = source.hash;

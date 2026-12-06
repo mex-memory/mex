@@ -6,6 +6,7 @@
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { localDateStamp } from "../shared/local-date.js";
 import { approvedCoverage, coverageKey, MANIFEST_PATH, noteKey, parseManifest, type SharedCoverage } from "../learn-deeper/coverage.js";
 import { repositoryFromRemote } from "../learn-deeper/source.js";
 import { openRecordReadOnly } from "../record/index.js";
@@ -73,9 +74,9 @@ export function defaultBase(root: string): { sha: string; name: string } {
   return { sha: head, name: "HEAD" };
 }
 
-/** A branch name nobody uses yet: mex/share-YYYY-MM-DD, then -2, -3... */
+/** A branch name nobody uses yet: mex/share-YYYY-MM-DD, then -2, -3. The day is local, so the name matches the date beside it. */
 export function freeBranch(root: string, now: Date): string {
-  const stem = `mex/share-${now.toISOString().slice(0, 10)}`;
+  const stem = `mex/share-${localDateStamp(now)}`;
   for (let n = 1; n < 100; n++) {
     const name = n === 1 ? stem : `${stem}-${n}`;
     if (!tryGit(root, "rev-parse", "--verify", "--quiet", `refs/heads/${name}`)) return name;
