@@ -6,6 +6,7 @@ import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vites
 import { planNative } from "../native-plan.js";
 import type { Candidate } from "../native-select.js";
 import { excludeFile, writeNative } from "../native-write.js";
+import { EXCLUDE_END, EXCLUDE_START } from "../native-journal.js";
 import { entry } from "./fixtures.js";
 import { fileHash } from "../sections.js";
 
@@ -27,6 +28,10 @@ function setup(): { root: string; project: string } {
 }
 const team = (id: string, scope = "**"): Candidate => ({ level: "team", entry: entry(id, { scope: [scope] }, `Rule ${id}.`) });
 const mine = (id: string): Candidate => ({ level: "personal", entry: entry(id, {}, `Note ${id}.`) });
+const scoped = (scope = "src/original/**"): Candidate => ({
+  level: "personal", entry: entry("mx_scoped01", { scope: [scope] }, "Keep generated models consistent with the schema."),
+});
+const gitIn = (root: string, ...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8" });
 const read = (root: string, path: string) => readFileSync(join(root, path), "utf8");
 const status = (root: string) => execFileSync("git", ["-C", root, "status", "--porcelain", "--untracked-files=all"], { encoding: "utf8" });
 
@@ -83,13 +88,17 @@ describe("writing native files", () => {
     expect(result.written).toEqual([]);
   });
 
-  it("removes a tracked copy moved with its vanished scope and keeps an edited copy", () => {
+  it("keeps a staged moved rule and cleans an exact untracked copy after Git recovers", () => {
     const { root, project } = setup();
     const options = { root, projectDirectory: project };
     const note = { ...mine("mx_moved01"), entry: entry("mx_moved01", { scope: ["src/generated/**"] }, "Keep generated files untouched.") };
     writeNative(planNative(root, ["codex"], [note]), options);
     renameSync(join(root, "src/generated"), join(root, "src/gen"));
-    execFileSync("git", ["-C", root, "add", "--", "src/gen/AGENTS.md"]);
+    const original = read(root, "src/gen/AGENTS.md");
+    const exact = join(root, "src/exact");
+    mkdirSync(exact);
+    writeFileSync(join(exact, "AGENTS.md"), original);
+    execFileSync("git", ["-C", root, "add", "-f", "--", "src/gen/AGENTS.md"]);
     mkdirSync(join(root, "src/other"));
     const edited = read(root, "src/gen/AGENTS.md") + "\nAn authored instruction.\n";
     writeFileSync(join(root, "src/other/AGENTS.md"), edited);
@@ -106,9 +115,96 @@ describe("writing native files", () => {
 
     const rebuilt = writeNative(planNative(root, ["codex"], []), options);
 
-    expect(rebuilt.removed).toContain("src/gen/AGENTS.md");
-    expect(existsSync(join(root, "src/gen/AGENTS.md"))).toBe(false);
+    expect(rebuilt.removed).toContain("src/exact/AGENTS.md");
+    expect(read(root, "src/gen/AGENTS.md")).toBe(original);
     expect(read(root, "src/other/AGENTS.md")).toBe(edited);
+  });
+
+  it.each([
+    ["renaming the scope", "src/original", "src/renamed", "src/renamed"],
+    ["moving the scope into a subfolder", "src/original", "nested/original", "nested/original"],
+    ["renaming the parent", "src", "renamed", "renamed/original"],
+    ["renaming with spaces and non-ASCII characters", "src/original", "src/model café", "src/model café"],
+    ["changing only the folder case", "src/original", "src/Original", "src/Original"],
+  ])("keeps personal files out of Git after %s", (_label, from, to, target) => {
+    const { root, project } = setup();
+    const options = { root, projectDirectory: project };
+    const exclude = readFileSync(excludeFile(root)!);
+    writeNative(planNative(root, ["codex"], [scoped()]), options);
+    mkdirSync(join(root, "nested"));
+    // An intermediate name also works on case-insensitive filesystems.
+    renameSync(join(root, from), join(root, "move-tmp"));
+    renameSync(join(root, "move-tmp"), join(root, to));
+    writeFileSync(join(root, target, "model.ts"), "export const value = 1;\n");
+
+    gitIn(root, "add", "-A");
+    const staged = gitIn(root, "diff", "--cached", "--name-only", "-z").split("\0");
+    expect(staged).toContain(`${target}/model.ts`);
+    expect(staged).not.toContain(`${target}/AGENTS.md`);
+    expect(staged).not.toContain(`${target}/.gitignore`);
+
+    writeNative({ files: [], notes: [] }, options);
+    expect(existsSync(join(root, target, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(root, target, ".gitignore"))).toBe(false);
+    expect(readFileSync(excludeFile(root)!)).toEqual(exclude);
+  });
+
+  it("keeps moved personal rules out of both repositories and leaves shared rules committable", () => {
+    const { root, project } = setup();
+    const outside = join(root, "..", "outside");
+    gitIn(root, "init", "-q", outside);
+    writeNative(planNative(root, ["codex"], [scoped(), team("mx_team01", "src/shared/**")]), { root, projectDirectory: project });
+    renameSync(join(root, "src/original"), join(outside, "moved"));
+    gitIn(outside, "add", "-A");
+    expect(gitIn(outside, "diff", "--cached", "--name-only")).toBe("");
+    gitIn(root, "add", "-A");
+    expect(gitIn(root, "diff", "--cached", "--name-only")).toContain("src/shared/AGENTS.md");
+    expect(gitIn(root, "diff", "--cached", "--name-only")).not.toMatch(/original|\.gitignore/u);
+  });
+
+  it("leaves a tracked Git ignore file untouched and skips the personal rule there", () => {
+    const { root, project } = setup();
+    const area = join(root, "src/original");
+    mkdirSync(area, { recursive: true });
+    const original = Buffer.from("# Handwritten\r\n*.log");
+    writeFileSync(join(area, ".gitignore"), original);
+    gitIn(root, "add", "src/original/.gitignore");
+    const result = writeNative(planNative(root, ["codex"], [scoped()]), { root, projectDirectory: project });
+    expect(result.written).toEqual([]);
+    expect(readFileSync(join(area, ".gitignore"))).toEqual(original);
+    expect(existsSync(join(area, "AGENTS.md"))).toBe(false);
+  });
+
+  it("replaces an older scoped exclude with protection that moves with the folder", () => {
+    const { root, project } = setup();
+    const options = { root, projectDirectory: project };
+    const plan = planNative(root, ["codex"], [scoped()]);
+    const exclude = excludeFile(root)!;
+    const original = "# Own ignores\r\n*.log\r\n";
+    writeFileSync(exclude, original);
+    writeNative(plan, options);
+    unlinkSync(join(root, "src/original/.gitignore"));
+    writeFileSync(exclude, `${original}${EXCLUDE_START}\n/src/original/AGENTS.md\n${EXCLUDE_END}\n`);
+
+    expect(writeNative(plan, options).unchanged).toEqual(["src/original/AGENTS.md"]);
+    expect(readFileSync(exclude, "utf8")).toBe(original);
+    expect(writeNative(plan, options).unchanged).toEqual(["src/original/AGENTS.md"]);
+    renameSync(join(root, "src/original"), join(root, "src/renamed"));
+    gitIn(root, "add", "-A");
+    expect(gitIn(root, "diff", "--cached", "--name-only")).toBe("CLAUDE.md\n");
+  });
+
+  it("keeps scoped local instruction files ignored when their agent directories move", () => {
+    const { root, project } = setup();
+    const options = { root, projectDirectory: project };
+    const output = writeNative(planNative(root, ["claude-code", "copilot"], [scoped()]), options);
+    expect(output.written).toHaveLength(2);
+    renameSync(join(root, ".claude"), join(root, "claude-moved"));
+    renameSync(join(root, ".github"), join(root, "github-moved"));
+    gitIn(root, "add", "-A");
+    expect(gitIn(root, "diff", "--cached", "--name-only")).toBe("CLAUDE.md\n");
+    expect(writeNative({ files: [], notes: [] }, options).removed).toHaveLength(2);
+    expect(readFileSync(excludeFile(root)!, "utf8")).not.toContain("mex-local");
   });
 
   it("checks planned and obsolete local paths in one Git call", () => {

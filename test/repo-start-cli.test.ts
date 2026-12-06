@@ -6,6 +6,8 @@ import { join, resolve } from "node:path";
 import { realPath } from "../src/record/project.js";
 import { KILL_AT_VARIABLE, KILL_POINTS } from "../src/repo-start/command.js";
 import { AGENT_VARIABLES } from "../src/repo-start/caller.js";
+import { note } from "../src/knowledge/store.js";
+import { openRecord } from "../src/record/index.js";
 
 const cli = resolve("dist/cli.js"), temps: string[] = [];
 afterEach(() => { for (const path of temps.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -362,5 +364,40 @@ describe("bare mex in a repository", () => {
     expect(f.status()).toBe("");
     expect(f.run(["uninstall"]).status).toBe(0);
     expect(readFileSync(f.exclude).equals(before)).toBe(true);
+  });
+});
+
+describe("cleaning up moved personal rules", () => {
+  it.each(["off", "uninstall"])("mex %s removes generated files and restores the exclude file byte for byte", command => {
+    const f = fixture();
+    const area = join(f.root, "src/original");
+    mkdirSync(area, { recursive: true });
+    mkdirSync(join(f.root, ".codex"));
+    writeFileSync(join(area, "model.ts"), "export const value = 1;\n");
+    git(f.root, "add", "src/original/model.ts");
+    git(f.root, "commit", "-qm", "Add a scoped source file.");
+
+    const beforeRules = Buffer.from("# Own ignores\r\n*.log");
+    writeFileSync(f.exclude, beforeRules);
+    const options = { projectPath: f.root, home: f.home };
+    openRecord(options).close();
+    note({ text: "Keep generated models consistent with the schema.", scope: ["src/original/**"] }, options);
+    note({ text: "Use small commits so they are easier to review." }, options);
+    const run = (...args: string[]) => {
+      const result = f.run(args, { env: { MEX_SETUP_BACKGROUND_AGENTS: "0" } });
+      expect(result.status, result.stderr || result.stdout).toBe(0);
+    };
+    run("rules", "--write", "--now");
+    expect(existsSync(join(area, "AGENTS.md"))).toBe(true);
+    expect(existsSync(join(f.root, "AGENTS.md"))).toBe(true);
+    git(f.root, "mv", "src/original", "src/moved");
+    git(f.root, "add", "-A");
+    expect(git(f.root, "diff", "--cached", "--name-only").split("\n")).toEqual(["src/moved/model.ts"]);
+
+    run(command);
+    expect(existsSync(join(f.root, "src/moved/AGENTS.md"))).toBe(false);
+    expect(existsSync(join(f.root, "src/moved/.gitignore"))).toBe(false);
+    expect(existsSync(join(f.root, "AGENTS.md"))).toBe(false);
+    expect(readFileSync(f.exclude)).toEqual(beforeRules);
   });
 });
