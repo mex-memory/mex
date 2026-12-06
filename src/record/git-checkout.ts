@@ -97,13 +97,21 @@ export function openGitCheckout(directory: string): GitCheckout {
   }
 }
 
+function replaceText(target: object, key: string, rewrite: (text: string) => string): void {
+  const current = (target as Record<string, unknown>)[key];
+  if (typeof current !== "string") return;
+  const next = rewrite(current);
+  if (next === current) return;
+  // A timeout error's message is a getter. Callers read stderr for git's line.
+  try { (target as Record<string, unknown>)[key] = next; } catch { /* leave the original text */ }
+}
+
 /** Put the real checkout path back into a git failure before it is shown. */
 export function rewriteGitError(error: unknown, rewrite: (text: string) => string): void {
   if (!error || typeof error !== "object") return;
-  const err = error as { message?: string; stderr?: unknown; stdout?: unknown };
-  if (typeof err.message === "string") err.message = rewrite(err.message);
-  if (typeof err.stderr === "string") err.stderr = rewrite(err.stderr);
-  if (typeof err.stdout === "string") err.stdout = rewrite(err.stdout);
+  replaceText(error, "message", rewrite);
+  replaceText(error, "stderr", rewrite);
+  replaceText(error, "stdout", rewrite);
 }
 
 export function withGitCheckout<T>(directory: string, run: (checkout: GitCheckout) => T): T {
