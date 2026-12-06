@@ -1,5 +1,4 @@
-import { execFileSync } from "node:child_process";
-import { runGit } from "../../git-run.js";
+import { gitMissSentence, runGit } from "../../git-run.js";
 import { existsSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { parseJsonc } from "../../jsonc.js";
@@ -40,6 +39,11 @@ export function checkPaths(
     pathClaims.map((c) => c.value),
     projectRoot
   );
+  if ("note" in ignoredPaths) {
+    // Don't report paths as missing from a list git didn't finish. That list would be partial or empty.
+    issues.push({ code: "GIT_UNREAD", severity: "warning", file: pathClaims[0]?.source ?? "", line: null, message: ignoredPaths.note });
+    return issues;
+  }
 
   for (const claim of pathClaims) {
     // URLs are never filesystem paths
@@ -86,7 +90,7 @@ export function checkPaths(
     // A path the repository deliberately ignores is created at runtime, so its
     // absence from a clean checkout is expected rather than drift: `.mex/local/`
     // and `.mex/graph.db` are documented precisely because mex writes them.
-    if (ignoredPaths.has(claim.value)) continue;
+    if (ignoredPaths.ignored.has(claim.value)) continue;
 
     // Downgrade to warning if: from a pattern file or path contains placeholder words.
     // Bare filenames that aren't found even after recursive search are genuinely missing.
@@ -187,10 +191,10 @@ function isUnrootedReference(
  * Ask Git which of these paths are ignored. Documentation names generated
  * state -- a database, a local-only directory -- and that state is absent from
  * a clean checkout by design, so reporting it as a missing path is noise. One
- * batched call keeps this to a single subprocess per run; a checkout without
- * Git simply reports nothing ignored.
+ * batched call keeps this to a single subprocess per run. Exit 1 is a complete
+ * "nothing ignored". A miss is not that, and a partial stdout is not the list.
  */
-function collectIgnoredPaths(values: string[], projectRoot: string): Set<string> {
+function collectIgnoredPaths(values: string[], projectRoot: string): { ignored: Set<string> } | { note: string } {
   const ignored = new Set<string>();
   const candidates = [...new Set(values)].filter((value) => {
     // One outside path makes Git reject the entire batch. Check both separator
@@ -204,33 +208,26 @@ function collectIgnoredPaths(values: string[], projectRoot: string): Set<string>
     }
     return true;
   });
-  if (candidates.length === 0) return ignored;
+  if (candidates.length === 0) return { ignored };
 
-  try {
-    const output = execFileSync("git", ["check-ignore", "--stdin"], {
-      windowsHide: true,
-      cwd: projectRoot,
-      input: candidates.join("\n"),
-      encoding: "utf-8",
-      stdio: ["pipe", "pipe", "ignore"],
-    });
-    for (const line of output.split("\n")) {
+  const result = runGit({
+    args: ["check-ignore", "--stdin"],
+    cwd: projectRoot,
+    input: candidates.join("\n"),
+    maxBuffer: 1024 * 1024,
+  });
+  // Exit 0 lists ignored paths. Exit 1 means none of them are ignored. Both are the whole answer.
+  if (result.kind === "ok" || (result.kind === "exit" && result.status === 1)) {
+    for (const line of result.stdout.split("\n")) {
       const trimmed = line.trim();
       if (trimmed) ignored.add(trimmed);
     }
-  } catch (error) {
-    // Exit code 1 means "nothing ignored" and carries partial stdout; any other
-    // failure (no Git, not a repository) leaves the set empty.
-    const stdout = (error as { stdout?: string | Buffer })?.stdout;
-    if (typeof stdout === "string" || Buffer.isBuffer(stdout)) {
-      for (const line of stdout.toString().split("\n")) {
-        const trimmed = line.trim();
-        if (trimmed) ignored.add(trimmed);
-      }
-    }
+    return { ignored };
   }
-
-  return ignored;
+  // A folder that isn't a repository has no ignore rules. Any other miss must not
+  // look like "nothing is ignored", and a killed run's stdout is not the full list.
+  if (result.kind === "exit" && /not a git repository/i.test(result.stderr)) return { ignored };
+  return { note: gitMissSentence(result, "check which paths are ignored") };
 }
 
 function pathExists(value: string, projectRoot: string, scaffoldRoot: string): boolean {
