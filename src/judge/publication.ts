@@ -1,4 +1,4 @@
-import { execFile } from "node:child_process";
+import { spawn } from "node:child_process";
 import { KnowledgeError } from "../knowledge/contract.js";
 import { gitSlowSentence, runGit } from "../git-run.js";
 import type { Position } from "./evidence.js";
@@ -15,11 +15,21 @@ export async function withCheckoutPublication<T>(checkout: string, at: Position,
   const preparation = new Promise<void>((resolve, failed) => { ready = resolve; reject = failed; });
   const redirects = new Set(["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_INDEX_FILE", "GIT_NAMESPACE", "GIT_PREFIX"]);
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !redirects.has(key)));
-  const child = execFile("git", ["-C", checkout, "-c", `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
+  // spawn, not execFile: execFile drops `detached`, and a job-killed git never
+  // releases HEAD.lock. Detached git survives the worker, sees stdin close, and aborts.
+  const child = spawn("git", ["-C", checkout, "-c", `core.hooksPath=${process.platform === "win32" ? "NUL" : "/dev/null"}`,
     "-c", "core.fsmonitor=false", "update-ref", "--stdin"], {
     env: { ...env, GIT_TERMINAL_PROMPT: "0", GIT_NO_REPLACE_OBJECTS: "1" },
-    encoding: "utf8", windowsHide: true, timeout: 5000, maxBuffer: 16 << 10,
-  }, () => {
+    windowsHide: true, detached: true, stdio: ["pipe", "pipe", "pipe"],
+  });
+  const timer = setTimeout(() => { child.kill(); }, 5000);
+  child.once("close", () => {
+    clearTimeout(timer);
+    if (!prepared) reject(new KnowledgeError("GIT_BUSY", "Git could not guard the checkout; keep the fix in Review."));
+    finish();
+  });
+  child.once("error", () => {
+    clearTimeout(timer);
     if (!prepared) reject(new KnowledgeError("GIT_BUSY", "Git could not guard the checkout; keep the fix in Review."));
     finish();
   });
