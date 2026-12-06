@@ -13,7 +13,12 @@ import (
 // whether it is a lasting rule, and the person approves the command. No model,
 // no cost unless a sentence matches.
 var (
-	ruleCue      = regexp.MustCompile(`(?i)\b(?:always|never|from now on|going forward|in future|in the future|remember|make sure (?:to|you)|we (?:use|prefer|don'?t use|do not use)|do not (?:use|run|edit|touch|commit|push)|don'?t (?:ever |use|run|edit|touch|commit|push))\b`)
+	// A one-off request can contain "always" or "don't run" and still be only about this task.
+	lastingFrame = regexp.MustCompile(`(?i)\b(?:from now on|going forward|in future|in the future|in this repo|in this project|in our repo|as a rule|remember)\b`)
+	teamHabit    = regexp.MustCompile(`(?i)\bwe (?:always|never|use|prefer|don'?t use|do not use)\b`)
+	standingBan  = regexp.MustCompile(`(?i)\b(?:never|do not|don'?t)(?: ever)? (?:commit|push)\b`)
+	directive    = regexp.MustCompile(`(?i)\b(?:always|never|don'?t|do not|must|prefer|commit|push|use|run|avoid)\b`)
+	oneOff       = regexp.MustCompile(`(?i)\b(?:this time|right now|for now|just this|this once|yet|this change|this pr|this commit|this pull)\b|\bthis[.!?]?$`)
 	ruleSentence = regexp.MustCompile(`[^.!?\n]+[.!?]?`)
 	ruleFence    = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`")
 )
@@ -50,7 +55,8 @@ func ruleSentenceIn(text string) string {
 	})
 	for _, s := range ruleSentence.FindAllString(plain, 64) {
 		s = strings.TrimSpace(s)
-		if strings.HasSuffix(s, "?") || len(strings.Fields(s)) < 4 || !ruleCue.MatchString(s) {
+		// Three words is enough for "Don't commit lockfiles." Two is not a rule.
+		if strings.HasSuffix(s, "?") || len(strings.Fields(s)) < 3 || !looksLikeLastingRule(s) {
 			continue
 		}
 		if len(s) > maxRuleQuote {
@@ -59,4 +65,13 @@ func ruleSentenceIn(text string) string {
 		return strings.ReplaceAll(s, `"`, `'`)
 	}
 	return ""
+}
+
+// A lasting rule is a team habit, a framed directive, or a standing ban on commit or push.
+// A one-off marker drops a bare ban ("don't commit this yet"); a lasting frame still wins.
+func looksLikeLastingRule(sentence string) bool {
+	if teamHabit.MatchString(sentence) || (lastingFrame.MatchString(sentence) && directive.MatchString(sentence)) {
+		return true
+	}
+	return standingBan.MatchString(sentence) && !oneOff.MatchString(sentence)
 }
