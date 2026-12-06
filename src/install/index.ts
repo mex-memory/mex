@@ -23,7 +23,7 @@ import { journaledMarkers, restoreFolderMarkers } from "../repo-start/folder.js"
 import { compactSettingFiles, undoManagedCompaction } from "../compaction/control.js";
 import { stopBackground, type BackgroundProcess } from "../record/background-stop.js";
 import { backgroundSettings } from "../record/background.js";
-import { recordCreatedParent, restoreCreatedParents } from "./directories.js";
+import { previewDirectories, recordCreatedParent, restoreCreatedParents } from "./directories.js";
 
 const PREFIX = "file-v1:";
 const MAX_CHANGES = 512;
@@ -413,6 +413,19 @@ export function installationChanges(options: LocationOptions = {}): InstallRow[]
   } finally { reader.close(); }
 }
 
+/** Empty folders a real uninstall would remove, and folders it has to leave because this filesystem recorded no id. */
+export function previewRemovableDirectories(options: LocationOptions = {}): { directories: string[]; notes: string[] } {
+  const reader = openRecordReadOnly(options);
+  if (!reader) return { directories: [], notes: [] };
+  try {
+    if (reader.diagnostic) throw new Error(reader.diagnostic);
+    return previewDirectories({
+      get: (sql, ...values) => reader.get(sql, ...values as never[]),
+      all: (sql, ...values) => reader.all(sql, ...values as never[]),
+    });
+  } finally { reader.close(); }
+}
+
 /** Additional local changes that uninstall restores along with the installed hooks. */
 export function additionalUninstallPaths(options: LocationOptions = {}): string[] {
   const reader = openRecordReadOnly(options);
@@ -430,7 +443,7 @@ function installationRunner(options: LocationOptions): string | undefined {
   finally { reader?.close(); }
 }
 
-export interface UninstallResult { restored: string[]; conflicts: string[]; purged: boolean; }
+export interface UninstallResult { restored: string[]; conflicts: string[]; notes: string[]; purged: boolean; }
 
 export function restoreChange(row: InstallRow): void {
   if (row.key === `${PREFIX}settings`) { assertUntracked(row.path); restoreSettings(row); return; }
@@ -458,7 +471,7 @@ function restoreRuntime(rows: InstallRow[]): void {
 
 export async function uninstallAgents(options: LocationOptions & { purge?: boolean; backgroundProcess?: BackgroundProcess } = {}): Promise<UninstallResult> {
   const location = recordLocation({ ...options, create: false });
-  const result: UninstallResult = { restored: [], conflicts: [], purged: false };
+  const result: UninstallResult = { restored: [], conflicts: [], notes: [], purged: false };
   if (!existsSync(location.record)) return result;
   const writer = openRecord({ ...options, home: location.home });
   try {
@@ -472,6 +485,8 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
       for (const undone of [restoreMovedNativeFiles(writer), restoreNativeFiles(writer), restoreLegacyNativeFiles(writer), restoreExcludeBlocks(writer), restoreFolderMarkers(writer)]) {
         result.restored.push(...undone.restored);
         result.conflicts.push(...undone.conflicts);
+        const notes = "notes" in undone ? undone.notes : undefined;
+        if (Array.isArray(notes)) result.notes.push(...notes);
       }
       const rows = activeRows(writer);
       const settings = rows.filter(row => row.key === `${PREFIX}settings`);
@@ -495,7 +510,9 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
           result.restored.push(group[0].path);
         } catch { result.conflicts.push(group[0].path); }
       }
-      result.conflicts.push(...restoreCreatedParents(writer));
+      const directories = restoreCreatedParents(writer);
+      result.conflicts.push(...directories.conflicts);
+      result.notes.push(...directories.notes);
       try { compactInstallJournal(writer); } catch { /* The record keeps old copies; uninstall itself succeeded. */ }
       if (!result.conflicts.length) {
         clearObservations(writer.db);
