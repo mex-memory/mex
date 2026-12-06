@@ -356,7 +356,7 @@ func TestCrossingHooksStayInsideTheStopBudget(t *testing.T) {
 	ev := f.event(contract.Stop)
 	stateFile := bumpStatePath(f.dir, ev)
 	cursor := stopCursorPath(f.dir, ev)
-	const runs = 5
+	const runs = 20
 	var timings []time.Duration
 	for range runs {
 		if err := os.Remove(cursor); err != nil && !os.IsNotExist(err) {
@@ -406,7 +406,8 @@ func TestCrossingHooksStayInsideTheStopBudget(t *testing.T) {
 		}
 	}
 	median = sorted[len(sorted)/2]
-	t.Logf("crossing hooks median %v, slowest %v (%d samples)", median, slowest, len(timings))
+	p95 := sorted[len(sorted)*95/100]
+	t.Logf("crossing hooks p50 %v, p95 %v, slowest %v (%d samples)", median, p95, slowest, len(timings))
 	if median >= 250*time.Millisecond {
 		t.Errorf("median %v, want under 250ms", median)
 	}

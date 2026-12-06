@@ -8,28 +8,28 @@ package crossing
 import (
 	"bytes"
 	"compress/zlib"
+	"context"
 	"crypto/sha1"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash"
 	"io"
 	"os"
 	"path"
 	"path/filepath"
 	"strings"
 
-	"github.com/mex-memory/mex/native/internal/gitstate"
+	"github.com/mex-memory/mex/native/internal/filelock"
 	"github.com/mex-memory/mex/native/record/place"
 )
 
 const (
-	// fileBytes is the most of one file the exception compares. Larger files
-	// have no baseline, so a moved HEAD releases the exception.
+	// fileBytes is the most of one file the exception compares. A larger file
+	// has no baseline hash, so a moved HEAD that we can actually read ends
+	// the exception. An unreadable commit does not.
 	fileBytes = 1 << 20
-	// indexBytes is the most of a git index the hook will parse.
-	indexBytes = 32 << 20
 	// objectBytes is the most of one loose git object the hook will inflate.
 	objectBytes = 8 << 20
 	setBytes    = 1 << 20
@@ -37,10 +37,12 @@ const (
 
 // fileSnap is the worktree file as it was before the edit that crossed.
 type fileSnap struct {
-	Rel     string `json:"rel"`
-	Content string `json:"content"` // sha256, or absent / large / unreadable
-	Blob    string `json:"blob,omitempty"`
-	BlobLF  string `json:"blob_lf,omitempty"`
+	Rel       string `json:"rel"`
+	Content   string `json:"content"` // sha256 of the worktree bytes, or absent / large / unreadable
+	Blob      string `json:"blob,omitempty"`
+	BlobLF    string `json:"blob_lf,omitempty"`
+	Blob256   string `json:"blob256,omitempty"`
+	Blob256LF string `json:"blob256_lf,omitempty"`
 }
 
 // ruleSnap is one rule the agent deliberately crossed, and the commit that
@@ -49,16 +51,32 @@ type ruleSnap struct {
 	ID    string     `json:"id"`
 	Head  string     `json:"head,omitempty"`
 	Files []fileSnap `json:"files"`
+	// Trees is the blob id of each crossed path at a commit the loose-object
+	// read could not see, keyed by that commit. An empty string means the
+	// path is not in the commit. A missing commit means we have not asked yet.
+	Trees map[string]map[string]string `json:"trees,omitempty"`
 }
 
 type setFile struct {
-	Rules []ruleSnap `json:"rules"`
+	Rules []ruleSnap        `json:"rules"`
+	Heads map[string]string `json:"heads,omitempty"`
 }
+
+// commitState is what one commit says about an open crossing.
+type commitState int
+
+const (
+	commitUnknown commitState = iota
+	commitHeld
+	commitPast
+)
 
 // Set is the checkout's open crossings. A missing file is an empty set.
 type Set struct {
 	checkout  string
+	recordDir string
 	rules     map[string]ruleSnap
+	heads     map[string]string
 	head      string
 	headOK    bool
 	headRead  bool
@@ -68,13 +86,18 @@ type Set struct {
 	locateOK  bool
 }
 
+// noteOverlap, when set by a test, runs after this note has read the crossing
+// file and before that read is merged back. Two processes can overlap those
+// steps. Production leaves it nil.
+var noteOverlap func()
+
 // Open reads the checkout's crossings. A missing or unreadable file is an
 // empty set, which keeps nothing: the hook then behaves as it did before.
 // The checkout is stored by its real path, the same path a brief uses, so a
 // slashed path and a cleaned one name one file.
 func Open(recordDir, checkout string) *Set {
 	checkout = canonical(checkout)
-	s := &Set{checkout: checkout, rules: map[string]ruleSnap{}}
+	s := &Set{checkout: checkout, recordDir: recordDir, rules: map[string]ruleSnap{}}
 	if recordDir == "" || checkout == "" {
 		return s
 	}
@@ -92,13 +115,14 @@ func Open(recordDir, checkout string) *Set {
 		}
 		s.rules[rule.ID] = rule
 	}
+	s.heads = file.Heads
 	return s
 }
 
 // Keeps reports that id was deliberately crossed and the edit is still only
 // in the working tree. False means the ordinary verdict stands: the rule was
 // not crossed, the edit was reverted, the file is gone, or the change is in
-// HEAD.
+// HEAD. An unreadable commit keeps the exception; it is not treated as released.
 func (s *Set) Keeps(id string) bool {
 	if s == nil {
 		return false
@@ -122,45 +146,71 @@ func (s *Set) Keeps(id string) bool {
 		return false // back to the bytes from before the cross
 	}
 	head, ok := s.headCommit()
-	if !ok {
-		// No commit id now. A repo that never had one stays excepted until
-		// the file is reverted or gone. One that lost a commit id releases,
-		// so a rule is never stuck on forever.
-		return rule.Head == ""
-	}
-	if head == rule.Head {
+	if !ok || head == rule.Head {
+		// No commit id, or HEAD has not moved. A missing id is not a commit
+		// of the edit: ask again on a later hook.
 		return true
 	}
-	// SHA-256 commits are not read here. Once HEAD moves, the exception
-	// ends rather than staying in force.
-	if len(head) != 40 {
-		return false
-	}
-	return !s.committedPast(head, rule)
+	return s.committedPast(head, rule) != commitPast
 }
 
 // Note records that id was deliberately crossed in rel, using the bytes on
 // disk now (the edit has not been applied yet). A crossing that is still
-// uncommitted keeps its original baseline.
+// uncommitted keeps its original baseline. Two notes at once both stay:
+// the write re-reads the file under the same lock the hooks database uses.
 func Note(recordDir, checkout, id, rel string) error {
 	checkout = canonical(checkout)
 	if recordDir == "" || checkout == "" || !safeID(id) || !safeRel(rel) {
 		return nil
 	}
 	s := Open(recordDir, checkout)
-	s.dropReleased()
-	// Still open, including a baseline whose edit has not been written yet.
-	// Replacing it would drop the other file of the same crossing.
-	if rule, ok := s.rules[id]; ok {
-		if !rule.has(rel) {
-			rule.Files = append(rule.Files, s.snapshot(rel))
-			s.rules[id] = rule
-		}
-		return s.save(recordDir)
+	before := make(map[string]ruleSnap, len(s.rules))
+	for rid, rule := range s.rules {
+		before[rid] = rule
 	}
+	s.dropReleased()
+	dropped := map[string]ruleSnap{}
+	for rid, rule := range before {
+		if _, ok := s.rules[rid]; !ok {
+			dropped[rid] = rule
+		}
+	}
+	snap := s.snapshot(rel)
 	head, _ := s.headCommit()
-	s.rules[id] = ruleSnap{ID: id, Head: head, Files: []fileSnap{s.snapshot(rel)}}
-	return s.save(recordDir)
+	if noteOverlap != nil {
+		noteOverlap()
+	}
+	return s.locked(func() error {
+		fresh := Open(recordDir, checkout)
+		for rid, was := range dropped {
+			if cur, ok := fresh.rules[rid]; ok && sameFiles(cur, was) {
+				delete(fresh.rules, rid)
+			}
+		}
+		for rid, rule := range s.rules {
+			if cur, ok := fresh.rules[rid]; ok {
+				cur.Trees = unionTrees(cur.Trees, rule.Trees)
+				fresh.rules[rid] = cur
+			}
+		}
+		for fp, oid := range s.heads {
+			if fresh.heads == nil {
+				fresh.heads = map[string]string{}
+			}
+			if _, ok := fresh.heads[fp]; !ok {
+				fresh.heads[fp] = oid
+			}
+		}
+		if rule, ok := fresh.rules[id]; ok {
+			if !rule.has(rel) {
+				rule.Files = append(rule.Files, snap)
+				fresh.rules[id] = rule
+			}
+			return fresh.save()
+		}
+		fresh.rules[id] = ruleSnap{ID: id, Head: head, Files: []fileSnap{snap}}
+		return fresh.save()
+	})
 }
 
 // dropReleased forgets a crossing whose file is gone or whose edit is in
@@ -184,16 +234,10 @@ func (s *Set) released(rule ruleSnap) bool {
 		}
 	}
 	head, ok := s.headCommit()
-	if !ok {
-		return rule.Head != ""
-	}
-	if head == rule.Head {
+	if !ok || head == rule.Head {
 		return false
 	}
-	if len(head) != 40 {
-		return true
-	}
-	return s.committedPast(head, rule)
+	return s.committedPast(head, rule) == commitPast
 }
 
 func (r ruleSnap) has(rel string) bool {
@@ -205,8 +249,51 @@ func (r ruleSnap) has(rel string) bool {
 	return false
 }
 
-func (s *Set) save(recordDir string) error {
-	file := setFile{}
+func sameFiles(a, b ruleSnap) bool {
+	if len(a.Files) != len(b.Files) {
+		return false
+	}
+	for i := range a.Files {
+		if a.Files[i].Rel != b.Files[i].Rel || a.Files[i].Content != b.Files[i].Content {
+			return false
+		}
+	}
+	return true
+}
+
+func unionTrees(a, b map[string]map[string]string) map[string]map[string]string {
+	if len(a) == 0 && len(b) == 0 {
+		return nil
+	}
+	out := map[string]map[string]string{}
+	for head, files := range a {
+		out[head] = copyBlobs(files)
+	}
+	for head, files := range b {
+		if out[head] == nil {
+			out[head] = copyBlobs(files)
+			continue
+		}
+		for rel, blob := range files {
+			out[head][rel] = blob
+		}
+	}
+	return out
+}
+
+func copyBlobs(in map[string]string) map[string]string {
+	out := make(map[string]string, len(in))
+	for rel, blob := range in {
+		out[rel] = blob
+	}
+	return out
+}
+
+func (s *Set) save() error {
+	file := setFile{Heads: s.heads}
+	if len(s.heads) == 0 {
+		file.Heads = nil
+	}
 	for _, rule := range s.rules {
 		file.Rules = append(file.Rules, rule)
 	}
@@ -214,7 +301,10 @@ func (s *Set) save(recordDir string) error {
 	if err != nil {
 		return err
 	}
-	dest := pathFor(recordDir, s.checkout)
+	if int64(len(data)) > setBytes {
+		return os.ErrInvalid
+	}
+	dest := pathFor(s.recordDir, s.checkout)
 	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
 		return err
 	}
@@ -227,6 +317,27 @@ func (s *Set) save(recordDir string) error {
 		return err
 	}
 	return nil
+}
+
+func (s *Set) locked(fn func() error) error {
+	if s == nil || s.recordDir == "" || s.checkout == "" {
+		if s == nil {
+			return nil
+		}
+		return fn()
+	}
+	dest := pathFor(s.recordDir, s.checkout)
+	if err := os.MkdirAll(filepath.Dir(dest), 0o700); err != nil {
+		return err
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gitBound)
+	defer cancel()
+	lock, err := filelock.Lock(ctx, dest)
+	if err != nil {
+		return err
+	}
+	defer filelock.Unlock(lock)
+	return fn()
 }
 
 func canonical(checkout string) string {
@@ -246,11 +357,64 @@ func pathFor(recordDir, checkout string) string {
 func (s *Set) headCommit() (string, bool) {
 	if !s.headRead {
 		s.headRead = true
-		if pos, ok := gitstate.Read(s.checkout); ok && validSHA(pos.Head) {
-			s.head, s.headOK = pos.Head, true
+		if oid, needGit, fp := readHeadFiles(s.checkout); oid != "" {
+			s.head, s.headOK = oid, true
+		} else if needGit {
+			if id, ok := s.heads[fp]; ok {
+				if validSHA(id) {
+					s.head, s.headOK = id, true
+				}
+			} else if id, ok := s.askHead(fp); ok {
+				s.head, s.headOK = id, true
+			}
 		}
 	}
 	return s.head, s.headOK
+}
+
+func (s *Set) askHead(fp string) (string, bool) {
+	if fp == "" {
+		return "", false
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gitBound)
+	defer cancel()
+	out, err := runGitCommand(ctx, s.checkout, "rev-parse", "--verify", "--quiet", "HEAD")
+	if err != nil {
+		// A finished git that has no commit is an answer. A timeout or a
+		// missing git is not, and the next hook asks again.
+		if ctx.Err() == nil && gitRan(err) {
+			if s.heads == nil {
+				s.heads = map[string]string{}
+			}
+			s.heads[fp] = ""
+			s.rememberHead(fp, "")
+		}
+		return "", false
+	}
+	id := strings.ToLower(strings.TrimSpace(string(out)))
+	if !validSHA(id) {
+		return "", false
+	}
+	if s.heads == nil {
+		s.heads = map[string]string{}
+	}
+	s.heads[fp] = id
+	s.rememberHead(fp, id)
+	return id, true
+}
+
+func (s *Set) rememberHead(fp, id string) {
+	if s.recordDir == "" {
+		return
+	}
+	_ = s.locked(func() error {
+		fresh := Open(s.recordDir, s.checkout)
+		if fresh.heads == nil {
+			fresh.heads = map[string]string{}
+		}
+		fresh.heads[fp] = id
+		return fresh.save()
+	})
 }
 
 func (s *Set) dirs() (gitDir, objectDir string, ok bool) {
@@ -261,44 +425,150 @@ func (s *Set) dirs() (gitDir, objectDir string, ok bool) {
 	return s.gitDir, s.objectDir, s.locateOK
 }
 
-// committedPast reports that every crossed file is in HEAD as different
-// bytes than the baseline, or is gone from that commit. One file still at
-// its baseline keeps the exception: another file from the same crossing
-// being committed is not the whole edit. Unknown, when HEAD has moved, is
-// also over: a rule must not stay enforced when we cannot see the commit.
-func (s *Set) committedPast(head string, rule ruleSnap) bool {
-	gitDir, objectDir, ok := s.dirs()
+// committedPast reports whether every crossed file is in this commit as
+// different bytes than the baseline. A file still at its baseline, or absent
+// from the commit while it is still in the worktree, keeps the exception.
+// Unknown keeps it too, and is not stored: the next hook asks again.
+func (s *Set) committedPast(head string, rule ruleSnap) commitState {
+	if blobs, ok := s.handBlobs(head, rule); ok {
+		return verdict(blobs, rule)
+	}
+	if blobs, ok := cachedBlobs(rule, head); ok {
+		return verdict(blobs, rule)
+	}
+	blobs, ok := s.askTree(head, rule)
 	if !ok {
-		return true
+		return commitUnknown
+	}
+	s.rememberTree(head, rule.ID, blobs)
+	return verdict(blobs, rule)
+}
+
+func cachedBlobs(rule ruleSnap, head string) (map[string]string, bool) {
+	blobs := rule.Trees[head]
+	if blobs == nil {
+		return nil, false
 	}
 	for _, file := range rule.Files {
-		blob, found, readable := treeBlob(objectDir, head, file.Rel)
-		switch {
-		case readable && found:
-			if sameBlob(blob, file) && file.Content != "absent" {
-				return false
-			}
-		case readable && !found:
-			if file.Content == "absent" {
-				return false
-			}
-		default:
-			sha, parsed := indexBlob(gitDir, file.Rel)
-			if !parsed {
-				return true
-			}
-			if file.Content == "absent" {
-				if sha == "" {
-					return false
-				}
-				continue
-			}
-			if sha != "" && sameBlob(sha, file) {
-				return false
-			}
+		if _, ok := blobs[file.Rel]; !ok {
+			return nil, false
 		}
 	}
-	return len(rule.Files) > 0
+	return blobs, true
+}
+
+func (s *Set) handBlobs(head string, rule ruleSnap) (map[string]string, bool) {
+	_, objectDir, ok := s.dirs()
+	if !ok || !validSHA(head) {
+		return nil, false
+	}
+	blobs := make(map[string]string, len(rule.Files))
+	for _, file := range rule.Files {
+		blob, found, readable := treeBlob(objectDir, head, file.Rel)
+		if !readable {
+			return nil, false
+		}
+		if found {
+			blobs[file.Rel] = blob
+		} else {
+			blobs[file.Rel] = ""
+		}
+	}
+	return blobs, true
+}
+
+func (s *Set) askTree(head string, rule ruleSnap) (map[string]string, bool) {
+	if !validSHA(head) || len(rule.Files) == 0 {
+		return nil, false
+	}
+	rels := make([]string, 0, len(rule.Files))
+	for _, file := range rule.Files {
+		if !safeRel(file.Rel) {
+			return nil, false
+		}
+		rels = append(rels, file.Rel)
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), gitBound)
+	defer cancel()
+	args := append([]string{"ls-tree", "-z", head, "--"}, rels...)
+	out, err := runGitCommand(ctx, s.checkout, args...)
+	if err != nil {
+		return nil, false
+	}
+	return parseLsTree(out, rels)
+}
+
+func (s *Set) rememberTree(head, id string, blobs map[string]string) {
+	if rule, ok := s.rules[id]; ok {
+		if rule.Trees == nil {
+			rule.Trees = map[string]map[string]string{}
+		}
+		rule.Trees[head] = copyBlobs(blobs)
+		s.rules[id] = rule
+	}
+	if s.recordDir == "" {
+		return
+	}
+	_ = s.locked(func() error {
+		fresh := Open(s.recordDir, s.checkout)
+		rule, ok := fresh.rules[id]
+		if !ok {
+			return nil
+		}
+		if rule.Trees == nil {
+			rule.Trees = map[string]map[string]string{}
+		}
+		rule.Trees[head] = copyBlobs(blobs)
+		fresh.rules[id] = rule
+		return fresh.save()
+	})
+}
+
+// verdict is commitPast only when every file is in this commit and none of
+// them is still the baseline. One file we cannot judge keeps the whole rule.
+func verdict(blobs map[string]string, rule ruleSnap) commitState {
+	if len(rule.Files) == 0 {
+		return commitPast
+	}
+	for _, file := range rule.Files {
+		blob, ok := blobs[file.Rel]
+		if !ok {
+			return commitUnknown
+		}
+		if file.Content == "large" || file.Content == "unreadable" {
+			// No baseline hash. A commit we can see ends the exception,
+			// which is the same rule as before. An unseen commit never
+			// reaches here.
+			continue
+		}
+		if blob == "" || matchesBaseline(blob, file) {
+			return commitHeld
+		}
+		if !canJudge(blob, file) {
+			return commitUnknown
+		}
+	}
+	return commitPast
+}
+
+func matchesBaseline(blob string, file fileSnap) bool {
+	if blob == "" || file.Content == "absent" || file.Content == "large" || file.Content == "unreadable" {
+		return false
+	}
+	if len(blob) == 64 {
+		return blob == file.Blob256 || (file.Blob256LF != "" && blob == file.Blob256LF)
+	}
+	return blob == file.Blob || (file.BlobLF != "" && blob == file.BlobLF)
+}
+
+func canJudge(blob string, file fileSnap) bool {
+	if file.Content == "absent" || file.Content == "large" || file.Content == "unreadable" {
+		return true
+	}
+	if len(blob) == 64 {
+		return file.Blob256 != "" || file.Blob256LF != ""
+	}
+	return len(blob) == 40 && (file.Blob != "" || file.BlobLF != "")
 }
 
 func (s *Set) snapshot(rel string) fileSnap {
@@ -328,22 +598,27 @@ func (s *Set) snapshot(rel string) fileSnap {
 	}
 	sum := sha256.Sum256(data)
 	snap.Content = hex.EncodeToString(sum[:])
-	snap.Blob = blobSHA1(data)
+	snap.Blob = blobHash(sha1.New(), data)
+	snap.Blob256 = blobHash(sha256.New(), data)
 	if lf := bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")); !bytes.Equal(lf, data) {
-		snap.BlobLF = blobSHA1(lf)
+		snap.BlobLF = blobHash(sha1.New(), lf)
+		snap.Blob256LF = blobHash(sha256.New(), lf)
 	}
 	return snap
 }
 
 func sameBlob(blob string, file fileSnap) bool {
-	return blob != "" && (blob == file.Blob || (file.BlobLF != "" && blob == file.BlobLF))
+	return matchesBaseline(blob, file)
 }
 
-func blobSHA1(data []byte) string {
-	h := sha1.New()
+func blobHash(h hash.Hash, data []byte) string {
 	fmt.Fprintf(h, "blob %d\x00", len(data))
 	_, _ = h.Write(data)
 	return hex.EncodeToString(h.Sum(nil))
+}
+
+func blobSHA1(data []byte) string {
+	return blobHash(sha1.New(), data)
 }
 
 func safeID(id string) bool {
@@ -372,32 +647,6 @@ func validSHA(s string) bool {
 	return true
 }
 
-func locateGit(checkout string) (gitDir, objectDir string, ok bool) {
-	dir := filepath.Join(checkout, ".git")
-	info, err := os.Lstat(dir)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 {
-		return "", "", false
-	}
-	if !info.IsDir() {
-		data, err := readRegular(dir, 4096)
-		if err != nil || !strings.HasPrefix(string(data), "gitdir: ") {
-			return "", "", false
-		}
-		dir = strings.TrimSpace(strings.TrimPrefix(string(data), "gitdir: "))
-		if !filepath.IsAbs(dir) {
-			dir = filepath.Join(checkout, dir)
-		}
-	}
-	common := dir
-	if data, err := readRegular(filepath.Join(dir, "commondir"), 4096); err == nil {
-		common = strings.TrimSpace(string(data))
-		if !filepath.IsAbs(common) {
-			common = filepath.Join(dir, common)
-		}
-	}
-	return dir, common, true
-}
-
 func readRegular(name string, max int64) ([]byte, error) {
 	info, err := os.Lstat(name)
 	if err != nil {
@@ -420,7 +669,8 @@ func readRegular(name string, max int64) ([]byte, error) {
 
 // treeBlob reads path's blob id from a loose commit. found is false when the
 // tree was readable and does not contain the path. readable is false when the
-// object is packed or otherwise unavailable.
+// object is packed or otherwise unavailable. Alternates are followed, so a
+// borrowed loose object is still a hand-read.
 func treeBlob(objectDir, head, rel string) (blob string, found, readable bool) {
 	if !validSHA(head) || !safeRel(rel) {
 		return "", false, false
@@ -434,13 +684,13 @@ func treeBlob(objectDir, head, rel string) (blob string, found, readable bool) {
 		return "", false, false
 	}
 	tree := commitHeader(body, "tree")
-	if !validSHA(tree) {
+	if !validSHA(tree) || len(tree) != len(head) {
 		return "", false, false
 	}
-	return walkTree(objectDir, tree, strings.Split(rel, "/"))
+	return walkTree(objectDir, tree, strings.Split(rel, "/"), len(head)/2)
 }
 
-func walkTree(objectDir, sha string, parts []string) (string, bool, bool) {
+func walkTree(objectDir, sha string, parts []string, hashLen int) (string, bool, bool) {
 	raw, ok := loose(objectDir, sha)
 	if !ok {
 		return "", false, false
@@ -449,7 +699,10 @@ func walkTree(objectDir, sha string, parts []string) (string, bool, bool) {
 	if !ok || kind != "tree" {
 		return "", false, false
 	}
-	mode, entry, found := treeEntry(body, parts[0])
+	mode, entry, found, well := treeEntry(body, parts[0], hashLen)
+	if !well {
+		return "", false, false
+	}
 	if !found {
 		return "", false, true
 	}
@@ -463,25 +716,28 @@ func walkTree(objectDir, sha string, parts []string) (string, bool, bool) {
 	if !isTree || !validSHA(entry) {
 		return "", false, true
 	}
-	return walkTree(objectDir, entry, parts[1:])
+	return walkTree(objectDir, entry, parts[1:], hashLen)
 }
 
-func treeEntry(body []byte, name string) (mode, sha string, found bool) {
+func treeEntry(body []byte, name string, hashLen int) (mode, sha string, found, well bool) {
+	if hashLen != 20 && hashLen != 32 {
+		return "", "", false, false
+	}
 	for len(body) > 0 {
 		sp := bytes.IndexByte(body, ' ')
 		nul := bytes.IndexByte(body, 0)
-		if sp <= 0 || nul < sp+1 || nul+21 > len(body) {
-			return "", "", false
+		if sp <= 0 || nul < sp+1 || nul+1+hashLen > len(body) {
+			return "", "", false, false
 		}
 		entryMode := string(body[:sp])
 		entryName := string(body[sp+1 : nul])
-		entrySHA := hex.EncodeToString(body[nul+1 : nul+21])
-		body = body[nul+21:]
+		entrySHA := hex.EncodeToString(body[nul+1 : nul+1+hashLen])
+		body = body[nul+1+hashLen:]
 		if entryName == name {
-			return entryMode, entrySHA, true
+			return entryMode, entrySHA, true, true
 		}
 	}
-	return "", "", false
+	return "", "", false, true
 }
 
 func commitHeader(body []byte, key string) string {
@@ -517,66 +773,4 @@ func gitObject(raw []byte) (kind string, body []byte, ok bool) {
 		return "", nil, false
 	}
 	return kind, data[nul+1:], true
-}
-
-func loose(objectDir, sha string) ([]byte, bool) {
-	if !validSHA(sha) {
-		return nil, false
-	}
-	p := filepath.Join(objectDir, "objects", sha[:2], sha[2:])
-	data, err := readRegular(p, objectBytes)
-	if err != nil {
-		return nil, false
-	}
-	return data, true
-}
-
-// indexBlob reads path's stage-0 blob from a version 2 or 3 index.
-// parsed is false when the index is missing, too new, or not understandable.
-// A parsed index that lacks the path returns an empty sha.
-func indexBlob(gitDir, rel string) (sha string, parsed bool) {
-	data, err := readRegular(filepath.Join(gitDir, "index"), indexBytes)
-	if err != nil || len(data) < 12 || string(data[:4]) != "DIRC" {
-		return "", false
-	}
-	version := binary.BigEndian.Uint32(data[4:8])
-	if version != 2 && version != 3 {
-		return "", false
-	}
-	count := binary.BigEndian.Uint32(data[8:12])
-	if count > 500000 {
-		return "", false
-	}
-	off := 12
-	for n := uint32(0); n < count; n++ {
-		if off+62 > len(data) {
-			return "", false
-		}
-		flags := binary.BigEndian.Uint16(data[off+60 : off+62])
-		nameAt := off + 62
-		if flags&0x4000 != 0 {
-			if version < 3 || nameAt+2 > len(data) {
-				return "", false
-			}
-			nameAt += 2
-		}
-		nul := bytes.IndexByte(data[nameAt:], 0)
-		if nul < 0 {
-			return "", false
-		}
-		name := string(data[nameAt : nameAt+nul])
-		length := (nameAt - off) + nul + 1
-		if rem := length % 8; rem != 0 {
-			length += 8 - rem
-		}
-		if off+length > len(data) {
-			return "", false
-		}
-		stage := (flags >> 12) & 0x3
-		if stage == 0 && name == rel {
-			return hex.EncodeToString(data[off+40 : off+60]), true
-		}
-		off += length
-	}
-	return "", true
 }

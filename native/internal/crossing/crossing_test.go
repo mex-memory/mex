@@ -12,16 +12,19 @@ import (
 
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
+	if out, err := gitCmd(dir, args...); err != nil {
+		t.Fatalf("git %v: %v\n%s", args, err, out)
+	}
+}
+
+func gitCmd(dir string, args ...string) ([]byte, error) {
 	cmd := exec.Command("git", append([]string{
 		"-c", "core.autocrlf=false",
 		"-c", "user.name=Dev",
 		"-c", "user.email=dev@example.com",
 	}, args...)...)
 	cmd.Dir = dir
-	out, err := cmd.CombinedOutput()
-	if err != nil {
-		t.Fatalf("git %v: %v\n%s", args, err, out)
-	}
+	return cmd.CombinedOutput()
 }
 
 func write(t *testing.T, dir, rel, text string) {
@@ -58,13 +61,16 @@ func TestKeepsAnUncommittedCrossAndReleasesWhenItIsCommitted(t *testing.T) {
 		t.Fatal("an uncommitted crossing must keep the rule")
 	}
 
+	// Staged, but not part of the next commit. The index is not HEAD.
+	git(t, root, "add", "apps/api/dates.ts")
 	write(t, root, "README", "note\n")
 	git(t, root, "add", "README")
-	git(t, root, "commit", "-m", "unrelated")
+	git(t, root, "commit", "-m", "unrelated", "--", "README")
 	if !Open(record, root).Keeps("mx_layer1") {
 		t.Fatal("an unrelated commit must not retire a dirty crossing")
 	}
-	// The commit object may be packed later. Hiding it forces the index path.
+	// Hiding the commit must not release either. The index holds the new
+	// blob, and that is still not a commit of the edit.
 	pos, ok := gitstate.Read(root)
 	if !ok {
 		t.Fatal("no HEAD")
@@ -75,40 +81,46 @@ func TestKeepsAnUncommittedCrossAndReleasesWhenItIsCommitted(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !Open(record, root).Keeps("mx_layer1") {
-		t.Fatal("the index still has the old blob; the crossing stays")
+		t.Fatal("an unreadable commit must not retire a dirty crossing")
+	}
+	data, err := os.ReadFile(pathFor(record, canonical(root)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), `"trees"`) {
+		t.Fatal("a failed read was stored")
 	}
 	if err := os.Rename(aside, obj); err != nil {
 		t.Fatal(err)
 	}
 
-	git(t, root, "add", "apps/api/dates.ts")
-	git(t, root, "commit", "-m", "cross")
+	git(t, root, "commit", "-m", "cross", "--", "apps/api/dates.ts")
 	if Open(record, root).Keeps("mx_layer1") {
 		t.Fatal("a committed crossing must not keep the rule")
 	}
-	if err := os.Rename(obj, aside); err != nil {
-		// The new commit's object is a different file. Hide that one.
-		pos, ok = gitstate.Read(root)
-		if !ok {
-			t.Fatal("no HEAD after commit")
-		}
-		obj = filepath.Join(root, ".git", "objects", pos.Head[:2], pos.Head[2:])
-		aside = obj + ".aside"
-		if err := os.Rename(obj, aside); err != nil {
-			t.Fatal(err)
-		}
+	pos, ok = gitstate.Read(root)
+	if !ok {
+		t.Fatal("no HEAD after commit")
 	}
-	if Open(record, root).Keeps("mx_layer1") {
-		t.Fatal("a committed crossing must not keep the rule when only the index can be read")
+	obj = filepath.Join(root, ".git", "objects", pos.Head[:2], pos.Head[2:])
+	aside = obj + ".aside"
+	if err := os.Rename(obj, aside); err != nil {
+		t.Fatal(err)
+	}
+	if !Open(record, root).Keeps("mx_layer1") {
+		t.Fatal("hiding the commit that contains the edit must not be stored as a release")
 	}
 	if err := os.Rename(aside, obj); err != nil {
 		t.Fatal(err)
+	}
+	if Open(record, root).Keeps("mx_layer1") {
+		t.Fatal("a committed crossing must not keep the rule once the commit can be read")
 	}
 	write(t, root, "apps/api/clock.ts", "export {}\n")
 	if err := Note(record, root, "mx_other", "apps/api/clock.ts"); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(pathFor(record, canonical(root)))
+	data, err = os.ReadFile(pathFor(record, canonical(root)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,9 +211,7 @@ func TestSHA256CommitReleasesTheCrossing(t *testing.T) {
 	root := t.TempDir()
 	record := t.TempDir()
 	write(t, root, "apps/api/dates.ts", "export {}\n")
-	cmd := exec.Command("git", "-c", "core.autocrlf=false", "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "init", "--object-format=sha256")
-	cmd.Dir = root
-	if out, err := cmd.CombinedOutput(); err != nil {
+	if out, err := gitCmd(root, "init", "--object-format=sha256"); err != nil {
 		t.Skipf("sha256 git repos are unavailable: %v\n%s", err, out)
 	}
 	git(t, root, "add", "apps/api/dates.ts")
@@ -214,7 +224,13 @@ func TestSHA256CommitReleasesTheCrossing(t *testing.T) {
 		t.Fatal("an uncommitted crossing in a sha256 repo must keep the rule")
 	}
 	git(t, root, "add", "apps/api/dates.ts")
-	git(t, root, "commit", "-m", "cross")
+	write(t, root, "README", "note\n")
+	git(t, root, "add", "README")
+	git(t, root, "commit", "-m", "unrelated", "--", "README")
+	if !Open(record, root).Keeps("mx_layer1") {
+		t.Fatal("an unrelated sha256 commit must not retire a dirty crossing")
+	}
+	git(t, root, "commit", "-m", "cross", "--", "apps/api/dates.ts")
 	if Open(record, root).Keeps("mx_layer1") {
 		t.Fatal("a sha256 commit must not keep the rule in force")
 	}
