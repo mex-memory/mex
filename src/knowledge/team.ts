@@ -19,26 +19,63 @@ export interface TeamPreview { id: string; path: string; revision: string; befor
 const ROOT = ".mex/learned";
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const rootFor = (options: KnowledgeOptions) => projectIdentity(options.projectPath).rootPath;
+const GIT_MS = 1500;
+
+/** `answered` is false when git timed out, was stopped, or never started. A non-zero exit still answered. */
+function gitText(root: string, args: string[], input?: string): { ok: true; stdout: string } | { ok: false; answered: boolean } {
+  try {
+    return { ok: true, stdout: execFileSync("git", ["-C", root, ...args], {
+      encoding: "utf8", timeout: GIT_MS, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
+      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], ...(input === undefined ? {} : { input }),
+    }) };
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException & { status?: number | null; signal?: NodeJS.Signals | null };
+    return { ok: false, answered: err.code !== "ETIMEDOUT" && !err.signal && typeof err.status === "number" };
+  }
+}
+
 function defaultEntries(root: string): Map<string, string> | undefined {
   for (const ref of ["refs/remotes/origin/HEAD", "refs/heads/main", "refs/heads/master"]) {
-    try {
-      const output = execFileSync("git", ["-C", root, "ls-tree", "-r", "-z", ref, "--", ROOT],
-        { encoding: "utf8", timeout: 1500, maxBuffer: 2 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
-      return new Map(output.split("\0").flatMap(line => {
-        const match = /^\d+ blob ([a-f0-9]{40,64})\t(.+)$/u.exec(line);
-        return match ? [[match[2], match[1]]] : [];
-      }));
-    } catch { /* Unknown default branch is explicitly labelled, never assumed. */ }
+    const result = gitText(root, ["ls-tree", "-r", "-z", ref, "--", ROOT]);
+    // A timeout must not fall through to main: that ref may not be the default branch.
+    if (!result.ok && !result.answered) return undefined;
+    if (!result.ok) continue;
+    return new Map(result.stdout.split("\0").flatMap(line => {
+      const match = /^\d+ blob ([a-f0-9]{40,64})\t(.+)$/u.exec(line);
+      return match ? [[match[2], match[1]]] : [];
+    }));
   }
   return undefined;
 }
-function branchStatus(path: string, content: string, baseline: Map<string, string> | undefined): TeamEntry["branch"] {
+
+/**
+ * One `git hash-object --stdin-paths` for every path. Git applies the path's
+ * eol and attribute clean filter, so a CRLF checkout still matches the blob.
+ * Raw working-tree bytes do not, under Git for Windows' default autocrlf.
+ */
+function storedHashes(root: string, paths: readonly string[]): Map<string, string> | undefined {
+  if (!paths.length) return new Map();
+  const result = gitText(root, ["hash-object", "--stdin-paths"], `${paths.join("\n")}\n`);
+  if (!result.ok) return undefined;
+  const lines = result.stdout.split(/\r?\n/u).filter(line => line.length > 0);
+  if (lines.length !== paths.length || lines.some(line => !/^[a-f0-9]{40,64}$/u.test(line))) return undefined;
+  return new Map(paths.map((path, index) => [path, lines[index]!]));
+}
+
+function branchStatus(path: string, baseline: Map<string, string> | undefined, hashes: Map<string, string> | undefined): TeamEntry["branch"] {
   if (!baseline) return "unknown";
   const expected = baseline.get(path);
   if (!expected) return "branch";
-  const bytes = Buffer.from(content);
-  const actual = createHash(expected.length === 64 ? "sha256" : "sha1").update(`blob ${bytes.length}\0`).update(bytes).digest("hex");
+  const actual = hashes?.get(path);
+  if (!actual) return "unknown";
   return actual === expected ? "default" : "branch";
+}
+
+function branchOf(root: string, path: string): TeamEntry["branch"] {
+  const baseline = defaultEntries(root);
+  if (!baseline) return "unknown";
+  if (!baseline.has(path)) return "branch";
+  return branchStatus(path, baseline, storedHashes(root, [path]));
 }
 
 function teamFiles(root: string): Array<{ id: string; path: string }> {
@@ -136,6 +173,7 @@ export function teamEntries(options: KnowledgeOptions, source?: References): { e
   if (!files.length) return { entries: [], withheld: 0 };
   const context = source ?? references(root);
   const baseline = defaultEntries(root);
+  const hashes = baseline ? storedHashes(root, files.filter(item => baseline.has(item.path)).map(item => item.path)) : undefined;
   const entries: TeamEntry[] = [];
   let bytes = 0, withheld = 0;
   for (const item of files) {
@@ -147,7 +185,7 @@ export function teamEntries(options: KnowledgeOptions, source?: References): { e
     try {
       const entry = gateStoredEntry(found.entry, context);
       verifyEvidence(entry, root);
-      entries.push({ level: "team", label: entryLabel(entry, "team"), branch: branchStatus(item.path, found.content, baseline), entry });
+      entries.push({ level: "team", label: entryLabel(entry, "team"), branch: branchStatus(item.path, baseline, hashes), entry });
     } catch (error) {
       if (!(error instanceof KnowledgeError) || !["SECRET_FOUND", "TEAM_EVIDENCE", "UNVERIFIED_SOURCE"].includes(error.code)) throw error;
       withheld++;
@@ -162,7 +200,7 @@ export function expandTeam(id: string, options: KnowledgeOptions): TeamEntry | u
   if (!found || found.entry.mex.status !== "active") return undefined;
   const entry = gateStoredEntry(found.entry, references(root));
   verifyEvidence(entry, root);
-  return { level: "team", label: entryLabel(entry, "team"), branch: branchStatus(item!.path, found.content, defaultEntries(root)), entry };
+  return { level: "team", label: entryLabel(entry, "team"), branch: branchOf(root, item!.path), entry };
 }
 
 /**
@@ -223,5 +261,5 @@ export function applyTeamWrite(preview: TeamPreview, expected: string, options: 
     throw error;
   }
   const entry = parseEntry(fresh.after);
-  return { level: "team", label: entryLabel(entry, "team"), branch: branchStatus(fresh.path, fresh.after, defaultEntries(root)), entry };
+  return { level: "team", label: entryLabel(entry, "team"), branch: branchOf(root, fresh.path), entry };
 }
