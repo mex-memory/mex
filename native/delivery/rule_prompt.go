@@ -16,7 +16,9 @@ import (
 // The decision is a kind of sentence, not a list of verbs or nouns. A new
 // verb ("pin", "format") or a new noun ("vendor", "cents") still matches.
 // What stays closed is grammar: a tie to this task, a container word such as
-// "folder", and the words that are not objects.
+// "folder", and the words that are not objects. A repeated occasion, an
+// exclusion ("out of", "away from"), a file pattern, and an address, runtime,
+// or branch are that same kind of sentence.
 var (
 	// "From now on" says the habit outlives the task, so it wins over a tie
 	// such as "don't commit this yet". "In this repo" does not: it also shows
@@ -118,9 +120,41 @@ var (
 
 	ruleSentence = regexp.MustCompile(`[^.!?\n]+[.!?]?`)
 	ruleFence    = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`")
-	// Periods inside a token (.env, console.log, shipping.js) are not sentence ends.
+	// Periods inside a token (.env, console.log, shipping.js, *.spec.ts) are not
+	// sentence ends. A glob's star is not a letter, so the dot after it needs
+	// its own pass.
 	internalDot = regexp.MustCompile(`([A-Za-z0-9_])\.([A-Za-z0-9_])`)
+	starDot     = regexp.MustCompile(`([*?])\.([A-Za-z0-9_])`)
 	leadingDot  = regexp.MustCompile("(^|[\\s\"'(`])\\.([A-Za-z0-9_])")
+
+	// "every commit" / "each pull request" is a repeated occasion. The next
+	// word has to be the end of that occasion: "every build log" is a pile of
+	// logs, not a gate. "per commit" is the same occasion without "every".
+	occasionRe    = regexp.MustCompile(`(?i)\b(?:every|each)\s+(?:(?:single|new|git|future|code)\s+)?(pull\s+requests?|merge\s+requests?|deployments?|commits?|push(?:es)?|merges?|releases?|deploys?|reviews?|builds?|saves?|prs?)\b`)
+	perOccasionRe = regexp.MustCompile(`(?i)\bper\s+(pull\s+requests?|merge\s+requests?|deployments?|commits?|push(?:es)?|merges?|releases?|deploys?|reviews?|builds?|saves?|prs?)\b`)
+	// "all new files" is a class of later work. "all the files" is this task.
+	newClassRe         = regexp.MustCompile(`(?i)\b(?:every|each|all|any)\s+new\s+[a-z0-9][a-z0-9_-]*`)
+	wheneverYouRe      = regexp.MustCompile(`(?i)\b(?:whenever|every time|each time|any time)\s+you(?:'re| are)?\s+([a-z]+)(?:\s+([a-z]+))?`)
+	wheneverRe         = regexp.MustCompile(`(?i)\bwhenever\b`)
+	wheneverPossibleRe = regexp.MustCompile(`(?i)\bwhenever\s+possible\b`)
+	recurringFactRe    = regexp.MustCompile(`(?i)\b(?:must|should|needs?|has to|have to|ci|pipeline|workflow)\b`)
+
+	// A glob, a dotted suffix, or a multi-part file name. A host
+	// (staging.example.internal) is not one of these; the last label decides.
+	globWordRe     = regexp.MustCompile(`(?i)(?:^|[\s"'` + "`" + `(])(\S*\*\S*)`)
+	leadDotFileRe  = regexp.MustCompile(`(?i)(?:^|[\s"'` + "`" + `(])(\.[a-z0-9]+(?:\.[a-z0-9]+)+)`)
+	multiDotFileRe = regexp.MustCompile(`(?i)\b((?:[a-z0-9_-]+\.){2,}[a-z0-9]+)\b`)
+	endWithExtRe   = regexp.MustCompile(`(?i)\bend(?:s)?\s+(?:with|in)\s+(\.[a-z0-9]{1,16})\b`)
+	// "suffix" and "is" can have the thing in between: "the suffix for handlers is .go".
+	suffixIsRe  = regexp.MustCompile(`(?i)\b(?:suffix|extension)\b[^.!?\n]{0,40}\bis\s+(\.[a-z0-9]{1,16})\b`)
+	namedFileRe = regexp.MustCompile(`(?i)\b(?:are|is|be)\s+named\s+(\S+)`)
+	matchFileRe = regexp.MustCompile(`(?i)\bmatch(?:es)?\s+(\S+)`)
+
+	addressCueRe  = regexp.MustCompile(`(?i)\b(?:is|are)\s+(?:at\s+|on\s+)?(\S+)|\blives?\s+at\s+(\S+)|\bhosted\s+at\s+(\S+)|\bavailable\s+at\s+(\S+)|\bserved\s+from\s+(\S+)|\bpoints?\s+(?:at|to)\s+(\S+)`)
+	portFactRe    = regexp.MustCompile(`(?i)\blisten(?:s|ing)?\s+on\s+(?:port\s+)?\d{2,5}\b|\bbinds?\s+(?:to|on)\s+(?:port\s+)?\d{2,5}\b|\b(?:is|are|runs?|executes?)\s+on\s+port\s+\d{2,5}\b`)
+	runtimeFactRe = regexp.MustCompile(`(?i)\b(?:runs?|running|executes?|executing|targets?|targeting|requires?|requiring|uses?|using)\s+(?:on\s+)?(?:port\s+)?([A-Za-z][A-Za-z0-9.+#-]{0,24}(?:\.[A-Za-z0-9]+)?)\s+v?\d+(?:\.\d+){0,3}\b|\b(?:is|are)\s+(?:on\s+)?([A-Za-z][A-Za-z0-9.+#-]{0,24}(?:\.[A-Za-z0-9]+)?)\s+v?\d+(?:\.\d+){0,3}\b`)
+	versionFactRe = regexp.MustCompile(`(?i)\b(?:version|release|tag)\s+is\s+v?\d+(?:\.\d+){0,3}\b|\bis\s+v?\d+\.\d+(?:\.\d+){0,3}(?:[-+][0-9A-Za-z.-]+)?\b`)
+	branchFactRe  = regexp.MustCompile(`(?i)\b([a-z0-9]+)\s+branch\s+is\s+([A-Za-z0-9._/-]+)`)
 )
 
 // functionWord is a word that cannot be the thing a rule is about. The verb
@@ -201,6 +235,77 @@ var clauseBreak = map[string]bool{
 	"i": true, "please": true, "without": true,
 }
 
+// occasionNextOK is a word that can follow "every commit" without turning it
+// into a pile of things ("every build log").
+var occasionNextOK = map[string]bool{
+	"and": true, "or": true, "but": true, "so": true, "then": true,
+	"if": true, "when": true, "before": true, "after": true, "with": true,
+	"for": true, "to": true, "we": true, "i": true, "you": true, "please": true,
+	"a": true, "an": true, "from": true, "by": true, "using": true,
+	"unless": true, "without": true, "via": true,
+}
+
+// newClassTaskVerb is an order to handle the files from this task
+// ("add all new files"), not a rule about files of that kind.
+var newClassTaskVerb = map[string]bool{
+	"add": true, "commit": true, "push": true, "open": true, "delete": true,
+	"remove": true, "stage": true, "revert": true, "drop": true, "include": true,
+	"copy": true, "move": true, "paste": true, "read": true, "look": true,
+	"see": true, "show": true,
+}
+
+// executionVerb on a file pattern is "open *.spec.ts", an order for this
+// task. Naming and placing are the convention.
+var executionVerb = map[string]bool{
+	"run": true, "fix": true, "open": true, "read": true, "check": true,
+	"start": true, "stop": true, "commit": true, "push": true, "add": true,
+	"change": true, "update": true, "delete": true, "remove": true, "edit": true,
+	"debug": true, "revert": true, "test": true, "lint": true, "format": true,
+	"build": true, "install": true, "deploy": true, "restart": true, "bump": true,
+	"finish": true, "look": true, "see": true, "show": true, "print": true,
+	"explain": true, "hit": true, "curl": true, "rename": true,
+}
+
+// codeExt is a file suffix. "user.service.ts" is a pattern; "ghcr.io" is a host.
+// The last label is the difference, so the list is suffixes, not products.
+var codeExt = map[string]bool{
+	"ts": true, "tsx": true, "js": true, "jsx": true, "mjs": true, "cjs": true,
+	"go": true, "py": true, "rb": true, "java": true, "rs": true, "php": true,
+	"cs": true, "cpp": true, "cc": true, "c": true, "h": true, "hpp": true,
+	"md": true, "json": true, "yml": true, "yaml": true, "toml": true,
+	"xml": true, "html": true, "css": true, "scss": true, "sql": true,
+	"sh": true, "txt": true, "log": true, "lock": true, "csv": true,
+	"svg": true, "png": true, "jpg": true, "jpeg": true, "gif": true, "webp": true,
+	"wasm": true, "vue": true, "svelte": true, "astro": true, "graphql": true,
+	"proto": true, "tf": true, "kt": true, "kts": true, "swift": true, "dart": true,
+	"lua": true, "scala": true, "clj": true, "hs": true, "zig": true,
+	"ps1": true, "ini": true, "cfg": true, "conf": true, "env": true, "snap": true,
+}
+
+// runtimeStop is a word in front of a number that is not a runtime or a version.
+var runtimeStop = map[string]bool{
+	"about": true, "around": true, "only": true, "nearly": true, "under": true,
+	"over": true, "than": true, "least": true, "most": true, "some": true,
+	"many": true, "few": true, "every": true, "each": true, "all": true,
+	"any": true, "the": true, "this": true, "that": true, "my": true,
+	"our": true, "your": true, "its": true, "not": true, "no": true,
+	"just": true, "still": true, "also": true, "very": true, "too": true,
+	"port": true, "version": true, "number": true, "approximately": true,
+	"roughly": true, "exactly": true,
+}
+
+// branchValueStop is a state of the branch in this task, not its name.
+var branchValueStop = map[string]bool{
+	"ready": true, "wrong": true, "broken": true, "stale": true, "old": true,
+	"new": true, "green": true, "red": true, "blocked": true, "fine": true,
+	"done": true, "good": true, "bad": true, "late": true, "early": true,
+	"clean": true, "dirty": true, "ahead": true, "behind": true, "current": true,
+	"same": true, "different": true, "open": true, "closed": true, "merged": true,
+	"conflicted": true, "diverged": true, "rebased": true, "pushed": true,
+	"deployed": true, "protected": true, "locked": true, "missing": true,
+	"correct": true, "incorrect": true, "right": true,
+}
+
 // nonPlural ends in s and is not a kind of thing.
 var nonPlural = map[string]bool{
 	"this": true, "does": true, "has": true, "is": true, "as": true, "his": true,
@@ -262,6 +367,7 @@ const dotPlaceholder = "\x00"
 func protectDots(s string) string {
 	for {
 		next := internalDot.ReplaceAllString(s, "${1}"+dotPlaceholder+"${2}")
+		next = starDot.ReplaceAllString(next, "${1}"+dotPlaceholder+"${2}")
 		if next == s {
 			break
 		}
@@ -311,6 +417,9 @@ func looksLikeLastingRule(sentence string) bool {
 	if imperativeRelation(sentence) || numericBound.MatchString(sentence) || contrastNot(sentence) {
 		return true
 	}
+	if recurringPractice(sentence) || exclusionRelation(sentence) || patternConvention(sentence) {
+		return true
+	}
 	if weakPractice(sentence) || statedFact(sentence) {
 		return true
 	}
@@ -351,7 +460,7 @@ func habit(sentence string) bool {
 }
 
 func taskTied(sentence string) bool {
-	if hardDeictic(sentence) || mentionsHere(sentence) || mentionsNow(sentence) {
+	if hardDeictic(sentence) || mentionsHere(sentence) || mentionsNow(sentence) || commitsOneThing(sentence) {
 		return true
 	}
 	if specificWork.MatchString(sentence) && !practiceCondition.MatchString(sentence) && !generalShape.MatchString(sentence) {
@@ -451,9 +560,14 @@ func badRelation(words []string, i int) bool {
 	if i+1 < len(words) {
 		next = words[i+1]
 	}
+	prev := ""
+	if i > 0 {
+		prev = words[i-1]
+	}
 	switch words[i] {
 	case "for":
-		return next == "now" || next == "this" || next == "that" || next == ""
+		// "out for" is "keep an eye out for", not "use X for Y".
+		return next == "now" || next == "this" || next == "that" || next == "" || prev == "out"
 	case "as":
 		return next == "well" || next == "if" || next == ""
 	case "in", "into", "inside", "within":
@@ -488,6 +602,15 @@ func generalObject(object []string) bool {
 	}
 	switch object[0] {
 	case "the", "this", "that", "these", "those", "my", "your", "our", "its":
+		return false
+	case "every", "each":
+		// "each new endpoint" is a class. "each error" is the items in this
+		// task. "each pull request" is an occasion, handled on its own.
+		for _, w := range object[1:] {
+			if w == "new" {
+				return true
+			}
+		}
 		return false
 	default:
 		return true
@@ -690,6 +813,9 @@ func statedFact(sentence string) bool {
 	if storedAs.MatchString(sentence) || shipsFrom.MatchString(sentence) {
 		return true
 	}
+	if addressFact(sentence) || portFact(sentence) || runtimeFact(sentence) || versionFact(sentence) || branchFact(sentence) {
+		return true
+	}
 	loc := isNumber.FindStringIndex(sentence)
 	if loc == nil {
 		return false
@@ -760,4 +886,477 @@ func prevWord(s string) string {
 		return ""
 	}
 	return strings.Trim(fields[len(fields)-1], ".,!?;:\"'")
+}
+
+// commitsOneThing is "commit the scratch file": the and one ordinary thing.
+// A plural ("scratch files"), a container ("the vendor folder"), or a class
+// word ("generated", ".env") still outlives the task. "to main" is where the
+// commit goes, not the thing being committed.
+func commitsOneThing(sentence string) bool {
+	if generalShape.MatchString(sentence) {
+		return false
+	}
+	words := wordsOf(sentence)
+	for i, w := range words {
+		if w != "commit" && w != "push" {
+			continue
+		}
+		rest := words[i+1:]
+		if len(rest) == 0 {
+			continue
+		}
+		if rest[0] == "straight" && len(rest) > 1 {
+			rest = rest[1:]
+		}
+		if len(rest) == 0 || rest[0] == "to" || rest[0] == "onto" {
+			continue
+		}
+		rest = cutTail(rest)
+		if len(rest) == 0 || rest[0] != "the" {
+			continue
+		}
+		head := rest[len(rest)-1]
+		if kindPlural(head) || placeHead[head] {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+// recurringPractice is a plain order whose occasion repeats: "before every
+// commit", "each pull request", "whenever you add", "all new files".
+func recurringPractice(sentence string) bool {
+	if hasOccasion(sentence) || wheneverBody(sentence) {
+		return directiveShape(sentence) || recurringFactRe.MatchString(sentence)
+	}
+	if newClassRe.MatchString(sentence) {
+		return newClassPractice(sentence)
+	}
+	return false
+}
+
+func hasOccasion(sentence string) bool {
+	if perOccasionRe.MatchString(sentence) {
+		return true
+	}
+	for _, loc := range occasionRe.FindAllStringIndex(sentence, -1) {
+		rest := strings.TrimLeft(sentence[loc[1]:], ".,;:!?")
+		rest = strings.TrimSpace(rest)
+		if rest == "" || occasionNextOK[strings.ToLower(nextWord(rest))] {
+			return true
+		}
+		// "Each pull request needs a reviewer" — the occasion is the subject.
+		// "every build log" is not: a noun follows, and the sentence did not start there.
+		if occasionLeads(sentence, loc[0]) {
+			return true
+		}
+	}
+	return false
+}
+
+func occasionLeads(sentence string, at int) bool {
+	words := wordsOf(sentence[:at])
+	for _, w := range words {
+		switch w {
+		case "on", "for", "before", "after", "per", "during", "with", "at", "to":
+			continue
+		default:
+			if !filler[w] {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func wheneverBody(sentence string) bool {
+	if wheneverPossibleRe.MatchString(sentence) {
+		return false
+	}
+	if m := wheneverYouRe.FindStringSubmatch(sentence); m != nil {
+		verb := strings.ToLower(m[1])
+		next := ""
+		if len(m) > 2 {
+			next = strings.ToLower(m[2])
+		}
+		switch verb {
+		case "done", "stop", "wait", "can", "could", "would", "should", "please":
+			return false
+		case "finish", "finished", "finishing":
+			// "whenever you finish" is the end of this task. "whenever you
+			// finish a migration" is the next time that kind of work happens.
+			return next == "a" || next == "an" || kindPlural(next) || placeHead[next]
+		default:
+			return true
+		}
+	}
+	return wheneverRe.MatchString(sentence)
+}
+
+func directiveShape(sentence string) bool {
+	switch leadingVerb(sentence) {
+	case "", "the", "a", "an", "this", "that", "these", "those", "i", "we", "it", "there",
+		"my", "our", "your", "its", "is", "are", "was", "were", "has", "have", "had", "been",
+		"all", "every", "each", "any":
+		return false
+	case "before", "after", "whenever", "during", "on", "for", "with", "at", "per":
+		return true
+	default:
+		return !functionWord[leadingVerb(sentence)]
+	}
+}
+
+func leadingVerb(sentence string) string {
+	words := wordsOf(sentence)
+	i := 0
+	for i < len(words) && (filler[words[i]] || words[i] == "to") {
+		i++
+	}
+	if i+1 < len(words) && words[i] == "make" && words[i+1] == "sure" {
+		i += 2
+		if i < len(words) && words[i] == "you" {
+			i++
+		}
+	}
+	if i >= len(words) {
+		return ""
+	}
+	return words[i]
+}
+
+func newClassPractice(sentence string) bool {
+	if recurringFactRe.MatchString(sentence) {
+		return true
+	}
+	verb := leadingVerb(sentence)
+	if verb == "" || newClassTaskVerb[verb] {
+		return false
+	}
+	// "All new files must…" is caught above. A sentence that only starts with
+	// the quantifier ("all new code is bad") is not an order.
+	switch verb {
+	case "all", "every", "each", "any", "the", "a", "an", "this", "is", "are":
+		return false
+	default:
+		return !functionWord[verb]
+	}
+}
+
+// exclusionRelation is "keep SQL out of the handlers" or "move logic away
+// from the view". "out for" is not this ("keep an eye out for"), and the
+// place has to be a kind or a container so "the scratch file" stays this task.
+func exclusionRelation(sentence string) bool {
+	words := wordsOf(sentence)
+	for i := 0; i+1 < len(words); i++ {
+		var rest []string
+		switch {
+		case words[i] == "out" && words[i+1] == "of":
+			rest = words[i+2:]
+		case words[i] == "away" && words[i+1] == "from":
+			rest = words[i+2:]
+		default:
+			continue
+		}
+		verb, object := clauseVerbObject(words[:i])
+		if verb == "" || !generalObject(object) {
+			continue
+		}
+		rest = cutTail(rest)
+		if len(rest) == 0 || deicticWord(rest[0]) {
+			continue
+		}
+		if locativePhraseGeneral(rest) {
+			return true
+		}
+	}
+	return false
+}
+
+func patternConvention(sentence string) bool {
+	return prohibitionOfPattern(sentence) || passivePattern(sentence) || patternComplement(sentence)
+}
+
+func prohibitionOfPattern(sentence string) bool {
+	if !dontRe.MatchString(sentence) && !containsWord(sentence, "never") {
+		return false
+	}
+	return filePatternLoc(sentence) != nil
+}
+
+func containsWord(sentence, word string) bool {
+	for _, w := range wordsOf(sentence) {
+		if w == word {
+			return true
+		}
+	}
+	return false
+}
+
+func passivePattern(sentence string) bool {
+	if loc := endWithExtRe.FindStringIndex(sentence); loc != nil {
+		return subjectIsKind(wordsOf(sentence[:loc[0]]))
+	}
+	if suffixIsRe.MatchString(sentence) {
+		return true
+	}
+	if m := matchFileRe.FindStringSubmatchIndex(sentence); m != nil && len(m) >= 4 && m[2] >= 0 &&
+		tokenIsFilePattern(sentence[m[2]:m[3]]) && subjectIsKind(wordsOf(sentence[:m[0]])) {
+		return true
+	}
+	m := namedFileRe.FindStringSubmatchIndex(sentence)
+	if m == nil || len(m) < 4 || m[2] < 0 {
+		return false
+	}
+	if !tokenIsFilePattern(sentence[m[2]:m[3]]) {
+		return false
+	}
+	return subjectIsKind(wordsOf(sentence[:m[0]]))
+}
+
+func patternComplement(sentence string) bool {
+	loc := filePatternLoc(sentence)
+	if loc == nil {
+		return false
+	}
+	verb, object := clauseVerbObject(wordsOf(sentence[:loc[0]]))
+	if verb == "" || executionVerb[verb] || !kindObject(object) {
+		return false
+	}
+	return true
+}
+
+func kindObject(object []string) bool {
+	if !generalObject(object) {
+		return false
+	}
+	if object[0] == "a" || object[0] == "an" {
+		return true
+	}
+	for _, w := range object {
+		if kindPlural(w) || placeHead[w] {
+			return true
+		}
+	}
+	return false
+}
+
+func subjectIsKind(before []string) bool {
+	if len(before) == 0 {
+		return false
+	}
+	ws := before
+	if ws[0] == "the" || ws[0] == "our" || ws[0] == "a" || ws[0] == "an" {
+		ws = ws[1:]
+	}
+	for len(ws) > 0 {
+		last := ws[len(ws)-1]
+		if last != "are" && last != "is" && last != "be" {
+			break
+		}
+		ws = ws[:len(ws)-1]
+	}
+	if len(ws) == 0 {
+		return false
+	}
+	for _, w := range ws {
+		if kindPlural(w) || placeHead[w] {
+			return true
+		}
+	}
+	return false
+}
+
+func filePatternLoc(sentence string) []int {
+	var best []int
+	consider := func(re *regexp.Regexp) {
+		loc := re.FindStringSubmatchIndex(sentence)
+		if loc == nil {
+			return
+		}
+		start, end := loc[0], loc[1]
+		if len(loc) >= 4 && loc[2] >= 0 {
+			start, end = loc[2], loc[3]
+		}
+		if !tokenIsFilePattern(sentence[start:end]) {
+			return
+		}
+		if best == nil || start < best[0] {
+			best = []int{start, end}
+		}
+	}
+	consider(globWordRe)
+	consider(leadDotFileRe)
+	consider(multiDotFileRe)
+	return best
+}
+
+func tokenIsFilePattern(tok string) bool {
+	tok = strings.Trim(tok, ".,!?;:\"'()[]")
+	if tok == "" || !hasLetter(tok) {
+		return false
+	}
+	if strings.ContainsAny(tok, "*?") {
+		return true
+	}
+	last := tok
+	if i := strings.LastIndex(tok, "."); i >= 0 {
+		last = tok[i+1:]
+	}
+	last = strings.ToLower(last)
+	if isHostName(strings.ToLower(tok)) && !codeExt[last] {
+		return false
+	}
+	if codeExt[last] || strings.HasPrefix(tok, ".") || strings.HasPrefix(tok, "_") {
+		return strings.Contains(tok, ".")
+	}
+	return false
+}
+
+func hasLetter(s string) bool {
+	for _, r := range s {
+		if (r >= 'a' && r <= 'z') || (r >= 'A' && r <= 'Z') {
+			return true
+		}
+	}
+	return false
+}
+
+func addressFact(sentence string) bool {
+	// "are served" is not an address, and it sits in front of "served from
+	// <host>". Resume inside the match so the longer cue can still be seen.
+	rest := sentence
+	base := 0
+	for rest != "" {
+		loc := addressCueRe.FindStringSubmatchIndex(rest)
+		if loc == nil {
+			return false
+		}
+		if !taskSubject.MatchString(sentence[:base+loc[0]]) && isAddressToken(submatch(rest, loc)) {
+			return true
+		}
+		next := loc[0] + 1
+		if next > len(rest) {
+			return false
+		}
+		base += next
+		rest = rest[next:]
+	}
+	return false
+}
+
+func submatch(sentence string, loc []int) string {
+	for g := 2; g+1 < len(loc); g += 2 {
+		if loc[g] >= 0 {
+			return sentence[loc[g]:loc[g+1]]
+		}
+	}
+	return ""
+}
+
+func isAddressToken(raw string) bool {
+	tok := strings.Trim(raw, ".,!?;:\"'()[]<>")
+	if tok == "" {
+		return false
+	}
+	lower := strings.ToLower(tok)
+	if strings.HasPrefix(lower, "http://") || strings.HasPrefix(lower, "https://") {
+		return true
+	}
+	if lower == "localhost" {
+		return true
+	}
+	host := lower
+	if i := strings.IndexAny(host, "/"); i >= 0 {
+		host = host[:i]
+	}
+	return isHostName(host)
+}
+
+func isHostName(host string) bool {
+	host = strings.Trim(host, ".")
+	if host == "localhost" {
+		return true
+	}
+	parts := strings.Split(host, ".")
+	if len(parts) < 2 {
+		return false
+	}
+	for _, p := range parts {
+		if p == "" {
+			return false
+		}
+		for _, r := range p {
+			if !((r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-') {
+				return false
+			}
+		}
+	}
+	last := parts[len(parts)-1]
+	if codeExt[last] || !allLetters(last) {
+		return false
+	}
+	if len(parts) >= 3 {
+		return true
+	}
+	return len(last) <= 3
+}
+
+func allLetters(s string) bool {
+	if s == "" {
+		return false
+	}
+	for _, r := range s {
+		if r < 'a' || r > 'z' {
+			return false
+		}
+	}
+	return true
+}
+
+func portFact(sentence string) bool {
+	loc := portFactRe.FindStringIndex(sentence)
+	if loc == nil {
+		return false
+	}
+	return !taskSubject.MatchString(sentence[:loc[0]])
+}
+
+func runtimeFact(sentence string) bool {
+	ms := runtimeFactRe.FindAllStringSubmatchIndex(sentence, -1)
+	for _, loc := range ms {
+		if taskSubject.MatchString(sentence[:loc[0]]) {
+			continue
+		}
+		word := strings.ToLower(submatch(sentence, loc))
+		if word == "" || runtimeStop[word] {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func versionFact(sentence string) bool {
+	loc := versionFactRe.FindStringIndex(sentence)
+	if loc == nil {
+		return false
+	}
+	return !taskSubject.MatchString(sentence[:loc[0]])
+}
+
+func branchFact(sentence string) bool {
+	for _, m := range branchFactRe.FindAllStringSubmatch(sentence, -1) {
+		if len(m) < 3 {
+			continue
+		}
+		// The pattern keeps a dot inside a name ("release/1.2") and would also
+		// swallow the sentence's full stop.
+		val := strings.ToLower(strings.Trim(m[2], ".,!?;:"))
+		if val == "" || branchValueStop[val] {
+			continue
+		}
+		return true
+	}
+	return false
 }

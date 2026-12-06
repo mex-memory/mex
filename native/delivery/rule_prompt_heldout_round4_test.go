@@ -35,6 +35,8 @@ func TestRulePromptHeldOutRound4(t *testing.T) {
 		{"Write a migration note whenever you change a column.", "change a column", nil},
 		{"The CI runs before every commit.", "before every commit", nil},
 		{"All new files must use the shared logger.", "shared logger", nil},
+		{"All new files need a header comment.", "header comment", nil},
+		{"Each pull request needs a reviewer.", "needs a reviewer", nil},
 		// keep / leave / move X out of / away from Y. The verb is not special.
 		{"Keep SQL out of the handlers.", "out of the handlers", nil},
 		{"Leave raw queries out of the view layer.", "view layer", nil},
@@ -55,6 +57,9 @@ func TestRulePromptHeldOutRound4(t *testing.T) {
 		{"Fixtures are named *.fixture.ts.", "*.fixture.ts", nil},
 		{"Services are named user.service.ts.", "user.service.ts", nil},
 		{"Snapshot files end with .snap.", ".snap", nil},
+		{"Migrations end in .sql.", ".sql", nil},
+		{"Test files should be named *.spec.ts.", "*.spec.ts", nil},
+		{"Contract files match *.contract.ts.", "*.contract.ts", nil},
 		{"Don't edit *.pb.go files.", "*.pb.go", nil},
 		{"The suffix for handlers is .go.", ".go", nil},
 		{
