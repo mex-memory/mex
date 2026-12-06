@@ -76,22 +76,102 @@ test('same-commit evidence is mandatory and absence really refuses', () => {
   assert.throws(() => authorize(plan, passing), /Expected absent/);
 });
 
-test('real release planning requires the Windows Arm graph package name before the gates', async () => {
-  const packageName = 'mex-agent-graph-win32-arm64';
-  const real = { ...plan, dryRun: false };
-  await checkRegistryPrerequisites(plan, () => assert.fail('rehearsal contacted npm'));
-  for (const status of [200, 404, 503]) {
-    const check = checkRegistryPrerequisites(real, async (url, options) => {
-      assert.equal(url, `https://registry.npmjs.org/${packageName}`);
-      assert.equal(options.method, 'HEAD');
-      return new Response(null, { status });
-    });
-    if (status === 200) await check;
-    else if (status === 404) await assert.rejects(check, /mex-agent-graph-win32-arm64.*graph-placeholders\/setup-graph-packages\.ps1/);
-    else await assert.rejects(check, /mex-agent-graph-win32-arm64.*HTTP 503/);
+const registryPrefix = 'https://registry.npmjs.org/';
+const realPlan = { ...plan, dryRun: false };
+const packageNames = realPlan.packages.map((entry) => entry.name);
+
+function missingPackageText(names) {
+  const label = names.length === 1 ? 'package' : 'packages';
+  const each = names.length === 1 ? 'that name' : 'each name';
+  return `Missing npm ${label}: ${names.join(', ')}. Publish a placeholder version under ${each}, then add a trusted publisher for release.yml in the npm-publish environment. See docs/design/ci.md.`;
+}
+
+function trackRegistry(respond) {
+  const requested = [];
+  const promise = checkRegistryPrerequisites(realPlan, async (url, options) => {
+    assert.equal(options.method, 'HEAD');
+    assert.equal(new Headers(options.headers).has('authorization'), false);
+    assert.equal(options.signal instanceof AbortSignal, true);
+    assert.equal(url.startsWith(registryPrefix), true);
+    assert.equal(url.includes('?'), false);
+    const name = url.slice(registryPrefix.length);
+    assert.equal(name.includes('/'), false);
+    requested.push(name);
+    return respond(name);
+  });
+  return { promise, requested };
+}
+
+async function expectRegistryFailure(respond, message, check) {
+  const { promise, requested } = trackRegistry(respond);
+  try {
+    await promise;
+    assert.fail('resolved after ' + (requested.join(', ') || '(no requests)'));
+  } catch (error) {
+    if (error.name === 'AssertionError') throw error;
+    assert.equal(error.message, message);
+    assert.doesNotMatch(error.message, /graph-placeholders|setup-graph-packages/);
+    if (check) check(error);
   }
-  await assert.rejects(checkRegistryPrerequisites(real, async () => { throw new Error('offline'); }),
-    /mex-agent-graph-win32-arm64.*offline/);
+  assert.deepEqual(requested, packageNames);
+}
+
+test('registry pre-check skips a dry run', async () => {
+  assert.equal(plan.dryRun, true);
+  await checkRegistryPrerequisites(plan, () => assert.fail('rehearsal contacted npm'));
+});
+
+test('registry pre-check passes when every package name exists', async () => {
+  assert.equal(packageNames.length, 13);
+  let inFlight = 0;
+  let maxInFlight = 0;
+  const { promise, requested } = trackRegistry(async () => {
+    inFlight += 1;
+    maxInFlight = Math.max(maxInFlight, inFlight);
+    await Promise.resolve();
+    inFlight -= 1;
+    return new Response(null, { status: 200 });
+  });
+  await promise;
+  assert.deepEqual(requested, packageNames);
+  assert.equal(maxInFlight, 4);
+});
+
+test('registry pre-check lists every missing package', async () => {
+  const missing = [packageNames[2], packageNames[11]];
+  await expectRegistryFailure((name) => new Response(null, { status: missing.includes(name) ? 404 : 200 }), missingPackageText(missing));
+});
+
+test('registry pre-check names one missing package', async () => {
+  const missing = [packageNames[11]];
+  await expectRegistryFailure((name) => new Response(null, { status: missing.includes(name) ? 404 : 200 }), missingPackageText(missing));
+});
+
+test('registry pre-check names the package on HTTP 503', async () => {
+  const failed = packageNames[5];
+  await expectRegistryFailure((name) => new Response(null, { status: name === failed ? 503 : 200 }),
+    `Could not check ${failed} on npm: HTTP 503.`, (error) => assert.equal(error.cause, undefined));
+});
+
+test('registry pre-check names the package on a network error', async () => {
+  const failed = packageNames[8];
+  await expectRegistryFailure((name) => {
+    if (name === failed) throw new Error('offline');
+    return new Response(null, { status: 200 });
+  }, `Could not check ${failed} on npm: offline`, (error) => assert.equal(error.cause?.message, 'offline'));
+});
+
+test('registry pre-check reports missing names and lookup failures together', async () => {
+  const missing = packageNames[2];
+  const failed = packageNames[5];
+  await expectRegistryFailure((name) => new Response(null, { status: name === failed ? 503 : name === missing ? 404 : 200 }),
+    `${missingPackageText([missing])}\nCould not check ${failed} on npm: HTTP 503.`);
+});
+
+test('registry pre-check points at docs that explain the placeholder', () => {
+  const guide = readFileSync(new URL('../../docs/design/ci.md', import.meta.url), 'utf8');
+  assert.match(guide, /Publish a placeholder version under the name,\s+then add a trusted publisher for\s+`release\.yml` in the `npm-publish` environment\./);
+  assert.match(guide, /every package name in the plan/);
 });
 
 test('every packed manifest must be exact and cannot omit platform constraints', () => {

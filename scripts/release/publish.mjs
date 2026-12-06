@@ -3,19 +3,44 @@ import { verifyBundle } from './bundle.mjs';
 import { authorize } from './plan.mjs';
 import { npm, npmEnvironment, run } from './commands.mjs';
 
+// A later package list should not open one registry connection per name.
+const registryLookupLimit = 4;
+
+function missingPackageMessage(names) {
+  const label = names.length === 1 ? 'package' : 'packages';
+  const each = names.length === 1 ? 'that name' : 'each name';
+  return `Missing npm ${label}: ${names.join(', ')}. Publish a placeholder version under ${each}, then add a trusted publisher for release.yml in the npm-publish environment. See docs/design/ci.md.`;
+}
+
 export async function checkRegistryPrerequisites(plan, request = fetch) {
   if (plan.dryRun) return;
-  const name = 'mex-agent-graph-win32-arm64';
-  let response;
-  try {
-    response = await request(`https://registry.npmjs.org/${name}`, { method: 'HEAD', signal: AbortSignal.timeout(15_000) });
-  } catch (error) {
-    throw new Error(`Could not check ${name} on npm: ${error.message}`, { cause: error });
+  const names = plan.packages.map((entry) => entry.name);
+  const results = [];
+  for (let index = 0; index < names.length; index += registryLookupLimit) {
+    const batch = names.slice(index, index + registryLookupLimit);
+    results.push(...await Promise.all(batch.map(async (name) => {
+      try {
+        const response = await request(`https://registry.npmjs.org/${name}`, { method: 'HEAD', signal: AbortSignal.timeout(15_000) });
+        return { name, status: response.status, ok: response.ok };
+      } catch (error) {
+        return { name, error };
+      }
+    })));
   }
-  if (response.status === 404) {
-    throw new Error(`Missing npm package ${name}. Run graph-placeholders/setup-graph-packages.ps1 to create it and link trusted publishing, then rerun the release.`);
+  const missing = [];
+  const problems = [];
+  let cause;
+  for (const result of results) {
+    if (result.error) {
+      cause ??= result.error;
+      problems.push(`Could not check ${result.name} on npm: ${result.error.message}`);
+    } else if (result.status === 404) missing.push(result.name);
+    else if (!result.ok) problems.push(`Could not check ${result.name} on npm: HTTP ${result.status}.`);
   }
-  if (!response.ok) throw new Error(`Could not check ${name} on npm: HTTP ${response.status}.`);
+  const lines = [];
+  if (missing.length) lines.push(missingPackageMessage(missing));
+  lines.push(...problems);
+  if (lines.length) throw new Error(lines.join('\n'), cause ? { cause } : undefined);
 }
 
 export async function publishBundle(directory, plan, evidence, { invoke = npm, verify = verifyBundle, env = process.env, log = console.log } = {}) {

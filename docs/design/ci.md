@@ -88,7 +88,7 @@ those gates. For a real release:
 
 1. Commit matching root/lockfile and 12 platform manifest versions. Push the
    matching version tag. A mismatch stops immediately. A real release also
-   checks that the Windows Arm graph package name exists on npm. Release calls gates once
+   checks that every package name in the plan exists on npm. Release calls gates once
    on that commit; every later job requires the same-commit `release-gates`
    verdict. The current gate profiles support beta.1, beta.2 and final/rc.
 2. Linux cross-builds the six Go hook binaries. Six native runners build the
@@ -138,6 +138,11 @@ The Node build already copies the WASI runner into `dist`.
   rejected `mex-agent-hook-win32-x64` as spam. Its target directory, npm `os`
   constraint and binary name remain `hook-win32-x64`, `win32` and `mex-hook.exe`.
 - Create `npm-publish` with required maintainer reviewers and release-ref restrictions.
+- A new package name has to exist before npm will link a trusted publisher.
+  Publish a placeholder version under the name, then add a trusted publisher for
+  `release.yml` in the `npm-publish` environment. A real release looks up every
+  package name in the plan and lists every missing name before the gates run.
+  Any other registry or network error stops the release and names the package.
 - Configure trusted publishing for all 13 packages in this repository with
   `release.yml`, environment `npm-publish`. Alternatively set an authorized
   publishing token as the environment's `NPM_TOKEN` secret (supplied as
