@@ -2,6 +2,7 @@ import { isAbsolute } from "node:path";
 import { z } from "zod";
 import { equalSnapshot, readSnapshot, replaceFile, snapshotBytes, type Snapshot } from "../install/files.js";
 import type { RecordReader, RecordWriter } from "../record/index.js";
+import { recordCreatedParent } from "../install/directories.js";
 
 const PREFIX = "native-v1:";
 const MAX_ROWS = 16_384;
@@ -46,7 +47,10 @@ export function changeNativeFile(writer: RecordWriter | undefined, file: string,
   try {
     const current = db.prepare("SELECT key FROM installs WHERE id=?").get(id);
     if (current?.key !== PREFIX + kind) throw new Error("MEX was uninstalled during the rule-file update.");
-    try { replaceFile(file, expected, after); }
+    try {
+      if (kind === "file" && after.data !== null) recordCreatedParent(writer, file);
+      replaceFile(file, expected, after);
+    }
     catch (error) {
       db.prepare("UPDATE installs SET key=? WHERE id=?").run("cancelled:" + PREFIX + kind, id);
       throw error;

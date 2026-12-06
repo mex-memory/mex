@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -546,6 +546,8 @@ describe("Copilot CLI: registered only after the hook command proves it runs", (
     const bytes = readFileSync(f.copilot);
     expect((await installAgents(withCopilot(f))).changes).toEqual([]);
     expect(readFileSync(f.copilot)).toEqual(bytes);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(dirname(f.copilot))).toBe(false);
   });
 
   it("leaves Copilot without MEX hooks when the hook command can't run, so the agent keeps working", async () => {
@@ -605,5 +607,38 @@ describe("OpenCode: one plugin file, removed on uninstall", () => {
     expect((await installAgents(options)).changes).toEqual([]);
     expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
     expect(existsSync(plugin)).toBe(false);
+    expect(existsSync(dirname(plugin))).toBe(false);
+  });
+
+  it("keeps an existing empty plugin folder and a new Copilot folder with user files", async () => {
+    const f = fixture();
+    const xdg = join(f.user, "xdg"), plugins = join(xdg, "opencode", "plugin");
+    mkdirSync(plugins, { recursive: true });
+    await installAgents({ ...f.options, env: { MEX_EARLY_AGENTS: "1", XDG_CONFIG_HOME: xdg },
+      available: agent => agent === "copilot" || agent === "opencode", commandTest: () => ({ ok: true }) });
+    const own = join(dirname(f.copilot), "user-data");
+    const bytes = Buffer.from([0xff, 0, 0x0d, 0x0a]);
+    writeFileSync(own, bytes);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(plugins)).toBe(true);
+    expect(existsSync(join(plugins, "mex.js"))).toBe(false);
+    expect(existsSync(f.copilot)).toBe(false);
+    expect(readFileSync(own)).toEqual(bytes);
+    unlinkSync(own);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(dirname(f.copilot))).toBe(false);
+    expect(existsSync(plugins)).toBe(true);
+  });
+
+  it("keeps an empty folder that replaced the one MEX created", async () => {
+    const f = fixture();
+    const xdg = join(f.user, "xdg"), plugins = join(xdg, "opencode", "plugin");
+    await installAgents({ ...f.options, env: { MEX_EARLY_AGENTS: "1", XDG_CONFIG_HOME: xdg }, available: agent => agent === "opencode" });
+    const moved = join(xdg, "user-moved");
+    renameSync(plugins, moved);
+    mkdirSync(plugins);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(plugins)).toBe(true);
+    expect(existsSync(join(moved, "mex.js"))).toBe(true);
   });
 });

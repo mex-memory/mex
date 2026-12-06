@@ -23,6 +23,7 @@ import { journaledMarkers, restoreFolderMarkers } from "../repo-start/folder.js"
 import { compactSettingFiles, undoManagedCompaction } from "../compaction/control.js";
 import { stopBackground, type BackgroundProcess } from "../record/background-stop.js";
 import { backgroundSettings } from "../record/background.js";
+import { recordCreatedParent, restoreCreatedParents } from "./directories.js";
 
 const PREFIX = "file-v1:";
 const MAX_CHANGES = 512;
@@ -89,6 +90,7 @@ function recordChange(writer: RecordWriter, change: InstallChange, options: Inst
   writeRecovery(writer);
   options.beforeWrite?.(change);
   try {
+    if (change.after.data !== null) recordCreatedParent(writer, change.path);
     replaceFile(change.path, change.before, change.after);
   } catch (error) {
     // A checked replacement that failed did not apply this delta. Retain its
@@ -493,6 +495,7 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
           result.restored.push(group[0].path);
         } catch { result.conflicts.push(group[0].path); }
       }
+      result.conflicts.push(...restoreCreatedParents(writer));
       try { compactInstallJournal(writer); } catch { /* The record keeps old copies; uninstall itself succeeded. */ }
       if (!result.conflicts.length) {
         clearObservations(writer.db);
