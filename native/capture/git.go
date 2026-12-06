@@ -16,8 +16,8 @@ import (
 )
 
 // gitTimeout bounds a capture metadata read. Worktree patches share their
-// caller's deadline across all Git reads.
-const gitTimeout = 800 * time.Millisecond
+// caller's deadline across all Git reads. A test may shorten it.
+var gitTimeout = 800 * time.Millisecond
 
 // readSmall reads a small regular file, refusing links and large files.
 func readSmall(path string, max int64) (string, error) {
@@ -331,35 +331,72 @@ func WorktreePatch(ctx context.Context, checkout string, paths []string) (patch 
 	return "", nil, false
 }
 
+// gitUnanswered is a timeout, a signal, or a start that never produced an exit
+// code. A numeric exit, including "no such ref", is an answer.
+func gitUnanswered(err error) bool {
+	if err == nil {
+		return false
+	}
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
+		return true
+	}
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ProcessState != nil && !exit.ProcessState.Exited()
+	}
+	return true
+}
+
 // defaultBranch is the remote's default branch, else a local main or master.
-func defaultBranch(checkout string) (ref, name string) {
-	if out, err := git(checkout, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"); err == nil {
+// known is false when git did not answer: the caller must not treat that as
+// "there is no default branch".
+func defaultBranch(checkout string) (ref, name string, known bool) {
+	out, err := git(checkout, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD")
+	if gitUnanswered(err) {
+		return "", "", false
+	}
+	if err == nil {
 		r := strings.TrimSpace(out)
-		return r, strings.TrimPrefix(r, "refs/remotes/origin/")
+		return r, strings.TrimPrefix(r, "refs/remotes/origin/"), true
 	}
 	for _, n := range []string{"main", "master"} {
-		if _, err := git(checkout, "rev-parse", "--verify", "--quiet", "refs/heads/"+n); err == nil {
-			return "refs/heads/" + n, n
+		_, err = git(checkout, "rev-parse", "--verify", "--quiet", "refs/heads/"+n)
+		if gitUnanswered(err) {
+			return "", "", false
+		}
+		if err == nil {
+			return "refs/heads/" + n, n, true
 		}
 	}
-	return "", ""
+	return "", "", true
 }
 
 // Merged reports whether the branch's commit is already in the default
-// branch. A branch with no commits of its own counts as not merged.
-func Merged(checkout, branch, head string) bool {
-	ref, name := defaultBranch(checkout)
+// branch. known is false when git did not answer, which is not "not merged".
+// A branch with no commits of its own counts as not merged when that is known.
+func Merged(checkout, branch, head string) (merged, known bool) {
+	ref, name, known := defaultBranch(checkout)
+	if !known {
+		return false, false
+	}
 	if ref == "" || name == branch || head == "" {
-		return false
+		return false, true
 	}
 	// A branch still at the commit it was created on has nothing of its own
 	// to merge, even after the default branch moves on.
-	if out, err := git(checkout, "reflog", "show", "--format=%H", "refs/heads/"+branch, "--"); err == nil {
+	out, err := git(checkout, "reflog", "show", "--format=%H", "refs/heads/"+branch, "--")
+	if gitUnanswered(err) {
+		return false, false
+	}
+	if err == nil {
 		lines := strings.Fields(out)
 		if len(lines) > 0 && lines[len(lines)-1] == head {
-			return false
+			return false, true
 		}
 	}
-	_, err := git(checkout, "merge-base", "--is-ancestor", head, ref)
-	return err == nil
+	_, err = git(checkout, "merge-base", "--is-ancestor", head, ref)
+	if gitUnanswered(err) {
+		return false, false
+	}
+	return err == nil, true
 }

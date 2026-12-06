@@ -50,6 +50,16 @@ func TestTimeoutIsNotAFolderID(t *testing.T) {
 	}
 }
 
+func TestCanceledIsNotAFolderID(t *testing.T) {
+	directory := t.TempDir()
+	project, err := resolveProject(directory, func(string, ...string) (string, error) {
+		return "", context.Canceled
+	})
+	if err == nil || project.Kind == "folder" || project.Kind == "git" || strings.HasPrefix(project.ID, "f-") || strings.HasPrefix(project.ID, "g-") {
+		t.Fatalf("cancel became an id: %+v %v", project, err)
+	}
+}
+
 func TestNotAWorkTreeStaysAFolder(t *testing.T) {
 	directory := t.TempDir()
 	project, err := resolveProject(directory, func(string, ...string) (string, error) {
