@@ -162,17 +162,49 @@ describe("writing native files", () => {
     expect(gitIn(root, "diff", "--cached", "--name-only")).not.toMatch(/original|\.gitignore/u);
   });
 
-  it("leaves a tracked Git ignore file untouched and skips the personal rule there", () => {
+  it.each(["tracked", "untracked"])("writes a personal rule beside an existing %s Git ignore file and keeps that file committable", kind => {
     const { root, project } = setup();
     const area = join(root, "src/original");
     mkdirSync(area, { recursive: true });
     const original = Buffer.from("# Handwritten\r\n*.log");
+    const excludeBefore = Buffer.from("# Own ignores\n*.log\n");
     writeFileSync(join(area, ".gitignore"), original);
-    gitIn(root, "add", "src/original/.gitignore");
-    const result = writeNative(planNative(root, ["codex"], [scoped()]), { root, projectDirectory: project });
-    expect(result.written).toEqual([]);
+    writeFileSync(excludeFile(root)!, excludeBefore);
+    if (kind === "tracked") gitIn(root, "add", "src/original/.gitignore");
+    const plan = planNative(root, ["codex"], [scoped(), team("mx_team01", "src/shared/**")]);
+    const options = { root, projectDirectory: project };
+
+    const result = writeNative(plan, options);
+
+    expect(result).toMatchObject({
+      written: expect.arrayContaining(["src/original/AGENTS.md", "src/shared/AGENTS.md"]),
+      notes: expect.not.arrayContaining([expect.stringContaining("needs its own Git ignore file")]),
+    });
+    expect(read(root, "src/original/AGENTS.md")).toContain("Keep generated models consistent with the schema.");
     expect(readFileSync(join(area, ".gitignore"))).toEqual(original);
+    const hidden = readFileSync(excludeFile(root)!, "utf8");
+    expect(hidden).toContain("\n/src/original/AGENTS.md\n");
+    expect(hidden).not.toContain("src/shared/AGENTS.md");
+    expect(hidden).not.toContain("src/original/.gitignore");
+    expect(existsSync(join(root, "src/shared/.gitignore"))).toBe(false);
+    const rebuilt = writeNative(plan, options);
+    expect(rebuilt.unchanged).toEqual(expect.arrayContaining(["src/original/AGENTS.md"]));
+    expect(readFileSync(excludeFile(root)!, "utf8")).toBe(hidden);
+    expect(readFileSync(join(area, ".gitignore"))).toEqual(original);
+
+    writeNative({ files: [], notes: [] }, options);
     expect(existsSync(join(area, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(root, "src/shared/AGENTS.md"))).toBe(false);
+    expect(readFileSync(join(area, ".gitignore"))).toEqual(original);
+    expect(readFileSync(excludeFile(root)!)).toEqual(excludeBefore);
+
+    writeNative(plan, options);
+    gitIn(root, "add", "-A");
+    const staged = gitIn(root, "diff", "--cached", "--name-only", "-z").split("\0").filter(Boolean);
+    expect(staged).toContain("src/shared/AGENTS.md");
+    expect(staged).not.toContain("src/original/AGENTS.md");
+    if (kind === "untracked") expect(staged).toContain("src/original/.gitignore");
+    expect(readFileSync(join(area, ".gitignore"))).toEqual(original);
   });
 
   it("replaces an older scoped exclude with protection that moves with the folder", () => {

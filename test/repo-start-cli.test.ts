@@ -400,4 +400,57 @@ describe("cleaning up moved personal rules", () => {
     expect(existsSync(join(f.root, "AGENTS.md"))).toBe(false);
     expect(readFileSync(f.exclude)).toEqual(beforeRules);
   });
+
+  it.each(["off", "uninstall"])("mex %s removes a generated ignore file, leaves an existing one, and restores exclude bytes", command => {
+    const f = fixture();
+    git(f.root, "config", "core.autocrlf", "false");
+    const trackedIgnore = Buffer.from("# Tracked\r\n*.log");
+    const looseIgnore = Buffer.from("# Loose\r\n*.tmp");
+    mkdirSync(join(f.root, "src/tracked"), { recursive: true });
+    mkdirSync(join(f.root, "src/loose"), { recursive: true });
+    mkdirSync(join(f.root, "src/clean"), { recursive: true });
+    mkdirSync(join(f.root, ".codex"));
+    writeFileSync(join(f.root, "src/tracked/.gitignore"), trackedIgnore);
+    writeFileSync(join(f.root, "src/loose/.gitignore"), looseIgnore);
+    git(f.root, "add", "src/tracked/.gitignore");
+    git(f.root, "commit", "-qm", "Track one scope ignore.");
+    const beforeRules = Buffer.from("# Own ignores\r\n*.log");
+    writeFileSync(f.exclude, beforeRules);
+    const options = { projectPath: f.root, home: f.home };
+    openRecord(options).close();
+    note({ text: "Keep the tracked scope consistent.", scope: ["src/tracked/**"] }, options);
+    note({ text: "Keep the loose scope consistent.", scope: ["src/loose/**"] }, options);
+    note({ text: "Keep the clean scope consistent.", scope: ["src/clean/**"] }, options);
+    const run = (...args: string[]) => {
+      const result = f.run(args, { env: { MEX_SETUP_BACKGROUND_AGENTS: "0" } });
+      expect(result.status, result.stderr || result.stdout).toBe(0);
+      return result;
+    };
+    const wrote = run("rules", "--write", "--now");
+    expect(wrote.stdout).not.toContain("needs its own Git ignore file");
+    expect(wrote.stdout).not.toContain("personal rules were not written");
+    for (const area of ["src/tracked", "src/loose", "src/clean"]) expect(existsSync(join(f.root, area, "AGENTS.md"))).toBe(true);
+    expect(existsSync(join(f.root, "src/clean/.gitignore"))).toBe(true);
+    expect(readFileSync(join(f.root, "src/tracked/.gitignore"))).toEqual(trackedIgnore);
+    expect(readFileSync(join(f.root, "src/loose/.gitignore"))).toEqual(looseIgnore);
+    const exclude = readFileSync(f.exclude, "utf8");
+    expect(exclude).toContain("\n/src/tracked/AGENTS.md\n");
+    expect(exclude).toContain("\n/src/loose/AGENTS.md\n");
+    expect(exclude).not.toContain("/src/clean/AGENTS.md");
+    git(f.root, "add", "-A");
+    const staged = git(f.root, "diff", "--cached", "--name-only").split("\n").filter(Boolean);
+    expect(staged).not.toContain("src/tracked/AGENTS.md");
+    expect(staged).not.toContain("src/loose/AGENTS.md");
+    expect(staged).not.toContain("src/clean/AGENTS.md");
+    expect(staged).not.toContain("src/clean/.gitignore");
+    expect(staged).toContain("src/loose/.gitignore");
+    expect(staged).not.toContain("src/tracked/.gitignore");
+
+    run(command);
+    for (const area of ["src/tracked", "src/loose", "src/clean"]) expect(existsSync(join(f.root, area, "AGENTS.md"))).toBe(false);
+    expect(existsSync(join(f.root, "src/clean/.gitignore"))).toBe(false);
+    expect(readFileSync(join(f.root, "src/tracked/.gitignore"))).toEqual(trackedIgnore);
+    expect(readFileSync(join(f.root, "src/loose/.gitignore"))).toEqual(looseIgnore);
+    expect(readFileSync(f.exclude)).toEqual(beforeRules);
+  });
 });

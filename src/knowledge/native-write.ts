@@ -136,8 +136,9 @@ function localTracking(root: string, paths: ReadonlySet<string>): (path: string)
   return path => indexRevision(index) === revision ? matches.has(fold(path)) : check(path);
 }
 
-/** A scoped AGENTS.md uses its own directory's ignore file. Other personal
- * rule formats have MEX-specific names which can be ignored anywhere. */
+/** A scoped AGENTS.md normally travels with its own directory ignore file.
+ * Other personal rule files, and a scoped AGENTS.md whose folder already has
+ * a Git ignore file, are listed by exact path. */
 function excludePattern(path: string): string {
   const name = posix.basename(path);
   return namedScopedRule(path) ? name : `/${path}`;
@@ -171,6 +172,23 @@ const scopeIgnorePath = (path: string) => posix.join(posix.dirname(path), ".giti
 
 function scopeIgnore(root: string, path: string): string {
   return `# mex: personal rules ${hash(root + "\0" + path)}\n/AGENTS.md\n/.gitignore\n/.mex-install-*\n`;
+}
+
+/** True when this folder already has a Git ignore file MEX did not write. Leave that file alone. */
+function unownedScopeIgnore(root: string, path: string, isTracked: (path: string) => boolean): boolean {
+  const ignore = scopeIgnorePath(path);
+  if (isTracked(ignore)) return true;
+  try {
+    const current = readText(join(root, ...ignore.split("/")));
+    return current !== undefined && current !== scopeIgnore(root, path);
+  } catch { return false; }
+}
+
+function excludeLists(root: string, path: string): boolean {
+  const file = excludeFile(root);
+  if (!file) return false;
+  const text = snapshotBytes(readSnapshot(file, 1024 * 1024))?.toString("latin1") ?? "";
+  return nativeExcludeBlock(text)?.[0].split(/\r?\n/u).includes(`/${path}`) ?? false;
 }
 
 function protectScope(root: string, path: string, isTracked: (path: string) => boolean, writer?: RecordWriter): boolean {
@@ -311,14 +329,22 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
     const oldExclude = local && [...paths, ...elsewhere].some(scopedAgents) ? excludeFile(root) : undefined;
     const previousBlock = oldExclude ? nativeExcludeBlock(snapshotBytes(readSnapshot(oldExclude, 1024 * 1024))?.toString("latin1") ?? "") : undefined;
     const needsExclude = (path: string) => !scopedAgents(path) || previousBlock?.[0].split(/\r?\n/u).includes(`/${path}`);
-    if (local && !setExcluded(root, [...elsewhere.filter(needsExclude), ...[...paths].filter(needsExclude)], options.writer)) {
+    const isTracked = local ? localTracking(root, new Set([...paths, ...[...paths].filter(scopedAgents).map(scopeIgnorePath)])) : undefined;
+    const fallbackScopes = new Set<string>();
+    const protectedScopes = new Set<string>();
+    if (isTracked) for (const path of paths) {
+      if (scopedAgents(path) && unownedScopeIgnore(root, path, isTracked)) fallbackScopes.add(path);
+    }
+    const personalExcludePaths = (names: Iterable<string>) => [
+      ...elsewhere.filter(needsExclude),
+      ...[...names].filter(path => !protectedScopes.has(path) && (needsExclude(path) || fallbackScopes.has(path))),
+    ];
+    if (local && !setExcluded(root, personalExcludePaths(paths), options.writer)) {
       if (files.length) result.notes.push("Couldn't hide local rule files; personal files were not written.");
       continue;
     }
-    const isTracked = local ? localTracking(root, new Set([...paths, ...[...paths].filter(scopedAgents).map(scopeIgnorePath)])) : undefined;
     const after: NativeManifest = { version: 1, files: {} };
     const planned = new Set(files.map(f => f.path));
-    const protectedScopes = new Set<string>();
     for (const name of local ? removeMovedRules(root, before.files, planned, result) : []) {
       // Keep the ownership proof so a later rebuild can finish the cleanup.
       after.files[name] = before.files[name];
@@ -338,18 +364,28 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
         if (before.files[file.path]) after.files[file.path] = before.files[file.path];
         continue;
       }
-      if (isTracked && scopedAgents(file.path)) {
-        if (!protectScope(root, file.path, isTracked, options.writer)) {
+      if (isTracked && scopedAgents(file.path) && !fallbackScopes.has(file.path)) {
+        if (protectScope(root, file.path, isTracked, options.writer)) protectedScopes.add(file.path);
+        else if (unownedScopeIgnore(root, file.path, isTracked)) {
+          fallbackScopes.add(file.path);
+          if (!setExcluded(root, personalExcludePaths(paths), options.writer)) {
+            fallbackScopes.delete(file.path);
+            result.notes.push(`${file.path} needs its own Git ignore file; personal rules were not written.`);
+            planned.delete(file.path);
+            continue;
+          }
+        } else {
           result.notes.push(`${file.path} needs its own Git ignore file; personal rules were not written.`);
           planned.delete(file.path);
           continue;
         }
-        protectedScopes.add(file.path);
       }
       if (current === file.text) result.unchanged.push(file.path);
       else {
-        writeExact(options.writer, full, current, file.text, protectedScopes.has(file.path) ? () => {
-          if (isTracked!(file.path) || readText(join(root, scopeIgnorePath(file.path))) !== scopeIgnore(root, file.path)) {
+        writeExact(options.writer, full, current, file.text, isTracked && scopedAgents(file.path) ? () => {
+          if (isTracked!(file.path) || (protectedScopes.has(file.path)
+            ? readText(join(root, scopeIgnorePath(file.path))) !== scopeIgnore(root, file.path)
+            : !excludeLists(root, file.path))) {
             throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git protection changed.");
           }
         } : undefined);
@@ -377,8 +413,7 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
       if (Buffer.byteLength(text) > 128 * 1024) throw new KnowledgeError("STORE_LIMIT", "The generated-file manifest is full.");
       writeExact(options.writer, manifestFile, currentManifest, text);
     }
-    if (local && !setExcluded(root, [...elsewhere.filter(needsExclude), ...Object.keys(after.files).filter(path =>
-      !protectedScopes.has(path) && needsExclude(path))], options.writer)) {
+    if (local && !setExcluded(root, personalExcludePaths(Object.keys(after.files)), options.writer)) {
       if (Object.keys(after.files).length) result.notes.push("Couldn't hide local rule files: no git exclude file here.");
     }
   }
