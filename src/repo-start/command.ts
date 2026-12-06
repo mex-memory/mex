@@ -14,7 +14,7 @@ import { stripVTControlCharacters } from "node:util";
 import { relativeTime } from "../shared/relative-time.js";
 import type { CheckoutRow, RecordWriter } from "../record/index.js";
 import { detectCaller, type Caller } from "./caller.js";
-import { classifyPlace, displayPath, type Place } from "./place.js";
+import { classifyPlace, displayPath, type Place, type PlaceGit } from "./place.js";
 import { renderDone, renderFindings, renderHeader, renderNotes, renderNext, screenMode, wrap, type Finding, type ScreenMode } from "./screen.js";
 import { Rich, RichStep, RICH_MIN_COLUMNS } from "./rich.js";
 import type { AnalysisAnswer } from "./analysis-screen.js";
@@ -71,6 +71,8 @@ export interface RepoStartOptions {
   columns?: number;
   /** Tests: treat this directory as the home folder, so a refusal can be checked without the real one. */
   home?: string;
+  /** Tests: git answers. A timeout must not wait on a real git. */
+  git?: PlaceGit;
 }
 export interface RepoStartResult {
   exitCode: number;
@@ -342,11 +344,18 @@ async function runSetup(options: RepoStartOptions,
   }
 
   // Name the place before anything slow. A refusal or a "no" stays one sentence: setup is not starting.
-  const place = classifyPlace(options.cwd ?? process.cwd(), options.home ? { home: options.home } : {});
+  const place = classifyPlace(options.cwd ?? process.cwd(), {
+    ...(options.home ? { home: options.home } : {}),
+    ...(options.git ? { git: options.git } : {}),
+  });
   if (place.kind === "refused") {
     say(place.reason === "drive-root"
       ? `MEX doesn't turn on at a drive root (${displayPath(place.root)}). Run \`mex\` inside a project folder.`
       : `MEX doesn't turn on in your home folder or above it (${displayPath(place.root)}); its hooks would cover every session below. Run \`mex\` inside a project folder.`);
+    return { exitCode: 1, place: place.kind, turnedOn: false };
+  }
+  if (place.kind === "unanswered") {
+    write(`Git didn't answer for ${displayPath(place.root)}, so MEX didn't change anything here. Run \`mex\` again.`);
     return { exitCode: 1, place: place.kind, turnedOn: false };
   }
 

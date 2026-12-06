@@ -287,6 +287,7 @@ describe("bare mex in a repository", () => {
     expect(folder.status).toBe(0);
     // Shown as the folder is spelled on disk, even where MEX compares paths lowercased (Windows).
     expect(folder.stdout).toBe(`${realpathSync.native(plain)} isn't a git repo, so MEX didn't turn it on. To turn it on for this folder, run: mex --folder\n`);
+    expect(folder.stdout).not.toContain("Git didn't answer");
     expect(existsSync(join(f.home, "record.db"))).toBe(false);
     expect(existsSync(join(plain, ".mex"))).toBe(false);
   });

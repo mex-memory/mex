@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRecord } from "../index.js";
@@ -111,5 +111,36 @@ describe("mex jobs", () => {
     expect(lines).toContain("Stopped test work in repo-b.");
     expect(await runCancel({ all: true, yes: true })).toBe(0);
     expect(lines.at(-1)).toBe("No live jobs on this computer.");
+  });
+  it("does not stop jobs when git does not answer", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "mex-cancel-"));
+    try {
+      const code = await runCancel({
+        cwd,
+        git: () => { throw Object.assign(new Error("slow"), { code: "ETIMEDOUT", signal: "SIGTERM", status: null }); },
+      });
+      expect(code).toBe(1);
+      expect(lines.join("\n")).toBe("Git didn't answer, so MEX didn't stop any jobs. Run `mex cancel` again.");
+      expect(lines.join("\n")).not.toContain("--all");
+      const writer = openRecord();
+      try {
+        expect(writer.db.prepare("SELECT id, state FROM jobs ORDER BY id").all()).toEqual([
+          { id: "mid", state: "waiting" },
+          { id: "new", state: "queued" },
+          { id: "old", state: "done" },
+        ]);
+      } finally { writer.close(); }
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+  it("still points at cancel --all in a folder that is not a repo", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "mex-cancel-plain-"));
+    try {
+      expect(await runCancel({ cwd })).toBe(1);
+      expect(lines.at(-1)).toBe("Run `mex cancel --all` to stop live jobs on this computer.");
+      const writer = openRecord();
+      try {
+        expect(writer.db.prepare("SELECT state FROM jobs WHERE id=?").get("new")).toEqual({ state: "queued" });
+      } finally { writer.close(); }
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 });

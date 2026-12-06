@@ -2,7 +2,7 @@ import { openRecord, openRecordReadOnly, projectIdentity, type RecordWriter } fr
 import { backgroundStatus, ensureBackground, markPending, queueJob, runPendingInForeground, type EnsureResult } from "./background.js";
 import { describeJob, jobKind, jobTokenDetails, listJobs, requestJob, TERMINAL_STATES, type JobListItem, type JobRow } from "./jobs.js";
 import { detectCaller } from "../repo-start/caller.js";
-import { classifyPlace } from "../repo-start/place.js";
+import { classifyPlace, type PlaceGit } from "../repo-start/place.js";
 import { MARGIN, pad, Rich, visible } from "../repo-start/rich.js";
 import { screenMode, wrap } from "../repo-start/screen.js";
 import { select } from "../repo-start/select.js";
@@ -191,8 +191,12 @@ function stopSummary(item: JobListItem, job: JobRow, rich?: Rich): string {
   return `Stopped ${name} ${rich?.dim(detail) ?? detail}`;
 }
 
-export async function runCancel(options: { all?: boolean; yes?: boolean }): Promise<number> {
-  const place = options.all ? undefined : classifyPlace(process.cwd());
+export async function runCancel(options: { all?: boolean; yes?: boolean; cwd?: string; git?: PlaceGit } = {}): Promise<number> {
+  const place = options.all ? undefined : classifyPlace(options.cwd ?? process.cwd(), options.git ? { git: options.git } : {});
+  if (place?.kind === "unanswered") {
+    console.log("Git didn't answer, so MEX didn't stop any jobs. Run `mex cancel` again.");
+    return 1;
+  }
   const reader = openRecordReadOnly();
   let project: { project_id: string } | undefined;
   let items: ReturnType<typeof listJobs>;

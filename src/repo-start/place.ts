@@ -10,20 +10,49 @@ export { displayPath } from "../record/project.js";
  * - `git`: inside a work tree. `root` is its top level, `excludeFile` the
  *   repository's shared `info/exclude` (the same file for every worktree), and
  *   `commonDir` the `.git` folder every worktree shares.
- * - `folder`: no git work tree. Turning it on needs a question (a later step).
+ * - `folder`: git ran and said this is not a work tree, or git is not installed.
+ *   Turning it on needs a question (a later step).
+ * - `unanswered`: git did not answer (too slow, stopped, or it failed to start).
+ *   Nothing is turned on or off.
  * - `refused`: the home folder, a folder above it, or a drive root. Hooks fire
  *   in every session below such a folder, so MEX never turns on there.
  */
 export type Place =
   | { kind: "git"; root: string; excludeFile: string; shallow: boolean; commonDir: string }
   | { kind: "folder"; root: string }
+  | { kind: "unanswered"; root: string }
   | { kind: "refused"; root: string; reason: "home" | "above-home" | "drive-root" };
 
-export type PlaceGit = (directory: string, args: string[]) => string;
+/** `timeoutMs` is the bound for this attempt. Fakes may ignore it. */
+export type PlaceGit = (directory: string, args: string[], timeoutMs?: number) => string;
 
-const runGit: PlaceGit = (directory, args) => execFileSync("git", ["-C", directory, ...args], {
-  encoding: "utf8", timeout: 1500, maxBuffer: 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+const QUICK_MS = 1500;
+/** A loaded machine can miss the short bound for a real repo. One longer look, then stop. */
+const RETRY_MS = 10_000;
+const REV_PARSE = ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-path", "info/exclude", "--is-shallow-repository", "--git-common-dir"];
+
+const runGit: PlaceGit = (directory, args, timeoutMs = QUICK_MS) => execFileSync("git", ["-C", directory, ...args], {
+  encoding: "utf8", timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
 }).trim();
+
+function textOf(value: unknown): string {
+  if (typeof value === "string") return value;
+  return Buffer.isBuffer(value) ? value.toString("utf8") : "";
+}
+
+/**
+ * Git said this is not a work tree, or there is no git program.
+ * A missing program is a folder: `mex --folder` must still turn a notes folder on.
+ * A timeout, a signal, or any other failed start leaves the place unanswered.
+ */
+function folderFailure(error: unknown): boolean {
+  const err = error as NodeJS.ErrnoException & { status?: number | null; signal?: NodeJS.Signals | null; stderr?: unknown; stdout?: unknown };
+  if (err.code === "ETIMEDOUT" || err.signal) return false;
+  if (err.code === "ENOENT" && typeof err.status !== "number") return true;
+  if (typeof err.status !== "number") return false;
+  if (/not a git repository|must be run in a work tree/i.test(textOf(err.stderr))) return true;
+  return /^false(?:\r?\n|$)/.test(textOf(err.stdout));
+}
 
 function within(base: string, path: string): boolean {
   const rel = relative(base, path);
@@ -38,29 +67,40 @@ export function refusedReason(path: string, home: string): "home" | "above-home"
   return undefined;
 }
 
-export function classifyPlace(directory: string = process.cwd(), options: { git?: PlaceGit; home?: string } = {}): Place {
+function workTree(start: string, output: string): { root: string; excludeFile: string; shallow: boolean; commonDir: string } | undefined {
+  // One git process for every answer: each start costs tens of milliseconds on Windows.
+  // Outside a work tree (a bare repository, inside .git) --show-toplevel fails, and so does the call.
+  const [inside, top, exclude, isShallow, common] = output.split(/\r?\n/u);
+  if (inside !== "true" || !top || !exclude || !common) return undefined;
+  return {
+    root: realPath(top),
+    // Both relative to the directory git ran in. Spelled like `root` (Windows paths are compared
+    // lowercased), so every worktree names the same exclude file.
+    excludeFile: absolutePath(resolve(start, exclude)),
+    commonDir: absolutePath(resolve(start, common)),
+    shallow: isShallow === "true",
+  };
+}
+
+export function classifyPlace(directory: string = process.cwd(), options: { git?: PlaceGit; home?: string; attempts?: number } = {}): Place {
   const git = options.git ?? runGit;
   const start = realPath(directory);
   let home: string;
   try { home = realPath(options.home ?? homedir()); } catch { home = resolve(options.home ?? homedir()); }
-  let root: string | undefined, excludeFile: string | undefined, commonDir: string | undefined, shallow = false;
-  try {
-    // One git process for every answer: each start costs tens of milliseconds on Windows.
-    // Outside a work tree (a bare repository, inside .git) --show-toplevel fails, and so does the call.
-    const [inside, top, exclude, isShallow, common] = git(start, ["rev-parse", "--is-inside-work-tree", "--show-toplevel",
-      "--git-path", "info/exclude", "--is-shallow-repository", "--git-common-dir"]).split(/\r?\n/u);
-    if (inside === "true" && top && exclude && common) {
-      root = realPath(top);
-      // Both relative to the directory git ran in. Spelled like `root` (Windows paths are compared
-      // lowercased), so every worktree names the same exclude file.
-      excludeFile = absolutePath(resolve(start, exclude));
-      commonDir = absolutePath(resolve(start, common));
-      shallow = isShallow === "true";
+  const blocked = refusedReason(start, home);
+  if (blocked) return { kind: "refused", root: start, reason: blocked };
+  // The header takes one short look. Setup retries once when git does not answer.
+  const attempts = Math.max(1, options.attempts ?? 2);
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    try {
+      const found = workTree(start, git(start, REV_PARSE, attempt === 0 ? QUICK_MS : RETRY_MS));
+      if (!found) return { kind: "folder", root: start };
+      const reason = refusedReason(found.root, home);
+      if (reason) return { kind: "refused", root: found.root, reason };
+      return { kind: "git", ...found };
+    } catch (error) {
+      if (folderFailure(error)) return { kind: "folder", root: start };
     }
-  } catch { root = undefined; }
-  const target = root ?? start;
-  const reason = refusedReason(target, home);
-  if (reason) return { kind: "refused", root: target, reason };
-  if (root && excludeFile && commonDir) return { kind: "git", root, excludeFile, shallow, commonDir };
-  return { kind: "folder", root: start };
+  }
+  return { kind: "unanswered", root: start };
 }
