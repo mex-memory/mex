@@ -89,10 +89,15 @@ func TestStopSendsBackOnceForAMissedCIObligation(t *testing.T) {
 			t.Fatalf("reason lacks %q:\n%s", want, r.Reason)
 		}
 	}
+	const ask = "MEX asked the agent to follow up on a check before finishing."
+	if r.PersonLine != ask || strings.Contains(r.PersonLine, "sending you back") {
+		t.Fatalf("person line: %q", r.PersonLine)
+	}
+	assertShownToPerson(t, r, ask, true)
 	// The agent's continuation edits there again and still doesn't run it:
 	// never twice for one rule in one epoch.
 	f.journal(editRow("packages/api/src/other.ts"))
-	if r := stopNow(f); r.Decision != "" {
+	if r := stopNow(f); r.Decision != "" || strings.Contains(r.PersonLine, "MEX asked") {
 		t.Fatalf("sent back twice: %+v", r)
 	}
 	// A new epoch (compaction) may send it back once more.
@@ -341,6 +346,11 @@ func TestStopDirectTests(t *testing.T) {
 					t.Fatalf("reason lacks %q:\n%s", want, r.Reason)
 				}
 			}
+			const ask = "MEX asked the agent to run the tests before finishing."
+			if r.PersonLine != ask || strings.Contains(r.Reason, ask) {
+				t.Fatalf("person line: %q\nreason: %s", r.PersonLine, r.Reason)
+			}
+			assertShownToPerson(t, r, ask, true)
 		})
 	}
 }

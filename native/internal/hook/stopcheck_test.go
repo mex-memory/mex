@@ -91,6 +91,7 @@ func TestStopProofThroughTheHook(t *testing.T) {
 		block              bool
 	}{
 		{name: "Claude Code blocks for a missed obligation", agent: "claude-code", event: "Stop", block: true},
+		{name: "Codex blocks for a missed obligation", agent: "codex", event: "Stop", block: true},
 		{name: "Claude Code already continuing", agent: "claude-code", event: "Stop", stopActive: true},
 		{name: "Stop checks disabled", agent: "claude-code", event: "Stop", disabled: true},
 		{name: "Copilot skips proof by default", agent: "copilot", event: "agentStop"},
@@ -142,6 +143,12 @@ func TestStopProofThroughTheHook(t *testing.T) {
 					}
 				} else if reply.Decision != "block" || !strings.Contains(reply.Reason, stopProofCommand) {
 					t.Fatalf("want a block with reason naming %q, got %s", stopProofCommand, out)
+				}
+				const ask = "MEX asked the agent to follow up on a check before finishing."
+				if c.agent == "claude-code" || c.agent == "codex" {
+					if !strings.Contains(out, `"systemMessage":"`+ask) || strings.Contains(out, `"additionalContext":"`+ask) {
+						t.Fatalf("the person line was not kept off the model prompt: %s", out)
+					}
 				}
 			case c.agent == "kiro":
 				if code != 0 || out != "" {
