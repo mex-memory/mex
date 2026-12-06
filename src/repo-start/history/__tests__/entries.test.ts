@@ -417,6 +417,50 @@ describe("CI path obligations", () => {
     } });
     expect(procedure!.text).not.toContain("lint");
   });
+
+  it("records ecosystem checks and a script finish line, and skips the ones that do not run tests", { timeout: 60_000 }, async () => {
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "app", scripts: { lint: "eslint ." } }),
+      "Makefile": "richtest:\n\trichgo test ./...\n",
+      "scripts/check.mjs": "console.log('lint')\n",
+      "AGENTS.md": "Before you finish, run `node scripts/check.mjs`.\n",
+      ".github/workflows/ci.yml": `on: [push]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: ./gradlew assemble
+      - run: ./gradlew check
+      - run: mvn verify -DskipTests
+      - run: mvn compile
+      - run: mvn verify
+      - run: go test ./...
+      - run: cargo test
+      - run: make richtest
+      - run: echo "npm test"
+`,
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("CI 2 saved");
+    const procedures = active(f).filter(entry => entry.mex.kind === "procedure");
+    const ci = procedures.find(entry => entry.mex.source.type === "ci");
+    expect(ci?.text).toContain("`./gradlew check`");
+    expect(ci?.text).toContain("`mvn verify`");
+    expect(ci?.text).toContain("`go test ./...`");
+    expect(ci?.text).toContain("`cargo test`");
+    expect(ci?.text).toContain("`make richtest`");
+    expect(ci?.text).not.toContain("assemble");
+    expect(ci?.text).not.toContain("skipTests");
+    expect(ci?.text).not.toContain("compile");
+    expect(ci?.text).not.toContain("echo");
+    const finish = procedures.find(entry => entry.mex.source.type === "rule-file");
+    expect(finish?.text).toBe("Before you finish, run `node scripts/check.mjs` (`AGENTS.md`).");
+    expect(finish?.mex.checks[0]).toMatchObject({
+      kind: "command", role: "complete",
+      target: { run: "node scripts/check.mjs", file: "scripts/check.mjs", pointer: "/" },
+    });
+  });
 });
 
 describe("environment, Docker, dev container and owners", () => {

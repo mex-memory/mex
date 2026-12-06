@@ -136,6 +136,33 @@ The recommended extensions load automatically.
 Maintainers cut releases.
 `
 
+func TestCommandCheckOnAScriptFile(t *testing.T) {
+	root := t.TempDir()
+	write(t, root, "scripts/check.mjs", "console.log('lint')\n")
+	script := record(t, root, "command", Complete, map[string]any{"run": "node scripts/check.mjs", "file": "scripts/check.mjs", "pointer": "/"})
+	if r := verdict(t, root, script); r.Verdict != Held {
+		t.Fatalf("a non-empty script file is the command: %+v", r)
+	}
+	write(t, root, "scripts/check.mjs", " \n\t")
+	if r := verdict(t, root, script); r.Verdict != Broken || r.Checks[0].Status != Gone {
+		t.Fatalf("whitespace is not a script: %+v", r)
+	}
+	if err := os.Remove(filepath.Join(root, "scripts", "check.mjs")); err != nil {
+		t.Fatal(err)
+	}
+	if r := verdict(t, root, script); r.Verdict != Broken || r.Checks[0].Status != Gone {
+		t.Fatalf("deleted script: %+v", r)
+	}
+	write(t, root, "package.json", `{`)
+	if _, err := evaluator(t, root).Record("command", Complete, map[string]any{"run": "npm test", "file": "package.json", "pointer": "/scripts/test"}); !errors.Is(err, ErrNotRecordable) {
+		t.Fatalf("invalid JSON still can't be recorded: %v", err)
+	}
+	write(t, root, "package.json", pkg)
+	if _, err := evaluator(t, root).Record("command", Complete, map[string]any{"run": "npm test", "file": "package.json", "pointer": "/no/such"}); !errors.Is(err, ErrNotRecordable) {
+		t.Fatalf("a missing key was recorded: %v", err)
+	}
+}
+
 func TestSectionCheck(t *testing.T) {
 	root := t.TempDir()
 	write(t, root, "CONTRIBUTING.md", contributing)

@@ -16,6 +16,7 @@ import { isTestDataPath } from "../../shared/code-corpus.js";
 import type { RecordLocation } from "../../record/location.js";
 import type { GateContext, GateResult, Proposal, ProposedCheck } from "../../knowledge/gate.js";
 import { checkName, ciMatch, disabledIf, isGenerateLine, linePurpose, packageFor } from "../recipes/ci.js";
+import { ciCheckCommand, finishHit, isNotFullCheck, normalizeCiLine } from "./commands.js";
 import type { RecipesFile } from "../recipes/index.js";
 import { scriptCommand } from "../recipes/node.js";
 import { pointer, record, RepoFiles, strings } from "../recipes/source.js";
@@ -547,24 +548,28 @@ function collectCiCommands(workflow: Record<string, unknown>, file: string, file
       const workDir = typeof rawDir === "string" ? rawDir.trim().replace(/^\.(?:\/+|$)/u, "").replace(/\/+$/u, "") : "";
       let line: string | undefined, generate = false;
       for (const raw of lines(step.run)) {
-        const text = raw.trim().replace(/\s+\\$/u, "");
+        const text = normalizeCiLine(raw.trim().replace(/\s+\\$/u, ""));
+        // `mvn compile` and `./gradlew assemble` are not the repo's tests. A later line can be.
+        if (!text || isNotFullCheck(text)) continue;
         const purpose = linePurpose(text);
         if (purpose && OBLIGATIONS.has(purpose)) { line = text; break; }
         if (!purpose && isGenerateLine(text)) { line = text; generate = true; break; }
         // `npm run check` is not a purpose. It is still what CI runs.
         if (!purpose && checkName(text, packages, workDir)) { line = text; break; }
+        // `./gradlew check`, `mvn verify`, `make richtest`: the command, not a package script.
+        if (!purpose && ciCheckCommand(files, text, workDir)) { line = text; break; }
       }
       if (!line) return;
       const at = pointer("jobs", jobName, "steps", index, "run");
       // A setup recipe CI merged with this step names its own command.
       const recipe = generate ? undefined : recipeCommand(recipes, file, at);
-      // Otherwise the step runs a package script or Makefile target in its working directory:
-      // name that package in the command, or skip the step.
-      if (!recipe && workDir && packageFor(workDir, packages) !== workDir) { skip(out, "CI step in a folder that is not a package"); return; }
+      const match = ciMatch(line, packages, workDir);
+      // A package script in a folder that is not a package cannot be named. Other commands can.
+      if (!recipe && workDir && match?.startsWith("script:") && packageFor(workDir, packages) !== workDir) { skip(out, "CI step in a folder that is not a package"); return; }
       // A step setup judged not to run on a laptop (secrets, services) is not an obligation.
       if (!recipe && !runsLocally(recipes, file, at, job, step)) { skip(out, "CI step needs secrets or services"); return; }
       steps++;
-      const local = recipe ?? scriptCommandAt(files, recipes, line, workDir, ciMatch(line, packages, workDir));
+      const local = recipe ?? scriptCommandAt(files, recipes, line, workDir, match) ?? (generate ? undefined : workflowCommand(files, line, workDir, file, at));
       if (!local || commands.includes(local.command)) return;
       commands.push(local.command);
       checks.push(local.check);
@@ -635,7 +640,7 @@ function ciDrafts(checkout: string, recipes: RecipesFile | undefined): TypeDraft
     if (body === undefined) continue;
     const commands: string[] = [], checks: ProposedCheck[] = [];
     for (const command of finishCommands(body)) {
-      const local = scriptCommandAt(files, recipes, command, "", ciMatch(command, recipes?.packages ?? [], ""));
+      const local = scriptCommandAt(files, recipes, command, "", ciMatch(command, recipes?.packages ?? [], "")) ?? finishFrom(files, command);
       if (!local || seen.has(local.command) || commands.includes(local.command)) continue;
       seen.add(local.command);
       commands.push(local.command);
@@ -650,7 +655,7 @@ function ciDrafts(checkout: string, recipes: RecipesFile | undefined): TypeDraft
         key: `finish\n${file}`, kind: "procedure", anchors: { scope: ["**"] }, text, oneLine: text,
         label: label(`mined from code, a finish line in ${file}`, "mined from code, a finish line"),
         source: { type: "rule-file", ref: file },
-        checks: [{ kind: "key", role: "complete", target: { file: pinned.target.file, pointer: pinned.target.pointer } }, ...checks.slice(0, 6)],
+        checks: finishChecks(checks),
       }),
     });
   }
@@ -674,6 +679,39 @@ function runsLocally(recipes: RecipesFile | undefined, file: string, at: string,
   const services = record(job.services);
   if ((services && Object.keys(services).length) || record(job.container)?.credentials !== undefined) return false;
   return !SECRET_REFERENCE.test(JSON.stringify([step.run, step.env ?? null, step.with ?? null, job.env ?? null]));
+}
+
+const KEY_FILE = /\.(?:json|jsonc|ya?ml|toml|ini|cfg|properties)$/iu;
+
+/**
+ * A package script's key is the complete check. A Makefile target and a script file are not keys
+ * the config parser can read, so the command check is the complete one. A key on those files
+ * would drop the entry.
+ */
+function finishChecks(checks: ProposedCheck[]): ProposedCheck[] {
+  const pinned = checks.find(check => check.kind === "command");
+  if (!pinned || pinned.kind !== "command") return checks.slice(0, 7);
+  const { file, pointer: at } = pinned.target;
+  if (KEY_FILE.test(file) && at !== "/" && at !== "") {
+    const key: ProposedCheck = { kind: "key", role: "complete", target: { file, pointer: at } };
+    return [key, ...checks].slice(0, 7);
+  }
+  const command: ProposedCheck = { kind: "command", role: "complete", target: pinned.target };
+  return [command, ...checks.filter(check => check !== pinned)].slice(0, 7);
+}
+
+/** A runner CI step, pointed at that step. The workflow file is already a check the evaluator can read. */
+function workflowCommand(files: RepoFiles, line: string, directory: string, file: string, at: string): { command: string; check: ProposedCheck } | undefined {
+  const command = ciCheckCommand(files, line, directory);
+  if (!command) return undefined;
+  return { command, check: { kind: "command", role: "supporting", target: { run: command, file, pointer: at } } };
+}
+
+/** A finish-line command that is not a package script or a Makefile target. */
+function finishFrom(files: RepoFiles, command: string): { command: string; check: ProposedCheck } | undefined {
+  const hit = finishHit(files, command);
+  if (!hit) return undefined;
+  return { command: hit.command, check: { kind: "command", role: "supporting", target: { run: hit.command, file: hit.file, pointer: hit.pointer } } };
 }
 
 /**

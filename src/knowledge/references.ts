@@ -4,6 +4,7 @@ import { parseDocument } from "yaml";
 import { absolutePath, realPath } from "../record/project.js";
 import { KnowledgeError, KNOWLEDGE_LIMITS } from "./contract.js";
 import { readBoundedTextFile } from "./files.js";
+import { normalizeCiLine } from "../repo-start/history/commands.js";
 import { readNode } from "../repo-start/recipes/node.js";
 import { makeTargets, readCargo, readGradle, readPython } from "../repo-start/recipes/other.js";
 import { RepoFiles } from "../repo-start/recipes/source.js";
@@ -232,9 +233,26 @@ export function withoutEnvironment(command: string): string {
   return command.replace(new RegExp(`^${ENV_ASSIGNMENTS}`, "u"), "");
 }
 
+const normalizedRuns = new WeakMap<References, Set<string>>();
+
+/** Workflow text still contains `${{ }}`. The recorded command is the typed form of that line. */
+function typedRuns(source: References): Set<string> {
+  let known = normalizedRuns.get(source);
+  if (known) return known;
+  known = new Set();
+  for (const run of source.commands) {
+    const typed = normalizeCiLine(withoutEnvironment(run));
+    if (typed) known.add(typed);
+  }
+  normalizedRuns.set(source, known);
+  return known;
+}
+
 export function commandExists(command: string, source: References): boolean {
   const original = command.trim();
   if (source.commands.has(original) || source.exact?.has(original)) return true;
+  const typed = normalizeCiLine(withoutEnvironment(original));
+  if (typed && typedRuns(source).has(typed)) return true;
   if (/[;&|<>$`\r\n]/u.test(command)) return false;
   const trimmed = withoutEnvironment(original);
   if (source.commands.has(trimmed)) return true;
