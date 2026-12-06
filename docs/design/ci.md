@@ -77,7 +77,7 @@ design. Neither this cost nor strict timing failures qualify for a retry.
 ## Release path
 
 PR rehearsals skip the expensive gates, prove that absent same-commit evidence
-refuses a real release, and say so in the summary. They build and smoke all 12
+refuses a real release, and say so in the summary. They build and smoke all 13
 packages, run `npm publish --dry-run` in order, then print the GitHub release
 command. No credentials or environment approval are needed.
 
