@@ -9,7 +9,7 @@ import { openRecord, openRecordReadOnly, projectIdentity } from "../../record/in
 import { recordLocation } from "../../record/location.js";
 import { knowledgeProject } from "../context.js";
 import { entryVerdict, expand, note, recall } from "../store.js";
-import { KNOWLEDGE_LIMITS, parseEntry, serializeEntry } from "../entry.js";
+import { KNOWLEDGE_LIMITS, parseEntry, serializeEntry, type KnowledgeEntry } from "../entry.js";
 import { createEntryFile, readEntryFile } from "../files.js";
 import { entryLabel } from "../labels.js";
 
@@ -150,6 +150,26 @@ describe("personal knowledge", () => {
     for (const query of ["", "!!!", "x".repeat(257)]) expect(() => recall(query, options())).toThrow();
     for (const limit of [0, 101, 1.5, NaN]) expect(() => recall("fixtures", options(), limit)).toThrow();
     expect(existsSync(home)).toBe(false);
+  });
+  it("refuses a note that only restates a recorded command", () => {
+    writeFileSync(join(repo, "package.json"), JSON.stringify({ name: "app", scripts: { test: "node --test", lint: "eslint ." } }));
+    const recipe: KnowledgeEntry = {
+      text: "Tests: `npm run test`.",
+      mex: {
+        id: "mx_recipe000000000000000000000001", kind: "recipe", scope: ["**"],
+        source: { type: "config", ref: "package.json" }, evidence: "docs",
+        one_line: "Tests: `npm run test`.",
+        checks: [{ kind: "command", role: "complete", target: { run: "npm run test", file: "package.json", pointer: "/scripts/test" }, saw: { exists: true }, files: {} }],
+        status: "active", created: "2026-11-03",
+      },
+    };
+    mkdirSync(join(repo, ".mex", "learned"), { recursive: true });
+    writeFileSync(join(repo, ".mex", "learned", `${recipe.mex.id}.md`), serializeEntry(recipe));
+    expect(() => note({ text: "Always run `npm test` before you finish." }, options())).toThrow(/That command is already recorded: `npm run test`/);
+    const extra = note({ text: "Run `npm run test` before you finish. It flakes when the clock jumps." }, options());
+    expect(extra.entry.text).toContain("clock jumps");
+    const other = note({ text: "Run `npm run lint` before you finish." }, options());
+    expect(other.entry.text).toContain("npm run lint");
   });
 });
 
