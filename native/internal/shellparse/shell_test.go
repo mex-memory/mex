@@ -54,6 +54,16 @@ func TestPosixReads(t *testing.T) {
 		{"sed -n 0p a.ts", false, nil},
 		{"head -n x a.ts", false, nil},
 		{"npm test", false, nil},
+		{"cat src/a.ts 2>/dev/null", false, []Read{r("src/a.ts", 0, 0, 0)}},
+		{"less src/a.ts", false, []Read{r("src/a.ts", 0, 0, 0)}},
+		{"more +10 src/a.ts", false, []Read{r("src/a.ts", 0, 0, 0)}},
+		{"rg -n pattern core/money.js", false, []Read{r("core/money.js", 0, 0, 0)}},
+		{"git grep -n pattern -- core/order.js", false, []Read{r("core/order.js", 0, 0, 0)}},
+		{"cat src/a.ts > /dev/null", false, nil},
+		{"grep -r foo .", false, nil},
+		{"git show HEAD:file", false, nil},
+		{"echo core/order.js", false, nil},
+		{"rg -n pattern core", false, nil},
 	}
 	for _, c := range cases {
 		got := Reads(c.cmd, root, c.precise)
@@ -81,6 +91,9 @@ func TestPowerShellReads(t *testing.T) {
 		{"(Get-Content 'src/core.ts')[3..8]", r("src/core.ts", 4, 6, 0)},
 		{"GET-CONTENT src/core.ts -TotalCount 10 | Select-Object -Last 3", r("src/core.ts", 8, 3, 0)},
 		{"cd src; gc core.ts", r("src/core.ts", 0, 0, 0)},
+		{"gc x.ts -Raw", r("x.ts", 0, 0, 0)},
+		{"$content = Get-Content routes.json -Raw", r("routes.json", 0, 0, 0)},
+		{"Get-Content core/order.js 2>$null", r("core/order.js", 0, 0, 0)},
 	}
 	for _, c := range cases {
 		got := Reads(c.cmd, root, false)
@@ -88,7 +101,9 @@ func TestPowerShellReads(t *testing.T) {
 			t.Errorf("%q: got %+v, want %+v", c.cmd, got, c.want)
 		}
 	}
-	for _, cmd := range []string{"Get-Content $path", "gc *.ts", "gc x.ts -Tail nope", "(Get-Content x.ts)[8..3]", "gc x.ts -Raw"} {
+	// -Raw is a whole-file read. Live sessions use it; an unknown flag used to
+	// drop the read, which hid the file from anchored rules.
+	for _, cmd := range []string{"Get-Content $path", "gc *.ts", "gc x.ts -Tail nope", "(Get-Content x.ts)[8..3]", "gc *.ts -Raw", "Get-Content $path -Raw"} {
 		if got := Reads(cmd, root, false); len(got) != 0 {
 			t.Errorf("%q should abstain, got %+v", cmd, got)
 		}
