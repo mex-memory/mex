@@ -1,7 +1,6 @@
 package delivery
 
 import (
-	"path"
 	"sort"
 	"strings"
 
@@ -35,38 +34,29 @@ func fullTestRun(ev contract.Event) bool {
 	if (ev.Kind != contract.PostTool && ev.Kind != contract.PostToolFailure) || ev.Tool == nil || ev.Tool.Name != contract.ToolShell || ev.Tool.Output == nil {
 		return false
 	}
+	if ev.Checkout != "" {
+		cover := newScriptCover(ev.Checkout)
+		for _, segment := range shellparse.Segments(ev.Tool.Input.Command) {
+			if commandCoversTests(segment, cover) {
+				return true
+			}
+		}
+		return false
+	}
 	return fullTestCommand(ev.Tool.Input.Command)
 }
 
 // fullTestCommand reports a command that runs a whole test suite.
 func fullTestCommand(command string) bool {
-	if !testCommand(command) {
+	if len(command) > 8192 || !testCommand(command) {
 		return false
 	}
 	for _, segment := range shellparse.Segments(command) {
 		if !testCommand(segment) {
 			continue
 		}
-		words := shellparse.Words(segment)
-		for i := 1; i < len(words); i++ {
-			w := words[i]
-			switch {
-			case w == "-t" || w == "-k" || w == "-run" || w == "--grep" || w == "-g" ||
-				strings.HasPrefix(w, "--testNamePattern") || strings.HasPrefix(w, "-testNamePattern") ||
-				strings.HasPrefix(w, "--test-name-pattern") ||
-				strings.HasPrefix(w, "--run=") || strings.HasPrefix(w, "-run="):
-				return false // a name filter
-			case w == "--config" || w == "-c" || w == "--project" || w == "--root" || w == "--dir" || w == "--reporter" || w == "-p" ||
-				w == "--filter" || w == "-F" || w == "--workspace" || w == "-w":
-				i++ // the flag's value (a package for --filter or -w) is not a target
-			case strings.HasPrefix(w, "--filter=") || strings.HasPrefix(w, "--workspace="):
-			case i == 2 && words[1] == "workspace":
-				// yarn workspace <package> test: the package, not a target
-			case strings.HasPrefix(w, "-"):
-			case w == "." || w == "./..." || w == "...":
-			case strings.Contains(w, "/") || path.Ext(w) != "":
-				return false // names files or directories
-			}
+		if commandNarrowed(commandWords(segment)) {
+			return false
 		}
 	}
 	return true

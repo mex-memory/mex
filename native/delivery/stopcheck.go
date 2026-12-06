@@ -492,7 +492,17 @@ func directTestsFinding(ev contract.Event, env Environment, turn stopTurn, oblig
 	if len(direct) == 0 {
 		return stopFinding{}, false
 	}
-	if turn.ranAfter(last, func(segment string) bool { return testCommand(segment) && namesAny(segment, direct) }) {
+	if turn.ranAfter(last, func(segment string) bool {
+		if commandCoversTests(segment, cover) {
+			return true
+		}
+		// A script we read and that does not run tests must not match just
+		// because its text names a test file (`eslint src/a.test.ts`).
+		if cover.notTests[segment] {
+			return false
+		}
+		return testCommand(segment) && namesAny(segment, direct)
+	}) {
 		return stopFinding{}, false
 	}
 	line := fmt.Sprintf("Your edit is near %s. No test run since your last edit included the %s that %s %s directly: %s. Run %s now.",

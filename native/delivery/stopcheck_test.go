@@ -408,6 +408,11 @@ func checkStopTiming(f *fixture, generatedVerdicts []record.Verdict) {
 		rel := fmt.Sprintf("packages/unrelated/file-%04d.ts", i)
 		rows = append(rows, editRow(rel), command)
 	}
+	// One command reads a Makefile and two scripts. The reads stay inside the stop budget.
+	f.file("Makefile", "ci:\n\tnode scripts/ci.mjs\n")
+	f.file("scripts/ci.mjs", "node scripts/test.mjs\n")
+	f.file("scripts/test.mjs", "execFileSync(process.execPath, ['--test'])\n")
+	rows[len(rows)-1] = commandRow("make ci", 0)
 	f.journal(rows...)
 
 	h, err := record.OpenHooks(record.Location{Directory: f.dir, Hooks: filepath.Join(f.dir, "hooks.db")})
@@ -809,6 +814,36 @@ func TestStopLintOnlyCheckDoesNotSatisfyDirectTests(t *testing.T) {
 	}
 	if strings.Contains(r.Reason, "CI runs") {
 		t.Fatalf("lint-only check became a CI obligation: %+v", r)
+	}
+}
+
+func TestStopLintOnlyMakeCheckDoesNotSatisfyDirectTests(t *testing.T) {
+	f := stopTestFixture(t, true)
+	f.file("Makefile", "check:\n\teslint .\n")
+	f.journal(editRow(stopSourceFile), commandRow("make check", 0))
+	r := stopWithChangedFile(f, stopSourceFile)
+	if r.Decision != contract.Deny || !strings.Contains(r.Reason, stopTestFile) {
+		t.Fatalf("lint-only make check was treated as tests: %+v", r)
+	}
+}
+
+func TestStopMakeThatRunsTestsSatisfiesDirectTests(t *testing.T) {
+	f := stopTestFixture(t, true)
+	f.file("Makefile", "ci: test\ntest:\n\tgo test ./...\n")
+	f.journal(editRow(stopSourceFile), commandRow("make ci", 0))
+	if r := stopWithChangedFile(f, stopSourceFile); r != (contract.Reply{}) {
+		t.Fatalf("make ci that runs tests was sent back: %+v", r)
+	}
+}
+
+func TestStopFilteredLintPackageDoesNotSatisfyDirectTests(t *testing.T) {
+	f := stopTestFixture(t, true)
+	f.file("pnpm-workspace.yaml", "packages:\n  - \"packages/*\"\n")
+	f.file("packages/api/package.json", "{\"name\":\"@acme/api\",\"scripts\":{\"test\":\"eslint .\"}}\n")
+	f.journal(editRow(stopSourceFile), commandRow("pnpm --filter @acme/api test", 0))
+	r := stopWithChangedFile(f, stopSourceFile)
+	if r.Decision != contract.Deny || !strings.Contains(r.Reason, stopTestFile) {
+		t.Fatalf("a filtered lint script was treated as tests: %+v", r)
 	}
 }
 

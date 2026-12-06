@@ -7,8 +7,6 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
-
-	"github.com/mex-memory/mex/native/internal/shellparse"
 )
 
 // invokedTest is a test-runner flag written into a script. The hyphen after
@@ -22,8 +20,18 @@ type scriptCover struct {
 	checkout string
 	scripts  map[string]map[string]string
 	files    map[string]string
-	seen     map[string]bool
+	memo     map[string]coverMemo
+	notTests map[string]bool
+	ws       []string
+	wsListed bool
 	reads    int
+}
+
+// coverMemo remembers a file or script already read. done is false while the
+// read is in progress, so a cycle stops instead of following itself.
+type coverMemo struct {
+	done   bool
+	covers bool
 }
 
 func newScriptCover(checkout string) *scriptCover {
@@ -31,89 +39,60 @@ func newScriptCover(checkout string) *scriptCover {
 		checkout: checkout,
 		scripts:  map[string]map[string]string{},
 		files:    map[string]string{},
-		seen:     map[string]bool{},
+		memo:     map[string]coverMemo{},
+		notTests: map[string]bool{},
 	}
 }
 
-// commandCoversTests reports a command that already ran this checkout's tests:
-// a full suite, or a package script whose body (or the local file it runs)
-// invokes a test runner. A lint-only `check` script does not.
+// commandCoversTests reports a command that already ran this checkout's tests.
+// A runner counts only as the command. A package script, Makefile target, or
+// script file counts when its body runs one, within a few reads. A lint-only
+// check does not, and neither does a script named test whose body only lints.
 func commandCoversTests(segment string, c *scriptCover) bool {
-	if fullTestCommand(segment) {
-		return true
+	words := unwrapRunners(commandWords(segment))
+	if len(words) == 0 || isEcho(words[0]) {
+		return false
+	}
+	if directTestRunner(words) {
+		return !commandNarrowed(words)
 	}
 	if c == nil || c.checkout == "" {
-		return false
+		return suiteFallback(words)
 	}
-	words := commandWords(segment)
-	if len(words) == 0 {
-		return false
-	}
-	if _, script := scriptOf(words); script != "" {
-		return c.scriptRunsTests(scriptWorkspace(words), script, 0)
-	}
-	base := path.Base(words[0])
-	if base == "node" || base == "nodejs" {
-		if file := nodeScriptFile(words); file != "" {
-			return c.fileRunsTests(file, 1)
+	_, script := scriptOfCover(words)
+	covers, known := c.follow(words, 0)
+	if known {
+		if !covers {
+			c.notTests[segment] = true
+			return false
 		}
+		// `npm test some.test.ts` names a file. The body running tests is not
+		// the whole suite; a later check can match that file.
+		if script != "" && commandNarrowed(words) {
+			return false
+		}
+		return true
 	}
-	return false
+	return suiteFallback(words)
 }
 
-func (c *scriptCover) scriptRunsTests(dir, name string, depth int) bool {
-	if depth > 2 || name == "" || strings.HasPrefix(name, "-") {
+// suiteFallback is the suite when nothing was read: `npm test` with no
+// package.json, and not a script whose body we already know.
+func suiteFallback(words []string) bool {
+	if commandNarrowed(words) {
 		return false
 	}
-	key := dir + "\n" + name
-	if c.seen[key] {
-		return false
-	}
-	c.seen[key] = true
-	body := strings.TrimSpace(c.scriptsOf(dir)[name])
-	if body == "" {
-		return false
-	}
-	for _, seg := range shellparse.Segments(body) {
-		if runsTests(seg) {
-			return true
-		}
-		words := commandWords(seg)
-		if file := nodeScriptFile(words); file != "" && c.fileRunsTests(slashJoin(dir, file), depth+1) {
-			return true
-		}
-		if _, script := scriptOf(words); script != "" {
-			// `-w packages/api` is a checkout path, not a path inside this package.
-			next := dir
-			if ws := scriptWorkspace(words); ws != "" {
-				next = ws
-			}
-			if c.scriptRunsTests(next, script, depth+1) {
-				return true
-			}
-		}
-	}
-	return false
+	_, script := scriptOf(words)
+	return script == "test" || script == "tests"
 }
 
-func (c *scriptCover) fileRunsTests(rel string, depth int) bool {
-	if depth > 2 {
-		return false
+func (c *scriptCover) manifestExists(dir string) bool {
+	c.scriptsOf(dir)
+	rel := "package.json"
+	if dir != "" {
+		rel = dir + "/package.json"
 	}
-	key := "file\n" + rel
-	if c.seen[key] {
-		return false
-	}
-	c.seen[key] = true
-	text, ok := c.read(rel, 64<<10)
-	return ok && runsTests(text)
-}
-
-func runsTests(text string) bool {
-	if len(text) > 1<<16 {
-		text = text[:1<<16]
-	}
-	return testCommand(text) || invokedTest.MatchString(text)
+	return c.files[rel] != ""
 }
 
 func (c *scriptCover) scriptsOf(dir string) map[string]string {
