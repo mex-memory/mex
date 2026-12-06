@@ -10,9 +10,6 @@ on:
         description: Print commands without changing the release
         type: boolean
         default: true
-      retire_range:
-        description: Exact prerelease versions to deprecate, joined by ||
-        type: string
       rollback_to:
         description: Published version to restore as mex-agent latest, instead of promoting
         type: string
@@ -31,6 +28,7 @@ jobs:
     environment: npm-publish
     permissions:
       contents: write
+      id-token: write
     steps:
       - uses: actions/checkout@v5
         with:
@@ -38,19 +36,19 @@ jobs:
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
+      - name: Install npm for OIDC dist-tags
+        if: ${{ !inputs.dry_run }}
+        run: node scripts/release/cli.mjs npm "$RUNNER_TEMP/promotion-npm" 11.21.3
       - name: Promote or roll back the published release
         env:
           VERSION: ${{ inputs.version }}
           DRY_RUN: ${{ inputs.dry_run }}
-          RETIRE_RANGE: ${{ inputs.retire_range }}
           ROLLBACK_TO: ${{ inputs.rollback_to }}
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
         run: |
-          args=()
+          args=(--oidc)
           if [[ "$DRY_RUN" != "false" ]]; then args+=(--dry-run); fi
-          if [[ -n "$RETIRE_RANGE" ]]; then args+=("--retire-range=$RETIRE_RANGE"); fi
           if [[ -n "$ROLLBACK_TO" ]]; then args+=("--rollback-to=$ROLLBACK_TO"); fi
           if [[ -n "$VERSION" ]]; then args+=(-- "$VERSION"); fi
           node scripts/release/promote.mjs "${args[@]}"

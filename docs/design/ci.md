@@ -12,7 +12,8 @@ advisory or path-filtered workflows.
 | `statechart-checker.yml` | Real TLC and packed skill on three OSes | Relevant source/skill/Hub/build/dependency PR paths; `next`/`main` pushes |
 | `release-performance.yml` | Pinned budgets and conditional fresh-runner confirmation | `next`/`main` pushes, 0.9 tags, manual; advisory; one tracking issue for red `next` results |
 | `gates.yml` | Seven release gates and three-OS `release-gates` verdict | Called by Release; manual once on `main` |
-| `release.yml` | Decisions, 12 packages, five-target registry smoke, dry/real publication | `v0.9.0*` tags, dry release-path PRs and manual runs on `main` |
+| `release.yml` | Decisions, 13 packages, six-target registry smoke, dry/real publication | `v0.9.0*` tags, dry release-path PRs and manual runs on `main` |
+| `promote.yml` | Preview, promote npm tags and mark the GitHub release Latest, or restore the root `latest` tag | Manual runs |
 | `setup-agent-smoke.yml` | Setup with controlled fake agents | Manual |
 
 Docs-only PRs run two small jobs: change detection (which also lints any changed
@@ -85,17 +86,18 @@ call graph, and the suite checks that an overlay matches a fresh build. A
 strict Windows timing failure can still block a real release. A rehearsal cannot certify
 those gates. For a real release:
 
-1. Commit matching root/lockfile and 11 platform manifest versions. Push the
-   matching version tag. A mismatch stops immediately. Release calls gates once
+1. Commit matching root/lockfile and 12 platform manifest versions. Push the
+   matching version tag. A mismatch stops immediately. A real release also
+   checks that every package name in the plan exists on npm. Release calls gates once
    on that commit; every later job requires the same-commit `release-gates`
    verdict. The current gate profiles support beta.1, beta.2 and final/rc.
-2. Linux cross-builds the six Go hook binaries. Five native runners build the
-   Rust graph binaries for Linux x64/arm64, macOS x64/arm64 and Windows x64.
+2. Linux cross-builds the six Go hook binaries. Six native runners build the
+   Rust graph binaries for Linux, macOS and Windows, on x64 and Arm64.
    The Linux graph builds use Ubuntu 22.04 for its glibc baseline. CI builds
    the WASI module on Linux and ships it in `mex-agent`. The graph binaries
    use the same release signing policy as the hook. The release job packs
-   12 tarballs and checks their contents, checksums, versions, constraints
-   and 11 exact root optional dependencies. Each smoke runner installs
+   13 tarballs and checks their contents, checksums, versions, constraints
+   and 12 exact root optional dependencies. Each smoke runner installs
    `mex-agent@<version>` from a read-only loopback registry containing the actual
    tarballs. Public npm supplies other dependencies. The smoke checks the
    selected host packages, the hook self-test, `mex --version` and both a
@@ -106,7 +108,7 @@ those gates. For a real release:
    uses `latest`. Existing versions are skipped on retry; registry/authentication
    errors fail. Nothing is unpublished. Failed-only reruns reuse the build artifact.
 4. After npm succeeds, another job creates the GitHub pre-release (beta/rc) or
-   release, attaching 12 tarballs and checksums. It requires an existing tag
+   release, attaching 13 tarballs and checksums. It requires an existing tag
    and completes existing assets on retry. Releases per ref queue without cancellation.
 
 Manual inputs default to `dry_run: true`, `require_gates: true`. Only dry runs
@@ -131,22 +133,31 @@ The Node build already copies the WASI runner into `dist`.
   `mex-agent-hook-darwin-x64`, `mex-agent-hook-darwin-arm64`,
   `mex-agent-hook-windows-x64`, `mex-agent-hook-win32-arm64`; confirm publish rights
   for these and `mex-agent`.
-- Claim the five `mex-agent-graph-*` names in `npm/graph-*/package.json`.
+- Claim the six `mex-agent-graph-*` names in `npm/graph-*/package.json`.
 - Windows x64 uses the registered `mex-agent-hook-windows-x64` name after npm
   rejected `mex-agent-hook-win32-x64` as spam. Its target directory, npm `os`
   constraint and binary name remain `hook-win32-x64`, `win32` and `mex-hook.exe`.
 - Create `npm-publish` with required maintainer reviewers and release-ref restrictions.
-- Configure trusted publishing for all 12 packages in this repository with
+- A new package name has to exist before npm will link a trusted publisher.
+  Publish a placeholder version under the name, then add a trusted publisher for
+  `release.yml` in the `npm-publish` environment. A real release looks up every
+  package name in the plan and lists every missing name before the gates run.
+  Any other registry or network error stops the release and names the package.
+- Configure trusted publishing for all 13 packages in this repository with
   `release.yml`, environment `npm-publish`. Alternatively set an authorized
   publishing token as the environment's `NPM_TOKEN` secret (supplied as
-  `NODE_AUTH_TOKEN`). Without it npm uses OIDC. Only publish requests
-  `id-token: write`; only GitHub-release requests `contents: write`.
+  `NODE_AUTH_TOKEN`). Without it npm uses OIDC for publishing.
+  Add a second trusted publisher for `promote.yml` on the same environment
+  for each package. Enable **Allow npm dist-tag** for that connection and
+  leave **Allow npm publish** off. Promotion uses checksum-pinned npm
+  11.21.3 and requests its own OIDC identity. The protected environment
+  also needs to permit the branch used for manual promotion.
   See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) and
   [provenance](https://docs.npmjs.com/generating-provenance-statements/).
-- After all platform versions are published, commit all 11 exact root
+- After all platform versions are published, commit all 12 exact root
   `optionalDependencies` and regenerate/test the lock with npm 10 and 11. Until
   then packing stages them without changing the checkout: npm 10 omits
   unpublished entries, while npm 11 rejects that lock or creates versionless
-  placeholders. Packing always pins all 11 to the packed root's own version.
+  placeholders. Packing always pins all 12 to the packed root's own version.
 
 Keep actual tags, credentials, namespace claims and approval with the owner.
