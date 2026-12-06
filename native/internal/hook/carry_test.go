@@ -61,18 +61,35 @@ func failCommand(t *testing.T, env Env, root, session, command string) {
 }
 
 func TestWhereWeLeftOffShownOnceNotOnResume(t *testing.T) {
+	oldLocal := time.Local
+	time.Local = time.FixedZone("test west of UTC", -5*60*60)
+	t.Cleanup(func() { time.Local = oldLocal })
 	h, env := fakeHome(t, true)
 	root := gitRepo(t)
 	register(t, h, root, projectID, "on", "")
 	run(t, []string{"claude-code", "UserPromptSubmit"}, promptPayload("a", root, "make the parser stream large files"), env)
 	failCommand(t, env, root, "a", "npm test")
 	write(t, filepath.Join(root, "src", "parser.ts"), "x")
+	snapshot, ok := capture.ReadContinuity(h.mex, root, "feat/billing")
+	if !ok {
+		t.Fatal("missing continuity snapshot")
+	}
+	at := time.Now().UTC().Truncate(24 * time.Hour).Add(-23 * time.Hour)
+	snapshot.Updated = at.Format(time.RFC3339)
+	raw, err := json.Marshal(snapshot)
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, capture.ContinuityPath(h.mex, root, "feat/billing"), string(raw))
 
 	// A resume carries its own history: nothing, and nothing is used up.
 	if out := startSession(t, env, root, "b", "resume"); strings.Contains(out, "left off") {
 		t.Fatalf("shown on resume: %s", out)
 	}
 	out := startSession(t, env, root, "c", "startup")
+	if !strings.Contains(out, "last active "+at.Local().Format("2 Jan")) || strings.Contains(out, "last active "+at.Format("2 Jan")) {
+		t.Fatalf("want the local day for %s: %s", at, out)
+	}
 	for _, want := range []string{"Where the person left off on feat/billing", "make the parser stream large files", "`npm test` (exit 1)", "Uncommitted: src/", `[mex `} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in %s", want, out)

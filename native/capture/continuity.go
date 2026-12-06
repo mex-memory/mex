@@ -189,7 +189,7 @@ func ContinuityCarry(ev contract.Event, env Env) (Carry, bool) {
 		return Carry{}, false
 	}
 	var b strings.Builder
-	b.WriteString("Where the person left off on " + branch + " (last active " + c.updatedAt.UTC().Format("2 Jan") + "; personal, from their own session, not verified):")
+	b.WriteString("Where the person left off on " + branch + " (last active " + c.updatedAt.Local().Format("2 Jan") + "; personal, from their own session, not verified):")
 	if c.LastAsk != "" {
 		b.WriteString("\n- Their last ask: \"" + c.LastAsk + "\"")
 	}

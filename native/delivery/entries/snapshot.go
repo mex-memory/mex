@@ -382,27 +382,33 @@ func Label(e *Entry, level string) string {
 		if e.Source.Type != "person" {
 			return "[personal, from " + e.Evidence + "]"
 		}
-		date := e.Created
+		date, agent := e.Created, ""
 		fields := strings.Fields(e.Source.Ref)
 		// A note an agent saved with `mex note` for the person says so.
 		if len(fields) == 5 && fields[0] == "mex" && fields[1] == "note" && fields[2] == "by" {
-			if d, err := time.Parse("2006-01-02", fields[4]); err == nil {
-				name := map[string]string{"claude-code": "Claude Code", "codex": "Codex"}[fields[3]]
-				if name == "" {
-					name = fields[3]
-				}
-				return "[" + name + " noted, " + d.Format("2 Jan") + "]"
-			}
+			date, agent = fields[4], fields[3]
 		}
 		if len(fields) >= 2 && fields[0] == "capture" {
 			date = fields[1]
 		}
-		if len(fields) >= 3 && fields[0] == "mex" && fields[1] == "edit" {
+		if len(fields) == 3 && fields[0] == "mex" && (fields[1] == "edit" || fields[1] == "note") {
 			date = fields[2]
 		}
-		d, err := time.Parse("2006-01-02", date)
+		d, err := time.Parse(time.RFC3339, date)
+		if err == nil {
+			d = d.Local()
+		} else {
+			d, err = time.Parse("2006-01-02", date)
+		}
 		if err != nil {
 			d, _ = time.Parse("2006-01-02", e.Created)
+			agent = ""
+		}
+		if name := map[string]string{"claude-code": "Claude Code", "codex": "Codex"}[agent]; name != "" {
+			agent = name
+		}
+		if agent != "" {
+			return "[" + agent + " noted, " + d.Format("2 Jan") + "]"
 		}
 		return "[you said, " + d.Format("2 Jan") + "]"
 	}
