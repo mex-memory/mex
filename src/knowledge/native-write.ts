@@ -15,6 +15,7 @@ import { GENERATED_MARK } from "./rule-files.js";
 import { changeNativeFile, EXCLUDE_END, EXCLUDE_START, excludeBeforeBlock, journalOwnsNativeFile, nativeExcludeBlock } from "./native-journal.js";
 import { readSnapshot, snapshotBytes } from "../install/files.js";
 import type { RecordReader, RecordWriter } from "../record/index.js";
+import { canonicalExcludeLine, decodePatternLine, exactExcludePath } from "./personal-exclude-fast.js";
 
 /** What MEX generated, with the hash it wrote, so a person's edit is never overwritten or deleted. */
 export interface NativeManifest { version: 1; files: Record<string, string>; checkouts?: Record<string, Record<string, string>>; }
@@ -143,15 +144,16 @@ function localTracking(root: string, paths: ReadonlySet<string>): (path: string)
 function excludePatterns(path: string): string[] {
   const name = posix.basename(path);
   if (namedScopedRule(path)) return [name];
-  return [`/${path}`];
+  const line = canonicalExcludeLine(path);
+  return line ? [line] : [];
 }
 
-/** Exact paths and the unique basenames of named local rules. A bare name or a
- * re-include would hide, or unhide, files MEX did not write. */
+/** Exact paths and the unique basenames of named local rules. A bare name, a
+ * re-include, or an unescaped glob would hide a file MEX did not write. */
 export function allowedExcludeLine(line: string): boolean {
-  if (!line || line === "AGENTS.md" || line.startsWith("!") || line.startsWith("#") || /[\r\n*?[\]\\]/u.test(line)) return false;
-  const rel = line.startsWith("/") ? line.slice(1) : line;
-  return rel.split("/").every(part => part !== "." && part !== ".." && /^[A-Za-z0-9._-]+$/u.test(part));
+  if (!line || line === "AGENTS.md" || line.startsWith("!") || line.startsWith("#") || line.includes("\0") || line.includes("\n") || line.includes("\r")) return false;
+  if (!line.includes("/")) return /^[A-Za-z0-9._-]+$/u.test(line);
+  return exactExcludePath(line) !== undefined;
 }
 
 /** Replace MEX's block in this exclude file. `file` is the path Git uses, so
@@ -161,7 +163,10 @@ export function writeExcludeBlockAt(file: string, patterns: readonly string[], w
   const current = snapshotBytes(before)?.toString("latin1") ?? "";
   const found = nativeExcludeBlock(current);
   const lines = [...new Set(patterns.filter(allowedExcludeLine))].sort();
-  const block = lines.length ? `${EXCLUDE_START}\n${lines.join("\n")}\n${EXCLUDE_END}\n` : "";
+  // The rest of the file is kept byte for byte. Pattern lines are UTF-8, so a
+  // folder name outside Latin-1 still matches the path Git has.
+  const blockText = lines.length ? `${EXCLUDE_START}\n${lines.join("\n")}\n${EXCLUDE_END}\n` : "";
+  const block = Buffer.from(blockText, "utf8").toString("latin1");
   let next = found ? current.slice(0, found.index) + block + current.slice(found.index + found[0].length)
     : current + (block && current && !current.endsWith("\n") ? "\n" : "") + block;
   let restoreAbsent = false;
@@ -204,8 +209,9 @@ function excludeLists(root: string, path: string): boolean {
   const file = excludeFile(root);
   if (!file) return false;
   const text = snapshotBytes(readSnapshot(file, 1024 * 1024))?.toString("latin1") ?? "";
-  const lines = nativeExcludeBlock(text)?.[0].split(/\r?\n/u) ?? [];
-  if (lines.includes(`/${path}`)) return true;
+  const lines = (nativeExcludeBlock(text)?.[0].split(/\r?\n/u) ?? []).map(decodePatternLine);
+  const exact = canonicalExcludeLine(path);
+  if (exact && lines.includes(exact)) return true;
   const name = posix.basename(path);
   return lines.includes(name) && namedScopedRule(path);
 }
@@ -369,7 +375,12 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
     const local = sharing === "local";
     const oldExclude = local && [...paths, ...elsewhere].some(scopedAgents) ? excludeFile(root) : undefined;
     const previousBlock = oldExclude ? nativeExcludeBlock(snapshotBytes(readSnapshot(oldExclude, 1024 * 1024))?.toString("latin1") ?? "") : undefined;
-    const needsExclude = (path: string) => !scopedAgents(path) || previousBlock?.[0].split(/\r?\n/u).includes(`/${path}`);
+    const listed = new Set((previousBlock?.[0] ?? "").split(/\r?\n/u).map(decodePatternLine));
+    const needsExclude = (path: string) => {
+      if (!scopedAgents(path)) return true;
+      const line = canonicalExcludeLine(path);
+      return line !== undefined && listed.has(line);
+    };
     const isTracked = local ? localTracking(root, new Set([...paths, ...[...paths].filter(scopedAgents).map(scopeIgnorePath)])) : undefined;
     const fallbackScopes = new Set<string>();
     const protectedScopes = new Set<string>();

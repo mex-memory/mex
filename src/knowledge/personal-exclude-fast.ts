@@ -6,6 +6,7 @@
  * The block lists exact paths. A bare `AGENTS.md` line, or a `!` line, hides
  * or reveals files MEX did not write, so either one needs a repair.
  */
+import { Buffer } from "node:buffer";
 import { existsSync, lstatSync, readFileSync, readdirSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
@@ -20,16 +21,72 @@ export function mexHomeFromEnv(env: NodeJS.ProcessEnv = process.env): string {
   return join(base, ".mex");
 }
 
+/**
+ * Git reads `* ? [` as wildcards, strips an unescaped trailing space, and
+ * treats `\` as an escape. These bytes are written with a backslash so the
+ * line names one path. `!` and `#` only change a line when they are first;
+ * escaping them keeps that path exact there too.
+ */
+const ESCAPED = new Set(["\\", "*", "?", "[", "]", " ", "\"", "'", "!", "#"]);
+
 export function isSafeRel(rel: string): boolean {
-  if (!rel || rel.startsWith("/") || rel.includes("\\") || rel.includes("\0")) return false;
-  return rel.split("/").every(part => part !== "." && part !== ".." && /^[A-Za-z0-9._-]+$/u.test(part));
+  if (!rel || rel.startsWith("/") || rel.includes("\0") || rel.includes("\n") || rel.includes("\r") || rel.includes("\uFFFD")) return false;
+  // On Windows `\` is a separator, so a component that contains one would leave the repo.
+  if (process.platform === "win32" && (rel.includes("\\") || rel.includes(":"))) return false;
+  const parts = rel.split("/");
+  for (const part of parts) {
+    if (part === "" || part === "." || part === "..") return false;
+    for (let i = 0; i < part.length; i++) {
+      const code = part.charCodeAt(i);
+      if (code < 0x20 || code === 0x7f) return false;
+    }
+  }
+  return true;
+}
+
+function escapePath(rel: string): string {
+  let out = "";
+  for (const ch of rel) out += ESCAPED.has(ch) ? `\\${ch}` : ch;
+  return out;
+}
+
+/** The exclude line for this repo-relative path, or undefined when it cannot be one exact line. */
+export function canonicalExcludeLine(rel: string): string | undefined {
+  if (!isSafeRel(rel)) return undefined;
+  return `/${escapePath(rel)}`;
+}
+
+/** The path a canonical exclude line names. Anything Git would widen is not a path. */
+export function exactExcludePath(line: string): string | undefined {
+  if (!line.startsWith("/") || line.includes("\0") || line.includes("\n") || line.includes("\r")) return undefined;
+  const body = line.slice(1);
+  let rel = "";
+  for (let i = 0; i < body.length; i++) {
+    const ch = body[i]!;
+    if (ch === "\\") {
+      const next = body[++i];
+      if (next === undefined || !ESCAPED.has(next)) return undefined;
+      rel += next;
+      continue;
+    }
+    if (ESCAPED.has(ch)) return undefined;
+    rel += ch;
+  }
+  if (!isSafeRel(rel) || escapePath(rel) !== body) return undefined;
+  return rel;
 }
 
 export function exactAgentsRel(line: string): string | undefined {
-  if (!line.startsWith("/") || /[\r\n*?[\]\\]/u.test(line)) return undefined;
-  const rel = line.slice(1);
-  if (rel !== "AGENTS.md" && !rel.endsWith("/AGENTS.md")) return undefined;
-  return isSafeRel(rel) ? rel : undefined;
+  const rel = exactExcludePath(line);
+  if (!rel || (rel !== "AGENTS.md" && !rel.endsWith("/AGENTS.md"))) return undefined;
+  return rel;
+}
+
+/** Pattern text. The exclude file is stored byte for byte; a line is UTF-8. */
+export function decodePatternLine(line: string): string {
+  if (!/[^\u0000-\u007f]/u.test(line)) return line;
+  try { return new TextDecoder("utf-8", { fatal: true }).decode(Buffer.from(line, "latin1")); }
+  catch { return line; }
 }
 
 /** The work tree that contains `start`, when it is a Git checkout. */
@@ -88,7 +145,7 @@ export function nativeExcludeLines(root: string): string[] | undefined {
   for (const row of rows) {
     if (row === EXCLUDE_START) { inside = true; lines.length = 0; continue; }
     if (row === EXCLUDE_END) return inside ? lines : undefined;
-    if (inside) lines.push(row);
+    if (inside) lines.push(decodePatternLine(row));
   }
   return undefined;
 }

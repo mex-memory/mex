@@ -21,15 +21,16 @@ import { allowedExcludeLine, excludeFile, LOCAL_MANIFEST, writeExcludeBlockAt } 
 import { nativeExcludeBlock, EXCLUDE_END } from "./native-journal.js";
 import { readSnapshot, snapshotBytes } from "../install/files.js";
 import {
-  commandNeedsPersonalExcludeHeal, exactAgentsRel, gitRoot, isSafeRel, locatePersonalFile,
-  mexHomeFromEnv, personalExcludeNeedsWork, personalFileHashes, spelledPersonalPath,
+  canonicalExcludeLine, commandNeedsPersonalExcludeHeal, decodePatternLine, exactAgentsRel, gitRoot, isSafeRel,
+  locatePersonalFile, mexHomeFromEnv, personalExcludeNeedsWork, personalFileHashes, spelledPersonalPath,
 } from "./personal-exclude-fast.js";
 
 const GLOB = ["--", ":(glob)**/AGENTS.md", ":(glob)AGENTS.md"];
 const SAID = "personal-exclude-said.json";
 const PENDING = "personal-exclude-pending.json";
 const SAID_LIMIT = 256;
-const READ_CAP = 256;
+/** Stop reading AGENTS.md files after this long and keep the old paths. A count hid the moved file once a repo had more of them than the cap. */
+const SEARCH_BUDGET_MS = 2000;
 
 export interface PersonalExcludeNote { key: string; note: string; }
 export interface PersonalExcludeResult { notes: PersonalExcludeNote[]; changed: boolean; }
@@ -40,9 +41,31 @@ function contentHash(text: string): string {
   return `sha256:${createHash("sha256").update(text).digest("hex")}`;
 }
 
-function noteFor(path: string, kind: "staged" | "committed"): string {
-  if (kind === "staged") return `${path} is a personal rule and it is staged. Unstage it with: git restore --staged -- ${path}`;
-  return `${path} is a personal rule and it is already committed. To stop tracking it without deleting the file: git rm --cached -- ${path}`;
+/** A plain path is left as it is. Anything a shell would split is wrapped so the command pastes as one argument. */
+function commandPath(path: string): string {
+  if (/^[A-Za-z0-9._/-]+$/u.test(path)) return path;
+  return `"${path.replace(/\\/gu, "\\\\").replace(/"/gu, '\\"')}"`;
+}
+
+function noteFor(path: string, kind: "staged" | "committed", hasCommit: boolean): string {
+  const shown = commandPath(path);
+  // `git restore --staged` compares the index with HEAD. A repository that has
+  // never had a commit has nothing to restore from; `git rm --cached` unstages there.
+  if (kind === "staged" && hasCommit) return `${path} is a personal rule and it is staged. Unstage it with: git restore --staged -- ${shown}`;
+  if (kind === "staged") return `${path} is a personal rule and it is staged. Unstage it with: git rm --cached -- ${shown}`;
+  return `${path} is a personal rule and it is already committed. To stop tracking it without deleting the file: git rm --cached -- ${shown}`;
+}
+
+function repositoryHasCommit(root: string): boolean {
+  try {
+    execFileSync("git", ["-C", root, "rev-parse", "--verify", "--quiet", "HEAD"], {
+      stdio: "ignore", windowsHide: true, timeout: 2000,
+    });
+    return true;
+  } catch {
+    // No HEAD, or Git did not answer. `git rm --cached` still unstages a new file.
+    return false;
+  }
 }
 
 function gitList(root: string, args: string[]): string[] | undefined {
@@ -60,7 +83,7 @@ function gitList(root: string, args: string[]): string[] | undefined {
 }
 
 function gitRel(name: string): string | undefined {
-  if (name.includes("\\") || name.includes("\n") || name.includes("\uFFFD")) return undefined;
+  if (name.includes("\n") || name.includes("\r") || name.includes("\0") || name.includes("\uFFFD")) return undefined;
   if (!isSafeRel(name) || name.split("/").some(part => part.toLowerCase() === ".git")) return undefined;
   return name.endsWith("/AGENTS.md") || name === "AGENTS.md" ? name : undefined;
 }
@@ -123,7 +146,7 @@ function blockLines(file: string): string[] | undefined {
   const lines: string[] = [];
   for (const row of found[0].split(/\r?\n/u).slice(1)) {
     if (row === EXCLUDE_END) break;
-    if (row !== "") lines.push(row);
+    if (row !== "") lines.push(decodePatternLine(row));
   }
   return lines;
 }
@@ -220,6 +243,8 @@ function hashesFor(projectDirectory: string | undefined, root: string): Record<s
 export function healPersonalExclude(root: string, options: {
   projectDirectory?: string;
   writer?: RecordWriter;
+  /** Stop the content check after this many milliseconds and keep the old paths. */
+  searchBudgetMs?: number;
 } = {}): PersonalExcludeResult {
   const resolved = realPath(root);
   const file = excludeFile(resolved);
@@ -258,41 +283,45 @@ export function healPersonalExclude(root: string, options: {
       if (spelled && spelled !== rel && claim(spelled, "untracked")) resolvedMissing.add(rel);
     }
     const found = findAgents(resolved);
-    if (!found) searched = false;
+    const budget = options.searchBudgetMs ?? SEARCH_BUDGET_MS;
+    if (!found || !(budget > 0)) searched = false;
     else {
       const shared = sharedPaths(resolved);
       if (!shared) searched = false;
       else {
-        let reads = 0;
+        const deadline = Date.now() + budget;
         for (const [rel, kind] of found) {
+          if (Date.now() >= deadline) { searched = false; break; }
           if (shared.has(rel)) continue;
           // Git knows when the case-only file is already staged or committed.
           if (matches.has(rel)) { matches.set(rel, { path: rel, kind }); continue; }
-          if (reads >= READ_CAP) { searched = false; break; }
-          reads++;
           claim(rel, kind);
         }
       }
     }
   }
+  const lineFor = (rel: string) => canonicalExcludeLine(rel);
   if (!searched) {
     // Git did not finish. Keep the old exact paths; they hide nothing extra.
     // A case-only path already has its new line, so the old spelling can go.
     for (const rel of missing) {
-      if (resolvedMissing.has(rel) || keep.includes(`/${rel}`)) continue;
-      keep.push(`/${rel}`);
+      const line = lineFor(rel);
+      if (!line || resolvedMissing.has(rel) || keep.includes(line)) continue;
+      keep.push(line);
     }
   }
   for (const match of matches.values()) {
-    if (!keep.includes(`/${match.path}`)) keep.push(`/${match.path}`);
+    const line = lineFor(match.path);
+    if (line && !keep.includes(line)) keep.push(line);
   }
   const said = loadSaid(options.projectDirectory);
   const notes: PersonalExcludeNote[] = [];
+  const hasCommit = [...matches.values()].some(match => match.kind === "staged") ? repositoryHasCommit(resolved) : true;
   for (const match of [...matches.values()].sort((a, b) => a.path.localeCompare(b.path))) {
     if (match.kind !== "staged" && match.kind !== "committed") continue;
     const key = `${match.path}\t${match.kind}`;
     if (said.has(key)) continue;
-    notes.push({ key, note: noteFor(match.path, match.kind) });
+    notes.push({ key, note: noteFor(match.path, match.kind, hasCommit) });
   }
   const next = [...new Set(keep.filter(allowedExcludeLine))].sort();
   const previous = [...lines].filter(allowedExcludeLine).sort();

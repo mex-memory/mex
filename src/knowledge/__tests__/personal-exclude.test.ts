@@ -1,14 +1,14 @@
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { uninstallAgents } from "../../install/index.js";
 import { openRecord } from "../../record/index.js";
-import { commandNeedsPersonalExcludeHeal } from "../personal-exclude-fast.js";
+import { canonicalExcludeLine, commandNeedsPersonalExcludeHeal } from "../personal-exclude-fast.js";
 import { healPersonalExclude, healPersonalRulesIn, healPersonalRulesRequest } from "../personal-exclude.js";
 import { planNative } from "../native-plan.js";
-import { excludeFile, writeNative } from "../native-write.js";
+import { allowedExcludeLine, excludeFile, writeNative } from "../native-write.js";
 import { EXCLUDE_START } from "../native-journal.js";
 import { entry } from "./fixtures.js";
 
@@ -52,6 +52,7 @@ function setup() {
   vi.stubEnv("USERPROFILE", parent);
   execFileSync("git", ["init", "-q", "repo"], { cwd: base });
   execFileSync("git", ["-C", root, "config", "core.ignorecase", "false"]);
+  execFileSync("git", ["-C", root, "config", "core.quotePath", "false"]);
   const writer = openRecord({ projectPath: root, home: join(parent, ".mex"), isNetwork: () => false });
   const projectId = writer.checkout(root)!.project_id;
   const project = join(parent, ".mex", "projects", projectId);
@@ -167,11 +168,16 @@ describe("personal rules stay exact paths", () => {
     writeRules(root, project);
     move(root, "src/original", "src/renamed");
     gitText(root, ["add", "--", "src/renamed/AGENTS.md"]);
-    const sentence = "src/renamed/AGENTS.md is a personal rule and it is staged. Unstage it with: git restore --staged -- src/renamed/AGENTS.md";
+    const sentence = "src/renamed/AGENTS.md is a personal rule and it is staged. Unstage it with: git rm --cached -- src/renamed/AGENTS.md";
     const hooked = healPersonalRulesRequest(JSON.stringify({ root, projectId })).notes.map(note => note.note);
     expect(hooked).toContain(sentence);
+    expect(hooked.join("\n")).not.toContain("git restore");
     expect(healPersonalRulesIn(root)).toEqual([sentence]);
     expect(healPersonalRulesIn(root)).toEqual([]);
+    gitText(root, ["rm", "-q", "--cached", "--", "src/renamed/AGENTS.md"]);
+    gitText(root, ["add", "-A"]);
+    expect(staged(root)).not.toContain("src/renamed/AGENTS.md");
+    expect(staged(root)).toContain("notes/AGENTS.md");
   });
 
   it("says once when the moved rule is already staged, then leaves it unstaged after the person unstages it", () => {
@@ -185,6 +191,7 @@ describe("personal rules stay exact paths", () => {
     gitText(root, ["add", "-A"]);
     const first = healPersonalRulesIn(root);
     expect(first).toContain("src/renamed/AGENTS.md is a personal rule and it is staged. Unstage it with: git restore --staged -- src/renamed/AGENTS.md");
+    expect(first.join("\n")).not.toContain("git rm --cached");
     expect(healPersonalRulesIn(root)).toEqual([]);
     gitText(root, ["restore", "--staged", "--", "src/renamed/AGENTS.md"]);
     gitText(root, ["add", "-A"]);
@@ -204,6 +211,7 @@ describe("personal rules stay exact paths", () => {
     gitText(root, ["commit", "-q", "-m", "Record a generated rule"]);
     const first = healPersonalRulesIn(root);
     expect(first).toContain("src/renamed/AGENTS.md is a personal rule and it is already committed. To stop tracking it without deleting the file: git rm --cached -- src/renamed/AGENTS.md");
+    expect(first.join("\n")).not.toContain("git restore");
     expect(healPersonalRulesIn(root)).toEqual([]);
     gitText(root, ["rm", "-q", "--cached", "--", "src/renamed/AGENTS.md"]);
     gitText(root, ["add", "-A"]);
@@ -300,4 +308,182 @@ describe("personal rules stay exact paths", () => {
     expect(removed.conflicts).toEqual([]);
     expect(readFileSync(excludeFile(root)!)).toEqual(before);
   });
+
+  it("writes an escaped exact line and refuses a line git would widen", () => {
+    expect(canonicalExcludeLine("src/original/AGENTS.md")).toBe("/src/original/AGENTS.md");
+    expect(canonicalExcludeLine("my notes/AGENTS.md")).toBe("/my\\ notes/AGENTS.md");
+    expect(canonicalExcludeLine("[draft]/AGENTS.md")).toBe("/\\[draft\\]/AGENTS.md");
+    expect(canonicalExcludeLine("#notes/AGENTS.md")).toBe("/\\#notes/AGENTS.md");
+    expect(canonicalExcludeLine("!important/AGENTS.md")).toBe("/\\!important/AGENTS.md");
+    expect(canonicalExcludeLine("notes /AGENTS.md")).toBe("/notes\\ /AGENTS.md");
+    expect(canonicalExcludeLine("a'b/AGENTS.md")).toBe("/a\\'b/AGENTS.md");
+    expect(canonicalExcludeLine('a"b/AGENTS.md')).toBe('/a\\"b/AGENTS.md');
+    expect(canonicalExcludeLine("a*b/AGENTS.md")).toBe("/a\\*b/AGENTS.md");
+    expect(canonicalExcludeLine("a?b/AGENTS.md")).toBe("/a\\?b/AGENTS.md");
+    expect(canonicalExcludeLine("笔记/AGENTS.md")).toBe("/笔记/AGENTS.md");
+    expect(canonicalExcludeLine("../AGENTS.md")).toBeUndefined();
+    if (process.platform === "win32") expect(canonicalExcludeLine("a\\b/AGENTS.md")).toBeUndefined();
+    else expect(canonicalExcludeLine("a\\b/AGENTS.md")).toBe("/a\\\\b/AGENTS.md");
+    expect(allowedExcludeLine("/src/original/AGENTS.md")).toBe(true);
+    expect(allowedExcludeLine("/my\\ notes/AGENTS.md")).toBe(true);
+    expect(allowedExcludeLine("/\\[draft\\]/AGENTS.md")).toBe(true);
+    expect(allowedExcludeLine("/[draft]/AGENTS.md")).toBe(false);
+    expect(allowedExcludeLine("/a*b/AGENTS.md")).toBe(false);
+    expect(allowedExcludeLine("AGENTS.md")).toBe(false);
+    expect(allowedExcludeLine("!/notes/AGENTS.md")).toBe(false);
+  });
+
+  it("quotes a staged path the shell would split", () => {
+    const { root, project } = setup();
+    writeRules(root, project);
+    gitText(root, ["config", "user.email", "fixture@example.invalid"]);
+    gitText(root, ["config", "user.name", "Fixture"]);
+    gitText(root, ["config", "commit.gpgsign", "false"]);
+    gitText(root, ["commit", "--allow-empty", "-q", "-m", "Initial"]);
+    move(root, "src/original", "my notes");
+    gitText(root, ["add", "-A"]);
+    const first = healPersonalRulesIn(root);
+    expect(first).toContain('my notes/AGENTS.md is a personal rule and it is staged. Unstage it with: git restore --staged -- "my notes/AGENTS.md"');
+    expect(first.join("\n")).not.toContain("git rm --cached");
+    expect(first.join("\n")).not.toContain("git restore --staged -- my notes/AGENTS.md");
+  });
+
+  it("can create the folder names every platform must hide", () => {
+    const kept = new Set(folderNamesThisOsKeeps().map(item => item.dir));
+    for (const name of ["my notes", "[draft]", "#notes", "!important", "笔记"]) expect(kept.has(name), name).toBe(true);
+  });
+
+  it.each(folderNamesThisOsKeeps())("hides a personal rule in a folder with $label and not a sibling", ({ dir, sibling, needle, also }) => {
+    const { root, project } = setup();
+    const { ignore } = writeRules(root, project);
+    const personal = `${dir}/AGENTS.md`;
+    const extra = [sibling === "notes" ? undefined : `${sibling}/AGENTS.md`, ...(also ?? [])].filter((path): path is string => path !== undefined);
+    for (const path of extra) {
+      mkdirSync(dirname(join(root, path)), { recursive: true });
+      writeFileSync(join(root, path), "# A different note\n");
+    }
+    move(root, "src/original", dir);
+    expect(ignoredBy(root, personal)).toBeUndefined();
+    healPersonalRulesIn(root);
+    const hit = ignoredBy(root, personal);
+    expect(hit).toContain(".git/info/exclude");
+    expect(hit).toContain(personal);
+    expect(ignoredBy(root, "notes/AGENTS.md")).toBeUndefined();
+    expect(ignoredBy(root, "team/shared/AGENTS.md")).toBeUndefined();
+    for (const path of extra) expect(ignoredBy(root, path)).toBeUndefined();
+    healPersonalExclude(root, { projectDirectory: project });
+    expect(ignoredBy(root, personal)).toContain(personal);
+    const hidden = excludeText(root);
+    expect(hidden).toContain(needle);
+    expect(hidden).not.toMatch(/(^|\n)AGENTS\.md\n/u);
+    expect(hidden).not.toContain("\n!");
+    expect(readFileSync(join(root, dir, ".gitignore"))).toEqual(ignore);
+    gitText(root, ["add", "-A"]);
+    const names = staged(root);
+    expect(names).not.toContain(personal);
+    expect(names).toContain("notes/AGENTS.md");
+    expect(names).toContain("team/shared/AGENTS.md");
+    for (const path of extra) expect(names).toContain(path);
+  });
+
+  // Creating and staging the thousand-file fixture is the slow part. The product search budget stays 2s.
+  it("finds a moved personal rule past a thousand other AGENTS.md files", () => {
+    const { root, project } = setup();
+    writeRules(root, project);
+    for (let i = 0; i < 1000; i++) {
+      const rel = `crowd/${String(i).padStart(4, "0")}/AGENTS.md`;
+      mkdirSync(dirname(join(root, rel)), { recursive: true });
+      writeFileSync(join(root, rel), "# Other\n");
+    }
+    move(root, "src/original", "zzz-kept");
+    mkdirSync(join(root, "zzz-other"));
+    writeFileSync(join(root, "zzz-other/AGENTS.md"), "# Other\n");
+    expect(ignoredBy(root, "zzz-kept/AGENTS.md")).toBeUndefined();
+    healPersonalRulesIn(root);
+    const hit = ignoredBy(root, "zzz-kept/AGENTS.md");
+    expect(hit).toContain(".git/info/exclude");
+    expect(hit).toContain("zzz-kept/AGENTS.md");
+    expect(ignoredBy(root, "crowd/0000/AGENTS.md")).toBeUndefined();
+    expect(ignoredBy(root, "crowd/0999/AGENTS.md")).toBeUndefined();
+    expect(ignoredBy(root, "zzz-other/AGENTS.md")).toBeUndefined();
+    expect(ignoredBy(root, "notes/AGENTS.md")).toBeUndefined();
+    const hidden = excludeText(root);
+    expect(hidden).toContain("\n/zzz-kept/AGENTS.md\n");
+    expect(hidden).not.toContain("crowd/");
+    gitText(root, ["add", "-A"]);
+    const names = staged(root);
+    expect(names).not.toContain("zzz-kept/AGENTS.md");
+    expect(names).toContain("crowd/0000/AGENTS.md");
+    expect(names).toContain("zzz-other/AGENTS.md");
+    expect(names).toContain("notes/AGENTS.md");
+    expect(names).toContain("team/shared/AGENTS.md");
+  }, 60_000);
+
+  it("keeps the old path when the search has no time left", () => {
+    const { root, project } = setup();
+    writeRules(root, project);
+    move(root, "src/original", "src/renamed");
+    const healer = openRecord({ existingOnly: true });
+    try { healPersonalExclude(root, { projectDirectory: project, writer: healer, searchBudgetMs: 0 }); }
+    finally { healer.close(); }
+    const hidden = excludeText(root);
+    expect(hidden).toContain("\n/src/original/AGENTS.md\n");
+    expect(hidden).not.toContain("src/renamed/AGENTS.md");
+    expect(status(root)).toContain("src/renamed/AGENTS.md");
+    gitText(root, ["add", "-A"]);
+    expect(staged(root)).toContain("src/renamed/AGENTS.md");
+    expect(staged(root)).toContain("notes/AGENTS.md");
+  });
+
+  it("still records a case-only rename when the search has no time left", () => {
+    const { root, project } = setup();
+    writeRules(root, project);
+    move(root, "src/original", "src/Original");
+    const healer = openRecord({ existingOnly: true });
+    try { healPersonalExclude(root, { projectDirectory: project, writer: healer, searchBudgetMs: 0 }); }
+    finally { healer.close(); }
+    const hidden = excludeText(root);
+    expect(hidden).toContain("\n/src/Original/AGENTS.md\n");
+    expect(hidden).not.toContain("/src/original/AGENTS.md");
+    gitText(root, ["add", "-A"]);
+    expect(staged(root)).not.toContain("src/Original/AGENTS.md");
+    expect(staged(root)).toContain("notes/AGENTS.md");
+  });
 });
+
+/** True when this operating system stores `name` as its own directory name. */
+function filesystemKeeps(name: string): boolean {
+  const dir = mkdtempSync(join(tmpdir(), "mex-name-"));
+  try {
+    mkdirSync(join(dir, name));
+    return readdirSync(dir).includes(name);
+  } catch { return false; }
+  finally { rmSync(dir, { recursive: true, force: true }); }
+}
+
+function folderNamesThisOsKeeps() {
+  const candidates = [
+    { label: "a space", dir: "my notes", sibling: "mynotes", needle: "my\\ notes" },
+    { label: "brackets", dir: "[draft]", sibling: "d", needle: "\\[draft\\]", also: ["draft/AGENTS.md", "nested/[draft]/AGENTS.md"] },
+    { label: "a hash", dir: "#notes", sibling: "notes", needle: "\\#notes" },
+    { label: "a bang", dir: "!important", sibling: "important", needle: "\\!important" },
+    { label: "unicode", dir: "笔记", sibling: "notes", needle: "笔记" },
+    { label: "a trailing space", dir: "notes ", sibling: "notes", needle: "notes\\ " },
+    { label: "a quote", dir: "a'b", sibling: "ab", needle: "a\\'b" },
+    { label: "a double quote", dir: 'a"b', sibling: "ab", needle: 'a\\"b' },
+    { label: "a star", dir: "a*b", sibling: "axb", needle: "a\\*b", also: ["ab/AGENTS.md"] },
+    { label: "a question mark", dir: "a?b", sibling: "axb", needle: "a\\?b" },
+    { label: "a backslash", dir: "a\\b", sibling: "ab", needle: "a\\\\b" },
+  ];
+  return candidates.filter(item => filesystemKeeps(item.dir));
+}
+
+function ignoredBy(root: string, rel: string): string | undefined {
+  try {
+    return execFileSync("git", ["-C", root, "check-ignore", "-v", "--no-index", "--", rel], { encoding: "utf8" });
+  } catch (error) {
+    const failed = error as { status?: number };
+    if (failed.status === 1) return undefined;
+    throw error;
+  }
+}

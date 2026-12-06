@@ -176,6 +176,29 @@ func TestPersonalExcludeSpawnFailureStaysOpen(t *testing.T) {
 	}
 }
 
+func TestPersonalExcludeEscapedPath(t *testing.T) {
+	h, root, real := personalRepo(t)
+	notes := filepath.Join(root, "my notes", "AGENTS.md")
+	draft := filepath.Join(root, "[draft]", "AGENTS.md")
+	write(t, notes, "<!-- mex:generated -->\nrule\n")
+	write(t, draft, "<!-- mex:generated -->\nrule\n")
+	write(t, filepath.Join(root, ".git", "info", "exclude"), excludeBlock(`/my\ notes/AGENTS.md`, `/\[draft\]/AGENTS.md`))
+	hash := "sha256:" + strings.Repeat("ab", 32)
+	writeManifest(t, h, map[string]string{
+		"my notes/AGENTS.md": hash,
+		"[draft]/AGENTS.md":  hash,
+	})
+	if personalExcludeNeedsHeal(real, h.mex, projectID) {
+		t.Fatal("escaped paths that are still on disk started a repair")
+	}
+	if err := os.Remove(notes); err != nil {
+		t.Fatal(err)
+	}
+	if !personalExcludeNeedsHeal(real, h.mex, projectID) {
+		t.Fatal("a missing escaped path should be looked for")
+	}
+}
+
 func TestPersonalExcludeFastDoesNotCallGit(t *testing.T) {
 	body, err := os.ReadFile("personal_exclude_fast.go")
 	if err != nil {

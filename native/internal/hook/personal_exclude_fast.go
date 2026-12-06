@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"runtime"
 	"strings"
+	"unicode/utf8"
 
 	"github.com/mex-memory/mex/native/record/place"
 )
@@ -20,32 +22,84 @@ const (
 )
 
 var (
-	safePart    = regexp.MustCompile(`^[A-Za-z0-9._-]+$`)
 	projectIDRe = regexp.MustCompile(`^[gf]-[a-f0-9]{24}$`)
 	fileHashRe  = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
 )
 
+// escapedByte is a byte Git would treat specially in an exclude line, or a
+// space that has to stay when it is the last character of the line.
+func escapedByte(c byte) bool {
+	switch c {
+	case '\\', '*', '?', '[', ']', ' ', '"', '\'', '!', '#':
+		return true
+	default:
+		return false
+	}
+}
+
 func isSafeRel(rel string) bool {
-	if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, `\`) || strings.Contains(rel, "\x00") {
+	if rel == "" || strings.HasPrefix(rel, "/") || strings.Contains(rel, "\x00") || strings.ContainsAny(rel, "\r\n") || strings.ContainsRune(rel, utf8.RuneError) {
+		return false
+	}
+	// On Windows `\` is a separator, so a component that contains one would leave the repo.
+	if runtime.GOOS == "windows" && (strings.Contains(rel, `\`) || strings.Contains(rel, ":")) {
 		return false
 	}
 	for _, part := range strings.Split(rel, "/") {
-		if part == "." || part == ".." || !safePart.MatchString(part) {
+		if part == "" || part == "." || part == ".." {
 			return false
+		}
+		for _, r := range part {
+			if r < 0x20 || r == 0x7f {
+				return false
+			}
 		}
 	}
 	return true
 }
 
+func escapePath(rel string) string {
+	var b strings.Builder
+	for i := 0; i < len(rel); i++ {
+		if escapedByte(rel[i]) {
+			b.WriteByte('\\')
+		}
+		b.WriteByte(rel[i])
+	}
+	return b.String()
+}
+
+func exactExcludePath(line string) (string, bool) {
+	if !strings.HasPrefix(line, "/") || strings.ContainsAny(line, "\r\n") || strings.Contains(line, "\x00") {
+		return "", false
+	}
+	body := line[1:]
+	var b strings.Builder
+	for i := 0; i < len(body); i++ {
+		c := body[i]
+		if c == '\\' {
+			if i+1 >= len(body) || !escapedByte(body[i+1]) {
+				return "", false
+			}
+			i++
+			b.WriteByte(body[i])
+			continue
+		}
+		if escapedByte(c) {
+			return "", false
+		}
+		b.WriteByte(c)
+	}
+	rel := b.String()
+	if !isSafeRel(rel) || escapePath(rel) != body {
+		return "", false
+	}
+	return rel, true
+}
+
 func exactAgentsRel(line string) (string, bool) {
-	if !strings.HasPrefix(line, "/") || strings.ContainsAny(line, "\r\n*?[]\\") {
-		return "", false
-	}
-	rel := line[1:]
-	if rel != "AGENTS.md" && !strings.HasSuffix(rel, "/AGENTS.md") {
-		return "", false
-	}
-	if !isSafeRel(rel) {
+	rel, ok := exactExcludePath(line)
+	if !ok || (rel != "AGENTS.md" && !strings.HasSuffix(rel, "/AGENTS.md")) {
 		return "", false
 	}
 	return rel, true
