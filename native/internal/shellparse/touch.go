@@ -494,8 +494,19 @@ func mayWrite(seg, prog string) bool {
 	case "tee", "sed", "cp", "mv", "copy", "move",
 		"copy-item", "move-item", "cpi", "mi",
 		"set-content", "sc", "out-file", "add-content", "ac",
-		"node", "nodejs", "bun", "deno", "python", "python3", "py":
+		"node", "nodejs", "bun", "deno", "python", "python3", "py",
+		"patch":
 		return true
+	case "perl":
+		return perlInPlace(Words(blankRedirects(seg)))
+	case "awk":
+		return awkInPlace(Words(blankRedirects(seg)))
+	case "dd":
+		return strings.Contains(seg, "of=")
+	case "git":
+		// A read such as git log must not be split into words. checkout,
+		// restore and apply still are, so the paths they name can be seen.
+		return !gitReadOnly(Words(blankRedirects(seg)))
 	}
 	if strings.Contains(seg, ">") || strings.Contains(seg, "<<") {
 		return true
@@ -649,6 +660,24 @@ func programWrites(seg, cwd string, doc heredocDoc, hasDoc bool, heres []hereStr
 		if dest, ok := copyDest(words); ok {
 			out = append(out, Write{Path: Resolve(cwd, dest)})
 		}
+	case "perl":
+		for _, file := range perlFiles(words) {
+			if !badPath(file) && pathLikeFile(file) {
+				out = append(out, Write{Path: Resolve(cwd, file)})
+			}
+		}
+	case "awk":
+		for _, file := range awkFiles(words) {
+			if !badPath(file) && pathLikeFile(file) {
+				out = append(out, Write{Path: Resolve(cwd, file)})
+			}
+		}
+	case "dd":
+		if dest, ok := ddOut(words); ok {
+			out = append(out, Write{Path: Resolve(cwd, dest)})
+		}
+	case "git":
+		out = append(out, gitWorktreeWrites(words, cwd)...)
 	default:
 		if item, ok := psCmdletWrite(words, cwd, heres); ok {
 			out = append(out, item)
@@ -876,6 +905,10 @@ func badPath(p string) bool {
 
 // scratchPath is a stand-in file a command writes on the way to the real
 // one (`sed ... > area.tmp && cat area.tmp > area.ts`). It is not the edit.
+// Scratch reports a stand-in file a command writes on the way to the real
+// one. Callers that discover writes from git use the same list.
+func Scratch(path string) bool { return scratchPath(path) }
+
 func scratchPath(p string) bool {
 	base := strings.ToLower(baseName(p))
 	switch {
@@ -920,7 +953,9 @@ func dotnetWrites(seg, cwd string) []Write {
 				continue
 			}
 			item := Write{Path: Resolve(cwd, path), Append: strings.HasPrefix(name, "Append")}
-			if len(args) > 1 {
+			// WriteAllLines takes a list. The list is not the file body, so
+			// the lines are read from the diff after the command runs.
+			if len(args) > 1 && (name == "WriteAllText" || name == "AppendAllText") {
 				if text, ok := psArg(args[1]); ok && !strings.ContainsAny(text, "$`") {
 					item.Visible, item.Text = true, text
 				}

@@ -5,6 +5,111 @@ import (
 	"testing"
 )
 
+func TestCommandsAgentsActuallyRun(t *testing.T) {
+	body := "import { m } from '../../app/m'\n"
+	cases := []struct {
+		cmd  string
+		want []Write
+	}{
+		{"perl -pi -e 's/a/b/' core/a.js", []Write{wr("core/a.js", "", false, false)}},
+		{"perl -ne 'print' core/a.js", nil},
+		{"awk -i inplace '{print}' core/a.js", []Write{wr("core/a.js", "", false, false)}},
+		{"awk '{print}' core/a.js", nil},
+		{"dd if=/dev/zero of=core/a.js bs=1 count=1", []Write{wr("core/a.js", "", false, false)}},
+		{"dd if=core/a.js of=/dev/null", nil},
+		{"tee core/a.js <<'EOF'\n" + body + "EOF\n", []Write{wr("core/a.js", body, true, false)}},
+		{"git checkout -- core/a.js", []Write{wr("core/a.js", "", false, false)}},
+		{"git checkout HEAD -- core/a.js", []Write{wr("core/a.js", "", false, false)}},
+		{"git checkout other-branch", nil},
+		{"git restore core/a.js", []Write{wr("core/a.js", "", false, false)}},
+		{"git restore --source=HEAD -- core/a.js", []Write{wr("core/a.js", "", false, false)}},
+		{"git restore --staged core/a.js", nil},
+		{"git apply fix.patch", nil},
+		{"patch -p1 < fix.patch", nil},
+		{"python - <<'PY'\nopen('core/a.py','w').write('x')\nPY\n", []Write{wr("core/a.py", "x", true, false)}},
+		{"python - <<'PY'\nopen(target,'w').write(payload)\nPY\n", nil},
+		{"[IO.File]::WriteAllLines('core/a.js', @('a','b'))", []Write{wr("core/a.js", "", false, false)}},
+		{"node scripts/fix.js core/a.js", nil},
+	}
+	for _, c := range cases {
+		got := Writes(c.cmd, root)
+		if !reflect.DeepEqual(got, c.want) {
+			t.Errorf("%s\n got %#v\nwant %#v", c.cmd, got, c.want)
+		}
+	}
+}
+
+func TestReadOnlyCommandsNeverNeedGit(t *testing.T) {
+	readOnly := []string{
+		"cat core/a.js",
+		"ls src",
+		"rg pattern src",
+		"git log -1",
+		"git status",
+		"git diff HEAD",
+		"git stash list",
+		"git show HEAD:core/a.js",
+		"echo hello",
+		"sed -n 10p core/a.js",
+		"perl -ne 'print' core/a.js",
+		"awk '{print}' core/a.js",
+		"git restore --staged core/a.js",
+	}
+	writes := []string{
+		"sed -i 's/a/b/' core/a.js",
+		"perl -pi -e 's/a/b/' core/a.js",
+		"awk -i inplace '{print}' core/a.js",
+		"dd of=core/a.js",
+		"git apply fix.patch",
+		"git checkout -- core/a.js",
+		"git checkout other-branch",
+		"node scripts/fix.js",
+		"echo hello > core/a.js",
+		"ls > out.txt",
+		"git stash pop",
+	}
+	for _, cmd := range readOnly {
+		if !ProvenReadOnly(cmd) || TreeMove(cmd) {
+			t.Errorf("read-only %q: proven %v tree %v", cmd, ProvenReadOnly(cmd), TreeMove(cmd))
+		}
+	}
+	for _, cmd := range writes {
+		if ProvenReadOnly(cmd) {
+			t.Errorf("counted as read-only: %q", cmd)
+		}
+	}
+}
+
+func TestTreeMovesAreNotPerFileEdits(t *testing.T) {
+	moves := []string{
+		"git stash",
+		"git stash pop",
+		"git stash apply",
+		"git checkout other-branch",
+		"git switch feature",
+		"git reset --hard HEAD",
+		"git merge main",
+		"git pull",
+	}
+	edits := []string{
+		"git checkout -- core/a.js",
+		"git restore core/a.js",
+		"git apply fix.patch",
+		"cat core/a.js",
+		"sed -i 's/a/b/' core/a.js",
+	}
+	for _, cmd := range moves {
+		if !TreeMove(cmd) {
+			t.Errorf("not a tree move: %q", cmd)
+		}
+	}
+	for _, cmd := range edits {
+		if TreeMove(cmd) {
+			t.Errorf("counted as a tree move: %q", cmd)
+		}
+	}
+}
+
 func wr(path, text string, visible, appendR bool) Write {
 	return Write{Path: Resolve(root, path), Visible: visible, Text: text, Append: appendR}
 }
