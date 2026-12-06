@@ -7,7 +7,8 @@
  * a lint-only `make check` is still the check the agent was told to run.
  */
 import { parse as parseYaml } from "yaml";
-import { pointer, type RepoFiles } from "../recipes/source.js";
+import { linePurpose } from "../recipes/ci.js";
+import { pointer, record, type RepoFiles } from "../recipes/source.js";
 
 const UMBRELLA = new Set(["check", "checks", "verify", "ci", "validate", "precheck", "pre-commit", "precommit", "all"]);
 const READS = 8;
@@ -292,6 +293,372 @@ function mavenSkips(words: string[]): boolean {
     const match = /^-D(?:skipTests|maven\.test\.skip)=(.+)$/u.exec(word);
     return Boolean(match && match[1]!.toLowerCase() !== "false");
   });
+}
+
+export interface CheckSpan {
+  kind: "full" | "extra" | "narrow" | "side";
+  /** A few words after "also runs,", when `kind` is `extra`. */
+  note?: string;
+  /** A package script, so a direct runner in the same workflow is the one to show. */
+  script?: boolean;
+  /** `npm run check`: kept even when a direct runner is the test command. */
+  umbrella?: boolean;
+}
+
+/**
+ * Whether a command is the repo's whole check, a whole run plus a feature,
+ * a filtered subset, or a lint or build step beside the check.
+ */
+export function checkSpan(command: string): CheckSpan {
+  const words = unwrap(commandWords(firstSegment(normalize(command))));
+  if (words.length === 0) return { kind: "side" };
+  return scriptSpan(words) ?? runnerSpan(words) ?? purposeSpan(words);
+}
+
+export interface CiKnown {
+  env: Record<string, string>;
+  matrix: Record<string, string[]>;
+}
+
+/** Env and matrix literals a step can fill into a command. A key with several values is left out. */
+export function ciKnownFrom(workflow: Record<string, unknown>, job: Record<string, unknown>, step: Record<string, unknown>): CiKnown {
+  const matrix = matrixLiterals(record(record(job.strategy)?.matrix));
+  const env: Record<string, string> = {};
+  for (const source of [workflow.env, job.env, step.env]) absorbEnv(env, source, matrix);
+  return { env, matrix };
+}
+
+/**
+ * The command a person can type. Actions expressions and shell variables are
+ * filled from `known` when they have one value. Undefined when a `$VAR` is
+ * still there: that command is not runnable, so it is not recorded.
+ */
+export function resolveCiLine(line: string, known: CiKnown = { env: {}, matrix: {} }): string | undefined {
+  const expanded = expandActions(line, known);
+  const command = stripEnv(expanded);
+  const filled = fillShell(command, known.env);
+  if (filled === undefined) return undefined;
+  const normalized = normalize(filled);
+  if (!normalized || unresolvedShell(normalized)) return undefined;
+  return normalized;
+}
+
+/** Script and run strings from Azure Pipelines, GitLab CI, or CircleCI. */
+export function collectCiScripts(doc: unknown): string[] {
+  const out: string[] = [];
+  const add = (value: unknown) => { if (typeof value === "string" && value.trim()) out.push(value); };
+  const steps = (list: unknown) => {
+    if (!Array.isArray(list)) return;
+    for (const step of list) {
+      const body = record(step);
+      if (!body) continue;
+      add(body.script); add(body.bash); add(body.pwsh); add(body.powershell); add(body.run);
+      add(record(body.run)?.command);
+      add(record(body.inputs)?.script);
+    }
+  };
+  const root = record(doc);
+  if (!root) return out;
+  steps(root.steps);
+  const jobs = Array.isArray(root.jobs) ? root.jobs : Object.values(record(root.jobs) ?? {});
+  for (const job of jobs) {
+    const body = record(job);
+    if (!body) continue;
+    add(body.script);
+    if (Array.isArray(body.script)) for (const line of body.script) add(line);
+    steps(body.steps);
+  }
+  for (const [key, value] of Object.entries(root)) {
+    if (key === "jobs" || key === "steps" || key.startsWith(".") || GITLAB_KEYS.has(key)) continue;
+    const body = record(value);
+    if (!body) continue;
+    add(body.script);
+    if (Array.isArray(body.script)) for (const line of body.script) add(line);
+    steps(body.steps);
+  }
+  const stages = Array.isArray(root.stages) ? root.stages : [];
+  for (const stage of stages) {
+    const stageJobs = record(stage)?.jobs;
+    const list = Array.isArray(stageJobs) ? stageJobs : Object.values(record(stageJobs) ?? {});
+    for (const job of list) {
+      const body = record(job);
+      if (!body) continue;
+      steps(body.steps);
+    }
+  }
+  return out;
+}
+
+const GITLAB_KEYS = new Set(["stages", "variables", "default", "include", "workflow", "image", "services", "before_script", "after_script", "cache", "pages"]);
+const SIDE_TARGET = /^(?:lint|fmt|format|build|typecheck|type-check|generate|codegen|compile|doc|docs|spelling|black)$/u;
+const FULL_PATH = new Set([".", "tests", "test"]);
+
+function scriptSpan(words: string[]): CheckSpan | undefined {
+  const tool = toolName(words[0] ?? "");
+  if (tool !== "npm" && tool !== "pnpm" && tool !== "yarn" && tool !== "bun") return undefined;
+  if (tool === "bun" && words[1] === "test") return positionalFilter(words.slice(2)) ? { kind: "narrow" } : { kind: "full" };
+  // `pnpm exec pytest` is the runner, not a package script.
+  if (words.includes("exec") || words.includes("dlx")) return undefined;
+  let filtered = false;
+  const args: string[] = [];
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === "--filter" || word === "-F" || word === "--workspace" || word === "-w" || word === "workspace") { filtered = true; if (!word.includes("=")) i++; continue; }
+    if (word.startsWith("--filter=") || word.startsWith("-F=") || word.startsWith("--workspace=") || word.startsWith("-w=")) { filtered = true; continue; }
+    if (word === "run" || word === "run-script" || word === "exec" || word === "dlx") continue;
+    if (word.startsWith("-")) continue;
+    args.push(word);
+  }
+  const script = args[0];
+  if (!script) return undefined;
+  if (filtered || (script.includes(":") && !UMBRELLA.has(script))) return { kind: "narrow" };
+  if (UMBRELLA.has(script)) return { kind: "full", script: true, umbrella: true };
+  if (script === "test" || script === "tests") return { kind: "full", script: true };
+  if (/^(?:lint|format|fmt|build|typecheck|type-check|check-types|generate|codegen|compile)/u.test(script)) return { kind: "side" };
+  // An unknown script is not the suite. `pnpm exec pytest` never reaches here.
+  return { kind: "side" };
+}
+
+function runnerSpan(words: string[]): CheckSpan | undefined {
+  const tool = toolName(words[0] ?? "");
+  if (tool === "pytest" || tool === "py.test") return pytestSpan(words);
+  if (pythonTool(tool)) return pythonSpan(words);
+  if (tool === "cargo") return cargoSpan(words);
+  if (tool === "go" || tool === "richgo") return goSpan(words);
+  if (isMaven(tool)) return mavenSpan(words);
+  if (isGradle(tool)) return gradleSpan(words);
+  if (tool === "dotnet") return words[1] === "test" ? dotnetSpan(words) : undefined;
+  if (tool === "ctest") return ctestSpan(words);
+  if (tool === "deno" || tool === "bun") return words[1] === "test" ? (positionalFilter(words.slice(2)) ? { kind: "narrow" } : { kind: "full" }) : undefined;
+  if (tool === "phpunit" || tool.endsWith("phpunit")) return phpunitSpan(words);
+  if (tool === "make" || tool === "gmake" || tool === "just" || tool === "task") return targetSpan(words);
+  const file = scriptFile(words);
+  if (file && (UMBRELLA.has(stem(file)) || stem(file) === "test" || stem(file) === "tests")) return { kind: "full" };
+  return undefined;
+}
+
+function purposeSpan(words: string[]): CheckSpan {
+  const purpose = linePurpose(words.join(" "));
+  if (purpose === "lint" || purpose === "build" || purpose === "typecheck" || purpose === "format") return { kind: "side" };
+  if (purpose === "test") return { kind: "full", script: packageScript(words) };
+  return { kind: "full" };
+}
+
+function pytestSpan(words: string[]): CheckSpan {
+  const positionals: string[] = [];
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === "-k" || word === "--keyword" || word === "-m" || word === "--markers" || word === "--lf" || word === "--last-failed") return { kind: "narrow" };
+    if (word.startsWith("-k=") || word.startsWith("--keyword=") || word.startsWith("-m=")) return { kind: "narrow" };
+    if (word.startsWith("-")) continue;
+    positionals.push(word);
+  }
+  return positionals.some(path => !FULL_PATH.has(path)) ? { kind: "narrow" } : { kind: "full" };
+}
+
+function pythonSpan(words: string[]): CheckSpan | undefined {
+  const flag = words.indexOf("-m");
+  if (flag >= 0 && words[flag + 1] === "unittest") return unittestSpan(words.slice(flag + 2));
+  if (flag >= 0 && (words[flag + 1] === "pytest" || words[flag + 1] === "py.test")) return pytestSpan(["pytest", ...words.slice(flag + 2)]);
+  const fileAt = words.findIndex((word, index) => index > 0 && !word.startsWith("-") && ext(word) === ".py");
+  if (fileAt < 0) return undefined;
+  const file = words[fileAt]!;
+  if (!file.endsWith("runtests.py") && !file.endsWith("manage.py")) return positionalFilter(words.slice(fileAt + 1)) ? { kind: "narrow" } : { kind: "full" };
+  let label = false;
+  for (let i = fileAt + 1; i < words.length; i++) {
+    const word = words[i]!;
+    if (/^--(?:playwright|tag|exclude-tag|start-at|start-after)(?:=|$)/u.test(word)) return { kind: "narrow" };
+    if (word === "--verbosity" || word === "--settings" || word === "--parallel" || word === "-v") { if (!word.includes("=")) i++; continue; }
+    if (word.startsWith("-")) continue;
+    label = true;
+  }
+  return label ? { kind: "narrow" } : { kind: "full" };
+}
+
+function unittestSpan(words: string[]): CheckSpan {
+  let narrow = false;
+  for (let i = 0; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === "-s" || word === "--start-directory") {
+      const dir = words[++i] ?? "";
+      if (dir && !FULL_PATH.has(dir.replace(/\/+$/u, ""))) narrow = true;
+      continue;
+    }
+    if (word === "discover" || word === "-v" || word === "--verbose") continue;
+    if (word.startsWith("-")) continue;
+    narrow = true;
+  }
+  return narrow ? { kind: "narrow" } : { kind: "full" };
+}
+
+function cargoSpan(words: string[]): CheckSpan | undefined {
+  const sub = cargoSub(words);
+  if (sub !== "test" && sub !== "nextest") return undefined;
+  let narrow = false;
+  let all = false;
+  const features: string[] = [];
+  const positionals: string[] = [];
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i]!;
+    if (word.startsWith("+") || word === "test" || word === "nextest") continue;
+    if (word === "-p" || word === "--package" || word === "--bin" || word === "--example" || word === "--test" || word === "--bench" || word === "--exclude" || word === "--manifest-path") {
+      narrow = true; i++; continue;
+    }
+    if (word === "--lib" || word === "--bins" || word === "--examples" || word === "--tests" || word === "--benches" || word === "--doc") { narrow = true; continue; }
+    if (word === "--features") { const value = words[++i]; if (value) features.push(value); continue; }
+    if (word.startsWith("--features=")) { features.push(word.slice("--features=".length)); continue; }
+    if (word === "--all-features") { all = true; continue; }
+    if (word.startsWith("-")) continue;
+    positionals.push(word);
+  }
+  if (positionals.length) narrow = true;
+  if (narrow) return { kind: "narrow" };
+  if (all || features.length) return { kind: "extra", note: all && !features.length ? "with all features" : featureNote(features) };
+  return { kind: "full" };
+}
+
+function featureNote(features: string[]): string {
+  const names = features.flatMap(feature => feature.split(/[,\s]+/u).filter(Boolean));
+  if (names.length <= 1) return `with the ${names[0] ?? "extra"} feature`;
+  return `with the ${names.slice(0, -1).join(", ")} and ${names.at(-1)} features`;
+}
+
+function goSpan(words: string[]): CheckSpan | undefined {
+  if (words[1] !== "test") return undefined;
+  if (words.some(word => word === "-run" || word === "-bench" || word === "-fuzz" || word.startsWith("-run=") || word.startsWith("-bench="))) return { kind: "narrow" };
+  const packages = words.slice(2).filter(word => !word.startsWith("-") && !word.includes("="));
+  if (packages.some(pkg => pkg !== "./...")) return { kind: "narrow" };
+  return { kind: "full" };
+}
+
+function mavenSpan(words: string[]): CheckSpan | undefined {
+  if (!mavenRunsTests(words)) return undefined;
+  for (const word of words) {
+    if (word === "-pl" || word === "--projects") return { kind: "narrow" };
+    if (word.startsWith("-pl=") || word.startsWith("--projects=")) return { kind: "narrow" };
+    if (/^-D(?:it\.)?test=/u.test(word)) return { kind: "narrow" };
+  }
+  return { kind: "full" };
+}
+
+function gradleSpan(words: string[]): CheckSpan | undefined {
+  if (!gradleRunsTests(words)) return undefined;
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === "-p" || word === "--project-dir") return { kind: "narrow" };
+    if (!word.startsWith("-") && word.includes(":")) return { kind: "narrow" };
+  }
+  return { kind: "full" };
+}
+
+function dotnetSpan(words: string[]): CheckSpan {
+  return words.slice(2).some(word => !word.startsWith("-") && /\.(?:csproj|fsproj|vbproj)$/iu.test(word)) ? { kind: "narrow" } : { kind: "full" };
+}
+
+function ctestSpan(words: string[]): CheckSpan {
+  for (const word of words.slice(1)) {
+    if (word === "-R" || word === "-L" || word === "-E" || word === "-I" || word === "--tests-regex" || word === "--label-regex" || word === "--exclude-regex") return { kind: "narrow" };
+    if (word.startsWith("-R") && word !== "-R" && !word.startsWith("--")) return { kind: "narrow" };
+  }
+  return { kind: "full" };
+}
+
+function phpunitSpan(words: string[]): CheckSpan {
+  let narrow = false;
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === "--filter" || word === "--testsuite" || word === "--group") { narrow = true; i++; continue; }
+    if (word.startsWith("--filter=") || word.startsWith("--testsuite=")) return { kind: "narrow" };
+    if (!word.startsWith("-") && (word.includes("/") || ext(word) !== "")) narrow = true;
+  }
+  return narrow ? { kind: "narrow" } : { kind: "full" };
+}
+
+function targetSpan(words: string[]): CheckSpan {
+  const target = toolName(words[0]!) === "task" ? taskName(words) : makeTargetName(words);
+  if (!target) return { kind: "full" };
+  if (SIDE_TARGET.test(target)) return { kind: "side" };
+  if (target.includes(":") && !UMBRELLA.has(target)) return { kind: "narrow" };
+  return { kind: "full" };
+}
+
+function positionalFilter(words: string[]): boolean {
+  return words.some(word => !word.startsWith("-") && word !== "--");
+}
+
+function matrixLiterals(matrix: Record<string, unknown> | undefined): Record<string, string[]> {
+  if (!matrix) return {};
+  const out: Record<string, string[]> = {};
+  for (const [key, raw] of Object.entries(matrix)) {
+    if (key === "include" || key === "exclude" || !Array.isArray(raw)) continue;
+    const values = raw.filter(item => typeof item === "string" || typeof item === "number" || typeof item === "boolean").map(String);
+    const unique = [...new Set(values)];
+    if (unique.length === 1 && values.length === raw.length) out[key] = unique;
+  }
+  return out;
+}
+
+function absorbEnv(env: Record<string, string>, source: unknown, matrix: Record<string, string[]>): void {
+  const body = record(source);
+  if (!body) return;
+  for (const [key, value] of Object.entries(body)) {
+    if (typeof value === "number" || typeof value === "boolean") { env[key] = String(value); continue; }
+    if (typeof value !== "string") continue;
+    const trimmed = value.trim();
+    if (!trimmed.includes("${{")) { if (!trimmed.includes("$")) env[key] = trimmed; continue; }
+    const whole = /^\$\{\{\s*([\s\S]+?)\s*\}\}$/u.exec(trimmed);
+    if (!whole) continue;
+    const resolved = evalExpr(whole[1]!, { env, matrix });
+    if (resolved !== undefined && !resolved.includes("${{") && !unresolvedShell(resolved)) env[key] = resolved;
+  }
+}
+
+function expandActions(line: string, known: CiKnown): string {
+  return line.replace(/\$\{\{\s*([^}]+?)\s*\}\}/gu, (_all, expr: string) => {
+    const value = evalExpr(expr.trim(), known);
+    return value === undefined ? " " : value;
+  });
+}
+
+function evalExpr(expr: string, known: CiKnown): string | undefined {
+  const trimmed = expr.trim();
+  const quoted = /^(['"])(.*)\1$/u.exec(trimmed);
+  if (quoted) return quoted[2];
+  // `inputs.task || 'refresh'` has one value when the input is absent. A boolean
+  // expression (`matrix.analysis && 'coverage' || '--no-coverage'`) is not that:
+  // taking the else branch would invent a flag the other cells do not use.
+  const or = /^(.+?)\s*\|\|\s*(['"])(.*)\2$/u.exec(trimmed);
+  if (or && /^(?:env|matrix|inputs|github)\.[A-Za-z_][\w.-]*$/u.test(or[1]!.trim())) {
+    const left = evalExpr(or[1]!.trim(), known);
+    return left ? left : or[3];
+  }
+  const env = /^env\.([A-Za-z_][A-Za-z0-9_]*)$/u.exec(trimmed);
+  if (env) {
+    if (Object.prototype.hasOwnProperty.call(known.env, env[1]!)) return known.env[env[1]!];
+    if (env[1] === "CARGO") return "cargo";
+    return undefined;
+  }
+  const matrix = /^matrix\.([A-Za-z_][A-Za-z0-9_-]*)$/u.exec(trimmed);
+  if (matrix) {
+    const values = known.matrix[matrix[1]!];
+    return values?.length === 1 ? values[0] : undefined;
+  }
+  return undefined;
+}
+
+function fillShell(command: string, env: Record<string, string>): string | undefined {
+  const replaced = command.replace(/"\$([A-Za-z_][A-Za-z0-9_]*)"|'\$([A-Za-z_][A-Za-z0-9_]*)'|\$\{([A-Za-z_][A-Za-z0-9_]*)\}|\$([A-Za-z_][A-Za-z0-9_]*)/gu, (all, quoted1: string, quoted2: string, braced: string, bare: string) => {
+    const name = quoted1 || quoted2 || braced || bare;
+    if (!Object.prototype.hasOwnProperty.call(env, name)) return all;
+    const value = env[name] ?? "";
+    if (/[\s"'\\$]/u.test(value)) return all;
+    return value;
+  });
+  return unresolvedShell(replaced) ? undefined : replaced;
+}
+
+function unresolvedShell(command: string): boolean {
+  return /\$[{(A-Za-z_]/u.test(command);
 }
 
 /** True when the line is an ecosystem command that does not run the repo's tests, so a later line in the step can. */

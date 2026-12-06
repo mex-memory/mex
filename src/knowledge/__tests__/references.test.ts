@@ -83,6 +83,24 @@ describe("knowledge references", () => {
     expect(commandExists("cargo test --verbose --workspace", source)).toBe(true);
     expect(commandExists("ctest -V", source)).toBe(true);
     expect(commandExists("vendor/bin/phpunit", source)).toBe(true);
+    write(".github/workflows/box.yml", [
+      "on: push",
+      "jobs:",
+      "  box:",
+      "    env:",
+      "      TASK: ${{ inputs.task || 'refresh' }}",
+      "    steps:",
+      "      - run: 'node scripts/ci.ts \"$TASK\"'",
+    ].join("\n"));
+    write("azure-pipelines.yml", "steps:\n  - script: dotnet test\n");
+    write(".gitlab-ci.yml", "unit:\n  script: pytest\n");
+    write(".circleci/config.yml", "jobs:\n  test:\n    steps:\n      - run: cargo test --workspace\n");
+    const more = references(root);
+    expect(commandExists("node scripts/ci.ts refresh", more)).toBe(true);
+    expect(commandExists("dotnet test", more)).toBe(true);
+    expect(commandExists("pytest", more)).toBe(true);
+    expect(commandExists("cargo test --workspace", more)).toBe(true);
+    expect(commandExists("node scripts/ci.ts", more)).toBe(false);
     expect(commandExists("mvn verify -DskipTests", source)).toBe(false);
     expect(commandExists("ctest -N", source)).toBe(false);
   });

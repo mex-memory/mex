@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, describe, expect, it } from "vitest";
 import { RepoFiles } from "../../recipes/source.js";
-import { ciCheckCommand, finishHit, isNotFullCheck } from "../commands.js";
+import { checkSpan, ciCheckCommand, ciKnownFrom, finishHit, isNotFullCheck, resolveCiLine } from "../commands.js";
 
 const temps: string[] = [];
 afterAll(() => { for (const path of temps.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -134,5 +134,44 @@ describe("repo check commands", () => {
     expect(finishHit(files, "npm run check")).toBeUndefined();
     expect(finishHit(files, "./gradlew assemble")).toBeUndefined();
     expect(finishHit(files, "mvn verify -DskipTests")).toBeUndefined();
+  });
+
+  it("tells a full run from a feature run, a filter, and a lint step", () => {
+    expect(checkSpan("pnpm run check")).toEqual({ kind: "full", script: true, umbrella: true });
+    expect(checkSpan("pnpm run test")).toEqual({ kind: "full", script: true });
+    expect(checkSpan("pnpm run test:bun")).toEqual({ kind: "narrow" });
+    expect(checkSpan("pnpm --filter @hono/deno run test:deno")).toEqual({ kind: "narrow" });
+    expect(checkSpan("cargo test --verbose --workspace")).toEqual({ kind: "full" });
+    expect(checkSpan("cargo test --verbose --workspace --features pcre2")).toEqual({ kind: "extra", note: "with the pcre2 feature" });
+    expect(checkSpan("cargo test --manifest-path crates/cli/Cargo.toml --lib print_hostname").kind).toBe("narrow");
+    expect(checkSpan("pytest")).toEqual({ kind: "full" });
+    expect(checkSpan("pytest -k unit").kind).toBe("narrow");
+    expect(checkSpan("python -Wall tests/runtests.py -v2")).toEqual({ kind: "full" });
+    expect(checkSpan("python -Wall tests/runtests.py -v2 sphinx_tests").kind).toBe("narrow");
+    expect(checkSpan("python -m unittest discover -v -s scripts/").kind).toBe("narrow");
+    expect(checkSpan("mvn verify javadoc:jar")).toEqual({ kind: "full" });
+    expect(checkSpan("mvn clean test --projects gson").kind).toBe("narrow");
+    expect(checkSpan("make lint").kind).toBe("side");
+    expect(checkSpan("make ci")).toEqual({ kind: "full" });
+    expect(checkSpan("node scripts/ci.ts refresh")).toEqual({ kind: "full" });
+    expect(checkSpan("pnpm exec pytest").kind).toBe("full");
+    expect(checkSpan("pnpm exec pytest").script).not.toBe(true);
+  });
+
+  it("fills a shell variable from one env or matrix value and drops the rest", () => {
+    const known = ciKnownFrom(
+      {},
+      { env: { TASK: "${{ inputs.task || 'refresh' }}", OTHER: "${{ matrix.task }}" }, strategy: { matrix: { task: ["rebuild"], os: ["linux", "mac"] } } },
+      {},
+    );
+    expect(resolveCiLine("node scripts/ci.ts \"$TASK\"", known)).toBe("node scripts/ci.ts refresh");
+    expect(resolveCiLine("node scripts/ci.ts \"$OTHER\"", known)).toBe("node scripts/ci.ts rebuild");
+    expect(resolveCiLine("node scripts/ci.ts \"$MISSING\"", known)).toBeUndefined();
+    expect(resolveCiLine("ctest -C ${{matrix.build_type}} -V", known)).toBe("ctest -V");
+    expect(resolveCiLine("RICHGO_FORCE_COLOR=1 PATH=$HOME/go/bin/:$PATH make richtest", known)).toBe("make richtest");
+    const many = ciKnownFrom({}, { env: { TASK: "${{ matrix.task }}" }, strategy: { matrix: { task: ["refresh", "rebuild"] } } }, {});
+    expect(resolveCiLine("node scripts/ci.ts \"$TASK\"", many)).toBeUndefined();
+    expect(resolveCiLine("mvn verify javadoc:jar ${{ matrix.extra }}", ciKnownFrom({}, { strategy: { matrix: { include: [{ extra: "-pl gson" }] } } }, {}))).toBe("mvn verify javadoc:jar");
+    expect(resolveCiLine("vendor/bin/phpunit ${{ matrix.analysis && '--coverage-clover clover.xml' || '--no-coverage' }}")).toBe("vendor/bin/phpunit");
   });
 });

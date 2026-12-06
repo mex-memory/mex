@@ -300,9 +300,13 @@ describe("CI path obligations", () => {
     });
     await prepare(f);
     const result = await run(f);
-    expect(result.summary).toContain("CI 1 saved, 0 to Review, 0 dropped (1 skipped: paths filter without an exact scope; 1 skipped: no local command for its CI steps)");
+    expect(result.summary).toContain("CI 2 saved, 0 to Review, 0 dropped (1 skipped: paths filter without an exact scope; 1 skipped: no local command for its CI steps)");
     expect(result.summary).toContain("small repo: 1 commit, 1 source file; mined facts skipped");
-    const [procedure] = active(f).filter(entry => entry.mex.kind === "procedure");
+    const procedure = active(f).find(entry => entry.mex.source.ref === ".github/workflows/ci.yml");
+    const ignored = active(f).find(entry => entry.mex.source.ref === ".github/workflows/ignore.yml");
+    expect(ignored?.text).toBe("CI runs `npm run test` on push (`.github/workflows/ignore.yml`).");
+    expect(ignored?.text).not.toContain("docs");
+    expect(ignored?.mex.scope).toEqual(["**"]);
     const text = "After changes in `src/**` and `package.json`, run `npm run test`, `npm run lint` and `npm run generate` (CI runs them in `.github/workflows/ci.yml`).";
     expect(procedure).toMatchObject({ text, mex: {
       scope: ["src/**", "package.json"], one_line: text, evidence: "mined",
@@ -460,6 +464,223 @@ jobs:
       kind: "command", role: "complete",
       target: { run: "node scripts/check.mjs", file: "scripts/check.mjs", pointer: "/" },
     });
+  });
+
+  it("records a paths-ignore workflow as the repo check and names a code path it skips", { timeout: 60_000 }, async () => {
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "app", scripts: { check: "node scripts/check.mjs", test: "node --test" } }),
+      "scripts/check.mjs": "import { execFileSync } from 'node:child_process';\nexecFileSync(process.execPath, ['--test']);\n",
+      ".github/workflows/ci.yml": `on:
+  push:
+    paths-ignore: ["adapters/**", "docs/**", "README.md"]
+  pull_request:
+    paths-ignore: ["adapters/**", "docs/**", ".vscode/**", "LICENSE"]
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - run: npm run check
+      - run: npm run test
+`,
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("CI 1 saved");
+    const text = "CI runs `npm run check` and `npm run test` on push and pull request, except changes under `adapters/**` (`.github/workflows/ci.yml`).";
+    const procedure = active(f).find(entry => entry.mex.kind === "procedure");
+    expect(procedure?.text).toBe(text);
+    expect(procedure?.mex.scope).toEqual(["**"]);
+    expect(procedure?.text).not.toContain("docs/**");
+    expect(procedure?.text).not.toContain("README");
+    expect(procedure?.text).not.toContain(".vscode");
+  });
+
+  it("does not record a narrowed, docs, label, or tag job as the repo check", { timeout: 60_000 }, async () => {
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "app", scripts: { test: "grunt test --verbose" } }),
+      "tests/runtests.py": "from django.test.runner import get_runner\n",
+      Makefile: "lint:\n\techo lint\n",
+      "Cargo.toml": "[package]\nname = \"app\"\n",
+      "go.mod": "module example.com/app\n",
+      ".github/workflows/tests.yml": `on: [push, pull_request]
+jobs:
+  suite:
+    runs-on: ubuntu-latest
+    steps:
+      - run: python -Wall tests/runtests.py -v2
+      - run: npm test
+      - run: python -m unittest discover -v -s scripts/
+      - run: pytest -k unit
+  labeled:
+    if: contains(github.event.pull_request.labels.*.name, 'coverage')
+    runs-on: ubuntu-latest
+    steps:
+      - run: go test ./...
+`,
+      ".github/workflows/docs.yml": `on:
+  pull_request:
+    paths: ["docs/**"]
+jobs:
+  docs:
+    runs-on: ubuntu-latest
+    steps:
+      - run: make lint
+      - run: python -Wall tests/runtests.py -v2 sphinx_tests
+`,
+      ".github/workflows/release.yml": `on:
+  push:
+    tags: ["v*"]
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo test --workspace
+`,
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("CI 1 saved");
+    const procedures = active(f).filter(entry => entry.mex.kind === "procedure");
+    expect(procedures.map(entry => entry.text)).toEqual([
+      "CI runs `python -Wall tests/runtests.py -v2` on push and pull request (`.github/workflows/tests.yml`).",
+    ]);
+    const text = procedures[0]!.text;
+    expect(text).not.toContain("sphinx_tests");
+    expect(text).not.toContain("make lint");
+    expect(text).not.toContain("npm");
+    expect(text).not.toContain("unittest");
+    expect(text).not.toContain("pytest");
+    expect(text).not.toContain("go test");
+    expect(text).not.toContain("cargo test");
+    expect(procedures.some(entry => entry.mex.source.ref === ".github/workflows/docs.yml")).toBe(false);
+    expect(procedures.some(entry => entry.mex.source.ref === ".github/workflows/release.yml")).toBe(false);
+    expect(text).not.toBe("CI runs `pytest -k unit` on push and pull request (`.github/workflows/tests.yml`).");
+  });
+
+  it("says a command covers only part of the suite when nothing wider exists", { timeout: 60_000 }, async () => {
+    const f = fixture({
+      "pyproject.toml": "[tool.pytest.ini_options]\ntestpaths = ['tests']\n",
+      ".github/workflows/ci.yml": "on: push\njobs:\n  t:\n    runs-on: ubuntu-latest\n    steps:\n      - run: pytest -k unit\n",
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("CI 1 saved");
+    const text = active(f).find(entry => entry.mex.kind === "procedure")?.text;
+    expect(text).toBe("CI runs `pytest -k unit` on push (`.github/workflows/ci.yml`), which covers only part of the suite.");
+    expect(text).not.toBe("CI runs `pytest -k unit` on push (`.github/workflows/ci.yml`).");
+  });
+
+  it("shows the full cargo run and a feature run, and leaves a package test out", { timeout: 60_000 }, async () => {
+    const f = fixture({
+      "Cargo.toml": "[package]\nname = \"app\"\n",
+      ".github/workflows/ci.yml": `on: [push, pull_request]
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - run: cargo test --verbose --workspace
+      - run: cargo test --verbose --workspace --features pcre2
+      - if: matrix.target == ''
+        run: cargo test --manifest-path crates/cli/Cargo.toml --lib print_hostname
+      - run: cargo test --bin rg available_shorts
+`,
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("CI 1 saved");
+    const text = active(f).find(entry => entry.mex.kind === "procedure")?.text;
+    expect(text).toBe("CI runs `cargo test --verbose --workspace` on push and pull request (`.github/workflows/ci.yml`). `cargo test --verbose --workspace --features pcre2` also runs, with the pcre2 feature.");
+    expect(text).not.toContain("print_hostname");
+    expect(text).not.toContain("--bin");
+    expect(text).not.toContain("manifest-path");
+    expect(text).not.toContain("-p ");
+  });
+
+  it("resolves a CI variable from the job env or one matrix value, and drops one it cannot", { timeout: 60_000 }, async () => {
+    const f = fixture({
+      "scripts/ci.ts": "console.log('box')\n",
+      "scripts/check.ts": "console.log('box')\n",
+      ".github/workflows/box.yml": `on: push
+jobs:
+  refresh:
+    runs-on: ubuntu-latest
+    env:
+      TASK: "\${{ inputs.task || 'refresh' }}"
+    steps:
+      - run: 'node scripts/ci.ts "$TASK"'
+      - run: 'node scripts/ci.ts "$MISSING"'
+  one:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        task: [rebuild]
+    env:
+      TASK: "\${{ matrix.task }}"
+    steps:
+      - run: 'node scripts/ci.ts "$TASK"'
+  many:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        task: [refresh, rebuild]
+    env:
+      TASK: "\${{ matrix.task }}"
+    steps:
+      - run: 'node scripts/check.ts "$TASK"'
+`,
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("CI 1 saved");
+    const text = active(f).find(entry => entry.mex.kind === "procedure")?.text ?? "";
+    expect(text).toContain("`node scripts/ci.ts refresh`");
+    expect(text).toContain("`node scripts/ci.ts rebuild`");
+    expect(text).not.toContain("$TASK");
+    expect(text).not.toContain("$MISSING");
+    expect(text).not.toContain("scripts/check.ts");
+    expect(text).not.toContain("[unverified command removed]");
+  });
+
+  it("reads Azure Pipelines, GitLab CI, and CircleCI script steps the same way", { timeout: 60_000 }, async () => {
+    const f = fixture({
+      "app.csproj": "<Project></Project>\n",
+      "Cargo.toml": "[package]\nname = \"app\"\n",
+      "pyproject.toml": "[tool.pytest.ini_options]\ntestpaths = ['tests']\n",
+      "azure-pipelines.yml": `trigger:
+  - main
+steps:
+  - script: dotnet test
+  - script: 'node scripts/ci.ts "$UNRESOLVED"'
+`,
+      ".gitlab-ci.yml": `unit:
+  script: pytest
+needs-redis:
+  services:
+    - redis:latest
+  script: go test ./...
+`,
+      ".circleci/config.yml": `version: 2.1
+jobs:
+  test:
+    docker:
+      - image: cimg/base
+    steps:
+      - run: cargo test --workspace
+`,
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("CI 3 saved");
+    const texts = active(f).filter(entry => entry.mex.kind === "procedure").map(entry => entry.text).sort();
+    expect(texts).toEqual([
+      "CI runs `cargo test --workspace` (`.circleci/config.yml`).",
+      "CI runs `dotnet test` on push (`azure-pipelines.yml`).",
+      "CI runs `pytest` on push and merge request (`.gitlab-ci.yml`).",
+    ]);
+    expect(texts.join("\n")).not.toContain("pull request");
+    expect(texts.join("\n")).not.toContain("$UNRESOLVED");
+    expect(texts.join("\n")).not.toContain("`go test");
+    expect(texts.join("\n")).not.toContain("[unverified command removed]");
   });
 });
 
