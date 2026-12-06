@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { runGit } from "../git-run.js";
 import { lstatSync } from "node:fs";
 import { readBoundedTextFile } from "../knowledge/files.js";
 import { assertNoSecrets } from "../knowledge/gates.js";
@@ -11,9 +11,9 @@ export interface RepoVocabulary { words: Set<string>; text: string; }
 const words = (s: string) => s.normalize("NFKC").match(/[\p{L}\p{N}_-]+/gu) ?? [];
 /** Bounded, read-only repo vocabulary. Learned notes cannot attest to themselves. */
 export function repoVocabulary(root: string): RepoVocabulary {
-  let paths: string[];
-  try { paths = execFileSync("git", ["ls-files", "-z"], { windowsHide: true, cwd: root, timeout: 5000, maxBuffer: 1 << 20, stdio: ["ignore", "pipe", "ignore"], env: backgroundEnvironment() }).toString().split("\0"); }
-  catch { paths = ["README.md", "package.json", "pyproject.toml", "Cargo.toml", "go.mod"]; }
+  const listed = runGit({ args: ["ls-files", "-z"], cwd: root, maxBuffer: 1 << 20, env: backgroundEnvironment() });
+  // A miss keeps the small fallback. An empty list would drop privacy holds.
+  const paths = listed.kind === "ok" ? listed.stdout.split("\0") : ["README.md", "package.json", "pyproject.toml", "Cargo.toml", "go.mod"];
   const corpus: string[] = [];
   let bytes = 0, files = 0;
   for (const path of paths.sort()) {

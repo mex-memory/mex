@@ -1,5 +1,6 @@
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { KnowledgeError } from "../knowledge/contract.js";
+import { gitSlowSentence, runGit } from "../git-run.js";
 import type { Position } from "./evidence.js";
 
 /** Git owns the HEAD/ref locks and aborts on stdin EOF, including if the Node
@@ -32,13 +33,16 @@ export async function withCheckoutPublication<T>(checkout: string, at: Position,
   try {
     await preparation;
     if (child.exitCode !== null || child.signalCode !== null) throw new KnowledgeError("GIT_BUSY", "The checkout guard ended before publication.");
-    const read = (args: string[]) => execFileSync("git", ["-C", checkout, ...args], {
-      env, encoding: "utf8", windowsHide: true, timeout: 1500, maxBuffer: 4096, stdio: ["ignore", "pipe", "ignore"],
-    }).trim();
-    let matches = false;
-    try { matches = read(["symbolic-ref", "--quiet", "HEAD"]) === at.branch && read(["rev-parse", "--verify", "HEAD"]) === at.head; }
-    catch { /* A detached or unavailable position cannot authorize publication. */ }
-    if (!matches) {
+    const read = (args: string[]) => {
+      const result = runGit({ args: ["-C", checkout, ...args], env, maxBuffer: 4096 });
+      if (result.kind === "ok") return result.stdout.trim();
+      // A miss is not "the branch changed". Hold the fix instead of publishing on a guess.
+      if (result.kind === "unanswered" || result.kind === "missing") throw new KnowledgeError("GIT_BUSY", gitSlowSentence("publish this fix"));
+      return undefined;
+    };
+    const branch = read(["symbolic-ref", "--quiet", "HEAD"]);
+    const head = read(["rev-parse", "--verify", "HEAD"]);
+    if (branch !== at.branch || head !== at.head) {
       throw new KnowledgeError("STALE_PREVIEW", "The branch changed before the publication guard was prepared.");
     }
     // The caller rechecks source, entry and consent under these same locks.

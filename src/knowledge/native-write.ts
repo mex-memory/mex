@@ -4,7 +4,7 @@
  * exclude file. The coordinator defers background writes between sessions.
  */
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { gitSlowSentence, runGit } from "../git-run.js";
 import { existsSync, statSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { containedDirectory, readBoundedTextFile } from "./files.js";
@@ -84,19 +84,21 @@ function existingParent(root: string, path: string): string | undefined {
 
 const literalPathspec = (path: string) => process.platform === "win32" ? `:(literal,icase)${path}` : `:(literal)${path}`;
 
-function tracked(root: string, path: string): boolean {
-  try {
-    execFileSync("git", ["-C", root, "ls-files", "--error-unmatch", "--", literalPathspec(path)],
-      { stdio: "ignore", windowsHide: true, timeout: 2000 });
-    return true;
-  } catch (error) { return (error as { status?: number }).status !== 1; }
+/** True when git says the path is tracked, false when it says not, undefined when git did not answer. */
+function tracked(root: string, path: string): boolean | undefined {
+  const result = runGit({ args: ["-C", root, "ls-files", "--error-unmatch", "--", literalPathspec(path)], maxBuffer: 64 * 1024 });
+  if (result.kind === "ok") return true;
+  if (result.kind === "exit" && result.status === 1) return false;
+  if (result.kind === "exit" && result.status === 128 && /not a git repository/i.test(result.stderr)) return false;
+  if (result.kind === "missing") return false;
+  return undefined;
 }
 
 function gitPath(root: string, name: string): string | undefined {
-  try {
-    const path = execFileSync("git", ["-C", root, "rev-parse", "--git-path", name], { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
-    return path ? (path.startsWith("/") || /^[A-Za-z]:/u.test(path) ? path : join(root, path)) : undefined;
-  } catch { return undefined; }
+  const result = runGit({ args: ["-C", root, "rev-parse", "--git-path", name], maxBuffer: 4096 });
+  if (result.kind !== "ok") return undefined;
+  const path = result.stdout.trim();
+  return path ? (path.startsWith("/") || /^[A-Za-z]:/u.test(path) ? path : join(root, path)) : undefined;
 }
 
 /** git's per-clone exclude file (worktrees share it). */
@@ -111,7 +113,7 @@ function indexRevision(index: string): string | undefined {
   } catch (error) { return (error as NodeJS.ErrnoException).code === "ENOENT" ? "missing" : undefined; }
 }
 
-function localTracking(root: string, paths: ReadonlySet<string>): (path: string) => boolean {
+function localTracking(root: string, paths: ReadonlySet<string>): (path: string) => boolean | undefined {
   const check = (path: string) => tracked(root, path);
   // Paths are preflighted ASCII. Keep the command comfortably inside Windows' command-line limit.
   const args = [...paths].map(literalPathspec);
@@ -122,16 +124,15 @@ function localTracking(root: string, paths: ReadonlySet<string>): (path: string)
   if (revision === undefined) return check;
   const fold = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
   const matches = new Set<string>();
-  try {
-    const output = execFileSync("git", ["-C", root, "ls-files", "-z", "--", ...args],
-      { encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true });
-    // Like --error-unmatch on a single path, a tracked descendant counts as a match.
-    for (const name of output.split("\0")) {
-      for (let path = name; path && path !== "."; path = posix.dirname(path)) {
-        matches.add(fold(path));
-      }
+  const listed = runGit({ args: ["-C", root, "ls-files", "-z", "--", ...args], mode: "once", timeoutMs: 10_000, maxBuffer: 1024 * 1024 });
+  if (listed.kind === "unanswered") return () => undefined;
+  if (listed.kind !== "ok") return check;
+  // Like --error-unmatch on a single path, a tracked descendant counts as a match.
+  for (const name of listed.stdout.split("\0")) {
+    for (let path = name; path && path !== "."; path = posix.dirname(path)) {
+      matches.add(fold(path));
     }
-  } catch { return check; }
+  }
   // Git can stage a file during a rebuild. Recheck against the current index before touching it.
   return path => indexRevision(index) === revision ? matches.has(fold(path)) : check(path);
 }
@@ -175,9 +176,9 @@ function scopeIgnore(root: string, path: string): string {
 }
 
 /** True when this folder already has a Git ignore file MEX did not write. Leave that file alone. */
-function unownedScopeIgnore(root: string, path: string, isTracked: (path: string) => boolean): boolean {
+function unownedScopeIgnore(root: string, path: string, isTracked: (path: string) => boolean | undefined): boolean {
   const ignore = scopeIgnorePath(path);
-  if (isTracked(ignore)) return true;
+  if (isTracked(ignore) !== false) return true;
   try {
     const current = readText(join(root, ...ignore.split("/")));
     return current !== undefined && current !== scopeIgnore(root, path);
@@ -191,9 +192,9 @@ function excludeLists(root: string, path: string): boolean {
   return nativeExcludeBlock(text)?.[0].split(/\r?\n/u).includes(`/${path}`) ?? false;
 }
 
-function protectScope(root: string, path: string, isTracked: (path: string) => boolean, writer?: RecordWriter): boolean {
+function protectScope(root: string, path: string, isTracked: (path: string) => boolean | undefined, writer?: RecordWriter): boolean {
   const ignore = scopeIgnorePath(path);
-  if (isTracked(ignore)) return false;
+  if (isTracked(ignore) !== false) return false;
   // parentOf would create this leaf before the journaled write, so a new folder
   // would look like one that already existed and uninstall would keep it.
   existingParent(root, path);
@@ -205,13 +206,13 @@ function protectScope(root: string, path: string, isTracked: (path: string) => b
   return current === undefined || current === desired;
 }
 
-function unprotectScope(root: string, path: string, isTracked: (path: string) => boolean, writer?: RecordWriter): void {
+function unprotectScope(root: string, path: string, isTracked: (path: string) => boolean | undefined, writer?: RecordWriter): void {
   const ignore = scopeIgnorePath(path);
-  if (isTracked(ignore)) return;
+  if (isTracked(ignore) !== false) return;
   const full = join(root, ignore);
   const owned = scopeIgnore(root, path);
   if (readText(full) === owned) writeExact(writer, full, owned, undefined, () => {
-    if (isTracked(ignore) || existsSync(join(root, path))) throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
+    if (isTracked(ignore) !== false || existsSync(join(root, path))) throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git ignore file is still in use.");
   });
 }
 
@@ -254,13 +255,18 @@ function removeMovedRules(root: string, before: Record<string, string>, planned:
     const key = posix.basename(name) + ":" + digest;
     byHash.set(key, [...byHash.get(key) ?? [], name]);
   }
-  let names: string[];
-  try {
-    const list = (flags: string[]) => execFileSync("git", ["-C", root, "ls-files", "-z", ...flags,
-      "--exclude-standard", "--", ":(glob)**/AGENTS.md", ":(glob)**/.gitignore", ":(glob)**/mex-local-area-*.md"],
-    { encoding: "utf8", windowsHide: true, timeout: 2000, maxBuffer: 256 * 1024 }).split("\0");
-    names = [...list(["--others", "--ignored"]), ...list(["--others"])];
-  } catch { return missing.map(([name]) => name); }
+  const list = (flags: string[]) => {
+    const result = runGit({
+      args: ["-C", root, "ls-files", "-z", ...flags, "--exclude-standard", "--",
+        ":(glob)**/AGENTS.md", ":(glob)**/.gitignore", ":(glob)**/mex-local-area-*.md"],
+      maxBuffer: 256 * 1024,
+    });
+    return result.kind === "ok" ? result.stdout.split("\0") : undefined;
+  };
+  // Unknown is not an empty tree: a slow git must not delete a rule that may still be here.
+  const ignored = list(["--others", "--ignored"]), loose = list(["--others"]);
+  if (!ignored || !loose) return missing.map(([name]) => name);
+  const names = [...ignored, ...loose];
   const byIgnore = new Map(missing.filter(([name]) => scopedAgents(name)).map(([name]) => [scopeIgnore(root, name), name]));
   const retry = new Set<string>();
   for (const name of new Set(names.filter(Boolean).map(name =>
@@ -279,7 +285,10 @@ function removeMovedRules(root: string, before: Record<string, string>, planned:
       const current = readText(full);
       if (!owner && current?.includes(GENERATED_MARK)) original = byHash.get(posix.basename(name) + ":" + hash(current));
       if (!original || current === undefined && !owner) continue;
-      if (tracked(root, name) || owner && tracked(root, scopeIgnorePath(name))
+      const fileTracked = tracked(root, name);
+      const ignoreTracked = owner ? tracked(root, scopeIgnorePath(name)) : false;
+      // Unknown is not "untracked": a slow git must not delete a file that may be in the index.
+      if (fileTracked !== false || ignoreTracked !== false
         || current !== undefined && (owner ? hash(current) !== before[owner] : ignoredBy?.startsWith("# mex: personal rules "))) {
         original.forEach(path => retry.add(path));
         result.kept.push(name);
@@ -353,10 +362,15 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
       after.files[name] = before.files[name];
     }
     for (const file of files) {
-      if (isTracked?.(file.path)) {
-        result.kept.push(file.path);
-        result.notes.push(`${file.path} is tracked; personal rules were not written.`);
-        continue;
+      if (isTracked) {
+        const flag = isTracked(file.path);
+        if (flag !== false) {
+          result.kept.push(file.path);
+          result.notes.push(flag
+            ? `${file.path} is tracked; personal rules were not written.`
+            : gitSlowSentence(`write ${file.path}`));
+          continue;
+        }
       }
       // parentOf would create this leaf, and then a folder that was already there
       // would look the same as one this write created. Check existing ancestors
@@ -390,7 +404,7 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
       if (current === file.text) result.unchanged.push(file.path);
       else {
         writeExact(options.writer, full, current, file.text, isTracked && scopedAgents(file.path) ? () => {
-          if (isTracked!(file.path) || (protectedScopes.has(file.path)
+          if (isTracked!(file.path) !== false || (protectedScopes.has(file.path)
             ? readText(join(root, scopeIgnorePath(file.path))) !== scopeIgnore(root, file.path)
             : !excludeLists(root, file.path))) {
             throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git protection changed.");
@@ -402,7 +416,7 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
     }
     for (const [path, wrote] of Object.entries(before.files)) {
       if (planned.has(path)) continue;
-      if (isTracked?.(path)) { result.kept.push(path); continue; }
+      if (isTracked && isTracked(path) !== false) { result.kept.push(path); continue; }
       if (!existingParent(root, path)) continue;
       const full = join(root, ...path.split("/"));
       const current = readText(full);

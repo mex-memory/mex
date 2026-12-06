@@ -1,5 +1,5 @@
 /** Exact tracked-file cleanup proposals. This module never writes a file. */
-import { execFileSync } from "node:child_process";
+import { runGit } from "../git-run.js";
 import { planManagedBlockEdit } from "../managed-block.js";
 import { parseDocument } from "../wiki/markdown/parse.js";
 import { readText } from "./safe-files.js";
@@ -50,16 +50,15 @@ export function planInstructionRewrite(text: string): { after?: string; review: 
 /** Setup can count known tracked cleanups without scanning or converting the old notes. */
 export function upgradeSetupLines(root: string): string[] {
   let count = 0;
-  try {
-    const tracked = execFileSync("git", ["-C", root, "ls-files", "-z", "--", ...OBSOLETE, ...INSTRUCTIONS],
-      { encoding: "utf8", timeout: 700, maxBuffer: 4096, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
-    for (const path of tracked.split("\0").filter(Boolean)) {
+  const tracked = runGit({ args: ["-C", root, "ls-files", "-z", "--", ...OBSOLETE, ...INSTRUCTIONS], maxBuffer: 4096 });
+  if (tracked.kind === "ok") {
+    for (const path of tracked.stdout.split("\0").filter(Boolean)) {
       try {
         const text = readText(root, path);
         if (text !== null && (OBSOLETE.includes(path) || planInstructionRewrite(text).after !== undefined)) count++;
       } catch { /* The full preview reports files that need review. */ }
     }
-  } catch { /* Setup can still show what upgrade does without a file count. */ }
+  }
   return [
     "This repo has MEX 0.8 files.",
     count ? `Upgrade changes at least ${count} tracked ${count === 1 ? "file" : "files"} on a new branch and pushes nothing.`

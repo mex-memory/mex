@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
+import { gitMissingSentence, gitRefusedSentence, gitSlowSentence, runGit } from "../git-run.js";
 import { join } from "node:path";
 import { z } from "zod";
 import { openRecord, openRecordReadOnly, type RecordWriter } from "../record/index.js";
@@ -37,8 +37,14 @@ export interface ReviewPreview { id: string; action: ReviewAction; revision: str
 interface Prepared { preview: ReviewPreview; group: ReviewGroup; entry: KnowledgeEntry; team?: TeamPreview; at: Position; names?: string; notes: ReturnType<typeof readNotes>; }
 const stale = () => new KnowledgeError("STALE_PREVIEW", "Review inputs changed; preview the action again.");
 function trackedNames(root: string): string {
-  return execFileSync("git", ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-    { windowsHide: true, env: backgroundEnvironment(), encoding: "utf8", timeout: 1500, maxBuffer: 1 << 20, stdio: ["ignore", "pipe", "ignore"] });
+  const result = runGit({
+    args: ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+    env: backgroundEnvironment(), maxBuffer: 1 << 20,
+  });
+  if (result.kind === "ok") return result.stdout;
+  if (result.kind === "unanswered") throw new Error(gitSlowSentence("review this"));
+  if (result.kind === "missing") throw new Error(gitMissingSentence("review this"));
+  throw new Error(gitRefusedSentence(result.stderr, "review this"));
 }
 function choose(groups: ReviewGroup[], selector: string): ReviewGroup {
   const visible = groups.slice(0, REVIEW_VISIBLE);

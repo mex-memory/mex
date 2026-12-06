@@ -11,6 +11,7 @@ import { currentGraphPath } from "../graph/storage.js";
  * bounded file listing, and one bounded `git log` call.
  */
 import { execFileSync } from "node:child_process";
+import { runGit } from "../git-run.js";
 import { existsSync, readdirSync, readFileSync, lstatSync } from "node:fs";
 import { resolve, posix } from "node:path";
 import { openGraphDatabase } from "../graph/db/database.js";
@@ -376,18 +377,15 @@ function isSourceFile(path: string): boolean {
   return dot > path.lastIndexOf("/") && SOURCE_EXTENSIONS.has(path.slice(dot).toLowerCase());
 }
 
-/** Source files listed by Git (so ignore rules apply), or `null` outside a usable repository. */
-function listFilesWithGit(projectRoot: string): string[] | null {
-  try {
-    const output = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
-      windowsHide: true,
-      cwd: projectRoot, encoding: "utf8", maxBuffer: SUBSYSTEM_LIMITS.gitListBytes, timeout: SUBSYSTEM_LIMITS.gitTimeoutMs,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    return output.split("\0").filter((path) => path !== "" && isSourceFile(path));
-  } catch {
-    return null;
-  }
+/** Source files listed by Git, `null` outside a usable repository, or `"unanswered"` when git did not answer. */
+function listFilesWithGit(projectRoot: string): string[] | null | "unanswered" {
+  const result = runGit({
+    args: ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    cwd: projectRoot, mode: "once", timeoutMs: SUBSYSTEM_LIMITS.gitTimeoutMs, maxBuffer: SUBSYSTEM_LIMITS.gitListBytes,
+  });
+  if (result.kind === "unanswered") return "unanswered";
+  if (result.kind !== "ok") return null;
+  return result.stdout.split("\0").filter((path) => path !== "" && isSourceFile(path));
 }
 
 /** Bounded directory walk for a checkout Git cannot list. Excluded folders are never entered. */
@@ -478,7 +476,10 @@ export function readGitCommitFiles(projectRoot: string, options: GitHistoryOptio
 export function computeSubsystemPlan(projectRoot: string, options: GitHistoryOptions = {}): SubsystemPlan | null {
   try {
     const graph = options.useGraph === false ? null : readGraphSubsystemInputs(projectRoot);
-    const files = graph?.files ?? listFilesWithGit(projectRoot) ?? walkSourceTree(projectRoot);
+    const listed = graph?.files ?? listFilesWithGit(projectRoot);
+    // A slow git is not "no files". Walking the tree would include ignored paths.
+    if (listed === "unanswered") return null;
+    const files = listed ?? walkSourceTree(projectRoot);
     const commits = readGitCommitFiles(projectRoot, options);
     const fileEdges = graph?.fileEdges ?? readTreeImportEdges(projectRoot, files);
     const plan = rankSubsystemCandidates({

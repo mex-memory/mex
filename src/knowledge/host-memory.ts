@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { lstatSync, opendirSync, readFileSync, statSync } from "node:fs";
+import { runGit } from "../git-run.js";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from "node:path";
 import { parseDocument } from "yaml";
@@ -60,8 +60,12 @@ function mainCheckout(root: string): string | undefined {
   try {
     let common: string | undefined;
     try { common = commonDirFromFiles(root); } catch { common = undefined; }
-    common ??= execFileSync("git", ["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"],
-      { encoding: "utf8", timeout: 1500, maxBuffer: 4096, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim();
+    if (common === undefined) {
+      const result = runGit({ args: ["-C", root, "rev-parse", "--path-format=absolute", "--git-common-dir"], maxBuffer: 4096 });
+      // A miss is not "this folder has no git". The caller keeps the explicit project root.
+      if (result.kind !== "ok") return undefined;
+      common = result.stdout.trim();
+    }
     return basename(common) === ".git" ? realPath(dirname(common)) : undefined;
   } catch { return undefined; /* A non-Git folder has only its explicit project root. */ }
 }

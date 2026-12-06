@@ -209,7 +209,7 @@ function runGit(rootDir: string, args: readonly string[]): { status: number | nu
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
     env: { ...process.env, LC_ALL: "C" },
-    timeout: 5_000,
+    timeout: 10_000,
     maxBuffer: 64 * 1024,
     windowsHide: true,
   });

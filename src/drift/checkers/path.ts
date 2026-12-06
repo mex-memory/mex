@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { runGit } from "../../git-run.js";
 import { existsSync } from "node:fs";
 import { dirname, relative, resolve } from "node:path";
 import { parseJsonc } from "../../jsonc.js";
@@ -121,13 +122,14 @@ function collectSourceLiterals(issues: DriftIssue[], repository: RepositoryInven
   const candidates = [...new Set(issues.map((issue) => issue.claim!.value))]
     .filter((value) => value.includes("/") && SOURCE_EXTENSION.test(value) && !/[\n\r"'`]/.test(value));
   if (!candidates.length || candidates.length > 64 || candidates.join("\n").length > 16_384) return found;
+  const listed = runGit({
+    args: ["grep", "-l", "-z", "-F", "-f", "-", "--", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.py", "*.go", "*.rs"],
+    cwd: repository.root, input: candidates.join("\n") + "\n", mode: "once", timeoutMs: 10_000, maxBuffer: 1_048_576,
+  });
+  // No match, a miss, or a refusal keeps the findings. A slow git must not clear them.
+  if (listed.kind !== "ok") return found;
   try {
-    const output = execFileSync("git", ["grep", "-l", "-z", "-F", "-f", "-", "--", "*.ts", "*.tsx", "*.js", "*.jsx", "*.mjs", "*.cjs", "*.py", "*.go", "*.rs"], {
-      windowsHide: true,
-      cwd: repository.root, input: candidates.join("\n") + "\n", encoding: "utf8",
-      maxBuffer: 1_048_576, timeout: 5000, stdio: ["pipe", "pipe", "ignore"],
-    });
-    const files = output.split("\0").filter(Boolean);
+    const files = listed.stdout.split("\0").filter(Boolean);
     if (files.length > 1024) return found;
     let remaining = 8_388_608;
     for (const file of files) {

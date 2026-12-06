@@ -6,6 +6,7 @@
  */
 import { createHash } from "node:crypto";
 import { execFile, execFileSync } from "node:child_process";
+import { runGit } from "../git-run.js";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -361,9 +362,6 @@ export function reviewItems(entries: RuleEntry[], root: string, listed?: readonl
   return review;
 }
 
-/** Git classifies exclude rules. Past this, setup keeps going with the root `.gitignore` names. */
-const IGNORE_CHECK_MS = 3_000;
-
 /**
  * A missing path is not stale when Git would ignore it (wildcards, nested
  * `.gitignore`, info/exclude, and the global excludes file). `undefined` means
@@ -372,23 +370,14 @@ const IGNORE_CHECK_MS = 3_000;
 function gitIgnored(root: string, refs: readonly string[]): Set<string> | undefined {
   const unique = [...new Set(refs.map(slash).filter(Boolean))];
   if (!unique.length) return new Set();
-  try {
-    const stdout = execFileSync("git", ["-C", root, "-c", "core.quotepath=off", "check-ignore", "--no-index", "-z", "--stdin"], {
-      input: `${unique.join("\0")}\0`,
-      encoding: "utf8",
-      timeout: IGNORE_CHECK_MS,
-      maxBuffer: 1024 * 1024,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "ignore"],
-      env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
-    });
-    return new Set(splitNul(stdout));
-  } catch (error) {
-    const failed = error as { status?: number; stdout?: string };
-    // Exit 1 is "none of these paths are ignored", not a failure.
-    if (failed.status === 1) return new Set(splitNul(failed.stdout ?? ""));
-    return undefined;
-  }
+  const result = runGit({
+    args: ["-C", root, "-c", "core.quotepath=off", "check-ignore", "--no-index", "-z", "--stdin"],
+    input: `${unique.join("\0")}\0`, maxBuffer: 1024 * 1024,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+  });
+  // Exit 1 is "none of these paths are ignored", and it can still name the ones that are.
+  if (result.kind === "ok" || result.kind === "exit" && result.status === 1) return new Set(splitNul(result.stdout));
+  return undefined;
 }
 
 function splitNul(text: string): string[] {
