@@ -3,6 +3,21 @@ import { verifyBundle } from './bundle.mjs';
 import { authorize } from './plan.mjs';
 import { npm, npmEnvironment, run } from './commands.mjs';
 
+export async function checkRegistryPrerequisites(plan, request = fetch) {
+  if (plan.dryRun) return;
+  const name = 'mex-agent-graph-win32-arm64';
+  let response;
+  try {
+    response = await request(`https://registry.npmjs.org/${name}`, { method: 'HEAD', signal: AbortSignal.timeout(15_000) });
+  } catch (error) {
+    throw new Error(`Could not check ${name} on npm: ${error.message}`, { cause: error });
+  }
+  if (response.status === 404) {
+    throw new Error(`Missing npm package ${name}. Run graph-placeholders/setup-graph-packages.ps1 to create it and link trusted publishing, then rerun the release.`);
+  }
+  if (!response.ok) throw new Error(`Could not check ${name} on npm: HTTP ${response.status}.`);
+}
+
 export async function publishBundle(directory, plan, evidence, { invoke = npm, verify = verifyBundle, env = process.env, log = console.log } = {}) {
   authorize(plan, evidence);
   if (!plan.dryRun && (env.GITHUB_ACTIONS !== 'true' || !['push', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME) || env.GITHUB_SHA !== plan.commit)) throw new Error('Real publishing is allowed only in the protected release workflow');

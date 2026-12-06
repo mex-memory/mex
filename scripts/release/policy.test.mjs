@@ -8,7 +8,7 @@ import { makePlan, authorize, requireEvidence, optionalFor, packagesFor, GRAPH_T
 import { platformPackageName } from '../../src/hooks/shim/binary.ts';
 import { graphPlatformPackage } from '../../src/graph/engine-platform.ts';
 import { checkManifest, verifyBundle } from './bundle.mjs';
-import { publishBundle, githubReleaseArgs } from './publish.mjs';
+import { checkRegistryPrerequisites, publishBundle, githubReleaseArgs } from './publish.mjs';
 import { localRegistry } from './registry.mjs';
 import { npm, run, npmEnvironment } from './commands.mjs';
 import { executePromotion, planPromotion, promoteCli } from './promote.mjs';
@@ -36,14 +36,16 @@ test('release artifacts and optional dependencies match the shipped platform res
   }
   assert.equal(optional['mex-agent-hook-windows-x64'], version);
   assert.equal(Object.hasOwn(optional, 'mex-agent-hook-win32-x64'), false);
-  assert.equal(graphPlatformPackage('win32', 'arm64'), undefined);
+  assert.equal(optional['mex-agent-graph-win32-arm64'], version);
+  assert.equal(graphPlatformPackage('win32', 'arm64'), 'mex-agent-graph-win32-arm64');
+  assert.equal(graphPlatformPackage('win32', 'ia32'), undefined);
 });
 
 test('tags must match all package versions and select exact dist-tags', () => {
   for (const v of ['0.9.0-beta.1', '0.9.0-beta.1.1', '0.9.0-beta.2', '0.9.0-rc.3', '0.9.0']) {
     const p = makePlan(input({ version: v, event: 'push', refType: 'tag', refName: 'v' + v }));
     assert.equal(p.distTag, v.includes('-') ? 'next' : 'latest'); assert.equal(p.dryRun, false); assert.equal(p.requireGates, true);
-    assert.equal(p.packages.length, 12); assert.equal(p.packages.at(-1).name, 'mex-agent');
+    assert.equal(p.packages.length, 13); assert.equal(p.packages.at(-1).name, 'mex-agent');
   }
   assert.equal(makePlan(input({ version: '0.9.0-beta.1.1', event: 'push', refType: 'tag', refName: 'v0.9.0-beta.1.1' })).release, 'beta.1');
   for (const v of ['0.9.0-beta.1.0', '0.9.0-beta.1.01', '0.9.0-rc.1.1']) assert.throws(() => makePlan(input({ version: v })), /version/);
@@ -71,6 +73,24 @@ test('same-commit evidence is mandatory and absence really refuses', () => {
   }
   assert.match(authorize(real, passing), /passed/);
   assert.throws(() => authorize(plan, passing), /Expected absent/);
+});
+
+test('real release planning requires the Windows Arm graph package name before the gates', async () => {
+  const packageName = 'mex-agent-graph-win32-arm64';
+  const real = { ...plan, dryRun: false };
+  await checkRegistryPrerequisites(plan, () => assert.fail('rehearsal contacted npm'));
+  for (const status of [200, 404, 503]) {
+    const check = checkRegistryPrerequisites(real, async (url, options) => {
+      assert.equal(url, `https://registry.npmjs.org/${packageName}`);
+      assert.equal(options.method, 'HEAD');
+      return new Response(null, { status });
+    });
+    if (status === 200) await check;
+    else if (status === 404) await assert.rejects(check, /mex-agent-graph-win32-arm64.*graph-placeholders\/setup-graph-packages\.ps1/);
+    else await assert.rejects(check, /mex-agent-graph-win32-arm64.*HTTP 503/);
+  }
+  await assert.rejects(checkRegistryPrerequisites(real, async () => { throw new Error('offline'); }),
+    /mex-agent-graph-win32-arm64.*offline/);
 });
 
 test('every packed manifest must be exact and cannot omit platform constraints', () => {
@@ -110,7 +130,7 @@ test('tampered bundle checksum fails before extraction or publishing', async (t)
   await assert.rejects(verifyBundle(directory, plan), /checksum/);
 });
 
-test('read-only registry installs only the selected platform, including Windows with and without a native graph package', async (t) => {
+test('read-only registry installs only the selected platform, including both Windows graph packages', async (t) => {
   const directory = mkdtempSync(join(tmpdir(), 'mex-release-registry-'));
   t.after(() => rmSync(directory, { recursive: true, force: true }));
   for (const entry of plan.packages) {
@@ -134,6 +154,7 @@ test('read-only registry installs only the selected platform, including Windows 
         try { readFileSync(join(project, 'node_modules', name, 'package.json')); return true; } catch { return false; }
       });
       assert.deepEqual(installed, plan.packages.filter((entry) => entry.target === selected));
+      assert.ok(installed.some(({ name }) => name === `mex-agent-graph-${selected}`));
     }
     const defaultConsumer = join(directory, 'consumer-default'); mkdirSync(defaultConsumer);
     writeFileSync(join(defaultConsumer, 'package.json'), '{"private":true}');
@@ -152,6 +173,10 @@ test('workflow authorization, reusable gates, credentials and fast-disk topology
   assert.equal(workflow.concurrency['cancel-in-progress'], false);
   for (const name of ['graph-binaries', 'build', 'smoke', 'dry-run', 'publish', 'github-release']) assert.ok(workflow.jobs[name].needs.includes('release-gates'));
   assert.deepEqual(workflow.jobs['graph-binaries'].strategy.matrix.include.map(({ target }) => target).sort(), [...GRAPH_TARGETS].sort());
+  assert.deepEqual(workflow.jobs['graph-binaries'].strategy.matrix.include.find(({ target }) => target === 'win32-arm64'),
+    { os: 'windows-11-arm', target: 'win32-arm64' });
+  assert.ok(workflow.jobs.smoke.strategy.matrix.os.includes('windows-11-arm'));
+  assert.match(workflow.jobs.plan.steps.at(-1).run, /cli\.mjs plan/);
   assert.ok(workflow.jobs.build.needs.includes('graph-binaries'));
   assert.equal(workflow.jobs['gate-checks'].uses, './.github/workflows/gates.yml');
   assert.equal(workflow.jobs['release-gates'].name, 'Release authorization');
@@ -175,7 +200,7 @@ const retired = '0.9.0-beta.1 || 0.9.0-beta.1.1';
 test('promotion moves every platform tag before the corresponding root tag and retires only the supplied versions', () => {
   const { commands, names } = planPromotion({ version: promotionVersion, retireRange: retired });
   assert.deepEqual(names, packagesFor(promotionVersion).map(({ name }) => name));
-  assert.equal(names.length, 12);
+  assert.equal(names.length, 13);
   assert.equal(names.at(-1), 'mex-agent');
   assert.deepEqual(commands, [
     ...names.map(name => ['npm', 'dist-tag', 'add', `${name}@${promotionVersion}`, 'latest']),
@@ -198,11 +223,11 @@ test('promotion dry run prints commands without checking or changing the registr
     log: line => lines.push(line),
     invoke: () => assert.fail('dry run attempted a command'),
   });
-  assert.equal(lines.length, 26);
-  assert.equal(lines[11], `npm dist-tag add mex-agent@${promotionVersion} latest`);
-  assert.equal(lines[23], `npm dist-tag add mex-agent@${promotionVersion} next`);
-  assert.equal(lines[24], `npm deprecate "mex-agent@${retired}" "Install mex-agent to get the current release."`);
-  assert.equal(lines[25], `gh release edit v${promotionVersion} --prerelease=false --latest`);
+  assert.equal(lines.length, 28);
+  assert.equal(lines[12], `npm dist-tag add mex-agent@${promotionVersion} latest`);
+  assert.equal(lines[25], `npm dist-tag add mex-agent@${promotionVersion} next`);
+  assert.equal(lines[26], `npm deprecate "mex-agent@${retired}" "Install mex-agent to get the current release."`);
+  assert.equal(lines[27], `gh release edit v${promotionVersion} --prerelease=false --latest`);
 });
 
 test('rollback preflights and verifies only latest for the root package', async () => {
@@ -246,14 +271,14 @@ test('missing packages, partial writes and verification mismatches stop with a r
     const calls = [], lines = [];
     const invoke = async command => {
       calls.push(command);
-      if (command[3] === 'version') return JSON.stringify(failure === 'preflight' && calls.length === 12 ? '0.8.5' : promotionVersion);
+      if (command[3] === 'version') return JSON.stringify(failure === 'preflight' && calls.length === 13 ? '0.8.5' : promotionVersion);
       if (command[3] === 'dist-tags') return JSON.stringify({ latest: promotionVersion });
       if (failure === 'write' && command === plan.commands[1]) throw new Error('registry unavailable');
       return '';
     };
     await assert.rejects(executePromotion(plan, { invoke, log: line => lines.push(line) }),
       { message: /exact published version|registry unavailable|next tag/ });
-    assert.equal(calls.length, { preflight: 12, write: 14, verification: 38 }[failure]);
+    assert.equal(calls.length, { preflight: 13, write: 15, verification: 41 }[failure]);
     const completed = lines.slice(lines.indexOf('Completed changes:') + 1, lines.indexOf('Unconfirmed changes:'));
     assert.equal(completed.length, failure === 'verification' ? plan.commands.length : 1);
     assert.equal(completed[0], failure === 'preflight' ? '(none confirmed)' : plan.commands[0].join(' '));

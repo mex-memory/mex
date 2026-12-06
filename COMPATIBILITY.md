@@ -113,7 +113,8 @@ Antigravity and Gemini CLI are from the docs only until the live smoke test
 - Node 22.17 or later. Earlier 22.x releases either need a flag for the
   built-in `node:sqlite` module or, on Windows, disagree about file identity.
 - Windows, macOS and Linux, on x64 and arm64. On Windows on Arm the code map
-  uses a slower built-in engine.
+  uses the native engine when the installed release includes its graph package.
+  It uses the built-in engine when that package is unavailable.
 - Native hook packages are selected for the platform. If the native binary is
   unavailable, installation reports the Node fallback.
 - `mex status` reads installation state and runs the native binary's self-test.
