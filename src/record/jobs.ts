@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { displayPath } from "./project.js";
 import { JOB_STATES, type JobState, type RecordWriter, type RecordReader } from "./index.js";
 import { recordCounterIn } from "../telemetry/store.js";
-import { automaticWorkEnabled } from "../controls/index.js";
+import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { ModelWaitError, modelJobReady, recoverModelBatches, withModelJob } from "../model-runner/budget-queue.js";
 import { readUsageLimit, type UsageLimitPause } from "../learn-deeper/usage-limit.js";
 import { checkpointLearningRows } from "./learning-rows.js";
@@ -546,6 +546,14 @@ export function listJobs(reader: Pick<RecordReader, "all">, limit = 50, options:
       }
     }
     const usageLimit = readUsageLimit(row);
+    let reason = row.reason;
+    if (options.terminal && row.state === "waiting" && reason === "Waiting: MEX is off here"
+      && process.env.MEX_OFF !== "1"
+      && reader.all<{ value: string }>("SELECT value FROM settings WHERE scope='global' AND key='enabled'")[0]?.value !== "false"
+      && (!row.project_id || reader.all<{ state: string; off_until: string | null }>(
+        "SELECT state,off_until FROM checkouts WHERE project_id=?", row.project_id).some(checkout => checkoutOn(checkout)))) {
+      reason = "resumes when picked up";
+    }
     return {
       id: row.id,
       position: row.position,
@@ -553,7 +561,7 @@ export function listJobs(reader: Pick<RecordReader, "all">, limit = 50, options:
       label: row.kind === "learn-deeper" ? "Deep analysis" : kind?.label ?? "Unknown job (needs a newer MEX)",
       state: row.state,
       project: row.project_id ? { name: projectName(row.root_path ? displayPath(row.root_path) : null), path: row.root_path ? displayPath(row.root_path) : "" } : null,
-      reason: row.reason,
+      reason,
       ...(usageLimit ? { usageLimit } : {}),
       doing: !active ? null : row.state === "running" && runnerGone(row.owner)
         ? "interrupted; resumes from its last batch when the background process starts again"

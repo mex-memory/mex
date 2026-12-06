@@ -195,10 +195,14 @@ export function describeGraphMaintenanceFailure(error: unknown): string {
 const MAX_DIAGNOSTICS_SHOWN = 20;
 
 function printMaintenance(verb: "refreshed" | "rebuilt", result: GraphMaintenanceResult): void {
-  console.log(
-    `Code graph ${verb}: ${result.nodesCreated} nodes, ${result.edgesCreated} edges `
-      + `across ${result.filesIndexed} files in ${result.durationMs}ms; status ${result.status.status}.`,
-  );
+  if (verb === "refreshed" && result.status.status === "fresh" && result.filesIndexed === 0 && !result.refresh) {
+    console.log("Code graph is current. No files needed indexing.");
+  } else {
+    console.log(
+      `Code graph ${verb}: ${result.nodesCreated} nodes, ${result.edgesCreated} edges `
+        + `across ${result.filesIndexed} files in ${result.durationMs}ms; status ${result.status.status}.`,
+    );
+  }
   printSkippedSources(result.skipped);
   printEngineReport(result.engine);
   if (result.recoveryPath) {

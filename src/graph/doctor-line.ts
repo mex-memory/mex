@@ -3,7 +3,7 @@
 
 import type { GraphStatus } from "../team/contracts/graph.js";
 
-export type CodeMapState = "fresh" | "stale" | "degraded" | "building" | "missing" | "broken" | "unknown";
+export type CodeMapState = "fresh" | "stale" | "degraded" | "building" | "queued" | "missing" | "broken" | "unknown";
 export interface CodeMapLine { state: CodeMapState; detail: string; }
 
 const MISSING: CodeMapLine = { state: "missing", detail: "missing: run mex graph to build it" };
@@ -12,7 +12,7 @@ function plural(count: number, word: string): string { return `${count} ${word}$
 
 /** The doctor line for one inspected status, or for a build that is still running. */
 export function codeMapLine(status: GraphStatus | undefined, building: boolean): CodeMapLine {
-  if (building) return { state: "building", detail: "building in the background (mex jobs)" };
+  if (building) return { state: "building", detail: "building (mex jobs)" };
   if (!status) return { state: "unknown", detail: "unknown: run mex graph status for details" };
   const command = status.diagnostics.flatMap(diagnostic => diagnostic.remediation ?? []).find(action => action.command)?.command;
   switch (status.status) {
