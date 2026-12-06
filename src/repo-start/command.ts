@@ -125,9 +125,13 @@ interface HookSummary {
   absent?: boolean;
 }
 export function agentHookLines(statuses: readonly Pick<AgentStatus, "id" | "name" | "installed" | "hooks">[], hooked: readonly string[], env = process.env): string[] {
-  return statuses.filter(status => status.installed && !hooked.includes(status.id)).map(status =>
-    !releaseAgent(status.id, env) || status.hooks === "none" ? `${status.name} ${AGENT_SUPPORT_LATER}`
-      : `${status.name} found · run mex install to add hooks`);
+  const later: string[] = [], install: string[] = [];
+  for (const status of statuses) {
+    if (!status.installed || hooked.includes(status.id)) continue;
+    if (!releaseAgent(status.id, env) || status.hooks === "none") later.push(status.name);
+    else install.push(`${status.name} found · run mex install to add hooks`);
+  }
+  return [...(later.length ? [`${list(later)} ${AGENT_SUPPORT_LATER}`] : []), ...install];
 }
 
 async function installHooks(env: NodeJS.ProcessEnv): Promise<HookSummary> {
@@ -154,11 +158,11 @@ async function installHooks(env: NodeJS.ProcessEnv): Promise<HookSummary> {
       agents: result.agents, names: where, off, slow, details, installedAgents,
       // Said on every run while it lasts: the person can't see it any other way.
       note: slow ? `Agents: ${list(where)} · MEX's hook is still starting. Run mex again in a moment.`
-        : off ? `Agents: ${list(where)} · MEX's native hook is missing, so nothing reaches them yet. Reinstall MEX.`
+        : off ? `Agents: ${list(where)} · MEX's native hook is missing, so nothing reaches them yet.`
           : `Agents: ${list(where)} · hooks installed in your user settings`,
       // The trust and timing notices matter when hooks first change; repeat runs stay quiet.
       notices: result.notices.filter(notice => notice.startsWith("Review ")
-        || result.changes.length > 0 && !/native hook isn't installed|still starting/u.test(notice)),
+        || result.changes.length > 0 && !/native hook is missing|still starting/u.test(notice)),
     };
   } catch (error) {
     return { note: agentInstallNote(error), notices: [], installedAgents };
@@ -565,17 +569,17 @@ async function runSetup(options: RepoStartOptions,
       }
       // The commands are saved as soon as they are read. No model or repo command runs.
       if (recipes) {
-        await live(hooks.absent ? "Saving repo commands" : "Saving commands for your agents", async () => {
+        await live(hooks.absent || hooks.off ? "Saving repo commands" : "Saving commands for your agents", async () => {
           try {
             const { saveSetupRecipes } = await import("./recipe-entries.js");
             const saved = saveSetupRecipes(recipes, { projectPath: checkout.path, env });
             if (saved.saved && saved.saved === saved.selected && !saved.incomplete && recipeFinding) {
               commandsSaved = true;
-              if (!hooks.absent) recipeFinding.text += saved.capped ? ` · your agents get the first ${saved.saved} from now on` : " · your agents get these from now on";
+              if (!hooks.absent && !hooks.off) recipeFinding.text += saved.capped ? ` · your agents get the first ${saved.saved} from now on` : " · your agents get these from now on";
             }
-            if (saved.incomplete) findings.push({ state: "attention", text: "Some commands could not be saved. Run mex again to retry." });
+            if (saved.incomplete && !hooks.off) findings.push({ state: "attention", text: "Some commands could not be saved. Run mex again to retry." });
           } catch {
-            findings.push({ state: "attention", text: "Commands could not be saved. Run mex again to retry." });
+            if (!hooks.off) findings.push({ state: "attention", text: "Commands could not be saved. Run mex again to retry." });
           }
         });
       }

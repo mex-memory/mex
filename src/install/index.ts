@@ -277,7 +277,7 @@ export async function installAgents(options: InstallOptions = {}): Promise<Insta
         result.runnerProblem = timedOut ? "timeout" : "failed";
         result.notices.push(timedOut
           ? "MEX's hook is still starting. Run mex again in a moment."
-          : "MEX's native hook isn't installed, so your agents get no MEX knowledge yet (the hooks only fail open). Reinstall MEX to fix it.");
+          : "MEX's native hook is missing, so your agents get no MEX knowledge yet. Run npm install -g --include=optional mex-agent, then mex install.");
       }
       const put = (path: string, bytes: Buffer, agent = "mex", kind: InstallChange["kind"] = "runtime", mode?: number, expected?: Snapshot) => {
         path = resolve(path);

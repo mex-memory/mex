@@ -297,6 +297,7 @@ describe("machine-wide hook installation", () => {
       const broken = { ...f.options, nativeBinary: missing ? null : f.binary, selfTest: () => ({ ok: false }) };
       const fallback = await installAgents(broken);
       expect(fallback.notices.join("\n")).toContain("your agents get no MEX knowledge yet");
+      expect(fallback.notices.join("\n")).toContain("npm install -g --include=optional mex-agent, then mex install");
       const handler = JSON.parse(readFileSync(f.claude, "utf8")).hooks.SessionStart[0].hooks[0];
       expect(handler.command).toBe("node");
       expect(handler.args).toEqual([join(f.home, "bin", "mex-hook.cjs"), "claude-code", "SessionStart"]);

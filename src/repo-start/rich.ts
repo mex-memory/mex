@@ -189,7 +189,7 @@ export class Rich {
       ...this.section("FROM NOW ON"),
       // Without the native hook nothing reaches an agent, so this may not promise it.
       ...(options.hooksOff
-        ? this.text([`${this.paint("warn", "Nothing reaches your agents yet:")} MEX's native hook is missing. Reinstall MEX, then run ${this.cmd("mex install")}.`])
+        ? this.text([`${this.paint("warn", "Nothing reaches your agents yet:")} MEX's native hook is missing. Run ${this.cmd("npm install -g --include=optional mex-agent")}, then ${this.cmd("mex install")}.`])
         : this.text([`Notes you save reach every new ${listNames(agents)} session.`])),
       `${MARGIN}A note the code has made false is held back, never sent.`,
       ...this.text([learning]),
