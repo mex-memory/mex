@@ -62,7 +62,10 @@ export function formatRules(cache: RuleScan): string {
   }
   if (cache.review.length) {
     lines.push("", "Review");
-    for (const item of cache.review) lines.push(`  ${item.kind === "conflict" ? "conflict" : "stale   "} ${item.paths.join(", ")}${item.heading ? ` (${item.heading})` : ""}: ${item.message}`);
+    for (const item of cache.review) {
+      const label = item.kind === "conflict" ? "conflict" : item.kind === "note" ? "note    " : "stale   ";
+      lines.push(`  ${label} ${item.paths.join(", ")}${item.heading ? ` (${item.heading})` : ""}: ${item.message}`);
+    }
   }
   return lines.join("\n");
 }
