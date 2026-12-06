@@ -4,9 +4,11 @@ package delivery
 // strong rule's anti-pattern inside the rule's scope, or brings back an
 // option a decision rejected, is stopped once, with the reason. If the agent
 // makes such an edit again in the same epoch it passes, and the rule counts
-// as deliberately changed. On every agent whose pre-edit hook sees the new
-// text and can deny (the caller checks the agent's profile). Never on a
-// crash, never twice for one rule in one epoch, never twice for one edit,
+// as deliberately changed. The rule itself keeps holding until that edit is
+// committed: the pass is an exception, not a reason to drop it. On every
+// agent whose pre-edit hook sees the new text and can deny (the caller
+// checks the agent's profile). Never on a crash, never twice for one rule
+// in one epoch, never twice for one edit,
 // never for a weak rule, never when the state can't be recorded.
 
 import (
@@ -25,6 +27,7 @@ import (
 
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/crossing"
 	pathscope "github.com/mex-memory/mex/native/internal/scope"
 	"github.com/mex-memory/mex/native/pattern"
 	"github.com/mex-memory/mex/native/record"
@@ -105,6 +108,15 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 		return it
 	}
 	shapers := map[[2]string]*shapeEnv{}
+	crossed := map[string]*crossing.Set{}
+	keeps := func(checkout, id string) bool {
+		set, ok := crossed[checkout]
+		if !ok {
+			set = crossing.Open(env.RecordDirectory, checkout)
+			crossed[checkout] = set
+		}
+		return set.Keeps(id)
+	}
 	defer func() {
 		for _, senv := range shapers {
 			senv.close()
@@ -136,7 +148,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 			continue // dropped by the person: the note file stays, the record says so
 		}
 		v, ok, err := h.VerdictOf(b.project, b.check, id)
-		if err != nil || (ok && (v.Verdict == broken || v.Verdict == changed)) {
+		if err != nil || (ok && (v.Verdict == broken || v.Verdict == changed) && !keeps(b.check, id)) {
 			continue // a rule the code no longer supports never stops an edit
 		}
 		{
@@ -163,6 +175,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 			// The agent went ahead: this rule is being changed on purpose.
 			if !state.Passed[id] {
 				state.Passed[id] = true
+				state.remember(b)
 				overrides = append(overrides, b)
 			}
 			continue
@@ -171,6 +184,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	}
 	if len(stop) == 0 {
 		if len(overrides) > 0 && state.save(file) == nil {
+			noteCrossings(env, overrides)
 			bumpReceipts(h, ev, env, epoch.Number, overrides, "control", "override")
 		}
 		return contract.Reply{Context: rechecking}
@@ -183,6 +197,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	if state.save(file) != nil {
 		return contract.Reply{} // without a record it could stop twice
 	}
+	noteCrossings(env, overrides)
 	bumpReceipts(h, ev, env, epoch.Number, overrides, "control", "override")
 	fullStops := map[[4]string]bool{}
 	for _, b := range stop[:min(len(stop), bumpMaxReasons)] {
@@ -204,7 +219,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 				continue
 			}
 			v, ok, err := h.VerdictOf(b.project, b.check, id)
-			if err != nil || (ok && (v.Verdict == broken || v.Verdict == changed)) {
+			if err != nil || (ok && (v.Verdict == broken || v.Verdict == changed) && !keeps(b.check, id)) {
 				continue
 			}
 			verdict := unknown
@@ -610,10 +625,92 @@ func bumpFix(f *entries.Fix, limit int) string {
 }
 
 // bumpState is kept per session and agent, and reset when the epoch moves.
+// crossedNote is one rule this epoch stopped and the agent then repeated.
+// Told is set once the person has been shown that line.
+type crossedNote struct {
+	ID   string `json:"id"`
+	Line string `json:"line"`
+	Rel  string `json:"rel"`
+	Told bool   `json:"told,omitempty"`
+}
+
 type bumpState struct {
 	Epoch   int             `json:"epoch"`
 	Stopped map[string]bool `json:"stopped"`
 	Passed  map[string]bool `json:"passed"` // stopped, then repeated: deliberate
+	Crossed []crossedNote   `json:"crossed,omitempty"`
+}
+
+func (s *bumpState) remember(b bump) {
+	if s == nil || b.item == nil || b.item.Entry == nil {
+		return
+	}
+	id := b.item.Entry.ID
+	for _, note := range s.Crossed {
+		if note.ID == id {
+			return
+		}
+	}
+	line := strings.Join(strings.Fields(b.item.Entry.OneLine), " ")
+	if line == "" || b.rel == "" || strings.Contains(b.rel, "..") {
+		return
+	}
+	s.Crossed = append(s.Crossed, crossedNote{ID: id, Line: line, Rel: b.rel})
+}
+
+// takeCrossingLine is the sentence for rules stopped and then repeated, and
+// marks them told. Empty when there is nothing new to say.
+func (s *bumpState) takeCrossingLine() string {
+	if s == nil {
+		return ""
+	}
+	var pending []crossedNote
+	for _, note := range s.Crossed {
+		if !note.Told && note.Line != "" && note.Rel != "" {
+			pending = append(pending, note)
+		}
+	}
+	if len(pending) == 0 {
+		return ""
+	}
+	for i := range s.Crossed {
+		s.Crossed[i].Told = true
+	}
+	return formatCrossing(pending)
+}
+
+func formatCrossing(notes []crossedNote) string {
+	if len(notes) == 1 {
+		return fmt.Sprintf("The agent crossed a rule in %s: `%s`.", notes[0].Rel, notes[0].Line)
+	}
+	shown := notes
+	extra := 0
+	if len(shown) > 3 {
+		extra = len(shown) - 3
+		shown = shown[:3]
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "The agent crossed %d rules: ", len(notes))
+	for i, note := range shown {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		fmt.Fprintf(&b, "in %s, `%s`", note.Rel, note.Line)
+	}
+	if extra > 0 {
+		fmt.Fprintf(&b, "; and %d more", extra)
+	}
+	b.WriteString(".")
+	return b.String()
+}
+
+func noteCrossings(env Environment, rules []bump) {
+	for _, b := range rules {
+		if b.item == nil || b.item.Entry == nil {
+			continue
+		}
+		_ = crossing.Note(env.RecordDirectory, b.check, b.item.Entry.ID, b.rel)
+	}
 }
 
 func bumpStatePath(recordDirectory string, ev contract.Event) string {

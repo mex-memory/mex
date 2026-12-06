@@ -13,6 +13,7 @@ import (
 	"github.com/mex-memory/mex/native/check"
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/index"
+	"github.com/mex-memory/mex/native/internal/crossing"
 	"github.com/mex-memory/mex/native/internal/judgement"
 	"github.com/mex-memory/mex/native/internal/rulechange"
 	"github.com/mex-memory/mex/native/record"
@@ -56,6 +57,8 @@ type shapeEnv struct {
 	learnedDeadline time.Time
 	live            *check.Evaluator
 	liveTried       bool
+	crossed         *crossing.Set
+	crossedTried    bool
 }
 
 func (s *shapeEnv) reader() *index.Reader {
@@ -90,6 +93,30 @@ func (s *shapeEnv) evaluator() *check.Evaluator {
 		}
 	}
 	return s.live
+}
+
+// keepsCrossed reports a deliberate crossing that is still uncommitted.
+// The set is opened once, and only when a verdict is already in doubt.
+func (s *shapeEnv) keepsCrossed(id string) bool {
+	if s == nil || s.recordDirectory == "" || s.checkout == "" {
+		return false
+	}
+	if !s.crossedTried {
+		s.crossedTried = true
+		s.crossed = crossing.Open(s.recordDirectory, s.checkout)
+	}
+	return s.crossed != nil && s.crossed.Keeps(id)
+}
+
+func learnedGone(env *shapeEnv, e *entries.Entry) bool {
+	if env == nil || e == nil {
+		return false
+	}
+	live := env.evaluator()
+	if live == nil {
+		return false
+	}
+	return live.EvaluateItem(e).CompleteGone()
 }
 
 // freshModelHold reports a stored "held" verdict that a model judgment made for the
@@ -127,14 +154,22 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 			return withhold()
 		}
 		if !learned && len(it.Entry.Checks) > 0 {
-			current := live.EvaluateItem(it.Entry).Verdict
+			res := live.EvaluateItem(it.Entry)
+			current := res.Verdict
+			// A deliberate crossing is still the rule until that edit is committed.
+			// Missing scope, above, and a check whose target is gone are not that.
+			bad := current == changed || current == broken || verdict == changed || verdict == broken
+			crossed := bad && !res.CompleteGone() && env.keepsCrossed(it.Entry.ID)
+			if crossed && (verdict == changed || verdict == broken) {
+				verdict = held
+			}
 			// A model judgment bound to exactly these inputs already decided the change
 			// keeps the fact true; the free checks can't tell a comment edit apart.
 			// Only a cached "held" can be stale here; other verdicts take the shaping below,
 			// with its index freshness guards.
 			// Only definite evidence tightens a cached "held": a recheck that ran out of
 			// time (unknown) leaves the stored verdict in charge.
-			if (current == changed || current == broken) && verdict == held && !(kind == "fact" && env.freshModelHold(it)) {
+			if (current == changed || current == broken) && verdict == held && !crossed && !(kind == "fact" && env.freshModelHold(it)) {
 				s.verdict = current
 				// The pointer names only the file and symbol, never the note's old words.
 				if kind == "fact" {
@@ -154,6 +189,8 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 				}
 				return withhold()
 			}
+		} else if (verdict == changed || verdict == broken) && env.keepsCrossed(it.Entry.ID) {
+			verdict = held
 		}
 	}
 	learnedHold := learned && verdict == held
@@ -166,7 +203,11 @@ func shape(c candidate, verdict string, env *shapeEnv) shaped {
 		verdict, modelConfirmed = env.learnedVerdict(c)
 		unverified = verdict == unknown
 		if unverified {
+			// No stored proof yet. That is a pointer, not this crossing.
 			verdict = changed
+		} else if (verdict == broken || verdict == changed) && env.keepsCrossed(it.Entry.ID) && !learnedGone(env, it.Entry) {
+			verdict = held
+			modelConfirmed = false
 		}
 	} else if verdict == held && kind == "fact" && env != nil && env.hooks != nil {
 		v, ok, err := env.hooks.VerdictOf(env.project, env.checkout, it.Entry.ID)
