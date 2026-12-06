@@ -6,11 +6,13 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { knowledgeProject } from "../../knowledge/context.js";
 import { runRepoStart } from "../../repo-start/command.js";
 import { turnOnRepository } from "../../repo-start/turn-on.js";
+import { resetGitPace } from "../../git-run.js";
 import { openRecord, openRecordReadOnly, projectIdentity } from "../index.js";
-import { realPath, shortHash, type GitRunner } from "../project.js";
+import { realPath, repositoryRoot, shortHash, type GitRunner } from "../project.js";
 
 const roots: string[] = [];
 afterEach(() => {
+  resetGitPace();
   vi.unstubAllEnvs();
   for (const root of roots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
@@ -111,6 +113,82 @@ describe("project identity when git does not finish", () => {
     const unbornId = projectIdentity(unbornDir, unborn.run);
     expect(unbornId).toMatchObject({ kind: "folder", provisional: "unborn", id: `f-${shortHash(realPath(unbornDir))}` });
     expect(unbornId.kind).not.toBe("unknown");
+  });
+
+  it("uses the real id when the first root lookup does not answer and the second does", () => {
+    const dir = temp();
+    const root = "a".repeat(40);
+    let parses = 0;
+    const calls: number[] = [];
+    const run: GitRunner = (directory, args, timeoutMs) => {
+      calls.push(timeoutMs ?? 0);
+      if (args[0] === "rev-parse") {
+        parses += 1;
+        if (parses === 1) throw timedOut();
+        return `${directory}\nfalse`;
+      }
+      if (args[0] === "rev-list") return root;
+      throw new Error(args.join(" "));
+    };
+    const found = projectIdentity(dir, run);
+    expect(found).toMatchObject({ kind: "git", id: `g-${shortHash(root)}`, rootPath: realPath(dir) });
+    expect(calls.slice(0, 2)).toEqual([1500, 10_000]);
+    expect(calls[2]).toBe(10_000);
+  });
+
+  it("does not walk history when a timeout, a signal, or a failed start never answers", () => {
+    for (const fail of [
+      timedOut(),
+      Object.assign(new Error("killed"), { signal: "SIGKILL" as const, status: null }),
+      Object.assign(new Error("spawn git EPERM"), { code: "EPERM", status: null, signal: null }),
+    ]) {
+      const dir = temp();
+      const calls: string[] = [];
+      const run: GitRunner = (_directory, args) => {
+        calls.push(args[0] ?? "");
+        throw fail;
+      };
+      const found = projectIdentity(dir, run);
+      expect(found.kind).toBe("unknown");
+      expect(found.reason).toBe("unanswered");
+      expect(found).not.toHaveProperty("id");
+      expect(calls).toEqual(["rev-parse", "rev-parse"]);
+    }
+  });
+
+  it("does not look again when git refuses the root lookup", () => {
+    const dir = temp();
+    const calls: string[] = [];
+    const run: GitRunner = (_directory, args) => {
+      calls.push(args.join(" "));
+      throw Object.assign(new Error("refused"), { status: 128, signal: null, stderr: "fatal: detected dubious ownership in repository at '/keep'\n" });
+    };
+    const found = projectIdentity(dir, run);
+    expect(found.reason).toBe("refused");
+    expect(found.detail).toBe("fatal: detected dubious ownership in repository at '/keep'");
+    expect(calls).toHaveLength(1);
+  });
+
+  it("does not treat a slow root lookup as the folder itself", () => {
+    const dir = temp();
+    mkdirSync(join(dir, "sub"));
+    const calls: number[] = [];
+    const slow: GitRunner = (_directory, _args, timeoutMs) => { calls.push(timeoutMs ?? 0); throw timedOut(); };
+    expect(() => repositoryRoot(join(dir, "sub"), slow)).toThrow(/didn't use this folder as the repo/u);
+    expect(calls).toEqual([1500, 10_000]);
+    let parses = 0;
+    const recovered: GitRunner = (_directory, _args, timeoutMs) => {
+      calls.push(timeoutMs ?? 0);
+      parses += 1;
+      if (parses === 1) throw timedOut();
+      return dir;
+    };
+    calls.length = 0;
+    expect(repositoryRoot(join(dir, "sub"), recovered)).toBe(realPath(dir));
+    const quiet: GitRunner = () => { calls.push(0); throw Object.assign(new Error("no"), { status: 128, signal: null, stderr: "fatal: not a git repository: this folder\n" }); };
+    calls.length = 0;
+    expect(repositoryRoot(dir, quiet)).toBe(realPath(dir));
+    expect(calls).toEqual([0]);
   });
 
   it("does not write a project row when the history walk does not finish", () => {

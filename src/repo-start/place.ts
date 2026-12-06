@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { markGitPatient, markGitSpent } from "../git-run.js";
 import { absolutePath, gitFatalLine, realPath } from "../record/project.js";
 export { displayPath } from "../record/project.js";
 
@@ -114,6 +115,7 @@ export function classifyPlace(directory: string = process.cwd(), options: { git?
   for (let attempt = 0; attempt < attempts; attempt++) {
     try {
       const found = workTree(start, git(start, REV_PARSE, attempt === 0 ? QUICK_MS : RETRY_MS));
+      if (attempt > 0) markGitPatient();
       if (!found) return { kind: "folder", root: start };
       const reason = refusedReason(found.root, home);
       if (reason) return { kind: "refused", root: found.root, reason };
@@ -125,5 +127,7 @@ export function classifyPlace(directory: string = process.cwd(), options: { git?
       if (detail !== undefined) return { kind: "git-error", root: start, detail };
     }
   }
+  // The longer look was used and git still did not answer. Later cheap reads should not each wait it out.
+  if (attempts > 1) markGitSpent();
   return { kind: "unanswered", root: start };
 }
