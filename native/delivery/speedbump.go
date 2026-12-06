@@ -12,9 +12,11 @@ package delivery
 // never for a weak rule, never when the state can't be recorded.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -23,11 +25,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/internal/contract"
 	"github.com/mex-memory/mex/native/internal/crossing"
+	"github.com/mex-memory/mex/native/internal/filelock"
 	pathscope "github.com/mex-memory/mex/native/internal/scope"
 	"github.com/mex-memory/mex/native/pattern"
 	"github.com/mex-memory/mex/native/record"
@@ -732,12 +736,119 @@ func loadBumpState(file string, epoch int) *bumpState {
 	return s
 }
 
-// save writes a new file and renames it into place, so a reader never sees
-// half of one.
+// save merges this state onto the file under the same lock the hooks
+// database uses. Two hooks can each record a different note; the write that
+// finishes last must not drop the other.
 func (s *bumpState) save(file string) error {
+	if s == nil {
+		return errors.New("no speed bump state")
+	}
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+	lock, err := filelock.Lock(ctx, file)
+	if err != nil {
+		return err
+	}
+	defer filelock.Unlock(lock)
+	merged := s
+	disk, err := readBumpFile(file)
+	if err != nil {
+		return err
+	}
+	if disk != nil {
+		if disk.Epoch > s.Epoch {
+			return errors.New("speed bump epoch moved")
+		}
+		if disk.Epoch == s.Epoch {
+			merged = mergeBump(disk, s)
+		}
+	}
+	return writeBumpFile(file, merged)
+}
+
+func readBumpFile(file string) (*bumpState, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(data) >= 1<<20 {
+		return nil, errors.New("speed bump state is too large")
+	}
+	s := &bumpState{}
+	if json.Unmarshal(data, s) != nil {
+		return nil, nil
+	}
+	if s.Stopped == nil {
+		s.Stopped = map[string]bool{}
+	}
+	if s.Passed == nil {
+		s.Passed = map[string]bool{}
+	}
+	return s, nil
+}
+
+func mergeBump(disk, ours *bumpState) *bumpState {
+	out := &bumpState{
+		Epoch:   ours.Epoch,
+		Stopped: map[string]bool{},
+		Passed:  map[string]bool{},
+	}
+	for id, on := range disk.Stopped {
+		if on {
+			out.Stopped[id] = true
+		}
+	}
+	for id, on := range ours.Stopped {
+		if on {
+			out.Stopped[id] = true
+		}
+	}
+	for id, on := range disk.Passed {
+		if on {
+			out.Passed[id] = true
+		}
+	}
+	for id, on := range ours.Passed {
+		if on {
+			out.Passed[id] = true
+		}
+	}
+	seen := map[string]int{}
+	for _, note := range disk.Crossed {
+		if note.ID == "" {
+			continue
+		}
+		out.Crossed = append(out.Crossed, note)
+		seen[note.ID] = len(out.Crossed) - 1
+	}
+	for _, note := range ours.Crossed {
+		if note.ID == "" {
+			continue
+		}
+		if i, ok := seen[note.ID]; ok {
+			if note.Told {
+				out.Crossed[i].Told = true
+			}
+			if out.Crossed[i].Line == "" {
+				out.Crossed[i].Line = note.Line
+			}
+			if out.Crossed[i].Rel == "" {
+				out.Crossed[i].Rel = note.Rel
+			}
+			continue
+		}
+		out.Crossed = append(out.Crossed, note)
+	}
+	return out
+}
+
+func writeBumpFile(file string, s *bumpState) error {
 	data, err := json.Marshal(s)
 	if err != nil {
 		return err

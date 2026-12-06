@@ -4,44 +4,24 @@ import (
 	"context"
 	"errors"
 	"os"
-	"time"
+
+	"github.com/mex-memory/mex/native/internal/filelock"
 )
 
-// Keep the lock file in place so every opener locks the same file. The OS
-// releases the lock on close or process exit, including an interrupted rename.
+// The hooks database, a crossing note and a speed-bump note share one lock
+// implementation. A second format would let two writers each believe they
+// were alone.
 func lockHooksOpen(ctx context.Context, path string) (*os.File, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
-	file, err := os.OpenFile(path+".recover-lock", os.O_CREATE|os.O_RDWR, 0o600)
-	if err != nil {
-		return nil, err
+	file, err := filelock.Lock(ctx, path)
+	if err != nil && ctx.Err() != nil {
+		return nil, errors.Join(ErrRecoveryBusy, err)
 	}
-	var retry *time.Ticker
-	defer func() {
-		if retry != nil {
-			retry.Stop()
-		}
-	}()
-	for {
-		if err := ctx.Err(); err != nil {
-			_ = file.Close()
-			return nil, errors.Join(ErrRecoveryBusy, err)
-		}
-		locked, err := tryLockHooksOpen(file)
-		if err != nil {
-			_ = file.Close()
-			return nil, err
-		}
-		if locked {
-			return file, nil
-		}
-		if retry == nil {
-			retry = time.NewTicker(2 * time.Millisecond)
-		}
-		select {
-		case <-ctx.Done():
-		case <-retry.C:
-		}
-	}
+	return file, err
+}
+
+func unlockHooksOpen(file *os.File) {
+	filelock.Unlock(file)
 }
