@@ -26,9 +26,11 @@ export async function runUninstall(options: { dryRun?: boolean; json?: boolean; 
   const changes = installationChanges();
   const paths = [...new Set([...changes.map(change => change.path), ...additionalUninstallPaths()])];
   if (!options.json) {
-    console.log(paths.length ? "MEX will restore the following files. The shim is removed last." : "No recorded installation changes.");
+    console.log(!paths.length ? "No recorded installation changes." : options.dryRun
+      ? "MEX would restore the following files. It would remove the shim last."
+      : "MEX will restore the following files. The shim is removed last.");
     for (const path of paths) console.log(`  ${path}`);
-    if (!options.purge) console.log("MEX data will be kept. Use --purge to delete it.");
+    if (!options.purge) console.log(options.dryRun ? "MEX data would be kept. Use --purge to delete it." : "MEX data will be kept. Use --purge to delete it.");
   }
   if (options.dryRun) {
     if (options.json) console.log(JSON.stringify({ dryRun: true, paths, purge: !!options.purge }));

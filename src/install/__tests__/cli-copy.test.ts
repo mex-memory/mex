@@ -1,10 +1,11 @@
 import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../index.js", () => ({
   installAgents: vi.fn(async () => ({ agents: ["codex"], changes: [], notices: ["In Codex, review and trust MEX's hooks once: /hooks in the CLI, or Review hooks beside the message box in the app. Until then Codex skips them."], legacyTracked: [] })),
-  installationChanges: () => [], additionalUninstallPaths: () => [],
+  installationChanges: () => [{ path: "hook settings" }], additionalUninstallPaths: () => [],
   uninstallAgents: vi.fn(async () => ({ conflicts: [], purged: false })),
 }));
 vi.mock("../../record/location.js", () => ({ recordLocation: () => ({ home: "<MEX home>" }) }));
+import { uninstallAgents } from "../index.js";
 import { runInstall, runUninstall } from "../cli.js";
 const tty = Object.getOwnPropertyDescriptor(process.stdout, "isTTY");
 afterEach(() => { vi.restoreAllMocks(); if (tty) Object.defineProperty(process.stdout, "isTTY", tty); else Reflect.deleteProperty(process.stdout, "isTTY"); });
@@ -30,4 +31,16 @@ it("ends uninstall with the actual retained notes path", async () => {
   const out = vi.spyOn(console, "log").mockImplementation(() => {});
   await runUninstall();
   expect(out.mock.calls.at(-1)).toEqual(["MEX is off on this machine. Your notes are kept in <MEX home>; mex uninstall --purge removes them."]);
+});
+
+it("describes uninstall changes conditionally without applying them", async () => {
+  vi.mocked(uninstallAgents).mockClear();
+  const out = vi.spyOn(console, "log").mockImplementation(() => {});
+  await runUninstall({ dryRun: true });
+  expect(out.mock.calls.flat()).toEqual([
+    "MEX would restore the following files. It would remove the shim last.",
+    "  hook settings",
+    "MEX data would be kept. Use --purge to delete it.",
+  ]);
+  expect(uninstallAgents).not.toHaveBeenCalled();
 });
