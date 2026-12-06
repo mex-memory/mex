@@ -6,6 +6,7 @@ import { openRecord, openRecordReadOnly, type RecordWriter } from "../record/ind
 import { repositoryRoot, realPath } from "../record/project.js";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
 import { EntrySchema, KnowledgeError, serializeEntry, type KnowledgeEntry } from "../knowledge/entry.js";
+import { splitEditRevision, stampEditRevision } from "../knowledge/edit-revision.js";
 import { editedEntry } from "../knowledge/mutations.js";
 import { gateEntry } from "../knowledge/gates.js";
 import { useConflict, type ObserveChecks } from "../knowledge/gate.js";
@@ -167,17 +168,27 @@ async function recoverShare(selector: string, options: KnowledgeOptions, expecte
     return intent.preview;
   } finally { writer.close(); }
 }
+/** The edit's revision covers the entry, which records the preview's instant. */
+function presentedPreview(action: ReviewAction, prepared: Prepared): ReviewPreview {
+  if (action !== "edit") return prepared.preview;
+  const instant = /^mex edit (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/.exec(prepared.entry.mex.source.ref)?.[1];
+  if (!instant) return prepared.preview;
+  return { ...prepared.preview, revision: stampEditRevision(new Date(instant), prepared.preview.revision) };
+}
+
 /** Every mutation is bound to a freshly computed exact preview. */
 export async function reviewAction(selector: string, action: ReviewAction, options: KnowledgeOptions,
   input: { text?: string; expect?: string; apply?: boolean } = {}, overrides: Partial<ReviewDependencies> = {}): Promise<{ applied: boolean; preview: ReviewPreview }> {
-  const deps = { ...defaults, ...overrides };
+  const stamped = action === "edit" && input.apply && input.expect ? splitEditRevision(input.expect) : undefined;
+  const deps = stamped ? { ...defaults, ...overrides, clock: () => stamped.at.getTime() } : { ...defaults, ...overrides };
+  const expected = stamped?.revision ?? input.expect;
   if (action === "share" && input.apply && input.expect) {
     const recovered = await recoverShare(selector, options, input.expect, deps);
     if (recovered) return { applied: true, preview: recovered };
   }
   const prepared = await prepare(selector, action, input.text, options, deps);
-  if (!input.apply) return { applied: false, preview: prepared.preview };
-  if (!input.expect || input.expect !== prepared.preview.revision) throw stale();
+  if (!input.apply) return { applied: false, preview: presentedPreview(action, prepared) };
+  if (!expected || expected !== prepared.preview.revision) throw stale();
   const project = knowledgeProject(options);
   const validate = (writer: RecordWriter) => {
     const current = choose(snapshotReview(writer, project.projectId, project.location.home, project.root, deps.clock()), prepared.group.id);

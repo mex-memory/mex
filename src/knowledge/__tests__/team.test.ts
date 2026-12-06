@@ -3,6 +3,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { teamEditRevision } from "../edit-revision.js";
 import { prepareTeamWrite, applyTeamWrite, teamEntries } from "../team.js";
 import { expand, note, recall } from "../store.js";
 import { parseEntry, serializeEntry, type KnowledgeEntry } from "../entry.js";
@@ -66,6 +67,28 @@ describe("team entry storage", () => {
     expect(recall("fixtures", options()).entries).toEqual([]);
     expect(() => expand(original.mex.id, options())).toThrow(/No active/);
     expect(() => prepareTeamWrite(original, options(), original.text)).toThrow(/retired/);
+  });
+  it("applies a team edit at the previewed instant and does not write a later clock", () => {
+    const original = save(fact("mx_team001")).entry;
+    const file = join(repo, ".mex/learned/mx_team001.md");
+    const correction = "Fixtures use recorded data because seeds alone are insufficient.";
+    const input = { text: correction };
+    const at = new Date("2026-12-03T21:20:00.000Z");
+    const later = new Date("2026-12-04T08:00:00.000Z");
+    const preview = teamEditRevision(original, input, options(), undefined, at);
+    expect(preview.token).toBe(`${at.toISOString()}~${preview.preview.revision}`);
+    expect(teamEditRevision(original, input, options(), undefined, later).preview.revision).not.toBe(preview.preview.revision);
+    const before = readFileSync(file, "utf8");
+    expect(() => teamEditRevision(original, input, options(), preview.preview.revision, later)).toThrow(/preview/i);
+    const tampered = preview.token.replace(at.toISOString(), later.toISOString());
+    expect(() => teamEditRevision(original, input, options(), tampered, later)).toThrow(/preview/i);
+    expect(() => teamEditRevision(original, { text: "A different correction that must not land." }, options(), preview.token, later)).toThrow(/preview/i);
+    expect(readFileSync(file, "utf8")).toBe(before);
+    const applied = teamEditRevision(original, input, options(), preview.token, later);
+    const saved = applyTeamWrite(applied.preview, applied.preview.revision, options(), correction);
+    expect(saved.entry.mex.source.ref).toBe(`mex edit ${at.toISOString()}`);
+    expect(readFileSync(file, "utf8")).toContain(`mex edit ${at.toISOString()}`);
+    expect(readFileSync(file, "utf8")).not.toContain(`mex edit ${later.toISOString()}`);
   });
   it("refuses stale bytes and altered proposals instead of replacing a newer edit", () => {
     const original = save(fact("mx_team001")).entry;
