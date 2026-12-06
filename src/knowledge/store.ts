@@ -56,11 +56,12 @@ export function refreshSetupRecipes(entries: KnowledgeEntry[], options: Knowledg
 
 /** Explicit note creation uses the same gates and personal store as setup. */
 export function note(input: NoteInput & DecisionInput, options: KnowledgeOptions, now = new Date()): PersonalEntry {
-  const created = now.toISOString().slice(0, 10);
+  const at = now.toISOString();
+  const created = at.slice(0, 10);
   const entry: KnowledgeEntry = {
     mex: {
       id: producerEntryId("note"), kind: input.kind ?? "rule", scope: input.scope ?? ["**"],
-      source: { type: "person", ref: input.savedBy ? `mex note by ${input.savedBy} ${created}` : `mex note ${created}`, quote: input.text }, evidence: "person",
+      source: { type: "person", ref: input.savedBy ? `mex note by ${input.savedBy} ${at}` : `mex note ${at}`, quote: input.text }, evidence: "person",
       one_line: input.oneLine ?? input.text.trim().replace(/\s+/gu, " "), checks: [], status: input.commit ? "proposed" : "active", created,
       ...(input.commit ? { commit: input.commit } : {}), ...(input.supersedes?.length ? { supersedes: input.supersedes } : {}),
     }, text: input.text.trim().replace(/\r\n/g, "\n"),

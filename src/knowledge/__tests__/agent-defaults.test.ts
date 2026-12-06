@@ -156,7 +156,7 @@ describe("agent defaults", () => {
     expect(paths.some(path => path.endsWith("mex.md"))).toBe(true);
     expect(paths.some(path => path.endsWith("exclude"))).toBe(true);
     expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
-    for (const name of [".claude/rules/mex.md", ".claude/rules/mex-local.md", ".mex/native.json"]) {
+    for (const name of [".claude/rules", ".mex/native.json"]) {
       expect(existsSync(join(f.root, name))).toBe(false);
     }
     expect(f.get("CLAUDE.md")).toEqual(authored);
@@ -164,6 +164,42 @@ describe("agent defaults", () => {
     expect(f.get(teamRule)).not.toEqual(teamBytes);
     expect(f.get(teamRule).toString()).toContain("signed tag");
     expect((await uninstallAgents({ home: f.home })).restored).toEqual([]);
+  });
+
+  it("keeps a rules folder that already existed, and a file that was already in it", async () => {
+    const f = fixture();
+    const rules = join(f.root, ".claude", "rules");
+    const own = Buffer.from("# Team style\r\nKeep this.\r\n");
+    f.put(".claude/rules/rules.md", own);
+    f.put("CLAUDE.md", "# Ours\n");
+    expect(rebuildNative(f.options, { setupDefaults: {} }).written).toEqual([".claude/rules/mex-local.md"]);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(rules)).toBe(true);
+    expect(existsSync(join(f.root, ".claude"))).toBe(true);
+    expect(readFileSync(join(rules, "rules.md"))).toEqual(own);
+    expect(existsSync(join(rules, "mex-local.md"))).toBe(false);
+  });
+
+  it("keeps an empty rules folder that already existed", async () => {
+    const f = fixture();
+    const rules = join(f.root, ".claude", "rules");
+    mkdirSync(rules, { recursive: true });
+    f.put("CLAUDE.md", "# Ours\n");
+    expect(rebuildNative(f.options, { setupDefaults: {} }).written).toEqual([".claude/rules/mex-local.md"]);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(rules)).toBe(true);
+    expect(existsSync(join(rules, "mex-local.md"))).toBe(false);
+  });
+
+  it("removes the instructions folder that MEX created, preserving the parent", async () => {
+    vi.stubEnv("MEX_EARLY_AGENTS", "1");
+    const f = fixture();
+    f.put(".github/keep", "user file\r\n");
+    const result = rebuildNative(f.options, { agents: ["copilot"], setupDefaults: {} });
+    expect(result.written).toContain(".github/instructions/mex-local.instructions.md");
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(join(f.root, ".github/instructions"))).toBe(false);
+    expect(f.get(".github/keep")).toEqual(Buffer.from("user file\r\n"));
   });
 
   it("preserves edits to generated output and to the rest of the Git exclude file", async () => {
@@ -194,6 +230,7 @@ describe("agent defaults", () => {
     expect(additionalUninstallPaths({ home: f.home }).some(file => file.endsWith("mex-local.md"))).toBe(true);
     expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
     expect(existsSync(join(f.root, path))).toBe(false);
+    expect(existsSync(join(f.root, ".claude/rules"))).toBe(true);
     expect(existsSync(join(projectDirectory, "native-local.json"))).toBe(false);
     expect(f.get(".git/info/exclude")).toEqual(original);
     expect(f.get("CLAUDE.md").toString()).toBe("# Ours\n");

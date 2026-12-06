@@ -161,6 +161,9 @@ reviewed notes and agent rule files through git; databases remain local.
 
 Run `mex upgrade` in the old repo for a preview. Apply only the exact revision
 printed by that preview. Review its tracked branch before sharing.
+Everyone working in this repo needs MEX 0.9 (`npm i -g mex-agent`) before
+this branch merges; on 0.8 their agents are told to use commands they don't
+have.
 Existing 0.8 pages remain readable with `mex hub` while `.mex/ROUTER.md` exists.
 `mex doctor --legacy` runs the old diagnostic.
 

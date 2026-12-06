@@ -23,6 +23,7 @@ import { journaledMarkers, restoreFolderMarkers } from "../repo-start/folder.js"
 import { compactSettingFiles, undoManagedCompaction } from "../compaction/control.js";
 import { stopBackground, type BackgroundProcess } from "../record/background-stop.js";
 import { backgroundSettings } from "../record/background.js";
+import { recordCreatedParent, restoreCreatedParents } from "./directories.js";
 
 const PREFIX = "file-v1:";
 const MAX_CHANGES = 512;
@@ -89,6 +90,7 @@ function recordChange(writer: RecordWriter, change: InstallChange, options: Inst
   writeRecovery(writer);
   options.beforeWrite?.(change);
   try {
+    if (change.after.data !== null) recordCreatedParent(writer, change.path);
     replaceFile(change.path, change.before, change.after);
   } catch (error) {
     // A checked replacement that failed did not apply this delta. Retain its
@@ -277,7 +279,7 @@ export async function installAgents(options: InstallOptions = {}): Promise<Insta
         result.runnerProblem = timedOut ? "timeout" : "failed";
         result.notices.push(timedOut
           ? "MEX's hook is still starting. Run mex again in a moment."
-          : "MEX's native hook isn't installed, so your agents get no MEX knowledge yet (the hooks only fail open). Reinstall MEX to fix it.");
+          : "MEX's native hook is missing, so your agents get no MEX knowledge yet. Run npm install -g --include=optional mex-agent, then mex install.");
       }
       const put = (path: string, bytes: Buffer, agent = "mex", kind: InstallChange["kind"] = "runtime", mode?: number, expected?: Snapshot) => {
         path = resolve(path);
@@ -493,6 +495,7 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
           result.restored.push(group[0].path);
         } catch { result.conflicts.push(group[0].path); }
       }
+      result.conflicts.push(...restoreCreatedParents(writer));
       try { compactInstallJournal(writer); } catch { /* The record keeps old copies; uninstall itself succeeded. */ }
       if (!result.conflicts.length) {
         clearObservations(writer.db);

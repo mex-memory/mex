@@ -253,7 +253,11 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
         result.notes.push(`${file.path} is tracked; personal rules were not written.`);
         continue;
       }
-      const full = join(parentOf(root, file.path), posix.basename(file.path));
+      // parentOf would create this leaf, and then a folder that was already there
+      // would look the same as one this write created. Check existing ancestors
+      // only; the journaled write claims the leaf when it is the call that creates it.
+      existingParent(root, file.path);
+      const full = join(root, ...file.path.split("/"));
       const current = readText(full);
       if (current !== undefined && !current.includes(GENERATED_MARK)) { result.notes.push(`${file.path} is yours; not written.`); continue; }
       if (current !== undefined && current !== file.text && hash(current) !== before.files[file.path]

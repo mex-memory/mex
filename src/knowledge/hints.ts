@@ -312,7 +312,7 @@ function confirmHintNow(id: string, input: NoteInput, options: MemoryOptions, no
   if (!EntryIdSchema.safeParse(id).success) throw new KnowledgeError("INVALID_ID", "Invalid entry id.");
   const project = knowledgeProject(options), context = references(project.root);
   const text = sanitizeText(input.text, context);
-  const entry = gateEntry({ mex: { id, kind: input.kind ?? "rule", scope: input.scope ?? ["**"], source: { type: "person", ref: `mex edit ${now.toISOString().slice(0, 10)}`, quote: text },
+  const entry = gateEntry({ mex: { id, kind: input.kind ?? "rule", scope: input.scope ?? ["**"], source: { type: "person", ref: `mex edit ${now.toISOString()}`, quote: text },
     evidence: "person", one_line: input.oneLine ?? text.trim().replace(/\s+/gu, " "), checks: [], status: "active", created: now.toISOString().slice(0, 10) }, text }, context);
   const existing = openRecordReadOnly(options);
   let known: HintState | undefined;

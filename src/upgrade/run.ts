@@ -16,6 +16,7 @@ import type { RepoRelativePath } from "../team/contracts/shared.js";
 import { CACHE_PATHS, cacheRemoval } from "./local-plan.js";
 import { OUTPUT, prepareUpgrade, readScaffold, type UpgradePlan } from "./plan.js";
 import { addUpgradeWorktree, seedOwnedCheckout } from "./checkout.js";
+import { UPGRADE_TEAM_NOTICE } from "./team-notice.js";
 import { applyChange, artifactLocation, digest, readBytes, readText, safePath } from "./safe-files.js";
 import type { UpgradeFileChange } from "./cleanup-plan.js";
 
@@ -168,7 +169,7 @@ function publish(state: State, run: UpgradeRun): string {
   catch { /* no PR yet */ }
   try {
     return gh(plan.root, ["pr", "create", "--base", plan.baseName.replace(/^origin\//u, ""), "--head", plan.branch,
-      "--title", "Upgrade MEX knowledge from 0.8", "--body", "Imports preserved legacy knowledge and previews the obsolete workflow cleanup. Legacy code groundings remain not checked until reviewed. Original knowledge documents, logs, Inbox proposals and Relays stay in place."]);
+      "--title", "Upgrade MEX knowledge from 0.8", "--body", `Imports preserved legacy knowledge and previews the obsolete workflow cleanup. Legacy code groundings remain not checked until reviewed. Original knowledge documents, logs, Inbox proposals and Relays stay in place.\n\n${UPGRADE_TEAM_NOTICE}`]);
   } catch { throw new KnowledgeError("UPGRADE_PR", `Pushed ${plan.branch}, but gh could not open its pull request. The exact upgrade is retained; retry with mex upgrade --finish --pr.`); }
 }
 function complete(dir: string, state: State, run: UpgradeRun): UpgradeResult {
@@ -207,7 +208,7 @@ function complete(dir: string, state: State, run: UpgradeRun): UpgradeResult {
         execFileSync("git", ["-C", state.worktree, "-c", `core.hooksPath=${join(state.worktree, ".git", "upgrade-disabled")}`, "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"],
           { input: plan.tracked.map(c => c.path).join("\0"), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
         // Repo hooks are unrelated to importing knowledge and may modify it.
-        git(state.worktree, "-c", `core.hooksPath=${join(state.worktree, ".git", "upgrade-disabled")}`, "commit", "-q", "-m", "Upgrade MEX knowledge from 0.8");
+        git(state.worktree, "-c", `core.hooksPath=${join(state.worktree, ".git", "upgrade-disabled")}`, "commit", "-q", "-m", "Upgrade MEX knowledge from 0.8", "-m", UPGRADE_TEAM_NOTICE);
         state.commit = git(state.worktree, "rev-parse", "HEAD"); checkpoint(dir, state, "committed", run);
       }
     }

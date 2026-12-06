@@ -11,7 +11,7 @@ import { openHooksReadOnly, openRecordReadOnly, recordLocation, type CheckoutRow
 import { readHookErrors, type HookErrors } from "./record/hook-errors.js";
 import { realPath } from "./record/project.js";
 import type { LocationOptions } from "./record/location.js";
-import { listJobs, type JobRow } from "./record/jobs.js";
+import { listJobs, ownerPid, processAlive, type JobRow } from "./record/jobs.js";
 import { modelBudgetSnapshot } from "./model-runner/budget-queue.js";
 import { AGENT_SUPPORT_LATER, detectAgents, releaseAgent } from "./model-runner/agents.js";
 import { DEFAULT_CAP_BASIS_POINTS } from "./model-runner/budget-policy.js";
@@ -239,14 +239,23 @@ export function readStatus(options: StatusOptions = {}): StatusView {
  */
 export async function readCodeMap(options: StatusOptions = {}): Promise<CodeMapLine | undefined> {
   const reader = attempt(() => checkedReader(openRecordReadOnly(options))) ?? undefined;
-  let root: ReturnType<typeof checkoutRoot> | null, building = false;
+  let root: ReturnType<typeof checkoutRoot> | null, building = false, queued = false;
   try {
     root = attempt(() => checkoutRoot(options.cwd ?? process.cwd(), reader));
     if (!root) return undefined;
     const projectId = root.row?.project_id;
-    building = !!projectId && !!attempt(() => reader?.get("SELECT 1 FROM jobs WHERE project_id=? AND kind IN ('graph-build','graph-refresh') AND state IN ('queued','running') LIMIT 1", projectId));
+    const jobs = projectId && attempt(() => reader?.all<Pick<JobRow, "state" | "owner">>(
+      "SELECT state,owner FROM jobs WHERE project_id=? AND kind IN ('graph-build','graph-refresh') AND state IN ('queued','running')", projectId));
+    if (jobs) {
+      queued = jobs.length > 0;
+      building = jobs.some(job => {
+        const pid = job.state === "running" && job.owner ? ownerPid(job.owner) : undefined;
+        return pid !== undefined && processAlive(pid);
+      });
+    }
   } finally { reader?.close(); }
   const { readCodeMapLine } = await import("./graph/doctor-line.js");
+  if (queued && !building) return { state: "queued", detail: "waiting to build (mex jobs)" };
   return readCodeMapLine(root.root, building);
 }
 
@@ -356,7 +365,7 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
   if (options.codeMap) lines.push("", `${options.codeMap.state === "fresh" ? "✓" : "!"} Code map: ${options.codeMap.detail}`);
   lines.push("", "Background");
   const b = view.background, u = view.modelUse;
-  lines.push(b ? `  ${b.waiting ? `${b.waiting} jobs waiting` : "No jobs waiting"}${b.running ? ` · ${b.running} running` : ""} · last run: ${b.lastRun ? `${b.lastRun.name}, ${ago(b.lastRun.at, now)}` : "none recorded"}` : "  Jobs: unknown");
+  lines.push(b ? `  ${b.waiting ? `${b.waiting} ${b.waiting === 1 ? "job" : "jobs"} waiting` : "No jobs waiting"}${b.running ? ` · ${b.running} running` : ""} · last run: ${b.lastRun ? `${b.lastRun.name}, ${ago(b.lastRun.at, now)}` : "none recorded"}` : "  Jobs: unknown");
   lines.push(u ? `  Model use for MEX this week: ${u.runs} runs, ${u.percent === null ? "share of your usage unknown" : `${u.percent.toFixed(1)}% of your usage (estimate)`} (cap ${u.capPercent}%)` : "  Model use: unknown");
   if (options.doctor) {
     const problems = statusProblems(view, now);

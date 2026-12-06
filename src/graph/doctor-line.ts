@@ -2,8 +2,9 @@
 // Health reads, and never builds, refreshes or repairs.
 
 import type { GraphStatus } from "../team/contracts/graph.js";
+import { composeDoctorCodeMapDetail } from "./coverage-line.js";
 
-export type CodeMapState = "fresh" | "stale" | "degraded" | "building" | "missing" | "broken" | "unknown";
+export type CodeMapState = "fresh" | "stale" | "degraded" | "building" | "queued" | "missing" | "broken" | "unknown";
 export interface CodeMapLine { state: CodeMapState; detail: string; }
 
 const MISSING: CodeMapLine = { state: "missing", detail: "missing: run mex graph to build it" };
@@ -12,7 +13,7 @@ function plural(count: number, word: string): string { return `${count} ${word}$
 
 /** The doctor line for one inspected status, or for a build that is still running. */
 export function codeMapLine(status: GraphStatus | undefined, building: boolean): CodeMapLine {
-  if (building) return { state: "building", detail: "building in the background (mex jobs)" };
+  if (building) return { state: "building", detail: "building (mex jobs)" };
   if (!status) return { state: "unknown", detail: "unknown: run mex graph status for details" };
   const command = status.diagnostics.flatMap(diagnostic => diagnostic.remediation ?? []).find(action => action.command)?.command;
   switch (status.status) {
@@ -46,7 +47,19 @@ export async function readCodeMapLine(projectRoot: string, building: boolean): P
     const { graphLocation, readGraphPointer } = await import("./storage.js");
     if (!readGraphPointer(graphLocation(projectRoot))) return MISSING;
     const { inspectGraphStatus } = await import("./status.js");
-    return codeMapLine(await inspectGraphStatus({ projectRoot }), false);
+    const status = await inspectGraphStatus({ projectRoot });
+    const line = codeMapLine(status, false);
+    // Only the "everything is fine" line was wrong. A stale or broken map
+    // already says what to do. Coverage is the build's stored histogram:
+    // restatting the tree would make doctor walk the repo.
+    if (line.state !== "fresh" || status.inspected === false) return line;
+    try {
+      const { readStoredGraphCoverage } = await import("./coverage.js");
+      const coverage = await readStoredGraphCoverage(projectRoot, false);
+      return { state: "fresh", detail: composeDoctorCodeMapDetail(line.detail, status.parseHealth.total, coverage?.histogram) };
+    } catch {
+      return line;
+    }
   } catch {
     return codeMapLine(undefined, false);
   }

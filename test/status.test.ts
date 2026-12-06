@@ -204,16 +204,30 @@ it("uses the existing reference-price budget for an estimated usage share", () =
   expect(formatStatus(view)).toContain("0.3% of your usage (estimate)");
 });
 
-it("doctor shows the code map line, and a queued map job reads as building without an inspection", async () => {
+it("doctor shows the code map line, and only a live map job reads as building", async () => {
   const f = fixture(), writer = openRecord({ home: f.home, isNetwork: () => false });
   writer.db.prepare("INSERT INTO jobs(id,project_id,kind,state,created_at,updated_at) VALUES('map',?,'graph-build','queued',?,?)").run(f.projectId, "2026-11-17T09:00:00Z", "2026-11-17T09:00:00Z");
   writer.close();
   const codeMap = await readCodeMap(f.options);
-  expect(codeMap).toEqual({ state: "building", detail: "building in the background (mex jobs)" });
+  expect(codeMap).toEqual({ state: "queued", detail: "waiting to build (mex jobs)" });
+  const update = openRecord({ home: f.home, isNetwork: () => false });
+  update.db.prepare("UPDATE jobs SET state='running', owner=? WHERE id='map'").run("background:2147483647:fixture");
+  expect(await readCodeMap(f.options)).toEqual(codeMap);
+  update.db.prepare("UPDATE jobs SET owner=? WHERE id='map'").run(`foreground:${process.pid}:fixture`);
+  update.close();
+  expect(await readCodeMap(f.options)).toEqual({ state: "building", detail: "building (mex jobs)" });
   const view = readStatus(f.options);
-  expect(formatStatus(view, { doctor: true, now, codeMap })).toContain("\n\n! Code map: building in the background (mex jobs)\n");
+  expect(formatStatus(view, { doctor: true, now, codeMap })).toContain("\n\n! Code map: waiting to build (mex jobs)\n");
   expect(formatStatus(view, { doctor: true, now, codeMap: { state: "fresh", detail: "built and fresh" } })).toContain("✓ Code map: built and fresh");
   expect(formatStatus(view, { now })).not.toContain("Code map");
+});
+
+it("uses the singular for one waiting job", () => {
+  const view = readStatus(fixture().options);
+  const one = { ...view, background: { running: 0, waiting: 1 } };
+  expect(formatStatus(one, { now })).toContain("1 job waiting");
+  expect(formatStatus(one, { now })).not.toContain("1 jobs waiting");
+  expect(formatStatus({ ...view, background: { running: 0, waiting: 2 } }, { now })).toContain("2 jobs waiting");
 });
 
 it("reports deep analysis for this repo, and nothing when it was never offered or the record cannot be read", () => {

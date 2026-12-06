@@ -11,6 +11,7 @@ import { prepareUpgrade } from "../plan.js";
 import { completedUpgrade, discardUpgrade, finishUpgrade, pendingUpgrade, runUpgrade, type UpgradeStep } from "../run.js";
 import { legacyPending } from "../marker.js";
 import { teamEntries } from "../../knowledge/team.js";
+import { UPGRADE_TEAM_NOTICE } from "../team-notice.js";
 
 const now = new Date("2026-11-15T12:00:00Z");
 const ID = "mx_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -396,7 +397,15 @@ describe("reviewed legacy upgrade", () => {
     expect(refs.includes(p.branch)).toBe(pr);
     expect(calls.length).toBe(pr ? 2 : 0);
     expect(result.pr).toBe(pr ? "https://example.test/pull/1" : undefined);
-    if (pr) expect(calls[1]).toEqual(expect.arrayContaining(["--base", "main", "--head", p.branch]));
+    const message = f.git("log", "-1", "--format=%B", result.branch);
+    expect(message.startsWith("Upgrade MEX knowledge from 0.8\n\n")).toBe(true);
+    expect(message).toContain(UPGRADE_TEAM_NOTICE);
+    if (pr) {
+      expect(calls[1]).toEqual(expect.arrayContaining(["--base", "main", "--head", p.branch, "--title", "Upgrade MEX knowledge from 0.8"]));
+      const body = calls[1]![calls[1]!.indexOf("--body") + 1]!;
+      expect(body.startsWith("Imports preserved legacy knowledge")).toBe(true);
+      expect(body).toContain(UPGRADE_TEAM_NOTICE);
+    }
   });
 
   it("retries a failed PR creation from its recorded commit without importing again", async () => {

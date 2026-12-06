@@ -84,7 +84,13 @@ describe("setup v2 on the rich screen", () => {
       .toEqual({ label: "Code map", text: "queued. Background work is off. Run `mex jobs run` to build it." });
     expect(labelled("Code map built: 640 files, 4,210 definitions; 12 notes now checked by code fingerprint"))
       .toEqual({ label: "Code map", text: "640 files, 4,210 definitions · 12 notes now checked by code fingerprint" });
+    expect(labelled("Code map built: doesn't cover Go yet. Agents use search there."))
+      .toEqual({ label: "Code map", text: "doesn't cover Go yet. Agents use search there." });
+    expect(labelled("Code map built: 2 files, 10 definitions. It doesn't cover Go yet. Agents use search there."))
+      .toEqual({ label: "Code map", text: "2 files, 10 definitions. It doesn't cover Go yet. Agents use search there." });
     expect(labelled("The code map was already current")).toEqual({ label: "Code map", text: "already current" });
+    expect(labelled("The code map was already current. It doesn't cover Go yet. Agents use search there."))
+      .toEqual({ label: "Code map", text: "already current. It doesn't cover Go yet. Agents use search there." });
     expect(labelled("Code map: building in the background (`mex jobs`)")).toEqual({ label: "Code map", text: "building in the background · mex jobs" });
     expect(labelled("The code map didn't finish: out of memory (`mex jobs`)")).toEqual({
       label: "Code map", text: "didn't finish: out of memory (`mex jobs`)",
@@ -106,13 +112,13 @@ describe("setup v2 on the rich screen", () => {
 
   it("never promises delivery when the hooks are the Node fallback, which delivers nothing", () => {
     const next = plain(rich.next({ agents: ["Claude Code"], hooksOff: true })).join("\n");
-    expect(next).toContain("Nothing reaches your agents yet: MEX's native hook is missing. Reinstall MEX, then run mex\n   install.");
+    expect(next.replace(/\s+/gu, " ")).toContain("Nothing reaches your agents yet: MEX's native hook is missing. Run npm install -g --include=optional mex-agent, then mex install.");
     expect(next).not.toContain("Notes you save reach");
     const summary = plain(rich.summary({ name: "repo", ms: 1200, commandsSaved: true, findings: [], answers: 2, hooksOff: true }));
     expect(summary).toContain("Your agents get nothing yet: MEX's native hook is missing.");
     expect(summary.join("\n")).not.toMatch(/get its test and build commands|you said/u);
-    expect(labelled("Agents: Claude Code and Codex · MEX's native hook is missing, so nothing reaches them yet. Reinstall MEX."))
-      .toEqual({ label: "Agents", text: "Claude Code and Codex · MEX's native hook is missing, so nothing reaches them yet. Reinstall MEX." });
+    expect(labelled("Agents: Claude Code and Codex · MEX's native hook is missing, so nothing reaches them yet."))
+      .toEqual({ label: "Agents", text: "Claude Code and Codex · MEX's native hook is missing, so nothing reaches them yet." });
   });
 
   it("tints code, calls and paths and falls back to plain link labels", () => {

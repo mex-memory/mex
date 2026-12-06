@@ -2,6 +2,7 @@ import { Command } from "commander";
 import { KnowledgeError } from "../knowledge/contract.js";
 import type { UpgradeIssue } from "./local-plan.js";
 import type { UpgradePlan } from "./plan.js";
+import { upgradeTeamNotice, UPGRADE_TEAM_NOTICE } from "./team-notice.js";
 
 /** The files a unified diff touches, with what happens to each. */
 export function diffFiles(diff: string): Array<{ path: string; change: "new" | "removed" | "changed" }> {
@@ -82,6 +83,20 @@ function printPreview(plan: UpgradePlan, full: boolean): void {
   list("Kept for you to check", open.filter(issue => REVIEW[issue.code]).map(issue => `${issue.path}: ${REVIEW[issue.code]}`));
   if (plan.ready && (plan.diff || plan.personal.length)) console.log(`To apply exactly this: mex upgrade --apply --expect ${plan.revision}\n${plan.tracked.length ? "This commits to a new branch on this machine and pushes nothing. Add --pr to push it and open a pull request." : "This changes files on this machine only and commits nothing."}`);
   else if (plan.ready && plan.upgraded) console.log("Nothing left to do here.");
+  const notice = upgradeTeamNotice(plan);
+  if (notice) console.log(notice);
+}
+
+/** What applying prints. The team sentence is only there once a branch exists to merge. */
+export function upgradeResultText(result: {
+  personal: number; local: number; commit: string | null; branch: string; files: readonly string[];
+  pr?: string; carried?: readonly string[];
+}): string {
+  // Git won't merge over a local edit, even an identical one.
+  const carried = result.carried?.length
+    ? `\nIt holds your uncommitted edits to ${result.carried.length === 1 ? "one 0.8 file" : `${result.carried.length} 0.8 files`}. Before you merge it into this checkout, drop the local copies: git checkout -- ${result.carried.join(" ")}`
+    : "";
+  return `Imported ${result.personal} personal entries and applied ${result.local} local changes.${result.commit ? `\nTracked changes: ${result.branch} (${result.files.length} files).\n${result.pr ?? `Review the branch; push only when ready: git push -u origin ${result.branch}`}` : ""}${carried}${result.commit ? `\n${UPGRADE_TEAM_NOTICE}` : ""}`;
 }
 
 export function buildUpgradeCommand(effects: { afterUpgrade?: () => void } = {}): Command {
@@ -114,9 +129,7 @@ export function buildUpgradeCommand(effects: { afterUpgrade?: () => void } = {})
         if (opts.apply || opts.finish) {
           if (opts.apply && !opts.expect) throw new KnowledgeError("PREVIEW_REQUIRED", "Run mex upgrade, then pass --apply --expect <revision>.");
           const result = opts.finish ? await finishUpgrade(options, { pr: opts.pr }) : await runUpgrade(options, opts.expect, { pr: opts.pr });
-          console.log(opts.json ? JSON.stringify({ ok: true, applied: true, ...result }) : `Imported ${result.personal} personal entries and applied ${result.local} local changes.${result.commit ? `\nTracked changes: ${result.branch} (${result.files.length} files).\n${result.pr ?? `Review the branch; push only when ready: git push -u origin ${result.branch}`}` : ""}${result.carried?.length
-            // Git won't merge over a local edit, even an identical one.
-            ? `\nIt holds your uncommitted edits to ${result.carried.length === 1 ? "one 0.8 file" : `${result.carried.length} 0.8 files`}. Before you merge it into this checkout, drop the local copies: git checkout -- ${result.carried.join(" ")}` : ""}`);
+          console.log(opts.json ? JSON.stringify({ ok: true, applied: true, ...result }) : upgradeResultText(result));
           if (!opts.json) effects.afterUpgrade?.();
           return;
         }

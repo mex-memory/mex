@@ -479,7 +479,7 @@ func directTestsFinding(ev contract.Event, env Environment, turn stopTurn, oblig
 	if turn.ranAfter(last, func(segment string) bool { return testCommand(segment) && namesAny(segment, direct) }) {
 		return stopFinding{}, false
 	}
-	line := fmt.Sprintf("You changed %s. No test run since your last edit included the %s that %s %s directly: %s. Run %s now.",
+	line := fmt.Sprintf("Your edit is near %s. No test run since your last edit included the %s that %s %s directly: %s. Run %s now.",
 		namedFiles(names), pick(len(direct), "test", "tests"), pick(len(direct), "calls", "call"), pick(len(names), "it", "them"),
 		namedFiles(direct), pick(len(direct), "it", "them"))
 	return stopFinding{rule: stopTestsRule, line: line}, true

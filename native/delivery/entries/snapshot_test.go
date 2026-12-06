@@ -273,6 +273,24 @@ func TestCorrectionLabelUsesStatementDate(t *testing.T) {
 	}
 }
 
+func TestStatementLabelUsesLocalDayForTimestamps(t *testing.T) {
+	previous := time.Local
+	time.Local = time.FixedZone("test east of UTC", 5*60*60+30*60)
+	t.Cleanup(func() { time.Local = previous })
+	for ref, want := range map[string]string{
+		"mex note 2026-12-03T21:20:00.000Z":                "[you said, 4 Dec]",
+		"mex note by codex 2026-12-03T21:20:00.000Z":       "[Codex noted, 4 Dec]",
+		"capture 2026-12-03T21:20:00.000Z session example": "[you said, 4 Dec]",
+		"mex edit 2026-12-03T21:20:00.000Z":                "[you said, 4 Dec]",
+		"mex note by codex 2026-12-03":                     "[Codex noted, 3 Dec]",
+	} {
+		e := &Entry{Created: "2026-12-03", Source: Source{Type: "person", Ref: ref}}
+		if got := Label(e, "personal"); got != want {
+			t.Errorf("%s: got %q, want %q", ref, got, want)
+		}
+	}
+}
+
 func TestConfigLabelsGolden(t *testing.T) {
 	data, err := os.ReadFile("testdata/labels.json")
 	if err != nil {

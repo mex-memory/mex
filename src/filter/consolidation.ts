@@ -69,9 +69,13 @@ function sourceRecords(previous: SourceRecord[], candidates: FilterCandidate[]):
   if (records.size > 128) throw new KnowledgeError("STORE_LIMIT", "A note's source limit was reached.");
   return [...records.values()];
 }
-function date(candidate: FilterCandidate): string {
+function statementTime(candidate: FilterCandidate): string {
   if (!Number.isFinite(Date.parse(candidate.source.at))) throw new KnowledgeError("INVALID_ENTRY", "A captured statement has an invalid date.");
-  return new Date(candidate.source.at).toISOString().slice(0, 10);
+  const at = new Date(candidate.source.at).toISOString();
+  return /^\d{4}-\d{2}-\d{2}$/u.test(candidate.source.at) ? at.slice(0, 10) : at;
+}
+function date(candidate: FilterCandidate): string {
+  return statementTime(candidate).slice(0, 10);
 }
 function latest(a: FilterCandidate, b: FilterCandidate): number {
   return Date.parse(a.source.at) - Date.parse(b.source.at) || (a.source.row ?? 0) - (b.source.row ?? 0);
@@ -237,7 +241,7 @@ Input follows as JSON:\n${JSON.stringify({ candidates, notes: inventory })}`;
     const explicit = !!target && c.source.note_id === target.mex.id;
     const text = explicit ? target.text : c.text, oneLine = explicit ? target.mex.one_line : c.one_line;
     const source = explicit ? target.mex.source : {
-      type: "person", quote: c.quote, ref: `capture ${day} session ${hash(c.source.session ?? "note").slice(7, 23)} row ${c.source.row ?? 0}`,
+      type: "person", quote: c.quote, ref: `capture ${statementTime(c)} session ${hash(c.source.session ?? "note").slice(7, 23)} row ${c.source.row ?? 0}`,
     } as const;
     const entry = validateEntry({ text, mex: { id, kind: c.kind, scope: c.scope, checks: c.checks,
       source,
@@ -267,7 +271,7 @@ Input follows as JSON:\n${JSON.stringify({ candidates, notes: inventory })}`;
     if (group.relation === "correction") for (const previous of [...ordered.map(v => v.candidate), ...observation ? [observation.candidate] : []].filter(previous => previous !== c)) {
       if (normalized(previous.text) === normalized(c.text)) continue;
       const old = structuredClone(entry); old.mex.id = newId(); old.text = previous.text; old.mex.one_line = previous.one_line;
-      old.mex.created = date(previous); old.mex.source = { type: "person", ref: `capture ${date(previous)}`, quote: previous.quote }; old.mex.checks = previous.checks;
+      old.mex.created = date(previous); old.mex.source = { type: "person", ref: `capture ${statementTime(previous)}`, quote: previous.quote }; old.mex.checks = previous.checks;
       old.mex.status = "retired"; old.mex.retired = { reason: `Replaced by ${id}`, by: "consolidation", at: day }; files.set(old.mex.id, serializeEntry(old));
     }
   }

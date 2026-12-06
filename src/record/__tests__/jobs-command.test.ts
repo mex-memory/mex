@@ -33,6 +33,22 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe("mex jobs", () => {
+  it("does not show an old off reason after the checkout is back on", async () => {
+    const writer = openRecord({ projectPath: mkdtempSync(join(tmpdir(), "mex-jobs-enabled-")), isNetwork: () => false });
+    try {
+      const checkout = writer.db.prepare("SELECT project_id,path FROM checkouts").get()!;
+      writer.db.prepare("UPDATE checkouts SET state='on' WHERE path=?").run(checkout.path!);
+      writer.db.prepare("UPDATE jobs SET project_id=?,state='waiting',reason=? WHERE id='new'")
+        .run(checkout.project_id!, "Waiting: MEX is off here");
+      await runJobsList({});
+      expect(lines.join("\n")).toContain("waiting · resumes when picked up");
+      expect(lines.join("\n")).not.toContain("MEX is off here");
+      writer.db.prepare("UPDATE checkouts SET state='off' WHERE path=?").run(checkout.path!);
+      lines.length = 0;
+      await runJobsList({});
+      expect(lines.join("\n")).toContain("Waiting: MEX is off here");
+    } finally { writer.close(); }
+  });
   it("shows the latest run per repo, and keeps the original job number in history", async () => {
     await runJobsList({});
     const text = lines.join("\n");

@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from "vitest";
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
@@ -11,6 +11,7 @@ import { knowledgeProject } from "../context.js";
 import { entryVerdict, expand, note, recall } from "../store.js";
 import { KNOWLEDGE_LIMITS, parseEntry, serializeEntry } from "../entry.js";
 import { createEntryFile, readEntryFile } from "../files.js";
+import { entryLabel } from "../labels.js";
 
 let root: string, repo: string, home: string;
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], timeout: 5000 });
@@ -24,6 +25,16 @@ afterEach(() => rmSync(root, { recursive: true, force: true }));
 const options = () => ({ projectPath: repo, home, isNetwork: () => false });
 const folder = () => join(home, "projects", projectIdentity(repo).id, "notes");
 describe("personal knowledge", () => {
+  it.each([undefined, "codex"] as const)("shows the local date for a note saved near midnight (%s)", savedBy => {
+    vi.stubEnv("TZ", "Asia/Kolkata");
+    try {
+      const now = new Date("2026-12-03T21:20:00Z");
+      const saved = note({ text: "The fixture directory contains local sample inputs.", savedBy }, options(), now);
+      expect(saved.entry.mex.created).toBe("2026-12-03");
+      expect(saved.entry.mex.source.ref).toContain(now.toISOString());
+      expect(entryLabel(saved.entry, "personal")).toBe(savedBy ? "[Codex noted, 4 Dec]" : "[you said, 4 Dec]");
+    } finally { vi.unstubAllEnvs(); }
+  });
   it("is available from a second worktree and a full clone without registering reads", () => {
     const worktree = join(root, "second"); const clone = join(root, "clone");
     git(repo, "worktree", "add", "-b", "feature", worktree);
