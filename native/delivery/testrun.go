@@ -53,6 +53,7 @@ func fullTestCommand(command string) bool {
 			switch {
 			case w == "-t" || w == "-k" || w == "-run" || w == "--grep" || w == "-g" ||
 				strings.HasPrefix(w, "--testNamePattern") || strings.HasPrefix(w, "-testNamePattern") ||
+				strings.HasPrefix(w, "--test-name-pattern") ||
 				strings.HasPrefix(w, "--run=") || strings.HasPrefix(w, "-run="):
 				return false // a name filter
 			case w == "--config" || w == "-c" || w == "--project" || w == "--root" || w == "--dir" || w == "--reporter" || w == "-p" ||

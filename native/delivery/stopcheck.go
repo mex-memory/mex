@@ -279,7 +279,7 @@ func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState,
 	for i := range snap.Items {
 		it := &snap.Items[i]
 		e := it.Entry
-		if e == nil || e.Kind != "procedure" || e.Source.Type != "ci" || it.NeedsHintGate || state.Stopped[e.ID] {
+		if e == nil || !stopObligation(e) || it.NeedsHintGate || state.Stopped[e.ID] {
 			continue
 		}
 		commands := obligationCommands(e)
@@ -334,10 +334,24 @@ func obligationCommands(e *entries.Entry) []string {
 	return out
 }
 
+// stopObligation is a procedure mined from CI or from a finish line in a
+// root instruction file. Both name a command the agent was told to run.
+func stopObligation(e *entries.Entry) bool {
+	return e.Kind == "procedure" && (e.Source.Type == "ci" || e.Source.Type == "rule-file")
+}
+
 func obligationLine(e *entries.Entry, edited, commands []string) string {
 	run := make([]string, len(commands))
 	for i, c := range commands {
 		run[i] = "`" + c + "`"
+	}
+	if e.Source.Type == "rule-file" {
+		file := e.Source.Ref
+		if file == "" {
+			file = "the repo instructions"
+		}
+		return fmt.Sprintf("You edited %s. `%s` says to run %s before you finish, and %s not run since your last edit. Run %s now. (%s)",
+			namedFiles(edited), file, joinOr(run, "and"), pick(len(run), "it has", "they have"), joinOr(run, "and"), e.ID)
 	}
 	where := ""
 	if e.Source.Ref != "" {
@@ -462,8 +476,10 @@ func directTestsFinding(ev contract.Event, env Environment, turn stopTurn, oblig
 	if len(changed) == 0 {
 		return stopFinding{}, false
 	}
-	// A whole-suite run after the last edit settles it without the graph.
-	if turn.ranAfter(last, fullTestCommand) {
+	// A whole suite, or a command whose script already runs the tests, settles
+	// this without the graph. The script is read; nothing is executed.
+	cover := newScriptCover(ev.Checkout)
+	if turn.ranAfter(last, func(segment string) bool { return commandCoversTests(segment, cover) }) {
 		return stopFinding{}, false
 	}
 	view, ix, done := graphViewIndex(ev, env)

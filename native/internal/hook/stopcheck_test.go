@@ -333,6 +333,81 @@ func TestStopProofForCodeAndDocumentationEdits(t *testing.T) {
 	}
 }
 
+func TestStopCheckCommandThroughTheHook(t *testing.T) {
+	const entryID = "mx_checkcmd"
+	body := `---
+mex:
+  id: ` + entryID + `
+  kind: procedure
+  scope:
+    - "**"
+  source:
+    type: ci
+    ref: .github/workflows/ci.yml
+  evidence: mined
+  one_line: "CI runs npm run check on push and pull request."
+  checks:
+    - kind: command
+      role: supporting
+      target: {run: "npm run check", file: package.json, pointer: /scripts/check}
+      saw: {exists: true}
+      files: {}
+  status: active
+  created: 2026-11-03
+---
+CI runs npm run check.
+`
+	t.Run("claude edits and runs nothing", func(t *testing.T) {
+		h, env := fakeHome(t, true)
+		root, err := place.RealPath(repo(t, t.TempDir()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		register(t, h, root, projectID, "on", "")
+		write(t, filepath.Join(root, "package.json"), `{"scripts":{"check":"node scripts/check.mjs"}}`)
+		write(t, filepath.Join(root, "scripts", "check.mjs"), "execFileSync(process.execPath, ['--test'])\n")
+		const session = "stop-check-claude"
+		hooks := seedStopEntry(t, h, root, entryID, body)
+		sess := localrecord.Session{SessionID: session, Agent: "claude-code", ProjectID: projectID, Checkout: root}
+		appendStopEdit(t, hooks, sess, "core/money.js")
+		out := sendStopPayload(t, env, "claude-code", root, session)
+		if !strings.Contains(out, "npm run check") || !strings.Contains(out, entryID) {
+			t.Fatalf("want one send-back naming npm run check, got %s", out)
+		}
+		appendStopEdit(t, hooks, sess, "core/order.js")
+		if again := sendStopPayload(t, env, "claude-code", root, session); again != "{}" {
+			t.Fatalf("sent back twice in one epoch: %s", again)
+		}
+	})
+	t.Run("codex already ran the check", func(t *testing.T) {
+		h, env := fakeHome(t, true)
+		root, err := place.RealPath(repo(t, t.TempDir()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		register(t, h, root, projectID, "on", "")
+		write(t, filepath.Join(root, "package.json"), `{"scripts":{"check":"node scripts/check.mjs"}}`)
+		write(t, filepath.Join(root, "scripts", "check.mjs"), "execFileSync(process.execPath, ['--test'])\n")
+		const session = "stop-check-codex"
+		hooks := seedStopEntry(t, h, root, entryID, body)
+		sess := localrecord.Session{SessionID: session, Agent: "codex", ProjectID: projectID, Checkout: root}
+		appendStopEdit(t, hooks, sess, "core/money.js")
+		appendStopCommand(t, hooks, sess, "npm run check")
+		if out := sendStopPayload(t, env, "codex", root, session); out != "{}" {
+			t.Fatalf("check already ran, got %s", out)
+		}
+	})
+}
+
+func appendStopCommand(t *testing.T, hooks *localrecord.Hooks, session localrecord.Session, command string) {
+	t.Helper()
+	code := 0
+	now := time.Now().UTC().Format(time.RFC3339Nano)
+	if err := hooks.AppendJournal(session, now, []localrecord.JournalRow{{Kind: "command", Text: command, ExitCode: &code}}); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func sendStopPayload(t *testing.T, env Env, agent, root, session string) string {
 	t.Helper()
 	payload, err := json.Marshal(map[string]any{
