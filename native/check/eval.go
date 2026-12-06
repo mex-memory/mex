@@ -384,7 +384,9 @@ func (ev *Evaluator) command(c Check) CheckResult {
 		if err != nil {
 			// A script file (a finish line's `scripts/check.mjs`, a Rakefile) is not a
 			// config document. The command check only asks that the file is still there
-			// and not empty. A real pointer on a parsed file still has to resolve.
+			// and not empty. An edit that leaves it non-empty keeps the check: the
+			// command the person runs is unchanged, the same way a make target stays
+			// held while its recipe changes. A real pointer on a parsed file still has to resolve.
 			if errors.Is(err, errUnsupported) && (pointer == "" || pointer == "/") {
 				exists = len(strings.TrimSpace(string(data))) > 0
 			} else {

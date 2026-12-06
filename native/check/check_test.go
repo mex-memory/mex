@@ -143,6 +143,10 @@ func TestCommandCheckOnAScriptFile(t *testing.T) {
 	if r := verdict(t, root, script); r.Verdict != Held {
 		t.Fatalf("a non-empty script file is the command: %+v", r)
 	}
+	write(t, root, "scripts/check.mjs", "console.log('lint')\n// still the same command\n")
+	if r := verdict(t, root, script); r.Verdict != Held {
+		t.Fatalf("an edit that leaves the script non-empty keeps the check, and must not be changed or broken: %+v", r)
+	}
 	write(t, root, "scripts/check.mjs", " \n\t")
 	if r := verdict(t, root, script); r.Verdict != Broken || r.Checks[0].Status != Gone {
 		t.Fatalf("whitespace is not a script: %+v", r)
