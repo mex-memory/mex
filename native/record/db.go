@@ -3,6 +3,7 @@
 package record
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"embed"
@@ -475,6 +476,12 @@ func SetAsideDamagedHooks(ctx context.Context, path string, now time.Time) (stri
 // The caller holds the open lock. Move sidecars first so a new database can
 // never replay the damaged one's WAL or rollback journal if recovery stops.
 func setAsideHooks(ctx context.Context, path string, now time.Time) (string, error) {
+	// A file another process is creating is locked before its first page exists.
+	// Renaming it then succeeds on Linux and macOS, and that process's commit
+	// lands in the archived copy.
+	if err := refuseLiveHooks(ctx, path); err != nil {
+		return "", err
+	}
 	stamp := path + DamagedSuffix + now.UTC().Format("20060102-150405")
 	suffixes := [...]string{"-wal", "-shm", "-journal", ""}
 	target := stamp
@@ -503,6 +510,119 @@ func setAsideHooks(ctx context.Context, path string, now time.Time) (string, err
 		}
 	}
 	return target, nil
+}
+
+// lockedDatabase reports a SQLite busy or locked result. A file in that state
+// is open somewhere; it is not damaged.
+func lockedDatabase(err error) bool {
+	if err == nil {
+		return false
+	}
+	var sqliteErr *sqlite.Error
+	if errors.As(err, &sqliteErr) {
+		switch sqliteErr.Code() & 255 {
+		case 5, 6: // SQLITE_BUSY, SQLITE_LOCKED
+			return true
+		}
+	}
+	text := strings.ToLower(err.Error())
+	return strings.Contains(text, "database is locked") || strings.Contains(text, "sqlite_busy")
+}
+
+// refuseLiveHooks returns an error when path is a database another process
+// holds. A short file is not enough to decide: SQLite creates hooks.db and
+// takes its lock before writing a page, so a live database can be zero bytes.
+// The probe is closed before return. Holding it open would make the rename
+// fail on Windows even after the file is known to be unused.
+func refuseLiveHooks(ctx context.Context, path string) error {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	if !info.Mode().IsRegular() {
+		return nil
+	}
+	// Opening a zero-byte file makes SQLite delete a leftover -wal. Keep the
+	// bytes and put them back: recovery has to archive the file it found.
+	var sidecars map[string][]byte
+	if info.Size() == 0 {
+		sidecars, err = readHookSidecars(path)
+		if err != nil {
+			return err
+		}
+	}
+	probeErr := probeLiveHooks(ctx, path)
+	if info.Size() == 0 {
+		if err := restoreHookSidecars(path, sidecars); err != nil {
+			return err
+		}
+	}
+	return probeErr
+}
+
+func probeLiveHooks(ctx context.Context, path string) error {
+	db, err := openDatabaseWithBusyTimeout(path, true, 0)
+	if err != nil {
+		if lockedDatabase(err) {
+			return err
+		}
+		return nil
+	}
+	defer db.Close()
+	var one int
+	err = db.QueryRowContext(ctx, "SELECT 1").Scan(&one)
+	if err == nil {
+		return nil
+	}
+	if lockedDatabase(err) || errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		return err
+	}
+	return nil
+}
+
+func readHookSidecars(path string) (map[string][]byte, error) {
+	saved := map[string][]byte{}
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		data, err := os.ReadFile(path + suffix)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return nil, err
+		}
+		saved[suffix] = data
+	}
+	return saved, nil
+}
+
+func restoreHookSidecars(path string, saved map[string][]byte) error {
+	for _, suffix := range []string{"-wal", "-shm", "-journal"} {
+		target := path + suffix
+		data, ok := saved[suffix]
+		got, err := os.ReadFile(target)
+		exists := err == nil
+		if err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
+		if !ok {
+			if exists {
+				if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
+					return err
+				}
+			}
+			continue
+		}
+		if exists && bytes.Equal(got, data) {
+			continue
+		}
+		if err := os.WriteFile(target, data, 0o600); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 func stillDamaged(ctx context.Context, path string) (bool, error) {
