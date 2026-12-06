@@ -296,14 +296,39 @@ func openHookDatabaseWithin(ctx context.Context, location Location, limits budge
 	if location.Directory == "" {
 		location.Directory = filepath.Dir(location.Hooks)
 	}
-	hooks, err := openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout)
-	if err == nil || !Damaged(err) {
-		return hooks, err
+	lock, err := lockHooksOpen(ctx, location.Hooks)
+	if err != nil {
+		return nil, err
 	}
-	if _, moveErr := SetAsideDamagedHooks(ctx, location.Hooks, time.Now()); moveErr != nil {
-		return nil, fmt.Errorf("%w; %w", err, moveErr)
+	defer unlockHooksOpen(lock)
+
+	short, err := shortHooksFile(location.Hooks)
+	if err != nil {
+		return nil, err
+	}
+	if !short {
+		hooks, err := openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout)
+		if !Damaged(err) {
+			return hooks, err
+		}
+	}
+	if _, err = setAsideHooks(ctx, location.Hooks, time.Now()); err != nil {
+		return nil, err
 	}
 	return openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout)
+}
+
+// SQLite can read less than a page as an empty database and write a page
+// when switching to WAL. Preserve these files before opening them in SQLite.
+func shortHooksFile(path string) (bool, error) {
+	info, err := os.Stat(path)
+	if errors.Is(err, os.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return info.Mode().IsRegular() && info.Size() < 512, nil
 }
 
 func openHookDatabaseOnce(ctx context.Context, location Location, limits budget, counterOnly bool, busyTimeout int) (*Hooks, error) {
@@ -410,6 +435,11 @@ func Unavailable(err error) bool {
 	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) || errors.Is(err, ErrRecoveryBusy) || Damaged(err) {
 		return true
 	}
+	var pathErr *os.PathError
+	var renameErr *os.LinkError
+	if errors.As(err, &pathErr) || errors.As(err, &renameErr) {
+		return true
+	}
 	var sqliteErr *sqlite.Error
 	if errors.As(err, &sqliteErr) {
 		switch sqliteErr.Code() & 255 {
@@ -427,56 +457,59 @@ var ErrRecoveryBusy = errors.New("hooks.db is being replaced by another call")
 // DamagedSuffix names a hooks.db that was set aside: hooks.db.corrupt-<UTC time>.
 const DamagedSuffix = ".corrupt-"
 
-// A recovery lock older than this belongs to a hook that died mid-move.
-const staleRecovery = 30 * time.Second
-
-// SetAsideDamagedHooks renames a damaged hooks.db, with its WAL and shared
-// memory files, to hooks.db.corrupt-<time> and returns the new name. Hooks
-// run in parallel, so one call at a time does it, under a lock file, and only
-// after checking again that the file is still damaged: another call may
-// already have made a fresh one, which must never be moved. An empty name
-// with no error means there was nothing left to move.
+// SetAsideDamagedHooks keeps an unusable database and its sidecars under a
+// timestamped name. An empty name means the database is healthy or missing.
 func SetAsideDamagedHooks(ctx context.Context, path string, now time.Time) (string, error) {
-	lock := path + ".recover"
-	f, err := os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
+	lock, err := lockHooksOpen(ctx, path)
 	if err != nil {
-		info, statErr := os.Stat(lock)
-		if statErr != nil || now.Sub(info.ModTime()) < staleRecovery || os.Remove(lock) != nil {
-			return "", ErrRecoveryBusy
-		}
-		if f, err = os.OpenFile(lock, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600); err != nil {
-			return "", ErrRecoveryBusy
-		}
+		return "", err
 	}
-	_ = f.Close()
-	defer os.Remove(lock)
+	defer unlockHooksOpen(lock)
+
 	if damaged, err := stillDamaged(ctx, path); err != nil || !damaged {
 		return "", err
 	}
+	return setAsideHooks(ctx, path, now)
+}
+
+// The caller holds the open lock. Move sidecars first so a new database can
+// never replay the damaged one's WAL or rollback journal if recovery stops.
+func setAsideHooks(ctx context.Context, path string, now time.Time) (string, error) {
 	stamp := path + DamagedSuffix + now.UTC().Format("20060102-150405")
+	suffixes := [...]string{"-wal", "-shm", "-journal", ""}
 	target := stamp
 	for i := 2; ; i++ {
-		if _, err := os.Lstat(target); os.IsNotExist(err) {
+		if err := ctx.Err(); err != nil {
+			return "", err
+		}
+		taken := false
+		for _, suffix := range suffixes {
+			if _, err := os.Lstat(target + suffix); err == nil {
+				taken = true
+				break
+			} else if !errors.Is(err, os.ErrNotExist) {
+				return "", err
+			}
+		}
+		if !taken {
 			break
 		}
 		target = fmt.Sprintf("%s-%d", stamp, i)
 	}
-	// The log first: a fresh database must never replay the damaged one's WAL.
-	for _, suffix := range []string{"-wal", "-shm"} {
-		if _, err := os.Lstat(path + suffix); err == nil {
-			if err := os.Rename(path+suffix, target+suffix); err != nil {
-				return "", err
-			}
+	for _, suffix := range suffixes {
+		if err := os.Rename(path+suffix, target+suffix); err != nil &&
+			(suffix == "" || !errors.Is(err, os.ErrNotExist)) {
+			return "", err
 		}
-	}
-	if err := os.Rename(path, target); err != nil {
-		return "", err
 	}
 	return target, nil
 }
 
 func stillDamaged(ctx context.Context, path string) (bool, error) {
-	if _, err := os.Lstat(path); os.IsNotExist(err) {
+	if short, err := shortHooksFile(path); short || err != nil {
+		return short, err
+	}
+	if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
 		return false, nil
 	}
 	db, err := openDatabaseWithBusyTimeout(path, true, ReaderBusyTimeoutMS)
