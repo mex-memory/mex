@@ -18,7 +18,7 @@ import { decodeRecorded, restoreSettings } from "./recovery.js";
 import { opencodePlugin, OPENCODE_PLUGIN_MARKER } from "./opencode-plugin.js";
 import { journaledExcludeFiles, restoreExcludeBlocks } from "../repo-start/exclude.js";
 import { nativeUninstallPaths, restoreNativeFiles } from "../knowledge/native-journal.js";
-import { previewLegacyNativeFiles, restoreLegacyNativeFiles } from "../knowledge/native-write.js";
+import { previewLegacyNativeFiles, restoreLegacyNativeFiles, restoreMovedNativeFiles } from "../knowledge/native-write.js";
 import { journaledMarkers, restoreFolderMarkers } from "../repo-start/folder.js";
 import { compactSettingFiles, undoManagedCompaction } from "../compaction/control.js";
 import { stopBackground, type BackgroundProcess } from "../record/background-stop.js";
@@ -469,7 +469,7 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
       result.restored.push(...compaction.restored);
       result.conflicts.push(...compaction.conflicts);
       // Repository exclude-file blocks don't depend on the hooks; undo them first.
-      for (const undone of [restoreNativeFiles(writer), restoreLegacyNativeFiles(writer), restoreExcludeBlocks(writer), restoreFolderMarkers(writer)]) {
+      for (const undone of [restoreMovedNativeFiles(writer), restoreNativeFiles(writer), restoreLegacyNativeFiles(writer), restoreExcludeBlocks(writer), restoreFolderMarkers(writer)]) {
         result.restored.push(...undone.restored);
         result.conflicts.push(...undone.conflicts);
       }

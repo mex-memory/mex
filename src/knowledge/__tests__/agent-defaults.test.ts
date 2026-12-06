@@ -123,6 +123,8 @@ describe("agent defaults", () => {
   it("removes the block when disabled or switched off and restores it on re-enable", () => {
     const f = fixture();
     f.put("CLAUDE.md", "# Our rules\n");
+    const exclude = Buffer.from("# My ignores\r\n*.log");
+    f.put(".git/info/exclude", exclude);
     const path = ".claude/rules/mex-local.md";
     const rebuild = () => rebuildNative(f.options, { setupDefaults: {} });
     expect(rebuild().written).toEqual([path]);
@@ -134,6 +136,7 @@ describe("agent defaults", () => {
       expect(rebuild().written).toEqual([path]);
       setCheckoutEnabled(writer, f.root, false);
       expect(rebuild().removed).toEqual([path]);
+      expect(f.get(".git/info/exclude")).toEqual(exclude);
       setCheckoutEnabled(writer, f.root, true);
       expect(rebuild().written).toEqual([path]);
       expect(f.get(path)).toEqual(bytes);

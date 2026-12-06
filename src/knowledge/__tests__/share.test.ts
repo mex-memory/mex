@@ -7,6 +7,7 @@ import { KnowledgeError } from "../contract.js";
 import { prepareShare } from "../share-plan.js";
 import { pendingShare } from "../share.js";
 import { excludeFile } from "../native-write.js";
+import { rebuildNative } from "../native.js";
 import { knowledgeProject } from "../context.js";
 import { discardShare, finishShare, runShare } from "../share.js";
 import { note } from "../store.js";
@@ -87,6 +88,26 @@ describe("mex share", () => {
     expect(git("show",`${done.branch}:.mex/learned/${id}.md`)).toContain("date-fns");
     expect(git("show",`${done.branch}:.claude/rules/mex.md`)).toContain(id);
     expect(git("status","--porcelain")).toContain("work.txt");
+  });
+
+  it("shares a scoped rule while keeping the original checkout's personal files ignored", () => {
+    const { root, git } = shareRepo();
+    mkdirSync(join(root, "src/models"), { recursive: true });
+    writeFileSync(join(root, "src/models/schema.ts"), "export const version = 1;\n");
+    writeFileSync(join(root, "AGENTS.md"), "# Repository instructions\n");
+    git("add", "-A");
+    git("commit", "-qm", "Add a model schema.");
+    const projectPath = root;
+    const text = "Keep generated models consistent with the schema.";
+    note({ text, scope: ["src/models/**"] }, { projectPath });
+    expect(rebuildNative({ projectPath }).written).toContain("src/models/AGENTS.md");
+    expect(git("status", "--porcelain", "--untracked-files=all")).toBe("");
+
+    const plan = prepareShare({ projectPath }, { now });
+    const done = runShare({ projectPath }, plan.revision, { now });
+    expect(git("show", `${done.branch}:src/models/AGENTS.md`)).toContain(text);
+    expect(git("ls-tree", "-r", "--name-only", done.branch)).not.toContain(".gitignore");
+    expect(git("status", "--porcelain", "--untracked-files=all")).toBe("");
   });
 
   it("can discard its exact ignored outputs after a kill before staging", () => {
