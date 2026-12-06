@@ -2,6 +2,7 @@
 // Health reads, and never builds, refreshes or repairs.
 
 import type { GraphStatus } from "../team/contracts/graph.js";
+import { composeDoctorCodeMapDetail } from "./coverage-line.js";
 
 export type CodeMapState = "fresh" | "stale" | "degraded" | "building" | "queued" | "missing" | "broken" | "unknown";
 export interface CodeMapLine { state: CodeMapState; detail: string; }
@@ -46,7 +47,19 @@ export async function readCodeMapLine(projectRoot: string, building: boolean): P
     const { graphLocation, readGraphPointer } = await import("./storage.js");
     if (!readGraphPointer(graphLocation(projectRoot))) return MISSING;
     const { inspectGraphStatus } = await import("./status.js");
-    return codeMapLine(await inspectGraphStatus({ projectRoot }), false);
+    const status = await inspectGraphStatus({ projectRoot });
+    const line = codeMapLine(status, false);
+    // Only the "everything is fine" line was wrong. A stale or broken map
+    // already says what to do. Coverage is the build's stored histogram:
+    // restatting the tree would make doctor walk the repo.
+    if (line.state !== "fresh" || status.inspected === false) return line;
+    try {
+      const { readStoredGraphCoverage } = await import("./coverage.js");
+      const coverage = await readStoredGraphCoverage(projectRoot, false);
+      return { state: "fresh", detail: composeDoctorCodeMapDetail(line.detail, status.parseHealth.total, coverage?.histogram) };
+    } catch {
+      return line;
+    }
   } catch {
     return codeMapLine(undefined, false);
   }
