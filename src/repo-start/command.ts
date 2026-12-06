@@ -14,7 +14,8 @@ import { stripVTControlCharacters } from "node:util";
 import { relativeTime } from "../shared/relative-time.js";
 import type { CheckoutRow, RecordWriter } from "../record/index.js";
 import { detectCaller, type Caller } from "./caller.js";
-import { classifyPlace, displayPath, type Place } from "./place.js";
+import { UnresolvedProject } from "../record/project.js";
+import { classifyPlace, displayPath, gitRefusedLine, type Place, type PlaceGit } from "./place.js";
 import { renderDone, renderFindings, renderHeader, renderNotes, renderNext, screenMode, wrap, type Finding, type ScreenMode } from "./screen.js";
 import { Rich, RichStep, RICH_MIN_COLUMNS } from "./rich.js";
 import type { AnalysisAnswer } from "./analysis-screen.js";
@@ -71,6 +72,8 @@ export interface RepoStartOptions {
   columns?: number;
   /** Tests: treat this directory as the home folder, so a refusal can be checked without the real one. */
   home?: string;
+  /** Tests: git answers. A timeout must not wait on a real git. */
+  git?: PlaceGit;
 }
 export interface RepoStartResult {
   exitCode: number;
@@ -342,11 +345,22 @@ async function runSetup(options: RepoStartOptions,
   }
 
   // Name the place before anything slow. A refusal or a "no" stays one sentence: setup is not starting.
-  const place = classifyPlace(options.cwd ?? process.cwd(), options.home ? { home: options.home } : {});
+  const place = classifyPlace(options.cwd ?? process.cwd(), {
+    ...(options.home ? { home: options.home } : {}),
+    ...(options.git ? { git: options.git } : {}),
+  });
   if (place.kind === "refused") {
     say(place.reason === "drive-root"
       ? `MEX doesn't turn on at a drive root (${displayPath(place.root)}). Run \`mex\` inside a project folder.`
       : `MEX doesn't turn on in your home folder or above it (${displayPath(place.root)}); its hooks would cover every session below. Run \`mex\` inside a project folder.`);
+    return { exitCode: 1, place: place.kind, turnedOn: false };
+  }
+  if (place.kind === "unanswered") {
+    write(`Git didn't answer for ${displayPath(place.root)}, so MEX didn't change anything here. Run \`mex\` again.`);
+    return { exitCode: 1, place: place.kind, turnedOn: false };
+  }
+  if (place.kind === "git-error") {
+    write(gitRefusedLine(place.detail, "change anything here", "run `mex` again"));
     return { exitCode: 1, place: place.kind, turnedOn: false };
   }
 
@@ -417,15 +431,23 @@ async function runSetup(options: RepoStartOptions,
   let reviewRun: import("../learn-deeper/review-read.js").ReviewRun | undefined;
   let remoteRead: Promise<import("../learn-deeper/git.js").RemoteRead> | undefined;
   try {
-    if (place.kind === "git") {
-      const { turnOnRepository } = await import("./turn-on.js");
-      const turnedOn = turnOnRepository(writer, place.root, undefined, { top: place.root, shallow: place.shallow, commonDir: place.commonDir });
-      projectId = turnedOn.projectId; checkout = turnedOn.checkout;
-    } else {
-      const { turnOnFolder } = await import("./folder.js");
-      const turnedOn = turnOnFolder(writer, place.root);
-      projectId = turnedOn.projectId; checkout = turnedOn.checkout;
+    let turnedOn: { projectId: string; checkout: CheckoutRow };
+    try {
+      if (place.kind === "git") {
+        const { turnOnRepository } = await import("./turn-on.js");
+        turnedOn = turnOnRepository(writer, place.root, options.git, { top: place.root, shallow: place.shallow, commonDir: place.commonDir });
+      } else {
+        const { turnOnFolder } = await import("./folder.js");
+        turnedOn = turnOnFolder(writer, place.root);
+      }
+    } catch (error) {
+      if (error instanceof UnresolvedProject) {
+        write(error.message);
+        return { exitCode: 1, place: place.kind, turnedOn: false };
+      }
+      throw error;
     }
+    projectId = turnedOn.projectId; checkout = turnedOn.checkout;
     killAt("registered", env);
     learning = writer.setting("global", "learning.statements");
     const { checkoutOn } = await import("../controls/index.js");

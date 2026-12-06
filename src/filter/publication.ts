@@ -4,7 +4,7 @@ import { z } from "zod";
 import type { RecordWriter } from "../record/index.js";
 import { openHooksReadOnly } from "../record/index.js";
 import type { JobRow } from "../record/jobs.js";
-import { shortHash, projectIdentity, realPath } from "../record/project.js";
+import { shortHash, repositoryRoot, realPath } from "../record/project.js";
 import { parseEntry, EntryIdSchema, KnowledgeError, serializeEntry, type KnowledgeEntry } from "../knowledge/entry.js";
 import { containedDirectory, readEntryFile } from "../knowledge/files.js";
 import { assertNoSecrets } from "../knowledge/gates.js";
@@ -160,7 +160,7 @@ export async function publishNext(writer: RecordWriter, project: string, params:
   const sources = metadata.sources ?? [], observations = deps.verify(writer, project, found.entry, sources);
   const sourceDecision = promotionDecision({ evidence: { source: "person", observations }, shared: true, manual: false, ...policy, privacyHolds: metadata.holds ?? [], checksHold: true, conflict: false });
   if (sourceDecision.destination !== "team") return hold(sourceDecision.reason, sourceDecision.destination === "review");
-  const targetMatches = () => projectIdentity(params.checkout).rootPath === realPath(params.checkout);
+  const targetMatches = () => repositoryRoot(params.checkout) === realPath(params.checkout);
   if (!targetMatches()) return hold("checkout-identity-changed");
   const observedStamp = stamp(params.checkout);
   let preview;

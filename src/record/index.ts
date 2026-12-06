@@ -4,13 +4,13 @@ import { existsSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { recordLocation, moveProjectData, type LocationOptions, type RecordLocation } from "./location.js";
-import { projectIdentity, realPath, type ProjectIdentity, type GitRunner } from "./project.js";
+import { projectIdentity, realPath, UnresolvedProject, type ProjectIdentity, type GitRunner } from "./project.js";
 import { HOOKS_SCHEMA_VERSION, RECORD_SCHEMA_VERSION, recordMigrations, type Migration } from "./schema.js";
 import { HOOK_CHECKOUTS_DIRECTORY, writeHookCheckouts } from "./hook-checkouts.js";
 import { repairControlMirrors } from "../controls/mirrors.js";
 
 export { recordLocation, projectDataDirectory } from "./location.js";
-export { projectIdentity } from "./project.js";
+export { projectIdentity, repositoryRoot, UnresolvedProject, unresolvedSentence } from "./project.js";
 export const WRITER_TIMEOUT_MS = 5000;
 export const READER_TIMEOUT_MS = 10;
 export const JOB_STATES = ["queued", "running", "paused", "waiting", "done", "done with gaps", "failed", "cancelled"] as const;
@@ -107,6 +107,7 @@ export class RecordWriter {
   }
   /** Stable registrations are authoritative, even if HEAD subsequently changes histories. */
   register(project: ProjectIdentity): ProjectRow {
+    if (project.kind === "unknown") throw new UnresolvedProject(project);
     project = { ...project, rootPath: realPath(project.rootPath) };
     let registeredId = project.id;
     this.db.exec("BEGIN IMMEDIATE");
@@ -206,7 +207,13 @@ export function openRecord(options: LocationOptions & {
     const writer = new RecordWriter(db, location);
     if (options.projectPath) {
       const stored = writer.checkout(options.projectPath);
-      if (!stored || stored.provisional) writer.register(projectIdentity(options.projectPath, options.git));
+      if (!stored || stored.provisional) {
+        const identity = projectIdentity(options.projectPath, options.git);
+        // A provisional id stays until history can be read. A new checkout gets no guessed id.
+        if (identity.kind === "unknown") {
+          if (!stored) throw new UnresolvedProject(identity);
+        } else writer.register(identity);
+      }
     }
     writer.finishProjectMoves();
     // Records registered before the hook mirror existed get it on their next open.

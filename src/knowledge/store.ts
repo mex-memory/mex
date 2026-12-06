@@ -1,6 +1,6 @@
 import { existsSync, opendirSync } from "node:fs";
 import { join } from "node:path";
-import { openRecordReadOnly, projectIdentity } from "../record/index.js";
+import { openRecordReadOnly } from "../record/index.js";
 import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, serializeEntry, type EntryKind, type KnowledgeEntry } from "./entry.js";
 import { containedDirectory, readEntryFile, personalReadGuard, scopePathExists } from "./files.js";
 import { knowledgeProject, type KnowledgeOptions, type KnowledgeProject } from "./context.js";
@@ -66,7 +66,8 @@ export function note(input: NoteInput & DecisionInput, options: KnowledgeOptions
     }, text: input.text.trim().replace(/\r\n/g, "\n"),
   };
   serializeEntry(entry);
-  const root = projectIdentity(options.projectPath).rootPath;
+  // Resolve the project before checks, so a slow git cannot write the note under a guessed id.
+  const root = knowledgeProject(options).root;
   if (!input.commit) entry.mex.checks = deriveNoteChecks(entry.text, root, { env: options.env });
   const result = proposeNote(proposalFromEntry(entry, "note", { sourceText: input.text }), entry, { ...options, now });
   if (result.status === "accepted") return expandPersonal(result.entryId, options);

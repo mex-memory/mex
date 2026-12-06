@@ -23,7 +23,11 @@ export async function hookNote(input: string): Promise<HookNoteResult> {
     queueNativeRebuild(request.project, { local: true });
     return { ok: true, id: saved.entry.mex.id };
   } catch (error) {
-    if (error instanceof KnowledgeError) return { ok: false, message: `MEX didn't save that note: ${error.message}` };
+    if (error instanceof KnowledgeError) {
+      // The git sentence already says the note was not saved.
+      const message = error.message.startsWith("Git ") ? error.message : `MEX didn't save that note: ${error.message}`;
+      return { ok: false, message };
+    }
     return { ok: false, message: "MEX couldn't save the note: knowledge storage could not be written." };
   }
 }

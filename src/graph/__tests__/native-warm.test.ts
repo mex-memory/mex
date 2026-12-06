@@ -223,8 +223,8 @@ describe.skipIf(!engine)("native warm checkout", () => {
     if (failure === "crash") {
       process.kill((checkout as NativeWarmCheckout).pid!, "SIGKILL");
     } else {
-      identify?.mockImplementationOnce(directory => projectIdentity(directory, () => {
-        throw Object.assign(new Error("Git timed out"), { code: "ETIMEDOUT" });
+      identify?.mockImplementationOnce(directory => ({
+        id: `g-${"b".repeat(24)}`, kind: "git", rootPath: project.realPath(directory),
       }));
       await rebuildGraph(root);
       const rebuilt = graphLocation(root);

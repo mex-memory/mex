@@ -3,7 +3,7 @@ import { isDeepStrictEqual } from "node:util";
 import { join } from "node:path";
 import { z } from "zod";
 import { openRecord, openRecordReadOnly, type RecordWriter } from "../record/index.js";
-import { projectIdentity, realPath } from "../record/project.js";
+import { repositoryRoot, realPath } from "../record/project.js";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
 import { EntrySchema, KnowledgeError, serializeEntry, type KnowledgeEntry } from "../knowledge/entry.js";
 import { editedEntry } from "../knowledge/mutations.js";
@@ -82,7 +82,7 @@ async function prepare(selector: string, action: ReviewAction, text: string | un
     if (entry.mex.source.quote !== text) throw new KnowledgeError("UNVERIFIED_SOURCE", "The correction's quote changed during validation.");
   }
   if (action === "share") {
-    if (projectIdentity(project.root).rootPath !== realPath(project.root)) throw stale();
+    if (repositoryRoot(project.root) !== realPath(project.root)) throw stale();
     if (!(await deps.repository(project.root)).authorized) throw new KnowledgeError("TEAM_AUTHORITY", "Repository write access or a merged contribution could not be verified.");
     if (!entry.mex.checks.length || entry.mex.checks.some(c => c.kind === "legacy-grounding")) throw new KnowledgeError("CHECKS_REQUIRED", "The rule needs current code checks before it can be shared. Edit it or keep it personal.");
     // Re-observe the same targets. Never renew a failed claim with new baselines.
@@ -129,7 +129,7 @@ async function recoverShare(selector: string, options: KnowledgeOptions, expecte
     intent = ShareIntent.parse(JSON.parse(row.value));
   } finally { reader.close(); }
   if (intent.root !== project.root || intent.preview.revision !== expected || ![intent.preview.id, "1", "2", "3", "4", "5"].includes(selector)) throw stale();
-  if (projectIdentity(project.root).rootPath !== realPath(project.root)) throw stale();
+  if (repositoryRoot(project.root) !== realPath(project.root)) throw stale();
   const team = prepareTeamWrite(intent.group.entry, { ...options, projectPath: project.root }, intent.group.entry.mex.source.quote);
   if (team.before !== team.after) return undefined; // publication has not happened
   const checks = intent.group.entry.mex.checks, names = trackedNames(project.root);
@@ -183,7 +183,7 @@ export async function reviewAction(selector: string, action: ReviewAction, optio
     const current = choose(snapshotReview(writer, project.projectId, project.location.home, project.root, deps.clock()), prepared.group.id);
     if (groupRevision(current) !== groupRevision(prepared.group)) throw stale();
     if (action === "share") {
-      if (projectIdentity(project.root).rootPath !== realPath(project.root) || trackedNames(project.root) !== prepared.names) throw stale();
+      if (repositoryRoot(project.root) !== realPath(project.root) || trackedNames(project.root) !== prepared.names) throw stale();
       for (const check of prepared.entry.mex.checks) for (const [path, baseline] of Object.entries(check.files)) {
         const raw = readSource(project.root, path); if (raw === null || hash(raw) !== baseline) throw stale();
       }

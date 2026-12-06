@@ -200,7 +200,7 @@ func TestJournalMigrationKeepsRowsAndIDs(t *testing.T) {
 }
 
 func TestShowOnceAcrossSessions(t *testing.T) {
-	h, err := OpenHooks(testLocation(t))
+	h, err := openHooks(testLocation(t), testBudget)
 	if err != nil {
 		t.Fatal(err)
 	}

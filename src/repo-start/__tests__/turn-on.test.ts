@@ -76,8 +76,10 @@ describe("turning a repository on", () => {
   it("asks git for worktrees only when the common dir has some, and reuses what classifyPlace knows", () => {
     const r = repo();
     const asked: string[] = [];
-    const counting = (directory: string, args: string[]) => {
+    const timeouts: number[] = [];
+    const counting = (directory: string, args: string[], timeoutMs?: number) => {
       asked.push(args.join(" "));
+      timeouts.push(timeoutMs ?? 0);
       return execFileSync("git", ["-C", directory, ...args], { encoding: "utf8" }).trim();
     };
     const place = classifyPlace(r.root, { home: r.home });
@@ -88,6 +90,7 @@ describe("turning a repository on", () => {
       expect(turnOnRepository(writer, r.root, counting, known)).toMatchObject({ registered: true, worktrees: 0 });
       // Only the root commit for the project id: no top level, shallow or worktree questions.
       expect(asked).toEqual(["rev-list --max-parents=0 HEAD"]);
+      expect(timeouts).toEqual([10_000]);
       const wt = join(r.base, "wt");
       git(r.root, "worktree", "add", "-q", wt, "-b", "wt");
       asked.length = 0;

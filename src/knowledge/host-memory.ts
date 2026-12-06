@@ -146,7 +146,8 @@ export function discoverMemory(options: MemoryOptions, now = new Date()): Memory
     let matches = false;
     try {
       const actual = realPath(cwd);
-      matches = actual === project.root || projectIdentity(actual).id === project.projectId;
+      const identity = projectIdentity(actual);
+      matches = identity.kind !== "unknown" && (actual === project.root || identity.id === project.projectId);
     } catch { /* Unknown/missing scope is never another project's evidence. */ }
     scopes.set(cwd, matches); return matches;
   };
