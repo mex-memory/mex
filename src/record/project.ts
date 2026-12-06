@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { execFileSync } from "node:child_process";
+import { withGitCheckout } from "./git-checkout.js";
 
 export function shortHash(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex").slice(0, 24);
@@ -48,9 +49,10 @@ const QUICK_MS = 1500;
  * Not restarted: a second walk would throw away the first.
  */
 export const ROOT_LOOKUP_MS = 10_000;
-const runGit: GitRunner = (directory, args, timeoutMs = QUICK_MS) => execFileSync("git", ["-C", directory, ...args], {
-  encoding: "utf8", timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-}).trim();
+const runGit: GitRunner = (directory, args, timeoutMs = QUICK_MS) => withGitCheckout(directory, (checkout) =>
+  checkout.rewrite(execFileSync("git", ["-C", checkout.path, ...args], {
+    encoding: "utf8", timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+  })).trim());
 
 interface GitFailure { code?: string; status?: number | null; signal?: string | null; stderr: string }
 function gitFailure(error: unknown): GitFailure {

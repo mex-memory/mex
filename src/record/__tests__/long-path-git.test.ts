@@ -1,0 +1,113 @@
+import { execFileSync } from "node:child_process";
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, expect, it } from "vitest";
+import { readGraphGitProvenance } from "../../graph/snapshot.js";
+import { inspectRepoState } from "../../graph/status.js";
+import { classifyPlace } from "../../repo-start/place.js";
+import { turnOnRepository } from "../../repo-start/turn-on.js";
+import { openRecord } from "../index.js";
+import { projectIdentity, realPath } from "../project.js";
+
+const scratches: string[] = [];
+afterEach(() => {
+  for (const scratch of scratches.splice(0)) rmSync(scratch, { recursive: true, force: true });
+});
+
+function removeJunction(link: string, parent: string): void {
+  try { rmdirSync(link); } catch { /* already gone */ }
+  try { rmdirSync(parent); } catch { /* not empty: do not follow a junction */ }
+}
+
+/** A directory whose path is past Windows' 260-character limit. */
+function longDirectory(): { scratch: string; path: string } | undefined {
+  const scratch = mkdtempSync(join(tmpdir(), "mex-long-id-"));
+  let path = join(scratch, "checkout");
+  while (path.length < 300) path = join(path, "a-folder-name-that-makes-the-root-long");
+  try { mkdirSync(path, { recursive: true }); } catch {
+    rmSync(scratch, { recursive: true, force: true });
+    return undefined;
+  }
+  scratches.push(scratch);
+  return { scratch, path };
+}
+
+/** Git cannot use the long path as its working folder, so the repo is created through a short junction. */
+function git(cwd: string, ...args: string[]): void {
+  execFileSync("git", args, { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+}
+
+function initRepo(path: string): boolean {
+  const run = (cwd: string) => {
+    git(cwd, "init", "-q", "-b", "main");
+    git(cwd, "config", "user.email", "fixture@example.test");
+    git(cwd, "config", "user.name", "Fixture");
+    writeFileSync(join(path, "README"), "fixture\n");
+    mkdirSync(join(path, "src"));
+    writeFileSync(join(path, "src", "leaf.ts"), "export const leaf = 1;\n");
+    git(cwd, "add", "README", "src/leaf.ts");
+    git(cwd, "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
+  };
+  if (process.platform !== "win32") {
+    try { run(path); return true; } catch { return false; }
+  }
+  const parent = mkdtempSync(join(tmpdir(), "mex-git-init-"));
+  const link = join(parent, "r");
+  try {
+    symlinkSync(path, link, "junction");
+    run(link);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    removeJunction(link, parent);
+  }
+}
+
+it("gives a checkout past 260 characters its git id, and a non-repo stays a folder", async ({ skip }) => {
+  const made = longDirectory();
+  if (!made) return skip("This platform cannot create a path this long.");
+  const { scratch, path } = made;
+  if (!initRepo(path)) return skip("Git could not create a repository at this path.");
+  const root = realPath(path);
+  const identity = projectIdentity(root);
+  expect(identity.kind).toBe("git");
+  expect(identity.id.startsWith("g-")).toBe(true);
+  expect(identity.id.startsWith("f-")).toBe(false);
+  expect(identity.rootPath).toBe(root);
+  expect(identity.rootPath.includes("mex-git-")).toBe(false);
+  const nested = projectIdentity(join(root, "src"));
+  expect(nested).toMatchObject({ kind: "git", id: identity.id, rootPath: root });
+  const home = join(scratch, "home");
+  mkdirSync(home);
+  const place = classifyPlace(join(root, "src"), { home });
+  expect(place).toMatchObject({ kind: "git", root, shallow: false });
+  if (place.kind === "git") {
+    expect(place.root.includes("mex-git-")).toBe(false);
+    expect(place.excludeFile).toBe(realPath(join(root, ".git", "info", "exclude")));
+    expect(place.commonDir).toBe(realPath(join(root, ".git")));
+  }
+  const writer = openRecord({ home, isNetwork: () => false });
+  try {
+    const turned = turnOnRepository(writer, root);
+    expect(turned.projectId).toBe(identity.id);
+    expect(turned.checkout.path).toBe(root);
+    expect(turned.registered).toBe(true);
+  } finally { writer.close(); }
+  const observed = await inspectRepoState(root, "2026-12-07T00:00:00.000Z");
+  expect(observed.complete).toBe(true);
+  expect(observed.state.head).toMatch(/^[0-9a-f]{40}$/);
+  expect(observed.state.branch).toBe("main");
+  expect(observed.diagnostics.some(item => item.code === "GRAPH_REPO_PATH_TOO_LONG")).toBe(false);
+  const provenance = readGraphGitProvenance(root);
+  expect(provenance).toMatchObject({ branch: "main", head: observed.state.head });
+  expect(provenance.unreadable).toBeUndefined();
+  const notes = longDirectory();
+  if (!notes) return skip("This platform cannot create a path this long.");
+  const folder = projectIdentity(notes.path);
+  expect(folder.kind).toBe("folder");
+  expect(folder.kind).not.toBe("unknown");
+  expect(folder.id.startsWith("f-")).toBe(true);
+  expect(folder.id).not.toBe(identity.id);
+});

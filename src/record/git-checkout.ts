@@ -1,0 +1,119 @@
+import { lstatSync, mkdtempSync, rmdirSync, symlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, isAbsolute, join, relative, sep } from "node:path";
+
+/**
+ * Git for Windows cannot enter a folder past this length (`fatal: cannot
+ * change to ... Filename too long`), including a `\\?\` path. Node can.
+ * A directory junction under the temp folder is a short name for the same
+ * folder. Git's output then names the junction; callers must map it back
+ * before the junction is removed.
+ */
+const WINDOWS_PATH_LIMIT = 260;
+
+export interface GitCheckout {
+  /** Pass this to `git -C`. Never use it as a child process's working folder. */
+  path: string;
+  rewrite(text: string): string;
+  close(): void;
+}
+
+const unchanged: GitCheckout = {
+  path: "",
+  rewrite: (text) => text,
+  close() {},
+};
+
+function plain(directory: string): GitCheckout {
+  return { path: directory, rewrite: unchanged.rewrite, close: unchanged.close };
+}
+
+/** The work tree that contains directory, when one is visible as `.git`. */
+function workTreeRoot(directory: string): string | undefined {
+  let current = directory;
+  for (;;) {
+    try {
+      const stat = lstatSync(join(current, ".git"));
+      if (stat.isDirectory() || stat.isFile() || stat.isSymbolicLink()) return current;
+    } catch { /* this folder is not a work tree root */ }
+    const parent = dirname(current);
+    if (parent === current) return undefined;
+    current = parent;
+  }
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+}
+
+/**
+ * A short `-C` path for directory, or directory itself when no junction is
+ * needed or one cannot be created. `close` removes only the junction.
+ */
+export function openGitCheckout(directory: string): GitCheckout {
+  if (process.platform !== "win32" || directory.length < WINDOWS_PATH_LIMIT) return plain(directory);
+  let parent: string | undefined;
+  let link: string | undefined;
+  try {
+    const root = workTreeRoot(directory) ?? directory;
+    parent = mkdtempSync(join(tmpdir(), "mex-git-"));
+    link = join(parent, "r");
+    symlinkSync(root, link, "junction");
+    const rel = relative(root, directory);
+    const inside = rel === "" || (!isAbsolute(rel) && rel !== ".." && !rel.startsWith(`..${sep}`));
+    const nested = inside && rel !== "" ? join(link, rel) : link;
+    // A subdirectory whose path under the junction is still too long would
+    // make git answer about the work tree root instead of that directory.
+    if (nested.length >= WINDOWS_PATH_LIMIT) {
+      const made = link;
+      const dir = parent;
+      link = undefined;
+      parent = undefined;
+      rmdirSync(made);
+      rmdirSync(dir);
+      return plain(directory);
+    }
+    const from = [link, link.replaceAll("\\", "/")];
+    const to = [root, root.replaceAll("\\", "/")];
+    return {
+      path: nested,
+      rewrite(text: string): string {
+        let out = text;
+        for (let i = 0; i < from.length; i++) {
+          const replacement = to[i]!;
+          out = out.replace(new RegExp(escapeRegExp(from[i]!), "gi"), () => replacement);
+        }
+        return out;
+      },
+      close() {
+        try { rmdirSync(link!); } catch { /* already removed */ }
+        try { rmdirSync(parent!); } catch { /* not empty: do not follow the junction */ }
+      },
+    };
+  } catch {
+    if (link) try { rmdirSync(link); } catch { /* already removed */ }
+    if (parent) try { rmdirSync(parent); } catch { /* not empty: do not follow the junction */ }
+    return plain(directory);
+  }
+}
+
+/** Put the real checkout path back into a git failure before it is shown. */
+export function rewriteGitError(error: unknown, rewrite: (text: string) => string): void {
+  if (!error || typeof error !== "object") return;
+  const err = error as { message?: string; stderr?: unknown; stdout?: unknown };
+  if (typeof err.message === "string") err.message = rewrite(err.message);
+  if (typeof err.stderr === "string") err.stderr = rewrite(err.stderr);
+  if (typeof err.stdout === "string") err.stdout = rewrite(err.stdout);
+}
+
+export function withGitCheckout<T>(directory: string, run: (checkout: GitCheckout) => T): T {
+  const checkout = openGitCheckout(directory);
+  try {
+    return run(checkout);
+  } catch (error) {
+    rewriteGitError(error, checkout.rewrite);
+    throw error;
+  } finally {
+    checkout.close();
+  }
+}
