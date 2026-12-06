@@ -363,6 +363,60 @@ describe("CI path obligations", () => {
       { kind: "command", role: "supporting", target: { run: "npm run lint:api", file: "package.json", pointer: "/scripts/lint:api" } },
     ]);
   });
+
+  it("records the repo's full check for a workflow with no path filter", { timeout: 60_000 }, async () => {
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "app", scripts: { test: "node --test", check: "node scripts/check.mjs", lint: "eslint ." } }),
+      "scripts/check.mjs": "import { execFileSync } from 'node:child_process';\nexecFileSync(process.execPath, ['--test']);\n",
+      "AGENTS.md": "Run `npm run check` before you finish.\n",
+      "Makefile": "ci:\n\tnpm test\n",
+      ".github/workflows/ci.yml": "on: [push, pull_request]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm ci\n      - run: npm run check\n",
+      ".github/workflows/make.yml": "on: push\njobs:\n  ci:\n    runs-on: ubuntu-latest\n    steps:\n      - run: make ci\n",
+      ".github/workflows/scoped.yml": "on:\n  pull_request:\n    paths: [\"core/**\"]\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run check\n",
+      ".github/workflows/dispatch.yml": "on: workflow_dispatch\njobs:\n  check:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm run check\n",
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("CI 3 saved");
+    const procedures = active(f).filter(entry => entry.mex.kind === "procedure");
+    const texts = procedures.map(entry => entry.text).sort();
+    expect(texts).toEqual([
+      "After changes in `core/**`, run `npm run check` (CI runs it in `.github/workflows/scoped.yml`).",
+      "CI runs `make ci` on push (`.github/workflows/make.yml`).",
+      "CI runs `npm run check` on push and pull request (`.github/workflows/ci.yml`).",
+    ]);
+    const wide = procedures.find(entry => entry.mex.source.ref === ".github/workflows/ci.yml")!;
+    expect(wide.mex.scope).toEqual(["**"]);
+    expect(wide.mex.source.type).toBe("ci");
+    expect(wide.mex.checks[0]).toMatchObject({ kind: "key", role: "complete", target: { file: ".github/workflows/ci.yml", pointer: "/on" } });
+    expect(wide.mex.checks[1]).toMatchObject({ kind: "command", role: "supporting", target: { run: "npm run check", file: "package.json", pointer: "/scripts/check" } });
+    const scoped = procedures.find(entry => entry.mex.source.ref === ".github/workflows/scoped.yml")!;
+    expect(scoped.mex.scope).toEqual(["core/**"]);
+    expect(scoped.mex.checks[0]).toMatchObject({ target: { pointer: "/on/pull_request/paths" } });
+    expect(procedures.some(entry => entry.mex.source.type === "rule-file")).toBe(false);
+    expect(procedures.some(entry => entry.text.includes("AGENTS.md"))).toBe(false);
+  });
+
+  it("records a finish line when CI does not already name that command", { timeout: 60_000 }, async () => {
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "app", scripts: { check: "node scripts/check.mjs", lint: "eslint ." } }),
+      "AGENTS.md": "Run `npm run check` before you finish.\nDo not run `npm run lint` before you finish.\n",
+      "CLAUDE.md": "<!-- mex-agent:skills:start -->\nRun `npm run lint` before you finish.\n<!-- mex-agent:skills:end -->\nWhen you are done, run `npm run check`.\n",
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("CI 1 saved");
+    const [procedure] = active(f).filter(entry => entry.mex.kind === "procedure");
+    const text = "Before you finish, run `npm run check` (`AGENTS.md`).";
+    expect(procedure).toMatchObject({ text, mex: {
+      scope: ["**"], one_line: text, source: { type: "rule-file", ref: "AGENTS.md" },
+      checks: [
+        { kind: "key", role: "complete", target: { file: "package.json", pointer: "/scripts/check" } },
+        { kind: "command", role: "supporting", target: { run: "npm run check", file: "package.json", pointer: "/scripts/check" } },
+      ],
+    } });
+    expect(procedure!.text).not.toContain("lint");
+  });
 });
 
 describe("environment, Docker, dev container and owners", () => {

@@ -15,7 +15,7 @@ import { parseJsonc } from "../../jsonc.js";
 import { isTestDataPath } from "../../shared/code-corpus.js";
 import type { RecordLocation } from "../../record/location.js";
 import type { GateContext, GateResult, Proposal, ProposedCheck } from "../../knowledge/gate.js";
-import { ciMatch, disabledIf, isGenerateLine, linePurpose, packageFor } from "../recipes/ci.js";
+import { checkName, ciMatch, disabledIf, isGenerateLine, linePurpose, packageFor } from "../recipes/ci.js";
 import type { RecipesFile } from "../recipes/index.js";
 import { scriptCommand } from "../recipes/node.js";
 import { pointer, record, RepoFiles, strings } from "../recipes/source.js";
@@ -481,68 +481,176 @@ export function actionsPathGlob(raw: string): string | undefined {
 
 const OBLIGATIONS = new Set(["test", "build", "lint", "typecheck"]);
 
+/** Root instruction files an agent reads before it edits. Bounded: these paths only. */
+const FINISH_FILES = ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md", "GEMINI.md", ".cursorrules", ".github/copilot-instructions.md"];
+const FINISH_CUE = /\b(?:before you finish|before finishing|before you commit|before committing|before you push|before pushing|before you open|when you(?:'re| are) done)\b/iu;
+const FINISH_NEGATED = /\b(?:do not|don't|dont|never)\b/iu;
+const GENERATED_BLOCK = /<!--\s*mex-agent:[\w-]+:start\s*-->[\s\S]*?<!--\s*mex-agent:[\w-]+:end\s*-->/gu;
+
+interface WorkflowTrigger {
+  kind: "scoped" | "wide";
+  /** push / pull_request, in that order, for a repo-wide workflow. One event when a paths filter names the area. */
+  events: string[];
+  paths?: unknown[];
+  /** JSON pointer of the trigger, or of the paths list when the workflow is scoped. */
+  pointer: string;
+}
+
+/**
+ * How this workflow fires on push or pull request. A `paths` filter keeps the
+ * scoped fact. `paths-ignore` alone still names no area. No filter means CI
+ * runs for the whole repo. `on` may be a string, a list, or a map, and YAML
+ * 1.1 may have stored the key as `true`.
+ */
+function workflowTrigger(workflow: Record<string, unknown>): WorkflowTrigger | "skip" | undefined {
+  const key = workflow.on !== undefined ? "on" : workflow.true !== undefined ? "true" : undefined;
+  if (!key) return undefined;
+  const raw = workflow[key];
+  const at = (...parts: string[]) => pointer(key, ...parts);
+  if (typeof raw === "string") return raw === "push" || raw === "pull_request" ? { kind: "wide", events: [raw], pointer: at() } : undefined;
+  if (Array.isArray(raw)) {
+    const names = strings(raw);
+    const events = ["push", "pull_request"].filter(name => names.includes(name));
+    return events.length ? { kind: "wide", events, pointer: at() } : undefined;
+  }
+  const on = record(raw);
+  if (!on) return undefined;
+  for (const event of ["pull_request", "push"] as const) {
+    const body = record(on[event]);
+    if (body && Array.isArray(body.paths)) return { kind: "scoped", events: [event], paths: body.paths, pointer: at(event, "paths") };
+  }
+  for (const event of ["pull_request", "push"] as const) {
+    const body = record(on[event]);
+    if (body && Array.isArray(body["paths-ignore"])) return "skip";
+  }
+  const events = (["push", "pull_request"] as const).filter(event => Object.prototype.hasOwnProperty.call(on, event));
+  return events.length ? { kind: "wide", events: [...events], pointer: events.length === 1 ? at(events[0]) : at() } : undefined;
+}
+
+function eventPhrase(events: string[]): string {
+  return list(events.map(event => event === "pull_request" ? "pull request" : event));
+}
+
+/** Local commands a workflow's steps run: purpose steps, generators, and the repo's full check. */
+function collectCiCommands(workflow: Record<string, unknown>, file: string, files: RepoFiles, recipes: RecipesFile | undefined, out: TypeDrafts): { commands: string[]; checks: ProposedCheck[]; steps: number } {
+  const packages = recipes?.packages ?? [];
+  const commands: string[] = [], checks: ProposedCheck[] = [];
+  let steps = 0;
+  for (const [jobName, rawJob] of Object.entries(record(workflow.jobs) ?? {})) {
+    const job = record(rawJob);
+    if (!job || disabledIf(job.if)) continue;
+    const directoryDefault = record(record(job.defaults)?.run)?.["working-directory"];
+    (Array.isArray(job.steps) ? job.steps : []).forEach((rawStep, index) => {
+      const step = record(rawStep);
+      if (!step || typeof step.run !== "string" || disabledIf(step.if)) return;
+      const rawDir = step["working-directory"] ?? directoryDefault;
+      const workDir = typeof rawDir === "string" ? rawDir.trim().replace(/^\.(?:\/+|$)/u, "").replace(/\/+$/u, "") : "";
+      let line: string | undefined, generate = false;
+      for (const raw of lines(step.run)) {
+        const text = raw.trim().replace(/\s+\\$/u, "");
+        const purpose = linePurpose(text);
+        if (purpose && OBLIGATIONS.has(purpose)) { line = text; break; }
+        if (!purpose && isGenerateLine(text)) { line = text; generate = true; break; }
+        // `npm run check` is not a purpose. It is still what CI runs.
+        if (!purpose && checkName(text, packages, workDir)) { line = text; break; }
+      }
+      if (!line) return;
+      const at = pointer("jobs", jobName, "steps", index, "run");
+      // A setup recipe CI merged with this step names its own command.
+      const recipe = generate ? undefined : recipeCommand(recipes, file, at);
+      // Otherwise the step runs a package script or Makefile target in its working directory:
+      // name that package in the command, or skip the step.
+      if (!recipe && workDir && packageFor(workDir, packages) !== workDir) { skip(out, "CI step in a folder that is not a package"); return; }
+      // A step setup judged not to run on a laptop (secrets, services) is not an obligation.
+      if (!recipe && !runsLocally(recipes, file, at, job, step)) { skip(out, "CI step needs secrets or services"); return; }
+      steps++;
+      const local = recipe ?? scriptCommandAt(files, recipes, line, workDir, ciMatch(line, packages, workDir));
+      if (!local || commands.includes(local.command)) return;
+      commands.push(local.command);
+      checks.push(local.check);
+    });
+  }
+  return { commands, checks, steps };
+}
+
+/** Commands a finish line tells the agent to run, from that line and the one after it. */
+function finishCommands(text: string): string[] {
+  const rows = lines(text.replace(GENERATED_BLOCK, ""));
+  const out: string[] = [];
+  for (let i = 0; i < rows.length && out.length < 4; i++) {
+    const line = rows[i]!.trim();
+    if (!line || line.length > 500 || line.startsWith("#") || FINISH_NEGATED.test(line) || !FINISH_CUE.test(line)) continue;
+    const next = rows[i + 1]?.trim() ?? "";
+    const blob = next && next.length <= 500 && !next.startsWith("#") && !FINISH_NEGATED.test(next) ? `${line}\n${next}` : line;
+    for (const match of blob.matchAll(/`([^`\n]{2,200})`/gu)) {
+      const command = match[1]!.trim().replace(/^\$\s+/u, "");
+      if (command && !out.includes(command)) out.push(command);
+    }
+  }
+  return out;
+}
+
 function ciDrafts(checkout: string, recipes: RecipesFile | undefined): TypeDrafts {
   const out = emptyType();
   const files = new RepoFiles(checkout);
   const directory = ".github/workflows";
-  if (!files.isDirectory(directory)) return out;
-  const packages = recipes?.packages ?? [];
-  for (const name of files.filesIn(directory).filter(file => /\.ya?ml$/u.test(file)).slice(0, 64)) {
-    const file = `${directory}/${name}`;
-    const workflow = record(files.yaml(file));
-    const on = record(workflow?.on);
-    if (!workflow || !on) continue;
-    const event = ["pull_request", "push"].find(key => Array.isArray(record(on[key])?.paths));
-    // A `paths-ignore` filter alone names no area.
-    if (!event) continue;
-    const rawPaths = record(on[event])!.paths as unknown[];
-    const globs = strings(rawPaths).map(actionsPathGlob);
-    if (!rawPaths.length || rawPaths.length > 32 || globs.length !== rawPaths.length || globs.some(glob => !glob)) { skip(out, "paths filter without an exact scope"); continue; }
-    const commands: string[] = [], checks: ProposedCheck[] = [];
-    let steps = 0;
-    for (const [jobName, rawJob] of Object.entries(record(workflow.jobs) ?? {})) {
-      const job = record(rawJob);
-      if (!job || disabledIf(job.if)) continue;
-      const directoryDefault = record(record(job.defaults)?.run)?.["working-directory"];
-      (Array.isArray(job.steps) ? job.steps : []).forEach((rawStep, index) => {
-        const step = record(rawStep);
-        if (!step || typeof step.run !== "string" || disabledIf(step.if)) return;
-        let line: string | undefined, generate = false;
-        for (const raw of lines(step.run)) {
-          const text = raw.trim().replace(/\s+\\$/u, "");
-          const purpose = linePurpose(text);
-          if (purpose && OBLIGATIONS.has(purpose)) { line = text; break; }
-          if (!purpose && isGenerateLine(text)) { line = text; generate = true; break; }
-        }
-        if (!line) return;
-        const at = pointer("jobs", jobName, "steps", index, "run");
-        // A setup recipe CI merged with this step names its own command.
-        const recipe = generate ? undefined : recipeCommand(recipes, file, at);
-        // Otherwise the step runs a package script or Makefile target in its working directory:
-        // name that package in the command, or skip the step.
-        const raw = step["working-directory"] ?? directoryDefault;
-        const directory = typeof raw === "string" ? raw.trim().replace(/^\.(?:\/+|$)/u, "").replace(/\/+$/u, "") : "";
-        if (!recipe && directory && packageFor(directory, packages) !== directory) { skip(out, "CI step in a folder that is not a package"); return; }
-        // A step setup judged not to run on a laptop (secrets, services) is not an obligation.
-        if (!recipe && !runsLocally(recipes, file, at, job, step)) { skip(out, "CI step needs secrets or services"); return; }
-        steps++;
-        const local = recipe ?? scriptCommandAt(files, recipes, line, directory, ciMatch(line, packages, directory));
-        if (!local || commands.includes(local.command)) return;
-        commands.push(local.command);
-        checks.push(local.check);
+  const seen = new Set<string>();
+  if (files.isDirectory(directory)) {
+    for (const name of files.filesIn(directory).filter(file => /\.ya?ml$/u.test(file)).slice(0, 64)) {
+      const file = `${directory}/${name}`;
+      const workflow = record(files.yaml(file));
+      if (!workflow) continue;
+      const trigger = workflowTrigger(workflow);
+      // A `paths-ignore` filter alone names no area. A dispatch-only workflow is not an obligation.
+      if (!trigger || trigger === "skip") continue;
+      let scopes: string[];
+      if (trigger.kind === "scoped") {
+        const rawPaths = trigger.paths ?? [];
+        const globs = strings(rawPaths).map(actionsPathGlob);
+        if (!rawPaths.length || rawPaths.length > 32 || globs.length !== rawPaths.length || globs.some(glob => !glob)) { skip(out, "paths filter without an exact scope"); continue; }
+        scopes = [...new Set(globs as string[])];
+      } else scopes = ["**"];
+      const { commands, checks, steps } = collectCiCommands(workflow, file, files, recipes, out);
+      if (!commands.length) { if (steps) skip(out, "no local command for its CI steps"); continue; }
+      if (out.drafts.length >= FACT_LIMITS.ci) { out.capped = true; break; }
+      const shown = commands.slice(0, 6);
+      const text = trigger.kind === "scoped"
+        ? `After changes in ${list(scopes.map(code))}, run ${list(shown.map(code))} (CI runs ${shown.length === 1 ? "it" : "them"} in ${code(file)}).`
+        : `CI runs ${list(shown.map(code))} on ${eventPhrase(trigger.events)} (${code(file)}).`;
+      for (const command of commands) seen.add(command);
+      out.drafts.push({
+        proposal: proposal({
+          key: `ci\n${file}`, kind: "procedure", anchors: { scope: scopes }, text, oneLine: text,
+          label: label(`mined from code, ${commands.length} of ${steps} CI steps in ${name} run locally`, `mined from code, ${commands.length} of ${steps} CI steps run locally`),
+          source: { type: "ci", ref: file },
+          checks: [{ kind: "key", role: "complete", target: { file, pointer: trigger.pointer } }, ...checks.slice(0, 6)],
+        }),
       });
     }
-    if (!commands.length) { if (steps) skip(out, "no local command for its CI steps"); continue; }
+  }
+  // A finish line names the same command agents are told to run. Skip it when CI already recorded that command.
+  for (const file of FINISH_FILES) {
     if (out.drafts.length >= FACT_LIMITS.ci) { out.capped = true; break; }
-    const scopes = [...new Set(globs as string[])];
+    const body = files.read(file);
+    if (body === undefined) continue;
+    const commands: string[] = [], checks: ProposedCheck[] = [];
+    for (const command of finishCommands(body)) {
+      const local = scriptCommandAt(files, recipes, command, "", ciMatch(command, recipes?.packages ?? [], ""));
+      if (!local || seen.has(local.command) || commands.includes(local.command)) continue;
+      seen.add(local.command);
+      commands.push(local.command);
+      checks.push(local.check);
+    }
     const shown = commands.slice(0, 6);
-    const text = `After changes in ${list(scopes.map(code))}, run ${list(shown.map(code))} (CI runs ${shown.length === 1 ? "it" : "them"} in ${code(file)}).`;
+    const pinned = checks.find(check => check.kind === "command");
+    if (!commands.length || !pinned) continue;
+    const text = `Before you finish, run ${list(shown.map(code))} (${code(file)}).`;
     out.drafts.push({
       proposal: proposal({
-        key: `ci\n${file}`, kind: "procedure", anchors: { scope: scopes }, text, oneLine: text,
-        label: label(`mined from code, ${commands.length} of ${steps} CI steps in ${name} run locally`, `mined from code, ${commands.length} of ${steps} CI steps run locally`),
-        source: { type: "ci", ref: file },
-        checks: [{ kind: "key", role: "complete", target: { file, pointer: pointer("on", event, "paths") } }, ...checks.slice(0, 6)],
+        key: `finish\n${file}`, kind: "procedure", anchors: { scope: ["**"] }, text, oneLine: text,
+        label: label(`mined from code, a finish line in ${file}`, "mined from code, a finish line"),
+        source: { type: "rule-file", ref: file },
+        checks: [{ kind: "key", role: "complete", target: { file: pinned.target.file, pointer: pinned.target.pointer } }, ...checks.slice(0, 6)],
       }),
     });
   }
