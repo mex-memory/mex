@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { parse } from 'yaml';
 import { makePlan, authorize, requireEvidence, optionalFor, packagesFor, GRAPH_TARGETS } from './plan.mjs';
 import { platformPackageName } from '../../src/hooks/shim/binary.ts';
@@ -230,6 +231,41 @@ test('promotion dry run prints commands without checking or changing the registr
   assert.equal(lines[27], `gh release edit v${promotionVersion} --prerelease=false --latest`);
 });
 
+test('OIDC promotion rejects retirement before checking or changing a tag', async () => {
+  await assert.rejects(promoteCli(['--oidc', `--retire-range=${retired}`, '--', promotionVersion], {
+    invoke: () => assert.fail('OIDC attempted a command with retirement requested'),
+  }), /Deprecating versions requires an interactive npm login/);
+});
+
+test('OIDC rollback forwards the runner identity and clears npm token credentials', async (t) => {
+  const directory = mkdtempSync(join(tmpdir(), 'mex-release-oidc-'));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const cli = join(directory, 'npm.cjs');
+  writeFileSync(cli, `
+    const assert = require('node:assert/strict');
+    const { readFileSync } = require('node:fs');
+    assert.equal(process.env.NODE_AUTH_TOKEN, '');
+    assert.equal(process.env.NPM_TOKEN, '');
+    assert.equal(process.env.ACTIONS_ID_TOKEN_REQUEST_URL, 'https://example.invalid/oidc');
+    assert.doesNotMatch(readFileSync(process.env.npm_config_userconfig, 'utf8'), /_authToken/);
+    const args = process.argv.slice(2);
+    assert.ok(args.includes('--registry=https://registry.npmjs.org/'));
+    if (args[0] === 'view') {
+      console.log(JSON.stringify(args[2] === 'version' ? '0.8.5' : { latest: '0.8.5' }));
+    } else {
+      assert.deepEqual(args.slice(0, 5), ['dist-tag', 'add', 'mex-agent@0.8.5', 'latest', '--registry=https://registry.npmjs.org/']);
+    }
+  `);
+  const output = await run(process.execPath, [
+    fileURLToPath(new URL('./promote.mjs', import.meta.url)),
+    '--oidc', '--rollback-to=0.8.5',
+  ], {
+    env: { ...process.env, MEX_RELEASE_NPM_CLI: cli, NODE_AUTH_TOKEN: 'unused', NPM_TOKEN: 'unused',
+      ACTIONS_ID_TOKEN_REQUEST_URL: 'https://example.invalid/oidc' },
+  });
+  assert.match(output, /Verified npm tags for 0\.8\.5: latest/);
+});
+
 test('rollback preflights and verifies only latest for the root package', async () => {
   const rollback = planPromotion({ rollbackTo: '0.8.5' });
   assert.deepEqual(rollback.commands, [['npm', 'dist-tag', 'add', 'mex-agent@0.8.5', 'latest']]);
@@ -291,12 +327,19 @@ test('promotion has a manual dry-run default and uses the protected publishing e
   const workflow = parse(readFileSync(new URL('../../.github/workflows/promote.yml', import.meta.url), 'utf8'));
   assert.deepEqual(Object.keys(workflow.on), ['workflow_dispatch']);
   assert.equal(workflow.on.workflow_dispatch.inputs.dry_run.default, true);
+  assert.ok(workflow.on.workflow_dispatch.inputs.rollback_to);
+  assert.equal(workflow.on.workflow_dispatch.inputs.retire_range, undefined);
   assert.equal(workflow.concurrency['cancel-in-progress'], false);
   const job = workflow.jobs.promote;
   assert.equal(job.environment, 'npm-publish');
   assert.equal(job.permissions.contents, 'write');
+  assert.equal(job.permissions['id-token'], 'write');
+  const install = job.steps.find(step => step.name === 'Install npm for OIDC dist-tags');
+  assert.equal(install.if, '${{ !inputs.dry_run }}');
+  assert.match(install.run, /cli\.mjs npm .* 11\.21\.3/);
   const entry = job.steps.at(-1);
-  assert.match(entry.env.NODE_AUTH_TOKEN, /secrets\.NPM_TOKEN/);
+  assert.equal(entry.env.NODE_AUTH_TOKEN, undefined);
   assert.match(entry.env.GH_TOKEN, /github\.token/);
   assert.match(entry.run, /promote\.mjs/);
+  assert.match(entry.run, /--oidc/);
 });

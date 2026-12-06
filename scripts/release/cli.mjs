@@ -13,9 +13,10 @@ const output = (key, value) => { if (process.env.GITHUB_OUTPUT) appendFileSync(p
 const git = (args) => execFileSync('git', args, { encoding: 'utf8' }).trim();
 try {
   if (action === 'npm') {
-    const cli = await installNpm(resolve(process.argv[3]));
+    const version = process.argv[4] ?? '11.6.1';
+    const cli = await installNpm(resolve(process.argv[3]), version);
     if (process.env.GITHUB_ENV) appendFileSync(process.env.GITHUB_ENV, `MEX_RELEASE_NPM_CLI=${cli}\n`);
-    console.log(`Verified npm 11.6.1: ${cli}`);
+    console.log(`Verified npm ${version}: ${cli}`);
   } else if (action === 'plan') {
     const { version } = JSON.parse(readFileSync('package.json'));
     const commit = git(['rev-parse', 'HEAD']);

@@ -30,9 +30,15 @@ export function npmEnvironment({ token = false } = {}) {
     ...(token ? {} : { NODE_AUTH_TOKEN: '', NPM_TOKEN: '' }) };
 }
 
-export async function installNpm(directory) {
-  const integrity = '7iDSHDoup6uMQJ37yWrhfqcbMhF0UEfGRap6Nv+aKQcrIJXlCi2cKbj75WBmiHlcwsQCy/U0zEwDZdAx6H/Vaw==';
-  const response = await fetch('https://registry.npmjs.org/npm/-/npm-11.6.1.tgz', { signal: AbortSignal.timeout(60_000) });
+const npmIntegrity = new Map([
+  ['11.6.1', '7iDSHDoup6uMQJ37yWrhfqcbMhF0UEfGRap6Nv+aKQcrIJXlCi2cKbj75WBmiHlcwsQCy/U0zEwDZdAx6H/Vaw=='],
+  ['11.21.3', '5Cf+jE+XctbhH/zjOOqXC+ity7eec/Tkk4Ql38tf6w+1htp2wYPHmE4c1R1Es3DY227Ac14+SLrlYJwkBicbTg=='],
+]);
+
+export async function installNpm(directory, version) {
+  const integrity = npmIntegrity.get(version);
+  if (!integrity) throw new Error(`npm version ${version} is not pinned`);
+  const response = await fetch(`https://registry.npmjs.org/npm/-/npm-${version}.tgz`, { signal: AbortSignal.timeout(60_000) });
   if (!response.ok) throw new Error('Could not fetch pinned npm');
   const bytes = Buffer.from(await response.arrayBuffer());
   if (createHash('sha512').update(bytes).digest('base64') !== integrity) throw new Error('npm checksum mismatch');

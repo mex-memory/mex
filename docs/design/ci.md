@@ -13,6 +13,7 @@ advisory or path-filtered workflows.
 | `release-performance.yml` | Pinned budgets and conditional fresh-runner confirmation | `next`/`main` pushes, 0.9 tags, manual; advisory; one tracking issue for red `next` results |
 | `gates.yml` | Seven release gates and three-OS `release-gates` verdict | Called by Release; manual once on `main` |
 | `release.yml` | Decisions, 13 packages, six-target registry smoke, dry/real publication | `v0.9.0*` tags, dry release-path PRs and manual runs on `main` |
+| `promote.yml` | Preview, promote npm tags and mark the GitHub release Latest, or restore the root `latest` tag | Manual runs |
 | `setup-agent-smoke.yml` | Setup with controlled fake agents | Manual |
 
 Docs-only PRs run two small jobs: change detection (which also lints any changed
@@ -140,8 +141,12 @@ The Node build already copies the WASI runner into `dist`.
 - Configure trusted publishing for all 13 packages in this repository with
   `release.yml`, environment `npm-publish`. Alternatively set an authorized
   publishing token as the environment's `NPM_TOKEN` secret (supplied as
-  `NODE_AUTH_TOKEN`). Without it npm uses OIDC. Only publish requests
-  `id-token: write`; only GitHub-release requests `contents: write`.
+  `NODE_AUTH_TOKEN`). Without it npm uses OIDC for publishing.
+  Add a second trusted publisher for `promote.yml` on the same environment
+  for each package. Enable **Allow npm dist-tag** for that connection and
+  leave **Allow npm publish** off. Promotion uses checksum-pinned npm
+  11.21.3 and requests its own OIDC identity. The protected environment
+  also needs to permit the branch used for manual promotion.
   See [npm trusted publishing](https://docs.npmjs.com/trusted-publishers/) and
   [provenance](https://docs.npmjs.com/generating-provenance-statements/).
 - After all platform versions are published, commit all 12 exact root
