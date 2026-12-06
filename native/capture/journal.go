@@ -69,6 +69,13 @@ func Rows(ev contract.Event, env Env) []record.JournalRow {
 		return []record.JournalRow{{Kind: "typed", Text: clip(text, MaxTyped), Marks: Marks(ev, env.getenv)}}
 	case contract.PostTool, contract.PostToolFailure:
 		if row, ok := commandRow(ev, ev.Tool); ok {
+			// The edit is recorded before the command so a check in that
+			// same command still counts as run after the edit.
+			if ev.Kind == contract.PostTool && ev.Tool != nil && ev.Tool.Output != nil && ev.Tool.Output.OK && !ev.Tool.Output.Interrupted {
+				if edits := shellEditRows(ev); len(edits) > 0 {
+					return append(edits, row)
+				}
+			}
 			return []record.JournalRow{row}
 		}
 		return editRows(ev)
@@ -190,6 +197,34 @@ func plainRelative(checkout, p string) (string, bool) {
 		return "", false
 	}
 	return rel, true
+}
+
+// shellEditRows records files a successful shell command wrote inside the
+// checkout. A redirect to /dev/null, a path outside the checkout, and a
+// command that only prints are not edits.
+func shellEditRows(ev contract.Event) []record.JournalRow {
+	t := ev.Tool
+	if t == nil || t.Name != contract.ToolShell || ev.Checkout == "" {
+		return nil
+	}
+	cwd := ev.Cwd
+	if cwd == "" {
+		cwd = ev.Checkout
+	}
+	var out []record.JournalRow
+	seen := map[string]bool{}
+	for _, w := range shellparse.Writes(t.Input.Command, cwd) {
+		rel, ok := EditPath(ev.Checkout, w.Path)
+		if !ok || seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		out = append(out, record.JournalRow{Kind: "edit", Text: rel})
+		if len(out) == maxEditRows {
+			break
+		}
+	}
+	return out
 }
 
 func commandRow(ev contract.Event, t *contract.Tool) (record.JournalRow, bool) {

@@ -61,7 +61,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	if ev.Kind != contract.PreTool || ev.Tool == nil || ev.SessionID == "" || env.RecordDirectory == "" {
 		return contract.Reply{}
 	}
-	if t := ev.Tool.Name; t != contract.ToolEdit && t != contract.ToolWrite && t != contract.ToolPatch {
+	if t := ev.Tool.Name; t != contract.ToolEdit && t != contract.ToolWrite && t != contract.ToolPatch && t != contract.ToolShell {
 		return contract.Reply{}
 	}
 	found := bumpCandidates(ev, env)

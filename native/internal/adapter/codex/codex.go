@@ -138,7 +138,7 @@ func parseTool(name string, rawInput json.RawMessage, cwd string) contract.Tool 
 	}
 	command := commandString(in.Command)
 	switch name {
-	case "Bash", "exec_command", "shell", "local_shell":
+	case "Bash", "exec_command", "shell", "local_shell", "command_execution":
 		t.Name = contract.ToolShell
 		t.Input = contract.ToolInput{Command: command}
 	case "apply_patch":

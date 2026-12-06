@@ -257,3 +257,42 @@ func TestEditRowsArePathsInTheCheckout(t *testing.T) {
 		}
 	}
 }
+
+func TestShellWriteIsAnEditBeforeTheCommand(t *testing.T) {
+	root := t.TempDir()
+	ok := &contract.ToolOutput{OK: true}
+	rowText := func(ev contract.Event) string {
+		var parts []string
+		for _, r := range Rows(ev, Env{}) {
+			parts = append(parts, r.Kind+":"+r.Text)
+		}
+		return strings.Join(parts, "|")
+	}
+	wrote := shell(contract.PostTool, "claude-code", "echo hello > core/order.js", ok)
+	wrote.Checkout = root
+	wrote.Cwd = root
+	if got := rowText(wrote); got != "edit:core/order.js|command:echo hello > core/order.js" {
+		t.Fatalf("edit then command: %q", got)
+	}
+	jsonFile := shell(contract.PostTool, "codex", "Set-Content routes.json -Value $body", ok)
+	jsonFile.Checkout = root
+	jsonFile.Cwd = root
+	if got := rowText(jsonFile); got != "edit:routes.json|command:Set-Content routes.json -Value $body" {
+		t.Fatalf("routes.json: %q", got)
+	}
+	for _, cmd := range []string{
+		"echo hello",
+		"echo 'cat > core/a.js'",
+		"cat core/a.js > /dev/null",
+		"echo hello > /tmp/edit.mjs",
+		"git show HEAD:core/order.js",
+	} {
+		ev := shell(contract.PostTool, "claude-code", cmd, ok)
+		ev.Checkout = root
+		ev.Cwd = root
+		got := rowText(ev)
+		if strings.Contains(got, "edit:") {
+			t.Errorf("%q counted as an edit: %s", cmd, got)
+		}
+	}
+}

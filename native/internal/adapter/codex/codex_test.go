@@ -65,6 +65,17 @@ func TestReplies(t *testing.T) {
 	})
 }
 
+func TestCommandExecutionIsAShell(t *testing.T) {
+	raw := []byte(`{"session_id":"s","cwd":"/repo","hook_event_name":"PreToolUse","tool_name":"command_execution","tool_input":{"command":"Get-Content core/order.js"}}`)
+	ev, err := Profile{}.Parse("PreToolUse", raw)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ev.Tool == nil || ev.Tool.Name != contract.ToolShell || ev.Tool.Input.Command != "Get-Content core/order.js" {
+		t.Fatalf("got %+v", ev.Tool)
+	}
+}
+
 func TestCommand(t *testing.T) {
 	cmd := Profile{}.Command("/home/dev/.mex/bin/mex-hook", "Stop")
 	if cmd.Path != "/home/dev/.mex/bin/mex-hook" || strings.Join(cmd.Args, " ") != "codex Stop" {
