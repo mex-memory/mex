@@ -4,14 +4,17 @@ import { describe, expect, it, vi } from "vitest";
 import { parseEntry, serializeEntry } from "../entry.js";
 import * as checks from "../check.js";
 import { KnowledgeError } from "../contract.js";
+import { stampEditRevision } from "../edit-revision.js";
 import { prepareShare } from "../share-plan.js";
 import { pendingShare } from "../share.js";
 import { excludeFile } from "../native-write.js";
+import { rebuildNative } from "../native.js";
 import { knowledgeProject } from "../context.js";
 import { discardShare, finishShare, runShare } from "../share.js";
 import { note } from "../store.js";
 import { shareRepo } from "./share-fixtures.js";
 import { saveShareState } from "../share-state.js";
+import { localDateStamp } from "../../shared/local-date.js";
 
 const now = new Date("2026-11-15T12:00:00Z");
 
@@ -32,6 +35,29 @@ function setup() {
 const code = (fn: () => unknown) => { try { fn(); } catch (e) { return (e as KnowledgeError).code; } return "none"; };
 
 describe("mex share", () => {
+  it("shares the previewed day when the clock has crossed midnight", () => {
+    const { root, git } = setup();
+    const options = { projectPath: root };
+    // Local midnight, so the branch day changes in every timezone. A fixed UTC pair is the same local day east of UTC.
+    const at = new Date(2026, 11, 7, 23, 30, 0, 0);
+    const later = new Date(2026, 11, 8, 0, 30, 0, 0);
+    const previewDay = localDateStamp(at);
+    const driftedDay = localDateStamp(later);
+    expect(previewDay).not.toBe(driftedDay);
+    const plan = prepareShare(options, { now: at });
+    const drifted = prepareShare(options, { now: later });
+    expect(plan.branch).toBe(`mex/share-${previewDay}`);
+    expect(drifted.branch).toBe(`mex/share-${driftedDay}`);
+    expect(drifted.revision).not.toBe(plan.revision);
+    const token = stampEditRevision(at, plan.revision);
+    const flipped = token.slice(0, -1) + (token.endsWith("a") ? "b" : "a");
+    expect(code(() => runShare(options, flipped, { now: later }))).toBe("STALE_PREVIEW");
+    expect(git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).toBe("");
+    const result = runShare(options, token, { now: later });
+    expect(result.branch).toBe(`mex/share-${previewDay}`);
+    expect(git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).toBe(`mex/share-${previewDay}`);
+    expect(git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).not.toContain(driftedDay);
+  });
   it("shares a learned fix and checks without publishing its private source quote", () => {
     const { root, git } = shareRepo();
     const options = { projectPath: root };
@@ -87,6 +113,26 @@ describe("mex share", () => {
     expect(git("show",`${done.branch}:.mex/learned/${id}.md`)).toContain("date-fns");
     expect(git("show",`${done.branch}:.claude/rules/mex.md`)).toContain(id);
     expect(git("status","--porcelain")).toContain("work.txt");
+  });
+
+  it("shares a scoped rule while keeping the original checkout's personal files ignored", () => {
+    const { root, git } = shareRepo();
+    mkdirSync(join(root, "src/models"), { recursive: true });
+    writeFileSync(join(root, "src/models/schema.ts"), "export const version = 1;\n");
+    writeFileSync(join(root, "AGENTS.md"), "# Repository instructions\n");
+    git("add", "-A");
+    git("commit", "-qm", "Add a model schema.");
+    const projectPath = root;
+    const text = "Keep generated models consistent with the schema.";
+    note({ text, scope: ["src/models/**"] }, { projectPath });
+    expect(rebuildNative({ projectPath }).written).toContain("src/models/AGENTS.md");
+    expect(git("status", "--porcelain", "--untracked-files=all")).toBe("");
+
+    const plan = prepareShare({ projectPath }, { now });
+    const done = runShare({ projectPath }, plan.revision, { now });
+    expect(git("show", `${done.branch}:src/models/AGENTS.md`)).toContain(text);
+    expect(git("ls-tree", "-r", "--name-only", done.branch)).not.toContain(".gitignore");
+    expect(git("status", "--porcelain", "--untracked-files=all")).toBe("");
   });
 
   it("can discard its exact ignored outputs after a kill before staging", () => {

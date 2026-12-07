@@ -212,10 +212,10 @@ describe("deep analysis screens", () => {
       { id: "claude-code", name: "Claude Code", installed: true, cli: "claude", hooks: "supported", sessions7d: 1, runner },
     ];
     expect(agentHookLines(agents, ["claude-code"], {})).toEqual([
-      "Cursor found · full support comes in MEX 0.9.0",
-      "Antigravity found · full support comes in MEX 0.9.0",
+      "Cursor and Antigravity found · full support comes in MEX 0.9.0",
       "Codex found · run mex install to add hooks",
     ]);
+    expect(agentHookLines(agents.map(agent => ({ ...agent, installed: agent.hooks === "supported" })), ["claude-code", "codex"], {})).toEqual([]);
   });
 });
 

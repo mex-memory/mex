@@ -5,7 +5,9 @@
  * what it doesn't load itself. Disagreements and stale mentions go to Review.
  */
 import { createHash } from "node:crypto";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
+import { classifyGitError, gitMissSentence, runGit } from "../git-run.js";
+import { bindGitCheckout } from "../record/git-checkout.js";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -37,8 +39,8 @@ export interface RuleFile {
   hash: string;
 }
 export interface RuleEntry { path: string; agents: Agent[]; entry: KnowledgeEntry; }
-export interface ReviewItem { kind: "conflict" | "stale"; paths: string[]; heading: string; message: string; }
-export interface RuleScan { files: RuleFile[]; entries: RuleEntry[]; review: ReviewItem[]; }
+export interface ReviewItem { kind: "conflict" | "stale" | "note"; paths: string[]; heading: string; message: string; }
+export interface RuleScan { files: RuleFile[]; entries: RuleEntry[]; review: ReviewItem[]; /** Set when git didn't list files, so this scan is not "there are no rule files". */ note?: string; }
 
 /** Which format a repository path is, if it is a rule file. */
 export function ruleFormat(path: string): RuleFile["format"] | undefined {
@@ -62,45 +64,169 @@ export function releaseRuleFormat(path: string, env = process.env): RuleFile["fo
 
 const LIST_ARGS = ["ls-files", "--cached", "--others", "--exclude-standard", "-z"];
 const LIST_MAX_BUFFER = 64 * 1024 * 1024;
+/** Same weight as the setup file list: one look, not a second walk of the tree. */
+const FILE_LIST_MS = 15_000;
+const SKIPPED_WALK_NAMES = new Set([".git", "node_modules", "__pycache__", ".venv"]);
+
+/** One finished file list. `note` is set when this list is already the answer and must not be started again. */
+export interface RepositoryFileList { files: string[]; note?: string }
 
 /**
  * The same list as the scan reads, started without waiting: finding untracked files walks the
  * whole tree, about half a second for 12,000 files on Windows, so a caller starts it early and
- * does other work meanwhile. Undefined when git can't list; the scan then lists by itself.
+ * does other work meanwhile. One git look. A miss, a refusal, or a folder that is not a
+ * repository is finished here, so the scan does not start a second look.
  */
-export function listRepositoryFilesAsync(root: string): Promise<string[] | undefined> {
+export function listRepositoryFilesAsync(root: string): Promise<RepositoryFileList> {
   return new Promise(resolve => {
+    const finish = (error: unknown, stdout: unknown, stderr: unknown) => {
+      if (!error) {
+        resolve({ files: String(stdout ?? "").split("\0").filter(Boolean) });
+        return;
+      }
+      const failed = error as { stdout?: unknown; stderr?: unknown };
+      if (failed.stdout === undefined) failed.stdout = stdout;
+      if (failed.stderr === undefined) failed.stderr = stderr;
+      const result = classifyGitError(error);
+      const notARepo = result.kind === "exit" && /not a git repository/i.test(result.stderr);
+      // No index to ask. The ignore files on disk are the whole rule, when we can apply them.
+      if (notARepo || result.kind === "missing") {
+        const walked = listWithoutGit(root);
+        if (walked !== undefined) { resolve({ files: walked }); return; }
+      }
+      resolve({ files: [], note: gitMissSentence(result, "list this repo's files") });
+    };
+    const checkout = bindGitCheckout(root, LIST_ARGS);
     try {
-      execFile("git", ["-C", root, ...LIST_ARGS], { cwd: root, encoding: "utf8", maxBuffer: LIST_MAX_BUFFER, windowsHide: true },
-        (error, stdout) => resolve(error ? undefined : stdout.split("\0").filter(Boolean)));
-    } catch { resolve(undefined); }
+      execFile("git", checkout.args, { encoding: "utf8", maxBuffer: LIST_MAX_BUFFER, timeout: FILE_LIST_MS, windowsHide: true },
+        (error, stdout, stderr) => {
+          let out = "", errText = "";
+          try {
+            out = checkout.rewrite(String(stdout ?? ""));
+            errText = checkout.rewrite(String(stderr ?? ""));
+          } finally { checkout.close(); }
+          finish(error, out, errText);
+        });
+    } catch (error) { checkout.close(); finish(error, "", ""); }
   });
 }
 
-/** Repository files git would list, without ignored ones. */
-function listFiles(root: string): string[] {
-  try {
-    return execFileSync("git", ["-C", root, ...LIST_ARGS],
-      { encoding: "utf8", maxBuffer: LIST_MAX_BUFFER, stdio: ["ignore", "pipe", "ignore"], windowsHide: true })
-      .split("\0").filter(Boolean);
-  } catch {
-    const out: string[] = [];
-    const walk = (dir: string, depth: number) => {
-      if (depth > 8 || out.length > 20_000) return;
-      for (const child of readdirSync(join(root, dir), { withFileTypes: true })) {
-        if (child.isSymbolicLink() || [".git", "node_modules", "__pycache__", ".venv"].includes(child.name)) continue;
-        const path = dir ? `${dir}/${child.name}` : child.name;
-        if (child.isDirectory()) walk(path, depth + 1); else if (child.isFile()) out.push(path);
-      }
-    };
-    walk("", 0);
-    return out;
+interface IgnoreRule { negative: boolean; expression: RegExp }
+
+/** Turn one gitignore line into a match against a path relative to that file. Unsupported lines abort the walk. */
+function compileIgnoreLine(line: string): IgnoreRule | "skip" | undefined {
+  const trimmed = line.trim();
+  if (!trimmed || trimmed.startsWith("#")) return "skip";
+  if (/[\[\\]/.test(trimmed)) return undefined;
+  let body = trimmed;
+  let negative = false;
+  if (body.startsWith("!")) {
+    negative = true;
+    body = body.slice(1);
+    if (!body) return undefined;
   }
+  const directoryOnly = body.endsWith("/");
+  if (directoryOnly) body = body.slice(0, -1);
+  if (!body) return undefined;
+  const anchored = body.startsWith("/") || body.includes("/");
+  if (body.startsWith("/")) body = body.slice(1);
+  let source = "";
+  let index = 0;
+  while (index < body.length) {
+    if (body.startsWith("**/", index)) { source += "(?:.*/)?"; index += 3; continue; }
+    if (body.startsWith("**", index)) { source += ".*"; index += 2; continue; }
+    const char = body[index]!;
+    index += 1;
+    if (char === "*") { source += "[^/]*"; continue; }
+    if (char === "?") { source += "[^/]"; continue; }
+    source += /[.+^${}()|]/.test(char) ? `\\${char}` : char;
+  }
+  const tail = directoryOnly ? "(?:/.+)$" : "(?:/.*)?$";
+  try {
+    const expression = anchored ? new RegExp(`^${source}${tail}`, "u") : new RegExp(`^(?:.*/)?${source}${tail}`, "u");
+    return { negative, expression };
+  } catch { return undefined; }
+}
+
+function readIgnoreRules(directory: string): IgnoreRule[] | undefined | null {
+  let text: string;
+  try { text = readFileSync(join(directory, ".gitignore"), "utf8"); }
+  catch { return null; }
+  const rules: IgnoreRule[] = [];
+  for (const line of text.split(/\r?\n/u)) {
+    const compiled = compileIgnoreLine(line);
+    if (compiled === undefined) return undefined;
+    if (compiled !== "skip") rules.push(compiled);
+  }
+  return rules;
+}
+
+/**
+ * Files a checkout holds when git cannot list them because this folder is not a
+ * repository. A pattern this walk can't apply means the list is abandoned:
+ * publishing a guess would include ignored paths. `undefined` is that abandon.
+ */
+function listWithoutGit(root: string): string[] | undefined {
+  const rootRules = readIgnoreRules(root);
+  if (rootRules === undefined) return undefined;
+  const layers: Array<{ prefix: string; rules: IgnoreRule[] }> = [{ prefix: "", rules: rootRules ?? [] }];
+  const out: string[] = [];
+  const ignored = (path: string): boolean => {
+    let skip = false;
+    for (const layer of layers) {
+      const relative = layer.prefix === "" ? path : path === layer.prefix || path.startsWith(`${layer.prefix}/`)
+        ? path.slice(layer.prefix.length).replace(/^\//u, "") : null;
+      if (relative === null || relative === "") continue;
+      for (const rule of layer.rules) if (rule.expression.test(relative)) skip = !rule.negative;
+    }
+    return skip;
+  };
+  const walk = (dir: string, depth: number): void => {
+    if (depth > 8 || out.length > 20_000) return;
+    let children;
+    try { children = readdirSync(join(root, dir), { withFileTypes: true }); }
+    catch { return; }
+    const folder = dir ? join(root, dir) : root;
+    let pushed = false;
+    if (dir) {
+      const own = readIgnoreRules(folder);
+      // A nested ignore file we can't read safely: leave the whole folder out.
+      if (own === undefined) return;
+      if (own && own.length > 0) { layers.push({ prefix: dir, rules: own }); pushed = true; }
+    }
+    try {
+      for (const child of children) {
+        if (child.isSymbolicLink() || SKIPPED_WALK_NAMES.has(child.name) || child.name === ".gitignore") continue;
+        const path = dir ? `${dir}/${child.name}` : child.name;
+        if (ignored(path)) continue;
+        if (child.isDirectory()) walk(path, depth + 1);
+        else if (child.isFile()) out.push(path);
+      }
+    } finally { if (pushed) layers.pop(); }
+  };
+  walk("", 0);
+  return out;
+}
+
+/** Repository files git would list, without ignored ones. A miss does not walk the disk. */
+function listFiles(root: string): { files: string[]; note?: string } {
+  const result = runGit({
+    args: ["-C", root, ...LIST_ARGS],
+    mode: "once", timeoutMs: FILE_LIST_MS, maxBuffer: LIST_MAX_BUFFER,
+  });
+  if (result.kind === "ok") return { files: result.stdout.split("\0").filter(Boolean) };
+  const notARepo = result.kind === "exit" && /not a git repository/i.test(result.stderr);
+  // No index to ask. The ignore files on disk are the whole rule, when we can apply them.
+  if (notARepo || result.kind === "missing") {
+    const walked = listWithoutGit(root);
+    if (walked !== undefined) return { files: walked };
+  }
+  return { files: [], note: gitMissSentence(result, "list this repo's files") };
 }
 
 /** Agent files can be loaded even when Git ignores them. */
-export function listRuleSources(root: string, listed: readonly string[] = listFiles(root)): string[] {
-  const files = new Set(listed);
+export function listRuleSources(root: string, listed?: readonly string[]): string[] {
+  const files = new Set(listed ?? listFiles(root).files);
   for (const name of ["AGENTS.md", "AGENTS.override.md", "CLAUDE.md", "CLAUDE.local.md", ".claude/CLAUDE.md",
     "GEMINI.md", ".cursorrules", ".github/copilot-instructions.md"]) files.add(name);
   let walked = 0;
@@ -194,7 +320,7 @@ function agentsFor(root: string, path: string, format: RuleFile["format"]): Agen
 /** `listed` is the repository's file list when the caller already has it (see listRepositoryFilesAsync). */
 export function discoverRuleFiles(root: string, listed?: readonly string[], env = process.env): Array<RuleFile & { text: string; data: Record<string, unknown> }> {
   root = realPath(root);
-  const all = listed ? [...listed] : listFiles(root);
+  const all = listed ? [...listed] : listFiles(root).files;
   const out: Array<RuleFile & { text: string; data: Record<string, unknown> }> = [];
   for (const path of all.sort()) {
     const format = releaseRuleFormat(path, env);
@@ -275,7 +401,8 @@ export function fileEntries(file: RuleFile & { text: string }, created: string):
     const occurrence = seen.get(s.heading) ?? 0;
     seen.set(s.heading, occurrence + 1);
     if (text.length > KNOWLEDGE_LIMITS.textCharacters) {
-      review.push({ kind: "stale", paths: [file.path], heading: s.heading, message: "This section is too long to keep as one entry; split it." });
+      // A size limit, not a stale file. Setup counts only kind "stale" as out of date.
+      review.push({ kind: "note", paths: [file.path], heading: s.heading, message: "This section is too long for one entry. Split it so MEX can use the parts." });
       continue;
     }
     // A heading names the section check; the preamble and repeated headings use the file.
@@ -293,7 +420,7 @@ export function fileEntries(file: RuleFile & { text: string }, created: string):
       });
       entries.push({ path: file.path, agents: file.agents, entry });
     } catch {
-      review.push({ kind: "stale", paths: [file.path], heading: s.heading, message: "This section can't be read as an entry." });
+      review.push({ kind: "note", paths: [file.path], heading: s.heading, message: "This section can't be read as an entry." });
     }
   }
   return { entries, review };
@@ -306,12 +433,12 @@ function sectionFull(text: string, heading: string): string {
 
 const normalize = (text: string) => text.toLowerCase().replace(/[`*_>#-]/gu, " ").replace(/\s+/gu, " ").trim();
 
-/** Same topic, different words in two files: a person decides. Commands or paths that don't exist: stale. */
+/** Same topic, different words in two files: a person decides. A command or path is stale only when an agent would look for it and not find it. */
 export function reviewItems(entries: RuleEntry[], root: string, listed?: readonly string[]): ReviewItem[] {
   const review: ReviewItem[] = [];
   const scripts = definedScripts(root, listed);
   const tracked = listed ?? [];
-  const ignored = ignoredByRoot(root);
+  const modules = submodulePaths(root);
   const byTopic = new Map<string, RuleEntry[]>();
   for (const e of entries) {
     const heading = /^([^:]+):/u.exec(e.entry.mex.one_line)?.[1];
@@ -328,24 +455,178 @@ export function reviewItems(entries: RuleEntry[], root: string, listed?: readonl
       review.push({ kind: "conflict", paths: [...files].sort(), heading, message: `${[...files].sort().join(" and ")} say different things under "${heading}".` });
     }
   }
+  const pending: Array<{ path: string; heading: string; ref: string; candidates: string[] }> = [];
   for (const e of entries) {
+    // A vendored tree describes that library, not this checkout.
+    if (vendoredRule(e.path)) continue;
     const heading = /^([^:]+):/u.exec(e.entry.mex.one_line)?.[1] ?? "";
     for (const command of missingScripts(e.entry.text, scripts)) {
       review.push({ kind: "stale", paths: [e.path], heading, message: `Names the command "${command}", which the repo doesn't define.` });
     }
     for (const match of e.entry.text.matchAll(/`([\w.-]+(?:\/[\w.-]+)+\.[a-z0-9]{1,5})`/giu)) {
       const ref = match[1].replace(/^\.\//u, "");
+      if (match.index === undefined || !fileShaped(ref) || placeholderPath(ref)) continue;
       // Installed dependencies and files a command in the same section writes
       // are not expected in a checkout: only a confident miss is reported.
-      if (/(?:^|\/)node_modules\//u.test(ref) || writtenBy(e.entry.text, ref) || ignored(ref)) continue;
+      if (/(?:^|\/)node_modules\//u.test(ref) || writtenBy(e.entry.text, ref)) continue;
+      const { line, start } = lineOf(e.entry.text, match.index);
+      if (negatedMention(line, match.index - start) || otherRepository(line) || usersOwn(line) || mentionsSubmodule(line) || localDotPath(ref)) continue;
+      const relative = posix.dirname(e.path) === "." ? ref : posix.join(posix.dirname(e.path), ref);
+      if (underSubmodule(ref, modules) || underSubmodule(relative, modules)) continue;
       const bases = new Set(["", dirname(e.path), ...scopeBases(e.entry.mex.scope)]);
       // A path that exists under that name somewhere in the repo is ambiguous, not missing.
-      if (![...bases].some(base => exists(join(root, base, ref))) && !tracked.some(file => file.endsWith(`/${ref}`))) {
-        review.push({ kind: "stale", paths: [e.path], heading, message: `Mentions ${ref}, which doesn't exist.` });
-      }
+      if ([...bases].some(base => exists(join(root, base, ref))) || tracked.some(file => file.endsWith(`/${ref}`))) continue;
+      pending.push({ path: e.path, heading, ref, candidates: [...new Set([ref, relative])] });
     }
   }
+  const ignored = ignoredPaths(root, pending.flatMap(item => item.candidates));
+  for (const item of pending) {
+    if (item.candidates.some(candidate => ignored(candidate))) continue;
+    review.push({ kind: "stale", paths: [item.path], heading: item.heading, message: `Mentions ${item.ref}, which doesn't exist.` });
+  }
   return review;
+}
+
+/**
+ * A missing path is not stale when Git would ignore it (wildcards, nested
+ * `.gitignore`, info/exclude, and the global excludes file). `undefined` means
+ * Git did not answer; the caller uses the plain-name fallback.
+ */
+function gitIgnored(root: string, refs: readonly string[]): Set<string> | undefined {
+  const unique = [...new Set(refs.map(slash).filter(Boolean))];
+  if (!unique.length) return new Set();
+  const result = runGit({
+    args: ["-C", root, "-c", "core.quotepath=off", "check-ignore", "--no-index", "-z", "--stdin"],
+    input: `${unique.join("\0")}\0`, maxBuffer: 1024 * 1024,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" },
+  });
+  // Exit 1 is "none of these paths are ignored", and it can still name the ones that are.
+  if (result.kind === "ok" || result.kind === "exit" && result.status === 1) return new Set(splitNul(result.stdout));
+  return undefined;
+}
+
+function splitNul(text: string): string[] {
+  return text.split("\0").map(slash).filter(Boolean);
+}
+
+function slash(ref: string): string {
+  return ref.replace(/\\/gu, "/").replace(/^\.\//u, "");
+}
+
+function ignoredPaths(root: string, refs: readonly string[]): (ref: string) => boolean {
+  const git = gitIgnored(root, refs);
+  if (git) return ref => git.has(slash(ref));
+  const plain = ignoredByRoot(root);
+  return plain;
+}
+
+/** `vendor/` and `third_party/` carry upstream instructions, not this repo's layout. */
+function vendoredRule(path: string): boolean {
+  return /(?:^|\/)(?:vendor|third_party|third-party)\//u.test(path);
+}
+
+function submodulePaths(root: string): string[] {
+  try {
+    const text = readFileSync(join(root, ".gitmodules"), "utf8");
+    return [...text.matchAll(/^\s*path\s*=\s*(\S+)/gmu)].map(match => slash(match[1]).replace(/\/$/u, "")).filter(Boolean);
+  } catch { return []; }
+}
+
+function underSubmodule(ref: string, modules: readonly string[]): boolean {
+  return modules.some(mod => ref === mod || ref.startsWith(`${mod}/`));
+}
+
+/** A suffix of only digits is a version or branch (`release/v4.6`), not a file. `..` is not a path we can judge. */
+function fileShaped(ref: string): boolean {
+  if (ref.split("/").some(part => !part || part === "." || part === "..")) return false;
+  const ext = /\.([a-z0-9]{1,5})$/iu.exec(ref)?.[1];
+  return !!ext && !/^\d+$/u.test(ext);
+}
+
+/**
+ * A sample name, not a file the repo is claimed to contain: `xx.ts`,
+ * `NN-topic.ts`, `YYYY-MM-DD.yaml`, `MyTest.cs`.
+ */
+function placeholderPath(ref: string): boolean {
+  return ref.split("/").some(segment => {
+    const stem = segment.replace(/\.[a-z0-9]{1,5}$/iu, "");
+    if (/^(?:My|Your)(?:Test|Class|File|Component|Example|App)$/u.test(stem)) return true;
+    if (/^(?:x{2,}|y{2,}|n{2,}|yyyy)$/iu.test(stem)) return true;
+    if (/^yyyy-mm-dd$/iu.test(stem) || /^n{2,}(?:[-_][a-z0-9]+)+$/iu.test(stem)) return true;
+    return stem.split(/[-_]/u).some(part => /^(?:x{2,}|n{2,}|yyyy)$/iu.test(part));
+  });
+}
+
+function lineOf(text: string, index: number): { line: string; start: number } {
+  const start = index <= 0 ? 0 : text.lastIndexOf("\n", index - 1) + 1;
+  const end = text.indexOf("\n", index);
+  return { line: text.slice(start, end === -1 ? text.length : end).replace(/\r$/u, ""), start };
+}
+
+const NEGATION = String.raw`no longer|instead of|rather than|do not|don['’]t|dont|never|avoid|without|cannot|can['’]t|no|not`;
+const RESTART = String.raw`use|run|see|read|edit|update|open|prefer|follow|keep|try|call|create|add|write|check|import|build|look`;
+
+/** A comma or "and" followed by a new instruction ends the negation before it. */
+function restarts(text: string): boolean {
+  return new RegExp(String.raw`(?:,|\band\b|\bbut\b)\s+(?:\w+\s+){0,3}(?:${RESTART})\b`, "iu").test(text);
+}
+
+/**
+ * The span is not a claim that the file or command exists: the line says not
+ * to use it, or names it as the thing to avoid. Only the words that govern
+ * this span count, so "use `new`, not `old`" still reports `new`.
+ */
+function negatedMention(line: string, spanStart: number): boolean {
+  const before = line.slice(0, spanStart).replace(/[*]/gu, "");
+  const clause = clauseBefore(before);
+  const tick = clause.lastIndexOf("`");
+  const prelude = tick === -1 ? clause : clause.slice(tick + 1);
+  if (/^\s*(?:do not|don['’]t|dont|never|avoid)\b/iu.test(clause) && !restarts(clause)) return true;
+  const re = new RegExp(String.raw`\b(?:${NEGATION})\b`, "giu");
+  let last: RegExpExecArray | undefined;
+  for (let match = re.exec(prelude); match; match = re.exec(prelude)) {
+    if (/^not$/iu.test(match[0]) && /^\s+(?:only|just)\b/iu.test(prelude.slice(match.index + match[0].length))) continue;
+    last = match;
+  }
+  if (!last) return false;
+  const tail = prelude.slice(last.index + last[0].length);
+  if (restarts(tail)) return false;
+  return tail.trim().split(/\s+/u).filter(Boolean).length <= 6;
+}
+
+/** Sentence breaks outside code spans. A dot inside `file.ts` or `Node.js` is not one. */
+function clauseBefore(before: string): string {
+  let start = 0;
+  let quote = false;
+  for (let i = 0; i < before.length; i++) {
+    const char = before[i];
+    if (char === "`") { quote = !quote; continue; }
+    if (quote) continue;
+    // A colon starts the list the sentence is about ("not the variant: `path`").
+    if (char === ";" || char === ":" || char === "!" || char === "?" || (char === "." && /\s/u.test(before[i + 1] ?? " "))) start = i + 1;
+  }
+  return before.slice(start);
+}
+
+function otherRepository(line: string): boolean {
+  return /\b(?:source repository|source repo|upstream repository|upstream repo|another repository|another repo)\b/iu.test(line);
+}
+
+function usersOwn(line: string): boolean {
+  return /\b(?:your own|user['’]s own|users['’] own)\b/iu.test(line);
+}
+
+/** The path is an example inside a submodule that may not be checked out, often without the submodule prefix. */
+function mentionsSubmodule(line: string): boolean {
+  return /\bsubmodules?\b/iu.test(line);
+}
+
+/** Hidden directories people commit. Anything else under a dot directory is local state, not a missing source file. */
+const COMMITTED_HIDDEN = new Set([".github", ".gitlab", ".circleci", ".vscode", ".claude", ".cursor", ".codex", ".agents", ".agent", ".kiro", ".devcontainer", ".husky"]);
+
+function localDotPath(ref: string): boolean {
+  const first = ref.split("/")[0]?.toLowerCase() ?? "";
+  return first.startsWith(".") && !COMMITTED_HIDDEN.has(first);
 }
 
 interface Scripts { npm: Set<string> | undefined; make: Set<string> | undefined; }
@@ -355,9 +636,9 @@ function exists(path: string): boolean {
 }
 
 /**
- * Plain folder or file names the root .gitignore lists: a mention of a local,
- * ignored path (`.agents-local/README.md`) is not a stale claim. Wildcard
- * patterns are left out; this only needs to avoid confident false alarms.
+ * Plain folder or file names the root `.gitignore` lists. Used only when Git
+ * cannot answer. Wildcards, nested ignore files, and `.git/info/exclude` are
+ * left to `git check-ignore`.
  */
 function ignoredByRoot(root: string): (ref: string) => boolean {
   let names: string[] = [];
@@ -426,6 +707,10 @@ const NPM_BUILTIN = new Set(["install", "i", "ci", "add", "remove", "exec", "dlx
 function missingScripts(text: string, scripts: Scripts): string[] {
   const missing: string[] = [];
   for (const match of text.matchAll(/`([^`\n]+)`/gu)) {
+    if (match.index === undefined) continue;
+    const { line, start } = lineOf(text, match.index);
+    // "There is no `npm run build`" is a warning, not a script the repo forgot.
+    if (negatedMention(line, match.index - start)) continue;
     const shown = match[1].trim().replace(/^\$\s+/u, ""), command = withoutWorkspaceFlags(shown);
     const npm = NPM_RUN.exec(command);
     if (npm && scripts.npm && !(NPM_BUILTIN.has(npm[1]) && !/ run /u.test(` ${command} `)) && !scripts.npm.has(npm[1])) missing.push(shown);
@@ -437,9 +722,13 @@ function missingScripts(text: string, scripts: Scripts): string[] {
   return [...new Set(missing)];
 }
 
-/** Read every rule file in a checkout. Pure: writes nothing. */
-export function scanRuleFiles(root: string, created = new Date().toISOString().slice(0, 10), listed?: readonly string[], readLines?: (body: string) => void, env = process.env): RuleScan {
-  listed ??= listFiles(root);
+/** Read every rule file in a checkout. Pure: writes nothing. `note` is kept when `listed` is already a finished list, including a miss. */
+export function scanRuleFiles(root: string, created = new Date().toISOString().slice(0, 10), listed?: readonly string[], readLines?: (body: string) => void, env = process.env, note?: string): RuleScan {
+  if (listed === undefined) {
+    const result = listFiles(root);
+    listed = result.files;
+    note = result.note;
+  }
   const found = discoverRuleFiles(root, listed, env);
   const entries: RuleEntry[] = [], review: ReviewItem[] = [];
   for (const file of found) {
@@ -449,7 +738,7 @@ export function scanRuleFiles(root: string, created = new Date().toISOString().s
     review.push(...result.review);
   }
   review.push(...reviewItems(entries, root, listed));
-  return { files: found.map(({ text: _text, data: _data, ...file }) => file), entries, review };
+  return { files: found.map(({ text: _text, data: _data, ...file }) => file), entries, review, ...(note ? { note } : {}) };
 }
 
 /** Entries an agent doesn't already load from its own files. */

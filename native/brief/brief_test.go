@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/mex-memory/mex/native/check"
+	"github.com/mex-memory/mex/native/internal/crossing"
 	"github.com/mex-memory/mex/native/workset"
 )
 
@@ -670,4 +671,63 @@ func TestStaleRuleFileLinesPastTheirRoomGetOneGeneralLine(t *testing.T) {
 	if named < 2 || named == 12 || !strings.HasSuffix(r.Retractions(), "\n"+nativeUnchecked) || strings.Contains(r.Text, nativeSetAside) {
 		t.Fatalf("named %d of 12:\n%s", named, r.Text)
 	}
+}
+
+func TestUncommittedCrossingDoesNotRetractALoadedRule(t *testing.T) {
+	const id = "mx_layer1"
+	const line = "Dates stay on date-fns."
+	checks := "\n    - kind: pattern\n      role: complete\n      target: {scope: \"apps/api/dates.ts\", pattern: \"from 'moment'\", match: literal, expect: at-most}\n      saw: {count: 0}\n      files: {}"
+	load := func(t *testing.T, opts Options) {
+		t.Helper()
+		text := "<!-- mex:generated -->\n- " + line + " <!-- " + id + " -->\n"
+		put(t, opts.MexHome, "projects/"+project+"/notes/"+id+".md", entry(id, line, "rule", "apps/api/**", checks))
+		put(t, opts.Checkout, ".claude/rules/mex-local.md", text)
+		manifest(t, opts.MexHome, "projects/"+project+"/native-local.json", ".claude/rules/mex-local.md", text)
+	}
+	t.Run("a real change is retracted", func(t *testing.T) {
+		opts := setup(t)
+		opts.Agent = "claude-code"
+		opts.RecordDirectory = t.TempDir()
+		put(t, opts.Checkout, "apps/api/dates.ts", "import m from 'moment'\n")
+		load(t, opts)
+		r := build(t, opts)
+		if !r.NativeStale || len(r.Corrections) != 1 || r.Corrections[0].ID != id {
+			t.Fatalf("a failing rule was not retracted: %+v", r)
+		}
+	})
+	t.Run("an uncommitted crossing is not", func(t *testing.T) {
+		opts := setup(t)
+		opts.Agent = "claude-code"
+		opts.RecordDirectory = t.TempDir()
+		put(t, opts.Checkout, "apps/api/dates.ts", "export {}\n")
+		if err := crossing.Note(opts.RecordDirectory, opts.Checkout, id, "apps/api/dates.ts"); err != nil {
+			t.Fatal(err)
+		}
+		put(t, opts.Checkout, "apps/api/dates.ts", "import m from 'moment'\n")
+		load(t, opts)
+		if !crossing.Open(opts.RecordDirectory, opts.Checkout).Keeps(id) {
+			t.Fatal("crossing was not kept")
+		}
+		r := build(t, opts)
+		if r.NativeStale || len(r.Corrections) != 0 || strings.Contains(r.Text, "no longer") {
+			t.Fatalf("an uncommitted crossing was called stale: %+v\n%s", r, r.Text)
+		}
+	})
+	t.Run("a deleted file is still retracted", func(t *testing.T) {
+		opts := setup(t)
+		opts.Agent = "claude-code"
+		opts.RecordDirectory = t.TempDir()
+		put(t, opts.Checkout, "apps/api/dates.ts", "export {}\n")
+		if err := crossing.Note(opts.RecordDirectory, opts.Checkout, id, "apps/api/dates.ts"); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Remove(filepath.Join(opts.Checkout, "apps", "api", "dates.ts")); err != nil {
+			t.Fatal(err)
+		}
+		load(t, opts)
+		r := build(t, opts)
+		if !r.NativeStale || len(r.Corrections) != 1 || r.Corrections[0].ID != id {
+			t.Fatalf("a deleted file kept the rule: %+v", r)
+		}
+	})
 }

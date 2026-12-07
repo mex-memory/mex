@@ -2,6 +2,38 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.9.0-beta.2.1]
+
+A fix release for 0.9.0-beta.2.
+
+### Fixed
+
+- A slow, killed or missing git is no longer read as "not tracked", "not a repo", "not merged" or an empty list. A quick read gets a second, longer look, and if git still doesn't answer MEX changes nothing and says so. When git refuses, MEX quotes git's `fatal:` line.
+- On Windows, a checkout whose path is 260 characters or longer gets its git id and git reads with Git for Windows 2.45. A git that refuses such a folder gets a message asking to move the checkout to a shorter path, not "not a git repo".
+- `mex uninstall` run soon after `mex setup` stopped with "Cannot verify the background process" and left `.git/info/exclude` changed. Uninstall now stops MEX's own background work for this home first. Setup starts one background helper, not two.
+- File reads and edits an agent makes through shell commands count like its own Read and Edit tools.
+- A repo's own check command in CI or in `AGENTS.md` is recorded, so Stop no longer asks for a test that command already ran. A check run after the edit in the same shell command counts. Azure Pipelines, GitLab CI and CircleCI steps are read too.
+- The next session was told the last session's request word for word, so an agent could repeat a command that had already failed. A finished session now hands on nothing. An unfinished one hands on its request, its uncommitted files, and a failed test, check or build until one of the same kind passes.
+- After an agent knowingly made an edit it had been stopped for once, later sessions were told the rule no longer matched the code. The rule keeps being given until that edit is committed, and the person gets one line naming the rule and the file.
+- A background helper whose only remaining work couldn't start never stopped. It now stops after its idle time, and `mex jobs` says what is waiting and why. The local record moves to schema 9; beta.2 refuses a record beta.2.1 has used.
+- A team edit, forget, wrong, share or upgrade previewed before UTC midnight and applied after it was rejected as stale. The apply now writes what the preview showed.
+- On a checkout with `core.autocrlf=true`, every team note from the default branch was labelled "not on default branch".
+- "N lines in your rule files are out of date" was wrong about two times in three. Mentions the line tells agents not to use, placeholders, ignored paths, other repositories and version-like names are no longer flagged.
+- Uninstall removes empty folders MEX created, including ones from a beta.2 install, and keeps any folder that existed before or holds anything else.
+- A personal scoped rule in a folder with its own `.gitignore` was refused. It is now hidden by its exact path in `.git/info/exclude`, and stays hidden after the folder is renamed or moved.
+- The hooks database could be opened while another process replaced a damaged copy.
+- Go, Java, Ruby and PHP repos got "Code map built: 0 files" and doctor said the map was "built and fresh". The line now says the map doesn't cover that language yet.
+- An idle background helper was shown as "running".
+- The prompt nudge to save a note fired on one-off requests. It now fires on lasting rules.
+- Agent defaults were left out when a repo rule shared a word with them. Now only a rule that says the same thing or the opposite removes one.
+
+### Changed
+
+- Upgrading from 0.8 says on the preview, the apply result, the commit and the pull request that everyone in the repo needs MEX 0.9 before the branch merges.
+- Share and upgrade branch names use the local day.
+- A native graph package for Windows on Arm (`mex-agent-graph-win32-arm64`). The release has 13 packages.
+- A release checks that every package name exists on npm before the gates. Promotion between npm tags uses trusted publishing.
+
 ## [0.9.0-beta.2]
 
 - Setup reads repo commands, instructions and code facts for free, then asks a few questions where it needs your help.

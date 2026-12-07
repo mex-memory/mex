@@ -105,11 +105,15 @@ jobs:
           - { os: macos-15-intel, target: darwin-x64 }
           - { os: macos-15, target: darwin-arm64 }
           - { os: windows-2022, target: win32-x64 }
+          - { os: windows-11-arm, target: win32-arm64 }
     steps:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
           node-version: '24'
+      - name: Select the native Rust host on Windows Arm
+        if: matrix.target == 'win32-arm64'
+        run: rustup set default-host aarch64-pc-windows-msvc
       - name: Build unsigned graph binary on its target
         env:
           CARGO_TARGET_DIR: ${{ runner.temp }}/cargo-target
@@ -205,7 +209,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2022]
+        os: [ubuntu-24.04, ubuntu-24.04-arm, macos-15, macos-15-intel, windows-2022, windows-11-arm]
     env:
       RELEASE_PLAN: ${{ needs.plan.outputs.json }}
       RELEASE_GATE_RESULT: ${{ needs.release-gates.outputs.gate_result }}

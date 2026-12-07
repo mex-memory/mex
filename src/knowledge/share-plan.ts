@@ -4,8 +4,9 @@
  * approves the exact revision it prints.
  */
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
+import { gitMissingSentence, gitSlowSentence, runGit } from "../git-run.js";
+import { localDateStamp } from "../shared/local-date.js";
 import { approvedCoverage, coverageKey, MANIFEST_PATH, noteKey, parseManifest, type SharedCoverage } from "../learn-deeper/coverage.js";
 import { repositoryFromRemote } from "../learn-deeper/source.js";
 import { openRecordReadOnly } from "../record/index.js";
@@ -44,10 +45,16 @@ export interface SharePlan {
 // without long paths, Git for Windows can't check out a large repository there.
 const LONG_PATHS = process.platform === "win32" ? ["-c", "core.longpaths=true"] : [];
 export function git(root: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", root, ...LONG_PATHS, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, maxBuffer: 16 * 1024 * 1024 }).trim();
+  const result = runGit({ args: ["-C", root, ...LONG_PATHS, ...args], maxBuffer: 16 * 1024 * 1024 });
+  if (result.kind === "ok") return result.stdout.trim();
+  // A miss must not look like a missing ref: that would share from the wrong branch.
+  if (result.kind === "unanswered") throw new KnowledgeError("GIT_SLOW", gitSlowSentence("share anything"));
+  if (result.kind === "missing") throw new KnowledgeError("GIT_SLOW", gitMissingSentence("share anything"));
+  throw Object.assign(new Error(result.stderr || `git exited ${result.status}`), { status: result.status, stderr: result.stderr });
 }
 function tryGit(root: string, ...args: string[]): string | undefined {
-  try { return git(root, ...args); } catch { return undefined; }
+  try { return git(root, ...args); }
+  catch (error) { if (error instanceof KnowledgeError) throw error; return undefined; }
 }
 
 /**
@@ -73,9 +80,9 @@ export function defaultBase(root: string): { sha: string; name: string } {
   return { sha: head, name: "HEAD" };
 }
 
-/** A branch name nobody uses yet: mex/share-YYYY-MM-DD, then -2, -3... */
+/** A branch name nobody uses yet: mex/share-YYYY-MM-DD, then -2, -3. The day is local, so the name matches the date beside it. */
 export function freeBranch(root: string, now: Date): string {
-  const stem = `mex/share-${now.toISOString().slice(0, 10)}`;
+  const stem = `mex/share-${localDateStamp(now)}`;
   for (let n = 1; n < 100; n++) {
     const name = n === 1 ? stem : `${stem}-${n}`;
     if (!tryGit(root, "rev-parse", "--verify", "--quiet", `refs/heads/${name}`)) return name;

@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, expect, it, vi } from "vitest";
-vi.mock("../src/hooks/shim/binary.js", async original => ({ ...await original<typeof import("../src/hooks/shim/binary.js")>(), selfTestBinary: () => ({ ok: true, version: "0.9.0-beta.2" }) }));
+vi.mock("../src/hooks/shim/binary.js", async original => ({ ...await original<typeof import("../src/hooks/shim/binary.js")>(), selfTestBinary: () => ({ ok: true, version: "0.9.0-beta.2.1" }) }));
 import { formatStatus, readCodeMap, readStatus, statusProblems } from "../src/status.js";
 import { installAgents } from "../src/install/index.js";
 import { openRecord } from "../src/record/index.js";
@@ -26,7 +26,7 @@ function fixture(network = false) {
 it("reads installed agents, cached verdicts and last hook call without writing", async () => {
   const f = fixture(), binary = join(f.base, "native"), entry = join(f.base, "cli.js"), fallback = join(f.base, "fallback.cjs");
   writeFileSync(binary, "fixture"); writeFileSync(entry, ""); writeFileSync(fallback, "");
-  await installAgents({ home: f.home, userHome: f.base, cwd: f.root, env: f.env, available: () => true, nativeBinary: binary, entry, fallbackFile: fallback, selfTest: () => ({ ok: true, version: "0.9.0-beta.2" }) });
+  await installAgents({ home: f.home, userHome: f.base, cwd: f.root, env: f.env, available: () => true, nativeBinary: binary, entry, fallbackFile: fallback, selfTest: () => ({ ok: true, version: "0.9.0-beta.2.1" }) });
   const writer = openRecord({ home: f.home, isNetwork: () => false });
   writer.db.prepare("INSERT INTO jobs(id,kind,state,created_at,updated_at,finished_at) VALUES('fixture','memory-filter','done',?,?,?)").run("2026-11-17T08:00:00Z", "2026-11-17T08:00:00Z", "2026-11-17T08:00:00Z");
   writer.close();
@@ -44,7 +44,7 @@ it("reads installed agents, cached verdicts and last hook call without writing",
   expect(view.agents).toEqual([{ agent: "claude-code", installed: true, events: 12, lastCall: "2026-11-17T09:57:00Z" }, { agent: "codex", installed: true, events: 9 }]);
   expect(view.knowledge).toMatchObject({ personal: 1, team: 0, hints: 0, checks: { broken: 1, held: 0 } });
   expect(view.background).toMatchObject({ waiting: 0, running: 0, lastRun: { name: "memory-filter" } });
-  expect(view.binary).toEqual({ state: "native", version: "0.9.0-beta.2" });
+  expect(view.binary).toEqual({ state: "native", version: "0.9.0-beta.2.1" });
   expect(readFileSync(f.location.record)).toEqual(before);
   expect(formatStatus(view, { now })).toContain("last call 3 min ago");
   expect(formatStatus(view, { now: now - 2 * 60_000 - 1000 })).toContain("last call just now");
@@ -204,16 +204,30 @@ it("uses the existing reference-price budget for an estimated usage share", () =
   expect(formatStatus(view)).toContain("0.3% of your usage (estimate)");
 });
 
-it("doctor shows the code map line, and a queued map job reads as building without an inspection", async () => {
+it("doctor shows the code map line, and only a live map job reads as building", async () => {
   const f = fixture(), writer = openRecord({ home: f.home, isNetwork: () => false });
   writer.db.prepare("INSERT INTO jobs(id,project_id,kind,state,created_at,updated_at) VALUES('map',?,'graph-build','queued',?,?)").run(f.projectId, "2026-11-17T09:00:00Z", "2026-11-17T09:00:00Z");
   writer.close();
   const codeMap = await readCodeMap(f.options);
-  expect(codeMap).toEqual({ state: "building", detail: "building in the background (mex jobs)" });
+  expect(codeMap).toEqual({ state: "queued", detail: "waiting to build (mex jobs)" });
+  const update = openRecord({ home: f.home, isNetwork: () => false });
+  update.db.prepare("UPDATE jobs SET state='running', owner=? WHERE id='map'").run("background:2147483647:fixture");
+  expect(await readCodeMap(f.options)).toEqual(codeMap);
+  update.db.prepare("UPDATE jobs SET owner=? WHERE id='map'").run(`foreground:${process.pid}:fixture`);
+  update.close();
+  expect(await readCodeMap(f.options)).toEqual({ state: "building", detail: "building (mex jobs)" });
   const view = readStatus(f.options);
-  expect(formatStatus(view, { doctor: true, now, codeMap })).toContain("\n\n! Code map: building in the background (mex jobs)\n");
+  expect(formatStatus(view, { doctor: true, now, codeMap })).toContain("\n\n! Code map: waiting to build (mex jobs)\n");
   expect(formatStatus(view, { doctor: true, now, codeMap: { state: "fresh", detail: "built and fresh" } })).toContain("✓ Code map: built and fresh");
   expect(formatStatus(view, { now })).not.toContain("Code map");
+});
+
+it("uses the singular for one waiting job", () => {
+  const view = readStatus(fixture().options);
+  const one = { ...view, background: { running: 0, waiting: 1 } };
+  expect(formatStatus(one, { now })).toContain("1 job waiting");
+  expect(formatStatus(one, { now })).not.toContain("1 jobs waiting");
+  expect(formatStatus({ ...view, background: { running: 0, waiting: 2 } }, { now })).toContain("2 jobs waiting");
 });
 
 it("reports deep analysis for this repo, and nothing when it was never offered or the record cannot be read", () => {

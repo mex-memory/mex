@@ -20,6 +20,7 @@ import { containedDirectory, readBoundedTextFile } from "./files.js";
 import { currentVerdicts, registerLiterals } from "./check.js";
 import { rebuildNative } from "./native.js";
 import { scanRuleFiles } from "./rule-files.js";
+import { splitClockedRevision } from "./edit-revision.js";
 import { git, prepareShare, requireGitIdentity, type SharePlan } from "./share-plan.js";
 import { clearShareState, firstLink, readShareState, removeWorktree, saveShareState, type ShareState, type ShareStep } from "./share-state.js";
 import { applyTeamWrite, prepareTeamWrite } from "./team.js";
@@ -189,13 +190,17 @@ export function runShare(options: KnowledgeOptions, expected: string, run: Share
   const { dir } = projectDirectory(options);
   const waiting = readShareState(dir);
   if (waiting) throw new KnowledgeError("SHARE_IN_PROGRESS", `A share to ${waiting.branch} didn't finish. Run mex share --finish or mex share --discard.`);
-  const plan = prepareShare(options, { now: run.now, skip: run.skip });
-  if (plan.revision !== expected) throw new KnowledgeError("STALE_PREVIEW", "What would be shared changed; run mex share again to see it.");
+  // The printed token carries the preview's instant. The branch name is that
+  // UTC day, so a clock that has crossed midnight must not pick a new one.
+  const stamped = splitClockedRevision(expected);
+  const now = stamped?.at ?? run.now ?? new Date();
+  const plan = prepareShare(options, { now, skip: run.skip });
+  if (plan.revision !== (stamped?.revision ?? expected)) throw new KnowledgeError("STALE_PREVIEW", "What would be shared changed; run mex share again to see it.");
   if (!plan.entries.length) throw new KnowledgeError("SHARE_NOTHING", "Nothing to share.");
   requireGitIdentity(plan.root);
   const state: ShareState = {
     version: 1, branch: plan.branch, base: plan.base, step: "started", ids: plan.entries.map(e => e.entry.mex.id),
-    worktree: join(dir, `share-${randomBytes(4).toString("hex")}`), started: (run.now ?? new Date()).toISOString().slice(0, 10),
+    worktree: join(dir, `share-${randomBytes(4).toString("hex")}`), started: now.toISOString().slice(0, 10),
     baseName: plan.baseName, entryHashes: Object.fromEntries(plan.entries.map(e => [e.entry.mex.id, digest(serializeEntry(e.entry))])),
     coverageHash: digest(JSON.stringify(plan.coverage)),
   };

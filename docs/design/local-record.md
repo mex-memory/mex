@@ -414,18 +414,27 @@ Both implementations use this exact rule:
    filesystem spelling (case aliases converge), then lowercases ASCII letters;
    other systems preserve case. Unicode case conversion is never used to
    rewrite a physical filename.
-2. Ask Git for the checkout top level, whether the repo is shallow, and
-   `git rev-list --max-parents=0 HEAD`. Each invocation is bounded to 1,500 ms.
-3. For a non-shallow repository with root commits, select the lexicographically
-   smallest lowercase full root hash reachable from `HEAD` only. The ID is `g-`
-   plus the first 24 lowercase hex characters of SHA-256 of that hash's UTF-8
-   bytes (no newline). The checkout path is the real top level.
-4. With no commits, a shallow repository, missing Git, or a Git error/timeout,
-   use `f-` plus the first 24 lowercase hex characters of SHA-256 of the real
-   folder path (UTF-8, no newline). If Git already established a top level,
-   use that path; otherwise use the requested real folder. Record `kind=folder`
-   honestly. A shallow clone cannot prove its historical root, so its folder
-   ID intentionally changes to a Git ID when full history becomes available.
+2. Ask Git for the checkout top level and whether the repo is shallow. Each of
+   those calls is bounded to 1,500 ms.
+3. For a non-shallow repository, ask `git rev-list --max-parents=0 HEAD` once,
+   bounded to 10 seconds and not started again. The walk is the whole history:
+   a 35,000-commit history can take most of a second when the machine is idle,
+   and a shorter bound then reports a different id under load. Select the
+   lexicographically smallest lowercase full root hash reachable from `HEAD`
+   only. The ID is `g-` plus the first 24 lowercase hex characters of SHA-256
+   of that hash's UTF-8 bytes (no newline). The checkout path is the real top
+   level.
+4. A shallow repository, or a branch with no commit yet, uses `f-` plus the
+   first 24 lowercase hex characters of SHA-256 of the real top level (UTF-8,
+   no newline). Record `kind=folder`. Those two are provisional: the folder id
+   changes to a Git id when the history can be read. Missing Git, or Git
+   saying this is not a work tree, uses the same `f-` form for the real folder
+   and is not provisional.
+5. If Git does not answer, or it answers with an error for a work tree and the
+   branch is not a verified unborn branch, there is no id. Callers must not
+   store a folder id, and must not write notes, jobs, a graph, or a hook
+   checkout under a guessed id. A later run tries again. Hooks do not run this
+   lookup.
 
 Ordinary clones and worktrees whose HEADs share historical roots initially
 share a Git ID. Fetching unrelated orphan refs does not affect the candidate.
@@ -446,10 +455,12 @@ implicitly absorb their subfolders.
 
 Only folder IDs caused by a verified unborn symbolic HEAD or a shallow clone
 are provisional. `checkouts.provisional` is nullable TEXT with CHECK values
-`unborn` / `shallow`; NULL is pinned. Missing Git and other errors honestly
-produce folder kind without inventing an unborn/shallow reason. A later Node
-open retries resolution only for a provisional row. If it still resolves to a
-folder, keep the stored ID, its data and marker. If it resolves to Git:
+`unborn` / `shallow`; NULL is pinned. Missing Git and "not a work tree"
+produce folder kind without inventing an unborn/shallow reason. A timeout or
+any other failure to read the root does not produce a folder id. A later Node
+open retries resolution only for a provisional row. If Git still has not
+produced a root, keep the stored provisional id, its data and marker. If it
+resolves to Git:
 
 - In one record.db transaction, create/reuse the Git project, preserve checkout
   switches, clear the provisional marker and update checkout/job/model-call/
@@ -828,8 +839,15 @@ until the reader has caught up). A `demo` kind exists only when
 - **Version handshake.** A CLI of a different version that finds a live process
   sets `request = 'exit'` and starts its own. The old process finishes its
   batch, releases the lease and exits; the new one waits up to 30 s for it.
-- **Limits.** Idle exit after 15 minutes with no pending work and no open Hub
-  (`background.idle_minutes`). Memory cap 1024 MB of resident memory
+- **Limits.** Idle exit after 15 minutes when nothing can start: no runnable job,
+  no job waiting on a backoff, lock or lease that still names a time it clears by,
+  and no open Hub (`background.idle_minutes`). A job waiting on a setting or the
+  environment stays queued and does not keep the helper up. So does a queued job
+  the helper is not allowed to start because automatic work is off for that repo:
+  the job stays queued, and the next command or session start runs it once work
+  is allowed. A wait that should clear by itself carries that time. After the
+  time plus the idle window, with the job still waiting, it no longer keeps the
+  helper up. Memory cap 1024 MB of resident memory
   (`background.memory_mb`): over it, the process exits between batches and the
   job resumes later. Off with `MEX_BACKGROUND=0` or `background.enabled =
   false`. `MEX_BACKGROUND_*_MS` variables shorten the timings for tests.

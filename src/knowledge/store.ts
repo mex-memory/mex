@@ -1,6 +1,6 @@
 import { existsSync, opendirSync } from "node:fs";
 import { join } from "node:path";
-import { openRecordReadOnly, projectIdentity } from "../record/index.js";
+import { openRecordReadOnly } from "../record/index.js";
 import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, serializeEntry, type EntryKind, type KnowledgeEntry } from "./entry.js";
 import { containedDirectory, readEntryFile, personalReadGuard, scopePathExists } from "./files.js";
 import { knowledgeProject, type KnowledgeOptions, type KnowledgeProject } from "./context.js";
@@ -56,17 +56,19 @@ export function refreshSetupRecipes(entries: KnowledgeEntry[], options: Knowledg
 
 /** Explicit note creation uses the same gates and personal store as setup. */
 export function note(input: NoteInput & DecisionInput, options: KnowledgeOptions, now = new Date()): PersonalEntry {
-  const created = now.toISOString().slice(0, 10);
+  const at = now.toISOString();
+  const created = at.slice(0, 10);
   const entry: KnowledgeEntry = {
     mex: {
       id: producerEntryId("note"), kind: input.kind ?? "rule", scope: input.scope ?? ["**"],
-      source: { type: "person", ref: input.savedBy ? `mex note by ${input.savedBy} ${created}` : `mex note ${created}`, quote: input.text }, evidence: "person",
+      source: { type: "person", ref: input.savedBy ? `mex note by ${input.savedBy} ${at}` : `mex note ${at}`, quote: input.text }, evidence: "person",
       one_line: input.oneLine ?? input.text.trim().replace(/\s+/gu, " "), checks: [], status: input.commit ? "proposed" : "active", created,
       ...(input.commit ? { commit: input.commit } : {}), ...(input.supersedes?.length ? { supersedes: input.supersedes } : {}),
     }, text: input.text.trim().replace(/\r\n/g, "\n"),
   };
   serializeEntry(entry);
-  const root = projectIdentity(options.projectPath).rootPath;
+  // Resolve the project before checks, so a slow git cannot write the note under a guessed id.
+  const root = knowledgeProject(options).root;
   if (!input.commit) entry.mex.checks = deriveNoteChecks(entry.text, root, { env: options.env });
   const result = proposeNote(proposalFromEntry(entry, "note", { sourceText: input.text }), entry, { ...options, now });
   if (result.status === "accepted") return expandPersonal(result.entryId, options);
@@ -74,7 +76,10 @@ export function note(input: NoteInput & DecisionInput, options: KnowledgeOptions
   if (result.reason === "secret") throw new KnowledgeError("SECRET_FOUND", "The entry contains a possible secret and was withheld.");
   if (result.reason === "quote-not-found") throw new KnowledgeError("UNVERIFIED_SOURCE", "The person quote was not found in the supplied typed text.");
   if (result.reason === "checks-unavailable") throw new KnowledgeError("CHECKS_UNAVAILABLE", "The check evaluator gave no answer.");
-  if (result.reason === "duplicate-entry") throw new KnowledgeError("DUPLICATE_ENTRY", "That note matches an existing entry.");
+  if (result.reason === "duplicate-entry") {
+    const detail = result.detail ?? "";
+    throw new KnowledgeError("DUPLICATE_ENTRY", detail.startsWith("That command is already recorded:") ? detail : "That note matches an existing entry.");
+  }
   if (result.reason === "duplicate-rule-line") throw new KnowledgeError("DUPLICATE_RULE_LINE", "That note matches an existing repository rule.");
   if (result.reason === "forgotten") throw new KnowledgeError("RETIRED_ENTRY", "That note matches an entry you retired.");
   throw new KnowledgeError("INVALID_ENTRY", result.detail ?? "The note could not be saved.");

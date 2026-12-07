@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 const maxCommand = 64 * 1024
@@ -57,6 +58,64 @@ func Segments(command string) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// TruncatedPart is the first part when the head of a command was dropped.
+// A reader cannot tell whether a check in the dropped head ran before or
+// after a write, so it must not send the agent back on that command.
+const TruncatedPart = "# [command truncated]"
+
+// CommandParts returns the parts of a command in the order they run.
+// Heredoc and here-string bodies are not parts: a check after a script
+// stays its own part, and a line of the script is not a command. The
+// split is Segments (`;`, `&&`, `||`, pipelines and newlines) outside
+// quotes. A command longer than maxCommand keeps its tail and starts
+// with TruncatedPart.
+func CommandParts(command string) []string {
+	skeleton := CompactCommand(command)
+	truncated := false
+	if len(skeleton) > maxCommand {
+		truncated = true
+		skeleton = tailAfterBreak(skeleton, maxCommand)
+	}
+	parts := Segments(skeleton)
+	if truncated && (len(parts) == 0 || strings.TrimSpace(parts[0]) != TruncatedPart) {
+		parts = append([]string{TruncatedPart}, parts...)
+	}
+	return parts
+}
+
+// CompactCommand drops heredoc and here-string bodies so the commands
+// around a long script still fit in a journal row. The operators are
+// removed too: a later parse must not treat the rest of the line as a
+// body. A command with no such body is returned unchanged.
+func CompactCommand(command string) string {
+	skeleton, docs := stripHeredocs(command)
+	var hers []hereString
+	skeleton, hers = stripHereStrings(skeleton)
+	if len(docs) == 0 && len(hers) == 0 {
+		return command
+	}
+	// The closer's newline belongs to the body, so the next command was
+	// left glued to the placeholder. A break keeps it a part of its own.
+	skeleton = strings.ReplaceAll(skeleton, "<<__DOC_", "__DOC_")
+	return markerBreak.ReplaceAllString(skeleton, "$0\n")
+}
+
+var markerBreak = regexp.MustCompile(`__(?:DOC|HS)_\d+__`)
+
+func tailAfterBreak(s string, max int) string {
+	if len(s) <= max || max <= 0 {
+		return s
+	}
+	s = s[len(s)-max:]
+	for len(s) > 0 && !utf8.RuneStart(s[0]) {
+		s = s[1:]
+	}
+	if i := strings.IndexAny(s, "\n;&|"); i >= 0 && i < 512 {
+		s = s[i+1:]
+	}
+	return s
 }
 
 var wordRe = lazyRegexp(`"[^"\n]*"|'[^'\n]*'|[^\s]+`)
@@ -217,12 +276,16 @@ type Read struct {
 
 var numberedSlice = lazyRegexp(`^(?:nl\s+-ba|cat)\s+("[^"\n]+"|'[^'\n]+'|[^\s|;]+)\s*\|\s*sed\s+-n\s+['"]?(\d+)(?:,(\d+))?p['"]?\s*$`)
 var sedRange = lazyRegexp(`^(\d+)(?:,(\d+))?p$`)
-var unsafeSegment = lazyRegexp("[<>`]|\\$\\(")
 
-// Reads lists explicit file reads (sed -n, head, tail, cat, nl and the
-// PowerShell forms). Pipelines that read stdin never invent a range.
-// precisePipes accepts the exact `nl -ba f | sed -n a,bp` form Codex uses.
+// Reads lists explicit file reads (sed -n, head, tail, cat, less, more, nl,
+// a search of one file, and the PowerShell forms). Pipelines that read stdin
+// never invent a range. precisePipes accepts the exact `nl -ba f | sed -n a,bp`
+// form Codex uses. A redirect of stdout is not a read: the agent does not see
+// the file. Redirecting only stderr still is.
 func Reads(command, cwd string, precisePipes bool) []Read {
+	if len(command) > maxCommand {
+		command = command[:maxCommand]
+	}
 	if precisePipes {
 		if m := numberedSlice().FindStringSubmatch(strings.TrimSpace(command)); m != nil {
 			off, err1 := strconv.Atoi(m[2])
@@ -237,25 +300,43 @@ func Reads(command, cwd string, precisePipes bool) []Read {
 			return []Read{{Path: Resolve(cwd, unquote(m[1])), Offset: off, Limit: end - off + 1}}
 		}
 	}
-	if ps, ok := powershellReads(command, cwd); ok {
-		return ps
+	skeleton, _ := stripHeredocs(command)
+	skeleton, _ = stripHereStrings(skeleton)
+	var reads []Read
+	if ps, ok := powershellReads(skeleton, cwd); ok {
+		reads = ps
+	} else {
+		reads = posixReads(skeleton, cwd)
 	}
+	return dedupeReads(append(reads, searchFileReads(skeleton, cwd)...))
+}
+
+func posixReads(command, cwd string) []Read {
 	var reads []Read
 	for _, seg := range Segments(command) {
-		w := Words(seg)
+		if strings.Contains(seg, "$(") || strings.Contains(seg, "`") {
+			continue
+		}
+		// Word-splitting a long command is the slow part. A segment whose
+		// program cannot read a file has nothing to list.
+		prog := leadingProgram(seg)
+		if !isCd(prog) && !isPosixReader(prog) {
+			continue
+		}
+		if stdoutRedirected(seg) {
+			continue
+		}
+		w := Words(blankRedirects(seg))
 		if len(w) == 0 {
 			continue
 		}
 		program := w[0]
 		w = w[1:]
-		if program == "cd" && len(w) == 1 {
+		if isCd(program) && len(w) == 1 {
 			cwd = Resolve(cwd, w[0])
 			continue
 		}
-		if program != "sed" && program != "head" && program != "tail" && program != "cat" && program != "nl" {
-			continue
-		}
-		if unsafeSegment().MatchString(seg) {
+		if program != "sed" && program != "head" && program != "tail" && program != "cat" && program != "nl" && program != "less" && program != "more" {
 			continue
 		}
 		var offset, limit, tail int
@@ -318,7 +399,7 @@ func Reads(command, cwd string, precisePipes bool) []Read {
 				i++
 				continue
 			}
-			if strings.HasPrefix(word, "-") {
+			if strings.HasPrefix(word, "-") || strings.HasPrefix(word, "+") || strings.Contains(word, "__DOC_") || strings.HasPrefix(word, "<") {
 				continue
 			}
 			reads = append(reads, Read{Path: Resolve(cwd, word), Offset: offset, Limit: limit, Tail: tail})
@@ -327,10 +408,8 @@ func Reads(command, cwd string, precisePipes bool) []Read {
 	return reads
 }
 
-var psReadHint = lazyRegexp(`(?i)(?:^|[;(\s])(?:Get-Content|gc|type)\s|(?:^|[;(\s])cat\s.*(?:-(?:Path|TotalCount|Head|First|Tail)\b|\|\s*Select-Object)|\bSelect-Object\s+-(?:First|Last)`)
-var psUnsafe = lazyRegexp("[<>`$*?{}]")
 var psIndexed = lazyRegexp(`^\((.+)\)\[(\d+)\.\.(\d+)\]$`)
-var psCd = lazyRegexp(`(?i)^(?:cd|Set-Location)$`)
+var psCd = lazyRegexp(`(?i)^(?:cd|chdir|Set-Location|sl)$`)
 var psReader = lazyRegexp(`(?i)^(?:Get-Content|gc|cat|type)$`)
 var psPath = lazyRegexp(`(?i)^-(?:Path|LiteralPath)$`)
 var psCount = lazyRegexp(`(?i)^-(?:TotalCount|Head|First|Tail)$`)
@@ -340,18 +419,18 @@ var psSelectAny = lazyRegexp(`(?i)^Select-Object\b`)
 // powershellReads handles literal PowerShell reads only: no expansion,
 // script blocks or globs. ok is false when the command isn't PowerShell-like.
 func powershellReads(command, cwd string) ([]Read, bool) {
-	if !psReadHint().MatchString(command) {
+	if !psReadVerb(command) {
 		return nil, false
 	}
 	out := []Read{}
 	segs := Segments(command)
 	for s := 0; s < len(segs) && len(out) < maxReads; s++ {
 		seg := segs[s]
-		if psUnsafe().MatchString(seg) {
+		if stdoutRedirected(seg) || strings.Contains(seg, "$(") || strings.Contains(seg, "`") {
 			continue
 		}
 		var offset, limit, tail int
-		if m := psIndexed().FindStringSubmatch(seg); m != nil {
+		if m := psIndexed().FindStringSubmatch(strings.TrimSpace(seg)); m != nil {
 			a, _ := strconv.Atoi(m[2])
 			b, _ := strconv.Atoi(m[3])
 			if b < a {
@@ -359,30 +438,36 @@ func powershellReads(command, cwd string) ([]Read, bool) {
 			}
 			seg, offset, limit = m[1], a+1, b-a+1
 		}
-		w := Words(seg)
+		w := Words(blankRedirects(seg))
 		if len(w) == 0 {
 			continue
 		}
-		program := w[0]
-		w = w[1:]
-		if psCd().MatchString(program) && len(w) == 1 {
-			cwd = Resolve(cwd, w[0])
+		if psCd().MatchString(w[0]) && len(w) == 2 {
+			cwd = Resolve(cwd, w[1])
 			continue
 		}
-		if !psReader().MatchString(program) {
+		args, found := findPSReader(w)
+		if !found {
 			continue
 		}
+		w = args
 		var files []string
 		valid := true
 		for i := 0; i < len(w); i++ {
 			word := w[i]
 			switch {
 			case psPath().MatchString(word):
-				if i+1 >= len(w) || strings.HasPrefix(w[i+1], "-") {
+				if i+1 >= len(w) || strings.HasPrefix(w[i+1], "-") || !psLiteralPath(w[i+1]) {
 					valid = false
 				} else {
 					i++
 					files = append(files, w[i])
+				}
+			case strings.EqualFold(word, "-Raw"), strings.EqualFold(word, "-NoNewline"):
+			case strings.EqualFold(word, "-Encoding"), strings.EqualFold(word, "-Delimiter"):
+				i++
+				if i >= len(w) {
+					valid = false
 				}
 			case psCount().MatchString(word):
 				i++
@@ -402,7 +487,11 @@ func powershellReads(command, cwd string) ([]Read, bool) {
 			case strings.HasPrefix(word, "-"):
 				valid = false
 			default:
-				files = append(files, word)
+				if !psLiteralPath(word) {
+					valid = false
+				} else {
+					files = append(files, word)
+				}
 			}
 			if !valid {
 				break
@@ -443,6 +532,129 @@ func powershellReads(command, cwd string) ([]Read, bool) {
 		}
 	}
 	return out, true
+}
+
+// findPSReader starts at Get-Content (or an alias) when it is the command,
+// including `$x = Get-Content file`. A mention later in an argument is not.
+func findPSReader(words []string) ([]string, bool) {
+	for i, w := range words {
+		if !psReader().MatchString(strings.TrimSuffix(w, ".exe")) {
+			continue
+		}
+		if i == 0 || words[i-1] == "=" || words[i-1] == "|" || words[i-1] == "&" {
+			return words[i+1:], true
+		}
+	}
+	return nil, false
+}
+
+// psReadVerb recognises the same PowerShell reads the old hint did. A regex
+// with .* walked every long command, including ones that only print.
+func psReadVerb(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if i != 0 && !psHintBoundary(s[i-1]) {
+			continue
+		}
+		if psVerbAt(s[i:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func psHintBoundary(c byte) bool {
+	switch c {
+	case ';', '(', ' ', '\t', '\n', '\r', '\v', '\f':
+		return true
+	}
+	return false
+}
+
+func psVerbAt(s string) bool {
+	if n, ok := foldLen(s, "Get-Content"); ok && spaceAt(s, n) {
+		return true
+	}
+	if n, ok := foldLen(s, "gc"); ok && spaceAt(s, n) {
+		return true
+	}
+	if n, ok := foldLen(s, "type"); ok && spaceAt(s, n) {
+		return true
+	}
+	if n, ok := foldLen(s, "Select-Object"); ok && selectFirstOrLast(s[n:]) {
+		return true
+	}
+	if n, ok := foldLen(s, "cat"); ok && spaceAt(s, n) && catHasPSFlag(s[n:]) {
+		return true
+	}
+	return false
+}
+
+func foldLen(s, prefix string) (int, bool) {
+	if len(s) < len(prefix) || !strings.EqualFold(s[:len(prefix)], prefix) {
+		return 0, false
+	}
+	return len(prefix), true
+}
+
+func spaceAt(s string, i int) bool {
+	return i < len(s) && asciiSpace(s[i])
+}
+
+func asciiSpace(c byte) bool {
+	switch c {
+	case ' ', '\t', '\n', '\r', '\v', '\f':
+		return true
+	}
+	return false
+}
+
+func selectFirstOrLast(s string) bool {
+	i := 0
+	if len(s) == 0 || !asciiSpace(s[0]) {
+		return false
+	}
+	for i < len(s) && asciiSpace(s[i]) {
+		i++
+	}
+	_, first := foldLen(s[i:], "-First")
+	_, last := foldLen(s[i:], "-Last")
+	return first || last
+}
+
+func catHasPSFlag(s string) bool {
+	for i := 0; i < len(s); i++ {
+		if s[i] == '|' {
+			j := i + 1
+			for j < len(s) && asciiSpace(s[j]) {
+				j++
+			}
+			if _, ok := foldLen(s[j:], "Select-Object"); ok {
+				return true
+			}
+		}
+		if s[i] != '-' || (i > 0 && wordByte(s[i-1])) {
+			continue
+		}
+		for _, name := range []string{"Path", "TotalCount", "Head", "First", "Tail"} {
+			n, ok := foldLen(s[i+1:], name)
+			if ok && (i+1+n == len(s) || !wordByte(s[i+1+n])) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func wordByte(c byte) bool {
+	return c == '_' || (c >= '0' && c <= '9') || (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+}
+
+func isPosixReader(prog string) bool {
+	switch prog {
+	case "sed", "head", "tail", "cat", "nl", "less", "more":
+		return true
+	}
+	return false
 }
 
 var codexHeader = lazyRegexp(`^Exit code: (-?\d+)\r?\nWall time: [^\r\n]*\r?\nOutput:\r?\n`)

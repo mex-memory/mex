@@ -2,9 +2,7 @@ import { execFile } from "node:child_process";
 import { readdirSync, readFileSync, type Dirent } from "node:fs";
 import { createRequire } from "node:module";
 import { join } from "node:path";
-import { promisify } from "node:util";
-
-const run = promisify(execFile);
+import { bindGitCheckout } from "../record/git-checkout.js";
 
 /** Folders never walked when there is no git. `.mex` is MEX's own marker, not the person's code. */
 const ALWAYS_SKIPPED = new Set([".git", ".hg", ".svn", "node_modules", "__pycache__", ".venv", "venv", ".tox", ".mex"]);
@@ -17,10 +15,25 @@ export function skippedByRule(path: string): boolean {
 }
 
 /** The commit at HEAD, or undefined without git or commits. */
+function gitText(root: string, args: string[], encoding: "utf8" | "buffer", maxBuffer?: number, timeout?: number): Promise<string> {
+  const checkout = bindGitCheckout(root, args);
+  return new Promise((resolve, reject) => {
+    const done = (error: Error | null, stdout: unknown) => {
+      let text = "";
+      try { text = checkout.rewrite(Buffer.isBuffer(stdout) ? stdout.toString("utf8") : String(stdout ?? "")); }
+      finally { checkout.close(); }
+      if (error) reject(error);
+      else resolve(text);
+    };
+    try {
+      execFile("git", checkout.args, { windowsHide: true, encoding, maxBuffer, timeout }, done);
+    } catch (error) { done(error as Error, ""); }
+  });
+}
+
 export async function gitHead(root: string): Promise<string | undefined> {
   try {
-    const { stdout } = await run("git", ["rev-parse", "--verify", "-q", "HEAD"], { cwd: root, windowsHide: true, timeout: 10_000, encoding: "utf8" });
-    const head = stdout.trim();
+    const head = (await gitText(root, ["rev-parse", "--verify", "-q", "HEAD"], "utf8", undefined, 10_000)).trim();
     return /^[0-9a-f]{40}(?:[0-9a-f]{24})?$/u.test(head) ? head : undefined;
   } catch { return undefined; }
 }
@@ -34,10 +47,8 @@ export interface Discovered {
 /** Every file in the checkout that git would track or show as untracked, honouring `.gitignore`. */
 export async function discoverFiles(root: string): Promise<Discovered> {
   try {
-    const { stdout } = await run("git", ["-c", "core.quotepath=off", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
-      cwd: root, maxBuffer: 1 << 30, windowsHide: true, encoding: "buffer",
-    });
-    const paths = [...new Set(stdout.toString("utf8").split("\0").filter(Boolean))].sort();
+    const stdout = await gitText(root, ["-c", "core.quotepath=off", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], "buffer", 1 << 30);
+    const paths = [...new Set(stdout.split("\0").filter(Boolean))].sort();
     return { paths, via: "git" };
   } catch {
     return { paths: walk(root), via: "walk" };

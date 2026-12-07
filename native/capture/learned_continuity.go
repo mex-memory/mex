@@ -72,7 +72,8 @@ func LearnedContinuityCarries(ev contract.Event, env Env) []Carry {
 		return nil
 	}
 	head := Head(ev.Checkout, branch)
-	if head == "" || Merged(ev.Checkout, branch, head) {
+	merged, known := Merged(ev.Checkout, branch, head)
+	if head == "" || !known || merged {
 		return nil
 	}
 	checkedDirty, dirty := false, false

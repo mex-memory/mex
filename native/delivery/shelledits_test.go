@@ -230,7 +230,7 @@ diff --git a/new.ts b/new.ts
 @@ -0,0 +1 @@
 +new
 `
-	want := ChangedLines{"src/a file.ts": {{1, 0}, {2, 4}, {10, 10}}, "é.ts": {{2, 1}}, "new.ts": wholeFile()}
+	want := ChangedLines{"src/a file.ts": {{1, 0}, {2, 4}, {10, 10}}, "é.ts": {{2, 1}}, "new.ts": {{1, 1}}}
 	if got, ok := diffSpans(patch); !ok || !reflect.DeepEqual(got, want) {
 		t.Fatalf("diff spans: %v (%v), want %v", got, ok, want)
 	}

@@ -8,8 +8,8 @@
  * preview before it is written. The author commits it; MEX never commits or
  * pushes. The hook delivers it once at session start on that branch.
  */
-import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { gitMissingSentence, gitSlowSentence, runGit } from "../git-run.js";
 import { lstatSync, mkdirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { knowledgeProject, type KnowledgeOptions } from "./context.js";
@@ -30,10 +30,19 @@ export function handoffSlug(branch: string): string {
 export function handoffPath(branch: string): string { return `${HANDOFF_DIR}/${handoffSlug(branch)}.md`; }
 
 function git(root: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", root, ...args], { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], timeout: 10_000, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" } });
+  const result = runGit({
+    args: ["-C", root, ...args], maxBuffer: 4 * 1024 * 1024,
+    env: { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" },
+  });
+  if (result.kind === "ok") return result.stdout;
+  // An empty status or "no branch" would be a fact. A miss is not one of those.
+  if (result.kind === "unanswered") throw new KnowledgeError("GIT_SLOW", gitSlowSentence("change the handoff"));
+  if (result.kind === "missing") throw new KnowledgeError("GIT_SLOW", gitMissingSentence("change the handoff"));
+  throw Object.assign(new Error(result.stderr || `git exited ${result.status}`), { status: result.status, stderr: result.stderr });
 }
 function tryGit(root: string, ...args: string[]): string | undefined {
-  try { return git(root, ...args); } catch { return undefined; }
+  try { return git(root, ...args); }
+  catch (error) { if (error instanceof KnowledgeError) throw error; return undefined; }
 }
 
 /** The snapshot the hooks keep: native/capture/continuity.go Continuity. */

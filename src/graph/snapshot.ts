@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
+import { longPathGitArgs, openGitCheckout } from "../record/git-checkout.js";
 import { isGraphEngineFallbackReason } from "./engine-languages.js";
 import type { GraphEngineFallback } from "./engine.js";
 import type { GraphEngineRuntime } from "../team/contracts/graph.js";
@@ -205,16 +206,26 @@ export function gitProvenanceChanged(before: GraphGitProvenance, after: GraphGit
 }
 
 function runGit(rootDir: string, args: readonly string[]): { status: number | null; stdout: string; stderr: string } {
-  const result = spawnSync("git", ["--no-optional-locks", "-C", rootDir, ...args], {
-    encoding: "utf8",
-    stdio: ["ignore", "pipe", "pipe"],
-    env: { ...process.env, LC_ALL: "C" },
-    timeout: 5_000,
-    maxBuffer: 64 * 1024,
-    windowsHide: true,
-  });
-  if (result.error || result.status === null) return { status: null, stdout: "", stderr: "" };
-  return { status: result.status, stdout: result.stdout.replace(/\r?\n$/u, ""), stderr: result.stderr };
+  const checkout = openGitCheckout(rootDir);
+  try {
+    const result = spawnSync("git", ["--no-optional-locks", ...longPathGitArgs(rootDir, checkout.path), "-C", checkout.path, ...args], {
+      encoding: "utf8",
+      stdio: ["ignore", "pipe", "pipe"],
+      env: { ...process.env, LC_ALL: "C" },
+      // Ten seconds, so a git that takes five still answers. The caller already retries once.
+      timeout: 10_000,
+      maxBuffer: 64 * 1024,
+      windowsHide: true,
+    });
+    if (result.error || result.status === null) return { status: null, stdout: "", stderr: "" };
+    return {
+      status: result.status,
+      stdout: checkout.rewrite((result.stdout ?? "").replace(/\r?\n$/u, "")),
+      stderr: checkout.rewrite(result.stderr ?? ""),
+    };
+  } finally {
+    checkout.close();
+  }
 }
 
 function readGitRefsOnce(rootDir: string): GraphGitProvenance {

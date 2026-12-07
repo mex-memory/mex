@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
 import { dirname, join } from "node:path";
+import { runGit } from "../git-run.js";
 import { z } from "zod";
 import { automaticWorkEnabled } from "../controls/index.js";
 import { EntryIdSchema, KnowledgeError, isLearnedEntry, serializeEntry, parseEntry, type EntryCheck, type KnowledgeEntry } from "../knowledge/entry.js";
@@ -12,7 +12,7 @@ import type { NativeReport } from "../knowledge/check.js";
 import { openHooksReadOnly, type RecordWriter } from "../record/index.js";
 import type { JobRow } from "../record/jobs.js";
 import { shortHash } from "../record/project.js";
-import { git, hash, isNormative, position, readCandidate, readSource, samePosition, entryFiles, type Candidate, type Position } from "./evidence.js";
+import { git, hash, isNormative, position, readCandidate, readPosition, readSource, samePosition, entryFiles, type Candidate, type Position } from "./evidence.js";
 import { JudgementSchema, type Judgement } from "./result.js";
 import { ownsChanges, judgeActor } from "./ownership.js";
 import type { JudgeParams } from "./pending.js";
@@ -111,13 +111,16 @@ export async function existingFixBranch(checkout: string, id: string): Promise<s
   return refs === undefined ? undefined : refs.split("\n").find(ref => ref.endsWith(suffix)) ?? null;
 }
 function syncPosition(checkout: string): Position {
-  const run = (args: string[]) => { try { return execFileSync("git", ["-C", checkout, ...args], { encoding: "utf8", timeout: 1500, maxBuffer: 4096, stdio: ["ignore", "pipe", "ignore"], windowsHide: true }).trim(); } catch { return null; } };
-  return { branch: run(["symbolic-ref", "--quiet", "HEAD"]), head: run(["rev-parse", "--verify", "HEAD"]) };
+  return readPosition(checkout);
 }
-function fixBranchNow(checkout: string, id: string): boolean {
-  const refs = execFileSync("git", ["-C", checkout, "for-each-ref", "--format=%(refname)", `refs/heads/mex/fix-${id}`, "refs/remotes"],
-    { encoding: "utf8", timeout: 1500, maxBuffer: 32 << 10, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
-  return refs.split("\n").some(ref => ref.endsWith(`/mex/fix-${id}`));
+/** False when no fix branch exists. Undefined when git did not answer: that must not publish. */
+function fixBranchNow(checkout: string, id: string): boolean | undefined {
+  const result = runGit({
+    args: ["-C", checkout, "for-each-ref", "--format=%(refname)", `refs/heads/mex/fix-${id}`, "refs/remotes"],
+    maxBuffer: 32 << 10,
+  });
+  if (result.kind !== "ok") return undefined;
+  return result.stdout.split("\n").some(ref => ref.endsWith(`/mex/fix-${id}`));
 }
 function enabled(writer: RecordWriter, job: JobRow, checkout: string, fix: Fix): boolean {
   const c = writer.checkout(checkout);
@@ -235,7 +238,8 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
         }
         if (fix.previewRevision !== preview.revision) { reviewRewrite("No receipt exists for this exact proposed diff"); gaps = true; continue; }
         // Refuse a ref created while the asynchronous checks above were running.
-        if (fixBranchNow(checkout, fix.item.id)) { reviewRewrite("A fix branch appeared before the update could land"); gaps = true; continue; }
+        const appeared = fixBranchNow(checkout, fix.item.id);
+        if (appeared !== false) { reviewRewrite(appeared ? "A fix branch appeared before the update could land" : "Fix branches could not be checked"); gaps = true; continue; }
         await withCheckoutPublication(checkout, result.position, () => {
           if (!samePosition(result.position, syncPosition(checkout)) || !filesMatch(fix) || !enabled(writer, job, checkout, fix) || !owns()) {
             throw new KnowledgeError("STALE_PREVIEW", "The checkout or consent changed before publication.");
@@ -246,8 +250,9 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
       } else {
         const directory = containedDirectory(writer.location.home, ["projects", job.project_id!, "notes"]);
         if (!directory || dirname(fix.item.path) !== directory) throw new Error("Personal fix storage changed.");
-        if (fixBranchNow(checkout, fix.item.id) || !samePosition(result.position, syncPosition(checkout)) || !filesMatch(fix)) {
-          reviewRewrite("The checkout or fix branch changed before the personal update"); gaps = true; continue;
+        const personalBranch = fixBranchNow(checkout, fix.item.id);
+        if (personalBranch !== false || !samePosition(result.position, syncPosition(checkout)) || !filesMatch(fix)) {
+          reviewRewrite(personalBranch === undefined ? "Fix branches could not be checked" : "The checkout or fix branch changed before the personal update"); gaps = true; continue;
         }
         // A note the person wrote is never rewritten for them: it stays held
         // back by its own checks, and the proposed wording waits in Review.

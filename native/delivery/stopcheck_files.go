@@ -76,7 +76,7 @@ func generatedFindings(ev contract.Event, snap *entries.Snapshot, turn stopTurn,
 // is now newer than that edit or gone. The edit row is written after the
 // edit, so a file newer than it was written again later.
 func regenerated(checkout, rel string, editID int64, turn stopTurn) bool {
-	if !turn.ranAfter(editID, func(string) bool { return true }) {
+	if !turn.commandAfter(editID) {
 		return false
 	}
 	info, err := os.Stat(filepath.Join(checkout, filepath.FromSlash(rel)))

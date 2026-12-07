@@ -48,6 +48,7 @@ type toolView struct {
 	removed          string // bounded old edit text
 	removedTruncated bool
 	added            string // text the call adds: edit new, write content, patch additions
+	blind            bool   // a shell write whose new bytes are not in the command
 	created          bool
 	failed           bool
 	unknown          bool // the agent gave no exit status (Codex 0.165 shell output)
@@ -187,11 +188,19 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 					}
 					if len(reads) == 1 {
 						v.output = t.Output
+					} else if t.Output != nil && t.Output.OK && !t.Output.Interrupted {
+						// Several files share one stdout. Counting the read
+						// releases an anchored rule; mixing the text would
+						// let one file's output trip a rule about another.
+						v.output = &contract.ToolOutput{OK: true}
 					}
 					if resolve != nil {
 						v.project, v.checkout = resolve(v.path, true)
 					}
 					out = append(out, v)
+				}
+				if t.Output == nil || (t.Output.OK && !t.Output.Interrupted) {
+					out = append(out, shellWriteViews(t.Input.Command, filepath.FromSlash(ev.Cwd), ev, t.Output, resolve)...)
 				}
 			}
 		case contract.ToolPatch:
@@ -244,6 +253,51 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 		if out[i].checkout == "" {
 			out[i].project = ""
 		}
+	}
+	return out
+}
+
+// shellWriteViews is a write made through the shell. The new text is the
+// speed bump's input when the command already contains it (a heredoc, a
+// here-string, an echo argument, a string passed to writeFileSync). Otherwise
+// the path is recorded and the file is checked after the command runs.
+func shellWriteViews(command, cwd string, ev contract.Event, output *contract.ToolOutput, resolve Resolver) []toolView {
+	if cwd == "" {
+		cwd = ev.Cwd
+	}
+	var out []toolView
+	for i, w := range shellparse.Writes(command, cwd) {
+		if i >= 20 {
+			break
+		}
+		path := slash(w.Path)
+		project, check := ev.ProjectID, ev.Checkout
+		if resolve != nil {
+			project, check = resolve(path, true)
+		}
+		if check == "" {
+			check = ev.Checkout
+		}
+		if _, ok := relTo(check, path); !ok {
+			continue
+		}
+		v := toolView{name: contract.ToolWrite, path: path, project: project, checkout: check, command: command, blind: !w.Visible}
+		if w.Visible {
+			text := w.Text
+			if w.Append && ev.Kind == contract.PreTool {
+				if old, known := currentText(path); known {
+					text = old + text
+				} else {
+					v.blind = true
+					text = ""
+				}
+			}
+			v.added = text
+		}
+		if output != nil && output.OK {
+			v.output = &contract.ToolOutput{OK: true}
+		}
+		out = append(out, v)
 	}
 	return out
 }
@@ -509,8 +563,14 @@ func promptMoments(text string, snap *entries.Snapshot) []candidate {
 			}
 		}
 	}
-	// A unique matching build intent retains the original recipe moment.
-	// Ambiguous intents go through the lexical gate instead of sending every recipe.
+	return promoteRootRecipes(out, text, intents)
+}
+
+// promoteRootRecipes keeps one recipe when the prompt asks to test or build.
+// A single match is that recipe. Several matches keep the root `test` or
+// `build` script (scope `**`) and drop the others, unless the prompt writes
+// their command. Two root scripts for the same intent are not guessed.
+func promoteRootRecipes(out []candidate, text string, intents map[string]bool) []candidate {
 	var recipeIndexes []int
 	for i, c := range out {
 		if c.item.Entry.Kind == "recipe" {
@@ -519,8 +579,71 @@ func promptMoments(text string, snap *entries.Snapshot) []candidate {
 	}
 	if len(recipeIndexes) == 1 {
 		out[recipeIndexes[0]].tier = tierCommand
+		return out
 	}
-	return out
+	if len(recipeIndexes) == 0 {
+		return out
+	}
+	promoted := map[int]bool{}
+	for _, intent := range []string{"test", "build"} {
+		if !intents[intent] {
+			continue
+		}
+		match := -1
+		for _, i := range recipeIndexes {
+			e := out[i].item.Entry
+			if recipeScriptName(e) == intent && repoWideScope(e) {
+				if match >= 0 {
+					match = -1
+					break
+				}
+				match = i
+			}
+		}
+		if match >= 0 {
+			promoted[match] = true
+		}
+	}
+	if len(promoted) == 0 {
+		return out
+	}
+	kept := make([]candidate, 0, len(out))
+	for i, c := range out {
+		if c.item.Entry.Kind != "recipe" {
+			kept = append(kept, c)
+			continue
+		}
+		if promoted[i] {
+			c.tier = tierCommand
+			kept = append(kept, c)
+			continue
+		}
+		if promptAnchored(c.item, text) {
+			kept = append(kept, c)
+		}
+	}
+	return kept
+}
+
+func recipeScriptName(e *entries.Entry) string {
+	for _, c := range recipeCommands(e) {
+		if _, script := scriptOf(commandWords(c)); script != "" {
+			return strings.ToLower(script)
+		}
+	}
+	return ""
+}
+
+func repoWideScope(e *entries.Entry) bool {
+	if e == nil || len(e.Scope) == 0 {
+		return false
+	}
+	for _, s := range e.Scope {
+		if s != "**" && s != "**/*" && s != "*" {
+			return false
+		}
+	}
+	return true
 }
 
 func stem(w string) string {

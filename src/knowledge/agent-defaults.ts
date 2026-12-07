@@ -40,19 +40,37 @@ const conflict: Partial<Record<RuleId, RegExp>> = {
   reuse: /\b(?:never|do not|don't)\b.{0,35}\breuse\b/iu,
   unused: /\b(?:keep|retain|preserve|leave)\b.{0,30}\b(?:unused|dead)\b/iu,
   conventions: /\b(?:ignore|bypass|disable|don't follow|do not follow)\b.{0,40}\b(?:conventions|formatter|linter|style)\b/iu,
-  comments: /\b(?:always|must|required?|every|each|all|full|complete|regardless)\b.{0,70}\b(?:comments?|docstrings?|jsdoc|javadoc)\b|\b(?:comments?|docstrings?|jsdoc|javadoc)\b.{0,60}\b(?:always|required|each|every|all)\b/iu,
+  comments: /\b(?:always|must|required)\b.{0,50}\b(?:comments?|docstrings?|jsdoc|javadoc)\b|\b(?:full|complete)\b.{0,40}\b(?:comments?|docstrings?|jsdoc|javadoc)\b|\b(?:comments?|docstrings?|jsdoc|javadoc)\b.{0,40}\b(?:every|each)\b.{0,25}\b(?:function|method|class|line|file)\b|\b(?:every|each)\b.{0,25}\b(?:function|method|class)\b.{0,40}\b(?:comments?|docstrings?)\b/iu,
   logging: /\b(?:always log|log every|log all|log secrets|log credentials)\b/iu,
   behaviour: /\b(?:change|replace|rewrite|ignore)\b.{0,35}\b(?:existing|current) behavio[u]?r\b/iu,
   assertions: /\b(?:update|regenerate|accept|refresh)\b.{0,45}\bsnapshots?\b|(?:^|\s)-u\b|\b(?:skip|weaken|remove|delete)\b.{0,35}\b(?:tests?|assertions?)\b/iu,
   coverage: /\b(?:skip|omit|do not add|don't add|no need for)\b.{0,50}\b(?:tests?|coverage)\b/iu,
   compatibility: /\b(?:allow|accept|encourage|prefer|need not preserve)\b.{0,40}\b(?:breaking changes?|compatibility)\b/iu,
-  changelog: /\b(?:always|must|required?|every|each|all|never|do not|don't)\b.{0,65}\b(?:change ?logs?|release notes?|news (?:entry|fragment))\b|\b(?:change ?logs?|release notes?)\b.{0,60}\b(?:always|required|each|every|all)\b/iu,
+  changelog: /\b(?:always|must|every|each)\b.{0,50}\b(?:change ?logs?|release notes?|news (?:entry|fragment))\b|\b(?:never|do not|don'?t)\b.{0,30}\b(?:write|add|include)\b.{0,30}\b(?:change ?logs?|release notes?)\b/iu,
   submission: /\b(?:ignore|don't use|do not use)\b.{0,40}\b(?:template|conventions|rules)\b/iu,
   checks: /\b(?:skip|don't run|do not run)\b.{0,30}\b(?:tests?|checks?|lint|CI)\b/iu,
   artifacts: /\b(?:always|must|required|ensure)\b.{0,45}\b(?:commit|include|check in)\b.{0,45}\b(?:generated|lock[ -]?files?|temp(?:orary)?)\b/iu,
 };
 const negative = /\b(?:never|avoid|do not|don't|must not|no longer)\b/iu;
 const conditional = /\b(?:only (?:if|when)|unless|except)\b/iu;
+/** A sentence that states the same constraint, not one that merely shares a word with it. */
+const restates: Partial<Record<RuleId, RegExp>> = {
+  scope: /\b(?:unrelated|out of scope|drive-by)\b.{0,80}\b(?:refactor\w*|renam\w*|chang\w*|diff|patch|edit)\b|\b(?:keep|leave)\b.{0,40}\b(?:unrelated|focused|minimal)\b|\b(?:only|just) what (?:was )?(?:asked|requested|the task)\b/iu,
+  additions: /\b(?:never|don'?t|do not|avoid)\b.{0,60}\b(?:add|introduc)\w*\b.{0,40}\b(?:options?|flags?|settings?|dependencies|features?)\b|\b(?:unless (?:asked|requested)|without being asked)\b/iu,
+  reuse: /\b(?:reus(?:e|ing)(?: an)? existing|existing (?:helper|abstraction)|look for an existing|don'?t duplicate|do not duplicate|avoid duplicat)/iu,
+  unused: /\b(?:remove|delete)\b.{0,40}\b(?:unused|dead code)\b|\b(?:unused|dead code)\b.{0,40}\b(?:remove|delete)\b/iu,
+  conventions: /\b(?:formatter|linter|auto-formatter|code style|surrounding code|neighbouring code|neighboring code|existing style|pep-?8)\b/iu,
+  comments: /\b(?:comments?|docstrings?)\b.{0,60}\b(?:only (?:to|when|for)|don'?t restate|not obvious)\b|\b(?:only add|add a comment only)\b/iu,
+  logging: /\b(?:never log|don'?t log|do not log|log(?:ging)? only|only log)\b/iu,
+  behaviour: /\b(?:existing|current) behavio[u]?r\b.{0,60}\b(?:keep|preserve|intended|unless)\b|\b(?:keep|preserve)\b.{0,40}\b(?:existing|current) behavio[u]?r\b/iu,
+  assertions: /\b(?:never|don'?t|do not)\b.{0,40}\b(?:weaken|delete|skip|remove)\b.{0,40}\b(?:assert|test)/iu,
+  coverage: /\bregression tests?\b|\btests? (?:that )?(?:should |must )?fails? before\b|\b(?:add|write|include)\b.{0,40}\b(?:a )?(?:regression )?tests?\b.{0,50}\b(?:bug|fix)\b/iu,
+  compatibility: /\b(?:backwards?[ -]compat|don'?t break|do not break|keep(?:ing)? (?:it )?compat)/iu,
+  changelog: /\b(?:release notes?|change ?logs?)\b.{0,80}\b(?:section|required|when|don'?t need|do not need|only)\b|\b(?:add|mention\w*|include|write)\b.{0,50}\b(?:release notes?|change ?logs?)\b/iu,
+  submission: /\b(?:commit messages?|pull[- ]requests?|\bPRs?\b).{0,60}\b(?:template|guidelines|format)\b|\b(?:template|guidelines)\b.{0,50}\b(?:commit messages?|pull[- ]requests?)\b/iu,
+  checks: /\b(?:report|include) the (?:exact )?commands? and results\b|\brun the checks\b.{0,50}\b(?:report|results)\b/iu,
+  artifacts: /\b(?:don'?t|do not|never)\b.{0,40}\b(?:commit|check in|include)\b.{0,40}\b(?:lockfiles?|generated|temporary)\b/iu,
+};
 const unsupported: readonly AgentId[] = ["cursor", "gemini", "kiro", "antigravity", "opencode", "devin"];
 export const NO_NATIVE_DEFAULTS = "agents without a native rule file";
 
@@ -96,16 +114,11 @@ function omissions(sources: Iterable<{ path: string; body: string }>): Omission[
       id === "comments" || id === "changelog" ? !conditional.test(text) && !/\bonly\b/iu.test(text)
         : id === "assertions" ? !negative.test(text) : true
     );
-    const repeat = text.toLowerCase() === rule.toLowerCase()
-      || (id === "changelog" || id === "comments" || id === "logging" ? conditional.test(text) || /\bonly\b/iu.test(text)
-        : id === "scope" ? negative.test(text) || /\b(?:keep|leave)\b.{0,65}\bout (?:of|from)\b/iu.test(text)
-          : id === "additions" || id === "assertions" ? negative.test(text)
-          : !opposite);
-    const reason = opposite ? "conflict" : repeat ? "repeat" : "related rule";
+    const same = text.toLowerCase() === rule.toLowerCase() || restates[id]?.test(text) === true;
+    if (!opposite && !same) continue;
+    const reason = opposite ? "conflict" as const : "repeat" as const;
     const previous = result.get(id);
-    if (!previous || reason === "conflict" || reason === "repeat" && previous.reason === "related rule") {
-      if (previous?.reason !== "conflict") result.set(id, { id, reason, path });
-    }
+    if (previous?.reason !== "conflict" && (!previous || reason === "conflict")) result.set(id, { id, reason, path });
   }
   return rules.flatMap(({ id }) => result.get(id) ?? []);
 }

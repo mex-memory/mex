@@ -14,6 +14,7 @@ const SEVERITY_COST: Record<Severity, number> = {
  * code the knowledge describes is unchanged (#236).
  */
 const UNSCORED_CODES: ReadonlySet<DriftIssue["code"]> = new Set([
+  "GIT_UNREAD",
   "GROUNDING_MOVED_BY_NEIGHBORS",
   "GROUNDING_COMMENT_DRIFT",
   "GROUNDING_NEARBY_DRIFT",

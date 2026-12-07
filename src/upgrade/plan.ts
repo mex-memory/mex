@@ -1,6 +1,6 @@
 /** Exact upgrade preview. Scratch worktrees never touch the invoking checkout. */
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmdirSync } from "node:fs";
+import { gitMissSentence, runGit } from "../git-run.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
@@ -9,6 +9,7 @@ import { commandChecks, gateEntry } from "../knowledge/gates.js";
 import { containedDirectory } from "../knowledge/files.js";
 import { references } from "../knowledge/references.js";
 import { defaultBase, git } from "../knowledge/share-plan.js";
+import { localDateStamp } from "../shared/local-date.js";
 import { firstLink, removeWorktree } from "../knowledge/share-state.js";
 import { writeSharedKnowledgeFiles } from "../knowledge/share.js";
 import { writeScratchTeamEntries } from "../knowledge/team.js";
@@ -54,11 +55,22 @@ function branch(root: string, date: string): string {
   throw new KnowledgeError("UPGRADE_BRANCH", "Too many upgrade branches today; review the old ones first.");
 }
 
-/** One Git call for a whole path list: a real repo has thousands of paths, and each call costs a process. */
+/**
+ * One git call for a whole path list. A full index can be slow, so the ceiling is
+ * long and the command is not started twice. A miss throws: an empty list would
+ * look like a repo with nothing in it.
+ */
+const LIST_MS = 30_000;
 function list(root: string, ...args: string[]): string[] {
-  const out = execFileSync("git", ["-C", root, ...(process.platform === "win32" ? ["-c", "core.longpaths=true"] : []), ...args],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, maxBuffer: 1024 * 1024 * 1024 });
-  return out.split(args.includes("-z") ? "\0" : "\n").filter(Boolean);
+  const result = runGit({
+    args: ["-C", root, ...(process.platform === "win32" ? ["-c", "core.longpaths=true"] : []), ...args],
+    mode: "once", timeoutMs: LIST_MS, maxBuffer: 1024 * 1024 * 1024,
+  });
+  if (result.kind !== "ok") {
+    const code = result.kind === "missing" ? "GIT_UNAVAILABLE" : result.kind === "unanswered" ? "GIT_SLOW" : "GIT_REFUSED";
+    throw new KnowledgeError(code, gitMissSentence(result, "list this repo's files"));
+  }
+  return result.stdout.split(args.includes("-z") ? "\0" : "\n").filter(Boolean);
 }
 
 /**
@@ -86,7 +98,9 @@ export function prepareUpgrade(options: KnowledgeOptions, now = new Date()): Upg
   const project = knowledgeProject(options), root = project.root;
   // The upgrade starts from what the person has: their commit plus their
   // uncommitted 0.8 edits, never a default branch they may be ahead of or behind.
-  const head = headCommit(root), baseName = defaultBase(root).name, created = now.toISOString().slice(0, 10);
+  const head = headCommit(root), baseName = defaultBase(root).name;
+  // Entries keep the UTC day they already store. The branch name is the local day, which is what a person reads.
+  const created = now.toISOString().slice(0, 10);
   const current = (() => { try { return git(root, "symbolic-ref", "--quiet", "--short", "HEAD"); } catch { return undefined; } })();
   const inHead = new Set(list(root, "ls-tree", "-r", "-z", "--name-only", head));
   const indexed = new Set(list(root, "ls-files", "-z"));
@@ -99,7 +113,7 @@ export function prepareUpgrade(options: KnowledgeOptions, now = new Date()): Upg
   const cleanup = planLegacyCleanup(snapshot), conversion = convertLegacy(snapshot, created);
   const plan: UpgradePlan = { root, projectId: project.projectId, home: project.location.home, head, base: head, baseName,
     ...(current && current !== baseName.replace(/^origin\//u, "") ? { from: current } : {}),
-    branch: branch(root, created), created, ready: snapshot.complete, present: snapshot.present, upgraded, revision: "", sources: {},
+    branch: branch(root, localDateStamp(now)), created, ready: snapshot.complete, present: snapshot.present, upgraded, revision: "", sources: {},
     tracked: [], local: [], personal: [], seen: {}, carried: [], assets, issues: [...snapshot.diagnostics.map(d => ({ code: d.code, path: d.path, blocking: d.severity !== "info" })), ...cleanup.issues, ...conversion.issues, ...assets.issues],
     retained: [...snapshot.retained.map(s => s.path), ...conversion.preserved, ...snapshot.excluded], entries: [], diff: "" };
   for (const source of [...snapshot.documents, ...snapshot.retained, ...snapshot.config ? [snapshot.config] : [], ...snapshot.log ? [snapshot.log] : []]) plan.sources[source.path] = source.hash;

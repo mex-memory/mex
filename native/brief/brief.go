@@ -15,6 +15,7 @@ import (
 	"github.com/mex-memory/mex/native/check"
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/index"
+	"github.com/mex-memory/mex/native/internal/crossing"
 	"github.com/mex-memory/mex/native/internal/rulechange"
 	"github.com/mex-memory/mex/native/internal/safefile"
 	"github.com/mex-memory/mex/native/internal/tokens"
@@ -452,6 +453,8 @@ func Build(opts Options) (result Result, buildErr error) {
 	verdicts := map[string]string{}
 	// What the checks read, kept so a correction can say what is true now.
 	results := map[string]*check.Result{}
+	var crossed *crossing.Set
+	var crossedOnce bool
 	verdictOf := func(c candidate) string {
 		key := c.level + "/" + c.hash
 		v, ok := verdicts[key]
@@ -460,6 +463,16 @@ func Build(opts Options) (result Result, buildErr error) {
 			if !evaluator.MissingScope(c.entry.Scope) {
 				res := evaluator.EvaluateItem(c.entry)
 				v, results[key] = res.Verdict, &res
+				// An uncommitted deliberate crossing is not a stale note.
+				if (v == check.Broken || v == check.Changed) && !res.CompleteGone() && opts.RecordDirectory != "" {
+					if !crossedOnce {
+						crossedOnce = true
+						crossed = crossing.Open(opts.RecordDirectory, opts.Checkout)
+					}
+					if crossed.Keeps(c.entry.ID) {
+						v = check.Held
+					}
+				}
 			}
 			verdicts[key] = v
 		}

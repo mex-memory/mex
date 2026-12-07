@@ -312,18 +312,22 @@ func TestDeliveryProcess(t *testing.T) {
 }
 func TestDeliveryBusyFailsOpen(t *testing.T) {
 	l := testLocation(t)
-	h, err := OpenHooks(l)
+	h, err := openHooks(l, testBudget)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer h.Close()
-	lock, err := OpenHooks(l)
+	lock, err := openHooks(l, testBudget)
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer lock.Close()
-	lock.db.Exec("BEGIN IMMEDIATE")
+	if _, err := lock.db.Exec("BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
 	defer lock.db.Exec("ROLLBACK")
+	// The measured deadline belongs to the blocked write, not fixture setup.
+	h.budget = hookBudget
 	start := time.Now()
 	_, err = h.CheckAndMark(deliveryRequest())
 	if err == nil {

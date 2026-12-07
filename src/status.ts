@@ -11,7 +11,8 @@ import { openHooksReadOnly, openRecordReadOnly, recordLocation, type CheckoutRow
 import { readHookErrors, type HookErrors } from "./record/hook-errors.js";
 import { realPath } from "./record/project.js";
 import type { LocationOptions } from "./record/location.js";
-import { listJobs, type JobRow } from "./record/jobs.js";
+import { listJobs, ownerPid, processAlive, type JobRow } from "./record/jobs.js";
+import { backgroundStatus, describeBackground } from "./record/background.js";
 import { modelBudgetSnapshot } from "./model-runner/budget-queue.js";
 import { AGENT_SUPPORT_LATER, detectAgents, releaseAgent } from "./model-runner/agents.js";
 import { DEFAULT_CAP_BASIS_POINTS } from "./model-runner/budget-policy.js";
@@ -25,6 +26,8 @@ import { containedDirectory, readEntryFile } from "./knowledge/files.js";
 import { hintStatus } from "./knowledge/hints.js";
 import { DEFAULTS_REPORT, DEFAULTS_SETTING, NO_NATIVE_DEFAULTS, defaultsScope, defaultsSummary, parseDefaultsReport, type DefaultsReport } from "./knowledge/agent-defaults.js";
 import { relativeTime } from "./shared/relative-time.js";
+import { gitRefusedLongPath, longPathLimitSentence } from "./record/git-checkout.js";
+import { runGit } from "./git-run.js";
 import type { CodeMapLine } from "./graph/doctor-line.js";
 import { BACKGROUND_RESUME, readUsageLimit, usageLimitMessage } from "./learn-deeper/usage-limit.js";
 import { Rich } from "./repo-start/rich.js";
@@ -44,7 +47,7 @@ export interface StatusView {
   binary: { state: "native" | "missing" | "unknown"; version?: string };
   hookErrors: HookErrors | null;
   knowledge: KnowledgeStatus | null;
-  background: { waiting: number; running: number; lastRun?: { name: string; at: string } } | null;
+  background: { waiting: number; running: number; lastRun?: { name: string; at: string }; helper?: string } | null;
   modelUse: { runs: number; percent: number | null; capPercent: number; estimated: true } | null;
   /** Latest deep analysis for this repo, or a saved skip. Absent when it was never offered or the record can't be read. */
   deepAnalysis?: string;
@@ -213,7 +216,9 @@ export function readStatus(options: StatusOptions = {}): StatusView {
         const last = reader.get<{ kind: string; at: string }>("SELECT kind,finished_at at FROM jobs WHERE finished_at IS NOT NULL ORDER BY finished_at DESC LIMIT 1");
         // listJobs owns user-facing job names; a bounded lookup never runs a job.
         const label = last && listJobs(reader, 500).find(job => job.kind === last.kind)?.label;
-        return { ...pending, ...(last ? { lastRun: { name: label?.startsWith("Unknown job") ? last.kind : label ?? last.kind, at: last.at } } : {}) };
+        const process = backgroundStatus(reader, now);
+        const helper = process.running ? describeBackground(process, now) : undefined;
+        return { ...pending, ...(last ? { lastRun: { name: label?.startsWith("Unknown job") ? last.kind : label ?? last.kind, at: last.at } } : {}), ...(helper ? { helper } : {}) };
       });
       view.modelUse = attempt(() => {
         const budget = modelBudgetSnapshot(reader, now);
@@ -239,15 +244,37 @@ export function readStatus(options: StatusOptions = {}): StatusView {
  */
 export async function readCodeMap(options: StatusOptions = {}): Promise<CodeMapLine | undefined> {
   const reader = attempt(() => checkedReader(openRecordReadOnly(options))) ?? undefined;
-  let root: ReturnType<typeof checkoutRoot> | null, building = false;
+  let root: ReturnType<typeof checkoutRoot> | null, building = false, queued = false;
   try {
     root = attempt(() => checkoutRoot(options.cwd ?? process.cwd(), reader));
     if (!root) return undefined;
     const projectId = root.row?.project_id;
-    building = !!projectId && !!attempt(() => reader?.get("SELECT 1 FROM jobs WHERE project_id=? AND kind IN ('graph-build','graph-refresh') AND state IN ('queued','running') LIMIT 1", projectId));
+    const jobs = projectId && attempt(() => reader?.all<Pick<JobRow, "state" | "owner">>(
+      "SELECT state,owner FROM jobs WHERE project_id=? AND kind IN ('graph-build','graph-refresh') AND state IN ('queued','running')", projectId));
+    if (jobs) {
+      queued = jobs.length > 0;
+      building = jobs.some(job => {
+        const pid = job.state === "running" && job.owner ? ownerPid(job.owner) : undefined;
+        return pid !== undefined && processAlive(pid);
+      });
+    }
   } finally { reader?.close(); }
+  if (!root) return undefined;
+  // One cheap read. A path git refuses is not a missing code map, and a
+  // checkout git can use is left to the map line.
+  const blocked = gitPathBlocked(root.root);
+  if (blocked) return blocked;
   const { readCodeMapLine } = await import("./graph/doctor-line.js");
+  if (queued && !building) return { state: "queued", detail: "waiting to build (mex jobs)" };
   return readCodeMapLine(root.root, building);
+}
+
+function gitPathBlocked(directory: string): CodeMapLine | undefined {
+  const result = runGit({ args: ["rev-parse", "--is-inside-work-tree"], cwd: directory, mode: "once", timeoutMs: 1_500 });
+  if (result.kind === "exit" && gitRefusedLongPath(result.stderr)) {
+    return { state: "broken", detail: longPathLimitSentence(directory.length), plain: true };
+  }
+  return undefined;
 }
 
 export function statusProblems(view: StatusView, now = Date.now()): string[] {
@@ -353,10 +380,11 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
   }
   if (view.fileIndex) lines.push("", `File index: ${view.fileIndex}`);
   if (view.codeMapFailure) lines.push("", `! Last code map job failed. ${view.codeMapFailure}`);
-  if (options.codeMap) lines.push("", `${options.codeMap.state === "fresh" ? "✓" : "!"} Code map: ${options.codeMap.detail}`);
+  if (options.codeMap) lines.push("", options.codeMap.plain ? `! ${options.codeMap.detail}` : `${options.codeMap.state === "fresh" ? "✓" : "!"} Code map: ${options.codeMap.detail}`);
   lines.push("", "Background");
   const b = view.background, u = view.modelUse;
-  lines.push(b ? `  ${b.waiting ? `${b.waiting} jobs waiting` : "No jobs waiting"}${b.running ? ` · ${b.running} running` : ""} · last run: ${b.lastRun ? `${b.lastRun.name}, ${ago(b.lastRun.at, now)}` : "none recorded"}` : "  Jobs: unknown");
+  lines.push(b ? `  ${b.waiting ? `${b.waiting} ${b.waiting === 1 ? "job" : "jobs"} waiting` : "No jobs waiting"}${b.running ? ` · ${b.running} running` : ""} · last run: ${b.lastRun ? `${b.lastRun.name}, ${ago(b.lastRun.at, now)}` : "none recorded"}` : "  Jobs: unknown");
+  if (b?.helper) lines.push(`  ${b.helper}`);
   lines.push(u ? `  Model use for MEX this week: ${u.runs} runs, ${u.percent === null ? "share of your usage unknown" : `${u.percent.toFixed(1)}% of your usage (estimate)`} (cap ${u.capPercent}%)` : "  Model use: unknown");
   if (options.doctor) {
     const problems = statusProblems(view, now);

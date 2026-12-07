@@ -62,7 +62,7 @@ describe("mex share from the command line", { timeout: 180_000 }, () => {
     run = mex(root, env, "share");
     expect(run.status, run.stderr).toBe(0);
     expect(run.stdout).toContain("Prefer small commits");
-    const revision = /--expect ([0-9a-f]+)/u.exec(run.stdout)![1];
+    const revision = /--expect (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z~[0-9a-f]{16})/u.exec(run.stdout)![1];
     expect(mex(root, env, "share", "--apply", "--expect", "0000000000000000").stdout + mex(root, env, "share", "--apply", "--expect", "0000000000000000").stderr).toContain("changed");
     run = mex(root, env, "share", "--apply", "--expect", revision);
     expect(run.status, run.stderr).toBe(0);

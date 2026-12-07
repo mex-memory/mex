@@ -1,7 +1,7 @@
 package capture
 
 import (
-	"github.com/mex-memory/mex/native/internal/tokens"
+	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
@@ -9,6 +9,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/tokens"
+	"github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
 )
 
@@ -35,11 +37,27 @@ type Continuity struct {
 	updatedAt   time.Time `json:"-"`
 }
 
-// Failure is a command that failed and hasn't passed since.
+// Failure is a test, check, build, or package script that failed and has
+// not been followed by a success of that same kind.
 type Failure struct {
 	Command string `json:"command"`
 	Exit    int    `json:"exit"`
 }
+
+// NamedCommand is one part of a shell command whose exit is known.
+// Key is set only for a test, a check, a build, or a package script.
+// Equal keys are the same kind: the same runner, check, build, or script.
+type NamedCommand struct {
+	Text  string
+	Key   string
+	Worth bool
+}
+
+// CommandParts names the parts of a command the next session can attribute
+// an exit to. Delivery installs the recognition the test check and the
+// recipe matching already use. Empty means the exit cannot be given to a
+// named part, so it is neither a standing failure nor a resolution.
+var CommandParts func(checkout, command string, exit int) []NamedCommand
 
 const (
 	maxAsk     = 160
@@ -86,7 +104,7 @@ func keepContinuity(ev contract.Event, env Env) error {
 	}
 	var ask string
 	var failure *Failure
-	passed := ""
+	var success []NamedCommand
 	switch ev.Kind {
 	case contract.Prompt:
 		if ev.Prompt == nil || Scripted(ev.Agent, env.getenv) {
@@ -104,11 +122,16 @@ func keepContinuity(ev contract.Event, env Env) error {
 		if code == nil {
 			return nil
 		}
-		command := oneLine(Redact(t.Input.Command), maxFailCmd)
+		// Exploration, and a chain whose failing part cannot be named, are
+		// not a failure to hand on. A success clears a stored failure only
+		// when it is the same kind of command.
+		full := strings.TrimSpace(Redact(t.Input.Command))
 		if *code != 0 {
-			failure = &Failure{Command: command, Exit: *code}
+			if failure = namedFailure(ev.Checkout, full, *code); failure == nil {
+				return nil
+			}
 		} else {
-			passed = command
+			success = partsOf(ev.Checkout, full, 0)
 		}
 	default:
 		return nil
@@ -119,8 +142,10 @@ func keepContinuity(ev contract.Event, env Env) error {
 	}
 	c, ok := ReadContinuity(env.RecordDirectory, ev.Checkout, branch)
 	if !ok || c.Session != ev.SessionID {
-		if passed != "" {
-			return nil // a pass alone says nothing about where we left off
+		// A pass by itself says nothing about where work left off. An ask or
+		// a standing failure is what starts the snapshot.
+		if ask == "" && failure == nil {
+			return nil
 		}
 		c = Continuity{Version: 1, ProjectID: ev.ProjectID, Checkout: ev.Checkout, Branch: branch, Session: ev.SessionID, Agent: ev.Agent}
 	}
@@ -135,7 +160,7 @@ func keepContinuity(ev contract.Event, env Env) error {
 	case failure != nil:
 		c.LastFailure = failure
 		c.FailureAt = at.Format(time.RFC3339Nano)
-	case c.LastFailure != nil && c.LastFailure.Command == passed:
+	case c.LastFailure != nil && failureCleared(ev.Checkout, c.LastFailure.Command, success):
 		c.LastFailure = nil
 		c.FailureAt = ""
 	default:
@@ -176,7 +201,11 @@ func ContinuityCarry(ev contract.Event, env Env) (Carry, bool) {
 		return Carry{}, false
 	}
 	head := Head(ev.Checkout, branch)
-	if Merged(ev.Checkout, branch, head) {
+	merged, known := Merged(ev.Checkout, branch, head)
+	if !known {
+		return Carry{}, false
+	}
+	if merged {
 		_ = removeFile(path)
 		return Carry{}, false
 	}
@@ -185,16 +214,36 @@ func ContinuityCarry(ev contract.Event, env Env) (Carry, bool) {
 		_ = removeFile(path) // a later commit left the tree clean
 		return Carry{}, false
 	}
-	if c.LastAsk == "" && c.LastFailure == nil && total == 0 && len(c.NextSession) == 0 {
+	// The snapshot keeps the last standing failure. Which later command was
+	// the same kind, and in which order, is what the journal stored.
+	commandText, settled := "", false
+	if rows, err := sessionCommands(env, c.Session); err == nil {
+		commandText, settled = commandStory(ev.Checkout, rows)
+		if commandText == "" && !settled && c.LastFailure != nil {
+			commandText = failingLine(c.LastFailure)
+		}
+	} else if c.LastFailure != nil {
+		commandText, settled = failingLine(c.LastFailure), false
+	}
+	// A clean tree whose last recorded command succeeded is finished. The
+	// command history is noise there, and so is the ask. A dirty tree, a
+	// tree git could not read, or a last failure still names a standing
+	// test, check, build, or package script. The ask stays in the past tense.
+	finished := gitOK && total == 0 && settled
+	if finished {
+		commandText = ""
+	}
+	keepAsk := c.LastAsk != "" && !finished && (total > 0 || !gitOK || !settled)
+	if !keepAsk && commandText == "" && total == 0 && len(c.NextSession) == 0 {
 		return Carry{}, false
 	}
 	var b strings.Builder
-	b.WriteString("Where the person left off on " + branch + " (last active " + c.updatedAt.UTC().Format("2 Jan") + "; personal, from their own session, not verified):")
-	if c.LastAsk != "" {
-		b.WriteString("\n- Their last ask: \"" + c.LastAsk + "\"")
+	b.WriteString("Where the person left off on " + branch + " (last active " + c.updatedAt.Local().Format("2 Jan") + "; personal, from their own session, not verified):")
+	if keepAsk {
+		b.WriteString("\n- Last session asked: \"" + c.LastAsk + "\"")
 	}
-	if c.LastFailure != nil {
-		b.WriteString("\n- Last failing command: `" + c.LastFailure.Command + "` (exit " + strconv.Itoa(c.LastFailure.Exit) + ")")
+	if commandText != "" {
+		b.WriteString("\n- " + commandText)
 	}
 	if total > 0 {
 		b.WriteString("\n- Uncommitted: " + strings.Join(names, ", "))
@@ -214,3 +263,123 @@ func ContinuityCarry(ev contract.Event, env Env) (Carry, bool) {
 
 // Tokens prices the authored continuity prose.
 func Tokens(text string) int { return tokens.Prose(text) }
+
+// continuityCommands is how many of the session's newest command rows the
+// next session reads. Older ones cannot hide a later pass or a standing failure.
+const continuityCommands = 64
+
+// sessionCommands reads the exit codes capture stored for this session.
+// A missing database is not a guess: the caller keeps the snapshot's failure.
+func sessionCommands(env Env, sessionID string) ([]record.JournalEntry, error) {
+	if env.RecordDirectory == "" || sessionID == "" {
+		return nil, errRedirected
+	}
+	info, err := os.Stat(filepath.Join(env.RecordDirectory, "hooks.db"))
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 512 {
+		return nil, errRedirected
+	}
+	h, err := openHooks(env.RecordDirectory)
+	if err != nil {
+		return nil, err
+	}
+	defer h.Close()
+	return h.JournalCommands(sessionID, continuityCommands)
+}
+
+func failingLine(f *Failure) string {
+	return "Last failing command: `" + f.Command + "` (exit " + strconv.Itoa(f.Exit) + ")"
+}
+
+// commandStory is the session's commands in order. A row with no exit code
+// is skipped: the outcome was not recorded, so it is neither a pass nor a fail.
+// settled means the last recorded outcome is a success. The text, when there
+// is one, is a standing failure only: a test, check, build, or package script
+// that no later command of the same kind passed. A different command's success
+// is not paired with it. Exploration, and a chain whose failing part cannot
+// be named, are left out.
+func commandStory(checkout string, rows []record.JournalEntry) (text string, settled bool) {
+	standing := map[string]standingFail{}
+	order := 0
+	saw := false
+	lastOK := false
+	for _, row := range rows {
+		if row.Kind != "command" || row.ExitCode == nil {
+			continue
+		}
+		saw = true
+		exit := *row.ExitCode
+		lastOK = exit == 0
+		for _, part := range partsOf(checkout, row.Text, exit) {
+			if !part.Worth || part.Key == "" {
+				continue
+			}
+			if exit != 0 {
+				line := oneLine(part.Text, maxFailCmd)
+				if line == "" {
+					continue
+				}
+				order++
+				standing[part.Key] = standingFail{text: line, exit: exit, order: order}
+				continue
+			}
+			delete(standing, part.Key)
+		}
+	}
+	if !saw {
+		return "", false
+	}
+	var best *standingFail
+	for _, item := range standing {
+		if best == nil || item.order > best.order {
+			kept := item
+			best = &kept
+		}
+	}
+	if best == nil {
+		return "", lastOK
+	}
+	return failingLine(&Failure{Command: best.text, Exit: best.exit}), lastOK
+}
+
+type standingFail struct {
+	text  string
+	exit  int
+	order int
+}
+
+func partsOf(checkout, command string, exit int) []NamedCommand {
+	if CommandParts == nil || strings.TrimSpace(command) == "" {
+		return nil
+	}
+	return CommandParts(checkout, command, exit)
+}
+
+// namedFailure is the command to store when this failure is worth repeating.
+func namedFailure(checkout, command string, exit int) *Failure {
+	var found *Failure
+	for _, part := range partsOf(checkout, command, exit) {
+		if !part.Worth || part.Key == "" {
+			continue
+		}
+		line := oneLine(part.Text, maxFailCmd)
+		if line == "" {
+			continue
+		}
+		found = &Failure{Command: line, Exit: exit}
+	}
+	return found
+}
+
+// failureCleared reports a later success of the same kind as the stored failure.
+func failureCleared(checkout, stored string, parts []NamedCommand) bool {
+	got := partsOf(checkout, stored, 1)
+	if len(got) != 1 || !got[0].Worth || got[0].Key == "" {
+		return false
+	}
+	for _, part := range parts {
+		if part.Worth && part.Key == got[0].Key {
+			return true
+		}
+	}
+	return false
+}

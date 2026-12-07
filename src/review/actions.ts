@@ -1,11 +1,12 @@
-import { execFileSync } from "node:child_process";
 import { isDeepStrictEqual } from "node:util";
+import { gitMissingSentence, gitRefusedSentence, gitSlowSentence, runGit } from "../git-run.js";
 import { join } from "node:path";
 import { z } from "zod";
 import { openRecord, openRecordReadOnly, type RecordWriter } from "../record/index.js";
-import { projectIdentity, realPath } from "../record/project.js";
+import { repositoryRoot, realPath } from "../record/project.js";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
 import { EntrySchema, KnowledgeError, serializeEntry, type KnowledgeEntry } from "../knowledge/entry.js";
+import { splitEditRevision, stampEditRevision } from "../knowledge/edit-revision.js";
 import { editedEntry } from "../knowledge/mutations.js";
 import { gateEntry } from "../knowledge/gates.js";
 import { useConflict, type ObserveChecks } from "../knowledge/gate.js";
@@ -37,8 +38,14 @@ export interface ReviewPreview { id: string; action: ReviewAction; revision: str
 interface Prepared { preview: ReviewPreview; group: ReviewGroup; entry: KnowledgeEntry; team?: TeamPreview; at: Position; names?: string; notes: ReturnType<typeof readNotes>; }
 const stale = () => new KnowledgeError("STALE_PREVIEW", "Review inputs changed; preview the action again.");
 function trackedNames(root: string): string {
-  return execFileSync("git", ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
-    { windowsHide: true, env: backgroundEnvironment(), encoding: "utf8", timeout: 1500, maxBuffer: 1 << 20, stdio: ["ignore", "pipe", "ignore"] });
+  const result = runGit({
+    args: ["-C", root, "ls-files", "--cached", "--others", "--exclude-standard", "-z"],
+    env: backgroundEnvironment(), maxBuffer: 1 << 20,
+  });
+  if (result.kind === "ok") return result.stdout;
+  if (result.kind === "unanswered") throw new Error(gitSlowSentence("review this"));
+  if (result.kind === "missing") throw new Error(gitMissingSentence("review this"));
+  throw new Error(gitRefusedSentence(result.stderr, "review this"));
 }
 function choose(groups: ReviewGroup[], selector: string): ReviewGroup {
   const visible = groups.slice(0, REVIEW_VISIBLE);
@@ -82,7 +89,7 @@ async function prepare(selector: string, action: ReviewAction, text: string | un
     if (entry.mex.source.quote !== text) throw new KnowledgeError("UNVERIFIED_SOURCE", "The correction's quote changed during validation.");
   }
   if (action === "share") {
-    if (projectIdentity(project.root).rootPath !== realPath(project.root)) throw stale();
+    if (repositoryRoot(project.root) !== realPath(project.root)) throw stale();
     if (!(await deps.repository(project.root)).authorized) throw new KnowledgeError("TEAM_AUTHORITY", "Repository write access or a merged contribution could not be verified.");
     if (!entry.mex.checks.length || entry.mex.checks.some(c => c.kind === "legacy-grounding")) throw new KnowledgeError("CHECKS_REQUIRED", "The rule needs current code checks before it can be shared. Edit it or keep it personal.");
     // Re-observe the same targets. Never renew a failed claim with new baselines.
@@ -129,7 +136,7 @@ async function recoverShare(selector: string, options: KnowledgeOptions, expecte
     intent = ShareIntent.parse(JSON.parse(row.value));
   } finally { reader.close(); }
   if (intent.root !== project.root || intent.preview.revision !== expected || ![intent.preview.id, "1", "2", "3", "4", "5"].includes(selector)) throw stale();
-  if (projectIdentity(project.root).rootPath !== realPath(project.root)) throw stale();
+  if (repositoryRoot(project.root) !== realPath(project.root)) throw stale();
   const team = prepareTeamWrite(intent.group.entry, { ...options, projectPath: project.root }, intent.group.entry.mex.source.quote);
   if (team.before !== team.after) return undefined; // publication has not happened
   const checks = intent.group.entry.mex.checks, names = trackedNames(project.root);
@@ -167,23 +174,41 @@ async function recoverShare(selector: string, options: KnowledgeOptions, expecte
     return intent.preview;
   } finally { writer.close(); }
 }
+/** The token the person copies. Edit and use carry the preview's instant; keep stays a bare hash. */
+function shownPreview(action: ReviewAction, prepared: Prepared, deps: ReviewDependencies): ReviewPreview {
+  if (action === "use") return { ...prepared.preview, revision: stampEditRevision(new Date(deps.clock()), prepared.preview.revision) };
+  return presentedPreview(action, prepared);
+}
+
+/** The edit's revision covers the entry, which records the preview's instant. */
+function presentedPreview(action: ReviewAction, prepared: Prepared): ReviewPreview {
+  if (action !== "edit") return prepared.preview;
+  const instant = /^mex edit (\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z)$/.exec(prepared.entry.mex.source.ref)?.[1];
+  if (!instant) return prepared.preview;
+  return { ...prepared.preview, revision: stampEditRevision(new Date(instant), prepared.preview.revision) };
+}
+
 /** Every mutation is bound to a freshly computed exact preview. */
 export async function reviewAction(selector: string, action: ReviewAction, options: KnowledgeOptions,
   input: { text?: string; expect?: string; apply?: boolean } = {}, overrides: Partial<ReviewDependencies> = {}): Promise<{ applied: boolean; preview: ReviewPreview }> {
-  const deps = { ...defaults, ...overrides };
+  const stamped = (action === "edit" || action === "use") && input.apply && input.expect ? splitEditRevision(input.expect) : undefined;
+  // Use writes the retirement day from the clock. A bare hash would take the day at apply time, which can be the next UTC day.
+  if (action === "use" && input.apply && !stamped) throw stale();
+  const deps = stamped ? { ...defaults, ...overrides, clock: () => stamped.at.getTime() } : { ...defaults, ...overrides };
+  const expected = stamped?.revision ?? input.expect;
   if (action === "share" && input.apply && input.expect) {
     const recovered = await recoverShare(selector, options, input.expect, deps);
     if (recovered) return { applied: true, preview: recovered };
   }
   const prepared = await prepare(selector, action, input.text, options, deps);
-  if (!input.apply) return { applied: false, preview: prepared.preview };
-  if (!input.expect || input.expect !== prepared.preview.revision) throw stale();
+  if (!input.apply) return { applied: false, preview: shownPreview(action, prepared, deps) };
+  if (!expected || expected !== prepared.preview.revision) throw stale();
   const project = knowledgeProject(options);
   const validate = (writer: RecordWriter) => {
     const current = choose(snapshotReview(writer, project.projectId, project.location.home, project.root, deps.clock()), prepared.group.id);
     if (groupRevision(current) !== groupRevision(prepared.group)) throw stale();
     if (action === "share") {
-      if (projectIdentity(project.root).rootPath !== realPath(project.root) || trackedNames(project.root) !== prepared.names) throw stale();
+      if (repositoryRoot(project.root) !== realPath(project.root) || trackedNames(project.root) !== prepared.names) throw stale();
       for (const check of prepared.entry.mex.checks) for (const [path, baseline] of Object.entries(check.files)) {
         const raw = readSource(project.root, path); if (raw === null || hash(raw) !== baseline) throw stale();
       }

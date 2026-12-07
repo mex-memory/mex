@@ -300,7 +300,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}
 	if state != switchedOn {
 		reply := contract.Reply{}
-		if state == unregistered && ev.Kind == contract.SessionStart && ev.AgentID == "" {
+		if state == unregistered && ev.Kind == contract.SessionStart && ev.AgentID == "" && !pathBlocksNotice(ev.Cwd) {
 			reply.PersonLine = firstOffNotice(recordDirectory, ev.Cwd)
 		}
 		out, _ := profile.Render(ev, reply)
@@ -319,7 +319,9 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	captureOn := captureEnabled(recordDirectory, ev.ProjectID, global)
 	holdout := ledgerHoldout(ev, h, recordDirectory, global.LedgerHoldout, captureOn, now)
 	// Both study arms keep the local capture and filter inputs.
-	captureEnv := capture.Env{RecordDirectory: recordDirectory, Now: now, Getenv: h.env}
+	captureEnv := capture.Env{RecordDirectory: recordDirectory, Now: now, Getenv: h.env, Attributed: attributedEdits(recordDirectory, ev)}
+	share := prepareShellShare(ev, recordDirectory, h.mex)
+	captureEnv.Share = share
 	captureLifecycle := ev.Kind == contract.SessionStart || ev.Kind == contract.SessionEnd || ev.Kind == contract.PreCompact
 	if captureOn {
 		capture.Hook(ev, captureEnv)
@@ -353,7 +355,10 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}
 	toModel, known := profile.Capabilities().Support(ev.Kind)
 	changes := sessionChanged(ev, recordDirectory)
-	denv := delivery.Environment{Notices: canNotice, NoContext: !known || toModel.Context == adapter.ChannelNone, CaptureDisabled: !captureOn, Trace: h.deliveryTrace, Scorer: h.scorer, Aids: h.aids, Surfaces: h.surfaces, Home: h.mex, RecordDirectory: recordDirectory, Now: now, Changed: changes.Lines, ShellMtimes: changes.ShellMtimes, RecordShellChanges: func(changed delivery.ChangedLines, mtimes map[string]int64) {
+	if share != nil && !share.Ready() {
+		share.SetDirs(shellHintDirs(ev, recordDirectory, hookShellCommands(ev), changes))
+	}
+	denv := delivery.Environment{Notices: canNotice, NoContext: !known || toModel.Context == adapter.ChannelNone, CaptureDisabled: !captureOn, Trace: h.deliveryTrace, Scorer: h.scorer, Aids: h.aids, Surfaces: h.surfaces, Home: h.mex, RecordDirectory: recordDirectory, Now: now, Changed: changes.Lines, ShellMtimes: changes.ShellMtimes, Worktree: share, RecordShellChanges: func(changed delivery.ChangedLines, mtimes map[string]int64) {
 		noteShellChanged(changedPath(recordDirectory, ev), changed, mtimes)
 	}, KeepSession: func(agent, id string) bool {
 		info, err := os.Stat(filepath.Join(h.heartbeatDir(agent), safeName(id)))
@@ -475,7 +480,24 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			}
 		}
 	}
+	// A moved personal rule is hidden again by its new exact path. This stays
+	// off the pre-tool hook: that path has to stay inside its small budget,
+	// and the check itself only reads files until one of them is actually gone.
+	personalNotes := personalExcludeNotice(ev, h)
+	personalShown := false
+	if len(personalNotes) > 0 {
+		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.PersonLine {
+			personalShown = true
+			if reply.PersonLine != "" {
+				reply.PersonLine += "\n"
+			}
+			reply.PersonLine += joinPersonalNotes(personalNotes)
+		}
+	}
 	out, dropped := profile.Render(ev, reply)
+	if len(personalNotes) > 0 && personalShown && !slices.Contains(dropped, "person_line") && !slices.Contains(dropped, "all") {
+		rememberPersonalExclude(h.mex, ev.ProjectID, personalNotes)
+	}
 	if completeStopPointer != nil {
 		if slices.Contains(dropped, "all") || slices.Contains(dropped, "context") {
 			completeStopPointer(false)

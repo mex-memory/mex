@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mex-memory/mex/native/delivery/entries"
 )
@@ -229,6 +230,9 @@ func TestURLSourceObservations(t *testing.T) {
 	const url = "https://github.com/example/repo/pull/1#discussion_r1"
 	hash := hashBytes([]byte("source"))
 	c := Check{Kind: "source", Role: Supporting, Target: map[string]any{"url": url}, Saw: map[string]any{"hash": hash}}
+	// A fixed November instant is now older than the 14-day window, so a
+	// matching observation has to be recent or the check is stale on purpose.
+	recent := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339Nano)
 	for _, tc := range []struct {
 		state, verdict string
 		status         Status
@@ -240,7 +244,7 @@ func TestURLSourceObservations(t *testing.T) {
 				if got != url || captured != hash {
 					t.Fatalf("asked for %s with %s", got, captured)
 				}
-				return urlObservation{State: tc.state, At: "2026-11-23T00:00:00Z"}, tc.state != ""
+				return urlObservation{State: tc.state, At: recent}, tc.state != ""
 			}
 			r := ev.Evaluate(&Entry{Status: "active", Checks: []Check{c}})
 			if r.Verdict != tc.verdict || r.Checks[0].Status != tc.status {
@@ -248,4 +252,16 @@ func TestURLSourceObservations(t *testing.T) {
 			}
 		})
 	}
+	t.Run("older than 14 days", func(t *testing.T) {
+		ev.urlSource = func(got, captured string) (urlObservation, bool) {
+			if got != url || captured != hash {
+				t.Fatalf("asked for %s with %s", got, captured)
+			}
+			return urlObservation{State: "same", At: time.Now().UTC().Add(-15 * 24 * time.Hour).Format(time.RFC3339Nano)}, true
+		}
+		r := ev.Evaluate(&Entry{Status: "active", Checks: []Check{c}})
+		if r.Verdict != Unknown || r.Checks[0].Status != Floor || r.Checks[0].Reason != "the linked source check is stale" {
+			t.Fatalf("an observation older than 14 days must not pass: %+v", r)
+		}
+	})
 }

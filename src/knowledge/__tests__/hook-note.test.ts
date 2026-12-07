@@ -1,9 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { projectIdentity } from "../../record/index.js";
+import { KnowledgeError } from "../contract.js";
 import { hookNote } from "../hook-note.js";
 
 let root: string, repo: string, saved: string | undefined;
@@ -33,6 +34,17 @@ describe("mex note: typed in a session", () => {
     expect(await hookNote(JSON.stringify({ project: repo, text: "  " }))).toMatchObject({ ok: false });
     const secret = await hookNote(JSON.stringify({ project: repo, text: "Deploy with api_key=abcdefgh12345678 from the vault." }));
     expect(secret.ok).toBe(false);
+    expect(secret.message).toMatch(/^MEX didn't save that note: /u);
     expect(secret.message).toMatch(/secret/u);
+  });
+  it("uses git's sentence whole when the history cannot be read", async () => {
+    const sentence = "Git didn't finish reading this repo's history, so MEX didn't save that note. Run `mex` again.";
+    const store = await import("../store.js");
+    const spy = vi.spyOn(store, "note").mockImplementation(() => { throw new KnowledgeError("RECORD_UNAVAILABLE", sentence); });
+    try {
+      const result = await hookNote(JSON.stringify({ project: repo, text: "Remember the port." }));
+      expect(result).toEqual({ ok: false, message: sentence });
+      expect(result.message).not.toContain("MEX didn't save that note: Git");
+    } finally { spy.mockRestore(); }
   });
 });

@@ -20,6 +20,7 @@ import { JobPermanentError, registerJobKind } from "../record/jobs.js";
 import { backgroundUninstalled } from "../record/background-stop.js";
 import type { RecordWriter } from "../record/index.js";
 import type { GraphCandidateProcessOptions } from "./candidate-process.js";
+import { composeCodeMapSummary } from "./coverage-line.js";
 
 export interface GraphJobParams { checkout: string }
 
@@ -136,9 +137,19 @@ registerJobKind<GraphJobParams, { runs: number }>({
     checkShutdown(writer, signal);
     const upgrade = upgradeEntryChecks({ projectPath: params.checkout });
     const skipped = result.skipped ?? [];
-    const parts = [result.operation === "unchanged"
-      ? "The code map was already current"
-      : `Code map ${result.operation === "rebuild" ? "built" : "refreshed"}: ${plural(result.filesIndexed, "file")}, ${plural(result.nodesCreated, "definition")}`];
+    // The histogram the build just stored. Verifying it would stat the tree
+    // again. `filesIndexed` is 0 when the map was already current, so the
+    // file count comes from the map itself.
+    const { readStoredGraphCoverage } = await import("./coverage.js");
+    const coverage = await readStoredGraphCoverage(params.checkout, false);
+    const mapped = result.status.inspected === false ? result.filesIndexed : result.status.parseHealth.total;
+    const parts = [composeCodeMapSummary({
+      operation: result.operation,
+      filesIndexed: result.filesIndexed,
+      nodesCreated: result.nodesCreated,
+      mappedFiles: mapped,
+      histogram: coverage?.histogram,
+    })];
     if (upgrade.upgraded > 0) parts.push(`${plural(upgrade.upgraded, "note")} now checked by code fingerprint`);
     if (skipped.length > 0) {
       const reasons = [...new Set(skipped.map((s) => s.reason === "corpus-limit" ? "too big" : s.reason))].join(", ");

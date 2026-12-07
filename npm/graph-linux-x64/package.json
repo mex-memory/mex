@@ -1,6 +1,6 @@
 {
   "name": "mex-agent-graph-linux-x64",
-  "version": "0.9.0-beta.2",
+  "version": "0.9.0-beta.2.1",
   "description": "The mex-graph binary for linux x64. Installed by mex-agent.",
   "license": "MIT",
   "repository": {

@@ -1,4 +1,4 @@
-import { execFile, spawn } from "node:child_process";
+import { execFile, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
 import { mkdtempSync, rmdirSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, rm, rmdir, unlink, writeFile } from "node:fs/promises";
@@ -11,6 +11,7 @@ import { containedDirectory } from "../knowledge/files.js";
 import { stripHidden } from "../knowledge/gates.js";
 import { ruleFormat } from "../knowledge/rule-files.js";
 import { safePath } from "./harvest/evidence.js";
+import { bindGitCheckout } from "../record/git-checkout.js";
 import { repositoryFromRemote, type Repository } from "./source.js";
 
 const FILE_READ_MS = 2500;
@@ -32,14 +33,28 @@ function commandEnvironment(): NodeJS.ProcessEnv {
 interface GitFailure { killed?: boolean; signal?: NodeJS.Signals | null; code?: string | number | null; message: string }
 interface GitOutput { error?: GitFailure; stdout: string; stderr: string }
 
+/** A spawn that cannot start emits this on a pipe after execFile has already reported the failure. Left alone, it ends the process. */
+function quietPipes(child: ChildProcess): void {
+  for (const stream of [child.stdin, child.stdout, child.stderr]) stream?.on("error", () => undefined);
+}
+
 function git(root: string, executable: string, args: string[], input: string | undefined, limit: number, timeout: number, signal?: AbortSignal): Promise<GitOutput> {
+  // Windows cannot start a process whose working folder is past 260 characters,
+  // and that failure is an unhandled socket error, not a git exit.
+  const bound = executable === "git" ? bindGitCheckout(root, args) : undefined;
   return new Promise(resolve => {
-    const child = execFile(executable, args, { cwd: root, encoding: "utf8", timeout, maxBuffer: limit, signal,
+    const child = execFile(executable, bound ? bound.args : args, {
+      cwd: bound ? undefined : root, encoding: "utf8", timeout, maxBuffer: limit, signal,
       windowsHide: true, env: commandEnvironment(),
-    }, (error, stdout, stderr) => resolve({
-      error: error ?? undefined, stdout: String(stdout ?? ""), stderr: String(stderr ?? ""),
-    }));
-    child.stdin?.on("error", () => { /* process failure is reported by execFile */ });
+    }, (error, stdout, stderr) => {
+      const rewrite = bound?.rewrite ?? ((text: string) => text);
+      try {
+        resolve({
+          error: error ?? undefined, stdout: rewrite(String(stdout ?? "")), stderr: rewrite(String(stderr ?? "")),
+        });
+      } finally { bound?.close(); }
+    });
+    quietPipes(child);
     child.stdin?.end(input);
   });
 }
@@ -195,12 +210,17 @@ export async function clearLearningChecks(home: string, jobId: string): Promise<
 }
 
 function gitBytes(root: string, args: string[], input: string, maxBuffer: number): Promise<Buffer | undefined> {
+  const bound = bindGitCheckout(root, args);
   return new Promise(resolve => {
-    const child = execFile("git", args, {
-      cwd: root, encoding: "buffer", timeout: GIT_METADATA_MS, maxBuffer,
+    const child = execFile("git", bound.args, {
+      encoding: "buffer", timeout: GIT_METADATA_MS, maxBuffer,
       windowsHide: true, env: commandEnvironment(),
-    }, (error, stdout: Buffer) => resolve(error ? undefined : stdout));
-    child.stdin?.on("error", () => { /* execFile reports the failure */ });
+    }, (error, stdout: Buffer) => {
+      bound.close();
+      // Blob bytes are not paths. Rewriting them would change a file that happened to contain the junction's name.
+      resolve(error ? undefined : stdout);
+    });
+    quietPipes(child);
     child.stdin?.end(input);
   });
 }
@@ -224,10 +244,12 @@ async function blobSizes(root: string, hashes: readonly string[]): Promise<Map<s
 
 /** Consume NUL-delimited rows without holding a second copy of the tree in memory. */
 async function listTree(root: string, head: string, visit: (row: string) => void): Promise<boolean> {
-  const child = spawn("git", ["ls-tree", "-rz", "--full-tree", head], {
-    cwd: root, stdio: ["ignore", "pipe", "ignore"], timeout: GIT_METADATA_MS,
+  const bound = bindGitCheckout(root, ["ls-tree", "-rz", "--full-tree", head]);
+  const child = spawn("git", bound.args, {
+    stdio: ["ignore", "pipe", "ignore"], timeout: GIT_METADATA_MS,
     windowsHide: true, env: commandEnvironment(),
   });
+  quietPipes(child);
   const closed = once(child, "close").then(([code]) => code === 0, () => false);
   const empty = Buffer.alloc(0);
   let tail: Buffer = empty;
@@ -256,6 +278,8 @@ async function listTree(root: string, head: string, visit: (row: string) => void
     child.kill();
     await closed;
     return false;
+  } finally {
+    bound.close();
   }
 }
 
@@ -423,13 +447,16 @@ export class PinnedTree {
     const blob = this.blobs.get(path);
     if (!blob || !safePath(path)) return undefined;
     return new Promise(resolve => {
-      execFile("git", ["cat-file", "blob", blob], { cwd: this.root, encoding: "buffer",
+      const bound = bindGitCheckout(this.root, ["cat-file", "blob", blob]);
+      const child = execFile("git", bound.args, { encoding: "buffer",
         maxBuffer: ruleFile ? RULE_FILE_BYTES : PATTERN_FILE_BYTES,
         timeout: ruleFile ? RULE_READ_MS : FILE_READ_MS, windowsHide: true, env: commandEnvironment() }, (error, bytes) => {
+        bound.close();
         // These bytes stay in the local check tree. The evidence pipeline
         // screens any excerpt separately before sending it to a model.
         resolve(error || bytes.includes(0) || PRIVATE_MARKER.test(stripHidden(bytes.toString("utf8"))) ? undefined : bytes);
       });
+      quietPipes(child);
     });
   }
 

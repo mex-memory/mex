@@ -71,7 +71,7 @@ async function stage(writer: RecordWriter, project: string, checkout: string, at
   if (!receipts.length || !samePosition(at, await position(checkout)) || !valid()) return false;
   const id = `advice.${shortHash(`${checkout}\0${branch}\0${item.id}\0${item.entry_hash}`)}`;
   const value: AdviceAdvisory = { version: 1, id, checkout, branch, head: at.head, entry: item.id, entry_hash: item.entry_hash,
-    title: item.title.replace(/[\x00-\x1f]/gu, " ").slice(0, 1024), text: `Correction: set aside entry ${item.id}. ${originLine(origin)}`, origin, label,
+    title: item.title.replace(/[\x00-\x1f]/gu, " ").slice(0, 1024), text: `Correction: check the current code before relying on MEX note ${item.id}. ${originLine(origin)}`, origin, label,
     at: new Date().toISOString(), receipts, partial };
   assertNoSecrets(value);
   writer.db.exec("BEGIN IMMEDIATE");
@@ -199,7 +199,7 @@ export function formatAdvice(value: AdviceAdvisory): string {
     lines.push(`Delivery ${receipt.id}, session ${receipt.session}, epoch ${receipt.epoch}${receipt.before_change ? " — delivery inputs match a held baseline" : " — delivery validity unverified"}:`);
     for (const effect of receipt.effects) {
       const held=value.origin.kind==="outdated-since" && effect.observed?.branch===value.branch && effect.observed.verdict==="held" && effect.observed.inputs_hash===value.origin.held_inputs_hash;
-      const assessment=value.origin.kind==="wrong-all-along"?"suspect (wrong all along)":held?"checks held at this action (matches historical baseline)":"review this action (timing unverified)";
+      const assessment=value.origin.kind==="wrong-all-along"?"suspect (wrong all along)":held?"checks held at this action (matches historical baseline)":"check whether the note was still right when this ran";
       lines.push(`  ${effect.summary} — ${assessment}`);
     }
     if (!receipt.effects.length) lines.push("  No edits or commands were recorded.");

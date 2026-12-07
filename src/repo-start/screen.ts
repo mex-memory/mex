@@ -179,7 +179,7 @@ export function renderNext(options: { short: boolean; learning?: string; agents?
   ], mode);
   // Without the native hook nothing reaches an agent, so nothing here may promise it.
   if (options.hooksOff) return renderNotes([
-    "Nothing reaches your agents yet: MEX's native hook is missing. Reinstall MEX, then run mex install.",
+    "Nothing reaches your agents yet: MEX's native hook is missing. Run npm install -g --include=optional mex-agent, then mex install.",
     ...(options.summary ? ["", ...options.summary, "", undo] : []),
   ], mode);
   if (options.short) return renderNotes(['Saved notes reach new sessions; mex note "<fact>" adds one.'], mode);

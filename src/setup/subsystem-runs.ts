@@ -18,7 +18,7 @@
  * missing or broken agent CLI) stop the phase with a message saying a rerun of
  * `mex setup` continues. Every step is recorded, so a rerun keeps what is done.
  */
-import { execFileSync } from "node:child_process";
+import { runGit } from "../git-run.js";
 import { createScopedSourcePredicate } from "../graph/status.js";
 import { isSupportedSourceFile } from "../graph/extraction/grammars.js";
 import { freemem, totalmem } from "node:os";
@@ -259,12 +259,10 @@ export function renderPlanProgress(state: SetupPlanState): string {
 
 /** One bounded Git listing per plan, never a filesystem walk of ignored folders. */
 export function discoverSkippedSourceFolders(projectRoot: string): string[] {
+  const listed = runGit({ args: ["ls-files", "-z", "--cached"], cwd: projectRoot, maxBuffer: 4 * 1024 * 1024 });
+  if (listed.kind !== "ok") return [];
   try {
-    const paths = execFileSync("git", ["ls-files", "-z", "--cached"], {
-      windowsHide: true,
-      cwd: projectRoot, encoding: "utf8", maxBuffer: 4 * 1024 * 1024, timeout: 5_000,
-      stdio: ["ignore", "pipe", "ignore"],
-    }).split("\0").filter((path) => isSupportedSourceFile(path)
+    const paths = listed.stdout.split("\0").filter((path) => isSupportedSourceFile(path)
       && !path.split("/").some((part) => part.startsWith(".")));
     const isScopedSource = createScopedSourcePredicate(projectRoot);
     const folders = new Set<string>();

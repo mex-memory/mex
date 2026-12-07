@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/delivery"
 	"github.com/mex-memory/mex/native/internal/contract"
 )
@@ -115,6 +116,24 @@ func writeChanged(file string, state changeState) {
 	if os.Rename(tmp, file) != nil {
 		_ = os.Remove(tmp)
 	}
+}
+
+// attributedEdits is the files this session already recorded, so a later
+// shell command does not journal them again as its own edits.
+func attributedEdits(recordDirectory string, ev contract.Event) []string {
+	if recordDirectory == "" || ev.Checkout == "" || ev.SessionID == "" || ev.Tool == nil || ev.Tool.Name != contract.ToolShell {
+		return nil
+	}
+	if ev.Kind != contract.PostTool && ev.Kind != contract.PostToolFailure {
+		return nil
+	}
+	var out []string
+	for path := range loadChanged(changedPath(recordDirectory, ev)).Lines {
+		if rel, ok := capture.EditPath(ev.Checkout, path); ok {
+			out = append(out, rel)
+		}
+	}
+	return out
 }
 
 // sessionChanged loads edits only for events that can use them in a card.

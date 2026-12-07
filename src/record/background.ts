@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { cliEntryPath } from "../hooks/shim/launcher.js";
 import { VERSION } from "../version.js";
 import { openRecord, openRecordReadOnly, type RecordReader, type RecordWriter } from "./index.js";
 import { recordLocation, type LocationOptions } from "./location.js";
-import { enqueueJob, hasPendingWork, ownerId, processAlive, recoverInterruptedJobs, releaseJobs, requeueReadyJobs, runOneBatch, type EnqueueOptions, type EnqueueResult } from "./jobs.js";
+import { enqueueJob, hasPendingWork, helperWork, ownerId, processAlive, recoverInterruptedJobs, releaseJobs, requeueReadyJobs, runOneBatch, type EnqueueOptions, type EnqueueResult, type StuckJob } from "./jobs.js";
 import { decodeMemoryRestart, encodeMemoryRestart, MEMORY_HOLD_REASON, MEMORY_RESTART_KEY, nextMemoryRestart } from "./memory-restart.js";
 import { checkpointLearningRows } from "./learning-rows.js";
 import "./job-kinds.js";
@@ -24,6 +25,7 @@ import { ledgerPending, settlePendingLedger } from "../ledger/background.js";
 import { queueStopChecks, stopChecksPending } from "../learn-deeper/stop-check.js";
 import { queueDueWeekly, weeklyWakeDue } from "../learn-deeper/weekly-schedule.js";
 import { backgroundUninstalled } from "./background-stop.js";
+import { helperForHome } from "./process-identity.js";
 
 /**
  * The background process: started on demand, one per user, runs jobs batch by batch.
@@ -96,13 +98,138 @@ export function leaseLive(row: LeaseRow, settings: Pick<BackgroundSettings, "lea
   return at - Date.parse(row.heartbeat_at) < settings.leaseMs;
 }
 
-export interface BackgroundStatus { running: boolean; pid?: number; version?: string; startedAt?: string; enabled: boolean; hold?: string; }
-export function backgroundStatus(reader: RecordWriter | Pick<RecordReader, "get" | "setting">): BackgroundStatus {
+/**
+ * A history read can block the helper, and its heartbeats, for this long: the
+ * synchronous git call in the history job. Past that, a live pid may belong to
+ * an unrelated program, so the command line is checked once.
+ */
+const HELPER_BLOCK_MS = 120_000;
+let heldIdentity: { pid: number; heartbeat: string; at: number; keep: boolean } | undefined;
+
+/**
+ * A same-version helper that is still alive keeps this home even when a long
+ * git read has blocked its heartbeat. A dead pid, and a different version, do not.
+ * A pid that has been quiet longer than that read is kept only when it is this
+ * home's helper, or when its command line cannot be read.
+ */
+function helperStillRunning(row: LeaseRow, home: string, now = Date.now(), alive = processAlive): boolean {
+  if (!row.owner || !row.pid || row.version !== VERSION || row.request === "exit" || !alive(row.pid)) return false;
+  const beat = row.heartbeat_at ? Date.parse(row.heartbeat_at) : Number.NaN;
+  const quiet = Number.isFinite(beat) ? now - beat : Number.POSITIVE_INFINITY;
+  if (quiet <= HELPER_BLOCK_MS || !home) return true;
+  const cached = heldIdentity;
+  if (cached && cached.pid === row.pid && cached.heartbeat === (row.heartbeat_at ?? "") && now - cached.at < 5_000) return cached.keep;
+  const who = helperForHome(row.pid, home, process.argv[1] ?? "", { alive });
+  const keep = who === "ours" || who === "unknown";
+  heldIdentity = { pid: row.pid, heartbeat: row.heartbeat_at ?? "", at: now, keep };
+  return keep;
+}
+
+function statusHome(reader: StatusReader): string {
+  const location = (reader as { location?: { home?: unknown } }).location;
+  return typeof location?.home === "string" ? location.home : "";
+}
+
+/** What the live helper is doing. `running` on the status stays "the process is up". */
+export type BackgroundActivity = "job" | "waiting" | "hub" | "graph" | "idle";
+export interface BackgroundStatus {
+  running: boolean; pid?: number; version?: string; startedAt?: string; enabled: boolean; hold?: string;
+  activity?: BackgroundActivity; jobsRunning?: number; /** Epoch ms when an idle helper exits. */
+  stopsAt?: number;
+  /** Waiting jobs that do not keep the helper up, newest first. */
+  stuck?: readonly StuckJob[];
+}
+type StatusReader = RecordWriter | Pick<RecordReader, "get" | "setting">;
+const ACTIVITY_KEY = "activity";
+
+/** Last moment the helper had something to do. Ignored once its lease is dead. */
+function readActivity(reader: StatusReader): { at?: number; busy?: "graph" } {
+  const raw = reader.setting("background", ACTIVITY_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as { at?: unknown; busy?: unknown };
+    const at = typeof parsed.at === "string" ? Date.parse(parsed.at) : NaN;
+    return { ...(Number.isFinite(at) ? { at } : {}), ...(parsed.busy === "graph" ? { busy: "graph" as const } : {}) };
+  } catch { return {}; }
+}
+
+export function backgroundStatus(reader: StatusReader, now = Date.now()): BackgroundStatus {
   const row = "get" in reader ? reader.get<LeaseRow>(LEASE_QUERY) : lease(reader);
+  const settings = backgroundSettings(reader);
   const enabled = backgroundEnabled(reader);
-  const hold = decodeMemoryRestart(reader.setting("background", MEMORY_RESTART_KEY), Date.now()).hold ? MEMORY_HOLD_REASON : undefined;
-  if (!row || !leaseLive(row, backgroundSettings(reader))) return { running: false, enabled, ...(hold ? { hold } : {}) };
-  return { running: true, enabled, pid: row.pid ?? undefined, version: row.version ?? undefined, startedAt: row.started_at ?? undefined };
+  const hold = decodeMemoryRestart(reader.setting("background", MEMORY_RESTART_KEY), now).hold ? MEMORY_HOLD_REASON : undefined;
+  // A live same-version helper is up even when git has blocked its heartbeat.
+  if (!row || (!leaseLive(row, settings, now) && !helperStillRunning(row, statusHome(reader), now))) return { running: false, enabled, ...(hold ? { hold } : {}) };
+  const work = helperWork(reader, now, settings.idleMs);
+  const noted = readActivity(reader);
+  const hubOpen = row.hub_until !== null && Date.parse(row.hub_until) > now;
+  let activity: BackgroundActivity;
+  let stopsAt: number | undefined;
+  if (work.running > 0) activity = "job";
+  else if (work.occupied) activity = "waiting";
+  else if (hubOpen) activity = "hub";
+  else if (noted.busy === "graph") activity = "graph";
+  else {
+    activity = "idle";
+    const last = noted.at ?? (row.started_at ? Date.parse(row.started_at) : NaN);
+    if (Number.isFinite(last)) stopsAt = last + settings.idleMs;
+  }
+  return {
+    running: true, enabled, pid: row.pid ?? undefined, version: row.version ?? undefined, startedAt: row.started_at ?? undefined,
+    activity, jobsRunning: work.running, ...(stopsAt !== undefined ? { stopsAt } : {}),
+    ...(activity === "idle" && work.stuck.length ? { stuck: work.stuck } : {}),
+  };
+}
+
+/** One sentence for `mex jobs`, `mex status` and `mex doctor`. A live process is not the same as a job in progress. */
+export function describeBackground(status: BackgroundStatus | undefined, now = Date.now()): string {
+  if (!status) return "Background: not started yet.";
+  if (!status.enabled) return "Background: off · run waiting jobs here with `mex jobs run`";
+  if (!status.running && status.hold) return `Background: ${status.hold}`;
+  if (!status.running) return "Background: not running. It starts when work is waiting; `mex jobs run` runs it here.";
+  const count = status.jobsRunning ?? 1;
+  switch (status.activity) {
+    case "job": return count === 1 ? "Background: running a job." : `Background: running ${count} jobs.`;
+    case "waiting": return "Background: up, with work waiting.";
+    case "hub": return "Background: up while the Hub is open.";
+    case "graph": return "Background: working on the code map.";
+    default: {
+      const base = status.stopsAt === undefined ? "Background: idle. It stops after 15 minutes with nothing to do."
+        : status.stopsAt > now ? `Background: idle. It stops at ${new Date(status.stopsAt).toLocaleTimeString()}.`
+          : "Background: idle. It stops on the next check.";
+      return idleWithWaiting(base, status.stuck);
+    }
+  }
+}
+
+/** The idle sentence plus the jobs that are waiting on a person or a setting. */
+function idleWithWaiting(base: string, stuck: readonly StuckJob[] | undefined): string {
+  if (!stuck?.length) return base;
+  const shown = stuck.slice(0, 4).map((job) => `${job.label} is waiting: ${job.reason}`);
+  const extra = stuck.length - shown.length;
+  const more = extra === 0 ? "" : extra === 1 ? " 1 more is waiting." : ` ${extra} more are waiting.`;
+  return `${base} ${shown.join(" ")}${more}`;
+}
+
+/** `running` here means a job is in progress. `process` says whether the helper is up. */
+export function backgroundReport(status: BackgroundStatus | undefined): {
+  running: boolean; enabled: boolean; process: "up" | "down"; activity: BackgroundActivity | "down"; working: boolean;
+  pid?: number; startedAt?: string; version?: string; hold?: string; jobsRunning?: number; stopsAt?: string;
+  waitingOn?: { label: string; reason: string }[];
+} {
+  if (!status) return { running: false, enabled: true, process: "down", activity: "down", working: false };
+  const activity = status.running ? status.activity ?? "idle" : "down";
+  const working = activity === "job" || activity === "waiting" || activity === "hub" || activity === "graph";
+  return {
+    running: activity === "job", enabled: status.enabled, process: status.running ? "up" : "down", activity, working,
+    ...(status.pid !== undefined ? { pid: status.pid } : {}),
+    ...(status.version ? { version: status.version } : {}),
+    ...(status.startedAt ? { startedAt: status.startedAt } : {}),
+    ...(status.hold ? { hold: status.hold } : {}),
+    ...(status.running && status.jobsRunning !== undefined ? { jobsRunning: status.jobsRunning } : {}),
+    ...(activity === "idle" && status.stopsAt !== undefined ? { stopsAt: new Date(status.stopsAt).toISOString() } : {}),
+    ...(activity === "idle" && status.stuck?.length ? { waitingOn: status.stuck.map((job) => ({ label: job.label, reason: job.reason })) } : {}),
+  };
 }
 
 // ── The marker the CLI checks cheaply ──
@@ -116,6 +243,15 @@ export function markPending(writer: RecordWriter): void {
 }
 function clearPending(writer: RecordWriter): void {
   try { unlinkSync(join(writer.location.home, "jobs-pending")); } catch { /* already gone */ }
+}
+
+/** The batch just parked a job on a person or a setting, rather than doing work that can continue. */
+function batchParked(writer: RecordWriter): boolean {
+  try {
+    const latest = writer.db.prepare("SELECT state, wait_hold FROM jobs ORDER BY updated_at DESC, rowid DESC LIMIT 1")
+      .get() as { state: string; wait_hold: string | null } | undefined;
+    return latest?.state === "waiting" && latest.wait_hold !== "soon";
+  } catch { return false; }
 }
 
 /** Queue a job and leave the marker, so the next `mex` command or session start runs it. */
@@ -156,24 +292,17 @@ export function ensureBackground(options: EnsureOptions = {}): EnsureResult {
     if (!backgroundEnabled(writer)) return { started: false, reason: "disabled" };
     const settings = backgroundSettings(writer);
     const row = lease(writer);
-    const live = leaseLive(row, settings);
-    if (live && row.version === VERSION) return { started: false, reason: "running" };
+    // Ask what work is waiting before taking the write lock. That look can open its own transactions.
+    if (helperStillRunning(row, writer.location.home) || (leaseLive(row, settings) && row.version === VERSION)) return { started: false, reason: "running" };
     if (!options.force && !backgroundWorkWaiting(writer)) {
       clearPending(writer);
       return { started: false, reason: "no-work" };
     }
-    // Another command started one moments ago and it hasn't taken the lease yet.
-    const spawned = writer.db.prepare("SELECT spawned_at FROM background WHERE id=1").get() as { spawned_at: string | null };
-    if (!live && spawned.spawned_at && Date.now() - Date.parse(spawned.spawned_at) < STARTING_MS) return { started: false, reason: "starting" };
-    let replacing: string | undefined;
-    if (live) {
-      // Version handshake: ask the old process to finish its batch and hand over.
-      writer.db.prepare("UPDATE background SET request='exit' WHERE id=1 AND owner=?").run(row.owner);
-      replacing = row.version ?? "unknown";
-    }
-    const launched = launchBackground(writer, options, settings);
+    const claimed = claimLaunch(writer, settings);
+    if (claimed.kind !== "go") return { started: false, reason: claimed.kind };
+    const launched = launchBackground(writer, options, settings, claimed.at);
     if (!launched.started) return launched;
-    return { ...launched, ...(replacing ? { replacing } : {}) };
+    return { ...launched, ...(claimed.replacing ? { replacing: claimed.replacing } : {}) };
   } catch {
     return { started: false, reason: "failed" };
   } finally { try { writer?.close(); } catch { /* observation only */ } }
@@ -214,16 +343,90 @@ export function backgroundWorkWaiting(writer: RecordWriter): boolean {
 /** Below this, Node cannot load the worker, so a memory stop would kill the next process before it can run. */
 const HEAP_FLOOR_MB = 256;
 
-function launchBackground(writer: RecordWriter, options: EnsureOptions, settings: BackgroundSettings): EnsureResult {
-  const entry = options.entry ?? process.argv[1];
-  if (!entry) return { started: false, reason: "no-entry" };
-  if (!backgroundEnabled(writer)) return { started: false, reason: "disabled" };
+/** The default helper arguments, with this home on the command line so another home is a different command. */
+function launchArgs(args: string[] | undefined, home: string): string[] {
+  const chosen = args ?? ["__background"];
+  if (chosen.length === 1 && chosen[0] === "__background") return ["__background", home];
+  return chosen;
+}
+
+/**
+ * Reserve the start before the process exists. Two commands can both see a free
+ * lease; the write lock lets only one of them launch.
+ */
+function claimLaunch(writer: RecordWriter, settings: BackgroundSettings):
+  { kind: "go"; at: string; replacing?: string } | { kind: "running" | "starting" | "disabled" } {
+  writer.db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!backgroundEnabled(writer)) { writer.db.exec("COMMIT"); return { kind: "disabled" }; }
+    const row = lease(writer);
+    if (helperStillRunning(row, writer.location.home) || (leaseLive(row, settings) && row.version === VERSION)) {
+      writer.db.exec("COMMIT");
+      return { kind: "running" };
+    }
+    const spawned = writer.db.prepare("SELECT spawned_at FROM background WHERE id=1").get() as { spawned_at: string | null };
+    // The claim is written before the process exists, so a second start in this window does not launch another helper.
+    if (spawned.spawned_at && Date.now() - Date.parse(spawned.spawned_at) < STARTING_MS) {
+      writer.db.exec("COMMIT");
+      return { kind: "starting" };
+    }
+    let replacing: string | undefined;
+    if (leaseLive(row, settings)) {
+      // Version handshake: ask the old process to finish its batch and hand over.
+      writer.db.prepare("UPDATE background SET request='exit' WHERE id=1 AND owner=?").run(row.owner);
+      replacing = row.version ?? "unknown";
+    }
+    const at = new Date().toISOString();
+    writer.db.prepare("UPDATE background SET spawned_at=? WHERE id=1").run(at);
+    writer.db.exec("COMMIT");
+    return { kind: "go", at, ...(replacing ? { replacing } : {}) };
+  } catch (error) {
+    try { writer.db.exec("ROLLBACK"); } catch { /* closed */ }
+    throw error;
+  }
+}
+
+function claimSpawnSlot(writer: RecordWriter): string | "starting" {
+  writer.db.exec("BEGIN IMMEDIATE");
+  try {
+    const spawned = writer.db.prepare("SELECT spawned_at FROM background WHERE id=1").get() as { spawned_at: string | null };
+    if (spawned.spawned_at && Date.now() - Date.parse(spawned.spawned_at) < STARTING_MS) {
+      writer.db.exec("COMMIT");
+      return "starting";
+    }
+    const at = new Date().toISOString();
+    writer.db.prepare("UPDATE background SET spawned_at=? WHERE id=1").run(at);
+    writer.db.exec("COMMIT");
+    return at;
+  } catch (error) {
+    try { writer.db.exec("ROLLBACK"); } catch { /* closed */ }
+    throw error;
+  }
+}
+
+function releaseClaim(writer: RecordWriter, at: string): void {
+  try { writer.db.prepare("UPDATE background SET spawned_at=NULL WHERE id=1 AND spawned_at=?").run(at); }
+  catch { /* the next start waits out this short claim */ }
+}
+
+function launchBackground(writer: RecordWriter, options: EnsureOptions, settings: BackgroundSettings, claimedAt?: string): EnsureResult {
+  const entry = cliEntryPath(options.entry ?? process.argv[1]);
+  if (!entry || !backgroundEnabled(writer)) {
+    if (claimedAt) releaseClaim(writer, claimedAt);
+    return { started: false, reason: entry ? "disabled" : "no-entry" };
+  }
+  let at = claimedAt;
+  if (!at) {
+    const claimed = claimSpawnSlot(writer);
+    if (claimed === "starting") return { started: false, reason: "starting" };
+    at = claimed;
+  }
   let logFd: number | undefined;
   try {
     logFd = openLog(writer.location.home);
     // The RSS cap can be lower than this floor. The worker still stops as soon as it is over that cap.
     const heapMb = Math.max(settings.memoryMb, HEAP_FLOOR_MB);
-    const child = spawn(process.execPath, [`--max-old-space-size=${heapMb}`, entry, ...(options.args ?? ["__background"])], {
+    const child = spawn(process.execPath, [`--max-old-space-size=${heapMb}`, entry, ...launchArgs(options.args, writer.location.home)], {
       detached: true, windowsHide: true, stdio: ["ignore", logFd, logFd],
       // Never the folder `mex` ran in: on Windows a process's working folder can't be deleted or renamed.
       cwd: writer.location.home,
@@ -231,10 +434,11 @@ function launchBackground(writer: RecordWriter, options: EnsureOptions, settings
     });
     child.on("error", () => { /* reported through the lease never appearing */ });
     child.unref();
-    if (!child.pid) return { started: false, reason: "failed" };
-    writer.db.prepare("UPDATE background SET spawned_at=? WHERE id=1").run(new Date().toISOString());
+    if (!child.pid) { releaseClaim(writer, at); return { started: false, reason: "failed" }; }
+    writer.db.prepare("UPDATE background SET spawned_at=? WHERE id=1 AND spawned_at=?").run(new Date().toISOString(), at);
     return { started: true, pid: child.pid };
   } catch {
+    releaseClaim(writer, at);
     return { started: false, reason: "failed" };
   } finally { if (logFd !== undefined) try { closeSync(logFd); } catch { /* already closed */ } }
 }
@@ -260,6 +464,14 @@ const saveRestart = (writer: RecordWriter, value: string) => {
   writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('background',?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
     .run(MEMORY_RESTART_KEY, value);
 };
+
+/** The idle clock and code-map work live in this process. Status commands only see the record. */
+function saveActivity(writer: RecordWriter, at: number, busy: "graph" | null): void {
+  const value = JSON.stringify({ at: new Date(at).toISOString(), ...(busy ? { busy } : {}) });
+  if (writer.setting("background", ACTIVITY_KEY) === value) return;
+  writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('background',?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
+    .run(ACTIVITY_KEY, value);
+}
 
 // ── Running it ──
 
@@ -307,6 +519,8 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     try {
       if (!backgroundEnabled(writer)) { writer.db.exec("COMMIT"); return "disabled"; }
       const row = lease(writer);
+      // A stale heartbeat is not a free lease while that same version is still alive.
+      if (row.owner !== self && helperStillRunning(row, writer.location.home, clock())) { writer.db.exec("COMMIT"); return "duplicate"; }
       if (leaseLive(row, settings, clock()) && row.owner !== self) {
         writer.db.exec("COMMIT");
         return row.version === VERSION && row.request !== "exit" ? "duplicate" : false;
@@ -392,6 +606,12 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     if (recovered) log(`recovered ${recovered} interrupted job${recovered === 1 ? "" : "s"}`);
     graph = new BackgroundGraph(writer, queueJob, log, shutdown.signal);
     let lastWork = clock();
+    // One admit on start, so a setting that changed is tried even during a backoff.
+    let admitBlocked = true;
+    const remember = (busy: "graph" | null) => {
+      try { saveActivity(writer, lastWork, busy); } catch { /* status falls back to when the process started */ }
+    };
+    remember(null);
     let lastTelemetry = -Infinity;
     let lastFreshness = -Infinity;
     for (;;) {
@@ -412,12 +632,17 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
       // before usage reports, graph work and model batches, so the next session reads the new file.
       let staleRules = 0;
       try { staleRules = queuePendingNative(writer); } catch { /* the pass below retries */ }
-      if (staleRules > 0 && await runOneBatch(writer, self, { signal: shutdown.signal }) === "ran") lastWork = clock();
+      if (staleRules > 0 && await runOneBatch(writer, self, { signal: shutdown.signal }) === "ran" && !batchParked(writer)) {
+        lastWork = clock();
+        remember(null);
+      }
       if (clock() - lastTelemetry >= 60_000) {
         lastTelemetry = clock();
         try { await sendUsageReports(writer, clock()); } catch { /* Usage reporting never stops product jobs. */ }
       }
-      requeueReadyJobs(writer);
+      const admit = admitBlocked;
+      admitBlocked = false;
+      requeueReadyJobs(writer, undefined, { admitBlocked: admit });
       // Files the hook saw edited land in the graph warm, then get re-parsed.
       try { await graph.collect(); } catch { /* the next pass reads them */ }
       queuePendingRefreshes(writer);
@@ -453,13 +678,20 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
       checkUninstall();
       if (shutdown.signal.aborted) return stop("disabled");
       const outcome = await runOneBatch(writer, self, { signal: shutdown.signal });
-      if (outcome === "ran") { lastWork = clock(); continue; }
+      const work = helperWork(writer, clock(), settings.idleMs);
+      // Parking a job on a person or a setting is not work this process can finish.
+      const parked = outcome === "ran" && !work.occupied && batchParked(writer);
+      if (outcome === "ran" && !parked) { lastWork = clock(); remember(null); continue; }
       const hubOpen = row.hub_until !== null && Date.parse(row.hub_until) > clock();
-      const pending = hasPendingWork({ all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never });
-      if (!pending && !hubOpen && !graph.busy) {
-        clearPending(writer);
+      if (!work.occupied && !hubOpen && !graph.busy) {
+        // A blocked job stays queued for the next start, so the marker stays too.
+        if (!hasPendingWork({ all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never })) clearPending(writer);
+        remember(null);
         if (clock() - lastWork >= settings.idleMs) return stop("idle");
-      } else if (hubOpen || graph.busy) lastWork = clock();
+      } else if (hubOpen || graph.busy) {
+        lastWork = clock();
+        remember(graph.busy ? "graph" : null);
+      } else remember(null);
       await graph.sleep(settings.pollMs);
     }
   } catch (error) {
@@ -483,6 +715,7 @@ export async function runPendingInForeground(writer: RecordWriter, budgetMs = 60
   queueDueWeekly(writer, queueJob);
   const end = Date.now() + budgetMs;
   let batches = 0;
+  let admitBlocked = true;
   while (Date.now() < end) {
     // The same durable requests work when the detached process cannot start.
     queueStopChecks(writer, queueJob);
@@ -491,7 +724,9 @@ export async function runPendingInForeground(writer: RecordWriter, budgetMs = 60
     queuePendingNative(writer);
     queuePendingSetupRefresh(writer);
     try { queuePendingFailPass(writer, queueJob); } catch { /* the background retries */ }
-    requeueReadyJobs(writer);
+    const admit = admitBlocked;
+    admitBlocked = false;
+    requeueReadyJobs(writer, undefined, { admitBlocked: admit });
     if (await runOneBatch(writer, self) === "idle") break;
     batches++;
     onBatch?.();

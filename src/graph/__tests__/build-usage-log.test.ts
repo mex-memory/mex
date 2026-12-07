@@ -9,6 +9,8 @@ import { rebuildGraph, refreshGraph } from "../maintenance.js";
 import { graphLocation } from "../storage.js";
 import { graphEngineBinary } from "../native-engine.js";
 import { BackgroundGraph } from "../background-warm.js";
+import { NativeGraphServer } from "../native-serve.js";
+import * as processStats from "../process-stats.js";
 import { verifyGraph } from "../verify.js";
 import { writeShift } from "../../file-index/shifts.js";
 
@@ -17,7 +19,10 @@ import { writeShift } from "../../file-index/shifts.js";
 
 /** Temporary folders this file made, removed after its tests; an open handle on Windows only leaves one behind. */
 const temporaries: string[] = [];
-afterEach(() => vi.unstubAllEnvs());
+afterEach(() => {
+  vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+});
 function temporary(prefix: string): string {
   const folder = mkdtempSync(join(tmpdir(), prefix));
   temporaries.push(folder);
@@ -81,6 +86,9 @@ describe("graph usage log", () => {
   });
 
   it.skipIf(!graphEngineBinary())("includes Rust CPU and peak RSS in native build, refresh, and resident edit usage", async () => {
+    // Windows can charge no ticks to a short operation. Check the recorded
+    // totals with known samples instead of assuming each CPU delta is positive.
+    const nodeCpu = vi.spyOn(process, "cpuUsage").mockReturnValue({ user: 5000, system: 2000 });
     const root = fixture();
     const source = join(root, "a.ts");
     const build = await rebuildGraph(root);
@@ -90,6 +98,13 @@ describe("graph usage log", () => {
     const location = graphLocation(root);
     const writer = openRecord();
     const background = new BackgroundGraph(writer, () => { throw new Error("unexpected cold refresh"); }, () => {});
+    const takeUsage = NativeGraphServer.prototype.takeUsage;
+    const warmCpuMs = 31;
+    vi.spyOn(NativeGraphServer.prototype, "takeUsage").mockImplementation(function (this: NativeGraphServer) {
+      const sample = takeUsage.call(this);
+      expect(sample?.cpuMs).toBeGreaterThanOrEqual(0);
+      return sample && { ...sample, cpuMs: warmCpuMs };
+    });
     try {
       writeFileSync(source, "export function a(): number { return 3; }\n");
       const checkouts = join(location.directory, "checkouts");
@@ -99,20 +114,27 @@ describe("graph usage log", () => {
       writeFileSync(join(location.recordDirectory, "index-pending"), "");
       await background.collect();
       await background.run();
+      nodeCpu.mockReturnValue({ user: 0, system: 0 });
+      const addEngineUsage = processStats.addEngineUsage;
+      const verifySample = vi.spyOn(processStats, "addEngineUsage").mockImplementation((sample) => {
+        expect(sample.cpuMs).toBeGreaterThanOrEqual(0);
+        addEngineUsage({ ...sample, cpuMs: 0 });
+      });
       expect(await verifyGraph(root)).toMatchObject({ status: "match" });
+      expect(verifySample).toHaveBeenCalled();
       const logged = rows(root);
       expect(logged.map(({ kind, result }) => [kind, result])).toEqual([
         ["build", "ok"], ["refresh", "ok"], ["warm", "ok"], ["verify", "ok"],
       ]);
       for (const row of logged) {
-        expect(row.cpu_ms).toBeGreaterThan(0);
         expect(row.server_rss_mb).toBeGreaterThan(0);
         expect(row.peak_rss_mb).toBeGreaterThan(row.server_rss_mb!);
       }
       expect(logged[0]!.server_rss_mb).toBe(build.engine?.peakRssMb);
       expect(logged[1]!.server_rss_mb).toBe(refresh.engine?.peakRssMb);
-      expect(logged[0]!.cpu_ms).toBeGreaterThanOrEqual(build.engine?.cpuMs ?? Infinity);
-      expect(logged[1]!.cpu_ms).toBeGreaterThanOrEqual(refresh.engine?.cpuMs ?? Infinity);
+      expect(logged.map(({ cpu_ms }) => cpu_ms)).toEqual([
+        7 + build.engine!.cpuMs!, 7 + refresh.engine!.cpuMs!, 7 + warmCpuMs, 0,
+      ]);
     } finally {
       background.stop();
       writer.close();

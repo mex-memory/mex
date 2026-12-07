@@ -2,6 +2,7 @@ package shellparse
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -17,6 +18,66 @@ func TestSegments(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q", got)
 	}
+	if !reflect.DeepEqual(CommandParts(`cd src && grep -n "a|b" x.ts | head -5; echo 'x;y'`), want) {
+		t.Fatal("CommandParts diverged from Segments")
+	}
+}
+
+func TestCommandPartsSkipScriptBodies(t *testing.T) {
+	body := strings.Repeat("s=1\n", 40)
+	script := "cat > /tmp/edit.py <<'EOF'\n" + body + "EOF\nnode edit.mjs; npm run check\n"
+	parts := CommandParts(script)
+	if !containsPart(parts, "node edit.mjs") || !containsPart(parts, "npm run check") || containsPart(parts, "s=1") {
+		t.Fatalf("parts = %q", parts)
+	}
+	if i, j := partIndex(parts, "node edit.mjs"), partIndex(parts, "npm run check"); i < 0 || j < 0 || i > j {
+		t.Fatalf("check is not after the script: %q", parts)
+	}
+	// A newline after the script is the separator. It must not be swallowed.
+	bare := "cat > core/order.js <<'EOF'\nbody\nEOF\nnpm run check\n"
+	if parts = CommandParts(bare); !containsPart(parts, "npm run check") || containsPart(parts, "body") {
+		t.Fatalf("newline after the script was lost: %q", parts)
+	}
+	// A line of the script is not a command, even when it looks like the check.
+	quoted := "cat > /tmp/edit.py <<'EOF'\nnpm run check\nEOF\nnode edit.mjs\n"
+	parts = CommandParts(quoted)
+	if containsPart(parts, "npm run check") || !containsPart(parts, "node edit.mjs") {
+		t.Fatalf("script line counted as a command: %q", parts)
+	}
+	ps := "Set-Content core/a.js -Value @'\n" + strings.Repeat("line\n", 30) + "'@; npm run check"
+	parts = CommandParts(ps)
+	if !containsPart(parts, "npm run check") || containsPart(parts, "line") {
+		t.Fatalf("here-string: %q", parts)
+	}
+	compact := CompactCommand(script)
+	if strings.Contains(compact, "s=1") || !strings.Contains(compact, "npm run check") || len(compact) > 200 {
+		t.Fatalf("compact = %q (%d)", compact, len(compact))
+	}
+	if CompactCommand("npm test") != "npm test" {
+		t.Fatal("a short command was rewritten")
+	}
+	huge := strings.Repeat("echo a;", 20000) + "npm run check"
+	parts = CommandParts(huge)
+	if len(parts) == 0 || parts[0] != TruncatedPart || !containsPart(parts, "npm run check") {
+		head := ""
+		if len(parts) > 0 {
+			head = parts[0]
+		}
+		t.Fatalf("huge command dropped its tail: %d parts, head %q", len(parts), head)
+	}
+}
+
+func containsPart(parts []string, want string) bool {
+	return partIndex(parts, want) >= 0
+}
+
+func partIndex(parts []string, want string) int {
+	for i, p := range parts {
+		if strings.TrimSpace(p) == want {
+			return i
+		}
+	}
+	return -1
 }
 
 func TestResolve(t *testing.T) {
@@ -54,6 +115,16 @@ func TestPosixReads(t *testing.T) {
 		{"sed -n 0p a.ts", false, nil},
 		{"head -n x a.ts", false, nil},
 		{"npm test", false, nil},
+		{"cat src/a.ts 2>/dev/null", false, []Read{r("src/a.ts", 0, 0, 0)}},
+		{"less src/a.ts", false, []Read{r("src/a.ts", 0, 0, 0)}},
+		{"more +10 src/a.ts", false, []Read{r("src/a.ts", 0, 0, 0)}},
+		{"rg -n pattern core/money.js", false, []Read{r("core/money.js", 0, 0, 0)}},
+		{"git grep -n pattern -- core/order.js", false, []Read{r("core/order.js", 0, 0, 0)}},
+		{"cat src/a.ts > /dev/null", false, nil},
+		{"grep -r foo .", false, nil},
+		{"git show HEAD:file", false, nil},
+		{"echo core/order.js", false, nil},
+		{"rg -n pattern core", false, nil},
 	}
 	for _, c := range cases {
 		got := Reads(c.cmd, root, c.precise)
@@ -81,6 +152,9 @@ func TestPowerShellReads(t *testing.T) {
 		{"(Get-Content 'src/core.ts')[3..8]", r("src/core.ts", 4, 6, 0)},
 		{"GET-CONTENT src/core.ts -TotalCount 10 | Select-Object -Last 3", r("src/core.ts", 8, 3, 0)},
 		{"cd src; gc core.ts", r("src/core.ts", 0, 0, 0)},
+		{"gc x.ts -Raw", r("x.ts", 0, 0, 0)},
+		{"$content = Get-Content routes.json -Raw", r("routes.json", 0, 0, 0)},
+		{"Get-Content core/order.js 2>$null", r("core/order.js", 0, 0, 0)},
 	}
 	for _, c := range cases {
 		got := Reads(c.cmd, root, false)
@@ -88,7 +162,9 @@ func TestPowerShellReads(t *testing.T) {
 			t.Errorf("%q: got %+v, want %+v", c.cmd, got, c.want)
 		}
 	}
-	for _, cmd := range []string{"Get-Content $path", "gc *.ts", "gc x.ts -Tail nope", "(Get-Content x.ts)[8..3]", "gc x.ts -Raw"} {
+	// -Raw is a whole-file read. Live sessions use it; an unknown flag used to
+	// drop the read, which hid the file from anchored rules.
+	for _, cmd := range []string{"Get-Content $path", "gc *.ts", "gc x.ts -Tail nope", "(Get-Content x.ts)[8..3]", "gc *.ts -Raw", "Get-Content $path -Raw"} {
 		if got := Reads(cmd, root, false); len(got) != 0 {
 			t.Errorf("%q should abstain, got %+v", cmd, got)
 		}

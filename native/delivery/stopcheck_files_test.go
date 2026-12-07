@@ -147,6 +147,11 @@ func TestStopSendsBackForTheWrongLockfile(t *testing.T) {
 			t.Fatalf("reason lacks %q:\n%s", want, r.Reason)
 		}
 	}
+	const ask = "MEX asked the agent to fix the lockfile before finishing."
+	if r.PersonLine != ask || strings.Contains(r.Reason, ask) {
+		t.Fatalf("person line: %q\nreason: %s", r.PersonLine, r.Reason)
+	}
+	assertShownToPerson(t, r, ask, true)
 	f.journal(commandRow("npm install", 0))
 	if r := stopNow(f); r.Decision != "" {
 		t.Fatalf("sent back twice: %+v", r)

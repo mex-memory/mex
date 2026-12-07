@@ -20,7 +20,8 @@ const fixture = JSON.parse(readFileSync(new URL("./fixtures/network.json", impor
 };
 const repo = { host: "github.com", slug: "example/repo" } as const;
 const url = "https://github.com/example/repo/pull/1";
-const at = Date.parse("2026-11-23T00:00:00Z");
+// A matching source stays fresh for 14 days. A fixed November instant is past that window.
+const at = Date.now() - 60 * 60 * 1000;
 const description = fixture.bodies.PR_fixture!;
 const cases: Array<NetworkGroup & { id: string; state?: "same" | "edited" | "deleted" }> = [
   { id: "mx_net001", url, nodes: ["IC_fixture", "PR_fixture"], hash: evidenceDigest([fixture.bodies.IC_fixture!, description]), complete: true, state: "same" },

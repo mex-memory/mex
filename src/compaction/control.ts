@@ -45,7 +45,7 @@ export function compactStates(reader: RecordReader, checkout: string) {
   return entries(reader).map(row => row.change).filter(change => change.scope === "user" || change.checkout === checkout).map(publicState);
 }
 
-export function compactSettingFiles(reader: RecordReader): string[] {
+export function compactSettingFiles(reader: RecordReader | RecordWriter): string[] {
   return entries(reader).flatMap(({ change }) => change.state === "active" ? [change.path] : []);
 }
 

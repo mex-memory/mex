@@ -1,4 +1,4 @@
-import { additionalUninstallPaths, installAgents, installationChanges, uninstallAgents, type InstallResult } from "./index.js";
+import { additionalUninstallPaths, installAgents, installationChanges, previewRemovableDirectories, uninstallAgents, type InstallResult } from "./index.js";
 import { recordLocation } from "../record/location.js";
 
 function summary(result: InstallResult) {
@@ -25,13 +25,22 @@ export async function runInstall(options: { dryRun?: boolean; json?: boolean } =
 export async function runUninstall(options: { dryRun?: boolean; json?: boolean; purge?: boolean } = {}): Promise<void> {
   const changes = installationChanges();
   const paths = [...new Set([...changes.map(change => change.path), ...additionalUninstallPaths()])];
+  const preview = previewRemovableDirectories();
   if (!options.json) {
-    console.log(paths.length ? "MEX will restore the following files. The shim is removed last." : "No recorded installation changes.");
+    if (!paths.length && !preview.directories.length) console.log("No recorded installation changes.");
+    else if (paths.length) console.log(options.dryRun
+      ? "MEX would restore the following files. It would remove the shim last."
+      : "MEX will restore the following files. The shim is removed last.");
     for (const path of paths) console.log(`  ${path}`);
-    if (!options.purge) console.log("MEX data will be kept. Use --purge to delete it.");
+    if (preview.directories.length) {
+      console.log(options.dryRun ? "MEX would remove these empty folders:" : "MEX will remove these empty folders:");
+      for (const path of preview.directories) console.log(`  ${path}`);
+    }
+    if (options.dryRun) for (const note of preview.notes) console.log(note);
+    if (!options.purge) console.log(options.dryRun ? "MEX data would be kept. Use --purge to delete it." : "MEX data will be kept. Use --purge to delete it.");
   }
   if (options.dryRun) {
-    if (options.json) console.log(JSON.stringify({ dryRun: true, paths, purge: !!options.purge }));
+    if (options.json) console.log(JSON.stringify({ dryRun: true, paths, directories: preview.directories, notes: preview.notes, purge: !!options.purge }));
     return;
   }
   const result = await uninstallAgents(options);
@@ -41,5 +50,6 @@ export async function runUninstall(options: { dryRun?: boolean; json?: boolean; 
     for (const path of result.conflicts) console.error(`  ${path}`);
   } else console.log(result.purged ? "MEX is off on this machine. Hooks, runtime and data removed. Run mex install to install again."
     : `MEX is off on this machine. Your notes are kept in ${recordLocation().home}; mex uninstall --purge removes them.`);
+  if (!options.json) for (const note of result.notes ?? []) console.log(note);
   if (result.conflicts.length) process.exitCode = 1;
 }

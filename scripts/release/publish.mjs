@@ -3,6 +3,49 @@ import { verifyBundle } from './bundle.mjs';
 import { authorize } from './plan.mjs';
 import { npm, npmEnvironment, run } from './commands.mjs';
 
+// A later package list should not open one registry connection per name.
+const registryLookupLimit = 4;
+
+function missingPackageMessage(names) {
+  const label = names.length === 1 ? 'package' : 'packages';
+  const each = names.length === 1 ? 'that name' : 'each name';
+  return `Missing npm ${label}: ${names.join(', ')}. Publish a placeholder version under ${each}, then add a trusted publisher for release.yml in the npm-publish environment. See docs/design/ci.md.`;
+}
+
+export async function checkRegistryPrerequisites(plan, request = fetch) {
+  const names = plan.packages.map((entry) => entry.name);
+  const results = [];
+  for (let index = 0; index < names.length; index += registryLookupLimit) {
+    const batch = names.slice(index, index + registryLookupLimit);
+    results.push(...await Promise.all(batch.map(async (name) => {
+      try {
+        const response = await request(`https://registry.npmjs.org/${name}`, { method: 'HEAD', signal: AbortSignal.timeout(15_000) });
+        return { name, status: response.status, ok: response.ok };
+      } catch (error) {
+        return { name, error };
+      }
+    })));
+  }
+  const missing = [];
+  const problems = [];
+  let cause;
+  for (const result of results) {
+    if (result.error) {
+      cause ??= result.error;
+      problems.push(`Could not check ${result.name} on npm: ${result.error.message}`);
+    } else if (result.status === 404) missing.push(result.name);
+    else if (!result.ok) problems.push(`Could not check ${result.name} on npm: HTTP ${result.status}.`);
+  }
+  const lines = [];
+  if (missing.length) lines.push(missingPackageMessage(missing));
+  lines.push(...problems);
+  if (!lines.length) return;
+  const message = lines.join('\n');
+  // A rehearsal warns and continues. A real release stops before the gates.
+  if (plan.dryRun) return message;
+  throw new Error(message, cause ? { cause } : undefined);
+}
+
 export async function publishBundle(directory, plan, evidence, { invoke = npm, verify = verifyBundle, env = process.env, log = console.log } = {}) {
   authorize(plan, evidence);
   if (!plan.dryRun && (env.GITHUB_ACTIONS !== 'true' || !['push', 'workflow_dispatch'].includes(env.GITHUB_EVENT_NAME) || env.GITHUB_SHA !== plan.commit)) throw new Error('Real publishing is allowed only in the protected release workflow');

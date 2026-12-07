@@ -1,6 +1,8 @@
 package claude
 
 import (
+	"encoding/json"
+	"os"
 	"strings"
 	"testing"
 
@@ -87,6 +89,49 @@ func TestFailureCarriesInterrupt(t *testing.T) {
 	raw = []byte(`{"session_id":"s","cwd":"/repo","hook_event_name":"PostToolUseFailure","tool_name":"Read","tool_input":{"file_path":"/repo/a.ts"},"error":"File does not exist."}`)
 	if ev, _ = (Profile{}).Parse("PostToolUseFailure", raw); ev.Tool.Output.Interrupted {
 		t.Fatal("not interrupted")
+	}
+}
+
+// PostToolUse and PostToolBatch of one Bash call carry the same tool_use_id.
+// prompt_id is the turn, so two calls in that turn share it and it cannot
+// name one command.
+func TestBatchToolUseIDMatchesPostTool(t *testing.T) {
+	postRaw, err := os.ReadFile("testdata/payloads/2.1.323/PostToolUse-Bash.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	batchRaw, err := os.ReadFile("testdata/payloads/2.1.323/PostToolBatch-Bash+Bash.json")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var postMap, batchMap map[string]any
+	if json.Unmarshal(postRaw, &postMap) != nil || json.Unmarshal(batchRaw, &batchMap) != nil {
+		t.Fatal("fixtures")
+	}
+	if postMap["prompt_id"] == "" || postMap["prompt_id"] != batchMap["prompt_id"] {
+		t.Fatal("the fixtures are not the same turn")
+	}
+	post, err := Profile{}.Parse("PostToolUse", postRaw)
+	if err != nil || post.Tool == nil {
+		t.Fatal(err)
+	}
+	batch, err := Profile{}.Parse("PostToolBatch", batchRaw)
+	if err != nil || len(batch.Batch) != 2 {
+		t.Fatal(err)
+	}
+	if post.Tool.UseID == "" || post.Tool.UseID != batch.Batch[0].UseID {
+		t.Fatalf("post %q batch %q", post.Tool.UseID, batch.Batch[0].UseID)
+	}
+	if batch.Batch[1].UseID == "" || batch.Batch[1].UseID == batch.Batch[0].UseID {
+		t.Fatalf("the other call in the turn must keep its own id, got %q and %q", batch.Batch[0].UseID, batch.Batch[1].UseID)
+	}
+	bare, err := Profile{}.Parse("PostToolBatch", []byte(`{"tool_calls":[{"tool_name":"Bash","tool_input":{"command":"npm test"},"tool_response":"ok"}]}`))
+	if err != nil || len(bare.Batch) != 1 || bare.Batch[0].UseID != "" {
+		t.Fatalf("a call with no id got %q %v", bare.Batch[0].UseID, err)
+	}
+	back, err := Profile{}.Parse("PostToolBatch", []byte(`{"tool_calls":[{"tool_name":"Bash","tool_input":{"command":"npm test","run_in_background":true},"tool_use_id":"toolu_bg","tool_response":"started"}]}`))
+	if err != nil || len(back.Batch) != 1 || !back.Batch[0].Output.Background || back.Batch[0].UseID != "toolu_bg" {
+		t.Fatalf("background batch: %+v %v", back.Batch, err)
 	}
 }
 

@@ -178,12 +178,12 @@ func TestReaderOlderMissingBusyNewer(t *testing.T) {
 		t.Fatal("reader wrote")
 	}
 	reader.Close()
-	if _, err := db.Exec("PRAGMA user_version=8"); err != nil {
+	if _, err := db.Exec(fmt.Sprintf("PRAGMA user_version=%d", RecordSchemaVersion)); err != nil {
 		t.Fatal(err)
 	}
 	reader, err = openRecord(location, testBudget)
 	if err != nil {
-		t.Fatalf("model slot migration: %v", err)
+		t.Fatalf("current record version: %v", err)
 	}
 	reader.Close()
 	if _, err := db.Exec("BEGIN EXCLUSIVE"); err != nil {
@@ -376,15 +376,33 @@ func TestDamagedHooksDatabaseIsSetAsideAndReplaced(t *testing.T) {
 	if moved, err := SetAsideDamagedHooks(context.Background(), location.Hooks, time.Now()); moved != "" || err != nil {
 		t.Fatal("a healthy hooks.db was set aside", moved, err)
 	}
-	// A recovery lock left by a hook that died is taken over once it is old.
-	if err := os.WriteFile(location.Hooks+".recover", nil, 0o600); err != nil {
+	// A file left by a previous process does not imply an active lock.
+	lock, err := lockHooksOpen(context.Background(), location.Hooks)
+	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := SetAsideDamagedHooks(context.Background(), location.Hooks, time.Now()); !errors.Is(err, ErrRecoveryBusy) {
-		t.Fatal("a fresh recovery lock was ignored", err)
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
+	defer cancel()
+	_, err = openHookDatabaseWithin(ctx, location, testBudget, false, WriterBusyTimeoutMS)
+	unlockHooksOpen(lock)
+	if !errors.Is(err, ErrRecoveryBusy) || !errors.Is(err, context.DeadlineExceeded) || !Unavailable(err) {
+		t.Fatal("an active open lock did not fail open at the deadline", err)
 	}
-	if _, err := SetAsideDamagedHooks(context.Background(), location.Hooks, time.Now().Add(time.Minute)); err != nil {
-		t.Fatal("a stale recovery lock blocked recovery", err)
+	if moved, err := SetAsideDamagedHooks(t.Context(), location.Hooks, time.Now()); moved != "" || err != nil {
+		t.Fatal("a released lock prevented reopening the healthy database", moved, err)
+	}
+}
+
+func TestHooksOpenFailsOpenWhenDirectoryIsUnavailable(t *testing.T) {
+	parent := filepath.Join(t.TempDir(), "file")
+	if err := os.WriteFile(parent, []byte("keep this file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if hooks, err := OpenHooks(Location{Hooks: filepath.Join(parent, "hooks.db")}); hooks != nil || !Unavailable(err) {
+		t.Fatalf("unusable directory did not fail open: %v", err)
+	}
+	if data, err := os.ReadFile(parent); err != nil || string(data) != "keep this file" {
+		t.Fatalf("the existing file changed: %q, %v", data, err)
 	}
 }
 
