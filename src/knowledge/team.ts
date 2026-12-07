@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { opendirSync } from "node:fs";
+import { runGit } from "../git-run.js";
 import { join } from "node:path";
 import { repositoryRoot } from "../record/project.js";
 import { atomicCreateArtifact, atomicReplaceArtifact } from "../team/artifacts/filesystem.js";
@@ -19,19 +19,13 @@ export interface TeamPreview { id: string; path: string; revision: string; befor
 const ROOT = ".mex/learned";
 const hash = (text: string) => createHash("sha256").update(text).digest("hex");
 const rootFor = (options: KnowledgeOptions) => repositoryRoot(options.projectPath);
-const GIT_MS = 1500;
 
 /** `answered` is false when git timed out, was stopped, or never started. A non-zero exit still answered. */
 function gitText(root: string, args: string[], input?: string): { ok: true; stdout: string } | { ok: false; answered: boolean } {
-  try {
-    return { ok: true, stdout: execFileSync("git", ["-C", root, ...args], {
-      encoding: "utf8", timeout: GIT_MS, maxBuffer: 2 * 1024 * 1024, windowsHide: true,
-      stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"], ...(input === undefined ? {} : { input }),
-    }) };
-  } catch (error) {
-    const err = error as NodeJS.ErrnoException & { status?: number | null; signal?: NodeJS.Signals | null };
-    return { ok: false, answered: err.code !== "ETIMEDOUT" && !err.signal && typeof err.status === "number" };
-  }
+  const result = runGit({ args: ["-C", root, ...args], input, maxBuffer: 2 * 1024 * 1024 });
+  if (result.kind === "ok") return { ok: true, stdout: result.stdout };
+  // A miss must not fall through to another ref, or the label would name the wrong branch.
+  return { ok: false, answered: result.kind === "exit" };
 }
 
 function defaultEntries(root: string): Map<string, string> | undefined {

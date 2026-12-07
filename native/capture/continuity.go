@@ -176,7 +176,11 @@ func ContinuityCarry(ev contract.Event, env Env) (Carry, bool) {
 		return Carry{}, false
 	}
 	head := Head(ev.Checkout, branch)
-	if Merged(ev.Checkout, branch, head) {
+	merged, known := Merged(ev.Checkout, branch, head)
+	if !known {
+		return Carry{}, false
+	}
+	if merged {
 		_ = removeFile(path)
 		return Carry{}, false
 	}

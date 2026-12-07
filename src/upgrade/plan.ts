@@ -1,6 +1,6 @@
 /** Exact upgrade preview. Scratch worktrees never touch the invoking checkout. */
-import { execFileSync } from "node:child_process";
 import { existsSync, mkdtempSync, rmdirSync } from "node:fs";
+import { gitMissSentence, runGit } from "../git-run.js";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
@@ -54,11 +54,22 @@ function branch(root: string, date: string): string {
   throw new KnowledgeError("UPGRADE_BRANCH", "Too many upgrade branches today; review the old ones first.");
 }
 
-/** One Git call for a whole path list: a real repo has thousands of paths, and each call costs a process. */
+/**
+ * One git call for a whole path list. A full index can be slow, so the ceiling is
+ * long and the command is not started twice. A miss throws: an empty list would
+ * look like a repo with nothing in it.
+ */
+const LIST_MS = 30_000;
 function list(root: string, ...args: string[]): string[] {
-  const out = execFileSync("git", ["-C", root, ...(process.platform === "win32" ? ["-c", "core.longpaths=true"] : []), ...args],
-    { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], windowsHide: true, maxBuffer: 1024 * 1024 * 1024 });
-  return out.split(args.includes("-z") ? "\0" : "\n").filter(Boolean);
+  const result = runGit({
+    args: ["-C", root, ...(process.platform === "win32" ? ["-c", "core.longpaths=true"] : []), ...args],
+    mode: "once", timeoutMs: LIST_MS, maxBuffer: 1024 * 1024 * 1024,
+  });
+  if (result.kind !== "ok") {
+    const code = result.kind === "missing" ? "GIT_UNAVAILABLE" : result.kind === "unanswered" ? "GIT_SLOW" : "GIT_REFUSED";
+    throw new KnowledgeError(code, gitMissSentence(result, "list this repo's files"));
+  }
+  return result.stdout.split(args.includes("-z") ? "\0" : "\n").filter(Boolean);
 }
 
 /**

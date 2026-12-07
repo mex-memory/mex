@@ -1,7 +1,8 @@
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
-import { execFileSync } from "node:child_process";
+import { markGitPatient, markGitSpent } from "../git-run.js";
 import { withGitCheckout } from "./git-checkout.js";
 
 export function shortHash(text: string): string {
@@ -93,6 +94,24 @@ function settled(rootPath: string, error: unknown): ProjectIdentity {
   if (notAWorkTree(error) || plainFailure(error)) return folderId(rootPath);
   return unknownId(rootPath, error);
 }
+/**
+ * A cheap lookup. One longer look when git does not answer, so a loaded machine still gets
+ * the real root. A history walk is not sent here: restarting it would throw away the first.
+ */
+function ask(git: GitRunner, directory: string, args: string[], timeoutMs: number): string {
+  try { return git(directory, args, timeoutMs); }
+  catch (error) {
+    if (timeoutMs !== QUICK_MS || !didNotAnswer(error)) throw error;
+    try {
+      const answer = git(directory, args, ROOT_LOOKUP_MS);
+      markGitPatient();
+      return answer;
+    } catch (again) {
+      if (didNotAnswer(again)) markGitSpent();
+      throw again;
+    }
+  }
+}
 
 export class UnresolvedProject extends Error {
   readonly reason: "unanswered" | "refused";
@@ -111,13 +130,19 @@ export function unresolvedSentence(project: ProjectIdentity, didNot: string): st
   return `Git didn't finish reading this repo's history, so MEX didn't ${didNot}. Run \`mex\` again.`;
 }
 
-/** The real top level, or the folder itself when git cannot name one. Does not read history. */
+/**
+ * The real top level. The folder itself when git says this is not a work tree, or git is not installed.
+ * A timeout is not that: the directory may be a subdirectory of the repository.
+ */
 export function repositoryRoot(directory: string, git: GitRunner = runGit): string {
   let rootPath = realPath(directory);
   try {
-    const top = git(rootPath, ["rev-parse", "--show-toplevel"], QUICK_MS).split(/\r?\n/u)[0];
+    const top = ask(git, rootPath, ["rev-parse", "--show-toplevel"], QUICK_MS).split(/\r?\n/u)[0];
     if (top) rootPath = realPath(top);
-  } catch { /* the folder is the root when git cannot name one */ }
+  } catch (error) {
+    if (notAWorkTree(error) || plainFailure(error)) return rootPath;
+    throw new UnresolvedProject(unknownId(rootPath, error), "use this folder as the repo");
+  }
   return rootPath;
 }
 
@@ -132,7 +157,7 @@ export function projectIdentity(directory: string, git: GitRunner = runGit, know
     // milliseconds on Windows.
     const [top, shallow] = known.top !== undefined && known.shallow !== undefined
       ? [known.top, known.shallow ? "true" : "false"]
-      : git(rootPath, ["rev-parse", "--show-toplevel", "--is-shallow-repository"], QUICK_MS).split(/\r?\n/u);
+      : ask(git, rootPath, ["rev-parse", "--show-toplevel", "--is-shallow-repository"], QUICK_MS).split(/\r?\n/u);
     if (!top) throw new Error("git printed no top level");
     rootPath = realPath(top);
     if (shallow === "true") return folderId(rootPath, "shallow");
@@ -147,8 +172,8 @@ export function projectIdentity(directory: string, git: GitRunner = runGit, know
     // An unborn branch fails at once. A timeout, or any other fatal, must not be read as that.
     if (didNotAnswer(error) || !missingHead(error)) return unknownId(rootPath, error);
     try {
-      const ref = git(rootPath, ["symbolic-ref", "--quiet", "HEAD"], QUICK_MS);
-      const refs = git(rootPath, ["for-each-ref", "--format=%(refname)", "--", ref], QUICK_MS).split(/\r?\n/);
+      const ref = ask(git, rootPath, ["symbolic-ref", "--quiet", "HEAD"], QUICK_MS);
+      const refs = ask(git, rootPath, ["for-each-ref", "--format=%(refname)", "--", ref], QUICK_MS).split(/\r?\n/);
       if (ref.startsWith("refs/heads/") && !refs.includes(ref)) return folderId(rootPath, "unborn");
     } catch (follow) {
       return settled(rootPath, follow);

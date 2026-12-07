@@ -1,4 +1,4 @@
-import { daysSinceLastChange, commitsSinceLastChange, commitsTouchingPathsSinceLastChange } from "../../git.js";
+import { daysSinceLastChange, commitsSinceLastChange, commitsTouchingPathsSinceLastChange, GitReadError } from "../../git.js";
 import { existsSync } from "node:fs";
 import { isAbsolute, relative, resolve } from "node:path";
 import { toPosix } from "../../paths.js";
@@ -102,13 +102,23 @@ export async function checkStaleness(
 ): Promise<DriftIssue[]> {
   const { warnDays, errorDays, warnCommits, errorCommits } = thresholds;
 
-  const days = await daysSinceLastChange(filePath, cwd);
+  // A miss is not "this file is fresh". Keep a finished read; say so about the one that didn't finish.
+  let missed: string | undefined;
+  const finished = async <T>(read: Promise<T>): Promise<T | null> => {
+    try { return await read; }
+    catch (error) {
+      if (!(error instanceof GitReadError)) throw error;
+      missed ??= error.message;
+      return null;
+    }
+  };
+  const days = await finished(daysSinceLastChange(filePath, cwd));
   const scoped = opts.referencedPaths !== undefined;
   const commits = !scoped
-    ? await commitsSinceLastChange(filePath, cwd)
+    ? await finished(commitsSinceLastChange(filePath, cwd))
     : opts.referencedPaths!.length === 0
       ? null
-      : await commitsTouchingPathsSinceLastChange(filePath, opts.referencedPaths!, cwd);
+      : await finished(commitsTouchingPathsSinceLastChange(filePath, opts.referencedPaths!, cwd));
 
   const signals: StaleSignal[] = [];
   if (days !== null) {
@@ -132,23 +142,16 @@ export async function checkStaleness(
     }
   }
 
-  if (signals.length === 0) return [];
-
-  const severity = signals.reduce<Severity>(
-    (acc, s) => (SEVERITY_RANK[s.severity] > SEVERITY_RANK[acc] ? s.severity : acc),
-    signals[0].severity
-  );
-  const message = signals.map((s) => s.message).join("; ");
-
-  return [
-    {
-      code: "STALE_FILE",
-      severity,
-      file: source,
-      line: null,
-      message,
-    },
-  ];
+  const issues: DriftIssue[] = [];
+  if (signals.length > 0) {
+    const severity = signals.reduce<Severity>(
+      (acc, s) => (SEVERITY_RANK[s.severity] > SEVERITY_RANK[acc] ? s.severity : acc),
+      signals[0].severity
+    );
+    issues.push({ code: "STALE_FILE", severity, file: source, line: null, message: signals.map((s) => s.message).join("; ") });
+  }
+  if (missed) issues.push({ code: "GIT_UNREAD", severity: "warning", file: source, line: null, message: missed });
+  return issues;
 }
 
 export function daysSinceFrontmatterDate(value: string | undefined, now = new Date()): number | null {

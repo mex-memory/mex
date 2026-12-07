@@ -95,7 +95,8 @@ describe("turning a repository on", () => {
       git(r.root, "worktree", "add", "-q", wt, "-b", "wt");
       asked.length = 0;
       expect(turnOnRepository(writer, r.root, counting, known)).toMatchObject({ registered: false, worktrees: 1 });
-      expect(asked).toContain("worktree list --porcelain");
+      // The other checkouts are listed by the shared git helper, not this 1.5s runner.
+      expect(asked).not.toContain("worktree list --porcelain");
     } finally { writer.close(); }
   });
 });

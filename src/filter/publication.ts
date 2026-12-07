@@ -1,5 +1,5 @@
-import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { gitMissingSentence, gitSlowSentence, runGit } from "../git-run.js";
 import { z } from "zod";
 import type { RecordWriter } from "../record/index.js";
 import { openHooksReadOnly } from "../record/index.js";
@@ -105,7 +105,14 @@ export function verifySources(writer: RecordWriter, project: string, entry: Know
   }); } finally { hooks?.close(); }
 }
 function git(root: string, args: string[], bytes = 1 << 20): string {
-  return execFileSync("git", ["--literal-pathspecs", "-C", root, ...args], { encoding: "utf8", timeout: 1500, maxBuffer: bytes, windowsHide: true, stdio: ["ignore", "pipe", "ignore"], env: backgroundEnvironment() });
+  const result = runGit({
+    args: ["--literal-pathspecs", "-C", root, ...args], mode: "once", timeoutMs: 10_000,
+    maxBuffer: bytes, env: backgroundEnvironment(),
+  });
+  if (result.kind === "ok") return result.stdout;
+  if (result.kind === "unanswered") throw new Error(gitSlowSentence("publish this note"));
+  if (result.kind === "missing") throw new Error(gitMissingSentence("publish this note"));
+  throw Object.assign(new Error(result.stderr || `git exited ${result.status}`), { status: result.status });
 }
 function stamp(root: string): string { return hash(git(root, ["diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--", "."], 4 << 20) + git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"])); }
 function overlap(a: string[], b: string[]): boolean {

@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetGitPace } from "../../git-run.js";
 import { buildKnowledgeCommands } from "../cli.js";
 import { type KnowledgeEntry } from "../entry.js";
 import { expand, recall } from "../store.js";
@@ -64,6 +65,7 @@ beforeEach(() => {
   git("commit", "-m", "Fixture");
 });
 afterEach(() => {
+  resetGitPace();
   vi.unstubAllEnvs();
   rmSync(root, { recursive: true, force: true });
 });

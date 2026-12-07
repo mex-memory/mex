@@ -7,7 +7,49 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/mex-memory/mex/native/internal/contract"
 )
+
+func TestSlowGitDoesNotDropContinuity(t *testing.T) {
+	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	root := captureRepo(t)
+	head := captureGit(t, root, "rev-parse", "HEAD")
+	merged, known := Merged(root, "feat/capture", head)
+	if !known || merged {
+		t.Fatalf("a branch still at its first commit is not merged: merged %v known %v", merged, known)
+	}
+	record := t.TempDir()
+	now := time.Now().UTC().Truncate(time.Second)
+	path := ContinuityPath(record, root, "feat/capture")
+	if err := writeJSON(path, Continuity{
+		Version: 1, ProjectID: "p", Checkout: root, Branch: "feat/capture", Head: head,
+		Session: "earlier", Agent: "claude-code", Updated: now.Format(time.RFC3339), LastAsk: "finish the note",
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ev := contract.Event{Checkout: root, SessionID: "later", Agent: "claude-code"}
+	env := Env{RecordDirectory: record, Now: now}
+	old := gitTimeout
+	gitTimeout = time.Millisecond
+	t.Cleanup(func() { gitTimeout = old })
+	if carry, ok := ContinuityCarry(ev, env); ok || carry.Text != "" {
+		t.Fatalf("slow git produced a carry: %+v %v", carry, ok)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("slow git removed the snapshot")
+	}
+	gitTimeout = old
+	carry, ok := ContinuityCarry(ev, env)
+	if !ok || !strings.Contains(carry.Text, "finish the note") {
+		t.Fatalf("a real unmerged branch hid its carry: %+v %v", carry, ok)
+	}
+	if _, err := os.Stat(path); err != nil {
+		t.Fatal("showing the carry removed the snapshot")
+	}
+}
 
 func TestWorktreePatch(t *testing.T) {
 	t.Setenv("GIT_CONFIG_GLOBAL", os.DevNull)

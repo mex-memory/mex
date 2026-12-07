@@ -14,6 +14,7 @@ import { MEMORY_HOLD_REASON, MEMORY_RESTART_LIMIT } from "../memory-restart.js";
  * don't depend on dist/ being built.
  */
 let bundle: string;
+let ensureBundle: string;
 let mod: typeof import("../background.js");
 let records: typeof import("../index.js");
 let jobs: typeof import("../jobs.js");
@@ -31,11 +32,18 @@ beforeAll(async () => {
   mkdirSync(resolve("node_modules", ".cache"), { recursive: true });
   const root = mkdtempSync(resolve("node_modules", ".cache", "mex-bg-bundle-"));
   writeFileSync(join(root, "package.json"), readFileSync(resolve("package.json")));
+  const ensureSource = join(root, "ensure-main.ts");
+  writeFileSync(ensureSource, [
+    `import { ensureBackground } from ${JSON.stringify(resolve("src/record/background.ts"))};`,
+    `const result = ensureBackground({ home: process.argv[2], entry: process.argv[3], args: [], force: true });`,
+    `process.stdout.write(JSON.stringify(result));`,
+  ].join("\n"));
   await build({
-    entry: { entry: resolve("src/record/background-entry.ts") }, outDir: join(root, "dist"), format: ["esm"],
+    entry: { entry: resolve("src/record/background-entry.ts"), ensure: ensureSource }, outDir: join(root, "dist"), format: ["esm"],
     platform: "node", target: "node22", splitting: false, sourcemap: false, dts: false, clean: false, silent: true, config: false,
   });
   bundle = join(root, "dist", "entry.js");
+  ensureBundle = join(root, "dist", "ensure.js");
   for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
   // Registration of the demo kind reads MEX_JOBS_DEMO when the module loads.
   mod = await import("../background.js");
@@ -138,6 +146,81 @@ describe("the background process, for real", () => {
     const live = lease();
     expect(live.owner).not.toBeNull();
     expect(children.filter((child) => child.exitCode === null).map((child) => child.pid)).toEqual([live.pid]);
+  }, 30_000);
+
+  it("does not start a second helper while the same version is still alive", async () => {
+    const sleeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+    if (sleeper.pid === undefined) throw new Error("sleeper did not start");
+    const pid = sleeper.pid;
+    pids.push(pid);
+    const version = (await import("../../version.js")).VERSION;
+    writer.db.prepare("UPDATE background SET owner=?,pid=?,version=?,heartbeat_at=?,request=NULL,spawned_at=NULL WHERE id=1")
+      .run(`background:${pid}:held`, pid, version, new Date(Date.now() - 60_000).toISOString());
+    queueDemo({ batches: 1, delayMs: 10 });
+    expect(start()).toEqual({ started: false, reason: "running" });
+    expect(mod.backgroundStatus(writer).running).toBe(true);
+    const child = spawn(process.execPath, [bundle], {
+      env: { ...process.env, MEX_BACKGROUND: "1", MEX_RECORD_HOME: writer.location.home }, stdio: "ignore", windowsHide: true,
+    });
+    pids.push(child.pid!);
+    expect(await new Promise((done) => child.on("exit", done))).toBe(0);
+    expect(lease().pid).toBe(pid);
+    expect(alive(pid)).toBe(true);
+    expect(startedPids(logText())).toEqual([]);
+  }, 30_000);
+
+  it("replaces a same-version helper that has already exited", async () => {
+    writer.db.prepare("UPDATE background SET owner='background:999999:gone',pid=999999,version=?,heartbeat_at=?,request=NULL,spawned_at=NULL WHERE id=1")
+      .run((await import("../../version.js")).VERSION, new Date(Date.now() - 60_000).toISOString());
+    const queued = queueDemo({ batches: 1, delayMs: 10 });
+    expect(start().started).toBe(true);
+    await until(() => job(queued.id).state, (state) => state === "done");
+  }, 30_000);
+
+  it("starts one helper when two commands start it together", async () => {
+    queueDemo({ batches: 2, delayMs: 50 });
+    const run = () => spawn(process.execPath, [ensureBundle, writer.location.home, bundle], {
+      stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: process.env,
+    });
+    const children = [run(), run()];
+    const read = (child: ReturnType<typeof spawn>) => new Promise<string>((done, reject) => {
+      let out = "";
+      let err = "";
+      child.stdout?.on("data", (chunk) => { out += chunk; });
+      child.stderr?.on("data", (chunk) => { err += chunk; });
+      child.on("exit", (code) => code === 0 ? done(out) : reject(new Error(err || out || `exit ${code}`)));
+    });
+    const results = (await Promise.all(children.map(read))).map((text) => JSON.parse(text) as { started: boolean; reason?: string });
+    expect(results.filter((result) => result.started)).toHaveLength(1);
+    expect(results.every((result) => result.started || result.reason === "starting" || result.reason === "running")).toBe(true);
+    await until(() => startedPids(logText()), (pids) => pids.length === 1);
+    expect(startedPids(logText())).toHaveLength(1);
+  }, 30_000);
+
+  it("puts this home on the helper command and leaves a caller-chosen argument list alone", async () => {
+    const entry = join(home, "print.js");
+    const marked = join(home, "marked.txt");
+    const plain = join(home, "plain.txt");
+    writeFileSync(entry, `require("node:fs").writeFileSync(process.env.OUT, JSON.stringify(process.argv));\n`);
+    const markedRun = mod.ensureBackground({
+      home: writer.location.home, entry, force: true, env: { ...process.env, OUT: marked },
+    });
+    expect(markedRun.started).toBe(true);
+    if (markedRun.started) pids.push(markedRun.pid);
+    await until(() => existsSync(marked), (value) => value);
+    const markedArgv = JSON.parse(readFileSync(marked, "utf8")) as string[];
+    expect(markedArgv.slice(-2)).toEqual(["__background", writer.location.home]);
+    if (markedRun.started) await until(() => alive(markedRun.pid), (value) => !value);
+    writer.db.prepare("UPDATE background SET owner=NULL,pid=NULL,heartbeat_at=NULL,request=NULL,spawned_at=NULL WHERE id=1").run();
+    const plainRun = mod.ensureBackground({
+      home: writer.location.home, entry, args: [], force: true, env: { ...process.env, OUT: plain },
+    });
+    expect(plainRun.started).toBe(true);
+    if (plainRun.started) pids.push(plainRun.pid);
+    await until(() => existsSync(plain), (value) => value);
+    const plainArgv = JSON.parse(readFileSync(plain, "utf8")) as string[];
+    expect(plainArgv).not.toContain("__background");
+    expect(plainArgv).not.toContain(writer.location.home);
   }, 30_000);
 
   it("a second start while one is starting or running does nothing", async () => {

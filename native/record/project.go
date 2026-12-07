@@ -62,11 +62,14 @@ func classifyGit(err error) string {
 	if err == nil {
 		return ""
 	}
-	if errors.Is(err, context.DeadlineExceeded) {
+	if errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled) {
 		return "unanswered"
 	}
 	var exitErr *exec.ExitError
 	if errors.As(err, &exitErr) {
+		if exitErr.ProcessState != nil && !exitErr.ProcessState.Exited() {
+			return "unanswered"
+		}
 		text := strings.ToLower(string(exitErr.Stderr))
 		if strings.Contains(text, "not a git repository") || strings.Contains(text, "must be run in a work tree") {
 			return "folder"

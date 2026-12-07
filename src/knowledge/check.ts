@@ -2,7 +2,8 @@
  * `mex check`: per-entry verdicts from the native evaluator, store gates and
  * conformance. No score; it fails only on proven problems.
  */
-import { execFileSync, spawnSync } from "node:child_process";
+import { spawnSync } from "node:child_process";
+import { gitMissSentence, runGit } from "../git-run.js";
 import { existsSync, readdirSync } from "node:fs";
 import { join, relative, sep } from "node:path";
 import { findNativeBinary } from "../hooks/shim/binary.js";
@@ -114,8 +115,16 @@ export function recordCheck(binary: string, request: { checkout: string; project
   return parsed.check;
 }
 
-function git(root: string, ...args: string[]): string {
-  return execFileSync("git", ["-C", root, "-c", "core.quotePath=off", ...args], { windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"], maxBuffer: 64 * 1024 * 1024 });
+/** A complete git answer, or a thrown sentence. A diff is not started twice; a miss is not an empty diff. */
+function git(root: string, args: string[], didNot: string, heavy = false): string {
+  const result = runGit({
+    args: ["-C", root, "-c", "core.quotePath=off", ...args],
+    ...(heavy ? { mode: "once" as const, timeoutMs: 10_000 } : {}),
+    maxBuffer: 64 * 1024 * 1024,
+  });
+  if (result.kind === "ok") return result.stdout;
+  const code = result.kind === "missing" ? "GIT_UNAVAILABLE" : result.kind === "unanswered" ? "GIT_SLOW" : "GIT_REFUSED";
+  throw new KnowledgeError(code, gitMissSentence(result, didNot));
 }
 
 function entryFiles(directory: string, depth: number): string[] {
@@ -231,7 +240,7 @@ function conformance(recordDirectory: string, projectId: string, root: string, e
 function addedLines(root: string, base: string): Map<string, string[]> {
   const out = new Map<string, string[]>();
   let file = "";
-  for (const line of git(root, "diff", "--unified=0", "--no-color", "--no-ext-diff", `${base}...HEAD`).split("\n")) {
+  for (const line of git(root, ["diff", "--unified=0", "--no-color", "--no-ext-diff", `${base}...HEAD`], "read this change", true).split("\n")) {
     if (line.startsWith("+++ ")) { file = line.startsWith("+++ b/") ? line.slice(6) : ""; continue; }
     if (file && line.startsWith("+") && !line.startsWith("+++")) {
       if (!out.has(file)) out.set(file, []);
@@ -253,7 +262,7 @@ export function runCheck(options: CheckOptions): CheckReport {
   const homeExists = existsSync(project.location.home);
   const diff = options.diff;
   if (diff) {
-    git(root, "rev-parse", "--verify", `${diff}^{commit}`);
+    git(root, ["rev-parse", "--verify", `${diff}^{commit}`], "check this revision");
     // Without the evaluator every entry would read "unknown" and a branch
     // that breaks one would pass; a CI gate must not pass by default.
     if (!binary) throw new KnowledgeError("CHECKS_UNAVAILABLE", "mex check --diff needs MEX's native binary for this platform; reinstall MEX or set MEX_HOOK_BINARY.");
@@ -296,7 +305,7 @@ export function runCheck(options: CheckOptions): CheckReport {
 
   // A broken team entry is a proven problem: a complete check failed. With
   // --diff, only entries the branch touched: their file, or a file they read.
-  const touched = diff ? new Set(git(root, "diff", "--name-only", "--no-renames", `${diff}...HEAD`).split("\n").filter(Boolean)) : undefined;
+  const touched = diff ? new Set(git(root, ["diff", "--name-only", "--no-renames", `${diff}...HEAD`], "see which files this change touches", true).split("\n").filter(Boolean)) : undefined;
   const touches = (path: string, entry: KnowledgeEntry | undefined) => !touched || touched.has(relative(root, path).split(sep).join("/"))
     || !!entry?.mex.checks.some(c => Object.keys(c.files).some(f => touched.has(f)) || ("file" in c.target && touched.has(String(c.target.file))));
   for (const e of report.entries) {

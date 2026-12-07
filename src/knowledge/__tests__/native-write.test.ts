@@ -1,13 +1,17 @@
 import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { resetGitPace } from "../../git-run.js";
 import { uninstallAgents } from "../../install/index.js";
 import { openRecord } from "../../record/index.js";
+import { realPath } from "../../record/project.js";
 import { planNative } from "../native-plan.js";
 import type { Candidate } from "../native-select.js";
-import { excludeFile, writeNative } from "../native-write.js";
+import { GENERATED_MARK } from "../rule-files.js";
+import { excludeFile, restoreLegacyNativeFiles, writeNative } from "../native-write.js";
 import { changeNativeFile, EXCLUDE_END, EXCLUDE_START } from "../native-journal.js";
 import { entry } from "./fixtures.js";
 import { fileHash } from "../sections.js";
@@ -531,5 +535,37 @@ describe("writing native files", () => {
     expect(existsSync(join(parked, "original", "AGENTS.md"))).toBe(true);
     expect(readFileSync(join(parked, "original", ".gitignore"))).toEqual(ignore);
     expect(result.conflicts.map(path => path.replace(/\\/gu, "/")).some(path => path.includes("parked"))).toBe(false);
+  });
+
+  it("keeps a generated file when git does not answer during uninstall", () => {
+    const { root, project } = setup();
+    const canon = realPath(root);
+    const home = dirname(dirname(project));
+    const writer = openRecord({ home, isNetwork: () => false });
+    const body = `${GENERATED_MARK} -->\nKeep this.\n`;
+    const digest = `sha256:${createHash("sha256").update(body).digest("hex")}`;
+    mkdirSync(join(canon, ".mex"));
+    writeFileSync(join(canon, "AGENTS.md"), body);
+    writeFileSync(join(canon, ".mex", "native.json"), `${JSON.stringify({ version: 1, files: { "AGENTS.md": digest } })}\n`);
+    writer.db.prepare("INSERT INTO projects(id,root_path,kind,created_at) VALUES(?,?,?,?)")
+      .run("g-x", canon, "git", new Date().toISOString());
+    writer.db.prepare("INSERT INTO checkouts(project_id,path) VALUES(?,?)").run("g-x", canon);
+    const git = vi.mocked(execFileSync);
+    const run = git.getMockImplementation()!;
+    git.mockImplementation(((file: string, args: readonly string[], opts: Parameters<typeof execFileSync>[2]) => {
+      if (Array.isArray(args) && args.includes("ls-files")) {
+        throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT", signal: "SIGTERM", status: null, stderr: "" });
+      }
+      return run(file, args, opts);
+    }) as typeof execFileSync);
+    try {
+      const result = restoreLegacyNativeFiles(writer);
+      expect(result.restored.map(path => path.replace(/\\/gu, "/"))).not.toContain(join(canon, "AGENTS.md").replace(/\\/gu, "/"));
+      expect(readFileSync(join(canon, "AGENTS.md"), "utf8")).toBe(body);
+    } finally {
+      git.mockImplementation(run);
+      resetGitPace();
+      writer.close();
+    }
   });
 });

@@ -10,7 +10,7 @@ import { currentGraphPath } from "../graph/storage.js";
  * is cheap and bounded: one graph query for file paths (no source parsing) or a
  * bounded file listing, and one bounded `git log` call.
  */
-import { execFileSync } from "node:child_process";
+import { runGit } from "../git-run.js";
 import { existsSync, readdirSync, readFileSync, lstatSync } from "node:fs";
 import { resolve, posix } from "node:path";
 import { openGraphDatabase } from "../graph/db/database.js";
@@ -55,6 +55,8 @@ export interface SubsystemPlan {
   readonly source: "graph" | "tree";
   /** What ranked the subsystems: recent Git activity, or size alone (no Git, or no history). */
   readonly ranking: "activity" | "size";
+  /** The file list was read, but the commit log was not. Size is a fallback for this run, not "there is no history". */
+  readonly history?: "unread";
   /** Indexed source files in the whole project (tests included); the target count scales with this. */
   readonly sourceFiles: number;
   readonly target: SubsystemTarget;
@@ -376,18 +378,15 @@ function isSourceFile(path: string): boolean {
   return dot > path.lastIndexOf("/") && SOURCE_EXTENSIONS.has(path.slice(dot).toLowerCase());
 }
 
-/** Source files listed by Git (so ignore rules apply), or `null` outside a usable repository. */
-function listFilesWithGit(projectRoot: string): string[] | null {
-  try {
-    const output = execFileSync("git", ["ls-files", "-z", "--cached", "--others", "--exclude-standard"], {
-      windowsHide: true,
-      cwd: projectRoot, encoding: "utf8", maxBuffer: SUBSYSTEM_LIMITS.gitListBytes, timeout: SUBSYSTEM_LIMITS.gitTimeoutMs,
-      stdio: ["ignore", "pipe", "ignore"],
-    });
-    return output.split("\0").filter((path) => path !== "" && isSourceFile(path));
-  } catch {
-    return null;
-  }
+/** Source files listed by Git, `null` outside a usable repository, or `"unanswered"` when git did not answer. */
+function listFilesWithGit(projectRoot: string): string[] | null | "unanswered" {
+  const result = runGit({
+    args: ["ls-files", "-z", "--cached", "--others", "--exclude-standard"],
+    cwd: projectRoot, mode: "once", timeoutMs: SUBSYSTEM_LIMITS.gitTimeoutMs, maxBuffer: SUBSYSTEM_LIMITS.gitListBytes,
+  });
+  if (result.kind === "unanswered") return "unanswered";
+  if (result.kind !== "ok") return null;
+  return result.stdout.split("\0").filter((path) => path !== "" && isSourceFile(path));
 }
 
 /** Bounded directory walk for a checkout Git cannot list. Excluded folders are never entered. */
@@ -447,28 +446,25 @@ export function parseGitCommitFiles(output: string): string[][] {
 
 /**
  * The files changed by each recent commit from one bounded `git log` call.
- * `null` outside a usable repository, when Git fails, or when there is no
- * history in the window, so ranking falls back to size.
+ * `null` when there is no usable history (not a repository, a bad revision, an
+ * empty window). `"unread"` when git did not finish: ranking may use size, but
+ * that is not the same as having no history. One look; a log is not restarted.
  */
-export function readGitCommitFiles(projectRoot: string, options: GitHistoryOptions = {}): string[][] | null {
-  try {
-    const revision = options.revision;
-    if (revision !== undefined && (revision === "" || revision.startsWith("-"))) return null;
-    const args = [
+export function readGitCommitFiles(projectRoot: string, options: GitHistoryOptions = {}): string[][] | null | "unread" {
+  const revision = options.revision;
+  if (revision !== undefined && (revision === "" || revision.startsWith("-"))) return null;
+  const result = runGit({
+    args: [
       "-c", "core.quotepath=false", "log", "--name-only", "--no-renames", "--relative", "--format=%x01",
       "-n", String(SUBSYSTEM_LIMITS.gitLogCommits), `--since=${options.since ?? `${SUBSYSTEM_LIMITS.gitLogMonths} months ago`}`,
       ...(revision === undefined ? [] : [revision]), "--",
-    ];
-    const output = execFileSync("git", args, {
-      windowsHide: true,
-      cwd: options.gitRoot ?? projectRoot, encoding: "utf8", maxBuffer: SUBSYSTEM_LIMITS.gitLogBytes,
-      timeout: SUBSYSTEM_LIMITS.gitTimeoutMs, stdio: ["ignore", "pipe", "ignore"],
-    });
-    const commits = parseGitCommitFiles(output);
-    return commits.length === 0 ? null : commits;
-  } catch {
-    return null;
-  }
+    ],
+    cwd: options.gitRoot ?? projectRoot, mode: "once", timeoutMs: SUBSYSTEM_LIMITS.gitTimeoutMs, maxBuffer: SUBSYSTEM_LIMITS.gitLogBytes,
+  });
+  if (result.kind === "unanswered" || (result.kind === "exit" && /too large/i.test(result.stderr))) return "unread";
+  if (result.kind !== "ok") return null;
+  const commits = parseGitCommitFiles(result.stdout);
+  return commits.length === 0 ? null : commits;
 }
 
 /**
@@ -478,13 +474,20 @@ export function readGitCommitFiles(projectRoot: string, options: GitHistoryOptio
 export function computeSubsystemPlan(projectRoot: string, options: GitHistoryOptions = {}): SubsystemPlan | null {
   try {
     const graph = options.useGraph === false ? null : readGraphSubsystemInputs(projectRoot);
-    const files = graph?.files ?? listFilesWithGit(projectRoot) ?? walkSourceTree(projectRoot);
-    const commits = readGitCommitFiles(projectRoot, options);
+    const listed = graph?.files ?? listFilesWithGit(projectRoot);
+    // A slow git is not "no files". Walking the tree would include ignored paths.
+    if (listed === "unanswered") return null;
+    const files = listed ?? walkSourceTree(projectRoot);
+    const read = readGitCommitFiles(projectRoot, options);
+    const unread = read === "unread";
+    const commits = unread || read === null ? null : read;
     const fileEdges = graph?.fileEdges ?? readTreeImportEdges(projectRoot, files);
     const plan = rankSubsystemCandidates({
       files, ...(commits === null ? {} : { commits }), ...(fileEdges.length === 0 ? {} : { fileEdges }),
     });
-    return plan.candidates.length === 0 ? null : { ...plan, source: graph === null ? "tree" : "graph" };
+    return plan.candidates.length === 0 ? null : {
+      ...plan, source: graph === null ? "tree" : "graph", ...(unread ? { history: "unread" as const } : {}),
+    };
   } catch {
     return null;
   }

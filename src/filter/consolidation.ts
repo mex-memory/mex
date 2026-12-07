@@ -1,5 +1,4 @@
 import { randomBytes } from "node:crypto";
-import { execFileSync } from "node:child_process";
 import { z } from "zod";
 import type { RecordWriter } from "../record/index.js";
 import type { JobRow } from "../record/jobs.js";
@@ -8,11 +7,10 @@ import { gateEntry, assertNoSecrets } from "../knowledge/gates.js";
 import { references } from "../knowledge/references.js";
 import { claimHash, retiredClaimHashes, localSettings } from "../knowledge/state.js";
 import { snapshotNotes, publishNotes, recoverNotes } from "../knowledge/personal-store.js";
-import { hash, readSource, samePosition, position, type Position } from "../judge/evidence.js";
+import { hash, readPosition, readSource, samePosition, position, type Position } from "../judge/evidence.js";
 import { readFilterBatch, candidateSchema, sourceSchema, type FilterCandidate, type FilterDependencies } from "./job.js";
 import { filterAllowed, FILTER_LIMITS, type FilterParams } from "./input.js";
 import { privacyHolds, repoVocabulary } from "./privacy.js";
-import { backgroundEnvironment } from "./environment.js";
 import { stageContinuity, CONTINUITY_TTL } from "./continuity.js";
 
 const Group = z.object({ members: z.array(z.number().int().nonnegative()).min(1).max(128), target: z.string().max(128).nullable(), relation: z.enum(["duplicate", "correction"]), duplicates: z.array(z.string().max(128)).max(32).optional() }).strict();
@@ -26,11 +24,7 @@ const newId = () => `mx_${randomBytes(12).toString("hex")}`;
 const normalized = (text: string) => text.normalize("NFKC").trim().replace(/\s+/gu, " ");
 const terms = (text: string) => new Set(text.toLocaleLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []);
 function currentPosition(checkout: string): Position {
-  const read = (args: string[]) => {
-    try { return execFileSync("git", ["--literal-pathspecs", "-C", checkout, ...args], { windowsHide: true, encoding: "utf8", timeout: 1500, maxBuffer: 4096, stdio: ["ignore", "pipe", "ignore"], env: backgroundEnvironment() }).trim() || null; }
-    catch { return null; }
-  };
-  return { branch: read(["symbolic-ref", "--quiet", "HEAD"]), head: read(["rev-parse", "--verify", "HEAD"]) };
+  return readPosition(checkout);
 }
 function currentChecks(candidates: FilterCandidate[], checkout: string): boolean {
   const files = new Map<string, string>(); let bytes = 0;
