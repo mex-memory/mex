@@ -271,7 +271,40 @@ it("uses a conflicting proposal through the gate and retires only the personal e
   expect(expandPersonal(producerEntryId("code-facts", "pending"), options()).entry.text).toBe(proposed);
   const retired = parseEntry(readFileSync(personalPath(originalId), "utf8"));
   expect(retired.mex.retired?.reason).toBe("replaced in review");
+  expect(retired.mex.retired?.at).toBe("2026-11-16");
   expect(readFileSync(teamPath, "utf8")).toBe(teamRaw);
   expect(await contradiction("pending", "required", proposed)).toMatchObject({ status: "accepted", change: "unchanged" });
   expect(queue().items).toHaveLength(0);
+});
+
+it("retires the conflicting entry on the day the preview showed, across a UTC midnight", async () => {
+  const at = Date.parse("2026-12-07T23:30:00.000Z");
+  const later = Date.parse("2026-12-08T00:30:00.000Z");
+  let clock = at;
+  const moving = { ...deps(), clock: () => clock };
+  const proposeAt = async (key: string, type: "anti" | "required", words: string) => {
+    const proposal: Proposal = { producer: "code-facts", key, kind: "rule", text: words, source: { type: "mined", ref: "imports" },
+      model: "none", anchors: { scope: ["src/**"], when: [{ type, match: "literal", pattern: "from Internal" }] } };
+    return (await propose([proposal], { ...options(), now: new Date(clock) }))[0]!;
+  };
+  writer.db.prepare("UPDATE projects SET shared=0 WHERE id=?").run(project);
+  await proposeAt("old", "anti", "Internal imports stay in the adapter.");
+  const originalId = producerEntryId("code-facts", "old");
+  const proposed = "The adapter boundary uses this internal import.";
+  expect(await proposeAt("pending", "required", proposed)).toMatchObject({ status: "review" });
+  const preview = await reviewAction("1", "use", options(), {}, moving);
+  expect(preview.preview.revision).toMatch(/^2026-12-07T23:30:00\.000Z~sha256:[a-f0-9]{64}$/);
+  const before = readFileSync(personalPath(originalId), "utf8");
+  expect(before).not.toContain("2026-12-08");
+  clock = later;
+  const bad = preview.preview.revision.slice(0, -1) + (preview.preview.revision.endsWith("a") ? "b" : "a");
+  await expect(reviewAction("1", "use", options(), { apply: true, expect: bad }, moving)).rejects.toThrow(/preview/i);
+  const bare = preview.preview.revision.split("~")[1]!;
+  await expect(reviewAction("1", "use", options(), { apply: true, expect: bare }, moving)).rejects.toThrow(/preview/i);
+  expect(readFileSync(personalPath(originalId), "utf8")).toBe(before);
+  const result = await reviewAction("1", "use", options(), { apply: true, expect: preview.preview.revision }, moving);
+  expect(result.applied).toBe(true);
+  const retired = parseEntry(readFileSync(personalPath(originalId), "utf8"));
+  expect(retired.mex.retired?.at).toBe("2026-12-07");
+  expect(readFileSync(personalPath(originalId), "utf8")).not.toContain("2026-12-08");
 });

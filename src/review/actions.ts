@@ -174,6 +174,12 @@ async function recoverShare(selector: string, options: KnowledgeOptions, expecte
     return intent.preview;
   } finally { writer.close(); }
 }
+/** The token the person copies. Edit and use carry the preview's instant; keep stays a bare hash. */
+function shownPreview(action: ReviewAction, prepared: Prepared, deps: ReviewDependencies): ReviewPreview {
+  if (action === "use") return { ...prepared.preview, revision: stampEditRevision(new Date(deps.clock()), prepared.preview.revision) };
+  return presentedPreview(action, prepared);
+}
+
 /** The edit's revision covers the entry, which records the preview's instant. */
 function presentedPreview(action: ReviewAction, prepared: Prepared): ReviewPreview {
   if (action !== "edit") return prepared.preview;
@@ -185,7 +191,9 @@ function presentedPreview(action: ReviewAction, prepared: Prepared): ReviewPrevi
 /** Every mutation is bound to a freshly computed exact preview. */
 export async function reviewAction(selector: string, action: ReviewAction, options: KnowledgeOptions,
   input: { text?: string; expect?: string; apply?: boolean } = {}, overrides: Partial<ReviewDependencies> = {}): Promise<{ applied: boolean; preview: ReviewPreview }> {
-  const stamped = action === "edit" && input.apply && input.expect ? splitEditRevision(input.expect) : undefined;
+  const stamped = (action === "edit" || action === "use") && input.apply && input.expect ? splitEditRevision(input.expect) : undefined;
+  // Use writes the retirement day from the clock. A bare hash would take the day at apply time, which can be the next UTC day.
+  if (action === "use" && input.apply && !stamped) throw stale();
   const deps = stamped ? { ...defaults, ...overrides, clock: () => stamped.at.getTime() } : { ...defaults, ...overrides };
   const expected = stamped?.revision ?? input.expect;
   if (action === "share" && input.apply && input.expect) {
@@ -193,7 +201,7 @@ export async function reviewAction(selector: string, action: ReviewAction, optio
     if (recovered) return { applied: true, preview: recovered };
   }
   const prepared = await prepare(selector, action, input.text, options, deps);
-  if (!input.apply) return { applied: false, preview: presentedPreview(action, prepared) };
+  if (!input.apply) return { applied: false, preview: shownPreview(action, prepared, deps) };
   if (!expected || expected !== prepared.preview.revision) throw stale();
   const project = knowledgeProject(options);
   const validate = (writer: RecordWriter) => {
