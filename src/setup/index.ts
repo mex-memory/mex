@@ -1,373 +1,283 @@
-import { existsSync, readFileSync, writeFileSync, mkdirSync, copyFileSync } from "node:fs";
-import { resolve, dirname, relative, join } from "node:path";
-import { fileURLToPath } from "node:url";
-import { createInterface } from "node:readline/promises";
-import { execSync } from "node:child_process";
-import crossSpawn from "cross-spawn";
-import { stdin, stdout } from "node:process";
-import { globSync } from "glob";
+import { earlyAgentsEnabled } from "../model-runner/agents.js";
+import { scaffoldIsAuthored } from "./population-audit.js";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { Glob, Ignore } from "glob";
+import { GRAPH_CORPUS_IGNORE_GLOBS, readConfiguredGraphIgnoreGlobs } from "../graph/corpus-policy.js";
 import chalk from "chalk";
 import {
-  buildFreshPrompt,
-  buildExistingWithBriefPrompt,
-  buildExistingNoBriefPrompt,
-} from "./prompts.js";
-import { saveAiTools, ensureScaffoldIdentity } from "../config.js";
-import { isCliAvailable } from "../cli-tools.js";
-import { captureGroundingBaselines } from "../graph/runtime.js";
-import type { AiTool } from "../types.js";
+  findConfig,
+} from "../config.js";
+import {
+  captureGroundingBaselines,
+  type GroundingBaselineCaptureResult,
+} from "../graph/runtime.js";
+import { VERSION } from "../version.js";
+import {
+  syncAgentAssets,
+  type AgentAssetsReport,
+  type AgentSkillClient,
+} from "../agent-skills/index.js";
+import { type AiTool } from "../types.js";
+import {
+  throwIfSetupAborted,
+  type ProjectState,
+} from "./phases.js";
+export {
+  AGENT_MEMORY_FILES,
+  SCAFFOLD_FILES,
+  ensureScaffoldFile,
+  normalizeSetupMode,
+  setupTemplatesDirectory,
+  verifyExistingSetupConfig,
+  type ProjectState,
+  type ScaffoldFileAction,
+  type SetupMode,
+} from "./phases.js";
+import { finalizeSetupWiki } from "./wiki-finalize.js";
+import { finalizeWithRepair, type SetupFinalizeOptions } from "./finalize-repair.js";
+import { describeGroundingDrift, summarizeGroundingDrift, type GroundingDriftSummary } from "../graph/grounding-failures.js";
+import { wikiGroundingDocumentReader } from "../wiki/grounding/document-reader.js";
+import { SetupError } from "./errors.js";
+import { classifySetupMaintenanceError, setupWikiFailureMessage } from "./maintenance-errors.js";
+export { findSetupProjectRoot } from "./entry.js";
+import {
+  ensureMarkdownAnchor,
+  ensureOpencodeAnchor,
+  planAnchorPointer,
+  planOpencodeAnchor,
+  type AnchorWriteResult,
+} from "./anchor.js";
 
 // ── Constants ──
-
-const __filename = fileURLToPath(import.meta.url);
-const __dirname = dirname(__filename);
-const TEMPLATES_DIR = resolve(__dirname, "../templates");
 
 const SOURCE_EXTENSIONS = [
   "*.py", "*.js", "*.ts", "*.tsx", "*.jsx", "*.go", "*.rs", "*.java",
   "*.kt", "*.swift", "*.rb", "*.php", "*.c", "*.cpp", "*.cs", "*.ex",
   "*.exs", "*.zig", "*.lua", "*.dart", "*.scala", "*.clj", "*.erl",
-  "*.hs", "*.ml", "*.vue", "*.svelte",
-];
-
-const SCAFFOLD_FILES = [
-  "ROUTER.md",
-  "AGENTS.md",
-  "SETUP.md",
-  "SYNC.md",
-  "context/architecture.md",
-  "context/stack.md",
-  "context/conventions.md",
-  "context/decisions.md",
-  "context/setup.md",
-  "patterns/README.md",
-  "patterns/INDEX.md",
-];
-
-const AGENT_MEMORY_FILES = [
-  ...SCAFFOLD_FILES,
-  "HEARTBEAT.md",
+  "*.hs", "*.ml", "*.vue", "*.svelte", "*.mjs", "*.cjs", "*.mts", "*.cts",
+  "*.kts", "*.h", "*.cc", "*.hpp",
 ];
 
 const TOOL_CONFIGS: Record<string, { src: string; dest: string }> = {
-  "1": { src: ".tool-configs/CLAUDE.md", dest: "CLAUDE.md" },
   "2": { src: ".tool-configs/.cursorrules", dest: ".cursorrules" },
   "3": { src: ".tool-configs/.windsurfrules", dest: ".windsurfrules" },
   "4": { src: ".tool-configs/copilot-instructions.md", dest: ".github/copilot-instructions.md" },
   "5": { src: ".tool-configs/opencode.json", dest: ".opencode/opencode.json" },
-  "6": { src: ".tool-configs/CLAUDE.md", dest: "AGENTS.md" },  // Codex reads AGENTS.md at root
 };
+
+/**
+ * The anchor each non-agent tool loads, and the template to seed it from.
+ *
+ * Keyed by tool rather than by menu number because linking has to happen on
+ * every setup run, not only the one where the menu was shown. Claude Code and
+ * Codex are absent deliberately: the agent-skills installer owns their files
+ * and already runs on every setup.
+ */
+const TOOL_ANCHORS: Partial<Record<AiTool, { src: string; dest: string }>> = {
+  cursor: TOOL_CONFIGS["2"],
+  windsurf: TOOL_CONFIGS["3"],
+  copilot: TOOL_CONFIGS["4"],
+  opencode: TOOL_CONFIGS["5"],
+};
+
+/**
+ * Point every selected tool's anchor at the scaffold.
+ *
+ * Runs on every setup, including one that reuses a saved tool selection and so
+ * never shows the menu. That path is the one that matters: an install
+ * orphaned by the old skip already has a populated scaffold and saved
+ * `aiTools`, so it takes exactly this branch, and linking only from the menu
+ * would have left the people who actually hit the bug unable to fix it by
+ * rerunning setup. See https://github.com/mex-memory/mex/issues/106
+ *
+ * Returns the anchors that could not be linked, for the closing summary.
+ */
+export function ensureToolAnchors(
+  projectRoot: string,
+  templatesDir: string,
+  tools: readonly AiTool[],
+  dryRun: boolean,
+  onMessage?: (message: string) => void,
+): string[] {
+  const notes: string[] = [];
+
+  if (!earlyAgentsEnabled()) return notes;
+  for (const tool of new Set(tools)) {
+    const config = TOOL_ANCHORS[tool];
+    if (!config) continue;
+
+    const src = resolve(templatesDir, config.src);
+    const dest = resolve(projectRoot, config.dest);
+    const isJson = config.dest.endsWith(".json");
+
+    let result: AnchorWriteResult;
+    if (dryRun) {
+      if (!existsSync(dest)) {
+        (onMessage ?? ok)(`(dry run) Would copy ${config.dest}`);
+        continue;
+      }
+      result = isJson
+        ? planOpencodeAnchor(readFileSync(dest, "utf-8"))
+        : planAnchorPointer(readFileSync(dest));
+    } else {
+      result = isJson
+        ? ensureOpencodeAnchor(projectRoot, config.dest, src)
+        : ensureMarkdownAnchor(projectRoot, config.dest, src);
+    }
+
+    const note = reportAnchor(config.dest, result, dryRun, onMessage);
+    if (note) notes.push(note);
+  }
+
+  return notes;
+}
+
+/** Print an anchor outcome; return a note for the ones the user must act on. */
+function reportAnchor(dest: string, result: AnchorWriteResult, dry: boolean, onMessage?: (message: string) => void): string | null {
+  const prefix = dry ? "(dry run) Would " : "";
+  switch (result.outcome) {
+    case "created":
+      (onMessage ?? ok)(`${prefix}${dry ? "copy" : "Copied"} ${dest}`);
+      return null;
+    case "appended":
+      (onMessage ?? ok)(`${prefix}${dry ? "add" : "Added"} a MEX pointer to your existing ${dest}`);
+      return null;
+    case "updated":
+      (onMessage ?? ok)(`${prefix}${dry ? "refresh" : "Refreshed"} the MEX pointer in ${dest}`);
+      return null;
+    case "already-linked":
+      (onMessage ?? info)(`${dest} already points at .mex/ — left unchanged`);
+      return null;
+    case "conflict": {
+      const note =
+        `${dest} was left untouched because ${result.reason}. `
+        + "Add this line to it by hand so the scaffold is loaded: "
+        + "`At the start of every session, read .mex/AGENTS.md and .mex/ROUTER.md.`";
+      (onMessage ?? warn)(note);
+      return note;
+    }
+  }
+}
 
 // ── Helpers ──
 
 const ok = (msg: string) => console.log(`${chalk.green("✓")} ${msg}`);
 const info = (msg: string) => console.log(`${chalk.blue("→")} ${msg}`);
 const warn = (msg: string) => console.log(`${chalk.yellow("!")} ${msg}`);
-const header = (msg: string) => console.log(`\n${chalk.bold(msg)}`);
-
-function findProjectRoot(): string {
-  let current = resolve(process.cwd());
-  while (true) {
-    if (existsSync(resolve(current, ".git"))) return current;
-    const parent = dirname(current);
-    if (parent === current) return process.cwd();
-    current = parent;
-  }
-}
-
-function isTemplateContent(content: string): boolean {
-  return content.includes("[Project Name]") || content.includes("[YYYY-MM-DD]");
-}
-
-function banner() {
-  const GRN = "\x1b[38;2;91;140;90m";
-  const DGR = "\x1b[38;2;74;122;73m";
-  const ORN = "\x1b[38;2;232;132;92m";
-  const DRK = "\x1b[38;2;61;61;61m";
-  const ROYAL = "\x1b[38;2;25;68;241m";
-  const NC = "\x1b[0m";
-  const BOLD = "\x1b[1m";
-
-  console.log();
-  console.log(`${GRN}     ████      ${ROYAL}███╗   ███╗███████╗██╗  ██╗${NC}`);
-  console.log(`${GRN}    █${DGR}█${GRN}██${DGR}█${GRN}█     ${ROYAL}████╗ ████║██╔════╝╚██╗██╔╝${NC}`);
-  console.log(`${ORN}  ██████████   ${ROYAL}██╔████╔██║█████╗   ╚███╔╝${NC}`);
-  console.log(`${ORN}█ ██${DRK}██${ORN}██${DRK}██${ORN}██ █ ${ROYAL}██║╚██╔╝██║██╔══╝   ██╔██╗${NC}`);
-  console.log(`${ORN}█ ██████████ █ ${ROYAL}██║ ╚═╝ ██║███████╗██╔╝ ██╗${NC}`);
-  console.log(`${ORN}   █ █  █ █    ${ROYAL}╚═╝     ╚═╝╚══════╝╚═╝  ╚═╝${NC}`);
-  console.log();
-  console.log(`               ${BOLD}universal ai context scaffold${NC}`);
-}
 
 // ── Main ──
 
-type ProjectState = "existing" | "fresh" | "partial";
-
-type SetupMode = "code-repo" | "agent-memory";
-
-export async function runSetup(opts: { dryRun?: boolean; mode?: string } = {}): Promise<void> {
-  const { dryRun = false } = opts;
-  const mode = normalizeMode(opts.mode);
-
-  banner();
-  console.log();
-
-  if (dryRun) {
-    warn("DRY RUN — no files will be created or modified");
-    console.log();
+/** Exact git commands CLI setup prints after a successful code-repo run. */
+export function setupCommitCheckpointCommands(selectedTools: readonly AiTool[]): string[] {
+  const commands = ["git status --short", "git add .mex"];
+  if (selectedTools.includes("claude")) {
+    commands.push("git add CLAUDE.md .claude/skills/mex-statechart");
   }
-
-  // Verify templates directory exists (sanity check for npm package integrity)
-  if (!existsSync(TEMPLATES_DIR)) {
-    throw new Error(
-      `Templates directory not found at ${TEMPLATES_DIR}. The mex-agent package may be corrupted — try reinstalling.`
-    );
+  if (selectedTools.includes("codex")) {
+    commands.push("git add AGENTS.md .agents/skills/mex-statechart");
   }
-
-  const projectRoot = findProjectRoot();
-  const mexDir = resolve(projectRoot, ".mex");
-
-  // Guard: don't run inside the mex repo itself
-  if (existsSync(resolve(projectRoot, "src", "setup", "index.ts"))) {
-    const pkg = resolve(projectRoot, "package.json");
-    if (existsSync(pkg)) {
-      const pkgContent = readFileSync(pkg, "utf-8");
-      if (pkgContent.includes('"promexeus"') || pkgContent.includes('"mex"')) {
-        throw new Error(
-          "You're inside the mex repository itself. Run this from your project root instead."
-        );
-      }
-    }
-  }
-
-  // ── Step 1: Detect project state ──
-
-  const state = detectProjectState(projectRoot, mexDir);
-
-  if (mode === "agent-memory") {
-    info("Detected: agent-memory workspace");
-    info("Mode: persistent-agent operational memory");
-  } else {
-    switch (state) {
-      case "existing":
-        info("Detected: existing codebase with source files");
-        info("Mode: populate scaffold from code");
-        break;
-      case "fresh":
-        info("Detected: fresh project (no source files yet)");
-        info("Mode: populate scaffold from intent");
-        break;
-      case "partial":
-        info("Detected: existing codebase with partially populated scaffold");
-        info("Mode: will populate empty slots, skip what's already filled");
-        break;
-    }
-  }
-  console.log();
-
-  // ── Step 2: Create .mex/ scaffold ──
-
-  header("Creating .mex/ scaffold...");
-  console.log();
-
-  const scaffoldFiles = mode === "agent-memory" ? AGENT_MEMORY_FILES : SCAFFOLD_FILES;
-  for (const file of scaffoldFiles) {
-    const agentMemorySrc = resolve(TEMPLATES_DIR, "agent-memory", file);
-    const src = mode === "agent-memory" && existsSync(agentMemorySrc)
-      ? agentMemorySrc
-      : resolve(TEMPLATES_DIR, file);
-    const dest = resolve(mexDir, file);
-
-    if (existsSync(dest)) {
-      const existingContent = readFileSync(dest, "utf-8");
-      const templateContent = readFileSync(src, "utf-8");
-
-      // Skip if file has been populated (no longer matches template markers)
-      if (!isTemplateContent(existingContent) && existingContent !== templateContent) {
-        info(`Skipped .mex/${file} (already populated)`);
-        continue;
-      }
-    }
-
-    if (dryRun) {
-      ok(`(dry run) Would copy .mex/${file}`);
-    } else {
-      mkdirSync(dirname(dest), { recursive: true });
-      copyFileSync(src, dest);
-      ok(`Copied .mex/${file}`);
-    }
-  }
-  console.log();
-
-  // ── Step 3: Tool config selection ──
-
-  let selectedClaude = false;
-
-  const rl = createInterface({ input: stdin, output: stdout });
-  try {
-    selectedClaude = await selectToolConfig(rl, projectRoot, dryRun);
-  } finally {
-    rl.close();
-  }
-  console.log();
-
-  // Mint a stable scaffold identity. Independent of tool selection so a setup
-  // that picks no AI tool still gets a scaffold_id written to config.json.
-  if (!dryRun) {
-    ensureScaffoldIdentity(mexDir, projectRoot);
-  }
-
-  // ── Step 4: Run scanner (if not fresh) ──
-
-  let scannerBrief: string | null = null;
-
-  if (mode !== "agent-memory" && state !== "fresh") {
-    try {
-      info("Scanning codebase...");
-      const { runScan } = await import("../scanner/index.js");
-      const config = { projectRoot, scaffoldRoot: mexDir, aiTools: [] as AiTool[] };
-      const result = await runScan(config, { jsonOnly: true });
-      scannerBrief = JSON.stringify(result, null, 2);
-      ok("Pre-analysis complete — AI will reason from brief instead of exploring");
-    } catch {
-      warn("Scanner failed — AI will explore the filesystem directly");
-    }
-  }
-
-  // Fresh installs get the additive code graph by default. A missing runtime,
-  // grammar, or SQLite capability must never make scaffold setup unusable.
-  if (mode === "code-repo" && !dryRun) {
-    try {
-      info("Building code graph...");
-      const { createGraphEngine } = await import("../graph/index.js");
-      const graph = createGraphEngine({ rootDir: projectRoot });
-      try {
-        await graph.build();
-        ok("Code graph ready");
-      } finally {
-        graph.close();
-      }
-    } catch (error) {
-      const message = error instanceof Error ? error.message : String(error);
-      warn(`Code graph unavailable — setup will continue: ${message}`);
-    }
-  }
-
-  // ── Step 5: Build population prompt ──
-
-  let prompt: string;
-  if (mode === "agent-memory") {
-    const { buildAgentMemoryPrompt } = await import("./prompts.js");
-    prompt = buildAgentMemoryPrompt();
-  } else if (state === "fresh") {
-    prompt = buildFreshPrompt();
-  } else if (scannerBrief) {
-    prompt = buildExistingWithBriefPrompt(scannerBrief);
-  } else {
-    prompt = buildExistingNoBriefPrompt();
-  }
-
-  // ── Step 6: Run or print ──
-
-  if (dryRun) {
-    header("Would run population prompt (dry run — skipping)");
-    console.log();
-    ok("Done (dry run).");
-    return;
-  }
-
-  const hasClaude = hasClaudeCli();
-
-  if (selectedClaude && hasClaude) {
-    header("Launching Claude Code to populate the scaffold...");
-    console.log();
-    info("An interactive Claude Code session will open with the population prompt.");
-    info("You'll see the agent working in real-time.");
-    console.log();
-
-    try {
-      await launchClaude(prompt);
-      if (mode === "code-repo") {
-        try {
-          const result = await captureGroundingBaselines(
-            { projectRoot, scaffoldRoot: mexDir, aiTools: [] },
-            { warn },
-          );
-          if (result.captured > 0) ok(`Captured ${result.captured} grounding baseline(s)`);
-          else warn("No grounding baselines were captured; verify the agent authored grounding.");
-        } catch (error) {
-          const message = error instanceof Error ? error.message : String(error);
-          warn(`Grounding baselines unavailable — setup will continue: ${message}`);
-        }
-      }
-      console.log();
-      ok("Setup complete.");
-    } catch (err) {
-      // A launch/exit failure must not crash setup with an unhandled
-      // rejection — report it and fall back to the manual-paste prompt.
-      console.log();
-      warn(`Couldn't run Claude Code automatically: ${(err as Error).message}`);
-      info("Paste the prompt below into your AI tool to populate the scaffold instead.");
-      printPromptForManualPaste(prompt);
-      await confirmAndCaptureGrounding(projectRoot, mexDir, mode);
-    }
-    await promptGlobalInstall();
-    return;
-  } else {
-    header("Almost done. One more step — populate the scaffold.");
-    console.log();
-
-    if (hasClaude) {
-      info("You can run this directly with Claude Code:");
-      console.log();
-      console.log("  claude -p '<the prompt below>'");
-      console.log();
-      info("Or paste the prompt below into your AI tool.");
-    } else {
-      info("Paste the prompt below into your AI tool.");
-      info("The agent will read your codebase and fill every scaffold file.");
-    }
-
-    printPromptForManualPaste(prompt);
-    await confirmAndCaptureGrounding(projectRoot, mexDir, mode);
-  }
-
-  await promptGlobalInstall();
+  if (!earlyAgentsEnabled()) return commands;
+  if (selectedTools.includes("cursor")) commands.push("git add .cursorrules");
+  if (selectedTools.includes("windsurf")) commands.push("git add .windsurfrules");
+  if (selectedTools.includes("copilot")) commands.push("git add .github/copilot-instructions.md");
+  if (selectedTools.includes("opencode")) commands.push("git add .opencode/opencode.json");
+  commands.push('git commit -m "chore: initialize MEX"');
+  return commands;
 }
 
-function normalizeMode(raw: string | undefined): SetupMode {
-  const mode = raw ?? "code-repo";
-  if (mode === "code-repo" || mode === "agent-memory") return mode;
-  throw new Error(`Unknown setup mode "${mode}". Use code-repo or agent-memory.`);
+export interface SetupRunOptions {
+  dryRun?: boolean;
+  mode?: string;
+  tools?: AiTool[];
+  /** Plain, noninteractive setup. Never starts an agent or a browser. */
+  yes?: boolean;
+  /** Run the full flow even on a set-up checkout instead of reporting its status (#284). */
+  force?: boolean;
+  port?: number;
+  openBrowser?: boolean;
+}
+
+export interface SetupRunResult {
+  outcome: "complete" | "paused" | "cancelled" | "failed" | "dry-run";
+  message: string;
+  /** 2 is a resumable pause; 130/143 indicate cancellation. */
+  exitCode: number;
+}
+
+export async function runSetup(opts: SetupRunOptions = {}): Promise<SetupRunResult> {
+  const { runTerminalSetup } = await import("./terminal.js");
+  return runTerminalSetup(opts);
+}
+
+/** Parse `--tool` values for a non-interactive setup; unknown names are an error. */
+export function parseSetupTools(values: readonly string[]): AiTool[] {
+  const known = new Set<string>(Object.values(TOOL_CHOICE_MAP));
+  return values.map((value) => {
+    const tool = value.trim().toLowerCase();
+    if (tool === "none") return null;
+    if (!known.has(tool)) throw new Error(`Unknown --tool ${value}. Use one of: ${[...known].join(", ")}, none.`);
+    return tool as AiTool;
+  }).filter((tool): tool is AiTool => tool !== null);
 }
 
 // ── Step functions ──
 
-function detectProjectState(projectRoot: string, mexDir: string): ProjectState {
-  // Check if scaffold is already partially populated
-  const agentsMd = resolve(mexDir, "AGENTS.md");
-  let scaffoldPopulated = false;
-  if (existsSync(agentsMd)) {
-    const content = readFileSync(agentsMd, "utf-8");
-    if (!content.includes("[Project Name]")) {
-      scaffoldPopulated = true;
+export function isScaffoldPopulated(mexDir: string): boolean {
+  return scaffoldIsAuthored(mexDir);
+}
+
+export function detectProjectState(projectRoot: string, mexDir: string): ProjectState {
+  const scaffoldPopulated = isScaffoldPopulated(mexDir);
+
+  // Glob's synchronous iterator completes its filesystem walk before yielding.
+  // Walk directories ourselves so the first source match really stops I/O.
+  const options = new Glob(SOURCE_EXTENSIONS.map(ext => `**/${ext}`), { cwd: projectRoot });
+  const sources = new Ignore(options.pattern, options);
+  // Reuse graph policy, including repository configuration. Setup recognizes
+  // additional languages and excludes installed dependencies/build artifacts;
+  // unlike subsystem ranking, authored tests and examples still count as code.
+  // Default graph ignores are directory names; use the same cheap name check
+  // as graph read discovery, reserving glob matching for configured patterns.
+  const excludedFolders = new Set([
+    ...GRAPH_CORPUS_IGNORE_GLOBS.map(pattern => pattern.slice(3, -3)),
+    "vendor", "vendored", "third_party", "third-party", "thirdparty", "external", "bower_components",
+    "target", "__pycache__", "venv", "generated", "__generated__", "gen", "codegen",
+    "site-packages", "dist-packages",
+  ]);
+  const configuredIgnores = readConfiguredGraphIgnoreGlobs(projectRoot);
+  const ignored = configuredIgnores.length ? new Ignore(configuredIgnores, options) : null;
+  const pending = [projectRoot];
+  let hasSourceFiles = false;
+  search: while (pending.length > 0) {
+    const directory = pending.pop()!;
+    let entries;
+    try {
+      entries = readdirSync(directory, { withFileTypes: true });
+    } catch {
+      // Like glob, skip directories removed or unreadable during discovery.
+      continue;
+    }
+    for (const entry of entries) {
+      if (entry.name.startsWith(".")) continue;
+      if (entry.isDirectory() && excludedFolders.has(options.nocase ? entry.name.toLowerCase() : entry.name)) continue;
+      const path = resolve(directory, entry.name);
+      if (ignored) {
+        const candidate = options.scurry.cwd.resolve(path);
+        if (ignored.ignored(candidate) || (entry.isDirectory() && ignored.childrenIgnored(candidate))) continue;
+      }
+      if (entry.isDirectory()) {
+        pending.push(path);
+      } else if (entry.isFile() && sources.ignored(options.scurry.cwd.resolve(path))) {
+        hasSourceFiles = true;
+        break search;
+      }
     }
   }
 
-  // Count source files
-  const patterns = SOURCE_EXTENSIONS.map(
-    (ext) => `**/${ext}`
-  );
-  const sourceFiles = globSync(patterns, {
-    cwd: projectRoot,
-    ignore: ["**/node_modules/**", "**/.mex/**", "**/vendor/**", "**/.git/**"],
-    maxDepth: 4,
-    nodir: true,
-  });
-
-  if (scaffoldPopulated && sourceFiles.length > 0) {
+  if (scaffoldPopulated && hasSourceFiles) {
     return "partial";
-  } else if (sourceFiles.length > 3) {
+  } else if (hasSourceFiles) {
     return "existing";
   } else {
     return "fresh";
@@ -383,212 +293,147 @@ const TOOL_CHOICE_MAP: Record<string, AiTool> = {
   "6": "codex",
 };
 
-async function selectToolConfig(
-  rl: ReturnType<typeof createInterface>,
-  projectRoot: string,
-  dryRun: boolean,
-): Promise<boolean> {
-  header("Which AI tool do you use?");
-  console.log();
-  console.log("  1) Claude Code");
-  console.log("  2) Cursor");
-  console.log("  3) Windsurf");
-  console.log("  4) GitHub Copilot");
-  console.log("  5) OpenCode");
-  console.log("  6) Codex (OpenAI)");
-  console.log("  7) Multiple (select next)");
-  console.log("  8) None / skip");
-  console.log();
-
-  const choice = (await rl.question("Choice [1-8] (default: 1): ")).trim() || "1";
-
-  let selectedClaude = false;
-  const selectedTools: AiTool[] = [];
-
-  const copyConfig = (key: string) => {
-    const config = TOOL_CONFIGS[key];
-    if (!config) return;
-
-    if (key === "1") selectedClaude = true;
-    const tool = TOOL_CHOICE_MAP[key];
-    if (tool) selectedTools.push(tool);
-
-    const src = resolve(TEMPLATES_DIR, config.src);
-    const dest = resolve(projectRoot, config.dest);
-
-    if (dryRun) {
-      if (existsSync(dest)) {
-        warn(`(dry run) Would overwrite ${config.dest}`);
-      } else {
-        ok(`(dry run) Would copy ${config.dest}`);
-      }
-      return;
-    }
-
-    if (existsSync(dest)) {
-      // Can't ask interactively here since we already have rl,
-      // so just warn and skip
-      warn(`${config.dest} already exists — skipped (delete it first to replace)`);
-      return;
-    }
-
-    mkdirSync(dirname(dest), { recursive: true });
-    copyFileSync(src, dest);
-    ok(`Copied ${config.dest}`);
-  };
-
-  switch (choice) {
-    case "1":
-    case "2":
-    case "3":
-    case "4":
-    case "5":
-    case "6":
-      copyConfig(choice);
-      break;
-    case "7": {
-      const multi = (await rl.question("Enter tool numbers separated by spaces (e.g. 1 2 5): ")).trim();
-      for (const c of multi.split(/\s+/)) {
-        copyConfig(c);
-      }
-      break;
-    }
-    case "8":
-      info("Skipped tool config — AGENTS.md in .mex/ works with any tool that can read files");
-      break;
-    default:
-      warn("Unknown choice, skipping tool config");
-      break;
-  }
-
-  // Persist tool selection
-  if (selectedTools.length > 0 && !dryRun) {
-    const mexDir = resolve(projectRoot, ".mex");
-    saveAiTools(mexDir, selectedTools);
-  }
-
-  return selectedClaude;
+export interface InstallSetupAgentAssetsOptions {
+  projectRoot: string;
+  selectedTools: readonly AiTool[];
+  dryRun?: boolean;
+  /** Injectable only for source tests; production resolves the published payload. */
+  packagedSkillsRoot?: string;
+  /** Injectable only for package-version upgrade tests. */
+  packageVersion?: string;
+  /** Agent-memory workspaces may intentionally live outside Git. */
+  checkIgnored?: boolean;
 }
 
-function printPromptForManualPaste(prompt: string): void {
-  console.log();
-  console.log("─────────────────── COPY BELOW THIS LINE ───────────────────");
-  console.log();
-  console.log(prompt);
-  console.log();
-  console.log("─────────────────── COPY ABOVE THIS LINE ───────────────────");
-  console.log();
-  ok("Paste the prompt above into your agent to populate the scaffold.");
-}
-
-async function confirmAndCaptureGrounding(
-  projectRoot: string,
-  mexDir: string,
-  mode: SetupMode,
-): Promise<void> {
-  if (mode !== "code-repo" || !stdin.isTTY) return;
-  const rl = createInterface({ input: stdin, output: stdout });
-  try {
-    console.log();
-    info("After the agent finishes populating, return here to capture grounding baselines.");
-    const answer = (await rl.question("  Has population finished? [y/N] ")).trim().toLowerCase();
-    if (answer !== "y" && answer !== "yes") return;
-    const result = await captureGroundingBaselines(
-      { projectRoot, scaffoldRoot: mexDir, aiTools: [] },
-      { warn },
-    );
-    if (result.captured > 0) ok(`Captured ${result.captured} grounding baseline(s)`);
-    else warn("No grounding baselines were captured; verify the agent authored grounding.");
-  } catch (error) {
-    const message = error instanceof Error ? error.message : String(error);
-    warn(`Grounding baselines unavailable — setup will continue: ${message}`);
-  } finally {
-    rl.close();
-  }
-}
-
-function hasClaudeCli(): boolean {
-  return isCliAvailable("claude");
-}
-
-function launchClaude(prompt: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    // cross-spawn resolves the Windows `claude.cmd` wrapper and escapes the
-    // prompt correctly. Plain spawn threw ENOENT on Windows (issue #85).
-    const child = crossSpawn("claude", [prompt], {
-      stdio: "inherit",
-    });
-
-    child.on("close", (code) => {
-      if (code === 0) resolve();
-      else reject(new Error(`Claude exited with code ${code}`));
-    });
-
-    child.on("error", (err) => {
-      reject(new Error(`Failed to launch Claude: ${err.message}`));
-    });
+/** The noninteractive installation seam used by the normal setup flow. */
+export function installSetupAgentAssets(
+  options: InstallSetupAgentAssetsOptions,
+): AgentAssetsReport | null {
+  const clients = options.selectedTools.filter(
+    (tool): tool is AgentSkillClient => tool === "claude" || tool === "codex",
+  );
+  if (clients.length === 0) return null;
+  return syncAgentAssets({
+    projectRoot: options.projectRoot,
+    packageVersion: options.packageVersion ?? VERSION,
+    clients,
+    ...(options.checkIgnored === undefined ? {} : { checkIgnored: options.checkIgnored }),
+    ...(options.dryRun === undefined ? {} : { dryRun: options.dryRun }),
+    ...(options.packagedSkillsRoot === undefined
+      ? {}
+      : { packagedSkillsRoot: options.packagedSkillsRoot }),
   });
 }
 
-async function promptGlobalInstall(): Promise<void> {
-  const rl = createInterface({ input: stdin, output: stdout });
-  try {
-    header("One more thing");
-    console.log();
-    info("Install mex globally so `mex check` works anywhere?");
-    console.log();
-
-    const answer = (await rl.question("  Install mex globally? [Y/n] ")).trim().toLowerCase();
-
-    if (answer === "" || answer === "y" || answer === "yes") {
-      console.log();
-      info("Installing mex-agent globally...");
-      try {
-        execSync("npm install -g mex-agent", { stdio: "inherit" });
-        console.log();
-        ok("Installed globally. `mex check` and `mex sync` work from anywhere now.");
-        printNextSteps(true);
-      } catch {
-        console.log();
-        warn("Global install failed. You can retry manually:");
-        console.log("    npm install -g mex-agent");
-        console.log();
-        printNextSteps(false);
-      }
-    } else {
-      console.log();
-      info("No problem. You can always install later:");
-      console.log("    npm install -g mex-agent");
-      console.log();
-      printNextSteps(false);
-    }
-  } finally {
-    rl.close();
+/**
+ * Expected finalization failure. The Hub uses its authored userMessage;
+ * message may retain fuller terminal diagnostics without exposing them there.
+ */
+export class SetupFinalizationError extends SetupError {
+  groundingFailureCount?: number;
+  groundingFailures?: import("../graph/runtime.js").GroundingBaselineFailure[];
+  wikiDiagnostics?: import("../wiki/service.js").WikiDiagnostic[];
+  constructor(message: string, options?: ErrorOptions & { userMessage?: string }) {
+    super(message, options);
+    this.name = "SetupFinalizationError";
   }
 }
 
-function printNextSteps(globalInstalled: boolean) {
-  header("What's next");
-  console.log();
-  info("Verify — start a fresh session and ask:");
-  console.log('    "Read .mex/ROUTER.md and tell me what you know about this project."');
-  console.log();
+// Keeps the composed message inside the Hub's 512-character run error.
+const FINALIZATION_DETAIL_LIMIT = 2;
+const FINALIZATION_DETAIL_CHARS = 140;
 
-  if (globalInstalled) {
-    info("Ongoing commands:");
-    console.log("    mex check              Drift score — are scaffold files still accurate?");
-    console.log("    mex check --quiet      One-liner drift score");
-    console.log("    mex sync               Fix drift — AI updates only what's broken");
-    console.log("    mex watch              Auto-check drift after every commit");
-  } else {
-    info("Ongoing commands (via npx):");
-    console.log("    npx mex-agent check                Drift score — are scaffold files still accurate?");
-    console.log("    npx mex-agent check --quiet        One-liner drift score");
-    console.log("    npx mex-agent sync                 Fix drift — AI updates only what's broken");
-    console.log("    npx mex-agent watch                Auto-check drift after every commit");
-    console.log();
-    info("Or install globally to use the shorter `mex` command:");
-    console.log("    npm install -g mex-agent");
+export async function finalizeCodeRepoSetup(projectRoot: string, mexDir: string, options: SetupFinalizeOptions = {}) {
+  // Resolves with the references dropped as unverifiable and the recorded
+  // knowledge whose code changed (left untouched, for `mex sync`).
+  return finalizeWithRepair(projectRoot, mexDir, options, () => finalizeCodeRepoSetupOnce(projectRoot, mexDir, options));
+}
+
+async function finalizeCodeRepoSetupOnce(projectRoot: string, mexDir: string, options: {
+  signal?: AbortSignal;
+  onMessage?: (message: string) => void;
+} = {}): Promise<GroundingDriftSummary | null> {
+  const info = options.onMessage ?? ((message: string) => console.log(message));
+  const warn = info;
+  const ok = info;
+  throwIfSetupAborted(options.signal);
+  info("Capturing grounding baselines...");
+  const captureWarnings: string[] = [];
+  let result: GroundingBaselineCaptureResult;
+  try {
+    result = await captureGroundingBaselines(
+      { projectRoot, scaffoldRoot: mexDir, aiTools: [] },
+      {
+        documentReader: wikiGroundingDocumentReader,
+        warn: (message) => {
+          warn(message);
+          if (captureWarnings.length < FINALIZATION_DETAIL_LIMIT) {
+            captureWarnings.push(message.slice(0, FINALIZATION_DETAIL_CHARS));
+          }
+        },
+      },
+    );
+  } catch (error) {
+    const expected = classifySetupMaintenanceError(error, "grounding");
+    if (expected) throw expected;
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`Grounding finalization failed: ${message}. Rerun mex setup after fixing it.`);
   }
-  console.log();
+  throwIfSetupAborted(options.signal);
+  // Recorded knowledge whose code changed is not a setup failure; only new
+  // references that the graph cannot verify are.
+  const newFailures = (result.failures ?? []).filter((failure) => failure.kind === "new");
+  const unresolved = result.skipped - (result.driftCount ?? 0);
+  try {
+    assertGroundingCaptureReady(result);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    const detail = captureWarnings.length === 0 ? "" : ` ${captureWarnings.join(" ")}`;
+    const next = newFailures.length === 0
+      ? "A grounding document changed while setup was reading it. Nothing was removed; rerun `mex setup`."
+      : "Correct or remove those grounds_to entries or mex:// links, then rerun setup.";
+    throw Object.assign(new SetupFinalizationError(
+      `Grounding finalization failed: ${message}${detail} ${next}`,
+    ), { groundingFailures: newFailures, groundingFailureCount: unresolved });
+  }
+  const drift = summarizeGroundingDrift(result.failures ?? [], result.driftCount ?? 0);
+  if (result.captured > 0) ok(`Captured ${result.captured} grounding baseline(s)`);
+  else info("No authored grounding baselines needed capture");
+
+  const config = findConfig(projectRoot);
+  let wiki: Awaited<ReturnType<typeof finalizeSetupWiki>>;
+  try {
+    wiki = await finalizeSetupWiki({
+      projectRoot,
+      scaffoldRoot: mexDir,
+      exclude: config.wiki?.exclude,
+      readOnly: config.wiki?.readOnly,
+      signal: options.signal,
+      onProgress: info,
+      onWarning: warn,
+    });
+  } catch (error) {
+    throwIfSetupAborted(options.signal);
+    throw classifySetupMaintenanceError(error, "wiki") ?? error;
+  }
+  throwIfSetupAborted(options.signal);
+  if (!wiki.ready) {
+    const codes = [...new Set(wiki.diagnostics.map((entry) => entry.code))].join(", ");
+    const suffix = codes.length === 0 ? "" : ` (${codes})`;
+    const userMessage = setupWikiFailureMessage(wiki.stage, wiki.diagnostics);
+    throw Object.assign(new SetupFinalizationError(`${wiki.reason ?? "Wiki setup did not finish."}${suffix} ${userMessage}`, { userMessage }), { wikiDiagnostics: wiki.diagnostics });
+  }
+  ok(`Wiki ready with ${wiki.indexedEntities} indexed entit${wiki.indexedEntities === 1 ? "y" : "ies"}`);
+  // The final setup message carries the drift sentence; repeating it here would print it twice.
+  return drift;
+}
+
+export function assertGroundingCaptureReady(result: GroundingBaselineCaptureResult): void {
+  // Drift is recorded knowledge whose code changed; `mex sync` owns it.
+  const unresolved = result.skipped - (result.driftCount ?? 0);
+  if (unresolved > 0) {
+    throw new Error(
+      `${unresolved} authored grounding reference${unresolved === 1 ? "" : "s"} could not be verified against the code graph.`,
+    );
+  }
 }

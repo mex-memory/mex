@@ -17,19 +17,73 @@
 // Synchronous reads are what let the grounding checker match the existing
 // (synchronous) drift-checker signature exactly (`src/graph/grounding.ts`).
 
-import type { GraphNode, NodeKind, Language } from "./types.js";
+import type { EdgeKind, GraphEdge, GraphNode, NodeKind, Language } from "./types.js";
 import { NotImplementedError } from "./errors.js";
+import type { GraphCoverage } from "./read-coverage.js";
+import type { GraphEngineReport } from "../team/contracts/graph.js";
+export type { GraphEngineFallback, GraphEngineReport } from "../team/contracts/graph.js";
 
 // ----------------------------------------------------------------------------
 // Value types
 // ----------------------------------------------------------------------------
 
-/** Summary of a build/sync pass — for the `mex graph` CLI. */
+/**
+ * One repository file the bounded corpus policy declined to index.
+ *
+ * A skipped file is a reported outcome, not a failure: the rest of the
+ * repository indexed normally. It is surfaced so a user learns why a symbol is
+ * missing from the graph instead of concluding the graph is wrong.
+ */
+export interface SkippedSourceFile {
+  filePath: string;
+  reason: "corpus-limit" | "binary" | "unreadable" | "missing";
+  /** The bounded-policy limit the file breached. */
+  limit: string;
+  limitBytes: number;
+  /** Observed size, when it was measured. */
+  observedBytes?: number;
+  message: string;
+}
+
 export interface BuildResult {
   filesIndexed: number;
   nodesCreated: number;
   edgesCreated: number;
   durationMs: number;
+  health?: {
+    ok: number;
+    partial: number;
+    failed: number;
+  };
+  /**
+   * Files discovered but deliberately not indexed. Sits beside `health`
+   * rather than inside it: `health` counts files that *are* in the graph and
+   * how well they parsed, and a skipped file is in none of those buckets.
+   */
+  skipped?: SkippedSourceFile[];
+  /** What the Rust graph engine built or why staging fell back. */
+  engine?: GraphEngineReport;
+  /** How a refresh did its work (issue #209). Absent from a clean build. */
+  refresh?: GraphRefreshReport;
+}
+
+/** How a publication wrote the graph. */
+export interface GraphPublicationReport {
+  /** `delta` rewrote only the files whose derived rows changed. */
+  publication: "delta" | "full";
+  publicationFallbackReason?: string;
+  /** Files whose derived rows were written. */
+  filesRewritten: number;
+}
+
+/** How a refresh staged and published the graph. */
+export interface GraphRefreshReport extends GraphPublicationReport {
+  /** `incremental` re-extracted only the affected files; `full` re-staged the corpus. */
+  mode: "incremental" | "full";
+  fallbackReason?: string;
+  /** Indexed files added, modified or deleted since the stored graph. */
+  filesChanged: number;
+  filesReextracted: number;
 }
 
 /** Options for {@link GraphEngine.searchNodes}. */
@@ -42,6 +96,32 @@ export interface NodeSearchOptions {
   limit?: number;
 }
 
+/** One typed graph edge and the node at its opposite endpoint. */
+export interface GraphNeighbor {
+  node: GraphNode;
+  edge: GraphEdge;
+}
+
+export interface IndexedFileInfo {
+  path: string;
+  contentHash: string;
+  parseStatus: "ok" | "partial" | "failed";
+  diagnosticCount: number;
+  errorCoverage: number;
+  nodeCount: number;
+}
+
+export interface SourceChunkMatch {
+  filePath: string;
+  startLine: number;
+  endLine: number;
+  contentHash: string;
+  rank: number;
+  matchedTerms?: string[];
+  /** Named structural declarations overlapping this source window, in deterministic relevance order. */
+  nodeIds?: string[];
+}
+
 // ----------------------------------------------------------------------------
 // The interface
 // ----------------------------------------------------------------------------
@@ -52,6 +132,7 @@ export interface NodeSearchOptions {
  * layered on top (Track B) and are NOT part of this surface.
  */
 export interface GraphEngine {
+  coverageFor(path: string): GraphCoverage;
   /**
    * Build/rebuild the whole graph for the repo into `.mex/`. Deterministic.
    * Runs in `mex setup` for fresh installs and on `mex graph`. Async: lazy-loads
@@ -82,11 +163,23 @@ export interface GraphEngine {
    */
   getNode(id: string): GraphNode | null;
 
-  /** Nodes with an incoming `calls` edge to `id` (its callers). Synchronous. */
+  /** Resolved callers of `id`. Synchronous. */
   getCallers(id: string): GraphNode[];
 
-  /** Nodes with an outgoing `calls` edge from `id` (its callees). Synchronous. */
+  /** Resolved callees of `id`. Synchronous. */
   getCallees(id: string): GraphNode[];
+
+  /** Incoming relationships of any requested kinds, preserving edge metadata. */
+  getIncoming(id: string, kinds?: EdgeKind[]): GraphNeighbor[];
+
+  /** Outgoing relationships of any requested kinds, preserving edge metadata. */
+  getOutgoing(id: string, kinds?: EdgeKind[]): GraphNeighbor[];
+
+  /** File-level lexical evidence used by one-call retrieval and parser fallback. */
+  searchSource?(query: string, limit?: number): SourceChunkMatch[];
+
+  /** Indexed file health and hashes. */
+  getIndexedFiles?(): IndexedFileInfo[];
 
   /** Release the underlying database handle. */
   close(): void;
@@ -98,6 +191,7 @@ export interface GraphEngine {
  * integration tests can be written against the interface first.
  */
 export const notImplementedGraphEngine: GraphEngine = {
+  coverageFor() { throw new NotImplementedError("GraphEngine.coverageFor"); },
   build(): Promise<BuildResult> {
     throw new NotImplementedError("GraphEngine.build");
   },
@@ -115,6 +209,18 @@ export const notImplementedGraphEngine: GraphEngine = {
   },
   getCallees(): GraphNode[] {
     throw new NotImplementedError("GraphEngine.getCallees");
+  },
+  getIncoming(): GraphNeighbor[] {
+    throw new NotImplementedError("GraphEngine.getIncoming");
+  },
+  getOutgoing(): GraphNeighbor[] {
+    throw new NotImplementedError("GraphEngine.getOutgoing");
+  },
+  searchSource(): SourceChunkMatch[] {
+    throw new NotImplementedError("GraphEngine.searchSource");
+  },
+  getIndexedFiles(): IndexedFileInfo[] {
+    throw new NotImplementedError("GraphEngine.getIndexedFiles");
   },
   close(): void {
     throw new NotImplementedError("GraphEngine.close");

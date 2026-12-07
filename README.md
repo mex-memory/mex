@@ -1,353 +1,254 @@
 <div align="center">
 
-<img src="mascot/mex-mascot.svg" alt="mex mascot" width="80">
+<h1 id="mex">
+  <img src="docs/diagrams/readme/banner.svg" alt="MEX" width="1200">
+</h1>
 
-<br>
+**Your reviewers' corrections, learned by your coding agent. Kept true as the code moves.**
 
-<img src="mascot/mex-ascii.svg" alt="MEX ASCII logo" width="520">
-
-**A living wiki for your codebase, maintained by your AI coding agents.**
+Your reviewers have already told your coding agent what to do, in pull-request comments it has never read. MEX Deep Learn reads that history and turns the corrections your reviewers keep making into rules, checked against today's code. MEX also delivers your notes and your team's rules to every new Claude Code and Codex session, and holds back the ones the code has made false.
 
 **English** | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md)
 
-[![npm version](https://img.shields.io/npm/v/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
-[![npm downloads](https://img.shields.io/npm/dm/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
-[![GitHub stars](https://img.shields.io/badge/stars-1.2K%2B-111111)](https://github.com/mex-memory/mex/stargazers)
+[![npm](https://img.shields.io/npm/v/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
+[![GitHub stars](https://img.shields.io/github/stars/mex-memory/mex?style=flat)](https://github.com/mex-memory/mex/stargazers)
 [![Website](https://img.shields.io/badge/website-mexmemory.com-4f7cff)](https://mexmemory.com)
 [![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/FEdNsQ4Qt4)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
-[![CI](https://github.com/mex-memory/mex/actions/workflows/ci.yml/badge.svg)](https://github.com/mex-memory/mex/actions/workflows/ci.yml)
-[![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-339933)](package.json)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6)](package.json)
-[![Agent memory](https://img.shields.io/badge/agent%20memory-compatible-6f8cff)](#agent-memory-mode)
-[![MCP](https://img.shields.io/badge/MCP-compatible-6f8cff)](#mcp-server)
+[![License: MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
+[![Node.js >=22.17](https://img.shields.io/badge/Node.js-%3E%3D22.17-339933?logo=node.js&logoColor=white)](package.json)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178c6)](package.json)
+[![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-d97757)](#install)
+[![Codex](https://img.shields.io/badge/Codex-hooks-10a37f)](#install)
+
+[Install](#install) · [Deep Learn](#deep-learn) · [What you get](#what-you-get) · [See it work](#see-it-work) · [How it works](#how-it-works) · [Commands](#everyday-commands) · [Teams](#working-with-a-team) · [FAQ](#faq) · [Upgrading from MEX 0.8](#upgrading-from-mex-08)
 
 </div>
 
----
+> [!NOTE]
+> **MEX 0.9.0-beta.2.1** has two halves. **Deep Learn** (`mex learn`) turns the corrections in your team's past pull-request reviews into rules for your coding agent. The rest keeps them true: it reads your repo on the first run, checks every note and rule against the code before an agent sees it, and sends the agent back once when it skips a step the repo requires. It works with Claude Code and Codex.
+> On 0.8? See [Upgrading from MEX 0.8](#upgrading-from-mex-08).
 
-mex maps your code, turns what agents learn into structured Markdown, and keeps that knowledge connected to the implementation it describes.
+<!-- VISUAL:DL -->
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/readme/deep-learn-flow-light.png">
+  <img src="docs/diagrams/readme/deep-learn-flow.png" alt="How MEX Deep Learn works, in four steps. 1 Read: mex learn shows 61 pull requests and 1 contributor doc from the last 18 months, with an estimate, and you start it on your Claude Code or Codex plan. 2 Find: it keeps corrections reviewers repeat with the comment they came from, for example sholladay on ky pull request 858: 'Testing against 3rd party services should only be done when necessary, because it causes sporadic test failures when a site is down.' 3 Check: every clause quotes its evidence word for word, files and symbols it names exist in today's code, and its pattern matches the code the reviewer flagged, not the fix; a rule the evidence does not back is dropped. 4 You decide: mex learn --review lists the rules as trials; tick to keep. For the team: kept rules, mex share, a reviewed git branch, teammates' sessions. Real run: sindresorhus/ky, 61 pull requests read, 12 rules learned." width="860">
+</picture></p>
 
-Every coding session starts with relevant architectural context instead of another full-repository scan.
+## Install
 
-> **New in v0.7.0:** deterministic local code graphs, symbol-grounded knowledge, compact agent retrieval, and Python/Rust support alongside TypeScript and JavaScript.
+Needs Node.js 22.17 or later on Windows, macOS or Linux, plus Claude Code or Codex.
 
-💬 **Join the mex community on Discord** — discuss ideas, get help, share feedback, and contribute to the project.
-
-[Join the Discord →](https://discord.gg/VG7ySSMQM)
-
-```bash
-npx mex-agent setup
+```sh
+npm i -g mex-agent
+cd your-repo
+mex
 ```
 
-<p align="center">
-  <img src="screenshots/mex-DashNew.jpg" alt="mex operational memory dashboard" width="640">
-</p>
+Undo: `mex off` (this repo) · `mex uninstall` (everything, keeps notes)
 
-## Your codebase knows more than its documentation
+`mex` installs MEX's hooks in your Claude Code and Codex user settings and reads the repo: test and build commands, your rule files, code facts from git history, and a code map. When it finds a gap only you can settle, like two rule files that disagree, it asks up to five short questions. This first run makes no model calls and adds nothing to git.
 
-Architecture, conventions, edge cases, and past decisions are scattered across source code, pull requests, chat histories, and individual contributors.
+**Codex:** review and trust MEX's hooks once: `/hooks` in the Codex CLI, or **Review hooks** beside the message box in the Codex app. Until then Codex skips them, and MEX does nothing there.
 
-AI coding agents rediscover that knowledge every session. A giant instruction file helps at first, but eventually floods the context window, becomes stale, and drifts away from the implementation.
+Then tell your agents something they keep getting wrong:
 
-mex creates a living, repo-local wiki that grows as agents work:
+```sh
+mex note "<something your agents keep getting wrong here, and why>"
+# for example:
+mex note "Dates are stored in UTC because the reports job compares them across regions"
+```
 
-- agents document what they learn in readable Markdown
-- a deterministic code graph connects that knowledge to exact symbols
-- task-aware routing loads only the context needed for the current job
-- drift checks identify knowledge affected by code changes
-- completed work adds decisions, patterns, and current project state back into the wiki
+Start a new Claude Code or Codex session and ask about it.
 
-The code remains the source of truth. The wiki becomes its maintained explanation.
+Install globally. MEX won't install hooks from a one-off `npx` run, because npm clears that cache.
 
-| Ordinary project documentation | The mex living wiki |
-|---|---|
-| Written once and gradually forgotten | Grows from real coding work |
-| Disconnected from the implementation | Claims can point to exact code symbols |
-| Loaded as one giant instruction file | Context is routed by task |
-| Refactors silently invalidate docs | Changed, moved, and missing symbols are detected |
-| Every agent rediscovers the architecture | Agents inherit previous discoveries and decisions |
-| Knowledge disappears between sessions | Decisions and reusable patterns persist in the repository |
+## Deep Learn
+
+`mex learn` reads your repo's pull-request history on GitHub: review threads, PR descriptions, reverted fixes and contributor docs. It finds the corrections your reviewers keep making and writes each one as a rule for your coding agent, in your reviewers' words, with the comment it came from attached.
+
+<!-- VISUAL:V2 -->
+<p align="center"><img src="docs/diagrams/readme/first-run-ky-b2.gif" alt="First run of mex 0.9.0-beta.2.1 on a clone of sindresorhus/ky. Setup finds the test and build commands, reads 1 rule file (AGENTS.md), indexes 114 of 115 files, reads 592 commits and builds a code map of 98 files and 4,475 definitions. MEX reads 61 pull requests with comments from people and offers Deep Learn; started with Claude Code, the live view reads sources, sorts them and writes rules while Claude Code works through individual pull requests. It finishes in 3 minutes 53 seconds: read ky and learned 12 team rules. mex learn --review then lists them, for example: keep plain .json() a strict parse that follows JSON.parse semantics, gate runtime-bug workarounds so they run only in Node.js, and do not use top-level await in library modules. The setup part is sped up 2 times and the analysis 10 times." width="860"></p>
+
+Reviewers repeat themselves. On sindresorhus/ky, the maintainer asked for the same fix, keeping the readme and the TypeScript doc comments in sync, in eight pull requests from 2019 to 2024 ([#110](https://github.com/sindresorhus/ky/pull/110), [#159](https://github.com/sindresorhus/ky/pull/159), [#198](https://github.com/sindresorhus/ky/pull/198), [#257](https://github.com/sindresorhus/ky/pull/257), [#309](https://github.com/sindresorhus/ky/pull/309), [#417](https://github.com/sindresorhus/ky/pull/417), [#454](https://github.com/sindresorhus/ky/pull/454), [#632](https://github.com/sindresorhus/ky/pull/632)). ky's `AGENTS.md` is three lines.
+
+<p align="center"><picture><img src="docs/diagrams/readme/ky-same-fix-8-prs-light.png" alt="Timeline of the same review fix, keeping the readme and TypeScript doc comments in sync, asked for in eight ky pull requests between 2019 and 2024: 110, 159, 198, 257, 309, 417, 454 and 632." width="760">
+</picture></p>
+
+**What a run looks like**
+
+```sh
+mex learn --dry-run   # what it would read, and an estimate in tokens; spends nothing
+mex learn             # shows the estimate, then starts on your Claude Code or Codex plan once you approve
+mex learn --review    # every rule it learned, as trials: tick to keep, `d` drops the unticked ones
+mex share             # kept rules on a git branch your team reviews like any other change
+```
+
+- **You approve first.** The offer shows what it will read, which agent it uses and an estimate. It runs in the background on your own plan. `mex cancel` stops it.
+- **Every rule is checked.** Each clause must quote its evidence word for word, the files and symbols it names must exist in today's code, and its pattern must match the code the reviewer flagged, not the fix. A rule the evidence doesn't back is dropped.
+- **Rules start as trials.** They go live in your sessions on trial; you tick the ones to keep. Nothing is shared until `mex share`.
+- **Requirements.** The repo on GitHub, `gh` signed in, and the Claude Code or Codex command-line tool. GitHub only for now.
+
+One rule traced back to its review, from [ky PR #858](https://github.com/sindresorhus/ky/pull/858#discussion_r3071861480):
+
+> **Review comment:** "Testing against 3rd party services should only be done when necessary, because it causes sporadic test failures when a site is down."
+>
+> **Rule `mex learn` wrote:** In tests, do not make requests to third-party services unless it is truly necessary; use a local server such as an echo server instead.
+
+That was one run on one repo: 61 pull requests read, 12 rules learned. A second run can return a different set, and how much the rules change agent behavior has not been measured yet. Tell us which ones were wrong.
+
+## What you get
+
+- **Deep Learn: your reviewers' corrections, as rules.** See [Deep Learn](#deep-learn). You start it, it runs on your own Claude Code or Codex plan, and `mex learn --dry-run` shows the estimate first and spends nothing.
+- **Setup that reads the repo.** Your agents get the repo's test and build commands from the first run, without you writing them down. When your rule files contradict each other, MEX asks which one is right instead of guessing.
+- **Tell it once.** `mex note` saves a fact, rule or decision in your words. It reaches every new Claude Code and Codex session.
+- **Never fed stale.** Each note carries checks against the code. When the code makes a note false, MEX holds it back and tells the next session what changed.
+- **A second look before the agent stops.** If a turn skipped a CI step the repo asks for, changed code without running its tests, hand-edited a generated file, or left the wrong package manager's lockfile, MEX sends the agent back once to fix it.
+- **Sensible defaults.** A short set of rules against common agent mistakes, like unrelated refactors or weakened tests. MEX leaves out any your repo's rules already cover. `mex config set agent.defaults off` removes them.
+- **Yours to control.** `mex status` shows what MEX is doing. `mex off` stops it in a repo. `mex uninstall` restores your settings and removes MEX's generated files, keeping your notes.
+
+## See it work
+
+<!-- VISUAL:V3 -->
+<p align="center"><img src="docs/diagrams/readme/stale-note-live-b2.gif" alt="Terminal in a small demo repo. mex note saves that the dev server runs on port 3000, set by PORT in src/config.ts. A commit changes PORT to 4000, and the diff shows the change. mex check reports the note as withheld because PORT in src/config.ts changed. A new Claude Code session is asked what port the dev server runs on and for the curl to list products; it answers port 4000, from src/config.ts, says the note that says 3000 is out of date, and gives curl http://localhost:4000/products." width="860"></p>
+
+A note said the dev server runs on port 3000. Then a commit changed it to 4000. `mex check` holds the note back, and the next Claude Code session answers with 4000 and knows the old note is out of date. 
 
 ## How it works
 
-### 1. Map the codebase
+<!-- VISUAL:V4 -->
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/readme/how-it-works-b2-light.png">
+  <img src="docs/diagrams/readme/how-it-works-b2.png" alt="How MEX works. Sources on the left: your repo, you, your team's pull-request history and teammates' shared notes. MEX reads them in the first run (test and build commands, rule files, code facts from git, a code map; no model calls) and, when you start it, in Deep Learn, which turns past reviews into team rules on your Claude or Codex plan. Both feed a store of notes, commands and rules, each tied to the code. Every session runs a loop around that store: 1, the session starts with a brief of only what holds; 2, the agent works and false lines are fixed live; 3, before it stops, Stop checks send it back once if it skipped a CI step, tests, edited a generated file or left the wrong lockfile; 4, the code moves and the checks run again. Example: a commit changes PORT in src/config.ts from 3000 to 4000, the port note no longer holds, 3000 reaches no session, and the next session is told 4000. For the team: your notes and rules go through mex share to a reviewed git branch and on to teammates' sessions." width="1000">
+</picture></p>
 
-mex builds a deterministic local code graph using Tree-sitter and SQLite. It indexes symbols and relationships across TypeScript, TSX, JavaScript, JSX, Python, and Rust, including framework-aware Express route-to-handler relationships.
+- **Your notes stay on your machine.** Each one is checked against the code, and a note the code has made false is held back.
+- **Each new session gets the notes and rules that still hold,** through Claude Code's and Codex's own hooks and rule files. If MEX fails, your session carries on untouched.
+- **MEX never edits your `CLAUDE.md` or `AGENTS.md`.** Its own rule files are git-ignored until you share (see the [FAQ](#faq)).
 
-```bash
-mex graph
-```
-
-### 2. Build the wiki
-
-During setup, your coding agent uses the graph to understand the project and populate a structured Markdown wiki:
-
-```text
-.mex/
-├── AGENTS.md
-├── ROUTER.md
-├── context/
-│   ├── architecture.md
-│   ├── stack.md
-│   ├── setup.md
-│   ├── decisions.md
-│   └── conventions.md
-├── patterns/
-│   ├── INDEX.md
-│   └── ...
-└── events/
-    └── decisions.jsonl
-```
-
-These remain ordinary Markdown files: readable, reviewable, version-controlled, and editable by humans or agents.
-
-### 3. Route the right context
-
-Agents begin with a small anchor file instead of loading the entire wiki. The anchor points to `ROUTER.md`, which selects the architecture notes, decisions, conventions, and task patterns relevant to the current job.
-
-```text
-Agent task
-    ↓
-Small always-loaded anchor
-    ↓
-ROUTER.md
-    ↓
-Relevant wiki pages
-    ↓
-Compact code-graph neighborhood
-    ↓
-Targeted source expansion
-```
-
-![mex context routing flow](docs/diagrams/context-routing.svg)
-
-Editable source: [docs/diagrams/context-routing.excalidraw](docs/diagrams/context-routing.excalidraw)
-
-### 4. Keep it current
-
-After meaningful work, the agent updates project state, records decisions, and captures reusable patterns. mex checks that the wiki still agrees with the repository:
-
-```bash
-mex check
-mex sync
-```
-
-`mex check` validates paths, commands, dependencies, links, indexes, staleness, tool configuration, and grounded code symbols without spending AI tokens. When repairs are needed, `mex sync` gives the agent targeted context instead of asking it to rediscover the whole project.
-
-![mex drift detection and sync loop](docs/diagrams/drift-sync.svg)
-
-Editable source: [docs/diagrams/drift-sync.excalidraw](docs/diagrams/drift-sync.excalidraw)
-
-## Grounded in the code
-
-Wiki pages can connect important claims to exact graph nodes. A behavioral claim can be grounded through frontmatter:
-
-```yaml
----
-grounds_to:
-  - node: "function:a3f8...c21"
-    fingerprint: "mh:64:9f2a..."
----
-```
-
-Load-bearing symbol references can also be navigable inline:
-
-```markdown
-Authentication is enforced by
-[`requireSession()`](mex://function:a3f8...c21).
-```
-
-When that function changes, moves, or disappears, mex can identify the affected knowledge. Confident renames and moves are durably rebound during sync; ambiguous changes are surfaced for the agent to resolve.
-
-This lets agents read broadly to understand a behavior while grounding only the few symbols that actually support what they write.
-
-## Compact retrieval for coding agents
-
-The graph is also a compact agent-retrieval layer:
-
-```bash
-mex graph scope "trace the authentication flow"
-```
-
-Instead of returning a large source dump, mex produces a scored neighborhood of relevant symbols under a hard estimated-token budget. The default response contains compact signatures, relationships, node IDs, and selection reasons.
-
-Agents can then expand only the symbols they need:
-
-```bash
-mex graph get <node-id>
-```
-
-Structural queries and impact analysis are available directly:
-
-```bash
-mex graph query where-defined authenticate
-mex graph query who-calls requireSession
-mex graph query what-calls createServer
-mex impact requireSession
-```
-
-Agent-facing graph commands use deterministic JSONL envelopes so tools can reliably distinguish metadata, results, and summaries.
-
-## Results
-
-On the mex repository benchmark:
-
-| Measurement | Result |
-|---|---:|
-| Full repository corpus ÷ graph scope | **916.38×** |
-| Grep top-3 output ÷ graph scope | **10.74×** |
-| Expected-symbol recall | **100%** |
-| Minimal-context agent tasks completed | **5/5** |
-| Minimal-context tasks requiring fallback Read/Grep | **0/5** |
-| Inline-source tasks requiring fallback Read/Grep | **4/5** |
-
-The measured repository contained:
-
-- 252 corpus files
-- approximately 733,605 estimated tokens
-- 154 graph-indexed source files
-- 1,867 code nodes
-- 2,892 relationships
-- approximately 7.2 seconds to build the graph
-
-These are directional results from one repository, six scripted retrieval tasks, and five real-agent tasks. They demonstrate compact retrieval behavior, not a universal end-to-end graph-versus-no-graph token-savings claim.
-
-See the [benchmark results](evaluate/RESULTS.md) and [evaluation harness](evaluate/README.md) for the methodology, raw results, caveats, and reproduction commands.
-
-## Quick start
-
-mex requires Node.js 22.5 or newer. The npm package is named `mex-agent` because `mex` was already taken; the CLI command is still `mex`.
-
-```bash
-npx mex-agent setup
-```
-
-Setup inspects the repository, builds the local code graph, creates the Markdown wiki, asks your coding agent to populate it from graph evidence, installs the right project anchor, and validates the result.
-
-After setup:
-
-```bash
-mex check                    # Check wiki health and code grounding
-mex sync                     # Repair drift with targeted agent prompts
-mex graph scope "<task>"     # Retrieve compact task context
-```
-
-If you skipped global installation, use `npx mex-agent` in place of `mex`. Install globally at any time with:
-
-```bash
-npm install -g mex-agent
-```
-
-### Windows
-
-The recommended `npx mex-agent setup` flow runs in Command Prompt, PowerShell, or WSL and does not require bash.
-
-If you use the legacy `setup.sh` flow, run install, build, and CLI commands in the same environment. Do not build in WSL and then run the CLI from a native Windows terminal. See [issue #10](https://github.com/mex-memory/mex/issues/10) for context.
-
-## Core commands
-
-All commands run from the project root. Replace `mex` with `npx mex-agent` if it is not installed globally.
+## Everyday commands
 
 | Command | What it does |
-|---|---|
-| `mex` / `mex tui` | Open the interactive terminal dashboard |
-| `mex setup` | Create and populate the living wiki |
-| `mex check` | Check wiki health and calculate a drift score |
-| `mex sync` | Repair stale or inconsistent knowledge |
-| `mex graph` | Build or refresh the local code graph |
-| `mex graph scope <task>` | Retrieve compact, task-relevant context |
-| `mex graph get <node-id...>` | Expand exact symbols from a retrieval result |
-| `mex graph query <relation> <symbol>` | Query structural code relationships |
-| `mex graph ground` | Connect an existing pre-0.7 wiki to the graph |
-| `mex impact <symbol\|file>` | Find code and wiki content affected by a change |
-| `mex log <message>` | Record a decision, note, risk, or todo |
-| `mex timeline` | Read recent project events |
-| `mex heartbeat` | Run persistent-agent health checks |
-| `mex completion <shell>` | Print shell completions |
-| `mex commands` | List every command and script |
+| --- | --- |
+| `mex` | Set up this repo. Run it again to see what needs you. |
+| `mex note "<text>"` | Save a note in your words. Checked against the code when saved. |
+| `mex recall <words>` | Find a note, with no model call. Notes the code has made false are left out. |
+| `mex check` | Check which notes still hold. Read-only, no AI. |
+| `mex check --diff <base>` | The same for a branch, for pre-push or CI. Stores nothing. |
+| `mex brief` | Preview what a new session will receive. |
+| `mex learn --dry-run` | Estimate learning from past reviews, fixes and docs. Spends nothing. |
+| `mex learn` · `mex learn --review` | Start that learning on your agent's plan · list every rule it learned, to keep or drop. |
+| `mex edit` · `mex wrong` · `mex forget` | Correct a note, retire a wrong one (keeping the reason), or drop it. |
+| `mex share` | Preview sharing your notes and rule files on a new git branch. |
+| `mex handoff "<line>"` | Leave a handoff for the next person on this branch. |
+| `mex status` · `mex jobs` | What MEX is doing here · its background jobs. |
+| `mex doctor` | A fix for each problem MEX recorded. |
+| `mex off` · `mex on` | Turn MEX off or on in this repo (`--all` for every repo, `--for 2h` to pause). |
+| `mex uninstall --dry-run` | List every change MEX made. Without `--dry-run` it restores them and keeps your notes (`--purge` also deletes them). |
 
-## Existing mex projects
+Run `mex --help` for the full list.
 
-Projects created before mex 0.7 can add graph grounding without regenerating or rewriting their existing documentation:
+### When your agent offers to save a note
 
-```bash
-mex graph
-mex graph ground
+Each session asks the agent to keep lasting facts, rules or decisions you state, with `mex note`. Your agent will ask you to approve that command like any other. MEX doesn't pre-approve it. Notes the agent saves are labelled `[Claude Code noted, …]` or `[Codex noted, …]` until you `mex edit` them. To save your own words directly, type `mex note: …` in the session.
+
+### Learning from your team's history
+
+See [Deep Learn](#deep-learn) for what it reads, how rules are checked and how to review them. Rules MEX is sure of go live for your agents. The next `mex` asks you about at most five it isn't sure of, and the rest stay off.
+
+
+## Working with a team
+
+Notes are personal until you share them. Sharing is a git branch you review like code:
+
+```sh
+mex share                               # preview: a new branch with your notes and rule files
+mex share --apply --expect <rev>        # make the branch you previewed
+mex share --apply --expect <rev> --pr   # also push it and open a pull request
 ```
 
-The migration agent preserves existing prose while adding tight `grounds_to` entries and navigable `mex://` references. It is safe to rerun.
+Your current branch is untouched, and nothing is pushed without `--pr`. Rules learned with `mex learn` are reviewed with `mex review` before they're shared. Each shared note is one Markdown file in the PR:
 
-Existing installations remain compatible. If no graph exists, the filesystem and lexical checkers continue to run. If SQLite or an individual grammar cannot load, graph checks are skipped with a warning while the rest of the CLI remains available.
-
-See [Code graph support](docs/code-graph-support.md) for the tested language and relationship matrix, graceful-degradation behavior, and current limitations.
-
-## Supported tools
-
-`mex setup` installs the appropriate project anchor for your coding agent:
-
-| Tool | Project anchor |
-|---|---|
-| Claude Code | `CLAUDE.md` |
-| Codex | `AGENTS.md` |
-| Cursor | `.cursorrules` |
-| Windsurf | `.windsurfrules` |
-| GitHub Copilot | `.github/copilot-instructions.md` |
-| OpenCode | `.opencode/opencode.json` |
-
-Neovim users can follow [the Neovim integration guide](docs/vim-neovim.md) for Claude Code, Avante.nvim, Copilot.vim, and generic plugin setups.
-
-## MCP server
-
-`packages/mex-mcp` exposes the existing wiki and event-log functionality as Model Context Protocol tools while importing the same implementation as the CLI.
-
-The MCP package is not published yet. For local development, build it with:
-
-```bash
-npm run build --workspace mex-mcp
+```markdown
+<!-- .mex/learned/mx_f5a7ede674674894feeb10b3.md -->
+---
+mex:
+  id: mx_f5a7ede674674894feeb10b3
+  kind: rule
+  scope:
+    - "**"
+  source:
+    type: person
+    ref: mex note 2026-11-18
+    quote: apps/api tests use mocha, not jest, despite the root jest.config.js
+  evidence: person
+  one_line: apps/api tests use mocha, not jest, despite the root jest.config.js
+  checks: []
+  status: active
+  created: 2026-11-18
+---
+apps/api tests use mocha, not jest, despite the root jest.config.js
 ```
 
-The primary v0.7.0 release remains the `mex-agent` CLI.
+A note with checks also lists what it was checked against, with file hashes. The test and build commands MEX found at setup are shared the same way, one file each. The same PR carries MEX's generated rule files and `.mex/config.json`, `.mex/sources.json` and `.mex/native.json`. After it merges, a teammate's Claude Code or Codex session gets the team notes. Each machine keeps its own databases.
 
-## Agent memory mode
+`mex handoff` leaves the next person on a branch:
+- the branch;
+- uncommitted file names;
+- your last ask;
+- the last failing command;
+- one line from you.
 
-The primary mex experience is the living codebase wiki. The same routing and maintenance model can also support persistent agents whose project is an operational environment:
+It passes a secret scan and is written to `.mex/handoffs/`. You commit it, and MEX never pushes. The next session on that branch gets it once.
 
-```bash
-mex setup --mode agent-memory
+## Privacy, telemetry and cost
+
+- **Your notes stay on your machine** until you share them through a reviewed git branch. MEX has no hosted service and needs no MEX account or API key.
+- **Telemetry is on by default.** MEX sends usage counts tagged with a random installation ID: never code, file paths, prompts or repo names. Turn it off with `mex telemetry off` or `DO_NOT_TRACK=1`, and see what's sent with `mex telemetry inspect`. Details: [TELEMETRY.md](TELEMETRY.md).
+- **Cost:** `mex` and the first run are $0. Learning from past reviews runs only after you start it, on your own Claude Code or Codex plan, and `mex learn --dry-run` shows the estimate and ceiling first. After a run, MEX refreshes it every 7–14 days when idle, within a cap of 3% of your usage (`mex learn --no-weekly` for a one-time run). Some other background work, like re-checking notes, uses your agent's smallest model within the same cap. `mex status` shows this week's use. Learning from what you type is **off** until you run `mex config set learning.statements on`.
+
+## FAQ
+
+**Does this replace CLAUDE.md or AGENTS.md?**
+No. MEX reads your rule files, flags lines that look out of date and asks when two of them disagree, but it never edits them, and it never creates a `CLAUDE.md` or `CLAUDE.local.md`. It writes its own files beside yours: `AGENTS.md` only in folders that have none, and `.claude/rules/mex-*.md` for Claude Code where Claude wouldn't otherwise see MEX's rules.
+
+**What does MEX write in my repo?**
+- **Its generated rule files**, as above. Git ignores them through a MEX block in `.git/info/exclude`.
+- **Local files under `.mex/`**, also ignored.
+
+Nothing is tracked until you run `mex share`, which commits `.mex/learned/*.md`, the generated rule files and `.mex/config.json`, `sources.json` and `native.json` on a new branch. `mex handoff` writes `.mex/handoffs/` for you to commit. Your notes, the code map and MEX's databases live in MEX's home folder, outside the repo. `mex uninstall` removes the generated files and the exclude block.
+
+**How do notes reach the agent?**
+Through the agent's own hooks and rule files. A small native hook runs at session start, on each prompt and around tool calls. It adds a short brief, corrects lines the code has made false, and at the end of a turn runs the Stop checks. MEX's generated rule files are rebuilt in the background when a check changes. If the hook fails, the agent's session carries on as if MEX weren't there.
+
+**What does MEX use a model for?**
+The first run, `mex note`, `mex check`, `mex recall` and the Stop checks use no model. `mex learn` uses your Claude Code or Codex plan after you start it. Some background jobs, like re-checking a note whose evidence changed, use your agent's smallest model within the 3% cap.
+
+**Where did the Hub, the Wiki and MCP go?**
+They aren't in this beta. A rebuilt Hub is planned for 0.9.0, and 0.9 has no MCP server. `mex hub` shows a notice for now, or opens your 0.8 pages in a repo you haven't upgraded. MEX 0.8.5 stays on npm with its [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.md).
+
+## What's coming in 0.9.0
+
+- **Symbol-level freshness.** Relation checks ("still called by X") and test reach join the file checks, an impact note fires at edit time when a symbol's fan-out is high, and graph cards ride on the agent's own search results only when they replace work it would otherwise do.
+- **The Hub, rebuilt.** One local Hub per machine, driven by the same job rows as the CLI: Setup and Jobs, Review, Knowledge (note, recall, check, brief, rules), Agents with repair, and Settings with an uninstall preview.
+- **Seven more agents.** Copilot CLI, Cursor, Gemini CLI, OpenCode, Antigravity, Devin and Kiro, each on its strongest hook channel, with Stop proof checks wherever the agent exposes a Stop event.
+- **The team side.** A team view built from git history, and a CI check.
+- **Learning from session transcripts.** Claude Code and Codex transcripts are read in bounded chunks, up to 32 MiB, so a short typed reply can be understood from the agent's own text since the previous message; web, MCP and out-of-repo reads are withheld from that context. A `session-learn` job, behind `learning.sessions` (off until you turn it on), writes repeated or confirmed statements as checked notes: `session-import` at setup, `session-ongoing` while you work. Notes resolved from the agent's text stay personal; team publication goes to Review. A candidate is kept only if it appears in two or more sessions, or the person confirms it.
+
+## Upgrading from MEX 0.8
+
+```sh
+npm i -g mex-agent
+cd your-0.8-repo
+mex upgrade          # preview only
 ```
 
-Agent-memory mode adds a `HEARTBEAT.md` contract and cleanup conventions for homelabs, infrastructure workspaces, and long-running operational agents.
+0.9 uses checked notes in place of the wiki, and drops the Hub, the wiki commands and the Inbox and Relay skills. Your human-written docs stay where they are. The preview lists what becomes notes and what stays as it is. Apply only the exact revision it prints: applying commits to a new local branch and pushes nothing. Add `--pr` only if you want it pushed with a pull request. A section too long for one note (over 8,192 characters) stays in the repo as a file, and the preview says so; save what still matters with `mex note`. Your 0.8 pages still open with `mex hub` while `.mex/ROUTER.md` exists, and `mex doctor --legacy` runs the 0.8 diagnostic. See [COMPATIBILITY.md](COMPATIBILITY.md).
 
-In an independent community test on OpenClaw, mex passed 10/10 structured homelab scenarios and reduced loaded context by approximately 60% on average. These results describe agent-memory mode and are separate from the code-graph benchmark above.
+**Going back to 0.8.5:** run `mex uninstall` first, so this version can remove the hooks that point to it, then `npm i -g mex-agent@0.8.5`.
 
-## Philosophy
+## More
 
-- **Markdown is the durable interface.** Humans and agents can both read and edit it.
-- **Code is the source of truth.** Important claims stay connected to implementation.
-- **Context should be routed, not dumped.** Agents load what the task requires.
-- **Knowledge should grow from real work.** Useful patterns emerge from completed tasks.
-- **Maintenance should be continuous.** Documentation evolves with the repository.
-- **Retrieval should be deterministic.** Mechanical work should not consume AI tokens.
+- [Release notes](RELEASE_NOTES.md) · [Changelog](CHANGELOG.md) · [Compatibility](COMPATIBILITY.md) · [Telemetry](TELEMETRY.md) · [Security](SECURITY.md)
+- [Discord](https://discord.gg/FEdNsQ4Qt4) · [mexmemory.com](https://mexmemory.com) · [info@mexmemory.com](mailto:info@mexmemory.com)
 
-## Telemetry
-
-mex collects anonymous, opt-out usage data—command name, version, and OS—to understand how the tool is used. It never collects paths, arguments, file contents, IP addresses, or personal data.
-
-Audit the exact payload with `mex telemetry inspect`. Opt out with `DO_NOT_TRACK=1`, `MEX_TELEMETRY=0`, or `mex config set telemetry off`. See [TELEMETRY.md](TELEMETRY.md) for full details.
-
-## Ecosystem
-
-mex is provider-neutral. Integration guides, sponsored examples, and community recipes should be useful on their own, clearly labeled, and live in documentation rather than silently changing the default experience.
-
-## Contributing
-
-Contributions are welcome. See [CONTRIBUTING.md](CONTRIBUTING.md) for development setup and guidelines.
-
-## Changelog
-
-See [CHANGELOG.md](CHANGELOG.md) for release history.
-
-## License
-
-[MIT](LICENSE)
+MIT licensed.

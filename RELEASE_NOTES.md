@@ -1,92 +1,44 @@
-# mex 0.7.0 — Code-aware project memory
+# MEX 0.9.0-beta.2.1
 
-mex 0.7.0 adds a deterministic code knowledge graph beneath the existing markdown scaffold. Memory can now ground itself to exact code nodes instead of relying only on file paths, so mex can tell an agent precisely which symbol changed and which surrounding code or scaffold memory is affected.
+A fix release for 0.9.0-beta.2. Install with `npm i -g mex-agent` and run `mex` in your repo. Use Node.js 22.17 or newer.
 
-The graph is local, zero-AI infrastructure: tree-sitter extraction writes SQLite in `.mex/graph.db`, body hashes detect edits, and MinHash fingerprints reconcile confident renames and moves.
+## Fixed in beta.2.1
 
-## What is included
+- A slow or busy git no longer turns into a wrong answer. Setup, install and uninstall wait a little longer for git, and if it still doesn't answer they change nothing and tell you. When git refuses, MEX quotes git's own message.
+- On Windows, a checkout whose path is 260 characters or longer works with Git for Windows 2.45. A newer git refuses such a folder outright, so MEX says why and asks you to move the checkout to a shorter path, instead of calling it "not a git repo".
+- `mex uninstall` right after `mex setup` restores everything. Before, it could stop halfway.
+- Reads and edits your agent makes through shell commands count like its own file tools, so rules for a file reach the agent and the edit check sees the change.
+- Your repo's own check command (`npm run check`, `make ci`, `./gradlew check` and others) is recognised. Stop checks stop asking for tests that command already ran, including when the agent edits and runs the check in one shell command.
+- The next session hears only about unfinished work from the last one: its request, its uncommitted files, and a failed test or build until one like it passes. A finished session hands on nothing.
+- A rule your agent knowingly crossed stays in force until that edit is committed, and MEX tells you which rule it was.
+- The background helper stops when its remaining work is waiting on you (a sign-in, background agents off, automatic work off), and `mex jobs` says what is waiting and why.
+- Windows on Arm gets the native code map engine.
+- Team notes on Windows checkouts with `core.autocrlf=true` are no longer all labelled "not on default branch".
+- The rule-file review flags far fewer lines that aren't really out of date.
+- Uninstall removes the empty folders MEX created, and personal rules stay out of Git after you rename or move their folder.
+- Clearer setup and status text for languages the code map doesn't cover yet, the background helper, and upgrading a team from 0.8.
 
-- TypeScript, TSX, JavaScript, JSX, Python, and Rust extraction.
-- Cross-file calls, imports, inheritance, containment, and reference edges.
-- An Express reference resolver linking route registrations to handler nodes.
-- Grounding checker #12 for changed, moved, ambiguous, or removed code nodes.
-- Compact, scored task neighborhoods through `mex graph scope`, with deterministic ordering, explicit selection reasons, and hard estimated-token budgets.
-- Targeted source expansion through `mex graph get`, with source remaining opt-in for scope, query, and impact commands.
-- Setup-time grounding plus an idempotent migration path for existing scaffolds.
-- Durable re-grounding of frontmatter and inline anchors during `mex sync`.
-- A contributor-facing extractor test pattern in the source repository.
+## What's new in 0.9
 
-## New commands
+- Setup reads your repo for free. It finds repo commands and code facts, builds a code map, and asks a few questions when it needs your help.
+- Optional deep analysis learns rules from pull request reviews, past fixes, and contributor docs. It uses your Claude Code or Codex plan only after you approve it. Use `mex learn --review` to see the rules.
+- Stop checks can send your agent back once for a missed CI step, an untested change, a hand-edited generated file, or the wrong lockfile.
+- MEX adds a small set of agent defaults about keeping changes focused and following the repo's conventions. Run `mex config set agent.defaults off` to remove them.
+- A new code map engine reads code structure and helps MEX point agents to relevant definitions and callers.
 
-```bash
-mex graph
-mex graph --json
-mex graph scope <task>
-mex graph get <node-id>
-mex graph ground
-mex graph query where-defined <symbol>
-mex graph query who-calls <symbol>
-mex graph query what-calls <symbol>
-mex impact <symbol-or-file>
-```
+## Upgrading from MEX 0.8
 
-`mex graph scope`, `mex graph query`, `mex graph get`, and `mex impact` emit a framed JSONL protocol intended for coding agents to call during setup, repair, and implementation tasks. The default `minimal` detail returns compact structural facts and relationship counts. Use `--detail standard` for returned-node edges, `--detail source` for inline source, or `mex graph get <node-id>` to expand only the exact nodes needed.
+The 0.9 workflow uses checked notes in place of the wiki. It drops the Hub, wiki commands, and the Inbox and Relay skills. Your existing human-written docs stay available.
 
-## Retrieval results
+Update the CLI and run `mex` in the old repo. Run `mex upgrade` to preview the import and cleanup, then use the exact apply command it prints. Review and merge the local upgrade branch when your team is ready. Applying pushes nothing. Everyone working in the repo needs MEX 0.9 before that branch merges. See the [README](README.md#upgrading-from-mex-08) for the full steps.
 
-The release harness measured `mex graph scope` against a grep top-3 baseline on six symbol tasks in this repository:
+## Known limits
 
-- The median grep-top-3-to-scope output ratio was **10.74×** by the documented `ceil(chars/4)` estimate.
-- Expected-symbol recall remained **1.0**.
-- The former `runDriftCheck` over-expansion case improved from 32 source-bearing facts and 0.26× grep efficiency to 9 compact facts and 5.90× grep efficiency.
+- Learned rules mostly reach the agent as text. In some cases a rule can pause an edit.
+- This release supports Claude Code and Codex. Full support for other agents comes in MEX 0.9.0.
 
-In a five-task real-agent comparison, both `minimal` and `source` modes answered 5/5 correctly. `minimal` used targeted `graph get` calls and never fell back to Read/Grep; `source` needed Read/Grep fallback on four tasks. That is why `minimal` is the default.
+## Going back to 0.8.5
 
-These measurements are intentionally narrow: one mid-size repository, six symbol tasks, five natural-language tasks, and one model. They compare graph output with a synthetic grep baseline and compare two graph detail modes; they do **not** measure end-to-end graph-versus-no-graph token savings.
+Run `mex uninstall` before replacing the CLI, so the current version can remove the hooks that point to it. Then run `npm i -g mex-agent@0.8.5`.
 
-## Grounded scaffold memory
-
-Setup now authors grounding as it populates memory. It follows **read broad, ground tight**: read the relevant scope neighborhood, then ground only prose claims that depend on specific behavior. Broad architecture, stack, and convention files remain sparse; pattern and deep-domain files ground tightly.
-
-Behavioral assertions use frontmatter with both a node id and fingerprint:
-
-```yaml
-grounds_to:
-  - node: "function:a3f8...c21"
-    fingerprint: "mh:64:9f2a..."
-```
-
-Load-bearing symbol mentions use readable inline navigation anchors containing only the node id:
-
-```markdown
-[`calculateCheckoutTotal()`](mex://function:a3f8...c21)
-```
-
-An unchanged node is clean. A body edit produces a grounding warning with old/new source for sync. Sync repairs the prose when needed, refreshes the frontmatter fingerprint, and updates or removes stale anchors. A high-confidence rename is rebound automatically; an uncertain candidate is surfaced for agent adjudication. Broken inline navigation remains warning-only.
-
-## Installation and upgrades
-
-mex 0.7.0 requires Node.js 22.5 or newer because the graph uses Node's built-in SQLite module.
-
-```bash
-npx mex-agent@0.7.0 setup
-```
-
-Fresh `mex setup` runs build the graph before population, and the setup agent consumes it through the hydrated retrieval commands while authoring grounding.
-
-Existing populated scaffolds remain valid, but need a one-time pointer migration to participate in graph drift detection:
-
-```bash
-mex graph
-mex graph ground
-```
-
-`mex graph ground` preserves the existing prose and adds tight `grounds_to` entries plus load-bearing `mex://` anchors. It is safe to rerun. Scaffolds that have not migrated continue to behave as before under the original eleven checkers.
-
-## Graceful degradation
-
-The graph is additive. If no graph exists, a grammar is unavailable, or SQLite cannot load on a platform, mex skips graph grounding and continues running the rest of `mex check`. Unsupported-language files are skipped rather than crashing graph construction.
-
-## What comes next
-
-The 0.7.x series will broaden language and framework coverage through bounded extractor and resolver contributions, tune reconciliation and retrieval on larger repositories, and add a controlled graph-vs-no-graph agent benchmark.
+Going back to beta.2 doesn't work: beta.2.1 adds a column to MEX's local record, and beta.2 refuses a record that beta.2.1 has used.

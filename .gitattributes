@@ -1,0 +1,49 @@
+# Wiki codec fixtures are byte-exact test data. Several of them exist precisely
+# to test CRLF line endings and a UTF-8 BOM, so Git must not normalize them on
+# checkout or commit — normalization would silently rewrite the thing under test
+# and the CRLF fixture would pass everywhere by becoming an LF fixture.
+test/fixtures/wiki/** -text
+
+# The upgrade and replay gates pin these files by SHA-256 across OSes.
+scripts/gates/upgrade-corpus/** -text
+scripts/gates/replay-corpus/** -text
+
+# These two fixtures intentionally look invalid to Git's patch checker: one
+# carries CRLF bytes and the other carries literal conflict markers. Suppress
+# textual diff inspection only for those exact files; the rest of the fixture
+# corpus still participates in `git diff --check` normally.
+test/fixtures/wiki/adversarial/crlf.md -diff
+test/fixtures/wiki/malformed/merge-conflict.md -diff
+
+# The synthesized migration corpus is byte-exact for the same reason: the
+# insertion-only property compares prose before and after migration byte for
+# byte, and a checkout that rewrote line endings would compare the wrong thing.
+# It lives outside test/fixtures/wiki/ so the P2a oracle's "every fixture is
+# claimed by an expectation" meta-test keeps meaning exactly what it says.
+test/fixtures/wiki-migration/** -text
+
+# Capabilities goldens pin the CLI's exact LF JSON output on every platform.
+test/fixtures/capabilities/*.json text eol=lf
+
+# The vendored statechart workflow is pinned byte-for-byte, including its EOF.
+skills/mex-statechart/upstream/** -text whitespace=-blank-at-eof
+
+# Vite strips hashbangs before loading scripts; CRLF leaves a stray CR in that transform.
+scripts/*.mjs text eol=lf
+scripts/release-benchmark/*.mjs text eol=lf
+
+# Go sources stay LF so gofmt agrees on every OS.
+native/**/*.go text eol=lf
+native/go.mod text eol=lf
+native/**/testdata/** text eol=lf
+
+# The delivery replay golden pins the exact LF JSON produced by its writer.
+scripts/delivery-replay/golden.json text eol=lf
+
+# Generated or vendored graph-engine files. GitHub collapses them in diffs and
+# leaves them out of language stats. The Rust grammar is tree-sitter-rust
+# 0.20.4's generated parser, vendored to match the Node path's WASM grammar.
+native/engine/langs/rust/grammar/** linguist-vendored linguist-generated
+native/engine/langs/ecmascript/src/scanner_tables.inc.rs linguist-generated
+native/engine/langs/ecmascript/tests/scanner-vectors.json linguist-generated
+docs/design/graph-engine-baseline.json linguist-generated

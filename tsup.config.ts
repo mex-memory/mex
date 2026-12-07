@@ -2,21 +2,35 @@ import { defineConfig } from "tsup";
 
 /**
  * Two-config build:
- *  - cli  → dist/cli.js   (shebang banner, no .d.ts; consumed by `bin`)
+ *  - cli + private graph candidate → executable bundles, no public declarations
  *  - index → dist/index.js + dist/index.d.ts (library entry consumed via `exports`)
  */
 export default defineConfig([
+  { entry: { "hook-fallback": "src/install/fallback-entry.ts" }, format: ["cjs"], target: "node22", outDir: "dist", outExtension: () => ({ js: ".cjs" }), clean: false, splitting: false, dts: false },
+  { entry: { runtime: "src/statechart/helper.ts" }, format: ["esm"], target: "node22", outDir: "skills/mex-statechart/scripts", minify: true, outExtension: () => ({ js: ".mjs" }), clean: false, splitting: false, dts: false, noExternal: ["@mex/hub-contracts", "zod"] },
   {
-    entry: { cli: "src/cli.ts" },
+    entry: { cli: "src/cli-bootstrap.ts", "graph-candidate": "src/graph/candidate-entry.ts", "graph-storage": "src/graph/storage.ts", "setup-graph": "src/setup/next-graph-entry.ts", hook: "src/hooks/shim/hook-entry.ts", "file-index-worker": "src/file-index/worker-entry.ts" },
     format: ["esm"],
     target: "node20",
     outDir: "dist",
     clean: true,
-    splitting: false,
+    // Split so modules reached only through dynamic import() — the Ink TUI,
+    // and React — stay in their own chunks. With one
+    // bundle, esbuild hoists every external import to the top of cli.js and
+    // each command, even --version, paid to load them.
+    splitting: true,
     sourcemap: true,
     dts: false,
+    // Bundle the private contracts and read dependencies to reduce per-process
+    // module resolution. Preserve the dependency overlay during bundling.
+    noExternal: [
+      "@mex/hub-contracts", "glob", "yaml", "zod", "chalk", "commander",
+      "unified", "remark-parse", "remark-frontmatter", "unist-util-visit",
+      "simple-git", "cross-spawn",
+    ],
+    esbuildOptions(options) { options.preserveSymlinks = true; },
     banner: {
-      js: "#!/usr/bin/env node",
+      js: "#!/usr/bin/env node\nimport { createRequire as __mexCreateRequire } from 'node:module';\nvar require = __mexCreateRequire(import.meta.url);",
     },
   },
   {

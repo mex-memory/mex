@@ -2,28 +2,200 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches:
+      - main
+      - next
+      - next2
   pull_request:
-    branches: [main]
+
+permissions:
+  contents: read
+
+# A newer push to a pull request replaces the older run. Pushes to next and main
+# are never cancelled, so every merged commit gets its own verdict.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      docs_only: ${{ steps.scope.outputs.docs_only }}
+      workflows: ${{ steps.scope.outputs.workflows }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+      - name: Classify changes against the merge base
+        id: scope
+        run: node scripts/ci/scope.mjs
+      # Workflow edits are linted here, so they cost no extra job.
+      - name: Lint every workflow with verified actionlint 1.7.7
+        if: steps.scope.outputs.workflows == 'true'
+        shell: bash
+        run: |
+          curl --fail --location --retry 2 --output "$RUNNER_TEMP/actionlint.tar.gz" https://github.com/rhysd/actionlint/releases/download/v1.7.7/actionlint_1.7.7_linux_amd64.tar.gz
+          echo '023070a287cd8cccd71515fedc843f1985bf96c436b7effaecce67290e7e0757  '"$RUNNER_TEMP/actionlint.tar.gz" | sha256sum --check
+          tar -xzf "$RUNNER_TEMP/actionlint.tar.gz" -C "$RUNNER_TEMP" actionlint
+          "$RUNNER_TEMP/actionlint" -shellcheck=
+
   check:
-    runs-on: ubuntu-latest
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
     strategy:
       matrix:
-        node-version: [22, 24]
+        node-version: ['22.22.0', '24']
+        shard: [1, 2]
+        include:
+          - node-version: '22.22.0'
+            native-engine: true
+          - node-version: '24'
+            native-engine: false
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
         with:
           node-version: ${{ matrix.node-version }}
           cache: npm
-      - run: npm ci
+      # Interop compiles a real Go peer inside Vitest. Avoid a cold toolchain
+      # download/build competing with all four workers on the shared runner.
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - name: Install the pinned Rust toolchain
+        if: matrix.native-engine
+        working-directory: native/engine
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        if: matrix.native-engine
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/engine/target
+          key: rust-check-${{ runner.os }}-${{ hashFiles('native/engine/Cargo.lock', 'native/engine/rust-toolchain.toml') }}
+          restore-keys: rust-check-${{ runner.os }}-
+      - name: Build the release graph engine
+        if: matrix.native-engine
+        working-directory: native/engine
+        run: cargo build --locked --release
+      - name: Build the host Go hook
+        if: matrix.native-engine
+        run: node scripts/build-hook-binaries.mjs --host
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      # Preserve the CLI suite's build condition and 240-second deadline, before
+      # parallel suites consume the same dist workers and grammars.
+      - name: Build app before parallel tests
+        run: npm run build
+        timeout-minutes: 4
+        env:
+          NODE_ENV: test
+      - name: Test with the native graph engine and real Go readers
+        if: matrix.native-engine
+        run: npm run test -- --shard=${{ matrix.shard }}/2
+        env:
+          MEX_TEST_PREBUILT: '1'
+          MEX_GRAPH_ENGINE: ${{ github.workspace }}/native/engine/target/release/mex-graph
+          MEX_TEST_REAL_HOOK_BINARY: '1'
+      - name: Test the Node graph fallback
+        if: ${{ !matrix.native-engine }}
+        run: npm run test -- --shard=${{ matrix.shard }}/2
+        env:
+          MEX_TEST_PREBUILT: '1'
+          MEX_GRAPH_ENGINE: ${{ runner.temp }}/no-mex-graph.wasm
+
+  windows-graph:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    name: Windows graph (${{ matrix.shard }}/3)
+    runs-on: windows-2022
+    # Estimate per shard: 10–15 minutes with cached builds, 20–30 cold.
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Put build caches and test fixtures on the fast disk
+        shell: pwsh
+        run: |
+          $temp = Join-Path $env:RUNNER_TEMP 'graph-tmp'
+          New-Item -ItemType Directory -Force $temp | Out-Null
+          "TEMP=$temp" >> $env:GITHUB_ENV
+          "TMP=$temp" >> $env:GITHUB_ENV
+          "CARGO_HOME=$(Join-Path $env:RUNNER_TEMP 'cargo')" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'cargo-target')" >> $env:GITHUB_ENV
+          "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build')" >> $env:GITHUB_ENV
+          "GOMODCACHE=$(Join-Path $env:RUNNER_TEMP 'go-mod')" >> $env:GITHUB_ENV
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.CARGO_HOME }}/registry
+            ${{ env.CARGO_HOME }}/git
+            ${{ env.CARGO_TARGET_DIR }}
+          key: rust-graph-release-${{ runner.os }}-${{ hashFiles('native/engine/Cargo.lock', 'native/engine/rust-toolchain.toml') }}
+          restore-keys: rust-graph-release-${{ runner.os }}-
+      - name: Build the release graph engine
+        working-directory: native/engine
+        run: cargo build --locked --release
+      - name: Build the Go reader for behavior tests
+        working-directory: native
+        env:
+          CGO_ENABLED: '0'
+        run: go build -trimpath -tags=mex_behavior_test -o "$env:RUNNER_TEMP/mex-hook.exe" ./cmd/mex-hook
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: npm run build:node
+      # go-graph-read also exercises knowledge check upgrades and relation recording.
+      - name: Test the graph with the native engine and Go reader
+        env:
+          MEX_TEST_PREBUILT: '1'
+          MEX_GRAPH_ENGINE: ${{ env.CARGO_TARGET_DIR }}/release/mex-graph.exe
+          MEX_TEST_REAL_HOOK_BINARY: '1'
+          MEX_HOOK_BINARY: ${{ runner.temp }}/mex-hook.exe
+        run: >-
+          node node_modules/vitest/vitest.mjs run
+          src/graph src/knowledge/__tests__/entry.test.ts src/repo-start/__tests__/setup-steps.test.ts
+          --shard=${{ matrix.shard }}/3 --maxWorkers=4 --testTimeout=60000 --hookTimeout=60000
+
+  package:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.22.0
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
       - run: npm run typecheck
-      - run: npm run test
+      - run: npm run gates:test
+      - run: node --test scripts/ci/*.test.mjs
+      - run: node --test scripts/acceptance/*.test.mjs
+      - run: node --test scripts/release/*.test.mjs
+      - name: Test isolated telemetry benchmark transport
+        run: npm run benchmark:telemetry:test
+      - name: Run evaluator tests
+        run: npm run eval:test
       - run: npm run build
+      - name: Smoke test packed Project Hub
+        run: npm run test:hub:package
       - name: Smoke test packed graph CLI
-        if: matrix.node-version == 22
         shell: bash
         run: |
           TARBALL="$(npm pack --silent | tail -n 1)"
@@ -31,7 +203,7 @@ jobs:
           mkdir -p "$FIXTURE/project/src"
           cd "$FIXTURE/project"
           npm init -y >/dev/null
-          npm install "$GITHUB_WORKSPACE/$TARBALL" --ignore-scripts >/dev/null
+          npm install "$GITHUB_WORKSPACE/$TARBALL" --prefer-offline --no-audit --no-fund --ignore-scripts >/dev/null
           printf 'export function greet(name: string): string { return `hello ${name}`; }\n' > src/sample.ts
           printf 'class Vehicle:\n    def drive(self):\n        return True\n' > src/sample.py
           printf 'pub struct User { pub name: String }\npub fn create_user() -> User { User { name: String::new() } }\n' > src/sample.rs
@@ -39,3 +211,356 @@ jobs:
           MEX_TELEMETRY=0 ./node_modules/.bin/mex graph query where-defined greet | grep '"type":"result"'
           MEX_TELEMETRY=0 ./node_modules/.bin/mex graph query where-defined Vehicle | grep '"type":"result"'
           MEX_TELEMETRY=0 ./node_modules/.bin/mex graph query where-defined User | grep '"type":"result"'
+
+  go:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    name: go (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    defaults:
+      run:
+        working-directory: native
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      # The default temporary folder is on C:, which is slow on hosted Windows
+      # runners; RUNNER_TEMP is on D:. Measured: the Windows portability tests
+      # and the packed-install smoke take about half as long there.
+      - name: Keep temporary files on the fast disk
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $temp = Join-Path $env:RUNNER_TEMP 'tmp'
+          New-Item -ItemType Directory -Force $temp | Out-Null
+          "TEMP=$temp" >> $env:GITHUB_ENV
+          "TMP=$temp" >> $env:GITHUB_ENV
+          "npm_config_cache=$(Join-Path $env:RUNNER_TEMP 'npm-cache')" >> $env:GITHUB_ENV
+          "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build')" >> $env:GITHUB_ENV
+          "GOMODCACHE=$(Join-Path $env:RUNNER_TEMP 'go-mod')" >> $env:GITHUB_ENV
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - name: gofmt
+        if: runner.os == 'Linux'
+        run: test -z "$(gofmt -l .)" || { gofmt -l .; exit 1; }
+      - run: go vet ./...
+      - name: go test
+        env:
+          MEX_ANSWER_TIMING: ${{ runner.os == 'Linux' && '1' || '0' }}
+          MEX_HOOK_TIMING_MODE: report
+          MEX_HOOK_TIMING_OUT: ${{ runner.temp }}/hook-timing.txt
+        # One package at a time: the timing test starts hundreds of processes,
+        # which would starve the record tests' lock deadlines.
+        run: go test -count=1 -p 1 -v ./...
+      - name: Check the behavior hook budget
+        run: go test -count=1 -tags=mex_behavior_test -run '^TestBehaviorHookBudget$' ./record
+      - name: Record hook timing
+        if: always()
+        run: cat "$RUNNER_TEMP/hook-timing.txt" >> "$GITHUB_STEP_SUMMARY" 2>/dev/null || true
+      - name: Cross-build record test binary without C
+        if: runner.os == 'Linux'
+        env:
+          CGO_ENABLED: '0'
+        shell: bash
+        run: |
+          output="$(mktemp -d)"
+          for target in windows/amd64 linux/amd64 linux/arm64 darwin/amd64 darwin/arm64; do
+            os="${target%/*}"
+            arch="${target#*/}"
+            GOOS="$os" GOARCH="$arch" go test -c -trimpath -o "$output/record-$os-$arch.test" ./record
+            wc -c "$output/record-$os-$arch.test"
+          done
+      - name: Cross-compile every platform package
+        if: runner.os == 'Linux'
+        working-directory: .
+        run: |
+          # A developer's test flags must have no effect on the packaged hook.
+          GOFLAGS=-tags=mex_behavior_test node scripts/build-hook-binaries.mjs
+          build_info="$(go version -m npm/hook-linux-x64/bin/mex-hook)"
+          if grep -Fq 'mex_behavior_test' <<< "$build_info"; then
+            echo "The packaged hook includes the behavior test tag."
+            exit 1
+          fi
+          npm/hook-linux-x64/bin/mex-hook --self-test | grep '"ok":true'
+      - uses: actions/setup-node@v5
+        if: runner.os == 'Linux'
+        with:
+          node-version: 22.22.0
+          cache: npm
+      - name: Node fallback and file index against the real binary
+        if: runner.os == 'Linux'
+        working-directory: .
+        env:
+          MEX_TEST_REAL_HOOK_BINARY: '1'
+        run: |
+          npm ci --prefer-offline --no-audit --no-fund
+          # Keep other native process tests out of the capture deadline.
+          npx vitest run --maxWorkers=1 src/hooks/shim/__tests__/binary.test.ts src/telemetry/__tests__/background.test.ts src/file-index/__tests__/go-parity.test.ts src/knowledge/__tests__/check.test.ts src/knowledge/__tests__/rule-cache.test.ts src/knowledge/__tests__/native-checks.test.ts src/knowledge/__tests__/brief.test.ts
+
+  # The Rust graph engine (OSS-73): format, lint and tests on every OS.
+  rust:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    name: rust (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2022]
+    defaults:
+      run:
+        working-directory: native/engine
+        shell: bash
+    steps:
+      - uses: actions/checkout@v5
+      # As for Go: the default C: disk is about twice as slow on hosted Windows
+      # runners, so cargo's home and build output live under RUNNER_TEMP (D:).
+      - name: Keep cargo's files on the fast disk
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          "CARGO_HOME=$(Join-Path $env:RUNNER_TEMP 'cargo')" >> $env:GITHUB_ENV
+          "CARGO_TARGET_DIR=$(Join-Path $env:RUNNER_TEMP 'cargo-target')" >> $env:GITHUB_ENV
+          "PATH=$(Join-Path $env:RUNNER_TEMP 'cargo\bin');$env:PATH" >> $env:GITHUB_ENV
+      # rust-toolchain.toml pins the version; rustup installs it on first use.
+      - name: Install the pinned toolchain
+        run: rustup show active-toolchain || rustup toolchain install
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ${{ env.CARGO_HOME || '~/.cargo' }}/registry
+            ${{ env.CARGO_HOME || '~/.cargo' }}/git
+            ${{ env.CARGO_TARGET_DIR || 'native/engine/target' }}
+          key: rust-${{ runner.os }}-${{ hashFiles('native/engine/Cargo.lock', 'native/engine/rust-toolchain.toml') }}
+          restore-keys: rust-${{ runner.os }}-
+      - name: rustfmt
+        if: runner.os == 'Linux'
+        run: cargo fmt --check
+      - name: clippy
+        if: runner.os == 'Linux'
+        run: cargo clippy --locked --all-targets -- -D warnings
+      - name: cargo test
+        run: cargo test --locked
+
+  storage-portability:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    # Filesystem containment, SQLite migration/locking, and packed-install
+    # behavior must remain portable whenever local Team state or personal knowledge changes.
+    # Apple silicon runners (macos-15). The Intel pool took 5-11 minutes per part
+    # on the same commit; if arm64 capacity runs short again, route back to
+    # macos-15-intel here.
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2022]
+        part: [contract, storage-package]
+    steps:
+      - uses: actions/checkout@v5
+      # The default temporary folder is on C:, which is slow on hosted Windows
+      # runners; RUNNER_TEMP is on D:. Measured: the Windows portability tests
+      # and the packed-install smoke take about half as long there.
+      - name: Keep temporary files on the fast disk
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $temp = Join-Path $env:RUNNER_TEMP 'tmp'
+          New-Item -ItemType Directory -Force $temp | Out-Null
+          "TEMP=$temp" >> $env:GITHUB_ENV
+          "TMP=$temp" >> $env:GITHUB_ENV
+          "npm_config_cache=$(Join-Path $env:RUNNER_TEMP 'npm-cache')" >> $env:GITHUB_ENV
+          "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build')" >> $env:GITHUB_ENV
+          "GOMODCACHE=$(Join-Path $env:RUNNER_TEMP 'go-mod')" >> $env:GITHUB_ENV
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.22.0
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Run the authoring contract and selected portability tests
+        if: matrix.part == 'contract'
+        run: >-
+          npx vitest run --maxWorkers=1
+          test/team-inbox-spec-authoring-real.contract.test.ts
+          src/knowledge/__tests__/hints.test.ts
+          src/team/activity/__tests__/repository.test.ts
+          test/knowledge-cli.test.ts
+          src/knowledge/__tests__/team.test.ts
+          src/judge/__tests__/routing.test.ts
+          src/judge/__tests__/publication.test.ts
+          src/judge/__tests__/pending.test.ts
+          src/judge/__tests__/rule-change.test.ts
+          test/telemetry-delivery.test.ts
+      - name: Run focused storage, byte-identity, and containment tests
+        if: matrix.part == 'storage-package'
+        run: >-
+          npx vitest run --maxWorkers=1
+          src/knowledge/__tests__/entry.test.ts
+          src/knowledge/__tests__/files.test.ts
+          src/knowledge/__tests__/store.test.ts
+          src/knowledge/__tests__/mutations.test.ts
+          src/knowledge/__tests__/gates.test.ts
+          src/upgrade
+          src/team/local-state/__tests__/team-local-state.test.ts
+          src/team/artifacts/__tests__/filesystem.test.ts
+          src/team/artifacts/__tests__/filesystem-identity.test.ts
+          src/team/artifacts/__tests__/filesystem-publish-failure.test.ts
+          src/team/artifacts/__tests__/workflow-repositories.test.ts
+          src/team/identity/__tests__/member-repository.test.ts
+          src/team/activity/__tests__/legacy.test.ts
+          src/team/relay/cli/__tests__/local-preview.test.ts
+          src/team/workflow/__tests__/repository-team-workflow-port.test.ts
+          test/capabilities.test.ts
+          test/telemetry.test.ts
+          test/telemetry-context-schema.test.ts
+          test/telemetry-project-context.test.ts
+          test/telemetry-project-capture.test.ts
+          src/logging/__tests__/policy.test.ts
+          src/setup/__tests__/contact.test.ts
+          src/setup/__tests__/global-install.test.ts
+          src/setup/__tests__/global-install-process.test.ts
+          src/controls/__tests__/controls.test.ts
+          src/model-runner/__tests__/runner.test.ts
+          src/model-runner/__tests__/budget-policy.test.ts
+          src/model-runner/__tests__/budget-queue.test.ts
+          src/model-runner/__tests__/budget-process.test.ts
+          src/setup/__tests__/headless-population.test.ts
+          src/record/__tests__/background.test.ts
+          src/wiki/operations/__tests__/durability.test.ts
+          src/wiki/operations/__tests__/identity-precision.test.ts
+          src/wiki/operations/__tests__/integrity.test.ts
+          src/wiki/index/__tests__/maintenance.test.ts
+          src/graph/__tests__/candidate-process.test.ts
+          src/graph/__tests__/fingerprint-store-transactions.test.ts
+          src/graph/__tests__/store-statements.test.ts
+          src/graph/__tests__/engine-continuity-resources.test.ts
+          src/statechart/__tests__/contract.test.ts
+          src/statechart/__tests__/repository.test.ts
+          src/statechart/__tests__/checker.test.ts
+          test/hub-diagrams-integration.test.ts
+      - name: Run platform-sensitive setup end-to-end tests
+        if: matrix.part == 'contract'
+        # The full interruption matrix runs on Linux in `npm run test`; here only the
+        # cases that touch process launching, line endings and killing a process tree.
+        run: >-
+          npx vitest run --maxWorkers=1 test/setup-e2e-matrix.test.ts
+          -t "populates through the real launcher|fresh clone|setup process is killed|second setup"
+      - name: Run terminal setup acceptance in a Windows console
+        # node-pty is not a project dependency (#311): only this job needs it.
+        if: runner.os == 'Windows' && matrix.part == 'storage-package'
+        shell: bash
+        run: |
+          npm install --no-save --package-lock=false --no-audit --no-fund node-pty@1.1.0
+          npx vitest run --maxWorkers=1 test/setup-terminal-conpty.test.ts
+      - run: npm run build
+        if: matrix.part == 'storage-package'
+      - name: Check controls through the built CLI
+        if: matrix.part == 'storage-package'
+        run: npx vitest run --maxWorkers=1 test/controls-cli.test.ts
+      - name: Smoke test the packed install
+        if: matrix.part == 'storage-package'
+        run: npm run test:hub:package
+
+  hub-browser:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    # Visual baselines are exact for this runner image; do not float with ubuntu-latest.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.22.0
+          cache: npm
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - name: Read the exact Playwright browser version
+        id: playwright
+        run: echo "version=$(node -p "require('playwright-core/package.json').version")" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      - name: Install Playwright Chromium
+        run: |
+          # Playwright downloads its own Chromium. Exclude the unused runner
+          # Chrome apt source so unrelated metadata errors cannot block setup.
+          sudo rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/google-chrome.sources
+          npx playwright install --with-deps chromium
+      - run: npm run test:hub:web
+      - run: npm run test:hub:e2e
+      - name: Upload browser failure artifacts
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: hub-browser-failure-${{ github.run_attempt }}
+          path: |
+            playwright-report/
+            test-results/
+            test/hub-e2e/__screenshots__/linux/
+          if-no-files-found: ignore
+          retention-days: 7
+
+  joined:
+    needs: changes
+    if: needs.changes.outputs.docs_only != 'true'
+    name: joined (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-2022]
+    steps:
+      - uses: actions/checkout@v5
+      - name: Keep temporary files on the fast disk
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $temp = Join-Path $env:RUNNER_TEMP 'tmp'
+          New-Item -ItemType Directory -Force $temp | Out-Null
+          "TEMP=$temp" >> $env:GITHUB_ENV
+          "TMP=$temp" >> $env:GITHUB_ENV
+          "npm_config_cache=$(Join-Path $env:RUNNER_TEMP 'npm-cache')" >> $env:GITHUB_ENV
+          "GOCACHE=$(Join-Path $env:RUNNER_TEMP 'go-build')" >> $env:GITHUB_ENV
+          "GOMODCACHE=$(Join-Path $env:RUNNER_TEMP 'go-mod')" >> $env:GITHUB_ENV
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 22.22.0
+          cache: npm
+      - uses: actions/setup-go@v6
+        with:
+          go-version-file: native/go.mod
+          cache-dependency-path: native/go.sum
+      - run: npm ci --prefer-offline --no-audit --no-fund
+      - run: npm run build:node
+      - name: Build the hook
+        working-directory: native
+        shell: bash
+        env:
+          CGO_ENABLED: '0'
+        run: go build -trimpath -o ".scratch/mex-hook$([ "$RUNNER_OS" = Windows ] && echo .exe)" ./cmd/mex-hook
+      # Setup, index, graph, the producer gate, a replayed search, the card,
+      # its receipt and never-stale, through the built CLI and hook.
+      - name: Joined fixture test
+        run: npm run test:joined
+
+  ci-passed:
+    needs: [changes, check, windows-graph, package, go, rust, storage-portability, hub-browser, joined]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - name: Require all gating jobs
+        env:
+          CI_NEEDS: ${{ toJSON(needs) }}
+        run: node scripts/ci/passed.mjs

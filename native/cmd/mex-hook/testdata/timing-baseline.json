@@ -1,0 +1,55 @@
+{
+  "source": "https://github.com/mex-memory/mex/actions/runs/47340371232",
+  "rule": "Report mode fails when the shim's p50 overhead over a bare process (p50 minus bare p50) exceeds max(2 x the overhead recorded here, the overhead recorded here + 3 ms, 5 ms). The strict 17 ms p95 rule is always logged, and the release gate enforces it unchanged.",
+  "update": "Re-record from a green push to next when the shim's work changes on purpose, and say why in the commit.",
+  "platforms": {
+    "linux": {
+      "false": {
+        "p50_ms": 3.57,
+        "p95_ms": 3.88,
+        "max_ms": 4.18,
+        "bare_p50_ms": 1.12,
+        "bare_p95_ms": 1.24
+      },
+      "true": {
+        "p50_ms": 5.32,
+        "p95_ms": 5.75,
+        "max_ms": 7.13,
+        "bare_p50_ms": 1.18,
+        "bare_p95_ms": 1.33
+      }
+    },
+    "windows": {
+      "false": {
+        "p50_ms": 9.81,
+        "p95_ms": 11.51,
+        "max_ms": 14.89,
+        "bare_p50_ms": 5.81,
+        "bare_p95_ms": 6.81
+      },
+      "true": {
+        "p50_ms": 13.99,
+        "p95_ms": 16.4,
+        "max_ms": 19.12,
+        "bare_p50_ms": 5.9,
+        "bare_p95_ms": 7.82
+      }
+    },
+    "darwin": {
+      "false": {
+        "p50_ms": 4.61,
+        "p95_ms": 6.61,
+        "max_ms": 11.4,
+        "bare_p50_ms": 2.89,
+        "bare_p95_ms": 3.78
+      },
+      "true": {
+        "p50_ms": 5.64,
+        "p95_ms": 7.65,
+        "max_ms": 11.5,
+        "bare_p50_ms": 2.87,
+        "bare_p95_ms": 3.76
+      }
+    }
+  }
+}

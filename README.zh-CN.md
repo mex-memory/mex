@@ -1,353 +1,215 @@
 <div align="center">
 
-<img src="mascot/mex-mascot.svg" alt="mex 吉祥物" width="80">
+<h1 id="mex">
+  <img src="docs/diagrams/readme/banner.svg" alt="MEX" width="1200">
+</h1>
 
-<br>
+**告诉智能体一次，MEX 让它一直正确。**
 
-<img src="mascot/mex-ascii.svg" alt="MEX ASCII 标志" width="520">
-
-**由 AI 编程代理维护的代码库动态 Wiki。**
+智能体在会话之间会遗忘，你留给它们的笔记也会随着代码变化而过时。MEX 把你的笔记送到每个新的 Claude Code 和 Codex 会话中，并扣下那些已被代码证伪的笔记。
 
 [English](README.md) | **简体中文** | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md)
 
-[![npm version](https://img.shields.io/npm/v/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
-[![npm downloads](https://img.shields.io/npm/dm/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
-[![GitHub stars](https://img.shields.io/badge/stars-1.2K%2B-111111)](https://github.com/mex-memory/mex/stargazers)
-[![Website](https://img.shields.io/badge/website-mexmemory.com-4f7cff)](https://mexmemory.com)
-[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/VG7ySSMQM)
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
+[![npm](https://img.shields.io/npm/v/mex-agent.svg)](https://www.npmjs.com/package/mex-agent)
+[![GitHub stars](https://img.shields.io/github/stars/mex-memory/mex?style=flat)](https://github.com/mex-memory/mex/stargazers)
+[![网站](https://img.shields.io/badge/website-mexmemory.com-4f7cff)](https://mexmemory.com)
+[![Discord](https://img.shields.io/badge/Discord-Join-5865F2?logo=discord&logoColor=white)](https://discord.gg/FEdNsQ4Qt4)
+[![许可证：MIT](https://img.shields.io/badge/license-MIT-blue.svg)](LICENSE)
 [![CI](https://github.com/mex-memory/mex/actions/workflows/ci.yml/badge.svg)](https://github.com/mex-memory/mex/actions/workflows/ci.yml)
-[![Node.js >=22.5](https://img.shields.io/badge/node-%3E%3D22.5-339933)](package.json)
-[![TypeScript](https://img.shields.io/badge/TypeScript-5.7-3178c6)](package.json)
-[![Agent memory](https://img.shields.io/badge/agent%20memory-compatible-6f8cff)](#代理记忆模式)
-[![MCP](https://img.shields.io/badge/MCP-compatible-6f8cff)](#mcp-服务器)
+[![Node.js >=22.17](https://img.shields.io/badge/Node.js-%3E%3D22.17-339933?logo=node.js&logoColor=white)](package.json)
+[![TypeScript](https://img.shields.io/badge/TypeScript-5.9-3178c6)](package.json)
+[![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-d97757)](#install)
+[![Codex](https://img.shields.io/badge/Codex-hooks-10a37f)](#install)
+
+[安装](#install) · [你能得到什么](#what-you-get) · [实际效果](#see-it-work) · [工作原理](#how-it-works) · [命令](#everyday-commands) · [团队](#working-with-a-team) · [常见问题](#faq) · [从 0.8 升级](#upgrading-from-08)
 
 </div>
 
----
+> [!NOTE]
+> **这是 MEX 0.9 beta**，发布在 npm 的 `next` 标签上的预发布版。`npm i mex-agent` 仍然安装 0.8.5。
+> 这个 beta 是面向 **Claude Code 和 Codex** 的命令行工具，不包含 Hub、MCP 服务器或技能（skills）。
+> 还在用 0.8？请看 [0.8.5 版 README](https://github.com/mex-memory/mex/blob/v0.8.5/README.zh-CN.md) 和[从 0.8 升级](#upgrading-from-08)。
 
-mex 为代码建立地图，把代理学到的知识整理成结构化 Markdown，并让这些知识始终连接到它所描述的实现。
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/readme/first-run-novu-light.gif">
+  <img src="docs/diagrams/readme/first-run-novu.gif" alt="在 Novu 的克隆上首次运行 mex：安装钩子，找到测试和构建命令，标出一条过时的规则文件内容，然后用 mex note 保存一条笔记" width="720">
+</picture>
 
-每次编程会话都从相关的架构上下文开始，而不是重新扫描整个仓库。
+<a id="install"></a>
+## 安装
 
-> **v0.7.0 新功能：** 确定性的本地代码图谱、符号级知识锚定、面向代理的紧凑检索，以及在 TypeScript 和 JavaScript 之外新增的 Python 与 Rust 支持。
+需要 Node 22.5 或更高版本（带 `node:sqlite`），支持 Windows、macOS 和 Linux，并需要 Claude Code 或 Codex。
 
-💬 **加入 mex Discord 社区** — 讨论想法、获取帮助、分享反馈并参与项目贡献。
-
-[加入 Discord →](https://discord.gg/VG7ySSMQM)
-
-```bash
-npx mex-agent setup
+```sh
+npm i -g mex-agent@next
+cd your-repo
+mex
 ```
 
-<p align="center">
-  <img src="screenshots/mex-DashNew.jpg" alt="mex 项目记忆操作面板" width="640">
-</p>
+撤销：`mex off`（当前仓库）· `mex uninstall`（全部，保留笔记）
 
-## 你的代码库知道的远比文档更多
+`mex` 会在你的 Claude Code 和 Codex 用户设置中安装 MEX 的钩子，读取仓库，并显示从现在起智能体会得到什么。首屏不调用任何模型，也不向 git 添加任何内容。
 
-架构、约定、边界情况和历史决策散落在源代码、Pull Request、聊天记录以及每位贡献者的脑海中。
+**Codex：** 需要查看并信任一次 MEX 的钩子：在 Codex CLI 中用 `/hooks`，在 Codex 应用中点输入框旁的 **Review hooks**。在此之前 Codex 会跳过它们，MEX 在那里不起作用。
 
-AI 编程代理会在每次会话中重新发现这些知识。一个巨大的指令文件起初可能有用，但它最终会挤占上下文窗口、逐渐过时，并与真实实现脱节。
+然后告诉智能体一件它们总是弄错的事：
 
-mex 创建一个位于仓库内、持续演进的 Wiki，并随代理的工作不断成长：
+```sh
+mex note "<something your agents keep getting wrong here, and why>"
+# 例如：
+mex note "Dates are stored in UTC because the reports job compares them across regions"
+```
 
-- 代理把学到的知识写成可读的 Markdown
-- 确定性代码图谱将知识连接到精确的代码符号
-- 基于任务的路由只加载当前工作需要的上下文
-- 漂移检查找出可能受代码变更影响的知识
-- 工作完成后，决策、模式和当前项目状态会被写回 Wiki
+开启一个新的 Claude Code 或 Codex 会话，问问它这件事。
 
-代码仍然是真实来源，Wiki 则成为由代理持续维护的解释层。
+请全局安装。用一次性的 `npx` 运行时，MEX 不会安装钩子，因为 npm 会清理那个缓存。
 
-| 普通项目文档 | mex 动态 Wiki |
-|---|---|
-| 写完一次后逐渐被遗忘 | 从真实的编程工作中持续成长 |
-| 与实现脱节 | 声明可以指向精确的代码符号 |
-| 以一个巨大指令文件整体加载 | 根据任务路由上下文 |
-| 重构会悄悄让文档失效 | 检测已变更、移动或消失的符号 |
-| 每个代理都重新理解架构 | 代理继承已有发现和决策 |
-| 知识在会话之间丢失 | 决策和可复用模式保留在仓库中 |
+<a id="what-you-get"></a>
+## 你能得到什么
 
+- **说一次就够。** `mex note` 用你自己的话保存一条事实、规则或决定。它会通过会话开始时的简报和各智能体自己的规则文件，送到每个新的 Claude Code 和 Codex 会话。
+- **不喂过时的内容。** 每条笔记都带有针对代码的检查。代码让笔记失效时，MEX 会扣下它；笔记依据的内容变了时，智能体得到的是指向当前代码的提示，而不是旧的说法。
+- **在对的时刻出现。** 某个文件夹的坑，会在智能体第一次读取那里的文件时出现一次。你随口说出的规则（“这里我们一直用 pnpm”）会在那一轮里再提醒智能体一次。仓库的测试和构建命令无需你写下来，也会送到智能体。
+- **由你掌控。** `mex what` 显示本次会话中 MEX 给出或扣下了什么。`mex off` 在某个仓库停用它。`mex uninstall` 完整恢复你的设置并保留你的笔记。
+
+<a id="see-it-work"></a>
+## 实际效果
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/readme/claude-session-light.gif">
+  <img src="docs/diagrams/readme/claude-session.gif" alt="在一个小型演示仓库中的 Claude Code 会话：mex note 保存了开发服务器运行在 3000 端口（由 src/config.ts 中的 PORT 设置），Claude 回答 3000。一次提交把端口改成 4000。在新会话中，MEX 指出这条笔记与代码不再一致并将其扣下，Claude 回答 4000 并指出 3000 那条已经过时，mex check 将这条笔记列为已扣下" width="720">
+</picture>
+
+一条笔记说开发服务器运行在 3000 端口，Claude 回答了 3000。随后一次提交把它改成了 4000。在下一个会话中，MEX 指出这条笔记与代码不再一致并把它扣下。Claude 回答 4000，并指出旧的 3000 那条已经过时。2026 年 11 月 17 日的一次实测中，Codex 被问到同样的问题时回答“不知道”，而不是重复 3000。*（概要：[发布计划](docs/design/0.9.0-release-plan.md)。）*
+
+<a id="how-it-works"></a>
 ## 工作原理
 
-### 1. 为代码库建立地图
+<p align="center"><img src="docs/diagrams/readme/how-it-works.png" alt="你把一条笔记告诉 MEX 一次，代码发生变化，下一个 Claude Code 或 Codex 会话只会得到仍然成立的笔记。团队通过经过审查的 git 分支共享笔记。" width="1000"></p>
 
-mex 使用 Tree-sitter 和 SQLite 构建确定性的本地代码图谱。它索引 TypeScript、TSX、JavaScript、JSX、Python 和 Rust 中的符号及关系，并支持识别 Express 路由到处理器的框架级关系。
+- **你的笔记留在你的机器上。** 每条笔记都会对照代码检查，被代码证伪的笔记会被扣下。
+- **每个新会话都会得到仍然成立的笔记**，通过 Claude Code 和 Codex 自己的钩子和规则文件送达。即使 MEX 出错，你的会话也照常进行、不受影响。
+- **MEX 从不编辑你的 `CLAUDE.md` 或 `AGENTS.md`。** 它自己的规则文件在你共享之前都被 git 忽略（见[常见问题](#faq)）。
 
-```bash
-mex graph
-```
-
-### 2. 构建 Wiki
-
-设置过程中，编程代理使用图谱理解项目，并填充结构化的 Markdown Wiki：
-
-```text
-.mex/
-├── AGENTS.md
-├── ROUTER.md
-├── context/
-│   ├── architecture.md
-│   ├── stack.md
-│   ├── setup.md
-│   ├── decisions.md
-│   └── conventions.md
-├── patterns/
-│   ├── INDEX.md
-│   └── ...
-└── events/
-    └── decisions.jsonl
-```
-
-这些都是普通的 Markdown 文件：人类和代理都能阅读、审查、版本控制和编辑。
-
-### 3. 路由正确的上下文
-
-代理从一个很小的锚点文件开始，而不是加载整个 Wiki。锚点指向 `ROUTER.md`，由它选择当前任务相关的架构说明、决策、约定和任务模式。
-
-```text
-代理任务
-    ↓
-始终加载的小型锚点
-    ↓
-ROUTER.md
-    ↓
-相关 Wiki 页面
-    ↓
-紧凑的代码图谱邻域
-    ↓
-按需展开源代码
-```
-
-![mex 上下文路由流程](docs/diagrams/context-routing.svg)
-
-可编辑源文件：[docs/diagrams/context-routing.excalidraw](docs/diagrams/context-routing.excalidraw)
-
-### 4. 持续保持更新
-
-完成有意义的工作后，代理会更新项目状态、记录决策并提炼可复用模式。mex 检查 Wiki 是否仍与仓库一致：
-
-```bash
-mex check
-mex sync
-```
-
-`mex check` 无需消耗 AI token 即可验证路径、命令、依赖、链接、索引、时效性、工具配置和锚定的代码符号。需要修复时，`mex sync` 会向代理提供定向上下文，无需重新理解整个项目。
-
-![mex 漂移检测与同步循环](docs/diagrams/drift-sync.svg)
-
-可编辑源文件：[docs/diagrams/drift-sync.excalidraw](docs/diagrams/drift-sync.excalidraw)
-
-## 锚定于代码
-
-Wiki 页面可以把重要声明连接到精确的图谱节点。行为声明可以通过 frontmatter 进行锚定：
-
-```yaml
----
-grounds_to:
-  - node: "function:a3f8...c21"
-    fingerprint: "mh:64:9f2a..."
----
-```
-
-关键符号引用也可以在正文中直接导航：
-
-```markdown
-身份验证由
-[`requireSession()`](mex://function:a3f8...c21) 执行。
-```
-
-当函数发生变化、移动或消失时，mex 可以找到受影响的知识。同步时，可信的重命名和移动会被重新绑定；不确定的变化则交由代理判断。
-
-这样，代理可以广泛阅读以理解行为，同时只锚定真正支撑其声明的少量符号。
-
-## 面向编程代理的紧凑检索
-
-代码图谱同时也是一个紧凑的代理检索层：
-
-```bash
-mex graph scope "追踪身份验证流程"
-```
-
-mex 不会返回大段源代码，而是在严格的估算 token 预算内给出经过评分的相关符号邻域。默认结果包含紧凑签名、关系、节点 ID 和选择理由。
-
-代理随后只需展开真正需要的符号：
-
-```bash
-mex graph get <node-id>
-```
-
-还可以直接执行结构查询和影响分析：
-
-```bash
-mex graph query where-defined authenticate
-mex graph query who-calls requireSession
-mex graph query what-calls createServer
-mex impact requireSession
-```
-
-面向代理的图谱命令使用确定性的 JSONL 信封，使工具能够可靠地区分元数据、结果和摘要。
-
-## 测试结果
-
-在 mex 仓库基准测试中：
-
-| 指标 | 结果 |
-|---|---:|
-| 完整仓库语料 ÷ 图谱 scope | **916.38×** |
-| grep 前 3 条输出 ÷ 图谱 scope | **10.74×** |
-| 预期符号召回率 | **100%** |
-| 最小上下文模式完成的代理任务 | **5/5** |
-| 最小上下文模式需要回退到 Read/Grep 的任务 | **0/5** |
-| 内联源代码模式需要回退到 Read/Grep 的任务 | **4/5** |
-
-被测仓库包含：
-
-- 252 个语料文件
-- 约 733,605 个估算 token
-- 154 个进入图谱索引的源文件
-- 1,867 个代码节点
-- 2,892 条关系
-- 构建图谱约需 7.2 秒
-
-这些是来自单个仓库、六个脚本化检索任务和五个真实代理任务的方向性结果。它们验证的是紧凑检索行为，而不是普遍适用的端到端“有图谱与无图谱”token 节省结论。
-
-请参阅[基准测试结果](evaluate/RESULTS.md)和[评估工具](evaluate/README.md)，了解方法、原始结果、局限及复现命令。
-
-## 快速开始
-
-mex 需要 Node.js 22.5 或更高版本。npm 包名为 `mex-agent`，因为 `mex` 已被占用；CLI 命令仍然是 `mex`。
-
-```bash
-npx mex-agent setup
-```
-
-设置会扫描仓库、构建本地代码图谱、创建 Markdown Wiki、让编程代理依据图谱证据填充内容、安装对应的项目锚点，并验证结果。
-
-设置完成后：
-
-```bash
-mex check                    # 检查 Wiki 健康状况和代码锚定
-mex sync                     # 使用定向代理提示修复漂移
-mex graph scope "<task>"     # 检索紧凑的任务上下文
-```
-
-如果未全局安装，请使用 `npx mex-agent` 代替 `mex`。也可以随时全局安装：
-
-```bash
-npm install -g mex-agent
-```
-
-### Windows
-
-推荐的 `npx mex-agent setup` 流程可直接在命令提示符、PowerShell 或 WSL 中运行，无需 bash。
-
-如果使用旧版 `setup.sh` 流程，请在同一个环境中执行安装、构建和 CLI 命令。不要在 WSL 中构建后再从 Windows 原生终端运行 CLI。背景信息见 [issue #10](https://github.com/mex-memory/mex/issues/10)。
-
-## 核心命令
-
-所有命令都在项目根目录运行。如果没有全局安装，请将 `mex` 替换为 `npx mex-agent`。
+<a id="everyday-commands"></a>
+## 常用命令
 
 | 命令 | 作用 |
-|---|---|
-| `mex` / `mex tui` | 打开交互式终端面板 |
-| `mex setup` | 创建并填充动态 Wiki |
-| `mex check` | 检查 Wiki 健康状况并计算漂移分数 |
-| `mex sync` | 修复过时或不一致的知识 |
-| `mex graph` | 构建或刷新本地代码图谱 |
-| `mex graph scope <task>` | 检索紧凑的任务相关上下文 |
-| `mex graph get <node-id...>` | 展开检索结果中的精确符号 |
-| `mex graph query <relation> <symbol>` | 查询结构化代码关系 |
-| `mex graph ground` | 将已有的 0.7 之前 Wiki 连接到图谱 |
-| `mex impact <symbol\|file>` | 查找受代码变更影响的代码和 Wiki 内容 |
-| `mex log <message>` | 记录决策、笔记、风险或待办 |
-| `mex timeline` | 查看最近的项目事件 |
-| `mex heartbeat` | 运行持久代理健康检查 |
-| `mex completion <shell>` | 输出 shell 补全脚本 |
-| `mex commands` | 列出所有命令和脚本 |
+| --- | --- |
+| `mex note "<text>"` | 用你的话保存一条笔记，保存时即对照代码检查。 |
+| `mex recall <words>` | 查找笔记，不调用模型。 |
+| `mex brief` | 预览新会话会收到的内容。 |
+| `mex what` | 本次会话中 MEX 给出或扣下了什么。 |
+| `mex check` | 检查哪些笔记仍然成立。只读，不用 AI。 |
+| `mex check --diff <base>` | 对一个分支做同样的检查，用于 pre-push 或 CI。不存储任何内容。 |
+| `mex edit` · `mex wrong` · `mex forget` | 修正一条笔记、撤下一条错误的笔记（保留原因），或删掉它。 |
+| `mex share` | 预览在新的 git 分支上共享你的笔记和规则文件。 |
+| `mex handoff "<line>"` | 给这个分支上的下一个人留一份交接。 |
+| `mex doctor` | MEX 在这里做什么，以及它记录到的每个问题的解决办法。 |
+| `mex off` · `mex on` | 在这个仓库关闭或开启 MEX（`--all` 作用于所有仓库，`--for 2h` 暂停）。 |
+| `mex uninstall --dry-run` | 列出 MEX 做过的每一处改动。不带 `--dry-run` 时会还原这些改动并保留笔记（`--purge` 会一并删除笔记）。 |
 
-## 已有 mex 项目
+运行 `mex --help` 查看完整列表。
 
-在 mex 0.7 之前创建的项目可以添加图谱锚定，而无需重新生成或改写现有文档：
+### 当智能体提出要保存笔记时
 
-```bash
-mex graph
-mex graph ground
+每个会话都会请智能体用 `mex note` 记下你说出的长期有效的事实、规则或决定。智能体会像对待其他命令一样请你批准这个命令，MEX 不会预先批准它。智能体保存的笔记会标为 `[Claude Code noted, …]` 或 `[Codex noted, …]`，直到你用 `mex edit` 修改它们。想直接保存你自己的原话，在会话里输入 `mex note: …`。
+
+<a id="working-with-a-team"></a>
+## 团队协作
+
+在你共享之前，笔记都是个人的。共享就是一个像代码一样审查的 git 分支：
+
+```sh
+mex share                               # 预览：一个包含你的笔记和规则文件的新分支
+mex share --apply --expect <rev>        # 创建你预览过的分支
+mex share --apply --expect <rev> --pr   # 同时推送并发起 pull request
 ```
 
-迁移代理会保留现有文本，同时添加精确的 `grounds_to` 条目和可导航的 `mex://` 引用，并且可以安全地重复运行。
+你当前的分支不受影响，不加 `--pr` 就不会推送任何内容。每条共享的笔记在 PR 中是一个 Markdown 文件：
 
-现有安装仍然兼容。没有图谱时，文件系统和词法检查器会继续运行。如果 SQLite 或某个语法无法加载，图谱检查会显示警告并跳过，CLI 的其余功能仍然可用。
-
-请参阅[代码图谱支持](docs/code-graph-support.md)，了解经过测试的语言与关系矩阵、优雅降级行为和当前限制。
-
-## 支持的工具
-
-`mex setup` 会为你的编程代理安装对应的项目锚点：
-
-| 工具 | 项目锚点 |
-|---|---|
-| Claude Code | `CLAUDE.md` |
-| Codex | `AGENTS.md` |
-| Cursor | `.cursorrules` |
-| Windsurf | `.windsurfrules` |
-| GitHub Copilot | `.github/copilot-instructions.md` |
-| OpenCode | `.opencode/opencode.json` |
-
-Neovim 用户可以参考 [Neovim 集成指南](docs/vim-neovim.md)，其中包括 Claude Code、Avante.nvim、Copilot.vim 和通用插件的配置方式。
-
-## MCP 服务器
-
-`packages/mex-mcp` 通过 Model Context Protocol 工具公开现有 Wiki 与事件日志功能，并复用与 CLI 相同的实现。
-
-MCP 包尚未发布。本地开发时请运行：
-
-```bash
-npm run build --workspace mex-mcp
+```markdown
+<!-- .mex/learned/mx_f5a7ede674674894feeb10b3.md -->
+---
+mex:
+  id: mx_f5a7ede674674894feeb10b3
+  kind: rule
+  scope:
+    - "**"
+  source:
+    type: person
+    ref: mex note 2026-11-18
+    quote: apps/api tests use mocha, not jest, despite the root jest.config.js
+  evidence: person
+  one_line: apps/api tests use mocha, not jest, despite the root jest.config.js
+  checks: []
+  status: active
+  created: 2026-11-18
+---
+apps/api tests use mocha, not jest, despite the root jest.config.js
 ```
 
-v0.7.0 的主要发布内容仍然是 `mex-agent` CLI。
+带检查的笔记还会列出它对照检查过的内容及文件哈希。MEX 在初始化时找到的测试和构建命令也以同样方式共享，每条一个文件。同一个 PR 还包含生成的规则文件：`.claude/rules/mex.md`；对已有自己 `AGENTS.md` 的文件夹，生成 `.claude/rules/mex-area-*.md`；对其他需要命令的文件夹，各生成一个新的 `AGENTS.md`。它还包含 `.mex/config.json`、`.mex/sources.json` 和 `.mex/native.json`。合并之后，队友的 Claude Code 或 Codex 会话就会得到团队笔记。每台机器各自保留自己的数据库。
 
-## 代理记忆模式
+`mex handoff` 给这个分支上的下一个人留下：
+- 分支；
+- 未提交的文件名；
+- 你最后的请求；
+- 最后一个失败的命令；
+- 你写的一行话。
 
-mex 的主要体验是代码库动态 Wiki。同样的路由和维护模型也可用于以运维环境为“项目”的持久代理：
+它会通过机密信息扫描，并写入 `.mex/handoffs/`。由你提交，MEX 从不推送。这个分支上的下一个会话会收到它一次。
 
-```bash
-mex setup --mode agent-memory
+## 隐私、遥测与费用
+
+- **你的笔记留在你的机器上**，直到你通过经过审查的 git 分支共享它们。MEX 没有托管服务，不需要 MEX 账号或 API 密钥。
+- **遥测默认开启。** MEX 发送匿名的使用计数：从不包含代码、文件路径、提示词或仓库名。用 `mex telemetry off` 或 `DO_NOT_TRACK=1` 关闭，用 `mex telemetry inspect` 查看发送的内容。详情：[TELEMETRY.md](TELEMETRY.md)。
+- **费用：** `mex` 和首屏都是 $0。一些后台工作（比如重新检查笔记）会在你自己的套餐内使用智能体最小的模型，并受 MEX 强制执行的上限约束。`mex doctor` 显示本周的用量。从你输入的内容中学习默认**关闭**，直到你运行 `mex config set learning.statements on`。
+
+<a id="faq"></a>
+## 常见问题
+
+**它会取代 CLAUDE.md 或 AGENTS.md 吗？**
+不会。MEX 会读取你的规则文件并标出看起来过时的内容，但从不编辑它们，也从不创建 `CLAUDE.md` 或 `CLAUDE.local.md`。它把自己的文件写在你的文件旁边：只在没有 `AGENTS.md` 的文件夹里写 `AGENTS.md`，为 Claude Code 写 `.claude/rules/mex-*.md`。
+
+**MEX 会在我的仓库里写什么？**
+- **它生成的规则文件**，如上所述。git 通过 `.git/info/exclude` 中的一个 MEX 区块忽略它们。
+- **`.mex/` 下的本地文件**，同样被忽略。
+
+在你运行 `mex share` 之前，什么都不会被跟踪；`mex share` 会在新分支上提交 `.mex/learned/*.md`、生成的规则文件，以及 `.mex/config.json`、`sources.json` 和 `native.json`。`mex handoff` 写入 `.mex/handoffs/`，由你提交。你的笔记和 MEX 的数据库保存在仓库之外的 MEX 主目录中。
+
+**Hub、Wiki 和 MCP 去哪了？**
+它们不在这个 beta 里。重建的 Hub 计划在 0.9.0 推出，beta 没有 MCP 服务器。MEX 0.8.5 仍在 npm 的 `latest` 标签上，见它的 [README](https://github.com/mex-memory/mex/blob/v0.8.5/README.zh-CN.md)。在 0.8 的仓库里，`mex hub` 仍会打开你的 0.8 页面。
+
+## 已知限制
+
+- 会话开始时的简报最多容纳约 1,000 个字符的笔记，也就是几条简短的笔记。其余的通过 MEX 的规则文件送达智能体。
+- 限定在某些路径上的笔记，会在下一次送达时修正，而不是在会话开始时。
+- 智能体会记住你**说出**的内容。智能体自己推断出的东西目前还不会保存。较小的 Claude 模型可能会把规则存进 Claude 自己的记忆，而不是 MEX。
+
+## 0.9.0 将带来什么
+
+这个 beta 是 0.9.0 的第一部分。完整版本会加入：
+
+- **从历史中学习：** 从 pull request、代码审查、CI 和提交历史中提炼笔记，而不只是来自你说的话。
+- **更深入的检查：** 对照代码的含义检查笔记，从 TypeScript 开始，从而发现更多过时的笔记。
+- **Hub：** 用于查看你和团队笔记的本地界面。
+- **更多智能体：** 在 Claude Code 和 Codex 之外，支持 Cursor 等。
+
+<a id="upgrading-from-08"></a>
+## 从 0.8 升级
+
+```sh
+npm i -g mex-agent@next
+cd your-0.8-repo
+mex upgrade          # 仅预览
 ```
 
-代理记忆模式为家庭实验室、基础设施工作区和长期运行的运维代理添加 `HEARTBEAT.md` 协议与清理约定。
+预览会列出哪些内容会变成笔记、哪些保持原样。只应用它打印出的那个确切修订：应用会提交到一个新的本地分支，不推送任何内容。只有当你希望推送并发起 pull request 时才加 `--pr`。太长、放不进一条笔记的段落（超过 8,192 个字符）会作为文件留在仓库里，预览会说明这一点；仍然重要的内容请用 `mex note` 保存。只要 `.mex/ROUTER.md` 还在，你的 0.8 页面仍可用 `mex hub` 打开，`mex doctor --legacy` 会运行 0.8 的诊断。见 [COMPATIBILITY.md](COMPATIBILITY.md)。
 
-在社区成员对 OpenClaw 的独立测试中，mex 通过了 10/10 个结构化家庭实验室场景，平均减少约 60% 的加载上下文。这些结果描述的是代理记忆模式，与上面的代码图谱基准测试相互独立。
+## 更多
 
-## 设计理念
+- [发布说明](RELEASE_NOTES.md) · [更新日志](CHANGELOG.md) · [兼容性](COMPATIBILITY.md) · [安全](SECURITY.md)
+- [Discord](https://discord.gg/FEdNsQ4Qt4) · [mexmemory.com](https://mexmemory.com) · [info@mexmemory.com](mailto:info@mexmemory.com)
 
-- **Markdown 是持久接口。** 人类和代理都能阅读和编辑。
-- **代码是真实来源。** 重要声明始终连接到实现。
-- **上下文应该路由，而不是倾倒。** 代理只加载任务需要的内容。
-- **知识应从真实工作中成长。** 有用的模式来自已完成的任务。
-- **维护应持续进行。** 文档随仓库一起演进。
-- **检索应具有确定性。** 机械性工作不应消耗 AI token。
-
-## 遥测
-
-mex 收集匿名、可选择退出的使用数据——命令名称、版本和操作系统——以了解工具的使用方式。它绝不会收集路径、参数、文件内容、IP 地址或个人数据。
-
-使用 `mex telemetry inspect` 审查确切的数据载荷。可通过 `DO_NOT_TRACK=1`、`MEX_TELEMETRY=0` 或 `mex config set telemetry off` 退出。详情见 [TELEMETRY.md](TELEMETRY.md)。
-
-## 生态系统
-
-mex 不绑定任何供应商。集成指南、赞助示例和社区方案应当本身有用、明确标注，并放在文档中，而不是悄悄改变默认体验。
-
-## 参与贡献
-
-欢迎贡献。开发设置和贡献指南见 [CONTRIBUTING.md](CONTRIBUTING.md)。
-
-## 更新日志
-
-发布历史见 [CHANGELOG.md](CHANGELOG.md)。
-
-## 许可证
-
-[MIT](LICENSE)
+MIT 许可证。
