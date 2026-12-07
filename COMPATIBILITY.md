@@ -1,8 +1,8 @@
 # Compatibility
 
-## MEX 0.9.0-beta.2
+## MEX 0.9.0-beta.2.1
 
-This is the release npm installs (`latest`). It supports **Claude Code and Codex**;
+This is the release npm installs (`latest`), a fix release for beta.2. It supports **Claude Code and Codex**;
 every other agent below gets full support in MEX 0.9.0, and beta.2 writes nothing
 for them. The beta rebuilds setup, notes, checks, sharing and agent hooks. The
 rebuilt Hub arrives in 0.9.0; a 0.9 checkout does not start the 0.8 Hub.
