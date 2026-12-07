@@ -8,6 +8,7 @@ import { parseEntry } from "../../knowledge/entry.js";
 import { oldAssets } from "../local-plan.js";
 import { digest } from "../safe-files.js";
 import { stampEditRevision } from "../../knowledge/edit-revision.js";
+import { localDateStamp } from "../../shared/local-date.js";
 import { prepareUpgrade } from "../plan.js";
 import { completedUpgrade, discardUpgrade, finishUpgrade, pendingUpgrade, runUpgrade, type UpgradeStep } from "../run.js";
 import { legacyPending } from "../marker.js";
@@ -53,25 +54,33 @@ describe("reviewed legacy upgrade", () => {
 
   it("applies the previewed upgrade day after the clock crosses midnight", async () => {
     const f = fixture();
-    const at = new Date("2026-12-07T23:30:00.000Z");
-    const later = new Date("2026-12-08T00:30:00.000Z");
+    // Local midnight, so the branch day changes in every timezone. A fixed UTC pair is the same local day east of UTC.
+    const at = new Date(2026, 11, 7, 23, 30, 0, 0);
+    let later = new Date(2026, 11, 8, 0, 30, 0, 0);
+    if (at.toISOString().slice(0, 10) === later.toISOString().slice(0, 10)) later = new Date(later.getTime() + 86_400_000);
+    const previewDay = localDateStamp(at);
+    const driftedDay = localDateStamp(later);
+    expect(previewDay).not.toBe(driftedDay);
     const plan = prepareUpgrade(f.options, at);
     const drifted = prepareUpgrade(f.options, later);
-    expect(plan.branch).toBe("mex/upgrade-2026-12-07");
-    expect(drifted.branch).toBe("mex/upgrade-2026-12-08");
+    expect(plan.branch).toBe(`mex/upgrade-${previewDay}`);
+    expect(drifted.branch).toBe(`mex/upgrade-${driftedDay}`);
     expect(drifted.revision).not.toBe(plan.revision);
     const token = stampEditRevision(at, plan.revision);
     const flipped = token.slice(0, -1) + (token.endsWith("a") ? "b" : "a");
     await expect(runUpgrade(f.options, flipped, { now: later })).rejects.toThrow(/preview/i);
     expect(f.git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).toBe("");
     const result = await runUpgrade(f.options, token, { now: later });
-    expect(result.branch).toBe("mex/upgrade-2026-12-07");
+    expect(result.branch).toBe(`mex/upgrade-${previewDay}`);
+    expect(result.branch).not.toBe(`mex/upgrade-${driftedDay}`);
     const learned = plan.tracked.find(change => change.path.endsWith(`${ID.toLowerCase()}.md`));
     expect(learned?.path).toBeTruthy();
     const text = f.git("show", `${result.branch}:${learned!.path}`);
-    expect(parseEntry(text).mex.created).toBe("2026-12-07");
-    expect(text).not.toContain("2026-12-08");
-    expect(f.git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).not.toContain("2026-12-08");
+    const created = at.toISOString().slice(0, 10);
+    expect(parseEntry(text).mex.created).toBe(created);
+    expect(parseEntry(text).mex.created).not.toBe(later.toISOString().slice(0, 10));
+    expect(text).not.toContain(later.toISOString().slice(0, 10));
+    expect(f.git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).not.toContain(driftedDay);
   // Each prepareUpgrade builds a scratch worktree, and this case does that
   // twice before apply builds it again. One preview plus apply has taken
   // about a minute on this machine.

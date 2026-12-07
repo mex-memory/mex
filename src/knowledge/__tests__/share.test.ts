@@ -14,6 +14,7 @@ import { discardShare, finishShare, runShare } from "../share.js";
 import { note } from "../store.js";
 import { shareRepo } from "./share-fixtures.js";
 import { saveShareState } from "../share-state.js";
+import { localDateStamp } from "../../shared/local-date.js";
 
 const now = new Date("2026-11-15T12:00:00Z");
 
@@ -37,20 +38,25 @@ describe("mex share", () => {
   it("shares the previewed day when the clock has crossed midnight", () => {
     const { root, git } = setup();
     const options = { projectPath: root };
-    const at = new Date("2026-12-07T23:30:00.000Z");
-    const later = new Date("2026-12-08T00:30:00.000Z");
+    // Local midnight, so the branch day changes in every timezone. A fixed UTC pair is the same local day east of UTC.
+    const at = new Date(2026, 11, 7, 23, 30, 0, 0);
+    const later = new Date(2026, 11, 8, 0, 30, 0, 0);
+    const previewDay = localDateStamp(at);
+    const driftedDay = localDateStamp(later);
+    expect(previewDay).not.toBe(driftedDay);
     const plan = prepareShare(options, { now: at });
     const drifted = prepareShare(options, { now: later });
-    expect(plan.branch).toBe("mex/share-2026-12-07");
-    expect(drifted.branch).toBe("mex/share-2026-12-08");
+    expect(plan.branch).toBe(`mex/share-${previewDay}`);
+    expect(drifted.branch).toBe(`mex/share-${driftedDay}`);
     expect(drifted.revision).not.toBe(plan.revision);
     const token = stampEditRevision(at, plan.revision);
     const flipped = token.slice(0, -1) + (token.endsWith("a") ? "b" : "a");
     expect(code(() => runShare(options, flipped, { now: later }))).toBe("STALE_PREVIEW");
     expect(git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).toBe("");
     const result = runShare(options, token, { now: later });
-    expect(result.branch).toBe("mex/share-2026-12-07");
-    expect(git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).toBe("mex/share-2026-12-07");
+    expect(result.branch).toBe(`mex/share-${previewDay}`);
+    expect(git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).toBe(`mex/share-${previewDay}`);
+    expect(git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).not.toContain(driftedDay);
   });
   it("shares a learned fix and checks without publishing its private source quote", () => {
     const { root, git } = shareRepo();
