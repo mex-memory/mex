@@ -18,7 +18,11 @@ import (
 // What stays closed is grammar: a tie to this task, a container word such as
 // "folder", and the words that are not objects. A repeated occasion, an
 // exclusion ("out of", "away from"), a file pattern, and an address, runtime,
-// or branch are that same kind of sentence.
+// or branch are that same kind of sentence. So is a practice on a recurring
+// event ("before merging"), a naming habit, a fact about how this repo
+// represents or ships something, a duty of a general plural, and "leave X
+// alone" when X is a kind. A demonstrative or an option in front of the
+// agent ("that loop", "the second option") is this task.
 var (
 	// "From now on" says the habit outlives the task, so it wins over a tie
 	// such as "don't commit this yet". "In this repo" does not: it also shows
@@ -155,6 +159,27 @@ var (
 	runtimeFactRe = regexp.MustCompile(`(?i)\b(?:runs?|running|executes?|executing|targets?|targeting|requires?|requiring|uses?|using)\s+(?:on\s+)?(?:port\s+)?([A-Za-z][A-Za-z0-9.+#-]{0,24}(?:\.[A-Za-z0-9]+)?)\s+v?\d+(?:\.\d+){0,3}\b|\b(?:is|are)\s+(?:on\s+)?([A-Za-z][A-Za-z0-9.+#-]{0,24}(?:\.[A-Za-z0-9]+)?)\s+v?\d+(?:\.\d+){0,3}\b`)
 	versionFactRe = regexp.MustCompile(`(?i)\b(?:version|release|tag)\s+is\s+v?\d+(?:\.\d+){0,3}\b|\bis\s+v?\d+\.\d+(?:\.\d+){0,3}(?:[-+][0-9A-Za-z.-]+)?\b`)
 	branchFactRe  = regexp.MustCompile(`(?i)\b([a-z0-9]+)\s+branch\s+is\s+([A-Za-z0-9._/-]+)`)
+
+	// "before merging" / "before you push" / "when you release" / "before a
+	// deploy". "before the merge" is this merge, so "the" is not in the noun form.
+	recurringEventRe = regexp.MustCompile(`(?i)\b(?:before|after|when)\s+(?:` +
+		`you\s+(?:merge|push|commit|release|deploy|ship|review|rebase|publish)|` +
+		`(?:a|an|each|every)\s+(?:merge|push|commit|release|deploy(?:ment)?|ship(?:ment)?|review|rebase|publish)|` +
+		`(?:merging|pushing|committing|releasing|deploying|shipping|reviewing|rebasing|publishing)` +
+		`)\b`)
+	// "deploys from" is already a fact. Words may sit between: "deploys happen
+	// automatically from the develop branch". The object has to name a branch.
+	deployHappensFromRe = regexp.MustCompile(`(?i)\b(?:deploys?|deployments?|ships?|releases?|builds?)\s+` +
+		`(?:(?:happen|happens|are|is|get|gets|go|goes|come|comes|cut|taken|produced|built|made|automatically|always|only|usually|typically|directly|straight|out)\s+){1,5}` +
+		`from\s+(?:(?:the|a|an)\s+)?(?:[A-Za-z0-9][A-Za-z0-9._/-]*\s+)?(?:branch|main|master|develop|trunk)\b`)
+	fromTaskBranchRe = regexp.MustCompile(`(?i)\bfrom\s+(?:my|your|this|that)\b`)
+	// "come from packages/theme", "live in proto/public", "imported from …".
+	// "the" may sit in front of the path. A host with no slash is an address.
+	pathOriginRe        = regexp.MustCompile(`(?i)\b(?:come|comes|live|lives|sit|sits|belong|belongs|reside|resides|imported|exported|sourced)\s+(?:from|in|under|inside)\s+(?:the\s+)?(\S+)`)
+	demonstrativePhrase = regexp.MustCompile(`(?i)\b(that|those|these)\s+([a-z0-9]+)\b`)
+	optionLetterRe      = regexp.MustCompile(`(?i)\b(?:option|choice|alternative)\s+([b-e])\b`)
+	optionUpperARe      = regexp.MustCompile(`\b(?:option|choice|alternative)\s+A\b`)
+	optionEndARe        = regexp.MustCompile(`(?i)\b(?:option|choice|alternative)\s+a[.!?]?$`)
 )
 
 // functionWord is a word that cannot be the thing a rule is about. The verb
@@ -306,6 +331,134 @@ var branchValueStop = map[string]bool{
 	"correct": true, "incorrect": true, "right": true,
 }
 
+// workHead is "the <word>" when the word is one piece of this task
+// ("the null check", "the race", "the helper"). "the version" and "the
+// release" are not: they name something the repo keeps.
+var workHead = map[string]bool{
+	"fix": true, "fixes": true, "bug": true, "bugs": true,
+	"race": true, "races": true, "check": true, "checks": true,
+	"error": true, "errors": true, "failure": true, "failures": true,
+	"issue": true, "issues": true, "typo": true, "typos": true,
+	"regression": true, "regressions": true, "flake": true, "flakes": true,
+	"test": true, "tests": true, "file": true, "files": true,
+	"function": true, "functions": true, "helper": true, "helpers": true,
+	"button": true, "buttons": true, "page": true, "pages": true,
+	"type": true, "types": true, "change": true, "changes": true,
+	"diff": true, "diffs": true, "patch": true, "patches": true,
+	"snapshot": true, "snapshots": true, "build": true, "builds": true,
+	"branch": true, "branches": true, "commit": true, "commits": true,
+	"migration": true, "migrations": true, "nil": true, "null": true,
+	"panic": true, "panics": true, "pr": true, "prs": true,
+}
+
+// pileHead is a stream of items in front of the agent ("every line", "the log"),
+// not a kind of call or request.
+var pileHead = map[string]bool{
+	"log": true, "logs": true, "line": true, "lines": true,
+	"row": true, "rows": true, "output": true, "screen": true,
+	"console": true, "message": true, "messages": true,
+	"list": true, "lists": true, "warning": true, "warnings": true,
+	"diff": true, "diffs": true,
+}
+
+// inspectionVerb looks at something already here ("read the notes", "look at
+// the code"). It is not a practice on a later event.
+var inspectionVerb = map[string]bool{
+	"look": true, "see": true, "show": true, "read": true, "open": true,
+	"explain": true, "print": true, "debug": true, "inspect": true,
+	"watch": true, "view": true, "display": true, "describe": true,
+}
+
+// preserveWord marks a kind that should be left untouched ("legacy", "generated").
+var preserveWord = map[string]bool{
+	"legacy": true, "deprecated": true, "generated": true,
+	"vendor": true, "vendored": true, "frozen": true, "archived": true,
+}
+
+// transient is a status of this run, not a duty ("must be green", "is wrong").
+var transient = map[string]bool{
+	"green": true, "red": true, "broken": true, "ready": true, "wrong": true,
+	"bad": true, "fine": true, "down": true, "stuck": true, "slow": true,
+	"flaky": true, "failing": true, "failed": true, "done": true, "fixed": true,
+	"passing": true, "passed": true, "finished": true, "merged": true,
+	"ok": true, "okay": true, "fatal": true, "dead": true, "pending": true,
+}
+
+// reportVerb tells what a log is showing now, not what a kind always does.
+var reportVerb = map[string]bool{
+	"show": true, "shows": true, "see": true, "sees": true,
+	"say": true, "says": true, "said": true,
+	"display": true, "displays": true,
+}
+
+// namingVerb plus a general object is a convention. "call" is the same shape
+// only when the complement looks like a name; otherwise it is "call me".
+var namingVerb = map[string]bool{
+	"prefix": true, "suffix": true, "name": true, "label": true, "title": true,
+}
+
+// mannerWord is "with care", not a name being assigned.
+var mannerWord = map[string]bool{
+	"care": true, "caution": true, "ease": true, "confidence": true,
+	"respect": true, "pleasure": true, "luck": true,
+}
+
+// objectTakingVerb plus "that <noun>" points at a thing ("owns that field").
+// A noun plus "that" is a relative clause ("tests that call") and is not.
+var objectTakingVerb = map[string]bool{
+	"own": true, "owns": true, "need": true, "needs": true,
+	"have": true, "has": true, "keep": true, "keeps": true,
+	"use": true, "uses": true, "return": true, "returns": true,
+	"avoid": true, "avoids": true, "prefer": true, "prefers": true,
+	"fix": true, "fixes": true, "edit": true, "edits": true,
+	"update": true, "updates": true, "change": true, "changes": true,
+	"wrap": true, "wraps": true, "reuse": true, "reuses": true,
+	"hold": true, "holds": true, "set": true, "sets": true,
+	"add": true, "adds": true, "remove": true, "removes": true,
+	"delete": true, "deletes": true, "rename": true, "renames": true,
+	"make": true, "makes": true, "take": true, "takes": true,
+	"get": true, "gets": true, "want": true, "wants": true,
+	"leave": true, "leaves": true, "let": true, "lets": true,
+	"call": true, "calls": true, "put": true, "puts": true,
+}
+
+// personNoun is someone, not a part of the system. "our users hate …" is not
+// a fact about how the repo represents data.
+var personNoun = map[string]bool{
+	"user": true, "users": true, "customer": true, "customers": true,
+	"person": true, "people": true, "someone": true,
+	"reviewer": true, "author": true, "human": true, "humans": true,
+}
+
+// choiceNoun after an ordinal is this decision ("the second option"), not a
+// practice. "the version" is not in here.
+var choiceNoun = map[string]bool{
+	"option": true, "options": true, "approach": true, "approaches": true,
+	"one": true, "choice": true, "choices": true,
+	"alternative": true, "alternatives": true,
+	"idea": true, "ideas": true, "solution": true, "solutions": true,
+	"variant": true, "variants": true, "proposal": true, "proposals": true,
+	"plan": true, "plans": true, "way": true, "ways": true,
+	"method": true, "methods": true,
+}
+
+var ordinalWord = map[string]bool{
+	"first": true, "second": true, "third": true, "fourth": true, "fifth": true,
+	"sixth": true, "seventh": true, "eighth": true, "ninth": true, "tenth": true,
+}
+
+var relativeNextWord = map[string]bool{
+	"i": true, "you": true, "we": true, "they": true, "he": true, "she": true,
+	"it": true, "is": true, "are": true, "was": true, "were": true, "be": true,
+	"been": true, "has": true, "have": true, "had": true, "can": true, "will": true,
+	"would": true, "should": true, "could": true, "may": true, "might": true,
+	"must": true, "do": true, "does": true, "did": true, "which": true, "who": true,
+}
+
+var bareBranch = map[string]bool{
+	"main": true, "master": true, "develop": true, "trunk": true,
+}
+
 // nonPlural ends in s and is not a kind of thing.
 var nonPlural = map[string]bool{
 	"this": true, "does": true, "has": true, "is": true, "as": true, "his": true,
@@ -420,6 +573,9 @@ func looksLikeLastingRule(sentence string) bool {
 	if recurringPractice(sentence) || exclusionRelation(sentence) || patternConvention(sentence) {
 		return true
 	}
+	if recurringEventPractice(sentence) || universalSubject(sentence) || modalKind(sentence) || leaveAlone(sentence) || universalImperative(sentence) {
+		return true
+	}
 	if weakPractice(sentence) || statedFact(sentence) {
 		return true
 	}
@@ -447,7 +603,7 @@ func habit(sentence string) bool {
 	}
 	// "We always use this function" is about the function being written.
 	// "We always use pnpm here" is a team habit; "here" alone is not enough to drop it.
-	if hardDeictic(sentence) {
+	if hardDeictic(sentence) || demonstrativeTie(sentence) || choiceTie(sentence) {
 		return false
 	}
 	if specificWork.MatchString(sentence) && !practiceCondition.MatchString(sentence) && !generalShape.MatchString(sentence) {
@@ -461,6 +617,11 @@ func habit(sentence string) bool {
 
 func taskTied(sentence string) bool {
 	if hardDeictic(sentence) || mentionsHere(sentence) || mentionsNow(sentence) || commitsOneThing(sentence) {
+		return true
+	}
+	// "that loop" and "the second option" point at this task. A relative
+	// "tests that call" does not, and neither does "option" inside a name.
+	if demonstrativeTie(sentence) || choiceTie(sentence) {
 		return true
 	}
 	if specificWork.MatchString(sentence) && !practiceCondition.MatchString(sentence) && !generalShape.MatchString(sentence) {
@@ -543,14 +704,23 @@ func hasStandingGate(sentence string) bool {
 func imperativeRelation(sentence string) bool {
 	words := wordsOf(sentence)
 	for i, w := range words {
-		if !relationWord[w] || badRelation(words, i) {
+		if i+1 >= len(words) {
 			continue
 		}
 		verb, object := clauseVerbObject(words[:i])
-		if verb == "" || !generalObject(object) || !generalComplement(words[i+1:]) {
-			continue
+		comp := words[i+1:]
+		// "with" is not a relation for every verb: "call customers with an
+		// update" is this task. It is a naming join, or the complement of
+		// "every call".
+		if relationWord[w] && !badRelation(words, i) && verb != "" && generalObject(object) && generalComplement(comp) {
+			return true
 		}
-		return true
+		if (relationWord[w] || w == "with") && universalPractice(verb, object, comp) {
+			return true
+		}
+		if namingJoin(w) && namingMatch(verb, object, comp) {
+			return true
+		}
 	}
 	return false
 }
@@ -811,6 +981,9 @@ func determinerWord(w string) bool {
 
 func statedFact(sentence string) bool {
 	if storedAs.MatchString(sentence) || shipsFrom.MatchString(sentence) {
+		return true
+	}
+	if pathOriginFact(sentence) || deployHappensFromFact(sentence) || branchPolicyFact(sentence) || representationFact(sentence) {
 		return true
 	}
 	if addressFact(sentence) || portFact(sentence) || runtimeFact(sentence) || versionFact(sentence) || branchFact(sentence) {
@@ -1359,4 +1532,787 @@ func branchFact(sentence string) bool {
 		return true
 	}
 	return false
+}
+
+// recurringEventPractice is "squash commits before merging" or "when you
+// release, bump the version". The object has to be a kind. "Fix the null
+// check before you commit" stays this task.
+func recurringEventPractice(sentence string) bool {
+	// The event word is the whole cue. Most prompts never say it, and this runs on every sentence.
+	lower := strings.ToLower(sentence)
+	if !strings.Contains(lower, "before") && !strings.Contains(lower, "after") && !strings.Contains(lower, "when") {
+		return false
+	}
+	loc := recurringEventRe.FindStringIndex(sentence)
+	if loc == nil {
+		return false
+	}
+	before := wordsOf(sentence[:loc[0]])
+	after := skipEventTail(wordsOf(sentence[loc[1]:]))
+	if eventPractice(before) || eventSystemFact(before) {
+		return true
+	}
+	return eventPractice(after) || eventSystemFact(after)
+}
+
+func skipEventTail(words []string) []string {
+	if len(words) == 0 {
+		return words
+	}
+	if words[0] != "to" && words[0] != "onto" && words[0] != "into" && words[0] != "from" {
+		return words
+	}
+	n := 1
+	if n < len(words) && (words[n] == "the" || words[n] == "a" || words[n] == "an") {
+		n++
+	}
+	if n < len(words) {
+		n++
+	}
+	if n < len(words) && words[n] == "branch" {
+		n++
+	}
+	if n > len(words) {
+		return nil
+	}
+	return words[n:]
+}
+
+func eventPractice(words []string) bool {
+	if len(words) == 0 {
+		return false
+	}
+	verb, object := clauseVerbObject(words)
+	if verb == "" || len(object) == 0 || inspectionVerb[verb] {
+		return false
+	}
+	return !particularObject(object)
+}
+
+// eventSystemFact is "the CI runs before merging". A log that shows a failure
+// is not a system that runs on that event.
+func eventSystemFact(words []string) bool {
+	if len(words) < 2 {
+		return false
+	}
+	i := 0
+	if words[0] == "the" || words[0] == "our" {
+		i++
+	}
+	if i >= len(words) {
+		return false
+	}
+	switch words[i] {
+	case "ci", "pipeline", "workflow":
+		return true
+	default:
+		return false
+	}
+}
+
+func particularObject(object []string) bool {
+	if len(object) == 0 {
+		return true
+	}
+	ws := object
+	if len(ws) > 1 && (ws[0] == "at" || ws[0] == "on" || ws[0] == "in" || ws[0] == "into" || ws[0] == "for") {
+		ws = ws[1:]
+	}
+	switch ws[0] {
+	case "this", "that", "these", "those", "my", "your", "you", "it", "them", "me":
+		return true
+	case "the":
+		head := ws[len(ws)-1]
+		// "the code" is the work in front of the agent, same as "the helper".
+		// "the version" and "the release" are not, so a release step still counts.
+		return workHead[head] || pileHead[head] || head == "code" || head == "codes"
+	case "every", "each", "all", "any":
+		if sliceHas(ws, "new") {
+			return false
+		}
+		head := ws[len(ws)-1]
+		return pileHead[head] || head == "error" || head == "errors" || head == "failure" || head == "failures"
+	default:
+		return false
+	}
+}
+
+func namingJoin(w string) bool {
+	switch w {
+	case "with", "as", "using", "after", "by":
+		return true
+	default:
+		return false
+	}
+}
+
+func namingMatch(verb string, object, comp []string) bool {
+	if verb != "call" && !namingVerb[verb] {
+		return false
+	}
+	if !kindObject(object) || len(comp) == 0 || !generalComplement(comp) || mannerWord[comp[0]] {
+		return false
+	}
+	if verb == "call" && !nameLike(comp) {
+		return false
+	}
+	return true
+}
+
+func nameLike(comp []string) bool {
+	if len(comp) == 0 {
+		return false
+	}
+	w := comp[0]
+	if (w == "a" || w == "an" || w == "the") && len(comp) > 1 {
+		w = comp[1]
+	}
+	return strings.ContainsAny(w, "/_.-*")
+}
+
+// universalPractice is "wrap every external call in a timeout". "check each
+// error in the log" is not: the verb is doing this task, or the complement
+// is the pile in front of the agent.
+func universalPractice(verb string, object, comp []string) bool {
+	if verb == "" || executionVerb[verb] || !universalObject(object) {
+		return false
+	}
+	return practiceComplement(comp)
+}
+
+func universalImperative(sentence string) bool {
+	if !quantifierCue(sentence) {
+		return false
+	}
+	verb, object := clauseVerbObject(wordsOf(sentence))
+	if verb == "" || executionVerb[verb] {
+		return false
+	}
+	return universalObject(object)
+}
+
+func universalObject(object []string) bool {
+	if len(object) < 2 || len(object) > 5 {
+		return false
+	}
+	switch object[0] {
+	case "every", "each", "all", "any":
+	default:
+		return false
+	}
+	switch object[1] {
+	case "the", "this", "that", "these", "those", "my", "your":
+		return false
+	}
+	head := object[len(object)-1]
+	if pileHead[head] && !sliceHas(object, "new") {
+		return false
+	}
+	return true
+}
+
+func practiceComplement(words []string) bool {
+	if len(words) == 0 || deicticWord(words[0]) || words[0] == "my" || words[0] == "your" {
+		return false
+	}
+	head := words[len(words)-1]
+	if pileHead[head] {
+		return false
+	}
+	switch words[0] {
+	case "a", "an":
+		return !locativeStop[head]
+	case "the":
+		return !workHead[head]
+	default:
+		return !locativeStop[words[0]] && !functionWord[words[0]]
+	}
+}
+
+// universalSubject is "each service owns its own migrations" or "all ids are
+// uuids". "all tests passed" and "every line is wrong" are this run.
+func universalSubject(sentence string) bool {
+	if !quantifierCue(sentence) {
+		return false
+	}
+	words := wordsOf(sentence)
+	i := 0
+	for i < len(words) && filler[words[i]] {
+		i++
+	}
+	if i >= len(words) {
+		return false
+	}
+	switch words[i] {
+	case "each", "every", "all", "any":
+	default:
+		return false
+	}
+	rest := words[i+1:]
+	if len(rest) < 2 {
+		return false
+	}
+	switch rest[0] {
+	case "the", "this", "that", "these", "those", "my", "your":
+		return false
+	}
+	for n := 1; n <= 4 && n < len(rest); n++ {
+		if finiteUniversal(rest[:n], rest[n], rest[n+1:]) {
+			return true
+		}
+	}
+	return false
+}
+
+func finiteUniversal(subject []string, verb string, comp []string) bool {
+	if len(subject) == 0 || len(comp) == 0 {
+		return false
+	}
+	if deicticWord(comp[0]) || isPastVerb(comp[0]) {
+		return false
+	}
+	if isPastVerb(verb) || reportVerb[verb] {
+		return false
+	}
+	head := subject[len(subject)-1]
+	switch verb {
+	case "is", "are":
+		c := comp
+		if c[0] == "not" && len(c) > 1 {
+			c = c[1:]
+		}
+		return len(c) > 0 && !transient[c[0]] && !deicticWord(c[0])
+	case "was", "were":
+		return false
+	case "must", "should", "shall", "needs", "has", "owns", "keeps":
+		return !incidentComplement(comp)
+	case "need", "have", "own", "keep":
+		return kindPlural(head) && !incidentComplement(comp)
+	}
+	if thirdSingular(verb) && !kindPlural(head) && !incidentComplement(comp) {
+		return true
+	}
+	return kindPlural(head) && baseLooking(verb) && !incidentComplement(comp)
+}
+
+func incidentComplement(comp []string) bool {
+	if len(comp) == 0 {
+		return false
+	}
+	ws := comp
+	if ws[0] == "a" || ws[0] == "an" || ws[0] == "the" {
+		if len(ws) < 2 {
+			return false
+		}
+		ws = ws[1:]
+	}
+	switch ws[0] {
+	case "bug", "bugs", "error", "errors", "failure", "failures", "panic", "panics",
+		"crash", "crashes", "flake", "flakes", "regression", "regressions", "typo", "typos":
+		return true
+	default:
+		return false
+	}
+}
+
+func thirdSingular(w string) bool {
+	if len(w) <= 3 || !strings.HasSuffix(w, "s") {
+		return false
+	}
+	if functionWord[w] || nonPlural[w] || filler[w] || reportVerb[w] || isPastVerb(w) {
+		return false
+	}
+	return true
+}
+
+func baseLooking(w string) bool {
+	if len(w) < 3 || functionWord[w] || filler[w] || determinerWord(w) {
+		return false
+	}
+	return !isPastVerb(w) && w != "is" && w != "are" && !reportVerb[w]
+}
+
+func isPastVerb(w string) bool {
+	switch w {
+	case "went", "broke", "fell", "ran", "came", "did", "made", "got", "left",
+		"lost", "won", "built", "shut", "gave", "took", "saw", "found", "was",
+		"were", "had", "began", "became", "felt", "kept", "knew", "thought", "told":
+		return true
+	}
+	return len(w) > 4 && strings.HasSuffix(w, "ed") && !strings.HasSuffix(w, "eed")
+}
+
+// modalKind is "background jobs must be idempotent". "you must run the tests"
+// has no "be", and "the tests must be fixed" is this task.
+func modalKind(sentence string) bool {
+	lower := strings.ToLower(sentence)
+	if !strings.Contains(lower, "must") && !strings.Contains(lower, "should") && !strings.Contains(lower, "shall") && !strings.Contains(lower, "need") && !strings.Contains(lower, "have") {
+		return false
+	}
+	words := wordsOf(sentence)
+	for i := range words {
+		beAt, ok := modalBeAt(words, i)
+		if !ok || !kindSubject(words[:i]) {
+			continue
+		}
+		comp := words[beAt+1:]
+		if len(comp) == 0 || deicticWord(comp[0]) || transient[comp[0]] {
+			continue
+		}
+		return true
+	}
+	return false
+}
+
+func modalBeAt(words []string, i int) (int, bool) {
+	switch words[i] {
+	case "must", "should", "shall":
+		j := i + 1
+		if j < len(words) && words[j] == "not" {
+			j++
+		}
+		if j < len(words) && words[j] == "be" {
+			return j, true
+		}
+	case "need", "needs", "have", "has":
+		if i+2 < len(words) && words[i+1] == "to" && words[i+2] == "be" {
+			return i + 2, true
+		}
+	}
+	return 0, false
+}
+
+func kindSubject(words []string) bool {
+	if len(words) == 0 || len(words) > 6 {
+		return false
+	}
+	switch words[0] {
+	case "this", "that", "these", "those", "my", "your", "you", "i", "we", "it", "they":
+		return false
+	case "the":
+		head := words[len(words)-1]
+		if workHead[head] || pileHead[head] {
+			return false
+		}
+		return kindPlural(head) || placeHead[head]
+	case "a", "an":
+		head := words[len(words)-1]
+		return !workHead[head] && !pileHead[head]
+	case "every", "each", "all", "any":
+		return len(words) >= 2 && words[1] != "the" && words[1] != "this" && words[1] != "that"
+	default:
+		return kindPlural(words[len(words)-1])
+	}
+}
+
+// leaveAlone is "leave the legacy folder alone". "leave the tests alone" and
+// "leave that folder alone" are this task.
+func leaveAlone(sentence string) bool {
+	if !strings.Contains(strings.ToLower(sentence), "alone") {
+		return false
+	}
+	words := wordsOf(sentence)
+	for i, w := range words {
+		if w != "leave" && w != "let" {
+			continue
+		}
+		rest := words[i+1:]
+		at := wordAt(rest, "alone")
+		if at <= 0 {
+			continue
+		}
+		if lastingLeaveObject(rest[:at]) {
+			return true
+		}
+	}
+	return false
+}
+
+func lastingLeaveObject(object []string) bool {
+	if len(object) == 0 || len(object) > 6 {
+		return false
+	}
+	if deicticWord(object[0]) || pronounWord(object[0]) {
+		return false
+	}
+	head := object[len(object)-1]
+	preserved := hasPreserve(object)
+	if object[0] == "the" && sliceHas(object, "new") && !preserved {
+		return false
+	}
+	if (workHead[head] || pileHead[head]) && !placeHead[head] && !preserved {
+		return false
+	}
+	return placeHead[head] || preserved || kindPlural(head) || strings.ContainsAny(head, "/\\")
+}
+
+func hasPreserve(words []string) bool {
+	for _, w := range words {
+		if preserveWord[w] {
+			return true
+		}
+	}
+	return false
+}
+
+func pronounWord(w string) bool {
+	switch w {
+	case "it", "them", "me", "him", "her", "us", "you":
+		return true
+	default:
+		return false
+	}
+}
+
+// representationFact is "our API returns errors as RFC 7807…". The subject
+// is named before the verb, so "store durations as milliseconds" stays an
+// imperative and "our build is broken" is not this shape.
+func representationFact(sentence string) bool {
+	if !hasStandalone(strings.ToLower(sentence), "as") {
+		return false
+	}
+	words := wordsOf(sentence)
+	for i := range words {
+		if !specAs(words, i) {
+			continue
+		}
+		if i < 3 {
+			continue
+		}
+		verb := words[i-2]
+		if functionWord[verb] || filler[verb] {
+			continue
+		}
+		if deicticWord(words[i-1]) || pronounWord(words[i-1]) {
+			continue
+		}
+		if declarativeSubject(words[:i-2]) {
+			return true
+		}
+	}
+	return false
+}
+
+func specAs(words []string, i int) bool {
+	if i+1 >= len(words) || words[i] != "as" {
+		return false
+	}
+	switch words[i+1] {
+	case "well", "soon", "if", "though", "long", "much", "many", "usual", "possible":
+		return false
+	}
+	return !transient[words[i+1]]
+}
+
+func declarativeSubject(subject []string) bool {
+	if len(subject) == 0 || len(subject) > 5 {
+		return false
+	}
+	head := subject[len(subject)-1]
+	if personNoun[head] || workHead[head] || pileHead[head] {
+		return false
+	}
+	switch subject[0] {
+	case "this", "that", "these", "those", "my", "your", "you", "i", "we", "it":
+		return false
+	case "our", "the", "a", "an", "each", "every", "all":
+		return true
+	default:
+		return kindPlural(head)
+	}
+}
+
+func pathOriginFact(sentence string) bool {
+	if !strings.Contains(sentence, "/") {
+		return false
+	}
+	rest := sentence
+	base := 0
+	for rest != "" {
+		loc := pathOriginRe.FindStringSubmatchIndex(rest)
+		if loc == nil {
+			return false
+		}
+		if len(loc) >= 4 && loc[2] >= 0 && pathToken(rest[loc[2]:loc[3]]) && !taskOriginHead(sentence[:base+loc[0]]) {
+			return true
+		}
+		step := loc[0] + 1
+		if step > len(rest) {
+			return false
+		}
+		base += step
+		rest = rest[step:]
+	}
+	return false
+}
+
+func pathToken(raw string) bool {
+	tok := strings.Trim(raw, ".,!?;:\"'()[]<>")
+	return strings.Contains(tok, "/") && hasLetter(tok)
+}
+
+func taskOriginHead(before string) bool {
+	words := wordsOf(before)
+	if len(words) == 0 {
+		return false
+	}
+	switch words[len(words)-1] {
+	case "bug", "bugs", "error", "errors", "failure", "failures", "panic", "panics",
+		"test", "tests", "exception", "exceptions", "crash", "crashes", "flake", "flakes",
+		"nil", "null":
+		return true
+	default:
+		return false
+	}
+}
+
+func deployHappensFromFact(sentence string) bool {
+	if !strings.Contains(strings.ToLower(sentence), "from") {
+		return false
+	}
+	if !deployHappensFromRe.MatchString(sentence) || fromTaskBranchRe.MatchString(sentence) {
+		return false
+	}
+	return true
+}
+
+// branchPolicyFact is "main is protected" or "the release branch requires a
+// pull request". "the branch is protected" is this branch, same as "the
+// branch is ready".
+func branchPolicyFact(sentence string) bool {
+	lower := strings.ToLower(sentence)
+	if !strings.Contains(lower, "protected") && !strings.Contains(lower, "locked") && !strings.Contains(lower, "require") {
+		return false
+	}
+	words := wordsOf(sentence)
+	for i := range words {
+		if branchPolicyAt(words, i) {
+			return true
+		}
+	}
+	return false
+}
+
+func branchPolicyAt(words []string, i int) bool {
+	if bareBranch[words[i]] {
+		next := i + 1
+		if next < len(words) && words[next] == "branch" {
+			next++
+		}
+		return policyPredicate(words[next:])
+	}
+	if words[i] == "the" && i+2 < len(words) && words[i+2] == "branch" && goodBranchName(words[i+1]) {
+		return policyPredicate(words[i+3:])
+	}
+	if i+1 < len(words) && words[i+1] == "branch" && goodBranchName(words[i]) {
+		return policyPredicate(words[i+2:])
+	}
+	return false
+}
+
+func goodBranchName(w string) bool {
+	switch w {
+	case "the", "this", "that", "these", "those", "my", "your", "our", "its",
+		"a", "an", "any", "each", "every", "all", "no", "not", "same":
+		return false
+	default:
+		return w != ""
+	}
+}
+
+func policyPredicate(words []string) bool {
+	if len(words) >= 2 && words[0] == "is" && (words[1] == "protected" || words[1] == "locked") {
+		return true
+	}
+	if len(words) == 0 || (words[0] != "require" && words[0] != "requires") {
+		return false
+	}
+	rest := words[1:]
+	if len(rest) > 0 && (rest[0] == "a" || rest[0] == "an") {
+		rest = rest[1:]
+	}
+	if len(rest) == 0 {
+		return false
+	}
+	switch rest[0] {
+	case "pr", "prs", "review", "reviews", "sign-off", "signoff":
+		return true
+	}
+	return len(rest) >= 2 && rest[0] == "pull" && (rest[1] == "request" || rest[1] == "requests")
+}
+
+// demonstrativeTie is "that loop" or "those files". "tests that call" is a
+// relative clause, and so is "a comment that says why".
+func demonstrativeTie(sentence string) bool {
+	lower := strings.ToLower(sentence)
+	if !strings.Contains(lower, "that") && !strings.Contains(lower, "those") && !strings.Contains(lower, "these") {
+		return false
+	}
+	for _, m := range demonstrativePhrase.FindAllStringSubmatchIndex(lower, -1) {
+		det := lower[m[2]:m[3]]
+		next := lower[m[4]:m[5]]
+		if det == "those" || det == "these" {
+			if next == "that" || next == "which" || next == "who" || next == "days" {
+				continue
+			}
+			return true
+		}
+		if relativeNextWord[next] || next == "the" || next == "a" || next == "an" || next == "said" {
+			continue
+		}
+		if !relativeThat(lower[:m[2]]) {
+			return true
+		}
+	}
+	return false
+}
+
+// relativeThat is a noun plus "that" ("tests that call", "a comment that
+// says"). A preposition ("in that loop") or a verb with nothing real in
+// front of it ("avoid that buffer") is a pointer, not a clause.
+func relativeThat(before string) bool {
+	fields := wordsOf(before)
+	if len(fields) == 0 {
+		return false
+	}
+	prev := fields[len(fields)-1]
+	if prevIsPrep(prev) {
+		return false
+	}
+	earlier := fields[:len(fields)-1]
+	return !onlyFillers(earlier) && !objectTakingVerb[prev]
+}
+
+func onlyFillers(words []string) bool {
+	for _, w := range words {
+		if !filler[w] && !functionWord[w] && !determinerWord(w) {
+			return false
+		}
+	}
+	return true
+}
+
+func prevIsPrep(w string) bool {
+	switch w {
+	case "in", "on", "for", "from", "into", "onto", "of", "with", "inside", "within",
+		"under", "about", "at", "to", "by", "over", "across", "through", "via", "per",
+		"before", "after", "without", "around", "near", "off", "during", "upon", "out":
+		return true
+	default:
+		return false
+	}
+}
+
+// choiceTie is "the second option", "option B", or "the latter". "option a"
+// in the middle of a sentence is the article, unless the letter is capital
+// or the sentence ends on it.
+func choiceTie(sentence string) bool {
+	if !choiceCue(strings.ToLower(sentence)) {
+		return false
+	}
+	if optionLetterRe.MatchString(sentence) || optionUpperARe.MatchString(sentence) || optionEndARe.MatchString(sentence) {
+		return true
+	}
+	words := wordsOf(sentence)
+	for i := 0; i < len(words); i++ {
+		if i > 0 && words[i-1] == "the" && (words[i] == "former" || words[i] == "latter") {
+			return true
+		}
+		if i+1 < len(words) && isOrdinal(words[i]) && choiceNoun[words[i+1]] {
+			return true
+		}
+	}
+	return false
+}
+
+func isOrdinal(w string) bool {
+	if ordinalWord[w] {
+		return true
+	}
+	if len(w) < 3 {
+		return false
+	}
+	suf := w[len(w)-2:]
+	if suf != "st" && suf != "nd" && suf != "rd" && suf != "th" {
+		return false
+	}
+	for _, r := range w[:len(w)-2] {
+		if r < '0' || r > '9' {
+			return false
+		}
+	}
+	return true
+}
+
+func sliceHas(words []string, w string) bool {
+	return wordAt(words, w) >= 0
+}
+
+// quantifierCue is the cheap reject for "each service owns…" and "wrap every call".
+// A hit inside another word ("small") only spends the real check.
+func quantifierCue(sentence string) bool {
+	lower := strings.ToLower(sentence)
+	return strings.Contains(lower, "each") || strings.Contains(lower, "every") || strings.Contains(lower, "all") || strings.Contains(lower, "any")
+}
+
+func hasStandalone(lower, word string) bool {
+	i := 0
+	for i < len(lower) {
+		j := strings.Index(lower[i:], word)
+		if j < 0 {
+			return false
+		}
+		j += i
+		beforeOK := j == 0 || !isCueByte(lower[j-1])
+		after := j + len(word)
+		afterOK := after >= len(lower) || !isCueByte(lower[after])
+		if beforeOK && afterOK {
+			return true
+		}
+		i = j + 1
+	}
+	return false
+}
+
+func isCueByte(b byte) bool {
+	return (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '-'
+}
+
+// choiceCue is the cheap reject for "the second option" and "option B".
+// The letter check still sees the original capitals.
+func choiceCue(lower string) bool {
+	if strings.Contains(lower, "option") || strings.Contains(lower, "choice") || strings.Contains(lower, "alternative") || strings.Contains(lower, "former") || strings.Contains(lower, "latter") {
+		return true
+	}
+	for w := range ordinalWord {
+		if strings.Contains(lower, w) {
+			return true
+		}
+	}
+	for i := 0; i < len(lower); i++ {
+		if lower[i] < '0' || lower[i] > '9' {
+			continue
+		}
+		j := i + 1
+		for j < len(lower) && lower[j] >= '0' && lower[j] <= '9' {
+			j++
+		}
+		if j+1 < len(lower) {
+			suf := lower[j : j+2]
+			if suf == "st" || suf == "nd" || suf == "rd" || suf == "th" {
+				return true
+			}
+		}
+		i = j
+	}
+	return false
+}
+
+func wordAt(words []string, w string) int {
+	for i, x := range words {
+		if x == w {
+			return i
+		}
+	}
+	return -1
 }

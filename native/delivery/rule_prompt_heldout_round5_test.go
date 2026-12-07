@@ -133,6 +133,7 @@ func TestRulePromptHeldOutRound5(t *testing.T) {
 		"The log shows a failure before merging.",
 		"Look at the code before merging.",
 		"Read the notes before you push.",
+		"Update the code before you push.",
 		// Naming this thing, or "call" that is not a name.
 		"Prefix the branch with feat/.",
 		"Prefix this branch with feat/.",
