@@ -35,7 +35,8 @@ func runGit(directory string, args ...string) (string, error) {
 	defer cancel()
 	opened := gitpath.Open(directory)
 	defer opened.Close()
-	cmd := proc.Hide(exec.CommandContext(ctx, "git", append([]string{"-C", opened.Path}, args...)...))
+	lead := append([]string{"-C", opened.Path}, opened.Config(directory)...)
+	cmd := proc.Hide(exec.CommandContext(ctx, "git", append(lead, args...)...))
 	output, err := cmd.Output()
 	if exit, ok := err.(*exec.ExitError); ok {
 		exit.Stderr = []byte(opened.Rewrite(string(exit.Stderr)))

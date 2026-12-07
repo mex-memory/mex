@@ -77,9 +77,12 @@ func Rows(ev contract.Event, env Env) []record.JournalRow {
 		return []record.JournalRow{{Kind: "typed", Text: clip(text, MaxTyped), Marks: Marks(ev, env.getenv)}}
 	case contract.PostTool, contract.PostToolFailure:
 		if row, ok := commandRow(ev, ev.Tool); ok {
-			// The edit is recorded before the command so a check in that
-			// same command still counts as run after the edit.
-			if ev.Kind == contract.PostTool && ev.Tool != nil && ev.Tool.Output != nil && ev.Tool.Output.OK && !ev.Tool.Output.Interrupted {
+			// Edits stay before the command row. Stop reads the parts of
+			// that command when they share a timestamp, so a check after
+			// the writing part counts and a check before it does not.
+			// A failed command still wrote its files; the exit stays on
+			// the command row. An interrupt has not finished writing.
+			if shellWrote(ev) {
 				if edits := shellEditRows(ev, env); len(edits) > 0 {
 					return append(edits, row)
 				}
@@ -207,9 +210,10 @@ func plainRelative(checkout, p string) (string, bool) {
 	return rel, true
 }
 
-// shellEditRows records files a successful shell command wrote inside the
-// checkout. A redirect to /dev/null, a path outside the checkout, and a
-// command that only prints are not edits. A command whose text does not
+// shellEditRows records files a finished shell command wrote inside the
+// checkout, including a command whose check failed. A redirect to
+// /dev/null, a path outside the checkout, and a command that only prints
+// are not edits. A command whose text does not
 // name the file is still an edit when git shows the file changed. A branch
 // checkout is not that edit; a stash or merge beside another command hides
 // the files git cannot attribute. A bulk change is not the agent writing
@@ -304,6 +308,22 @@ func unmentionedWrites(ev contract.Event, env Env, named map[string]bool) []stri
 	return out
 }
 
+// shellWrote reports a finished shell call, including one whose check
+// exited non-zero. A background or interrupted call has not finished.
+func shellWrote(ev contract.Event) bool {
+	t := ev.Tool
+	if t == nil || t.Output == nil || t.Output.Interrupted || t.Output.Background {
+		return false
+	}
+	switch ev.Kind {
+	case contract.PostTool:
+		return t.Output.OK
+	case contract.PostToolFailure:
+		return true
+	}
+	return false
+}
+
 func commandRow(ev contract.Event, t *contract.Tool) (record.JournalRow, bool) {
 	if t == nil || t.Name != contract.ToolShell || strings.TrimSpace(t.Input.Command) == "" {
 		return record.JournalRow{}, false
@@ -323,7 +343,7 @@ func commandRow(ev contract.Event, t *contract.Tool) (record.JournalRow, bool) {
 	if exit == nil && !piped && ev.Agent == "codex" {
 		exit = runnerSummary(output)
 	}
-	row := record.JournalRow{Kind: "command", Text: clip(Redact(strings.TrimSpace(t.Input.Command)), MaxCommand), ExitCode: exit}
+	row := record.JournalRow{Kind: "command", Text: boundCommand(Redact(strings.TrimSpace(t.Input.Command))), ExitCode: exit}
 	// Otherwise a Codex row keeps its call id: its transcript has the code. A
 	// later reader (never the hook) looks it up there. A pipeline's transcript
 	// code is its last stage's, so it gets none.
@@ -457,6 +477,71 @@ func Redact(text string) string {
 
 // HasSecret reports text Redact would change.
 func HasSecret(text string) bool { return Redact(text) != text }
+
+// boundCommand keeps a command inside MaxCommand without hiding a
+// check that runs after a long script. A heredoc or here-string body
+// is dropped first. One huge part keeps its head, as before. Several
+// parts keep the tail, and a dropped head is marked so Stop does not
+// guess whether a check in it ran after a write.
+func boundCommand(command string) string {
+	if len(command) <= MaxCommand {
+		return command
+	}
+	compact := shellparse.CompactCommand(command)
+	if len(compact) <= MaxCommand && utf8.ValidString(compact) {
+		return compact
+	}
+	parts := shellparse.CommandParts(compact)
+	dropped := false
+	if len(parts) > 0 && parts[0] == shellparse.TruncatedPart {
+		dropped = true
+		parts = parts[1:]
+	}
+	if len(parts) <= 1 && !dropped {
+		return clip(compact, MaxCommand)
+	}
+	const mark = shellparse.TruncatedPart + "\n"
+	var kept []string
+	n := 0
+	for i := len(parts) - 1; i >= 0; i-- {
+		p := shrinkPart(parts[i])
+		sep := 0
+		if len(kept) > 0 {
+			sep = 2
+		}
+		if n+sep+len(p) > MaxCommand-len(mark) {
+			dropped = true
+			break
+		}
+		kept = append(kept, p)
+		n += sep + len(p)
+	}
+	for i, j := 0, len(kept)-1; i < j; i, j = i+1, j-1 {
+		kept[i], kept[j] = kept[j], kept[i]
+	}
+	out := strings.Join(kept, "; ")
+	if dropped {
+		out = mark + out
+	}
+	if len(out) > MaxCommand {
+		return clip(out, MaxCommand)
+	}
+	return out
+}
+
+func shrinkPart(p string) string {
+	const max = 160
+	if len(p) <= max {
+		return p
+	}
+	prog := p
+	if i := strings.IndexAny(p, " \t"); i > 0 && i < 40 {
+		prog = p[:i]
+	} else if len(prog) > 20 {
+		prog = clip(prog, 20)
+	}
+	return prog + " …"
+}
 
 func clip(s string, max int) string {
 	if len(s) <= max {

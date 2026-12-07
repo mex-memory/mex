@@ -1,4 +1,4 @@
-import { mkdtempSync, readFileSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, expect, it, vi } from "vitest";
@@ -25,7 +25,10 @@ beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "mex-review-read-"));
   writer = openRecord({ home, isNetwork: () => false });
 });
-afterEach(() => writer.close());
+afterEach(() => {
+  writer.close();
+  if (home) rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 
 type Talk = { id: string; author: typeof user | typeof app; body: string };
 function pull(number: number, patch: Record<string, unknown> = {}) {
@@ -523,7 +526,10 @@ it("reads nothing without a GitHub remote", async () => {
     expect(await startReviewRead(root, project, { since: start, until: end }, { GH_TOKEN: "fixture" }).result).toEqual({ kind: "none" });
     expect(request).not.toHaveBeenCalled();
     expect(reviewReadNotice({ kind: "none" })).toContain("needs a GitHub remote");
-  } finally { vi.unstubAllGlobals(); }
+  } finally {
+    vi.unstubAllGlobals();
+    rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
 });
 
 it("tells a failed remote lookup apart from no GitHub remote", async () => {
@@ -596,5 +602,6 @@ it("returns at once when another MEX holds the read, and does not start one", as
     record.close();
     vi.unstubAllEnvs();
     vi.unstubAllGlobals();
+    rmSync(base, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
   }
 });

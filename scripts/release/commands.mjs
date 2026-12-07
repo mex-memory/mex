@@ -8,8 +8,16 @@ import { mkdir, writeFile } from 'node:fs/promises';
 
 export const exec = promisify(execFile);
 export async function run(file, args, options = {}) {
-  const { stdout } = await exec(file, args, { encoding: 'utf8', windowsHide: true, timeout: 300_000, maxBuffer: 16 * 1024 * 1024, ...options });
-  return stdout;
+  try {
+    const { stdout } = await exec(file, args, { encoding: 'utf8', windowsHide: true, timeout: 300_000, maxBuffer: 16 * 1024 * 1024, ...options });
+    return stdout;
+  } catch (error) {
+    const failed = error;
+    const stdout = typeof failed.stdout === 'string' ? failed.stdout.trim() : '';
+    // A failing command often prints the reason on stdout. The default message only keeps stderr.
+    if (stdout && !failed.message.includes(stdout)) failed.message += `\n${stdout}`;
+    throw failed;
+  }
 }
 export function npmCli() {
   const candidates = [process.env.MEX_RELEASE_NPM_CLI, process.env.npm_execpath, process.env.RELEASE_NPM_CLI,

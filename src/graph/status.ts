@@ -1,4 +1,4 @@
-import { openGitCheckout, rewriteGitError } from "../record/git-checkout.js";
+import { longPathGitArgs, openGitCheckout, rewriteGitError } from "../record/git-checkout.js";
 import { attachedV5Base, installGraphViews, v5BaseIsCurrent } from "./overlay.js";
 import { assertTextSource, graphCorpusLimitFailure, unavailableFileReason } from "./source-errors.js";
 import { collectGraphGarbage, graphLocation, graphStoragePathAllowed, withGraphStorageContext } from "./storage.js";
@@ -2858,6 +2858,7 @@ export async function inspectRepoState(
       "core.fsmonitor=false",
       "-c",
       "core.untrackedCache=false",
+      ...longPathGitArgs(projectRoot, checkout.path),
       "-C",
       checkout.path,
       "status",

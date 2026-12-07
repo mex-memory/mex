@@ -29,12 +29,17 @@ func longCheckout(t *testing.T) string {
 		opened.Close()
 		t.Skip("no short path for this checkout")
 	}
-	cmd := exec.Command("git", "-C", opened.Path, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "-c", "core.autocrlf=false", "init", "-q", "-b", "main")
+	gitArgs := func(args ...string) *exec.Cmd {
+		lead := append([]string{"-C", opened.Path}, opened.Config(dir)...)
+		lead = append(lead, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "-c", "core.autocrlf=false")
+		return exec.Command("git", append(lead, args...)...)
+	}
+	cmd := gitArgs("init", "-q", "-b", "main")
 	if out, err := cmd.CombinedOutput(); err != nil {
 		opened.Close()
 		t.Fatalf("git init: %v\n%s", err, out)
 	}
-	commit := exec.Command("git", "-C", opened.Path, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "-c", "core.autocrlf=false", "commit", "--allow-empty", "-qm", "base")
+	commit := gitArgs("commit", "--allow-empty", "-qm", "base")
 	if out, err := commit.CombinedOutput(); err != nil {
 		opened.Close()
 		t.Fatalf("git commit: %v\n%s", err, out)

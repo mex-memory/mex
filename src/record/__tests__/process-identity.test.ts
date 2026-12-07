@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { cliEntryPath } from "../../hooks/shim/launcher.js";
-import { commandMatchesHome, commandTokens, endProcessTree, helperForHome, identifyProcess, isMexCommand, listProcessCommands } from "../process-identity.js";
+import { commandMatchesHome, commandTokens, endProcessTree, helperForHome, identifyProcess, isMexCommand, listProcessCommands, LOOKUP_MS, PROCESS_LIST_MS, windowsPowerShellArgs } from "../process-identity.js";
 
 const temps: string[] = [];
 const leftovers: Array<{ kill(signal?: NodeJS.Signals): boolean }> = [];
@@ -27,6 +27,14 @@ async function untilDead(pid: number): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 30));
   }
 }
+
+it("gives the machine list longer than one pid lookup, and lets the script run", () => {
+  expect(LOOKUP_MS).toBe(5_000);
+  expect(PROCESS_LIST_MS).toBeGreaterThan(LOOKUP_MS);
+  const args = windowsPowerShellArgs("Get-Process");
+  expect(args).toContain("Bypass");
+  expect(args.at(-1)).toBe("Get-Process");
+});
 
 it("names a quiet pid as this home's helper only when the command says so", () => {
   const home = "C:\\mex\\home";

@@ -220,6 +220,39 @@ func (hooks *Hooks) trimJournalOnce(ctx context.Context, conn *sql.Conn, cutoff 
 	return more, err
 }
 
+// JournalCommands reads a session's newest command rows in chronological
+// order, at most limit of them (capped at 64). Exit codes are whatever
+// capture stored, including none.
+func (hooks *Hooks) JournalCommands(sessionID string, limit int) ([]JournalEntry, error) {
+	if limit <= 0 || limit > 64 {
+		limit = 64
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), hooks.budget.reader)
+	defer cancel()
+	rows, err := hooks.db.QueryContext(ctx, `SELECT id,session_id,ts,kind,text,exit_code,marks,coalesce(call_id,'') FROM (
+		SELECT id,session_id,ts,kind,text,exit_code,marks,call_id FROM journal
+		WHERE session_id=? AND kind='command' ORDER BY id DESC LIMIT ?
+	) AS recent ORDER BY id`, sessionID, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []JournalEntry
+	for rows.Next() {
+		var e JournalEntry
+		var code sql.NullInt64
+		if err := rows.Scan(&e.ID, &e.SessionID, &e.TS, &e.Kind, &e.Text, &code, &e.Marks, &e.CallID); err != nil {
+			return nil, err
+		}
+		if code.Valid {
+			c := int(code.Int64)
+			e.ExitCode = &c
+		}
+		out = append(out, e)
+	}
+	return out, rows.Err()
+}
+
 // JournalRows reads a session's rows in order, at most limit of them.
 func (hooks *Hooks) JournalRows(sessionID string, limit int) ([]JournalEntry, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), hooks.budget.reader)

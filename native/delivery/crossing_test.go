@@ -107,7 +107,14 @@ func assertShownToPerson(t *testing.T, r contract.Reply, line string, sentBack b
 			t.Fatalf("%s gave the person line to the model: %s", render.name, out.Hook.Additional)
 		}
 		if sentBack {
-			if out.Decision != "block" || out.Reason == "" || out.Reason == out.SystemMessage {
+			if render.name == "claude" {
+				// Claude Code shows decision "block" as a stop-hook problem.
+				// The send-back is additionalContext, and the person line stays
+				// on systemMessage.
+				if out.Decision != "" || out.Reason != "" || out.Hook.Additional == "" || !strings.Contains(out.Hook.Additional, r.Reason) {
+					t.Fatalf("%s send-back used an error block: %s", render.name, raw)
+				}
+			} else if out.Decision != "block" || out.Reason == "" || out.Reason == out.SystemMessage {
 				t.Fatalf("%s send-back mixed the person line and the model text: %+v", render.name, out)
 			}
 			if strings.Contains(out.SystemMessage, "sending you back") {

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRecord, openRecordReadOnly, type RecordWriter, type JobState } from "../index.js";
@@ -40,7 +40,11 @@ beforeEach(() => {
   writer = openRecord({ home: join(home, "record"), isNetwork: () => false });
   behaviour = {};
 });
-afterEach(() => { writer.close(); vi.restoreAllMocks(); });
+afterEach(() => {
+  writer.close();
+  vi.restoreAllMocks();
+  if (home) rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 
 describe("job states", () => {
   it("allows exactly the documented transitions and refuses every other", () => {

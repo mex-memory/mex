@@ -143,7 +143,7 @@ func TestBlindShellWriteCaughtAfterwards(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command("git", args...)
 		cmd.Dir = root
-		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=mex", "GIT_COMMITTER_NAME=mex")
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=mex", "GIT_AUTHOR_EMAIL=dev@example.com", "GIT_COMMITTER_NAME=mex", "GIT_COMMITTER_EMAIL=dev@example.com")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -170,7 +170,7 @@ func TestBlindShellWriteCaughtAfterwards(t *testing.T) {
 		t.Helper()
 		cmd := exec.Command("git", args...)
 		cmd.Dir = groot
-		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=mex", "GIT_COMMITTER_NAME=mex")
+		cmd.Env = append(os.Environ(), "GIT_AUTHOR_NAME=mex", "GIT_AUTHOR_EMAIL=dev@example.com", "GIT_COMMITTER_NAME=mex", "GIT_COMMITTER_EMAIL=dev@example.com")
 		out, err := cmd.CombinedOutput()
 		if err != nil {
 			t.Fatalf("git %v: %v\n%s", args, err, out)

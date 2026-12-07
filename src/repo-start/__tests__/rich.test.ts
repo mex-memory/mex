@@ -84,8 +84,11 @@ describe("setup v2 on the rich screen", () => {
       .toEqual({ label: "Code map", text: "queued. Background work is off. Run `mex jobs run` to build it." });
     expect(labelled("Code map built: 640 files, 4,210 definitions; 12 notes now checked by code fingerprint"))
       .toEqual({ label: "Code map", text: "640 files, 4,210 definitions · 12 notes now checked by code fingerprint" });
-    expect(labelled("Code map built: doesn't cover Go yet. Agents use search there."))
+    expect(labelled("Code map: doesn't cover Go yet. Agents use search there."))
       .toEqual({ label: "Code map", text: "doesn't cover Go yet. Agents use search there." });
+    expect(labelled("Code map: doesn't cover Java yet. Agents use search there.").label).toBe("Code map");
+    expect(labelled("Code map: doesn't cover Ruby yet. Agents use search there.").text).toBe("doesn't cover Ruby yet. Agents use search there.");
+    expect(labelled("Code map: doesn't cover PHP yet. Agents use search there.").text).not.toContain("built");
     expect(labelled("Code map built: 2 files, 10 definitions. It doesn't cover Go yet. Agents use search there."))
       .toEqual({ label: "Code map", text: "2 files, 10 definitions. It doesn't cover Go yet. Agents use search there." });
     expect(labelled("The code map was already current")).toEqual({ label: "Code map", text: "already current" });

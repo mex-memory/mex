@@ -62,6 +62,20 @@ func Open(directory string) Checkout {
 	}
 }
 
+// Config is the git -c option a caller adds when directory is past the
+// Windows limit. Git resolves a junction back to that path and then refuses
+// it unless core.longpaths is on. The junction still keeps -C short enough
+// for the process to start. A short path needs nothing.
+func (c Checkout) Config(directory string) []string {
+	if runtime.GOOS != "windows" {
+		return nil
+	}
+	if c.Path == directory && len(directory) < windowsPathLimit {
+		return nil
+	}
+	return []string{"-c", "core.longpaths=true"}
+}
+
 func workTree(directory string) string {
 	current := directory
 	for {

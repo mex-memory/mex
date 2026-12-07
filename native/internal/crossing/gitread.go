@@ -36,6 +36,7 @@ func defaultRunGit(ctx context.Context, checkout string, args ...string) ([]byte
 		"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull,
 		"-c", "log.showSignature=false", "-c", "submodule.recurse=false",
 		"-c", "protocol.allow=never", "-c", "maintenance.auto=false", "-c", "gc.auto=0"}
+	prefix = append(prefix, opened.Config(checkout)...)
 	cmd := proc.Hide(exec.CommandContext(ctx, "git", append(prefix, args...)...))
 	// The work tree git is told about is the short path. A long GIT_WORK_TREE
 	// is the same limit as a long -C, so the junction stands in for both.

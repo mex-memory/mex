@@ -119,9 +119,25 @@ export function rewriteGitError(error: unknown, rewrite: (text: string) => strin
  * Windows cannot start a process whose working folder is past 260 characters,
  * and that failure is an unhandled socket error, not a git exit.
  */
+/**
+ * Git config for a checkout past the Windows limit. Git resolves a junction
+ * back to the real path and then refuses it unless `core.longpaths` is on.
+ * A short path is left unchanged so callers that match the exact arguments
+ * still see what they passed.
+ */
+export function longPathGitArgs(directory: string, checkoutPath: string): string[] {
+  if (process.platform !== "win32") return [];
+  if (checkoutPath === directory && directory.length < WINDOWS_PATH_LIMIT) return [];
+  return ["-c", "core.longpaths=true"];
+}
+
 export function bindGitCheckout(directory: string, args: string[]): { args: string[]; rewrite: (text: string) => string; close: () => void } {
   const checkout = openGitCheckout(directory);
-  return { args: ["-C", checkout.path, ...args], rewrite: (text) => checkout.rewrite(text), close: () => checkout.close() };
+  return {
+    args: [...longPathGitArgs(directory, checkout.path), "-C", checkout.path, ...args],
+    rewrite: (text) => checkout.rewrite(text),
+    close: () => checkout.close(),
+  };
 }
 
 export function withGitCheckout<T>(directory: string, run: (checkout: GitCheckout) => T): T {

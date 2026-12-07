@@ -68,11 +68,15 @@ it("says a Go repo is not covered, and a second run still says so", async () => 
     const job = () => writer.db.prepare("SELECT state FROM jobs WHERE id=?").get(id) as Pick<JobRow, "state">;
     const summary = () => (writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY rowid DESC LIMIT 1").get(id) as { summary: string }).summary;
     expect(job().state).toBe("done");
-    expect(summary()).toBe("Code map built: doesn't cover Go yet. Agents use search there.");
+    expect(summary()).toBe("Code map: doesn't cover Go yet. Agents use search there.");
+    expect(summary()).not.toContain("built");
+    expect(summary()).not.toContain("0 files");
     const again = queueGraphBuild(writer, projectId, root);
     await runOneBatch(writer, "test", { only: new Set([again]) });
     const againSummary = (writer.db.prepare("SELECT summary FROM job_results WHERE job_id=? ORDER BY rowid DESC LIMIT 1").get(again) as { summary: string }).summary;
-    expect(againSummary).toBe("The code map was already current. It doesn't cover Go yet. Agents use search there.");
+    expect(againSummary).toBe("Code map: doesn't cover Go yet. Agents use search there.");
+    expect(againSummary).not.toContain("built");
+    expect(againSummary).not.toContain("already current");
 
     const line = await readCodeMapLine(root, false);
     expect(line).toEqual({ state: "fresh", detail: "doesn't cover Go yet. Agents use search there." });

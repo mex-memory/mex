@@ -21,7 +21,7 @@ function screen(summary: string): string {
 
 it("names an uncovered language and keeps a covered map's text", () => {
   expect(composeCodeMapSummary({ operation: "rebuild", filesIndexed: 0, nodesCreated: 0, mappedFiles: 0, histogram: go }))
-    .toBe("Code map built: doesn't cover Go yet. Agents use search there.");
+    .toBe("Code map: doesn't cover Go yet. Agents use search there.");
   expect(composeCodeMapSummary({ operation: "rebuild", filesIndexed: 2, nodesCreated: 10, mappedFiles: 2, histogram: { total: 8, entries: [{ extension: ".go", files: 8 }] } }))
     .toBe("Code map built: 2 files, 10 definitions. It doesn't cover Go yet. Agents use search there.");
   expect(composeCodeMapSummary({ operation: "rebuild", filesIndexed: 1000, nodesCreated: 4210, mappedFiles: 1000, histogram: { total: 5000, entries: [{ extension: ".go", files: 5000 }] } }))
@@ -37,7 +37,7 @@ it("names an uncovered language and keeps a covered map's text", () => {
   expect(composeCodeMapSummary({ operation: "unchanged", filesIndexed: 0, nodesCreated: 0, mappedFiles: 2, histogram: null }))
     .toBe("The code map was already current");
   expect(composeCodeMapSummary({ operation: "unchanged", filesIndexed: 0, nodesCreated: 0, mappedFiles: 0, histogram: go }))
-    .toBe("The code map was already current. It doesn't cover Go yet. Agents use search there.");
+    .toBe("Code map: doesn't cover Go yet. Agents use search there.");
 
   expect(composeDoctorCodeMapDetail("built and fresh", 0, go)).toBe("doesn't cover Go yet. Agents use search there.");
   expect(composeDoctorCodeMapDetail("built and fresh", 2, { total: 8, entries: [{ extension: ".go", files: 8 }] }))
@@ -62,9 +62,18 @@ it.each([
   [".java", "Java"],
   [".rb", "Ruby"],
   [".php", "PHP"],
+  [".kt", "Kotlin"],
 ] as const)("names %s as %s", (extension, language) => {
   const histogram = { total: 3, entries: [{ extension, files: 3 }] };
   expect(composeDoctorCodeMapDetail("built and fresh", 0, histogram)).toBe(`doesn't cover ${language} yet. Agents use search there.`);
+  const summary = composeCodeMapSummary({ operation: "rebuild", filesIndexed: 0, nodesCreated: 0, mappedFiles: 0, histogram });
+  expect(summary).toBe(`Code map: doesn't cover ${language} yet. Agents use search there.`);
+  expect(summary).not.toContain("built");
+  expect(summary).not.toContain("0 files");
+  const text = screen(summary);
+  expect(text).toBe(`ok Code map: doesn't cover ${language} yet. Agents use search there.`);
+  expect(text).not.toContain("built");
+  expect(text).not.toContain("0 files");
 });
 
 it("names every language when the largest ones tie", () => {
@@ -90,7 +99,8 @@ it("does not name a language the map already indexes", () => {
 it("names a language when the walk stops early", () => {
   const stopped = { total: 4, entries: [{ extension: ".go", files: 4 }], truncated: true };
   const summary = composeCodeMapSummary({ operation: "rebuild", filesIndexed: 0, nodesCreated: 0, mappedFiles: 0, histogram: stopped });
-  expect(summary).toBe("Code map built: doesn't cover Go yet. The count stopped early, so more files may be missing. Agents use search there.");
+  expect(summary).toBe("Code map: doesn't cover Go yet. The count stopped early, so more files may be missing. Agents use search there.");
+  expect(summary).not.toContain("built");
   expect(summary).not.toContain("0 files");
   expect(summary).not.toContain("built and fresh");
   const doctor = composeDoctorCodeMapDetail("built and fresh", 0, stopped);
@@ -130,13 +140,16 @@ it("counts a C header with the implementation beside it", () => {
 it("stays an ok line, not an error, and does not say the map is empty", () => {
   const summary = composeCodeMapSummary({ operation: "rebuild", filesIndexed: 0, nodesCreated: 0, mappedFiles: 0, histogram: go });
   const text = screen(summary);
+  expect(text).toBe("ok Code map: doesn't cover Go yet. Agents use search there.");
   expect(text.startsWith("ok ")).toBe(true);
+  expect(text).not.toContain("built");
   expect(text).not.toContain("!!");
   expect(text).not.toContain("0 files");
   expect(text).not.toContain("0 definitions");
   const mixed = composeCodeMapSummary({ operation: "rebuild", filesIndexed: 2, nodesCreated: 10, mappedFiles: 2, histogram: { total: 8, entries: [{ extension: ".go", files: 8 }] } });
   const mixedText = screen(mixed);
   expect(mixedText.startsWith("ok ")).toBe(true);
+  expect(mixedText).toContain("ok Code map built: 2 files, 10 definitions");
   expect(mixedText).toContain("2 files, 10 definitions");
   expect(mixedText).toContain("doesn't cover Go yet");
   expect(mixedText).not.toContain("!!");

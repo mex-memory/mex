@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"unicode/utf8"
 )
 
 const maxCommand = 64 * 1024
@@ -57,6 +58,64 @@ func Segments(command string) []string {
 		out = append(out, s)
 	}
 	return out
+}
+
+// TruncatedPart is the first part when the head of a command was dropped.
+// A reader cannot tell whether a check in the dropped head ran before or
+// after a write, so it must not send the agent back on that command.
+const TruncatedPart = "# [command truncated]"
+
+// CommandParts returns the parts of a command in the order they run.
+// Heredoc and here-string bodies are not parts: a check after a script
+// stays its own part, and a line of the script is not a command. The
+// split is Segments (`;`, `&&`, `||`, pipelines and newlines) outside
+// quotes. A command longer than maxCommand keeps its tail and starts
+// with TruncatedPart.
+func CommandParts(command string) []string {
+	skeleton := CompactCommand(command)
+	truncated := false
+	if len(skeleton) > maxCommand {
+		truncated = true
+		skeleton = tailAfterBreak(skeleton, maxCommand)
+	}
+	parts := Segments(skeleton)
+	if truncated && (len(parts) == 0 || strings.TrimSpace(parts[0]) != TruncatedPart) {
+		parts = append([]string{TruncatedPart}, parts...)
+	}
+	return parts
+}
+
+// CompactCommand drops heredoc and here-string bodies so the commands
+// around a long script still fit in a journal row. The operators are
+// removed too: a later parse must not treat the rest of the line as a
+// body. A command with no such body is returned unchanged.
+func CompactCommand(command string) string {
+	skeleton, docs := stripHeredocs(command)
+	var hers []hereString
+	skeleton, hers = stripHereStrings(skeleton)
+	if len(docs) == 0 && len(hers) == 0 {
+		return command
+	}
+	// The closer's newline belongs to the body, so the next command was
+	// left glued to the placeholder. A break keeps it a part of its own.
+	skeleton = strings.ReplaceAll(skeleton, "<<__DOC_", "__DOC_")
+	return markerBreak.ReplaceAllString(skeleton, "$0\n")
+}
+
+var markerBreak = regexp.MustCompile(`__(?:DOC|HS)_\d+__`)
+
+func tailAfterBreak(s string, max int) string {
+	if len(s) <= max || max <= 0 {
+		return s
+	}
+	s = s[len(s)-max:]
+	for len(s) > 0 && !utf8.RuneStart(s[0]) {
+		s = s[1:]
+	}
+	if i := strings.IndexAny(s, "\n;&|"); i >= 0 && i < 512 {
+		s = s[i+1:]
+	}
+	return s
 }
 
 var wordRe = lazyRegexp(`"[^"\n]*"|'[^'\n]*'|[^\s]+`)

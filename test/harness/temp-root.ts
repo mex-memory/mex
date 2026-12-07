@@ -1,7 +1,66 @@
-import { mkdtempSync } from "node:fs";
+import { lstatSync, mkdtempSync, readdirSync, rmdirSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { AGENT_VARIABLES } from "../../src/repo-start/caller.js";
+
+/**
+ * Delete a vitest temp root without following a link.
+ * A junction left by a package install points at real files; removing the
+ * link drops the install from this root and leaves those files where they are.
+ * Anything that cannot be removed stops the walk. One line names the folder
+ * and the run still finishes, so a locked file does not fail the suite.
+ */
+export function releaseTempRoot(root: string): void {
+  let info;
+  try {
+    info = lstatSync(root);
+  } catch (error) {
+    if (isMissing(error)) return;
+    warnLeft(root);
+    return;
+  }
+  if (!info.isDirectory() || info.isSymbolicLink()) return;
+  try {
+    unlinkLinks(root);
+    removeRemaining(root);
+  } catch {
+    warnLeft(root);
+  }
+}
+
+function unlinkLinks(dir: string): void {
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    const info = lstatSync(full);
+    if (info.isSymbolicLink()) {
+      unlinkSync(full);
+      continue;
+    }
+    if (info.isDirectory()) unlinkLinks(full);
+  }
+}
+
+function removeRemaining(dir: string): void {
+  for (const name of readdirSync(dir)) {
+    const full = join(dir, name);
+    const info = lstatSync(full);
+    if (info.isSymbolicLink()) {
+      unlinkSync(full);
+      continue;
+    }
+    if (info.isDirectory()) removeRemaining(full);
+    else unlinkSync(full);
+  }
+  rmdirSync(dir);
+}
+
+function warnLeft(root: string): void {
+  process.stderr.write(`mex-vitest left ${root}\n`);
+}
+
+function isMissing(error: unknown): boolean {
+  return typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
+}
 
 /** Children and CLI subprocesses inherit one run-local discovery boundary. */
 export default function setup(): () => void {
@@ -22,7 +81,6 @@ export default function setup(): () => void {
       if (previous[key] === undefined) delete process.env[key];
       else process.env[key] = previous[key];
     }
-    // Individual fixtures own their cleanup. Never recursively sweep a root
-    // that may contain package-install junctions left by a failed test.
+    releaseTempRoot(root);
   };
 }

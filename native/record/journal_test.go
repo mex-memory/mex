@@ -77,6 +77,36 @@ func TestJournalAppendKeepsRowsAndKinds(t *testing.T) {
 	}
 }
 
+func TestJournalCommandsReturnsTheNewestInOrder(t *testing.T) {
+	h, err := openHooks(testLocation(t), testBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	zero, one := 0, 1
+	s := Session{SessionID: "s1", Agent: "claude-code", ProjectID: "g-aaaaaaaaaaaaaaaaaaaaaaaa", Checkout: "/r"}
+	for _, row := range []JournalRow{
+		{Kind: "command", Text: "first", ExitCode: &one},
+		{Kind: "edit", Text: "a.ts"},
+		{Kind: "command", Text: "second"},
+		{Kind: "command", Text: "third", ExitCode: &zero},
+	} {
+		if err := h.AppendJournal(s, "2026-11-15T00:00:00Z", []JournalRow{row}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got, err := h.JournalCommands("s1", 2)
+	if err != nil || len(got) != 2 || got[0].Text != "second" || got[0].ExitCode != nil || got[0].Kind != "command" ||
+		got[1].Text != "third" || got[1].ExitCode == nil || *got[1].ExitCode != 0 {
+		t.Fatalf("%+v %v", got, err)
+	}
+	for _, row := range got {
+		if row.Text == "first" || row.Kind == "edit" {
+			t.Fatalf("oldest command or an edit was returned: %+v", got)
+		}
+	}
+}
+
 func TestJournalAgeLimit(t *testing.T) {
 	h, err := openHooks(testLocation(t), testBudget)
 	if err != nil {

@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { openGitCheckout } from "./record/git-checkout.js";
+import { longPathGitArgs, openGitCheckout } from "./record/git-checkout.js";
 
 /**
  * How long a cheap git read may take before it counts as unanswered.
@@ -120,6 +120,7 @@ function once(options: RunGitOptions, timeoutMs: number): GitResult {
     args = ["-C", checkout.path, ...args];
   }
   if (cwd && cwd.length >= 260) cwd = undefined;
+  args = [...longPathGitArgs(target.dir, checkout.path), ...args];
   try {
     return rewriteResult(runOnce({ ...options, args, cwd }, timeoutMs), checkout.rewrite);
   } finally {

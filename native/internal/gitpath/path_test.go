@@ -24,7 +24,8 @@ func longDir(t *testing.T) string {
 
 func git(t *testing.T, dir string, args ...string) {
 	t.Helper()
-	cmd := exec.Command("git", append([]string{"-c", "user.name=Dev", "-c", "user.email=dev@example.com", "-c", "core.autocrlf=false"}, args...)...)
+	lead := []string{"-c", "user.name=Dev", "-c", "user.email=dev@example.com", "-c", "core.autocrlf=false", "-c", "core.longpaths=true"}
+	cmd := exec.Command("git", append(lead, args...)...)
 	cmd.Dir = dir
 	if out, err := cmd.CombinedOutput(); err != nil {
 		t.Fatalf("git %v: %v\n%s", args, err, out)
@@ -75,5 +76,27 @@ func TestLongCheckoutGitSeesTheRealPath(t *testing.T) {
 	}
 	if strings.Contains(strings.ToLower(got), "mex-git-") {
 		t.Fatalf("the junction name leaked: %s", got)
+	}
+}
+
+func TestLongCheckoutConfigIsOnlyForALongPath(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("the junction is the Windows path limit")
+	}
+	dir := longDir(t)
+	opened := Open(dir)
+	defer opened.Close()
+	got := opened.Config(dir)
+	if len(got) != 2 || got[0] != "-c" || got[1] != "core.longpaths=true" {
+		t.Fatalf("a long checkout must let git use the real path, got %q", got)
+	}
+	if !strings.Contains(strings.ToLower(opened.Path), "mex-git-") {
+		t.Fatal("a long checkout was not given a junction")
+	}
+	short := t.TempDir()
+	plain := Open(short)
+	defer plain.Close()
+	if cfg := plain.Config(short); len(cfg) != 0 {
+		t.Fatalf("a short checkout must not change git's path config, got %q", cfg)
 	}
 }

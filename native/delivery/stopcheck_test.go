@@ -14,6 +14,7 @@ import (
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/index"
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/shellparse"
 	"github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
 )
@@ -113,15 +114,25 @@ func TestStopObligationSettledByACommandAfterTheLastEdit(t *testing.T) {
 		rows []record.JournalRow
 		deny bool
 	}{
-		"ran after the edit":               {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test", 0)}},
-		"failed still counts as ran":       {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test", 1)}},
-		"from inside the package":          {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("cd packages/api && npm test", 0)}},
-		"with env prefix and extra args":   {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("CI=1 npm run -w packages/api test -- --run", 0)}},
-		"ran before the last edit":         {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test", 0), editRow("packages/api/b.ts")}, deny: true},
-		"a different script":               {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api lint", 0)}, deny: true},
-		"edit outside the obligation":      {rows: []record.JournalRow{editRow("packages/web/a.ts")}},
-		"a turn with no edits":             {rows: []record.JournalRow{commandRow("ls", 0)}},
-		"the obligation's own config file": {rows: []record.JournalRow{editRow("packages/api/package.json")}, deny: true},
+		"ran after the edit":                {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test", 0)}},
+		"a failed check does not count":     {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test", 1)}, deny: true},
+		"an unreported exit still counts":   {rows: []record.JournalRow{editRow("packages/api/a.ts"), {Kind: "command", Text: "npm run -w packages/api test"}}},
+		"a check after the script":          {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test", 0)}},
+		"a check before the script":         {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test; node edit.mjs", 0)}, deny: true},
+		"a failed check after the script":   {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test", 1)}, deny: true},
+		"a check line inside the script":    {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("cat > /tmp/edit.py <<'EOF'\nnpm run -w packages/api test\nEOF\nnode edit.mjs\n", 0)}, deny: true},
+		"the real check after the script":   {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("cat > /tmp/edit.py <<'EOF'\nnpm run -w packages/api test\nEOF\nnode edit.mjs; npm run -w packages/api test\n", 0)}},
+		"writes on both sides of the check": {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node a.mjs; npm run -w packages/api test; node b.mjs", 0)}},
+		"a removal after the check":         {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test; rm edit.mjs", 0)}},
+		"a status hides an earlier failure": {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test; git status --short", 1)}},
+		"a truncated command":               {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow(shellparse.TruncatedPart+"\nnpm run lint", 0)}},
+		"from inside the package":           {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("cd packages/api && npm test", 0)}},
+		"with env prefix and extra args":    {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("CI=1 npm run -w packages/api test -- --run", 0)}},
+		"ran before the last edit":          {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test", 0), editRow("packages/api/b.ts")}, deny: true},
+		"a different script":                {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api lint", 0)}, deny: true},
+		"edit outside the obligation":       {rows: []record.JournalRow{editRow("packages/web/a.ts")}},
+		"a turn with no edits":              {rows: []record.JournalRow{commandRow("ls", 0)}},
+		"the obligation's own config file":  {rows: []record.JournalRow{editRow("packages/api/package.json")}, deny: true},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

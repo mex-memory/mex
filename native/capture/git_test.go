@@ -34,7 +34,10 @@ func TestSlowGitDoesNotDropContinuity(t *testing.T) {
 	ev := contract.Event{Checkout: root, SessionID: "later", Agent: "claude-code"}
 	env := Env{RecordDirectory: record, Now: now}
 	old := gitTimeout
-	gitTimeout = time.Millisecond
+	// A one-millisecond budget races the Windows timer. Git can answer before
+	// the deadline is noticed, and the carry is then shown. An already expired
+	// budget is the same error a git that does not answer returns.
+	gitTimeout = -time.Second
 	t.Cleanup(func() { gitTimeout = old })
 	if carry, ok := ContinuityCarry(ev, env); ok || carry.Text != "" {
 		t.Fatalf("slow git produced a carry: %+v %v", carry, ok)

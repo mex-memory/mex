@@ -138,6 +138,9 @@ export function composeCodeMapSummary(input: {
   histogram: CoverageHistogram | null | undefined;
 }): string {
   const sentence = uncoveredCodeMapSentence(input.mappedFiles, input.histogram);
+  // The map holds nothing, so it was not built. "Code map built:" would
+  // contradict the sentence. Doctor already says "Code map:" and this tail.
+  if (sentence && input.mappedFiles === 0) return `Code map: ${tail(sentence)}`;
   if (input.operation === "unchanged") {
     return sentence ? `The code map was already current. ${followOn(sentence)}` : "The code map was already current";
   }

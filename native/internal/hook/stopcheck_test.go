@@ -146,6 +146,10 @@ func TestStopProofThroughTheHook(t *testing.T) {
 					if !strings.Contains(out, stopProofCommand) {
 						t.Fatalf("want proof reason, got %s", out)
 					}
+				} else if c.agent == "claude-code" {
+					if strings.Contains(out, `"decision"`) || !strings.Contains(out, "additionalContext") || !strings.Contains(out, stopProofCommand) {
+						t.Fatalf("want non-error feedback naming %q, got %s", stopProofCommand, out)
+					}
 				} else if reply.Decision != "block" || !strings.Contains(reply.Reason, stopProofCommand) {
 					t.Fatalf("want a block with reason naming %q, got %s", stopProofCommand, out)
 				}
@@ -252,7 +256,11 @@ Regenerate files under src/gen/ after changing their inputs.
 			if err := json.Unmarshal([]byte(out), &reply); err != nil {
 				t.Fatalf("first Stop reply %q is not valid JSON: %v", out, err)
 			}
-			if reply.Decision != "block" || !strings.Contains(reply.Reason, "by hand") || !strings.Contains(reply.Reason, entryID) {
+			if c.agent == "claude-code" {
+				if strings.Contains(out, `"decision"`) || !strings.Contains(out, "additionalContext") || !strings.Contains(out, "by hand") || !strings.Contains(out, entryID) {
+					t.Fatalf("want non-error feedback naming a hand edit and %q, got %s", entryID, out)
+				}
+			} else if reply.Decision != "block" || !strings.Contains(reply.Reason, "by hand") || !strings.Contains(reply.Reason, entryID) {
 				t.Fatalf("want a block with reason naming a hand edit and %q, got %s", entryID, out)
 			}
 

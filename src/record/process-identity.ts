@@ -22,7 +22,11 @@ export interface ProcessLookup {
   read?(pid: number): Promise<CommandLookup>;
 }
 
-const LOOKUP_MS = 5_000;
+export const LOOKUP_MS = 5_000;
+// The machine list starts PowerShell and reads every process. A cold start on
+// a small Windows runner does not finish inside one pid lookup, and uninstall
+// then stops before it restores anything. One pid lookup stays at LOOKUP_MS.
+export const PROCESS_LIST_MS = 30_000;
 const TREE_LIMIT = 50;
 
 /**
@@ -269,7 +273,7 @@ function readCommandSync(pid: number, timeoutMs = LOOKUP_MS): CommandLookup {
   if (process.platform === "linux") return linuxCommand(pid);
   if (process.platform === "win32") {
     const script = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${Math.trunc(pid)}' -ErrorAction SilentlyContinue; if ($null -eq $p) { 'GONE' } else { $p.CommandLine }`;
-    return runCommandSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], timeoutMs);
+    return runCommandSync("powershell.exe", windowsPowerShellArgs(script), timeoutMs);
   }
   return runCommandSync("ps", ["-p", String(pid), "-o", "args="], timeoutMs);
 }
@@ -304,7 +308,7 @@ Get-CimInstance Win32_Process | ForEach-Object {
   $bytes = [System.Text.Encoding]::Unicode.GetBytes([string]$line)
   '{0} {1}' -f $_.ProcessId, [Convert]::ToBase64String($bytes)
 }`;
-    return Promise.resolve(readProcessList("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], true));
+    return Promise.resolve(readProcessList("powershell.exe", windowsPowerShellArgs(script), true, PROCESS_LIST_MS));
   }
   return Promise.resolve(readProcessList("ps", ["-axww", "-o", "pid=,command="], false));
 }
@@ -326,10 +330,15 @@ function linuxProcessList(): ProcessList {
   return { ok: true, processes };
 }
 
-function readProcessList(command: string, args: readonly string[], encoded: boolean): ProcessList {
+/** Arguments for an inline script. Bypass lets it run where the shell policy is Restricted. */
+export function windowsPowerShellArgs(script: string): string[] {
+  return ["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-Command", script];
+}
+
+function readProcessList(command: string, args: readonly string[], encoded: boolean, timeoutMs = LOOKUP_MS): ProcessList {
   try {
     const output = execFileSync(command, args, {
-      encoding: "utf8", timeout: LOOKUP_MS, maxBuffer: 8_000_000, windowsHide: true,
+      encoding: "utf8", timeout: timeoutMs, maxBuffer: 8_000_000, windowsHide: true,
     });
     return encoded ? decodeWindowsList(output) : decodePsList(output);
   } catch (error) {

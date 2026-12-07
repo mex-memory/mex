@@ -317,8 +317,17 @@ func (pr Profile) Render(ev contract.Event, r contract.Reply) ([]byte, []string)
 			spec.PermissionDecision = "deny"
 			spec.PermissionDecisionReason = r.Reason
 		case ev.Kind == contract.Stop:
-			out.Decision = "block"
-			out.Reason = r.Reason
+			// decision "block" is a blocking error: the person sees a
+			// stop-hook problem. One more instruction before the turn ends
+			// is non-error feedback, so the reason goes to additionalContext.
+			if r.Reason != "" {
+				marked := contract.EnsureMarked(r.Reason)
+				if spec.AdditionalContext != "" {
+					spec.AdditionalContext += "\n\n" + marked
+				} else {
+					spec.AdditionalContext = marked
+				}
+			}
 		}
 	}
 

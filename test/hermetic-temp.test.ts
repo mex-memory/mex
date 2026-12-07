@@ -1,4 +1,4 @@
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join } from "node:path";
 import { spawnSync } from "node:child_process";
@@ -30,6 +30,7 @@ describe("hermetic temp discovery", () => {
       expect(findConfig(project).projectRoot).toBe(project);
     } finally {
       vi.unstubAllEnvs();
+      rmSync(parent, { recursive: true, force: true });
     }
   });
 });

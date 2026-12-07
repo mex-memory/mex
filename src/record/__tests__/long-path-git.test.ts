@@ -39,7 +39,14 @@ function longDirectory(): { scratch: string; path: string } | undefined {
 
 /** Git cannot use the long path as its working folder, so the repo is created through a short junction. */
 function git(cwd: string, ...args: string[]): void {
-  execFileSync("git", args, { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+  const prefix = process.platform === "win32" ? ["-c", "core.longpaths=true"] : [];
+  execFileSync("git", [...prefix, ...args], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+}
+
+/** Git prints `/` on every platform. Compare the checkout, not the slash it chose. */
+function sameCheckout(shown: string, root: string): boolean {
+  const slash = (value: string) => value.trim().replaceAll("\\", "/").toLowerCase();
+  return slash(shown) === slash(root);
 }
 
 function initRepo(path: string): boolean {
@@ -124,14 +131,13 @@ it("runGit on a long checkout returns the real path and does not name the juncti
   const result = runGit({ args: ["-C", root, "rev-parse", "--show-toplevel"], mode: "once", timeoutMs: 10_000 });
   expect(result.kind).toBe("ok");
   if (result.kind !== "ok") return;
-  const shown = result.stdout.trim().replaceAll("/", "\\");
-  expect(shown.toLowerCase()).toBe(root.toLowerCase());
+  expect(sameCheckout(result.stdout, root)).toBe(true);
   expect(result.stdout.includes("mex-git-")).toBe(false);
   expect(result.stderr.includes("mex-git-")).toBe(false);
   const fromFolder = runGit({ args: ["rev-parse", "--show-toplevel"], cwd: root, mode: "once", timeoutMs: 10_000 });
   expect(fromFolder.kind).toBe("ok");
   if (fromFolder.kind !== "ok") return;
-  expect(fromFolder.stdout.trim().replaceAll("/", "\\").toLowerCase()).toBe(root.toLowerCase());
+  expect(sameCheckout(fromFolder.stdout, root)).toBe(true);
   expect(fromFolder.stdout.includes("mex-git-")).toBe(false);
 });
 

@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { appendFileSync, mkdirSync, mkdtempSync, renameSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -19,7 +19,12 @@ beforeEach(() => {
   vi.stubEnv("MEX_HOME", home); vi.stubEnv("CLAUDE_CONFIG_DIR", claude); vi.stubEnv("CODEX_HOME", codex);
   writer = openRecord({ home: join(home, "record"), isNetwork: () => false });
 });
-afterEach(() => { writer.close(); vi.unstubAllEnvs(); vi.restoreAllMocks(); });
+afterEach(() => {
+  writer.close();
+  vi.unstubAllEnvs();
+  vi.restoreAllMocks();
+  if (home) rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
 const day1 = "2026-01-01T23:59:00Z", day2 = "2026-01-02T00:01:00Z";
 function file(root: string, path: string, events: unknown[]): string {
   const name = join(root, path); mkdirSync(join(name, ".."), { recursive: true });

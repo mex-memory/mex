@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { openGitCheckout } from "../record/git-checkout.js";
+import { longPathGitArgs, openGitCheckout } from "../record/git-checkout.js";
 import { isGraphEngineFallbackReason } from "./engine-languages.js";
 import type { GraphEngineFallback } from "./engine.js";
 import type { GraphEngineRuntime } from "../team/contracts/graph.js";
@@ -208,7 +208,7 @@ export function gitProvenanceChanged(before: GraphGitProvenance, after: GraphGit
 function runGit(rootDir: string, args: readonly string[]): { status: number | null; stdout: string; stderr: string } {
   const checkout = openGitCheckout(rootDir);
   try {
-    const result = spawnSync("git", ["--no-optional-locks", "-C", checkout.path, ...args], {
+    const result = spawnSync("git", ["--no-optional-locks", ...longPathGitArgs(rootDir, checkout.path), "-C", checkout.path, ...args], {
       encoding: "utf8",
       stdio: ["ignore", "pipe", "pipe"],
       env: { ...process.env, LC_ALL: "C" },

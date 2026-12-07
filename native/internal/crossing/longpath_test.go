@@ -29,7 +29,9 @@ func TestLongCheckoutGitReadReturnsTheRealPath(t *testing.T) {
 		opened.Close()
 		t.Skip("no short path for this checkout")
 	}
-	init := exec.Command("git", "-C", opened.Path, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "init", "-q", "-b", "main")
+	initArgs := append([]string{"-C", opened.Path}, opened.Config(dir)...)
+	initArgs = append(initArgs, "-c", "user.name=Dev", "-c", "user.email=dev@example.com", "init", "-q", "-b", "main")
+	init := exec.Command("git", initArgs...)
 	if out, err := init.CombinedOutput(); err != nil {
 		opened.Close()
 		t.Fatalf("git init: %v\n%s", err, out)

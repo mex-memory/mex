@@ -2,6 +2,7 @@ package shellparse
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -17,6 +18,66 @@ func TestSegments(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("got %q", got)
 	}
+	if !reflect.DeepEqual(CommandParts(`cd src && grep -n "a|b" x.ts | head -5; echo 'x;y'`), want) {
+		t.Fatal("CommandParts diverged from Segments")
+	}
+}
+
+func TestCommandPartsSkipScriptBodies(t *testing.T) {
+	body := strings.Repeat("s=1\n", 40)
+	script := "cat > /tmp/edit.py <<'EOF'\n" + body + "EOF\nnode edit.mjs; npm run check\n"
+	parts := CommandParts(script)
+	if !containsPart(parts, "node edit.mjs") || !containsPart(parts, "npm run check") || containsPart(parts, "s=1") {
+		t.Fatalf("parts = %q", parts)
+	}
+	if i, j := partIndex(parts, "node edit.mjs"), partIndex(parts, "npm run check"); i < 0 || j < 0 || i > j {
+		t.Fatalf("check is not after the script: %q", parts)
+	}
+	// A newline after the script is the separator. It must not be swallowed.
+	bare := "cat > core/order.js <<'EOF'\nbody\nEOF\nnpm run check\n"
+	if parts = CommandParts(bare); !containsPart(parts, "npm run check") || containsPart(parts, "body") {
+		t.Fatalf("newline after the script was lost: %q", parts)
+	}
+	// A line of the script is not a command, even when it looks like the check.
+	quoted := "cat > /tmp/edit.py <<'EOF'\nnpm run check\nEOF\nnode edit.mjs\n"
+	parts = CommandParts(quoted)
+	if containsPart(parts, "npm run check") || !containsPart(parts, "node edit.mjs") {
+		t.Fatalf("script line counted as a command: %q", parts)
+	}
+	ps := "Set-Content core/a.js -Value @'\n" + strings.Repeat("line\n", 30) + "'@; npm run check"
+	parts = CommandParts(ps)
+	if !containsPart(parts, "npm run check") || containsPart(parts, "line") {
+		t.Fatalf("here-string: %q", parts)
+	}
+	compact := CompactCommand(script)
+	if strings.Contains(compact, "s=1") || !strings.Contains(compact, "npm run check") || len(compact) > 200 {
+		t.Fatalf("compact = %q (%d)", compact, len(compact))
+	}
+	if CompactCommand("npm test") != "npm test" {
+		t.Fatal("a short command was rewritten")
+	}
+	huge := strings.Repeat("echo a;", 20000) + "npm run check"
+	parts = CommandParts(huge)
+	if len(parts) == 0 || parts[0] != TruncatedPart || !containsPart(parts, "npm run check") {
+		head := ""
+		if len(parts) > 0 {
+			head = parts[0]
+		}
+		t.Fatalf("huge command dropped its tail: %d parts, head %q", len(parts), head)
+	}
+}
+
+func containsPart(parts []string, want string) bool {
+	return partIndex(parts, want) >= 0
+}
+
+func partIndex(parts []string, want string) int {
+	for i, p := range parts {
+		if strings.TrimSpace(p) == want {
+			return i
+		}
+	}
+	return -1
 }
 
 func TestResolve(t *testing.T) {

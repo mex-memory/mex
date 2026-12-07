@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/shellparse"
 )
 
 func prompt(text string) contract.Event {
@@ -178,6 +179,26 @@ func TestRowsAreBounded(t *testing.T) {
 	}
 }
 
+func TestLongScriptKeepsTheCheckAfterIt(t *testing.T) {
+	body := strings.Repeat("s=1\n", 600)
+	cmd := "cat > /tmp/edit.py <<'EOF'\n" + body + "EOF\nnode edit.mjs; npm run check; git status --short\n"
+	if len(cmd) <= MaxCommand {
+		t.Fatalf("fixture is not long enough: %d", len(cmd))
+	}
+	rows := Rows(shell(contract.PostTool, "claude-code", cmd, &contract.ToolOutput{OK: true}), Env{})
+	if len(rows) != 1 || rows[0].Kind != "command" {
+		t.Fatal(rows)
+	}
+	text := rows[0].Text
+	if len(text) > MaxCommand || strings.Contains(text, "s=1") || !strings.Contains(text, "node edit.mjs") || !strings.Contains(text, "npm run check") {
+		t.Fatalf("stored command lost the check: %d %q", len(text), text)
+	}
+	// The script body must not become the stored command's head.
+	if strings.HasPrefix(text, "s=1") || strings.Contains(text, shellparse.TruncatedPart) {
+		t.Fatalf("stored %q", text)
+	}
+}
+
 func TestNoteCommand(t *testing.T) {
 	cases := map[string]string{
 		"mex note: tests need Docker running":    "tests need Docker running",
@@ -276,6 +297,26 @@ func TestShellWriteIsAnEditBeforeTheCommand(t *testing.T) {
 	wrote.Cwd = root
 	if got := rowText(wrote); got != "edit:core/order.js|command:echo hello > core/order.js" {
 		t.Fatalf("edit then command: %q", got)
+	}
+	// A failed check still wrote the file. The exit stays on the command.
+	one := 1
+	failed := shell(contract.PostToolFailure, "claude-code", "echo hello > core/order.js; npm run check", &contract.ToolOutput{OK: false, ExitCode: &one})
+	failed.Checkout = root
+	failed.Cwd = root
+	if got := rowText(failed); got != "edit:core/order.js|command:echo hello > core/order.js; npm run check" {
+		t.Fatalf("failed command dropped the edit: %q", got)
+	}
+	stopped := shell(contract.PostToolFailure, "claude-code", "echo hello > core/order.js", &contract.ToolOutput{OK: false, Interrupted: true, ExitCode: &one})
+	stopped.Checkout = root
+	stopped.Cwd = root
+	if got := rowText(stopped); strings.Contains(got, "edit:") {
+		t.Fatalf("an interrupted command recorded an edit: %q", got)
+	}
+	status := shell(contract.PostToolFailure, "claude-code", "git status --short", &contract.ToolOutput{OK: false, ExitCode: &one})
+	status.Checkout = root
+	status.Cwd = root
+	if got := rowText(status); strings.Contains(got, "edit:") {
+		t.Fatalf("a failed status recorded an edit: %q", got)
 	}
 	jsonFile := shell(contract.PostTool, "codex", "Set-Content routes.json -Value $body", ok)
 	jsonFile.Checkout = root

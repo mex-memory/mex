@@ -195,6 +195,7 @@ func gitInputContext(ctx context.Context, checkout, input string, args ...string
 		"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull,
 		"-c", "log.showSignature=false", "-c", "submodule.recurse=false",
 		"-c", "protocol.allow=never", "-c", "maintenance.auto=false", "-c", "gc.auto=0"}
+	prefix = append(prefix, opened.Config(checkout)...)
 	cmd := proc.Hide(exec.CommandContext(ctx, "git", append(prefix, args...)...))
 	if input != "" {
 		cmd.Stdin = strings.NewReader(input)

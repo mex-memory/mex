@@ -480,7 +480,11 @@ function folderNamesThisOsKeeps() {
 
 function ignoredBy(root: string, rel: string): string | undefined {
   try {
-    return execFileSync("git", ["-C", root, "check-ignore", "-v", "--no-index", "--", rel], { encoding: "utf8" });
+    // -z keeps a quote or a backslash in the path. The default line quotes
+    // those characters, so the path this test created would not appear in it.
+    // This git only accepts -z together with --stdin.
+    const raw = execFileSync("git", ["-C", root, "check-ignore", "-v", "-z", "--no-index", "--stdin"], { encoding: "utf8", input: `${rel}\0` });
+    return raw.replaceAll("\0", "\n");
   } catch (error) {
     const failed = error as { status?: number };
     if (failed.status === 1) return undefined;

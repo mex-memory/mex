@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, unlinkSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "tsup";
@@ -63,6 +63,7 @@ afterEach(() => {
   const tracked = new Set<number>([...pids.splice(0), ...startedPids(logText())]);
   for (const pid of tracked) if (pid > 0 && pid !== process.pid) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
   writer.close();
+  if (home) rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 afterAll(() => vi.unstubAllEnvs());
 

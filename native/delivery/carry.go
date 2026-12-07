@@ -19,9 +19,10 @@ var carryWait = 1500 * time.Millisecond
 // Production never calls it.
 func UseBehaviorTestBudget() { carryWait = 30 * time.Second }
 
-// gatherCarries reads what the person's earlier work left: files and git, no
-// SQLite. The handoff and the person's own continuity each run git, so they
-// run side by side. A variable so tests can stand in a slow one.
+// gatherCarries reads what the person's earlier work left. The handoff and
+// the person's own continuity each run git, so they run side by side.
+// Continuity also reads that session's recorded commands. A variable so
+// tests can stand in a slow one.
 var gatherCarries = func(ev contract.Event, env Environment) []capture.Carry {
 	handoff := make(chan []capture.Carry, 1)
 	go func() {

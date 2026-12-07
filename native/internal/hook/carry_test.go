@@ -90,10 +90,13 @@ func TestWhereWeLeftOffShownOnceNotOnResume(t *testing.T) {
 	if !strings.Contains(out, "last active "+at.Local().Format("2 Jan")) || strings.Contains(out, "last active "+at.Format("2 Jan")) {
 		t.Fatalf("want the local day for %s: %s", at, out)
 	}
-	for _, want := range []string{"Where the person left off on feat/billing", "make the parser stream large files", "`npm test` (exit 1)", "Uncommitted: src/", `[mex `} {
+	for _, want := range []string{"Where the person left off on feat/billing", "Last session asked:", "make the parser stream large files", "`npm test` (exit 1)", "Uncommitted: src/", `[mex `} {
 		if !strings.Contains(out, want) {
 			t.Fatalf("missing %q in %s", want, out)
 		}
+	}
+	if strings.Contains(out, "Their last ask") {
+		t.Fatalf("ask reads as a live instruction: %s", out)
 	}
 	// About 100 tokens.
 	var reply struct {
