@@ -8,6 +8,7 @@ import { realPath } from "../record/project.js";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
 import { containedDirectory, createEntryFile } from "../knowledge/files.js";
 import { KnowledgeError, parseEntry } from "../knowledge/entry.js";
+import { splitClockedRevision } from "../knowledge/edit-revision.js";
 import { git, requireGitIdentity } from "../knowledge/share-plan.js";
 import { firstLink, removeWorktree } from "../knowledge/share-state.js";
 import { atomicCreateArtifact, atomicReplaceArtifact, withContainedArtifactLock } from "../team/artifacts/filesystem.js";
@@ -226,9 +227,12 @@ function complete(dir: string, state: State, run: UpgradeRun): UpgradeResult {
 export async function runUpgrade(options: KnowledgeOptions, expected: string, run: UpgradeRun = {}): Promise<UpgradeResult> {
   if (completedUpgrade(options)) throw new KnowledgeError("UPGRADE_DONE", "This checkout already has an upgrade; review its recorded branch.");
   // Prepare and compare before initializing the local record or journal.
-  const plan = prepareUpgrade(options, run.now);
+  // The printed token carries the preview's instant. The branch and the
+  // imported dates are that UTC day, so a later clock must not rewrite them.
+  const stamped = splitClockedRevision(expected);
+  const plan = prepareUpgrade(options, stamped?.at ?? run.now);
   if (!plan.ready) throw new KnowledgeError("STALE_PREVIEW", "The upgrade isn't ready yet. Run mex upgrade to see what needs you first.");
-  if (plan.revision !== expected) throw new KnowledgeError("STALE_PREVIEW", "Something changed since that preview. Run mex upgrade for a fresh one, then apply it.");
+  if (plan.revision !== (stamped?.revision ?? expected)) throw new KnowledgeError("STALE_PREVIEW", "Something changed since that preview. Run mex upgrade for a fresh one, then apply it.");
   if (!plan.tracked.length && !plan.local.length && !plan.personal.length && !plan.assets.caches.length && !plan.assets.hook) throw new KnowledgeError("UPGRADE_NOTHING", "Nothing needs upgrading.");
   if (plan.tracked.length) requireGitIdentity(plan.root);
   const dir = projectDirectory(options, true)!;

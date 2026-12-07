@@ -7,6 +7,7 @@ import { knowledgeProject } from "../../knowledge/context.js";
 import { parseEntry } from "../../knowledge/entry.js";
 import { oldAssets } from "../local-plan.js";
 import { digest } from "../safe-files.js";
+import { stampEditRevision } from "../../knowledge/edit-revision.js";
 import { prepareUpgrade } from "../plan.js";
 import { completedUpgrade, discardUpgrade, finishUpgrade, pendingUpgrade, runUpgrade, type UpgradeStep } from "../run.js";
 import { legacyPending } from "../marker.js";
@@ -49,6 +50,32 @@ describe("reviewed legacy upgrade", () => {
     expect(f.git("worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
     expect(prepareUpgrade(f.options, now).revision).toBe(p.revision);
   });
+
+  it("applies the previewed upgrade day after the clock crosses midnight", async () => {
+    const f = fixture();
+    const at = new Date("2026-12-07T23:30:00.000Z");
+    const later = new Date("2026-12-08T00:30:00.000Z");
+    const plan = prepareUpgrade(f.options, at);
+    const drifted = prepareUpgrade(f.options, later);
+    expect(plan.branch).toBe("mex/upgrade-2026-12-07");
+    expect(drifted.branch).toBe("mex/upgrade-2026-12-08");
+    expect(drifted.revision).not.toBe(plan.revision);
+    const token = stampEditRevision(at, plan.revision);
+    const flipped = token.slice(0, -1) + (token.endsWith("a") ? "b" : "a");
+    await expect(runUpgrade(f.options, flipped, { now: later })).rejects.toThrow(/preview/i);
+    expect(f.git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).toBe("");
+    const result = await runUpgrade(f.options, token, { now: later });
+    expect(result.branch).toBe("mex/upgrade-2026-12-07");
+    const learned = plan.tracked.find(change => change.path.endsWith(`${ID.toLowerCase()}.md`));
+    expect(learned?.path).toBeTruthy();
+    const text = f.git("show", `${result.branch}:${learned!.path}`);
+    expect(parseEntry(text).mex.created).toBe("2026-12-07");
+    expect(text).not.toContain("2026-12-08");
+    expect(f.git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).not.toContain("2026-12-08");
+  // Each prepareUpgrade builds a scratch worktree, and this case does that
+  // twice before apply builds it again. One preview plus apply has taken
+  // about a minute on this machine.
+  }, 180_000);
 
   it("never executes repository checkout or commit hooks while preparing the upgrade", async () => {
     const f = fixture();

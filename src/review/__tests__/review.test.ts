@@ -150,6 +150,22 @@ it("applies an edited personal correction, clearing old checks and leaving team 
   const changed = parseEntry(readFileSync(personalPath(entry.mex.id), "utf8")); expect(changed.text).toBe(words); expect(changed.mex.checks).toEqual([]);
   expect(changed.mex.source.quote).toBe(words); expect(queue().waiting).toBe(0); expect(writer.setting(project, `learning.note.${entry.mex.id}`)).toBeUndefined();
 });
+it("keeps the same revision after the clock crosses midnight", async () => {
+  await queued();
+  let clock = now;
+  const moving = { ...deps(), clock: () => clock };
+  const preview = await reviewAction("1", "keep", options(), {}, moving);
+  expect(preview.preview.revision).toMatch(/^sha256:[a-f0-9]{64}$/);
+  clock = now + 86_400_000;
+  const later = await reviewAction("1", "keep", options(), {}, moving);
+  expect(later.preview.revision).toBe(preview.preview.revision);
+  const bad = preview.preview.revision.slice(0, -1) + (preview.preview.revision.endsWith("a") ? "b" : "a");
+  await expect(reviewAction("1", "keep", options(), { apply: true, expect: bad }, moving)).rejects.toThrow(/preview/i);
+  expect(queue(clock).waiting).toBe(1);
+  const result = await reviewAction("1", "keep", options(), { apply: true, expect: preview.preview.revision }, moving);
+  expect(result.applied).toBe(true);
+  expect(queue(clock).waiting).toBe(0);
+});
 it("applies an edit after the clock moves and keeps the previewed instant", async () => {
   const entry = await queued(), words = "tests use vitest for deterministic results.";
   let clock = now;

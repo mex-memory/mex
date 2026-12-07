@@ -134,9 +134,12 @@ export function buildUpgradeCommand(effects: { afterUpgrade?: () => void } = {})
           return;
         }
         const { prepareUpgrade } = await import("./plan.js");
-        const plan = prepareUpgrade(options);
-        if (opts.json) console.log(JSON.stringify({ ok: true, applied: false, ...plan }));
-        else printPreview(plan, !!opts.diff);
+        const { stampEditRevision } = await import("../knowledge/edit-revision.js");
+        const now = new Date();
+        const plan = prepareUpgrade(options, now);
+        const shown = { ...plan, revision: stampEditRevision(now, plan.revision) };
+        if (opts.json) console.log(JSON.stringify({ ok: true, applied: false, ...shown }));
+        else printPreview(shown, !!opts.diff);
       } catch (error) {
         const code = error instanceof KnowledgeError ? error.code : "UPGRADE_UNAVAILABLE";
         const message = error instanceof KnowledgeError ? error.message : "The upgrade could not finish; existing files and any recovery record were kept for review.";

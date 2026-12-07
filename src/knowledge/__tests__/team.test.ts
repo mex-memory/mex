@@ -3,7 +3,8 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { teamEditRevision } from "../edit-revision.js";
+import { withAids } from "../aids.js";
+import { teamEditRevision, teamRetireRevision } from "../edit-revision.js";
 import { prepareTeamWrite, applyTeamWrite, teamEntries } from "../team.js";
 import { expand, note, recall } from "../store.js";
 import { parseEntry, serializeEntry, type KnowledgeEntry } from "../entry.js";
@@ -89,6 +90,36 @@ describe("team entry storage", () => {
     expect(saved.entry.mex.source.ref).toBe(`mex edit ${at.toISOString()}`);
     expect(readFileSync(file, "utf8")).toContain(`mex edit ${at.toISOString()}`);
     expect(readFileSync(file, "utf8")).not.toContain(`mex edit ${later.toISOString()}`);
+  });
+  it.each(["forget", "wrong"] as const)("retires a team entry on the previewed day after the clock crosses midnight (%s)", action => {
+    const original = save(fact("mx_team001")).entry;
+    const file = join(repo, ".mex/learned/mx_team001.md");
+    const reason = "The rule no longer applies.";
+    const at = new Date("2026-12-07T23:30:00.000Z");
+    const later = new Date("2026-12-08T00:30:00.000Z");
+    const preview = teamRetireRevision(original, reason, action, options(), undefined, at);
+    expect(preview.token).toBe(`${at.toISOString()}~${preview.preview.revision}`);
+    expect(preview.preview.after).toContain("2026-12-07");
+    expect(teamRetireRevision(original, reason, action, options(), undefined, later).preview.revision).not.toBe(preview.preview.revision);
+    const before = readFileSync(file, "utf8");
+    expect(() => teamRetireRevision(original, reason, action, options(), preview.preview.revision, later)).toThrow(/preview/i);
+    const tampered = preview.token.replace(at.toISOString(), later.toISOString());
+    expect(() => teamRetireRevision(original, reason, action, options(), tampered, later)).toThrow(/preview/i);
+    expect(() => teamRetireRevision(original, "A different reason.", action, options(), preview.token, later)).toThrow(/preview/i);
+    expect(readFileSync(file, "utf8")).toBe(before);
+    const applied = teamRetireRevision(original, reason, action, options(), preview.token, later);
+    const saved = applyTeamWrite(applied.preview, applied.preview.revision, options());
+    expect(saved.entry.mex.retired).toEqual({ reason, by: `mex ${action}`, at: "2026-12-07" });
+    const written = readFileSync(file, "utf8");
+    expect(written).toContain("2026-12-07");
+    expect(written).not.toContain("2026-12-08");
+  });
+  it("keeps a team alias revision free of the clock", () => {
+    const aided = withAids(save(fact("mx_team001")).entry, ["fixed seeds"], []);
+    const morning = prepareTeamWrite(aided, options());
+    expect(prepareTeamWrite(aided, options()).revision).toBe(morning.revision);
+    expect(morning.after).toContain("fixed seeds");
+    expect(morning.after).not.toMatch(/\d{4}-\d{2}-\d{2}T\d{2}:/u);
   });
   it("refuses stale bytes and altered proposals instead of replacing a newer edit", () => {
     const original = save(fact("mx_team001")).entry;
