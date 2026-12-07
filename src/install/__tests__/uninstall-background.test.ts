@@ -1,11 +1,12 @@
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { ensureBackground, queueJob, runBackground } from "../../record/background.js";
 import type { BackgroundProcess } from "../../record/background-stop.js";
 import { openRecord } from "../../record/index.js";
 import { registerJobKind } from "../../record/jobs.js";
+import { cliEntryPath } from "../../hooks/shim/launcher.js";
 import { ensureExcludeBlock, REPO_START_BLOCK, REPO_START_LINES } from "../../repo-start/exclude.js";
 import { runUninstall } from "../cli.js";
 import { installAgents, uninstallAgents } from "../index.js";
@@ -14,6 +15,7 @@ import { installAgents, uninstallAgents } from "../index.js";
 vi.mock("../files.js", async (importOriginal) => ({
   ...await importOriginal<typeof import("../files.js")>(),
   assertUntracked: () => {},
+  prepareUntracked: () => {},
 }));
 
 // The real lookup shells out, and the real tree stop would signal a live pid.
@@ -343,6 +345,69 @@ it("does not signal this uninstall process", async () => {
   expect(await uninstallAgents({ home, backgroundProcess: child })).toMatchObject({ conflicts: [] });
   expect(signals).toEqual([]);
   expect(readFileSync(file)).toEqual(before);
+});
+
+it("stops every helper for this home and leaves another home's helper running", async () => {
+  const { home, file, before, during } = journaledExclude();
+  const entry = cliEntryPath() ?? "";
+  const otherHome = `${home}-other`;
+  const otherInstall = join(dirname(entry), "other-cli.js");
+  const candidate = join(dirname(entry), "graph-candidate.js");
+  const line = (script: string, owner: string) => `"${process.execPath}" "${script}" __background "${owner}"`;
+  const stopped: number[] = [];
+  let now = 0;
+  const alive = new Set([PID, 46001, 46007]);
+  const child: BackgroundProcess = {
+    now: () => now,
+    sleep: async (ms) => { now += ms; },
+    signal(pid, signal) {
+      if (!alive.has(pid)) throw error("ESRCH");
+      if (signal === "SIGKILL") alive.delete(pid);
+    },
+    stopTree(pid) {
+      expect(readFileSync(file)).toEqual(during);
+      stopped.push(pid);
+      alive.delete(pid);
+    },
+    identify: async () => ({ kind: "mex", name: "node.exe" }),
+    listOwned: async () => ({
+      ok: true,
+      processes: [
+        { pid: PID, command: line(entry, home) },
+        { pid: 46001, command: line(entry, home) },
+        { pid: 46002, command: line(entry, otherHome) },
+        { pid: 46003, command: line(otherInstall, home) },
+        { pid: 46004, command: "C:\\Windows\\notepad.exe" },
+        { pid: process.pid, command: line(entry, home) },
+        { pid: 46006, command: `"${process.execPath}" "${candidate}"` },
+        { pid: 46007, command: `"${process.execPath}" "${candidate}" __background "${home}"` },
+      ],
+    }),
+  };
+  expect(await uninstallAgents({ home, backgroundProcess: child })).toMatchObject({ conflicts: [] });
+  expect(stopped).toContain(46001);
+  expect(stopped).toContain(46007);
+  expect(stopped).toContain(PID);
+  expect(stopped).not.toContain(46002);
+  expect(stopped).not.toContain(46003);
+  expect(stopped).not.toContain(46004);
+  expect(stopped).not.toContain(46006);
+  expect(stopped).not.toContain(process.pid);
+  expect(readFileSync(file)).toEqual(before);
+});
+
+it("changes nothing when the process list does not answer", async () => {
+  const { home, file, during } = journaledExclude();
+  const child = fakeProcess();
+  child.listOwned = async () => ({ ok: false, reason: "timeout" });
+  const result = await uninstallAgents({ home, purge: true, backgroundProcess: child });
+  expect(result.conflicts).toEqual([
+    "MEX couldn't list background processes (the check took too long). Stop them if they are still running, then run mex uninstall again.",
+  ]);
+  expect(result.purged).toBe(false);
+  expect(child.signal).not.toHaveBeenCalled();
+  expect(uninstalledFlag(home)).not.toBe("true");
+  expect(readFileSync(file)).toEqual(during);
 });
 
 it("a dry run does not stop the helper or change the exclude file", async () => {

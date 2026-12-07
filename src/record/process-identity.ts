@@ -1,5 +1,6 @@
 import { execFileSync, spawn } from "node:child_process";
 import { readdirSync, readFileSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
 
 /** What a pid is, for a stop that must not signal a process it cannot name. */
 export interface ProcessIdentity {
@@ -198,6 +199,130 @@ function descendants(parent: number): number[] {
   };
   walk(parent);
   return out;
+}
+
+/** Quote-aware argv. A NUL-separated command is already one argument per field. */
+export function commandTokens(command: string): string[] {
+  if (command.includes("\0")) return command.split("\0").filter((token) => token.length > 0);
+  const tokens: string[] = [];
+  let current = "";
+  let quote: "\"" | "'" | undefined;
+  for (const char of command) {
+    if (quote) {
+      if (char === quote) quote = undefined;
+      else current += char;
+      continue;
+    }
+    if (char === "\"" || char === "'") { quote = char; continue; }
+    if (char === " " || char === "\t" || char === "\n" || char === "\r") {
+      if (current) { tokens.push(current); current = ""; }
+      continue;
+    }
+    current += char;
+  }
+  if (current) tokens.push(current);
+  return tokens;
+}
+
+function pathKey(value: string): string {
+  const text = resolve(value);
+  return process.platform === "win32" ? text.replaceAll("/", "\\").toLowerCase() : text;
+}
+
+/**
+ * This install's helper for this home. The home and the CLI path must be whole
+ * arguments: a longer path that only begins with the home belongs to someone else.
+ * A code-map worker counts only when its path is that install's and the home is named.
+ */
+export function commandMatchesHome(command: string, entry: string, home: string): boolean {
+  if (!entry || !home || !isMexCommand(command)) return false;
+  const tokens = new Set(commandTokens(command).map(pathKey));
+  if (!tokens.has(pathKey(home))) return false;
+  if (tokens.has(pathKey(entry))) return true;
+  return tokens.has(pathKey(join(dirname(entry), "graph-candidate.js")));
+}
+
+export function commandProgramName(command: string): string {
+  return displayName(command);
+}
+
+export interface ListedProcess { pid: number; command: string }
+export type ProcessList = { ok: true; processes: ListedProcess[] } | { ok: false; reason: "timeout" | "unreadable" };
+
+/** One look at every process command line. A slow or unreadable look is not an empty machine. */
+export function listProcessCommands(): Promise<ProcessList> {
+  if (process.platform === "linux") return Promise.resolve(linuxProcessList());
+  if (process.platform === "win32") {
+    // Newlines separate PowerShell statements. A space-joined script is a syntax error, which is not an empty machine.
+    const script = `
+Get-CimInstance Win32_Process | ForEach-Object {
+  $line = $_.CommandLine
+  if ($null -eq $line -or $line -eq '') { return }
+  $bytes = [System.Text.Encoding]::Unicode.GetBytes([string]$line)
+  '{0} {1}' -f $_.ProcessId, [Convert]::ToBase64String($bytes)
+}`;
+    return Promise.resolve(readProcessList("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], true));
+  }
+  return Promise.resolve(readProcessList("ps", ["-axww", "-o", "pid=,command="], false));
+}
+
+function linuxProcessList(): ProcessList {
+  let entries: string[];
+  try { entries = readdirSync("/proc"); }
+  catch { return { ok: false, reason: "unreadable" }; }
+  const processes: ListedProcess[] = [];
+  for (const entry of entries) {
+    if (!/^\d+$/u.test(entry)) continue;
+    const pid = Number(entry);
+    if (!Number.isSafeInteger(pid) || pid <= 1) continue;
+    try {
+      const command = readFileSync(`/proc/${entry}/cmdline`);
+      if (command.length) processes.push({ pid, command: command.toString("utf8") });
+    } catch { /* exited while listing */ }
+  }
+  return { ok: true, processes };
+}
+
+function readProcessList(command: string, args: readonly string[], encoded: boolean): ProcessList {
+  try {
+    const output = execFileSync(command, args, {
+      encoding: "utf8", timeout: LOOKUP_MS, maxBuffer: 8_000_000, windowsHide: true,
+    });
+    return encoded ? decodeWindowsList(output) : decodePsList(output);
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException & { stdout?: unknown };
+    if (err.code === "ETIMEDOUT") return { ok: false, reason: "timeout" };
+    const output = typeof err.stdout === "string" ? err.stdout : "";
+    if (output.trim()) return encoded ? decodeWindowsList(output) : decodePsList(output);
+    return { ok: false, reason: "unreadable" };
+  }
+}
+
+function decodeWindowsList(output: string): ProcessList {
+  const processes: ListedProcess[] = [];
+  for (const line of output.split(/\r?\n/u)) {
+    const match = /^(\d+) ([A-Za-z0-9+/=]+)$/u.exec(line.trim());
+    if (!match) continue;
+    const pid = Number(match[1]);
+    if (!Number.isSafeInteger(pid) || pid <= 1) continue;
+    try {
+      const command = Buffer.from(match[2]!, "base64").toString("utf16le");
+      if (command) processes.push({ pid, command });
+    } catch { /* one unreadable line is not the whole list */ }
+  }
+  return { ok: true, processes };
+}
+
+function decodePsList(output: string): ProcessList {
+  const processes: ListedProcess[] = [];
+  for (const line of output.split(/\n/u)) {
+    const match = /^\s*(\d+)\s+(.*)$/u.exec(line);
+    if (!match || !match[2]?.trim()) continue;
+    const pid = Number(match[1]);
+    if (!Number.isSafeInteger(pid) || pid <= 1) continue;
+    processes.push({ pid, command: match[2].trim() });
+  }
+  return { ok: true, processes };
 }
 
 function parentMap(): Map<number, number[]> | undefined {

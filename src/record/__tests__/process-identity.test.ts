@@ -3,7 +3,8 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
-import { endProcessTree, identifyProcess, isMexCommand } from "../process-identity.js";
+import { cliEntryPath } from "../../hooks/shim/launcher.js";
+import { commandMatchesHome, commandTokens, endProcessTree, identifyProcess, isMexCommand, listProcessCommands } from "../process-identity.js";
 
 const temps: string[] = [];
 const leftovers: Array<{ kill(signal?: NodeJS.Signals): boolean }> = [];
@@ -26,6 +27,43 @@ async function untilDead(pid: number): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 30));
   }
 }
+
+it("splits a command into arguments and does not treat a longer path as the same home", () => {
+  const command = "\"C:\\Program Files\\nodejs\\node.exe\" \"C:\\mex\\dist\\cli.js\" __background \"C:\\mex\\home a\"";
+  expect(commandTokens(command)).toEqual([
+    "C:\\Program Files\\nodejs\\node.exe", "C:\\mex\\dist\\cli.js", "__background", "C:\\mex\\home a",
+  ]);
+  const entry = "C:\\mex\\dist\\cli.js";
+  expect(commandMatchesHome(command, entry, "C:\\mex\\home a")).toBe(true);
+  expect(commandMatchesHome(command, entry, "C:\\mex\\home")).toBe(false);
+  expect(commandMatchesHome(command, "C:\\other\\dist\\cli.js", "C:\\mex\\home a")).toBe(false);
+  expect(commandMatchesHome("C:\\Windows\\notepad.exe", entry, "C:\\mex\\home a")).toBe(false);
+  expect(commandMatchesHome("node.exe C:\\mex\\dist\\graph-candidate.js", entry, "C:\\mex\\home a")).toBe(false);
+});
+
+it("stops this home's helper and leaves another home's helper running", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "mex-proc-"));
+  temps.push(dir);
+  const homeA = join(dir, "a");
+  const homeB = join(dir, "b");
+  const entry = cliEntryPath() ?? "";
+  const sleeper = (home: string) => spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", entry, "__background", home], {
+    stdio: "ignore", windowsHide: true,
+  });
+  const first = sleeper(homeA);
+  const second = sleeper(homeB);
+  leftovers.push(first, second);
+  const listed = await listProcessCommands();
+  expect(listed.ok).toBe(true);
+  if (!listed.ok) return;
+  const commands = new Map(listed.processes.map(row => [row.pid, row.command]));
+  expect(commandMatchesHome(commands.get(first.pid!) ?? "", entry, homeA)).toBe(true);
+  expect(commandMatchesHome(commands.get(first.pid!) ?? "", entry, homeB)).toBe(false);
+  expect(commandMatchesHome(commands.get(second.pid!) ?? "", entry, homeA)).toBe(false);
+  endProcessTree(first.pid!);
+  await untilDead(first.pid!);
+  expect(alive(second.pid!)).toBe(true);
+});
 
 it("does not read a command for a process that is already gone", async () => {
   let reads = 0;

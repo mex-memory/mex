@@ -1,6 +1,7 @@
+import { cliEntryPath } from "../hooks/shim/launcher.js";
 import type { RecordWriter } from "./index.js";
 import { ownerPid } from "./jobs.js";
-import { endProcessTree, identifyProcess, type ProcessIdentity } from "./process-identity.js";
+import { commandMatchesHome, commandProgramName, endProcessTree, identifyProcess, listProcessCommands, type ProcessIdentity, type ProcessList } from "./process-identity.js";
 
 export type { ProcessIdentity } from "./process-identity.js";
 
@@ -16,6 +17,8 @@ export interface BackgroundProcess {
   identify?(pid: number): Promise<ProcessIdentity>;
   /** Kill this pid and the jobs it started. Tests record the signal instead. */
   stopTree?(pid: number): void;
+  /** Every process command line, once. Absent in tests that only name the recorded pid. */
+  listOwned?(): Promise<ProcessList>;
 }
 
 const localProcess: BackgroundProcess = {
@@ -24,6 +27,7 @@ const localProcess: BackgroundProcess = {
   sleep: (ms) => new Promise(resolve => setTimeout(resolve, ms)),
   identify: (pid) => identifyProcess(pid),
   stopTree: (pid) => endProcessTree(pid),
+  listOwned: () => listProcessCommands(),
 };
 
 const GRACE_MS = 3_000;
@@ -36,6 +40,10 @@ interface NamedPid { pid: number; name?: string }
 /** Disable admission, then wait for MEX's own helper and jobs to exit before any file is restored. */
 export async function stopBackground(writer: RecordWriter, maxLeaseAgeMs: number,
   child: BackgroundProcess = localProcess): Promise<string | undefined> {
+  // One list, before any change. A slow list is not proof that no helper is running.
+  const listed = child.listOwned ? await child.listOwned() : undefined;
+  if (listed && !listed.ok) return listRefusal(listed.reason);
+
   const held = readHeld(writer);
   const jobs = jobPids(writer, held?.pid ?? null);
   // One bound for every lookup: a slow check must not run once per process.
@@ -54,6 +62,14 @@ export async function stopBackground(writer: RecordWriter, maxLeaseAgeMs: number
 
   const stopHeld = !!held?.pid && held.pid !== process.pid && !!heldIdentity
     && (heldIdentity.kind === "mex" || heldIdentity.kind === "unknown");
+  const handled = new Set<number>([process.pid, ...(held?.pid ? [held.pid] : []), ...jobs]);
+  const entry = cliEntryPath() ?? "";
+  for (const row of listed?.ok ? listed.processes : []) {
+    if (handled.has(row.pid) || row.pid === process.pid || row.pid <= 1) continue;
+    if (!commandMatchesHome(row.command, entry, writer.location.home)) continue;
+    const message = await killListed(child, row.pid, commandProgramName(row.command));
+    if (message) return message;
+  }
   if (stopHeld && held?.pid) {
     const message = await stopOwned(writer, child, held, heldIdentity?.name);
     if (message) return message;
@@ -219,6 +235,22 @@ function requestExit(writer: RecordWriter, owner: string): Held | undefined {
     writer.db.exec("ROLLBACK");
     throw error;
   }
+}
+
+async function killListed(child: BackgroundProcess, pid: number, name: string): Promise<string | undefined> {
+  try {
+    if (await waitGone(child, pid, 0)) return;
+    return await forceStop(child, pid, name);
+  } catch {
+    return `MEX couldn't stop process ${pid}. Check permissions and retry uninstall.`;
+  }
+}
+
+function listRefusal(reason: "timeout" | "unreadable"): string {
+  if (reason === "timeout") {
+    return "MEX couldn't list background processes (the check took too long). Stop them if they are still running, then run mex uninstall again.";
+  }
+  return "MEX couldn't list background processes. Stop them if they are still running, then run mex uninstall again.";
 }
 
 function refusal(pid: number, identity: ProcessIdentity): string {
