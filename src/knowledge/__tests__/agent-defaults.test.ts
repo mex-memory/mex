@@ -84,11 +84,49 @@ describe("agent defaults", () => {
     expect(defaultRuleTexts({ ...report, enabled: false })).toEqual([]);
     expect(defaultRuleTexts(undefined)).toEqual([]);
     expect(report.unavailable).toEqual([]);
+    expect(report.omitted.some(item => item.reason === "related rule")).toBe(false);
     const result = rebuildNative(f.options, { setupDefaults: {} });
     const reader = openRecord(f.options);
     try {
       expect(JSON.parse(reader.setting(defaultsScope(f.checkout.path), DEFAULTS_REPORT)!)).toEqual(result.defaults);
     } finally { reader.close(); }
+  });
+
+  it("keeps a default when the repo only shares a topic word", () => {
+    const f = fixture();
+    f.put("CLAUDE.md", "Run the tests with `npm test` (node:test; mocha is gone).\n");
+    f.put("AGENTS.md", [
+      "Don't reopen tickets about new features.",
+      "Run the tests with npm test.",
+      "f-strings should not be used for logging messages.",
+      "The original commit will still be part of the commit history.",
+      "Always mention tests in the pull request description.",
+    ].join("\n\n"));
+    const { report, rules } = selectAgentDefaults(f.root);
+    for (const id of ["additions", "checks", "logging", "behaviour", "coverage", "submission"]) {
+      expect(report.omitted.find(item => item.id === id), id).toBeUndefined();
+      expect(rules.some(rule => rule.id === id), id).toBe(true);
+    }
+  });
+
+  it("leaves a default out when the repo states the same rule or the opposite", () => {
+    const f = fixture();
+    f.put("docs/contributing/style.txt", "Don't waste time doing unrelated refactoring.\n\nAll files should be formatted using the black auto-formatter.\n");
+    f.put("docs/contributing/patches.txt", "A regression test should fail before the fix.\n\nFollow the pull request template.\n\nNew features should be mentioned in the release notes.\n");
+    f.put("AGENTS.md", "Never add options unless requested.\n\nUpdate snapshots with -u.\n");
+    const { report, rules } = selectAgentDefaults(f.root);
+    expect(report.omitted).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "scope", reason: "repeat" }),
+      expect.objectContaining({ id: "conventions", reason: "repeat" }),
+      expect.objectContaining({ id: "coverage", reason: "repeat" }),
+      expect.objectContaining({ id: "submission", reason: "repeat" }),
+      expect.objectContaining({ id: "changelog", reason: "repeat" }),
+      expect.objectContaining({ id: "additions", reason: "repeat" }),
+      expect.objectContaining({ id: "assertions", reason: "conflict" }),
+    ]));
+    expect(rules.some(rule => rule.id === "assertions")).toBe(false);
+    expect(rules.some(rule => rule.id === "logging")).toBe(true);
+    expect(report.omitted.find(item => item.id === "logging")).toBeUndefined();
   });
 
   it("holds defaults behind every selected rule even when there is no space", () => {

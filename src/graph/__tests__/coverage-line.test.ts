@@ -77,14 +77,54 @@ it("names every language when the largest ones tie", () => {
   expect(composeDoctorCodeMapDetail("built and fresh", 0, four)).toBe("doesn't cover Go, Java, or PHP yet. Agents use search there.");
 });
 
-it("does not name a language the map already indexes, or one a stopped walk cannot prove", () => {
+it("does not name a language the map already indexes", () => {
   const csharp = { total: 3, entries: [{ extension: ".cs", files: 3 }] };
   expect(composeCodeMapSummary({ operation: "rebuild", filesIndexed: 0, nodesCreated: 0, mappedFiles: 0, histogram: csharp }))
     .toBe("Code map built: 0 files, 0 definitions");
-  const stopped = { total: 4, entries: [{ extension: ".go", files: 4 }], truncated: true };
-  expect(composeCodeMapSummary({ operation: "rebuild", filesIndexed: 0, nodesCreated: 0, mappedFiles: 0, histogram: stopped }))
+  const csharpStopped = { total: 20_000, entries: [{ extension: ".cs", files: 20_000 }], truncated: true };
+  expect(composeCodeMapSummary({ operation: "rebuild", filesIndexed: 0, nodesCreated: 0, mappedFiles: 0, histogram: csharpStopped }))
     .toBe("Code map built: 0 files, 0 definitions");
-  expect(composeGraphCommandLine("Code graph built: 0 nodes, 0 edges across 0 files in 4ms", 0, stopped).namedUncovered).toBe(false);
+  expect(composeDoctorCodeMapDetail("built and fresh", 0, csharpStopped)).toBe("built and fresh");
+});
+
+it("names a language when the walk stops early", () => {
+  const stopped = { total: 4, entries: [{ extension: ".go", files: 4 }], truncated: true };
+  const summary = composeCodeMapSummary({ operation: "rebuild", filesIndexed: 0, nodesCreated: 0, mappedFiles: 0, histogram: stopped });
+  expect(summary).toBe("Code map built: doesn't cover Go yet. The count stopped early, so more files may be missing. Agents use search there.");
+  expect(summary).not.toContain("0 files");
+  expect(summary).not.toContain("built and fresh");
+  const doctor = composeDoctorCodeMapDetail("built and fresh", 0, stopped);
+  expect(doctor).toBe("doesn't cover Go yet. The count stopped early, so more files may be missing. Agents use search there.");
+  expect(doctor).not.toContain("built and fresh");
+  const graph = composeGraphCommandLine("Code graph built: 0 nodes, 0 edges across 0 files in 4ms", 0, stopped);
+  expect(graph.namedUncovered).toBe(true);
+  expect(graph.line).not.toContain("0 files");
+  expect(composeDoctorCodeMapDetail("built and fresh", 2, { total: 8, entries: [{ extension: ".go", files: 8 }], truncated: true }))
+    .toBe("built and fresh. It doesn't cover Go yet. The count stopped early, so more files may be missing. Agents use search there.");
+  const unknown = { total: 4, entries: [], truncated: true };
+  expect(composeCodeMapSummary({ operation: "rebuild", filesIndexed: 0, nodesCreated: 0, mappedFiles: 0, histogram: unknown }))
+    .toBe("Code map built: 0 files, 0 definitions");
+  expect(composeDoctorCodeMapDetail("built and fresh", 0, unknown)).toBe("built and fresh");
+  expect(composeDoctorCodeMapDetail("built and fresh", 2, { total: 2, entries: [{ extension: ".go", files: 2 }], truncated: true })).toBe("built and fresh");
+  expect(composeCodeMapSummary({ operation: "rebuild", filesIndexed: 2, nodesCreated: 10, mappedFiles: 2, histogram: { total: 1, entries: [{ extension: ".vue", files: 1 }], truncated: true } }))
+    .toBe("Code map built: 2 files, 10 definitions");
+  expect(composeDoctorCodeMapDetail("built and fresh", 10, { total: 1, entries: [{ extension: ".vue", files: 1 }] })).toBe("built and fresh");
+});
+
+it("counts a C header with the implementation beside it", () => {
+  const cpp = { total: 10, entries: [{ extension: ".h", files: 8 }, { extension: ".cpp", files: 2 }] };
+  expect(composeDoctorCodeMapDetail("built and fresh", 0, cpp)).toBe("doesn't cover C++ yet. Agents use search there.");
+  expect(composeDoctorCodeMapDetail("built and fresh", 0, cpp)).not.toContain("doesn't cover C yet");
+  const c = { total: 10, entries: [{ extension: ".h", files: 8 }, { extension: ".c", files: 2 }] };
+  const cLine = composeDoctorCodeMapDetail("built and fresh", 0, c);
+  expect(cLine).toBe("doesn't cover C yet. Agents use search there.");
+  expect(cLine).not.toContain("C++");
+  const headers = composeDoctorCodeMapDetail("built and fresh", 0, { total: 4, entries: [{ extension: ".h", files: 4 }] });
+  expect(headers).toBe("doesn't cover C or C++ yet. Agents use search there.");
+  expect(headers).not.toBe("doesn't cover C yet. Agents use search there.");
+  expect(composeDoctorCodeMapDetail("built and fresh", 0, { total: 6, entries: [
+    { extension: ".c", files: 2 }, { extension: ".cpp", files: 2 }, { extension: ".h", files: 2 },
+  ] })).toBe("doesn't cover C or C++ yet. Agents use search there.");
 });
 
 it("stays an ok line, not an error, and does not say the map is empty", () => {

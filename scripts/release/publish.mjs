@@ -13,7 +13,6 @@ function missingPackageMessage(names) {
 }
 
 export async function checkRegistryPrerequisites(plan, request = fetch) {
-  if (plan.dryRun) return;
   const names = plan.packages.map((entry) => entry.name);
   const results = [];
   for (let index = 0; index < names.length; index += registryLookupLimit) {
@@ -40,7 +39,11 @@ export async function checkRegistryPrerequisites(plan, request = fetch) {
   const lines = [];
   if (missing.length) lines.push(missingPackageMessage(missing));
   lines.push(...problems);
-  if (lines.length) throw new Error(lines.join('\n'), cause ? { cause } : undefined);
+  if (!lines.length) return;
+  const message = lines.join('\n');
+  // A rehearsal warns and continues. A real release stops before the gates.
+  if (plan.dryRun) return message;
+  throw new Error(message, cause ? { cause } : undefined);
 }
 
 export async function publishBundle(directory, plan, evidence, { invoke = npm, verify = verifyBundle, env = process.env, log = console.log } = {}) {

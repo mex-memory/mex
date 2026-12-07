@@ -7,7 +7,7 @@
 interface CoverageHistogram {
   total: number;
   entries: readonly { extension: string; files: number }[];
-  /** A stopped walk is not a reliable majority, so it names no language. */
+  /** The walk stopped early. A language it did see is still named, and the sentence says the count is short. */
   truncated?: boolean;
 }
 
@@ -36,7 +36,6 @@ const LANGUAGE: Record<string, string> = {
   ".f95": "Fortran",
   ".go": "Go",
   ".groovy": "Groovy",
-  ".h": "C",
   ".hh": "C++",
   ".hpp": "C++",
   ".hrl": "Erlang",
@@ -79,17 +78,33 @@ function tail(sentence: string): string {
   return sentence.replace(/^The code map /u, "");
 }
 
+const C_IMPL = new Set([".c"]);
+const CPP_IMPL = new Set([".cc", ".cpp", ".cxx", ".hh", ".hpp", ".hxx"]);
+
 /**
  * The language those uncovered files are, when there are more of them than
  * files in the map. A tie names each language (at most three) so one of
  * them is not dropped. Alphabetical, so the words do not depend on walk order.
+ * A `.h` file follows the C or C++ implementation beside it. Alone, it is not called C.
  */
 function languageName(histogram: CoverageHistogram): string | null {
   const counts = new Map<string, number>();
+  let headers = 0, cFiles = 0, cppFiles = 0;
   for (const entry of histogram.entries) {
+    if (entry.extension === ".h") { headers += entry.files; continue; }
+    if (C_IMPL.has(entry.extension)) cFiles += entry.files;
+    if (CPP_IMPL.has(entry.extension)) cppFiles += entry.files;
     const name = LANGUAGE[entry.extension];
     if (!name) continue;
     counts.set(name, (counts.get(name) ?? 0) + entry.files);
+  }
+  if (headers > 0) {
+    const add = (name: string) => counts.set(name, (counts.get(name) ?? 0) + headers);
+    if (cppFiles > 0 && cFiles === 0) add("C++");
+    else if (cFiles > 0 && cppFiles === 0) add("C");
+    else if (cppFiles > cFiles) add("C++");
+    else if (cFiles > cppFiles) add("C");
+    else if (cFiles === 0) add("C or C++");
   }
   if (counts.size === 0) return null;
   let most = 0;
@@ -107,10 +122,11 @@ function languageName(histogram: CoverageHistogram): string | null {
  * not how many this run happened to re-read.
  */
 export function uncoveredCodeMapSentence(mappedFiles: number, histogram: CoverageHistogram | null | undefined): string | null {
-  if (!histogram || histogram.truncated || histogram.total <= mappedFiles) return null;
+  if (!histogram || histogram.total <= mappedFiles) return null;
   const language = languageName(histogram);
   if (!language) return null;
-  return `The code map doesn't cover ${language} yet. Agents use search there.`;
+  const early = histogram.truncated ? " The count stopped early, so more files may be missing." : "";
+  return `The code map doesn't cover ${language} yet.${early} Agents use search there.`;
 }
 
 /** The code-map job's first summary sentence. Later clauses stay with the caller. */

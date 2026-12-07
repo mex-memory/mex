@@ -105,13 +105,101 @@ function helperStillRunning(row: LeaseRow, alive = processAlive): boolean {
   return !!row.owner && !!row.pid && row.version === VERSION && row.request !== "exit" && alive(row.pid);
 }
 
-export interface BackgroundStatus { running: boolean; pid?: number; version?: string; startedAt?: string; enabled: boolean; hold?: string; }
-export function backgroundStatus(reader: RecordWriter | Pick<RecordReader, "get" | "setting">): BackgroundStatus {
+/** What the live helper is doing. `running` on the status stays "the process is up". */
+export type BackgroundActivity = "job" | "waiting" | "hub" | "graph" | "idle";
+export interface BackgroundStatus {
+  running: boolean; pid?: number; version?: string; startedAt?: string; enabled: boolean; hold?: string;
+  activity?: BackgroundActivity; jobsRunning?: number; /** Epoch ms when an idle helper exits. */
+  stopsAt?: number;
+}
+type StatusReader = RecordWriter | Pick<RecordReader, "get" | "setting">;
+const ACTIVITY_KEY = "activity";
+
+function jobCounts(reader: StatusReader): { running: number; waiting: number } {
+  const sql = `SELECT coalesce(sum(CASE WHEN state='running' THEN 1 ELSE 0 END),0) AS running,
+    coalesce(sum(CASE WHEN state IN ('queued','waiting') THEN 1 ELSE 0 END),0) AS waiting FROM jobs`;
+  try {
+    const row = "get" in reader
+      ? reader.get<{ running: number; waiting: number }>(sql)
+      : reader.db.prepare(sql).get() as { running: number; waiting: number } | undefined;
+    return { running: Number(row?.running ?? 0), waiting: Number(row?.waiting ?? 0) };
+  } catch { return { running: 0, waiting: 0 }; }
+}
+
+/** Last moment the helper had something to do. Ignored once its lease is dead. */
+function readActivity(reader: StatusReader): { at?: number; busy?: "graph" } {
+  const raw = reader.setting("background", ACTIVITY_KEY);
+  if (!raw) return {};
+  try {
+    const parsed = JSON.parse(raw) as { at?: unknown; busy?: unknown };
+    const at = typeof parsed.at === "string" ? Date.parse(parsed.at) : NaN;
+    return { ...(Number.isFinite(at) ? { at } : {}), ...(parsed.busy === "graph" ? { busy: "graph" as const } : {}) };
+  } catch { return {}; }
+}
+
+export function backgroundStatus(reader: StatusReader, now = Date.now()): BackgroundStatus {
   const row = "get" in reader ? reader.get<LeaseRow>(LEASE_QUERY) : lease(reader);
+  const settings = backgroundSettings(reader);
   const enabled = backgroundEnabled(reader);
-  const hold = decodeMemoryRestart(reader.setting("background", MEMORY_RESTART_KEY), Date.now()).hold ? MEMORY_HOLD_REASON : undefined;
-  if (!row || (!leaseLive(row, backgroundSettings(reader)) && !helperStillRunning(row))) return { running: false, enabled, ...(hold ? { hold } : {}) };
-  return { running: true, enabled, pid: row.pid ?? undefined, version: row.version ?? undefined, startedAt: row.started_at ?? undefined };
+  const hold = decodeMemoryRestart(reader.setting("background", MEMORY_RESTART_KEY), now).hold ? MEMORY_HOLD_REASON : undefined;
+  // A live same-version helper is up even when git has blocked its heartbeat.
+  if (!row || (!leaseLive(row, settings, now) && !helperStillRunning(row))) return { running: false, enabled, ...(hold ? { hold } : {}) };
+  const counts = jobCounts(reader);
+  const noted = readActivity(reader);
+  const hubOpen = row.hub_until !== null && Date.parse(row.hub_until) > now;
+  let activity: BackgroundActivity;
+  let stopsAt: number | undefined;
+  if (counts.running > 0) activity = "job";
+  else if (counts.waiting > 0) activity = "waiting";
+  else if (hubOpen) activity = "hub";
+  else if (noted.busy === "graph") activity = "graph";
+  else {
+    activity = "idle";
+    const last = noted.at ?? (row.started_at ? Date.parse(row.started_at) : NaN);
+    if (Number.isFinite(last)) stopsAt = last + settings.idleMs;
+  }
+  return {
+    running: true, enabled, pid: row.pid ?? undefined, version: row.version ?? undefined, startedAt: row.started_at ?? undefined,
+    activity, jobsRunning: counts.running, ...(stopsAt !== undefined ? { stopsAt } : {}),
+  };
+}
+
+/** One sentence for `mex jobs`, `mex status` and `mex doctor`. A live process is not the same as a job in progress. */
+export function describeBackground(status: BackgroundStatus | undefined, now = Date.now()): string {
+  if (!status) return "Background: not started yet.";
+  if (!status.enabled) return "Background: off · run waiting jobs here with `mex jobs run`";
+  if (!status.running && status.hold) return `Background: ${status.hold}`;
+  if (!status.running) return "Background: not running. It starts when work is waiting; `mex jobs run` runs it here.";
+  const count = status.jobsRunning ?? 1;
+  switch (status.activity) {
+    case "job": return count === 1 ? "Background: running a job." : `Background: running ${count} jobs.`;
+    case "waiting": return "Background: up, with work waiting.";
+    case "hub": return "Background: up while the Hub is open.";
+    case "graph": return "Background: working on the code map.";
+    default:
+      if (status.stopsAt === undefined) return "Background: idle. It stops after 15 minutes with nothing to do.";
+      if (status.stopsAt > now) return `Background: idle. It stops at ${new Date(status.stopsAt).toLocaleTimeString()}.`;
+      return "Background: idle. It stops on the next check.";
+  }
+}
+
+/** `running` here means a job is in progress. `process` says whether the helper is up. */
+export function backgroundReport(status: BackgroundStatus | undefined): {
+  running: boolean; enabled: boolean; process: "up" | "down"; activity: BackgroundActivity | "down"; working: boolean;
+  pid?: number; startedAt?: string; version?: string; hold?: string; jobsRunning?: number; stopsAt?: string;
+} {
+  if (!status) return { running: false, enabled: true, process: "down", activity: "down", working: false };
+  const activity = status.running ? status.activity ?? "idle" : "down";
+  const working = activity === "job" || activity === "waiting" || activity === "hub" || activity === "graph";
+  return {
+    running: activity === "job", enabled: status.enabled, process: status.running ? "up" : "down", activity, working,
+    ...(status.pid !== undefined ? { pid: status.pid } : {}),
+    ...(status.version ? { version: status.version } : {}),
+    ...(status.startedAt ? { startedAt: status.startedAt } : {}),
+    ...(status.hold ? { hold: status.hold } : {}),
+    ...(status.running && status.jobsRunning !== undefined ? { jobsRunning: status.jobsRunning } : {}),
+    ...(activity === "idle" && status.stopsAt !== undefined ? { stopsAt: new Date(status.stopsAt).toISOString() } : {}),
+  };
 }
 
 // ── The marker the CLI checks cheaply ──
@@ -338,6 +426,14 @@ const saveRestart = (writer: RecordWriter, value: string) => {
     .run(MEMORY_RESTART_KEY, value);
 };
 
+/** The idle clock and code-map work live in this process. Status commands only see the record. */
+function saveActivity(writer: RecordWriter, at: number, busy: "graph" | null): void {
+  const value = JSON.stringify({ at: new Date(at).toISOString(), ...(busy ? { busy } : {}) });
+  if (writer.setting("background", ACTIVITY_KEY) === value) return;
+  writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('background',?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
+    .run(ACTIVITY_KEY, value);
+}
+
 // ── Running it ──
 
 export interface RunOptions extends LocationOptions {
@@ -471,6 +567,10 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     if (recovered) log(`recovered ${recovered} interrupted job${recovered === 1 ? "" : "s"}`);
     graph = new BackgroundGraph(writer, queueJob, log, shutdown.signal);
     let lastWork = clock();
+    const remember = (busy: "graph" | null) => {
+      try { saveActivity(writer, lastWork, busy); } catch { /* status falls back to when the process started */ }
+    };
+    remember(null);
     let lastTelemetry = -Infinity;
     let lastFreshness = -Infinity;
     for (;;) {
@@ -491,7 +591,10 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
       // before usage reports, graph work and model batches, so the next session reads the new file.
       let staleRules = 0;
       try { staleRules = queuePendingNative(writer); } catch { /* the pass below retries */ }
-      if (staleRules > 0 && await runOneBatch(writer, self, { signal: shutdown.signal }) === "ran") lastWork = clock();
+      if (staleRules > 0 && await runOneBatch(writer, self, { signal: shutdown.signal }) === "ran") {
+        lastWork = clock();
+        remember(null);
+      }
       if (clock() - lastTelemetry >= 60_000) {
         lastTelemetry = clock();
         try { await sendUsageReports(writer, clock()); } catch { /* Usage reporting never stops product jobs. */ }
@@ -532,13 +635,17 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
       checkUninstall();
       if (shutdown.signal.aborted) return stop("disabled");
       const outcome = await runOneBatch(writer, self, { signal: shutdown.signal });
-      if (outcome === "ran") { lastWork = clock(); continue; }
+      if (outcome === "ran") { lastWork = clock(); remember(null); continue; }
       const hubOpen = row.hub_until !== null && Date.parse(row.hub_until) > clock();
       const pending = hasPendingWork({ all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never });
       if (!pending && !hubOpen && !graph.busy) {
         clearPending(writer);
+        remember(null);
         if (clock() - lastWork >= settings.idleMs) return stop("idle");
-      } else if (hubOpen || graph.busy) lastWork = clock();
+      } else if (hubOpen || graph.busy) {
+        lastWork = clock();
+        remember(graph.busy ? "graph" : null);
+      } else remember(null);
       await graph.sleep(settings.pollMs);
     }
   } catch (error) {
