@@ -213,7 +213,7 @@ export function ruleFindings(cache: RuleScan, root: string, resolved: readonly s
   ];
 }
 
-export async function readRules(root: string, listing?: Promise<string[] | undefined>, resolved: readonly string[] = []): Promise<{ files: number; conflicts: number; findings: Finding[]; scan: RuleScan } | undefined> {
+export async function readRules(root: string, listing?: Promise<{ files: string[]; note?: string }>, resolved: readonly string[] = []): Promise<{ files: number; conflicts: number; findings: Finding[]; scan: RuleScan } | undefined> {
   try {
     const { refreshRuleFiles } = await import("../knowledge/rule-cache.js");
     const cache = refreshRuleFiles({ projectPath: root }, new Date(), await listing);
@@ -612,7 +612,7 @@ async function runSetup(options: RepoStartOptions,
       const { settledRuleConflicts } = await import("./questions/answers.js");
       settledConflicts = settledRuleConflicts(rulesHome(), projectId);
       const rules = await live("Reading rule files", () => readRules(checkout.path, listing, settledConflicts));
-      ruleSources = await listing;
+      ruleSources = (await listing).files;
       if (rules && (rules.files > 0 || rules.scan.note)) findings.push(...rules.findings);
       ruleScan = rules?.scan;
       showNew();

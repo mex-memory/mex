@@ -6,7 +6,7 @@
  */
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
-import { gitMissSentence, runGit } from "../git-run.js";
+import { classifyGitError, gitMissSentence, runGit } from "../git-run.js";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -67,17 +67,38 @@ const LIST_MAX_BUFFER = 64 * 1024 * 1024;
 const FILE_LIST_MS = 15_000;
 const SKIPPED_WALK_NAMES = new Set([".git", "node_modules", "__pycache__", ".venv"]);
 
+/** One finished file list. `note` is set when this list is already the answer and must not be started again. */
+export interface RepositoryFileList { files: string[]; note?: string }
+
 /**
  * The same list as the scan reads, started without waiting: finding untracked files walks the
  * whole tree, about half a second for 12,000 files on Windows, so a caller starts it early and
- * does other work meanwhile. Undefined when git can't list; the scan then lists by itself.
+ * does other work meanwhile. One git look. A miss, a refusal, or a folder that is not a
+ * repository is finished here, so the scan does not start a second look.
  */
-export function listRepositoryFilesAsync(root: string): Promise<string[] | undefined> {
+export function listRepositoryFilesAsync(root: string): Promise<RepositoryFileList> {
   return new Promise(resolve => {
+    const finish = (error: unknown, stdout: unknown, stderr: unknown) => {
+      if (!error) {
+        resolve({ files: String(stdout ?? "").split("\0").filter(Boolean) });
+        return;
+      }
+      const failed = error as { stdout?: unknown; stderr?: unknown };
+      if (failed.stdout === undefined) failed.stdout = stdout;
+      if (failed.stderr === undefined) failed.stderr = stderr;
+      const result = classifyGitError(error);
+      const notARepo = result.kind === "exit" && /not a git repository/i.test(result.stderr);
+      // No index to ask. The ignore files on disk are the whole rule, when we can apply them.
+      if (notARepo || result.kind === "missing") {
+        const walked = listWithoutGit(root);
+        if (walked !== undefined) { resolve({ files: walked }); return; }
+      }
+      resolve({ files: [], note: gitMissSentence(result, "list this repo's files") });
+    };
     try {
       execFile("git", ["-C", root, ...LIST_ARGS], { cwd: root, encoding: "utf8", maxBuffer: LIST_MAX_BUFFER, timeout: FILE_LIST_MS, windowsHide: true },
-        (error, stdout) => resolve(error ? undefined : stdout.split("\0").filter(Boolean)));
-    } catch { resolve(undefined); }
+        (error, stdout, stderr) => finish(error, stdout, stderr));
+    } catch (error) { finish(error, "", ""); }
   });
 }
 
@@ -692,9 +713,8 @@ function missingScripts(text: string, scripts: Scripts): string[] {
   return [...new Set(missing)];
 }
 
-/** Read every rule file in a checkout. Pure: writes nothing. */
-export function scanRuleFiles(root: string, created = new Date().toISOString().slice(0, 10), listed?: readonly string[], readLines?: (body: string) => void, env = process.env): RuleScan {
-  let note: string | undefined;
+/** Read every rule file in a checkout. Pure: writes nothing. `note` is kept when `listed` is already a finished list, including a miss. */
+export function scanRuleFiles(root: string, created = new Date().toISOString().slice(0, 10), listed?: readonly string[], readLines?: (body: string) => void, env = process.env, note?: string): RuleScan {
   if (listed === undefined) {
     const result = listFiles(root);
     listed = result.files;

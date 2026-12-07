@@ -80,6 +80,11 @@ export function gitMissSentence(result: GitResult, didNot: string): string {
   return gitSlowSentence(didNot);
 }
 
+/** The same classification `runGit` uses, for a git that was started without `runGit`. */
+export function classifyGitError(error: unknown): GitResult {
+  return classify(error);
+}
+
 function classify(error: unknown): GitResult {
   const err = error as NodeJS.ErrnoException & { status?: number | null; signal?: NodeJS.Signals | null; stderr?: unknown; stdout?: unknown };
   const stderr = textOf(err.stderr);
