@@ -1,6 +1,7 @@
 package delivery
 
 import (
+	"context"
 	"math"
 	"os"
 	"os/exec"
@@ -94,6 +95,91 @@ func TestOldDirtyFileIsNotThisCommand(t *testing.T) {
 	got := mention(t, f, "node scripts/noop.js")
 	if strings.Contains(got, "never imports") {
 		t.Fatalf("an hour-old edit was blamed on this command: %q", got)
+	}
+}
+
+func TestDeliveryReusesTheSharedSnapshot(t *testing.T) {
+	f := newFixture(t)
+	layerRule(f)
+	f.file("core/order.js", "export function find() { return 1 }\n")
+	gitRepo(t, filepath.FromSlash(f.root))
+	f.fresh("core/order.js", violating())
+	share := &capture.Share{}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	if _, _, ok := share.Snapshot(ctx, f.root); !ok {
+		t.Fatal("snapshot")
+	}
+	before := capture.GitCalls()
+	env := f.env()
+	env.Worktree = share
+	reply, err := Handle(f.event(contract.PostToolBatch, shell("node scripts/fix.js", "ok", true)), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if capture.GitCalls() != before {
+		t.Fatalf("delivery started git again: %d -> %d", before, capture.GitCalls())
+	}
+	if !strings.Contains(reply.Context, "never imports") {
+		t.Fatalf("shared snapshot was not used: %q", reply.Context)
+	}
+}
+
+func TestBranchCheckoutBesideAScriptStillSeesTheEdit(t *testing.T) {
+	f := newFixture(t)
+	layerRule(f)
+	root := filepath.FromSlash(f.root)
+	f.file("core/order.js", "export const n = 1\n")
+	gitRepo(t, root)
+	gitRun(t, root, "branch", "other-branch")
+	f.fresh("core/order.js", violating())
+	got := f.send(f.event(contract.PostToolBatch, shell("git checkout other-branch", "ok", true), shell("node scripts/fix.js", "ok", true)))
+	if !strings.Contains(got, "never imports") {
+		t.Fatalf("a script beside a branch checkout was skipped: %q", got)
+	}
+}
+
+func TestStashBesideAScriptDoesNotClaimEveryFile(t *testing.T) {
+	f := newFixture(t)
+	layerRule(f)
+	root := filepath.FromSlash(f.root)
+	for i := range 5 {
+		f.file("core/f"+string(rune('a'+i))+".js", "export const n = 1\n")
+	}
+	gitRepo(t, root)
+	for i := range 5 {
+		f.file("core/f"+string(rune('a'+i))+".js", violating())
+	}
+	f.now = time.Now().Add(time.Minute)
+	before := capture.GitCalls()
+	got := f.send(f.event(contract.PostToolBatch, shell("git stash pop", "ok", true), shell("node scripts/fix.js", "ok", true)))
+	if strings.Contains(got, "never imports") || capture.GitCalls() != before {
+		t.Fatalf("stash beside a script claimed files or started git: %q calls %d -> %d", got, before, capture.GitCalls())
+	}
+
+	named := newFixture(t)
+	layerRule(named)
+	root = filepath.FromSlash(named.root)
+	for i := range 5 {
+		named.file("core/f"+string(rune('a'+i))+".js", "export const n = 1\n")
+	}
+	gitRepo(t, root)
+	for i := range 5 {
+		named.file("core/f"+string(rune('a'+i))+".js", violating())
+	}
+	named.now = time.Now().Add(time.Minute)
+	var spans ChangedLines
+	env := named.env()
+	env.RecordShellChanges = func(c ChangedLines, _ map[string]int64) { spans = c }
+	reply, err := Handle(named.event(contract.PostToolBatch, shell("git stash pop", "ok", true), shell("sed -i 's/n/n/' core/fa.js", "ok", true)), env)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(reply.Context, "never imports") {
+		t.Fatalf("the named file beside a stash was dropped: %q", reply.Context)
+	}
+	if len(spans) != 1 || spanFor(spans, "core/fa.js") == nil {
+		t.Fatalf("a stash caused a wide scan: %v", spans)
 	}
 }
 

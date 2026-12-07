@@ -48,8 +48,11 @@ type Environment struct {
 	StopEdits          []StopEdit
 	ShellMtimes        map[string]int64
 	RecordShellChanges func(ChangedLines, map[string]int64)
-	shellChanges       ChangedLines
-	shellHunks         map[string]shellHunk
+	// Worktree is the hook's one git snapshot, shared with capture.
+	// Nil reads on its own. Tests leave it nil and stub snapshotWorktree.
+	Worktree     *capture.Share
+	shellChanges ChangedLines
+	shellHunks   map[string]shellHunk
 }
 
 // EpochBudget uses conservative window anchors. An absent or unknown model

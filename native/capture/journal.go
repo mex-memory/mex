@@ -49,6 +49,9 @@ type Env struct {
 	// as edits. A later shell command does not journal them again unless
 	// this command names them.
 	Attributed []string
+	// Share is the hook's one worktree snapshot. The rule check reads the
+	// same one. Nil reads git on its own.
+	Share *Share
 }
 
 func (e Env) getenv(k string) string {
@@ -207,8 +210,10 @@ func plainRelative(checkout, p string) (string, bool) {
 // shellEditRows records files a successful shell command wrote inside the
 // checkout. A redirect to /dev/null, a path outside the checkout, and a
 // command that only prints are not edits. A command whose text does not
-// name the file is still an edit when git shows the file changed. A tree
-// move and a bulk change of many files are not the agent writing each one.
+// name the file is still an edit when git shows the file changed. A branch
+// checkout is not that edit; a stash or merge beside another command hides
+// the files git cannot attribute. A bulk change is not the agent writing
+// each file.
 func shellEditRows(ev contract.Event, env Env) []record.JournalRow {
 	t := ev.Tool
 	if t == nil || t.Name != contract.ToolShell || ev.Checkout == "" {
@@ -238,7 +243,7 @@ func shellEditRows(ev contract.Event, env Env) []record.JournalRow {
 				return out
 			}
 		}
-		if !shellparse.TreeMove(command) {
+		if discover, block := shellparse.Discover(command, cwd); discover && !block {
 			for _, rel := range unmentionedWrites(ev, env, seen) {
 				add(rel)
 				if len(out) == maxEditRows {
@@ -260,10 +265,18 @@ func unmentionedWrites(ev contract.Event, env Env, named map[string]bool) []stri
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
 	defer cancel()
-	dirty, ok := DirtyFiles(ctx, ev.Checkout)
+	var patch string
+	var untracked []string
+	var ok bool
+	if env.Share != nil {
+		patch, untracked, ok = env.Share.Snapshot(ctx, ev.Checkout)
+	} else {
+		patch, untracked, ok = WorktreeSnapshot(ctx, ev.Checkout)
+	}
 	if !ok {
 		return nil
 	}
+	dirty := SnapshotFiles(patch, untracked)
 	skip := map[string]bool{}
 	for _, rel := range env.Attributed {
 		skip[rel] = true

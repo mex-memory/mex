@@ -44,8 +44,10 @@ type shellHunk struct {
 // commands in a batch. Hunks use today's line numbers. Any command that is
 // not proven read-only is diffed, not only the paths its text names, so a
 // script that reads the path from an argument or a helper is still an edit.
-// A tree move (stash, checkout of a branch, merge) is not the agent writing
-// code. A read-only command never starts git.
+// Each command is decided on its own: a branch checkout does not hide a
+// script in the same event, and a stash or merge does, because the files
+// it leaves cannot be told from the script's. A read-only command never
+// starts git.
 func shellEdits(ev contract.Event, env Environment) (ChangedLines, map[string]int64, map[string]shellHunk, bool) {
 	if ev.ProjectID == "" || ev.Checkout == "" {
 		return nil, nil, nil, true
@@ -59,7 +61,7 @@ func shellEdits(ev contract.Event, env Environment) (ChangedLines, map[string]in
 		now = time.Now()
 	}
 	named := recentExplicitWrites(ev, now)
-	discover := !shellsMoveTheTree(commands)
+	discover := shellDiscovers(ev, commands)
 	if !discover && len(named) == 0 {
 		return nil, nil, nil, true
 	}
@@ -86,7 +88,11 @@ func shellEdits(ev contract.Event, env Environment) (ChangedLines, map[string]in
 	var untracked []string
 	var ok bool
 	if discover {
-		patch, untracked, ok = snapshotWorktree(ctx, ev.Checkout)
+		if env.Worktree != nil {
+			patch, untracked, ok = env.Worktree.Snapshot(ctx, ev.Checkout)
+		} else {
+			patch, untracked, ok = snapshotWorktree(ctx, ev.Checkout)
+		}
 	}
 	if !ok {
 		if len(named) == 0 || ctx.Err() != nil {
@@ -189,13 +195,22 @@ func shellsAreReadOnly(commands []string) bool {
 	return true
 }
 
-func shellsMoveTheTree(commands []string) bool {
+func shellDiscovers(ev contract.Event, commands []string) bool {
+	cwd := ev.Cwd
+	if cwd == "" {
+		cwd = ev.Checkout
+	}
+	discover, block := false, false
 	for _, command := range commands {
-		if shellparse.TreeMove(command) {
-			return true
+		found, dirt := shellparse.Discover(command, cwd)
+		if dirt {
+			block = true
+		}
+		if found {
+			discover = true
 		}
 	}
-	return false
+	return discover && !block
 }
 
 // pickShellFiles keeps files this command can have written. A file the

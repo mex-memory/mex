@@ -362,4 +362,12 @@ func TestUnnamedShellWriteIsJournaledFromGit(t *testing.T) {
 	if got := text(attributed, Env{Now: env.Now, Attributed: []string{"core/order.js"}}); strings.Contains(got, "edit:") {
 		t.Fatalf("already recorded edit journaled again: %q", got)
 	}
+	share := &Share{}
+	if _, _, ok := share.Snapshot(t.Context(), root); !ok {
+		t.Fatal("snapshot")
+	}
+	before = GitCalls()
+	if got := text(wrote, Env{Now: env.Now, Share: share}); got != "edit:core/order.js|command:node scripts/fix.js" || GitCalls() != before {
+		t.Fatalf("shared snapshot was not reused: %q calls %d -> %d", got, before, GitCalls())
+	}
 }

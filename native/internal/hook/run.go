@@ -320,6 +320,8 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	holdout := ledgerHoldout(ev, h, recordDirectory, global.LedgerHoldout, captureOn, now)
 	// Both study arms keep the local capture and filter inputs.
 	captureEnv := capture.Env{RecordDirectory: recordDirectory, Now: now, Getenv: h.env, Attributed: attributedEdits(recordDirectory, ev)}
+	share := prepareShellShare(ev, recordDirectory)
+	captureEnv.Share = share
 	captureLifecycle := ev.Kind == contract.SessionStart || ev.Kind == contract.SessionEnd || ev.Kind == contract.PreCompact
 	if captureOn {
 		capture.Hook(ev, captureEnv)
@@ -353,7 +355,10 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}
 	toModel, known := profile.Capabilities().Support(ev.Kind)
 	changes := sessionChanged(ev, recordDirectory)
-	denv := delivery.Environment{Notices: canNotice, NoContext: !known || toModel.Context == adapter.ChannelNone, CaptureDisabled: !captureOn, Trace: h.deliveryTrace, Scorer: h.scorer, Aids: h.aids, Surfaces: h.surfaces, Home: h.mex, RecordDirectory: recordDirectory, Now: now, Changed: changes.Lines, ShellMtimes: changes.ShellMtimes, RecordShellChanges: func(changed delivery.ChangedLines, mtimes map[string]int64) {
+	if share != nil && !share.Ready() {
+		share.SetDirs(shellHintDirs(ev, recordDirectory, hookShellCommands(ev), changes))
+	}
+	denv := delivery.Environment{Notices: canNotice, NoContext: !known || toModel.Context == adapter.ChannelNone, CaptureDisabled: !captureOn, Trace: h.deliveryTrace, Scorer: h.scorer, Aids: h.aids, Surfaces: h.surfaces, Home: h.mex, RecordDirectory: recordDirectory, Now: now, Changed: changes.Lines, ShellMtimes: changes.ShellMtimes, Worktree: share, RecordShellChanges: func(changed delivery.ChangedLines, mtimes map[string]int64) {
 		noteShellChanged(changedPath(recordDirectory, ev), changed, mtimes)
 	}, KeepSession: func(agent, id string) bool {
 		info, err := os.Stat(filepath.Join(h.heartbeatDir(agent), safeName(id)))
