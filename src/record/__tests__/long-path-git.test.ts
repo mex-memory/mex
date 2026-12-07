@@ -3,6 +3,7 @@ import { mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { runGit } from "../../git-run.js";
 import { readGraphGitProvenance } from "../../graph/snapshot.js";
 import { inspectRepoState } from "../../graph/status.js";
 import { classifyPlace } from "../../repo-start/place.js";
@@ -110,4 +111,33 @@ it("gives a checkout past 260 characters its git id, and a non-repo stays a fold
   expect(folder.kind).not.toBe("unknown");
   expect(folder.id.startsWith("f-")).toBe(true);
   expect(folder.id).not.toBe(identity.id);
+});
+
+it("runGit on a long checkout returns the real path and does not name the junction", async ({ skip }) => {
+  const made = longDirectory();
+  if (!made) return skip("This platform cannot create a path this long.");
+  if (!initRepo(made.path)) return skip("Git could not create a repository at this path.");
+  const root = realPath(made.path);
+  const result = runGit({ args: ["-C", root, "rev-parse", "--show-toplevel"], mode: "once", timeoutMs: 10_000 });
+  expect(result.kind).toBe("ok");
+  if (result.kind !== "ok") return;
+  const shown = result.stdout.trim().replaceAll("/", "\\");
+  expect(shown.toLowerCase()).toBe(root.toLowerCase());
+  expect(result.stdout.includes("mex-git-")).toBe(false);
+  expect(result.stderr.includes("mex-git-")).toBe(false);
+  const fromFolder = runGit({ args: ["rev-parse", "--show-toplevel"], cwd: root, mode: "once", timeoutMs: 10_000 });
+  expect(fromFolder.kind).toBe("ok");
+  if (fromFolder.kind !== "ok") return;
+  expect(fromFolder.stdout.trim().replaceAll("/", "\\").toLowerCase()).toBe(root.toLowerCase());
+  expect(fromFolder.stdout.includes("mex-git-")).toBe(false);
+});
+
+it("runGit does not junction a short checkout", () => {
+  const scratch = mkdtempSync(join(tmpdir(), "mex-short-git-"));
+  scratches.push(scratch);
+  git(scratch, "init", "-q", "-b", "main");
+  const result = runGit({ args: ["-C", scratch, "rev-parse", "--show-toplevel"], mode: "once", timeoutMs: 10_000 });
+  expect(result.kind).toBe("ok");
+  if (result.kind !== "ok") return;
+  expect(result.stdout.includes("mex-git-")).toBe(false);
 });

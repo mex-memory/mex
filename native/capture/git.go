@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/mex-memory/mex/native/internal/gitindex"
+	"github.com/mex-memory/mex/native/internal/gitpath"
 	"github.com/mex-memory/mex/native/internal/proc"
 )
 
@@ -184,9 +185,13 @@ func GitCalls() int64 { return gitCalls.Load() }
 
 func gitInputContext(ctx context.Context, checkout, input string, args ...string) (string, error) {
 	gitCalls.Add(1)
+	// A checkout past 260 characters is a short junction for this call only.
+	// The text git returns names that junction, so it is mapped back first.
+	opened := gitpath.Open(checkout)
+	defer opened.Close()
 	// --no-optional-locks, with GIT_OPTIONAL_LOCKS=0, keeps a diff from
 	// refreshing the index, so a listing of new files can run beside it.
-	prefix := []string{"--no-pager", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs", "-C", checkout,
+	prefix := []string{"--no-pager", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs", "-C", opened.Path,
 		"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull,
 		"-c", "log.showSignature=false", "-c", "submodule.recurse=false",
 		"-c", "protocol.allow=never", "-c", "maintenance.auto=false", "-c", "gc.auto=0"}
@@ -207,10 +212,13 @@ func gitInputContext(ctx context.Context, checkout, input string, args ...string
 	out := &gitOutput{}
 	cmd.Stdout = out
 	err := cmd.Run()
+	if exit, ok := err.(*exec.ExitError); ok {
+		exit.Stderr = []byte(opened.Rewrite(string(exit.Stderr)))
+	}
 	if out.exceeded {
 		return "", errors.New("git metadata exceeds its limit")
 	}
-	return out.buffer.String(), err
+	return opened.Rewrite(out.buffer.String()), err
 }
 
 // Bound history, status and raw object reads before buffering their output.

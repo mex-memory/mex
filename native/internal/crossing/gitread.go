@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mex-memory/mex/native/internal/gitpath"
 	"github.com/mex-memory/mex/native/internal/proc"
 )
 
@@ -29,12 +30,16 @@ const gitBound = 800 * time.Millisecond
 var runGitCommand = defaultRunGit
 
 func defaultRunGit(ctx context.Context, checkout string, args ...string) ([]byte, error) {
-	prefix := []string{"--no-pager", "--no-replace-objects", "--literal-pathspecs", "-C", checkout,
+	opened := gitpath.Open(checkout)
+	defer opened.Close()
+	prefix := []string{"--no-pager", "--no-replace-objects", "--literal-pathspecs", "-C", opened.Path,
 		"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull,
 		"-c", "log.showSignature=false", "-c", "submodule.recurse=false",
 		"-c", "protocol.allow=never", "-c", "maintenance.auto=false", "-c", "gc.auto=0"}
 	cmd := proc.Hide(exec.CommandContext(ctx, "git", append(prefix, args...)...))
-	cmd.Env = gitEnv(checkout)
+	// The work tree git is told about is the short path. A long GIT_WORK_TREE
+	// is the same limit as a long -C, so the junction stands in for both.
+	cmd.Env = gitEnv(opened.Path)
 	stdout := &limitedWriter{max: 1 << 20}
 	cmd.Stdout = stdout
 	cmd.Stderr = io.Discard
@@ -44,7 +49,7 @@ func defaultRunGit(ctx context.Context, checkout string, args ...string) ([]byte
 	if stdout.over {
 		return nil, errors.New("git output is too long")
 	}
-	return stdout.buf.Bytes(), nil
+	return []byte(opened.Rewrite(stdout.buf.String())), nil
 }
 
 type limitedWriter struct {

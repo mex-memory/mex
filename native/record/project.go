@@ -9,6 +9,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/mex-memory/mex/native/internal/gitpath"
 	"github.com/mex-memory/mex/native/internal/proc"
 )
 
@@ -32,12 +33,17 @@ func gitTimeout(args []string) time.Duration {
 func runGit(directory string, args ...string) (string, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), gitTimeout(args))
 	defer cancel()
-	cmd := proc.Hide(exec.CommandContext(ctx, "git", append([]string{"-C", directory}, args...)...))
+	opened := gitpath.Open(directory)
+	defer opened.Close()
+	cmd := proc.Hide(exec.CommandContext(ctx, "git", append([]string{"-C", opened.Path}, args...)...))
 	output, err := cmd.Output()
+	if exit, ok := err.(*exec.ExitError); ok {
+		exit.Stderr = []byte(opened.Rewrite(string(exit.Stderr)))
+	}
 	if ctx.Err() == context.DeadlineExceeded {
 		return "", context.DeadlineExceeded
 	}
-	return strings.TrimSpace(string(output)), err
+	return strings.TrimSpace(opened.Rewrite(string(output))), err
 }
 
 var rootHash = regexp.MustCompile(`^[0-9a-f]{40,64}$`)

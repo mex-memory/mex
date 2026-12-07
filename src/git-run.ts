@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { openGitCheckout } from "./record/git-checkout.js";
 
 /**
  * How long a cheap git read may take before it counts as unanswered.
@@ -102,6 +103,46 @@ function classify(error: unknown): GitResult {
 }
 
 function once(options: RunGitOptions, timeoutMs: number): GitResult {
+  const target = gitTarget(options);
+  // A short path, and every path on Linux and macOS, is used as given.
+  // Git for Windows cannot enter a folder past 260 characters, so that
+  // checkout is reached through a short junction and the real path is put back.
+  if (!target || process.platform !== "win32" || target.dir.length < 260) return runOnce(options, timeoutMs);
+  const checkout = openGitCheckout(target.dir);
+  let args = options.args.slice();
+  let cwd = options.cwd;
+  if (target.argIndex !== undefined) {
+    args[target.argIndex] = checkout.path;
+  } else {
+    // The junction is only a -C argument. Git for Windows rejects it as the process folder.
+    args = ["-C", checkout.path, ...args];
+  }
+  if (cwd && cwd.length >= 260) cwd = undefined;
+  try {
+    return rewriteResult(runOnce({ ...options, args, cwd }, timeoutMs), checkout.rewrite);
+  } finally {
+    checkout.close();
+  }
+}
+
+/** The directory git will enter: an explicit -C, otherwise the process folder. */
+function gitTarget(options: RunGitOptions): { dir: string; argIndex?: number } | undefined {
+  for (let i = 0; i < options.args.length - 1; i++) {
+    if (options.args[i] === "-C" && options.args[i + 1]) return { dir: options.args[i + 1]!, argIndex: i + 1 };
+  }
+  if (options.cwd) return { dir: options.cwd };
+  return undefined;
+}
+
+function rewriteResult(result: GitResult, rewrite: (text: string) => string): GitResult {
+  if (result.kind === "ok" || result.kind === "exit") {
+    return { ...result, stdout: rewrite(result.stdout), stderr: rewrite(result.stderr) };
+  }
+  if (result.kind === "missing" || result.kind === "unanswered") return { ...result, stderr: rewrite(result.stderr) };
+  return result;
+}
+
+function runOnce(options: RunGitOptions, timeoutMs: number): GitResult {
   try {
     const stdout = execFileSync("git", options.args, {
       cwd: options.cwd,
