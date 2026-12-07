@@ -18,6 +18,7 @@ import (
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/delivery/rank"
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/crossing"
 	"github.com/mex-memory/mex/native/internal/gitstate"
 	"github.com/mex-memory/mex/native/internal/safefile"
 	"github.com/mex-memory/mex/native/record"
@@ -684,6 +685,13 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 					seen[m.item.Entry.ID] = true
 					g.cands = append(g.cands, candidate{item: m.item, moment: momentEdit, tier: tierPattern, exempt: true, rel: v.rel})
 					g.shellEdits = append(g.shellEdits, v.rel)
+					// The speed bump never saw this text, so this is not a
+					// knowing cross. The hold uses the pre-image saved before
+					// the command. No pre-image, no note: the new bytes are
+					// not a baseline.
+					if v.command != "" && ev.SessionID != "" && m.item != nil && m.item.Entry != nil {
+						_ = crossing.NoteFromBaseline(env.RecordDirectory, v.checkout, ev.SessionID, v.command, m.item.Entry.ID, v.rel)
+					}
 				}
 			}
 		}

@@ -13,6 +13,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"hash"
 	"io"
@@ -26,14 +27,16 @@ import (
 )
 
 const (
-	// fileBytes is the most of one file the exception compares. A larger file
-	// has no baseline hash, so a moved HEAD that we can actually read ends
-	// the exception. An unreadable commit does not.
-	fileBytes = 1 << 20
 	// objectBytes is the most of one loose git object the hook will inflate.
 	objectBytes = 8 << 20
 	setBytes    = 1 << 20
 )
+
+// hashLimit is how much of one file a hook will hash. The read is streamed,
+// so the baseline is a hash rather than a copy. Past this the file is
+// "large": the exception stays, because a commit we can read is not proof
+// this file changed. Tests may lower it.
+var hashLimit int64 = 32 << 20
 
 // fileSnap is the worktree file as it was before the edit that crossed.
 type fileSnap struct {
@@ -57,9 +60,19 @@ type ruleSnap struct {
 	Trees map[string]map[string]string `json:"trees,omitempty"`
 }
 
+// baseSnap is the worktree file before a shell command whose new bytes were
+// not in the command. The post-tool hook is another process, so the pre-image
+// has to be on disk already. It is not a deliberate crossing until the diff
+// shows the rule was broken.
+type baseSnap struct {
+	Snap fileSnap `json:"snap"`
+	At   int64    `json:"at"`
+}
+
 type setFile struct {
-	Rules []ruleSnap        `json:"rules"`
-	Heads map[string]string `json:"heads,omitempty"`
+	Rules []ruleSnap          `json:"rules"`
+	Heads map[string]string   `json:"heads,omitempty"`
+	Bases map[string]baseSnap `json:"bases,omitempty"`
 }
 
 // commitState is what one commit says about an open crossing.
@@ -77,6 +90,7 @@ type Set struct {
 	recordDir string
 	rules     map[string]ruleSnap
 	heads     map[string]string
+	bases     map[string]baseSnap
 	head      string
 	headOK    bool
 	headRead  bool
@@ -116,6 +130,7 @@ func Open(recordDir, checkout string) *Set {
 		s.rules[rule.ID] = rule
 	}
 	s.heads = file.Heads
+	s.bases = file.Bases
 	return s
 }
 
@@ -127,6 +142,7 @@ func (s *Set) Keeps(id string) bool {
 	if s == nil {
 		return false
 	}
+	s.absorbIfHeld()
 	rule, ok := s.rules[id]
 	if !ok || len(rule.Files) == 0 {
 		return false
@@ -180,7 +196,7 @@ func Note(recordDir, checkout, id, rel string) error {
 	if noteOverlap != nil {
 		noteOverlap()
 	}
-	return s.locked(func() error {
+	err := s.locked(func() error {
 		fresh := Open(recordDir, checkout)
 		for rid, was := range dropped {
 			if cur, ok := fresh.rules[rid]; ok && sameFiles(cur, was) {
@@ -211,6 +227,12 @@ func Note(recordDir, checkout, id, rel string) error {
 		fresh.rules[id] = ruleSnap{ID: id, Head: head, Files: []fileSnap{snap}}
 		return fresh.save()
 	})
+	// The lock was busy. The note is a side file, merged by the next hook
+	// that gets the lock. The main file is not written without it.
+	if err != nil && errors.Is(err, context.DeadlineExceeded) && writeHeld(recordDir, checkout, heldNote{ID: id, Head: head, File: snap}) == nil {
+		return nil
+	}
+	return err
 }
 
 // dropReleased forgets a crossing whose file is gone or whose edit is in
@@ -290,9 +312,12 @@ func copyBlobs(in map[string]string) map[string]string {
 }
 
 func (s *Set) save() error {
-	file := setFile{Heads: s.heads}
+	file := setFile{Heads: s.heads, Bases: s.bases}
 	if len(s.heads) == 0 {
 		file.Heads = nil
+	}
+	if len(s.bases) == 0 {
+		file.Bases = nil
 	}
 	for _, rule := range s.rules {
 		file.Rules = append(file.Rules, rule)
@@ -337,6 +362,9 @@ func (s *Set) locked(fn func() error) error {
 		return err
 	}
 	defer filelock.Unlock(lock)
+	// A note that could not lock last time is merged before this write, so
+	// the two cannot overwrite each other.
+	_ = absorbHeld(s.recordDir, s.checkout)
 	return fn()
 }
 
@@ -536,10 +564,9 @@ func verdict(blobs map[string]string, rule ruleSnap) commitState {
 			return commitUnknown
 		}
 		if file.Content == "large" || file.Content == "unreadable" {
-			// No baseline hash. A commit we can see ends the exception,
-			// which is the same rule as before. An unseen commit never
-			// reaches here.
-			continue
+			// No baseline. Keep the exception: a commit we can read is not
+			// proof this file changed.
+			return commitUnknown
 		}
 		if blob == "" || matchesBaseline(blob, file) {
 			return commitHeld
@@ -582,29 +609,138 @@ func (s *Set) snapshot(rel string) fileSnap {
 		snap.Content = "absent"
 		return snap
 	}
-	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 || info.Size() > fileBytes {
+	if !info.Mode().IsRegular() || info.Mode()&os.ModeSymlink != 0 {
 		snap.Content = "large"
 		return snap
 	}
+	if info.Size() > hashLimit {
+		snap.Content = "large"
+		return snap
+	}
+	content, blob, blob256, blobLF, blob256LF, ok := hashWorktree(p, info.Size())
+	if !ok {
+		return snap
+	}
+	snap.Content = content
+	snap.Blob = blob
+	snap.Blob256 = blob256
+	snap.BlobLF = blobLF
+	snap.Blob256LF = blob256LF
+	return snap
+}
+
+// hashWorktree hashes the file in two passes at most. The second pass runs
+// only when the file has CRLF, and only to match the line-feed blob git
+// stores. The bytes are not kept.
+func hashWorktree(p string, size int64) (content, blob, blob256, blobLF, blob256LF string, ok bool) {
 	f, err := os.Open(p)
 	if err != nil {
-		return snap
+		return "", "", "", "", "", false
 	}
 	defer f.Close()
-	data, err := io.ReadAll(io.LimitReader(f, fileBytes+1))
-	if err != nil || int64(len(data)) > fileBytes {
-		snap.Content = "large"
-		return snap
+	contentH := sha256.New()
+	blobH := sha1.New()
+	blob256H := sha256.New()
+	fmt.Fprintf(blobH, "blob %d\x00", size)
+	fmt.Fprintf(blob256H, "blob %d\x00", size)
+	buf := make([]byte, 32<<10)
+	var nread int64
+	var prev byte
+	var havePrev bool
+	pairs := 0
+	for {
+		n, rerr := f.Read(buf)
+		if n > 0 {
+			chunk := buf[:n]
+			_, _ = contentH.Write(chunk)
+			_, _ = blobH.Write(chunk)
+			_, _ = blob256H.Write(chunk)
+			nread += int64(n)
+			for _, b := range chunk {
+				if havePrev && prev == '\r' && b == '\n' {
+					pairs++
+				}
+				prev = b
+				havePrev = true
+			}
+		}
+		if rerr == io.EOF {
+			break
+		}
+		if rerr != nil {
+			return "", "", "", "", "", false
+		}
 	}
-	sum := sha256.Sum256(data)
-	snap.Content = hex.EncodeToString(sum[:])
-	snap.Blob = blobHash(sha1.New(), data)
-	snap.Blob256 = blobHash(sha256.New(), data)
-	if lf := bytes.ReplaceAll(data, []byte("\r\n"), []byte("\n")); !bytes.Equal(lf, data) {
-		snap.BlobLF = blobHash(sha1.New(), lf)
-		snap.Blob256LF = blobHash(sha256.New(), lf)
+	if nread != size {
+		return "", "", "", "", "", false
 	}
-	return snap
+	content = hex.EncodeToString(contentH.Sum(nil))
+	blob = hex.EncodeToString(blobH.Sum(nil))
+	blob256 = hex.EncodeToString(blob256H.Sum(nil))
+	if pairs == 0 {
+		return content, blob, blob256, "", "", true
+	}
+	if _, err := f.Seek(0, io.SeekStart); err != nil {
+		return "", "", "", "", "", false
+	}
+	stripped := size - int64(pairs)
+	lf1 := sha1.New()
+	lf256 := sha256.New()
+	fmt.Fprintf(lf1, "blob %d\x00", stripped)
+	fmt.Fprintf(lf256, "blob %d\x00", stripped)
+	if !writeLineFeed(f, lf1, lf256) {
+		return "", "", "", "", "", false
+	}
+	return content, blob, blob256, hex.EncodeToString(lf1.Sum(nil)), hex.EncodeToString(lf256.Sum(nil)), true
+}
+
+// writeLineFeed copies f to both hashes with CRLF reduced to LF, which is
+// what git stores when the worktree file has carriage returns.
+func writeLineFeed(f io.Reader, a, b hash.Hash) bool {
+	buf := make([]byte, 32<<10)
+	var hold bool
+	flush := func(p []byte) bool {
+		if len(p) == 0 {
+			return true
+		}
+		_, errA := a.Write(p)
+		_, errB := b.Write(p)
+		return errA == nil && errB == nil
+	}
+	for {
+		n, err := f.Read(buf)
+		for _, c := range buf[:n] {
+			if hold {
+				hold = false
+				if c == '\n' {
+					if !flush([]byte{'\n'}) {
+						return false
+					}
+					continue
+				}
+				if !flush([]byte{'\r', c}) {
+					return false
+				}
+				continue
+			}
+			if c == '\r' {
+				hold = true
+				continue
+			}
+			if !flush([]byte{c}) {
+				return false
+			}
+		}
+		if err == io.EOF {
+			if hold && !flush([]byte{'\r'}) {
+				return false
+			}
+			return true
+		}
+		if err != nil {
+			return false
+		}
+	}
 }
 
 func sameBlob(blob string, file fileSnap) bool {

@@ -281,7 +281,7 @@ func shellWriteViews(command, cwd string, ev contract.Event, output *contract.To
 		if _, ok := relTo(check, path); !ok {
 			continue
 		}
-		v := toolView{name: contract.ToolWrite, path: path, project: project, checkout: check, blind: !w.Visible}
+		v := toolView{name: contract.ToolWrite, path: path, project: project, checkout: check, command: command, blind: !w.Visible}
 		if w.Visible {
 			text := w.Text
 			if w.Append && ev.Kind == contract.PreTool {

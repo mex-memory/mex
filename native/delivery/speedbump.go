@@ -288,6 +288,12 @@ func bumpCandidates(ev contract.Event, env Environment) []bump {
 	snaps := map[string]*entries.Snapshot{}
 	broad := map[string]func(*entries.Entry) bool{}
 	for _, v := range views(ev, env.Resolve) {
+		// The post-tool hook is another process. A shell write whose text is
+		// not in the command has to keep the bytes from before it runs, or
+		// the later diff can only see the new file.
+		if v.blind && v.name == contract.ToolWrite && v.command != "" && v.rel != "" && v.checkout != "" && ev.SessionID != "" && env.RecordDirectory != "" {
+			_ = crossing.RememberBaseline(env.RecordDirectory, v.checkout, ev.SessionID, v.command, v.rel)
+		}
 		if !isEdit(v) || v.checkout == "" || v.project == "" || v.rel == "" || v.added == "" {
 			continue
 		}

@@ -111,11 +111,40 @@ func locateGit(checkout string) (gitDir, objectDir string, ok bool) {
 
 func locateDotGit(checkout string) (gitDir, objectDir string, ok bool) {
 	dir := filepath.Join(checkout, ".git")
-	info, err := os.Lstat(dir)
-	if err != nil || info.Mode()&os.ModeSymlink != 0 {
-		return "", "", false
-	}
-	if !info.IsDir() {
+	// A symlink is followed a few hops. A loop, or a link that is not a git
+	// dir, stops. A directory reached through a link counts only when it is
+	// this checkout's git dir: inside the checkout, or a worktree git dir
+	// that points back here. A link to another repo is not this history.
+	// A gitdir: file is git's own pointer (a worktree, a submodule) and is
+	// not held to that rule.
+	followed := false
+	for hop := 0; hop < 8; hop++ {
+		info, err := os.Lstat(dir)
+		if err != nil {
+			return "", "", false
+		}
+		if info.Mode()&os.ModeSymlink != 0 {
+			next, err := os.Readlink(dir)
+			if err != nil || next == "" {
+				return "", "", false
+			}
+			if !filepath.IsAbs(next) {
+				next = filepath.Join(filepath.Dir(dir), next)
+			}
+			dir = filepath.Clean(next)
+			followed = true
+			continue
+		}
+		if info.IsDir() {
+			// A directory git found through a symlink has to be this
+			// checkout's. checkout/.git itself is always this repo. A
+			// gitdir: file is not a symlink, so a submodule still resolves.
+			own := filepath.Clean(filepath.Join(checkout, ".git"))
+			if !followed || samePath(filepath.Clean(dir), own) || insideCheckout(checkout, dir) || pointsAtCheckout(checkout, dir) {
+				return withCommon(dir)
+			}
+			return "", "", false
+		}
 		data, err := readRegular(dir, 4096)
 		if err != nil {
 			return "", "", false
@@ -124,16 +153,57 @@ func locateDotGit(checkout string) (gitDir, objectDir string, ok bool) {
 		if !found {
 			return "", "", false
 		}
-		dir = strings.TrimSpace(rest)
-		if dir == "" {
+		next := strings.TrimSpace(rest)
+		if next == "" {
 			return "", "", false
 		}
-		if !filepath.IsAbs(dir) {
-			dir = filepath.Join(checkout, dir)
+		if !filepath.IsAbs(next) {
+			next = filepath.Join(filepath.Dir(dir), next)
 		}
-		dir = filepath.Clean(dir)
+		dir = filepath.Clean(next)
 	}
-	return withCommon(dir)
+	return "", "", false
+}
+
+func insideCheckout(checkout, dir string) bool {
+	c := filepath.Clean(canonical(checkout))
+	d := filepath.Clean(canonical(dir))
+	if c == "" || d == "" {
+		return false
+	}
+	if samePath(d, c) {
+		return true
+	}
+	return hasPathPrefix(d, c+string(os.PathSeparator))
+}
+
+func pointsAtCheckout(checkout, gitDir string) bool {
+	data, err := readRegular(filepath.Join(gitDir, "gitdir"), 4096)
+	if err != nil {
+		return false
+	}
+	p := strings.TrimSpace(string(data))
+	if p == "" {
+		return false
+	}
+	if !filepath.IsAbs(p) {
+		p = filepath.Join(gitDir, p)
+	}
+	return insideCheckout(checkout, filepath.Clean(p))
+}
+
+func samePath(a, b string) bool {
+	if a == b {
+		return true
+	}
+	return os.PathSeparator == '\\' && strings.EqualFold(a, b)
+}
+
+func hasPathPrefix(path, prefix string) bool {
+	if strings.HasPrefix(path, prefix) {
+		return true
+	}
+	return os.PathSeparator == '\\' && len(path) >= len(prefix) && strings.EqualFold(path[:len(prefix)], prefix)
 }
 
 func withCommon(dir string) (gitDir, objectDir string, ok bool) {
