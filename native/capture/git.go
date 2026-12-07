@@ -4,7 +4,6 @@ import (
 	"bufio"
 	"bytes"
 	"context"
-	"encoding/binary"
 	"errors"
 	"io"
 	"os"
@@ -14,6 +13,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/mex-memory/mex/native/internal/gitindex"
 	"github.com/mex-memory/mex/native/internal/proc"
 )
 
@@ -161,7 +161,9 @@ func GitCalls() int64 { return gitCalls.Load() }
 
 func gitInputContext(ctx context.Context, checkout, input string, args ...string) (string, error) {
 	gitCalls.Add(1)
-	prefix := []string{"--no-pager", "--no-replace-objects", "--literal-pathspecs", "-C", checkout,
+	// --no-optional-locks, with GIT_OPTIONAL_LOCKS=0, keeps a diff from
+	// refreshing the index, so a listing of new files can run beside it.
+	prefix := []string{"--no-pager", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs", "-C", checkout,
 		"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull,
 		"-c", "log.showSignature=false", "-c", "submodule.recurse=false",
 		"-c", "protocol.allow=never", "-c", "maintenance.auto=false", "-c", "gc.auto=0"}
@@ -340,11 +342,21 @@ func WorktreePatch(ctx context.Context, checkout string, paths []string) (patch 
 	return "", nil, false
 }
 
+// wideTreeDirs is how many tracked directories still fit in one untracked
+// listing beside the diff. A django-shaped tree of about 1,200 directories
+// finished both together in under half a second; a tree of about 2,000
+// directories did not, and waiting on the listing can cancel the diff.
+const wideTreeDirs = 1600
+
 // WorktreeSnapshot is one zero-context diff of everything the worktree has
 // changed, plus untracked files gitignore does not hide. ok is false when
 // git cannot be read or a content filter might run: a wide diff would run
 // that filter, so the caller diffs named paths instead.
 func WorktreeSnapshot(ctx context.Context, checkout string) (patch string, untracked []string, ok bool) {
+	return worktreeSnapshot(ctx, checkout, nil, wideTreeDirs)
+}
+
+func worktreeSnapshot(ctx context.Context, checkout string, dirs []string, dirLimit int) (patch string, untracked []string, ok bool) {
 	if ctx.Err() != nil {
 		return "", nil, false
 	}
@@ -387,26 +399,49 @@ func WorktreeSnapshot(ctx context.Context, checkout string) (patch string, untra
 			}
 		}
 	}
-	// Diff first. Listing untracked files walks the tree and, on Windows,
-	// can take longer than the budget on a few thousand files. The tracked
-	// hunks still count when that listing is cut off. The two are not run
-	// together: they lock the index and then neither finishes in time.
-	args := []string{"diff", "-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
-		"--ignore-submodules=all", "--no-relative", "--word-diff=none", "--src-prefix=a/", "--dst-prefix=b/", "HEAD"}
-	patch, err := run("", args...)
-	if err != nil {
+	// The diff and the untracked listing overlap. Optional locks are off, so
+	// they do not take turns on the index. The diff is kept when the listing
+	// is cut off: a wide tree only lists directories the command touched.
+	wide := indexWiderThan(gitDir, dirLimit)
+	var hints []string
+	wantList := !wide
+	if wide {
+		hints = cleanUntrackedHints(checkout, dirs)
+		wantList = len(hints) > 0
+	}
+	type gitResult struct {
+		out string
+		err error
+	}
+	diffCh := make(chan gitResult, 1)
+	listCh := make(chan gitResult, 1)
+	go func() {
+		args := []string{"diff", "-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+			"--ignore-submodules=all", "--no-relative", "--word-diff=none", "--src-prefix=a/", "--dst-prefix=b/", "HEAD"}
+		out, err := run("", args...)
+		diffCh <- gitResult{out, err}
+	}()
+	go func() {
+		if !wantList {
+			listCh <- gitResult{}
+			return
+		}
+		args := []string{"ls-files", "--others", "--exclude-standard", "-z"}
+		if len(hints) > 0 {
+			args = append(args, "--")
+			args = append(args, hints...)
+		}
+		out, err := run("", args...)
+		listCh <- gitResult{out, err}
+	}()
+	diffRes := <-diffCh
+	listRes := <-listCh
+	if diffRes.err != nil {
 		return "", nil, false
 	}
 	others := ""
-	// Listing every untracked file walks the worktree. Past a couple of
-	// thousand tracked files that walk does not finish inside the diff
-	// budget, and waiting for it holds the hook after the tracked diff is
-	// already done. Smaller checkouts still list new files.
-	if ctx.Err() == nil && indexEntryCount(gitDir) <= 2000 {
-		listed, err := run("", "ls-files", "--others", "--exclude-standard", "-z")
-		if err == nil && ctx.Err() == nil {
-			others = listed
-		}
+	if listRes.err == nil {
+		others = listRes.out
 	}
 	for _, path := range strings.Split(others, "\x00") {
 		if path == "" || !filepath.IsLocal(filepath.FromSlash(path)) {
@@ -414,7 +449,78 @@ func WorktreeSnapshot(ctx context.Context, checkout string) (patch string, untra
 		}
 		untracked = append(untracked, path)
 	}
-	return patch, untracked, true
+	return diffRes.out, untracked, true
+}
+
+// indexWiderThan reports that the index has more tracked directories than
+// limit. A missing index is not wider: the listing is cheap. Any other
+// unreadable index is wider, so the caller does not walk a tree it cannot size.
+func indexWiderThan(gitDir string, limit int) bool {
+	if limit < 0 {
+		return true
+	}
+	n := 0
+	seen := map[string]struct{}{}
+	err := gitindex.Each(filepath.Join(gitDir, "index"), func(name string) bool {
+		dir := ""
+		if i := strings.LastIndex(name, "/"); i >= 0 {
+			dir = name[:i]
+		}
+		if _, ok := seen[dir]; ok {
+			return true
+		}
+		seen[dir] = struct{}{}
+		n++
+		return n <= limit
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	return n > limit
+}
+
+// cleanUntrackedHints keeps checkout-relative directories, at most 32.
+// A file path becomes its parent. The checkout root is left out: listing it
+// is a full walk.
+func cleanUntrackedHints(checkout string, dirs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, dir := range dirs {
+		if len(out) >= 32 {
+			break
+		}
+		rel := dir
+		if filepath.IsAbs(dir) {
+			got, err := filepath.Rel(checkout, dir)
+			if err != nil {
+				continue
+			}
+			rel = got
+		}
+		rel = strings.Trim(filepath.ToSlash(rel), "/")
+		if rel == "" || rel == "." || strings.HasPrefix(rel, "../") || strings.Contains(rel, "/../") {
+			continue
+		}
+		if !filepath.IsLocal(filepath.FromSlash(rel)) {
+			continue
+		}
+		full := filepath.Join(checkout, filepath.FromSlash(rel))
+		if info, err := os.Lstat(full); err == nil && info.Mode().IsRegular() {
+			rel = filepath.ToSlash(filepath.Dir(rel))
+			if rel == "." || rel == "" {
+				continue
+			}
+		}
+		if seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		out = append(out, rel)
+	}
+	return out
 }
 
 // diffFiltersPossible reports whether a wide diff might run a clean or
@@ -466,114 +572,19 @@ func fileMentions(path, needle string) bool {
 	return bytes.Contains(bytes.ToLower(data), []byte(strings.ToLower(needle)))
 }
 
-func indexEntryCount(gitDir string) int {
-	f, err := os.Open(filepath.Join(gitDir, "index"))
-	if err != nil {
-		return 0
-	}
-	defer f.Close()
-	var head [12]byte
-	if _, err := io.ReadFull(f, head[:]); err != nil || string(head[:4]) != "DIRC" {
-		return 0
-	}
-	return int(binary.BigEndian.Uint32(head[8:12]))
-}
-
 // indexAttributePaths lists tracked .gitattributes paths. unknown is set when
 // the index cannot be read, so the caller asks git instead of guessing.
 func indexAttributePaths(path string) (rels []string, unknown bool) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return nil, !os.IsNotExist(err)
-	}
-	if len(data) < 12 || len(data) > 8<<20 || string(data[:4]) != "DIRC" {
-		return nil, true
-	}
-	version := binary.BigEndian.Uint32(data[4:8])
-	count := binary.BigEndian.Uint32(data[8:12])
-	if version < 2 || version > 4 || count > 2_000_000 {
-		return nil, true
-	}
-	i := 12
-	var prev string
-	for n := uint32(0); n < count; n++ {
-		if i+62 > len(data) {
-			return nil, true
-		}
-		flags := binary.BigEndian.Uint16(data[i+60 : i+62])
-		nameAt := i + 62
-		if version >= 3 && flags&0x4000 != 0 {
-			nameAt += 2
-		}
-		var name string
-		var endAt int
-		if version >= 4 {
-			// Version 4 stores the path relative to the previous entry:
-			// a varint of how many trailing bytes to drop, then the new
-			// tail and a NUL. The name length in the flags is the full path.
-			strip, nread, ok := indexVarint(data[nameAt:])
-			if !ok || strip > len(prev) {
-				return nil, true
-			}
-			nameAt += nread
-			end := bytes.IndexByte(data[nameAt:], 0)
-			if end < 0 {
-				return nil, true
-			}
-			name = prev[:len(prev)-strip] + string(data[nameAt:nameAt+end])
-			prev = name
-			endAt = nameAt + end + 1
-		} else {
-			nameLen := int(flags & 0xFFF)
-			if nameLen == 0xFFF {
-				end := bytes.IndexByte(data[nameAt:], 0)
-				if end < 0 {
-					return nil, true
-				}
-				nameLen = end
-			} else if nameAt+nameLen > len(data) {
-				return nil, true
-			}
-			name = string(data[nameAt : nameAt+nameLen])
-			endAt = nameAt + nameLen + 1
-		}
+	err := gitindex.Each(path, func(name string) bool {
 		if name == ".gitattributes" || strings.HasSuffix(name, "/.gitattributes") {
 			rels = append(rels, name)
 		}
-		// Versions 2 and 3 pad the entry, including its NUL, to a multiple
-		// of 8. Version 4 does not: the next entry starts at the next byte.
-		span := endAt - i
-		if version < 4 && span%8 != 0 {
-			span += 8 - span%8
-		}
-		if span <= 0 || i+span > len(data) {
-			return nil, true
-		}
-		i += span
+		return true
+	})
+	if err != nil {
+		return nil, !os.IsNotExist(err)
 	}
 	return rels, false
-}
-
-// indexVarint reads the index's offset encoding: the low 7 bits of each
-// byte, and a high bit that means another byte follows. Each continuation
-// adds one, matching how git writes a prefix-compressed path.
-func indexVarint(data []byte) (int, int, bool) {
-	if len(data) == 0 {
-		return 0, 0, false
-	}
-	c := data[0]
-	val := int(c & 127)
-	i := 1
-	for c&128 != 0 {
-		if i >= len(data) || val > 1<<24 {
-			return 0, 0, false
-		}
-		val++
-		c = data[i]
-		i++
-		val = (val << 7) + int(c&127)
-	}
-	return val, i, true
 }
 
 func userAttributeFiles() []string {
