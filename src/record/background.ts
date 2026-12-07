@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, openSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { cliEntryPath } from "../hooks/shim/launcher.js";
 import { VERSION } from "../version.js";
 import { openRecord, openRecordReadOnly, type RecordReader, type RecordWriter } from "./index.js";
 import { recordLocation, type LocationOptions } from "./location.js";
@@ -96,12 +97,20 @@ export function leaseLive(row: LeaseRow, settings: Pick<BackgroundSettings, "lea
   return at - Date.parse(row.heartbeat_at) < settings.leaseMs;
 }
 
+/**
+ * A same-version helper that is still alive keeps this home even when a long
+ * git read has blocked its heartbeat. A dead pid, and a different version, do not.
+ */
+function helperStillRunning(row: LeaseRow, alive = processAlive): boolean {
+  return !!row.owner && !!row.pid && row.version === VERSION && row.request !== "exit" && alive(row.pid);
+}
+
 export interface BackgroundStatus { running: boolean; pid?: number; version?: string; startedAt?: string; enabled: boolean; hold?: string; }
 export function backgroundStatus(reader: RecordWriter | Pick<RecordReader, "get" | "setting">): BackgroundStatus {
   const row = "get" in reader ? reader.get<LeaseRow>(LEASE_QUERY) : lease(reader);
   const enabled = backgroundEnabled(reader);
   const hold = decodeMemoryRestart(reader.setting("background", MEMORY_RESTART_KEY), Date.now()).hold ? MEMORY_HOLD_REASON : undefined;
-  if (!row || !leaseLive(row, backgroundSettings(reader))) return { running: false, enabled, ...(hold ? { hold } : {}) };
+  if (!row || (!leaseLive(row, backgroundSettings(reader)) && !helperStillRunning(row))) return { running: false, enabled, ...(hold ? { hold } : {}) };
   return { running: true, enabled, pid: row.pid ?? undefined, version: row.version ?? undefined, startedAt: row.started_at ?? undefined };
 }
 
@@ -156,24 +165,17 @@ export function ensureBackground(options: EnsureOptions = {}): EnsureResult {
     if (!backgroundEnabled(writer)) return { started: false, reason: "disabled" };
     const settings = backgroundSettings(writer);
     const row = lease(writer);
-    const live = leaseLive(row, settings);
-    if (live && row.version === VERSION) return { started: false, reason: "running" };
+    // Ask what work is waiting before taking the write lock. That look can open its own transactions.
+    if (helperStillRunning(row) || (leaseLive(row, settings) && row.version === VERSION)) return { started: false, reason: "running" };
     if (!options.force && !backgroundWorkWaiting(writer)) {
       clearPending(writer);
       return { started: false, reason: "no-work" };
     }
-    // Another command started one moments ago and it hasn't taken the lease yet.
-    const spawned = writer.db.prepare("SELECT spawned_at FROM background WHERE id=1").get() as { spawned_at: string | null };
-    if (!live && spawned.spawned_at && Date.now() - Date.parse(spawned.spawned_at) < STARTING_MS) return { started: false, reason: "starting" };
-    let replacing: string | undefined;
-    if (live) {
-      // Version handshake: ask the old process to finish its batch and hand over.
-      writer.db.prepare("UPDATE background SET request='exit' WHERE id=1 AND owner=?").run(row.owner);
-      replacing = row.version ?? "unknown";
-    }
-    const launched = launchBackground(writer, options, settings);
+    const claimed = claimLaunch(writer, settings);
+    if (claimed.kind !== "go") return { started: false, reason: claimed.kind };
+    const launched = launchBackground(writer, options, settings, claimed.at);
     if (!launched.started) return launched;
-    return { ...launched, ...(replacing ? { replacing } : {}) };
+    return { ...launched, ...(claimed.replacing ? { replacing: claimed.replacing } : {}) };
   } catch {
     return { started: false, reason: "failed" };
   } finally { try { writer?.close(); } catch { /* observation only */ } }
@@ -214,16 +216,90 @@ export function backgroundWorkWaiting(writer: RecordWriter): boolean {
 /** Below this, Node cannot load the worker, so a memory stop would kill the next process before it can run. */
 const HEAP_FLOOR_MB = 256;
 
-function launchBackground(writer: RecordWriter, options: EnsureOptions, settings: BackgroundSettings): EnsureResult {
-  const entry = options.entry ?? process.argv[1];
-  if (!entry) return { started: false, reason: "no-entry" };
-  if (!backgroundEnabled(writer)) return { started: false, reason: "disabled" };
+/** The default helper arguments, with this home on the command line so another home is a different command. */
+function launchArgs(args: string[] | undefined, home: string): string[] {
+  const chosen = args ?? ["__background"];
+  if (chosen.length === 1 && chosen[0] === "__background") return ["__background", home];
+  return chosen;
+}
+
+/**
+ * Reserve the start before the process exists. Two commands can both see a free
+ * lease; the write lock lets only one of them launch.
+ */
+function claimLaunch(writer: RecordWriter, settings: BackgroundSettings):
+  { kind: "go"; at: string; replacing?: string } | { kind: "running" | "starting" | "disabled" } {
+  writer.db.exec("BEGIN IMMEDIATE");
+  try {
+    if (!backgroundEnabled(writer)) { writer.db.exec("COMMIT"); return { kind: "disabled" }; }
+    const row = lease(writer);
+    if (helperStillRunning(row) || (leaseLive(row, settings) && row.version === VERSION)) {
+      writer.db.exec("COMMIT");
+      return { kind: "running" };
+    }
+    const spawned = writer.db.prepare("SELECT spawned_at FROM background WHERE id=1").get() as { spawned_at: string | null };
+    // The claim is written before the process exists, so a second start in this window does not launch another helper.
+    if (spawned.spawned_at && Date.now() - Date.parse(spawned.spawned_at) < STARTING_MS) {
+      writer.db.exec("COMMIT");
+      return { kind: "starting" };
+    }
+    let replacing: string | undefined;
+    if (leaseLive(row, settings)) {
+      // Version handshake: ask the old process to finish its batch and hand over.
+      writer.db.prepare("UPDATE background SET request='exit' WHERE id=1 AND owner=?").run(row.owner);
+      replacing = row.version ?? "unknown";
+    }
+    const at = new Date().toISOString();
+    writer.db.prepare("UPDATE background SET spawned_at=? WHERE id=1").run(at);
+    writer.db.exec("COMMIT");
+    return { kind: "go", at, ...(replacing ? { replacing } : {}) };
+  } catch (error) {
+    try { writer.db.exec("ROLLBACK"); } catch { /* closed */ }
+    throw error;
+  }
+}
+
+function claimSpawnSlot(writer: RecordWriter): string | "starting" {
+  writer.db.exec("BEGIN IMMEDIATE");
+  try {
+    const spawned = writer.db.prepare("SELECT spawned_at FROM background WHERE id=1").get() as { spawned_at: string | null };
+    if (spawned.spawned_at && Date.now() - Date.parse(spawned.spawned_at) < STARTING_MS) {
+      writer.db.exec("COMMIT");
+      return "starting";
+    }
+    const at = new Date().toISOString();
+    writer.db.prepare("UPDATE background SET spawned_at=? WHERE id=1").run(at);
+    writer.db.exec("COMMIT");
+    return at;
+  } catch (error) {
+    try { writer.db.exec("ROLLBACK"); } catch { /* closed */ }
+    throw error;
+  }
+}
+
+function releaseClaim(writer: RecordWriter, at: string): void {
+  try { writer.db.prepare("UPDATE background SET spawned_at=NULL WHERE id=1 AND spawned_at=?").run(at); }
+  catch { /* the next start waits out this short claim */ }
+}
+
+function launchBackground(writer: RecordWriter, options: EnsureOptions, settings: BackgroundSettings, claimedAt?: string): EnsureResult {
+  const entry = cliEntryPath(options.entry ?? process.argv[1]);
+  if (!entry || !backgroundEnabled(writer)) {
+    if (claimedAt) releaseClaim(writer, claimedAt);
+    return { started: false, reason: entry ? "disabled" : "no-entry" };
+  }
+  let at = claimedAt;
+  if (!at) {
+    const claimed = claimSpawnSlot(writer);
+    if (claimed === "starting") return { started: false, reason: "starting" };
+    at = claimed;
+  }
   let logFd: number | undefined;
   try {
     logFd = openLog(writer.location.home);
     // The RSS cap can be lower than this floor. The worker still stops as soon as it is over that cap.
     const heapMb = Math.max(settings.memoryMb, HEAP_FLOOR_MB);
-    const child = spawn(process.execPath, [`--max-old-space-size=${heapMb}`, entry, ...(options.args ?? ["__background"])], {
+    const child = spawn(process.execPath, [`--max-old-space-size=${heapMb}`, entry, ...launchArgs(options.args, writer.location.home)], {
       detached: true, windowsHide: true, stdio: ["ignore", logFd, logFd],
       // Never the folder `mex` ran in: on Windows a process's working folder can't be deleted or renamed.
       cwd: writer.location.home,
@@ -231,10 +307,11 @@ function launchBackground(writer: RecordWriter, options: EnsureOptions, settings
     });
     child.on("error", () => { /* reported through the lease never appearing */ });
     child.unref();
-    if (!child.pid) return { started: false, reason: "failed" };
-    writer.db.prepare("UPDATE background SET spawned_at=? WHERE id=1").run(new Date().toISOString());
+    if (!child.pid) { releaseClaim(writer, at); return { started: false, reason: "failed" }; }
+    writer.db.prepare("UPDATE background SET spawned_at=? WHERE id=1 AND spawned_at=?").run(new Date().toISOString(), at);
     return { started: true, pid: child.pid };
   } catch {
+    releaseClaim(writer, at);
     return { started: false, reason: "failed" };
   } finally { if (logFd !== undefined) try { closeSync(logFd); } catch { /* already closed */ } }
 }
@@ -307,6 +384,8 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     try {
       if (!backgroundEnabled(writer)) { writer.db.exec("COMMIT"); return "disabled"; }
       const row = lease(writer);
+      // A stale heartbeat is not a free lease while that same version is still alive.
+      if (row.owner !== self && helperStillRunning(row)) { writer.db.exec("COMMIT"); return "duplicate"; }
       if (leaseLive(row, settings, clock()) && row.owner !== self) {
         writer.db.exec("COMMIT");
         return row.version === VERSION && row.request !== "exit" ? "duplicate" : false;

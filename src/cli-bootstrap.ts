@@ -21,12 +21,24 @@ if (isMainModule) {
     process.exitCode = 1;
   } else if (process.argv.length === 3 && ["--version", "-V"].includes(process.argv[2]!)) {
     console.log(VERSION);
-  } else if (process.argv[2] === "__background" && process.argv.length === 3) {
+  } else if (process.argv[2] === "__background" && (process.argv.length === 3 || process.argv.length === 4)) {
     // MEX's own background process: no telemetry, notices or command parsing.
+    // The optional fourth argument is this home, so uninstall can tell two homes apart.
     const { runBackground } = await import("./record/background.js");
+    const home = process.argv[3];
     // The script is what a memory stop starts again. Without it the worker exits and the job waits.
-    const reason = await runBackground(process.argv[1] ? { entry: process.argv[1] } : {});
-    process.exitCode = reason === "error" ? 1 : 0;
+    const reason = await runBackground({
+      ...(process.argv[1] ? { entry: process.argv[1] } : {}),
+      ...(home ? { home } : {}),
+    });
+    const code = reason === "error" ? 1 : 0;
+    // Leave once the last log line has reached the log file. An open handle must not keep a duplicate helper alive.
+    try {
+      let pending = 2;
+      const finish = () => { if (--pending === 0) process.exit(code); };
+      process.stdout.write("", finish);
+      process.stderr.write("", finish);
+    } catch { process.exit(code); }
   } else if (process.argv[2] === "__ensure-background" && process.argv.length === 3) {
     // Started by the hook shim at session start when work is waiting: start the
     // background process if it isn't running, then exit.
