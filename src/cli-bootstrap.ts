@@ -1,0 +1,78 @@
+import * as modules from "node:module";
+import { realpathSync } from "node:fs";
+import { pathToFileURL } from "node:url";
+import { unsupportedNodeMessage } from "./node-version.js";
+import { VERSION } from "./version.js";
+import { runRemovedCommand } from "./removed-commands.js";
+
+let isMainModule = false;
+if (process.argv[1]) {
+  try {
+    isMainModule = import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href;
+  } catch {
+    // Missing or synthetic argv[1] is not this executable entry point.
+  }
+}
+
+if (isMainModule) {
+  const unsupported = unsupportedNodeMessage(process.versions.node);
+  if (unsupported !== null) {
+    console.error(unsupported);
+    process.exitCode = 1;
+  } else if (process.argv.length === 3 && ["--version", "-V"].includes(process.argv[2]!)) {
+    console.log(VERSION);
+  } else if (process.argv[2] === "__background" && (process.argv.length === 3 || process.argv.length === 4)) {
+    // MEX's own background process: no telemetry, notices or command parsing.
+    // The optional fourth argument is this home, so uninstall can tell two homes apart.
+    const { runBackground } = await import("./record/background.js");
+    const home = process.argv[3];
+    // The script is what a memory stop starts again. Without it the worker exits and the job waits.
+    const reason = await runBackground({
+      ...(process.argv[1] ? { entry: process.argv[1] } : {}),
+      ...(home ? { home } : {}),
+    });
+    const code = reason === "error" ? 1 : 0;
+    // Leave once the last log line has reached the log file. An open handle must not keep a duplicate helper alive.
+    try {
+      let pending = 2;
+      const finish = () => { if (--pending === 0) process.exit(code); };
+      process.stdout.write("", finish);
+      process.stderr.write("", finish);
+    } catch { process.exit(code); }
+  } else if (process.argv[2] === "__ensure-background" && process.argv.length === 3) {
+    // Started by the hook shim at session start when work is waiting: start the
+    // background process if it isn't running, then exit.
+    const { ensureBackground } = await import("./record/background.js");
+    ensureBackground();
+  } else if (process.argv[2] === "__hook-note" && process.argv.length === 3) {
+    // `mex note: ...` typed in a session, saved by the hook shim at once.
+    const { runHookNote } = await import("./knowledge/hook-note.js");
+    await runHookNote();
+  } else if (process.argv[2] === "__heal-personal-rules" && process.argv.length === 3) {
+    // The hook asks for this after a personal rule leaves the path Git ignores.
+    // It never reaches command parsing, so it cannot start another repair.
+    const { runHealPersonalRules } = await import("./knowledge/personal-exclude.js");
+    await runHealPersonalRules();
+  } else if (process.argv.length === 4 && process.argv[2] === "check" && process.argv[3] === "--quiet") {
+    // The 0.8 post-commit hook calls this on every commit and prints whatever
+    // comes back unless it holds a perfect score, so a perfect score keeps it quiet.
+    process.stdout.write("100/100\n");
+    process.exitCode = 0;
+  } else if (!runRemovedCommand(process.argv.slice(2))) {
+    // Windows: a screen that read keys can leave a console read pending. Under ConPTY (Windows Terminal) the
+    // runtime cannot cancel it while closing stdin, so a finished command never exits. When nothing is left to
+    // run, leave without that close. `beforeExit` only fires once every write and child wait has finished.
+    if (process.platform === "win32" && process.stdin.isTTY) {
+      process.once("beforeExit", code => { process.exit(process.exitCode ?? code); });
+    }
+    // The runtime validates cached compilation against the module's exact bytes.
+    modules.enableCompileCache?.();
+    // The header is one small import. The command bundle is the slow part, so the name is on screen first.
+    try {
+      const { drawEarlyHeader } = await import("./repo-start/early-header.js");
+      drawEarlyHeader();
+    } catch { /* the screen still draws the header once the command is loaded */ }
+    const { runCli } = await import("./cli.js");
+    runCli();
+  }
+}

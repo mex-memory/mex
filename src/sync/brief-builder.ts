@@ -20,11 +20,13 @@ export async function buildCombinedBrief(
   }
 
   const groundingInstructions = buildGroundingRepairInstructions(targets);
+  const wikiInstructions = buildWikiReviewInstructions(targets);
   return `The following scaffold files have drift issues that need fixing. Fix all of them in one pass.
 
 ${sections.map((s, i) => `━━━ File ${i + 1}/${sections.length} ━━━\n\n${s}`).join("\n\n")}
 
 ${groundingInstructions}
+${wikiInstructions}
 
 Update each file to fix its issues. Only change what's necessary — do not rewrite sections that are correct.
 When a referenced path no longer exists, find the correct current path from the filesystem context above and update the reference.`;
@@ -37,12 +39,14 @@ export async function buildSyncBrief(
 ): Promise<string> {
   const section = await buildFileSection(target, projectRoot);
   const groundingInstructions = buildGroundingRepairInstructions([target]);
+  const wikiInstructions = buildWikiReviewInstructions([target]);
 
   return `The following scaffold file has drift issues that need fixing:
 
 ${section}
 
 ${groundingInstructions}
+${wikiInstructions}
 
 Update the file to fix these issues. Only change what's necessary — do not rewrite sections that are correct.
 When a referenced path no longer exists, find the correct current path from the filesystem context above and update the reference.`;
@@ -60,11 +64,15 @@ whole useful neighborhood, but ground only functions/methods that embody claims
 the repaired prose actually makes. Keep broad files sparse.
 
 - GROUNDING_DRIFT/body change: decide whether the claim changed from the supplied
-  old/new body. Repair only affected prose, then refresh that grounds_to entry
-  with the current node id and the exact current \`fingerprint\` from graph JSONL.
+  old/new body. Repair only affected prose. For a link that names no Wiki
+  entity, preserve the existing grounds_to fingerprint and bodyHash until the
+  user explicitly accepts that entry in sync's grounding review; completing the
+  agent session does not accept it. A link on a Wiki entity follows WIKI ENTITY
+  REVIEW below.
 - MOVED: sync may have already durably rebound a high-confidence move. Verify the
   grounds_to id and every inline mex:// anchor for that symbol use the new id,
-  and refresh the frontmatter fingerprint from the same new-node graph fact.
+  and retain its previous bodyHash. Identity repair does not establish that the
+  documented behavior still agrees with the implementation.
 - AMBIGUOUS: adjudicate the surfaced candidate with scope/query/impact. If it is
   the same behavior, update grounds_to and any matching inline anchor to that id;
   otherwise choose the correct graph node or remove the stale grounding/anchor.
@@ -72,11 +80,85 @@ the repaired prose actually makes. Keep broad files sparse.
   grounds_to entries and inline anchors; if replacement behavior exists, ground
   and anchor the replacement using exact graph facts.
 
-Frontmatter entries are \`{ node, fingerprint }\`. Inline navigation is exactly
-\`mex://<nodeId>\`: fingerprints belong ONLY in grounds_to and never in an URI.
+Frontmatter entries are \`{ node, fingerprint, bodyHash? }\`. Leave an existing
+entry's fingerprint and bodyHash as they are. When you add an entry or change an
+entry's node id, write the node id only (drop the old node's fingerprint, keep
+its bodyHash): MEX records the fingerprint from the graph when the session ends
+and rejects an id the graph does not hold. Never copy or invent a fingerprint.
+Never erase a prior bodyHash to make drift disappear. Inline navigation is
+exactly \`mex://<nodeId>\`, never with a fingerprint in the URI.
 Anchor only load-bearing symbol mentions, without changing their visible text.
-Before finishing, re-read each changed file and verify ids/fingerprints resolve,
+Before finishing, re-read each changed file and verify the ids resolve,
 no grounding or anchor is duplicated, and unrelated prose remains untouched.`;
+}
+
+/** One flagged Wiki entity: its id, title, file, and each flagged link's code and verdict. */
+export interface FlaggedEntity {
+  id: string;
+  title: string;
+  file: string;
+  links: string[];
+}
+
+/** Wiki entities whose links `check` flagged, in first-seen order. */
+export function flaggedWikiEntities(targets: readonly SyncTarget[]): FlaggedEntity[] {
+  const byId = new Map<string, FlaggedEntity>();
+  for (const target of targets) {
+    for (const issue of target.issues) {
+      if (issue.entity === undefined || !issue.code.startsWith("GROUNDING_")) continue;
+      const entry = byId.get(issue.entity.id)
+        ?? { id: issue.entity.id, title: issue.entity.title, file: target.file, links: [] };
+      entry.links.push(`${issue.code}${issue.verdict === undefined ? "" : ` (${issue.verdict})`}`);
+      byId.set(issue.entity.id, entry);
+    }
+  }
+  return [...byId.values()];
+}
+
+/**
+ * Review of flagged Wiki entities, in the same session as scaffold drift.
+ *
+ * The agent compares each fact with the code as recorded and as it is now and
+ * decides whether every statement still holds. It re-records only through
+ * `mex wiki reground`, which derives every hash from the live graph.
+ */
+function buildWikiReviewInstructions(targets: SyncTarget[]): string {
+  const flagged = flaggedWikiEntities(targets);
+  if (flagged.length === 0) return "";
+  const list = flagged
+    .map((entity) => `- ${entity.id} "${entity.title}" (${entity.file}): ${entity.links.join(", ")}`)
+    .join("\n");
+  return `
+WIKI ENTITY REVIEW — each entity below states facts about code that changed:
+
+${list}
+
+For each entity, compare its text with the grounded code as recorded ("Old body"
+above) and as it is now ("New body", or \`mex graph get <nodeId>\`). Check every
+statement, including complete lists, exclusions, defaults, and negative claims.
+Check what was added as well as what disappeared: unchanged named tokens do not
+prove that a claim remains true. For example, h018 says the complete CORS default
+method list is GET, HEAD, PUT, POST, DELETE, PATCH. Adding QUERY falsifies that
+claim even though every previously named method is still present. Inspect every
+symbol the fact depends on, including constants or helpers outside its one link;
+relink the fact to all load-bearing dependencies when repairing it.
+
+Successful agent execution and renewed hashes are not semantic approval. Only
+re-record after this comparison establishes the text, and put the review evidence
+in the operation's --reason. If evidence is incomplete, choose UNSURE.
+Then decide exactly one:
+
+- STILL TRUE: every statement holds for the current code. Run
+  \`mex wiki reground <entity-id> --apply\`. It re-records every link of the
+  entity from the live graph, following a moved symbol to its new id.
+- CHANGED: a statement no longer holds. Edit only the entity's text so that it
+  is true for the current code, then run \`mex wiki reground <entity-id> --apply\`.
+- UNSURE: change nothing. The entity keeps its flag for a person to decide.
+
+GROUNDING_GONE and GROUNDING_AMBIGUOUS links have no code to re-record against,
+and \`mex wiki reground\` refuses them. Repair them as described above (relink to
+the right node or remove the link, and fix the text), or leave them flagged.
+Never write or edit node ids, fingerprints, bodyHash or codeHash by hand.`;
 }
 
 /** Build the content section for a single target (no wrapper instructions) */
@@ -102,9 +184,19 @@ async function buildFileSection(
     .filter((i) => i.claim?.kind === "path")
     .map((i) => i.claim!.value);
 
-  const diff = claimedPaths.length
-    ? await getGitDiff(claimedPaths, projectRoot)
-    : target.gitDiff ?? "";
+  let diff = "";
+  let diffNote = "";
+  if (claimedPaths.length) {
+    try { diff = await getGitDiff(claimedPaths, projectRoot); }
+    catch (error) {
+      // An empty diff would read as "nothing changed". The sentence says the read did not finish.
+      diffNote = error instanceof Error && error.message
+        ? error.message
+        : "Git didn't finish, so MEX didn't read the recent changes. Run this again.";
+    }
+  } else {
+    diff = target.gitDiff ?? "";
+  }
 
   // For MISSING_PATH issues, find what actually exists nearby
   const fileContext = buildFileContext(target, projectRoot);
@@ -126,7 +218,11 @@ ${fileContent}
 ${fileContext}`;
   }
 
-  if (diff) {
+  if (diffNote) {
+    section += `
+
+**Recent git changes:** ${diffNote}`;
+  } else if (diff) {
     section += `
 
 **Recent git changes in referenced paths:**

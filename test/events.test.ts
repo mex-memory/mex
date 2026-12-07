@@ -1,8 +1,8 @@
 import { describe, it, expect, beforeEach, afterEach, vi } from "vitest";
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdtempSync, mkdirSync, rmSync, readFileSync, writeFileSync, readdirSync, statSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { appendEvent, runLog, readEvents, runTimeline } from "../src/events.js";
+import { appendEvent, runLog, readEvents, type EventEntry } from "../src/events.js";
 import type { MexConfig } from "../src/types.js";
 
 let tmpDir: string;
@@ -18,6 +18,15 @@ afterEach(() => {
   rmSync(tmpDir, { recursive: true, force: true });
   vi.restoreAllMocks();
 });
+
+function writeHistory(entries: Array<Partial<EventEntry> & Pick<EventEntry, "message">>): string {
+  const path = join(tmpDir, ".mex/events/decisions.jsonl");
+  mkdirSync(join(tmpDir, ".mex/events"), { recursive: true });
+  writeFileSync(path, entries.map((entry) => JSON.stringify({
+    timestamp: "2026-05-14T00:00:00.000Z", kind: "note", files: [], cwd: ".", ...entry,
+  })).join("\n") + "\n");
+  return path;
+}
 
 describe("events", () => {
   it("appends log entries as JSONL", async () => {
@@ -64,10 +73,19 @@ describe("events", () => {
     expect(readEvents(config)).toHaveLength(1);
   });
 
-  it("timeline can emit JSON", async () => {
-    await runLog(config, "hello", {});
-    const spy = vi.spyOn(console, "log").mockImplementation(() => {});
-    await runTimeline(config, { json: true });
-    expect(spy.mock.calls.at(-1)?.[0]).toContain('"events"');
+  it("bounds legacy timeline projection to the newest 10,000 records", () => {
+    mkdirSync(join(tmpDir, ".mex/events"), { recursive: true });
+    const lines = Array.from({ length: 10_001 }, (_, index) => JSON.stringify({
+      timestamp: "2026-05-14T00:00:00.000Z",
+      kind: "note",
+      message: String(index),
+      files: [],
+    }));
+    writeFileSync(join(tmpDir, ".mex/events/decisions.jsonl"), `${lines.join("\n")}\n`);
+
+    const events = readEvents(config);
+    expect(events).toHaveLength(10_000);
+    expect(events[0]?.message).toBe("1");
+    expect(events.at(-1)?.message).toBe("10000");
   });
 });
