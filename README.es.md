@@ -160,13 +160,6 @@ Una nota con comprobaciones también lista contra qué se comprobó, con hashes 
 
 Pasa un análisis de secretos y se escribe en `.mex/handoffs/`. Tú haces el commit; MEX nunca sube nada. La siguiente sesión en esa rama lo recibe una vez.
 
-## Qué probamos
-
-Ejecuciones reales en Windows 11, el 17 de noviembre de 2026, con Claude Code 2.1.326 y Codex 0.165. Cada una fue una sola ejecución sobre la muestra indicada. No son afirmaciones generales.
-
-- **Dilo una vez:** 6 notas guardadas con `mex note`, y luego una nueva sesión sin permiso para usar herramientas. Claude Code respondió 6 de 6 a partir de ellas, y Codex también. Con MEX desactivado, Claude respondió «desconocido» a 5 de las 6.
-- **Entre agentes:** a Claude Code (Sonnet) se le dijo de pasada «en este repo siempre usamos pnpm». Guardó la regla con `mex note`, y una nueva sesión de Codex respondió después «pnpm» sin herramientas.
-
 ## Privacidad, telemetría y coste
 
 - **Tus notas se quedan en tu máquina** hasta que las compartes mediante una rama de git revisada. MEX no tiene servicio alojado y no necesita cuenta de MEX ni clave de API.

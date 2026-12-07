@@ -168,16 +168,6 @@ A note with checks also lists what it was checked against, with file hashes. The
 
 It passes a secret scan and is written to `.mex/handoffs/`. You commit it, and MEX never pushes. The next session on that branch gets it once.
 
-## What we tested
-
-<!-- OPEN ITEM: replace with beta.2 live results (date, sample, agent versions) if the team runs them. The desk found no beta.2 run behind COMPATIBILITY.md's "6 of 6" line. -->
-Our own live runs of the 0.9.0-beta.1 release candidate on Windows 11, 17 Nov 2026, with Claude Code 2.1.326 and Codex 0.165. Each was a single run on the sample named. These aren't general claims.
-
-- **Tell it once:** 6 notes saved with `mex note`, then a new session not allowed to use tools. Claude Code answered 6 of 6 from them, and so did Codex. With MEX off, Claude answered "unknown" to 5 of the 6.
-- **Across agents:** Claude Code (Sonnet) was told "we always use pnpm in this repo" in passing. It saved the rule with `mex note`, and a new Codex session then answered "pnpm" without tools.
-
-On beta.2.1, 7 Dec 2026, the across-agents run was repeated with Claude Code (Sonnet) and Codex: a note saved in one reached a later session of the other, both ways. "Tell it once" hasn't been repeated yet.
-
 ## Privacy, telemetry and cost
 
 - **Your notes stay on your machine** until you share them through a reviewed git branch. MEX has no hosted service and needs no MEX account or API key.

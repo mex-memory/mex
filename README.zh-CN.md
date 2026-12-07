@@ -160,13 +160,6 @@ apps/api tests use mocha, not jest, despite the root jest.config.js
 
 它会通过机密信息扫描，并写入 `.mex/handoffs/`。由你提交，MEX 从不推送。这个分支上的下一个会话会收到它一次。
 
-## 我们测试了什么
-
-2026 年 11 月 17 日在 Windows 11 上的实测，使用 Claude Code 2.1.326 和 Codex 0.165。每项都只是在所列样本上的一次运行，不代表普遍结论。
-
-- **说一次就够：** 用 `mex note` 保存 6 条笔记，然后开启一个不允许使用工具的新会话。Claude Code 依据笔记答对 6 题中的 6 题，Codex 也一样。关闭 MEX 后，Claude 对其中 5 题回答“不知道”。
-- **跨智能体：** 在对话中顺口告诉 Claude Code（Sonnet）“这个仓库我们一直用 pnpm”。它用 `mex note` 保存了这条规则，随后一个新的 Codex 会话在不用工具的情况下回答了“pnpm”。
-
 ## 隐私、遥测与费用
 
 - **你的笔记留在你的机器上**，直到你通过经过审查的 git 分支共享它们。MEX 没有托管服务，不需要 MEX 账号或 API 密钥。
