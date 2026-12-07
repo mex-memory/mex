@@ -5,7 +5,6 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"sort"
 	"strings"
 
@@ -238,16 +237,16 @@ func (c *scriptCover) textCovers(text, dir string, depth int) bool {
 }
 
 func spawnRunsTests(line string) bool {
-	if !spawnCall.MatchString(line) {
+	if !spawnCall().MatchString(line) {
 		return false
 	}
-	return invokedTest.MatchString(line) || quotedRunner.MatchString(line)
+	return invokedTest().MatchString(line) || quotedRunner().MatchString(line)
 }
 
 var (
-	spawnCall    = regexp.MustCompile(`(?i)\b(?:execFileSync|execSync|spawnSync|spawn|Popen|os\.system)\s*\(`)
-	quotedRunner = regexp.MustCompile(`['"](?:vitest|jest|mocha|pytest|phpunit|ctest)['"]`)
-	pythonImport = regexp.MustCompile(`^(?:from|import)\s+(?:django\.test|unittest|pytest)\b|\bpytest\.main\s*\(|\bunittest\.main\s*\(|\bget_runner\s*\(`)
+	spawnCall    = lazy(`(?i)\b(?:execFileSync|execSync|spawnSync|spawn|Popen|os\.system)\s*\(`)
+	quotedRunner = lazy(`['"](?:vitest|jest|mocha|pytest|phpunit|ctest)['"]`)
+	pythonImport = lazy(`^(?:from|import)\s+(?:django\.test|unittest|pytest)\b|\bpytest\.main\s*\(|\bunittest\.main\s*\(|\bget_runner\s*\(`)
 )
 
 func pythonImportsTests(text string) bool {
@@ -256,7 +255,7 @@ func pythonImportsTests(text string) bool {
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue
 		}
-		if pythonImport.MatchString(line) {
+		if pythonImport().MatchString(line) {
 			return true
 		}
 	}
@@ -372,7 +371,7 @@ func makeAssign(line string) (string, string, bool) {
 	if _, _, ok := makeRuleLine(line); ok {
 		return "", "", false
 	}
-	m := assignRE.FindStringSubmatch(line)
+	m := assignRE().FindStringSubmatch(line)
 	if m == nil {
 		return "", "", false
 	}
@@ -380,13 +379,13 @@ func makeAssign(line string) (string, string, bool) {
 }
 
 var (
-	assignRE = regexp.MustCompile(`^([A-Za-z_][A-Za-z0-9_]*)\s*[:?+]?=\s*(.*)$`)
+	assignRE = lazy(`^([A-Za-z_][A-Za-z0-9_]*)\s*[:?+]?=\s*(.*)$`)
 	// The colon is not consumed past itself: `ci:test` keeps `test` as a prerequisite.
-	makeRuleRE = regexp.MustCompile(`^([A-Za-z0-9_.%/-]+(?:\s+[A-Za-z0-9_.%/-]+)*)\s*(:+)`)
+	makeRuleRE = lazy(`^([A-Za-z0-9_.%/-]+(?:\s+[A-Za-z0-9_.%/-]+)*)\s*(:+)`)
 )
 
 func makeRuleLine(line string) ([]string, []string, bool) {
-	m := makeRuleRE.FindStringSubmatch(line)
+	m := makeRuleRE().FindStringSubmatch(line)
 	if m == nil {
 		return nil, nil, false
 	}
@@ -412,12 +411,12 @@ func makeRuleLine(line string) ([]string, []string, bool) {
 }
 
 func expandMake(line string, vars map[string]string) string {
-	return makeVar.ReplaceAllStringFunc(line, func(all string) string {
+	return makeVar().ReplaceAllStringFunc(line, func(all string) string {
 		name := all[2 : len(all)-1]
 		if name == "MAKE" {
 			return "make"
 		}
-		if simpleName.MatchString(name) {
+		if simpleName().MatchString(name) {
 			return vars[name]
 		}
 		return ""
@@ -425,8 +424,8 @@ func expandMake(line string, vars map[string]string) string {
 }
 
 var (
-	makeVar    = regexp.MustCompile(`\$\(([^)]+)\)|\$\{([^}]+)\}`)
-	simpleName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_]*$`)
+	makeVar    = lazy(`\$\(([^)]+)\)|\$\{([^}]+)\}`)
+	simpleName = lazy(`^[A-Za-z_][A-Za-z0-9_]*$`)
 )
 
 func (c *scriptCover) makefile(words []string) string {
@@ -533,10 +532,10 @@ func firstJust(text string) string {
 	return ""
 }
 
-var justHeader = regexp.MustCompile(`^([A-Za-z0-9_-]+)\s*(?: .*)?:`)
+var justHeader = lazy(`^([A-Za-z0-9_-]+)\s*(?: .*)?:`)
 
 func justName(line string) string {
-	m := justHeader.FindStringSubmatch(line)
+	m := justHeader().FindStringSubmatch(line)
 	if m == nil {
 		return ""
 	}
@@ -731,7 +730,7 @@ func (c *scriptCover) followRake(words []string, depth int) (bool, bool) {
 	if task == "" {
 		task = rakeDefault(text)
 	}
-	if task == "test" && rakeHelper.MatchString(text) && (strings.Contains(text, "Minitest::TestTask.create") || strings.Contains(text, "Rake::TestTask.new")) {
+	if task == "test" && rakeHelper().MatchString(text) && (strings.Contains(text, "Minitest::TestTask.create") || strings.Contains(text, "Rake::TestTask.new")) {
 		return true, true
 	}
 	if task == "spec" && strings.Contains(text, "RSpec::Core::RakeTask.new") {
@@ -740,14 +739,14 @@ func (c *scriptCover) followRake(words []string, depth int) (bool, bool) {
 	return false, true
 }
 
-var rakeDefaultRE = regexp.MustCompile(`task\s+:?default\s*(?::|=>)\s*:?([A-Za-z0-9_]+)`)
-var rakeHelper = regexp.MustCompile(`Minitest::TestTask\.create|Rake::TestTask\.new`)
+var rakeDefaultRE = lazy(`task\s+:?default\s*(?::|=>)\s*:?([A-Za-z0-9_]+)`)
+var rakeHelper = lazy(`Minitest::TestTask\.create|Rake::TestTask\.new`)
 
 func rakeDefault(text string) string {
-	if m := rakeDefaultRE.FindStringSubmatch(text); m != nil {
+	if m := rakeDefaultRE().FindStringSubmatch(text); m != nil {
 		return m[1]
 	}
-	if rakeHelper.MatchString(text) {
+	if rakeHelper().MatchString(text) {
 		return "test"
 	}
 	return ""
@@ -799,7 +798,7 @@ func cargoMakeCovers(text, task string, depth int) bool {
 	if (strings.Contains(section, `command = "cargo"`) || strings.Contains(section, `command="cargo"`)) && strings.Contains(section, `"test"`) {
 		return true
 	}
-	dep := cargoDeps.FindStringSubmatch(section)
+	dep := cargoDeps().FindStringSubmatch(section)
 	if dep == nil {
 		return false
 	}
@@ -812,19 +811,19 @@ func cargoMakeCovers(text, task string, depth int) bool {
 	return false
 }
 
-var cargoDeps = regexp.MustCompile(`dependencies\s*=\s*\[([^\]]*)\]`)
+var cargoDeps = lazy(`dependencies\s*=\s*\[([^\]]*)\]`)
 
 func (c *scriptCover) cargoAlias() bool {
 	for _, name := range []string{".cargo/config.toml", ".cargo/config"} {
 		text, ok := c.read(name, 64<<10)
-		if ok && cargoAliasXT.MatchString(text) {
+		if ok && cargoAliasXT().MatchString(text) {
 			return true
 		}
 	}
 	return false
 }
 
-var cargoAliasXT = regexp.MustCompile(`(?m)^\s*xtask\s*=`)
+var cargoAliasXT = lazy(`(?m)^\s*xtask\s*=`)
 
 func xtaskRunsTests(text string) bool {
 	var b strings.Builder
@@ -838,10 +837,10 @@ func xtaskRunsTests(text string) bool {
 	if strings.Contains(code, "cargo test") {
 		return true
 	}
-	return xtaskCargo.MatchString(code)
+	return xtaskCargo().MatchString(code)
 }
 
-var xtaskCargo = regexp.MustCompile(`"cargo"[\s\S]{0,200}"test"`)
+var xtaskCargo = lazy(`"cargo"[\s\S]{0,200}"test"`)
 
 func sectionAfter(text, header string) string {
 	at := strings.Index(text, header)
@@ -849,13 +848,13 @@ func sectionAfter(text, header string) string {
 		return ""
 	}
 	rest := text[at+len(header):]
-	if next := sectionHeader.FindStringIndex(rest); next != nil {
+	if next := sectionHeader().FindStringIndex(rest); next != nil {
 		rest = rest[:next[0]]
 	}
 	return rest
 }
 
-var sectionHeader = regexp.MustCompile(`(?m)^\[`)
+var sectionHeader = lazy(`(?m)^\[`)
 
 // ── turbo and nx ──
 

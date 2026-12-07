@@ -99,10 +99,10 @@ func CompactCommand(command string) string {
 	// The closer's newline belongs to the body, so the next command was
 	// left glued to the placeholder. A break keeps it a part of its own.
 	skeleton = strings.ReplaceAll(skeleton, "<<__DOC_", "__DOC_")
-	return markerBreak.ReplaceAllString(skeleton, "$0\n")
+	return markerBreak().ReplaceAllString(skeleton, "$0\n")
 }
 
-var markerBreak = regexp.MustCompile(`__(?:DOC|HS)_\d+__`)
+var markerBreak = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`__(?:DOC|HS)_\d+__`) })
 
 func tailAfterBreak(s string, max int) string {
 	if len(s) <= max || max <= 0 {

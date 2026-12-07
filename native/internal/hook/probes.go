@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	localrecord "github.com/mex-memory/mex/native/record"
@@ -19,10 +20,10 @@ type explicitProbeInput struct {
 	Detail                                  json.RawMessage
 }
 
-var reportEntry = regexp.MustCompile(`^mx_[a-z0-9]{6,64}$`)
-var reportProject = regexp.MustCompile(`^[gf]-[a-f0-9]{24}$`)
-var reportHash = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
-var reportInvocation = regexp.MustCompile(`^[a-f0-9-]{36}$`)
+var reportEntry = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^mx_[a-z0-9]{6,64}$`) })
+var reportProject = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[gf]-[a-f0-9]{24}$`) })
+var reportHash = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^sha256:[a-f0-9]{64}$`) })
+var reportInvocation = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-f0-9-]{36}$`) })
 
 func agentReport(in explicitProbeInput) bool {
 	var d struct {
@@ -31,8 +32,8 @@ func agentReport(in explicitProbeInput) bool {
 		EntryHash                      string `json:"entry_hash"`
 	}
 	if in.Kind != "wrong" || len(in.Detail) > 1024 || json.Unmarshal(in.Detail, &d) != nil || d.Version != 1 || d.Type != "agent-report" ||
-		len(d.Reason) == 0 || strings.ContainsAny(d.Reason, "\r\n\x00") || !reportHash.MatchString(d.EntryHash) || !reportInvocation.MatchString(in.Invocation) ||
-		d.Invocation != in.Invocation || !reportEntry.MatchString(in.Entry) || !reportProject.MatchString(in.Project) || len(in.Session) > 512 {
+		len(d.Reason) == 0 || strings.ContainsAny(d.Reason, "\r\n\x00") || !reportHash().MatchString(d.EntryHash) || !reportInvocation().MatchString(in.Invocation) ||
+		d.Invocation != in.Invocation || !reportEntry().MatchString(in.Entry) || !reportProject().MatchString(in.Project) || len(in.Session) > 512 {
 		return false
 	}
 	switch d.Kind {

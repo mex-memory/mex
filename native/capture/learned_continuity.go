@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 	"unicode"
 	"unicode/utf8"
@@ -30,8 +31,8 @@ type learnedContinuity struct {
 	Items    []learnedItem `json:"items"`
 }
 
-var learnedID = regexp.MustCompile(`^[a-f0-9]{24}$`)
-var learnedHead = regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`)
+var learnedID = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-f0-9]{24}$`) })
+var learnedHead = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^(?:[a-f0-9]{40}|[a-f0-9]{64})$`) })
 
 // LearnedContinuityCarries reads Node-owned derived data, never repairs or
 // writes record.db. Per-item notice IDs survive later batches and hook snapshots.
@@ -81,7 +82,7 @@ func LearnedContinuityCarries(ev contract.Event, env Env) []Carry {
 	seen := map[string]bool{}
 	for _, item := range saved.Items {
 		at, err := time.Parse(time.RFC3339Nano, item.At)
-		if err != nil || at.After(now(env)) || now(env).Sub(at) >= ContinuityTTL || !learnedID.MatchString(item.ID) || !learnedHead.MatchString(item.Head) || len(item.Session) == 0 || len(item.Session) > 512 || item.Session == ev.SessionID {
+		if err != nil || at.After(now(env)) || now(env).Sub(at) >= ContinuityTTL || !learnedID().MatchString(item.ID) || !learnedHead().MatchString(item.Head) || len(item.Session) == 0 || len(item.Session) > 512 || item.Session == ev.SessionID {
 			continue
 		}
 		if item.Text == "" || utf8.RuneCountInString(item.Text) > 120 || strings.IndexFunc(item.Text, unicode.IsControl) >= 0 || Redact(item.Text) != item.Text || seen[item.ID] {

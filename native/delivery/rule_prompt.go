@@ -27,18 +27,18 @@ var (
 	// "From now on" says the habit outlives the task, so it wins over a tie
 	// such as "don't commit this yet". "In this repo" does not: it also shows
 	// up on ordinary tasks ("run the tests in this repo").
-	policyFrame = regexp.MustCompile(`(?i)\b(?:from now on|going forward|in future|in the future|as a rule)\b`)
+	policyFrame = lazy(`(?i)\b(?:from now on|going forward|in future|in the future|as a rule)\b`)
 
 	// A team habit is the point of the sentence ("We don't use yarn"), not a
 	// relative clause ("the parser we don't use").
-	habitLead = regexp.MustCompile(`(?i)(?:^|[,:;]\s*|\b(?:and|but|so|also|remember|please)\b\s+)we (?:always|never|prefer|avoid|use|don'?t use|do not use|don'?t|do not)\b`)
+	habitLead = lazy(`(?i)(?:^|[,:;]\s*|\b(?:and|but|so|also|remember|please)\b\s+)we (?:always|never|prefer|avoid|use|don'?t use|do not use|don'?t|do not)\b`)
 	// "we always" / "we don't use" still counts beside "here". Bare "we use" does not.
-	explicitHabit = regexp.MustCompile(`(?i)\bwe (?:always|never|prefer|avoid|don'?t use|do not use)\b`)
-	weNeed        = regexp.MustCompile(`(?i)\bwe (?:don'?t|do not) need\b`)
+	explicitHabit = lazy(`(?i)\bwe (?:always|never|prefer|avoid|don'?t use|do not use)\b`)
+	weNeed        = lazy(`(?i)\bwe (?:don'?t|do not) need\b`)
 
 	// Points at the work in front of the agent. "this repo" is not in here;
 	// a bare "this" plus whatever noun follows is handled by thisTie.
-	hardDeicticRe = regexp.MustCompile(`(?i)` +
+	hardDeicticRe = lazy(`(?i)` +
 		`\b(?:this time|right now|for now|just this|this once|yet)\b` +
 		`|\b(?:this|that)[.!?]?$` +
 		`|\bin your (?:answer|reply|response|message)\b` +
@@ -47,30 +47,30 @@ var (
 		`|\buntil you finish\b`)
 	// "the function you're fixing" and "the function you're writing" are the
 	// same tie: the verb is whatever they are doing right now.
-	youDoing = regexp.MustCompile(`(?i)\byou(?:'re| are) (?:\w+ )?\w+ing\b`)
+	youDoing = lazy(`(?i)\byou(?:'re| are) (?:\w+ )?\w+ing\b`)
 	// "for this run", "for this column", "for this" at the end.
-	forThis = regexp.MustCompile(`(?i)\bfor this\b`)
+	forThis = lazy(`(?i)\bfor this\b`)
 	// "this" plus the next word. A whole-repo word is where a practice lives,
 	// not the task in front of the agent.
-	thisMention = regexp.MustCompile(`(?i)\bthis(?:\s+([a-z0-9]+))?`)
-	nowWord     = regexp.MustCompile(`(?i)\bnow\b`)
+	thisMention = lazy(`(?i)\bthis(?:\s+([a-z0-9]+))?`)
+	nowWord     = lazy(`(?i)\bnow\b`)
 
 	// "the fix" is this change. A condition ("without a test") means it still applies later.
-	specificWork      = regexp.MustCompile(`(?i)\bthe fix\b`)
-	practiceCondition = regexp.MustCompile(`(?i)\b(?:without|unless)\b|\bbefore you (?:commit|push|merge)\b`)
-	barePronoun       = regexp.MustCompile(`(?i)\b(?:it|them)\b`)
-	hereWord          = regexp.MustCompile(`(?i)\bhere\b`)
-	hereIs            = regexp.MustCompile(`(?i)\bhere is\b`)
-	leadingHere       = regexp.MustCompile(`(?i)^here\s*:`)
+	specificWork      = lazy(`(?i)\bthe fix\b`)
+	practiceCondition = lazy(`(?i)\b(?:without|unless)\b|\bbefore you (?:commit|push|merge)\b`)
+	barePronoun       = lazy(`(?i)\b(?:it|them)\b`)
+	hereWord          = lazy(`(?i)\bhere\b`)
+	hereIs            = lazy(`(?i)\bhere is\b`)
+	leadingHere       = lazy(`(?i)^here\s*:`)
 
 	// The sentence opens by locating a practice in the repo, not by mentioning
 	// the repo in passing ("run the tests in this repo").
-	placeLed = regexp.MustCompile(`(?i)^(?:(?:please|pls|plz)\b[\s,]*)?(?:in this (?:repo|repository|project|codebase)|in our (?:repo|repository|project))\b`)
+	placeLed = lazy(`(?i)^(?:(?:please|pls|plz)\b[\s,]*)?(?:in this (?:repo|repository|project|codebase)|in our (?:repo|repository|project))\b`)
 	// "run" is left out: "in this repo, run the tests" is still an order to do a step.
-	placePractice = regexp.MustCompile(`(?i)\b(?:always|never|prefer|avoid|don'?t|do not|must not|use|stop using|not use)\b`)
+	placePractice = lazy(`(?i)\b(?:always|never|prefer|avoid|don'?t|do not|must not|use|stop using|not use)\b`)
 
 	// A practice word, or "use … instead of". "never mind" is stripped first.
-	strongPractice = regexp.MustCompile(`(?i)` +
+	strongPractice = lazy(`(?i)` +
 		`\b(?:always|never|prefer|avoid)\b` +
 		`|\b(?:do not|don'?t|must not|cannot|can'?t) use\b` +
 		`|\bnot use\b` +
@@ -78,19 +78,19 @@ var (
 		`|\bmust not\b` +
 		`|\buse\b[^.!?\n]{0,120}\binstead of\b`)
 	// "Remember to use pnpm" is a practice. "Remember to run the tests" is a reminder.
-	rememberUse = regexp.MustCompile(`(?i)\bremember\b[^.!?\n]{0,80}\buse\b`)
+	rememberUse = lazy(`(?i)\bremember\b[^.!?\n]{0,80}\buse\b`)
 	// "Run the linter before you push" is a standing gate. "Fix the null check
 	// before you commit" is this task, and does not start with a check verb.
-	standingGate = regexp.MustCompile(`(?i)^(?:(?:please|pls|plz)\s+)?(?:make sure you\s+)?(?:(?:don'?t|do not|always|never)\s+)?(?:run|lint|format|reformat|check|test)\b[^.!?\n]{0,100}\bbefore you (?:commit|push|merge)\b`)
+	standingGate = lazy(`(?i)^(?:(?:please|pls|plz)\s+)?(?:make sure you\s+)?(?:(?:don'?t|do not|always|never)\s+)?(?:run|lint|format|reformat|check|test)\b[^.!?\n]{0,100}\bbefore you (?:commit|push|merge)\b`)
 
-	standingBan = regexp.MustCompile(`(?i)\b(?:never|do not|don'?t)(?: ever)? (?:commit|push)\b`)
-	dontRe      = regexp.MustCompile(`(?i)\b(?:do not|don'?t)\b`)
+	standingBan = lazy(`(?i)\b(?:never|do not|don'?t)(?: ever)? (?:commit|push)\b`)
+	dontRe      = lazy(`(?i)\b(?:do not|don'?t)\b`)
 	// The object of a bare "don't commit" when it is this task's work, not a class
 	// ("lockfiles", "to main"). "files under" is matched separately and still counts.
-	currentWork = regexp.MustCompile(`(?i)\bthe (?:fix|fixes|change|changes|diff|patch|pr|branch|branches|commit|bug|bugs|test|tests|type|types|migration|build|file|files|function|helper|button|page|snapshot)\b`)
+	currentWork = lazy(`(?i)\bthe (?:fix|fixes|change|changes|diff|patch|pr|branch|branches|commit|bug|bugs|test|tests|type|types|migration|build|file|files|function|helper|button|page|snapshot)\b`)
 	// A class marker a single path does not have. "src/app.ts" is this file.
 	// "src/generated/api.ts" is a class because of "generated".
-	generalShape = regexp.MustCompile(`(?i)` +
+	generalShape = lazy(`(?i)` +
 		`\bfiles?\s+under\b` +
 		`|\bgenerated\b` +
 		`|\blockfiles?\b` +
@@ -106,80 +106,80 @@ var (
 		`|\bfloating promises?\b` +
 		`|\bboolean (?:arguments?|flags?)\b`)
 	// "tests that hit the network" is a class. "the tests that failed" is this run.
-	definiteThat = regexp.MustCompile(`(?i)\bthe (?:tests?|types?|migration|migrations|build|builds|bug|bugs|fix|fixes|file|files|function|functions|change|changes|diff|diffs|button|buttons|page|pages|helper|helpers|snapshot|snapshots|error|errors|failure|failures|branch|branches)\s+that\b`)
-	classCue     = regexp.MustCompile(`(?i)\b(?:that|which)\b`)
+	definiteThat = lazy(`(?i)\bthe (?:tests?|types?|migration|migrations|build|builds|bug|bugs|fix|fixes|file|files|function|functions|change|changes|diff|diffs|button|buttons|page|pages|helper|helpers|snapshot|snapshots|error|errors|failure|failures|branch|branches)\s+that\b`)
+	classCue     = lazy(`(?i)\b(?:that|which)\b`)
 
 	// A bound is a practice whatever the verb is: "keep functions under 50 lines".
-	numericBound = regexp.MustCompile(`(?i)\b(?:under|below|above|over|within|at most|at least|no more than|fewer than)\s+\d+\b`)
+	numericBound = lazy(`(?i)\b(?:under|below|above|over|within|at most|at least|no more than|fewer than)\s+\d+\b`)
 	// A fact about the repo, not an instruction. The participle keeps
 	// "the bug is in the parser" from looking like "stored as".
-	storedAs  = regexp.MustCompile(`(?i)\b(?:is|are|was|were)\s+(?:stored|kept|saved|recorded|measured|represented|expressed|counted|defined)\s+(?:as|in)\b`)
-	shipsFrom = regexp.MustCompile(`(?i)\b(?:deploy|ship|release|deploys|ships|releases|builds)\s+from\b`)
-	isNumber  = regexp.MustCompile(`(?i)\bis\s+\d{2,6}\b`)
+	storedAs  = lazy(`(?i)\b(?:is|are|was|were)\s+(?:stored|kept|saved|recorded|measured|represented|expressed|counted|defined)\s+(?:as|in)\b`)
+	shipsFrom = lazy(`(?i)\b(?:deploy|ship|release|deploys|ships|releases|builds)\s+from\b`)
+	isNumber  = lazy(`(?i)\bis\s+\d{2,6}\b`)
 	// The subject of "is 404" when the number is this run's result, not a setting.
-	taskSubject = regexp.MustCompile(`(?i)\b(?:tests?|bugs?|failures?|answers?|results?|diffs?|assertions?)\b`)
+	taskSubject = lazy(`(?i)\b(?:tests?|bugs?|failures?|answers?|results?|diffs?|assertions?)\b`)
 
-	neverMind  = regexp.MustCompile(`(?i)\bnever mind\b`)
-	confession = regexp.MustCompile(`(?i)\bI (?:always|never) (?:forget|forgot|remember|miss|wanted|thought)\b`)
+	neverMind  = lazy(`(?i)\bnever mind\b`)
+	confession = lazy(`(?i)\bI (?:always|never) (?:forget|forgot|remember|miss|wanted|thought)\b`)
 
-	ruleSentence = regexp.MustCompile(`[^.!?\n]+[.!?]?`)
-	ruleFence    = regexp.MustCompile("(?s)```.*?```|`[^`\n]*`")
+	ruleSentence = lazy(`[^.!?\n]+[.!?]?`)
+	ruleFence    = lazy("(?s)```.*?```|`[^`\n]*`")
 	// Periods inside a token (.env, console.log, shipping.js, *.spec.ts) are not
 	// sentence ends. A glob's star is not a letter, so the dot after it needs
 	// its own pass.
-	internalDot = regexp.MustCompile(`([A-Za-z0-9_])\.([A-Za-z0-9_])`)
-	starDot     = regexp.MustCompile(`([*?])\.([A-Za-z0-9_])`)
-	leadingDot  = regexp.MustCompile("(^|[\\s\"'(`])\\.([A-Za-z0-9_])")
+	internalDot = lazy(`([A-Za-z0-9_])\.([A-Za-z0-9_])`)
+	starDot     = lazy(`([*?])\.([A-Za-z0-9_])`)
+	leadingDot  = lazy("(^|[\\s\"'(`])\\.([A-Za-z0-9_])")
 
 	// "every commit" / "each pull request" is a repeated occasion. The next
 	// word has to be the end of that occasion: "every build log" is a pile of
 	// logs, not a gate. "per commit" is the same occasion without "every".
-	occasionRe    = regexp.MustCompile(`(?i)\b(?:every|each)\s+(?:(?:single|new|git|future|code)\s+)?(pull\s+requests?|merge\s+requests?|deployments?|commits?|push(?:es)?|merges?|releases?|deploys?|reviews?|builds?|saves?|prs?)\b`)
-	perOccasionRe = regexp.MustCompile(`(?i)\bper\s+(pull\s+requests?|merge\s+requests?|deployments?|commits?|push(?:es)?|merges?|releases?|deploys?|reviews?|builds?|saves?|prs?)\b`)
+	occasionRe    = lazy(`(?i)\b(?:every|each)\s+(?:(?:single|new|git|future|code)\s+)?(pull\s+requests?|merge\s+requests?|deployments?|commits?|push(?:es)?|merges?|releases?|deploys?|reviews?|builds?|saves?|prs?)\b`)
+	perOccasionRe = lazy(`(?i)\bper\s+(pull\s+requests?|merge\s+requests?|deployments?|commits?|push(?:es)?|merges?|releases?|deploys?|reviews?|builds?|saves?|prs?)\b`)
 	// "all new files" is a class of later work. "all the files" is this task.
-	newClassRe         = regexp.MustCompile(`(?i)\b(?:every|each|all|any)\s+new\s+[a-z0-9][a-z0-9_-]*`)
-	wheneverYouRe      = regexp.MustCompile(`(?i)\b(?:whenever|every time|each time|any time)\s+you(?:'re| are)?\s+([a-z]+)(?:\s+([a-z]+))?`)
-	wheneverRe         = regexp.MustCompile(`(?i)\bwhenever\b`)
-	wheneverPossibleRe = regexp.MustCompile(`(?i)\bwhenever\s+possible\b`)
-	recurringFactRe    = regexp.MustCompile(`(?i)\b(?:must|should|needs?|has to|have to|ci|pipeline|workflow)\b`)
+	newClassRe         = lazy(`(?i)\b(?:every|each|all|any)\s+new\s+[a-z0-9][a-z0-9_-]*`)
+	wheneverYouRe      = lazy(`(?i)\b(?:whenever|every time|each time|any time)\s+you(?:'re| are)?\s+([a-z]+)(?:\s+([a-z]+))?`)
+	wheneverRe         = lazy(`(?i)\bwhenever\b`)
+	wheneverPossibleRe = lazy(`(?i)\bwhenever\s+possible\b`)
+	recurringFactRe    = lazy(`(?i)\b(?:must|should|needs?|has to|have to|ci|pipeline|workflow)\b`)
 
 	// A glob, a dotted suffix, or a multi-part file name. A host
 	// (staging.example.internal) is not one of these; the last label decides.
-	globWordRe     = regexp.MustCompile(`(?i)(?:^|[\s"'` + "`" + `(])(\S*\*\S*)`)
-	leadDotFileRe  = regexp.MustCompile(`(?i)(?:^|[\s"'` + "`" + `(])(\.[a-z0-9]+(?:\.[a-z0-9]+)+)`)
-	multiDotFileRe = regexp.MustCompile(`(?i)\b((?:[a-z0-9_-]+\.){2,}[a-z0-9]+)\b`)
-	endWithExtRe   = regexp.MustCompile(`(?i)\bend(?:s)?\s+(?:with|in)\s+(\.[a-z0-9]{1,16})\b`)
+	globWordRe     = lazy(`(?i)(?:^|[\s"'` + "`" + `(])(\S*\*\S*)`)
+	leadDotFileRe  = lazy(`(?i)(?:^|[\s"'` + "`" + `(])(\.[a-z0-9]+(?:\.[a-z0-9]+)+)`)
+	multiDotFileRe = lazy(`(?i)\b((?:[a-z0-9_-]+\.){2,}[a-z0-9]+)\b`)
+	endWithExtRe   = lazy(`(?i)\bend(?:s)?\s+(?:with|in)\s+(\.[a-z0-9]{1,16})\b`)
 	// "suffix" and "is" can have the thing in between: "the suffix for handlers is .go".
-	suffixIsRe  = regexp.MustCompile(`(?i)\b(?:suffix|extension)\b[^.!?\n]{0,40}\bis\s+(\.[a-z0-9]{1,16})\b`)
-	namedFileRe = regexp.MustCompile(`(?i)\b(?:are|is|be)\s+named\s+(\S+)`)
-	matchFileRe = regexp.MustCompile(`(?i)\bmatch(?:es)?\s+(\S+)`)
+	suffixIsRe  = lazy(`(?i)\b(?:suffix|extension)\b[^.!?\n]{0,40}\bis\s+(\.[a-z0-9]{1,16})\b`)
+	namedFileRe = lazy(`(?i)\b(?:are|is|be)\s+named\s+(\S+)`)
+	matchFileRe = lazy(`(?i)\bmatch(?:es)?\s+(\S+)`)
 
-	addressCueRe  = regexp.MustCompile(`(?i)\b(?:is|are)\s+(?:at\s+|on\s+)?(\S+)|\blives?\s+at\s+(\S+)|\bhosted\s+at\s+(\S+)|\bavailable\s+at\s+(\S+)|\bserved\s+from\s+(\S+)|\bpoints?\s+(?:at|to)\s+(\S+)`)
-	portFactRe    = regexp.MustCompile(`(?i)\blisten(?:s|ing)?\s+on\s+(?:port\s+)?\d{2,5}\b|\bbinds?\s+(?:to|on)\s+(?:port\s+)?\d{2,5}\b|\b(?:is|are|runs?|executes?)\s+on\s+port\s+\d{2,5}\b`)
-	runtimeFactRe = regexp.MustCompile(`(?i)\b(?:runs?|running|executes?|executing|targets?|targeting|requires?|requiring|uses?|using)\s+(?:on\s+)?(?:port\s+)?([A-Za-z][A-Za-z0-9.+#-]{0,24}(?:\.[A-Za-z0-9]+)?)\s+v?\d+(?:\.\d+){0,3}\b|\b(?:is|are)\s+(?:on\s+)?([A-Za-z][A-Za-z0-9.+#-]{0,24}(?:\.[A-Za-z0-9]+)?)\s+v?\d+(?:\.\d+){0,3}\b`)
-	versionFactRe = regexp.MustCompile(`(?i)\b(?:version|release|tag)\s+is\s+v?\d+(?:\.\d+){0,3}\b|\bis\s+v?\d+\.\d+(?:\.\d+){0,3}(?:[-+][0-9A-Za-z.-]+)?\b`)
-	branchFactRe  = regexp.MustCompile(`(?i)\b([a-z0-9]+)\s+branch\s+is\s+([A-Za-z0-9._/-]+)`)
+	addressCueRe  = lazy(`(?i)\b(?:is|are)\s+(?:at\s+|on\s+)?(\S+)|\blives?\s+at\s+(\S+)|\bhosted\s+at\s+(\S+)|\bavailable\s+at\s+(\S+)|\bserved\s+from\s+(\S+)|\bpoints?\s+(?:at|to)\s+(\S+)`)
+	portFactRe    = lazy(`(?i)\blisten(?:s|ing)?\s+on\s+(?:port\s+)?\d{2,5}\b|\bbinds?\s+(?:to|on)\s+(?:port\s+)?\d{2,5}\b|\b(?:is|are|runs?|executes?)\s+on\s+port\s+\d{2,5}\b`)
+	runtimeFactRe = lazy(`(?i)\b(?:runs?|running|executes?|executing|targets?|targeting|requires?|requiring|uses?|using)\s+(?:on\s+)?(?:port\s+)?([A-Za-z][A-Za-z0-9.+#-]{0,24}(?:\.[A-Za-z0-9]+)?)\s+v?\d+(?:\.\d+){0,3}\b|\b(?:is|are)\s+(?:on\s+)?([A-Za-z][A-Za-z0-9.+#-]{0,24}(?:\.[A-Za-z0-9]+)?)\s+v?\d+(?:\.\d+){0,3}\b`)
+	versionFactRe = lazy(`(?i)\b(?:version|release|tag)\s+is\s+v?\d+(?:\.\d+){0,3}\b|\bis\s+v?\d+\.\d+(?:\.\d+){0,3}(?:[-+][0-9A-Za-z.-]+)?\b`)
+	branchFactRe  = lazy(`(?i)\b([a-z0-9]+)\s+branch\s+is\s+([A-Za-z0-9._/-]+)`)
 
 	// "before merging" / "before you push" / "when you release" / "before a
 	// deploy". "before the merge" is this merge, so "the" is not in the noun form.
-	recurringEventRe = regexp.MustCompile(`(?i)\b(?:before|after|when)\s+(?:` +
+	recurringEventRe = lazy(`(?i)\b(?:before|after|when)\s+(?:` +
 		`you\s+(?:merge|push|commit|release|deploy|ship|review|rebase|publish)|` +
 		`(?:a|an|each|every)\s+(?:merge|push|commit|release|deploy(?:ment)?|ship(?:ment)?|review|rebase|publish)|` +
 		`(?:merging|pushing|committing|releasing|deploying|shipping|reviewing|rebasing|publishing)` +
 		`)\b`)
 	// "deploys from" is already a fact. Words may sit between: "deploys happen
 	// automatically from the develop branch". The object has to name a branch.
-	deployHappensFromRe = regexp.MustCompile(`(?i)\b(?:deploys?|deployments?|ships?|releases?|builds?)\s+` +
+	deployHappensFromRe = lazy(`(?i)\b(?:deploys?|deployments?|ships?|releases?|builds?)\s+` +
 		`(?:(?:happen|happens|are|is|get|gets|go|goes|come|comes|cut|taken|produced|built|made|automatically|always|only|usually|typically|directly|straight|out)\s+){1,5}` +
 		`from\s+(?:(?:the|a|an)\s+)?(?:[A-Za-z0-9][A-Za-z0-9._/-]*\s+)?(?:branch|main|master|develop|trunk)\b`)
-	fromTaskBranchRe = regexp.MustCompile(`(?i)\bfrom\s+(?:my|your|this|that)\b`)
+	fromTaskBranchRe = lazy(`(?i)\bfrom\s+(?:my|your|this|that)\b`)
 	// "come from packages/theme", "live in proto/public", "imported from …".
 	// "the" may sit in front of the path. A host with no slash is an address.
-	pathOriginRe        = regexp.MustCompile(`(?i)\b(?:come|comes|live|lives|sit|sits|belong|belongs|reside|resides|imported|exported|sourced)\s+(?:from|in|under|inside)\s+(?:the\s+)?(\S+)`)
-	demonstrativePhrase = regexp.MustCompile(`(?i)\b(that|those|these)\s+([a-z0-9]+)\b`)
-	optionLetterRe      = regexp.MustCompile(`(?i)\b(?:option|choice|alternative)\s+([b-e])\b`)
-	optionUpperARe      = regexp.MustCompile(`\b(?:option|choice|alternative)\s+A\b`)
-	optionEndARe        = regexp.MustCompile(`(?i)\b(?:option|choice|alternative)\s+a[.!?]?$`)
+	pathOriginRe        = lazy(`(?i)\b(?:come|comes|live|lives|sit|sits|belong|belongs|reside|resides|imported|exported|sourced)\s+(?:from|in|under|inside)\s+(?:the\s+)?(\S+)`)
+	demonstrativePhrase = lazy(`(?i)\b(that|those|these)\s+([a-z0-9]+)\b`)
+	optionLetterRe      = lazy(`(?i)\b(?:option|choice|alternative)\s+([b-e])\b`)
+	optionUpperARe      = lazy(`\b(?:option|choice|alternative)\s+A\b`)
+	optionEndARe        = lazy(`(?i)\b(?:option|choice|alternative)\s+a[.!?]?$`)
 )
 
 // functionWord is a word that cannot be the thing a rule is about. The verb
@@ -494,14 +494,14 @@ func ruleSentenceIn(text string) string {
 	}
 	// Code and quoted commands are not statements. Inline code stays: "use `pnpm`"
 	// is still a sentence about pnpm.
-	plain := ruleFence.ReplaceAllStringFunc(text, func(s string) string {
+	plain := ruleFence().ReplaceAllStringFunc(text, func(s string) string {
 		if strings.HasPrefix(s, "```") {
 			return " "
 		}
 		return s
 	})
 	plain = protectDots(plain)
-	for _, s := range ruleSentence.FindAllString(plain, 64) {
+	for _, s := range ruleSentence().FindAllString(plain, 64) {
 		s = restoreDots(strings.TrimSpace(s))
 		// Three words is enough for "Don't commit lockfiles." Two is not a rule.
 		if strings.HasSuffix(s, "?") || len(strings.Fields(s)) < 3 || !looksLikeLastingRule(s) {
@@ -519,14 +519,14 @@ const dotPlaceholder = "\x00"
 
 func protectDots(s string) string {
 	for {
-		next := internalDot.ReplaceAllString(s, "${1}"+dotPlaceholder+"${2}")
-		next = starDot.ReplaceAllString(next, "${1}"+dotPlaceholder+"${2}")
+		next := internalDot().ReplaceAllString(s, "${1}"+dotPlaceholder+"${2}")
+		next = starDot().ReplaceAllString(next, "${1}"+dotPlaceholder+"${2}")
 		if next == s {
 			break
 		}
 		s = next
 	}
-	return leadingDot.ReplaceAllString(s, "${1}"+dotPlaceholder+"${2}")
+	return leadingDot().ReplaceAllString(s, "${1}"+dotPlaceholder+"${2}")
 }
 
 func restoreDots(s string) string {
@@ -550,8 +550,8 @@ func normalizeRuleText(s string) string {
 // missed rule is not saved, and a nudge on a one-off is one judgement.
 func looksLikeLastingRule(sentence string) bool {
 	// "never mind" is not the word "never". "I always forget" is not a directive.
-	sentence = strings.TrimSpace(neverMind.ReplaceAllString(sentence, " "))
-	sentence = strings.TrimSpace(confession.ReplaceAllString(sentence, " "))
+	sentence = strings.TrimSpace(neverMind().ReplaceAllString(sentence, " "))
+	sentence = strings.TrimSpace(confession().ReplaceAllString(sentence, " "))
 	if len(strings.Fields(sentence)) < 3 {
 		return false
 	}
@@ -561,13 +561,13 @@ func looksLikeLastingRule(sentence string) bool {
 	if taskTied(sentence) {
 		return false
 	}
-	if placeLed.MatchString(sentence) && placePractice.MatchString(sentence) {
+	if placeLed().MatchString(sentence) && placePractice().MatchString(sentence) {
 		return true
 	}
-	if strongPractice.MatchString(sentence) || rememberUse.MatchString(sentence) || hasStandingGate(sentence) {
+	if strongPractice().MatchString(sentence) || rememberUse().MatchString(sentence) || hasStandingGate(sentence) {
 		return true
 	}
-	if imperativeRelation(sentence) || numericBound.MatchString(sentence) || contrastNot(sentence) {
+	if imperativeRelation(sentence) || numericBound().MatchString(sentence) || contrastNot(sentence) {
 		return true
 	}
 	if recurringPractice(sentence) || exclusionRelation(sentence) || patternConvention(sentence) {
@@ -585,10 +585,10 @@ func looksLikeLastingRule(sentence string) bool {
 // policySentence is "from now on" (and the same kind of frame) plus a real
 // instruction. The frame alone ("From now on.") is not a practice.
 func policySentence(sentence string) bool {
-	if !policyFrame.MatchString(sentence) {
+	if !policyFrame().MatchString(sentence) {
 		return false
 	}
-	rest := policyFrame.ReplaceAllString(sentence, " ")
+	rest := policyFrame().ReplaceAllString(sentence, " ")
 	for _, w := range wordsOf(rest) {
 		if !functionWord[w] && !filler[w] {
 			return true
@@ -598,7 +598,7 @@ func policySentence(sentence string) bool {
 }
 
 func habit(sentence string) bool {
-	if !habitLead.MatchString(sentence) || weNeed.MatchString(sentence) {
+	if !habitLead().MatchString(sentence) || weNeed().MatchString(sentence) {
 		return false
 	}
 	// "We always use this function" is about the function being written.
@@ -606,10 +606,10 @@ func habit(sentence string) bool {
 	if hardDeictic(sentence) || demonstrativeTie(sentence) || choiceTie(sentence) {
 		return false
 	}
-	if specificWork.MatchString(sentence) && !practiceCondition.MatchString(sentence) && !generalShape.MatchString(sentence) {
+	if specificWork().MatchString(sentence) && !practiceCondition().MatchString(sentence) && !generalShape().MatchString(sentence) {
 		return false
 	}
-	if (mentionsHere(sentence) || mentionsNow(sentence)) && !explicitHabit.MatchString(sentence) {
+	if (mentionsHere(sentence) || mentionsNow(sentence)) && !explicitHabit().MatchString(sentence) {
 		return false
 	}
 	return true
@@ -624,19 +624,19 @@ func taskTied(sentence string) bool {
 	if demonstrativeTie(sentence) || choiceTie(sentence) {
 		return true
 	}
-	if specificWork.MatchString(sentence) && !practiceCondition.MatchString(sentence) && !generalShape.MatchString(sentence) {
+	if specificWork().MatchString(sentence) && !practiceCondition().MatchString(sentence) && !generalShape().MatchString(sentence) {
 		return true
 	}
 	return false
 }
 
 func hardDeictic(sentence string) bool {
-	return hardDeicticRe.MatchString(sentence) || youDoing.MatchString(sentence) || forThis.MatchString(sentence) || thisTie(sentence) || pronounObject(sentence)
+	return hardDeicticRe().MatchString(sentence) || youDoing().MatchString(sentence) || forThis().MatchString(sentence) || thisTie(sentence) || pronounObject(sentence)
 }
 
 // thisTie is "this" used as a pointer. "this repo" is not a pointer at the task.
 func thisTie(sentence string) bool {
-	for _, m := range thisMention.FindAllStringSubmatch(sentence, -1) {
+	for _, m := range thisMention().FindAllStringSubmatch(sentence, -1) {
 		noun := ""
 		if len(m) > 1 {
 			noun = strings.ToLower(m[1])
@@ -653,21 +653,21 @@ func thisTie(sentence string) bool {
 func mentionsHere(sentence string) bool {
 	folded := strings.ToLower(sentence)
 	folded = strings.ReplaceAll(folded, "here's", " ")
-	folded = hereIs.ReplaceAllString(folded, " ")
-	folded = leadingHere.ReplaceAllString(folded, " ")
-	return hereWord.MatchString(folded)
+	folded = hereIs().ReplaceAllString(folded, " ")
+	folded = leadingHere().ReplaceAllString(folded, " ")
+	return hereWord().MatchString(folded)
 }
 
 // mentionsNow is "now" as this moment. "from now on" is a policy frame, not a moment.
 func mentionsNow(sentence string) bool {
-	if policyFrame.MatchString(sentence) {
+	if policyFrame().MatchString(sentence) {
 		return false
 	}
-	return nowWord.MatchString(sentence)
+	return nowWord().MatchString(sentence)
 }
 
 func pronounObject(sentence string) bool {
-	loc := barePronoun.FindStringIndex(sentence)
+	loc := barePronoun().FindStringIndex(sentence)
 	if loc == nil {
 		return false
 	}
@@ -688,13 +688,13 @@ func pronounObject(sentence string) bool {
 }
 
 func hasStandingGate(sentence string) bool {
-	if standingGate.MatchString(sentence) {
+	if standingGate().MatchString(sentence) {
 		return true
 	}
 	// "In this repo, run the linter before you push."
-	if loc := placeLed.FindStringIndex(sentence); loc != nil {
+	if loc := placeLed().FindStringIndex(sentence); loc != nil {
 		rest := strings.TrimSpace(strings.TrimLeft(sentence[loc[1]:], ",;:"))
-		return standingGate.MatchString(rest)
+		return standingGate().MatchString(rest)
 	}
 	return false
 }
@@ -810,27 +810,27 @@ func contrastNot(sentence string) bool {
 	if len(strings.Fields(left)) < 2 {
 		return false
 	}
-	return !stepCommand.MatchString(left)
+	return !stepCommand().MatchString(left)
 }
 
-var stepCommand = regexp.MustCompile(`(?i)^(?:(?:please|pls|plz)\s+)?(?:do not|don't)\s+(?:run|fix|change|stop|start|commit|push)\b`)
+var stepCommand = lazy(`(?i)^(?:(?:please|pls|plz)\s+)?(?:do not|don't)\s+(?:run|fix|change|stop|start|commit|push)\b`)
 
 // weakPractice is a "don't" whose object is a class or a place, not "don't
 // run the tests" and not "don't change the button".
 func weakPractice(sentence string) bool {
-	if !dontRe.MatchString(sentence) && !standingBan.MatchString(sentence) {
+	if !dontRe().MatchString(sentence) && !standingBan().MatchString(sentence) {
 		return false
 	}
-	if generalShape.MatchString(sentence) || hasClassClause(sentence) {
+	if generalShape().MatchString(sentence) || hasClassClause(sentence) {
 		return true
 	}
-	if standingBan.MatchString(sentence) && !currentWork.MatchString(sentence) {
+	if standingBan().MatchString(sentence) && !currentWork().MatchString(sentence) {
 		return true
 	}
-	if !dontRe.MatchString(sentence) {
+	if !dontRe().MatchString(sentence) {
 		return false
 	}
-	if practiceCondition.MatchString(sentence) || generalLocative(sentence) || prohibitedKind(sentence) {
+	if practiceCondition().MatchString(sentence) || generalLocative(sentence) || prohibitedKind(sentence) {
 		return true
 	}
 	return false
@@ -980,7 +980,7 @@ func determinerWord(w string) bool {
 }
 
 func statedFact(sentence string) bool {
-	if storedAs.MatchString(sentence) || shipsFrom.MatchString(sentence) {
+	if storedAs().MatchString(sentence) || shipsFrom().MatchString(sentence) {
 		return true
 	}
 	if pathOriginFact(sentence) || deployHappensFromFact(sentence) || branchPolicyFact(sentence) || representationFact(sentence) {
@@ -989,11 +989,11 @@ func statedFact(sentence string) bool {
 	if addressFact(sentence) || portFact(sentence) || runtimeFact(sentence) || versionFact(sentence) || branchFact(sentence) {
 		return true
 	}
-	loc := isNumber.FindStringIndex(sentence)
+	loc := isNumber().FindStringIndex(sentence)
 	if loc == nil {
 		return false
 	}
-	return !taskSubject.MatchString(sentence[:loc[0]])
+	return !taskSubject().MatchString(sentence[:loc[0]])
 }
 
 func wordsOf(sentence string) []string {
@@ -1021,11 +1021,11 @@ var determinerVerb = map[string]bool{
 }
 
 func hasClassClause(sentence string) bool {
-	cleaned := definiteThat.ReplaceAllString(sentence, " ")
+	cleaned := definiteThat().ReplaceAllString(sentence, " ")
 	cleaned = strings.ReplaceAll(strings.ToLower(cleaned), "so that", " ")
 	rest := cleaned
 	for {
-		loc := classCue.FindStringIndex(rest)
+		loc := classCue().FindStringIndex(rest)
 		if loc == nil {
 			return false
 		}
@@ -1066,7 +1066,7 @@ func prevWord(s string) string {
 // word ("generated", ".env") still outlives the task. "to main" is where the
 // commit goes, not the thing being committed.
 func commitsOneThing(sentence string) bool {
-	if generalShape.MatchString(sentence) {
+	if generalShape().MatchString(sentence) {
 		return false
 	}
 	words := wordsOf(sentence)
@@ -1101,19 +1101,19 @@ func commitsOneThing(sentence string) bool {
 // commit", "each pull request", "whenever you add", "all new files".
 func recurringPractice(sentence string) bool {
 	if hasOccasion(sentence) || wheneverBody(sentence) {
-		return directiveShape(sentence) || recurringFactRe.MatchString(sentence)
+		return directiveShape(sentence) || recurringFactRe().MatchString(sentence)
 	}
-	if newClassRe.MatchString(sentence) {
+	if newClassRe().MatchString(sentence) {
 		return newClassPractice(sentence)
 	}
 	return false
 }
 
 func hasOccasion(sentence string) bool {
-	if perOccasionRe.MatchString(sentence) {
+	if perOccasionRe().MatchString(sentence) {
 		return true
 	}
-	for _, loc := range occasionRe.FindAllStringIndex(sentence, -1) {
+	for _, loc := range occasionRe().FindAllStringIndex(sentence, -1) {
 		rest := strings.TrimLeft(sentence[loc[1]:], ".,;:!?")
 		rest = strings.TrimSpace(rest)
 		if rest == "" || occasionNextOK[strings.ToLower(nextWord(rest))] {
@@ -1144,10 +1144,10 @@ func occasionLeads(sentence string, at int) bool {
 }
 
 func wheneverBody(sentence string) bool {
-	if wheneverPossibleRe.MatchString(sentence) {
+	if wheneverPossibleRe().MatchString(sentence) {
 		return false
 	}
-	if m := wheneverYouRe.FindStringSubmatch(sentence); m != nil {
+	if m := wheneverYouRe().FindStringSubmatch(sentence); m != nil {
 		verb := strings.ToLower(m[1])
 		next := ""
 		if len(m) > 2 {
@@ -1164,7 +1164,7 @@ func wheneverBody(sentence string) bool {
 			return true
 		}
 	}
-	return wheneverRe.MatchString(sentence)
+	return wheneverRe().MatchString(sentence)
 }
 
 func directiveShape(sentence string) bool {
@@ -1199,7 +1199,7 @@ func leadingVerb(sentence string) string {
 }
 
 func newClassPractice(sentence string) bool {
-	if recurringFactRe.MatchString(sentence) {
+	if recurringFactRe().MatchString(sentence) {
 		return true
 	}
 	verb := leadingVerb(sentence)
@@ -1251,7 +1251,7 @@ func patternConvention(sentence string) bool {
 }
 
 func prohibitionOfPattern(sentence string) bool {
-	if !dontRe.MatchString(sentence) && !containsWord(sentence, "never") {
+	if !dontRe().MatchString(sentence) && !containsWord(sentence, "never") {
 		return false
 	}
 	return filePatternLoc(sentence) != nil
@@ -1267,17 +1267,17 @@ func containsWord(sentence, word string) bool {
 }
 
 func passivePattern(sentence string) bool {
-	if loc := endWithExtRe.FindStringIndex(sentence); loc != nil {
+	if loc := endWithExtRe().FindStringIndex(sentence); loc != nil {
 		return subjectIsKind(wordsOf(sentence[:loc[0]]))
 	}
-	if suffixIsRe.MatchString(sentence) {
+	if suffixIsRe().MatchString(sentence) {
 		return true
 	}
-	if m := matchFileRe.FindStringSubmatchIndex(sentence); m != nil && len(m) >= 4 && m[2] >= 0 &&
+	if m := matchFileRe().FindStringSubmatchIndex(sentence); m != nil && len(m) >= 4 && m[2] >= 0 &&
 		tokenIsFilePattern(sentence[m[2]:m[3]]) && subjectIsKind(wordsOf(sentence[:m[0]])) {
 		return true
 	}
-	m := namedFileRe.FindStringSubmatchIndex(sentence)
+	m := namedFileRe().FindStringSubmatchIndex(sentence)
 	if m == nil || len(m) < 4 || m[2] < 0 {
 		return false
 	}
@@ -1358,9 +1358,9 @@ func filePatternLoc(sentence string) []int {
 			best = []int{start, end}
 		}
 	}
-	consider(globWordRe)
-	consider(leadDotFileRe)
-	consider(multiDotFileRe)
+	consider(globWordRe())
+	consider(leadDotFileRe())
+	consider(multiDotFileRe())
 	return best
 }
 
@@ -1401,11 +1401,11 @@ func addressFact(sentence string) bool {
 	rest := sentence
 	base := 0
 	for rest != "" {
-		loc := addressCueRe.FindStringSubmatchIndex(rest)
+		loc := addressCueRe().FindStringSubmatchIndex(rest)
 		if loc == nil {
 			return false
 		}
-		if !taskSubject.MatchString(sentence[:base+loc[0]]) && isAddressToken(submatch(rest, loc)) {
+		if !taskSubject().MatchString(sentence[:base+loc[0]]) && isAddressToken(submatch(rest, loc)) {
 			return true
 		}
 		next := loc[0] + 1
@@ -1488,17 +1488,17 @@ func allLetters(s string) bool {
 }
 
 func portFact(sentence string) bool {
-	loc := portFactRe.FindStringIndex(sentence)
+	loc := portFactRe().FindStringIndex(sentence)
 	if loc == nil {
 		return false
 	}
-	return !taskSubject.MatchString(sentence[:loc[0]])
+	return !taskSubject().MatchString(sentence[:loc[0]])
 }
 
 func runtimeFact(sentence string) bool {
-	ms := runtimeFactRe.FindAllStringSubmatchIndex(sentence, -1)
+	ms := runtimeFactRe().FindAllStringSubmatchIndex(sentence, -1)
 	for _, loc := range ms {
-		if taskSubject.MatchString(sentence[:loc[0]]) {
+		if taskSubject().MatchString(sentence[:loc[0]]) {
 			continue
 		}
 		word := strings.ToLower(submatch(sentence, loc))
@@ -1511,15 +1511,15 @@ func runtimeFact(sentence string) bool {
 }
 
 func versionFact(sentence string) bool {
-	loc := versionFactRe.FindStringIndex(sentence)
+	loc := versionFactRe().FindStringIndex(sentence)
 	if loc == nil {
 		return false
 	}
-	return !taskSubject.MatchString(sentence[:loc[0]])
+	return !taskSubject().MatchString(sentence[:loc[0]])
 }
 
 func branchFact(sentence string) bool {
-	for _, m := range branchFactRe.FindAllStringSubmatch(sentence, -1) {
+	for _, m := range branchFactRe().FindAllStringSubmatch(sentence, -1) {
 		if len(m) < 3 {
 			continue
 		}
@@ -1543,7 +1543,7 @@ func recurringEventPractice(sentence string) bool {
 	if !strings.Contains(lower, "before") && !strings.Contains(lower, "after") && !strings.Contains(lower, "when") {
 		return false
 	}
-	loc := recurringEventRe.FindStringIndex(sentence)
+	loc := recurringEventRe().FindStringIndex(sentence)
 	if loc == nil {
 		return false
 	}
@@ -2029,7 +2029,7 @@ func pathOriginFact(sentence string) bool {
 	rest := sentence
 	base := 0
 	for rest != "" {
-		loc := pathOriginRe.FindStringSubmatchIndex(rest)
+		loc := pathOriginRe().FindStringSubmatchIndex(rest)
 		if loc == nil {
 			return false
 		}
@@ -2070,7 +2070,7 @@ func deployHappensFromFact(sentence string) bool {
 	if !strings.Contains(strings.ToLower(sentence), "from") {
 		return false
 	}
-	if !deployHappensFromRe.MatchString(sentence) || fromTaskBranchRe.MatchString(sentence) {
+	if !deployHappensFromRe().MatchString(sentence) || fromTaskBranchRe().MatchString(sentence) {
 		return false
 	}
 	return true
@@ -2148,7 +2148,7 @@ func demonstrativeTie(sentence string) bool {
 	if !strings.Contains(lower, "that") && !strings.Contains(lower, "those") && !strings.Contains(lower, "these") {
 		return false
 	}
-	for _, m := range demonstrativePhrase.FindAllStringSubmatchIndex(lower, -1) {
+	for _, m := range demonstrativePhrase().FindAllStringSubmatchIndex(lower, -1) {
 		det := lower[m[2]:m[3]]
 		next := lower[m[4]:m[5]]
 		if det == "those" || det == "these" {
@@ -2210,7 +2210,7 @@ func choiceTie(sentence string) bool {
 	if !choiceCue(strings.ToLower(sentence)) {
 		return false
 	}
-	if optionLetterRe.MatchString(sentence) || optionUpperARe.MatchString(sentence) || optionEndARe.MatchString(sentence) {
+	if optionLetterRe().MatchString(sentence) || optionUpperARe().MatchString(sentence) || optionEndARe().MatchString(sentence) {
 		return true
 	}
 	words := wordsOf(sentence)

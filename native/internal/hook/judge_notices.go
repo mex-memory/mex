@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mex-memory/mex/native/internal/contract"
@@ -28,7 +29,7 @@ func judgeNotice(ev contract.Event, h home, directory string) (string, string) {
 		return "", ""
 	}
 	for _, id := range ids {
-		if !judgeNoticeID.MatchString(id) {
+		if !judgeNoticeID().MatchString(id) {
 			return "", ""
 		}
 	}
@@ -77,7 +78,9 @@ func judgeNotice(ev contract.Event, h home, directory string) (string, string) {
 	return "", ""
 }
 
-var judgeNoticeID = regexp.MustCompile(`^(judge\.fix|learning\.team)\.[a-f0-9]{24}\.(preview|updated)$`)
+var judgeNoticeID = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^(judge\.fix|learning\.team)\.[a-f0-9]{24}\.(preview|updated)$`)
+})
 
 func markJudgeNotice(ev contract.Event, h home, directory, id string, now time.Time) bool {
 	hooks, err := localrecord.OpenHooks(hooksLocation(h, directory))

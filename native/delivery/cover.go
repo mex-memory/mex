@@ -5,13 +5,12 @@ import (
 	"os"
 	"path"
 	"path/filepath"
-	"regexp"
 	"strings"
 )
 
 // invokedTest is a test-runner flag written into a script. The hyphen after
 // `--test` keeps `--test-reporter` and `--test-name-pattern` from matching.
-var invokedTest = regexp.MustCompile(`(?:^|[^A-Za-z0-9_])--test(?:[^A-Za-z0-9_-]|$)`)
+var invokedTest = lazy(`(?:^|[^A-Za-z0-9_])--test(?:[^A-Za-z0-9_-]|$)`)
 
 // scriptCover reads a few files in one stop to see whether a command already
 // ran the tests. It never runs a command, and it ignores command output:

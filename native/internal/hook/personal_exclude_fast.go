@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"runtime"
 	"strings"
+	"sync"
 	"unicode/utf8"
 
 	"github.com/mex-memory/mex/native/record/place"
@@ -21,9 +22,10 @@ const (
 	excludeEndMark   = "# mex: end"
 )
 
+// Compiled on first use, so a hook call that never checks them pays nothing.
 var (
-	projectIDRe = regexp.MustCompile(`^[gf]-[a-f0-9]{24}$`)
-	fileHashRe  = regexp.MustCompile(`^sha256:[a-f0-9]{64}$`)
+	projectIDRe = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[gf]-[a-f0-9]{24}$`) })
+	fileHashRe  = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^sha256:[a-f0-9]{64}$`) })
 )
 
 // escapedByte is a byte Git would treat specially in an exclude line, or a
@@ -265,7 +267,7 @@ func fileMap(value map[string]string) bool {
 		return false
 	}
 	for _, hash := range value {
-		if !fileHashRe.MatchString(hash) {
+		if !fileHashRe().MatchString(hash) {
 			return false
 		}
 	}
@@ -276,7 +278,7 @@ func fileMap(value map[string]string) bool {
 // the manifest cannot be read; an empty map then must not be treated as
 // "nothing is missing".
 func ownedAgentPaths(root, mex, projectID string) (map[string]struct{}, bool) {
-	if !projectIDRe.MatchString(projectID) {
+	if !projectIDRe().MatchString(projectID) {
 		return nil, false
 	}
 	file := filepath.Join(mex, "projects", projectID, "native-local.json")

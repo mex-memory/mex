@@ -80,7 +80,7 @@ func cooldownFile(mex, projectID string) string {
 }
 
 func personalExcludeCooling(mex, projectID, root string) bool {
-	if !projectIDRe.MatchString(projectID) {
+	if !projectIDRe().MatchString(projectID) {
 		return false
 	}
 	body, err := os.ReadFile(cooldownFile(mex, projectID))
@@ -103,7 +103,7 @@ func personalExcludeCooling(mex, projectID, root string) bool {
 }
 
 func markPersonalExcludeCooldown(mex, projectID, root string) {
-	if !projectIDRe.MatchString(projectID) {
+	if !projectIDRe().MatchString(projectID) {
 		return
 	}
 	dir := filepath.Join(mex, "projects", projectID)
@@ -159,7 +159,7 @@ func spawnPersonalExcludeHeal(h home, root, projectID string) []personalNote {
 }
 
 func projectDir(mex, projectID string) (string, bool) {
-	if !projectIDRe.MatchString(projectID) {
+	if !projectIDRe().MatchString(projectID) {
 		return "", false
 	}
 	dir := filepath.Join(mex, "projects", projectID)
