@@ -10,7 +10,10 @@ package delivery
 // Never twice: the checks share the speed bump's once-per-rule state for the
 // epoch, a stop the host marks as already continuing (stop_active) is never
 // sent back, and nothing is sent back when that state can't be saved. Any
-// error gives the empty reply.
+// error gives the empty reply. A rule the agent already went past a speed
+// bump to break is named once, for the person, on that turn's stop. A stop
+// that sends the agent back also says, in one short line, what was asked.
+// Neither line is a second send-back, and neither is sent when nothing happened.
 
 import (
 	"crypto/sha256"
@@ -73,7 +76,7 @@ type stopTurn struct {
 
 // StopChecks decides one stop event. The caller passes only events from
 // agents whose profile can send the agent back at Stop.
-func StopChecks(ev contract.Event, env Environment) contract.Reply {
+func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 	if ev.Kind != contract.Stop || ev.SessionID == "" || ev.AgentID != "" || ev.ProjectID == "" || ev.Checkout == "" || env.RecordDirectory == "" {
 		return contract.Reply{}
 	}
@@ -116,6 +119,20 @@ func StopChecks(ev contract.Event, env Environment) contract.Reply {
 	}
 	budgetFile := bumpStatePath(env.RecordDirectory, ev)
 	state := loadBumpState(budgetFile, epoch.Number)
+	defer func() {
+		line := state.takeCrossingLine()
+		if line == "" {
+			return
+		}
+		if state.save(budgetFile) != nil {
+			return // untold on disk, so a later stop can still say it
+		}
+		if reply.PersonLine == "" {
+			reply.PersonLine = line
+		} else {
+			reply.PersonLine += " " + line
+		}
+	}()
 
 	var found []stopFinding
 	if len(turn.lastEdit) > 0 {
@@ -193,7 +210,26 @@ func StopChecks(ev contract.Event, env Environment) contract.Reply {
 			noteViolation(env.RecordDirectory, ev.ProjectID, f.rule, env.Now)
 		}
 	}
-	return contract.Reply{Decision: contract.Deny, Reason: stopMessage(found)}
+	return contract.Reply{Decision: contract.Deny, Reason: stopMessage(found), PersonLine: stopPersonLine(found)}
+}
+
+// stopPersonLine is the one sentence the person sees. The reason is what the
+// model is sent back with; this line is not that text.
+func stopPersonLine(found []stopFinding) string {
+	if len(found) == 0 {
+		return ""
+	}
+	if len(found) != 1 {
+		return fmt.Sprintf("MEX asked the agent to follow up on %d checks before finishing.", len(found))
+	}
+	switch found[0].rule {
+	case stopTestsRule:
+		return "MEX asked the agent to run the tests before finishing."
+	case stopLockfileRule:
+		return "MEX asked the agent to fix the lockfile before finishing."
+	default:
+		return "MEX asked the agent to follow up on a check before finishing."
+	}
 }
 
 // readTurn indexes a turn's edit rows. Commands are matched in order later.

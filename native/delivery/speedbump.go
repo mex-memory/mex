@@ -4,15 +4,19 @@ package delivery
 // strong rule's anti-pattern inside the rule's scope, or brings back an
 // option a decision rejected, is stopped once, with the reason. If the agent
 // makes such an edit again in the same epoch it passes, and the rule counts
-// as deliberately changed. On every agent whose pre-edit hook sees the new
-// text and can deny (the caller checks the agent's profile). Never on a
-// crash, never twice for one rule in one epoch, never twice for one edit,
+// as deliberately changed. The rule itself keeps holding until that edit is
+// committed: the pass is an exception, not a reason to drop it. On every
+// agent whose pre-edit hook sees the new text and can deny (the caller
+// checks the agent's profile). Never on a crash, never twice for one rule
+// in one epoch, never twice for one edit,
 // never for a weak rule, never when the state can't be recorded.
 
 import (
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -21,10 +25,13 @@ import (
 	"regexp"
 	"slices"
 	"strings"
+	"time"
 	"unicode/utf8"
 
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/crossing"
+	"github.com/mex-memory/mex/native/internal/filelock"
 	pathscope "github.com/mex-memory/mex/native/internal/scope"
 	"github.com/mex-memory/mex/native/pattern"
 	"github.com/mex-memory/mex/native/record"
@@ -105,6 +112,15 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 		return it
 	}
 	shapers := map[[2]string]*shapeEnv{}
+	crossed := map[string]*crossing.Set{}
+	keeps := func(checkout, id string) bool {
+		set, ok := crossed[checkout]
+		if !ok {
+			set = crossing.Open(env.RecordDirectory, checkout)
+			crossed[checkout] = set
+		}
+		return set.Keeps(id)
+	}
 	defer func() {
 		for _, senv := range shapers {
 			senv.close()
@@ -136,7 +152,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 			continue // dropped by the person: the note file stays, the record says so
 		}
 		v, ok, err := h.VerdictOf(b.project, b.check, id)
-		if err != nil || (ok && (v.Verdict == broken || v.Verdict == changed)) {
+		if err != nil || (ok && (v.Verdict == broken || v.Verdict == changed) && !keeps(b.check, id)) {
 			continue // a rule the code no longer supports never stops an edit
 		}
 		{
@@ -163,6 +179,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 			// The agent went ahead: this rule is being changed on purpose.
 			if !state.Passed[id] {
 				state.Passed[id] = true
+				state.remember(b)
 				overrides = append(overrides, b)
 			}
 			continue
@@ -171,6 +188,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	}
 	if len(stop) == 0 {
 		if len(overrides) > 0 && state.save(file) == nil {
+			noteCrossings(env, overrides)
 			bumpReceipts(h, ev, env, epoch.Number, overrides, "control", "override")
 		}
 		return contract.Reply{Context: rechecking}
@@ -183,6 +201,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	if state.save(file) != nil {
 		return contract.Reply{} // without a record it could stop twice
 	}
+	noteCrossings(env, overrides)
 	bumpReceipts(h, ev, env, epoch.Number, overrides, "control", "override")
 	fullStops := map[[4]string]bool{}
 	for _, b := range stop[:min(len(stop), bumpMaxReasons)] {
@@ -204,7 +223,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 				continue
 			}
 			v, ok, err := h.VerdictOf(b.project, b.check, id)
-			if err != nil || (ok && (v.Verdict == broken || v.Verdict == changed)) {
+			if err != nil || (ok && (v.Verdict == broken || v.Verdict == changed) && !keeps(b.check, id)) {
 				continue
 			}
 			verdict := unknown
@@ -610,10 +629,92 @@ func bumpFix(f *entries.Fix, limit int) string {
 }
 
 // bumpState is kept per session and agent, and reset when the epoch moves.
+// crossedNote is one rule this epoch stopped and the agent then repeated.
+// Told is set once the person has been shown that line.
+type crossedNote struct {
+	ID   string `json:"id"`
+	Line string `json:"line"`
+	Rel  string `json:"rel"`
+	Told bool   `json:"told,omitempty"`
+}
+
 type bumpState struct {
 	Epoch   int             `json:"epoch"`
 	Stopped map[string]bool `json:"stopped"`
 	Passed  map[string]bool `json:"passed"` // stopped, then repeated: deliberate
+	Crossed []crossedNote   `json:"crossed,omitempty"`
+}
+
+func (s *bumpState) remember(b bump) {
+	if s == nil || b.item == nil || b.item.Entry == nil {
+		return
+	}
+	id := b.item.Entry.ID
+	for _, note := range s.Crossed {
+		if note.ID == id {
+			return
+		}
+	}
+	line := strings.Join(strings.Fields(b.item.Entry.OneLine), " ")
+	if line == "" || b.rel == "" || strings.Contains(b.rel, "..") {
+		return
+	}
+	s.Crossed = append(s.Crossed, crossedNote{ID: id, Line: line, Rel: b.rel})
+}
+
+// takeCrossingLine is the sentence for rules stopped and then repeated, and
+// marks them told. Empty when there is nothing new to say.
+func (s *bumpState) takeCrossingLine() string {
+	if s == nil {
+		return ""
+	}
+	var pending []crossedNote
+	for _, note := range s.Crossed {
+		if !note.Told && note.Line != "" && note.Rel != "" {
+			pending = append(pending, note)
+		}
+	}
+	if len(pending) == 0 {
+		return ""
+	}
+	for i := range s.Crossed {
+		s.Crossed[i].Told = true
+	}
+	return formatCrossing(pending)
+}
+
+func formatCrossing(notes []crossedNote) string {
+	if len(notes) == 1 {
+		return fmt.Sprintf("The agent crossed a rule in %s: `%s`.", notes[0].Rel, notes[0].Line)
+	}
+	shown := notes
+	extra := 0
+	if len(shown) > 3 {
+		extra = len(shown) - 3
+		shown = shown[:3]
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "The agent crossed %d rules: ", len(notes))
+	for i, note := range shown {
+		if i > 0 {
+			b.WriteString("; ")
+		}
+		fmt.Fprintf(&b, "in %s, `%s`", note.Rel, note.Line)
+	}
+	if extra > 0 {
+		fmt.Fprintf(&b, "; and %d more", extra)
+	}
+	b.WriteString(".")
+	return b.String()
+}
+
+func noteCrossings(env Environment, rules []bump) {
+	for _, b := range rules {
+		if b.item == nil || b.item.Entry == nil {
+			continue
+		}
+		_ = crossing.Note(env.RecordDirectory, b.check, b.item.Entry.ID, b.rel)
+	}
 }
 
 func bumpStatePath(recordDirectory string, ev contract.Event) string {
@@ -635,12 +736,119 @@ func loadBumpState(file string, epoch int) *bumpState {
 	return s
 }
 
-// save writes a new file and renames it into place, so a reader never sees
-// half of one.
+// save merges this state onto the file under the same lock the hooks
+// database uses. Two hooks can each record a different note; the write that
+// finishes last must not drop the other.
 func (s *bumpState) save(file string) error {
+	if s == nil {
+		return errors.New("no speed bump state")
+	}
 	if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
 		return err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), 800*time.Millisecond)
+	defer cancel()
+	lock, err := filelock.Lock(ctx, file)
+	if err != nil {
+		return err
+	}
+	defer filelock.Unlock(lock)
+	merged := s
+	disk, err := readBumpFile(file)
+	if err != nil {
+		return err
+	}
+	if disk != nil {
+		if disk.Epoch > s.Epoch {
+			return errors.New("speed bump epoch moved")
+		}
+		if disk.Epoch == s.Epoch {
+			merged = mergeBump(disk, s)
+		}
+	}
+	return writeBumpFile(file, merged)
+}
+
+func readBumpFile(file string) (*bumpState, error) {
+	data, err := os.ReadFile(file)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	if len(data) >= 1<<20 {
+		return nil, errors.New("speed bump state is too large")
+	}
+	s := &bumpState{}
+	if json.Unmarshal(data, s) != nil {
+		return nil, nil
+	}
+	if s.Stopped == nil {
+		s.Stopped = map[string]bool{}
+	}
+	if s.Passed == nil {
+		s.Passed = map[string]bool{}
+	}
+	return s, nil
+}
+
+func mergeBump(disk, ours *bumpState) *bumpState {
+	out := &bumpState{
+		Epoch:   ours.Epoch,
+		Stopped: map[string]bool{},
+		Passed:  map[string]bool{},
+	}
+	for id, on := range disk.Stopped {
+		if on {
+			out.Stopped[id] = true
+		}
+	}
+	for id, on := range ours.Stopped {
+		if on {
+			out.Stopped[id] = true
+		}
+	}
+	for id, on := range disk.Passed {
+		if on {
+			out.Passed[id] = true
+		}
+	}
+	for id, on := range ours.Passed {
+		if on {
+			out.Passed[id] = true
+		}
+	}
+	seen := map[string]int{}
+	for _, note := range disk.Crossed {
+		if note.ID == "" {
+			continue
+		}
+		out.Crossed = append(out.Crossed, note)
+		seen[note.ID] = len(out.Crossed) - 1
+	}
+	for _, note := range ours.Crossed {
+		if note.ID == "" {
+			continue
+		}
+		if i, ok := seen[note.ID]; ok {
+			if note.Told {
+				out.Crossed[i].Told = true
+			}
+			if out.Crossed[i].Line == "" {
+				out.Crossed[i].Line = note.Line
+			}
+			if out.Crossed[i].Rel == "" {
+				out.Crossed[i].Rel = note.Rel
+			}
+			continue
+		}
+		out.Crossed = append(out.Crossed, note)
+	}
+	return out
+}
+
+func writeBumpFile(file string, s *bumpState) error {
 	data, err := json.Marshal(s)
 	if err != nil {
 		return err

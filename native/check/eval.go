@@ -55,6 +55,17 @@ type CheckResult struct {
 	Relink       *SymbolRelink `json:"relink,omitempty"`
 }
 
+// CompleteGone reports a complete check whose target no longer exists.
+// The file left; an edit that still has the file is not this.
+func (r Result) CompleteGone() bool {
+	for _, c := range r.Checks {
+		if c.Role == Complete && c.Status == Gone {
+			return true
+		}
+	}
+	return false
+}
+
 // Result is one entry's verdict and why.
 type Result struct {
 	EntryID string        `json:"entry_id"`
