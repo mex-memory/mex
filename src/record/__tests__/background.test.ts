@@ -169,6 +169,40 @@ describe("the background process, for real", () => {
     expect(startedPids(logText())).toEqual([]);
   }, 30_000);
 
+  it("replaces a stale helper pid that now belongs to another program", async () => {
+    const sleeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
+    if (sleeper.pid === undefined) throw new Error("sleeper did not start");
+    const pid = sleeper.pid;
+    pids.push(pid);
+    const version = (await import("../../version.js")).VERSION;
+    writer.db.prepare("UPDATE background SET owner=?,pid=?,version=?,heartbeat_at=?,request=NULL,spawned_at=NULL WHERE id=1")
+      .run(`background:${pid}:held`, pid, version, new Date(Date.now() - 180_000).toISOString());
+    const queued = queueDemo({ batches: 1, delayMs: 10 });
+    const started = start();
+    expect(started.started).toBe(true);
+    await until(() => job(queued.id).state, (state) => state === "done");
+    expect(alive(pid)).toBe(true);
+    expect(lease().pid).not.toBe(pid);
+  }, 60_000);
+
+  it("keeps a stale helper when the live command is this home's", async () => {
+    const entry = process.argv[1];
+    if (!entry) throw new Error("this process has no entry path");
+    const sleeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)", entry, "__background", writer.location.home], { stdio: "ignore", windowsHide: true });
+    if (sleeper.pid === undefined) throw new Error("sleeper did not start");
+    const pid = sleeper.pid;
+    pids.push(pid);
+    const version = (await import("../../version.js")).VERSION;
+    writer.db.prepare("UPDATE background SET owner=?,pid=?,version=?,heartbeat_at=?,request=NULL,spawned_at=NULL WHERE id=1")
+      .run(`background:${pid}:held`, pid, version, new Date(Date.now() - 180_000).toISOString());
+    queueDemo({ batches: 1, delayMs: 10 });
+    expect(start()).toEqual({ started: false, reason: "running" });
+    expect(lease().pid).toBe(pid);
+    expect(alive(pid)).toBe(true);
+    expect(mod.backgroundStatus(writer).running).toBe(true);
+    expect(startedPids(logText())).toEqual([]);
+  }, 60_000);
+
   it("replaces a same-version helper that has already exited", async () => {
     writer.db.prepare("UPDATE background SET owner='background:999999:gone',pid=999999,version=?,heartbeat_at=?,request=NULL,spawned_at=NULL WHERE id=1")
       .run((await import("../../version.js")).VERSION, new Date(Date.now() - 60_000).toISOString());

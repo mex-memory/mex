@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { cliEntryPath } from "../../hooks/shim/launcher.js";
-import { commandMatchesHome, commandTokens, endProcessTree, identifyProcess, isMexCommand, listProcessCommands } from "../process-identity.js";
+import { commandMatchesHome, commandTokens, endProcessTree, helperForHome, identifyProcess, isMexCommand, listProcessCommands } from "../process-identity.js";
 
 const temps: string[] = [];
 const leftovers: Array<{ kill(signal?: NodeJS.Signals): boolean }> = [];
@@ -27,6 +27,18 @@ async function untilDead(pid: number): Promise<void> {
     await new Promise(resolve => setTimeout(resolve, 30));
   }
 }
+
+it("names a quiet pid as this home's helper only when the command says so", () => {
+  const home = "C:\\mex\\home";
+  const entry = "C:\\mex\\dist\\cli.js";
+  const ours = `"C:\\node.exe" "${entry}" __background "${home}"`;
+  expect(helperForHome(40, home, entry, { alive: () => true, read: () => ({ status: "ok", command: ours }) })).toBe("ours");
+  expect(helperForHome(40, home, entry, { alive: () => true, read: () => ({ status: "ok", command: "C:\\Windows\\notepad.exe" }) })).toBe("other");
+  expect(helperForHome(40, "C:\\mex\\other", entry, { alive: () => true, read: () => ({ status: "ok", command: ours }) })).toBe("other");
+  expect(helperForHome(40, home, entry, { alive: () => true, read: () => ({ status: "timeout" }) })).toBe("unknown");
+  expect(helperForHome(40, home, entry, { alive: () => true, read: () => ({ status: "unreadable" }) })).toBe("unknown");
+  expect(helperForHome(40, home, entry, { alive: () => false, read: () => ({ status: "ok", command: "C:\\Windows\\notepad.exe" }) })).toBe("gone");
+});
 
 it("splits a command into arguments and does not treat a longer path as the same home", () => {
   const command = "\"C:\\Program Files\\nodejs\\node.exe\" \"C:\\mex\\dist\\cli.js\" __background \"C:\\mex\\home a\"";

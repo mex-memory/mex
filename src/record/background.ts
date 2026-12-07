@@ -25,6 +25,7 @@ import { ledgerPending, settlePendingLedger } from "../ledger/background.js";
 import { queueStopChecks, stopChecksPending } from "../learn-deeper/stop-check.js";
 import { queueDueWeekly, weeklyWakeDue } from "../learn-deeper/weekly-schedule.js";
 import { backgroundUninstalled } from "./background-stop.js";
+import { helperForHome } from "./process-identity.js";
 
 /**
  * The background process: started on demand, one per user, runs jobs batch by batch.
@@ -98,11 +99,35 @@ export function leaseLive(row: LeaseRow, settings: Pick<BackgroundSettings, "lea
 }
 
 /**
+ * A history read can block the helper, and its heartbeats, for this long: the
+ * synchronous git call in the history job. Past that, a live pid may belong to
+ * an unrelated program, so the command line is checked once.
+ */
+const HELPER_BLOCK_MS = 120_000;
+let heldIdentity: { pid: number; heartbeat: string; at: number; keep: boolean } | undefined;
+
+/**
  * A same-version helper that is still alive keeps this home even when a long
  * git read has blocked its heartbeat. A dead pid, and a different version, do not.
+ * A pid that has been quiet longer than that read is kept only when it is this
+ * home's helper, or when its command line cannot be read.
  */
-function helperStillRunning(row: LeaseRow, alive = processAlive): boolean {
-  return !!row.owner && !!row.pid && row.version === VERSION && row.request !== "exit" && alive(row.pid);
+function helperStillRunning(row: LeaseRow, home: string, now = Date.now(), alive = processAlive): boolean {
+  if (!row.owner || !row.pid || row.version !== VERSION || row.request === "exit" || !alive(row.pid)) return false;
+  const beat = row.heartbeat_at ? Date.parse(row.heartbeat_at) : Number.NaN;
+  const quiet = Number.isFinite(beat) ? now - beat : Number.POSITIVE_INFINITY;
+  if (quiet <= HELPER_BLOCK_MS || !home) return true;
+  const cached = heldIdentity;
+  if (cached && cached.pid === row.pid && cached.heartbeat === (row.heartbeat_at ?? "") && now - cached.at < 5_000) return cached.keep;
+  const who = helperForHome(row.pid, home, process.argv[1] ?? "", { alive });
+  const keep = who === "ours" || who === "unknown";
+  heldIdentity = { pid: row.pid, heartbeat: row.heartbeat_at ?? "", at: now, keep };
+  return keep;
+}
+
+function statusHome(reader: StatusReader): string {
+  const location = (reader as { location?: { home?: unknown } }).location;
+  return typeof location?.home === "string" ? location.home : "";
 }
 
 /** What the live helper is doing. `running` on the status stays "the process is up". */
@@ -143,7 +168,7 @@ export function backgroundStatus(reader: StatusReader, now = Date.now()): Backgr
   const enabled = backgroundEnabled(reader);
   const hold = decodeMemoryRestart(reader.setting("background", MEMORY_RESTART_KEY), now).hold ? MEMORY_HOLD_REASON : undefined;
   // A live same-version helper is up even when git has blocked its heartbeat.
-  if (!row || (!leaseLive(row, settings, now) && !helperStillRunning(row))) return { running: false, enabled, ...(hold ? { hold } : {}) };
+  if (!row || (!leaseLive(row, settings, now) && !helperStillRunning(row, statusHome(reader), now))) return { running: false, enabled, ...(hold ? { hold } : {}) };
   const counts = jobCounts(reader);
   const noted = readActivity(reader);
   const hubOpen = row.hub_until !== null && Date.parse(row.hub_until) > now;
@@ -254,7 +279,7 @@ export function ensureBackground(options: EnsureOptions = {}): EnsureResult {
     const settings = backgroundSettings(writer);
     const row = lease(writer);
     // Ask what work is waiting before taking the write lock. That look can open its own transactions.
-    if (helperStillRunning(row) || (leaseLive(row, settings) && row.version === VERSION)) return { started: false, reason: "running" };
+    if (helperStillRunning(row, writer.location.home) || (leaseLive(row, settings) && row.version === VERSION)) return { started: false, reason: "running" };
     if (!options.force && !backgroundWorkWaiting(writer)) {
       clearPending(writer);
       return { started: false, reason: "no-work" };
@@ -321,7 +346,7 @@ function claimLaunch(writer: RecordWriter, settings: BackgroundSettings):
   try {
     if (!backgroundEnabled(writer)) { writer.db.exec("COMMIT"); return { kind: "disabled" }; }
     const row = lease(writer);
-    if (helperStillRunning(row) || (leaseLive(row, settings) && row.version === VERSION)) {
+    if (helperStillRunning(row, writer.location.home) || (leaseLive(row, settings) && row.version === VERSION)) {
       writer.db.exec("COMMIT");
       return { kind: "running" };
     }
@@ -481,7 +506,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
       if (!backgroundEnabled(writer)) { writer.db.exec("COMMIT"); return "disabled"; }
       const row = lease(writer);
       // A stale heartbeat is not a free lease while that same version is still alive.
-      if (row.owner !== self && helperStillRunning(row)) { writer.db.exec("COMMIT"); return "duplicate"; }
+      if (row.owner !== self && helperStillRunning(row, writer.location.home, clock())) { writer.db.exec("COMMIT"); return "duplicate"; }
       if (leaseLive(row, settings, clock()) && row.owner !== self) {
         writer.db.exec("COMMIT");
         return row.version === VERSION && row.request !== "exit" ? "duplicate" : false;

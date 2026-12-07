@@ -246,6 +246,49 @@ export function commandProgramName(command: string): string {
   return displayName(command);
 }
 
+/**
+ * Whether pid is this install's helper for home. A lookup that does not answer
+ * is unknown: the caller keeps the lease rather than starting a second helper.
+ * `read` is for tests. The real lookup is synchronous and only used when a
+ * heartbeat has already been quiet for longer than one blocked git read.
+ */
+export function helperForHome(pid: number, home: string, entry = process.argv[1] ?? "", lookup: { alive?: (pid: number) => boolean; read?: (pid: number) => CommandLookup } = {}): "ours" | "other" | "unknown" | "gone" {
+  if (!Number.isSafeInteger(pid) || pid <= 0 || !home) return "gone";
+  const alive = lookup.alive ?? processIsAlive;
+  if (!alive(pid)) return "gone";
+  const read = lookup.read ?? ((target: number) => readCommandSync(target));
+  let looked: CommandLookup;
+  try { looked = read(pid); }
+  catch { return alive(pid) ? "unknown" : "gone"; }
+  if (!alive(pid) || looked.status === "gone") return "gone";
+  if (looked.status !== "ok" || !looked.command.trim()) return "unknown";
+  return commandMatchesHome(looked.command, entry, home) ? "ours" : "other";
+}
+
+function readCommandSync(pid: number, timeoutMs = LOOKUP_MS): CommandLookup {
+  if (process.platform === "linux") return linuxCommand(pid);
+  if (process.platform === "win32") {
+    const script = `$p = Get-CimInstance Win32_Process -Filter 'ProcessId=${Math.trunc(pid)}' -ErrorAction SilentlyContinue; if ($null -eq $p) { 'GONE' } else { $p.CommandLine }`;
+    return runCommandSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], timeoutMs);
+  }
+  return runCommandSync("ps", ["-p", String(pid), "-o", "args="], timeoutMs);
+}
+
+function runCommandSync(command: string, args: readonly string[], timeoutMs: number): CommandLookup {
+  try {
+    const output = execFileSync(command, args, { encoding: "utf8", timeout: timeoutMs, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] });
+    const text = output.trim();
+    if (!text || text === "GONE") return { status: "gone" };
+    return { status: "ok", command: text };
+  } catch (error) {
+    const err = error as NodeJS.ErrnoException & { status?: number | null; stdout?: unknown };
+    if (err.code === "ETIMEDOUT") return { status: "timeout" };
+    const text = typeof err.stdout === "string" ? err.stdout.trim() : "";
+    if (text === "GONE" || (typeof err.status === "number" && err.status !== 0 && !text)) return { status: "gone" };
+    return { status: "unreadable" };
+  }
+}
+
 export interface ListedProcess { pid: number; command: string }
 export type ProcessList = { ok: true; processes: ListedProcess[] } | { ok: false; reason: "timeout" | "unreadable" };
 
