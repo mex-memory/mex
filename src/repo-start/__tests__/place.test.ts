@@ -3,6 +3,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { gitMissSentence } from "../../git-run.js";
+import { longPathLimitSentence } from "../../record/git-checkout.js";
 import { absolutePath, realPath } from "../../record/project.js";
 import { runRepoStart } from "../command.js";
 import { drawEarlyHeader } from "../early-header.js";
@@ -217,6 +219,68 @@ describe("setup when git does not answer", () => {
     const git: PlaceGit = (_directory, _args, timeoutMs) => { seen.push(timeoutMs ?? 0); throw timeout(); };
     expect(drawEarlyHeader({ argv: ["--folder"], cwd, env: { HOME: home }, git, write: () => { throw new Error("wrote"); } })).toBe(false);
     expect(seen).toEqual([1500]);
+  });
+});
+
+const PATH_LIMIT = [
+  "fatal: Filename too long\n",
+  "fatal: Invalid path 'C:/src/checkout': Filename too long\n",
+  "fatal: cannot change to 'C:/src/checkout': Filename too long\n",
+];
+
+describe("setup when git cannot use the path", () => {
+  function isolate(home: string): NodeJS.ProcessEnv {
+    vi.stubEnv("MEX_HOME", home);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("USERPROFILE", home);
+    vi.stubEnv("MEX_INSTALL_AUTO", "0");
+    return { ...process.env, MEX_HOME: home, HOME: home, USERPROFILE: home, MEX_INSTALL_AUTO: "0" };
+  }
+
+  it("names the limit when the folder itself is past 260 characters", () => {
+    expect(longPathLimitSentence(312)).toBe("Git can't work in this folder: its path is 312 characters, past the Windows limit of 260. Move the checkout to a shorter path, such as C:\\src\\<name>, and run `mex` again.");
+    expect(longPathLimitSentence(260)).toContain("its path is 260 characters, past the Windows limit of 260");
+    expect(longPathLimitSentence(259)).toBe("Git can't work in this folder: a path is past the Windows limit of 260 characters. Move the checkout to a shorter path, such as C:\\src\\<name>, and run `mex` again.");
+    expect(gitMissSentence({ kind: "exit", status: 128, stdout: "", stderr: "fatal: Filename too long\n" }, "list the files")).toBe(longPathLimitSentence(0));
+    expect(gitMissSentence({ kind: "exit", status: 128, stdout: "", stderr: "fatal: not a git repository\n" }, "list the files")).toMatch(/Git said "fatal: not a git repository"/);
+  });
+
+  it("says the path is too long, changes nothing, and does not call it a folder", async () => {
+    for (const stderr of PATH_LIMIT) {
+      const { cwd, home } = scratch();
+      const env = isolate(home);
+      const lines: string[] = [];
+      const { git, calls } = recorded(() => { throw gitFail({ status: 128, signal: null, stderr }); });
+      const result = await runRepoStart({
+        cwd, home, git, folder: true, caller: "script", install: false, env, write: line => lines.push(line),
+      });
+      const text = lines.join("\n");
+      const root = realPath(cwd);
+      expect(result).toMatchObject({ exitCode: 1, turnedOn: false, place: "path-too-long" });
+      expect(text).toBe(longPathLimitSentence(root.length));
+      expect(text).not.toContain("isn't a git repo");
+      expect(text).not.toContain("Git said");
+      expect(text).not.toContain("Git didn't answer");
+      expect(text).not.toContain("not tracked");
+      expect(text).not.toContain("folder without Git");
+      expect(calls).toEqual([1500]);
+      expect(existsSync(join(home, ".mex"))).toBe(false);
+      expect(existsSync(join(cwd, ".mex"))).toBe(false);
+      expect(drawEarlyHeader({
+        argv: ["--folder"], cwd, env: { HOME: home }, git, write: () => { throw new Error("wrote"); },
+      })).toBe(false);
+    }
+  });
+
+  it("still treats a folder that is not a repository as a folder", async () => {
+    const { cwd, home } = scratch();
+    const env = isolate(home);
+    const lines: string[] = [];
+    const { git } = recorded(() => { throw notRepo(); });
+    const result = await runRepoStart({ cwd, home, git, caller: "script", install: false, env, write: line => lines.push(line) });
+    expect(result).toMatchObject({ exitCode: 0, turnedOn: false, place: "folder" });
+    expect(lines.join("\n")).toContain("isn't a git repo");
+    expect(lines.join("\n")).not.toContain("Windows limit");
   });
 });
 

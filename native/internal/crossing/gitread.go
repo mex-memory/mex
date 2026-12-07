@@ -22,6 +22,14 @@ func gitRan(err error) bool {
 	return errors.As(err, &exit)
 }
 
+func longPathRefusal(err error) bool {
+	var exit *exec.ExitError
+	if !errors.As(err, &exit) {
+		return false
+	}
+	return gitpath.LongPathRefusal(string(exit.Stderr))
+}
+
 // gitBound is the hook budget for one git read. The same bound is what
 // capture uses for a metadata read.
 const gitBound = 800 * time.Millisecond
@@ -43,8 +51,15 @@ func defaultRunGit(ctx context.Context, checkout string, args ...string) ([]byte
 	cmd.Env = gitEnv(opened.Path)
 	stdout := &limitedWriter{max: 1 << 20}
 	cmd.Stdout = stdout
-	cmd.Stderr = io.Discard
+	// Keep the first line of git's complaint. Leaving stderr on the hook
+	// would print it into the agent's session, and the caller has to tell a
+	// path-limit refusal from "there is no commit".
+	stderr := &stderrCap{max: 4096}
+	cmd.Stderr = stderr
 	if err := cmd.Run(); err != nil {
+		if exit, ok := err.(*exec.ExitError); ok && len(exit.Stderr) == 0 {
+			exit.Stderr = stderr.buf.Bytes()
+		}
 		return nil, err
 	}
 	if stdout.over {
@@ -65,6 +80,23 @@ func (w *limitedWriter) Write(p []byte) (int, error) {
 		return 0, errors.New("git output is too long")
 	}
 	return w.buf.Write(p)
+}
+
+// stderrCap keeps the start of git's message and does not fail the write.
+// A failed stderr write would hide the exit git actually returned.
+type stderrCap struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (s *stderrCap) Write(p []byte) (int, error) {
+	if room := s.max - s.buf.Len(); room > 0 {
+		if len(p) > room {
+			p = p[:room]
+		}
+		_, _ = s.buf.Write(p)
+	}
+	return len(p), nil
 }
 
 // gitEnv keeps this checkout's repository. A GIT_DIR left in the environment

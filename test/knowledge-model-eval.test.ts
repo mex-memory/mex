@@ -219,17 +219,35 @@ it("records model-proposed literal patterns and supplies their current source to
 
 
 it("replays frozen model targets without writer calls and binds their exact content", async () => {
-  const first = options();
+  // The shared corpus judges a still-true claim, a stale claim and a recovery
+  // checkpoint. This replay only needs the stale claim and the checkpoint
+  // where it goes stale: two full runs of the shared judge took about 14.7s,
+  // and about 7s of that was three judge passes at the stale checkpoint, twice.
+  // The three-checkpoint scores stay in the full run above.
+  const replayCorpus: CorpusData = {
+    manifest: corpus.manifest,
+    claims: [corpus.claims[1]!],
+    checkpoints: corpus.checkpoints.slice(0, 2),
+    labels: corpus.labels.filter(row => row.claim === "two" && row.checkpoint !== "C2"),
+  };
+  const run = (candidate: string) => ({ plan: makePlan(replayCorpus, subject, candidate), corpus: replayCorpus, subject, binary, work: join(base, `run-${serial++}`), refreshIndex: () => {} });
+  const first = run("b".repeat(40));
   const baseline = await runEvaluation({ ...first, approvalHash: first.plan.approval_hash, model: async r => fakeModel(r) });
-  const file = join(first.work, "report.json"), fixed = loadFixedChecks(file, corpus, subject);
-  const plan = makePlan(corpus, subject, "c".repeat(40), fixed), model = vi.fn(async r => fakeModel(r));
+  expect(baseline.checkpoints.map(c => c.score)).toEqual([
+    expect.objectContaining({ cases: 1, true_kept: 1, stale_total: 0, stale_served: 0 }),
+    expect.objectContaining({ cases: 1, true_kept: 0, stale_caught: 1, stale_served: 0 }),
+  ]);
+  const file = join(first.work, "report.json"), fixed = loadFixedChecks(file, replayCorpus, subject);
+  const plan = makePlan(replayCorpus, subject, "c".repeat(40), fixed), model = vi.fn(async r => fakeModel(r));
   expect(plan).toMatchObject({ mode: "fixed-model-check-replay", check_writer_calls: 0, check_repair_calls_max: 0, max_calls: plan.judge_calls_max });
-  const replay = await runEvaluation({ ...options(), plan, fixed, approvalHash: plan.approval_hash, model });
+  const second = run("c".repeat(40));
+  const replay = await runEvaluation({ ...second, plan, fixed, approvalHash: plan.approval_hash, model });
   expect(model.mock.calls.every(([r]) => !r.purpose.startsWith("judge-bench."))).toBe(true);
+  expect(model.mock.calls.some(([r]) => r.purpose === "judge")).toBe(true);
   expect(replay.proposed_checks).toEqual(fixed.results);
   expect(replay.checkpoints.map(c => c.score)).toEqual(baseline.checkpoints.map(c => c.score));
-  const changed = structuredClone(fixed); changed.results[0]!.checks[0]!.target.pointer = "/version";
-  expect(makePlan(corpus, subject, "c".repeat(40), changed).approval_hash).not.toBe(plan.approval_hash);
+  const changed = structuredClone(fixed); changed.results[0]!.checks[0]!.target.pointer = "/name";
+  expect(makePlan(replayCorpus, subject, "c".repeat(40), changed).approval_hash).not.toBe(plan.approval_hash);
   for (const mutate of [
     (r: any) => r.complete = false,
     (r: any) => r.complete = "false",
@@ -240,9 +258,13 @@ it("replays frozen model targets without writer calls and binds their exact cont
   ]) {
     const changed = structuredClone(baseline); mutate(changed);
     const invalid = join(base, `invalid-fixed-${serial++}.json`); writeFileSync(invalid, JSON.stringify(changed));
-    expect(() => loadFixedChecks(invalid, corpus, subject)).toThrow();
+    expect(() => loadFixedChecks(invalid, replayCorpus, subject)).toThrow();
   }
-});
+  // Two real evaluations of that one claim. Alone this is about 10s; the shared
+  // corpus was about 14.7s, and about 7s of that was three judge passes at the
+  // stale checkpoint, twice. The judge still has to run on both sides, because
+  // the stale score is the rewrite. A busy run of the longer test passed 15s.
+}, 30_000);
 it.each([false, true])("reports raw rewrite rejection and its one repair, fatal transport=%s", async fatal => {
   const opts = options();
   const model = vi.fn(async (request: ModelRequest) => {

@@ -409,8 +409,10 @@ func (s *Set) askHead(fp string) (string, bool) {
 	out, err := runGitCommand(ctx, s.checkout, "rev-parse", "--verify", "--quiet", "HEAD")
 	if err != nil {
 		// A finished git that has no commit is an answer. A timeout or a
-		// missing git is not, and the next hook asks again.
-		if ctx.Err() == nil && gitRan(err) {
+		// missing git is not, and the next hook asks again. A path past the
+		// Windows limit is not "no commit": caching that would stop asking
+		// and would write a record for a checkout git never read.
+		if ctx.Err() == nil && gitRan(err) && !longPathRefusal(err) {
 			if s.heads == nil {
 				s.heads = map[string]string{}
 			}

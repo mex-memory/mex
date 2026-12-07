@@ -21,8 +21,8 @@ import (
 
 const SchemaVersion = 15
 
-// Node's model admission slots do not change the tables read here.
-const RecordSchemaVersion = 8
+// Node adds record.db columns this reader does not use. Keep this at Node's RECORD_SCHEMA_VERSION.
+const RecordSchemaVersion = 9
 const ReaderBusyTimeoutMS = 10
 const WriterBusyTimeoutMS = 200
 const WriterOperationTimeout = 250 * time.Millisecond

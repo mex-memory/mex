@@ -212,8 +212,15 @@ func gitInputContext(ctx context.Context, checkout, input string, args ...string
 	cmd.Env = append(cmd.Env, "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "LC_ALL=C")
 	out := &gitOutput{}
 	cmd.Stdout = out
+	// Git's complaint stays in the error. The hook must not pass it through
+	// to the agent, and a path-limit refusal has to be readable on the error.
+	stderr := &stderrCap{max: 4096}
+	cmd.Stderr = stderr
 	err := cmd.Run()
 	if exit, ok := err.(*exec.ExitError); ok {
+		if len(exit.Stderr) == 0 {
+			exit.Stderr = stderr.buf.Bytes()
+		}
 		exit.Stderr = []byte(opened.Rewrite(string(exit.Stderr)))
 	}
 	if out.exceeded {
@@ -226,6 +233,22 @@ func gitInputContext(ctx context.Context, checkout, input string, args ...string
 type gitOutput struct {
 	buffer   bytes.Buffer
 	exceeded bool
+}
+
+// stderrCap keeps the start of git's message and does not fail the write.
+type stderrCap struct {
+	buf bytes.Buffer
+	max int
+}
+
+func (s *stderrCap) Write(p []byte) (int, error) {
+	if room := s.max - s.buf.Len(); room > 0 {
+		if len(p) > room {
+			p = p[:room]
+		}
+		_, _ = s.buf.Write(p)
+	}
+	return len(p), nil
 }
 
 func (b *gitOutput) Write(p []byte) (int, error) {

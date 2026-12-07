@@ -45,8 +45,9 @@ function activity(at: number, busy?: "graph"): void {
 
 function job(id: string, state: string): void {
   writer.db.prepare("INSERT INTO projects(id,root_path,kind,created_at) VALUES('p','/work/repo','folder','2026')").run();
+  writer.db.prepare("INSERT INTO checkouts(project_id,path,state) VALUES('p','/work/repo','on')").run();
   writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,tokens_used,created_at,updated_at)
-    VALUES(?, 'p', 'test-cli', ?, 0, '2026-12-07T02:00:00Z', '2026-12-07T02:00:00Z')`).run(id, state);
+    VALUES(?, 'p', 'filter', ?, 0, '2026-12-07T02:00:00Z', '2026-12-07T02:00:00Z')`).run(id, state);
 }
 
 describe("background status", () => {
@@ -95,6 +96,83 @@ describe("background status", () => {
     writer.db.prepare("INSERT INTO jobs(id,project_id,kind,state,tokens_used,created_at,updated_at) VALUES('two','p','test-cli','running',0,'2026','2026')").run();
     writer.db.prepare("UPDATE jobs SET state='running' WHERE id='run'").run();
     expect(describeBackground(backgroundStatus(writer, now), now)).toBe("Background: running 2 jobs.");
+  });
+
+  it("treats a job waiting on a setting as idle, and a backoff as work still waiting", async () => {
+    open();
+    const now = Date.now();
+    lease(now);
+    activity(now - 12 * 60_000);
+    writer.db.prepare("INSERT INTO projects(id,root_path,kind,created_at) VALUES('p','/work/repo','folder','2026')").run();
+    const insert = writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,reason,wait_hold,tokens_used,created_at,updated_at)
+      VALUES(?,'p','filter','waiting',?,?,0,'2026-12-07T02:00:00Z','2026-12-07T02:00:00Z')`);
+    insert.run("blocked", "Background agent commands are off.", "blocked");
+    const blocked = backgroundStatus(writer, now);
+    const text = describeBackground(blocked, now);
+    expect(blocked.activity).toBe("idle");
+    expect(text).toContain("Background: idle. It stops at");
+    expect(text).toContain("Memory filter is waiting: Background agent commands are off.");
+    expect(text).not.toContain("up, with work waiting");
+    expect(backgroundReport(blocked)).toMatchObject({
+      activity: "idle", working: false, process: "up",
+      waitingOn: [{ label: "Memory filter", reason: "Background agent commands are off." }],
+    });
+    const plain = renderJobs([], blocked, { now }).join("\n");
+    expect(plain).toContain(text);
+    expect(plain).not.toContain("up, with work waiting");
+    const lines: string[] = [];
+    vi.spyOn(console, "log").mockImplementation((...args: unknown[]) => { lines.push(args.join(" ")); });
+    await runJobsList({});
+    const jobs = lines.join("\n");
+    expect(jobs).toContain("Background: idle. It stops at");
+    expect(jobs).toContain("Background agent commands are off.");
+    expect(jobs).not.toContain("up, with work waiting");
+    const view = readStatus({ isNetwork: () => false, now, cwd: root });
+    expect(view.background?.helper).toContain("Background: idle. It stops at");
+    expect(view.background?.helper).toContain("Background agent commands are off.");
+    expect(view.background?.helper).not.toContain("up, with work waiting");
+    const doctor = formatStatus(view, { doctor: true, now });
+    const status = formatStatus(view, { now });
+    expect(doctor).toContain(view.background?.helper ?? "");
+    expect(status).toContain(view.background?.helper ?? "");
+    writer.db.prepare("UPDATE jobs SET wait_hold='soon', reason='Paused.', checkpoint=? WHERE id='blocked'")
+      .run(JSON.stringify({ waitUntil: now + 3_600_000 }));
+    const soon = describeBackground(backgroundStatus(writer, now), now);
+    expect(soon).toBe("Background: up, with work waiting.");
+    expect(soon).not.toContain("idle");
+    expect(backgroundReport(backgroundStatus(writer, now)).waitingOn).toBeUndefined();
+    writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id='blocked'").run(JSON.stringify({ waitUntil: now - IDLE_MS }));
+    const stale = describeBackground(backgroundStatus(writer, now), now);
+    expect(stale).toContain("Background: idle. It stops at");
+    expect(stale).toContain("Paused.");
+    expect(stale).not.toContain("up, with work waiting");
+    writer.db.prepare("UPDATE jobs SET checkpoint=NULL WHERE id='blocked'").run();
+    const timeless = describeBackground(backgroundStatus(writer, now), now);
+    expect(timeless).toContain("Background: idle. It stops at");
+    expect(timeless).toContain("Paused.");
+    expect(timeless).not.toContain("up, with work waiting");
+    writer.db.prepare("UPDATE jobs SET wait_hold=NULL, reason='Background agent commands are off.' WHERE id='blocked'").run();
+    const legacy = describeBackground(backgroundStatus(writer, now), now);
+    expect(legacy).toContain("Background: idle. It stops at");
+    expect(legacy).toContain("Memory filter is waiting: Background agent commands are off.");
+    expect(legacy).not.toContain("up, with work waiting");
+  });
+
+  it("names four waiting jobs on the idle line and counts the rest", () => {
+    open();
+    const now = Date.parse("2026-12-07T02:22:35.000Z");
+    lease(now);
+    activity(now - 12 * 60_000);
+    writer.db.prepare("INSERT INTO projects(id,root_path,kind,created_at) VALUES('p','/work/repo','folder','2026')").run();
+    const insert = writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,reason,wait_hold,tokens_used,created_at,updated_at)
+      VALUES(?,'p','filter','waiting',?,'blocked',0,'2026-12-07T02:00:00Z',?)`);
+    for (let n = 0; n < 5; n++) insert.run(`w${n}`, `Reason ${n}.`, `2026-12-07T02:00:0${n}Z`);
+    const text = describeBackground(backgroundStatus(writer, now), now);
+    expect(text).toContain("Background: idle. It stops at");
+    expect(text).toContain("Reason 4.");
+    expect(text).toContain("1 more is waiting.");
+    expect(text).not.toContain("Reason 0.");
+    expect(text).not.toContain("up, with work waiting");
   });
 
   it("keeps the Hub and the code map distinct from idle, and ignores a note after the helper stops", () => {

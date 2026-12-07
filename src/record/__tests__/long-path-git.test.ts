@@ -49,7 +49,22 @@ function sameCheckout(shown: string, root: string): boolean {
   return slash(shown) === slash(root);
 }
 
-function initRepo(path: string): boolean {
+function gitFailureText(error: unknown): string {
+  const err = error as { stderr?: unknown; message?: string };
+  const stderr = typeof err.stderr === "string" ? err.stderr : Buffer.isBuffer(err.stderr) ? err.stderr.toString("utf8") : "";
+  return `${stderr}\n${err.message ?? ""}`;
+}
+
+/** Skip text when this git cannot use a checkout past 260 characters. Other failures stay a plain skip. */
+function longCheckoutSkip(error: unknown): string {
+  const text = gitFailureText(error);
+  if (!/filename too long|invalid path/i.test(text)) return "Git could not create a repository at this path.";
+  let version = "git version unknown";
+  try { version = execFileSync("git", ["version"], { encoding: "utf8", windowsHide: true }).trim(); } catch { /* keep the unknown line */ }
+  return `${version}: current Git for Windows refuses a checkout past 260 characters even through a junction`;
+}
+
+function initRepo(path: string): true | string {
   const run = (cwd: string) => {
     git(cwd, "init", "-q", "-b", "main");
     git(cwd, "config", "user.email", "fixture@example.test");
@@ -61,7 +76,7 @@ function initRepo(path: string): boolean {
     git(cwd, "-c", "commit.gpgsign=false", "commit", "-qm", "fixture");
   };
   if (process.platform !== "win32") {
-    try { run(path); return true; } catch { return false; }
+    try { run(path); return true; } catch (error) { return longCheckoutSkip(error); }
   }
   const parent = mkdtempSync(join(tmpdir(), "mex-git-init-"));
   const link = join(parent, "r");
@@ -69,8 +84,8 @@ function initRepo(path: string): boolean {
     symlinkSync(path, link, "junction");
     run(link);
     return true;
-  } catch {
-    return false;
+  } catch (error) {
+    return longCheckoutSkip(error);
   } finally {
     removeJunction(link, parent);
   }
@@ -80,7 +95,8 @@ it("gives a checkout past 260 characters its git id, and a non-repo stays a fold
   const made = longDirectory();
   if (!made) return skip("This platform cannot create a path this long.");
   const { scratch, path } = made;
-  if (!initRepo(path)) return skip("Git could not create a repository at this path.");
+  const ready = initRepo(path);
+  if (ready !== true) return skip(ready);
   const root = realPath(path);
   const identity = projectIdentity(root);
   expect(identity.kind).toBe("git");
@@ -126,7 +142,8 @@ it("gives a checkout past 260 characters its git id, and a non-repo stays a fold
 it("runGit on a long checkout returns the real path and does not name the junction", async ({ skip }) => {
   const made = longDirectory();
   if (!made) return skip("This platform cannot create a path this long.");
-  if (!initRepo(made.path)) return skip("Git could not create a repository at this path.");
+  const ready = initRepo(made.path);
+  if (ready !== true) return skip(ready);
   const root = realPath(made.path);
   const result = runGit({ args: ["-C", root, "rev-parse", "--show-toplevel"], mode: "once", timeoutMs: 10_000 });
   expect(result.kind).toBe("ok");
@@ -144,7 +161,8 @@ it("runGit on a long checkout returns the real path and does not name the juncti
 it("lists a long checkout through git and does not name the junction", async ({ skip }) => {
   const made = longDirectory();
   if (!made) return skip("This platform cannot create a path this long.");
-  if (!initRepo(made.path)) return skip("Git could not create a repository at this path.");
+  const ready = initRepo(made.path);
+  if (ready !== true) return skip(ready);
   const root = realPath(made.path);
   const listed = await listRepositoryFilesAsync(root);
   expect(listed.note).toBeUndefined();
@@ -162,7 +180,8 @@ it("lists a long checkout through git and does not name the junction", async ({ 
 it("reads a long checkout's remote and revision, and does not die when git cannot start", async ({ skip }) => {
   const made = longDirectory();
   if (!made) return skip("This platform cannot create a path this long.");
-  if (!initRepo(made.path)) return skip("Git could not create a repository at this path.");
+  const ready = initRepo(made.path);
+  if (ready !== true) return skip(ready);
   const root = realPath(made.path);
   const crashes: string[] = [];
   const onUncaught = (error: Error) => { crashes.push(error.message); };

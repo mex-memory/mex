@@ -44,11 +44,64 @@ func TestShortPathIsNotAJunction(t *testing.T) {
 	}
 }
 
+func TestLongCheckoutSkipReasonNamesTheGitVersion(t *testing.T) {
+	const version = "git version 2.56.1.windows.1"
+	for _, output := range []string{
+		"fatal: Filename too long\n",
+		"fatal: Invalid path 'C:/src/checkout': Filename too long\n",
+		"fatal: cannot change to 'C:/src/checkout': Filename too long\n",
+		"fatal: Invalid path 'C:/src/checkout'\n",
+	} {
+		reason := LongCheckoutSkipReason(output, version)
+		if !strings.Contains(reason, version) || !strings.Contains(reason, "even through a junction") {
+			t.Fatalf("reason %q for %q", reason, output)
+		}
+		if !strings.Contains(reason, "260") {
+			t.Fatalf("reason does not name the limit: %q", reason)
+		}
+	}
+	for _, output := range []string{
+		"fatal: not a git repository: this folder\n",
+		"fatal: unable to write loose object\n",
+		"",
+	} {
+		if reason := LongCheckoutSkipReason(output, version); reason != "" {
+			t.Fatalf("a different git failure was skipped: %q from %q", reason, output)
+		}
+	}
+}
+
+func TestLongPathRefusalIsOnlyFilenameTooLong(t *testing.T) {
+	for _, output := range []string{
+		"fatal: Filename too long\n",
+		"fatal: Invalid path 'C:/src/checkout': Filename too long\n",
+		"fatal: cannot change to 'C:/src/checkout': Filename too long\n",
+	} {
+		if !LongPathRefusal(output) {
+			t.Fatalf("not recognised: %q", output)
+		}
+	}
+	for _, output := range []string{
+		"fatal: not a git repository: this folder\n",
+		"fatal: Invalid path 'odd name': No such file or directory\n",
+		"fatal: detected dubious ownership in repository\n",
+	} {
+		if LongPathRefusal(output) {
+			t.Fatalf("a different failure was a path limit: %q", output)
+		}
+	}
+}
+
 func TestLongCheckoutGitSeesTheRealPath(t *testing.T) {
 	if runtime.GOOS != "windows" {
 		t.Skip("the junction is the Windows path limit")
 	}
 	dir := longDir(t)
+	if reason, err := ProbeLongCheckout(dir); err != nil {
+		t.Fatal(err)
+	} else if reason != "" {
+		t.Skip(reason)
+	}
 	opened := Open(dir)
 	if len(opened.Path) >= 260 {
 		t.Fatalf("no short path for %s", dir)

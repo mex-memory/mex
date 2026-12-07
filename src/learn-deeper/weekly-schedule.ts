@@ -13,7 +13,7 @@ export const WEEKLY_KIND = "learn-deeper-weekly";
 export const SCHEDULE = "learning.deep.weekly";
 const WAKE = "learning-refresh-due";
 export const DAY_MS = 86_400_000;
-const SESSION_IDLE_MS = 10 * 60_000;
+export const SESSION_IDLE_MS = 10 * 60_000;
 
 export const WeeklySchedule = Plan.pick({ checkout: true, origin: true, source: true, visibility: true, agent: true, setup: true,
   preferred: true, head: true, since: true }).extend({ due: z.number().int().positive().max(8.64e15) }).strict();
@@ -68,6 +68,42 @@ export function sessionsActive(writer: RecordWriter, now: number): boolean {
     return false;
   } catch { return true; }
   finally { hooks?.close(); }
+}
+
+/** Newest session row or heartbeat file, epoch milliseconds. The hook writes both with the wall clock. */
+export function sessionStamp(home: string): number | undefined {
+  let at = Number.NEGATIVE_INFINITY;
+  const hooks = openHooksReadOnly({ home });
+  try {
+    if (!hooks?.diagnostic) {
+      for (const row of hooks?.all<{ at: string }>("SELECT last_seen_at AS at FROM sessions") ?? []) {
+        const parsed = Date.parse(row.at);
+        if (Number.isFinite(parsed) && parsed > at) at = parsed;
+      }
+    }
+  } finally { hooks?.close(); }
+  const root = containedDirectory(home, ["heartbeats"]);
+  if (root) {
+    let visited = 0;
+    const agents = opendirSync(root);
+    try {
+      for (let agent; (agent = agents.readSync());) {
+        if (++visited > 2048 || !agent.isDirectory()) continue;
+        const directory = containedDirectory(root, [agent.name]);
+        if (!directory) continue;
+        const files = opendirSync(directory);
+        try {
+          for (let file; (file = files.readSync());) {
+            if (++visited > 2048) continue;
+            if (!file.isFile()) continue;
+            const mtime = lstatSync(join(directory, file.name)).mtimeMs;
+            if (mtime > at) at = mtime;
+          }
+        } finally { files.closeSync(); }
+      }
+    } finally { agents.closeSync(); }
+  }
+  return at === Number.NEGATIVE_INFINITY ? undefined : at;
 }
 
 function dueRows(writer: Pick<RecordWriter, "db">, until: number): Array<{ scope: string; value: string; due: number }> {

@@ -15,6 +15,7 @@ import { relativeTime } from "../shared/relative-time.js";
 import type { CheckoutRow, RecordWriter } from "../record/index.js";
 import { detectCaller, type Caller } from "./caller.js";
 import { UnresolvedProject } from "../record/project.js";
+import { longPathLimitSentence } from "../record/git-checkout.js";
 import { classifyPlace, displayPath, gitRefusedLine, type Place, type PlaceGit } from "./place.js";
 import { renderDone, renderFindings, renderHeader, renderNotes, renderNext, screenMode, wrap, type Finding, type ScreenMode } from "./screen.js";
 import { Rich, RichStep, RICH_MIN_COLUMNS } from "./rich.js";
@@ -366,6 +367,10 @@ async function runSetup(options: RepoStartOptions,
   }
   if (place.kind === "git-error") {
     write(gitRefusedLine(place.detail, "change anything here", "run `mex` again"));
+    return { exitCode: 1, place: place.kind, turnedOn: false };
+  }
+  if (place.kind === "path-too-long") {
+    write(longPathLimitSentence(place.length));
     return { exitCode: 1, place: place.kind, turnedOn: false };
   }
 

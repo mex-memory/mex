@@ -1,4 +1,4 @@
-import { longPathGitArgs, openGitCheckout, rewriteGitError } from "../record/git-checkout.js";
+import { gitRefusedLongPath, longPathGitArgs, longPathLimitSentence, openGitCheckout, rewriteGitError } from "../record/git-checkout.js";
 import { attachedV5Base, installGraphViews, v5BaseIsCurrent } from "./overlay.js";
 import { assertTextSource, graphCorpusLimitFailure, unavailableFileReason } from "./source-errors.js";
 import { collectGraphGarbage, graphLocation, graphStoragePathAllowed, withGraphStorageContext } from "./storage.js";
@@ -2907,15 +2907,19 @@ export async function inspectRepoState(
           && typeof error.stderr === "string" && error.stderr.startsWith("fatal: not a git repository")) {
           return { state: emptyRepoState(observedAt), complete: true, diagnostics: [] };
         }
-        // Git for Windows cannot enter a folder past 260 characters. A short
-        // junction is tried first. This is what remains when that junction
-        // cannot be created: git never sees the repository.
-        if (!signal.aborted && isRecord(error) && error.code === 128 && typeof error.stderr === "string"
-          && /^fatal: cannot change to .*: Filename too long\s*$/su.test(error.stderr)) {
+        // Git for Windows cannot use a checkout past 260 characters. The
+        // junction is tried first. When git still refuses, this is not an
+        // empty repository and not a folder without Git.
+        if (!signal.aborted && isRecord(error) && error.code === 128
+          && typeof error.stderr === "string" && gitRefusedLongPath(error.stderr)) {
           return {
-            state: emptyRepoState(observedAt), complete: true,
-            diagnostics: [{ code: "GRAPH_REPO_PATH_TOO_LONG", severity: "info",
-              message: "Git cannot open a folder path this long, so MEX reads it as a folder without Git." }],
+            state: emptyRepoState(observedAt),
+            complete: false,
+            diagnostics: [{
+              code: "GRAPH_REPO_PATH_TOO_LONG",
+              severity: "warning",
+              message: longPathLimitSentence(projectRoot.length),
+            }],
           };
         }
         message = deadline.aborted ? "Git status timed out." : errorMessage(error);

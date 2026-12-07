@@ -9,6 +9,7 @@ import { recordVerified } from "../knowledge/gate.js";
 import { assertNoSecrets, hasSecret } from "../knowledge/gates.js";
 import { runModel, ModelRunError, ModelWaitError, type ModelRequest, type ModelResult } from "../model-runner/index.js";
 import { isModelLaunchError, launchRetryPending, nextLaunchRetry, type LaunchRetry } from "../model-runner/errors.js";
+import { modelWaitFields, SOON_RETRY_MS } from "../record/wait-hold.js";
 import { JUDGE_LIMITS, hash, readCandidate, entryFiles, readSource, distance, orderCandidates, nextBatch, evidence, position, samePosition, unchanged, coherent, uncommittedRules, type Candidate, type Evidence, type Position } from "./evidence.js";
 import { evaluate, recordChecks, recordChecksDetailed } from "./native.js";
 import { emitDiagnostic, parseAnswers, resolveAnswers, type JudgeDiagnostic } from "./replies.js";
@@ -232,24 +233,24 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
     async runBatch({ params, checkpoint, writer, job, progress, immediate }: BatchContext<JudgeParams, JudgeCheckpoint>) {
       const projectId = job.project_id!;
       const hold = judgeHold(writer, params, projectId);
-      if (hold) return { checkpoint: checkpoint ?? { position: await position(params.checkout), skipped: [], gaps: false }, wait: hold };
+      if (hold) return { checkpoint: checkpoint ?? { position: await position(params.checkout), skipped: [], gaps: false }, wait: hold, hold: "blocked" };
       const at = await position(params.checkout);
       const state = checkpoint ? { ...checkpoint } : { position: at, skipped: [], gaps: false };
       if (hasPendingFixes(writer, job)) {
         const routed = await routeFixes(writer, job, await deps.evaluate(request(params, writer, projectId)));
-        return { checkpoint: { ...state, gaps: state.gaps || routed.gaps }, ...(routed.waiting ? { wait: PREVIEW_WAIT } : {}),
+        return { checkpoint: { ...state, gaps: state.gaps || routed.gaps }, ...(routed.waiting ? { wait: PREVIEW_WAIT, hold: "soon" as const, until: Date.now() + SOON_RETRY_MS } : {}),
           summary: routed.waiting ? "The team fix is waiting for its exact diff to be shown" : "Checked knowledge fixes routed" };
       }
-      if (projectId.startsWith("g-") && at.head === null) return { checkpoint: state, wait: "Waiting: Git checkout identity is unavailable" };
+      if (projectId.startsWith("g-") && at.head === null) return { checkpoint: state, wait: "Waiting: Git checkout identity is unavailable", hold: "blocked" };
       if (!samePosition(state.position, at)) return { checkpoint: state, done: true, gaps: true, summary: "Checkout changed; the judge left its results local and stopped" };
-      if (!idle(writer, params, immediate)) return { checkpoint: state, wait: IDLE_WAIT };
-      if (deps === dependencies && !nativeBinary()) return { checkpoint: state, wait: "Waiting: the judge needs the installed check evaluator" };
+      if (!idle(writer, params, immediate)) return { checkpoint: state, wait: IDLE_WAIT, hold: "soon", until: Date.now() + SOON_RETRY_MS };
+      if (deps === dependencies && !nativeBinary()) return { checkpoint: state, wait: "Waiting: the judge needs the installed check evaluator", hold: "blocked" };
       let report = await deps.evaluate(request(params, writer, projectId));
       const rules = await refreshRuleChanges(writer,projectId,params.checkout,report,at,()=>{
         const current=writer.db.prepare("SELECT state,owner,request FROM jobs WHERE id=?").get(job.id);
         return allowed(writer,params,projectId) && current?.state==="running" && current.owner===job.owner && current.request===null;
       });
-      if (rules.stopped) return { checkpoint: state, wait: judgeHold(writer, params, projectId) ?? "The judge was stopped." };
+      if (rules.stopped) return { checkpoint: state, wait: judgeHold(writer, params, projectId) ?? "The judge was stopped.", hold: "blocked" };
       state.gaps ||= rules.limited;
       if(rules.more) return {checkpoint:state,summary:"Checking the next page of free rule evidence"};
       // Re-evaluate with the just-published free evidence, before model/cap
@@ -310,9 +311,9 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
       }
       if (!coherent(batch, snapshot)) return { checkpoint: state, summary: "Inputs changed after evaluation; checking again" };
       if (!await unchanged(params.checkout, writer.location.home, projectId, batch, snapshot)) return { checkpoint: state, summary: "Code changed before judgment; checking again" };
-      if (!idle(writer, params, immediate)) return { checkpoint: state, wait: IDLE_WAIT };
+      if (!idle(writer, params, immediate)) return { checkpoint: state, wait: IDLE_WAIT, hold: "soon", until: Date.now() + SOON_RETRY_MS };
       const currentHold = judgeHold(writer, params, projectId);
-      if (currentHold) return { checkpoint: state, wait: currentHold };
+      if (currentHold) return { checkpoint: state, wait: currentHold, hold: "blocked" };
       progress?.(`checking ${batch.length} ${batch.length === 1 ? "entry" : "entries"}${batch[0]!.spare ? " with spare allowance" : ""}`);
       let result: ModelResult;
       try {
@@ -321,9 +322,9 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
       } catch (error) {
         // Keep the checkout position even before the first admitted batch.
         // The generic runner's wait result persists this checkpoint atomically.
-        if (isModelLaunchError(error)) return { checkpoint: { ...state, launchRetry: nextLaunchRetry(state.launchRetry, Date.now()) }, wait: error.message };
-        if (error instanceof ModelWaitError) return { checkpoint: state, wait: error.message };
-        if (error instanceof ModelRunError && (error.category === "authentication" || error.category === "usage_limit")) return { checkpoint: state, wait: error.message };
+        if (isModelLaunchError(error)) return { checkpoint: { ...state, launchRetry: nextLaunchRetry(state.launchRetry, Date.now()) }, ...modelWaitFields(error) };
+        if (error instanceof ModelWaitError) return { checkpoint: state, ...modelWaitFields(error) };
+        if (error instanceof ModelRunError && (error.category === "authentication" || error.category === "usage_limit")) return { checkpoint: state, ...modelWaitFields(error) };
         throw error;
       }
       delete state.launchRetry;

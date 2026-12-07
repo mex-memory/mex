@@ -300,7 +300,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}
 	if state != switchedOn {
 		reply := contract.Reply{}
-		if state == unregistered && ev.Kind == contract.SessionStart && ev.AgentID == "" {
+		if state == unregistered && ev.Kind == contract.SessionStart && ev.AgentID == "" && !pathBlocksNotice(ev.Cwd) {
 			reply.PersonLine = firstOffNotice(recordDirectory, ev.Cwd)
 		}
 		out, _ := profile.Render(ev, reply)

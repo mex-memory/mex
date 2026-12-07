@@ -839,8 +839,15 @@ until the reader has caught up). A `demo` kind exists only when
 - **Version handshake.** A CLI of a different version that finds a live process
   sets `request = 'exit'` and starts its own. The old process finishes its
   batch, releases the lease and exits; the new one waits up to 30 s for it.
-- **Limits.** Idle exit after 15 minutes with no pending work and no open Hub
-  (`background.idle_minutes`). Memory cap 1024 MB of resident memory
+- **Limits.** Idle exit after 15 minutes when nothing can start: no runnable job,
+  no job waiting on a backoff, lock or lease that still names a time it clears by,
+  and no open Hub (`background.idle_minutes`). A job waiting on a setting or the
+  environment stays queued and does not keep the helper up. So does a queued job
+  the helper is not allowed to start because automatic work is off for that repo:
+  the job stays queued, and the next command or session start runs it once work
+  is allowed. A wait that should clear by itself carries that time. After the
+  time plus the idle window, with the job still waiting, it no longer keeps the
+  helper up. Memory cap 1024 MB of resident memory
   (`background.memory_mb`): over it, the process exits between batches and the
   job resumes later. Off with `MEX_BACKGROUND=0` or `background.enabled =
   false`. `MEX_BACKGROUND_*_MS` variables shorten the timings for tests.

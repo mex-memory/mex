@@ -78,6 +78,10 @@ func classifyGit(err error) string {
 			return "unanswered"
 		}
 		text := strings.ToLower(string(exitErr.Stderr))
+		// A path past the Windows limit is not "this folder is not a repository".
+		if gitpath.LongPathRefusal(text) {
+			return "path"
+		}
 		if strings.Contains(text, "not a git repository") || strings.Contains(text, "must be run in a work tree") {
 			return "folder"
 		}
@@ -94,10 +98,15 @@ func classifyGit(err error) string {
 }
 
 func identityFailure(root string, err error) (ProjectIdentity, error) {
-	if classifyGit(err) == "folder" {
+	switch classifyGit(err) {
+	case "folder":
 		return folderIdentity(root), nil
+	case "path":
+		// No id. A guessed folder id would store this checkout under the wrong name.
+		return ProjectIdentity{Kind: "unknown", RootPath: root}, gitpath.ErrLongPath
+	default:
+		return unresolved(root)
 	}
-	return unresolved(root)
 }
 
 func missingHead(err error) bool {

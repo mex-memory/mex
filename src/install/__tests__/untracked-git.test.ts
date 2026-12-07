@@ -3,12 +3,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetGitPace } from "../../git-run.js";
+import { longPathLimitSentence } from "../../record/git-checkout.js";
 import { assertUntracked, clearUntrackedCache, prepareUntracked } from "../files.js";
 
 const calls: number[] = [];
 const argLines: string[][] = [];
 const scripted = vi.hoisted(() => ({
-  results: [] as Array<"tracked" | "untracked" | "foreign" | "timeout" | "signal" | "start" | "missing" | "refused">,
+  results: [] as Array<"tracked" | "untracked" | "foreign" | "timeout" | "signal" | "start" | "missing" | "refused" | "longpath">,
+  stderr: "",
 }));
 
 vi.mock("node:child_process", () => ({
@@ -23,6 +25,7 @@ vi.mock("node:child_process", () => ({
     if (next === "missing") throw Object.assign(new Error("spawn git ENOENT"), { code: "ENOENT" });
     if (next === "foreign") throw Object.assign(new Error("no repo"), { status: 128, signal: null, stderr: "fatal: not a git repository: this folder\n" });
     if (next === "refused") throw Object.assign(new Error("refused"), { status: 128, signal: null, stderr: "fatal: detected dubious ownership in repository at '/keep'\n" });
+    if (next === "longpath") throw Object.assign(new Error("long path"), { status: 128, signal: null, stderr: scripted.stderr });
     throw Object.assign(new Error("no match"), { status: 1, signal: null, stderr: "error: pathspec did not match\n" });
   },
 }));
@@ -71,6 +74,26 @@ describe("assertUntracked when git is slow or refuses", () => {
       expect(() => assertUntracked(join(dir, "settings.json"))).toThrow(/Git didn't finish, so MEX didn't change/u);
       expect(calls).toEqual([1_500, 10_000]);
     }
+  });
+
+  it("does not edit when the path is past the Windows limit, and does not call the file untracked", () => {
+    for (const stderr of [
+      "fatal: Filename too long\n",
+      "fatal: Invalid path 'C:/src/checkout': Filename too long\n",
+      "fatal: cannot change to 'C:/src/checkout': Filename too long\n",
+    ]) {
+      resetGitPace();
+      clearUntrackedCache();
+      calls.length = 0;
+      scripted.stderr = stderr;
+      scripted.results = ["longpath"];
+      expect(() => assertUntracked(join(dir, "settings.json"))).toThrow(longPathLimitSentence(dir.length));
+      expect(calls).toEqual([1_500]);
+    }
+    resetGitPace();
+    clearUntrackedCache();
+    scripted.results = ["foreign"];
+    expect(() => assertUntracked(join(dir, "settings.json"))).not.toThrow();
   });
 
   it("quotes git's refusal and does not edit", () => {

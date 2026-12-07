@@ -244,7 +244,8 @@ describe("reviewed legacy upgrade", () => {
   });
 
   it.each([false, true])("checks a commit made before the checkpoint was recorded (unrelated output: %s)", async extra => {
-    const f = fixture(), p = prepareUpgrade(f.options, now);
+    const f = fixture();
+    const p = prepareUpgrade(f.options, now);
     await expect(runUpgrade(f.options, p.revision, { now, stopAfter: "written" })).rejects.toMatchObject({ code: "UPGRADE_STOPPED" });
     const project = knowledgeProject(f.options), dir = join(project.location.home, "projects", project.projectId);
     const state = JSON.parse(readFileSync(join(dir, "upgrade.json"), "utf8")) as { worktree: string };
@@ -255,7 +256,13 @@ describe("reviewed legacy upgrade", () => {
     const commit = git("rev-parse", "HEAD");
     if (extra) { await expect(finishUpgrade(f.options)).rejects.toMatchObject({ code: "UPGRADE_CHANGED" }); expect(existsSync(state.worktree)).toBe(true); }
     else expect((await finishUpgrade(f.options)).commit).toBe(commit);
-  });
+  // Apply prepares again, so a commit made after the preview is still checked.
+  // Alone on Windows the exact-commit case is about 11s and the unrelated-file
+  // case about 10s: one preview is about 3s, the second preview plus the stop
+  // at "written" is about 6s, and the finish is about 2s. That time is git
+  // process starts (about 70ms, about twenty per preview), not a wait or a
+  // retry. The same exact-commit case passed 15s while other tests ran.
+  }, 60_000);
 
   it("never replaces a human edit to its pending output", async () => {
     const f = fixture(), p = prepareUpgrade(f.options, now);
@@ -456,4 +463,7 @@ describe("reviewed legacy upgrade", () => {
     expect(result.commit).toBe(commit); expect(result.pr).toBe("https://example.test/pull/2");
     expect(pendingUpgrade(f.options)).toBeUndefined();
   });
-});
+// A full preview is two scratch worktrees, about twenty git starts each.
+// Alone those cases take about 10–13s. With the rest of this folder running,
+// stopping at "local" was still going when the 15s default fired.
+}, 60_000);

@@ -121,7 +121,7 @@ function overlap(a: string[], b: string[]): boolean {
 }
 /** One durable entry per batch. No model, Git commit, push, staging or branch creation. */
 export async function publishNext(writer: RecordWriter, project: string, params: FilterParams, job: JobRow,
-  overrides: Partial<PublicationDependencies> = {}): Promise<{ results: number; summary: string; wait?: string } | undefined> {
+  overrides: Partial<PublicationDependencies> = {}): Promise<{ results: number; summary: string; wait?: string; hold?: "soon" | "blocked"; until?: number } | undefined> {
   const deps = { ...dependencies, ...overrides };
   // Existing learned notes from the previous slice have provenance but no offer.
   // Backfill one at a time; arbitrary personal files never enter this path.
@@ -210,11 +210,11 @@ export async function publishNext(writer: RecordWriter, project: string, params:
     offer = { ...offer, state: "preview", actor, session: params.sessionId, notice: `learning.team.${shortHash(JSON.stringify([params.checkout, offer.id, offer.personal_hash, at, actor, preview.revision]))}`,
       after: preview.after, revision: preview.revision, metadata_hash: metadataHash, preview_at: deps.clock() };
     save(writer, project, params, job, offer, () => notice(writer, offer, "preview", `MEX proposes adding ${preview.path} to this working tree. The exact diff follows; it will apply only while this session and its evidence still match.\n${preview.diff}`));
-    return { results: 0, summary: "Learned-entry diff queued for the current session", wait: PUBLICATION_WAIT };
+    return { results: 0, summary: "Learned-entry diff queued for the current session", wait: PUBLICATION_WAIT, hold: "soon", until: deps.clock() + 5 * 60_000 };
   }
   if (!shown(writer, offer)) {
     if (deps.clock() - (offer.preview_at ?? 0) >= 5 * 60_000) return hold("preview-not-shown", true);
-    return { results: 0, summary: "Waiting for the learned-entry diff to reach the person", wait: PUBLICATION_WAIT };
+    return { results: 0, summary: "Waiting for the learned-entry diff to reach the person", wait: PUBLICATION_WAIT, hold: "soon", until: deps.clock() + 5 * 60_000 };
   }
   if (preview.before === null && preview.revision !== offer.revision) return hold("preview-changed", true);
   if (JSON.stringify(await deps.repository(params.checkout)) !== JSON.stringify(policy)) return hold("repository-policy-changed", true);

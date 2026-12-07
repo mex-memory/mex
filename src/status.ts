@@ -26,6 +26,8 @@ import { containedDirectory, readEntryFile } from "./knowledge/files.js";
 import { hintStatus } from "./knowledge/hints.js";
 import { DEFAULTS_REPORT, DEFAULTS_SETTING, NO_NATIVE_DEFAULTS, defaultsScope, defaultsSummary, parseDefaultsReport, type DefaultsReport } from "./knowledge/agent-defaults.js";
 import { relativeTime } from "./shared/relative-time.js";
+import { gitRefusedLongPath, longPathLimitSentence } from "./record/git-checkout.js";
+import { runGit } from "./git-run.js";
 import type { CodeMapLine } from "./graph/doctor-line.js";
 import { BACKGROUND_RESUME, readUsageLimit, usageLimitMessage } from "./learn-deeper/usage-limit.js";
 import { Rich } from "./repo-start/rich.js";
@@ -257,9 +259,22 @@ export async function readCodeMap(options: StatusOptions = {}): Promise<CodeMapL
       });
     }
   } finally { reader?.close(); }
+  if (!root) return undefined;
+  // One cheap read. A path git refuses is not a missing code map, and a
+  // checkout git can use is left to the map line.
+  const blocked = gitPathBlocked(root.root);
+  if (blocked) return blocked;
   const { readCodeMapLine } = await import("./graph/doctor-line.js");
   if (queued && !building) return { state: "queued", detail: "waiting to build (mex jobs)" };
   return readCodeMapLine(root.root, building);
+}
+
+function gitPathBlocked(directory: string): CodeMapLine | undefined {
+  const result = runGit({ args: ["rev-parse", "--is-inside-work-tree"], cwd: directory, mode: "once", timeoutMs: 1_500 });
+  if (result.kind === "exit" && gitRefusedLongPath(result.stderr)) {
+    return { state: "broken", detail: longPathLimitSentence(directory.length), plain: true };
+  }
+  return undefined;
 }
 
 export function statusProblems(view: StatusView, now = Date.now()): string[] {
@@ -365,7 +380,7 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
   }
   if (view.fileIndex) lines.push("", `File index: ${view.fileIndex}`);
   if (view.codeMapFailure) lines.push("", `! Last code map job failed. ${view.codeMapFailure}`);
-  if (options.codeMap) lines.push("", `${options.codeMap.state === "fresh" ? "✓" : "!"} Code map: ${options.codeMap.detail}`);
+  if (options.codeMap) lines.push("", options.codeMap.plain ? `! ${options.codeMap.detail}` : `${options.codeMap.state === "fresh" ? "✓" : "!"} Code map: ${options.codeMap.detail}`);
   lines.push("", "Background");
   const b = view.background, u = view.modelUse;
   lines.push(b ? `  ${b.waiting ? `${b.waiting} ${b.waiting === 1 ? "job" : "jobs"} waiting` : "No jobs waiting"}${b.running ? ` · ${b.running} running` : ""} · last run: ${b.lastRun ? `${b.lastRun.name}, ${ago(b.lastRun.at, now)}` : "none recorded"}` : "  Jobs: unknown");

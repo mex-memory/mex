@@ -2,6 +2,7 @@ import { openRecord, openRecordReadOnly, projectIdentity, UnresolvedProject, typ
 import { backgroundReport, backgroundStatus, describeBackground, ensureBackground, markPending, queueJob, runPendingInForeground, type EnsureResult } from "./background.js";
 import { describeJob, jobKind, jobTokenDetails, listJobs, requestJob, TERMINAL_STATES, type JobListItem, type JobRow } from "./jobs.js";
 import { detectCaller } from "../repo-start/caller.js";
+import { longPathLimitSentence } from "./git-checkout.js";
 import { classifyPlace, gitRefusedLine, type PlaceGit } from "../repo-start/place.js";
 import { MARGIN, pad, Rich, visible } from "../repo-start/rich.js";
 import { screenMode, wrap } from "../repo-start/screen.js";
@@ -189,6 +190,10 @@ export async function runCancel(options: { all?: boolean; yes?: boolean; cwd?: s
   }
   if (place?.kind === "git-error") {
     console.log(gitRefusedLine(place.detail, "stop any jobs", "run `mex cancel` again"));
+    return 1;
+  }
+  if (place?.kind === "path-too-long") {
+    console.log(longPathLimitSentence(place.length));
     return 1;
   }
   const reader = openRecordReadOnly();

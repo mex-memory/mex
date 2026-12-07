@@ -1,5 +1,5 @@
 import { execFileSync } from "node:child_process";
-import { longPathGitArgs, openGitCheckout } from "./record/git-checkout.js";
+import { gitRefusedLongPath, longPathGitArgs, longPathLimitSentence, openGitCheckout } from "./record/git-checkout.js";
 
 /**
  * How long a cheap git read may take before it counts as unanswered.
@@ -77,6 +77,7 @@ export function gitRefusedSentence(stderr: string, didNot: string): string {
 /** The sentence for a result that is not a complete answer. An `ok` result has no sentence. */
 export function gitMissSentence(result: GitResult, didNot: string): string {
   if (result.kind === "missing") return gitMissingSentence(didNot);
+  if (result.kind === "exit" && gitRefusedLongPath(result.stderr)) return longPathLimitSentence(0);
   if (result.kind === "exit") return gitRefusedSentence(result.stderr, didNot);
   return gitSlowSentence(didNot);
 }

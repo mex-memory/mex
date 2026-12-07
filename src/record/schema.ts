@@ -1,5 +1,5 @@
-/** Node alone owns these numbered, forward-only record.db migrations. */
-export const RECORD_SCHEMA_VERSION = 8;
+/** Node alone owns these numbered, forward-only record.db migrations. The hook refuses a newer file, so native/record.RecordSchemaVersion must accept this version. */
+export const RECORD_SCHEMA_VERSION = 9;
 /** The hooks.db migrations are owned by Go. */
 export const HOOKS_SCHEMA_VERSION = 15;
 export const LEDGER_REPORT_SCHEMA_VERSION = 13;
@@ -181,4 +181,6 @@ CREATE INDEX learning_observations_norm ON learning_observations(project_id,norm
 DROP INDEX model_batches_one_running;
 CREATE UNIQUE INDEX model_batches_running_slot ON model_batches(coalesce(json_extract(pricing,'$.slot'),0))
   WHERE state='running';
+` }, { version: 9, sql: `
+ALTER TABLE jobs ADD COLUMN wait_hold TEXT CHECK(wait_hold IN ('soon','blocked'));
 ` }];

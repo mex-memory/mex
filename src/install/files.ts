@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from "node:crypto";
 import { gitRefusedSentence, gitSlowSentence, runGit } from "../git-run.js";
+import { gitRefusedLongPath, longPathLimitSentence } from "../record/git-checkout.js";
 import { chmodSync, closeSync, fstatSync, lstatSync, mkdirSync, openSync, readFileSync, realpathSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 
@@ -194,10 +195,15 @@ export function prepareUntracked(paths: readonly string[]): void {
   }
 }
 
+function refusedEdit(stderr: string, path: string, length: number): Error {
+  if (gitRefusedLongPath(stderr)) return new Error(longPathLimitSentence(length));
+  return new Error(gitRefusedSentence(stderr, `change ${path}`));
+}
+
 function applyUntracked(path: string, answer: UntrackedAnswer): void {
   if (answer.kind === "clear") return;
   if (answer.kind === "tracked") throw new Error(`MEX will not edit a tracked file: ${path}`);
-  if (answer.kind === "refused") throw new Error(gitRefusedSentence(answer.stderr, `change ${path}`));
+  if (answer.kind === "refused") throw refusedEdit(answer.stderr, path, dirname(path).length);
   throw new Error(gitSlowSentence(`change ${path}`));
 }
 
@@ -218,7 +224,7 @@ export function assertUntracked(path: string): void {
   if (result.kind === "exit") {
     if (result.status === 1) return;
     if (result.status === 128 && /not a git repository/i.test(result.stderr)) return;
-    throw new Error(gitRefusedSentence(result.stderr, `change ${path}`));
+    throw refusedEdit(result.stderr, path, parent.length);
   }
   throw new Error(gitSlowSentence(`change ${path}`));
 }

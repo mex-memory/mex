@@ -3,7 +3,7 @@ import { createHash } from "node:crypto";
 import { realpathSync } from "node:fs";
 import { resolve } from "node:path";
 import { markGitPatient, markGitSpent } from "../git-run.js";
-import { withGitCheckout } from "./git-checkout.js";
+import { gitRefusedLongPath, longPathLimitSentence, withGitCheckout } from "./git-checkout.js";
 
 export function shortHash(text: string): string {
   return createHash("sha256").update(text, "utf8").digest("hex").slice(0, 24);
@@ -132,6 +132,9 @@ export class UnresolvedProject extends Error {
 }
 /** What to print when a project id cannot be known. `didNot` is the action that was skipped. */
 export function unresolvedSentence(project: ProjectIdentity, didNot: string): string {
+  if (project.reason === "refused" && project.detail && gitRefusedLongPath(project.detail)) {
+    return longPathLimitSentence(project.rootPath.length);
+  }
   if (project.reason === "refused") {
     const line = project.detail && project.detail.trim().length > 0 ? project.detail : "Git exited with an error.";
     return `Git said "${line}". MEX didn't ${didNot}. Fix that, then run \`mex\` again.`;

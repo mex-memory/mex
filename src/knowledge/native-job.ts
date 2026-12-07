@@ -1,6 +1,7 @@
 import { existsSync } from "node:fs";
 import { mexHomeDir } from "../global-config.js";
 import { registerJobKind } from "../record/jobs.js";
+import { SOON_RETRY_MS } from "../record/wait-hold.js";
 import { liveSessions } from "./agents-in-use.js";
 
 /**
@@ -28,7 +29,7 @@ registerJobKind<NativeJobParams, Record<string, never>>({
     const { rebuildNative } = await import("./native.js");
     const rebuild = params.stale === true ? { force: true } : params.local === true ? { force: true, localOnly: true } : {};
     const result = rebuildNative({ projectPath: params.checkout, home: writer.location.home }, rebuild);
-    if (result.deferred) return { checkpoint: {}, wait: `A ${result.deferred.agents.join(" and ")} session is running here` };
+    if (result.deferred) return { checkpoint: {}, wait: `A ${result.deferred.agents.join(" and ")} session is running here`, hold: "soon", until: Date.now() + SOON_RETRY_MS };
     const changed = (result.written?.length ?? 0) + (result.removed?.length ?? 0);
     return { checkpoint: {}, done: true, results: changed, summary: changed ? `${changed} rule files updated` : "Rule files already match the entries" };
   },

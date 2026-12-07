@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
 import { markGitPatient, markGitSpent } from "../git-run.js";
-import { withGitCheckout } from "../record/git-checkout.js";
+import { gitRefusedLongPath, withGitCheckout } from "../record/git-checkout.js";
 import { absolutePath, gitFatalLine, realPath } from "../record/project.js";
 export { displayPath } from "../record/project.js";
 
@@ -19,6 +19,8 @@ export { displayPath } from "../record/project.js";
  * - `git-error`: git ran and refused for some other reason, such as dubious
  *   ownership. Running again will not help until that is fixed, so there is
  *   no longer look. Nothing is turned on or off.
+ * - `path-too-long`: git refused because the checkout path is past the Windows
+ *   limit. Nothing is turned on or off, and there is no longer look.
  * - `refused`: the home folder, a folder above it, or a drive root. Hooks fire
  *   in every session below such a folder, so MEX never turns on there.
  */
@@ -27,6 +29,7 @@ export type Place =
   | { kind: "folder"; root: string }
   | { kind: "unanswered"; root: string }
   | { kind: "git-error"; root: string; detail: string }
+  | { kind: "path-too-long"; root: string; length: number }
   | { kind: "refused"; root: string; reason: "home" | "above-home" | "drive-root" };
 
 /** What to print when git exited with its own error. `detail` is git's line, unchanged. */
@@ -123,6 +126,9 @@ export function classifyPlace(directory: string = process.cwd(), options: { git?
       if (reason) return { kind: "refused", root: found.root, reason };
       return { kind: "git", ...found };
     } catch (error) {
+      if (gitRefusedLongPath(textOf((error as { stderr?: unknown }).stderr))) {
+        return { kind: "path-too-long", root: start, length: start.length };
+      }
       if (folderFailure(error)) return { kind: "folder", root: start };
       const detail = answeredGitError(error);
       // An answered refusal will fail the same way on a longer look.

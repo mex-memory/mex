@@ -11,6 +11,23 @@ import { dirname, isAbsolute, join, relative, sep } from "node:path";
  */
 const WINDOWS_PATH_LIMIT = 260;
 
+/** Git refused because a path is past the Windows limit. All three messages contain this. */
+export function gitRefusedLongPath(stderr: string): boolean {
+  return /filename too long/i.test(stderr);
+}
+
+/**
+ * What to tell the person. The length is the folder they are in. A shorter
+ * folder whose git still says the path is too long does not claim that
+ * shorter length is past the limit.
+ */
+export function longPathLimitSentence(length: number): string {
+  const fact = length >= WINDOWS_PATH_LIMIT
+    ? `its path is ${length} characters, past the Windows limit of ${WINDOWS_PATH_LIMIT}`
+    : `a path is past the Windows limit of ${WINDOWS_PATH_LIMIT} characters`;
+  return `Git can't work in this folder: ${fact}. Move the checkout to a shorter path, such as C:\\src\\<name>, and run \`mex\` again.`;
+}
+
 export interface GitCheckout {
   /** Pass this to `git -C`. Never use it as a child process's working folder. */
   path: string;
@@ -121,9 +138,10 @@ export function rewriteGitError(error: unknown, rewrite: (text: string) => strin
  */
 /**
  * Git config for a checkout past the Windows limit. Git resolves a junction
- * back to the real path and then refuses it unless `core.longpaths` is on.
- * A short path is left unchanged so callers that match the exact arguments
- * still see what they passed.
+ * back to the real path. Older Git for Windows accepts that when
+ * `core.longpaths` is on. Current Git for Windows still refuses; callers
+ * recognise that message and stop. A short path is left unchanged so callers
+ * that match the exact arguments still see what they passed.
  */
 export function longPathGitArgs(directory: string, checkoutPath: string): string[] {
   if (process.platform !== "win32") return [];

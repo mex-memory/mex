@@ -8,7 +8,8 @@ import { runRepoStart } from "../../repo-start/command.js";
 import { turnOnRepository } from "../../repo-start/turn-on.js";
 import { resetGitPace } from "../../git-run.js";
 import { openRecord, openRecordReadOnly, projectIdentity } from "../index.js";
-import { realPath, repositoryRoot, shortHash, type GitRunner } from "../project.js";
+import { longPathLimitSentence } from "../git-checkout.js";
+import { realPath, repositoryRoot, shortHash, unresolvedSentence, type GitRunner } from "../project.js";
 
 const roots: string[] = [];
 afterEach(() => {
@@ -89,6 +90,23 @@ describe("project identity when git does not finish", () => {
     expect(found.detail).not.toContain("c:/keep/this path");
     expect(found).not.toHaveProperty("id");
     expect(calls.some(call => call.args.startsWith("symbolic-ref"))).toBe(false);
+  });
+
+  it("does not give a folder id when git says the path is too long", () => {
+    for (const stderr of [
+      "fatal: Filename too long\n",
+      "fatal: Invalid path 'C:/src/checkout': Filename too long\n",
+      "fatal: cannot change to 'C:/src/checkout': Filename too long\n",
+    ]) {
+      const dir = temp();
+      const run: GitRunner = () => { throw Object.assign(new Error(stderr), { status: 128, signal: null, stderr }); };
+      const found = projectIdentity(dir, run);
+      expect(found.kind).toBe("unknown");
+      expect(found).not.toHaveProperty("id");
+      expect(found.kind).not.toBe("folder");
+      expect(unresolvedSentence(found, "record it")).toBe(longPathLimitSentence(realPath(dir).length));
+      expect(unresolvedSentence(found, "record it")).not.toContain("Git said");
+    }
   });
 
   it("still uses a folder id when git says this is not a work tree", () => {

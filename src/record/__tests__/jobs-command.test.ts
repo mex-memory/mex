@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRecord } from "../index.js";
 import { describeJob, listJobs, registerJobKind } from "../jobs.js";
+import { longPathLimitSentence } from "../git-checkout.js";
+import { realPath } from "../project.js";
 import { renderJobs, runCancel, runJobsAction, runJobsList } from "../jobs-command.js";
 import { MEMORY_HOLD_REASON } from "../memory-restart.js";
 import { Rich } from "../../repo-start/rich.js";
@@ -175,6 +177,27 @@ describe("mex jobs", () => {
         ]);
       } finally { writer.close(); }
     } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+  it("does not stop jobs or call the checkout a folder when the path is too long", async () => {
+    for (const stderr of [
+      "fatal: Filename too long\n",
+      "fatal: Invalid path 'C:/src/checkout': Filename too long\n",
+      "fatal: cannot change to 'C:/src/checkout': Filename too long\n",
+    ]) {
+      lines.length = 0;
+      const cwd = mkdtempSync(join(tmpdir(), "mex-cancel-long-"));
+      try {
+        const code = await runCancel({
+          cwd,
+          git: () => { throw Object.assign(new Error(stderr), { status: 128, signal: null, stderr }); },
+        });
+        expect(code).toBe(1);
+        expect(lines.join("\n")).toBe(longPathLimitSentence(realPath(cwd).length));
+        expect(lines.join("\n")).not.toContain("No live jobs");
+        expect(lines.join("\n")).not.toContain("--all");
+        expect(lines.join("\n")).not.toContain("isn't a git repo");
+      } finally { rmSync(cwd, { recursive: true, force: true }); }
+    }
   });
   it("still points at cancel --all in a folder that is not a repo", async () => {
     const cwd = mkdtempSync(join(tmpdir(), "mex-cancel-plain-"));

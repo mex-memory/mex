@@ -24,6 +24,11 @@ func longCheckout(t *testing.T) string {
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		t.Skipf("cannot create a long path: %v", err)
 	}
+	if reason, err := gitpath.ProbeLongCheckout(dir); err != nil {
+		t.Fatal(err)
+	} else if reason != "" {
+		t.Skip(reason)
+	}
 	opened := gitpath.Open(dir)
 	if len(opened.Path) >= 260 {
 		opened.Close()

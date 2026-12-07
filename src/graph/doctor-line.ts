@@ -5,7 +5,7 @@ import type { GraphStatus } from "../team/contracts/graph.js";
 import { composeDoctorCodeMapDetail } from "./coverage-line.js";
 
 export type CodeMapState = "fresh" | "stale" | "degraded" | "building" | "queued" | "missing" | "broken" | "unknown";
-export interface CodeMapLine { state: CodeMapState; detail: string; }
+export interface CodeMapLine { state: CodeMapState; detail: string; plain?: boolean; }
 
 const MISSING: CodeMapLine = { state: "missing", detail: "missing: run mex graph to build it" };
 
