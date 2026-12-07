@@ -188,7 +188,7 @@ export function buildKnowledgeCommands(): Command[] {
     .option("--json", "Print the corrected entry as JSON")
     .action(async (id, text, opts) => {
       await run(opts.json, async () => {
-        const { edit, editedEntry } = await import("./mutations.js");
+        const { edit } = await import("./mutations.js");
         const { expand } = await import("./store.js");
         const options = { projectPath: process.cwd() };
         const input = { text, kind: opts.kind, scope: opts.scope.length ? opts.scope : undefined, oneLine: opts.oneLine };
@@ -204,11 +204,16 @@ export function buildKnowledgeCommands(): Command[] {
           return;
         }
         if (current.level === "team") {
-          const { prepareTeamWrite, applyTeamWrite } = await import("./team.js");
-          const preview = prepareTeamWrite(editedEntry(current.entry, input, new Date()), options, text);
-          if (!opts.apply) { printPreview(preview, opts.json); return; }
+          const { applyTeamWrite } = await import("./team.js");
+          const { teamEditRevision } = await import("./edit-revision.js");
+          if (!opts.apply) {
+            const { preview, token } = teamEditRevision(current.entry, input, options);
+            printPreview({ ...preview, revision: token }, opts.json);
+            return;
+          }
           if (!opts.expect) throw new KnowledgeError("PREVIEW_REQUIRED", "Preview the team change, then pass --apply --expect <revision>.");
-          const saved = applyTeamWrite(preview, opts.expect, options, text);
+          const { preview } = teamEditRevision(current.entry, input, options, opts.expect);
+          const saved = applyTeamWrite(preview, preview.revision, options, text);
           const native = await sharedRuleFiles(options);
           if (opts.json) console.log(JSON.stringify({ ok: true, ...saved, native }));
           else console.log(`Updated team entry ${id}${native.length ? `\nRule files updated in the same change: ${native.join(", ")}` : ""}`);

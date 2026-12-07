@@ -1,6 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, relative, resolve, sep } from "node:path";
+import { withGitCheckout } from "../record/git-checkout.js";
 import { absolutePath, gitFatalLine, realPath } from "../record/project.js";
 export { displayPath } from "../record/project.js";
 
@@ -40,9 +41,10 @@ const QUICK_MS = 1500;
 const RETRY_MS = 10_000;
 const REV_PARSE = ["rev-parse", "--is-inside-work-tree", "--show-toplevel", "--git-path", "info/exclude", "--is-shallow-repository", "--git-common-dir"];
 
-const runGit: PlaceGit = (directory, args, timeoutMs = QUICK_MS) => execFileSync("git", ["-C", directory, ...args], {
-  encoding: "utf8", timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-}).trim();
+const runGit: PlaceGit = (directory, args, timeoutMs = QUICK_MS) => withGitCheckout(directory, (checkout) =>
+  checkout.rewrite(execFileSync("git", ["-C", checkout.path, ...args], {
+    encoding: "utf8", timeout: timeoutMs, maxBuffer: 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+  })).trim());
 
 function textOf(value: unknown): string {
   if (typeof value === "string") return value;

@@ -109,6 +109,7 @@ it("hides before the first share and when shared knowledge is explicitly disable
 it("shares an exact checked diff into the current working tree, without commit or staging", async () => {
   const entry = await queued(), head = git("rev-parse", "HEAD");
   const preview = await reviewAction("1", "share", options(), {}, deps());
+  expect(preview.preview.revision).toMatch(/^sha256:[a-f0-9]{64}$/);
   expect(preview.preview.diff).toContain("+tests use vitest"); expect(existsSync(join(root, ".mex", "learned"))).toBe(false);
   const result = await reviewAction("1", "share", options(), { apply: true, expect: preview.preview.revision }, deps());
   expect(result.applied).toBe(true); expect(queue().waiting).toBe(0);
@@ -148,6 +149,24 @@ it("applies an edited personal correction, clearing old checks and leaving team 
   await apply("edit", "1", { text: words });
   const changed = parseEntry(readFileSync(personalPath(entry.mex.id), "utf8")); expect(changed.text).toBe(words); expect(changed.mex.checks).toEqual([]);
   expect(changed.mex.source.quote).toBe(words); expect(queue().waiting).toBe(0); expect(writer.setting(project, `learning.note.${entry.mex.id}`)).toBeUndefined();
+});
+it("applies an edit after the clock moves and keeps the previewed instant", async () => {
+  const entry = await queued(), words = "tests use vitest for deterministic results.";
+  let clock = now;
+  const moving = { ...deps(), clock: () => clock };
+  const preview = await reviewAction("1", "edit", options(), { text: words }, moving);
+  expect(preview.preview.revision).toMatch(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z~sha256:[a-f0-9]{64}$/);
+  const original = readFileSync(personalPath(entry.mex.id), "utf8");
+  clock = now + 86_400_000;
+  const bad = preview.preview.revision.slice(0, -1) + (preview.preview.revision.endsWith("a") ? "b" : "a");
+  await expect(reviewAction("1", "edit", options(), { text: words, apply: true, expect: bad }, moving)).rejects.toThrow(/preview/i);
+  expect(readFileSync(personalPath(entry.mex.id), "utf8")).toBe(original);
+  const result = await reviewAction("1", "edit", options(), { text: words, apply: true, expect: preview.preview.revision }, moving);
+  expect(result.applied).toBe(true);
+  const changed = parseEntry(readFileSync(personalPath(entry.mex.id), "utf8"));
+  expect(changed.text).toBe(words);
+  expect(changed.mex.source.ref).toBe(`mex edit ${new Date(now).toISOString()}`);
+  expect(changed.mex.source.ref).not.toContain(new Date(clock).toISOString());
 });
 it("keeps a judge proposal personally without changing its team source, including legacy rows", async () => {
   const entry = await queued(), beforeEntry = { ...entry, text: "the previous team rule." }, before = serializeEntry(beforeEntry);

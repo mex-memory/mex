@@ -1,3 +1,4 @@
+import { openGitCheckout, rewriteGitError } from "../record/git-checkout.js";
 import { attachedV5Base, installGraphViews, v5BaseIsCurrent } from "./overlay.js";
 import { assertTextSource, graphCorpusLimitFailure, unavailableFileReason } from "./source-errors.js";
 import { collectGraphGarbage, graphLocation, graphStoragePathAllowed, withGraphStorageContext } from "./storage.js";
@@ -2847,85 +2848,90 @@ export async function inspectRepoState(
   observedAt: string,
   options: { paths?: readonly string[]; signal?: AbortSignal } = {},
 ): Promise<RepoObservation> {
-  const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
-  const args = [
-    "--no-optional-locks",
-    ...(options.paths ? ["--literal-pathspecs"] : []),
-    "-c",
-    "core.fsmonitor=false",
-    "-c",
-    "core.untrackedCache=false",
-    "-C",
-    projectRoot,
-    "status",
-    "--porcelain=v2",
-    "--branch",
-    "--untracked-files=normal",
-    ...(options.paths ? ["--", ...options.paths] : []),
-  ];
-  let message = "Git status was cancelled.";
-  for (let attempt = 0; attempt < 2 && !options.signal?.aborted; attempt++) {
-    const deadline = AbortSignal.timeout(5_000);
-    const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
-    try {
-      // `-C` names the checkout. A child's working folder must fit Windows'
-      // 260-character limit, and a spawn that fails on it raises an
-      // unhandled socket error instead of rejecting.
-      const { stdout } = await execFileAsync("git", args, {
-        windowsHide: true,
-        env,
-        encoding: "utf8",
-        signal,
-        maxBuffer: 4 * 1024 * 1024,
-      });
-      // An abort can race with a successful child exit. Check the signal
-      // before trusting stdout, even when execFile reports success.
-      signal.throwIfAborted();
-      const [oidLine, branchLine, ...entries] = stdout.split(/\r?\n/);
-      const oid = /^# branch\.oid (\(initial\)|[0-9a-f]{40}|[0-9a-f]{64})$/u.exec(oidLine)?.[1];
-      const branch = /^# branch\.head ([^\u0000-\u0020\u007f]+)$/u.exec(branchLine ?? "")?.[1];
-      if (oid && branch && stdout.endsWith("\n") && !(oid === "(initial)" && branch === "(detached)")) {
-        return {
-          state: {
-            branch: branch === "(detached)" ? null : branch,
-            head: oid === "(initial)" ? null : oid,
-            dirty: entries.some(line => line !== "" && !line.startsWith("# ")),
-            observedAt,
-          },
-          complete: true,
-          diagnostics: [],
-        };
+  const checkout = openGitCheckout(projectRoot);
+  try {
+    const env = { ...process.env, GIT_OPTIONAL_LOCKS: "0", LC_ALL: "C" };
+    const args = [
+      "--no-optional-locks",
+      ...(options.paths ? ["--literal-pathspecs"] : []),
+      "-c",
+      "core.fsmonitor=false",
+      "-c",
+      "core.untrackedCache=false",
+      "-C",
+      checkout.path,
+      "status",
+      "--porcelain=v2",
+      "--branch",
+      "--untracked-files=normal",
+      ...(options.paths ? ["--", ...options.paths] : []),
+    ];
+    let message = "Git status was cancelled.";
+    for (let attempt = 0; attempt < 2 && !options.signal?.aborted; attempt++) {
+      const deadline = AbortSignal.timeout(5_000);
+      const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
+      try {
+        // `-C` names the checkout. A child's working folder must fit Windows'
+        // 260-character limit, and a spawn that fails on it raises an
+        // unhandled socket error instead of rejecting.
+        const { stdout } = await execFileAsync("git", args, {
+          windowsHide: true,
+          env,
+          encoding: "utf8",
+          signal,
+          maxBuffer: 4 * 1024 * 1024,
+        });
+        // An abort can race with a successful child exit. Check the signal
+        // before trusting stdout, even when execFile reports success.
+        signal.throwIfAborted();
+        const [oidLine, branchLine, ...entries] = checkout.rewrite(stdout).split(/\r?\n/);
+        const oid = /^# branch\.oid (\(initial\)|[0-9a-f]{40}|[0-9a-f]{64})$/u.exec(oidLine)?.[1];
+        const branch = /^# branch\.head ([^\u0000-\u0020\u007f]+)$/u.exec(branchLine ?? "")?.[1];
+        if (oid && branch && stdout.endsWith("\n") && !(oid === "(initial)" && branch === "(detached)")) {
+          return {
+            state: {
+              branch: branch === "(detached)" ? null : branch,
+              head: oid === "(initial)" ? null : oid,
+              dirty: entries.some(line => line !== "" && !line.startsWith("# ")),
+              observedAt,
+            },
+            complete: true,
+            diagnostics: [],
+          };
+        }
+        message = "Git status returned incomplete branch or HEAD information.";
+      } catch (error) {
+        rewriteGitError(error, checkout.rewrite);
+        if (!signal.aborted && isRecord(error) && error.code === 128
+          && typeof error.stderr === "string" && error.stderr.startsWith("fatal: not a git repository")) {
+          return { state: emptyRepoState(observedAt), complete: true, diagnostics: [] };
+        }
+        // Git for Windows cannot enter a folder past 260 characters. A short
+        // junction is tried first. This is what remains when that junction
+        // cannot be created: git never sees the repository.
+        if (!signal.aborted && isRecord(error) && error.code === 128 && typeof error.stderr === "string"
+          && /^fatal: cannot change to .*: Filename too long\s*$/su.test(error.stderr)) {
+          return {
+            state: emptyRepoState(observedAt), complete: true,
+            diagnostics: [{ code: "GRAPH_REPO_PATH_TOO_LONG", severity: "info",
+              message: "Git cannot open a folder path this long, so MEX reads it as a folder without Git." }],
+          };
+        }
+        message = deadline.aborted ? "Git status timed out." : errorMessage(error);
       }
-      message = "Git status returned incomplete branch or HEAD information.";
-    } catch (error) {
-      if (!signal.aborted && isRecord(error) && error.code === 128
-        && typeof error.stderr === "string" && error.stderr.startsWith("fatal: not a git repository")) {
-        return { state: emptyRepoState(observedAt), complete: true, diagnostics: [] };
-      }
-      // Git for Windows cannot enter a folder past the 260-character limit, so
-      // it never sees a repository there. The project identity already falls
-      // back to a folder for the same reason; freshness then rests on the
-      // source hashes alone, as for any folder without Git.
-      if (!signal.aborted && isRecord(error) && error.code === 128 && typeof error.stderr === "string"
-        && /^fatal: cannot change to .*: Filename too long\s*$/su.test(error.stderr)) {
-        return {
-          state: emptyRepoState(observedAt), complete: true,
-          diagnostics: [{ code: "GRAPH_REPO_PATH_TOO_LONG", severity: "info",
-            message: "Git cannot open a folder path this long, so MEX reads it as a folder without Git." }],
-        };
-      }
-      message = deadline.aborted ? "Git status timed out." : errorMessage(error);
     }
+    return {
+      state: emptyRepoState(observedAt),
+      complete: false,
+      diagnostics: [{
+        code: "GRAPH_REPO_STATE_UNAVAILABLE",
+        severity: "info",
+        message: `Could not inspect Git working-tree state: ${message}`,
+      }],
+    };
+  } finally {
+    checkout.close();
   }
-  return {
-    state: emptyRepoState(observedAt),
-    complete: false,
-    diagnostics: [{
-      code: "GRAPH_REPO_STATE_UNAVAILABLE",
-      severity: "info",
-      message: `Could not inspect Git working-tree state: ${message}`,
-    }],
-  };
 }
 
 function classifyDatabaseError(error: unknown, operation: string): ClassifiedError {

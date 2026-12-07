@@ -2,6 +2,7 @@ import { execFileSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import type { CheckoutRow, ProjectRow, RecordWriter } from "../record/index.js";
+import { withGitCheckout } from "../record/git-checkout.js";
 import { projectIdentity, realPath, UnresolvedProject, type GitRunner, type KnownRepository, type ProjectIdentity } from "../record/project.js";
 
 export interface TurnOnResult {
@@ -13,9 +14,10 @@ export interface TurnOnResult {
   worktrees: number;
 }
 
-const runGit: GitRunner = (directory, args, timeoutMs = 1500) => execFileSync("git", ["-C", directory, ...args], {
-  encoding: "utf8", timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
-}).trim();
+const runGit: GitRunner = (directory, args, timeoutMs = 1500) => withGitCheckout(directory, (checkout) =>
+  checkout.rewrite(execFileSync("git", ["-C", checkout.path, ...args], {
+    encoding: "utf8", timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+  })).trim());
 
 const MAX_WORKTREES = 256;
 
