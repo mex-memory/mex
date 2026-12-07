@@ -45,7 +45,7 @@ test('release artifacts and optional dependencies match the shipped platform res
 test('tags must match all package versions and select exact dist-tags', () => {
   for (const v of ['0.9.0-beta.1', '0.9.0-beta.1.1', '0.9.0-beta.2', '0.9.0-rc.3', '0.9.0']) {
     const p = makePlan(input({ version: v, event: 'push', refType: 'tag', refName: 'v' + v }));
-    assert.equal(p.distTag, v.includes('-') ? 'next' : 'latest'); assert.equal(p.dryRun, false); assert.equal(p.requireGates, true);
+    assert.equal(p.distTag, 'latest'); assert.equal(p.dryRun, false); assert.equal(p.requireGates, true);
     assert.equal(p.packages.length, 13); assert.equal(p.packages.at(-1).name, 'mex-agent');
   }
   assert.equal(makePlan(input({ version: '0.9.0-beta.1.1', event: 'push', refType: 'tag', refName: 'v0.9.0-beta.1.1' })).release, 'beta.1');
@@ -210,7 +210,7 @@ test('publication rehearses all packages in order with no credentials; retries s
   assert.equal(calls.length, plan.packages.length);
   calls.forEach(({ args, options }, index) => {
     assert.ok(args.includes('--dry-run')); assert.ok(args.includes('--provenance')); assert.ok(args.includes(plan.packages[index].file) || args.some((arg) => arg.endsWith(plan.packages[index].file)));
-    assert.equal(args[args.indexOf('--tag') + 1], 'next'); assert.equal(options.env.NODE_AUTH_TOKEN, '');
+    assert.equal(args[args.indexOf('--tag') + 1], 'latest'); assert.equal(options.env.NODE_AUTH_TOKEN, '');
   });
   const published = [];
   const real = { ...plan, dryRun: false, requireGates: true };
@@ -291,7 +291,7 @@ test('workflow authorization, reusable gates, credentials and fast-disk topology
   const gates = parse(readFileSync(new URL('../../.github/workflows/gates.yml', import.meta.url), 'utf8'));
   assert.ok(gates.on.workflow_call); assert.ok(gates.on.workflow_dispatch); assert.equal(gates.on.push, undefined);
   assert.ok(gates.jobs['release-gates']); assert.equal(gates.jobs.gates.steps[0].name, 'Keep temporary files on the fast disk');
-  assert.ok(githubReleaseArgs('/bundle', plan).includes('--prerelease'));
+  assert.ok(githubReleaseArgs('/bundle', plan).includes('--latest')); assert.ok(!githubReleaseArgs('/bundle', plan).includes('--prerelease'));
   assert.ok(githubReleaseArgs('/bundle', plan).includes('--verify-tag'));
 });
 

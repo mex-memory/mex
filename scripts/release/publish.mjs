@@ -70,8 +70,8 @@ export async function publishBundle(directory, plan, evidence, { invoke = npm, v
 }
 
 export function githubReleaseArgs(directory, plan) {
-  return ['release', 'create', plan.tag, '--verify-tag', '--target', plan.commit, '--title', plan.tag,
-    '--notes', `Release ${plan.version}. Packages were built from ${plan.commit}.`, ...(plan.prerelease ? ['--prerelease'] : []),
+  return ['release', 'create', plan.tag, '--verify-tag', '--target', plan.commit, '--title', `MEX ${plan.version}`,
+    '--notes', `Release ${plan.version}. Packages were built from ${plan.commit}.`, '--latest',
     ...plan.packages.map((entry) => join(directory, entry.file)), join(directory, 'SHA256SUMS')];
 }
 export async function githubRelease(directory, plan, evidence) {

@@ -13,7 +13,7 @@ advisory or path-filtered workflows.
 | `release-performance.yml` | Pinned budgets and conditional fresh-runner confirmation | `next`/`main` pushes, 0.9 tags, manual; advisory; one tracking issue for red `next` results |
 | `gates.yml` | Seven release gates and three-OS `release-gates` verdict | Called by Release; manual once on `main` |
 | `release.yml` | Decisions, 13 packages, six-target registry smoke, dry/real publication | `v0.9.0*` tags, dry release-path PRs and manual runs on `main` |
-| `promote.yml` | Preview, promote npm tags and mark the GitHub release Latest, or restore the root `latest` tag | Manual runs |
+| `promote.yml` | Preview, promote npm tags and mark the GitHub release Latest, or restore the root `latest` tag (a release already lands on `latest`, so this is for rollbacks) | Manual runs |
 | `setup-agent-smoke.yml` | Setup with controlled fake agents | Manual |
 
 Docs-only PRs run two small jobs: change detection (which also lints any changed
@@ -107,11 +107,11 @@ those gates. For a real release:
    native and a WASI schema v5 graph build.
 3. A real publish waits for **`npm-publish`** environment approval. Checksum-pinned
    npm 11.6.1 publishes the hook packages, then the graph packages, then
-   `mex-agent`, with provenance and public access. Beta and rc use `next`. `0.9.0`
-   uses `latest`. Existing versions are skipped on retry; registry/authentication
+   `mex-agent`, with provenance and public access. Every release, beta and rc
+   included, uses `latest`; `next` is not moved. Existing versions are skipped on retry; registry/authentication
    errors fail. Nothing is unpublished. Failed-only reruns reuse the build artifact.
-4. After npm succeeds, another job creates the GitHub pre-release (beta/rc) or
-   release, attaching 13 tarballs and checksums. It requires an existing tag
+4. After npm succeeds, another job creates the GitHub release marked Latest
+   (not a pre-release, beta and rc included), attaching 13 tarballs and checksums. It requires an existing tag
    and completes existing assets on retry. Releases per ref queue without cancellation.
 
 Manual inputs default to `dry_run: true`, `require_gates: true`. Only dry runs
