@@ -1,18 +1,20 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { resetGitPace } from "../../git-run.js";
-import { assertUntracked } from "../files.js";
+import { assertUntracked, clearUntrackedCache, prepareUntracked } from "../files.js";
 
 const calls: number[] = [];
+const argLines: string[][] = [];
 const scripted = vi.hoisted(() => ({
   results: [] as Array<"tracked" | "untracked" | "foreign" | "timeout" | "signal" | "start" | "missing" | "refused">,
 }));
 
 vi.mock("node:child_process", () => ({
-  execFileSync: (_file: string, _args: string[], options: { timeout?: number }) => {
+  execFileSync: (_file: string, args: string[], options: { timeout?: number }) => {
     calls.push(options.timeout ?? 0);
+    argLines.push(args);
     const next = scripted.results.shift() ?? "untracked";
     if (next === "tracked") return "settings.json\n";
     if (next === "timeout") throw Object.assign(new Error("timed out"), { code: "ETIMEDOUT", signal: "SIGTERM", status: null, stderr: "" });
@@ -28,12 +30,15 @@ vi.mock("node:child_process", () => ({
 let dir: string;
 beforeEach(() => {
   calls.length = 0;
+  argLines.length = 0;
   scripted.results = [];
   resetGitPace();
+  clearUntrackedCache();
   dir = mkdtempSync(join(tmpdir(), "mex-untracked-"));
 });
 afterEach(() => {
   resetGitPace();
+  clearUntrackedCache();
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -78,5 +83,77 @@ describe("assertUntracked when git is slow or refuses", () => {
     scripted.results = ["missing"];
     expect(() => assertUntracked(join(dir, "settings.json"))).not.toThrow();
     expect(calls).toEqual([1_500]);
+  });
+
+  it("asks once for every file and refuses only the tracked one", () => {
+    scripted.results = ["tracked"];
+    const tracked = join(dir, "settings.json");
+    const clear = join(dir, "other.json");
+    prepareUntracked([tracked, clear]);
+    expect(() => assertUntracked(tracked)).toThrow(/will not edit a tracked file/u);
+    expect(() => assertUntracked(clear)).not.toThrow();
+    expect(calls).toEqual([1_500]);
+    expect(argLines[0]).toContain("-z");
+    expect(argLines[0]).not.toContain("--error-unmatch");
+    expect(argLines[0]).toContain(tracked);
+    expect(argLines[0]).toContain(clear);
+  });
+
+  it("does not treat one slow answer as permission to edit any of the files", () => {
+    scripted.results = ["timeout", "timeout"];
+    const first = join(dir, "a.json");
+    const second = join(dir, "b.json");
+    prepareUntracked([first, second]);
+    expect(() => assertUntracked(first)).toThrow(/Git didn't finish, so MEX didn't change/u);
+    expect(() => assertUntracked(second)).toThrow(/Git didn't finish, so MEX didn't change/u);
+    expect(calls).toEqual([1_500, 10_000]);
+  });
+
+  it("treats a folder that is not a repository as untracked for every file in one look", () => {
+    scripted.results = ["foreign"];
+    prepareUntracked([join(dir, "a.json"), join(dir, "b.json")]);
+    expect(() => assertUntracked(join(dir, "a.json"))).not.toThrow();
+    expect(() => assertUntracked(join(dir, "b.json"))).not.toThrow();
+    expect(calls).toEqual([1_500]);
+  });
+
+  it("allows every file in one look when git is not installed", () => {
+    scripted.results = ["missing"];
+    prepareUntracked([join(dir, "a.json"), join(dir, "b.json")]);
+    expect(() => assertUntracked(join(dir, "a.json"))).not.toThrow();
+    expect(() => assertUntracked(join(dir, "b.json"))).not.toThrow();
+    expect(calls).toEqual([1_500]);
+  });
+
+  it("quotes one refusal for a repository and does not ask again per file", () => {
+    mkdirSync(join(dir, ".git"));
+    scripted.results = ["refused"];
+    const first = join(dir, "a.json");
+    const second = join(dir, "b.json");
+    prepareUntracked([first, second]);
+    expect(() => assertUntracked(first)).toThrow(/Git said "fatal: detected dubious ownership/u);
+    expect(() => assertUntracked(second)).toThrow(/Git said "fatal: detected dubious ownership/u);
+    expect(calls).toEqual([1_500]);
+  });
+
+  it("does not let one failed look outside a repository refuse a different file", () => {
+    scripted.results = ["refused", "untracked", "tracked"];
+    const first = join(dir, "a.json");
+    const second = join(dir, "settings.json");
+    prepareUntracked([first, second]);
+    expect(() => assertUntracked(first)).not.toThrow();
+    expect(() => assertUntracked(second)).toThrow(/will not edit a tracked file/u);
+    expect(calls).toEqual([1_500, 1_500, 1_500]);
+    expect(argLines[1]).toContain("--error-unmatch");
+    expect(argLines[2]).toContain("--error-unmatch");
+  });
+
+  it("splits a very long file list into more than one look and still fewer looks than files", () => {
+    const paths = Array.from({ length: 30 }, (_item, index) => join(dir, `${"p".repeat(240)}${index}.json`));
+    prepareUntracked(paths);
+    for (const path of paths) expect(() => assertUntracked(path)).not.toThrow();
+    expect(calls.length).toBeGreaterThan(1);
+    expect(calls.length).toBeLessThan(paths.length);
+    expect(argLines.every(args => args.includes("-z") && !args.includes("--error-unmatch"))).toBe(true);
   });
 });

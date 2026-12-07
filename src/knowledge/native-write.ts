@@ -94,6 +94,43 @@ function tracked(root: string, path: string): boolean | undefined {
   return undefined;
 }
 
+/**
+ * One `ls-files` for every path. Listed paths are tracked. A missing git or a
+ * folder that is not a repository is not tracked. Anything unanswered stays unknown,
+ * which must not be treated as free to delete.
+ */
+function trackMany(root: string, paths: readonly string[]): Map<string, boolean | undefined> {
+  const out = new Map<string, boolean | undefined>();
+  const unique = [...new Set(paths)];
+  const fold = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
+  const batches: string[][] = [];
+  let batch: string[] = [];
+  let length = root.length + 32;
+  for (const path of unique) {
+    const spec = literalPathspec(path);
+    if (batch.length && length + spec.length + 1 > 6_000) { batches.push(batch); batch = []; length = root.length + 32; }
+    batch.push(path);
+    length += spec.length + 1;
+  }
+  if (batch.length) batches.push(batch);
+  for (const group of batches) {
+    const result = runGit({ args: ["-C", root, "ls-files", "-z", "--", ...group.map(literalPathspec)], maxBuffer: 1024 * 1024 });
+    if (result.kind === "ok" || (result.kind === "exit" && result.status === 1)) {
+      const listed = new Set<string>();
+      for (const name of result.stdout.split(/\0|\r?\n/u)) {
+        if (!name) continue;
+        for (let path = name; path && path !== "."; path = posix.dirname(path)) listed.add(fold(path));
+      }
+      for (const path of group) out.set(path, listed.has(fold(path)));
+    } else if (result.kind === "missing" || (result.kind === "exit" && result.status === 128 && /not a git repository/i.test(result.stderr))) {
+      for (const path of group) out.set(path, false);
+    } else {
+      for (const path of group) out.set(path, undefined);
+    }
+  }
+  return out;
+}
+
 function gitPath(root: string, name: string): string | undefined {
   const result = runGit({ args: ["-C", root, "rev-parse", "--git-path", name], maxBuffer: 4096 });
   if (result.kind !== "ok") return undefined;
@@ -268,6 +305,10 @@ function removeMovedRules(root: string, before: Record<string, string>, planned:
   if (!ignored || !loose) return missing.map(([name]) => name);
   const names = [...ignored, ...loose];
   const byIgnore = new Map(missing.filter(([name]) => scopedAgents(name)).map(([name]) => [scopeIgnore(root, name), name]));
+  const candidates = [...new Set(names.filter(Boolean).map(name =>
+    posix.basename(name) === ".gitignore" ? posix.join(posix.dirname(name), "AGENTS.md") : name))]
+    .filter(name => (scopedAgents(name) || namedScopedRule(name)) && !planned.has(name) && !Object.hasOwn(before, name));
+  const known = trackMany(root, candidates.flatMap(name => scopedAgents(name) ? [name, scopeIgnorePath(name)] : [name]));
   const retry = new Set<string>();
   for (const name of new Set(names.filter(Boolean).map(name =>
     posix.basename(name) === ".gitignore" ? posix.join(posix.dirname(name), "AGENTS.md") : name))) {
@@ -285,8 +326,8 @@ function removeMovedRules(root: string, before: Record<string, string>, planned:
       const current = readText(full);
       if (!owner && current?.includes(GENERATED_MARK)) original = byHash.get(posix.basename(name) + ":" + hash(current));
       if (!original || current === undefined && !owner) continue;
-      const fileTracked = tracked(root, name);
-      const ignoreTracked = owner ? tracked(root, scopeIgnorePath(name)) : false;
+      const fileTracked = known.get(name);
+      const ignoreTracked = owner ? known.get(scopeIgnorePath(name)) : false;
       // Unknown is not "untracked": a slow git must not delete a file that may be in the index.
       if (fileTracked !== false || ignoreTracked !== false
         || current !== undefined && (owner ? hash(current) !== before[owner] : ignoredBy?.startsWith("# mex: personal rules "))) {
@@ -476,16 +517,18 @@ function legacyNativeFiles(home: string, checkouts: LegacyCheckout[], apply: boo
       try {
         if (realPath(root) !== root || manifest !== local && !existingParent(root, SHARED_MANIFEST)) continue;
         const content = readText(manifest);
-        if (content === undefined || manifest !== local && tracked(root, SHARED_MANIFEST)) continue;
-        const parsed = parseManifest(content);
-        const files = manifest === local ? parsed.checkouts?.[root] ?? parsed.files : parsed.files;
+        const parsed = content === undefined ? undefined : parseManifest(content);
+        const files = parsed === undefined ? {} : manifest === local ? parsed.checkouts?.[root] ?? parsed.files : parsed.files;
+        // Unknown is not "untracked": a slow git must not delete a generated file.
+        const known = content === undefined ? undefined : trackMany(root, [SHARED_MANIFEST, ...Object.keys(files)]);
+        if (content === undefined || manifest !== local && known?.get(SHARED_MANIFEST) !== false) continue;
         let kept = false;
         for (const [name, wrote] of Object.entries(files)) {
           if (!existingParent(root, name)) continue;
           const full = join(root, name);
           const current = readText(full);
           if (current === undefined) continue;
-          if (tracked(root, name)) { kept = true; continue; }
+          if (known?.get(name) !== false) { kept = true; continue; }
           if (hash(current) !== wrote || !current.includes(GENERATED_MARK)) {
             kept = true; conflicts.add(full); continue;
           }

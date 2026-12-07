@@ -12,7 +12,7 @@ import { recordLocation, type LocationOptions } from "../record/location.js";
 import { withContainedArtifactLock } from "../team/artifacts/filesystem.js";
 import { binaryFileName, findNativeBinary, selfTestBinary, type SelfTestResult } from "../hooks/shim/binary.js";
 import { cliEntryPath, launcherFile } from "../hooks/shim/launcher.js";
-import { assertUntracked, digest, equalSnapshot, installPath, isDigest, matchesRecorded, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
+import { assertUntracked, clearUntrackedCache, digest, equalSnapshot, installPath, isDigest, matchesRecorded, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, prepareUntracked, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
 import { agentSettings, CODEX_TRUST_NOTICE, FAILURE_BLOCKS, installSettings, withoutSettings, isLegacyHandler, parseSettings, removeHandlers, type Agent, type HookCommand } from "./settings.js";
 import { decodeRecorded, restoreSettings } from "./recovery.js";
 import { opencodePlugin, OPENCODE_PLUGIN_MARKER } from "./opencode-plugin.js";
@@ -424,6 +424,18 @@ export function additionalUninstallPaths(options: LocationOptions = {}): string[
   } finally { reader.close(); }
 }
 
+/** Every file restore may check, gathered before the first edit so git is asked once. */
+function restoreCheckPaths(writer: RecordWriter): string[] {
+  const paths = new Set<string>();
+  try { for (const row of activeRows(writer)) paths.add(row.path); } catch { /* that restore reports the same limit */ }
+  try {
+    const native = writer.db.prepare("SELECT path FROM installs WHERE key=?").all("native-v1:file") as Array<{ path: string }>;
+    for (const row of native) paths.add(row.path);
+  } catch { /* the journal restore checks whatever is left */ }
+  try { for (const path of compactSettingFiles(writer)) paths.add(path); } catch { /* compaction restore checks its own files */ }
+  return [...paths];
+}
+
 function installationRunner(options: LocationOptions): string | undefined {
   const reader = openRecordReadOnly(options);
   try { return reader?.setting("global", "install.runner"); }
@@ -465,6 +477,8 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
     await withContainedArtifactLock(location.home, "install", ".install.lock", async () => {
       const stopConflict = await stopBackground(writer, backgroundSettings(writer).leaseMs, options.backgroundProcess);
       if (stopConflict) { result.conflicts.push(stopConflict); return; }
+      try {
+      prepareUntracked(restoreCheckPaths(writer));
       const compaction = undoManagedCompaction(writer);
       result.restored.push(...compaction.restored);
       result.conflicts.push(...compaction.conflicts);
@@ -509,6 +523,7 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
           catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") { result.conflicts.push("Cannot confirm model work has stopped."); break; } }
         }
       }
+      } finally { clearUntrackedCache(); }
     });
   } finally { writer.close(); }
   if (options.purge && !result.conflicts.length) {
