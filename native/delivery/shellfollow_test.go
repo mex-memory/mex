@@ -354,6 +354,54 @@ func TestVisibleShellFormsStopBefore(t *testing.T) {
 	}
 }
 
+func TestCheckoutPathNamesTheFile(t *testing.T) {
+	const line = "Keep handlers small."
+	f := newFixture(t)
+	f.heldLearned(spec{id: "mx_small1", kind: "rule", scope: "src/**", source: "review", evidence: "review",
+		producer: "learn-deeper", oneLine: line})
+	f.start("startup")
+	f.file("src/a.ts", "export const a = 1\n")
+	gitRepo(t, filepath.FromSlash(f.root))
+	f.now = time.Now().Add(time.Minute)
+	got := mention(t, f, "git checkout src/a.ts")
+	if !strings.Contains(got, line) {
+		t.Fatalf("git checkout src/a.ts did not count as an edit: %q", got)
+	}
+}
+
+func TestRestoreToHeadDoesNotTreatCommittedTextAsNew(t *testing.T) {
+	const plain = "Keep handlers small."
+	const patterned = "Use the structured accessor."
+	for _, cmd := range []string{"git checkout src/a.ts", "git checkout -- src/a.ts", "git restore src/a.ts"} {
+		f := newFixture(t)
+		f.heldLearned(spec{id: "mx_small1", kind: "rule", scope: "src/**", source: "review", evidence: "review",
+			producer: "learn-deeper", oneLine: plain})
+		f.heldLearned(spec{id: "mx_access", kind: "rule", scope: "src/**", source: "review", evidence: "review",
+			producer: "learn-deeper", oneLine: patterned, when: []string{"anti:oldAccessor()"}})
+		f.start("startup")
+		f.file("src/a.ts", "export const a = 1\noldAccessor()\n")
+		gitRepo(t, filepath.FromSlash(f.root))
+		f.now = time.Now().Add(time.Minute)
+		got := mention(t, f, cmd)
+		if strings.Contains(got, patterned) {
+			t.Fatalf("%s treated committed text as newly added: %q", cmd, got)
+		}
+		if !strings.Contains(got, plain) {
+			t.Fatalf("%s did not count as an edit of that path: %q", cmd, got)
+		}
+	}
+	dirty := newFixture(t)
+	dirty.heldLearned(spec{id: "mx_access", kind: "rule", scope: "src/**", source: "review", evidence: "review",
+		producer: "learn-deeper", oneLine: patterned, when: []string{"anti:oldAccessor()"}})
+	dirty.start("startup")
+	dirty.file("src/a.ts", "export const a = 1\n")
+	gitRepo(t, filepath.FromSlash(dirty.root))
+	dirty.fresh("src/a.ts", "export const a = 1\noldAccessor()\n")
+	if got := mention(t, dirty, "git checkout src/a.ts"); !strings.Contains(got, patterned) {
+		t.Fatalf("a checkout that left the pattern in the diff did not mention it: %q", got)
+	}
+}
+
 func TestRestoreNamesTheFile(t *testing.T) {
 	const line = "Keep handlers small."
 	for _, cmd := range []string{"git checkout -- src/a.ts", "git restore src/a.ts"} {

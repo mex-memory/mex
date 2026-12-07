@@ -22,11 +22,18 @@ func ProvenReadOnly(command string) bool {
 // or the stash (checkout of a branch, stash pop, merge, reset). The files
 // that change are not the agent writing code, so they are not edits. A
 // checkout or restore of named paths is the agent putting those files back,
-// and is not a tree move.
+// and is not a tree move. Without a checkout to look at, `git checkout
+// <name>` stays a tree move: the name might be a branch. TreeMoveAt checks.
 func TreeMove(command string) bool {
+	return TreeMoveAt(command, "")
+}
+
+// TreeMoveAt is TreeMove with the checkout the command ran in, so a path
+// can be told from a branch without running git.
+func TreeMoveAt(command, cwd string) bool {
 	for _, seg := range Segments(command) {
 		words := skipAssign(Words(blankRedirects(seg)))
-		if gitTreeMove(words) {
+		if gitTreeMove(words, cwd) {
 			return true
 		}
 	}
@@ -234,7 +241,7 @@ func gitReadOnly(words []string) bool {
 	return false
 }
 
-func gitTreeMove(words []string) bool {
+func gitTreeMove(words []string, cwd string) bool {
 	sub, args := gitInvocation(words)
 	switch sub {
 	case "switch", "reset", "pull", "merge", "rebase", "cherry-pick", "revert", "am", "clean":
@@ -243,8 +250,20 @@ func gitTreeMove(words []string) bool {
 		return !stashIsRead(args)
 	case "checkout":
 		// `checkout -- file` puts named files back. A branch checkout
-		// replaces the tree.
-		return !hasDoubleDash(args)
+		// replaces the tree. Without `--`, git itself picks: a name that
+		// is not a ref, and is a path, restores that path.
+		if hasDoubleDash(args) {
+			return false
+		}
+		if checkoutSwitchesBranch(args) {
+			return true
+		}
+		plain := nonOptionArgs(args)
+		if len(plain) == 0 {
+			return true
+		}
+		paths, _ := resolveCheckout(cwd, plain)
+		return !paths
 	}
 	return false
 }
@@ -315,7 +334,13 @@ func gitWorktreeWrites(words []string, cwd string) []Write {
 	var paths []string
 	switch sub {
 	case "checkout":
-		paths = afterDoubleDash(args)
+		if hasDoubleDash(args) {
+			paths = afterDoubleDash(args)
+		} else if !checkoutSwitchesBranch(args) {
+			if _, files := resolveCheckout(cwd, nonOptionArgs(args)); len(files) > 0 {
+				paths = files
+			}
+		}
 	case "restore":
 		if restoreIndexOnly(args) {
 			return nil
