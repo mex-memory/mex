@@ -94,12 +94,14 @@ function classify(error: unknown): GitResult {
   if (err.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER") {
     return { kind: "exit", status: typeof err.status === "number" ? err.status : -1, stdout, stderr: stderr || "fatal: git output was too large to read." };
   }
+  // execFileSync puts the exit code in `status`. The async execFile puts it in `code` and leaves `status` unset.
+  const status = typeof err.status === "number" ? err.status : typeof err.code === "number" ? err.code : undefined;
   if (err.code === "ETIMEDOUT") return { kind: "unanswered", cause: "timeout", stderr };
   if (err.signal) return { kind: "unanswered", cause: "signal", stderr };
-  if (err.code === "ENOENT" && typeof err.status !== "number") return { kind: "missing", stderr };
-  if (typeof err.status !== "number") return { kind: "unanswered", cause: "start", stderr };
-  if (err.status === 0) return { kind: "ok", status: 0, stdout, stderr };
-  return { kind: "exit", status: err.status, stdout, stderr };
+  if (err.code === "ENOENT" && status === undefined) return { kind: "missing", stderr };
+  if (status === undefined) return { kind: "unanswered", cause: "start", stderr };
+  if (status === 0) return { kind: "ok", status: 0, stdout, stderr };
+  return { kind: "exit", status, stdout, stderr };
 }
 
 function once(options: RunGitOptions, timeoutMs: number): GitResult {

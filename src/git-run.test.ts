@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { markGitSpent, resetGitPace, runGit } from "./git-run.js";
+import { classifyGitError, markGitSpent, resetGitPace, runGit } from "./git-run.js";
 
 const calls: Array<{ args: string[]; timeout?: number }> = [];
 const scripted = vi.hoisted(() => ({
@@ -102,5 +102,16 @@ describe("runGit", () => {
     scripted.results = ["huge"];
     expect(runGit({ args: ["diff"] })).toMatchObject({ kind: "exit" });
     expect(calls).toHaveLength(1);
+  });
+});
+
+describe("classifyGitError", () => {
+  it("reads the exit code the async git call puts on code, and a failed start stays unanswered", () => {
+    const stderr = "fatal: not a git repository (or any of the parent directories): .git\n";
+    const refused = classifyGitError(Object.assign(new Error("Command failed"), { code: 128, killed: false, signal: null, stderr }));
+    expect(refused).toMatchObject({ kind: "exit", status: 128 });
+    expect(refused.kind).not.toBe("unanswered");
+    if (refused.kind === "exit") expect(refused.stderr).toContain("not a git repository");
+    expect(classifyGitError(Object.assign(new Error("spawn git EPERM"), { code: "EPERM", signal: null }))).toMatchObject({ kind: "unanswered", cause: "start" });
   });
 });
