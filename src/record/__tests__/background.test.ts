@@ -7,6 +7,7 @@ import { build } from "tsup";
 import type { RecordWriter } from "../index.js";
 import { setGlobalEnabled } from "../../controls/index.js";
 import { MEMORY_HOLD_REASON, MEMORY_RESTART_LIMIT } from "../memory-restart.js";
+import { waitForExit } from "../../__tests__/process-exit.js";
 
 /**
  * Real background processes, killed for real. The entry is bundled once into a temp
@@ -59,11 +60,13 @@ const logText = () => {
   catch { return ""; }
 };
 const startedPids = (text: string) => [...text.matchAll(/started pid (\d+)/g)].map(match => Number(match[1]));
-afterEach(() => {
-  const tracked = new Set<number>([...pids.splice(0), ...startedPids(logText())]);
-  for (const pid of tracked) if (pid > 0 && pid !== process.pid) { try { process.kill(pid, "SIGKILL"); } catch { /* gone */ } }
+afterEach(async () => {
+  const tracked = [...pids.splice(0), ...startedPids(logText())];
+  // The test's own handles on record.db and its WAL go first.
   writer.close();
-  if (home) rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  // A killed helper keeps the home (its working folder) and the database open until it has fully exited.
+  await waitForExit(tracked, { kill: true });
+  if (home) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
 afterAll(() => vi.unstubAllEnvs());
 
@@ -218,6 +221,7 @@ describe("the background process, for real", () => {
       stdio: ["ignore", "pipe", "pipe"], windowsHide: true, env: process.env,
     });
     const children = [run(), run()];
+    children.forEach((child) => pids.push(child.pid!));
     const read = (child: ReturnType<typeof spawn>) => new Promise<string>((done, reject) => {
       let out = "";
       let err = "";
