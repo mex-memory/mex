@@ -475,7 +475,24 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			}
 		}
 	}
+	// A moved personal rule is hidden again by its new exact path. This stays
+	// off the pre-tool hook: that path has to stay inside its small budget,
+	// and the check itself only reads files until one of them is actually gone.
+	personalNotes := personalExcludeNotice(ev, h)
+	personalShown := false
+	if len(personalNotes) > 0 {
+		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.PersonLine {
+			personalShown = true
+			if reply.PersonLine != "" {
+				reply.PersonLine += "\n"
+			}
+			reply.PersonLine += joinPersonalNotes(personalNotes)
+		}
+	}
 	out, dropped := profile.Render(ev, reply)
+	if len(personalNotes) > 0 && personalShown && !slices.Contains(dropped, "person_line") && !slices.Contains(dropped, "all") {
+		rememberPersonalExclude(h.mex, ev.ProjectID, personalNotes)
+	}
 	if completeStopPointer != nil {
 		if slices.Contains(dropped, "all") || slices.Contains(dropped, "context") {
 			completeStopPointer(false)

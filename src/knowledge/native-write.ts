@@ -15,6 +15,7 @@ import { GENERATED_MARK } from "./rule-files.js";
 import { changeNativeFile, EXCLUDE_END, EXCLUDE_START, excludeBeforeBlock, journalOwnsNativeFile, nativeExcludeBlock } from "./native-journal.js";
 import { readSnapshot, snapshotBytes } from "../install/files.js";
 import type { RecordReader, RecordWriter } from "../record/index.js";
+import { canonicalExcludeLine, decodePatternLine, exactExcludePath } from "./personal-exclude-fast.js";
 
 /** What MEX generated, with the hash it wrote, so a person's edit is never overwritten or deleted. */
 export interface NativeManifest { version: 1; files: Record<string, string>; checkouts?: Record<string, Record<string, string>>; }
@@ -138,20 +139,34 @@ function localTracking(root: string, paths: ReadonlySet<string>): (path: string)
 
 /** A scoped AGENTS.md normally travels with its own directory ignore file.
  * Other personal rule files, and a scoped AGENTS.md whose folder already has
- * a Git ignore file, are listed by exact path. */
-function excludePattern(path: string): string {
+ * a Git ignore file, are listed by exact path. A bare `AGENTS.md` pattern is
+ * never written: it would hide a file of that name the person adds later. */
+function excludePatterns(path: string): string[] {
   const name = posix.basename(path);
-  return namedScopedRule(path) ? name : `/${path}`;
+  if (namedScopedRule(path)) return [name];
+  const line = canonicalExcludeLine(path);
+  return line ? [line] : [];
 }
 
-export function setExcluded(root: string, paths: string[], writer?: RecordWriter): boolean {
-  const file = excludeFile(root);
-  if (!file) return false;
+/** Exact paths and the unique basenames of named local rules. A bare name, a
+ * re-include, or an unescaped glob would hide a file MEX did not write. */
+export function allowedExcludeLine(line: string): boolean {
+  if (!line || line === "AGENTS.md" || line.startsWith("!") || line.startsWith("#") || line.includes("\0") || line.includes("\n") || line.includes("\r")) return false;
+  if (!line.includes("/")) return /^[A-Za-z0-9._-]+$/u.test(line);
+  return exactExcludePath(line) !== undefined;
+}
+
+/** Replace MEX's block in this exclude file. `file` is the path Git uses, so
+ * uninstall restores the same file the rule writer journaled. */
+export function writeExcludeBlockAt(file: string, patterns: readonly string[], writer?: RecordWriter): boolean {
   const before = readSnapshot(file, 1024 * 1024);
   const current = snapshotBytes(before)?.toString("latin1") ?? "";
   const found = nativeExcludeBlock(current);
-  const patterns = [...new Set(paths.map(excludePattern))].sort();
-  const block = patterns.length ? `${EXCLUDE_START}\n${patterns.join("\n")}\n${EXCLUDE_END}\n` : "";
+  const lines = [...new Set(patterns.filter(allowedExcludeLine))].sort();
+  // The rest of the file is kept byte for byte. Pattern lines are UTF-8, so a
+  // folder name outside Latin-1 still matches the path Git has.
+  const blockText = lines.length ? `${EXCLUDE_START}\n${lines.join("\n")}\n${EXCLUDE_END}\n` : "";
+  const block = Buffer.from(blockText, "utf8").toString("latin1");
   let next = found ? current.slice(0, found.index) + block + current.slice(found.index + found[0].length)
     : current + (block && current && !current.endsWith("\n") ? "\n" : "") + block;
   let restoreAbsent = false;
@@ -165,6 +180,12 @@ export function setExcluded(root: string, paths: string[], writer?: RecordWriter
   if (!existsSync(dirname(file))) return false;
   changeNativeFile(writer, file, before, { data: restoreAbsent ? null : Buffer.from(next, "latin1").toString("base64"), mode: before.mode }, "exclude");
   return true;
+}
+
+export function setExcluded(root: string, paths: string[], writer?: RecordWriter): boolean {
+  const file = excludeFile(root);
+  if (!file) return false;
+  return writeExcludeBlockAt(file, [...new Set(paths.flatMap(excludePatterns))].sort(), writer);
 }
 
 const scopedAgents = (path: string) => path.endsWith("/AGENTS.md");
@@ -188,7 +209,24 @@ function excludeLists(root: string, path: string): boolean {
   const file = excludeFile(root);
   if (!file) return false;
   const text = snapshotBytes(readSnapshot(file, 1024 * 1024))?.toString("latin1") ?? "";
-  return nativeExcludeBlock(text)?.[0].split(/\r?\n/u).includes(`/${path}`) ?? false;
+  const lines = (nativeExcludeBlock(text)?.[0].split(/\r?\n/u) ?? []).map(decodePatternLine);
+  const exact = canonicalExcludeLine(path);
+  if (exact && lines.includes(exact)) return true;
+  const name = posix.basename(path);
+  return lines.includes(name) && namedScopedRule(path);
+}
+
+/** `visible` means a rule in this repo forces the file into Git. `unknown` means Git did not answer. */
+function gitIgnoreState(root: string, path: string): "ignored" | "visible" | "unknown" {
+  try {
+    execFileSync("git", ["-C", root, "check-ignore", "-q", "--no-index", "--", path], { stdio: "ignore", windowsHide: true, timeout: 2000 });
+    return "ignored";
+  } catch (error) { return (error as { status?: number }).status === 1 ? "visible" : "unknown"; }
+}
+
+function hiddenFromGit(root: string, path: string): boolean {
+  const state = gitIgnoreState(root, path);
+  return state === "ignored" || (state === "unknown" && excludeLists(root, path));
 }
 
 function protectScope(root: string, path: string, isTracked: (path: string) => boolean, writer?: RecordWriter): boolean {
@@ -263,6 +301,7 @@ function removeMovedRules(root: string, before: Record<string, string>, planned:
   } catch { return missing.map(([name]) => name); }
   const byIgnore = new Map(missing.filter(([name]) => scopedAgents(name)).map(([name]) => [scopeIgnore(root, name), name]));
   const retry = new Set<string>();
+  const resolved = new Set<string>();
   for (const name of new Set(names.filter(Boolean).map(name =>
     posix.basename(name) === ".gitignore" ? posix.join(posix.dirname(name), "AGENTS.md") : name))) {
     if ((!scopedAgents(name) && !namedScopedRule(name)) || planned.has(name) || Object.hasOwn(before, name)) continue;
@@ -292,9 +331,14 @@ function removeMovedRules(root: string, before: Record<string, string>, planned:
         result.removed.push(name);
       }
       if (owner) writeExact(undefined, ignore, ignoredBy, undefined);
+      for (const path of original) resolved.add(path);
     } catch {
       original?.forEach(path => retry.add(path));
     }
+  }
+  for (const [name] of missing) {
+    if (resolved.has(name) || retry.has(name)) continue;
+    result.notes.push(`If you moved ${name} out of this repo, delete that generated file there. MEX can't remove files outside this repo.`);
   }
   return [...retry];
 }
@@ -331,7 +375,12 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
     const local = sharing === "local";
     const oldExclude = local && [...paths, ...elsewhere].some(scopedAgents) ? excludeFile(root) : undefined;
     const previousBlock = oldExclude ? nativeExcludeBlock(snapshotBytes(readSnapshot(oldExclude, 1024 * 1024))?.toString("latin1") ?? "") : undefined;
-    const needsExclude = (path: string) => !scopedAgents(path) || previousBlock?.[0].split(/\r?\n/u).includes(`/${path}`);
+    const listed = new Set((previousBlock?.[0] ?? "").split(/\r?\n/u).map(decodePatternLine));
+    const needsExclude = (path: string) => {
+      if (!scopedAgents(path)) return true;
+      const line = canonicalExcludeLine(path);
+      return line !== undefined && listed.has(line);
+    };
     const isTracked = local ? localTracking(root, new Set([...paths, ...[...paths].filter(scopedAgents).map(scopeIgnorePath)])) : undefined;
     const fallbackScopes = new Set<string>();
     const protectedScopes = new Set<string>();
@@ -387,12 +436,18 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
           continue;
         }
       }
+      // A negation in the folder's own .gitignore beats exclude. Writing the file would show it in Git.
+      if (fallbackScopes.has(file.path) && !hiddenFromGit(root, file.path)) {
+        result.notes.push(`${file.path} was left out. This folder's .gitignore includes AGENTS.md, so Git would show the personal rule.`);
+        planned.delete(file.path);
+        continue;
+      }
       if (current === file.text) result.unchanged.push(file.path);
       else {
         writeExact(options.writer, full, current, file.text, isTracked && scopedAgents(file.path) ? () => {
           if (isTracked!(file.path) || (protectedScopes.has(file.path)
             ? readText(join(root, scopeIgnorePath(file.path))) !== scopeIgnore(root, file.path)
-            : !excludeLists(root, file.path))) {
+            : !hiddenFromGit(root, file.path))) {
             throw new KnowledgeError("UNSAFE_NATIVE", "A generated rule's Git protection changed.");
           }
         } : undefined);
@@ -430,8 +485,8 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
 type LegacyCheckout = { path: string; project_id: string };
 const legacyCheckouts = "SELECT path,project_id FROM checkouts ORDER BY path";
 
-export function restoreMovedNativeFiles(writer: RecordWriter): { restored: string[]; conflicts: string[] } {
-  const restored: string[] = [], conflicts: string[] = [];
+export function restoreMovedNativeFiles(writer: RecordWriter): { restored: string[]; conflicts: string[]; notes: string[] } {
+  const restored: string[] = [], conflicts: string[] = [], notes: string[] = [];
   for (const { path: root, project_id: project } of writer.db.prepare(legacyCheckouts).all() as LegacyCheckout[]) {
     if (!existsSync(root)) continue;
     try {
@@ -442,9 +497,10 @@ export function restoreMovedNativeFiles(writer: RecordWriter): { restored: strin
       const remaining = removeMovedRules(root, manifest.checkouts?.[root] ?? manifest.files, new Set(), result);
       restored.push(...result.removed.map(path => join(root, path)));
       conflicts.push(...[...result.kept, ...remaining].map(path => join(root, path)));
+      notes.push(...result.notes);
     } catch { conflicts.push(root); }
   }
-  return { restored, conflicts };
+  return { restored, conflicts, notes };
 }
 
 /** Before journaling existed, a manifest hash was the only proof of ownership. */
