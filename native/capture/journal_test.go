@@ -1,9 +1,12 @@
 package capture
 
 import (
+	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mex-memory/mex/native/internal/contract"
 )
@@ -255,5 +258,116 @@ func TestEditRowsArePathsInTheCheckout(t *testing.T) {
 		if strings.Join(got, ",") != c.want {
 			t.Errorf("%s: got %q want %q", c.name, got, c.want)
 		}
+	}
+}
+
+func TestShellWriteIsAnEditBeforeTheCommand(t *testing.T) {
+	root := t.TempDir()
+	ok := &contract.ToolOutput{OK: true}
+	rowText := func(ev contract.Event) string {
+		var parts []string
+		for _, r := range Rows(ev, Env{}) {
+			parts = append(parts, r.Kind+":"+r.Text)
+		}
+		return strings.Join(parts, "|")
+	}
+	wrote := shell(contract.PostTool, "claude-code", "echo hello > core/order.js", ok)
+	wrote.Checkout = root
+	wrote.Cwd = root
+	if got := rowText(wrote); got != "edit:core/order.js|command:echo hello > core/order.js" {
+		t.Fatalf("edit then command: %q", got)
+	}
+	jsonFile := shell(contract.PostTool, "codex", "Set-Content routes.json -Value $body", ok)
+	jsonFile.Checkout = root
+	jsonFile.Cwd = root
+	if got := rowText(jsonFile); got != "edit:routes.json|command:Set-Content routes.json -Value $body" {
+		t.Fatalf("routes.json: %q", got)
+	}
+	for _, cmd := range []string{
+		"echo hello",
+		"echo 'cat > core/a.js'",
+		"cat core/a.js > /dev/null",
+		"echo hello > /tmp/edit.mjs",
+		"git show HEAD:core/order.js",
+	} {
+		ev := shell(contract.PostTool, "claude-code", cmd, ok)
+		ev.Checkout = root
+		ev.Cwd = root
+		got := rowText(ev)
+		if strings.Contains(got, "edit:") {
+			t.Errorf("%q counted as an edit: %s", cmd, got)
+		}
+	}
+}
+
+func TestUnnamedShellWriteIsJournaledFromGit(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		c := exec.Command("git", append([]string{"-c", "user.name=mex", "-c", "user.email=fixture@example.com"}, args...)...)
+		c.Dir = root
+		c.Env = append(os.Environ(), "GIT_CONFIG_GLOBAL="+filepath.Join(root, "empty-gitconfig"), "GIT_CONFIG_NOSYSTEM=1")
+		if out, err := c.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v %s", args, err, out)
+		}
+	}
+	if err := os.MkdirAll(filepath.Join(root, "core"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "core", "order.js"), []byte("export const n = 1\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	git("init")
+	git("add", "-A")
+	git("commit", "-m", "base")
+	if err := os.WriteFile(filepath.Join(root, "core", "order.js"), []byte("export const n = 2\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "core", "order.js.tmp"), []byte("scratch\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	ok := &contract.ToolOutput{OK: true}
+	text := func(ev contract.Event, env Env) string {
+		t.Helper()
+		var parts []string
+		for _, r := range Rows(ev, env) {
+			parts = append(parts, r.Kind+":"+r.Text)
+		}
+		return strings.Join(parts, "|")
+	}
+	env := Env{Now: time.Now().Add(time.Minute)}
+	wrote := shell(contract.PostTool, "claude-code", "node scripts/fix.js", ok)
+	wrote.Checkout = root
+	wrote.Cwd = root
+	if got := text(wrote, env); got != "edit:core/order.js|command:node scripts/fix.js" {
+		t.Fatalf("unnamed write: %q", got)
+	}
+	before := GitCalls()
+	logged := shell(contract.PostTool, "claude-code", "git log -1", ok)
+	logged.Checkout = root
+	logged.Cwd = root
+	if got := text(logged, env); strings.Contains(got, "edit:") || GitCalls() != before {
+		t.Fatalf("git log journaled an edit or started git: %q calls %d -> %d", got, before, GitCalls())
+	}
+	moved := shell(contract.PostTool, "claude-code", "git stash pop", ok)
+	moved.Checkout = root
+	moved.Cwd = root
+	before = GitCalls()
+	if got := text(moved, env); strings.Contains(got, "edit:") || GitCalls() != before {
+		t.Fatalf("stash pop journaled files or started git: %q", got)
+	}
+	attributed := shell(contract.PostTool, "claude-code", "node scripts/fix.js", ok)
+	attributed.Checkout = root
+	attributed.Cwd = root
+	if got := text(attributed, Env{Now: env.Now, Attributed: []string{"core/order.js"}}); strings.Contains(got, "edit:") {
+		t.Fatalf("already recorded edit journaled again: %q", got)
+	}
+	share := &Share{}
+	if _, _, ok := share.Snapshot(t.Context(), root); !ok {
+		t.Fatal("snapshot")
+	}
+	before = GitCalls()
+	if got := text(wrote, Env{Now: env.Now, Share: share}); got != "edit:core/order.js|command:node scripts/fix.js" || GitCalls() != before {
+		t.Fatalf("shared snapshot was not reused: %q calls %d -> %d", got, before, GitCalls())
 	}
 }

@@ -48,6 +48,7 @@ type toolView struct {
 	removed          string // bounded old edit text
 	removedTruncated bool
 	added            string // text the call adds: edit new, write content, patch additions
+	blind            bool   // a shell write whose new bytes are not in the command
 	created          bool
 	failed           bool
 	unknown          bool // the agent gave no exit status (Codex 0.165 shell output)
@@ -187,11 +188,19 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 					}
 					if len(reads) == 1 {
 						v.output = t.Output
+					} else if t.Output != nil && t.Output.OK && !t.Output.Interrupted {
+						// Several files share one stdout. Counting the read
+						// releases an anchored rule; mixing the text would
+						// let one file's output trip a rule about another.
+						v.output = &contract.ToolOutput{OK: true}
 					}
 					if resolve != nil {
 						v.project, v.checkout = resolve(v.path, true)
 					}
 					out = append(out, v)
+				}
+				if t.Output == nil || (t.Output.OK && !t.Output.Interrupted) {
+					out = append(out, shellWriteViews(t.Input.Command, filepath.FromSlash(ev.Cwd), ev, t.Output, resolve)...)
 				}
 			}
 		case contract.ToolPatch:
@@ -244,6 +253,51 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 		if out[i].checkout == "" {
 			out[i].project = ""
 		}
+	}
+	return out
+}
+
+// shellWriteViews is a write made through the shell. The new text is the
+// speed bump's input when the command already contains it (a heredoc, a
+// here-string, an echo argument, a string passed to writeFileSync). Otherwise
+// the path is recorded and the file is checked after the command runs.
+func shellWriteViews(command, cwd string, ev contract.Event, output *contract.ToolOutput, resolve Resolver) []toolView {
+	if cwd == "" {
+		cwd = ev.Cwd
+	}
+	var out []toolView
+	for i, w := range shellparse.Writes(command, cwd) {
+		if i >= 20 {
+			break
+		}
+		path := slash(w.Path)
+		project, check := ev.ProjectID, ev.Checkout
+		if resolve != nil {
+			project, check = resolve(path, true)
+		}
+		if check == "" {
+			check = ev.Checkout
+		}
+		if _, ok := relTo(check, path); !ok {
+			continue
+		}
+		v := toolView{name: contract.ToolWrite, path: path, project: project, checkout: check, blind: !w.Visible}
+		if w.Visible {
+			text := w.Text
+			if w.Append && ev.Kind == contract.PreTool {
+				if old, known := currentText(path); known {
+					text = old + text
+				} else {
+					v.blind = true
+					text = ""
+				}
+			}
+			v.added = text
+		}
+		if output != nil && output.OK {
+			v.output = &contract.ToolOutput{OK: true}
+		}
+		out = append(out, v)
 	}
 	return out
 }

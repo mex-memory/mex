@@ -10,8 +10,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"time"
 
+	"github.com/mex-memory/mex/native/internal/gitindex"
 	"github.com/mex-memory/mex/native/internal/proc"
 )
 
@@ -125,6 +127,29 @@ func Head(checkout, branch string) string {
 	return ""
 }
 
+// commitAtHead is the checked-out commit, including a detached HEAD. It
+// reads files only. An unborn branch has none, so a snapshot cannot be
+// tied to a tree that does not exist yet.
+func commitAtHead(checkout string) string {
+	if branch := Branch(checkout); branch != "" {
+		if sha := Head(checkout, branch); sha != "" {
+			return sha
+		}
+	}
+	dir, _, ok := gitDirs(checkout)
+	if !ok {
+		return ""
+	}
+	head, err := readSmall(filepath.Join(dir, "HEAD"), 4096)
+	if err != nil {
+		return ""
+	}
+	if sha := strings.TrimSpace(head); isSHA(sha) {
+		return sha
+	}
+	return ""
+}
+
 func isSHA(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false
@@ -151,8 +176,17 @@ func gitInput(checkout, input string, args ...string) (string, error) {
 	return gitInputContext(ctx, checkout, input, args...)
 }
 
+// gitCalls counts git processes started by this package. Tests use it to
+// prove a read-only command never starts one.
+var gitCalls atomic.Int64
+
+func GitCalls() int64 { return gitCalls.Load() }
+
 func gitInputContext(ctx context.Context, checkout, input string, args ...string) (string, error) {
-	prefix := []string{"--no-pager", "--no-replace-objects", "--literal-pathspecs", "-C", checkout,
+	gitCalls.Add(1)
+	// --no-optional-locks, with GIT_OPTIONAL_LOCKS=0, keeps a diff from
+	// refreshing the index, so a listing of new files can run beside it.
+	prefix := []string{"--no-pager", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs", "-C", checkout,
 		"-c", "core.fsmonitor=false", "-c", "core.hooksPath=" + os.DevNull,
 		"-c", "log.showSignature=false", "-c", "submodule.recurse=false",
 		"-c", "protocol.allow=never", "-c", "maintenance.auto=false", "-c", "gc.auto=0"}
@@ -345,6 +379,403 @@ func gitUnanswered(err error) bool {
 		return exit.ProcessState != nil && !exit.ProcessState.Exited()
 	}
 	return true
+}
+
+// wideTreeDirs is how many tracked directories still fit in one untracked
+// listing beside the diff. A django-shaped tree of about 1,200 directories
+// finished both together in under half a second; a tree of about 2,000
+// directories did not, and waiting on the listing can cancel the diff.
+const wideTreeDirs = 1600
+
+// WorktreeSnapshot is one zero-context diff of everything the worktree has
+// changed, plus untracked files gitignore does not hide. ok is false when
+// git cannot be read or a content filter might run: a wide diff would run
+// that filter, so the caller diffs named paths instead.
+func WorktreeSnapshot(ctx context.Context, checkout string) (patch string, untracked []string, ok bool) {
+	shot := takeTree(ctx, checkout, nil, wideTreeDirs)
+	return shot.patch, shot.untracked, shot.ok
+}
+
+func worktreeSnapshot(ctx context.Context, checkout string, dirs []string, dirLimit int) (patch string, untracked []string, ok bool) {
+	shot := takeTree(ctx, checkout, dirs, dirLimit)
+	return shot.patch, shot.untracked, shot.ok
+}
+
+// treeShot is one worktree read. complete means the untracked list is the
+// whole tree. save is false when that list failed and must not be reused.
+type treeShot struct {
+	patch     string
+	untracked []string
+	ok        bool
+	complete  bool
+	hints     []string
+	save      bool
+}
+
+func takeTree(ctx context.Context, checkout string, dirs []string, dirLimit int) treeShot {
+	if ctx.Err() != nil {
+		return treeShot{}
+	}
+	gitDir, _, found := gitDirs(checkout)
+	if !found {
+		return treeShot{}
+	}
+	run := func(input string, args ...string) (string, error) {
+		return gitInputContext(ctx, checkout, input, args...)
+	}
+	// A filter driver in the gitconfig does nothing until an attributes file
+	// assigns it. Repos that never do can skip the git process that would
+	// check; the diff budget fits one startup, not a check plus a diff.
+	if diffFiltersPossible(checkout, gitDir) {
+		filters, err := run("", "config", "--includes", "--null", "--name-only", "--get-regexp", `^filter\..*\.(clean|process)$`)
+		if err != nil {
+			var exit *exec.ExitError
+			if filters != "" || !errors.As(err, &exit) || exit.ExitCode() != 1 {
+				return treeShot{}
+			}
+		} else if strings.Trim(filters, "\x00") != "" {
+			listed, err := run("", "ls-files", "--stage", "-z")
+			if err != nil || ctx.Err() != nil {
+				return treeShot{}
+			}
+			var paths strings.Builder
+			for _, entry := range strings.Split(listed, "\x00") {
+				if entry == "" || strings.HasPrefix(entry, "160000 ") {
+					continue
+				}
+				_, path, cut := strings.Cut(entry, "\t")
+				if !cut {
+					return treeShot{}
+				}
+				paths.WriteString(path)
+				paths.WriteByte(0)
+			}
+			if !statusFiltersSafe(run, paths.String()) {
+				return treeShot{}
+			}
+		}
+	}
+	// The diff and the untracked listing overlap. Optional locks are off, so
+	// they do not take turns on the index. The diff is kept when the listing
+	// is cut off: a wide tree only lists directories the command touched.
+	wide := indexWiderThan(gitDir, dirLimit)
+	var hints []string
+	wantList := !wide
+	if wide {
+		hints = cleanUntrackedHints(checkout, dirs)
+		wantList = len(hints) > 0
+	}
+	type gitResult struct {
+		out string
+		err error
+	}
+	diffCh := make(chan gitResult, 1)
+	listCh := make(chan gitResult, 1)
+	go func() {
+		args := []string{"diff", "-U0", "--inter-hunk-context=0", "--no-color", "--no-ext-diff", "--no-textconv", "--no-renames",
+			"--ignore-submodules=all", "--no-relative", "--word-diff=none", "--src-prefix=a/", "--dst-prefix=b/", "HEAD"}
+		out, err := run("", args...)
+		diffCh <- gitResult{out, err}
+	}()
+	go func() {
+		if !wantList {
+			listCh <- gitResult{}
+			return
+		}
+		args := []string{"ls-files", "--others", "--exclude-standard", "-z"}
+		if len(hints) > 0 {
+			args = append(args, "--")
+			args = append(args, hints...)
+		}
+		out, err := run("", args...)
+		listCh <- gitResult{out, err}
+	}()
+	diffRes := <-diffCh
+	listRes := <-listCh
+	if diffRes.err != nil {
+		return treeShot{}
+	}
+	shot := treeShot{patch: diffRes.out, ok: true, hints: hints}
+	// A listing that was not run, or that failed, is not the whole tree.
+	// The diff still stands. Another process must not reuse the gap.
+	if !wantList || listRes.err != nil {
+		shot.save = !wantList
+		return shot
+	}
+	for _, path := range strings.Split(listRes.out, "\x00") {
+		if path == "" || !filepath.IsLocal(filepath.FromSlash(path)) {
+			continue
+		}
+		shot.untracked = append(shot.untracked, path)
+	}
+	shot.save = true
+	shot.complete = !wide
+	return shot
+}
+
+// indexWiderThan reports that the index has more tracked directories than
+// limit. A missing index is not wider: the listing is cheap. Any other
+// unreadable index is wider, so the caller does not walk a tree it cannot size.
+func indexWiderThan(gitDir string, limit int) bool {
+	if limit < 0 {
+		return true
+	}
+	n := 0
+	seen := map[string]struct{}{}
+	err := gitindex.Each(filepath.Join(gitDir, "index"), func(name string) bool {
+		dir := ""
+		if i := strings.LastIndex(name, "/"); i >= 0 {
+			dir = name[:i]
+		}
+		if _, ok := seen[dir]; ok {
+			return true
+		}
+		seen[dir] = struct{}{}
+		n++
+		return n <= limit
+	})
+	if errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	if err != nil {
+		return true
+	}
+	return n > limit
+}
+
+// cleanUntrackedHints keeps checkout-relative directories, at most 32.
+// A file path becomes its parent. The checkout root is left out: listing it
+// is a full walk.
+func cleanUntrackedHints(checkout string, dirs []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, dir := range dirs {
+		if len(out) >= 32 {
+			break
+		}
+		rel := dir
+		if filepath.IsAbs(dir) {
+			got, err := filepath.Rel(checkout, dir)
+			if err != nil {
+				continue
+			}
+			rel = got
+		}
+		rel = strings.Trim(filepath.ToSlash(rel), "/")
+		if rel == "" || rel == "." || strings.HasPrefix(rel, "../") || strings.Contains(rel, "/../") {
+			continue
+		}
+		if !filepath.IsLocal(filepath.FromSlash(rel)) {
+			continue
+		}
+		full := filepath.Join(checkout, filepath.FromSlash(rel))
+		if info, err := os.Lstat(full); err == nil && info.Mode().IsRegular() {
+			rel = filepath.ToSlash(filepath.Dir(rel))
+			if rel == "." || rel == "" {
+				continue
+			}
+		}
+		if seen[rel] {
+			continue
+		}
+		seen[rel] = true
+		out = append(out, rel)
+	}
+	return out
+}
+
+// diffFiltersPossible reports whether a wide diff might run a clean or
+// process filter. A configured filter driver does not run until an
+// attributes file assigns it, so the common repo needs no git process to
+// decide. Unreadable or unexpected files take the git check.
+func diffFiltersPossible(checkout, gitDir string) bool {
+	if fileMentions(filepath.Join(gitDir, "info", "attributes"), "filter") || fileMentions(filepath.Join(checkout, ".gitattributes"), "filter") {
+		return true
+	}
+	// Any tracked attributes file, at any depth. An untracked one in a
+	// subdirectory is not seen here; walking the tree to find it costs more
+	// than the diff budget on a few thousand files. The file is read: a
+	// line-ending attributes file does not assign a content filter.
+	rels, unknown := indexAttributePaths(filepath.Join(gitDir, "index"))
+	if unknown {
+		return true
+	}
+	for _, rel := range rels {
+		path := filepath.Join(checkout, filepath.FromSlash(rel))
+		info, err := os.Lstat(path)
+		if err != nil || !info.Mode().IsRegular() || fileMentions(path, "filter") {
+			return true
+		}
+	}
+	etc, etcOK := systemGitEtc()
+	if !etcOK {
+		return true
+	}
+	if fileMentions(filepath.Join(etc, "gitattributes"), "filter") {
+		return true
+	}
+	for _, path := range userAttributeFiles() {
+		if fileMentions(path, "filter") {
+			return true
+		}
+	}
+	return configsSetAttributesFile(gitDir, etc)
+}
+
+func fileMentions(path, needle string) bool {
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return !os.IsNotExist(err)
+	}
+	if len(data) > 1<<20 {
+		return true
+	}
+	return bytes.Contains(bytes.ToLower(data), []byte(strings.ToLower(needle)))
+}
+
+// indexAttributePaths lists tracked .gitattributes paths. unknown is set when
+// the index cannot be read, so the caller asks git instead of guessing.
+func indexAttributePaths(path string) (rels []string, unknown bool) {
+	err := gitindex.Each(path, func(name string) bool {
+		if name == ".gitattributes" || strings.HasSuffix(name, "/.gitattributes") {
+			rels = append(rels, name)
+		}
+		return true
+	})
+	if err != nil {
+		return nil, !os.IsNotExist(err)
+	}
+	return rels, false
+}
+
+func userAttributeFiles() []string {
+	var out []string
+	if home, err := os.UserHomeDir(); err == nil {
+		out = append(out, filepath.Join(home, ".config", "git", "attributes"))
+	}
+	if xdg := os.Getenv("XDG_CONFIG_HOME"); xdg != "" {
+		out = append(out, filepath.Join(xdg, "git", "attributes"))
+	}
+	return out
+}
+
+func systemGitEtc() (string, bool) {
+	git, err := exec.LookPath("git")
+	if err != nil {
+		return "", false
+	}
+	dir := filepath.Dir(git)
+	for range 4 {
+		etc := filepath.Join(dir, "etc")
+		if info, err := os.Stat(etc); err == nil && info.IsDir() {
+			return etc, true
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	if info, err := os.Stat("/etc/gitconfig"); err == nil && !info.IsDir() {
+		return "/etc", true
+	}
+	return "", false
+}
+
+func configsSetAttributesFile(gitDir, etc string) bool {
+	paths := []string{filepath.Join(gitDir, "config"), filepath.Join(etc, "gitconfig")}
+	if p := os.Getenv("GIT_CONFIG_GLOBAL"); p != "" {
+		paths = append(paths, p)
+	} else if home, err := os.UserHomeDir(); err == nil {
+		paths = append(paths, filepath.Join(home, ".gitconfig"), filepath.Join(home, ".config", "git", "config"))
+	}
+	if os.Getenv("GIT_CONFIG_NOSYSTEM") != "1" {
+		if p := os.Getenv("GIT_CONFIG_SYSTEM"); p != "" {
+			paths = append(paths, p)
+		}
+	}
+	for _, path := range paths {
+		if fileMentions(path, "attributesfile") {
+			return true
+		}
+	}
+	return false
+}
+
+// DirtyFiles lists tracked and untracked paths git currently sees as changed.
+// ok is false when the checkout has no git directory, git could not be read,
+// or a content filter might run while status hashes a file. Deletions are
+// left out: there is no worktree file to treat as an edit.
+func DirtyFiles(ctx context.Context, checkout string) ([]string, bool) {
+	if ctx.Err() != nil {
+		return nil, false
+	}
+	if _, _, ok := gitDirs(checkout); !ok {
+		return nil, false
+	}
+	run := func(input string, args ...string) (string, error) {
+		return gitInputContext(ctx, checkout, input, args...)
+	}
+	if !statusSafe(run) {
+		return nil, false
+	}
+	out, err := run("", "status", "--porcelain=v1", "-z", "--untracked-files=all", "--ignore-submodules=all")
+	if err != nil || ctx.Err() != nil {
+		return nil, false
+	}
+	return porcelainPaths(out), true
+}
+
+func statusSafe(run func(string, ...string) (string, error)) bool {
+	filters, err := run("", "config", "--includes", "--null", "--name-only", "--get-regexp", `^filter\..*\.(clean|process)$`)
+	if err != nil {
+		var exit *exec.ExitError
+		return filters == "" && errors.As(err, &exit) && exit.ExitCode() == 1
+	}
+	if strings.Trim(filters, "\x00") == "" {
+		return true
+	}
+	// A configured filter can run during status. Refuse unless no tracked
+	// path uses one. A submodule is not a file this scan diffs.
+	index, err := run("", "ls-files", "--stage", "-z")
+	if err != nil {
+		return false
+	}
+	var paths strings.Builder
+	for _, entry := range strings.Split(index, "\x00") {
+		if entry == "" || strings.HasPrefix(entry, "160000 ") {
+			continue
+		}
+		_, path, found := strings.Cut(entry, "\t")
+		if !found {
+			return false
+		}
+		paths.WriteString(path)
+		paths.WriteByte(0)
+	}
+	return statusFiltersSafe(run, paths.String())
+}
+
+func porcelainPaths(out string) []string {
+	parts := strings.Split(out, "\x00")
+	var names []string
+	seen := map[string]bool{}
+	for i := 0; i < len(parts); i++ {
+		p := parts[i]
+		if len(p) < 4 || p[2] != ' ' {
+			continue
+		}
+		xy, name := p[:2], p[3:]
+		if xy[0] == 'R' || xy[0] == 'C' {
+			i++ // the source path follows, with no status columns of its own
+		}
+		if name == "" || seen[name] || xy[0] == 'D' || xy[1] == 'D' || !filepath.IsLocal(filepath.FromSlash(name)) {
+			continue
+		}
+		seen[name] = true
+		names = append(names, name)
+	}
+	return names
 }
 
 // defaultBranch is the remote's default branch, else a local main or master.

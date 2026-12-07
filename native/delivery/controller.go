@@ -48,7 +48,11 @@ type Environment struct {
 	StopEdits          []StopEdit
 	ShellMtimes        map[string]int64
 	RecordShellChanges func(ChangedLines, map[string]int64)
-	shellChanges       ChangedLines
+	// Worktree is the hook's one git snapshot, shared with capture.
+	// Nil reads on its own. Tests leave it nil and stub snapshotWorktree.
+	Worktree     *capture.Share
+	shellChanges ChangedLines
+	shellHunks   map[string]shellHunk
 }
 
 // EpochBudget uses conservative window anchors. An absent or unknown model
@@ -222,8 +226,9 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 		// An unfinished scan records nothing. An edit tool's note in the same
 		// batch still goes out: its callers do use the definition, and at worst
 		// it lists one the command already updated.
-		changes, mtimes, _ := shellEdits(ev, env)
+		changes, mtimes, hunks, _ := shellEdits(ev, env)
 		env.shellChanges = changes
+		env.shellHunks = hunks
 		if len(mtimes) > 0 {
 			updates := shellLineChanges(ev.Checkout, changes)
 			if env.Changed == nil {
@@ -618,7 +623,14 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 		hintGates := map[string]func(*entries.Item) bool{}
 		noise := noiseReader{directory: env.RecordDirectory}
 		defer noise.close()
-		for _, v := range views(ev, env.Resolve) {
+		vs := views(ev, env.Resolve)
+		vs = append(vs, shellDiffViews(ev, env, vs)...)
+		for _, v := range vs {
+			if v.blind {
+				if h, ok := env.shellHunks[v.rel]; ok {
+					v.added, v.removed = h.added, h.removed
+				}
+			}
 			g := get(v.project, v.checkout)
 			if g == nil {
 				continue
@@ -651,6 +663,27 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 				g.cands = append(g.cands, procs...)
 				for _, c := range procs {
 					g.shellEdits = append(g.shellEdits, c.rel)
+				}
+			}
+			// The new bytes were not in the command, so the speed bump could
+			// not see them. The diff of what the file now contains is checked
+			// once, with the same rule as an edit.
+			if v.blind && v.added != "" && v.output != nil && v.output.OK {
+				broad := g.broadLearned
+				if broad == nil {
+					broad = func(*entries.Entry) bool { return false }
+				}
+				seen := map[string]bool{}
+				for _, c := range g.cands {
+					seen[c.item.Entry.ID] = true
+				}
+				for _, m := range matchEdit(g.snap, v.rel, v.added, v.removed, broad) {
+					if seen[m.item.Entry.ID] {
+						continue
+					}
+					seen[m.item.Entry.ID] = true
+					g.cands = append(g.cands, candidate{item: m.item, moment: momentEdit, tier: tierPattern, exempt: true, rel: v.rel})
+					g.shellEdits = append(g.shellEdits, v.rel)
 				}
 			}
 		}

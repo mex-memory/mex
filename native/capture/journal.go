@@ -10,6 +10,7 @@
 package capture
 
 import (
+	"context"
 	"encoding/json"
 	"os"
 	"path/filepath"
@@ -44,6 +45,13 @@ type Env struct {
 	RecordDirectory string
 	Now             time.Time
 	Getenv          func(string) string
+	// Attributed are checkout-relative files this session already recorded
+	// as edits. A later shell command does not journal them again unless
+	// this command names them.
+	Attributed []string
+	// Share is the hook's one worktree snapshot. The rule check reads the
+	// same one. Nil reads git on its own.
+	Share *Share
 }
 
 func (e Env) getenv(k string) string {
@@ -69,6 +77,13 @@ func Rows(ev contract.Event, env Env) []record.JournalRow {
 		return []record.JournalRow{{Kind: "typed", Text: clip(text, MaxTyped), Marks: Marks(ev, env.getenv)}}
 	case contract.PostTool, contract.PostToolFailure:
 		if row, ok := commandRow(ev, ev.Tool); ok {
+			// The edit is recorded before the command so a check in that
+			// same command still counts as run after the edit.
+			if ev.Kind == contract.PostTool && ev.Tool != nil && ev.Tool.Output != nil && ev.Tool.Output.OK && !ev.Tool.Output.Interrupted {
+				if edits := shellEditRows(ev, env); len(edits) > 0 {
+					return append(edits, row)
+				}
+			}
 			return []record.JournalRow{row}
 		}
 		return editRows(ev)
@@ -190,6 +205,103 @@ func plainRelative(checkout, p string) (string, bool) {
 		return "", false
 	}
 	return rel, true
+}
+
+// shellEditRows records files a successful shell command wrote inside the
+// checkout. A redirect to /dev/null, a path outside the checkout, and a
+// command that only prints are not edits. A command whose text does not
+// name the file is still an edit when git shows the file changed. A branch
+// checkout is not that edit; a stash or merge beside another command hides
+// the files git cannot attribute. A bulk change is not the agent writing
+// each file.
+func shellEditRows(ev contract.Event, env Env) []record.JournalRow {
+	t := ev.Tool
+	if t == nil || t.Name != contract.ToolShell || ev.Checkout == "" {
+		return nil
+	}
+	cwd := ev.Cwd
+	if cwd == "" {
+		cwd = ev.Checkout
+	}
+	var out []record.JournalRow
+	seen := map[string]bool{}
+	add := func(rel string) {
+		if rel == "" || seen[rel] || shellparse.Scratch(rel) {
+			return
+		}
+		seen[rel] = true
+		out = append(out, record.JournalRow{Kind: "edit", Text: rel})
+	}
+	command := t.Input.Command
+	if !shellparse.ProvenReadOnly(command) {
+		for _, w := range shellparse.Writes(command, cwd) {
+			rel, ok := EditPath(ev.Checkout, w.Path)
+			if ok {
+				add(rel)
+			}
+			if len(out) == maxEditRows {
+				return out
+			}
+		}
+		if discover, block := shellparse.Discover(command, cwd); discover && !block {
+			for _, rel := range unmentionedWrites(ev, env, seen) {
+				add(rel)
+				if len(out) == maxEditRows {
+					break
+				}
+			}
+		}
+	}
+	return out
+}
+
+// unmentionedWrites is the files git shows changed that this command did
+// not name and the session has not already recorded. More than a small
+// batch is a bulk change: none of them are journaled as edits.
+func unmentionedWrites(ev contract.Event, env Env, named map[string]bool) []string {
+	now := env.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 500*time.Millisecond)
+	defer cancel()
+	var patch string
+	var untracked []string
+	var ok bool
+	if env.Share != nil {
+		patch, untracked, ok = env.Share.Snapshot(ctx, ev.Checkout)
+	} else {
+		patch, untracked, ok = WorktreeSnapshot(ctx, ev.Checkout)
+	}
+	if !ok {
+		return nil
+	}
+	dirty := SnapshotFiles(patch, untracked)
+	skip := map[string]bool{}
+	for _, rel := range env.Attributed {
+		skip[rel] = true
+	}
+	since := now.Add(-2 * time.Minute)
+	var out []string
+	for _, rel := range dirty {
+		rel = filepath.ToSlash(rel)
+		if named[rel] || skip[rel] || shellparse.Scratch(rel) || !filepath.IsLocal(filepath.FromSlash(rel)) {
+			continue
+		}
+		info, err := os.Lstat(filepath.Join(filepath.FromSlash(ev.Checkout), filepath.FromSlash(rel)))
+		if err != nil || !info.Mode().IsRegular() {
+			continue
+		}
+		mod := info.ModTime()
+		if mod.Before(since) || mod.After(now.Add(2*time.Second)) {
+			continue
+		}
+		out = append(out, rel)
+		if len(out) > 32 {
+			return nil
+		}
+	}
+	return out
 }
 
 func commandRow(ev contract.Event, t *contract.Tool) (record.JournalRow, bool) {

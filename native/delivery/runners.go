@@ -23,7 +23,7 @@ func directTestRunner(words []string) bool {
 	b := baseName(words[0])
 	switch b {
 	case "go":
-		return len(words) > 1 && words[1] == "test" && !containsWord(words, "-c")
+		return len(words) > 1 && words[1] == "test" && !wordsContain(words, "-c")
 	case "richgo":
 		return len(words) > 1 && words[1] == "test"
 	case "gotestsum":
@@ -39,7 +39,7 @@ func directTestRunner(words []string) bool {
 		return true
 	case "ctest":
 		// -N lists tests and does not run them.
-		return !containsWord(words, "-N") && !containsWord(words, "--show-only")
+		return !wordsContain(words, "-N") && !wordsContain(words, "--show-only")
 	case "node", "nodejs":
 		return nodeTestMode(words)
 	case "rake":
@@ -1426,7 +1426,7 @@ func argsHave(words []string, name string) bool {
 	return false
 }
 
-func containsWord(words []string, want string) bool {
+func wordsContain(words []string, want string) bool {
 	for _, w := range words {
 		if w == want {
 			return true
