@@ -149,7 +149,8 @@ describe("background status", () => {
 
   it("shows the same idle line in mex jobs, mex status and mex doctor", async () => {
     open();
-    const now = Date.parse("2026-12-07T02:22:35.000Z");
+    // `mex jobs` reads the lease against the real clock. A fixed instant falls outside the 15s lease later the same day.
+    const now = Date.now();
     lease(now, { startedAt: now - 20 * 60_000 });
     activity(now - 12 * 60_000);
     const lines: string[] = [];
