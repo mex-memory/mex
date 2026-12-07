@@ -164,3 +164,41 @@ func TestLearnedHeldProvesBroadScopeOnDisk(t *testing.T) {
 		})
 	}
 }
+
+func TestRederiveTestRenamedToTestCI(t *testing.T) {
+	line := "Tests: `npm run test`."
+	check := commandCheck("npm run test", "test")
+	f := newFixture(t)
+	f.file("package.json", `{"scripts":{"test":"vitest","build":"tsc"}}`)
+	f.entry(spec{id: "mx_renamet", kind: "recipe", level: "personal", scope: "**", oneLine: line, checks: []string{check}})
+	if got := shapeDirect(t, f, held); !strings.Contains(got, line) {
+		t.Fatalf("fresh recipe missing: %s", got)
+	}
+	f.file("package.json", `{"scripts":{"test:ci":"vitest","build":"tsc"}}`)
+	if got := shapeDirect(t, f, held); !strings.Contains(got, "npm run test:ci") || strings.Contains(got, line) {
+		t.Fatalf("same-folder rename not suggested: %s", got)
+	}
+
+	// No same-manifest bonus: the only script that contains "test" is in another package, so the score is 0.5.
+	moved := newFixture(t)
+	moved.file("package.json", `{"scripts":{"test":"vitest","build":"tsc"}}`)
+	moved.file("packages/web/package.json", `{"scripts":{"lint":"eslint ."}}`)
+	moved.entry(spec{id: "mx_renam2", kind: "recipe", level: "personal", scope: "**", oneLine: line, checks: []string{check}})
+	moved.file("package.json", `{"scripts":{"build":"tsc"}}`)
+	moved.file("packages/web/package.json", `{"scripts":{"test:ci":"vitest"}}`)
+	if got := shapeDirect(t, moved, held); !strings.Contains(got, "test:ci") {
+		t.Fatalf("unique containing script not suggested: %s", got)
+	}
+}
+
+func TestRederiveDoesNotGuessAmongTestScripts(t *testing.T) {
+	line := "Tests: `npm run test`."
+	f := newFixture(t)
+	f.file("package.json", `{"scripts":{"test":"vitest"}}`)
+	f.entry(spec{id: "mx_renam3", kind: "recipe", level: "personal", scope: "**", oneLine: line, checks: []string{commandCheck("npm run test", "test")}})
+	f.file("package.json", `{"scripts":{"test:ci":"vitest","test:e2e":"playwright test","build":"tsc"}}`)
+	got := shapeDirect(t, f, held)
+	if got != "withheld" {
+		t.Fatalf("several test scripts were guessed: %s", got)
+	}
+}

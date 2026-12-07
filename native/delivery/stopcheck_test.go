@@ -408,6 +408,11 @@ func checkStopTiming(f *fixture, generatedVerdicts []record.Verdict) {
 		rel := fmt.Sprintf("packages/unrelated/file-%04d.ts", i)
 		rows = append(rows, editRow(rel), command)
 	}
+	// One command reads a Makefile and two scripts. The reads stay inside the stop budget.
+	f.file("Makefile", "ci:\n\tnode scripts/ci.mjs\n")
+	f.file("scripts/ci.mjs", "node scripts/test.mjs\n")
+	f.file("scripts/test.mjs", "execFileSync(process.execPath, ['--test'])\n")
+	rows[len(rows)-1] = commandRow("make ci", 0)
 	f.journal(rows...)
 
 	h, err := record.OpenHooks(record.Location{Directory: f.dir, Hooks: filepath.Join(f.dir, "hooks.db")})
@@ -680,5 +685,192 @@ func TestStopCIUsesTheLastCodeEdit(t *testing.T) {
 	}
 	if r := StopChecks(f.event(contract.Stop), env); r != (contract.Reply{}) {
 		t.Fatalf("documentation restarted the CI obligation: %+v", r)
+	}
+}
+
+func checkScript(f *fixture, body string) {
+	f.t.Helper()
+	f.file("package.json", `{"scripts":{"check":"node scripts/check.mjs","test":"node --test"}}`)
+	f.file("scripts/check.mjs", body)
+}
+
+func repoCheckObligation(f *fixture) {
+	f.t.Helper()
+	f.entry(spec{
+		id: "mx_factci01", kind: "procedure", scope: "**", evidence: "mined", source: "ci",
+		ref:     ".github/workflows/ci.yml",
+		oneLine: "CI runs `npm run check` on push and pull request (`.github/workflows/ci.yml`).",
+		checks: []string{`    - kind: command
+      role: supporting
+      target: {run: "npm run check", file: package.json, pointer: /scripts/check}
+      saw: {exists: true}
+      files: {}
+`},
+	})
+	f.verdict("mx_factci01", held)
+}
+
+func TestStopRepoWideCheckSendsBackOnce(t *testing.T) {
+	f := newFixture(t)
+	checkScript(f, "execFileSync(process.execPath, ['--test']);\n")
+	repoCheckObligation(f)
+	f.start("startup")
+	f.journal(editRow("core/money.js"))
+
+	r := stopNow(f)
+	if r.Decision != contract.Deny {
+		t.Fatalf("missed check not sent back: %+v", r)
+	}
+	if strings.Count(r.Reason, "\n\n- ") != 1 {
+		t.Fatalf("sent back more than once:\n%s", r.Reason)
+	}
+	for _, want := range []string{"`core/money.js`", "`npm run check`", "`.github/workflows/ci.yml`", "(mx_factci01)"} {
+		if !strings.Contains(r.Reason, want) {
+			t.Fatalf("reason lacks %q:\n%s", want, r.Reason)
+		}
+	}
+	if strings.Contains(r.Reason, "calls it directly") {
+		t.Fatalf("direct tests fired beside the check:\n%s", r.Reason)
+	}
+	f.journal(editRow("core/order.js"))
+	if again := stopNow(f); again.Decision != "" {
+		t.Fatalf("sent back twice in one epoch: %+v", again)
+	}
+}
+
+func TestStopRepoWideCheckAlreadyRan(t *testing.T) {
+	f := newFixture(t)
+	checkScript(f, "execFileSync(process.execPath, ['--test']);\n")
+	repoCheckObligation(f)
+	f.start("startup")
+	f.journal(editRow("core/money.js"), commandRow("npm run check", 0))
+	if r := stopNow(f); r != (contract.Reply{}) {
+		t.Fatalf("a check that already ran was sent back: %+v", r)
+	}
+}
+
+func TestStopFinishLineSendsBackOnce(t *testing.T) {
+	f := newFixture(t)
+	checkScript(f, "execFileSync(process.execPath, ['--test']);\n")
+	f.entry(spec{
+		id: "mx_finish01", kind: "procedure", scope: "**", evidence: "mined", source: "rule-file",
+		ref:     "AGENTS.md",
+		oneLine: "Before you finish, run `npm run check` (`AGENTS.md`).",
+		checks: []string{`    - kind: command
+      role: supporting
+      target: {run: "npm run check", file: package.json, pointer: /scripts/check}
+      saw: {exists: true}
+      files: {}
+`},
+	})
+	f.verdict("mx_finish01", held)
+	f.start("startup")
+	f.journal(editRow("core/money.js"))
+	r := stopNow(f)
+	if r.Decision != contract.Deny || !strings.Contains(r.Reason, "`AGENTS.md` says to run `npm run check`") {
+		t.Fatalf("finish line not sent back: %+v", r)
+	}
+	f.journal(editRow("core/order.js"))
+	if again := stopNow(f); again.Decision != "" {
+		t.Fatalf("sent back twice in one epoch: %+v", again)
+	}
+}
+
+func TestStopCoveringCheckSatisfiesDirectTests(t *testing.T) {
+	f := stopTestFixture(t, true)
+	checkScript(f, "import { execFileSync } from 'node:child_process';\nexecFileSync(process.execPath, ['--test']);\n")
+	f.journal(editRow(stopSourceFile), commandRow("npm run check", 0))
+	if r := stopWithChangedFile(f, stopSourceFile); r != (contract.Reply{}) {
+		t.Fatalf("a check that runs the tests was sent back: %+v", r)
+	}
+}
+
+func TestStopWorkspaceScriptInsideCheckSatisfiesDirectTests(t *testing.T) {
+	f := stopTestFixture(t, true)
+	f.file("package.json", `{"scripts":{"check":"npm run -w packages/api unit"}}`)
+	f.file("packages/api/package.json", `{"scripts":{"unit":"node --test"}}`)
+	f.journal(editRow(stopSourceFile), commandRow("npm run check", 0))
+	if r := stopWithChangedFile(f, stopSourceFile); r != (contract.Reply{}) {
+		t.Fatalf("a check that runs a package test script was sent back: %+v", r)
+	}
+
+	lint := stopTestFixture(t, true)
+	lint.file("package.json", `{"scripts":{"check":"npm run -w packages/api unit"}}`)
+	lint.file("packages/api/package.json", `{"scripts":{"unit":"eslint ."}}`)
+	lint.journal(editRow(stopSourceFile), commandRow("npm run check", 0))
+	r := stopWithChangedFile(lint, stopSourceFile)
+	if r.Decision != contract.Deny || !strings.Contains(r.Reason, stopTestFile) {
+		t.Fatalf("a package lint script was treated as tests: %+v", r)
+	}
+}
+
+func TestStopLintOnlyCheckDoesNotSatisfyDirectTests(t *testing.T) {
+	f := stopTestFixture(t, true)
+	f.file("package.json", `{"scripts":{"check":"eslint ."}}`)
+	f.journal(editRow(stopSourceFile), commandRow("npm run check", 0))
+	r := stopWithChangedFile(f, stopSourceFile)
+	if r.Decision != contract.Deny || !strings.Contains(r.Reason, stopTestFile) {
+		t.Fatalf("lint-only check was treated as tests: %+v", r)
+	}
+	if strings.Contains(r.Reason, "CI runs") {
+		t.Fatalf("lint-only check became a CI obligation: %+v", r)
+	}
+}
+
+func TestStopLintOnlyMakeCheckDoesNotSatisfyDirectTests(t *testing.T) {
+	f := stopTestFixture(t, true)
+	f.file("Makefile", "check:\n\teslint .\n")
+	f.journal(editRow(stopSourceFile), commandRow("make check", 0))
+	r := stopWithChangedFile(f, stopSourceFile)
+	if r.Decision != contract.Deny || !strings.Contains(r.Reason, stopTestFile) {
+		t.Fatalf("lint-only make check was treated as tests: %+v", r)
+	}
+}
+
+func TestStopMakeThatRunsTestsSatisfiesDirectTests(t *testing.T) {
+	f := stopTestFixture(t, true)
+	f.file("Makefile", "ci: test\ntest:\n\tgo test ./...\n")
+	f.journal(editRow(stopSourceFile), commandRow("make ci", 0))
+	if r := stopWithChangedFile(f, stopSourceFile); r != (contract.Reply{}) {
+		t.Fatalf("make ci that runs tests was sent back: %+v", r)
+	}
+}
+
+func TestStopFilteredLintPackageDoesNotSatisfyDirectTests(t *testing.T) {
+	f := stopTestFixture(t, true)
+	f.file("pnpm-workspace.yaml", "packages:\n  - \"packages/*\"\n")
+	f.file("packages/api/package.json", "{\"name\":\"@acme/api\",\"scripts\":{\"test\":\"eslint .\"}}\n")
+	f.journal(editRow(stopSourceFile), commandRow("pnpm --filter @acme/api test", 0))
+	r := stopWithChangedFile(f, stopSourceFile)
+	if r.Decision != contract.Deny || !strings.Contains(r.Reason, stopTestFile) {
+		t.Fatalf("a filtered lint script was treated as tests: %+v", r)
+	}
+}
+
+func TestStopNodeTestNamesTheEditedFile(t *testing.T) {
+	cases := []struct {
+		name, command string
+		deny          bool
+	}{
+		{name: "the edited function's test", command: "node --test " + stopTestFile},
+		{name: "whole suite", command: "node --test"},
+		{name: "a different file", command: "node --test test/other.test.js", deny: true},
+		{name: "a name filter", command: "node --test --test-name-pattern other", deny: true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			f := stopTestFixture(t, true)
+			f.journal(editRow(stopSourceFile), commandRow(c.command, 0))
+			r := stopWithChangedFile(f, stopSourceFile)
+			if !c.deny {
+				if r != (contract.Reply{}) {
+					t.Fatalf("want an empty reply, got %+v", r)
+				}
+				return
+			}
+			if r.Decision != contract.Deny || !strings.Contains(r.Reason, stopTestFile) {
+				t.Fatalf("filtered run did not send back: %+v", r)
+			}
+		})
 	}
 }

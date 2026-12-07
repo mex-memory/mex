@@ -76,7 +76,10 @@ export function note(input: NoteInput & DecisionInput, options: KnowledgeOptions
   if (result.reason === "secret") throw new KnowledgeError("SECRET_FOUND", "The entry contains a possible secret and was withheld.");
   if (result.reason === "quote-not-found") throw new KnowledgeError("UNVERIFIED_SOURCE", "The person quote was not found in the supplied typed text.");
   if (result.reason === "checks-unavailable") throw new KnowledgeError("CHECKS_UNAVAILABLE", "The check evaluator gave no answer.");
-  if (result.reason === "duplicate-entry") throw new KnowledgeError("DUPLICATE_ENTRY", "That note matches an existing entry.");
+  if (result.reason === "duplicate-entry") {
+    const detail = result.detail ?? "";
+    throw new KnowledgeError("DUPLICATE_ENTRY", detail.startsWith("That command is already recorded:") ? detail : "That note matches an existing entry.");
+  }
   if (result.reason === "duplicate-rule-line") throw new KnowledgeError("DUPLICATE_RULE_LINE", "That note matches an existing repository rule.");
   if (result.reason === "forgotten") throw new KnowledgeError("RETIRED_ENTRY", "That note matches an entry you retired.");
   throw new KnowledgeError("INVALID_ENTRY", result.detail ?? "The note could not be saved.");

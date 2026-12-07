@@ -102,8 +102,13 @@ func TestBugHistoryStartsInShadow(t *testing.T) {
 }
 
 func TestTestCommandsAndHistoryPaths(t *testing.T) {
-	for cmd, want := range map[string]bool{"npm test": true, "pnpm run test -- a": true, "go test ./...": true, "cd x && pytest -q": true, "make check": true,
-		"cargo nextest run": true, "npm run build": false, "echo test": false, "git log": false, "latest": false} {
+	for cmd, want := range map[string]bool{
+		"npm test": true, "pnpm run test -- a": true, "go test ./...": true, "cd x && pytest -q": true,
+		"cargo nextest run": true, "mvn verify": true, "./gradlew check": true, "./gradlew build": true,
+		"make check": false, "echo \"npm test\"": false, "echo --test": false,
+		"mvn verify -DskipTests": false, "./gradlew assemble": false, "mvn compile": false,
+		"npm run build": false, "echo test": false, "git log": false, "latest": false,
+	} {
 		if testCommand(cmd) != want {
 			t.Error(cmd)
 		}

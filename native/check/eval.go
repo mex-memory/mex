@@ -382,11 +382,21 @@ func (ev *Evaluator) command(c Check) CheckResult {
 	} else {
 		doc, err := parseConfig(file, data)
 		if err != nil {
-			return CheckResult{Status: Floor, Reason: file + " can't be parsed"}
-		}
-		value, found := resolvePointer(doc, pointer)
-		if s, isString := value.(string); found && (!isString || strings.TrimSpace(s) != "") {
-			exists = true
+			// A script file (a finish line's `scripts/check.mjs`, a Rakefile) is not a
+			// config document. The command check only asks that the file is still there
+			// and not empty. An edit that leaves it non-empty keeps the check: the
+			// command the person runs is unchanged, the same way a make target stays
+			// held while its recipe changes. A real pointer on a parsed file still has to resolve.
+			if errors.Is(err, errUnsupported) && (pointer == "" || pointer == "/") {
+				exists = len(strings.TrimSpace(string(data))) > 0
+			} else {
+				return CheckResult{Status: Floor, Reason: file + " can't be parsed"}
+			}
+		} else {
+			value, found := resolvePointer(doc, pointer)
+			if s, isString := value.(string); found && (!isString || strings.TrimSpace(s) != "") {
+				exists = true
+			}
 		}
 	}
 	want, _ := c.Saw["exists"].(bool)
