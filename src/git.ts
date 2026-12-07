@@ -24,12 +24,19 @@ function requireOk(result: GitResult, didNot: string): string {
   return result.stdout;
 }
 
-/** Days since the file's last commit, or null when it has never been committed. A miss throws. */
+/** A folder that is not a repository has no history. That is an answer, not a read that failed. */
+function noRepository(result: GitResult): boolean {
+  return result.kind === "exit" && /not a git repository/i.test(result.stderr);
+}
+
+/** Days since the file's last commit, or null when it has never been committed or the folder is not a repository. A miss throws. */
 export async function daysSinceLastChange(filePath: string, cwd?: string): Promise<number | null> {
-  const stdout = requireOk(runGit({
+  const read = runGit({
     args: ["log", "-1", "--format=%cI", "--", filePath],
     cwd: cwd ?? process.cwd(),
-  }), "check how old this file is");
+  });
+  if (noRepository(read)) return null;
+  const stdout = requireOk(read, "check how old this file is");
   const date = stdout.trim();
   if (!date) return null;
   const last = new Date(date);
@@ -43,10 +50,12 @@ export async function daysSinceLastChange(filePath: string, cwd?: string): Promi
  */
 export async function commitsSinceLastChange(filePath: string, cwd?: string): Promise<number | null> {
   const root = cwd ?? process.cwd();
-  const hash = requireOk(runGit({
+  const logged = runGit({
     args: ["log", "-1", "--format=%H", "--", filePath],
     cwd: root,
-  }), "count commits since this file changed").trim();
+  });
+  if (noRepository(logged)) return null;
+  const hash = requireOk(logged, "count commits since this file changed").trim();
   if (!hash) return null;
   const count = requireOk(runGit({
     args: ["rev-list", "--count", `${hash}..HEAD`],
@@ -72,10 +81,12 @@ export async function commitsTouchingPathsSinceLastChange(
 ): Promise<number | null> {
   const root = cwd ?? process.cwd();
   if (paths.length === 0) return 0;
-  const hash = requireOk(runGit({
+  const logged = runGit({
     args: ["log", "-1", "--format=%H", "--", filePath],
     cwd: root,
-  }), "count commits since this file changed").trim();
+  });
+  if (noRepository(logged)) return null;
+  const hash = requireOk(logged, "count commits since this file changed").trim();
   if (!hash) return null;
   const input = ["HEAD", `^${hash}`, "--", ...paths, ""].join("\n");
   const count = requireOk(runGit({
@@ -92,10 +103,12 @@ export async function commitsTouchingPathsSinceLastChange(
  * empty diff. A miss throws, so a caller cannot treat it as "nothing changed".
  */
 export async function getGitDiff(paths: string[], cwd?: string): Promise<string> {
-  return requireOk(runGit({
+  const read = runGit({
     args: ["diff", "HEAD~5", "HEAD", "--", ...paths],
     cwd: cwd ?? process.cwd(), mode: "once", timeoutMs: 10_000, maxBuffer: 8 * 1024 * 1024,
-  }), "read the recent changes");
+  });
+  if (noRepository(read)) return "";
+  return requireOk(read, "read the recent changes");
 }
 
 /** Recent commits. One bounded read; a miss throws instead of hanging or returning a short log. */

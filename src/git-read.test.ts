@@ -45,6 +45,17 @@ describe("bounded git reads", () => {
     expect(calls.map(call => call.timeout)).toEqual([10_000, 10_000]);
   });
 
+  it("reads a folder with no repository as no history, and still reports a real git error", async () => {
+    const stderr = "fatal: not a git repository (or any of the parent directories): .git\n";
+    scripted.steps = [{ kind: "exit", status: 128, stderr }];
+    await expect(daysSinceLastChange("src/a.ts", "unused")).resolves.toBeNull();
+    expect(calls).toHaveLength(1);
+    scripted.steps = [{ kind: "exit", status: 128, stderr }];
+    await expect(getGitDiff(["src/a.ts"], "unused")).resolves.toBe("");
+    scripted.steps = [{ kind: "exit", status: 128, stderr: "fatal: ambiguous argument 'HEAD~5'\n" }];
+    await expect(getGitDiff(["src/a.ts"], "unused")).rejects.toThrow(/Git said/);
+  });
+
   it("does not treat a missed age as a file that was never committed", async () => {
     scripted.steps = [{ kind: "timeout" }, { kind: "timeout" }];
     await expect(daysSinceLastChange("src/a.ts")).rejects.toThrow(/didn't finish/);
