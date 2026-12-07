@@ -433,6 +433,7 @@ function restoreCheckPaths(writer: RecordWriter): string[] {
     for (const row of native) paths.add(row.path);
   } catch { /* the journal restore checks whatever is left */ }
   try { for (const path of compactSettingFiles(writer)) paths.add(path); } catch { /* compaction restore checks its own files */ }
+  paths.add(recoveryFile(writer.location.home));
   return [...paths];
 }
 

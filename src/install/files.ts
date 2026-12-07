@@ -139,7 +139,8 @@ function covers(listed: Set<string>, path: string): boolean {
 }
 
 function remember(paths: readonly string[], answer: UntrackedAnswer): void {
-  for (const path of paths) untrackedCache?.set(path, answer);
+  // The journal and a later check can disagree on the case of the same Windows path.
+  for (const path of paths) untrackedCache?.set(pathKey(path), answer);
 }
 
 function askUntracked(cwd: string, repo: boolean, paths: readonly string[]): void {
@@ -152,7 +153,7 @@ function askUntracked(cwd: string, repo: boolean, paths: readonly string[]): voi
   }
   if (result.kind === "ok" || (result.kind === "exit" && result.status === 1)) {
     const listed = listedKeys(cwd, result.stdout);
-    for (const path of paths) untrackedCache?.set(path, covers(listed, path) ? { kind: "tracked" } : { kind: "clear" });
+    for (const path of paths) untrackedCache?.set(pathKey(path), covers(listed, path) ? { kind: "tracked" } : { kind: "clear" });
     return;
   }
   // One folder that is not a repository must not make a different folder's file look refused.
@@ -168,7 +169,7 @@ export function prepareUntracked(paths: readonly string[]): void {
   if (!untrackedCache) untrackedCache = new Map();
   const groups = new Map<string, { cwd: string; repo: boolean; paths: string[] }>();
   for (const path of paths) {
-    if (untrackedCache.has(path)) continue;
+    if (untrackedCache.has(pathKey(path))) continue;
     let tree: string | undefined;
     let cwd: string;
     try {
@@ -202,7 +203,7 @@ function applyUntracked(path: string, answer: UntrackedAnswer): void {
 
 /** A settings directory can itself belong to a dotfiles repo. Never edit tracked files. */
 export function assertUntracked(path: string): void {
-  const prepared = untrackedCache?.get(path);
+  const prepared = untrackedCache?.get(pathKey(path));
   if (prepared) { applyUntracked(path, prepared); return; }
   let parent = dirname(path);
   while (true) {

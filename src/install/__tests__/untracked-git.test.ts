@@ -85,6 +85,15 @@ describe("assertUntracked when git is slow or refuses", () => {
     expect(calls).toEqual([1_500]);
   });
 
+  it("reuses that answer when a later check spells the same path differently", () => {
+    scripted.results = ["untracked"];
+    const path = join(dir, "settings.json");
+    prepareUntracked([path]);
+    const again = process.platform === "win32" ? join(dir, "Settings.json") : path;
+    expect(() => assertUntracked(again)).not.toThrow();
+    expect(calls).toEqual([1_500]);
+  });
+
   it("asks once for every file and refuses only the tracked one", () => {
     scripted.results = ["tracked"];
     const tracked = join(dir, "settings.json");
