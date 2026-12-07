@@ -25,11 +25,11 @@ Agents forget between sessions, and the notes you leave them go stale when the c
 </div>
 
 > [!NOTE]
-> **MEX 0.9.0-beta.2** reads your repo on the first run (commands, code facts and a code map), checks every note against the code before an agent sees it, learns rules from your team's past pull-request reviews, and sends the agent back once when it skips a step the repo requires. It works with Claude Code and Codex.
+> **MEX 0.9.0-beta.2.1** reads your repo on the first run (commands, code facts and a code map), checks every note against the code before an agent sees it, learns rules from your team's past pull-request reviews, and sends the agent back once when it skips a step the repo requires. It works with Claude Code and Codex.
 > On 0.8? See [Upgrading from MEX 0.8](#upgrading-from-mex-08).
 
 <!-- VISUAL:V2 -->
-<p align="center"><img src="docs/diagrams/readme/first-run-ky-b2.gif" alt="First run of mex 0.9.0-beta.2 on a clone of sindresorhus/ky. Setup finds the test and build commands, reads 1 rule file (AGENTS.md), indexes 114 of 115 files, reads 592 commits and builds a code map of 98 files and 4,475 definitions. MEX reads 61 pull requests with comments from people and offers deep analysis; started with Claude Code, the live view reads sources, sorts them and writes rules while Claude Code works through individual pull requests. It finishes in 3 minutes 53 seconds: read ky and learned 12 team rules. mex learn --review then lists them, for example: keep plain .json() a strict parse that follows JSON.parse semantics, gate runtime-bug workarounds so they run only in Node.js, and do not use top-level await in library modules. The setup part is sped up 2 times and the analysis 10 times." width="860"></p>
+<p align="center"><img src="docs/diagrams/readme/first-run-ky-b2.gif" alt="First run of mex 0.9.0-beta.2.1 on a clone of sindresorhus/ky. Setup finds the test and build commands, reads 1 rule file (AGENTS.md), indexes 114 of 115 files, reads 592 commits and builds a code map of 98 files and 4,475 definitions. MEX reads 61 pull requests with comments from people and offers deep analysis; started with Claude Code, the live view reads sources, sorts them and writes rules while Claude Code works through individual pull requests. It finishes in 3 minutes 53 seconds: read ky and learned 12 team rules. mex learn --review then lists them, for example: keep plain .json() a strict parse that follows JSON.parse semantics, gate runtime-bug workarounds so they run only in Node.js, and do not use top-level await in library modules. The setup part is sped up 2 times and the analysis 10 times." width="860"></p>
 
 ## Install
 
@@ -176,7 +176,7 @@ Our own live runs of the 0.9.0-beta.1 release candidate on Windows 11, 17 Nov 20
 - **Tell it once:** 6 notes saved with `mex note`, then a new session not allowed to use tools. Claude Code answered 6 of 6 from them, and so did Codex. With MEX off, Claude answered "unknown" to 5 of the 6.
 - **Across agents:** Claude Code (Sonnet) was told "we always use pnpm in this repo" in passing. It saved the rule with `mex note`, and a new Codex session then answered "pnpm" without tools.
 
-These live runs haven't been repeated on beta.2 yet.
+On beta.2.1, 7 Dec 2026, the across-agents run was repeated with Claude Code (Sonnet) and Codex: a note saved in one reached a later session of the other, both ways. "Tell it once" hasn't been repeated yet.
 
 ## Privacy, telemetry and cost
 
