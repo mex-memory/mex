@@ -4,9 +4,9 @@
   <img src="docs/diagrams/readme/banner.svg" alt="MEX" width="1200">
 </h1>
 
-**Tell your agents once. MEX keeps it true.**
+**Your reviewers' corrections, learned by your coding agent. Kept true as the code moves.**
 
-Agents forget between sessions, and the notes you leave them go stale when the code moves. MEX reads your repo, delivers your notes and your team's rules to every new Claude Code and Codex session, and holds back the ones the code has made false.
+Your reviewers have already told your coding agent what to do, in pull-request comments it has never read. MEX Deep Learn reads that history and turns the corrections your reviewers keep making into rules, checked against today's code. MEX also delivers your notes and your team's rules to every new Claude Code and Codex session, and holds back the ones the code has made false.
 
 **English** | [简体中文](README.zh-CN.md) | [Español](README.es.md) | [Português (Brasil)](README.pt-BR.md)
 
@@ -20,16 +20,19 @@ Agents forget between sessions, and the notes you leave them go stale when the c
 [![Claude Code](https://img.shields.io/badge/Claude%20Code-hooks-d97757)](#install)
 [![Codex](https://img.shields.io/badge/Codex-hooks-10a37f)](#install)
 
-[Install](#install) · [What you get](#what-you-get) · [See it work](#see-it-work) · [How it works](#how-it-works) · [Commands](#everyday-commands) · [Teams](#working-with-a-team) · [FAQ](#faq) · [Upgrading from MEX 0.8](#upgrading-from-mex-08)
+[Install](#install) · [Deep Learn](#deep-learn) · [What you get](#what-you-get) · [See it work](#see-it-work) · [How it works](#how-it-works) · [Commands](#everyday-commands) · [Teams](#working-with-a-team) · [FAQ](#faq) · [Upgrading from MEX 0.8](#upgrading-from-mex-08)
 
 </div>
 
 > [!NOTE]
-> **MEX 0.9.0-beta.2.1** reads your repo on the first run (commands, code facts and a code map), checks every note against the code before an agent sees it, learns rules from your team's past pull-request reviews, and sends the agent back once when it skips a step the repo requires. It works with Claude Code and Codex.
+> **MEX 0.9.0-beta.2.1** has two halves. **Deep Learn** (`mex learn`) turns the corrections in your team's past pull-request reviews into rules for your coding agent. The rest keeps them true: it reads your repo on the first run, checks every note and rule against the code before an agent sees it, and sends the agent back once when it skips a step the repo requires. It works with Claude Code and Codex.
 > On 0.8? See [Upgrading from MEX 0.8](#upgrading-from-mex-08).
 
-<!-- VISUAL:V2 -->
-<p align="center"><img src="docs/diagrams/readme/first-run-ky-b2.gif" alt="First run of mex 0.9.0-beta.2.1 on a clone of sindresorhus/ky. Setup finds the test and build commands, reads 1 rule file (AGENTS.md), indexes 114 of 115 files, reads 592 commits and builds a code map of 98 files and 4,475 definitions. MEX reads 61 pull requests with comments from people and offers deep analysis; started with Claude Code, the live view reads sources, sorts them and writes rules while Claude Code works through individual pull requests. It finishes in 3 minutes 53 seconds: read ky and learned 12 team rules. mex learn --review then lists them, for example: keep plain .json() a strict parse that follows JSON.parse semantics, gate runtime-bug workarounds so they run only in Node.js, and do not use top-level await in library modules. The setup part is sped up 2 times and the analysis 10 times." width="860"></p>
+<!-- VISUAL:DL -->
+<p align="center"><picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/readme/deep-learn-flow-light.png">
+  <img src="docs/diagrams/readme/deep-learn-flow.png" alt="How MEX Deep Learn works, in four steps. 1 Read: mex learn shows 61 pull requests and 1 contributor doc from the last 18 months, with an estimate, and you start it on your Claude Code or Codex plan. 2 Find: it keeps corrections reviewers repeat with the comment they came from, for example sholladay on ky pull request 858: 'Testing against 3rd party services should only be done when necessary, because it causes sporadic test failures when a site is down.' 3 Check: every clause quotes its evidence word for word, files and symbols it names exist in today's code, and its pattern matches the code the reviewer flagged, not the fix; a rule the evidence does not back is dropped. 4 You decide: mex learn --review lists the rules as trials; tick to keep. For the team: kept rules, mex share, a reviewed git branch, teammates' sessions. Real run: sindresorhus/ky, 61 pull requests read, 12 rules learned." width="860">
+</picture></p>
 
 ## Install
 
@@ -59,12 +62,46 @@ Start a new Claude Code or Codex session and ask about it.
 
 Install globally. MEX won't install hooks from a one-off `npx` run, because npm clears that cache.
 
+## Deep Learn
+
+`mex learn` reads your repo's pull-request history on GitHub: review threads, PR descriptions, reverted fixes and contributor docs. It finds the corrections your reviewers keep making and writes each one as a rule for your coding agent, in your reviewers' words, with the comment it came from attached.
+
+<!-- VISUAL:V2 -->
+<p align="center"><img src="docs/diagrams/readme/first-run-ky-b2.gif" alt="First run of mex 0.9.0-beta.2.1 on a clone of sindresorhus/ky. Setup finds the test and build commands, reads 1 rule file (AGENTS.md), indexes 114 of 115 files, reads 592 commits and builds a code map of 98 files and 4,475 definitions. MEX reads 61 pull requests with comments from people and offers Deep Learn; started with Claude Code, the live view reads sources, sorts them and writes rules while Claude Code works through individual pull requests. It finishes in 3 minutes 53 seconds: read ky and learned 12 team rules. mex learn --review then lists them, for example: keep plain .json() a strict parse that follows JSON.parse semantics, gate runtime-bug workarounds so they run only in Node.js, and do not use top-level await in library modules. The setup part is sped up 2 times and the analysis 10 times." width="860"></p>
+
+Reviewers repeat themselves. On sindresorhus/ky, the maintainer asked for the same fix, keeping the readme and the TypeScript doc comments in sync, in eight pull requests from 2019 to 2024 ([#110](https://github.com/sindresorhus/ky/pull/110), [#159](https://github.com/sindresorhus/ky/pull/159), [#198](https://github.com/sindresorhus/ky/pull/198), [#257](https://github.com/sindresorhus/ky/pull/257), [#309](https://github.com/sindresorhus/ky/pull/309), [#417](https://github.com/sindresorhus/ky/pull/417), [#454](https://github.com/sindresorhus/ky/pull/454), [#632](https://github.com/sindresorhus/ky/pull/632)). ky's `AGENTS.md` is three lines.
+
+<p align="center"><picture><img src="docs/diagrams/readme/ky-same-fix-8-prs-light.png" alt="Timeline of the same review fix, keeping the readme and TypeScript doc comments in sync, asked for in eight ky pull requests between 2019 and 2024: 110, 159, 198, 257, 309, 417, 454 and 632." width="760">
+</picture></p>
+
+**What a run looks like**
+
+```sh
+mex learn --dry-run   # what it would read, and an estimate in tokens; spends nothing
+mex learn             # shows the estimate, then starts on your Claude Code or Codex plan once you approve
+mex learn --review    # every rule it learned, as trials: tick to keep, `d` drops the unticked ones
+mex share             # kept rules on a git branch your team reviews like any other change
+```
+
+- **You approve first.** The offer shows what it will read, which agent it uses and an estimate. It runs in the background on your own plan. `mex cancel` stops it.
+- **Every rule is checked.** Each clause must quote its evidence word for word, the files and symbols it names must exist in today's code, and its pattern must match the code the reviewer flagged, not the fix. A rule the evidence doesn't back is dropped.
+- **Rules start as trials.** They go live in your sessions on trial; you tick the ones to keep. Nothing is shared until `mex share`.
+- **Requirements.** The repo on GitHub, `gh` signed in, and the Claude Code or Codex command-line tool. GitHub only for now.
+
+One rule traced back to its review, from [ky PR #858](https://github.com/sindresorhus/ky/pull/858#discussion_r3071861480):
+
+> **Review comment:** "Testing against 3rd party services should only be done when necessary, because it causes sporadic test failures when a site is down."
+>
+> **Rule `mex learn` wrote:** In tests, do not make requests to third-party services unless it is truly necessary; use a local server such as an echo server instead.
+
+That was one run on one repo: 61 pull requests read, 12 rules learned. A second run can return a different set, and how much the rules change agent behavior has not been measured yet. Tell us which ones were wrong.
+
 ## What you get
 
+- **Deep Learn: your reviewers' corrections, as rules.** See [Deep Learn](#deep-learn). You start it, it runs on your own Claude Code or Codex plan, and `mex learn --dry-run` shows the estimate first and spends nothing.
 - **Setup that reads the repo.** Your agents get the repo's test and build commands from the first run, without you writing them down. When your rule files contradict each other, MEX asks which one is right instead of guessing.
 - **Tell it once.** `mex note` saves a fact, rule or decision in your words. It reaches every new Claude Code and Codex session.
 - **Never fed stale.** Each note carries checks against the code. When the code makes a note false, MEX holds it back and tells the next session what changed.
-- **Learn from your team's history (optional).** `mex learn` turns past pull-request reviews, fixes and contributor docs into rules. It runs on your own Claude Code or Codex plan, and only after you start it. `mex learn --dry-run` shows the estimate first and spends nothing.
 - **A second look before the agent stops.** If a turn skipped a CI step the repo asks for, changed code without running its tests, hand-edited a generated file, or left the wrong package manager's lockfile, MEX sends the agent back once to fix it.
 - **Sensible defaults.** A short set of rules against common agent mistakes, like unrelated refactors or weakened tests. MEX leaves out any your repo's rules already cover. `mex config set agent.defaults off` removes them.
 - **Yours to control.** `mex status` shows what MEX is doing. `mex off` stops it in a repo. `mex uninstall` restores your settings and removes MEX's generated files, keeping your notes.
@@ -81,7 +118,7 @@ A note said the dev server runs on port 3000. Then a commit changed it to 4000. 
 <!-- VISUAL:V4 -->
 <p align="center"><picture>
   <source media="(prefers-color-scheme: light)" srcset="docs/diagrams/readme/how-it-works-b2-light.png">
-  <img src="docs/diagrams/readme/how-it-works-b2.png" alt="How MEX works. Sources on the left: your repo, you, your team's pull-request history and teammates' shared notes. MEX reads them in the first run (test and build commands, rule files, code facts from git, a code map; no model calls) and, optionally, in a deep analysis that turns past reviews into team rules on your Claude or Codex plan. Both feed a store of notes, commands and rules, each tied to the code. Every session runs a loop around that store: 1, the session starts with a brief of only what holds; 2, the agent works and false lines are fixed live; 3, before it stops, Stop checks send it back once if it skipped a CI step, tests, edited a generated file or left the wrong lockfile; 4, the code moves and the checks run again. Example: a commit changes PORT in src/config.ts from 3000 to 4000, the port note no longer holds, 3000 reaches no session, and the next session is told 4000. For the team: your notes and rules go through mex share to a reviewed git branch and on to teammates' sessions." width="1000">
+  <img src="docs/diagrams/readme/how-it-works-b2.png" alt="How MEX works. Sources on the left: your repo, you, your team's pull-request history and teammates' shared notes. MEX reads them in the first run (test and build commands, rule files, code facts from git, a code map; no model calls) and, when you start it, in Deep Learn, which turns past reviews into team rules on your Claude or Codex plan. Both feed a store of notes, commands and rules, each tied to the code. Every session runs a loop around that store: 1, the session starts with a brief of only what holds; 2, the agent works and false lines are fixed live; 3, before it stops, Stop checks send it back once if it skipped a CI step, tests, edited a generated file or left the wrong lockfile; 4, the code moves and the checks run again. Example: a commit changes PORT in src/config.ts from 3000 to 4000, the port note no longer holds, 3000 reaches no session, and the next session is told 4000. For the team: your notes and rules go through mex share to a reviewed git branch and on to teammates' sessions." width="1000">
 </picture></p>
 
 - **Your notes stay on your machine.** Each one is checked against the code, and a note the code has made false is held back.
@@ -116,13 +153,8 @@ Each session asks the agent to keep lasting facts, rules or decisions you state,
 
 ### Learning from your team's history
 
-```sh
-mex learn --dry-run   # what it would read, and an estimate in tokens; spends nothing
-mex learn             # start it on your Claude Code or Codex plan
-mex learn --review    # every rule it learned, to keep or drop
-```
+See [Deep Learn](#deep-learn) for what it reads, how rules are checked and how to review them. Rules MEX is sure of go live for your agents. The next `mex` asks you about at most five it isn't sure of, and the rest stay off.
 
-It reads merged and closed pull requests with their reviews, past fixes and reverts, and contributor docs. It needs the repo on GitHub, `gh` signed in, and the Claude Code or Codex command-line tool. Rules MEX is sure of go live for your agents. The next `mex` asks you about at most five it isn't sure of, and the rest stay off.
 
 ## Working with a team
 
