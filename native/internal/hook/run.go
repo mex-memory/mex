@@ -320,7 +320,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	holdout := ledgerHoldout(ev, h, recordDirectory, global.LedgerHoldout, captureOn, now)
 	// Both study arms keep the local capture and filter inputs.
 	captureEnv := capture.Env{RecordDirectory: recordDirectory, Now: now, Getenv: h.env, Attributed: attributedEdits(recordDirectory, ev)}
-	share := prepareShellShare(ev, recordDirectory)
+	share := prepareShellShare(ev, recordDirectory, h.mex)
 	captureEnv.Share = share
 	captureLifecycle := ev.Kind == contract.SessionStart || ev.Kind == contract.SessionEnd || ev.Kind == contract.PreCompact
 	if captureOn {

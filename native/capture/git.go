@@ -127,6 +127,29 @@ func Head(checkout, branch string) string {
 	return ""
 }
 
+// commitAtHead is the checked-out commit, including a detached HEAD. It
+// reads files only. An unborn branch has none, so a snapshot cannot be
+// tied to a tree that does not exist yet.
+func commitAtHead(checkout string) string {
+	if branch := Branch(checkout); branch != "" {
+		if sha := Head(checkout, branch); sha != "" {
+			return sha
+		}
+	}
+	dir, _, ok := gitDirs(checkout)
+	if !ok {
+		return ""
+	}
+	head, err := readSmall(filepath.Join(dir, "HEAD"), 4096)
+	if err != nil {
+		return ""
+	}
+	if sha := strings.TrimSpace(head); isSHA(sha) {
+		return sha
+	}
+	return ""
+}
+
 func isSHA(s string) bool {
 	if len(s) != 40 && len(s) != 64 {
 		return false
@@ -353,16 +376,33 @@ const wideTreeDirs = 1600
 // git cannot be read or a content filter might run: a wide diff would run
 // that filter, so the caller diffs named paths instead.
 func WorktreeSnapshot(ctx context.Context, checkout string) (patch string, untracked []string, ok bool) {
-	return worktreeSnapshot(ctx, checkout, nil, wideTreeDirs)
+	shot := takeTree(ctx, checkout, nil, wideTreeDirs)
+	return shot.patch, shot.untracked, shot.ok
 }
 
 func worktreeSnapshot(ctx context.Context, checkout string, dirs []string, dirLimit int) (patch string, untracked []string, ok bool) {
+	shot := takeTree(ctx, checkout, dirs, dirLimit)
+	return shot.patch, shot.untracked, shot.ok
+}
+
+// treeShot is one worktree read. complete means the untracked list is the
+// whole tree. save is false when that list failed and must not be reused.
+type treeShot struct {
+	patch     string
+	untracked []string
+	ok        bool
+	complete  bool
+	hints     []string
+	save      bool
+}
+
+func takeTree(ctx context.Context, checkout string, dirs []string, dirLimit int) treeShot {
 	if ctx.Err() != nil {
-		return "", nil, false
+		return treeShot{}
 	}
-	gitDir, _, ok := gitDirs(checkout)
-	if !ok {
-		return "", nil, false
+	gitDir, _, found := gitDirs(checkout)
+	if !found {
+		return treeShot{}
 	}
 	run := func(input string, args ...string) (string, error) {
 		return gitInputContext(ctx, checkout, input, args...)
@@ -375,27 +415,27 @@ func worktreeSnapshot(ctx context.Context, checkout string, dirs []string, dirLi
 		if err != nil {
 			var exit *exec.ExitError
 			if filters != "" || !errors.As(err, &exit) || exit.ExitCode() != 1 {
-				return "", nil, false
+				return treeShot{}
 			}
 		} else if strings.Trim(filters, "\x00") != "" {
 			listed, err := run("", "ls-files", "--stage", "-z")
 			if err != nil || ctx.Err() != nil {
-				return "", nil, false
+				return treeShot{}
 			}
 			var paths strings.Builder
 			for _, entry := range strings.Split(listed, "\x00") {
 				if entry == "" || strings.HasPrefix(entry, "160000 ") {
 					continue
 				}
-				_, path, found := strings.Cut(entry, "\t")
-				if !found {
-					return "", nil, false
+				_, path, cut := strings.Cut(entry, "\t")
+				if !cut {
+					return treeShot{}
 				}
 				paths.WriteString(path)
 				paths.WriteByte(0)
 			}
 			if !statusFiltersSafe(run, paths.String()) {
-				return "", nil, false
+				return treeShot{}
 			}
 		}
 	}
@@ -437,19 +477,24 @@ func worktreeSnapshot(ctx context.Context, checkout string, dirs []string, dirLi
 	diffRes := <-diffCh
 	listRes := <-listCh
 	if diffRes.err != nil {
-		return "", nil, false
+		return treeShot{}
 	}
-	others := ""
-	if listRes.err == nil {
-		others = listRes.out
+	shot := treeShot{patch: diffRes.out, ok: true, hints: hints}
+	// A listing that was not run, or that failed, is not the whole tree.
+	// The diff still stands. Another process must not reuse the gap.
+	if !wantList || listRes.err != nil {
+		shot.save = !wantList
+		return shot
 	}
-	for _, path := range strings.Split(others, "\x00") {
+	for _, path := range strings.Split(listRes.out, "\x00") {
 		if path == "" || !filepath.IsLocal(filepath.FromSlash(path)) {
 			continue
 		}
-		untracked = append(untracked, path)
+		shot.untracked = append(shot.untracked, path)
 	}
-	return diffRes.out, untracked, true
+	shot.save = true
+	shot.complete = !wide
+	return shot
 }
 
 // indexWiderThan reports that the index has more tracked directories than

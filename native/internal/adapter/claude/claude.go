@@ -103,6 +103,9 @@ type batchCall struct {
 	ToolName     string          `json:"tool_name"`
 	ToolInput    json.RawMessage `json:"tool_input"`
 	ToolResponse json.RawMessage `json:"tool_response"`
+	// ToolUseID is the same id PostToolUse sends for this call. The batch
+	// otherwise could not be told from another call in the same turn.
+	ToolUseID string `json:"tool_use_id"`
 }
 
 func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
@@ -150,7 +153,9 @@ func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
 		ev.Batch = make([]contract.Tool, 0, len(p.ToolCalls))
 		for _, c := range p.ToolCalls {
 			t := parseTool(c.ToolName, c.ToolInput, p.Cwd)
-			t.Output = &contract.ToolOutput{Text: responseText(c.ToolResponse), OK: true}
+			t.UseID = c.ToolUseID
+			t.Output = &contract.ToolOutput{Text: responseText(c.ToolResponse), OK: true,
+				Background: t.Name == contract.ToolShell && backgrounded(c.ToolInput, c.ToolResponse)}
 			ev.Batch = append(ev.Batch, t)
 		}
 	}
