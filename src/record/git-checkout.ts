@@ -114,6 +114,16 @@ export function rewriteGitError(error: unknown, rewrite: (text: string) => strin
   replaceText(error, "stdout", rewrite);
 }
 
+/**
+ * `git -C` arguments for a checkout. The child cwd is never the checkout:
+ * Windows cannot start a process whose working folder is past 260 characters,
+ * and that failure is an unhandled socket error, not a git exit.
+ */
+export function bindGitCheckout(directory: string, args: string[]): { args: string[]; rewrite: (text: string) => string; close: () => void } {
+  const checkout = openGitCheckout(directory);
+  return { args: ["-C", checkout.path, ...args], rewrite: (text) => checkout.rewrite(text), close: () => checkout.close() };
+}
+
 export function withGitCheckout<T>(directory: string, run: (checkout: GitCheckout) => T): T {
   const checkout = openGitCheckout(directory);
   try {

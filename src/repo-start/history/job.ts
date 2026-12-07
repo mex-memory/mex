@@ -13,6 +13,7 @@ import { registerJobKind, type JobRow } from "../../record/jobs.js";
 import type { RecordLocation } from "../../record/location.js";
 import { ENTRIES_KEY, ENTRIES_VERSION, entriesProposedAt } from "./freshness.js";
 import { isTestDataPath } from "../../shared/code-corpus.js";
+import { bindGitCheckout } from "../../record/git-checkout.js";
 
 export interface CodeFactsParams { checkout: string; }
 export interface CodeFactsFile {
@@ -45,17 +46,29 @@ const GIT_TIMEOUT_MS = 120_000;
  * answers Ctrl+C at once.
  */
 function gitAsync(root: string, args: string[], maxBuffer = 64 << 20): Promise<string> {
+  const checkout = bindGitCheckout(root, ["-c", "core.quotePath=off", ...args]);
   return new Promise((resolve, reject) => {
-    execFile("git", ["-C", root, "-c", "core.quotePath=off", ...args],
-      { encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer, windowsHide: true }, (error, stdout) => error ? reject(error) : resolve(stdout));
+    const done = (error: Error | null, stdout: unknown) => {
+      let text = "";
+      try { text = checkout.rewrite(String(stdout ?? "")); }
+      finally { checkout.close(); }
+      if (error) reject(error);
+      else resolve(text);
+    };
+    try {
+      execFile("git", checkout.args, { encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer, windowsHide: true }, done);
+    } catch (error) { done(error as Error, ""); }
   });
 }
 const breathe = () => new Promise<void>(resolve => setImmediate(resolve));
 
 function git(root: string, args: string[], maxBuffer = 64 << 20): string {
-  return execFileSync("git", ["-C", root, "-c", "core.quotePath=off", ...args], {
-    encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
-  });
+  const checkout = bindGitCheckout(root, ["-c", "core.quotePath=off", ...args]);
+  try {
+    return checkout.rewrite(execFileSync("git", checkout.args, {
+      encoding: "utf8", timeout: GIT_TIMEOUT_MS, maxBuffer, windowsHide: true, stdio: ["ignore", "pipe", "ignore"],
+    }));
+  } finally { checkout.close(); }
 }
 
 function readHead(path: string): string {

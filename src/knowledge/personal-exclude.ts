@@ -14,6 +14,7 @@ import { execFileSync } from "node:child_process";
 import { lstatSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { absolutePath, realPath } from "../record/project.js";
+import { bindGitCheckout } from "../record/git-checkout.js";
 import { openRecord, type RecordWriter } from "../record/index.js";
 import { readBoundedTextFile } from "./files.js";
 import { GENERATED_MARK } from "./rule-files.js";
@@ -69,17 +70,18 @@ function repositoryHasCommit(root: string): boolean {
 }
 
 function gitList(root: string, args: string[]): string[] | undefined {
+  const checkout = bindGitCheckout(root, args);
   try {
-    const out = execFileSync("git", ["-C", root, ...args], {
+    const out = checkout.rewrite(execFileSync("git", checkout.args, {
       encoding: "utf8", stdio: ["ignore", "pipe", "ignore"], windowsHide: true, timeout: 2000, maxBuffer: 1024 * 1024,
-    });
+    }));
     return out.split("\0").filter(Boolean);
   } catch (error) {
     const failed = error as { status?: number; stdout?: string };
     // `git diff` exits 1 when it found differences. Any other failure leaves the old paths in place.
-    if (failed.status === 1) return String(failed.stdout ?? "").split("\0").filter(Boolean);
+    if (failed.status === 1) return checkout.rewrite(String(failed.stdout ?? "")).split("\0").filter(Boolean);
     return undefined;
-  }
+  } finally { checkout.close(); }
 }
 
 function gitRel(name: string): string | undefined {

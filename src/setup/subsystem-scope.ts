@@ -13,6 +13,7 @@ import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
 import { readdirSync, readFileSync, statSync } from "node:fs";
 import { resolve } from "node:path";
+import { bindGitCheckout } from "../record/git-checkout.js";
 
 const MAX_WATCHED_FILES = 5_000;
 const MAX_HASHED_BYTES = 4 * 1024 * 1024;
@@ -59,10 +60,13 @@ function fileStamp(path: string): string {
 function snapshotTrackedSource(projectRoot: string): Snapshot | null {
   let output: string;
   try {
-    output = execFileSync("git", ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no", "--", ".", ":(exclude).mex"], {
-      cwd: projectRoot, encoding: "utf8", timeout: GIT_STATUS_TIMEOUT_MS, maxBuffer: GIT_STATUS_BYTES,
-      stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
-    });
+    const checkout = bindGitCheckout(projectRoot, ["--no-optional-locks", "status", "--porcelain=v1", "-z", "--untracked-files=no", "--", ".", ":(exclude).mex"]);
+    try {
+      output = checkout.rewrite(execFileSync("git", checkout.args, {
+        encoding: "utf8", timeout: GIT_STATUS_TIMEOUT_MS, maxBuffer: GIT_STATUS_BYTES,
+        stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
+      }));
+    } finally { checkout.close(); }
   } catch {
     return null;
   }

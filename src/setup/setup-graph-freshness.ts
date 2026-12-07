@@ -7,6 +7,7 @@ import { currentGraphPath } from "../graph/storage.js";
  * batches; configuration and linked sources are proved every time.
  */
 import { execFileSync } from "node:child_process";
+import { bindGitCheckout } from "../record/git-checkout.js";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { loadFreshGraphReadSession } from "../graph/read-session.js";
@@ -29,9 +30,12 @@ export function graphIdentity(projectRoot: string, dbPath = currentGraphPath(pro
   }
   let head = "none";
   try {
-    head = execFileSync("git", ["rev-parse", "--verify", "-q", "HEAD"], {
-      cwd: projectRoot, encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
-    }).trim() || "none";
+    const checkout = bindGitCheckout(projectRoot, ["rev-parse", "--verify", "-q", "HEAD"]);
+    try {
+      head = checkout.rewrite(execFileSync("git", checkout.args, {
+        encoding: "utf8", timeout: 10_000, stdio: ["ignore", "pipe", "ignore"], windowsHide: true,
+      })).trim() || "none";
+    } finally { checkout.close(); }
   } catch { /* an unborn branch has no HEAD; that is an identity too */ }
   return `${file}|${head}`;
 }

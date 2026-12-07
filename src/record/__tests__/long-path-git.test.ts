@@ -3,7 +3,10 @@ import { mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
+import { discoverFiles, gitHead } from "../../file-index/discover.js";
+import { readRemote, revision } from "../../learn-deeper/git.js";
 import { runGit } from "../../git-run.js";
+import { listRepositoryFilesAsync } from "../../knowledge/rule-files.js";
 import { readGraphGitProvenance } from "../../graph/snapshot.js";
 import { inspectRepoState } from "../../graph/status.js";
 import { classifyPlace } from "../../repo-start/place.js";
@@ -130,6 +133,41 @@ it("runGit on a long checkout returns the real path and does not name the juncti
   if (fromFolder.kind !== "ok") return;
   expect(fromFolder.stdout.trim().replaceAll("/", "\\").toLowerCase()).toBe(root.toLowerCase());
   expect(fromFolder.stdout.includes("mex-git-")).toBe(false);
+});
+
+it("lists a long checkout through git and does not name the junction", async ({ skip }) => {
+  const made = longDirectory();
+  if (!made) return skip("This platform cannot create a path this long.");
+  if (!initRepo(made.path)) return skip("Git could not create a repository at this path.");
+  const root = realPath(made.path);
+  const listed = await listRepositoryFilesAsync(root);
+  expect(listed.note).toBeUndefined();
+  expect(listed.files).toContain("README");
+  expect(listed.files).toContain("src/leaf.ts");
+  expect(listed.files.join("\n").includes("mex-git-")).toBe(false);
+  const discovered = await discoverFiles(root);
+  expect(discovered.via).toBe("git");
+  expect(discovered.via).not.toBe("walk");
+  expect(discovered.paths).toContain("src/leaf.ts");
+  expect(discovered.paths.join("\n").includes("mex-git-")).toBe(false);
+  expect(await gitHead(root)).toMatch(/^[0-9a-f]{40}$/u);
+});
+
+it("reads a long checkout's remote and revision, and does not die when git cannot start", async ({ skip }) => {
+  const made = longDirectory();
+  if (!made) return skip("This platform cannot create a path this long.");
+  if (!initRepo(made.path)) return skip("Git could not create a repository at this path.");
+  const root = realPath(made.path);
+  const crashes: string[] = [];
+  const onUncaught = (error: Error) => { crashes.push(error.message); };
+  process.on("uncaughtException", onUncaught);
+  try {
+    expect(await readRemote(root)).toEqual({ ok: true });
+    expect(await revision(root)).toMatch(/^[0-9a-f]{40}$/u);
+    expect(crashes).toEqual([]);
+  } finally {
+    process.off("uncaughtException", onUncaught);
+  }
 });
 
 it("runGit does not junction a short checkout", () => {

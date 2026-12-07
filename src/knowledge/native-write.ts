@@ -3,12 +3,14 @@
  * generated and nobody edited since; local files are hidden through git's
  * exclude file. The coordinator defers background writes between sessions.
  */
+import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { gitSlowSentence, runGit } from "../git-run.js";
 import { existsSync, statSync } from "node:fs";
 import { dirname, join, posix } from "node:path";
 import { containedDirectory, readBoundedTextFile } from "./files.js";
 import { KnowledgeError } from "./contract.js";
+import { bindGitCheckout } from "../record/git-checkout.js";
 import { absolutePath, realPath } from "../record/project.js";
 import type { NativePlan, Sharing } from "./native-plan.js";
 import { GENERATED_MARK } from "./rule-files.js";
@@ -256,10 +258,14 @@ function excludeLists(root: string, path: string): boolean {
 
 /** `visible` means a rule in this repo forces the file into Git. `unknown` means Git did not answer. */
 function gitIgnoreState(root: string, path: string): "ignored" | "visible" | "unknown" {
+  // `-C` has to be a path Git can open. A checkout past 260 characters is not,
+  // and a miss must not look like "ignored": that writes a rule Git would show.
+  const checkout = bindGitCheckout(root, ["check-ignore", "-q", "--no-index", "--", path]);
   try {
-    execFileSync("git", ["-C", root, "check-ignore", "-q", "--no-index", "--", path], { stdio: "ignore", windowsHide: true, timeout: 2000 });
+    execFileSync("git", checkout.args, { stdio: "ignore", windowsHide: true, timeout: 2000 });
     return "ignored";
   } catch (error) { return (error as { status?: number }).status === 1 ? "visible" : "unknown"; }
+  finally { checkout.close(); }
 }
 
 function hiddenFromGit(root: string, path: string): boolean {

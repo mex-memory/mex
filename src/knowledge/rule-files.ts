@@ -7,6 +7,7 @@
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { classifyGitError, gitMissSentence, runGit } from "../git-run.js";
+import { bindGitCheckout } from "../record/git-checkout.js";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { basename, dirname, join, posix } from "node:path";
 import { parse as parseYaml } from "yaml";
@@ -95,10 +96,18 @@ export function listRepositoryFilesAsync(root: string): Promise<RepositoryFileLi
       }
       resolve({ files: [], note: gitMissSentence(result, "list this repo's files") });
     };
+    const checkout = bindGitCheckout(root, LIST_ARGS);
     try {
-      execFile("git", ["-C", root, ...LIST_ARGS], { cwd: root, encoding: "utf8", maxBuffer: LIST_MAX_BUFFER, timeout: FILE_LIST_MS, windowsHide: true },
-        (error, stdout, stderr) => finish(error, stdout, stderr));
-    } catch (error) { finish(error, "", ""); }
+      execFile("git", checkout.args, { encoding: "utf8", maxBuffer: LIST_MAX_BUFFER, timeout: FILE_LIST_MS, windowsHide: true },
+        (error, stdout, stderr) => {
+          let out = "", errText = "";
+          try {
+            out = checkout.rewrite(String(stdout ?? ""));
+            errText = checkout.rewrite(String(stderr ?? ""));
+          } finally { checkout.close(); }
+          finish(error, out, errText);
+        });
+    } catch (error) { checkout.close(); finish(error, "", ""); }
   });
 }
 
