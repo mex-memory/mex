@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { openRecord, type RecordWriter } from "../../record/index.js";
-import { realPath, shortHash } from "../../record/project.js";
+import { checkoutKey, realPath, shortHash } from "../../record/project.js";
 import { enqueueJob, registerJobKind } from "../../record/jobs.js";
 import { judgePending, queuePendingJudgements } from "../pending.js";
 import "../job.js";
@@ -44,6 +44,19 @@ it("waits for idle and respects repo off and global controls", () => {
   expect(queuePendingJudgements(writer, enqueueJob, 101)).toBe(0);
   writer.db.prepare("DELETE FROM settings WHERE scope='global'").run();
   expect(queuePendingJudgements(writer, enqueueJob, 101)).toBe(1);
+});
+it("queues another spelling of this checkout and leaves a different folder pending", () => {
+  const spelled = process.platform === "win32" ? root.replace(/^([a-z]):/u, (_all, letter: string) => `${letter.toUpperCase()}:`) : root;
+  if (process.platform === "win32") expect(spelled).not.toBe(root);
+  const directory = join(writer.location.directory, "judge-pending"); mkdirSync(directory, { recursive: true });
+  writeFileSync(join(directory, `${shortHash(spelled)}.json`), JSON.stringify({ version: 1, project_id: writer.checkout(root)!.project_id, checkout: spelled, agent: "codex", reason: "start", generation: "1", near: [], not_before: 0 }));
+  const other = join(base, "other"); mkdirSync(other);
+  const otherFile = join(directory, `${shortHash(other)}.json`);
+  writeFileSync(otherFile, JSON.stringify({ version: 1, project_id: writer.checkout(root)!.project_id, checkout: other, agent: "codex", reason: "start", generation: "1", near: [], not_before: 0 }));
+  expect(queuePendingJudgements(writer, enqueueJob)).toBe(1);
+  expect(existsSync(otherFile)).toBe(true);
+  const job = writer.db.prepare("SELECT params FROM jobs").get() as { params: string };
+  expect(checkoutKey(JSON.parse(job.params).checkout)).toBe(writer.checkout(root)!.path);
 });
 it("never queues a request whose project does not own that checkout", () => {
   mark({ project_id: `f-${"0".repeat(24)}` });

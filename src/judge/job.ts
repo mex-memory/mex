@@ -1,4 +1,5 @@
 import { registerJobKind, type BatchContext, type JobKind, type JobRow } from "../record/jobs.js";
+import { checkoutKey } from "../record/project.js";
 import { openHooksReadOnly, type RecordWriter } from "../record/index.js";
 import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { globToRegExp } from "../file-index/glob.js";
@@ -204,7 +205,8 @@ function matchingRequest(writer: RecordWriter, params: JudgeParams, projectId: s
 }
 function judgeHold(writer: RecordWriter, params: JudgeParams, projectId: string): string | undefined {
   const checkout = writer.checkout(params.checkout);
-  if (checkout?.path !== params.checkout || checkout.project_id !== projectId) return "The checkout is unavailable.";
+  // The stored path is the real checkout key. A job may name the same folder with different case.
+  if (!checkout || checkout.path !== checkoutKey(params.checkout) || checkout.project_id !== projectId) return "The checkout is unavailable.";
   if (!checkoutOn(checkout) || !automaticWorkEnabled(writer, projectId)) return "MEX is off here.";
   const latest = matchingRequest(writer, params, projectId);
   if (!sessionWorkEnabled(writer, params.agent, params.sessionId) || (latest && !sessionWorkEnabled(writer, params.agent, latest.session_id))) {
@@ -225,7 +227,7 @@ export function createJudgeKind(deps: JudgeDependencies = dependencies): JobKind
     joins(open, params) {
       if (!params.report) return true;
       const saved = JSON.parse(open.params) as JudgeParams;
-      return saved.checkout === params.checkout && open.state !== "running";
+      return checkoutKey(saved.checkout) === checkoutKey(params.checkout) && open.state !== "running";
     },
     async runBatch({ params, checkpoint, writer, job, progress, immediate }: BatchContext<JudgeParams, JudgeCheckpoint>) {
       const projectId = job.project_id!;

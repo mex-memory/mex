@@ -14,6 +14,15 @@ export function absolutePath(path: string): string {
   return process.platform === "win32" ? absolute.replace(/[A-Z]/g, (letter) => letter.toLowerCase()) : absolute;
 }
 export function realPath(path: string): string { return absolutePath(realpathSync.native(path)); }
+
+/**
+ * The checkout key the record stores. Two spellings of one folder (drive-letter
+ * case, `Users` versus `users`) are the same key. A path that is not there yet
+ * is only normalized, not resolved.
+ */
+export function checkoutKey(path: string): string {
+  try { return realPath(path); } catch { return absolutePath(path); }
+}
 /**
  * A path as a person should read it. Windows paths are compared lowercased inside MEX;
  * the native real path gives back the folder names as they are on disk.

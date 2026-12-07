@@ -9,6 +9,7 @@ import { ensureBackground, queueJob } from "../record/background.js";
 import { judgeCandidates } from "./job.js";
 import { evaluate } from "./native.js";
 import { position, uncommittedRules } from "./evidence.js";
+import { checkoutKey } from "../record/project.js";
 import { pendingJudgeRequest, type JudgeParams } from "./pending.js";
 import { sessionWorkEnabled } from "./session.js";
 
@@ -106,7 +107,7 @@ export async function runJudgeSync(options: KnowledgeOptions & { dryRun?: boolea
     };
     const held = (job: JobRow) => {
       const accepted = jobParams(job);
-      if (accepted.checkout !== project.root) {
+      if (checkoutKey(accepted.checkout) !== project.root) {
         write("A knowledge judge job is unfinished in another checkout. Use `mex jobs` to finish or cancel it, then run `mex sync` here again.");
         return true;
       }
