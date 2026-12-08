@@ -193,8 +193,9 @@ full parse.
 
 Both use SQLite WAL. Node writers wait at most 5,000 ms for a lock. Go readers
 retain a 10 ms busy timeout and 100 ms SQL operation deadline. Go writers use a
-200 ms busy/wait budget within a 250 ms SQL operation deadline. Session writes
-use waits of at most 25 ms per attempt, resetting SQLite's exponential backoff
+200 ms busy/wait budget within a 250 ms SQL operation deadline. Every Go write
+to `hooks.db`, lever state and session pause included, takes the lock with
+waits of at most 25 ms per attempt, resetting SQLite's exponential backoff
 without restarting the total 200 ms budget; this prevents a busy writer from
 continually missing short lock-release windows. The remaining operation time
 allows commit/cleanup. A lock that remains unavailable returns an ignorable

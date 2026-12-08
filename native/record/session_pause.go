@@ -22,7 +22,7 @@ func (hooks *Hooks) SetSessionPaused(session Session, publish func(bool) error) 
 		return err
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	if err := hooks.retryStatement(ctx, conn, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
 	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()

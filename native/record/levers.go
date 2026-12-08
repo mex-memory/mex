@@ -29,7 +29,7 @@ func (h *Hooks) UpdateLeverState(agent, session, subagent string, now time.Time,
 		return err
 	}
 	defer c.Close()
-	if _, err = c.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	if err = h.retryStatement(ctx, c, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
 	defer func() { _, _ = c.ExecContext(context.Background(), "ROLLBACK") }()
