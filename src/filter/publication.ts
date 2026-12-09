@@ -1,10 +1,10 @@
-import { execFileSync } from "node:child_process";
 import { join } from "node:path";
+import { gitMissingSentence, gitSlowSentence, runGit } from "../git-run.js";
 import { z } from "zod";
 import type { RecordWriter } from "../record/index.js";
 import { openHooksReadOnly } from "../record/index.js";
 import type { JobRow } from "../record/jobs.js";
-import { shortHash, projectIdentity, realPath } from "../record/project.js";
+import { shortHash, repositoryRoot, realPath } from "../record/project.js";
 import { parseEntry, EntryIdSchema, KnowledgeError, serializeEntry, type KnowledgeEntry } from "../knowledge/entry.js";
 import { containedDirectory, readEntryFile } from "../knowledge/files.js";
 import { assertNoSecrets } from "../knowledge/gates.js";
@@ -105,7 +105,14 @@ export function verifySources(writer: RecordWriter, project: string, entry: Know
   }); } finally { hooks?.close(); }
 }
 function git(root: string, args: string[], bytes = 1 << 20): string {
-  return execFileSync("git", ["--literal-pathspecs", "-C", root, ...args], { encoding: "utf8", timeout: 1500, maxBuffer: bytes, windowsHide: true, stdio: ["ignore", "pipe", "ignore"], env: backgroundEnvironment() });
+  const result = runGit({
+    args: ["--literal-pathspecs", "-C", root, ...args], mode: "once", timeoutMs: 10_000,
+    maxBuffer: bytes, env: backgroundEnvironment(),
+  });
+  if (result.kind === "ok") return result.stdout;
+  if (result.kind === "unanswered") throw new Error(gitSlowSentence("publish this note"));
+  if (result.kind === "missing") throw new Error(gitMissingSentence("publish this note"));
+  throw Object.assign(new Error(result.stderr || `git exited ${result.status}`), { status: result.status });
 }
 function stamp(root: string): string { return hash(git(root, ["diff", "--no-ext-diff", "--no-textconv", "--binary", "HEAD", "--", "."], 4 << 20) + git(root, ["ls-files", "--cached", "--others", "--exclude-standard", "-z"])); }
 function overlap(a: string[], b: string[]): boolean {
@@ -114,7 +121,7 @@ function overlap(a: string[], b: string[]): boolean {
 }
 /** One durable entry per batch. No model, Git commit, push, staging or branch creation. */
 export async function publishNext(writer: RecordWriter, project: string, params: FilterParams, job: JobRow,
-  overrides: Partial<PublicationDependencies> = {}): Promise<{ results: number; summary: string; wait?: string } | undefined> {
+  overrides: Partial<PublicationDependencies> = {}): Promise<{ results: number; summary: string; wait?: string; hold?: "soon" | "blocked"; until?: number } | undefined> {
   const deps = { ...dependencies, ...overrides };
   // Existing learned notes from the previous slice have provenance but no offer.
   // Backfill one at a time; arbitrary personal files never enter this path.
@@ -160,7 +167,7 @@ export async function publishNext(writer: RecordWriter, project: string, params:
   const sources = metadata.sources ?? [], observations = deps.verify(writer, project, found.entry, sources);
   const sourceDecision = promotionDecision({ evidence: { source: "person", observations }, shared: true, manual: false, ...policy, privacyHolds: metadata.holds ?? [], checksHold: true, conflict: false });
   if (sourceDecision.destination !== "team") return hold(sourceDecision.reason, sourceDecision.destination === "review");
-  const targetMatches = () => projectIdentity(params.checkout).rootPath === realPath(params.checkout);
+  const targetMatches = () => repositoryRoot(params.checkout) === realPath(params.checkout);
   if (!targetMatches()) return hold("checkout-identity-changed");
   const observedStamp = stamp(params.checkout);
   let preview;
@@ -203,11 +210,11 @@ export async function publishNext(writer: RecordWriter, project: string, params:
     offer = { ...offer, state: "preview", actor, session: params.sessionId, notice: `learning.team.${shortHash(JSON.stringify([params.checkout, offer.id, offer.personal_hash, at, actor, preview.revision]))}`,
       after: preview.after, revision: preview.revision, metadata_hash: metadataHash, preview_at: deps.clock() };
     save(writer, project, params, job, offer, () => notice(writer, offer, "preview", `MEX proposes adding ${preview.path} to this working tree. The exact diff follows; it will apply only while this session and its evidence still match.\n${preview.diff}`));
-    return { results: 0, summary: "Learned-entry diff queued for the current session", wait: PUBLICATION_WAIT };
+    return { results: 0, summary: "Learned-entry diff queued for the current session", wait: PUBLICATION_WAIT, hold: "soon", until: deps.clock() + 5 * 60_000 };
   }
   if (!shown(writer, offer)) {
     if (deps.clock() - (offer.preview_at ?? 0) >= 5 * 60_000) return hold("preview-not-shown", true);
-    return { results: 0, summary: "Waiting for the learned-entry diff to reach the person", wait: PUBLICATION_WAIT };
+    return { results: 0, summary: "Waiting for the learned-entry diff to reach the person", wait: PUBLICATION_WAIT, hold: "soon", until: deps.clock() + 5 * 60_000 };
   }
   if (preview.before === null && preview.revision !== offer.revision) return hold("preview-changed", true);
   if (JSON.stringify(await deps.repository(params.checkout)) !== JSON.stringify(policy)) return hold("repository-policy-changed", true);

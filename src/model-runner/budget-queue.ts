@@ -21,7 +21,26 @@ const REASONS: Record<ModelWaitReason, string> = {
   pricing: "Waiting: the selected model needs a reference-price entry",
 };
 export class ModelWaitError extends Error {
-  constructor(readonly reason: ModelWaitReason, message = REASONS[reason]) { super(message); this.name = "ModelWaitError"; }
+  readonly until?: number;
+  constructor(readonly reason: ModelWaitReason, message = REASONS[reason], until?: number) {
+    super(message);
+    this.name = "ModelWaitError";
+    if (typeof until === "number" && Number.isFinite(until)) this.until = until;
+  }
+}
+
+/** A queue retries shortly. A usage window clears at the next stored reset, or not at all when none is known. */
+export function modelWaitUntil(writer: Pick<RecordWriter, "db">, reason: ModelWaitReason, now = Date.now()): number | undefined {
+  if (reason === "queue") return now + 60_000;
+  if (reason !== "usage-window") return undefined;
+  const rows = writer.db.prepare("SELECT resets_at FROM usage_windows").all() as { resets_at: string | null }[];
+  let nearest: number | undefined;
+  for (const row of rows) {
+    const at = row.resets_at ? Date.parse(row.resets_at) : Number.NaN;
+    if (!Number.isFinite(at) || at <= now) continue;
+    if (nearest === undefined || at < nearest) nearest = at;
+  }
+  return nearest;
 }
 export interface ModelJobContext {
   jobId: string; batch: number; projectId: string | null; recordHome?: string; stage?: string; parallel?: boolean;
@@ -277,7 +296,8 @@ export async function acquireModelAdmission(request: BatchRequest, signal?: Abor
       if (!reason) break;
       if (reason !== "queue" || request.automatic || request.consented || Date.now() >= deadline) {
         cancelModelBatch(writer, entry, reason);
-        throw new ModelWaitError(reason, reason === "cap" && request.consented ? CEILING_WAIT : undefined);
+        const message = reason === "cap" && request.consented ? CEILING_WAIT : REASONS[reason];
+        throw new ModelWaitError(reason, message, modelWaitUntil(writer, reason));
       }
       await new Promise(resolve => setTimeout(resolve, 25));
     }

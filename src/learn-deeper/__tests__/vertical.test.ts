@@ -41,7 +41,7 @@ import { LEARN_KIND, Plan } from "../plan.js";
 import { CURSOR_KEY, initialState, reviewRows } from "../pipeline.js";
 import { CHECKOUT_CHANGED } from "../screen-read.js";
 import { sourceDigest } from "../source.js";
-import { DAY_MS, nextWeeklyAt, queueDueWeekly, saveWeeklySchedule, WEEKLY_KIND, weeklySchedule, weeklyWakeDue } from "../weekly-schedule.js";
+import { DAY_MS, nextWeeklyAt, queueDueWeekly, saveWeeklySchedule, SESSION_IDLE_MS, sessionStamp, sessionsActive, WEEKLY_KIND, weeklySchedule, weeklyWakeDue } from "../weekly-schedule.js";
 
 import {
   accept, advance, claim, commit, doc, docReply, due, fakeCli, fixture, fixtureModel, git, hook,
@@ -488,6 +488,7 @@ it("uses shared full receipts before triage and respects a deleted legacy rule",
 }, 75_000);
 
 it("waits for an active agent and requires a forge login before any weekly fetch", async () => {
+  // Captured before the hook. The hook stamps the session with the wall clock, which is later.
   let now = Date.now();
   const fetch = vi.fn(async () => { throw new Error("Unexpected anonymous fetch"); });
   const model = vi.fn<typeof runModel>();
@@ -496,10 +497,22 @@ it("waits for an active agent and requires a forge login before any weekly fetch
   try {
     const project = writer.checkout(repo)!.project_id;
     const job = due(writer, git("rev-parse", "HEAD"), now);
+    // A slow run opens this gap between the sample and the stamp. One second of slack used to miss it.
+    await new Promise(resolve => setTimeout(resolve, 1_500));
     hook("SessionStart", "active-session", { source: "startup" });
+    const stamped = sessionStamp(writer.location.home);
+    expect(stamped).toBeGreaterThan(now + 1_000);
+    now = stamped!;
+    expect(sessionsActive(writer, now)).toBe(true);
     expect(await advance(writer, job)).toMatchObject({ state: "waiting", reason: "Waiting for agent sessions to go idle" });
     expect(requeueReadyJobs(writer)).toBe(0);
-    now += 10 * 60_000 + 1000;
+    // Past the one-minute retry, still inside the idle window: the job must stay waiting and must not fetch.
+    now += 60_000;
+    expect(sessionsActive(writer, now)).toBe(true);
+    expect(requeueReadyJobs(writer)).toBe(0);
+    expect(fetch).not.toHaveBeenCalled();
+    now += SESSION_IDLE_MS + 1_000 - 60_000;
+    expect(sessionsActive(writer, now)).toBe(false);
     expect(requeueReadyJobs(writer)).toBe(1);
     expect(await advance(writer, job)).toMatchObject({ state: "done with gaps", results: 0 });
     expect(fetch).not.toHaveBeenCalled();

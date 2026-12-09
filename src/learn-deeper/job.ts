@@ -7,6 +7,7 @@ import { ModelRunError, ModelWaitError, runModel, type ModelResult } from "../mo
 import { isModelLaunchError, nextLaunchRetry } from "../model-runner/errors.js";
 import { CEILING_WAIT, recordedModelSpend, tokenCount } from "../model-runner/consent.js";
 import { registerJobKind, type BatchContext, type BatchResult, type JobKind } from "../record/jobs.js";
+import { holdForModelRun, holdForReviewRead, holdForSourceProblem, modelWaitFields, SOON_RETRY_MS } from "../record/wait-hold.js";
 import type { RecordWriter } from "../record/index.js";
 import { clearLearningRows, clearReviewRead, learningRunPrefix } from "../record/learning-rows.js";
 import { refreshOwnUsage } from "../record/own-usage.js";
@@ -66,7 +67,7 @@ export function learningOn(writer: RecordWriter, project: string, checkoutPath: 
 }
 
 function waitForIdle(state: Checkpoint, now: number): BatchResult<Checkpoint> {
-  return { checkpoint: { ...state, retryAt: now + 60_000 }, wait: "Waiting for agent sessions to go idle" };
+  return { checkpoint: { ...state, retryAt: now + 60_000 }, wait: "Waiting for agent sessions to go idle", hold: "soon" };
 }
 
 function pipelineSummary(state: PipelineState, gaps: readonly string[]): string {
@@ -93,10 +94,10 @@ function pipelineSummary(state: PipelineState, gaps: readonly string[]): string 
 function waitOn(error: unknown, state: Checkpoint, now: number): BatchResult<Checkpoint> | undefined {
   if (isModelLaunchError(error)) {
     const launchRetry = nextLaunchRetry(state.launchRetry, now);
-    return { checkpoint: { ...state, launchRetry, retryAt: launchRetry.retryAt }, wait: error.message };
+    return { checkpoint: { ...state, launchRetry, retryAt: launchRetry.retryAt }, ...modelWaitFields(error) };
   }
   if (error instanceof SourceError && error.problem !== "unavailable") {
-    return { checkpoint: { ...state, retryAt: error.retryAt ?? now + (error.problem === "login" ? 60_000 : 30_000) }, wait: error.message };
+    return { checkpoint: { ...state, retryAt: error.retryAt ?? now + (error.problem === "login" ? 60_000 : 30_000) }, wait: error.message, hold: holdForSourceProblem(error.problem) };
   }
   if (error instanceof ModelRunError && error.category === "usage_limit") {
     const reset = error.resetTime?.includes("T") ? Date.parse(error.resetTime) : NaN;
@@ -105,10 +106,10 @@ function waitOn(error: unknown, state: Checkpoint, now: number): BatchResult<Che
       kind: error.limitKind,
       ...(Number.isFinite(reset) ? { resetsAt: reset } : { reportedTime: usageLimitPause.shape.reportedTime.safeParse(error.resetTime).data }),
     });
-    return { checkpoint: { ...state, usageLimit, retryAt: reset > now ? reset : now + 60_000 }, wait: USAGE_LIMIT_WAIT };
+    return { checkpoint: { ...state, usageLimit, retryAt: reset > now ? reset : now + 60_000 }, wait: USAGE_LIMIT_WAIT, hold: holdForModelRun(error) };
   }
   if (error instanceof ModelRunError && error.category === "authentication") {
-    return { checkpoint: { ...state, retryAt: now + 60_000 }, wait: error.message };
+    return { checkpoint: { ...state, retryAt: now + 60_000 }, ...modelWaitFields(error) };
   }
   return undefined;
 }
@@ -231,10 +232,10 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       });
       if (!state.rawPurged) {
         if (weekly && weeklySchedule(writer, project) !== JSON.stringify(weekly)) return { checkpoint: state, done: true, summary: "A newer weekly schedule is in effect." };
-        if (!learningOn(writer, project, params.checkout, now)) return { checkpoint: state, wait: "Waiting: MEX is off here" };
+        if (!learningOn(writer, project, params.checkout, now)) return { checkpoint: state, wait: "Waiting: MEX is off here", hold: "blocked" };
         if (weekly && sessionsActive(writer, now)) return waitForIdle(state, now);
         // Without it nothing that is paid for could be checked, or saved.
-        if (!nativeBinary()) return { checkpoint: { ...state, retryAt: now + 60_000 }, wait: "Waiting: learning needs the installed check evaluator" };
+        if (!nativeBinary()) return { checkpoint: { ...state, retryAt: now + 60_000 }, wait: "Waiting: learning needs the installed check evaluator", hold: "blocked" };
       }
       await clearLearningChecks(writer.location.home, job.id);
       recoverNotes(writer, project);
@@ -308,7 +309,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
               if (read.kind === "login" || read.kind === "private") throw new SourceError("login");
               if (read.kind === "later") throw new SourceError("rate-limit", read.retryAt);
               if (read.kind !== "ready") {
-                return { checkpoint: { ...state, retryAt: deps.now() + 3000 }, wait: reviewReadNotice(read) ?? "Waiting for the review read" };
+                return { checkpoint: { ...state, retryAt: deps.now() + 3000 }, wait: reviewReadNotice(read) ?? "Waiting for the review read", hold: holdForReviewRead(read.kind) };
               }
               const { access, items } = read.snapshot;
               if (!isDeepStrictEqual(access.source, active.source) || access.visibility !== active.visibility) {
@@ -355,7 +356,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
           gaps: out.done && next.gaps.length > 0, summary: pipelineSummary(out.state, next.gaps), progress: out.progress };
       } catch (error) {
         if (error instanceof Stopped && writer.db.prepare("SELECT request FROM jobs WHERE id=?").get(job.id)?.request) {
-          return { checkpoint: state, wait: "Waiting to continue deep analysis" };
+          return { checkpoint: state, wait: "Waiting to continue deep analysis", hold: "soon", until: deps.now() + SOON_RETRY_MS };
         }
         if (error instanceof ScreenReviewChanged) {
           writer.db.prepare(`UPDATE settings SET value='' WHERE scope=? AND key=?

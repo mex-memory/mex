@@ -117,7 +117,7 @@ export function editedEntry(entry: KnowledgeEntry, input: NoteInput, now: Date):
   const changed: KnowledgeEntry = {
     mex: {
       id: entry.mex.id, kind: input.kind ?? entry.mex.kind, scope: input.scope ?? entry.mex.scope,
-      source: { type: "person", ref: `mex edit ${now.toISOString().slice(0, 10)}`, quote: input.text }, evidence: "person",
+      source: { type: "person", ref: `mex edit ${now.toISOString()}`, quote: input.text }, evidence: "person",
       one_line: input.oneLine ?? input.text.trim().replace(/\s+/gu, " "),
       // The old observations and trigger patterns no longer attest to this claim.
       checks: [], status: "active", created: entry.mex.created,

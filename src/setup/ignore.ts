@@ -7,6 +7,7 @@ import {
 } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
+import { bindGitCheckout } from "../record/git-checkout.js";
 import { classifySetupFileSystemError, SetupError } from "./errors.js";
 
 export const SETUP_IGNORE_PATH = ".mex/.gitignore" as const;
@@ -247,11 +248,9 @@ function isMissing(error: unknown): boolean {
 }
 
 function isIgnored(projectRoot: string, path: string): boolean {
-  const checked = spawnSync(
-    "git",
-    ["check-ignore", "--no-index", "--quiet", "--", path],
-    { windowsHide: true, cwd: projectRoot, encoding: "utf8" },
-  );
+  const checkout = bindGitCheckout(projectRoot, ["check-ignore", "--no-index", "--quiet", "--", path]);
+  const checked = spawnSync("git", checkout.args, { windowsHide: true, encoding: "utf8" });
+  checkout.close();
   if (checked.error) {
     throw new SetupIgnoreProtectionError("Could not run Git to verify local MEX data protection.", {
       cause: checked.error,

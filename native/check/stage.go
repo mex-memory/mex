@@ -12,6 +12,7 @@ import (
 
 	"github.com/mex-memory/mex/native/graph"
 	"github.com/mex-memory/mex/native/index"
+	"github.com/mex-memory/mex/native/internal/crossing"
 	"github.com/mex-memory/mex/native/internal/judgement"
 	"github.com/mex-memory/mex/native/internal/rulechange"
 	pathscope "github.com/mex-memory/mex/native/internal/scope"
@@ -158,6 +159,7 @@ func RunStage(opts StageOptions) (StageReport, error) {
 
 	var fresh []localrecord.Verdict
 	var valid []string
+	var crossed *crossing.Set
 	for _, l := range loaded {
 		if l.Err != nil {
 			report.Invalid++
@@ -254,6 +256,31 @@ func RunStage(opts StageOptions) (StageReport, error) {
 			res.Verdict = Held
 			item.Label = "checked by model"
 			res.Label = item.Label
+		}
+		// A deliberate crossing is not stored as broken while the edit is
+		// still uncommitted. Holding it under this inputs hash would also
+		// survive the commit of these same bytes, so the old row is left
+		// as it was, or pointed off the dirty hash.
+		if (res.Verdict == Broken || res.Verdict == Changed) && signal == nil && !res.CompleteGone() && opts.RecordDirectory != "" {
+			if crossed == nil {
+				crossed = crossing.Open(opts.RecordDirectory, opts.Checkout)
+			}
+			if crossed.Keeps(l.Entry.ID) {
+				if v, ok := cached[l.Entry.ID]; ok && v.Verdict == Held {
+					keep()
+					continue
+				}
+				item.Verdict = Held
+				report.Counts[Held]++
+				report.Items = append(report.Items, item)
+				if v, ok := cached[l.Entry.ID]; ok {
+					v.Verdict = Held
+					v.InputsHash = "uncommitted-crossing"
+					v.CheckedAt = checkedAt
+					fresh = append(fresh, v)
+				}
+				continue
+			}
 		}
 		report.Evaluated++
 		report.Counts[res.Verdict]++

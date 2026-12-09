@@ -1,8 +1,24 @@
-# MEX 0.9.0-beta.2
+# MEX 0.9.0-beta.2.1
 
-Install with `npm i -g mex-agent` and run `mex` in your repo. Use Node.js 22.17 or newer.
+A fix release for 0.9.0-beta.2. Install with `npm i -g mex-agent` and run `mex` in your repo. Use Node.js 22.17 or newer.
 
-## What's new
+## Fixed in beta.2.1
+
+- A slow or busy git no longer turns into a wrong answer. Setup, install and uninstall wait a little longer for git, and if it still doesn't answer they change nothing and tell you. When git refuses, MEX quotes git's own message.
+- On Windows, a checkout whose path is 260 characters or longer works with Git for Windows 2.45. A newer git refuses such a folder outright, so MEX says why and asks you to move the checkout to a shorter path, instead of calling it "not a git repo".
+- `mex uninstall` right after `mex setup` restores everything. Before, it could stop halfway.
+- Reads and edits your agent makes through shell commands count like its own file tools, so rules for a file reach the agent and the edit check sees the change.
+- Your repo's own check command (`npm run check`, `make ci`, `./gradlew check` and others) is recognised. Stop checks stop asking for tests that command already ran, including when the agent edits and runs the check in one shell command.
+- The next session hears only about unfinished work from the last one: its request, its uncommitted files, and a failed test or build until one like it passes. A finished session hands on nothing.
+- A rule your agent knowingly crossed stays in force until that edit is committed, and MEX tells you which rule it was.
+- The background helper stops when its remaining work is waiting on you (a sign-in, background agents off, automatic work off), and `mex jobs` says what is waiting and why.
+- Windows on Arm gets the native code map engine.
+- Team notes on Windows checkouts with `core.autocrlf=true` are no longer all labelled "not on default branch".
+- The rule-file review flags far fewer lines that aren't really out of date.
+- Uninstall removes the empty folders MEX created, and personal rules stay out of Git after you rename or move their folder.
+- Clearer setup and status text for languages the code map doesn't cover yet, the background helper, and upgrading a team from 0.8.
+
+## What's new in 0.9
 
 - Setup reads your repo for free. It finds repo commands and code facts, builds a code map, and asks a few questions when it needs your help.
 - Optional deep analysis learns rules from pull request reviews, past fixes, and contributor docs. It uses your Claude Code or Codex plan only after you approve it. Use `mex learn --review` to see the rules.
@@ -14,14 +30,15 @@ Install with `npm i -g mex-agent` and run `mex` in your repo. Use Node.js 22.17 
 
 The 0.9 workflow uses checked notes in place of the wiki. It drops the Hub, wiki commands, and the Inbox and Relay skills. Your existing human-written docs stay available.
 
-Update the CLI and run `mex` in the old repo. Run `mex upgrade` to preview the import and cleanup, then use the exact apply command it prints. Review and merge the local upgrade branch when your team is ready. Applying pushes nothing. See the [README](README.md#upgrading-from-mex-08) for the full steps.
+Update the CLI and run `mex` in the old repo. Run `mex upgrade` to preview the import and cleanup, then use the exact apply command it prints. Review and merge the local upgrade branch when your team is ready. Applying pushes nothing. Everyone working in the repo needs MEX 0.9 before that branch merges. See the [README](README.md#upgrading-from-mex-08) for the full steps.
 
 ## Known limits
 
 - Learned rules mostly reach the agent as text. In some cases a rule can pause an edit.
 - This release supports Claude Code and Codex. Full support for other agents comes in MEX 0.9.0.
-- On Windows on Arm, the code map uses a slower built-in engine.
 
 ## Going back to 0.8.5
 
 Run `mex uninstall` before replacing the CLI, so the current version can remove the hooks that point to it. Then run `npm i -g mex-agent@0.8.5`.
+
+Going back to beta.2 doesn't work: beta.2.1 adds a column to MEX's local record, and beta.2 refuses a record that beta.2.1 has used.

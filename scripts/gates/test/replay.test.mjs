@@ -89,7 +89,7 @@ test('the pinned replies cover the recorded delivery moments', () => {
   const reply = (session, index) => session.expected[index].reply.hookSpecificOutput;
   assert.match(reply(claude, 0).additionalContext, /mx_brief01/);
   assert.deepEqual(claude.expected[1], { event: 'UserPromptSubmit', reply: {} });
-  assert.match(reply(claude, 2).additionalContext, /^\[mex block\]\npool\.ts:1 export function rotatePool\(\) \{$/);
+  assert.match(reply(claude, 2).additionalContext, /^\[mex block\]\npool\.ts:1 export function rotatePool\(\) \{\n\nMEX: the person said "Inspect rotatePool in pool\.ts"\. If it is a lasting rule or fact for later sessions, save it in their words with mex note "<their words>" and tell them\. If it is only this task, do nothing\.$/);
   assert.match(reply(claude, 4).additionalContext, /mx_recipe01/);
   assert.match(reply(claude, 6).additionalContext, /mx_fix001/);
   assert.match(reply(claude, 8).additionalContext, /mx_pool01/);

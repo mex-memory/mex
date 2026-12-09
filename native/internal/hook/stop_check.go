@@ -7,6 +7,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mex-memory/mex/native/delivery/entries"
@@ -17,11 +18,11 @@ import (
 const stopCheckPending = "learn-stop-pending"
 const stopCheckPointers = "learn-stop-pointers"
 
-var stopCheckProject = regexp.MustCompile(`^[gf]-[a-f0-9]{24}$`)
-var stopCheckEntry = regexp.MustCompile(`^mx_[a-z0-9]{6,64}$`)
+var stopCheckProject = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[gf]-[a-f0-9]{24}$`) })
+var stopCheckEntry = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^mx_[a-z0-9]{6,64}$`) })
 
 func stopCheckEnabled(directory, project string) bool {
-	if directory == "" || !stopCheckProject.MatchString(project) {
+	if directory == "" || !stopCheckProject().MatchString(project) {
 		return false
 	}
 	var setting struct {
@@ -165,7 +166,7 @@ func stopCheckPrompt(ev contract.Event, h home, directory string, now time.Time)
 		return "", nil
 	}
 	for _, flag := range pointer.Flags {
-		if !stopCheckEntry.MatchString(flag.ID) {
+		if !stopCheckEntry().MatchString(flag.ID) {
 			return "", nil
 		}
 	}

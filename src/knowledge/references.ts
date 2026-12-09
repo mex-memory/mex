@@ -4,6 +4,7 @@ import { parseDocument } from "yaml";
 import { absolutePath, realPath } from "../record/project.js";
 import { KnowledgeError, KNOWLEDGE_LIMITS } from "./contract.js";
 import { readBoundedTextFile } from "./files.js";
+import { ciKnownFrom, collectCiScripts, normalizeCiLine, resolveCiLine } from "../repo-start/history/commands.js";
 import { readNode } from "../repo-start/recipes/node.js";
 import { makeTargets, readCargo, readGradle, readPython } from "../repo-start/recipes/other.js";
 import { RepoFiles } from "../repo-start/recipes/source.js";
@@ -191,9 +192,21 @@ export function references(root: string): References {
       } else {
         const parsed = repoYaml(text);
         if (parsed.unreadable) { result.gaps.push(`${name} could not be read.`); continue; }
-        const data = parsed.value as { jobs?: Record<string, { steps?: Array<{ run?: unknown }> }> } | null;
+        const data = parsed.value as { env?: unknown; jobs?: Record<string, Record<string, unknown>> } | null;
         for (const job of Object.values(data?.jobs ?? {})) {
-          for (const step of job?.steps ?? []) addRuns(step?.run);
+          if (!job || typeof job !== "object" || Array.isArray(job)) continue;
+          const body = job as Record<string, unknown>;
+          const steps = Array.isArray(body.steps) ? body.steps : [];
+          for (const raw of steps) {
+            const step = raw && typeof raw === "object" ? raw as Record<string, unknown> : undefined;
+            addRuns(step?.run);
+            if (!step || typeof step.run !== "string") continue;
+            const known = ciKnownFrom({ env: data?.env }, body, step);
+            for (const line of step.run.split(/\r?\n/u)) {
+              const resolved = resolveCiLine(line, known);
+              if (resolved) addRuns(resolved);
+            }
+          }
         }
       }
     }
@@ -221,6 +234,19 @@ export function references(root: string): References {
     }
     if (config.truncated) result.truncated = true;
     walk(".github/workflows", "ci"); walk("docs", "docs");
+    for (const file of ["azure-pipelines.yml", "azure-pipelines.yaml", ".gitlab-ci.yml", ".circleci/config.yml"]) {
+      const text = read(file);
+      if (!text) continue;
+      const parsed = repoYaml(text);
+      if (parsed.unreadable) { result.gaps.push(`${file} could not be read.`); continue; }
+      for (const script of collectCiScripts(parsed.value)) {
+        addRuns(script);
+        for (const line of script.split(/\r?\n/u)) {
+          const resolved = resolveCiLine(line);
+          if (resolved) addRuns(resolved);
+        }
+      }
+    }
     rootDocs();
   } catch (e) { if (!(e instanceof Full)) throw e; }
   return result;
@@ -232,9 +258,26 @@ export function withoutEnvironment(command: string): string {
   return command.replace(new RegExp(`^${ENV_ASSIGNMENTS}`, "u"), "");
 }
 
+const normalizedRuns = new WeakMap<References, Set<string>>();
+
+/** Workflow text still contains `${{ }}`. The recorded command is the typed form of that line. */
+function typedRuns(source: References): Set<string> {
+  let known = normalizedRuns.get(source);
+  if (known) return known;
+  known = new Set();
+  for (const run of source.commands) {
+    const typed = normalizeCiLine(withoutEnvironment(run));
+    if (typed) known.add(typed);
+  }
+  normalizedRuns.set(source, known);
+  return known;
+}
+
 export function commandExists(command: string, source: References): boolean {
   const original = command.trim();
   if (source.commands.has(original) || source.exact?.has(original)) return true;
+  const typed = normalizeCiLine(withoutEnvironment(original));
+  if (typed && typedRuns(source).has(typed)) return true;
   if (/[;&|<>$`\r\n]/u.test(command)) return false;
   const trimmed = withoutEnvironment(original);
   if (source.commands.has(trimmed)) return true;

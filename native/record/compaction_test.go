@@ -6,7 +6,7 @@ import (
 )
 
 func TestCompactionJournalUsesRecordedSessionCheckout(t *testing.T) {
-	h, err := OpenHooks(testLocation(t))
+	h, err := openHooks(testLocation(t), testBudget)
 	if err != nil {
 		t.Fatal(err)
 	}

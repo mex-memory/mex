@@ -12,17 +12,18 @@ import { recordLocation, type LocationOptions } from "../record/location.js";
 import { withContainedArtifactLock } from "../team/artifacts/filesystem.js";
 import { binaryFileName, findNativeBinary, selfTestBinary, type SelfTestResult } from "../hooks/shim/binary.js";
 import { cliEntryPath, launcherFile } from "../hooks/shim/launcher.js";
-import { assertUntracked, digest, equalSnapshot, installPath, isDigest, matchesRecorded, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
+import { assertUntracked, clearUntrackedCache, digest, equalSnapshot, installPath, isDigest, matchesRecorded, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, prepareUntracked, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
 import { agentSettings, CODEX_TRUST_NOTICE, FAILURE_BLOCKS, installSettings, withoutSettings, isLegacyHandler, parseSettings, removeHandlers, type Agent, type HookCommand } from "./settings.js";
 import { decodeRecorded, restoreSettings } from "./recovery.js";
 import { opencodePlugin, OPENCODE_PLUGIN_MARKER } from "./opencode-plugin.js";
 import { journaledExcludeFiles, restoreExcludeBlocks } from "../repo-start/exclude.js";
 import { nativeUninstallPaths, restoreNativeFiles } from "../knowledge/native-journal.js";
-import { previewLegacyNativeFiles, restoreLegacyNativeFiles } from "../knowledge/native-write.js";
+import { previewLegacyNativeFiles, restoreLegacyNativeFiles, restoreMovedNativeFiles } from "../knowledge/native-write.js";
 import { journaledMarkers, restoreFolderMarkers } from "../repo-start/folder.js";
 import { compactSettingFiles, undoManagedCompaction } from "../compaction/control.js";
 import { stopBackground, type BackgroundProcess } from "../record/background-stop.js";
 import { backgroundSettings } from "../record/background.js";
+import { previewDirectories, recordCreatedParent, restoreCreatedParents } from "./directories.js";
 
 const PREFIX = "file-v1:";
 const MAX_CHANGES = 512;
@@ -89,6 +90,7 @@ function recordChange(writer: RecordWriter, change: InstallChange, options: Inst
   writeRecovery(writer);
   options.beforeWrite?.(change);
   try {
+    if (change.after.data !== null) recordCreatedParent(writer, change.path);
     replaceFile(change.path, change.before, change.after);
   } catch (error) {
     // A checked replacement that failed did not apply this delta. Retain its
@@ -277,7 +279,7 @@ export async function installAgents(options: InstallOptions = {}): Promise<Insta
         result.runnerProblem = timedOut ? "timeout" : "failed";
         result.notices.push(timedOut
           ? "MEX's hook is still starting. Run mex again in a moment."
-          : "MEX's native hook isn't installed, so your agents get no MEX knowledge yet (the hooks only fail open). Reinstall MEX to fix it.");
+          : "MEX's native hook is missing, so your agents get no MEX knowledge yet. Run npm install -g --include=optional mex-agent, then mex install.");
       }
       const put = (path: string, bytes: Buffer, agent = "mex", kind: InstallChange["kind"] = "runtime", mode?: number, expected?: Snapshot) => {
         path = resolve(path);
@@ -411,6 +413,19 @@ export function installationChanges(options: LocationOptions = {}): InstallRow[]
   } finally { reader.close(); }
 }
 
+/** Empty folders a real uninstall would remove, and folders it has to leave because this filesystem recorded no id. */
+export function previewRemovableDirectories(options: LocationOptions = {}): { directories: string[]; notes: string[] } {
+  const reader = openRecordReadOnly(options);
+  if (!reader) return { directories: [], notes: [] };
+  try {
+    if (reader.diagnostic) throw new Error(reader.diagnostic);
+    return previewDirectories({
+      get: (sql, ...values) => reader.get(sql, ...values as never[]),
+      all: (sql, ...values) => reader.all(sql, ...values as never[]),
+    });
+  } finally { reader.close(); }
+}
+
 /** Additional local changes that uninstall restores along with the installed hooks. */
 export function additionalUninstallPaths(options: LocationOptions = {}): string[] {
   const reader = openRecordReadOnly(options);
@@ -422,13 +437,26 @@ export function additionalUninstallPaths(options: LocationOptions = {}): string[
   } finally { reader.close(); }
 }
 
+/** Every file restore may check, gathered before the first edit so git is asked once. */
+function restoreCheckPaths(writer: RecordWriter): string[] {
+  const paths = new Set<string>();
+  try { for (const row of activeRows(writer)) paths.add(row.path); } catch { /* that restore reports the same limit */ }
+  try {
+    const native = writer.db.prepare("SELECT path FROM installs WHERE key=?").all("native-v1:file") as Array<{ path: string }>;
+    for (const row of native) paths.add(row.path);
+  } catch { /* the journal restore checks whatever is left */ }
+  try { for (const path of compactSettingFiles(writer)) paths.add(path); } catch { /* compaction restore checks its own files */ }
+  paths.add(recoveryFile(writer.location.home));
+  return [...paths];
+}
+
 function installationRunner(options: LocationOptions): string | undefined {
   const reader = openRecordReadOnly(options);
   try { return reader?.setting("global", "install.runner"); }
   finally { reader?.close(); }
 }
 
-export interface UninstallResult { restored: string[]; conflicts: string[]; purged: boolean; }
+export interface UninstallResult { restored: string[]; conflicts: string[]; notes: string[]; purged: boolean; }
 
 export function restoreChange(row: InstallRow): void {
   if (row.key === `${PREFIX}settings`) { assertUntracked(row.path); restoreSettings(row); return; }
@@ -456,20 +484,24 @@ function restoreRuntime(rows: InstallRow[]): void {
 
 export async function uninstallAgents(options: LocationOptions & { purge?: boolean; backgroundProcess?: BackgroundProcess } = {}): Promise<UninstallResult> {
   const location = recordLocation({ ...options, create: false });
-  const result: UninstallResult = { restored: [], conflicts: [], purged: false };
+  const result: UninstallResult = { restored: [], conflicts: [], notes: [], purged: false };
   if (!existsSync(location.record)) return result;
   const writer = openRecord({ ...options, home: location.home });
   try {
     await withContainedArtifactLock(location.home, "install", ".install.lock", async () => {
       const stopConflict = await stopBackground(writer, backgroundSettings(writer).leaseMs, options.backgroundProcess);
       if (stopConflict) { result.conflicts.push(stopConflict); return; }
+      try {
+      prepareUntracked(restoreCheckPaths(writer));
       const compaction = undoManagedCompaction(writer);
       result.restored.push(...compaction.restored);
       result.conflicts.push(...compaction.conflicts);
       // Repository exclude-file blocks don't depend on the hooks; undo them first.
-      for (const undone of [restoreNativeFiles(writer), restoreLegacyNativeFiles(writer), restoreExcludeBlocks(writer), restoreFolderMarkers(writer)]) {
+      for (const undone of [restoreMovedNativeFiles(writer), restoreNativeFiles(writer), restoreLegacyNativeFiles(writer), restoreExcludeBlocks(writer), restoreFolderMarkers(writer)]) {
         result.restored.push(...undone.restored);
         result.conflicts.push(...undone.conflicts);
+        const notes = "notes" in undone ? undone.notes : undefined;
+        if (Array.isArray(notes)) result.notes.push(...notes);
       }
       const rows = activeRows(writer);
       const settings = rows.filter(row => row.key === `${PREFIX}settings`);
@@ -493,6 +525,9 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
           result.restored.push(group[0].path);
         } catch { result.conflicts.push(group[0].path); }
       }
+      const directories = restoreCreatedParents(writer);
+      result.conflicts.push(...directories.conflicts);
+      result.notes.push(...directories.notes);
       try { compactInstallJournal(writer); } catch { /* The record keeps old copies; uninstall itself succeeded. */ }
       if (!result.conflicts.length) {
         clearObservations(writer.db);
@@ -506,6 +541,7 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
           catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") { result.conflicts.push("Cannot confirm model work has stopped."); break; } }
         }
       }
+      } finally { clearUntrackedCache(); }
     });
   } finally { writer.close(); }
   if (options.purge && !result.conflicts.length) {

@@ -79,7 +79,7 @@ export function createFailPassKind(): JobKind<FailPassParams, Checkpoint> {
     joins: (open, params) => { try { return (JSON.parse(open.params) as FailPassParams).checkout === params.checkout; } catch { return false; } },
     async runBatch({ writer, job, params, checkpoint }) {
       const project = job.project_id!, state = { batches: (checkpoint?.batches ?? 0) + 1 };
-      if (!allowed(writer, project, params.checkout)) return { checkpoint: state, wait: OFF };
+      if (!allowed(writer, project, params.checkout)) return { checkpoint: state, wait: OFF, hold: "blocked" };
       const read = readFailPass(writer, project, params.checkout);
       if (!read) return { checkpoint: state, done: true, gaps: true, summary: "No compatible capture journal" };
       const owned = (gate: RecordWriter) => {

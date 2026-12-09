@@ -315,6 +315,50 @@ describe("filter batches and provenance", () => {
     expect(filterPending(writer.location.directory, writer)).toBe(true);
     registerJobKind(createFilterKind(deps)); expect(queuePendingFilters(writer, enqueueJob)).toBe(1);
   });
+  it("claims a usage-limit wait from the stored reset, not the sentence", async () => {
+    let clock = now;
+    deps.clock = () => clock;
+    const resetAt = now + 60_000;
+    const reset = new Date(resetAt).toISOString();
+    let limited = true;
+    deps.model = vi.fn(async request => {
+      if (limited) throw new ModelRunError("usage_limit", "codex", reset);
+      calls.push(request);
+      return answer(request);
+    });
+    add("s", "Tests use vitest because the project chose it.");
+    const id = queue();
+    const waiting = await run(id);
+    expect(waiting).toMatchObject({ state: "waiting", wait_hold: "soon", reason: "The selected agent reached its usage limit." });
+    const saved = JSON.parse(waiting.checkpoint!) as { usageLimitResetsAt?: number; waitUntil?: number };
+    expect(saved.usageLimitResetsAt).toBe(resetAt);
+    expect(saved.waitUntil).toBe(resetAt);
+    expect(requeueReadyJobs(writer)).toBe(0);
+    writer.db.prepare("UPDATE jobs SET reason='Paused.' WHERE id=?").run(id);
+    expect(requeueReadyJobs(writer)).toBe(0);
+    expect(row(id).state).toBe("waiting");
+    writer.db.prepare("UPDATE jobs SET reason=? WHERE id=?").run("The selected agent reached its usage limit.", id);
+    clock = resetAt;
+    expect(requeueReadyJobs(writer)).toBe(1);
+    expect(row(id).state).toBe("queued");
+    limited = false;
+    const next = await run(id);
+    expect(next.reason).not.toBe("The selected agent reached its usage limit.");
+    expect(next.state).not.toBe("waiting");
+  });
+  it("does not claim a sign-in wait on every poll", async () => {
+    deps.model = vi.fn(async () => { throw new ModelRunError("authentication", "codex"); });
+    add("s", "Tests use vitest because the project chose it.");
+    const id = queue();
+    const waiting = await run(id);
+    expect(waiting).toMatchObject({ state: "waiting", wait_hold: "blocked", reason: "Sign in to the selected agent CLI before retrying." });
+    expect(JSON.parse(waiting.checkpoint!).waitsOnPerson).toBe(true);
+    expect(requeueReadyJobs(writer)).toBe(0);
+    writer.db.prepare("UPDATE jobs SET reason='Paused.' WHERE id=?").run(id);
+    expect(requeueReadyJobs(writer)).toBe(0);
+    expect(row(id).state).toBe("waiting");
+    expect(row(id).state).not.toBe("queued");
+  });
   it("backs off after a launch failure even when another session requests the filter", async () => {
     let clock = now;
     deps.clock = () => clock;
@@ -330,7 +374,7 @@ describe("filter batches and provenance", () => {
     mark("first", "source");
     expect(queuePendingFilters(writer, enqueueJob)).toBe(1);
     const id = String(writer.db.prepare("SELECT id FROM jobs WHERE kind='filter'").get()!.id);
-    expect(await run(id)).toMatchObject({ state: "waiting", failures: 0, reason: "The model command could not start." });
+    expect(await run(id)).toMatchObject({ state: "waiting", failures: 0, reason: "The model command could not start.", wait_hold: "blocked" });
     mark("second", "new-session");
     for (let poll = 0; poll < 10; poll++) {
       expect(requeueReadyJobs(writer)).toBe(0);
@@ -343,7 +387,7 @@ describe("filter batches and provenance", () => {
     expect(requeueReadyJobs(writer)).toBe(1);
     vi.stubEnv("MEX_SETUP_BACKGROUND_AGENTS", "0");
     model.mockImplementationOnce(runModel);
-    expect(await run(id)).toMatchObject({ state: "waiting", failures: 0, reason: "Background agent commands are off." });
+    expect(await run(id)).toMatchObject({ state: "waiting", failures: 0, reason: "Background agent commands are off.", wait_hold: "blocked" });
     clock += 30_000;
     expect(requeueReadyJobs(writer)).toBe(0);
     clock += 30_000;
@@ -355,7 +399,7 @@ describe("filter batches and provenance", () => {
   it("automatically resumes when consolidation makes room in the candidate store", async () => {
     add("s", "Tests use vitest because the project chose it.");
     for (let n = 0; n < 128; n++) writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(project, `filter.batch.full${n}`, "{}");
-    const id = queue(); expect((await run(id)).state).toBe("waiting"); expect(calls).toHaveLength(0);
+    const id = queue(); const waited = await run(id); expect(waited).toMatchObject({ state: "waiting", wait_hold: "blocked" }); expect(calls).toHaveLength(0);
     writer.db.prepare("DELETE FROM settings WHERE scope=? AND key='filter.batch.full0'").run(project);
     expect(requeueReadyJobs(writer)).toBe(1);
   });

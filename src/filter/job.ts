@@ -8,6 +8,7 @@ import { ENTRY_KINDS, CheckSchema, assertPersonQuote, validateEntry, type EntryC
 import { readEntryFile } from "../knowledge/files.js";
 import { assertNoSecrets, stripHidden } from "../knowledge/gates.js";
 import { isModelLaunchError, launchRetryPending, nextLaunchRetry, type LaunchRetry } from "../model-runner/errors.js";
+import { modelWaitFields, usageLimitResetsAt } from "../record/wait-hold.js";
 import { runModel, ModelWaitError, ModelRunError, selectModel, DEFAULT_MODELS, type ModelRequest } from "../model-runner/index.js";
 import { hash, position, samePosition, readSource, type Position } from "../judge/evidence.js";
 import { recordChecks } from "../judge/native.js";
@@ -37,9 +38,23 @@ export interface FilterCandidate extends Omit<Answer, "checks"> {
 }
 interface CachedBatch { version: 1; phase: "draft" | "complete"; input_hash: string; position: Position;
   answers: Answer[]; repair_attempted?: boolean; repair?: Answer[]; candidates?: FilterCandidate[]; model: string; tokens: number; }
-interface Checkpoint { position: Position; scanAfter?: number; carry?: number[]; launchRetry?: LaunchRetry; }
+interface Checkpoint { position: Position; scanAfter?: number; carry?: number[]; launchRetry?: LaunchRetry; usageLimitResetsAt?: number; waitsOnPerson?: boolean; }
 export interface FilterDependencies { model: typeof runModel; recordChecks: typeof recordChecks; clock: () => number; cheap?: boolean; publication?: Partial<PublicationDependencies>; aids?: AidRanker; }
 const dependencies: FilterDependencies = { model: runModel, recordChecks, clock: Date.now };
+
+/** A usage-limit reset and a sign-in hold belong only to that wait. Another wait must not inherit them. */
+function withoutWaitMarks(state: Checkpoint): Checkpoint {
+  if (state.usageLimitResetsAt === undefined && !state.waitsOnPerson) return state;
+  const next = { ...state };
+  delete next.usageLimitResetsAt;
+  delete next.waitsOnPerson;
+  return next;
+}
+
+function waitsOnPerson(checkpoint: string | null): boolean {
+  try { return checkpoint != null && (JSON.parse(checkpoint) as Checkpoint).waitsOnPerson === true; }
+  catch { return false; }
+}
 const BATCH_BYTES = 512 << 10, STORE_BYTES = 8 << 20;
 
 export const candidateSchema = Item.omit({ checks: true }).extend({ checks: z.array(CheckSchema).max(32), needs_checks: z.boolean(), source: sourceSchema }).strict();
@@ -150,29 +165,29 @@ export function createFilterKind(deps: FilterDependencies = dependencies): JobKi
     async runBatch({ writer, job, params, checkpoint }) {
       const project = job.project_id!, at = await position(params.checkout), state: Checkpoint = { ...checkpoint, position: checkpoint?.position ?? at };
       try {
-        if (!filterAllowed(writer, project, params)) return { checkpoint: state, wait: "Waiting: capture or MEX is off here" };
-        if (project.startsWith("g-") && !at.head) return { checkpoint: state, wait: "Waiting: Git checkout identity is unavailable" };
+        if (!filterAllowed(writer, project, params)) return { checkpoint: withoutWaitMarks(state), wait: "Waiting: capture or MEX is off here", hold: "blocked" };
+        if (project.startsWith("g-") && !at.head) return { checkpoint: withoutWaitMarks(state), wait: "Waiting: Git checkout identity is unavailable", hold: "blocked" };
         // Statement learning off: typed text is handled by not reading it.
         if (!statementsOn(writer)) acknowledgeTyped(writer, project, params.checkout);
-        if (!samePosition(state.position, at)) { finishRequest(writer, params); return { checkpoint: state, done: true, gaps: true, summary: "Checkout changed; filter candidates remain local" }; }
+        if (!samePosition(state.position, at)) { finishRequest(writer, params); return { checkpoint: withoutWaitMarks(state), done: true, gaps: true, summary: "Checkout changed; filter candidates remain local" }; }
         const publication = await publishNext(writer, project, params, job, deps.publication);
-        if (publication) return { checkpoint: state, ...publication };
+        if (publication) return { checkpoint: withoutWaitMarks(state), ...publication };
         const consolidated = await consolidateNext(writer, project, params, job, deps, at);
-        if (consolidated) return { checkpoint: state, ...consolidated };
+        if (consolidated) return { checkpoint: withoutWaitMarks(state), ...consolidated };
         const cheap = deps.cheap ?? (!!DEFAULT_MODELS[params.agent].cheap && selectModel(params.agent, { role: "cheap" }) !== selectModel(params.agent, { role: "best" }));
         const scan: ScanWindow = { after: state.scanAfter ?? 0, carry: state.carry };
         const input = filterInput(writer, project, params, cheap, deps.clock(), scan);
         if (!input) {
           advanceConsumed(writer, project);
-          if (scan.more) return { checkpoint: { ...state, scanAfter: scan.through, carry: scan.deferred }, summary: "Scanning later captured messages; earlier active sessions remain unread" };
+          if (scan.more) return { checkpoint: { ...withoutWaitMarks(state), scanAfter: scan.through, carry: scan.deferred }, summary: "Scanning later captured messages; earlier active sessions remain unread" };
           finishRequest(writer, params);
-          return { checkpoint: state, done: true, summary: "Memory filter caught up; active sessions were left unread" };
+          return { checkpoint: withoutWaitMarks(state), done: true, summary: "Memory filter caught up; active sessions were left unread" };
         }
-        if (deps === dependencies && !nativeBinary()) return { checkpoint: state, wait: "Waiting: the filter needs the installed check evaluator" };
+        if (deps === dependencies && !nativeBinary()) return { checkpoint: withoutWaitMarks(state), wait: "Waiting: the filter needs the installed check evaluator", hold: "blocked" };
         const key = hash(JSON.stringify({ input: stableInput(input), position: at })).slice(7);
         let cached = readFilterBatch(writer, project, key);
         if (!cached) {
-          if (!candidateRoom(writer, project)) return { checkpoint: state, wait: "Waiting: local filter candidates need consolidation" };
+          if (!candidateRoom(writer, project)) return { checkpoint: withoutWaitMarks(state), wait: "Waiting: local filter candidates need consolidation", hold: "blocked" };
         }
         const prompt = filterPrompt(input);
         if (Buffer.byteLength(prompt) > FILTER_LIMITS.promptBytes) throw new Error("The filter's prompt limit was reached.");
@@ -184,12 +199,12 @@ export function createFilterKind(deps: FilterDependencies = dependencies): JobKi
         };
         if (!cached) {
           const result = await call(prompt), answers = parse(result.text, input).filter(a => a.label !== "task");
-          if (!await unchanged(writer, project, params, input, at)) return { checkpoint: state, summary: "Filter response discarded: source, checkout or consent changed" };
+          if (!await unchanged(writer, project, params, input, at)) return { checkpoint: withoutWaitMarks(state), summary: "Filter response discarded: source, checkout or consent changed" };
           cached = { version: 1, phase: "draft", input_hash: key, position: at, answers, model: result.selectedModel,
             tokens: result.usage.input + result.usage.output + result.usage.cache_write + result.usage.cache_read };
           save(writer, project, cached, job);
         }
-        if (cached.phase === "complete") return { checkpoint: state, done: true, summary: "Filter batch already saved" };
+        if (cached.phase === "complete") return { checkpoint: withoutWaitMarks(state), done: true, summary: "Filter batch already saved" };
         const request = { checkout: params.checkout, project_id: project, mex_home: writer.location.home, record_directory: writer.location.directory };
         async function checked(answers: Answer[]) {
           const out = new Map<Answer, EntryCheck[] | undefined>();
@@ -220,7 +235,7 @@ export function createFilterKind(deps: FilterDependencies = dependencies): JobKi
             && b.text === a.text && b.one_line === a.one_line && b.label === a.label && b.kind === a.kind && JSON.stringify(b.scope) === JSON.stringify(a.scope) && b.private === a.private))) throw new Error("The filter's check repair changed its source or claim.");
           cached.repair = repaired;
           cached.tokens += result.usage.input + result.usage.output + result.usage.cache_write + result.usage.cache_read;
-          if (!await unchanged(writer, project, params, input, at)) return { checkpoint: state, summary: "Filter check repair discarded: inputs changed" };
+          if (!await unchanged(writer, project, params, input, at)) return { checkpoint: withoutWaitMarks(state), summary: "Filter check repair discarded: inputs changed" };
           save(writer, project, cached, job);
         }
         if (cached.repair) {
@@ -238,11 +253,11 @@ export function createFilterKind(deps: FilterDependencies = dependencies): JobKi
         });
         for (const candidate of candidates) for (const check of candidate.checks) for (const [path, baseline] of Object.entries(check.files)) {
           const current = readSource(params.checkout, path);
-          if (current === null || hash(current) !== baseline) return { checkpoint: state, summary: "Filter check inputs changed; checking again" };
+          if (current === null || hash(current) !== baseline) return { checkpoint: withoutWaitMarks(state), summary: "Filter check inputs changed; checking again" };
         }
         const fresh = filterInput(writer, project, params, cheap, deps.clock(), { after: state.scanAfter ?? 0, carry: state.carry });
         if (!fresh || hash(JSON.stringify(stableInput(fresh))) !== hash(JSON.stringify(stableInput(input))) || !await unchanged(writer, project, params, input, at))
-          return { checkpoint: state, summary: "Filter response discarded: session activity or source changed" };
+          return { checkpoint: withoutWaitMarks(state), summary: "Filter response discarded: session activity or source changed" };
         cached = { ...cached, phase: "complete", candidates };
         save(writer, project, cached, job, () => {
           for (const m of input.messages) writer.db.prepare("INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
@@ -250,12 +265,18 @@ export function createFilterKind(deps: FilterDependencies = dependencies): JobKi
           for (const n of input.notes) writer.db.prepare("INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value").run(project, `filter.note.${n.id}`, n.hash);
           advanceConsumed(writer, project);
         });
-        return { checkpoint: state, results: candidates.length, tokens: cached.tokens, summary: `${candidates.length} local filter candidates saved` };
+        return { checkpoint: withoutWaitMarks(state), results: candidates.length, tokens: cached.tokens, summary: `${candidates.length} local filter candidates saved` };
       } catch (error) {
         // Preserve the original checkout position even when the very first call waits.
-        if (isModelLaunchError(error)) return { checkpoint: { ...state, launchRetry: nextLaunchRetry(state.launchRetry, deps.clock()) }, wait: error.message };
-        if (error instanceof ModelWaitError || (error instanceof ModelRunError && ["authentication", "usage_limit"].includes(error.category)))
-          return { checkpoint: state, wait: error.message };
+        if (isModelLaunchError(error)) return { checkpoint: { ...withoutWaitMarks(state), launchRetry: nextLaunchRetry(state.launchRetry, deps.clock()) }, ...modelWaitFields(error, deps.clock()) };
+        if (error instanceof ModelRunError && error.category === "usage_limit") {
+          const fields = modelWaitFields(error, deps.clock());
+          return { checkpoint: { ...withoutWaitMarks(state), usageLimitResetsAt: fields.until }, ...fields };
+        }
+        if (error instanceof ModelRunError && error.category === "authentication")
+          return { checkpoint: { ...withoutWaitMarks(state), waitsOnPerson: true }, ...modelWaitFields(error, deps.clock()) };
+        if (error instanceof ModelWaitError)
+          return { checkpoint: withoutWaitMarks(state), ...modelWaitFields(error, deps.clock()) };
         throw error;
       }
     },
@@ -264,9 +285,13 @@ export function createFilterKind(deps: FilterDependencies = dependencies): JobKi
       const params = JSON.parse(job.params) as FilterParams;
       if (!filterAllowed(writer, job.project_id!, params)) return false;
       if (job.reason === PUBLICATION_WAIT) return publicationReady(writer, job);
-      if (job.reason === "Sign in to the selected agent CLI before retrying." || job.reason === "The selected agent reached its usage limit.") return false;
+      // The usage limit is ready when its stored reset has passed. The sentence is not consulted.
+      const reset = usageLimitResetsAt(job.checkpoint);
+      if (reset !== undefined) return reset <= deps.clock();
       if (job.reason === "Waiting: local filter candidates need consolidation") return candidateRoom(writer, job.project_id!);
       if (job.reason === "Waiting: the filter needs the installed check evaluator") return !!nativeBinary();
+      // Sign-in does not become true on its own. The next helper start tries that blocked wait once.
+      if (waitsOnPerson(job.checkpoint)) return false;
       return true;
     },
   };

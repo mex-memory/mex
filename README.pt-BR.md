@@ -160,13 +160,6 @@ Uma nota com verificações também lista contra o que foi verificada, com hashe
 
 Ele passa por uma varredura de segredos e é gravado em `.mex/handoffs/`. Você faz o commit; o MEX nunca faz push. A próxima sessão nessa branch o recebe uma vez.
 
-## O que testamos
-
-Execuções reais no Windows 11, em 17 de novembro de 2026, com Claude Code 2.1.326 e Codex 0.165. Cada uma foi uma única execução na amostra indicada. Não são afirmações gerais.
-
-- **Diga uma vez:** 6 notas salvas com `mex note` e, em seguida, uma nova sessão sem permissão para usar ferramentas. O Claude Code respondeu 6 de 6 a partir delas, e o Codex também. Com o MEX desligado, o Claude respondeu "desconhecido" a 5 das 6.
-- **Entre agentes:** o Claude Code (Sonnet) ouviu de passagem "neste repo sempre usamos pnpm". Ele salvou a regra com `mex note`, e uma nova sessão do Codex depois respondeu "pnpm" sem ferramentas.
-
 ## Privacidade, telemetria e custo
 
 - **Suas notas ficam na sua máquina** até você compartilhá-las por uma branch git revisada. O MEX não tem serviço hospedado e não precisa de conta no MEX nem de chave de API.

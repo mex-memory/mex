@@ -188,7 +188,7 @@ export function buildKnowledgeCommands(): Command[] {
     .option("--json", "Print the corrected entry as JSON")
     .action(async (id, text, opts) => {
       await run(opts.json, async () => {
-        const { edit, editedEntry } = await import("./mutations.js");
+        const { edit } = await import("./mutations.js");
         const { expand } = await import("./store.js");
         const options = { projectPath: process.cwd() };
         const input = { text, kind: opts.kind, scope: opts.scope.length ? opts.scope : undefined, oneLine: opts.oneLine };
@@ -204,11 +204,16 @@ export function buildKnowledgeCommands(): Command[] {
           return;
         }
         if (current.level === "team") {
-          const { prepareTeamWrite, applyTeamWrite } = await import("./team.js");
-          const preview = prepareTeamWrite(editedEntry(current.entry, input, new Date()), options, text);
-          if (!opts.apply) { printPreview(preview, opts.json); return; }
+          const { applyTeamWrite } = await import("./team.js");
+          const { teamEditRevision } = await import("./edit-revision.js");
+          if (!opts.apply) {
+            const { preview, token } = teamEditRevision(current.entry, input, options);
+            printPreview({ ...preview, revision: token }, opts.json);
+            return;
+          }
           if (!opts.expect) throw new KnowledgeError("PREVIEW_REQUIRED", "Preview the team change, then pass --apply --expect <revision>.");
-          const saved = applyTeamWrite(preview, opts.expect, options, text);
+          const { preview } = teamEditRevision(current.entry, input, options, opts.expect);
+          const saved = applyTeamWrite(preview, preview.revision, options, text);
           const native = await sharedRuleFiles(options);
           if (opts.json) console.log(JSON.stringify({ ok: true, ...saved, native }));
           else console.log(`Updated team entry ${id}${native.length ? `\nRule files updated in the same change: ${native.join(", ")}` : ""}`);
@@ -267,12 +272,16 @@ export function buildKnowledgeCommands(): Command[] {
           }
         }
         if (current?.level === "team") {
-          const { prepareTeamWrite, applyTeamWrite } = await import("./team.js");
-          const retired = { reason, by: `mex ${action}`, at: new Date().toISOString().slice(0, 10) };
-          const preview = prepareTeamWrite({ ...current.entry, mex: { ...current.entry.mex, status: "retired", retired } }, options);
-          if (!opts.apply) { printPreview(preview, opts.json); return; }
+          const { applyTeamWrite } = await import("./team.js");
+          const { teamRetireRevision } = await import("./edit-revision.js");
+          if (!opts.apply) {
+            const { preview, token } = teamRetireRevision(current.entry, reason, action, options);
+            printPreview({ ...preview, revision: token }, opts.json);
+            return;
+          }
           if (!opts.expect) throw new KnowledgeError("PREVIEW_REQUIRED", "Preview the team change, then pass --apply --expect <revision>.");
-          const saved = applyTeamWrite(preview, opts.expect, options);
+          const { preview } = teamRetireRevision(current.entry, reason, action, options, opts.expect);
+          const saved = applyTeamWrite(preview, preview.revision, options);
           if (opts.allAlong) await (await import("../judge/advice.js")).wrongAllAlong(id, options);
           if (action === "wrong") (await import("./what.js")).noteProbe(id, "wrong", options);
           const native = await sharedRuleFiles(options);
@@ -363,15 +372,18 @@ export function buildKnowledgeCommands(): Command[] {
         return;
       }
       const { prepareShare } = await import("./share-plan.js");
-      const plan = prepareShare(options, { skip: opts.skip });
-      if (opts.json) { const { entries: _entries, ...shown } = plan; console.log(JSON.stringify({ ok: true, applied: false, ...shown })); return; }
+      const { stampEditRevision } = await import("./edit-revision.js");
+      const now = new Date();
+      const plan = prepareShare(options, { skip: opts.skip, now });
+      const token = stampEditRevision(now, plan.revision);
+      if (opts.json) { const { entries: _entries, ...shown } = plan; console.log(JSON.stringify({ ok: true, applied: false, ...shown, revision: token })); return; }
       const lines = [plan.share.length ? `Share ${plan.share.length} with the team, on a new branch ${plan.branch} from ${plan.baseName}:` : "Nothing to share yet."];
       for (const item of plan.share) lines.push(`  ${item.id}  ${item.one_line}`);
       const covered = plan.coverage.filter(item => item.sources.length).length;
       if (covered) lines.push(`Source IDs, hashes, and links for ${covered} selected ${covered === 1 ? "entry go" : "entries go"} in .mex/sources.json. Use --json to review them.`);
       if (plan.blocked.length) { lines.push("", "Held back:"); for (const b of plan.blocked) lines.push(`  ${b.id}  ${b.reason}`); }
       if (plan.skipped.length) { lines.push("", "Not offered:"); for (const s of plan.skipped) lines.push(`  ${s.id}  ${s.reason}`); }
-      if (plan.share.length) lines.push("", "Leave one out with --skip <id>. To share exactly this:", `  mex share --apply --expect ${plan.revision}    (add --pr to open a pull request)`);
+      if (plan.share.length) lines.push("", "Leave one out with --skip <id>. To share exactly this:", `  mex share --apply --expect ${token}    (add --pr to open a pull request)`);
       console.log(lines.join("\n"));
     }));
   const brief = new Command("brief")

@@ -19,9 +19,9 @@ version matching neither remains a cross-file conflict.
 
 This is an additive change to the package-root API. No version bump is made here.
 
-## MEX 0.9.0-beta.2
+## MEX 0.9.0-beta.2.1
 
-This is the release npm installs (`latest`). It supports **Claude Code and Codex**;
+This is the release npm installs (`latest`), a fix release for beta.2. It supports **Claude Code and Codex**;
 every other agent below gets full support in MEX 0.9.0, and beta.2 writes nothing
 for them. The beta rebuilds setup, notes, checks, sharing and agent hooks. The
 rebuilt Hub arrives in 0.9.0; a 0.9 checkout does not start the 0.8 Hub.
@@ -132,7 +132,8 @@ Antigravity and Gemini CLI are from the docs only until the live smoke test
 - Node 22.17 or later. Earlier 22.x releases either need a flag for the
   built-in `node:sqlite` module or, on Windows, disagree about file identity.
 - Windows, macOS and Linux, on x64 and arm64. On Windows on Arm the code map
-  uses a slower built-in engine.
+  uses the native engine when the installed release includes its graph package.
+  It uses the built-in engine when that package is unavailable.
 - Native hook packages are selected for the platform. If the native binary is
   unavailable, installation reports the Node fallback.
 - `mex status` reads installation state and runs the native binary's self-test.
@@ -179,6 +180,9 @@ reviewed notes and agent rule files through git; databases remain local.
 
 Run `mex upgrade` in the old repo for a preview. Apply only the exact revision
 printed by that preview. Review its tracked branch before sharing.
+Everyone working in this repo needs MEX 0.9 (`npm i -g mex-agent`) before
+this branch merges; on 0.8 their agents are told to use commands they don't
+have.
 Existing 0.8 pages remain readable with `mex hub` while `.mex/ROUTER.md` exists.
 `mex doctor --legacy` runs the old diagnostic.
 

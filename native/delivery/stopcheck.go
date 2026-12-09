@@ -10,7 +10,10 @@ package delivery
 // Never twice: the checks share the speed bump's once-per-rule state for the
 // epoch, a stop the host marks as already continuing (stop_active) is never
 // sent back, and nothing is sent back when that state can't be saved. Any
-// error gives the empty reply.
+// error gives the empty reply. A rule the agent already went past a speed
+// bump to break is named once, for the person, on that turn's stop. A stop
+// that sends the agent back also says, in one short line, what was asked.
+// Neither line is a second send-back, and neither is sent when nothing happened.
 
 import (
 	"crypto/sha256"
@@ -73,7 +76,7 @@ type stopTurn struct {
 
 // StopChecks decides one stop event. The caller passes only events from
 // agents whose profile can send the agent back at Stop.
-func StopChecks(ev contract.Event, env Environment) contract.Reply {
+func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 	if ev.Kind != contract.Stop || ev.SessionID == "" || ev.AgentID != "" || ev.ProjectID == "" || ev.Checkout == "" || env.RecordDirectory == "" {
 		return contract.Reply{}
 	}
@@ -116,6 +119,20 @@ func StopChecks(ev contract.Event, env Environment) contract.Reply {
 	}
 	budgetFile := bumpStatePath(env.RecordDirectory, ev)
 	state := loadBumpState(budgetFile, epoch.Number)
+	defer func() {
+		line := state.takeCrossingLine()
+		if line == "" {
+			return
+		}
+		if state.save(budgetFile) != nil {
+			return // untold on disk, so a later stop can still say it
+		}
+		if reply.PersonLine == "" {
+			reply.PersonLine = line
+		} else {
+			reply.PersonLine += " " + line
+		}
+	}()
 
 	var found []stopFinding
 	if len(turn.lastEdit) > 0 {
@@ -193,7 +210,26 @@ func StopChecks(ev contract.Event, env Environment) contract.Reply {
 			noteViolation(env.RecordDirectory, ev.ProjectID, f.rule, env.Now)
 		}
 	}
-	return contract.Reply{Decision: contract.Deny, Reason: stopMessage(found)}
+	return contract.Reply{Decision: contract.Deny, Reason: stopMessage(found), PersonLine: stopPersonLine(found)}
+}
+
+// stopPersonLine is the one sentence the person sees. The reason is what the
+// model is sent back with; this line is not that text.
+func stopPersonLine(found []stopFinding) string {
+	if len(found) == 0 {
+		return ""
+	}
+	if len(found) != 1 {
+		return fmt.Sprintf("MEX asked the agent to follow up on %d checks before finishing.", len(found))
+	}
+	switch found[0].rule {
+	case stopTestsRule:
+		return "MEX asked the agent to run the tests before finishing."
+	case stopLockfileRule:
+		return "MEX asked the agent to fix the lockfile before finishing."
+	default:
+		return "MEX asked the agent to follow up on a check before finishing."
+	}
 }
 
 // readTurn indexes a turn's edit rows. Commands are matched in order later.
@@ -254,32 +290,111 @@ func turnStart(h *record.Hooks, ev contract.Event, cursor stopCursor) time.Time 
 	return time.Time{}
 }
 
-// ranAfter reports whether a command row after the row id after matches.
+// ranAfter reports whether a command after the edit's row covers it.
+// Edits and the command from one shell call share a timestamp: the check
+// counts only when it runs after the writing parts. A check whose own exit
+// is the command's non-zero status does not count. When the order cannot
+// be known, the command covers the edit, so Stop does not send the agent back.
 func (t stopTurn) ranAfter(after int64, match func(segment string) bool) bool {
+	var editTS string
+	for _, r := range t.rows {
+		if r.ID == after {
+			editTS = r.TS
+			break
+		}
+	}
 	for _, r := range t.rows {
 		if r.ID <= after || r.Kind != "command" {
 			continue
 		}
-		for _, segment := range shellparse.Segments(r.Text) {
-			if match(segment) {
-				return true
-			}
+		same := editTS != "" && r.TS == editTS
+		if commandCoversEdit(r.Text, r.ExitCode, same, match) {
+			return true
 		}
 	}
 	return false
+}
+
+// commandAfter reports a command row after the edit, whatever it ran and
+// however it exited. A generated file was rewritten when any later command
+// ran and the file is newer; that is not a proof check.
+func (t stopTurn) commandAfter(after int64) bool {
+	for _, r := range t.rows {
+		if r.ID > after && r.Kind == "command" {
+			return true
+		}
+	}
+	return false
+}
+
+// commandCoversEdit reports that command ran match after the edit.
+// same is true when the edit and the command are one shell call.
+func commandCoversEdit(command string, exit *int, same bool, match func(segment string) bool) bool {
+	parts := shellparse.CommandParts(command)
+	if len(parts) > 0 && strings.TrimSpace(parts[0]) == shellparse.TruncatedPart {
+		return true
+	}
+	failedLast := exit != nil && *exit != 0
+	lastCheck := -1
+	for i, part := range parts {
+		if !match(part) {
+			continue
+		}
+		// Only the last part's status is the shell's. An earlier check
+		// separated by ';' can have failed without the hook seeing it.
+		if failedLast && i == len(parts)-1 {
+			continue
+		}
+		lastCheck = i
+	}
+	if !same {
+		return lastCheck >= 0
+	}
+	if lastCheck < 0 {
+		return false
+	}
+	firstWriter, lastWriter := -1, -1
+	for i, part := range parts {
+		if !contentWriter(part, match) {
+			continue
+		}
+		if firstWriter < 0 {
+			firstWriter = i
+		}
+		lastWriter = i
+	}
+	if lastWriter < 0 || lastCheck > lastWriter {
+		return true
+	}
+	if lastCheck < firstWriter {
+		return false
+	}
+	return true
+}
+
+// contentWriter is a part that can change a repo file. The check itself,
+// a read, and a comment are not writers. A removal is: the check has to
+// follow it when the removal is the only change.
+func contentWriter(part string, match func(string) bool) bool {
+	part = strings.TrimSpace(part)
+	if part == "" || strings.HasPrefix(part, "#") || match(part) || shellparse.ProvenReadOnly(part) {
+		return false
+	}
+	return true
 }
 
 // â”€â”€ CI obligations â”€â”€
 
 // obligationFindings: knowledge-08's CI path obligations ("after changes in
 // X, run Y") whose area the turn edited, where none of their commands ran
-// after the last edit in that area. Ran, not passed (re-plan decision 8).
+// after the last edit in that area. A check counts when it ran after that
+// edit, and not when the hook can see that the check itself failed.
 func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState, broadLearned func(*entries.Entry) bool, supported func(*entries.Item, string) bool) []stopFinding {
 	var out []stopFinding
 	for i := range snap.Items {
 		it := &snap.Items[i]
 		e := it.Entry
-		if e == nil || e.Kind != "procedure" || e.Source.Type != "ci" || it.NeedsHintGate || state.Stopped[e.ID] {
+		if e == nil || !stopObligation(e) || it.NeedsHintGate || state.Stopped[e.ID] {
 			continue
 		}
 		commands := obligationCommands(e)
@@ -334,10 +449,24 @@ func obligationCommands(e *entries.Entry) []string {
 	return out
 }
 
+// stopObligation is a procedure mined from CI or from a finish line in a
+// root instruction file. Both name a command the agent was told to run.
+func stopObligation(e *entries.Entry) bool {
+	return e.Kind == "procedure" && (e.Source.Type == "ci" || e.Source.Type == "rule-file")
+}
+
 func obligationLine(e *entries.Entry, edited, commands []string) string {
 	run := make([]string, len(commands))
 	for i, c := range commands {
 		run[i] = "`" + c + "`"
+	}
+	if e.Source.Type == "rule-file" {
+		file := e.Source.Ref
+		if file == "" {
+			file = "the repo instructions"
+		}
+		return fmt.Sprintf("You edited %s. `%s` says to run %s before you finish, and %s not run since your last edit. Run %s now. (%s)",
+			namedFiles(edited), file, joinOr(run, "and"), pick(len(run), "it has", "they have"), joinOr(run, "and"), e.ID)
 	}
 	where := ""
 	if e.Source.Ref != "" {
@@ -462,8 +591,10 @@ func directTestsFinding(ev contract.Event, env Environment, turn stopTurn, oblig
 	if len(changed) == 0 {
 		return stopFinding{}, false
 	}
-	// A whole-suite run after the last edit settles it without the graph.
-	if turn.ranAfter(last, fullTestCommand) {
+	// A whole suite, or a command whose script already runs the tests, settles
+	// this without the graph. The script is read; nothing is executed.
+	cover := newScriptCover(ev.Checkout)
+	if turn.ranAfter(last, func(segment string) bool { return commandCoversTests(segment, cover) }) {
 		return stopFinding{}, false
 	}
 	view, ix, done := graphViewIndex(ev, env)
@@ -476,10 +607,20 @@ func directTestsFinding(ev contract.Event, env Environment, turn stopTurn, oblig
 	if len(direct) == 0 {
 		return stopFinding{}, false
 	}
-	if turn.ranAfter(last, func(segment string) bool { return testCommand(segment) && namesAny(segment, direct) }) {
+	if turn.ranAfter(last, func(segment string) bool {
+		if commandCoversTests(segment, cover) {
+			return true
+		}
+		// A script we read and that does not run tests must not match just
+		// because its text names a test file (`eslint src/a.test.ts`).
+		if cover.notTests[segment] {
+			return false
+		}
+		return testCommand(segment) && namesAny(segment, direct)
+	}) {
 		return stopFinding{}, false
 	}
-	line := fmt.Sprintf("You changed %s. No test run since your last edit included the %s that %s %s directly: %s. Run %s now.",
+	line := fmt.Sprintf("Your edit is near %s. No test run since your last edit included the %s that %s %s directly: %s. Run %s now.",
 		namedFiles(names), pick(len(direct), "test", "tests"), pick(len(direct), "calls", "call"), pick(len(names), "it", "them"),
 		namedFiles(direct), pick(len(direct), "it", "them"))
 	return stopFinding{rule: stopTestsRule, line: line}, true

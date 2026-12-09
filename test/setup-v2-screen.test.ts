@@ -96,7 +96,8 @@ describe("the setup screen's states", () => {
     const visible = text.replace(/\s+/gu, " ");
     expect(visible).toContain("Upgrade changes at least 2 tracked files on a new branch and pushes nothing.");
     expect(visible).toContain("clears old caches, the old MEX commit hook, and unmodified Inbox and Relay skills");
-    expect(visible).toContain("Teammates can keep using MEX 0.8 until they update.");
+    expect(visible).toContain("Everyone working in this repo needs MEX 0.9 (`npm i -g mex-agent`) before this branch merges; on 0.8 their agents are told to use commands they don't have.");
+    expect(visible).not.toContain("can keep using MEX 0.8");
     expect(visible.match(/mex upgrade/gu)).toHaveLength(1);
     expect(result.turnedOn).toBe(false);
     expect(existsSync(recordLocation().record)).toBe(false);
@@ -333,6 +334,24 @@ it("keeps the full Codex hook trust instructions in one place", async () => {
   } finally { installation.mockRestore(); detection.mockRestore(); }
 }, 60_000);
 
+it("tells people how to recover when the native hook is missing", async () => {
+  const install = await import("../src/install/index.js");
+  const installation = vi.spyOn(install, "installAgents").mockResolvedValue({
+    agents: ["codex"], runner: "node", runnerProblem: "failed", legacyTracked: [],
+    notices: ["MEX's native hook is missing, so your agents get no MEX knowledge yet. Run npm install -g --include=optional mex-agent, then mex install."],
+    changes: [{ path: "hooks.json", agent: "codex", kind: "settings", before: { data: null, mode: 0o600 }, after: { data: "e30=", mode: 0o600 } }],
+  });
+  try {
+    const root = FIXTURES.commands!();
+    const { text, notes } = await setup(root, { wait: false, interactive: false, install: true },
+      { MEX_HOOK_BINARY: join(root, "missing-hook") });
+    expect(text.replace(/\s+/gu, " ").match(/npm install -g --include=optional mex-agent/gu)).toHaveLength(1);
+    expect(text).not.toContain("could not be saved. Run mex again to retry.");
+    expect(text).not.toContain("your agents get these from now on");
+    expect(notes).toEqual([]);
+  } finally { installation.mockRestore(); }
+}, 60_000);
+
 it("shows one next action and one undo line when there are no agents", async () => {
   const root = FIXTURES.conflict!();
   const agents = await import("../src/model-runner/agents.js");
@@ -350,9 +369,9 @@ it("shows one next action and one undo line when there are no agents", async () 
     const visible = text.replace(/\s+/gu, " ");
     expect(answers.map(answer => answer.choice)).toEqual(["1"]);
     expect(visible.match(/no supported agent found/gu)).toHaveLength(1);
-    for (const agent of ["Cursor", "Copilot CLI", "OpenCode"]) {
-      expect(visible.split(`${agent} found · full support comes in MEX 0.9.0`)).toHaveLength(2);
-    }
+    expect(visible.match(/full support comes in MEX 0\.9\.0/gu)).toHaveLength(1);
+    const later = text.split("\n").find(line => line.includes("full support comes in MEX 0.9.0"));
+    for (const agent of ["Cursor", "Copilot CLI", "OpenCode"]) expect(later).toContain(agent);
     expect(existsSync(join(root, ".github", "instructions"))).toBe(false);
     expect(visible.match(/To undo:/gu)).toHaveLength(1);
     expect(visible).toContain("available for supported agents");

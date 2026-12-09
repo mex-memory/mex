@@ -134,6 +134,10 @@ describe("graph CLI cached coverage", () => {
     try {
       writeFileSync(join(root, "api.ts"), "export const api = true;");
       await runGraph({ root, json: true });
+      output.length = 0;
+      await runGraphRefresh({ root });
+      expect(output.join("\n")).toContain("No files needed indexing.");
+      expect(output.join("\n")).not.toContain("across 0 files");
       const fullyCovered: Record<string, unknown>[] = [];
       runGraphScope("api", root, { write: (line) => fullyCovered.push(JSON.parse(line)) });
       expect(fullyCovered.at(-1)).toMatchObject({ status: "ok", warnings: [] });

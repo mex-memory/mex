@@ -11,7 +11,7 @@
  * waits for idiom mining).
  */
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { runGit } from "../../git-run.js";
 import type { Proposal, ProposedCheck } from "../../knowledge/gate.js";
 import type { EntryCheck } from "../../knowledge/entry.js";
 import type { RuleScan } from "../../knowledge/rule-files.js";
@@ -68,11 +68,11 @@ function checkOf(check: EntryCheck): ProposedCheck | undefined {
   return { kind: check.kind, role: "complete", target: check.target } as ProposedCheck;
 }
 
-function lastChanged(root: string, path: string): number {
-  try {
-    return Number(execFileSync("git", ["-C", root, "log", "-1", "--format=%ct", "--", path],
-      { encoding: "utf8", timeout: 5_000, windowsHide: true, stdio: ["ignore", "pipe", "ignore"] }).trim()) || 0;
-  } catch { return 0; }
+function lastChanged(root: string, path: string): number | undefined {
+  const result = runGit({ args: ["-C", root, "log", "-1", "--format=%ct", "--", path], mode: "once", timeoutMs: 10_000 });
+  if (result.kind !== "ok") return undefined;
+  const time = Number(result.stdout.trim());
+  return Number.isFinite(time) && time > 0 ? time : 0;
 }
 
 /** Code spans (commands, paths, names) of at least three characters. */
@@ -101,7 +101,8 @@ function ruleConflicts(input: GapInput): Gap[] {
     const ciRuns = (name: string) => input.recipes?.recipes.some(recipe =>
       recipe.command === name && recipe.origin.some(origin => origin.file.startsWith(".github/workflows/"))) ?? false;
     const ciA = ciRuns(onlyA[0]!), ciB = ciRuns(onlyB[0]!);
-    const suggested = ciA !== ciB ? ciA ? "1" : "2" : timeA !== timeB ? timeA > timeB ? "1" : "2" : undefined;
+    const newer = typeof timeA === "number" && typeof timeB === "number" && timeA !== timeB ? (timeA > timeB ? "1" : "2") : undefined;
+    const suggested = ciA !== ciB ? (ciA ? "1" : "2") : newer;
     const answer = (name: string, path: string) => isTest ? `the test command is ${code(name)}` : `follow ${path} under "${item.heading}"`;
     const side = (winner: typeof a, lose: string[], win: string[], loser: typeof b, checks: ProposedCheck[], date: string, answer: string): Proposal => proposal({
       key: `conflict\n${item.heading}\n${winner.path}\n${loser.path}`, kind: "decision",

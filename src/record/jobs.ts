@@ -3,8 +3,9 @@ import { randomUUID } from "node:crypto";
 import { displayPath } from "./project.js";
 import { JOB_STATES, type JobState, type RecordWriter, type RecordReader } from "./index.js";
 import { recordCounterIn } from "../telemetry/store.js";
-import { automaticWorkEnabled } from "../controls/index.js";
-import { ModelWaitError, modelJobReady, recoverModelBatches, withModelJob } from "../model-runner/budget-queue.js";
+import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
+import { ModelWaitError, modelJobReady, modelWaitUntil, recoverModelBatches, withModelJob } from "../model-runner/budget-queue.js";
+import { clearByMs, holdForModelWait, soonStillWaits, withWaitUntil, type WaitHold } from "./wait-hold.js";
 import { readUsageLimit, type UsageLimitPause } from "../learn-deeper/usage-limit.js";
 import { checkpointLearningRows } from "./learning-rows.js";
 import { MEMORY_HOLD_REASON } from "./memory-restart.js";
@@ -22,8 +23,10 @@ import { MEMORY_HOLD_REASON } from "./memory-restart.js";
  *    run twice from the same checkpoint.
  *  - A batch that throws counts as a failure. The same cause three times in a row
  *    stops the job as failed, with the cause in plain words.
- *  - A batch can ask to wait (usage window, logged out, offline...) with one reason;
- *    `ready` says when the job can continue, and the runner requeues it by itself.
+ *  - A batch can ask to wait (usage window, logged out, offline...) with one reason
+ *    and a hold: `soon` clears by itself and names the time it clears by, anything
+ *    else needs a person or the environment. A `soon` wait with no time is stored
+ *    as blocked. `ready` says when the job can continue. The runner requeues it.
  */
 
 export const TERMINAL_STATES: readonly JobState[] = ["done", "done with gaps", "failed", "cancelled"];
@@ -53,6 +56,8 @@ export interface JobRow {
   progress: string | null; checkpoint: string | null; tokens_used: number; tokens_estimate: number | null;
   created_at: string; updated_at: string; params: string; batch: number; results: number; failures: number;
   request: "pause" | "cancel" | null; owner: string | null; finished_at: string | null;
+  /** Set only while waiting. `soon` keeps the helper up; `blocked` and null do not. */
+  wait_hold?: WaitHold | null;
 }
 
 export interface BatchContext<P = unknown, C = unknown> {
@@ -81,6 +86,14 @@ export interface BatchResult<C = unknown> {
   gaps?: boolean;
   /** Stop and wait, with one reason in plain words. */
   wait?: string;
+  /**
+   * `soon` is a backoff, lock, or lease, and it carries `until`: the epoch ms it
+   * clears by. Anything else, including a `soon` wait that names no time, waits
+   * on a person or the environment and does not keep the helper up.
+   */
+  hold?: WaitHold;
+  /** When a `soon` wait clears. Epoch ms. A time already on the checkpoint is used when this is omitted. */
+  until?: number;
 }
 export interface JobKind<P = unknown, C = unknown> {
   name: string;
@@ -151,9 +164,13 @@ function setState(db: DatabaseSync, job: JobRow, to: JobState, fields: Partial<J
     try { kinds.get(job.kind)?.ended?.(next, db); } catch { /* cleanup is best effort; the state change stands */ }
   }
   if (to === "queued" || to === "paused" || to === "waiting") next.owner = null;
-  db.prepare(`UPDATE jobs SET state=?,reason=?,progress=?,checkpoint=?,tokens_used=?,tokens_estimate=?,updated_at=?,
+  // Only `soon` means the wait clears by itself. A forgotten hold must not pin the helper.
+  if (to === "waiting") {
+    if (next.wait_hold !== "soon" && next.wait_hold !== "blocked") next.wait_hold = "blocked";
+  } else next.wait_hold = null;
+  db.prepare(`UPDATE jobs SET state=?,reason=?,wait_hold=?,progress=?,checkpoint=?,tokens_used=?,tokens_estimate=?,updated_at=?,
     batch=?,results=?,failures=?,request=?,owner=?,finished_at=? WHERE id=?`).run(
-    next.state, next.reason, next.progress, next.checkpoint, next.tokens_used, next.tokens_estimate, next.updated_at,
+    next.state, next.reason, next.wait_hold, next.progress, next.checkpoint, next.tokens_used, next.tokens_estimate, next.updated_at,
     next.batch, next.results, next.failures, next.request, next.owner, next.finished_at, next.id);
   return next;
 }
@@ -268,8 +285,13 @@ export function recoverInterruptedJobs(writer: RecordWriter, self: string, alive
   });
 }
 
-/** Waiting jobs whose condition cleared go back to the queue. */
-export function requeueReadyJobs(writer: RecordWriter, jobId?: string): number {
+/**
+ * Waiting jobs whose condition cleared go back to the queue.
+ * `admitBlocked` is the first pass of a helper start: a blocked wait is tried
+ * once even during its backoff, so a setting that changed is picked up. Ceiling
+ * and "MEX is off" still stay put. A `soon` wait is never forced early.
+ */
+export function requeueReadyJobs(writer: RecordWriter, jobId?: string, options?: { admitBlocked?: boolean }): number {
   recoverModelBatches(writer);
   const waiting = (jobId === undefined
     ? writer.db.prepare("SELECT * FROM jobs WHERE state='waiting'").all()
@@ -278,8 +300,12 @@ export function requeueReadyJobs(writer: RecordWriter, jobId?: string): number {
   for (const job of waiting) {
     const kind = kinds.get(job.kind);
     let ready = false;
+    const blocked = job.wait_hold === "blocked" || job.wait_hold == null;
     if (job.request === "cancel" && kind?.cancel) {
       ready = Date.now() - Date.parse(job.updated_at) >= 5_000;
+    } else if (options?.admitBlocked && blocked) {
+      try { ready = !!kind && modelJobReady(writer, job.id, job.batch, job.reason, job.project_id); }
+      catch { ready = false; }
     } else try { ready = kind ? modelJobReady(writer, job.id, job.batch, job.reason, job.project_id) && (kind.ready ? kind.ready(job, writer) : true) : false; } catch { ready = false; }
     if (!ready) continue;
     inTransaction(writer.db, () => {
@@ -370,7 +396,7 @@ function finishCancellation(writer: RecordWriter, job: JobRow, kind: JobKind): J
     const current = getJob(writer.db, job.id)!;
     if (current.state !== "running" || current.owner !== job.owner || current.request !== "cancel") return current;
     return reason
-      ? setState(writer.db, current, "waiting", { reason })
+      ? setState(writer.db, current, "waiting", { reason, wait_hold: "soon", checkpoint: stampWait(current.checkpoint, Date.now() + 5_000) })
       : setState(writer.db, current, "cancelled", { tokens_used: tokens, results: 0, reason: null, progress: null });
   });
 }
@@ -422,7 +448,15 @@ export async function runOneBatch(writer: RecordWriter, self: string, options: R
     if (modelHold) {
       if (current.request === "cancel") setState(writer.db, current, "cancelled", { reason: null });
       else if (current.request === "pause") setState(writer.db, current, "paused", { request: null });
-      else setState(writer.db, current, "waiting", { reason: modelHold.message });
+      else {
+        const base = holdForModelWait(modelHold.reason);
+        const until = base === "soon" ? finiteTime(modelHold.until) ?? modelWaitUntil(writer, modelHold.reason) : undefined;
+        const hold = base === "soon" && until !== undefined ? "soon" : "blocked";
+        setState(writer.db, current, "waiting", {
+          reason: modelHold.message, wait_hold: hold,
+          ...(hold === "soon" && until !== undefined ? { checkpoint: stampWait(current.checkpoint, until) } : {}),
+        });
+      }
       return;
     }
     if (failure !== undefined) {
@@ -444,10 +478,14 @@ export async function runOneBatch(writer: RecordWriter, self: string, options: R
     const r = result!;
     if (r.wait && !r.done) {
       // Waiting isn't a batch: nothing is recorded and the position doesn't move.
-      const waitFields: Partial<JobRow> = { checkpoint: JSON.stringify(r.checkpoint ?? null), progress: r.progress ?? current.progress, failures: 0 };
+      // A soon wait with no clear-by time is blocked, so it cannot pin the helper.
+      const until = r.hold === "soon" ? finiteTime(r.until) ?? clearByMs(r.checkpoint) : undefined;
+      const hold = r.hold === "soon" && until !== undefined ? "soon" : "blocked";
+      const checkpoint = hold === "soon" && until !== undefined ? withWaitUntil(r.checkpoint, until) : r.checkpoint;
+      const waitFields: Partial<JobRow> = { checkpoint: JSON.stringify(checkpoint ?? null), progress: r.progress ?? current.progress, failures: 0 };
       if (current.request === "cancel") setState(writer.db, current, "cancelled", { ...waitFields, reason: null });
       else if (current.request === "pause") setState(writer.db, current, "paused", { ...waitFields, reason: null, request: null });
-      else setState(writer.db, current, "waiting", { ...waitFields, reason: r.wait });
+      else setState(writer.db, current, "waiting", { ...waitFields, reason: r.wait, wait_hold: hold });
       return;
     }
     writer.db.prepare("INSERT INTO job_results(job_id,batch,summary) VALUES(?,?,?)").run(current.id, current.batch, r.summary ?? "");
@@ -470,6 +508,17 @@ export async function runOneBatch(writer: RecordWriter, self: string, options: R
   return "ran";
 }
 
+function finiteTime(value: unknown): number | undefined {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
+/** Put the clear-by time on the checkpoint the row already holds. */
+function stampWait(checkpoint: string | null, until: number): string {
+  let parsed: unknown = null;
+  if (checkpoint) { try { parsed = JSON.parse(checkpoint); } catch { parsed = null; } }
+  return JSON.stringify(withWaitUntil(parsed, until));
+}
+
 /** Plain, single-line, bounded cause. Never a stack trace. */
 export function plainCause(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
@@ -481,6 +530,82 @@ export function plainCause(error: unknown): string {
 export function hasPendingWork(reader: Pick<RecordReader, "all">): boolean {
   const rows = reader.all<{ kind: string }>("SELECT DISTINCT kind FROM jobs WHERE state IN ('queued','waiting','running')");
   return rows.some((row) => kinds.has(row.kind));
+}
+
+export interface StuckJob { label: string; reason: string }
+export interface HelperWork { running: number; occupied: boolean; stuck: StuckJob[] }
+
+type WorkRow = {
+  state: string; kind: string; reason: string | null; wait_hold: string | null;
+  project_id: string | null; request: string | null; checkpoint: string | null;
+};
+type WorkSource = {
+  all?<T>(sql: string, ...args: (string | number | null)[]): T[];
+  db?: DatabaseSync;
+  setting?(scope: string, key: string): string | undefined;
+};
+
+/**
+ * True when this background runner would claim the queued job. Unknown when the
+ * checkouts cannot be read: the helper stays up rather than stopping early.
+ * A kind this version does not know is left for a newer one and still counts.
+ */
+function backgroundMayClaim(source: WorkSource, row: WorkRow, now: number): boolean {
+  const kind = kinds.get(row.kind);
+  if (!kind) return true;
+  if (row.request === "cancel" && kind.cancel) return true;
+  if (typeof source.setting !== "function") return true;
+  try {
+    if (process.env.MEX_OFF === "1" || source.setting("global", "enabled") === "false") return false;
+    if (!row.project_id) return true;
+    const rows = typeof source.all === "function"
+      ? source.all<{ state: unknown; off_until: unknown }>("SELECT state,off_until FROM checkouts WHERE project_id=?", row.project_id)
+      : source.db
+        ? source.db.prepare("SELECT state,off_until FROM checkouts WHERE project_id=?").all(row.project_id) as { state: unknown; off_until: unknown }[]
+        : undefined;
+    if (!rows) return true;
+    return rows.some(checkout => checkoutOn(checkout, now));
+  } catch { return true; }
+}
+
+const DEFAULT_IDLE_MS = 15 * 60_000;
+
+/**
+ * What should keep the helper process up. A running job does. A queued job does
+ * only when this helper is allowed to start it. A wait does only when its hold
+ * is `soon` and its clear-by time, plus the idle window, is still ahead.
+ * `blocked`, a legacy row, a `soon` wait with no time, and a queued job with
+ * automatic work off stay for the next start and do not count. If the rows
+ * cannot be read, assume something is in progress so a schema problem cannot
+ * stop the helper early.
+ */
+export function helperWork(source: WorkSource, now = Date.now(), idleMs = DEFAULT_IDLE_MS): HelperWork {
+  try {
+    const sql = `SELECT state, kind, reason, wait_hold, project_id, request, checkpoint FROM jobs WHERE state IN ('queued','running','waiting') ORDER BY updated_at DESC`;
+    const rows = typeof source.all === "function"
+      ? source.all<WorkRow>(sql)
+      : source.db
+        ? source.db.prepare(sql).all() as WorkRow[]
+        : null;
+    if (!rows) return { running: 0, occupied: true, stuck: [] };
+    let running = 0;
+    let occupied = false;
+    const stuck: StuckJob[] = [];
+    for (const row of rows) {
+      const label = kinds.get(row.kind)?.label ?? "A job";
+      if (row.state === "running") { running++; occupied = true; continue; }
+      if (row.state === "queued") {
+        if (backgroundMayClaim(source, row, now)) { occupied = true; continue; }
+        stuck.push({ label, reason: row.reason?.trim() || "MEX is off here." });
+        continue;
+      }
+      if (row.wait_hold === "soon" && soonStillWaits(row.checkpoint, now, idleMs)) { occupied = true; continue; }
+      if (row.reason) stuck.push({ label, reason: row.reason });
+    }
+    return { running, occupied, stuck };
+  } catch {
+    return { running: 0, occupied: true, stuck: [] };
+  }
 }
 
 // ── Listing ──
@@ -546,6 +671,14 @@ export function listJobs(reader: Pick<RecordReader, "all">, limit = 50, options:
       }
     }
     const usageLimit = readUsageLimit(row);
+    let reason = row.reason;
+    if (options.terminal && row.state === "waiting" && reason === "Waiting: MEX is off here"
+      && process.env.MEX_OFF !== "1"
+      && reader.all<{ value: string }>("SELECT value FROM settings WHERE scope='global' AND key='enabled'")[0]?.value !== "false"
+      && (!row.project_id || reader.all<{ state: string; off_until: string | null }>(
+        "SELECT state,off_until FROM checkouts WHERE project_id=?", row.project_id).some(checkout => checkoutOn(checkout)))) {
+      reason = "resumes when picked up";
+    }
     return {
       id: row.id,
       position: row.position,
@@ -553,7 +686,7 @@ export function listJobs(reader: Pick<RecordReader, "all">, limit = 50, options:
       label: row.kind === "learn-deeper" ? "Deep analysis" : kind?.label ?? "Unknown job (needs a newer MEX)",
       state: row.state,
       project: row.project_id ? { name: projectName(row.root_path ? displayPath(row.root_path) : null), path: row.root_path ? displayPath(row.root_path) : "" } : null,
-      reason: row.reason,
+      reason,
       ...(usageLimit ? { usageLimit } : {}),
       doing: !active ? null : row.state === "running" && runnerGone(row.owner)
         ? "interrupted; resumes from its last batch when the background process starts again"

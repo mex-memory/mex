@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, mkdirSync, readFileSync, writeFileSync, existsSync, symlinkSync, unlinkSync, rmdirSync } from "node:fs";
+import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, symlinkSync, unlinkSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
@@ -12,11 +12,20 @@ import { mexHomeDir } from "../../global-config.js";
 import { darwinNetworkMount, windowsNetworkHome, WINDOWS_NETWORK_QUERY_TIMEOUT_MS } from "../location.js";
 
 const closes: Array<() => void> = [];
+const temps: string[] = [];
 beforeEach(() => {
   for (const key of ["MEX_HOME", "HOME", "LOCALAPPDATA", "XDG_CACHE_HOME"]) vi.stubEnv(key, temp());
 });
-afterEach(() => { for (const close of closes.splice(0).reverse()) close(); vi.unstubAllEnvs(); });
-function temp(): string { return mkdtempSync(join(tmpdir(), "mex-record-")); }
+afterEach(() => {
+  for (const close of closes.splice(0).reverse()) close();
+  vi.unstubAllEnvs();
+  for (const root of temps.splice(0)) rmSync(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+function temp(): string {
+  const root = mkdtempSync(join(tmpdir(), "mex-record-"));
+  temps.push(root);
+  return root;
+}
 function open(home = temp()) { const record = openRecord({ home, isNetwork: () => false }); closes.push(() => record.close()); return record; }
 import { git, fixtureRepos } from "./fixtures/repos.js";
 

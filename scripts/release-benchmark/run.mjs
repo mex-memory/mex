@@ -115,6 +115,7 @@ try {
         const sampleRoot = copyReleaseFixture(
           baseFixture.root,
           join(workRoot, `${profileName}-cold-${sample}`),
+          { cliPath, environment: benchmarkEnvironment },
         );
         activeServer = await startHub({ projectRoot: sampleRoot, cliPath, environment: benchmarkEnvironment });
         coldReadyMs.push(activeServer.readyMs);
@@ -128,6 +129,7 @@ try {
         const sampleRoot = copyReleaseFixture(
           baseFixture.root,
           join(workRoot, `${profileName}-idle-${sample}`),
+          { cliPath, environment: benchmarkEnvironment },
         );
         activeServer = await startHub({ projectRoot: sampleRoot, cliPath, environment: benchmarkEnvironment });
         const auth = await authenticateHub(activeServer);
@@ -143,6 +145,7 @@ try {
       const workingRoot = copyReleaseFixture(
         baseFixture.root,
         join(workRoot, `${profileName}-working`),
+        { cliPath, environment: benchmarkEnvironment },
       );
       activeServer = await startHub({ projectRoot: workingRoot, cliPath, environment: benchmarkEnvironment });
       const auth = await authenticateHub(activeServer);

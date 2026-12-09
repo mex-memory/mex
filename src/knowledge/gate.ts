@@ -263,6 +263,79 @@ function sameTarget(a: EntryCheck, b: EntryCheck): boolean {
     { ...b.target, match: b.target.match ?? "literal", expect: b.target.expect ?? "exact" });
   return a.kind === b.kind && isDeepStrictEqual(a.target, b.target);
 }
+const NOTE_FILLER = new Set([
+  "a", "after", "always", "an", "and", "are", "before", "by", "change", "changes", "command", "commands",
+  "commit", "committing", "do", "does", "done", "finish", "finishing", "first", "for", "from", "in", "is",
+  "it", "its", "just", "make", "now", "of", "on", "open", "or", "our", "please", "pr", "pull", "push",
+  "pushing", "repo", "repository", "request", "run", "running", "sure", "test", "testing", "tests", "the",
+  "then", "this", "to", "we", "when", "with", "you", "your", "npm", "pnpm", "yarn", "bun",
+]);
+const NOTE_COMMAND = /^(?:npm|pnpm|yarn|bun|make|node|python3?|go|cargo)\b/u;
+const SCRIPT_FLAG = new Set(["-w", "--workspace", "--filter", "-F", "-C", "--dir", "--prefix", "--cwd"]);
+
+/** `npm test` and `npm run test` are the same script. Anything else stays the whole command. */
+function scriptIdentity(command: string): string {
+  const words = withoutEnvironment(command).trim().split(/\s+/u);
+  const tool = words[0]?.replace(/^.*[\\/]/u, "");
+  if (!tool || !["npm", "pnpm", "yarn", "bun"].includes(tool)) return withoutEnvironment(command).trim();
+  let script = "";
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === "--") break;
+    if (SCRIPT_FLAG.has(word)) { i++; continue; }
+    if (word.startsWith("-")) continue;
+    if (word === "run" || word === "run-script") continue;
+    if (word === "workspace" && tool === "yarn") { i++; continue; }
+    script = word;
+    break;
+  }
+  return script ? `${tool} ${script}` : withoutEnvironment(command).trim();
+}
+
+function backtickCommands(text: string): string[] {
+  const out: string[] = [];
+  for (const match of text.matchAll(/`([^`\n]+)`/gu)) {
+    const run = match[1]!.trim().replace(/^\$\s+/u, "");
+    if (run && NOTE_COMMAND.test(run) && !out.includes(run)) out.push(run);
+  }
+  return out;
+}
+
+function fillerOnly(text: string): boolean {
+  const words = text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? [];
+  return words.every(word => NOTE_FILLER.has(word));
+}
+
+function recordedRuns(entry: KnowledgeEntry): string[] {
+  const out: string[] = [];
+  for (const check of entry.mex.checks) {
+    if (check.kind === "command") out.push(check.target.run);
+  }
+  if ((entry.mex.kind === "recipe" || entry.mex.kind === "procedure") && !out.length) {
+    out.push(...backtickCommands(`${entry.mex.one_line}\n${entry.text}`));
+  }
+  return out;
+}
+
+/**
+ * A note that only repeats a command a recipe or procedure already records.
+ * Leftover words have to be filler (`run`, `before you finish`): a real extra
+ * claim that shares the command is kept. No command check is stored on the note.
+ */
+function restatedCommand(entry: KnowledgeEntry, others: Existing[]): string | undefined {
+  if (entry.mex.source.producer !== "note") return undefined;
+  const commands = backtickCommands(entry.text);
+  if (commands.length !== 1 || !fillerOnly(entry.text.replace(/`[^`\n]*`/gu, " "))) return undefined;
+  const want = scriptIdentity(commands[0]!);
+  for (const other of others) {
+    if (other.entry.mex.kind !== "recipe" && other.entry.mex.kind !== "procedure") continue;
+    for (const run of recordedRuns(other.entry)) {
+      if (scriptIdentity(run) === want) return run.trim();
+    }
+  }
+  return undefined;
+}
+
 function duplicate(a: KnowledgeEntry, b: Existing, hash: string, mayPair: () => boolean): boolean {
   if (hash === b.claim) return true;
   if (!isLearnedEntry(a.mex) && a.mex.kind === b.entry.mex.kind && a.mex.checks.some(check => check.role === "complete"
@@ -408,6 +481,8 @@ function compare(p: Candidate, others: Existing[], forgotten: Set<string>, retir
     return role !== undefined && role !== p.decisionPairing;
   }));
   if (duplicateId) return drop("duplicate-entry", duplicateId.entry.mex.id);
+  const restated = restatedCommand(entry, others);
+  if (restated) return drop("duplicate-entry", `That command is already recorded: \`${restated}\`.`);
   const commandRecipe = kind === "recipe" && entry.mex.checks.some(check => check.kind === "command");
   const commandOnly = (text: string) => commandRecipe && entry.mex.checks.some(check =>
     check.kind === "command" && ruleKey(withoutEnvironment(check.target.run.trim())) === ruleKey(withoutEnvironment(text.replace(/[`]/gu, "").trim())));

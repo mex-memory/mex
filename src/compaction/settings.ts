@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { gitRefusedSentence, gitSlowSentence, runGit } from "../git-run.js";
 import { homedir } from "node:os";
 import { isAbsolute, join, relative } from "node:path";
 import { isDeepStrictEqual } from "node:util";
@@ -17,9 +17,12 @@ export function compactSettingsPath(agent: CompactAgent, scope: CompactScope, ch
   let path: string;
   if (scope === "repo") {
     path = agent === "codex" ? join(checkout, ".codex", "config.toml") : join(checkout, ".claude", "settings.local.json");
-    const ignore = spawnSync("git", ["-C", checkout, "check-ignore", "-q", "--", relative(checkout, path)],
-      { encoding: "utf8", timeout: 1500, windowsHide: true });
-    if (ignore.status !== 0) throw new Error("The repo-local settings file must be Git-ignored. Use its local Git exclude file or Claude's user scope.");
+    const ignore = runGit({ args: ["-C", checkout, "check-ignore", "-q", "--", relative(checkout, path)] });
+    if (ignore.kind === "unanswered" || ignore.kind === "missing") throw new Error(gitSlowSentence("change compact settings"));
+    if (ignore.kind !== "ok") {
+      if (ignore.kind === "exit" && ignore.status === 1) throw new Error("The repo-local settings file must be Git-ignored. Use its local Git exclude file or Claude's user scope.");
+      throw new Error(gitRefusedSentence(ignore.stderr, "change compact settings"));
+    }
     if (!samePath(path, installPath(path))) throw new Error("Repo-local compact settings path is redirected.");
   } else {
     const root = env.CLAUDE_CONFIG_DIR?.trim() || join(homedir(), ".claude");

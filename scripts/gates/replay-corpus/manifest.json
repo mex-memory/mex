@@ -82,7 +82,7 @@
           "reply": {
             "hookSpecificOutput": {
               "hookEventName": "UserPromptSubmit",
-              "additionalContext": "[mex block]\npool.ts:1 export function rotatePool() {"
+              "additionalContext": "[mex block]\npool.ts:1 export function rotatePool() {\n\nMEX: the person said \"Inspect rotatePool in pool.ts\". If it is a lasting rule or fact for later sessions, save it in their words with mex note \"<their words>\" and tell them. If it is only this task, do nothing."
             }
           }
         },

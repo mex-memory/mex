@@ -1,6 +1,6 @@
 export const TARGETS = Object.freeze(['linux-x64', 'linux-arm64', 'darwin-x64', 'darwin-arm64', 'win32-x64', 'win32-arm64']);
 export const packageNameFor = (target) => `mex-agent-hook-${target === 'win32-x64' ? 'windows-x64' : target}`;
-export const GRAPH_TARGETS = Object.freeze(TARGETS.filter((target) => target !== 'win32-arm64'));
+export const GRAPH_TARGETS = TARGETS;
 const platformPackages = [
   ...TARGETS.map((target) => ({ name: packageNameFor(target), directory: `npm/hook-${target}`, target, executable: 'mex-hook' })),
   ...GRAPH_TARGETS.map((target) => ({ name: `mex-agent-graph-${target}`, directory: `npm/graph-${target}`, target, executable: 'mex-graph' })),
@@ -27,8 +27,8 @@ export function makePlan({ event, refType, refName, dryRun = true, requireGates 
   if (!dry && !required) throw new Error('A real publish cannot bypass gates');
   // A fix release on a beta (0.9.0-beta.1.1) passes that beta's gates.
   const beta = /^0\.9\.0-beta\.(\d+)(?:\.\d+)?$/.exec(version);
-  return { version, commit, dryRun: dry, requireGates: required, distTag: version.includes('-') ? 'next' : 'latest',
-    prerelease: version.includes('-'), release: beta ? (+beta[1] <= 1 ? 'beta.1' : 'beta.2') : 'final', tag: `v${version}`, packages: packagesFor(version) };
+  return { version, commit, dryRun: dry, requireGates: required, distTag: 'latest',
+    release: beta ? (+beta[1] <= 1 ? 'beta.1' : 'beta.2') : 'final', tag: `v${version}`, packages: packagesFor(version) };
 }
 
 export function requireEvidence(plan, evidence = {}) {

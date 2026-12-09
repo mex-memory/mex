@@ -1,4 +1,5 @@
 import { execFile } from "node:child_process";
+import { runGit } from "../git-run.js";
 import { readSource } from "../judge/evidence.js";
 import type { RecordWriter } from "../record/index.js";
 import { backgroundEnvironment } from "./environment.js";
@@ -8,7 +9,8 @@ function command(root: string, executable: string, args: string[]): Promise<stri
 }
 /** Background-only lookup. Unknown visibility/authority never grants publication. */
 export async function repositoryPolicy(root: string): Promise<RepositoryPolicy> {
-  const remote = (await command(root, "git", ["remote", "get-url", "origin"]))?.trim();
+  const remoteResult = runGit({ args: ["remote", "get-url", "origin"], cwd: root, maxBuffer: 64 << 10, env: backgroundEnvironment() });
+  const remote = remoteResult.kind === "ok" ? remoteResult.stdout.trim() : undefined;
   const repository = /^(?:https:\/\/github\.com\/|git@github\.com:)([A-Za-z0-9_.-]+\/[A-Za-z0-9_.-]+?)(?:\.git)?$/u.exec(remote ?? "")?.[1];
   if (!repository) return { visibility: "unknown", authorized: false };
   const target = `https://github.com/${repository}`;

@@ -146,18 +146,26 @@ func deliverHistory(h *record.Hooks, ev contract.Event, env Environment, notices
 	return strings.Join(blocks, "\n\n"), nil
 }
 
-var (
-	testCommandRE = sync.OnceValue(func() *regexp.Regexp {
-		return regexp.MustCompile(`(?:^|[\s;&|(])(?:(?:npm|pnpm|yarn|bun)\s+(?:(?:--filter[= ]\S+|-F\s+\S+|-w\s+\S+|--workspace[= ]\S+|workspace\s+\S+|-r|--recursive)\s+)*(?:run\s+)?test\b|npx\s+(?:vitest|jest|mocha)\b|vitest\b|jest\b|mocha\b|pytest\b|python[0-9.]*\s+-m\s+(?:pytest|unittest)\b|go\s+test\b|cargo\s+(?:test|nextest)\b|dotnet\s+test\b|mvn\s+(?:\S+\s+)*test\b|gradlew?\s+(?:\S+\s+)*test\b|rspec\b|phpunit\b|tox\b|nox\b|make\s+(?:\S+\s+)*(?:test|check)\b|ctest\b)`)
-	})
-	gitHistoryRE = sync.OnceValue(func() *regexp.Regexp {
-		return regexp.MustCompile(`^git\s+(?:-C\s+\S+\s+)?(?:log|blame|show|annotate)\b`)
-	})
-)
+var gitHistoryRE = sync.OnceValue(func() *regexp.Regexp {
+	return regexp.MustCompile(`^git\s+(?:-C\s+\S+\s+)?(?:log|blame|show|annotate)\b`)
+})
 
-// testCommand reports a shell command that runs tests.
+// testCommand reports a shell command that runs tests. A runner counts only
+// where a command starts, so `echo npm test` and a lint-only `make check` do not.
 func testCommand(command string) bool {
-	return len(command) <= 8192 && testCommandRE().MatchString(command)
+	if len(command) > 8192 {
+		return false
+	}
+	for _, seg := range shellparse.Segments(command) {
+		words := commandWords(seg)
+		if len(words) == 0 || isEcho(words[0]) {
+			continue
+		}
+		if directTestRunner(unwrapRunners(words)) || scriptNamedTest(words) {
+			return true
+		}
+	}
+	return false
 }
 
 // historyPaths lists the checkout-relative files a git history command names.

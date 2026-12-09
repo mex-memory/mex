@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { openRecord } from "../index.js";
 import { describeJob, listJobs, registerJobKind } from "../jobs.js";
+import { longPathLimitSentence } from "../git-checkout.js";
+import { realPath } from "../project.js";
 import { renderJobs, runCancel, runJobsAction, runJobsList } from "../jobs-command.js";
 import { MEMORY_HOLD_REASON } from "../memory-restart.js";
 import { Rich } from "../../repo-start/rich.js";
@@ -33,6 +35,22 @@ beforeEach(() => {
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); });
 
 describe("mex jobs", () => {
+  it("does not show an old off reason after the checkout is back on", async () => {
+    const writer = openRecord({ projectPath: mkdtempSync(join(tmpdir(), "mex-jobs-enabled-")), isNetwork: () => false });
+    try {
+      const checkout = writer.db.prepare("SELECT project_id,path FROM checkouts").get()!;
+      writer.db.prepare("UPDATE checkouts SET state='on' WHERE path=?").run(checkout.path!);
+      writer.db.prepare("UPDATE jobs SET project_id=?,state='waiting',reason=? WHERE id='new'")
+        .run(checkout.project_id!, "Waiting: MEX is off here");
+      await runJobsList({});
+      expect(lines.join("\n")).toContain("waiting · resumes when picked up");
+      expect(lines.join("\n")).not.toContain("MEX is off here");
+      writer.db.prepare("UPDATE checkouts SET state='off' WHERE path=?").run(checkout.path!);
+      lines.length = 0;
+      await runJobsList({});
+      expect(lines.join("\n")).toContain("Waiting: MEX is off here");
+    } finally { writer.close(); }
+  });
   it("shows the latest run per repo, and keeps the original job number in history", async () => {
     await runJobsList({});
     const text = lines.join("\n");
@@ -111,5 +129,85 @@ describe("mex jobs", () => {
     expect(lines).toContain("Stopped test work in repo-b.");
     expect(await runCancel({ all: true, yes: true })).toBe(0);
     expect(lines.at(-1)).toBe("No live jobs on this computer.");
+  });
+  it("does not stop jobs when git does not answer", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "mex-cancel-"));
+    try {
+      const code = await runCancel({
+        cwd,
+        git: () => { throw Object.assign(new Error("slow"), { code: "ETIMEDOUT", signal: "SIGTERM", status: null }); },
+      });
+      expect(code).toBe(1);
+      expect(lines.join("\n")).toBe("Git didn't answer, so MEX didn't stop any jobs. Run `mex cancel` again.");
+      expect(lines.join("\n")).not.toContain("--all");
+      const writer = openRecord();
+      try {
+        expect(writer.db.prepare("SELECT id, state FROM jobs ORDER BY id").all()).toEqual([
+          { id: "mid", state: "waiting" },
+          { id: "new", state: "queued" },
+          { id: "old", state: "done" },
+        ]);
+      } finally { writer.close(); }
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+  it("does not stop jobs when git refuses, and quotes what git said", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "mex-cancel-refused-"));
+    const line = "fatal: detected dubious ownership in repository at 'C:/Keep/This Path'";
+    let calls = 0;
+    try {
+      const code = await runCancel({
+        cwd,
+        git: () => {
+          calls += 1;
+          throw Object.assign(new Error(line), { status: 128, signal: null, stderr: `warning: extra\n${line}\nTo add an exception\n` });
+        },
+      });
+      expect(code).toBe(1);
+      expect(calls).toBe(1);
+      expect(lines.join("\n")).toBe(`Git said "${line}". MEX didn't stop any jobs. Fix that, then run \`mex cancel\` again.`);
+      expect(lines.join("\n")).not.toContain("Git didn't answer");
+      expect(lines.join("\n")).not.toContain("--all");
+      expect(lines.join("\n")).not.toContain("c:/keep/this path");
+      const writer = openRecord();
+      try {
+        expect(writer.db.prepare("SELECT id, state FROM jobs ORDER BY id").all()).toEqual([
+          { id: "mid", state: "waiting" },
+          { id: "new", state: "queued" },
+          { id: "old", state: "done" },
+        ]);
+      } finally { writer.close(); }
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
+  });
+  it("does not stop jobs or call the checkout a folder when the path is too long", async () => {
+    for (const stderr of [
+      "fatal: Filename too long\n",
+      "fatal: Invalid path 'C:/src/checkout': Filename too long\n",
+      "fatal: cannot change to 'C:/src/checkout': Filename too long\n",
+    ]) {
+      lines.length = 0;
+      const cwd = mkdtempSync(join(tmpdir(), "mex-cancel-long-"));
+      try {
+        const code = await runCancel({
+          cwd,
+          git: () => { throw Object.assign(new Error(stderr), { status: 128, signal: null, stderr }); },
+        });
+        expect(code).toBe(1);
+        expect(lines.join("\n")).toBe(longPathLimitSentence(realPath(cwd).length));
+        expect(lines.join("\n")).not.toContain("No live jobs");
+        expect(lines.join("\n")).not.toContain("--all");
+        expect(lines.join("\n")).not.toContain("isn't a git repo");
+      } finally { rmSync(cwd, { recursive: true, force: true }); }
+    }
+  });
+  it("still points at cancel --all in a folder that is not a repo", async () => {
+    const cwd = mkdtempSync(join(tmpdir(), "mex-cancel-plain-"));
+    try {
+      expect(await runCancel({ cwd })).toBe(1);
+      expect(lines.at(-1)).toBe("Run `mex cancel --all` to stop live jobs on this computer.");
+      const writer = openRecord();
+      try {
+        expect(writer.db.prepare("SELECT state FROM jobs WHERE id=?").get("new")).toEqual({ state: "queued" });
+      } finally { writer.close(); }
+    } finally { rmSync(cwd, { recursive: true, force: true }); }
   });
 });

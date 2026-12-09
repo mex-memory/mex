@@ -7,10 +7,13 @@ import { knowledgeProject } from "../../knowledge/context.js";
 import { parseEntry } from "../../knowledge/entry.js";
 import { oldAssets } from "../local-plan.js";
 import { digest } from "../safe-files.js";
+import { stampEditRevision } from "../../knowledge/edit-revision.js";
+import { localDateStamp } from "../../shared/local-date.js";
 import { prepareUpgrade } from "../plan.js";
 import { completedUpgrade, discardUpgrade, finishUpgrade, pendingUpgrade, runUpgrade, type UpgradeStep } from "../run.js";
 import { legacyPending } from "../marker.js";
 import { teamEntries } from "../../knowledge/team.js";
+import { UPGRADE_TEAM_NOTICE } from "../team-notice.js";
 
 const now = new Date("2026-11-15T12:00:00Z");
 const ID = "mx_01ARZ3NDEKTSV4RRFFQ69G5FAV";
@@ -48,6 +51,40 @@ describe("reviewed legacy upgrade", () => {
     expect(f.git("worktree", "list", "--porcelain").match(/^worktree /gmu)).toHaveLength(1);
     expect(prepareUpgrade(f.options, now).revision).toBe(p.revision);
   });
+
+  it("applies the previewed upgrade day after the clock crosses midnight", async () => {
+    const f = fixture();
+    // Local midnight, so the branch day changes in every timezone. A fixed UTC pair is the same local day east of UTC.
+    const at = new Date(2026, 11, 7, 23, 30, 0, 0);
+    let later = new Date(2026, 11, 8, 0, 30, 0, 0);
+    if (at.toISOString().slice(0, 10) === later.toISOString().slice(0, 10)) later = new Date(later.getTime() + 86_400_000);
+    const previewDay = localDateStamp(at);
+    const driftedDay = localDateStamp(later);
+    expect(previewDay).not.toBe(driftedDay);
+    const plan = prepareUpgrade(f.options, at);
+    const drifted = prepareUpgrade(f.options, later);
+    expect(plan.branch).toBe(`mex/upgrade-${previewDay}`);
+    expect(drifted.branch).toBe(`mex/upgrade-${driftedDay}`);
+    expect(drifted.revision).not.toBe(plan.revision);
+    const token = stampEditRevision(at, plan.revision);
+    const flipped = token.slice(0, -1) + (token.endsWith("a") ? "b" : "a");
+    await expect(runUpgrade(f.options, flipped, { now: later })).rejects.toThrow(/preview/i);
+    expect(f.git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).toBe("");
+    const result = await runUpgrade(f.options, token, { now: later });
+    expect(result.branch).toBe(`mex/upgrade-${previewDay}`);
+    expect(result.branch).not.toBe(`mex/upgrade-${driftedDay}`);
+    const learned = plan.tracked.find(change => change.path.endsWith(`${ID.toLowerCase()}.md`));
+    expect(learned?.path).toBeTruthy();
+    const text = f.git("show", `${result.branch}:${learned!.path}`);
+    const created = at.toISOString().slice(0, 10);
+    expect(parseEntry(text).mex.created).toBe(created);
+    expect(parseEntry(text).mex.created).not.toBe(later.toISOString().slice(0, 10));
+    expect(text).not.toContain(later.toISOString().slice(0, 10));
+    expect(f.git("for-each-ref", "--format=%(refname:short)", "refs/heads/mex/")).not.toContain(driftedDay);
+  // Each prepareUpgrade builds a scratch worktree, and this case does that
+  // twice before apply builds it again. One preview plus apply has taken
+  // about a minute on this machine.
+  }, 180_000);
 
   it("never executes repository checkout or commit hooks while preparing the upgrade", async () => {
     const f = fixture();
@@ -207,7 +244,8 @@ describe("reviewed legacy upgrade", () => {
   });
 
   it.each([false, true])("checks a commit made before the checkpoint was recorded (unrelated output: %s)", async extra => {
-    const f = fixture(), p = prepareUpgrade(f.options, now);
+    const f = fixture();
+    const p = prepareUpgrade(f.options, now);
     await expect(runUpgrade(f.options, p.revision, { now, stopAfter: "written" })).rejects.toMatchObject({ code: "UPGRADE_STOPPED" });
     const project = knowledgeProject(f.options), dir = join(project.location.home, "projects", project.projectId);
     const state = JSON.parse(readFileSync(join(dir, "upgrade.json"), "utf8")) as { worktree: string };
@@ -218,7 +256,13 @@ describe("reviewed legacy upgrade", () => {
     const commit = git("rev-parse", "HEAD");
     if (extra) { await expect(finishUpgrade(f.options)).rejects.toMatchObject({ code: "UPGRADE_CHANGED" }); expect(existsSync(state.worktree)).toBe(true); }
     else expect((await finishUpgrade(f.options)).commit).toBe(commit);
-  });
+  // Apply prepares again, so a commit made after the preview is still checked.
+  // Alone on Windows the exact-commit case is about 11s and the unrelated-file
+  // case about 10s: one preview is about 3s, the second preview plus the stop
+  // at "written" is about 6s, and the finish is about 2s. That time is git
+  // process starts (about 70ms, about twenty per preview), not a wait or a
+  // retry. The same exact-commit case passed 15s while other tests ran.
+  }, 60_000);
 
   it("never replaces a human edit to its pending output", async () => {
     const f = fixture(), p = prepareUpgrade(f.options, now);
@@ -396,7 +440,15 @@ describe("reviewed legacy upgrade", () => {
     expect(refs.includes(p.branch)).toBe(pr);
     expect(calls.length).toBe(pr ? 2 : 0);
     expect(result.pr).toBe(pr ? "https://example.test/pull/1" : undefined);
-    if (pr) expect(calls[1]).toEqual(expect.arrayContaining(["--base", "main", "--head", p.branch]));
+    const message = f.git("log", "-1", "--format=%B", result.branch);
+    expect(message.startsWith("Upgrade MEX knowledge from 0.8\n\n")).toBe(true);
+    expect(message).toContain(UPGRADE_TEAM_NOTICE);
+    if (pr) {
+      expect(calls[1]).toEqual(expect.arrayContaining(["--base", "main", "--head", p.branch, "--title", "Upgrade MEX knowledge from 0.8"]));
+      const body = calls[1]![calls[1]!.indexOf("--body") + 1]!;
+      expect(body.startsWith("Imports preserved legacy knowledge")).toBe(true);
+      expect(body).toContain(UPGRADE_TEAM_NOTICE);
+    }
   });
 
   it("retries a failed PR creation from its recorded commit without importing again", async () => {
@@ -411,4 +463,7 @@ describe("reviewed legacy upgrade", () => {
     expect(result.commit).toBe(commit); expect(result.pr).toBe("https://example.test/pull/2");
     expect(pendingUpgrade(f.options)).toBeUndefined();
   });
-});
+// A full preview is two scratch worktrees, about twenty git starts each.
+// Alone those cases take about 10–13s. With the rest of this folder running,
+// stopping at "local" was still going when the 15s default fired.
+}, 60_000);

@@ -8,6 +8,7 @@ import { realPath } from "../record/project.js";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
 import { containedDirectory, createEntryFile } from "../knowledge/files.js";
 import { KnowledgeError, parseEntry } from "../knowledge/entry.js";
+import { splitClockedRevision } from "../knowledge/edit-revision.js";
 import { git, requireGitIdentity } from "../knowledge/share-plan.js";
 import { firstLink, removeWorktree } from "../knowledge/share-state.js";
 import { atomicCreateArtifact, atomicReplaceArtifact, withContainedArtifactLock } from "../team/artifacts/filesystem.js";
@@ -16,6 +17,7 @@ import type { RepoRelativePath } from "../team/contracts/shared.js";
 import { CACHE_PATHS, cacheRemoval } from "./local-plan.js";
 import { OUTPUT, prepareUpgrade, readScaffold, type UpgradePlan } from "./plan.js";
 import { addUpgradeWorktree, seedOwnedCheckout } from "./checkout.js";
+import { UPGRADE_TEAM_NOTICE } from "./team-notice.js";
 import { applyChange, artifactLocation, digest, readBytes, readText, safePath } from "./safe-files.js";
 import type { UpgradeFileChange } from "./cleanup-plan.js";
 
@@ -168,7 +170,7 @@ function publish(state: State, run: UpgradeRun): string {
   catch { /* no PR yet */ }
   try {
     return gh(plan.root, ["pr", "create", "--base", plan.baseName.replace(/^origin\//u, ""), "--head", plan.branch,
-      "--title", "Upgrade MEX knowledge from 0.8", "--body", "Imports preserved legacy knowledge and previews the obsolete workflow cleanup. Legacy code groundings remain not checked until reviewed. Original knowledge documents, logs, Inbox proposals and Relays stay in place."]);
+      "--title", "Upgrade MEX knowledge from 0.8", "--body", `Imports preserved legacy knowledge and previews the obsolete workflow cleanup. Legacy code groundings remain not checked until reviewed. Original knowledge documents, logs, Inbox proposals and Relays stay in place.\n\n${UPGRADE_TEAM_NOTICE}`]);
   } catch { throw new KnowledgeError("UPGRADE_PR", `Pushed ${plan.branch}, but gh could not open its pull request. The exact upgrade is retained; retry with mex upgrade --finish --pr.`); }
 }
 function complete(dir: string, state: State, run: UpgradeRun): UpgradeResult {
@@ -207,7 +209,7 @@ function complete(dir: string, state: State, run: UpgradeRun): UpgradeResult {
         execFileSync("git", ["-C", state.worktree, "-c", `core.hooksPath=${join(state.worktree, ".git", "upgrade-disabled")}`, "add", "--force", "--pathspec-from-file=-", "--pathspec-file-nul"],
           { input: plan.tracked.map(c => c.path).join("\0"), stdio: ["pipe", "pipe", "pipe"], windowsHide: true });
         // Repo hooks are unrelated to importing knowledge and may modify it.
-        git(state.worktree, "-c", `core.hooksPath=${join(state.worktree, ".git", "upgrade-disabled")}`, "commit", "-q", "-m", "Upgrade MEX knowledge from 0.8");
+        git(state.worktree, "-c", `core.hooksPath=${join(state.worktree, ".git", "upgrade-disabled")}`, "commit", "-q", "-m", "Upgrade MEX knowledge from 0.8", "-m", UPGRADE_TEAM_NOTICE);
         state.commit = git(state.worktree, "rev-parse", "HEAD"); checkpoint(dir, state, "committed", run);
       }
     }
@@ -225,9 +227,12 @@ function complete(dir: string, state: State, run: UpgradeRun): UpgradeResult {
 export async function runUpgrade(options: KnowledgeOptions, expected: string, run: UpgradeRun = {}): Promise<UpgradeResult> {
   if (completedUpgrade(options)) throw new KnowledgeError("UPGRADE_DONE", "This checkout already has an upgrade; review its recorded branch.");
   // Prepare and compare before initializing the local record or journal.
-  const plan = prepareUpgrade(options, run.now);
+  // The printed token carries the preview's instant. The branch and the
+  // imported dates are that UTC day, so a later clock must not rewrite them.
+  const stamped = splitClockedRevision(expected);
+  const plan = prepareUpgrade(options, stamped?.at ?? run.now);
   if (!plan.ready) throw new KnowledgeError("STALE_PREVIEW", "The upgrade isn't ready yet. Run mex upgrade to see what needs you first.");
-  if (plan.revision !== expected) throw new KnowledgeError("STALE_PREVIEW", "Something changed since that preview. Run mex upgrade for a fresh one, then apply it.");
+  if (plan.revision !== (stamped?.revision ?? expected)) throw new KnowledgeError("STALE_PREVIEW", "Something changed since that preview. Run mex upgrade for a fresh one, then apply it.");
   if (!plan.tracked.length && !plan.local.length && !plan.personal.length && !plan.assets.caches.length && !plan.assets.hook) throw new KnowledgeError("UPGRADE_NOTHING", "Nothing needs upgrading.");
   if (plan.tracked.length) requireGitIdentity(plan.root);
   const dir = projectDirectory(options, true)!;

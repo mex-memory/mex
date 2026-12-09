@@ -8,7 +8,7 @@
 import { lstatSync, mkdirSync, readdirSync, readFileSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { CheckoutRow, RecordWriter } from "../record/index.js";
-import { projectIdentity } from "../record/project.js";
+import { projectIdentity, UnresolvedProject } from "../record/project.js";
 
 /** Sheet 59's question, unchanged. */
 export const FOLDER_QUESTION = [
@@ -25,7 +25,9 @@ export interface FolderTurnOn { projectId: string; checkout: CheckoutRow; regist
 export function turnOnFolder(writer: RecordWriter, root: string): FolderTurnOn {
   const existing = writer.db.prepare("SELECT * FROM checkouts WHERE path=?").get(root) as unknown as CheckoutRow | undefined;
   if (existing && !existing.provisional) return { projectId: existing.project_id, checkout: existing, registered: false };
-  const project = writer.register(projectIdentity(root));
+  const identity = projectIdentity(root);
+  if (identity.kind === "unknown") throw new UnresolvedProject(identity, "turn it on");
+  const project = writer.register(identity);
   return { projectId: project.id, checkout: writer.db.prepare("SELECT * FROM checkouts WHERE path=?").get(root) as unknown as CheckoutRow, registered: true };
 }
 

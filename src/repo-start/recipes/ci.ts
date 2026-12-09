@@ -84,6 +84,23 @@ export function ciMatch(line: string, packages: Package[], packagePath: string):
   return undefined;
 }
 
+/**
+ * Names of a package script or Makefile target that run the repo's own full
+ * check, not one purpose. Exact: `check-types` stays a typecheck, and a
+ * lint-only `check` script is not recorded as tests.
+ */
+const CHECK_NAMES = new Set(["check", "checks", "verify", "ci", "validate", "precheck", "pre-commit", "precommit", "all"]);
+
+/** The script or make target when `line` is the repo's full check (`npm run check`, `make ci`). */
+export function checkName(line: string, packages: Package[], packagePath: string): string | undefined {
+  const match = ciMatch(line, packages, packagePath);
+  const script = match && /^script:[^:]*:(.+)$/u.exec(match);
+  if (script && CHECK_NAMES.has(script[1])) return match;
+  const make = match && /^make::(.+)$/u.exec(match);
+  if (make && CHECK_NAMES.has(make[1])) return match;
+  return undefined;
+}
+
 const SECRET = /\$\{\{\s*secrets\./u;
 function mentionsSecret(value: unknown): boolean {
   try { return SECRET.test(JSON.stringify(value ?? null)); } catch { return false; }

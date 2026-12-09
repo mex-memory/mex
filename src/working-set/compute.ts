@@ -11,6 +11,7 @@ import { checkoutKey, writeAtomic } from "../file-index/store.js";
 import { openIndex } from "../file-index/read.js";
 import { openHooksReadOnly } from "../record/index.js";
 import { realPath } from "../record/project.js";
+import { bindGitCheckout } from "../record/git-checkout.js";
 import type { RecordLocation } from "../record/location.js";
 import { readFactFile } from "../repo-start/facts.js";
 
@@ -64,11 +65,20 @@ export function workingSetFile(recordDirectory: string, projectId: string, root:
 }
 
 function git(root: string, args: string[]): Promise<string> {
+  const checkout = bindGitCheckout(root, ["-c", "core.quotepath=off", ...args]);
   return new Promise((resolve, reject) => {
     // No optional locks: `git status` must not rewrite the index while the
     // person (or their agent) is using git in the same checkout.
-    execFile("git", ["-C", root, "-c", "core.quotepath=off", ...args], { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: WORKING_SET_LIMITS.gitTimeoutMs, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } },
-      (error, stdout) => error ? reject(error) : resolve(stdout));
+    const done = (error: Error | null, stdout: unknown) => {
+      let text = "";
+      try { text = checkout.rewrite(String(stdout ?? "")); }
+      finally { checkout.close(); }
+      if (error) reject(error);
+      else resolve(text);
+    };
+    try {
+      execFile("git", checkout.args, { encoding: "utf8", maxBuffer: 64 * 1024 * 1024, timeout: WORKING_SET_LIMITS.gitTimeoutMs, windowsHide: true, env: { ...process.env, GIT_OPTIONAL_LOCKS: "0" } }, done);
+    } catch (error) { done(error as Error, ""); }
   });
 }
 async function gitOr(root: string, args: string[], fallback: string): Promise<string> {

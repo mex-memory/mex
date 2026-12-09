@@ -84,11 +84,49 @@ describe("agent defaults", () => {
     expect(defaultRuleTexts({ ...report, enabled: false })).toEqual([]);
     expect(defaultRuleTexts(undefined)).toEqual([]);
     expect(report.unavailable).toEqual([]);
+    expect(report.omitted.some(item => item.reason === "related rule")).toBe(false);
     const result = rebuildNative(f.options, { setupDefaults: {} });
     const reader = openRecord(f.options);
     try {
       expect(JSON.parse(reader.setting(defaultsScope(f.checkout.path), DEFAULTS_REPORT)!)).toEqual(result.defaults);
     } finally { reader.close(); }
+  });
+
+  it("keeps a default when the repo only shares a topic word", () => {
+    const f = fixture();
+    f.put("CLAUDE.md", "Run the tests with `npm test` (node:test; mocha is gone).\n");
+    f.put("AGENTS.md", [
+      "Don't reopen tickets about new features.",
+      "Run the tests with npm test.",
+      "f-strings should not be used for logging messages.",
+      "The original commit will still be part of the commit history.",
+      "Always mention tests in the pull request description.",
+    ].join("\n\n"));
+    const { report, rules } = selectAgentDefaults(f.root);
+    for (const id of ["additions", "checks", "logging", "behaviour", "coverage", "submission"]) {
+      expect(report.omitted.find(item => item.id === id), id).toBeUndefined();
+      expect(rules.some(rule => rule.id === id), id).toBe(true);
+    }
+  });
+
+  it("leaves a default out when the repo states the same rule or the opposite", () => {
+    const f = fixture();
+    f.put("docs/contributing/style.txt", "Don't waste time doing unrelated refactoring.\n\nAll files should be formatted using the black auto-formatter.\n");
+    f.put("docs/contributing/patches.txt", "A regression test should fail before the fix.\n\nFollow the pull request template.\n\nNew features should be mentioned in the release notes.\n");
+    f.put("AGENTS.md", "Never add options unless requested.\n\nUpdate snapshots with -u.\n");
+    const { report, rules } = selectAgentDefaults(f.root);
+    expect(report.omitted).toEqual(expect.arrayContaining([
+      expect.objectContaining({ id: "scope", reason: "repeat" }),
+      expect.objectContaining({ id: "conventions", reason: "repeat" }),
+      expect.objectContaining({ id: "coverage", reason: "repeat" }),
+      expect.objectContaining({ id: "submission", reason: "repeat" }),
+      expect.objectContaining({ id: "changelog", reason: "repeat" }),
+      expect.objectContaining({ id: "additions", reason: "repeat" }),
+      expect.objectContaining({ id: "assertions", reason: "conflict" }),
+    ]));
+    expect(rules.some(rule => rule.id === "assertions")).toBe(false);
+    expect(rules.some(rule => rule.id === "logging")).toBe(true);
+    expect(report.omitted.find(item => item.id === "logging")).toBeUndefined();
   });
 
   it("holds defaults behind every selected rule even when there is no space", () => {
@@ -123,6 +161,8 @@ describe("agent defaults", () => {
   it("removes the block when disabled or switched off and restores it on re-enable", () => {
     const f = fixture();
     f.put("CLAUDE.md", "# Our rules\n");
+    const exclude = Buffer.from("# My ignores\r\n*.log");
+    f.put(".git/info/exclude", exclude);
     const path = ".claude/rules/mex-local.md";
     const rebuild = () => rebuildNative(f.options, { setupDefaults: {} });
     expect(rebuild().written).toEqual([path]);
@@ -134,6 +174,7 @@ describe("agent defaults", () => {
       expect(rebuild().written).toEqual([path]);
       setCheckoutEnabled(writer, f.root, false);
       expect(rebuild().removed).toEqual([path]);
+      expect(f.get(".git/info/exclude")).toEqual(exclude);
       setCheckoutEnabled(writer, f.root, true);
       expect(rebuild().written).toEqual([path]);
       expect(f.get(path)).toEqual(bytes);
@@ -156,7 +197,7 @@ describe("agent defaults", () => {
     expect(paths.some(path => path.endsWith("mex.md"))).toBe(true);
     expect(paths.some(path => path.endsWith("exclude"))).toBe(true);
     expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
-    for (const name of [".claude/rules/mex.md", ".claude/rules/mex-local.md", ".mex/native.json"]) {
+    for (const name of [".claude/rules", ".mex/native.json"]) {
       expect(existsSync(join(f.root, name))).toBe(false);
     }
     expect(f.get("CLAUDE.md")).toEqual(authored);
@@ -164,6 +205,42 @@ describe("agent defaults", () => {
     expect(f.get(teamRule)).not.toEqual(teamBytes);
     expect(f.get(teamRule).toString()).toContain("signed tag");
     expect((await uninstallAgents({ home: f.home })).restored).toEqual([]);
+  });
+
+  it("keeps a rules folder that already existed, and a file that was already in it", async () => {
+    const f = fixture();
+    const rules = join(f.root, ".claude", "rules");
+    const own = Buffer.from("# Team style\r\nKeep this.\r\n");
+    f.put(".claude/rules/rules.md", own);
+    f.put("CLAUDE.md", "# Ours\n");
+    expect(rebuildNative(f.options, { setupDefaults: {} }).written).toEqual([".claude/rules/mex-local.md"]);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(rules)).toBe(true);
+    expect(existsSync(join(f.root, ".claude"))).toBe(true);
+    expect(readFileSync(join(rules, "rules.md"))).toEqual(own);
+    expect(existsSync(join(rules, "mex-local.md"))).toBe(false);
+  });
+
+  it("keeps an empty rules folder that already existed", async () => {
+    const f = fixture();
+    const rules = join(f.root, ".claude", "rules");
+    mkdirSync(rules, { recursive: true });
+    f.put("CLAUDE.md", "# Ours\n");
+    expect(rebuildNative(f.options, { setupDefaults: {} }).written).toEqual([".claude/rules/mex-local.md"]);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(rules)).toBe(true);
+    expect(existsSync(join(rules, "mex-local.md"))).toBe(false);
+  });
+
+  it("removes the instructions folder that MEX created, preserving the parent", async () => {
+    vi.stubEnv("MEX_EARLY_AGENTS", "1");
+    const f = fixture();
+    f.put(".github/keep", "user file\r\n");
+    const result = rebuildNative(f.options, { agents: ["copilot"], setupDefaults: {} });
+    expect(result.written).toContain(".github/instructions/mex-local.instructions.md");
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+    expect(existsSync(join(f.root, ".github/instructions"))).toBe(false);
+    expect(f.get(".github/keep")).toEqual(Buffer.from("user file\r\n"));
   });
 
   it("preserves edits to generated output and to the rest of the Git exclude file", async () => {
@@ -194,6 +271,7 @@ describe("agent defaults", () => {
     expect(additionalUninstallPaths({ home: f.home }).some(file => file.endsWith("mex-local.md"))).toBe(true);
     expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
     expect(existsSync(join(f.root, path))).toBe(false);
+    expect(existsSync(join(f.root, ".claude/rules"))).toBe(true);
     expect(existsSync(join(projectDirectory, "native-local.json"))).toBe(false);
     expect(f.get(".git/info/exclude")).toEqual(original);
     expect(f.get("CLAUDE.md").toString()).toBe("# Ours\n");

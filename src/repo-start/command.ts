@@ -14,7 +14,9 @@ import { stripVTControlCharacters } from "node:util";
 import { relativeTime } from "../shared/relative-time.js";
 import type { CheckoutRow, RecordWriter } from "../record/index.js";
 import { detectCaller, type Caller } from "./caller.js";
-import { classifyPlace, displayPath, type Place } from "./place.js";
+import { UnresolvedProject } from "../record/project.js";
+import { longPathLimitSentence } from "../record/git-checkout.js";
+import { classifyPlace, displayPath, gitRefusedLine, type Place, type PlaceGit } from "./place.js";
 import { renderDone, renderFindings, renderHeader, renderNotes, renderNext, screenMode, wrap, type Finding, type ScreenMode } from "./screen.js";
 import { Rich, RichStep, RICH_MIN_COLUMNS } from "./rich.js";
 import type { AnalysisAnswer } from "./analysis-screen.js";
@@ -71,6 +73,8 @@ export interface RepoStartOptions {
   columns?: number;
   /** Tests: treat this directory as the home folder, so a refusal can be checked without the real one. */
   home?: string;
+  /** Tests: git answers. A timeout must not wait on a real git. */
+  git?: PlaceGit;
 }
 export interface RepoStartResult {
   exitCode: number;
@@ -125,9 +129,13 @@ interface HookSummary {
   absent?: boolean;
 }
 export function agentHookLines(statuses: readonly Pick<AgentStatus, "id" | "name" | "installed" | "hooks">[], hooked: readonly string[], env = process.env): string[] {
-  return statuses.filter(status => status.installed && !hooked.includes(status.id)).map(status =>
-    !releaseAgent(status.id, env) || status.hooks === "none" ? `${status.name} ${AGENT_SUPPORT_LATER}`
-      : `${status.name} found · run mex install to add hooks`);
+  const later: string[] = [], install: string[] = [];
+  for (const status of statuses) {
+    if (!status.installed || hooked.includes(status.id)) continue;
+    if (!releaseAgent(status.id, env) || status.hooks === "none") later.push(status.name);
+    else install.push(`${status.name} found · run mex install to add hooks`);
+  }
+  return [...(later.length ? [`${list(later)} ${AGENT_SUPPORT_LATER}`] : []), ...install];
 }
 
 async function installHooks(env: NodeJS.ProcessEnv): Promise<HookSummary> {
@@ -154,11 +162,11 @@ async function installHooks(env: NodeJS.ProcessEnv): Promise<HookSummary> {
       agents: result.agents, names: where, off, slow, details, installedAgents,
       // Said on every run while it lasts: the person can't see it any other way.
       note: slow ? `Agents: ${list(where)} · MEX's hook is still starting. Run mex again in a moment.`
-        : off ? `Agents: ${list(where)} · MEX's native hook is missing, so nothing reaches them yet. Reinstall MEX.`
+        : off ? `Agents: ${list(where)} · MEX's native hook is missing, so nothing reaches them yet.`
           : `Agents: ${list(where)} · hooks installed in your user settings`,
       // The trust and timing notices matter when hooks first change; repeat runs stay quiet.
       notices: result.notices.filter(notice => notice.startsWith("Review ")
-        || result.changes.length > 0 && !/native hook isn't installed|still starting/u.test(notice)),
+        || result.changes.length > 0 && !/native hook is missing|still starting/u.test(notice)),
     };
   } catch (error) {
     return { note: agentInstallNote(error), notices: [], installedAgents };
@@ -179,6 +187,7 @@ export async function readAgentMemory(root: string): Promise<NotesFound | undefi
 
 /** Read the repo's rule files (knowledge-05) and save their scan; the line names `mex rules` when some need review. */
 export function ruleFindings(cache: RuleScan, root: string, resolved: readonly string[] = []): Finding[] {
+  if (cache.note && cache.files.length === 0) return [{ state: "attention", text: cache.note }];
   const review = cache.review.filter(item =>
     item.kind === "stale" || item.kind === "conflict" && !resolved.includes([...item.paths, item.heading].join("\n")));
   const stale = review.filter(item => item.kind === "stale").length;
@@ -205,7 +214,7 @@ export function ruleFindings(cache: RuleScan, root: string, resolved: readonly s
   ];
 }
 
-export async function readRules(root: string, listing?: Promise<string[] | undefined>, resolved: readonly string[] = []): Promise<{ files: number; conflicts: number; findings: Finding[]; scan: RuleScan } | undefined> {
+export async function readRules(root: string, listing?: Promise<{ files: string[]; note?: string }>, resolved: readonly string[] = []): Promise<{ files: number; conflicts: number; findings: Finding[]; scan: RuleScan } | undefined> {
   try {
     const { refreshRuleFiles } = await import("../knowledge/rule-cache.js");
     const cache = refreshRuleFiles({ projectPath: root }, new Date(), await listing);
@@ -342,11 +351,26 @@ async function runSetup(options: RepoStartOptions,
   }
 
   // Name the place before anything slow. A refusal or a "no" stays one sentence: setup is not starting.
-  const place = classifyPlace(options.cwd ?? process.cwd(), options.home ? { home: options.home } : {});
+  const place = classifyPlace(options.cwd ?? process.cwd(), {
+    ...(options.home ? { home: options.home } : {}),
+    ...(options.git ? { git: options.git } : {}),
+  });
   if (place.kind === "refused") {
     say(place.reason === "drive-root"
       ? `MEX doesn't turn on at a drive root (${displayPath(place.root)}). Run \`mex\` inside a project folder.`
       : `MEX doesn't turn on in your home folder or above it (${displayPath(place.root)}); its hooks would cover every session below. Run \`mex\` inside a project folder.`);
+    return { exitCode: 1, place: place.kind, turnedOn: false };
+  }
+  if (place.kind === "unanswered") {
+    write(`Git didn't answer for ${displayPath(place.root)}, so MEX didn't change anything here. Run \`mex\` again.`);
+    return { exitCode: 1, place: place.kind, turnedOn: false };
+  }
+  if (place.kind === "git-error") {
+    write(gitRefusedLine(place.detail, "change anything here", "run `mex` again"));
+    return { exitCode: 1, place: place.kind, turnedOn: false };
+  }
+  if (place.kind === "path-too-long") {
+    write(longPathLimitSentence(place.length));
     return { exitCode: 1, place: place.kind, turnedOn: false };
   }
 
@@ -417,15 +441,24 @@ async function runSetup(options: RepoStartOptions,
   let reviewRun: import("../learn-deeper/review-read.js").ReviewRun | undefined;
   let remoteRead: Promise<import("../learn-deeper/git.js").RemoteRead> | undefined;
   try {
-    if (place.kind === "git") {
-      const { turnOnRepository } = await import("./turn-on.js");
-      const turnedOn = turnOnRepository(writer, place.root, undefined, { top: place.root, shallow: place.shallow, commonDir: place.commonDir });
-      projectId = turnedOn.projectId; checkout = turnedOn.checkout;
-    } else {
-      const { turnOnFolder } = await import("./folder.js");
-      const turnedOn = turnOnFolder(writer, place.root);
-      projectId = turnedOn.projectId; checkout = turnedOn.checkout;
+    let turnedOn: { projectId: string; checkout: CheckoutRow; note?: string };
+    try {
+      if (place.kind === "git") {
+        const { turnOnRepository } = await import("./turn-on.js");
+        turnedOn = turnOnRepository(writer, place.root, options.git, { top: place.root, shallow: place.shallow, commonDir: place.commonDir });
+      } else {
+        const { turnOnFolder } = await import("./folder.js");
+        turnedOn = turnOnFolder(writer, place.root);
+      }
+    } catch (error) {
+      if (error instanceof UnresolvedProject) {
+        write(error.message);
+        return { exitCode: 1, place: place.kind, turnedOn: false };
+      }
+      throw error;
     }
+    projectId = turnedOn.projectId; checkout = turnedOn.checkout;
+    if (turnedOn.note) notes.push(turnedOn.note);
     killAt("registered", env);
     learning = writer.setting("global", "learning.statements");
     const { checkoutOn } = await import("../controls/index.js");
@@ -565,17 +598,17 @@ async function runSetup(options: RepoStartOptions,
       }
       // The commands are saved as soon as they are read. No model or repo command runs.
       if (recipes) {
-        await live(hooks.absent ? "Saving repo commands" : "Saving commands for your agents", async () => {
+        await live(hooks.absent || hooks.off ? "Saving repo commands" : "Saving commands for your agents", async () => {
           try {
             const { saveSetupRecipes } = await import("./recipe-entries.js");
             const saved = saveSetupRecipes(recipes, { projectPath: checkout.path, env });
             if (saved.saved && saved.saved === saved.selected && !saved.incomplete && recipeFinding) {
               commandsSaved = true;
-              if (!hooks.absent) recipeFinding.text += saved.capped ? ` · your agents get the first ${saved.saved} from now on` : " · your agents get these from now on";
+              if (!hooks.absent && !hooks.off) recipeFinding.text += saved.capped ? ` · your agents get the first ${saved.saved} from now on` : " · your agents get these from now on";
             }
-            if (saved.incomplete) findings.push({ state: "attention", text: "Some commands could not be saved. Run mex again to retry." });
+            if (saved.incomplete && !hooks.off) findings.push({ state: "attention", text: "Some commands could not be saved. Run mex again to retry." });
           } catch {
-            findings.push({ state: "attention", text: "Commands could not be saved. Run mex again to retry." });
+            if (!hooks.off) findings.push({ state: "attention", text: "Commands could not be saved. Run mex again to retry." });
           }
         });
       }
@@ -584,8 +617,8 @@ async function runSetup(options: RepoStartOptions,
       const { settledRuleConflicts } = await import("./questions/answers.js");
       settledConflicts = settledRuleConflicts(rulesHome(), projectId);
       const rules = await live("Reading rule files", () => readRules(checkout.path, listing, settledConflicts));
-      ruleSources = await listing;
-      if (rules && rules.files > 0) findings.push(...rules.findings);
+      ruleSources = (await listing).files;
+      if (rules && (rules.files > 0 || rules.scan.note)) findings.push(...rules.findings);
       ruleScan = rules?.scan;
       showNew();
       const memory = hooks.absent ? undefined : await live("Reading your agents' memory", () => readAgentMemory(checkout.path));

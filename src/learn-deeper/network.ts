@@ -7,6 +7,7 @@ import { MANIFEST_PATH, parseManifest } from "./coverage.js";
 import { ForgeClient, hostToken, object, SourceError } from "./forge.js";
 import { evidenceDigest } from "./harvest/index.js";
 import { NETWORK_KIND, networkProofKey, networkProofPrefix, networkRowKey, readNetworkGroups, type NetworkGroup } from "./network-proof.js";
+import { SOON_RETRY_MS } from "../record/wait-hold.js";
 import { sessionsActive, WeeklySchedule } from "./weekly-schedule.js";
 
 const PAGE = 4;
@@ -77,7 +78,7 @@ export function networkKind(now = Date.now, connect = async (schedule: WeeklySch
         return checkout?.project_id === project && checkoutOn(checkout, now()) && automaticWorkEnabled(writer, project, now());
       };
       if (!allowed()) return { checkpoint, done: true, gaps: true, summary: "Automatic work is off here." };
-      if (sessionsActive(writer, now())) return { checkpoint, wait: IDLE };
+      if (sessionsActive(writer, now())) return { checkpoint, wait: IDLE, hold: "soon", until: now() + SOON_RETRY_MS };
       if (checkpoint.after === "") importSharedNetwork(writer, project, schedule.checkout);
       const queueJudge = () => enqueueJob(writer, { kind: "judge", projectId: project, params: { checkout: schedule.checkout, agent: schedule.agent, near: [] } });
       const rows = writer.db.prepare(`SELECT key,CASE WHEN length(CAST(value AS BLOB))<=524288 THEN value END value FROM settings
@@ -112,7 +113,7 @@ export function networkKind(now = Date.now, connect = async (schedule: WeeklySch
         const live = writer.db.prepare("SELECT state,owner,request FROM jobs WHERE id=?").get(job.id);
         if (!allowed() || live?.state !== "running" || live.owner !== job.owner || live.request !== null) {
           writer.db.exec("COMMIT");
-          return { checkpoint, wait: "Waiting to save learned source checks" };
+          return { checkpoint, wait: "Waiting to save learned source checks", hold: "soon", until: now() + SOON_RETRY_MS };
         }
         const set = writer.db.prepare("INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value");
         const at = new Date(now()).toISOString();

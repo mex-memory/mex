@@ -8,8 +8,14 @@ import (
 	"time"
 
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/gitpath"
 	"github.com/mex-memory/mex/native/record/place"
 )
+
+// pathBlocksNotice is true when git cannot use this checkout because the
+// path is past the Windows limit. Tests replace it. A short path does not
+// start git.
+var pathBlocksNotice = gitpath.Refused
 
 // MEX is on in a checkout once `mex` has registered it and it isn't switched
 // off. Checkout lookup does not open SQLite, so Node mirrors each `checkouts`

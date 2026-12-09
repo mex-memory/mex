@@ -7,7 +7,7 @@
  */
 import { basename } from "node:path";
 import { detectCaller } from "./caller.js";
-import { classifyPlace, displayPath } from "./place.js";
+import { classifyPlace, displayPath, type PlaceGit } from "./place.js";
 import { Rich, RICH_MIN_COLUMNS } from "./rich.js";
 import { renderHeader, screenMode } from "./screen.js";
 
@@ -36,6 +36,8 @@ export interface EarlyHeaderOptions {
   write?: (line: string) => void;
   stdoutTTY?: boolean;
   stdinTTY?: boolean;
+  /** Tests pass a fake so a slow git is not a real wait. */
+  git?: PlaceGit;
 }
 
 /** Write the header when setup is going ahead. A refusal or a folder question writes nothing. */
@@ -43,7 +45,12 @@ export function drawEarlyHeader(options: EarlyHeaderOptions = {}): boolean {
   const argv = options.argv ?? process.argv.slice(2);
   if (!isBareSetup(argv)) return false;
   const env = options.env ?? process.env;
-  const place = classifyPlace(options.cwd ?? process.cwd(), options.env?.HOME ? { home: options.env.HOME } : {});
+  // One short look. A slow git skips the header; setup retries and says so if git never answers.
+  const place = classifyPlace(options.cwd ?? process.cwd(), {
+    ...(options.env?.HOME ? { home: options.env.HOME } : {}),
+    ...(options.git ? { git: options.git } : {}),
+    attempts: 1,
+  });
   const going = place.kind === "git" || (place.kind === "folder" && argv.includes("--folder"));
   if (!going) return false;
   const stdoutTTY = options.stdoutTTY ?? process.stdout.isTTY === true;

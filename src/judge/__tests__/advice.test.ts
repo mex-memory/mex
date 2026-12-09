@@ -187,8 +187,11 @@ it("assesses actions independently of an earlier valid delivery",async()=>{
   insert.run(JSON.stringify({version:1,key:"c".repeat(64),summary:"ran before the change",external:false,observed:{branch:"refs/heads/work",head:baseline,verdict:"held",inputs_hash:value.origin.held_inputs_hash}}));
   insert.run(JSON.stringify({version:1,key:"d".repeat(64),summary:"ran after the change",external:false,observed:{branch:"refs/heads/work",head:git("rev-parse","HEAD"),verdict:"broken",inputs_hash:"sha256:"+"e".repeat(64)}}));
   const rendered=formatAdvice((await adviceReport({projectPath:root,home})).advisories[0]!);
+  expect(rendered).toContain("Correction: check the current code before relying on MEX note mx_advice.");
+  expect(rendered).not.toContain("set aside entry");
   expect(rendered).toContain("ran before the change — checks held at this action");
-  expect(rendered).toContain("ran after the change — review this action (timing unverified)");
+  expect(rendered).toContain("ran after the change — check whether the note was still right when this ran");
+  expect(rendered).not.toContain("timing unverified");
   expect(rendered).not.toContain("inputs held before the change");
 });
 
