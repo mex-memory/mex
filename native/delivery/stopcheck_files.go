@@ -175,6 +175,10 @@ type setupRecipes struct {
 // package manager than the one setup found, in the root or a Node package
 // folder, written since the turn began. Built in: it needs no entry. Silent
 // when setup found no manager, or the repo already keeps two lockfiles.
+// Claude Code and Codex are blamed only for a lockfile this turn's journal
+// shows them writing, or for an install or add of the wrong manager. A file
+// the person wrote in their own terminal, including one the journal only
+// discovered, stays quiet. Other agents still use the file time alone.
 func lockfileFinding(ev contract.Event, env Environment, turn stopTurn) (stopFinding, bool) {
 	if !turn.commands || turn.since.IsZero() || env.Home == "" {
 		return stopFinding{}, false
@@ -230,7 +234,7 @@ func lockfileFinding(ev contract.Event, env Environment, turn stopTurn) (stopFin
 				continue
 			}
 			rel := path.Join(folder, name)
-			if (ev.Agent == "claude-code" || ev.Agent == "codex") && !installers[manager] && turn.lastEdit[rel] == 0 {
+			if (ev.Agent == "claude-code" || ev.Agent == "codex") && !installers[manager] && !agentWroteLockfile(turn, rel) {
 				continue
 			}
 			info, err := os.Stat(filepath.Join(ev.Checkout, filepath.FromSlash(rel)))
@@ -249,6 +253,19 @@ func lockfileFinding(ev contract.Event, env Environment, turn stopTurn) (stopFin
 	return stopFinding{rule: stopLockfileRule, files: found, title: "Lockfile", checkKind: "lockfile", line: fmt.Sprintf(
 		"This turn left %s, a lockfile from %s, but this repo uses %s. Delete %s and install with `%s` instead.",
 		namedFiles(found), wrong, facts.Manager, pick(len(found), "it", "them"), installCommand[facts.Manager])}, true
+}
+
+// agentWroteLockfile is a journal edit of rel that the agent named: a tool
+// edit, a patch, or a shell write. A discovered write (ShellPart -1) is a
+// file the turn's command did not name, often one the person saved themselves.
+func agentWroteLockfile(turn stopTurn, rel string) bool {
+	want := cleanRel(rel)
+	for _, row := range turn.rows {
+		if row.Kind == "edit" && cleanRel(row.Text) == want && row.ShellPart != -1 {
+			return true
+		}
+	}
+	return false
 }
 
 func readSetupRecipes(file string) (setupRecipes, bool) {

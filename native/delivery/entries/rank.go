@@ -22,7 +22,7 @@ func RankDoc(e *Entry, aids bool) rank.Doc {
 		}
 	}
 	for _, w := range e.When {
-		if w.Match == "literal" {
+		if w.Match == "literal" && w.Type != "file" {
 			d.Literals = append(d.Literals, w.Pattern)
 			d.Aliases = append(d.Aliases, w.Pattern)
 		}

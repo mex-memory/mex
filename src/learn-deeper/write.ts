@@ -37,6 +37,9 @@ export const WriterEntry = z.object({
   lint: z.object({ config: z.string().min(1).max(512), rule: z.string().min(1).max(200) }).strict().optional(),
   until: z.object({ file: z.string().min(1).max(512), pointer: z.string().min(1).max(512), version: z.string().min(1).max(64) }).strict().optional(),
   alternatives: z.array(z.object({ option: z.string().min(1).max(200), reason: z.string().min(1).max(300), rejected: pattern.omit({ type: true }).optional() }).strict()).max(4).optional(),
+  // Repository-relative paths a review said the change must also add. Copied
+  // onto when only while learned follow-ups are switched on. See follow.ts.
+  follow: z.array(z.string().min(1).max(300)).max(4).optional(),
 }).strict();
 export type WriterEntry = z.infer<typeof WriterEntry>;
 const patternFields = WriterEntry.pick({ when: true, symbol: true, fix: true, examples: true })

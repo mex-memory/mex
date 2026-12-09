@@ -10,6 +10,7 @@ import { processConfirmed } from "./prove.js";
 import { replyJson } from "./reply.js";
 import { narrowsRepo, pinnedScope } from "./scope.js";
 import { submissionPolicyReferences } from "./submission-policy.js";
+import { followPaths, learnedFollowUpsEnabled } from "./follow.js";
 import { promptText, type PromptParts } from "./prompt-parts.js";
 import { findQuote, NormKind, NormScope, type Observation } from "./triage.js";
 import { WriterEntry } from "./write.js";
@@ -17,7 +18,8 @@ import { docWriter, normWriter } from "./writer-prompts.js";
 
 const writerFields = { text: z.string().trim().min(1).max(950), kind: NormKind, scope: NormScope };
 const norm = z.object({ ...writerFields, support: z.array(z.string()).min(1).max(256), patternable: z.boolean(),
-  extends: z.string().optional(), refusal: z.string().optional(), lint: WriterEntry.shape.lint, alternatives: WriterEntry.shape.alternatives }).strict();
+  extends: z.string().optional(), refusal: z.string().optional(), lint: WriterEntry.shape.lint, alternatives: WriterEntry.shape.alternatives,
+  follow: z.array(z.string().max(300)).max(4).optional() }).strict();
 const doc = z.object({ ...writerFields, source: z.string().max(512), quote: z.string().trim().min(1).max(1800)
   .refine(text => text.split(/\s+/u).length <= 30) }).strict();
 const policy = z.object({ policy: z.string().min(1).max(950), support: z.array(z.string()).min(1).max(256), prs: z.number().int().nonnegative() }).strict();
@@ -43,7 +45,7 @@ function observationInput(item: Observation, index: number, legacy: boolean) {
 const oldest = (a: Observation, b: Observation) => a.at.localeCompare(b.at) || a.id.localeCompare(b.id);
 export function normParts(items: readonly Observation[], earlier: readonly EarlierNorm[], legacy = false): PromptParts {
   return {
-    fixed: normWriter(legacy) + "\nOptional lint is {config,rule} only for a known rule that would enforce the observation. For a decision with an option explicitly ruled out and its reason, optional alternatives is [{option,reason}].\nExisting rules and refusals:\n" + JSON.stringify(earlier) + "\n",
+    fixed: normWriter(legacy, learnedFollowUpsEnabled()) + "\nOptional lint is {config,rule} only for a known rule that would enforce the observation. For a decision with an option explicitly ruled out and its reason, optional alternatives is [{option,reason}].\nExisting rules and refusals:\n" + JSON.stringify(earlier) + "\n",
     evidence: [...items].sort(oldest).map((item, index) => JSON.stringify(observationInput(item, index, legacy))).join("\n"),
   };
 }
@@ -184,6 +186,8 @@ export function parseNorms(text: string, items: readonly Observation[], earlier:
     if (draft) {
       draft.entry.lint = data.data.lint;
       draft.entry.alternatives = data.data.alternatives;
+      const follow = followPaths(data.data.follow);
+      if (follow.length) draft.entry.follow = follow;
       drafts.push(draft);
     } else drop("invalid-claim-or-scope");
   }

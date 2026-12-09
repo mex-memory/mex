@@ -119,6 +119,8 @@ func followedStop(ev contract.Event, e record.SessionEvent, rows []record.Journa
 			info, err := os.Stat(filepath.Join(ev.Checkout, filepath.FromSlash(file)))
 			return !os.IsNotExist(err) && (err != nil || !info.ModTime().After(e.Created))
 		})
+	case "follow":
+		return followSatisfied(ev, e, rows)
 	}
 	match := func(segment string) bool {
 		return slices.ContainsFunc(e.Proof, func(command string) bool { return sameCommand(segment, command) })

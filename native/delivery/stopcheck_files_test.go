@@ -231,6 +231,67 @@ func TestStopLockfileSilentCases(t *testing.T) {
 	}
 }
 
+func TestStopIgnoresALockfileThePersonWrote(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			f := newFixture(t)
+			f.agent = agent
+			recipesFacts(f, pnpmRepo)
+			f.start("startup")
+			found := editRow("package-lock.json")
+			found.ShellPart = -1
+			f.journal(editRow("src/app.ts"), commandRow("npm test", 0), found)
+			f.file("package-lock.json", "{}\n")
+			if r := stopNow(f); r.Decision != "" {
+				t.Fatalf("a discovered lockfile sent the agent back: %+v", r)
+			}
+		})
+	}
+}
+
+func TestStopSendsBackWhenTheAgentWritesTheWrongLockfile(t *testing.T) {
+	cases := []struct {
+		name, agent, command string
+		part                 int
+	}{
+		{"named shell write", "claude-code", "git status", 1},
+		{"tool edit", "codex", "git status", 0},
+		{"wrong manager install", "claude-code", "npm install", -1},
+		{"wrong manager add", "codex", "npm add left-pad", -1},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			f.agent = tc.agent
+			recipesFacts(f, pnpmRepo)
+			f.start("startup")
+			row := editRow("package-lock.json")
+			row.ShellPart = tc.part
+			f.journal(commandRow(tc.command, 0), row)
+			f.file("package-lock.json", "{}\n")
+			r := stopNow(f)
+			if r.Decision != contract.Deny {
+				t.Fatalf("agent lockfile not sent back: %+v", r)
+			}
+			if !strings.Contains(r.Reason, "`package-lock.json`") {
+				t.Fatalf("reason: %s", r.Reason)
+			}
+		})
+	}
+}
+
+func TestStopOtherAgentsStillUseLockfileTime(t *testing.T) {
+	f := newFixture(t)
+	f.agent = "cursor"
+	recipesFacts(f, pnpmRepo)
+	f.start("startup")
+	f.journal(commandRow("git status", 0))
+	f.file("package-lock.json", "{}\n")
+	if r := stopNow(f); r.Decision != contract.Deny {
+		t.Fatalf("cursor stayed quiet on a new lockfile: %+v", r)
+	}
+}
+
 func TestStopChecksTimingWithFileChecks(t *testing.T) {
 	const (
 		generatedCount = 64

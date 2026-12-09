@@ -681,7 +681,7 @@ func promptAnchored(it *entries.Item, text string) bool {
 		}
 	}
 	for _, w := range it.Entry.When {
-		if w.Match != "literal" || len(strings.TrimSpace(w.Pattern)) < 3 || w.Type == "creates" {
+		if w.Type == "file" || w.Match != "literal" || len(strings.TrimSpace(w.Pattern)) < 3 || w.Type == "creates" {
 			continue
 		}
 		if isWordLike(w.Pattern) {
@@ -733,7 +733,8 @@ func isManifest(rel string) bool { return manifests[path.Base(rel)] }
 // edit inside that area. Repo-wide procedures belong to the start brief.
 func momentRecipe(it *entries.Item, rel string) bool {
 	for _, w := range it.Entry.When {
-		if w.Type == "creates" {
+		// A required file is checked once, at Stop, not on every edit in scope.
+		if w.Type == "creates" || w.Type == "file" {
 			return false
 		}
 	}
@@ -746,6 +747,22 @@ func momentRecipe(it *entries.Item, rel string) bool {
 }
 
 func createsMatch(it *entries.Item, rel string) bool {
+	// A follow-up names a file to add. It is not a co-change on the new file.
+	file, creates := false, false
+	for _, w := range it.Entry.When {
+		if strings.TrimSpace(w.Pattern) == "" {
+			continue
+		}
+		if w.Type == "file" {
+			file = true
+		}
+		if w.Type == "creates" {
+			creates = true
+		}
+	}
+	if file && !creates {
+		return false
+	}
 	ts := triggers(it, "creates")
 	if len(ts) == 0 {
 		for _, w := range it.Entry.When {

@@ -979,3 +979,43 @@ Original read-risk scan text is stored separately in hooks.db `outline_originals
 subagents. Only batch read-risk scans load it. When full, new reads stay whole.
 State pruning removes the corresponding originals; clear and context-changing
 compaction remove the session originals.
+
+## Required files at Stop
+
+A procedure, rule or decision can name a checkout-relative path or glob on
+`when` with type `file`. That is a file the same turn must add or update. It
+is not the code-pattern type `required`, and it is not a `creates` co-change.
+Stop sends the agent back once when the turn edited something in the rule's
+scope and that file was not created or edited. The journal's edit rows count,
+including a patch or a shell write. If the journal missed the file, Stop stats
+that one path, or the files under the glob's directory. It does not run git
+or any other repo command. A glob with no directory prefix is checked from
+the journal only. Tests and documentation do not start the check. The file
+the rule asks for can still satisfy it.
+
+The reason names the rule and the missing path. The person line is the same
+Stop line as the other send-backs. The send-back is recorded on the session
+and settles when a later edit matches the path, or the file is newer than the
+send-back.
+
+Two free producers write these entries at setup and refresh, as code facts,
+so they show up with the other entries and retire when the source file is
+gone. A `.changeset/config.json` becomes one procedure for the workspace
+packages it still versions: ignored packages and packages the config leaves
+unversioned are left out, and a repo with no remaining packages gets no
+entry. A pull request template becomes one procedure per checklist line that
+names a file. A changelog, a docs folder, or a migration's down file counts
+only when the line names that path, or the repo already has that file or an
+up/down pair. A line that does not name a path is skipped.
+
+The source is `config` for a changeset and `docs` for a template. The
+evidence stays `mined`, so Stop fires only while the check holds, the same
+rule as a CI obligation.
+
+A deep-analysis review can also name follow paths. They are kept on the
+writer entry and copied onto `when` only when `MEX_LEARNED_FOLLOWUPS=1`.
+Stop ignores a learned `file` trigger unless that variable is `1`. Leave it
+unset until a fresh paid measurement shows each path is a file the review
+actually required, Stop would have fired only when that file was missing,
+and a person confirms fewer than 1 in 5 of at least 20 such follow-ups would
+have been wrong.

@@ -22,6 +22,7 @@ import { scriptCommand } from "../recipes/node.js";
 import { pointer, record, RepoFiles, strings } from "../recipes/source.js";
 import type { CodeFactsFile } from "./job.js";
 import { answeredHandEdits } from "../questions/answers.js";
+import { followUpProposals } from "./follow.js";
 import { attributeGenerated, attributeMatcher, generatedMarker, generatorTool, historyGenerators } from "./mine.js";
 
 export const FACT_LIMITS = Object.freeze({
@@ -172,7 +173,7 @@ export async function proposeCodeFacts(input: CodeFactEntriesInput, options: Cod
   const literals = new Set<string>();
   for (const type of FACT_TYPES) for (const draft of types[type].drafts) {
     for (const check of draft.proposal.checks ?? []) if (check.kind === "pattern") literals.add(check.target.pattern);
-    for (const trigger of draft.proposal.anchors?.when ?? []) if (trigger.match === "literal") literals.add(trigger.pattern);
+    for (const trigger of draft.proposal.anchors?.when ?? []) if (trigger.match === "literal" && trigger.type !== "file") literals.add(trigger.pattern);
   }
   if (literals.size) {
     const counted = await countedIndex(checkout, projectId, location, [...literals], registerLiterals);
@@ -732,6 +733,12 @@ function ciDrafts(checkout: string, recipes: RecipesFile | undefined): TypeDraft
         checks: finishChecks(checks),
       }),
     });
+  }
+  // Required files the repo already states. They share this sweep, so a removed
+  // config or template retires the entry on the next refresh. CI keeps the cap.
+  for (const proposal of followUpProposals(checkout, recipes?.packages ?? [])) {
+    if (out.drafts.length >= FACT_LIMITS.ci) { out.capped = true; break; }
+    out.drafts.push({ proposal });
   }
   return out;
 }

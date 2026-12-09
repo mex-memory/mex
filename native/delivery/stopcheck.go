@@ -203,6 +203,7 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 			}
 			found = append(found, generatedFindings(ev, &snap, turn, state, broadLearned, supported, fullItem)...)
 			found = append(found, obligationFindings(&snap, turn, state, broadLearned, supported)...)
+			found = append(found, followFindings(ev, &snap, turn, state, broadLearned, supported)...)
 		}
 		if !state.Stopped[stopTestsRule] {
 			if f, ok := directTestsFinding(ev, env, turn, found); ok {
@@ -241,6 +242,9 @@ func previousStopPersonLine(found []stopFinding) string {
 	if len(found) != 1 {
 		return fmt.Sprintf("MEX asked the agent to follow up on %d checks before finishing.", len(found))
 	}
+	if found[0].checkKind == "follow" && len(found[0].proof) > 0 {
+		return "MEX asked the agent to add " + found[0].proof[0] + " before finishing."
+	}
 	switch found[0].rule {
 	case stopTestsRule:
 		return "MEX asked the agent to run the tests before finishing."
@@ -266,6 +270,8 @@ func stopPersonLine(found []stopFinding) string {
 			asks = append(asks, "fix "+f.files[0])
 		case f.checkKind == "generated" && len(f.files) > 0:
 			asks = append(asks, "regenerate "+f.files[0])
+		case f.checkKind == "follow" && len(f.proof) > 0:
+			asks = append(asks, "add "+f.proof[0])
 		case f.title != "":
 			asks = append(asks, "follow up on "+f.title)
 		default:

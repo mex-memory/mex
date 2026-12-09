@@ -146,8 +146,13 @@ func monitorGroup(env Environment, g *group) {
 	}
 	patterned := false
 	for i := range g.snap.Items {
-		if len(g.snap.Items[i].Entry.When) > 0 {
-			patterned = true
+		for _, w := range g.snap.Items[i].Entry.When {
+			if w.Type != "file" {
+				patterned = true
+				break
+			}
+		}
+		if patterned {
 			break
 		}
 	}

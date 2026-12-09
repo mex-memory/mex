@@ -551,7 +551,7 @@ func metadata(v any) bool {
 	optional := map[string]rule{
 		"when": func(v any) bool {
 			return list(v, 0, 32, func(v any) bool {
-				return object(v, map[string]rule{"type": choice("anti", "required", "rejected", "creates"), "match": choice("literal", "structural"), "pattern": line}, nil)
+				return object(v, map[string]rule{"type": choice("anti", "required", "rejected", "creates", "file"), "match": choice("literal", "structural"), "pattern": line}, nil)
 			})
 		},
 		"companions": func(v any) bool { return list(v, 0, 32, ident) },
