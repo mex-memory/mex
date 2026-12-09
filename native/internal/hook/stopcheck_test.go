@@ -13,15 +13,17 @@ import (
 	"testing"
 	"time"
 
+	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/index"
 	"github.com/mex-memory/mex/native/index/shift"
+	"github.com/mex-memory/mex/native/internal/contract"
 	localrecord "github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
 )
 
 const stopProofCommand = "npm run -w packages/api test"
 
-func seedStopProof(t *testing.T, h home, root, agent, session string) {
+func seedStopProof(t *testing.T, h home, root, agent, session string) *localrecord.Hooks {
 	t.Helper()
 	const entryID = "mx_stopproof"
 	write(t, filepath.Join(root, ".github/workflows/api.yml"), "on:\n  pull_request:\n    paths: ['packages/api/**']\n")
@@ -54,6 +56,7 @@ mex:
 Run the API test command for changes under packages/api.
 `)
 	appendStopEdit(t, hooks, localrecord.Session{SessionID: session, Agent: agent, ProjectID: projectID, Checkout: root}, "packages/api/src/routes.ts")
+	return hooks
 }
 
 func seedStopEntry(t *testing.T, h home, root, entryID, body string) *localrecord.Hooks {
@@ -175,6 +178,69 @@ func TestStopProofThroughTheHook(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestStopProofIsSilentWithCaptureOff(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			h, env := fakeHome(t, true)
+			root, err := place.RealPath(repo(t, t.TempDir()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			register(t, h, root, projectID, "on", "")
+			seedStopProof(t, h, root, agent, "old-capture")
+			write(t, filepath.Join(h.mex, "hook-capture", projectID+".json"), `{"version":1,"enabled":false}`)
+			for _, session := range []string{"old-capture", "never-captured"} {
+				code, out, stderr := stopShell(t, env, agent, root, session)
+				if code != 0 || strings.TrimSpace(out) != "{}" || stderr != "" {
+					t.Fatalf("%s: exit %d, reply %q, stderr %q", session, code, out, stderr)
+				}
+			}
+		})
+	}
+}
+
+func TestStopStaysSilentWhenALockedJournalMissedTheCheck(t *testing.T) {
+	h, env := fakeHome(t, true)
+	root, err := place.RealPath(repo(t, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	register(t, h, root, projectID, "on", "")
+	const session = "stop-capture-gap"
+	hooks := seedStopProof(t, h, root, "codex", session)
+	db, err := sql.Open("sqlite", filepath.Join(h.mex, "hooks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	conn, err := db.Conn(t.Context())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	if _, err := conn.ExecContext(t.Context(), "BEGIN IMMEDIATE"); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, stderr := postShell(t, env, "codex", "command_execution", root, session, stopProofCommand, 0); code != 0 || stderr != "" {
+		t.Fatalf("shell hook failed with a locked journal: %d %s %s", code, out, stderr)
+	}
+	if _, err := conn.ExecContext(t.Context(), "ROLLBACK"); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := hooks.JournalAfter(session, 0, 10)
+	if err != nil || len(rows) != 1 || rows[0].Kind != "edit" {
+		t.Fatalf("fixture did not lose the check row: %+v, %v", rows, err)
+	}
+	if code, out, stderr := stopShell(t, env, "codex", root, session); code != 0 || strings.TrimSpace(out) != "{}" || stderr != "" {
+		t.Fatalf("incomplete turn: %d %s %s", code, out, stderr)
+	}
+	appendStopEdit(t, hooks, localrecord.Session{SessionID: session, Agent: "codex", ProjectID: projectID, Checkout: root}, "packages/api/src/next.ts")
+	if code, out, stderr := stopShell(t, env, "codex", root, session); code != 0 ||
+		!strings.Contains(out, "next.ts") || strings.Contains(out, "routes.ts") || stderr != "" {
+		t.Fatalf("next complete turn: %d %s %s", code, out, stderr)
 	}
 }
 
@@ -432,6 +498,135 @@ CI runs npm run check.
 			t.Fatalf("the CI obligation fired after the check ran: %s", out)
 		}
 	})
+}
+
+func TestStopDirectTestsForShellAndPatchEdits(t *testing.T) {
+	const source = "packages/api/src/routes.ts"
+	const test = "packages/api/tests/routes.test.ts"
+	const before = "export function parseRoute(route: string) {\n  return route.trim();\n}\n"
+	const after = "export function parseRoute(route: string) {\n  return route.toLowerCase();\n}\n"
+	for _, tc := range []struct {
+		agent, tool, command string
+	}{
+		{"claude-code", "Bash", "sed -i 's/trim/toLowerCase/' " + source},
+		{"codex", "command_execution", "Set-Content " + source + " -Value $body"},
+		{"codex", "apply_patch", ""},
+	} {
+		t.Run(tc.agent+"/"+tc.tool, func(t *testing.T) {
+			h, env := fakeHome(t, true)
+			root := gitRepo(t)
+			register(t, h, root, projectID, "on", "")
+			file := filepath.Join(root, filepath.FromSlash(source))
+			write(t, file, before)
+			write(t, filepath.Join(root, filepath.FromSlash(test)),
+				"import { parseRoute } from '../src/routes';\ntest('parseRoute trims input', () => {\n  expect(parseRoute('/orders')).toBe('/orders');\n});\n")
+			g(t, root, "add", "--", source, test)
+			g(t, root, "commit", "-qm", "Track source and test")
+			plantHookDirectGraph(t, h.mex, root, source, before)
+
+			for _, pass := range []bool{true, false} {
+				session := "direct-" + strconv.FormatBool(pass)
+				write(t, file, after)
+				if tc.tool == "apply_patch" {
+					patch := "*** Begin Patch\n*** Update File: " + source + "\n@@\n-  return route.trim();\n+  return route.toLowerCase();\n*** End Patch"
+					code, out, stderr := runCaptured(t, []string{tc.agent, "PostToolUse"}, map[string]any{
+						"session_id": session, "cwd": root, "hook_event_name": "PostToolUse", "tool_name": tc.tool,
+						"tool_input": map[string]any{"command": patch}, "tool_response": "Success. Updated the following files:\nM " + source,
+					}, env)
+					if code != 0 || stderr != "" {
+						t.Fatalf("patch exit %d: %s %s", code, out, stderr)
+					}
+				} else {
+					code, out, stderr := postShell(t, env, tc.agent, tc.tool, root, session, tc.command, 0)
+					if code != 0 || stderr != "" {
+						t.Fatalf("shell exit %d: %s %s", code, out, stderr)
+					}
+					metadata := loadChanged(changedPath(h.mex, contract.Event{Agent: tc.agent, SessionID: session}))
+					if len(metadata.StopEdits) == 0 {
+						t.Fatalf("missing shell spans: %+v", metadata)
+					}
+				}
+				if pass {
+					postShell(t, env, tc.agent, "Bash", root, session, "node --test "+test, 0)
+				}
+				calls := capture.GitCalls()
+				code, out, stderr := stopShell(t, env, tc.agent, root, session)
+				if code != 0 || stderr != "" || capture.GitCalls() != calls {
+					t.Fatalf("Stop exit %d or repo command: %s %s", code, out, stderr)
+				}
+				if pass && strings.TrimSpace(out) != "{}" || !pass && !strings.Contains(out, test) {
+					t.Fatalf("pass=%v: %s", pass, out)
+				}
+				write(t, file, before)
+			}
+		})
+	}
+}
+
+func TestStopDoesNotClaimConcurrentWritesFromAFailedCall(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			h, env := fakeHome(t, true)
+			root := gitRepo(t)
+			register(t, h, root, projectID, "on", "")
+			const session = "stop-unclaimed"
+			hooks := seedStopProof(t, h, root, agent, session)
+			postShell(t, env, agent, "Bash", root, session, stopProofCommand, 0)
+			before, err := hooks.JournalAfter(session, 0, 30)
+			if err != nil || len(before) == 0 {
+				t.Fatalf("passing command journal: %+v, %v", before, err)
+			}
+			write(t, filepath.Join(root, "packages", "api", "watcher.ts"), "export const generated = true\n")
+			write(t, filepath.Join(root, "packages", "api", "ide.ts"), "export const draft = true\n")
+			postShell(t, env, agent, "Bash", root, session, "node scripts/fix.mjs", 1)
+			rows, err := hooks.JournalAfter(session, before[len(before)-1].ID, 30)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, row := range rows {
+				if row.Kind == "edit" {
+					t.Fatalf("unproven file entered the journal: %+v", row)
+				}
+			}
+			if code, out, stderr := stopShell(t, env, agent, root, session); code != 0 ||
+				strings.TrimSpace(out) != "{}" || stderr != "" {
+				t.Fatalf("Stop exit %d: %s %s", code, out, stderr)
+			}
+		})
+	}
+}
+
+func TestStopCountsAFileAScriptChangedDuringTheCall(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex"} {
+		for _, checked := range []bool{false, true} {
+			t.Run(agent+"/checked="+strconv.FormatBool(checked), func(t *testing.T) {
+				h, env := fakeHome(t, true)
+				root := gitRepo(t)
+				register(t, h, root, projectID, "on", "")
+				const session = "stop-scripted"
+				seedStopProof(t, h, root, agent, session)
+				postShell(t, env, agent, "Bash", root, session, stopProofCommand, 0)
+				ide := filepath.Join(root, "packages", "api", "ide.ts")
+				write(t, ide, "export const draft = true\n")
+				earlier := time.Now().Add(-time.Minute)
+				if err := os.Chtimes(ide, earlier, earlier); err != nil {
+					t.Fatal(err)
+				}
+				write(t, filepath.Join(root, "packages", "api", "fixed.ts"), "export const fixed = true\n")
+				postShell(t, env, agent, "Bash", root, session, "python scripts/fix.py", 0)
+				if checked {
+					postShell(t, env, agent, "Bash", root, session, stopProofCommand, 0)
+				}
+				code, out, stderr := stopShell(t, env, agent, root, session)
+				if code != 0 || stderr != "" || strings.Contains(out, "ide.ts") {
+					t.Fatalf("Stop exit %d or a file from before the call: %s %s", code, out, stderr)
+				}
+				if checked && strings.TrimSpace(out) != "{}" || !checked && !strings.Contains(out, "fixed.ts") {
+					t.Fatalf("checked=%v: %s", checked, out)
+				}
+			})
+		}
+	}
 }
 
 // stopDirectTests plants the test graph the stop hook reads, edits a placed

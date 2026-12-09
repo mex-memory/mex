@@ -116,6 +116,34 @@ func TestStopGeneratedFileFixedByALaterCommand(t *testing.T) {
 	})
 }
 
+func TestStopDistinguishesGeneratedOutputFromNamedWrites(t *testing.T) {
+	for _, tc := range []struct {
+		name, command string
+		part          int
+		deny          bool
+	}{
+		{"discovered output", "npm run generate", -1, false},
+		{"output of a script it didn't name", "python scripts/build_api.py", -1, false},
+		{"redirected generator output", "npm run generate > src/gen/api.ts", 1, false},
+		{"in place edit", "sed -i 's/a/b/' src/gen/api.ts", 1, true},
+		{"literal shell write", "cat > src/gen/api.ts <<'EOF'\n// DO NOT EDIT\nEOF\n", 1, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			generatedPitfall(f)
+			f.start("startup")
+			const rel = "src/gen/api.ts"
+			f.file(rel, "// DO NOT EDIT\nexport const x = 2\n")
+			row := editRow(rel)
+			row.ShellPart = tc.part
+			f.journal(row, commandRow(tc.command, 0))
+			if r := stopNow(f); (r.Decision == contract.Deny) != tc.deny {
+				t.Fatalf("want deny=%v: %+v", tc.deny, r)
+			}
+		})
+	}
+}
+
 // recipesFacts writes setup's recipes.json for the fixture's project.
 func recipesFacts(f *fixture, body string) {
 	f.t.Helper()
@@ -170,12 +198,13 @@ func TestStopLockfileSilentCases(t *testing.T) {
 			past := time.Now().Add(-time.Hour)
 			_ = os.Chtimes(filepath.FromSlash(p), past, past)
 		}, rows: []record.JournalRow{commandRow("ls", 0)}},
-		"no command this turn":  {recipes: pnpmRepo, setup: func(f *fixture) { f.file("package-lock.json", "{}\n") }, rows: []record.JournalRow{editRow("a.ts")}},
-		"no manager found":      {recipes: `{"version":1,"manager":null,"packages":[],"review":[]}`, setup: func(f *fixture) { f.file("package-lock.json", "{}\n") }, rows: []record.JournalRow{commandRow("npm install", 0)}},
-		"repo keeps two":        {recipes: `{"version":1,"manager":"pnpm","packages":[],"review":[{"kind":"two-lockfiles"}]}`, setup: func(f *fixture) { f.file("package-lock.json", "{}\n") }, rows: []record.JournalRow{commandRow("npm install", 0)}},
-		"no setup facts":        {setup: func(f *fixture) { f.file("package-lock.json", "{}\n") }, rows: []record.JournalRow{commandRow("npm install", 0)}},
-		"unknown facts version": {recipes: `{"version":2,"manager":"pnpm"}`, setup: func(f *fixture) { f.file("package-lock.json", "{}\n") }, rows: []record.JournalRow{commandRow("npm install", 0)}},
-		"not a package folder":  {recipes: pnpmRepo, setup: func(f *fixture) { f.file("tools/package-lock.json", "{}\n") }, rows: []record.JournalRow{commandRow("cd tools && npm install", 0)}},
+		"no command this turn":                 {recipes: pnpmRepo, setup: func(f *fixture) { f.file("package-lock.json", "{}\n") }, rows: []record.JournalRow{editRow("a.ts")}},
+		"lockfile beside an unrelated command": {recipes: pnpmRepo, setup: func(f *fixture) { f.file("package-lock.json", "{}\n") }, rows: []record.JournalRow{commandRow("git status", 0)}},
+		"no manager found":                     {recipes: `{"version":1,"manager":null,"packages":[],"review":[]}`, setup: func(f *fixture) { f.file("package-lock.json", "{}\n") }, rows: []record.JournalRow{commandRow("npm install", 0)}},
+		"repo keeps two":                       {recipes: `{"version":1,"manager":"pnpm","packages":[],"review":[{"kind":"two-lockfiles"}]}`, setup: func(f *fixture) { f.file("package-lock.json", "{}\n") }, rows: []record.JournalRow{commandRow("npm install", 0)}},
+		"no setup facts":                       {setup: func(f *fixture) { f.file("package-lock.json", "{}\n") }, rows: []record.JournalRow{commandRow("npm install", 0)}},
+		"unknown facts version":                {recipes: `{"version":2,"manager":"pnpm"}`, setup: func(f *fixture) { f.file("package-lock.json", "{}\n") }, rows: []record.JournalRow{commandRow("npm install", 0)}},
+		"not a package folder":                 {recipes: pnpmRepo, setup: func(f *fixture) { f.file("tools/package-lock.json", "{}\n") }, rows: []record.JournalRow{commandRow("cd tools && npm install", 0)}},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {

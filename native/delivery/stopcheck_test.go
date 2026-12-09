@@ -114,25 +114,26 @@ func TestStopObligationSettledByACommandAfterTheLastEdit(t *testing.T) {
 		rows []record.JournalRow
 		deny bool
 	}{
-		"ran after the edit":                {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test", 0)}},
-		"a failed check does not count":     {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test", 1)}, deny: true},
-		"an unreported exit still counts":   {rows: []record.JournalRow{editRow("packages/api/a.ts"), {Kind: "command", Text: "npm run -w packages/api test"}}},
-		"a check after the script":          {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test", 0)}},
-		"a check before the script":         {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test; node edit.mjs", 0)}, deny: true},
-		"a failed check after the script":   {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test", 1)}, deny: true},
-		"a check line inside the script":    {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("cat > /tmp/edit.py <<'EOF'\nnpm run -w packages/api test\nEOF\nnode edit.mjs\n", 0)}, deny: true},
-		"the real check after the script":   {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("cat > /tmp/edit.py <<'EOF'\nnpm run -w packages/api test\nEOF\nnode edit.mjs; npm run -w packages/api test\n", 0)}},
-		"writes on both sides of the check": {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node a.mjs; npm run -w packages/api test; node b.mjs", 0)}},
-		"a removal after the check":         {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test; rm edit.mjs", 0)}},
-		"a status hides an earlier failure": {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test; git status --short", 1)}},
-		"a truncated command":               {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow(shellparse.TruncatedPart+"\nnpm run lint", 0)}},
-		"from inside the package":           {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("cd packages/api && npm test", 0)}},
-		"with env prefix and extra args":    {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("CI=1 npm run -w packages/api test -- --run", 0)}},
-		"ran before the last edit":          {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test", 0), editRow("packages/api/b.ts")}, deny: true},
-		"a different script":                {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api lint", 0)}, deny: true},
-		"edit outside the obligation":       {rows: []record.JournalRow{editRow("packages/web/a.ts")}},
-		"a turn with no edits":              {rows: []record.JournalRow{commandRow("ls", 0)}},
-		"the obligation's own config file":  {rows: []record.JournalRow{editRow("packages/api/package.json")}, deny: true},
+		"ran after the edit":                                           {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test", 0)}},
+		"a failed check does not count":                                {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test", 1)}, deny: true},
+		"an unreported exit still counts":                              {rows: []record.JournalRow{editRow("packages/api/a.ts"), {Kind: "command", Text: "npm run -w packages/api test"}}},
+		"a check after the script":                                     {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test", 0)}},
+		"a check before the script":                                    {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test; node edit.mjs", 0)}, deny: true},
+		"a failed check after the script":                              {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test", 1)}, deny: true},
+		"a check line inside the script":                               {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("cat > /tmp/edit.py <<'EOF'\nnpm run -w packages/api test\nEOF\nnode edit.mjs\n", 0)}, deny: true},
+		"the real check after the script":                              {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("cat > /tmp/edit.py <<'EOF'\nnpm run -w packages/api test\nEOF\nnode edit.mjs; npm run -w packages/api test\n", 0)}},
+		"writes on both sides of the check":                            {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node a.mjs; npm run -w packages/api test; node b.mjs", 0)}},
+		"a removal after the check":                                    {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test; rm edit.mjs", 0)}},
+		"a status without a runner summary leaves the check uncertain": {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test; git status --short", 1)}},
+		"a runner summary shows an earlier failure":                    {rows: []record.JournalRow{editRow("packages/api/a.ts"), {Kind: "command", Text: "npm test; git status", RunnerPart: -1}}, deny: true},
+		"a truncated command":                                          {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow(shellparse.TruncatedPart+"\nnpm run lint", 0)}},
+		"from inside the package":                                      {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("cd packages/api && npm test", 0)}},
+		"with env prefix and extra args":                               {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("CI=1 npm run -w packages/api test -- --run", 0)}},
+		"ran before the last edit":                                     {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test", 0), editRow("packages/api/b.ts")}, deny: true},
+		"a different script":                                           {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api lint", 0)}, deny: true},
+		"edit outside the obligation":                                  {rows: []record.JournalRow{editRow("packages/web/a.ts")}},
+		"a turn with no edits":                                         {rows: []record.JournalRow{commandRow("ls", 0)}},
+		"the obligation's own config file":                             {rows: []record.JournalRow{editRow("packages/api/package.json")}, deny: true},
 	}
 	for name, c := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -144,6 +145,36 @@ func TestStopObligationSettledByACommandAfterTheLastEdit(t *testing.T) {
 				t.Fatalf("deny=%v, want %v: %+v", r.Decision == contract.Deny, c.deny, r)
 			}
 		})
+	}
+}
+
+func TestStopDoesNotRequireACustomCheckForItsOutputFile(t *testing.T) {
+	f := newFixture(t)
+	f.file(".github/workflows/api.yml", "on:\n  pull_request:\n    paths: ['packages/api/**']\n")
+	f.file("packages/api/package.json", `{"scripts":{"quality":"node scripts/quality.mjs"}}`)
+	entry := ciObligationSpec("mx_quality", "packages/api", ".github/workflows/api.yml")
+	for i := range entry.checks {
+		entry.checks[i] = strings.ReplaceAll(entry.checks[i], "/scripts/test", "/scripts/quality")
+		entry.checks[i] = strings.ReplaceAll(entry.checks[i], "packages/api test", "packages/api quality")
+	}
+	f.entry(entry)
+	f.verdict(entry.id, held)
+	f.start("startup")
+	output := record.JournalRow{Kind: "edit", Text: "packages/api/quality.log", ShellPart: 2, ShellOutput: true}
+	f.journal(output, commandRow("npm run quality | tee packages/api/quality.log", 0))
+	if r := stopNow(f); r != (contract.Reply{}) {
+		t.Fatalf("the check's own output: %+v", r)
+	}
+	f.journal(editRow("packages/api/routes.ts"), output, commandRow("npm run quality | tee packages/api/quality.log", 0))
+	if r := stopNow(f); r != (contract.Reply{}) {
+		t.Fatalf("the check ran after the source edit: %+v", r)
+	}
+	f.journal(editRow("packages/api/routes.ts"), output, record.JournalRow{
+		Kind: "command", Text: "npm run quality | tee packages/api/quality.log", RunnerPart: -1,
+	})
+	if r := stopNow(f); r.Decision != contract.Deny || !strings.Contains(r.Reason, "routes.ts") ||
+		strings.Contains(r.Reason, "quality.log") {
+		t.Fatalf("the failed check still matters for the source: %+v", r)
 	}
 }
 
@@ -164,6 +195,63 @@ func TestStopReadsEachTurnOnce(t *testing.T) {
 	// A stop with no new rows at all.
 	if r := stopNow(f); r.Decision != "" {
 		t.Fatalf("no new rows: %+v", r)
+	}
+}
+
+func TestStopReadsACompleteTurnOrStaysSilent(t *testing.T) {
+	for _, n := range []int{2100, 5000} {
+		t.Run(fmt.Sprint(n), func(t *testing.T) {
+			f := newFixture(t)
+			apiObligation(f)
+			f.start("startup")
+			rows := []record.JournalRow{editRow("packages/api/first.ts")}
+			for range n {
+				rows = append(rows, record.JournalRow{Kind: "typed", Text: "continue"})
+			}
+			rows = append(rows, editRow("packages/api/last.ts"))
+			if n == 2100 {
+				rows = append(rows, commandRow("npm test", 0))
+			}
+			f.journal(rows...)
+			if r := stopNow(f); r != (contract.Reply{}) {
+				t.Fatalf("turn with %d prompts: %+v", n, r)
+			}
+			if r := stopNow(f); r != (contract.Reply{}) {
+				t.Fatalf("idle stop replayed the previous turn: %+v", r)
+			}
+			f.journal(editRow("packages/api/next.ts"))
+			if r := stopNow(f); r.Decision != contract.Deny || !strings.Contains(r.Reason, "next.ts") || strings.Contains(r.Reason, "last.ts") {
+				t.Fatalf("next turn: %+v", r)
+			}
+		})
+	}
+}
+
+func TestStopContinuationConsumesItsRowsWithoutSpendingAnotherRule(t *testing.T) {
+	f := newFixture(t)
+	apiObligation(f)
+	f.file(".github/workflows/web.yml", "on:\n  pull_request:\n    paths: ['packages/web/**']\n")
+	f.file("packages/web/package.json", `{"scripts":{"test":"vitest run"}}`)
+	f.entry(ciObligationSpec("mx_factweb", "packages/web", ".github/workflows/web.yml"))
+	f.verdict("mx_factweb", held)
+	f.start("startup")
+	f.journal(editRow("packages/api/a.ts"))
+	if r := stopNow(f); r.Decision != contract.Deny || !strings.Contains(r.Reason, "mx_factapi") {
+		t.Fatalf("initial stop: %+v", r)
+	}
+	f.journal(commandRow("npm test", 0), editRow("packages/web/continuation.ts"))
+	ev := f.event(contract.Stop)
+	ev.StopActive = true
+	if r := StopChecks(ev, f.env()); r != (contract.Reply{}) {
+		t.Fatalf("continuation stop: %+v", r)
+	}
+	if r := stopNow(f); r != (contract.Reply{}) {
+		t.Fatalf("idle stop replayed the continuation: %+v", r)
+	}
+	f.journal(editRow("packages/api/again.ts"), editRow("packages/web/next.ts"))
+	if r := stopNow(f); r.Decision != contract.Deny || !strings.Contains(r.Reason, "mx_factweb") ||
+		strings.Contains(r.Reason, "mx_factapi") || strings.Contains(r.Reason, "continuation.ts") {
+		t.Fatalf("next turn: %+v", r)
 	}
 }
 

@@ -38,6 +38,11 @@ can't be learned there, and text after a tool waits for the next turn. Cursor's
 `sessionStart` context is reported as unreliable. Gemini CLI context from
 `BeforeAgent` lasts one turn; text after a tool stays in the history.
 
+Stop checks judge a turn from what capture recorded. With capture off for a
+project, they stay silent and never send the agent back. They also stay silent
+for a turn they can't read whole: a very long turn, or one where a record write
+failed.
+
 ### Hooks files MEX writes
 
 In beta.2 MEX writes hooks for Claude Code (`~/.claude/settings.json`) and Codex

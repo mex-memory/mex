@@ -324,7 +324,10 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	captureEnv.Share = share
 	captureLifecycle := ev.Kind == contract.SessionStart || ev.Kind == contract.SessionEnd || ev.Kind == contract.PreCompact
 	if captureOn {
-		capture.Hook(ev, captureEnv)
+		if err := capture.Hook(ev, captureEnv); err != nil {
+			noteStopCaptureGap(ev, recordDirectory, now)
+		}
+		noteStopShellChanges(ev, recordDirectory, now, share)
 	}
 	if holdout {
 		if captureOn && captureLifecycle {
@@ -399,7 +402,11 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	if ev.Kind == contract.Stop && (ev.Agent == "claude-code" || ev.Agent == "codex" || h.getenv("MEX_EARLY_AGENTS") == "1") && !h.levers.raw && !h.levers.noStop && !failed && reply.Decision != contract.Deny {
 		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.Deny {
 			senv := denv
-			senv.StopEdits = loadChanged(changedPath(recordDirectory, ev)).StopEdits
+			changed := loadChanged(changedPath(recordDirectory, ev))
+			senv.StopEdits = changed.StopEdits
+			if changed.StopGap != nil {
+				senv.StopCaptureGap = *changed.StopGap
+			}
 			reply = mergeReplies(reply, delivery.StopChecks(ev, senv))
 		}
 	}

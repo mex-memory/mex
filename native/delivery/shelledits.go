@@ -467,6 +467,25 @@ func shellLineChanges(checkout string, edits ChangedLines) ChangedLines {
 	return changed
 }
 
+// StopShellSpans reuses a completed capture diff. Only new-side lines
+// identify definitions. A deletion gap alone doesn't identify one.
+func StopShellSpans(patch string) ChangedLines {
+	changed, ok := diffSpans(patch)
+	if !ok {
+		return nil
+	}
+	for rel, spans := range changed {
+		kept := spans[:0]
+		for _, span := range spans {
+			if span.From <= span.To {
+				kept = append(kept, span)
+			}
+		}
+		changed[rel] = kept
+	}
+	return changed
+}
+
 // diffSpans reads the new-file side of each hunk. A zero-length range
 // denotes the gap between lines, so deleting the first body line doesn't
 // count as touching the signature above it.

@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
@@ -11,6 +12,7 @@ import (
 	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/delivery"
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/shellparse"
 )
 
 // The lines a session's edits changed, for the card after a full test run.
@@ -28,6 +30,7 @@ type changeState struct {
 	Lines       delivery.ChangedLines `json:"lines"`
 	ShellMtimes map[string]int64      `json:"shell_mtimes,omitempty"`
 	StopEdits   []delivery.StopEdit   `json:"stop_edits,omitempty"`
+	StopGap     *time.Time            `json:"stop_gap,omitempty"`
 }
 
 func changedPath(recordDirectory string, ev contract.Event) string {
@@ -102,6 +105,50 @@ func noteShellChanged(file string, changes delivery.ChangedLines, mtimes map[str
 	writeChanged(file, state)
 }
 
+func noteStopShellChanges(ev contract.Event, directory string, now time.Time, share *capture.Share) {
+	if ev.Agent != "claude-code" && ev.Agent != "codex" || ev.Kind != contract.PostTool ||
+		ev.Tool == nil || ev.Tool.Name != contract.ToolShell || !share.Ready() {
+		return
+	}
+	// Ready guarantees this only reads the snapshot capture already took.
+	patch, _, ok := share.Snapshot(context.Background(), ev.Checkout)
+	if !ok || patch == "" {
+		return
+	}
+	changed := delivery.StopShellSpans(patch)
+	var edits []delivery.StopEdit
+	seen := map[string]bool{}
+	for _, write := range shellparse.IndexedWrites(ev.Tool.Input.Command, ev.Cwd) {
+		rel, ok := capture.EditPath(ev.Checkout, write.Path)
+		if !ok || seen[rel] || len(changed[rel]) == 0 || len(changed[rel]) > 64 {
+			continue
+		}
+		seen[rel] = true
+		edits = append(edits, delivery.StopEdit{Path: rel, At: now.UTC().Format(time.RFC3339Nano), ShellSpans: changed[rel]})
+	}
+	if len(edits) == 0 {
+		return
+	}
+	file := changedPath(directory, ev)
+	state := loadChanged(file)
+	state.StopEdits = append(state.StopEdits, edits...)
+	if len(state.StopEdits) > maxStopEdits {
+		state.StopEdits = state.StopEdits[len(state.StopEdits)-maxStopEdits:]
+	}
+	writeChanged(file, state)
+}
+
+func noteStopCaptureGap(ev contract.Event, directory string, now time.Time) {
+	if ev.Agent != "claude-code" && ev.Agent != "codex" ||
+		ev.Kind != contract.PostTool && ev.Kind != contract.PostToolFailure {
+		return
+	}
+	file := changedPath(directory, ev)
+	state := loadChanged(file)
+	state.StopGap = &now
+	writeChanged(file, state)
+}
+
 func writeChanged(file string, state changeState) {
 	data, err := json.Marshal(state)
 	if err != nil || os.MkdirAll(filepath.Dir(file), 0o700) != nil {
@@ -128,9 +175,15 @@ func attributedEdits(recordDirectory string, ev contract.Event) []string {
 		return nil
 	}
 	var out []string
-	for path := range loadChanged(changedPath(recordDirectory, ev)).Lines {
+	state := loadChanged(changedPath(recordDirectory, ev))
+	for path := range state.Lines {
 		if rel, ok := capture.EditPath(ev.Checkout, path); ok {
 			out = append(out, rel)
+		}
+	}
+	if ev.Agent == "claude-code" || ev.Agent == "codex" {
+		for _, edit := range state.StopEdits {
+			out = append(out, edit.Path)
 		}
 	}
 	return out

@@ -48,6 +48,16 @@ type JournalRow struct {
 	// CallID is the host's id for a command whose exit code the hook payload
 	// doesn't carry (Codex), so a reader can match it in the host transcript.
 	CallID string
+	// ShellPart identifies a named shell write by one-based part index.
+	// A discovered write is -1, a tool edit is -2, and zero is a legacy row.
+	ShellPart   int
+	ShellOutput bool // a named write that captures shell output
+	// RunnerPart is a one-based part index: positive for a passing runner
+	// summary, negative for a failing one. The summary text isn't saved.
+	RunnerPart      int
+	ShellExit       *int // host status before the pipeline correction
+	ShellIncomplete bool // the host says the shell was interrupted or moved to the background
+	ShellObserved   bool // the host status was recorded separately from the continuity status
 }
 
 // JournalEntry is a stored row.
@@ -65,6 +75,10 @@ func validJournalRow(r JournalRow) bool {
 		return false
 	}
 	if r.CallID != "" && (r.Kind != "command" || r.ExitCode != nil) {
+		return false
+	}
+	if r.ShellPart < -2 || r.ShellPart != 0 && r.Kind != "edit" || r.ShellOutput && r.ShellPart <= 0 ||
+		(r.RunnerPart != 0 || r.ShellExit != nil || r.ShellIncomplete || r.ShellObserved) && r.Kind != "command" {
 		return false
 	}
 	switch r.Kind {
@@ -115,7 +129,8 @@ func (hooks *Hooks) AppendJournal(session Session, ts string, rows []JournalRow)
 		if r.CallID != "" {
 			callID = r.CallID
 		}
-		res, err := conn.ExecContext(ctx, `INSERT INTO journal(session_id,ts,kind,text,exit_code,marks,call_id) VALUES(?,?,?,?,?,?,?)`, session.SessionID, ts, r.Kind, r.Text, code, r.Marks, callID)
+		res, err := conn.ExecContext(ctx, `INSERT INTO journal(session_id,ts,kind,text,exit_code,marks,call_id,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			session.SessionID, ts, r.Kind, r.Text, code, r.Marks, callID, r.ShellPart, r.ShellOutput, r.RunnerPart, r.ShellExit, r.ShellIncomplete, r.ShellObserved)
 		if err != nil {
 			return err
 		}
@@ -282,9 +297,24 @@ func (hooks *Hooks) JournalRows(sessionID string, limit int) ([]JournalEntry, er
 // most limit of them. Text is cut to 8 KiB: readers on the hook path match
 // commands and paths, never whole prompts.
 func (hooks *Hooks) JournalAfter(sessionID string, after int64, limit int) ([]JournalEntry, error) {
+	return hooks.journalAfter(sessionID, after, limit, false)
+}
+
+// StopJournalAfter reads the newest limit+1 rows, latest first. Even if the
+// turn exceeds the limit, the cursor can consume it in the same snapshot.
+func (hooks *Hooks) StopJournalAfter(sessionID string, after int64, limit int) ([]JournalEntry, error) {
+	return hooks.journalAfter(sessionID, after, limit+1, true)
+}
+
+func (hooks *Hooks) journalAfter(sessionID string, after int64, limit int, newest bool) ([]JournalEntry, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), hooks.budget.reader)
 	defer cancel()
-	rows, err := hooks.db.QueryContext(ctx, `SELECT id,ts,kind,substr(text,1,8192),exit_code,marks FROM journal WHERE session_id=? AND id>? ORDER BY id LIMIT ?`, sessionID, after, limit)
+	query := `SELECT id,ts,kind,substr(text,1,8192),exit_code,marks,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed FROM journal WHERE session_id=? AND id>? ORDER BY id LIMIT ?`
+	if newest {
+		query = `SELECT id,ts,kind,CASE WHEN kind!='typed' THEN substr(text,1,8192) ELSE '' END,exit_code,marks,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed
+			FROM journal WHERE session_id=? AND id>? ORDER BY id DESC LIMIT ?`
+	}
+	rows, err := hooks.db.QueryContext(ctx, query, sessionID, after, limit)
 	if err != nil {
 		return nil, err
 	}
@@ -292,13 +322,17 @@ func (hooks *Hooks) JournalAfter(sessionID string, after int64, limit int) ([]Jo
 	var out []JournalEntry
 	for rows.Next() {
 		e := JournalEntry{SessionID: sessionID}
-		var code sql.NullInt64
-		if err := rows.Scan(&e.ID, &e.TS, &e.Kind, &e.Text, &code, &e.Marks); err != nil {
+		var code, shellCode sql.NullInt64
+		if err := rows.Scan(&e.ID, &e.TS, &e.Kind, &e.Text, &code, &e.Marks, &e.ShellPart, &e.ShellOutput, &e.RunnerPart, &shellCode, &e.ShellIncomplete, &e.ShellObserved); err != nil {
 			return nil, err
 		}
 		if code.Valid {
 			c := int(code.Int64)
 			e.ExitCode = &c
+		}
+		if shellCode.Valid {
+			c := int(shellCode.Int64)
+			e.ShellExit = &c
 		}
 		out = append(out, e)
 	}

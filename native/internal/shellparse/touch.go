@@ -17,6 +17,14 @@ type Write struct {
 	Append  bool
 }
 
+// IndexedWrite is a write with its zero-based command part and whether the
+// destination receives command output.
+type IndexedWrite struct {
+	Write
+	Part   int
+	Output bool
+}
+
 type heredocDoc struct {
 	literal bool
 	body    string
@@ -39,30 +47,42 @@ type redir struct {
 // A quoted heredoc, a here-string, an echo argument or a string literal passed
 // to writeFileSync is the new text. A computed write names the file only.
 func Writes(command, cwd string) []Write {
+	var out []Write
+	seen := map[string]int{}
+	for _, w := range IndexedWrites(command, cwd) {
+		if i, ok := seen[w.Path]; ok {
+			if w.Visible && !out[i].Visible {
+				out[i] = w.Write
+			}
+			continue
+		}
+		if len(out) >= maxWrites {
+			break
+		}
+		seen[w.Path] = len(out)
+		out = append(out, w.Write)
+	}
+	return out
+}
+
+func IndexedWrites(command, cwd string) []IndexedWrite {
 	if len(command) > maxCommand {
 		command = command[:maxCommand]
 	}
 	skeleton, docs := stripHeredocs(command)
 	skeleton, heres := stripHereStrings(skeleton)
-	var out []Write
-	seen := map[string]int{}
-	add := func(w Write) {
+	var out []IndexedWrite
+	add := func(w Write, part int, output bool) {
 		if w.Path == "" || isNullTarget(w.Path) || scratchPath(w.Path) {
 			return
 		}
-		if i, ok := seen[w.Path]; ok {
-			if w.Visible && !out[i].Visible {
-				out[i] = w
-			}
+		if len(out) >= 4*maxWrites {
 			return
 		}
-		if len(out) >= maxWrites {
-			return
-		}
-		seen[w.Path] = len(out)
-		out = append(out, w)
+		out = append(out, IndexedWrite{Write: w, Part: part, Output: output})
 	}
-	for _, seg := range Segments(skeleton) {
+	for i, part := range splitParts(skeleton) {
+		seg := part.Text
 		// Same reason as reads: a long echo or a test command has no write
 		// in it, and splitting every word is what made the hook slow.
 		prog := leadingProgram(seg)
@@ -94,10 +114,10 @@ func Writes(command, cwd string) []Write {
 					w.Visible, w.Text = true, text
 				}
 			}
-			add(w)
+			add(w, i, true)
 		}
 		for _, w := range programWrites(seg, cwd, doc, hasDoc, heres) {
-			add(w)
+			add(w, i, prog == "tee" || prog == "tee-object")
 		}
 	}
 	return out
@@ -212,6 +232,7 @@ func stripHeredocs(command string) (string, []heredocDoc) {
 				b.WriteString("<<")
 				continue
 			}
+			header := command[i : i+nl]
 			i += nl + 1
 			var lines []string
 			closed := false
@@ -243,6 +264,8 @@ func stripHeredocs(command string) (string, []heredocDoc) {
 				literal = false
 			}
 			b.WriteString("<<__DOC_" + strconv.Itoa(len(docs)) + "__")
+			b.WriteString(header)
+			b.WriteByte('\n')
 			docs = append(docs, heredocDoc{literal: literal, body: body})
 			continue
 		}

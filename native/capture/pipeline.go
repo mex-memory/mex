@@ -5,6 +5,8 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+
+	"github.com/mex-memory/mex/native/internal/shellparse"
 )
 
 // A pipeline's exit status is its last stage's: `npm test 2>&1 | tail -30`
@@ -86,6 +88,44 @@ func PipelineExit(command, output string, code *int) (exit *int, piped bool) {
 		}
 	}
 	return runnerSummary(output), true
+}
+
+// summaryPart binds a verdict only when the output has one possible source.
+// Combining two runners in one hook response loses that association.
+func summaryPart(command, output string) int {
+	if output == "" {
+		return 0
+	}
+	candidate := 0
+	for i, part := range shellparse.OrderedParts(command) {
+		text := shellparse.WithoutRedirects(part.Text)
+		words := strings.Fields(text)
+		if len(words) == 0 || strings.HasPrefix(text, "#") || shellparse.ProvenReadOnly(text) {
+			continue
+		}
+		program := strings.TrimSuffix(strings.ToLower(words[0]), ".exe")
+		if passThrough[program] || strings.HasPrefix(program, "format-") {
+			continue
+		}
+		switch program {
+		case "cd", "true", "false", "set", "sed", "set-content", "add-content":
+			continue
+		}
+		if candidate != 0 {
+			return 0
+		}
+		candidate = i + 1
+	}
+	if candidate == 0 {
+		return 0
+	}
+	if verdict := runnerSummary(output); verdict != nil {
+		if *verdict != 0 {
+			return -candidate
+		}
+		return candidate
+	}
+	return 0
 }
 
 type summary struct {

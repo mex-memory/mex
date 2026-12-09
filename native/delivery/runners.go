@@ -22,19 +22,21 @@ func directTestRunner(words []string) bool {
 	b := baseName(words[0])
 	switch b {
 	case "go":
-		return len(words) > 1 && words[1] == "test" && !wordsContain(words, "-c")
+		return len(words) > 1 && words[1] == "test" && !wordsContain(words, "-c") && !goListsTests(words)
 	case "richgo":
 		return len(words) > 1 && words[1] == "test"
 	case "gotestsum":
 		return true
 	case "cargo":
 		sub := cargoSub(words)
-		return sub == "test" || sub == "nextest"
+		return (sub == "test" || sub == "nextest") && !wordsContain(words, "--no-run")
 	case "dotnet":
-		return len(words) > 1 && words[1] == "test"
+		return len(words) > 1 && words[1] == "test" && !wordsContain(words, "--list-tests") && !wordsContain(words, "-t")
 	case "deno", "vp", "bun":
 		return len(words) > 1 && words[1] == "test"
-	case "pytest", "py.test", "tox", "nox", "vitest", "jest", "mocha", "rspec":
+	case "pytest", "py.test":
+		return !wordsContain(words, "--collect-only") && !wordsContain(words, "--co")
+	case "tox", "nox", "vitest", "jest", "mocha", "rspec":
 		return true
 	case "ctest":
 		// -N lists tests and does not run them.
@@ -1419,6 +1421,17 @@ func taskLeaf(task string) string {
 func argsHave(words []string, name string) bool {
 	for _, w := range words {
 		if strings.HasSuffix(baseName(w), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// goListsTests: -list prints matching test names without running them.
+func goListsTests(words []string) bool {
+	for _, w := range words {
+		flag := strings.TrimPrefix(strings.TrimPrefix(w, "-"), "-")
+		if flag != w && (flag == "list" || strings.HasPrefix(flag, "list=")) {
 			return true
 		}
 	}

@@ -47,6 +47,7 @@ type Environment struct {
 	// Changed holds session edits for signature and test cards.
 	Changed            ChangedLines
 	StopEdits          []StopEdit
+	StopCaptureGap     time.Time
 	ShellMtimes        map[string]int64
 	RecordShellChanges func(ChangedLines, map[string]int64)
 	// Worktree is the hook's one git snapshot, shared with capture.

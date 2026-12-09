@@ -229,6 +229,48 @@ func TestJournalMigrationKeepsRowsAndIDs(t *testing.T) {
 	}
 }
 
+func TestStopEvidenceMigratesThePreviousJournal(t *testing.T) {
+	location := testLocation(t)
+	db, err := sql.Open("sqlite", location.Hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i, name := range hookMigrationFiles[:15] {
+		data, err := schemas.ReadFile("schema/hooks/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := db.Exec(string(data) + fmt.Sprintf(";PRAGMA user_version=%d", i+1)); err != nil {
+			t.Fatal(name, err)
+		}
+	}
+	if _, err := db.Exec(`INSERT INTO sessions VALUES('s1','codex','p','/r','t','t',0);
+		INSERT INTO journal(session_id,ts,kind,text,exit_code,marks) VALUES('s1','t','command','npm test',1,'')`); err != nil {
+		t.Fatal(err)
+	}
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	h, err := openHooks(location, testBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	zero := 0
+	if err := h.AppendJournal(Session{SessionID: "s1"}, "t", []JournalRow{
+		{Kind: "edit", Text: "src/a.ts", ShellPart: 1},
+		{Kind: "command", Text: "npm test; git status", RunnerPart: -1, ShellExit: &zero},
+	}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := h.StopJournalAfter("s1", 0, 3)
+	if err != nil || len(rows) != 3 || rows[0].RunnerPart != -1 || rows[0].ShellExit == nil ||
+		*rows[0].ShellExit != 0 || rows[1].ShellPart != 1 || rows[2].ID != 1 ||
+		rows[2].RunnerPart != 0 || rows[2].ShellExit != nil || rows[2].ExitCode == nil || *rows[2].ExitCode != 1 {
+		t.Fatalf("old and new command evidence: %+v, %v", rows, err)
+	}
+}
+
 func TestShowOnceAcrossSessions(t *testing.T) {
 	h, err := openHooks(testLocation(t), testBudget)
 	if err != nil {

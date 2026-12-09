@@ -12,9 +12,12 @@ import (
 	"path"
 	"path/filepath"
 	"sort"
+	"strings"
 
 	"github.com/mex-memory/mex/native/delivery/entries"
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/shellparse"
+	"github.com/mex-memory/mex/native/record"
 )
 
 const (
@@ -32,9 +35,7 @@ const (
 
 // generatedFindings: a generated-file pitfall (knowledge-08: .gitattributes,
 // a generated header, or history) whose file the turn edited with an edit
-// tool, and that no later command rewrote. A shell command or generator
-// changing it is not a hand edit; a command after the edit that left the
-// file newer than the edit, or removed it, regenerated or reverted it.
+// tool or named shell write, and that no later generator rewrote.
 func generatedFindings(ev contract.Event, snap *entries.Snapshot, turn stopTurn, state *bumpState, broadLearned func(*entries.Entry) bool, supported func(*entries.Item, string) bool, fullItem func(*entries.Item) *entries.Item) []stopFinding {
 	var out []stopFinding
 	for i := range snap.Items {
@@ -45,7 +46,8 @@ func generatedFindings(ev contract.Event, snap *entries.Snapshot, turn stopTurn,
 		}
 		var edited []string
 		for rel, id := range turn.lastEdit {
-			if !inScope(it, rel) || regenerated(ev.Checkout, rel, id, turn) {
+			// A file a command changed without naming it was not edited by hand.
+			if !inScope(it, rel) || turn.rows[turn.editIndex[id]].ShellPart == -1 || regenerated(ev, rel, id, turn) {
 				continue
 			}
 			edited = append(edited, rel)
@@ -75,16 +77,63 @@ func generatedFindings(ev contract.Event, snap *entries.Snapshot, turn stopTurn,
 // regenerated: a command ran after the file's last hand edit, and the file
 // is now newer than that edit or gone. The edit row is written after the
 // edit, so a file newer than it was written again later.
-func regenerated(checkout, rel string, editID int64, turn stopTurn) bool {
+func regenerated(ev contract.Event, rel string, editID int64, turn stopTurn) bool {
 	if !turn.commandAfter(editID) {
 		return false
 	}
-	info, err := os.Stat(filepath.Join(checkout, filepath.FromSlash(rel)))
+	info, err := os.Stat(filepath.Join(ev.Checkout, filepath.FromSlash(rel)))
 	if os.IsNotExist(err) {
 		return true
 	}
 	at, ok := turn.lastEditAt[rel]
-	return err == nil && ok && info.ModTime().After(at)
+	if ev.Agent != "claude-code" && ev.Agent != "codex" {
+		return err == nil && ok && info.ModTime().After(at)
+	}
+	editIdx := turn.editIndex[editID]
+	edit := turn.rows[editIdx]
+	for _, row := range turn.rows[editIdx+1:] {
+		if row.Kind != "command" {
+			continue
+		}
+		cmd := turn.command(row)
+		writePart := 0
+		if turn.shellCall[editID] == row.ID {
+			writePart = edit.ShellPart
+		}
+		if writePart > 0 && cmd.generatedAt(edit) {
+			return true // the generator's own named output
+		}
+		if err == nil && ok && info.ModTime().After(at) && cmd.covers(writePart, false, generatorCommand) {
+			return true
+		}
+	}
+	return false
+}
+
+func (c stopCommand) generatedAt(edit record.JournalEntry) bool {
+	part := edit.ShellPart
+	return part > 0 && part <= len(c.parts) &&
+		(generatorCommand(c.parts[part-1].Text) || edit.ShellOutput && c.ranInUnit(part, generatorCommand))
+}
+
+func generatorCommand(segment string) bool {
+	words := commandWords(shellparse.WithoutRedirects(segment))
+	if len(words) == 0 {
+		return false
+	}
+	_, script := scriptOf(words)
+	if script == "generate" || script == "codegen" || strings.HasPrefix(script, "generate:") || strings.HasPrefix(script, "codegen:") {
+		return true
+	}
+	switch baseName(words[0]) {
+	case "go":
+		return len(words) > 1 && words[1] == "generate"
+	case "make", "gmake", "just", "task":
+		return wordsContain(words[1:], "generate") || wordsContain(words[1:], "codegen")
+	case "protoc", "buf":
+		return baseName(words[0]) == "protoc" || len(words) > 1 && words[1] == "generate"
+	}
+	return false
 }
 
 // ── Lockfiles ──
@@ -144,6 +193,28 @@ func lockfileFinding(ev contract.Event, env Environment, turn stopTurn) (stopFin
 		names = append(names, name)
 	}
 	sort.Strings(names)
+	installers := map[string]bool{}
+	if ev.Agent == "claude-code" || ev.Agent == "codex" {
+		for _, row := range turn.rows {
+			if row.Kind != "command" {
+				continue
+			}
+			cmd := turn.command(row)
+			for i, part := range cmd.parts {
+				if !cmd.status[i].Ran {
+					continue
+				}
+				words := commandWords(shellparse.WithoutRedirects(part.Text))
+				if len(words) < 2 {
+					continue
+				}
+				manager := baseName(words[0])
+				if installCommand[manager] != "" && (words[1] == "install" || words[1] == "i" || words[1] == "add") {
+					installers[manager] = true
+				}
+			}
+		}
+	}
 	var found []string
 	wrong := ""
 	for _, folder := range folders {
@@ -153,6 +224,9 @@ func lockfileFinding(ev contract.Event, env Environment, turn stopTurn) (stopFin
 				continue
 			}
 			rel := path.Join(folder, name)
+			if (ev.Agent == "claude-code" || ev.Agent == "codex") && !installers[manager] && turn.lastEdit[rel] == 0 {
+				continue
+			}
 			info, err := os.Stat(filepath.Join(ev.Checkout, filepath.FromSlash(rel)))
 			if err != nil || !info.Mode().IsRegular() || !info.ModTime().After(turn.since) {
 				continue

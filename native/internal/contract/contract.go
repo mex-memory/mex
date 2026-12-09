@@ -3,7 +3,10 @@
 // into an Event and turns a Reply back into its own output format.
 package contract
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"time"
+)
 
 // Version of the event and reply shapes.
 const Version = 1
@@ -113,6 +116,8 @@ type Hunk struct {
 }
 
 type ToolOutput struct {
+	// Duration is measured by the host for a finished shell call.
+	Duration time.Duration `json:"-"`
 	// ReadTotalLines is renderer-only metadata for a recovered Read prefix.
 	// It never changes the normalized event or reply wire format.
 	ReadTotalLines int    `json:"-"`

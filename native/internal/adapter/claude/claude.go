@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/mex-memory/mex/native/internal/adapter"
 	"github.com/mex-memory/mex/native/internal/contract"
@@ -92,6 +93,7 @@ type payload struct {
 	ToolUseID      string          `json:"tool_use_id"`
 	ToolInput      json.RawMessage `json:"tool_input"`
 	ToolResponse   json.RawMessage `json:"tool_response"`
+	DurationMS     int64           `json:"duration_ms"`
 	Error          string          `json:"error"`
 	IsInterrupt    bool            `json:"is_interrupt"`
 	CompactSummary string          `json:"compact_summary"`
@@ -160,6 +162,9 @@ func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
 		}
 	}
 	if ev.Tool != nil {
+		if ev.Tool.Name == contract.ToolShell && ev.Tool.Output != nil && p.DurationMS > 0 && p.DurationMS <= int64(24*time.Hour/time.Millisecond) {
+			ev.Tool.Output.Duration = time.Duration(p.DurationMS) * time.Millisecond
+		}
 		ev.Tool.UseID = p.ToolUseID
 	}
 	return ev, nil

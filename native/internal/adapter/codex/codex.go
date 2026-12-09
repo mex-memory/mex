@@ -6,6 +6,8 @@ package codex
 
 import (
 	"encoding/json"
+	"strings"
+	"time"
 
 	"github.com/mex-memory/mex/native/internal/adapter"
 	"github.com/mex-memory/mex/native/internal/contract"
@@ -232,7 +234,21 @@ func responseOutput(raw json.RawMessage) contract.ToolOutput {
 		return contract.ToolOutput{Text: string(raw), OK: true}
 	}
 	body, code := shellparse.Output(s)
-	return contract.ToolOutput{Text: body, OK: code == nil || *code == 0, ExitCode: code}
+	header := s
+	if code != nil {
+		_, header, _ = strings.Cut(header, "\n")
+	}
+	line, rest, _ := strings.Cut(header, "\n")
+	var duration time.Duration
+	if elapsed, found := strings.CutPrefix(strings.TrimSpace(line), "Wall time: "); found &&
+		(strings.HasPrefix(rest, "Output:\n") || strings.HasPrefix(rest, "Output:\r\n")) {
+		value := strings.TrimSuffix(strings.TrimSuffix(elapsed, " seconds"), " second")
+		duration, _ = time.ParseDuration(value + "s")
+		if duration > 24*time.Hour {
+			duration = 0
+		}
+	}
+	return contract.ToolOutput{Text: body, OK: code == nil || *code == 0, ExitCode: code, Duration: duration}
 }
 
 type output struct {
