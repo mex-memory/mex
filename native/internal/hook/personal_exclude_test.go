@@ -137,7 +137,7 @@ func TestPersonalExcludeHookMentionsAStagedRule(t *testing.T) {
 			for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop"} {
 				calls["heal"] = 0
 				code, out := run(t, []string{agent, event}, strings.NewReader(payload(event)), env)
-				shown := strings.Contains(out, "src/moved/AGENTS.md is a personal rule and it is staged") && strings.Contains(out, "git restore --staged -- src/moved/AGENTS.md")
+				shown := strings.Contains(out, "src/moved/AGENTS.md is personal and staged") && strings.Contains(out, "git restore --staged -- src/moved/AGENTS.md")
 				if code != 0 || !json.Valid([]byte(out)) || shown != (event == "UserPromptSubmit") {
 					t.Fatalf("%s code %d out %s", event, code, out)
 				}

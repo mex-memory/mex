@@ -60,7 +60,7 @@ func TestCompactionOfferNoticeIsPersonOnlyAndOncePerHost(t *testing.T) {
 			}
 			reply := send("UserPromptSubmit", checkout, "first")
 			message := string(reply["systemMessage"])
-			if !strings.Contains(message, " · "+command) || strings.Contains(message, "MEX · MEX") ||
+			if !strings.Contains(message, " · run "+command+" in a terminal") || strings.Contains(message, "MEX · MEX") ||
 				strings.Contains(string(reply["hookSpecificOutput"]), "suggest a compaction window") {
 				t.Fatalf("expected a person-only offer: %v", reply)
 			}

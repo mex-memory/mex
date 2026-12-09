@@ -164,7 +164,7 @@ func assertHookErrorNotice(t *testing.T, code int, out string, wantNotice bool) 
 		}
 		return
 	}
-	if !strings.Contains(reply.SystemMessage, "MEX · 1 hook error ") || !strings.Contains(reply.SystemMessage, "`mex doctor`") {
+	if !strings.Contains(reply.SystemMessage, "MEX · 1 hook error ") || !strings.Contains(reply.SystemMessage, "run mex doctor in a terminal") {
 		t.Fatalf("systemMessage = %q, want a notice for one hook error with the mex doctor command", reply.SystemMessage)
 	}
 }

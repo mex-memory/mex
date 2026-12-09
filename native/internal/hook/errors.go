@@ -23,6 +23,7 @@ import (
 
 	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/internal/filelock"
+	localrecord "github.com/mex-memory/mex/native/record"
 )
 
 const (
@@ -446,7 +447,7 @@ func errorsNotice(recordDirectory string, now time.Time) (line, mark string) {
 	if count == 1 {
 		noun = "hook error"
 	}
-	line = fmt.Sprintf("MEX · %d %s %s, your agent kept working · `mex doctor`", count, noun, whenWord(first, now))
+	line = fmt.Sprintf("MEX · %d %s %s, your agent kept working · %s", count, noun, whenWord(first, now), localrecord.NextStep("mex doctor"))
 	return line, encodeMark(errorMark{At: now.UTC().Format(time.RFC3339Nano), Counts: kindSnapshot(e)})
 }
 
@@ -460,16 +461,16 @@ func busyNotice(recordDirectory string, now time.Time) (line, mark string) {
 	if total < busyPattern {
 		return "", ""
 	}
-	when := whenWord(first, now)
+	when, doctor := whenWord(first, now), localrecord.NextStep("mex doctor")
 	switch {
 	case byCode[codeDeadline] == total:
-		line = fmt.Sprintf("MEX · %d hook calls ran out of time %s, so MEX skipped them; your agent kept working · mex doctor", total, when)
+		line = fmt.Sprintf("MEX · %d hook calls ran out of time %s; your agent kept working · %s", total, when, doctor)
 	case byCode[codeLocked] == total:
-		line = fmt.Sprintf("MEX · %d hook calls found the record locked %s, so MEX skipped them; your agent kept working · mex doctor", total, when)
+		line = fmt.Sprintf("MEX · %d hook calls found the record locked %s; your agent kept working · %s", total, when, doctor)
 	case byCode[codeKilled] == total:
-		line = fmt.Sprintf("MEX · %d hook calls were stopped early %s, so MEX skipped them; your agent kept working · mex doctor", total, when)
+		line = fmt.Sprintf("MEX · %d hook calls were stopped early %s; your agent kept working · %s", total, when, doctor)
 	default:
-		line = fmt.Sprintf("MEX · %d hook calls were skipped %s; your agent kept working · mex doctor", total, when)
+		line = fmt.Sprintf("MEX · %d hook calls were skipped %s; your agent kept working · %s", total, when, doctor)
 	}
 	return line, encodeMark(errorMark{At: now.UTC().Format(time.RFC3339Nano), Codes: busySnapshot(e), Busy: true})
 }

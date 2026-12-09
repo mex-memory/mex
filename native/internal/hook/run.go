@@ -54,10 +54,11 @@ type Env func(key string) string
 // Run handles one hook call and returns the process exit code, which is always 0.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (code int) {
 	started := time.Now()
+	var guard *runGuard
 	defer func() {
 		if r := recover(); r != nil {
 			code = 0
-			_, _ = stdout.Write(emptyReply)
+			guard.reply(stdout, emptyReply)
 			if len(args) >= 2 {
 				notePanic(getenv, args[0], args[1], r)
 			}
@@ -137,10 +138,9 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 		}
 	}
 
-	payload, ok := readPayload(stdin, readTimeout)
-
 	// Registered command lines are `mex-hook <agent> <event>`.
 	if len(args) < 2 {
+		_, _ = readPayload(stdin, readTimeout)
 		_, _ = stdout.Write(emptyReply)
 		return 0
 	}
@@ -152,6 +152,26 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 			_, _ = fmt.Fprintf(stderr, "delivery phase %s %d\n", name, elapsed.Nanoseconds())
 		}
 	}
+	resolveUsage := sync.OnceValues(func() (place.Location, bool) { return hookUsageLocation(h, getenv) })
+	h.usageLocation = resolveUsage
+	// The clock starts before the payload is read: a stall anywhere after
+	// this leaves a trace.
+	empty := emptyReply
+	if profile, found := adapter.Lookup(agent); found {
+		empty = profile.EmptyReply(nativeEvent)
+	}
+	located := h
+	guard = armRunGuard(agent, nativeEvent, started, stdout, empty, func() string {
+		if !located.mexInstalled() {
+			return ""
+		}
+		return located.recordDirectory()
+	}, h.deliveryTrace)
+	defer guard.finish()
+	h.guard = guard
+	h.armGiveUp(agent, nativeEvent, started)
+	h.at("read")
+	payload, ok := readPayload(stdin, readTimeout)
 	if dir := getenv("MEX_HOOK_RECORD"); dir != "" && ok {
 		h.capture = func(ev contract.Event, directory string, global controls) {
 			if captureEnabled(directory, ev.ProjectID, global) {
@@ -159,8 +179,6 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 			}
 		}
 	}
-	resolveUsage := sync.OnceValues(func() (place.Location, bool) { return hookUsageLocation(h, getenv) })
-	h.usageLocation = resolveUsage
 	var afterOutput []func()
 	h.afterOutput = func(done func()) { afterOutput = append(afterOutput, done) }
 	var afterRun []func()
@@ -176,7 +194,9 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 			recordHookUsage(usageLocation, actual, sessionStart, failed, time.Since(started))
 		}
 	})
-	if n, err := stdout.Write(out); err == nil && n == len(out) {
+	h.at("reply")
+	if guard.reply(stdout, out) {
+		h.at("after-reply")
 		for _, done := range afterOutput {
 			done()
 		}
@@ -214,6 +234,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	if !found {
 		return emptyReply
 	}
+	h.at("controls")
 	global := h.controls()
 	h.cacheOutputLevers(global)
 	observeAllowed := !global.Off
@@ -224,6 +245,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		}
 	}()
 	var instruction *adapter.InstructionLoad
+	h.at("parse")
 	ev, err := profile.Parse(nativeEvent, payload)
 	if observer, ok := profile.(adapter.InstructionObserver); ok && err != nil {
 		load, handled, loadErr := observer.ParseInstructionLoad(nativeEvent, payload)
@@ -258,7 +280,9 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 
 	// Where MEX isn't on, exit at once: nothing behind this line runs. A repo
 	// MEX was never turned on in gets one notice, at the first session there.
+	h.at("checkout")
 	recordDirectory := h.recordDirectory()
+	h.guard.setDirectory(recordDirectory)
 	path, isFile := eventPath(ev)
 	checkout, state := findCheckout(recordDirectory, path, isFile, now)
 	ev.ProjectID, ev.Checkout = checkout.ProjectID, checkout.Root
@@ -320,6 +344,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		h.capture(ev, recordDirectory, global)
 	}
 	if state != switchedOn {
+		h.at("off-notice")
 		reply := contract.Reply{}
 		if managedLines && state == unregistered {
 			outbox.offNotice(pathBlocksNotice)
@@ -352,6 +377,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	if managedLines && ev.Kind == contract.Prompt && showsPersonLine(ev, outbox.surface) {
 		startPersonTurn(recordDirectory, ev, now)
 	}
+	h.at("capture")
 	captureOn := captureEnabled(recordDirectory, ev.ProjectID, global)
 	holdout := ledgerHoldout(ev, h, recordDirectory, global.LedgerHoldout, captureOn, now)
 	// Both study arms keep the local capture and filter inputs.
@@ -379,6 +405,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		}
 		return profile.EmptyReply(nativeEvent)
 	}
+	h.at("changes")
 	noteJudgeEdits(ev, recordDirectory)
 	noteChanged(ev, recordDirectory, noteEdit(ev, recordDirectory), now)
 	pruneChanged(ev, recordDirectory, now)
@@ -405,11 +432,13 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		share.SetDirs(shellHintDirs(ev, recordDirectory, hookShellCommands(ev), changes))
 	}
 	if ev.Kind == contract.SessionStart && ev.AgentID == "" && (ev.Agent == "claude-code" || ev.Agent == "codex") {
+		h.at("killed-hooks")
 		noteKilledHooks(recordDirectory, now)
 	}
-	h.armGiveUp(ev.Agent, nativeEvent, now)
-	stopMark := armSlowHookMark(recordDirectory, ev.Agent, nativeEvent, now)
-	defer stopMark()
+	if h.giveUp.IsZero() {
+		// Run arms the clock at the start; a direct call arms it here.
+		h.armGiveUp(ev.Agent, nativeEvent, now)
+	}
 	if h.ranOut(recordDirectory, ev.Agent, nativeEvent, now) {
 		out, _ := profile.Render(ev, contract.Reply{})
 		return out
@@ -437,6 +466,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		denv.SessionActivity = outbox.activity
 		denv.SurfaceNotice = outbox.surfaceNotice
 	}
+	h.at("delivery")
 	reply, deliveryErr := delivery.Handle(originalBatchReads(ev, h, recordDirectory), denv)
 	if deliveryErr != nil {
 		if h.deliveryError != nil {
@@ -453,6 +483,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	// The speed bump, on every agent whose pre-tool hook can deny a call.
 	if !h.ranOut(recordDirectory, ev.Agent, nativeEvent, now) && ev.Kind == contract.PreTool && !h.levers.raw && !h.levers.noBump && !failed {
 		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.Deny {
+			h.at("speed-bump")
 			reply = mergeReplies(reply, delivery.SpeedBump(ev, denv))
 		}
 	}
@@ -460,6 +491,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	// They read the session's changed lines, which other stops don't load.
 	if !h.ranOut(recordDirectory, ev.Agent, nativeEvent, now) && ev.Kind == contract.Stop && (ev.Agent == "claude-code" || ev.Agent == "codex" || h.getenv("MEX_EARLY_AGENTS") == "1") && !h.levers.raw && !h.levers.noStop && !failed && reply.Decision != contract.Deny {
 		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.Deny {
+			h.at("stop-check")
 			senv := denv
 			if managedLines && h.afterRun != nil {
 				senv.KeepStopRecord = func(db *localrecord.Hooks) {

@@ -299,6 +299,19 @@ prose is persisted there; canonical selected text is still proved afresh.
 `--delivery-trace` emits diagnostic phase durations to stderr only, including
 record open, lock, reads, admission/write and commit. Deadlines are unchanged.
 
+A host kills a hook at its installed timeout and keeps nothing from it. A
+Claude Code or Codex hook therefore starts its clock before it reads the
+payload. Between steps it gives up on its own at the timeout minus a margin
+(400 ms; on Windows 1 s for Codex, which starts the hook through PowerShell,
+and 700 ms for Claude Code, where the first start of a newly installed binary
+took up to 263 ms). It names the step it is in (`read`, `checkout`, `capture`,
+`delivery`, `stop-check`, `reply` and others). Once it has run 100 ms it keeps
+a mark in `hook-runs/<pid>` with that step, so the next session start records a
+kill as `killed` with the step. If the reply is still not out 100 ms after the
+give-up time, the hook binary writes the empty reply itself, records
+`deadline` with the step within 150 ms, and exits. `--delivery-trace` also
+prints when each step starts, as `hook-<step>`.
+
 Epoch intent starts as `investigating`; an observed edit establishes
 `working`, literal removal can establish `changing`, and conservative typed
 shortcuts can establish `changing` or `reproducing`. A structured dependency
@@ -342,7 +355,7 @@ An exact, trimmed, case-insensitive typed `mex what` in the main session is
 consumed with no model context. The answer is a few short rows under 120
 bytes: `MEX · This session so far:`, one row per kind of thing, a row when the
 session is paused or MEX is off for the repo or everywhere, and last
-`MEX · Times, files and what came next · mex what in a terminal`. With
+`MEX · Times, files and what came next · run mex what in a terminal`. With
 nothing to report it is one row that says so.
 
 `mex what [--session id] [--json]` in a terminal asks the hook binary

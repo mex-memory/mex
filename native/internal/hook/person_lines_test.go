@@ -53,6 +53,11 @@ func personHook(t *testing.T, env Env, agent, event, session, root string, extra
 			strings.ContainsAny(line, "\r\n\u0085\u2028\u2029") || strings.Count(line, " · ") < 2 {
 			t.Fatalf("invalid person line %q", line)
 		}
+		// Every line ends in a step that says where to type it.
+		if step := line[strings.LastIndex(line, " · ")+len(" · "):]; !strings.HasPrefix(step, "type ") &&
+			!(strings.HasPrefix(step, "run ") && strings.Contains(step, " in a terminal")) {
+			t.Fatalf("person line ends in a bare step %q", line)
+		}
 		var fields map[string]json.RawMessage
 		_ = json.Unmarshal([]byte(out), &fields)
 		delete(fields, field)
@@ -126,7 +131,7 @@ func TestPersonEditAndCrossingAreRecordedWhenProofChecksAreOff(t *testing.T) {
 				t.Fatal(out)
 			}
 			// The stop and its crossing are in one file: the crossing tells both.
-			if line != `MEX · the agent went ahead against "Dates in the API: date-fns, not moment.js" in apps/api/dates.ts · mex what` {
+			if line != `MEX · the agent went ahead against "Dates in the API: date-fns,…" in apps/api/dates.ts · type mex what to see more` {
 				t.Fatal(out)
 			}
 			events, lines, err := localrecord.ReadSessionActivity(filepath.Join(h.mex, "hooks.db"), agent, session, real)
@@ -287,7 +292,7 @@ func TestStopOutboxTakesTheChecksConnection(t *testing.T) {
 
 func TestPersonComposerKeepsUnicodeOnOneRowAndTheNextStep(t *testing.T) {
 	line := personLine("rule\nname\rwith\u2028unexpected\u2029breaks\u202e\x00 "+strings.Repeat("界", 60), "mex what")
-	if !utf8.ValidString(line) || len(line) >= 120 || !strings.HasSuffix(line, " · mex what") ||
+	if !utf8.ValidString(line) || len(line) >= 120 || !strings.HasSuffix(line, " · type mex what to see more") ||
 		strings.ContainsAny(line, "\r\n\u2028\u2029\u202e\x00") {
 		t.Fatal(line)
 	}
@@ -394,7 +399,7 @@ func TestPersonEventCapAndTurnBudget(t *testing.T) {
 		t.Fatal(got)
 	}
 	seedPersonLine(t, h, root, session, "event4", "Fourth decision", false)
-	if got := prompt(); !strings.Contains(got, "More session activity") {
+	if got := prompt(); !strings.Contains(got, "More happened in this session") {
 		t.Fatal(got)
 	}
 	seedPersonLine(t, h, root, session, "event5", "Fifth decision", false)
@@ -492,7 +497,7 @@ func TestPersonCodexShowsAQueuedEditStopAtItsNextStop(t *testing.T) {
 		"tool_name": "Bash", "tool_input": map[string]any{"command": "ls"}, "tool_response": "a"}); line != "" {
 		t.Fatal(out)
 	}
-	if line, out := personHook(t, env, "codex", "Stop", session, root, nil); !strings.Contains(line, `stopped 1 edit in apps/api/dates.ts: "Dates in the API: date-fns, not moment.js" · mex what`) {
+	if line, out := personHook(t, env, "codex", "Stop", session, root, nil); !strings.Contains(line, `stopped 1 edit in apps/api/dates.ts: "Dates in the API: date-fns, not moment.js" · type mex what to see more`) {
 		t.Fatal(out)
 	}
 	if line, _ := personHook(t, env, "codex", "UserPromptSubmit", session, root, map[string]any{"prompt": "Continue"}); line != "" {
@@ -664,7 +669,7 @@ func TestPersonRoutesLedgerAndDeliveryNoticesByPriority(t *testing.T) {
 		t.Fatal(line)
 	}
 	personHook(t, env, "claude-code", "SessionStart", "two", root, nil)
-	if line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", "two", root, nil); !strings.Contains(line, "shell output trimming") || !strings.HasSuffix(line, " · mex on --lever shell-trim") {
+	if line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", "two", root, nil); !strings.Contains(line, "shell output trimming") || !strings.HasSuffix(line, " · run mex on --lever shell-trim in a terminal") {
 		t.Fatalf("ledger notice missing: %q", line)
 	}
 }
@@ -776,25 +781,25 @@ func TestPersonEventLineShapes(t *testing.T) {
 		want  string
 	}{
 		{"one edit stopped", []localrecord.SessionLine{stop("src/a.ts", "Use date-fns, not moment.")},
-			`MEX · stopped 1 edit in src/a.ts: "Use date-fns, not moment" · mex what`},
+			`MEX · stopped 1 edit in src/a.ts: "Use date-fns, not moment" · type mex what to see more`},
 		{"two edits, one rule", []localrecord.SessionLine{stop("src/a.ts", "Use date-fns."), stop("src/b.ts", "Use date-fns.")},
-			`MEX · stopped 2 edits: "Use date-fns" · mex what`},
+			`MEX · stopped 2 edits: "Use date-fns" · type mex what to see more`},
 		{"two edits, two rules", []localrecord.SessionLine{stop("src/a.ts", "Use date-fns."), stop("src/b.ts", "No default exports.")},
-			`MEX · stopped 2 edits: "Use date-fns" and 1 more rule · mex what`},
+			`MEX · stopped 2 edits: "Use date-fns" and 1 more rule · type mex what to see more`},
 		{"a crossing", []localrecord.SessionLine{cross("src/a.ts", "Use date-fns.")},
-			`MEX · the agent went ahead against "Use date-fns" in src/a.ts · mex what`},
+			`MEX · the agent went ahead against "Use date-fns" in src/a.ts · type mex what to see more`},
 		{"a crossing in two files", []localrecord.SessionLine{cross("src/a.ts", "Use date-fns."), cross("src/b.ts", "Use date-fns.")},
-			`MEX · the agent went ahead against "Use date-fns" in 2 files · mex what`},
+			`MEX · the agent went ahead against "Use date-fns" in 2 files · type mex what to see more`},
 		{"a send-back", []localrecord.SessionLine{ask("run npm test")},
-			`MEX · asked the agent to run npm test before finishing · mex what`},
+			`MEX · asked the agent to run npm test before finishing · type mex what to see more`},
 		{"a follow-up", []localrecord.SessionLine{ask("add .changeset/*.md")},
-			`MEX · asked the agent to add .changeset/*.md before finishing · mex what`},
+			`MEX · asked the agent to add .changeset/*.md before finishing · type mex what to see more`},
 		{"two send-backs", []localrecord.SessionLine{ask("run npm test"), ask("add .changeset/*.md")},
-			`MEX · asked the agent to run npm test and add .changeset/*.md before finishing · mex what`},
+			`MEX · asked the agent to run npm test and add .changeset/*.md before finishing · type mex what to see more`},
 		{"stopped then crossed, a long rule", []localrecord.SessionLine{stop("packages/core/src/format.js", long), cross("packages/core/src/format.js", long)},
-			`MEX · the agent went ahead against "` + "`packages/core` never imports `@fx/…" + `" in packages/core/src/format.js · mex what`},
+			`MEX · the agent went ahead against "` + "`packages/core` ne…" + `" in packages/core/src/format.js · type mex what to see more`},
 		{"stopped in one file, crossed in another", []localrecord.SessionLine{stop("src/a.ts", "Use date-fns."), cross("src/b.ts", "Use date-fns.")},
-			`MEX · stopped 1 edit and the agent went ahead against "Use date-fns" in src/b.ts · mex what`},
+			`MEX · stopped 1 edit and the agent went ahead against "Use date-fns" in src/b.ts · type mex what to see more`},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -809,7 +814,7 @@ func TestPersonEventLineShapes(t *testing.T) {
 		cross("packages/core/package.json", long), ask("run npx vitest run --maxWorkers=1 src/hooks/shim/__tests__/binary.test.ts"), ask("add .changeset/*.md")}
 	for n := 1; n <= len(all); n++ {
 		got := personLine(mergeEventLines(all[:n]), "mex what")
-		if len(got) >= 120 || !strings.HasPrefix(got, "MEX · ") || !strings.HasSuffix(got, " · mex what") || strings.Count(got, `"`)%2 != 0 {
+		if len(got) >= 120 || !strings.HasPrefix(got, "MEX · ") || !strings.HasSuffix(got, " · type mex what to see more") || strings.Count(got, `"`)%2 != 0 {
 			t.Errorf("%d lines: %q (%d bytes)", n, got, len(got))
 		}
 	}

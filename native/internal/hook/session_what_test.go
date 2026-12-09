@@ -95,7 +95,7 @@ func TestTypedWhatSaysWhatMEXDidThisSession(t *testing.T) {
 				"Stopped 1 edit: Don't edit generated files",
 				"The agent went ahead against 1 rule: Don't edit generated files",
 				"Sent the agent back 1 time at Stop: run npm test (done)",
-				"Times, files and what came next · mex what in a terminal",
+				"Times, files and what came next · run mex what in a terminal",
 			}
 			if strings.Join(rows, "\n") != strings.Join(want, "\n") {
 				t.Fatalf("got:\n%s", strings.Join(rows, "\n"))
@@ -118,7 +118,7 @@ func TestTypedWhatWithNothingSaysSoInOneRow(t *testing.T) {
 		root := repo(t, t.TempDir())
 		register(t, h, root, projectID, "on", "")
 		rows := typedWhat(t, env, root, agent, "fresh")
-		if len(rows) != 1 || rows[0] != "MEX · Nothing from MEX in this session yet · mex brief shows what a new session gets" {
+		if len(rows) != 1 || rows[0] != "MEX · Nothing from MEX in this session yet · run mex brief in a terminal to see what a new session gets" {
 			t.Fatal(agent, rows)
 		}
 	}
@@ -135,16 +135,16 @@ func TestTypedWhatSaysWhenMEXIsPausedOrOff(t *testing.T) {
 	}
 	send("mex pause")
 	rows := typedWhat(t, env, root, "claude-code", "s")
-	if !strings.Contains(strings.Join(rows, "\n"), "\nPaused for this session · mex resume\nTimes, files") {
+	if !strings.Contains(strings.Join(rows, "\n"), "\nPaused for this session · type mex resume to turn MEX back on\nTimes, files") {
 		t.Fatal(rows)
 	}
 	send("mex resume")
 	register(t, h, root, projectID, "off", "")
-	if rows = typedWhat(t, env, root, "claude-code", "s"); rows[len(rows)-2] != "Off in this repo · mex on" {
+	if rows = typedWhat(t, env, root, "claude-code", "s"); rows[len(rows)-2] != "Off in this repo · run mex on in a terminal" {
 		t.Fatal(rows)
 	}
 	write(t, filepath.Join(h.mex, "controls.json"), `{"version":1,"off":true,"capture":true}`)
-	if rows = typedWhat(t, env, root, "claude-code", "s"); rows[len(rows)-2] != "Off everywhere · mex on --all" {
+	if rows = typedWhat(t, env, root, "claude-code", "s"); rows[len(rows)-2] != "Off everywhere · run mex on --all in a terminal" {
 		t.Fatal(rows)
 	}
 }

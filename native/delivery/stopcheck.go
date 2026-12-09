@@ -74,6 +74,31 @@ type stopTurn struct {
 	changed    ChangedLines
 	// commands is true when the turn ran a shell command.
 	commands bool
+	// subagentOnly are the files only subagents edited this turn.
+	subagentOnly map[string]bool
+}
+
+func (t *stopTurn) markSubagentEdits(bySubagent map[int64]bool) {
+	if len(bySubagent) == 0 {
+		return
+	}
+	main := map[string]bool{}
+	for _, r := range t.rows {
+		if r.Kind != "edit" || r.Text == "" {
+			continue
+		}
+		if bySubagent[r.ID] {
+			if !main[r.Text] {
+				if t.subagentOnly == nil {
+					t.subagentOnly = map[string]bool{}
+				}
+				t.subagentOnly[r.Text] = true
+			}
+		} else {
+			main[r.Text] = true
+			delete(t.subagentOnly, r.Text)
+		}
+	}
 }
 
 // StopChecks decides one stop event. The caller passes only events from
@@ -133,8 +158,9 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 		return contract.Reply{}
 	}
 	slices.Reverse(rows)
-	rows = withSubagentRows(rows, subRows)
+	rows, bySubagent := withSubagentRows(rows, subRows)
 	turn := readTurn(rows, env.StopEdits)
+	turn.markSubagentEdits(bySubagent)
 	if len(turn.lastEdit) == 0 && !turn.commands {
 		return contract.Reply{}
 	}
@@ -686,7 +712,7 @@ func directTestsFinding(ev contract.Event, env Environment, turn stopTurn, oblig
 			root.Close()
 		}
 	}()
-	var direct, names, conventional []string
+	var direct, names, conventional, edited []string
 	for _, rel := range sourceFiles {
 		tests, definitions := directTests(view, symbols[rel])
 		fromGraph := len(tests) > 0
@@ -715,6 +741,7 @@ func directTestsFinding(ev contract.Event, env Environment, turn stopTurn, oblig
 		if len(tests) == 0 || turn.ranTestsAfter(turn.proofEdits[rel], func(segment string) bool { return runs(segment) || throughWrapper(segment, runs) }) {
 			continue
 		}
+		edited = append(edited, rel)
 		if fromGraph {
 			direct = append(direct, tests...)
 			names = append(names, definitions...)
@@ -726,19 +753,24 @@ func directTestsFinding(ev contract.Event, env Environment, turn stopTurn, oblig
 		return stopFinding{}, false
 	}
 	line := ""
+	by := turn.editorOf(edited)
+	yours, edits := "Your edit", "your edited files"
+	if by.subagent {
+		yours, edits = "Your subagent's edit", "your subagent's edited files"
+	}
 	if len(direct) > 0 {
 		sort.Strings(direct)
 		sort.Strings(names)
 		direct, names = slices.Compact(direct), slices.Compact(names)
-		line = fmt.Sprintf("Your edit is near %s. No test run since your last edit included the %s that %s %s directly: %s. Run %s now.",
-			namedFiles(names), pick(len(direct), "test", "tests"), pick(len(direct), "calls", "call"), pick(len(names), "it", "them"),
+		line = fmt.Sprintf("%s is near %s. No test run since %s included the %s that %s %s directly: %s. Run %s now.",
+			yours, namedFiles(names), by.lastEdit(), pick(len(direct), "test", "tests"), pick(len(direct), "calls", "call"), pick(len(names), "it", "them"),
 			namedFiles(direct), pick(len(direct), "it", "them"))
 	}
 	if len(conventional) > 0 {
 		sort.Strings(conventional)
 		conventional = slices.Compact(conventional)
 		line = strings.TrimSpace(line + " Run the matching " + pick(len(conventional), "test", "tests") +
-			" for your edited files: " + namedFiles(conventional) + ".")
+			" for " + edits + ": " + namedFiles(conventional) + ".")
 	}
 	tests := append(append([]string{}, direct...), conventional...)
 	return stopFinding{rule: stopTestsRule, title: "Direct tests", checkKind: "tests", proof: tests, files: tests, line: line}, true

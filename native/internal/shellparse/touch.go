@@ -591,9 +591,9 @@ func blankRedirects(s string) string {
 		if i+1 < len(s) && s[i+1] == '>' {
 			i++
 		}
+		// `>&1`, `>&-` and `>& file`: the target is a word like a file's.
 		if i+1 < len(s) && s[i+1] == '&' {
 			i++
-			continue
 		}
 		for i+1 < len(s) && (s[i+1] == ' ' || s[i+1] == '\t') {
 			i++

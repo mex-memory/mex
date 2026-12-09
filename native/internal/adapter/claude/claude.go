@@ -58,13 +58,47 @@ func typedPrompt(text string) string {
 	return strings.TrimLeft(text[end+len(hostBlockClose):], "\r\n")
 }
 
-// hostNotification is a prompt Claude Code wrote, not the person: a
-// background task's result, delivered as a prompt that starts with a
-// <task-notification> block naming the task. It is the agent's own text, so
-// it is never "what the person said".
+// Claude Code writes some prompts itself and sends them like the person's.
+// These are every shape found in real sessions' prompts (hosts 2.1.33x–2.1.34x):
+//   - a background task's result: a <task-notification> block naming the task;
+//   - a message from a subagent (its hand-back) or from another session:
+//     a header line, then an <agent-message> or <cross-session-message> block;
+//   - a notice that a watched session went idle, saying it is automated;
+//   - the turn that resumes work after a usage limit resets.
+const (
+	taskNotification = "<task-notification>"
+	peerHeader       = "Another Claude session sent a message:"
+	idleNotice       = "[Cross-session idle notice] "
+	idleAutomated    = "This is an automated notice"
+	limitResumeStart = "Your "
+	limitResume      = " usage limit has reset. Continue the task you were working on when the limit was reached"
+	hostHead         = 512
+)
+
+// hostNotification reports a prompt Claude Code wrote, not the person. It is
+// the host's or an agent's text, so it is never "what the person said", a
+// control, or a prompt moment. Only the start of the prompt is read: a
+// person who quotes one of these mid-prompt is still the person speaking.
 func hostNotification(text string) bool {
 	text = strings.TrimLeft(text, " \t\r\n")
-	return strings.HasPrefix(text, "<task-notification>") && strings.Contains(text[:min(len(text), 512)], "<task-id>")
+	head := text[:min(len(text), hostHead)]
+	switch {
+	case strings.HasPrefix(head, taskNotification):
+		return strings.Contains(head, "<task-id>")
+	case strings.HasPrefix(head, peerHeader):
+		rest := strings.TrimLeft(head[len(peerHeader):], " \t\r\n")
+		return strings.HasPrefix(rest, "<agent-message from=") || strings.HasPrefix(rest, "<cross-session-message from=")
+	case strings.HasPrefix(head, idleNotice):
+		return strings.Contains(head, idleAutomated)
+	case strings.HasPrefix(head, limitResumeStart):
+		// The plan's name sits between the two parts, on the first line.
+		line := head[:min(len(head), 160)]
+		if end := strings.IndexByte(line, '\n'); end >= 0 {
+			line = line[:end]
+		}
+		return strings.Contains(line, limitResume)
+	}
+	return false
 }
 
 var caps = adapter.Capabilities{

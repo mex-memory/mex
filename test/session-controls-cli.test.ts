@@ -42,7 +42,7 @@ describe.each(["claude-code", "codex"])("session controls in %s", agent => {
     expect(hook(agent, "SessionStart", { session_id: "s1", source: "startup" })).toContain("Use the pool");
     const typed = (JSON.parse(hook(agent, "UserPromptSubmit", { session_id: "s1", prompt: "mex what" })) as { reason: string }).reason.split("\n");
     expect(typed[0]).toBe("MEX · This session so far:");
-    expect(typed.at(-1)).toBe("MEX · Times, files and what came next · mex what in a terminal");
+    expect(typed.at(-1)).toBe("Times, files and what came next · run mex what in a terminal");
     expect(typed[1]).toMatch(/^Gave 1 \(1 note\): Use the pool for database calls/u);
     const listed = cli("what");
     expect(listed.status, listed.stderr).toBe(0);

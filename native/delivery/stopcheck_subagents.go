@@ -12,6 +12,7 @@ import (
 	"sort"
 	"time"
 
+	"github.com/mex-memory/mex/native/internal/contract"
 	"github.com/mex-memory/mex/native/record"
 )
 
@@ -48,10 +49,10 @@ func newSubagentRows(all []SubagentRow, seen map[string]int64) ([]SubagentRow, m
 // Each agent's rows keep their own order, so a write and the command that
 // made it stay adjacent; on equal times the main agent's rows come first.
 // The merged rows get new ids in that order: a turn compares ids only with
-// each other.
-func withSubagentRows(rows []record.JournalEntry, sub []SubagentRow) []record.JournalEntry {
+// each other. bySubagent holds the new ids of the subagents' rows.
+func withSubagentRows(rows []record.JournalEntry, sub []SubagentRow) (merged []record.JournalEntry, bySubagent map[int64]bool) {
 	if len(sub) == 0 {
-		return rows
+		return rows, nil
 	}
 	type stream struct {
 		at      []time.Time
@@ -81,6 +82,7 @@ func withSubagentRows(rows []record.JournalEntry, sub []SubagentRow) []record.Jo
 		s.entries = append(s.entries, record.JournalEntry{TS: r.TS, JournalRow: r.Row})
 	}
 	out := make([]record.JournalEntry, 0, len(rows)+len(sub))
+	bySubagent = map[int64]bool{}
 	for {
 		pick := -1
 		for i, s := range streams {
@@ -95,7 +97,56 @@ func withSubagentRows(rows []record.JournalEntry, sub []SubagentRow) []record.Jo
 		e := s.entries[0]
 		e.ID = int64(len(out) + 1)
 		out = append(out, e)
+		if pick > 0 {
+			bySubagent[e.ID] = true
+		}
 		s.at, s.entries = s.at[1:], s.entries[1:]
 	}
-	return out
+	return out, bySubagent
+}
+
+// editor is who made a finding's edits, as its reason names them: the main
+// agent, or its subagents when every edit to those files this turn was
+// theirs. A mix stays the main agent's: it owns its subagents' work.
+type editor struct {
+	subagent bool
+}
+
+func (t stopTurn) editorOf(files []string) editor {
+	if len(t.subagentOnly) == 0 || len(files) == 0 {
+		return editor{}
+	}
+	for _, f := range files {
+		if !t.subagentOnly[f] {
+			return editor{}
+		}
+	}
+	return editor{subagent: true}
+}
+
+// edited is the reason's opening: "You edited" or "Your subagent edited".
+func (e editor) edited(verb string) string {
+	if e.subagent {
+		return "Your subagent " + verb
+	}
+	return "You " + verb
+}
+
+// lastEdit is the edit a command has to follow, as the reason names it.
+func (e editor) lastEdit() string {
+	if e.subagent {
+		return "the subagent's last edit"
+	}
+	return "your last edit"
+}
+
+// LastStopAt is when the main agent's last checked Stop read its turn, or
+// zero. An edit file not written since then holds nothing that Stop did not
+// read.
+func LastStopAt(recordDirectory string, ev contract.Event) time.Time {
+	at, err := time.Parse(time.RFC3339Nano, loadStopCursor(stopCursorPath(recordDirectory, ev)).At)
+	if err != nil {
+		return time.Time{}
+	}
+	return at
 }

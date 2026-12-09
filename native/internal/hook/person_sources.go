@@ -128,7 +128,7 @@ func (a *sessionOutbox) notices(lever string, captureOn bool) {
 		}
 		if name, ok := strings.CutPrefix(what, "MEX turned off "); ok {
 			name, _, _ = strings.Cut(name, " after ")
-			what = "Turned off " + name + " after 10 sessions with no estimated savings"
+			what = "Turned off " + name + ": no savings in 10 sessions"
 		}
 		a.info(n.id, "ledger", what, next, ledgerLinePriority, true, noticeIDs(n.id))
 	})
@@ -156,9 +156,13 @@ func (a *sessionOutbox) personalNotices(notes []personalNote) {
 		body, _, _ := strings.Cut(note.Note, "\n")
 		next := "mex doctor"
 		if what, cmd, ok := strings.Cut(body, "Unstage it with: "); ok {
-			body, next = strings.TrimSpace(what), cmd
+			body, next = strings.TrimRight(strings.TrimSpace(what), "."), cmd
 			if len(next) > 45 {
 				next = "mex doctor"
+			}
+			// The command is the step; the sentence gives way to it.
+			if len(body)+len(localrecord.NextStep(next)) > personLineRoom {
+				body = strings.Replace(body, " is a personal rule and it is staged", " is personal and staged", 1)
 			}
 		}
 		a.info("personal:"+a.ev.ProjectID+":"+place.ShortHash(note.Key+"\x00"+body), "personal", body, next,

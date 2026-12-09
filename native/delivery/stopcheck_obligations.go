@@ -98,7 +98,7 @@ func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState,
 		if broadLearned(e) || !supported(it, files[0]) {
 			continue
 		}
-		out = append(out, stopFinding{rule: e.ID, files: files, title: e.OneLine, checkKind: "command", proof: missing, line: obligationLine(e, files, missing)})
+		out = append(out, stopFinding{rule: e.ID, files: files, title: e.OneLine, checkKind: "command", proof: missing, line: obligationLine(e, files, missing, turn.editorOf(files))})
 		if len(out) == stopMaxObligations {
 			break
 		}
@@ -127,7 +127,7 @@ func stopObligation(e *entries.Entry) bool {
 	return e.Kind == "procedure" && (e.Source.Type == "ci" || e.Source.Type == "rule-file")
 }
 
-func obligationLine(e *entries.Entry, edited, commands []string) string {
+func obligationLine(e *entries.Entry, edited, commands []string, by editor) string {
 	run := make([]string, len(commands))
 	for i, c := range commands {
 		run[i] = "`" + c + "`"
@@ -137,15 +137,15 @@ func obligationLine(e *entries.Entry, edited, commands []string) string {
 		if file == "" {
 			file = "the repo instructions"
 		}
-		return fmt.Sprintf("You edited %s. `%s` says to run %s before you finish, and %s not run since your last edit. Run %s now. (%s)",
-			namedFiles(edited), file, joinOr(run, "and"), pick(len(run), "it has", "they have"), joinOr(run, "and"), e.ID)
+		return fmt.Sprintf("%s %s. `%s` says to run %s before you finish, and %s not run since %s. Run %s now. (%s)",
+			by.edited("edited"), namedFiles(edited), file, joinOr(run, "and"), pick(len(run), "it has", "they have"), by.lastEdit(), joinOr(run, "and"), e.ID)
 	}
 	where := ""
 	if e.Source.Ref != "" {
 		where = " in `" + e.Source.Ref + "`"
 	}
-	return fmt.Sprintf("You edited %s. CI runs %s%s for changes there, and %s not run since your last edit there. Run %s now. (%s)",
-		namedFiles(edited), joinOr(run, "and"), where, pick(len(run), "it has", "they have"), joinOr(run, "and"), e.ID)
+	return fmt.Sprintf("%s %s. CI runs %s%s for changes there, and %s not run since %s there. Run %s now. (%s)",
+		by.edited("edited"), namedFiles(edited), joinOr(run, "and"), where, pick(len(run), "it has", "they have"), by.lastEdit(), joinOr(run, "and"), e.ID)
 }
 
 // ── One command ──

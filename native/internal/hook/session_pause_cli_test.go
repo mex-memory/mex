@@ -169,26 +169,26 @@ func TestTypedPauseLinesSayOnlyWhatIsTrue(t *testing.T) {
 				return reply.Reason
 			}
 			for _, step := range []struct{ prompt, want string }{
-				{"mex pause", "MEX · Paused for this session · mex resume"},
-				{"mex resume", "MEX · Resumed for this session · mex what"},
+				{"mex pause", "MEX · Paused for this session · type mex resume to turn MEX back on"},
+				{"mex resume", "MEX · Resumed for this session · type mex what to see more"},
 			} {
 				if got := send(step.prompt); got != step.want {
 					t.Fatalf("%q: %q", step.prompt, got)
 				}
 			}
 			register(t, h, root, projectID, "off", "")
-			if got := send("mex pause"); got != "MEX · Paused for this session; MEX is also off for this repo · mex resume" {
+			if got := send("mex pause"); got != "MEX · Paused for this session; MEX is also off for this repo · type mex resume to turn MEX back on" {
 				t.Fatal(got)
 			}
-			if got := send("mex resume"); got != "MEX · Resumed for this session, but MEX is off for this repo · mex on" {
+			if got := send("mex resume"); got != "MEX · Resumed for this session, but MEX is off for this repo · run mex on in a terminal" {
 				t.Fatal(got)
 			}
 			register(t, h, root, projectID, "on", "")
 			write(t, filepath.Join(h.mex, "controls.json"), `{"version":1,"off":true,"capture":true}`)
-			if got := send("mex pause"); got != "MEX · Paused for this session; MEX is also off everywhere · mex resume" {
+			if got := send("mex pause"); got != "MEX · Paused for this session; MEX is also off everywhere · type mex resume to turn MEX back on" {
 				t.Fatal(got)
 			}
-			if got := send("mex resume"); got != "MEX · Resumed for this session, but MEX is off everywhere · mex on --all" {
+			if got := send("mex resume"); got != "MEX · Resumed for this session, but MEX is off everywhere · run mex on --all in a terminal" {
 				t.Fatal(got)
 			}
 		})

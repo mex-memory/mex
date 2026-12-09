@@ -2,6 +2,7 @@ package delivery
 
 import (
 	"fmt"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -51,9 +52,9 @@ func recordBumpActivity(ev contract.Event, env Environment, epoch int, stopped, 
 	}
 }
 
-// personTextBudget is the room a person line leaves for its text: under 120
-// bytes with "MEX · " in front and " · mex what" after.
-const personTextBudget = 100
+// personTextBudget is the room a person line leaves for its text, with
+// "MEX · " in front and the next step after.
+var personTextBudget = record.PersonTextBudget
 
 // bumpPersonText names what happened, the rule in quotes and the file:
 // `stopped 1 edit in src/a.ts: "Use date-fns"`, or `the agent went ahead
@@ -67,6 +68,11 @@ func bumpPersonText(kind string, events []record.SessionEvent) string {
 	more := ""
 	if n := len(events) - 1; n > 0 {
 		more = fmt.Sprintf(" and %d more %s", n, pick(n, "rule", "rules"))
+	}
+	// A path that leaves the rule's title too little room gives way to its
+	// file name.
+	if file != "" && personTextBudget-len("the agent went ahead against ")-len(more)-len(" in "+file) < minTitleRoom {
+		file = path.Base(file)
 	}
 	if kind == "edit_stop" {
 		head := "stopped 1 edit: "
@@ -82,6 +88,9 @@ func bumpPersonText(kind string, events []record.SessionEvent) string {
 	head := "the agent went ahead against "
 	return head + QuotedTitle(events[0].Title, personTextBudget-len(head)-len(more)-len(where)) + more + where
 }
+
+// minTitleRoom is the least room a rule's title keeps on a person line.
+const minTitleRoom = 20
 
 // personFile keeps a long path readable on one row: its last two parts.
 func personFile(rel string) string {

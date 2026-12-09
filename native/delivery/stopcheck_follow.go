@@ -87,7 +87,7 @@ func followFindings(ev contract.Event, snap *entries.Snapshot, turn stopTurn, st
 		}
 		out = append(out, stopFinding{
 			rule: e.ID, files: edited, title: title, checkKind: "follow", proof: missing,
-			line: followLine(title, edited, missing, e.ID),
+			line: followLine(title, edited, missing, e.ID, turn.editorOf(edited)),
 		})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].rule < out[j].rule })
@@ -97,12 +97,12 @@ func followFindings(ev contract.Event, snap *entries.Snapshot, turn stopTurn, st
 	return out
 }
 
-func followLine(title string, edited, missing []string, id string) string {
+func followLine(title string, edited, missing []string, id string, by editor) string {
 	add := "Add one now."
 	if len(missing) != 1 {
 		add = "Add them now."
 	}
-	return "You changed " + namedFiles(edited) + ". " + title + " (" + namedFiles(missing) + "), and this turn didn't. " + add + " (" + id + ")"
+	return by.edited("changed") + " " + namedFiles(edited) + ". " + title + " (" + namedFiles(missing) + "), and this turn didn't. " + add + " (" + id + ")"
 }
 
 type followGlob struct {

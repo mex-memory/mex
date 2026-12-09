@@ -99,6 +99,9 @@ func shortenLine(text string, limit int) string {
 	return strings.TrimSpace(text[:end]) + "…"
 }
 
+// personLineRoom is the bytes a person line has for its text and next step.
+const personLineRoom = 119 - len("MEX · ") - len(" · ")
+
 func personLine(text, next string) string {
 	text, next = plainLineText(text), plainLineText(next)
 	text = strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(text, "MEX · "), "MEX: "), "MEX ")
@@ -108,11 +111,12 @@ func personLine(text, next string) string {
 	if text == "" {
 		return ""
 	}
-	if next == "" {
-		next = "mex what"
-	}
+	// The next step says where to type it; the title gives way to it.
+	next = localrecord.NextStep(next)
 	const prefix, divider = "MEX · ", " · "
-	next = shortenLine(next, 45)
+	if len(next) > 70 {
+		next = localrecord.NextStep("")
+	}
 	text = shortenLine(text, 119-len(prefix)-len(divider)-len(next))
 	return prefix + text + divider + next
 }
@@ -357,7 +361,7 @@ func choosePersonLine(pending []localrecord.SessionLine, infos, events int, even
 			return eventLines, ""
 		}
 		if events == eventLineCap {
-			return eventLines, personLine("More session activity is in mex what", "mex what")
+			return eventLines, personLine("More happened in this session", "mex what")
 		}
 		return eventLines, personLine(mergeEventLines(eventLines), "mex what")
 	}
@@ -426,8 +430,8 @@ func mergeEventLines(lines []localrecord.SessionLine) string {
 	return line
 }
 
-// eventTextBudget is the text a line has room for before " · mex what".
-const eventTextBudget = 100
+// eventTextBudget is the text a line has room for before its next step.
+var eventTextBudget = localrecord.PersonTextBudget
 
 func mergeKind(kind string, texts []string, short bool, room int) string {
 	switch kind {

@@ -185,7 +185,7 @@
         {
           "event": "Stop",
           "reply": {
-            "systemMessage": "MEX · stopped 1 edit in pool.ts: \"Use the public pool helper when making changes\" · mex what"
+            "systemMessage": "MEX · stopped 1 edit in pool.ts: \"Use the public pool helper when making changes\" · type mex what to see more"
           }
         },
         {
@@ -299,7 +299,7 @@
           "reply": {
             "decision": "block",
             "reason": "MEX is sending you back once before you finish. From what it saw this turn:\n\n- You edited `src/total.mjs`. CI runs `npm test` in `.github/workflows/ci.yml` for changes there, and it has not run since your last edit there. Run `npm test` now. (mx_cicheck01)\n\nDo these unless the person asked you not to. If they did, or a command can't run here, say in one line what you skipped and why. MEX won't send you back for these again.",
-            "systemMessage": "MEX · asked the agent to run npm test before finishing · mex what"
+            "systemMessage": "MEX · asked the agent to run npm test before finishing · type mex what to see more"
           }
         },
         {

@@ -34,7 +34,7 @@ func TestBumpPersonTextNamesTheRuleAndFile(t *testing.T) {
 	}
 	for _, kind := range []string{"edit_stop", "crossing"} {
 		got := bumpPersonText(kind, []record.SessionEvent{event(long, "packages/core/src/format.js"), event("x", "y")})
-		if len(got) > personTextBudget || !strings.HasSuffix(strings.TrimSuffix(strings.TrimSuffix(got, " in packages/core/src/format.js"), " and 1 more rule"), `…"`) {
+		if len(got) > personTextBudget || !strings.HasSuffix(strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(got, " in packages/core/src/format.js"), " in format.js"), " and 1 more rule"), `…"`) {
 			t.Errorf("%s: %q (%d bytes)", kind, got, len(got))
 		}
 	}

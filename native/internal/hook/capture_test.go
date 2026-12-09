@@ -200,7 +200,7 @@ func TestHeldOutTypedNoteSavesAndConsumesPrompt(t *testing.T) {
 
 			code, out = run(t, []string{fixture.agent, "UserPromptSubmit"}, promptPayload(fixture.session, root, "mex note: "+note), env)
 			var reply map[string]string
-			const confirmation = "MEX · Saved personal note " + noteID + " on this machine · mex share"
+			const confirmation = "MEX · Saved personal note " + noteID + " on this machine · run mex share in a terminal"
 			// A consumed prompt's confirmation is the block reason. That is the
 			// channel every surface shows, and it never reaches the model.
 			if err := json.Unmarshal([]byte(out), &reply); code != 0 || err != nil || len(reply) != 2 ||

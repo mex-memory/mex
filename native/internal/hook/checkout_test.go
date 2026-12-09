@@ -127,7 +127,7 @@ func TestOffNoticeOncePerRepo(t *testing.T) {
 	if line, _ := personHook(t, env, "claude-code", "SessionStart", "s1", sub, nil); line != "" {
 		t.Fatal(line)
 	}
-	if line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", "s1", sub, nil); line != "MEX · Off in this repo · mex" {
+	if line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", "s1", sub, nil); line != "MEX · Off in this repo · run mex in a terminal to turn it on" {
 		t.Fatal(line)
 	}
 	// Same repo, another folder and another agent: once per repo.
@@ -176,7 +176,7 @@ func TestOffNoticeShowsAtTheFirstMomentEachSurfaceShows(t *testing.T) {
 				}
 				return lines
 			}
-			const want = "MEX · Off in this repo · mex"
+			const want = "MEX · Off in this repo · run mex in a terminal to turn it on"
 			line, _ := personHook(t, env, c.agent, "SessionStart", "s", root, nil)
 			lines := read()
 			if len(lines) != 1 || lines[0].Kind != "off" {
@@ -212,7 +212,7 @@ func TestOffNoticeNamesTheUpgradeInA08Repo(t *testing.T) {
 	upgraded := repo(t, t.TempDir())
 	write(t, filepath.Join(upgraded, ".mex", "ROUTER.md"), "# Router\n")
 	write(t, filepath.Join(upgraded, ".mex", "config.json"), `{"knowledge":{"version":1,"shared":true},"upgrade":{"from":"0.8"}}`)
-	for root, want := range map[string]string{legacy: "mex upgrade", upgraded: "mex"} {
+	for root, want := range map[string]string{legacy: "run mex upgrade in a terminal", upgraded: "run mex in a terminal to turn it on"} {
 		session := place.ShortHash(root)
 		personHook(t, env, "claude-code", "SessionStart", session, root, nil)
 		if line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", session, root, nil); !strings.HasSuffix(line, " · "+want) {

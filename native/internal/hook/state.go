@@ -40,7 +40,12 @@ type home struct {
 	// Zero means this agent has no installed timeout to beat.
 	giveUp time.Time
 	gaveUp bool
+	// guard is this call's clock and step; nil outside Run.
+	guard *runGuard
 }
+
+// at names the step this call is in, for a slow call's mark.
+func (h home) at(step string) { h.guard.at(step) }
 
 func homeFrom(getenv Env) home {
 	user := getenv("HOME")

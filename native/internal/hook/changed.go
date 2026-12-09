@@ -144,8 +144,12 @@ func noteStopShellChanges(ev contract.Event, directory string, now time.Time, sh
 }
 
 const (
-	// maxSubagentFiles bounds the subagent edit files one Stop reads.
+	// maxSubagentFiles bounds the subagent edit files one Stop reads: those
+	// written since the last Stop.
 	maxSubagentFiles = 64
+	// subagentFileSlack covers a write that started before the last Stop read
+	// the files and finished after: such a file is read once more.
+	subagentFileSlack = 2 * time.Second
 	// maxSubagentRowBytes bounds the text of the rows one subagent keeps.
 	maxSubagentRowBytes = 256 << 10
 	maxSubagentRows     = 1024
@@ -191,11 +195,31 @@ func stopChanges(recordDirectory string, ev contract.Event) changeState {
 	if ev.AgentID != "" {
 		return state
 	}
-	files, _ := filepath.Glob(filepath.Join(filepath.Dir(main), safeName(ev.SessionID)+".*.json"))
-	if len(files) > maxSubagentFiles {
-		gap := time.Now()
-		state.StopGap = &gap // too many to read: don't judge the turn
-		return state
+	// A file not written since the last Stop holds no row that Stop did not
+	// read, so a session with many finished subagents keeps its checks.
+	var since time.Time
+	if last := delivery.LastStopAt(recordDirectory, ev); !last.IsZero() {
+		since = last.Add(-subagentFileSlack)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(main))
+	prefix := safeName(ev.SessionID) + "."
+	var files []string
+	for _, entry := range entries {
+		name := entry.Name()
+		if !strings.HasPrefix(name, prefix) || !strings.HasSuffix(name[len(prefix):], ".json") || !entry.Type().IsRegular() {
+			continue
+		}
+		if !since.IsZero() {
+			if info, err := entry.Info(); err == nil && info.ModTime().Before(since) {
+				continue
+			}
+		}
+		if len(files) == maxSubagentFiles {
+			gap := time.Now()
+			state.StopGap = &gap // too many changed to read: don't judge the turn
+			return state
+		}
+		files = append(files, filepath.Join(filepath.Dir(main), name))
 	}
 	for _, file := range files {
 		sub := loadChanged(file)

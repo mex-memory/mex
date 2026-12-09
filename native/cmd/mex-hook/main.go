@@ -9,5 +9,8 @@ import (
 )
 
 func main() {
+	// A hook still running at its give-up time replies empty and exits, so
+	// the host never has to kill it.
+	hook.ExitAtGiveUp = os.Exit
 	os.Exit(hook.Run(os.Args[1:], os.Stdin, os.Stdout, os.Stderr, os.Getenv))
 }

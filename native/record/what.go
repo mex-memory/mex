@@ -121,24 +121,24 @@ func (s WhatSummary) Answer(state WhatState) []string {
 		if status != "" {
 			return []string{status}
 		}
-		return []string{"MEX · Nothing from MEX in this session yet · mex brief shows what a new session gets"}
+		return []string{"MEX · Nothing from MEX in this session yet · " + NextStep("mex brief") + " to see what a new session gets"}
 	}
 	// One answer carries the MEX prefix once, on its first row.
 	out := append([]string{"MEX · This session so far:"}, rows...)
 	if status != "" {
 		out = append(out, strings.TrimPrefix(status, "MEX · "))
 	}
-	return append(out, "Times, files and what came next · mex what in a terminal")
+	return append(out, "Times, files and what came next · "+RunInTerminal("mex what"))
 }
 
 func (s WhatSummary) statusRow(state WhatState) string {
 	switch {
 	case s.Paused:
-		return "MEX · Paused for this session · mex resume"
+		return "MEX · Paused for this session · " + NextStep("mex resume")
 	case state.GlobalOff:
-		return "MEX · Off everywhere · mex on --all"
+		return "MEX · Off everywhere · " + NextStep("mex on --all")
 	case state.RepoOff:
-		return "MEX · Off in this repo · mex on"
+		return "MEX · Off in this repo · " + NextStep("mex on")
 	}
 	return ""
 }

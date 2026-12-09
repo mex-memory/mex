@@ -6,17 +6,21 @@ import (
 	"runtime"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 )
 
 const (
 	// giveUpMargin is time to finish one record write and the reply
-	// before the host kills the process. Codex on Windows starts the
-	// hook through PowerShell, about half a second the timeout includes
-	// and this process does not, so that margin is longer.
-	giveUpMargin             = 400 * time.Millisecond
-	codexWindowsGiveUpMargin = time.Second
+	// before the host kills the process, and for a forced give-up to write
+	// the reply, record why and exit (forcedGiveUpGrace + forcedErrorWait).
+	// Codex on Windows starts the hook through PowerShell, about half a
+	// second the timeout includes and this process does not, so that margin
+	// is longer. Claude Code starts the hook itself (exec form, no shell),
+	// but on Windows the first start of a newly installed hook binary took
+	// 215–263 ms before main ran (virus scan), on top of those 250 ms.
+	giveUpMargin              = 400 * time.Millisecond
+	codexWindowsGiveUpMargin  = time.Second
+	claudeWindowsGiveUpMargin = 700 * time.Millisecond
 	// slowHookMarkAfter is when a hook that is still running leaves a
 	// mark. Faster calls never touch the disk. The host's shortest
 	// timeout is one second, so a kill still happens after the mark.
@@ -43,8 +47,17 @@ func hostTimeout(agent, event string) time.Duration {
 }
 
 func giveUpMarginFor(agent string) time.Duration {
-	if agent == "codex" && runtime.GOOS == "windows" {
+	return giveUpMarginOn(agent, runtime.GOOS)
+}
+
+func giveUpMarginOn(agent, goos string) time.Duration {
+	switch {
+	case goos != "windows":
+		return giveUpMargin
+	case agent == "codex":
 		return codexWindowsGiveUpMargin
+	case agent == "claude-code":
+		return claudeWindowsGiveUpMargin
 	}
 	return giveUpMargin
 }
@@ -87,43 +100,14 @@ func (h *home) ranOut(recordDirectory, agent, event string, now time.Time) bool 
 		return h.gaveUp
 	}
 	h.gaveUp = true
-	noteHookErrorCode(recordDirectory, agent, event, errBusy, codeDeadline, "the hook gave up so the host would not stop it", now)
+	if h.guard.claimDeadline() {
+		noteHookErrorCode(recordDirectory, agent, event, errBusy, codeDeadline, "the hook gave up so the host would not stop it", now)
+	}
 	return true
 }
 
 func hookRunDir(recordDirectory string) string {
 	return filepath.Join(recordDirectory, "hook-runs")
-}
-
-// armSlowHookMark leaves a mark only if this call is still going after
-// slowHookMarkAfter. The returned function removes it. A host kill skips
-// the removal; the next session start records the mark.
-func armSlowHookMark(recordDirectory, agent, event string, started time.Time) func() {
-	if recordDirectory == "" || (agent != "claude-code" && agent != "codex") {
-		return func() {}
-	}
-	path := filepath.Join(hookRunDir(recordDirectory), strconv.Itoa(os.Getpid()))
-	var mu sync.Mutex
-	done := false
-	timer := time.AfterFunc(slowMarkAfter, func() {
-		mu.Lock()
-		defer mu.Unlock()
-		if done {
-			return
-		}
-		if os.MkdirAll(filepath.Dir(path), 0o700) != nil {
-			return
-		}
-		body := agent + "\t" + event + "\t" + started.UTC().Format(time.RFC3339Nano) + "\n"
-		_ = os.WriteFile(path, []byte(body), 0o600)
-	})
-	return func() {
-		mu.Lock()
-		done = true
-		mu.Unlock()
-		timer.Stop()
-		_ = os.Remove(path)
-	}
 }
 
 // noteKilledHooks records marks older than the host timeout. A live hook's
@@ -147,8 +131,9 @@ func noteKilledHooks(recordDirectory string, now time.Time) {
 		if err != nil || len(data) > 512 {
 			continue
 		}
+		// agent, event, start, and the step it was in (older hooks wrote no step).
 		parts := strings.Split(strings.TrimSpace(string(data)), "\t")
-		if len(parts) != 3 {
+		if len(parts) != 3 && len(parts) != 4 {
 			_ = os.Remove(path)
 			continue
 		}
@@ -163,7 +148,11 @@ func noteKilledHooks(recordDirectory string, now time.Time) {
 		if now.Sub(started) < hostTimeout(parts[0], parts[1]) {
 			continue
 		}
-		noteHookErrorCode(recordDirectory, parts[0], parts[1], errBusy, codeKilled, "the host stopped the hook before it finished", started)
+		detail := "the host stopped the hook before it finished"
+		if len(parts) == 4 && parts[3] != "" {
+			detail = "the host stopped the hook in " + clipText(parts[3], 32) + " before it finished"
+		}
+		noteHookErrorCode(recordDirectory, parts[0], parts[1], errBusy, codeKilled, detail, started)
 		_ = os.Remove(path)
 	}
 }

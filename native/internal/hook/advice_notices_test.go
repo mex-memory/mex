@@ -37,7 +37,7 @@ func TestAdviceNoticeOnlyNextNewSessionOnSameBranch(t *testing.T) {
 	checkout := judgeRepo(t)
 	id := seedAdviceNotice(t, h, checkout, "claude-code")
 	ev := contract.Event{Kind: contract.SessionStart, Agent: "claude-code", ProjectID: projectID, Checkout: checkout, SessionID: "next"}
-	if ids, line := adviceNotice(ev, h, h.mex); len(ids) != 1 || ids[0] != id || !strings.Contains(line, "1 local advisory") || !strings.HasSuffix(line, "mex report") {
+	if ids, line := adviceNotice(ev, h, h.mex); len(ids) != 1 || ids[0] != id || !strings.Contains(line, "1 local advisory") || !strings.HasSuffix(line, " · run mex report in a terminal") {
 		t.Fatal(ids, line)
 	}
 	for _, mode := range []string{"same-session", "resume", "compact", "child", "other-checkout", "other-branch"} {
@@ -104,7 +104,7 @@ func TestAdviceReceiptFollowsCompleteVisibleOutput(t *testing.T) {
 
 func TestAdvicePersonLineUsesPluralAndKeepsItsNextStep(t *testing.T) {
 	if got := advicePersonLine(2, strings.Repeat("x", 140)); !strings.HasPrefix(got, "MEX · 2 local advisories ") ||
-		!strings.HasSuffix(got, " · mex report") || len([]rune(got)) >= 120 || strings.ContainsAny(got, "\r\n") {
+		!strings.HasSuffix(got, " · run mex report in a terminal") || len([]rune(got)) >= 120 || strings.ContainsAny(got, "\r\n") {
 		t.Fatal(got)
 	}
 }

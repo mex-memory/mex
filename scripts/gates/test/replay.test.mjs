@@ -102,7 +102,7 @@ test('the pinned replies cover the recorded delivery moments', () => {
   assert.deepEqual(claude.expected.filter(({ event }) => event === 'PostToolUse'), Array(3).fill({ event: 'PostToolUse', reply: {} }));
   // The edit the speed bump stopped is told to the person at the turn's Stop.
   assert.deepEqual(claude.expected.slice(-2), [
-    { event: 'Stop', reply: { systemMessage: 'MEX · stopped 1 edit in pool.ts: "Use the public pool helper when making changes" · mex what' } },
+    { event: 'Stop', reply: { systemMessage: 'MEX · stopped 1 edit in pool.ts: "Use the public pool helper when making changes" · type mex what to see more' } },
     { event: 'SessionEnd', reply: {} },
   ]);
   assert.deepEqual(codex.expected.at(-1), { event: 'Stop', reply: {} });
@@ -117,7 +117,7 @@ test('the send-back session pins a Stop that sends the agent back once', () => {
   assert.equal(stops.length, 2);
   assert.equal(stops[0].reply.decision, 'block');
   assert.match(stops[0].reply.reason, /You edited `src\/total\.mjs`\. CI runs `npm test` in `\.github\/workflows\/ci\.yml`.*\(mx_cicheck01\)/);
-  assert.equal(stops[0].reply.systemMessage, 'MEX · asked the agent to run npm test before finishing · mex what');
+  assert.equal(stops[0].reply.systemMessage, 'MEX · asked the agent to run npm test before finishing · type mex what to see more');
   // The continuing Stop is never sent back again.
   assert.deepEqual(stops[1], { event: 'Stop', reply: {} });
 });

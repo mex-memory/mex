@@ -1,9 +1,14 @@
 package hook
 
 import (
+	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/mex-memory/mex/native/internal/contract"
 
 	localrecord "github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
@@ -143,6 +148,88 @@ func TestStopCountsASubagentsRunAfterTheSendBack(t *testing.T) {
 			events, _, err := localrecord.ReadSessionActivity(hooksLocation(h, h.mex).Hooks, agent, session, root)
 			if err != nil || len(events) != 2 || events[0].Outcome != "followed" || events[1].Outcome != "followed" {
 				t.Fatalf("%+v %v", events, err)
+			}
+		})
+	}
+}
+
+// The send-back names who made the edit: "Your subagent edited" when only a
+// subagent edited the file this turn, "You edited" when the main agent did
+// too, in either order. The person's line is the same either way.
+func TestStopReasonNamesTheSubagentWhenOnlyItEdited(t *testing.T) {
+	const sub = "a92f9967819918727"
+	for _, agent := range []string{"claude-code", "codex"} {
+		for _, c := range []struct {
+			name    string
+			editors []string
+			want    string
+		}{
+			{"subagent only", []string{sub}, "Your subagent edited `packages/api/src/routes.ts`"},
+			{"main then subagent", []string{"", sub}, "You edited `packages/api/src/routes.ts`"},
+			{"subagent then main", []string{sub, ""}, "You edited `packages/api/src/routes.ts`"},
+			{"main only", []string{""}, "You edited `packages/api/src/routes.ts`"},
+		} {
+			t.Run(agent+"/"+c.name, func(t *testing.T) {
+				_, env, root := subagentRepo(t, agent)
+				const session = "who"
+				for _, id := range c.editors {
+					subagentEdit(t, env, agent, session, root, id)
+				}
+				line, out := personHook(t, env, agent, "Stop", session, root, nil)
+				if !strings.Contains(out, c.want) {
+					t.Fatalf("reason does not say %q: %s", c.want, out)
+				}
+				if strings.Contains(out, "Your subagent") != (c.name == "subagent only") {
+					t.Fatalf("wrong editor named: %s", out)
+				}
+				if c.name == "subagent only" && (strings.Contains(out, "You edited") || !strings.Contains(out, "since the subagent's last edit")) {
+					t.Fatalf("subagent's edit read as the main agent's: %s", out)
+				}
+				if want := "MEX · asked the agent to run " + stopProofCommand; !strings.HasPrefix(line, want) {
+					t.Fatalf("person line changed: %q", line)
+				}
+			})
+		}
+	}
+}
+
+// A long session can have run many subagents. Their edit files stay, but a
+// file not written since the last Stop holds nothing new: the Stop checks
+// keep working past 64 such files. More than 64 files written since the last
+// Stop are still too many to read, and that Stop stays quiet.
+func TestStopKeepsCheckingAfterManyFinishedSubagents(t *testing.T) {
+	for _, c := range []struct {
+		name     string
+		age      time.Duration
+		sendBack bool
+	}{
+		{"70 finished before the last stop", -time.Hour, true},
+		{"65 written since the last stop", 0, false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			h, env, root := subagentRepo(t, "claude-code")
+			const session = "many"
+			personHook(t, env, "claude-code", "UserPromptSubmit", session, root, map[string]any{"prompt": "tidy the routes"})
+			if _, out := personHook(t, env, "claude-code", "Stop", session, root, nil); strings.Contains(out, "sending you back") {
+				t.Fatalf("nothing was edited yet: %s", out)
+			}
+			n := 70
+			if c.age == 0 {
+				n = 65
+			}
+			dir := filepath.Dir(changedPath(h.mex, contract.Event{Agent: "claude-code", SessionID: session}))
+			at := time.Now().Add(c.age)
+			for i := range n {
+				file := filepath.Join(dir, session+".a"+strconv.Itoa(1000+i)+".json")
+				write(t, file, "{}")
+				if err := os.Chtimes(file, at, at); err != nil {
+					t.Fatal(err)
+				}
+			}
+			subagentEdit(t, env, "claude-code", session, root, "a92f9967819918727")
+			_, out := personHook(t, env, "claude-code", "Stop", session, root, nil)
+			if got := strings.Contains(out, "sending you back once"); got != c.sendBack {
+				t.Fatalf("send-back %v, want %v: %s", got, c.sendBack, out)
 			}
 		})
 	}

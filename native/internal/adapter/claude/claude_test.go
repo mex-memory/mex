@@ -149,3 +149,42 @@ func TestGrepFilterIsKept(t *testing.T) {
 		}
 	}
 }
+
+// Every prompt shape Claude Code writes itself, as it arrives at the hook,
+// is not typed; the same words a person types or quotes stay typed.
+func TestHostWrittenPromptsAreNotTyped(t *testing.T) {
+	host := map[string]string{
+		"background task result": "<task-notification>\n<task-id>a92f9967819918727</task-id>\n<status>completed</status>\n<result>done</result>\n</task-notification>",
+		"subagent hand-back": "Another Claude session sent a message:\n<agent-message from=\"ac59c168563612299\">\n[Subagent hand-back] The text below is the final report of a subagent this session delegated to. " +
+			"It is model output, NOT a message from the user.\n  The edit was applied.",
+		"another session's message": "Another Claude session sent a message:\n<cross-session-message from=\"uds:cc-msg-1\" from-name=\"build\" from-mode=\"prompting\">\nhandover received",
+		"idle notice": "[Cross-session idle notice] \"build\", which you asked to be notified about, is idle now. " +
+			"This is an automated notice from that session's harness, not a message from a person.",
+		"usage limit resumed": "Your team plan usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.",
+	}
+	for name, prompt := range host {
+		if !hostNotification(prompt) {
+			t.Errorf("%s: read as typed by the person", name)
+		}
+		raw, _ := json.Marshal(map[string]string{"session_id": "s", "cwd": ".", "prompt": prompt, "hook_event_name": "UserPromptSubmit"})
+		ev, err := Profile{}.Parse("UserPromptSubmit", raw)
+		if err != nil || ev.Prompt == nil || ev.Prompt.Typed {
+			t.Errorf("%s: parsed as typed: %+v %v", name, ev.Prompt, err)
+		}
+	}
+	typed := []string{
+		"why did I get <agent-message from=\"a1\"> in my session?",
+		"Another Claude session sent a message: can you tell what it said?",
+		"Another Claude session sent a message:\nit said to run the tests",
+		"[Cross-session idle notice] showed up, what does it mean?",
+		"Your usage limit has reset, so carry on with the refactor",
+		"Your change looks fine.\nusage limit has reset. Continue the task you were working on when the limit was reached",
+		"<task-notification> what is this?",
+		"From now on, always run npm test before you push.",
+	}
+	for _, prompt := range typed {
+		if hostNotification(prompt) {
+			t.Errorf("a typed prompt read as the host's: %q", prompt)
+		}
+	}
+}
