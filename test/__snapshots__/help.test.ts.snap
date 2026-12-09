@@ -74,6 +74,10 @@ Commands:
   off [options]                         Turn MEX off for this registered repo
   on [options]                          Turn MEX back on for this registered
                                         repo
+  pause [options]                       Pause MEX for the agent session running
+                                        here
+  resume [options]                      Resume MEX for a paused agent session
+                                        here
   capture [options] <state>             Turn capture off or on without changing
                                         delivery
   compact [options] [action]            Review, accept, or restore measured host
@@ -98,8 +102,8 @@ Commands:
   handoff [options] [line...]           Leave a branch handoff for a teammate
   upgrade [options]                     Preview the upgrade from 0.8; apply
                                         after review
-  what [options]                        Show what MEX gave or held back this
-                                        session
+  what [options]                        Show what MEX did in the latest session
+                                        here
   brief [options]                       Preview what a new session will receive
   learn [options]                       Learn rules from past reviews, fixes and
                                         contributor docs after you start it

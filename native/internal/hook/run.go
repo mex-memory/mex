@@ -92,6 +92,10 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 			return deliveryReplay(stdin, stdout, getenv)
 		case "--ledger-settle":
 			return settleLedger(stdin, stdout, getenv)
+		case "--what":
+			return whatReport(stdin, stdout, getenv)
+		case "--session-pause":
+			return sessionPauseCommand(stdin, stdout, getenv)
 		case "--surfaces":
 			return surfaceReport(stdin, stdout, getenv)
 		case "--span-study":
@@ -275,9 +279,10 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		if err != nil {
 			return profile.EmptyReply(nativeEvent)
 		}
-		line := summary.Line()
+		summary.Paused = summary.Paused || sessionPaused(recordDirectory, agent, ev.SessionID)
+		line := strings.Join(summary.Answer(localrecord.WhatState{RepoOff: state == switchedOff, GlobalOff: global.Off}), "\n")
 		if managedLines {
-			line = outbox.prompted(whatPersonLine(summary), "mex hub")
+			line = outbox.promptedText(line)
 		}
 		out, _ := profile.Render(ev, contract.Reply{ConsumePrompt: true, PersonLine: line})
 		return out

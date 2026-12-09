@@ -127,6 +127,10 @@ type Item struct {
 	Tokens  int      `json:"tokens"`
 	Hash    string   `json:"-"`
 	Scopes  []string `json:"-"`
+	// Kind and Title, the entry's one line without its label, name the item
+	// in the session record.
+	Kind  string `json:"-"`
+	Title string `json:"-"`
 }
 
 type Result struct {
@@ -739,7 +743,7 @@ func Build(opts Options) (result Result, buildErr error) {
 			label = "[repo]"
 		}
 		line := label + " " + e.OneLine
-		return Item{ID: e.ID, Line: line, Level: c.level, Verdict: verdict, Tokens: TokenBound("\n" + line + " (" + e.ID + ")"), Hash: c.hash, Scopes: append([]string{}, e.Scope...)}
+		return Item{ID: e.ID, Line: line, Level: c.level, Verdict: verdict, Tokens: TokenBound("\n" + line + " (" + e.ID + ")"), Hash: c.hash, Scopes: append([]string{}, e.Scope...), Kind: e.Kind, Title: e.OneLine}
 	}
 	var addGroup groupFunc
 	addGroup = func(c candidate, visiting, seen map[string]bool, area bool) ([]Item, bool) {

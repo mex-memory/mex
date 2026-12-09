@@ -319,10 +319,42 @@ and risk; they never delete entries. Generic corrections are not guessed.
 The estimated false-send projection uses only closed epochs with neither a
 followup nor later scope touch; unobserved events limit that estimate.
 
-`mex what [--session id] [--json]` reads receipt titles and counts without
-creating or migrating storage. An exact, trimmed, case-insensitive typed
-`mex what` is consumed with one person-facing `MEX ·` line and no model
-context. It works through the existing prompt-consumption capability.
+### What MEX did in a session
+
+One Go projection (`native/record/what.go`) holds the wording; the typed
+answer and the terminal list print the same rows. It reads, without creating
+or migrating storage:
+
+- receipts given or replaced, by kind, with titles (never entry bodies), time,
+  moment and what the agent did next (used, didn't use, opened, reported
+  wrong). Internal `mex:` markers are left out;
+- receipts withheld as out of date;
+- long file reads shortened to an outline (`outline_originals`, hooks schema
+  14 and later);
+- session activity (hooks schema 17 and later): edits stopped, rules the agent
+  went ahead against, send-backs at Stop with the command or file asked for
+  and whether the agent did it, and follow-ups asked for. A send-back records
+  its follow-up too; the overview says it once.
+
+An older record simply has fewer parts. Zero parts are left out.
+
+An exact, trimmed, case-insensitive typed `mex what` in the main session is
+consumed with no model context. The answer is a few short rows under 120
+bytes: `MEX · This session so far:`, one row per kind of thing, a row when the
+session is paused or MEX is off for the repo or everywhere, and last
+`MEX · Times, files and what came next · mex what in a terminal`. With
+nothing to report it is one row that says so.
+
+`mex what [--session id] [--json]` in a terminal asks the hook binary
+(`mex-hook --what`, request `{"cwd","session"}` on stdin) so the wording
+comes from the same program. It lists the latest session in this checkout,
+from the record and the heartbeat files, or the one named. `--json` keeps the
+earlier fields (`session`, `gave`, `withheld`, `replaced`, `items`,
+`estimatedFalse`, `closedDeliveries`, `partial`) and adds `agent`, `lastSeen`,
+`paused`, `registered`, `repoOff`, `globalOff`, `events`, `lines`, and
+`at`, `moment` and `after` on each item. Without the hook binary, a machine
+with no session record reports no sessions; one with a record says the hook
+program is missing.
 
 `scripts/delivery-replay/` converts saved transcripts into normalized events
 and feeds the real binary's controller. It never executes saved commands or

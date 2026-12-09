@@ -79,7 +79,7 @@ func startBlock(h *record.Hooks, ev contract.Event, env Environment, result brie
 		// agent loads carries them, and the brief already bounds them
 		// (brief.MaxNoteTokens). The start lane is shared with the carry block,
 		// so without the exemption it let one note through.
-		return record.DeliveryCandidate{EntryID: item.ID, EntryHash: item.Hash, Moment: "start-brief", Surface: surface, Form: "one-line", Action: "given", Tokens: item.Tokens, ContentHash: contentHash(item.Hash + "\n" + item.Line), Target: record.SurfaceTarget{Scopes: item.Scopes}, Title: item.Line, Level: item.Level, Exempt: item.Level == "personal"}
+		return record.DeliveryCandidate{EntryID: item.ID, EntryHash: item.Hash, Moment: "start-brief", Surface: surface, Form: "one-line", Action: "given", Tokens: item.Tokens, ContentHash: contentHash(item.Hash + "\n" + item.Line), Target: record.SurfaceTarget{Scopes: item.Scopes}, Title: item.Title, Kind: item.Kind, Level: item.Level, Exempt: item.Level == "personal"}
 	}
 	sent, lane, other, sentSurface, otherSurface := startArms(ev, env, result)
 	// The arm is already chosen; the folder choice keeps its own setting.

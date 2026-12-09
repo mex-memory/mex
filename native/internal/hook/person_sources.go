@@ -1,7 +1,6 @@
 package hook
 
 import (
-	"fmt"
 	"path/filepath"
 	"strings"
 	"time"
@@ -12,7 +11,11 @@ import (
 )
 
 func (a *sessionOutbox) prompted(what, next string) string {
-	line := personLine(what, next)
+	return a.promptedText(personLine(what, next))
+}
+
+// promptedText records an answer the person asked for, already in its rows.
+func (a *sessionOutbox) promptedText(line string) string {
 	if a.h.afterOutput != nil && a.directory != "" && a.ev.SessionID != "" && len(a.ev.SessionID) <= 512 {
 		a.h.afterOutput(func() {
 			// An explicit read on a fresh installation need not create a localrecord.
@@ -29,17 +32,22 @@ func (a *sessionOutbox) prompted(what, next string) string {
 	return line
 }
 
+// pauseLine confirms a typed control. A broader off still holds after a
+// resume, so its line names that and the command that clears it.
 func (a *sessionOutbox) pauseLine(paused, globalOff, repoOff bool) string {
-	what, next := "Resumed for this session", "mex what"
-	if paused {
-		what, next = "Paused for this session", "mex resume"
+	switch {
+	case paused && globalOff:
+		return a.prompted("Paused for this session; MEX is also off everywhere", "mex resume")
+	case paused && repoOff:
+		return a.prompted("Paused for this session; MEX is also off for this repo", "mex resume")
+	case paused:
+		return a.prompted("Paused for this session", "mex resume")
+	case globalOff:
+		return a.prompted("Resumed for this session, but MEX is off everywhere", "mex on --all")
+	case repoOff:
+		return a.prompted("Resumed for this session, but MEX is off for this repo", "mex on")
 	}
-	if globalOff {
-		what += ", MEX is off everywhere"
-	} else if repoOff {
-		what += ", MEX is off for this repo"
-	}
-	return a.prompted(what, next)
+	return a.prompted("Resumed for this session", "mex what")
 }
 
 func (a *sessionOutbox) offNotice(blocked func(string) bool) {
@@ -160,13 +168,4 @@ func (a *sessionOutbox) personalNotices(notes []personalNote) {
 
 func (a *sessionOutbox) commitPersonalReceipt(l localrecord.SessionLine) {
 	rememberPersonalExclude(a.h.mex, a.ev.ProjectID, []personalNote{{Key: l.Receipt}})
-}
-
-func whatPersonLine(summary localrecord.WhatSummary) string {
-	qualifier := ""
-	if summary.Partial {
-		qualifier = "at least "
-	}
-	return fmt.Sprintf("This session gave %s%d items, withheld %s%d and shortened %s%d outputs",
-		qualifier, summary.Gave, qualifier, summary.Withheld, qualifier, summary.Replaced)
 }

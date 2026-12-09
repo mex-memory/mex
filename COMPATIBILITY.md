@@ -29,9 +29,15 @@ agent's "do nothing" reply on any error, so a MEX failure never stops the agent.
 | Devin (CLI and Desktop) *(0.9.0)* | Session start, prompt, after a tool | Next tool result | Pre-tool block, reason to the model | To check | To check | None documented |
 | Kiro *(0.9.0)* | Session start, prompt | PreCompact adds context | Pre-tool exit 2, reason to the model | To check | To check | Stop confirm dialog |
 
-Stop proof checks (continue the turn with a reason the model reads) work on
-Claude Code, Codex, Cursor (`followup_message`), Antigravity (`decision:
-"continue"`) and Gemini CLI (`AfterAgent` deny retries with the reason).
+Stop proof checks (continue the turn with a reason the model reads) run on
+Claude Code and Codex. Cursor (`followup_message`), Antigravity (`decision:
+"continue"`) and Gemini CLI (`AfterAgent` deny retries with the reason) have
+the code, but it stays off until their support lands.
+
+`mex pause` and `mex resume` work typed in a Claude Code or Codex session and
+from a terminal for any agent's session. Copilot, Devin, Kiro and OpenCode
+can't consume a typed prompt, so the terminal command is their only session
+control.
 
 Limits we accept: Antigravity sends no tool output, so successful commands
 can't be learned there, and text after a tool waits for the next turn. Cursor's

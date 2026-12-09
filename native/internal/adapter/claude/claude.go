@@ -37,6 +37,27 @@ func (Profile) ParseInstructionLoad(nativeEvent string, raw []byte) (adapter.Ins
 	return adapter.InstructionLoad{Event: contract.Event{Agent: Agent, SessionID: p.SessionID, AgentID: p.AgentID, Cwd: p.Cwd}, Path: absPath(p.Cwd, p.Path)}, true, nil
 }
 
+// Claude Code in VS Code puts one block of its own before the first prompt of
+// a session. The person didn't type it, so it goes before anything matches,
+// ranks or records the prompt. Only one closed block at the very start goes:
+// an unclosed or oversized one leaves the prompt as it came.
+const (
+	hostBlockOpen  = "<browser_instruction>"
+	hostBlockClose = "</browser_instruction>"
+	maxHostBlock   = 16 << 10
+)
+
+func typedPrompt(text string) string {
+	if !strings.HasPrefix(text, hostBlockOpen) {
+		return text
+	}
+	end := strings.Index(text[:min(len(text), maxHostBlock)], hostBlockClose)
+	if end < 0 {
+		return text
+	}
+	return strings.TrimLeft(text[end+len(hostBlockClose):], "\r\n")
+}
+
 var caps = adapter.Capabilities{
 	Agent: Agent,
 	Kinds: []adapter.KindSupport{
@@ -138,7 +159,7 @@ func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
 		ev.Source = p.Source
 	case contract.Prompt:
 		// Claude Code doesn't say whether a prompt was typed or pasted.
-		ev.Prompt = &contract.PromptIn{Text: p.Prompt, Typed: true}
+		ev.Prompt = &contract.PromptIn{Text: typedPrompt(p.Prompt), Typed: true}
 	case contract.PreTool:
 		t := parseTool(p.ToolName, p.ToolInput, p.Cwd)
 		ev.Tool = &t

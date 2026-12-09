@@ -7,7 +7,7 @@ Go-owned `hooks.db`. There is no schema migration or third database.
 
 | Scope | Off | Undo | Effect |
 | --- | --- | --- | --- |
-| Current agent session | Type exactly `mex pause` in the agent chat | Type exactly `mex resume` | Holds MEX delivery, capture and hook-triggered index/background work for that session |
+| Current agent session | Type exactly `mex pause` in the agent chat, or run `mex pause [--session id]` in a terminal | Type exactly `mex resume`, or run `mex resume [--session id]` | Holds MEX delivery, capture and hook-triggered index/background work for that session |
 | Registered checkout | `mex off`, optionally `--for 2h` | `mex on`, or expiry | Holds that checkout's hook work; does not alter shared rule files |
 | Everywhere | `mex off --all` | `mex on --all` | Holds hook work and automatic background batches |
 | Current terminal | `MEX_OFF=1` | Unset the variable | Native/Node hooks exit before reading stdin or resolving storage; no automatic background start |
@@ -18,6 +18,32 @@ Repo and global commands accept `--json` and report the saved choice. An on or
 resume action changes only its own scope. A broader off remains in effect;
 the confirmation says so. Existing shared rule files can still be loaded by
 the agent independently. MEX never changes another hook's settings.
+
+The typed confirmations are one person line each: `MEX · Paused for this
+session · mex resume`, `MEX · Resumed for this session · mex what`. When a
+repo or global off still holds, the line says so and ends with the command
+that clears it (`mex on` or `mex on --all`).
+
+### Pausing from a terminal
+
+`mex pause` and `mex resume` in a terminal write through the same Go record
+call as the typed controls (`sessions.paused` plus the `hook-paused` marker),
+through `mex-hook --session-pause` with `{"cwd","session","paused"}` on
+stdin. Without `--session`, they pick from this checkout's sessions in the
+hooks record and the heartbeat files:
+
+- `mex pause` acts on the most recently active session that hasn't ended
+  and whose hooks ran in the last 24 hours. If that one is already paused,
+  it says so and changes nothing.
+- `mex resume` acts on the most recently paused session. A paused session's
+  hooks stop running, so its heartbeat goes quiet; it is found by its pause.
+
+Both name the agent, the session and when it was last active. With no session
+to act on, an unregistered folder, or a write that fails, they say so, change
+nothing and exit 1. `--json` prints `ok`, `action`, `session`, `agent`,
+`lastSeen`, `changed`, `paused`, `repoOff`, `globalOff` and `message`.
+Agents whose hooks can't consume a typed prompt (Copilot, Devin, Kiro,
+OpenCode) have only this terminal control.
 
 Durations are positive numbers followed by `m`, `h` or `d` (for example `30m`,
 `2h`, `0.5d`). A malformed duration is rejected before opening storage.
@@ -47,6 +73,14 @@ Tool/stop deny semantics are unchanged. Longer requests, quoted commands,
 case variants and subagent prompts are passed through. The handler requires
 a nonempty session ID and a successful durable state/mirror write before
 consuming a prompt. Failure allows the agent to continue normally.
+
+Claude Code in VS Code puts one `<browser_instruction>…</browser_instruction>`
+block of its own (about 4 KB) before the first prompt of a session. The
+Claude Code adapter removes that one block when it reads the prompt, and only
+when it is closed within 16 KiB at the very start. Every reader of the prompt
+then sees what the person typed: session controls, `mex what`, `mex note:`,
+the rule quote, ranking and capture. Any other text, a second block, or an
+unclosed or oversized block is left as it came, so it is never a control.
 
 Both current agent payloads omit typed/pasted provenance. The adapters mark
 prompts typed, so an exact pasted control is indistinguishable from an exact

@@ -30,8 +30,8 @@ var caps = adapter.Capabilities{
 	Agent: Agent,
 	Kinds: []adapter.KindSupport{
 		{Kind: contract.SessionStart, NativeEvent: "sessionStart", Context: adapter.ChannelSystem, TimeoutSeconds: 10},
-		// Config hooks can't block or consume a prompt; `mex pause` runs from
-		// the terminal or the Hub on Copilot.
+		// Config hooks can't block or consume a prompt, so a typed `mex pause`
+		// reaches the model. Run `mex pause` in a terminal instead.
 		{Kind: contract.Prompt, NativeEvent: "userPromptSubmitted", Context: adapter.ChannelNone, TimeoutSeconds: 10},
 		{Kind: contract.PreTool, NativeEvent: "preToolUse", Context: adapter.ChannelNone, Deny: true, TimeoutSeconds: 10},
 		// Context is appended to the tool result through modifiedResult.
