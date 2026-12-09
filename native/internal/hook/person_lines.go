@@ -251,7 +251,7 @@ func (a *sessionOutbox) render(profile adapter.Profile, reply contract.Reply) ([
 	session := hookSession(a.ev)
 	if settle && hadPending {
 		if events, err := hooks.UnsettledSessionEvents(session); err == nil {
-			_ = delivery.SettleSessionActivity(a.ev, hooks, events, a.now)
+			_ = delivery.SettleSessionActivity(a.ev, hooks, events, stopChanges(a.directory, a.ev).Rows, a.now)
 		}
 	}
 	if !visible || a.h.afterOutput == nil || a.h.afterRun == nil {

@@ -199,7 +199,13 @@ waits of at most 25 ms per attempt, resetting SQLite's exponential backoff
 without restarting the total 200 ms budget; this prevents a busy writer from
 continually missing short lock-release windows. The remaining operation time
 allows commit/cleanup. A lock that remains unavailable returns an ignorable
-error. Already-current hooks files need no migration write lock on each open.
+error. Already-current hooks files need no migration write lock on each open,
+and no recovery lock either: a whole store at the current schema opens
+without `hooks.db.recover-lock`. Only a store to create, migrate or set aside
+takes it. Every open used to take it through its header read, so hooks
+started together queued on it and failed `record-open` under load; a lost
+delivery write only delays a hint to a later moment (nothing is marked
+given, so nothing repeats), but it is wasted work.
 Node read-only connections use a 10 ms busy timeout. Hooks never wait for the
 background process. A missing, busy, unreadable or incompatible file produces
 an error the hook caller ignores, allowing the agent call. Never use SQLite's
@@ -1072,7 +1078,9 @@ without session metrics remain available to the per-lever ledger.
 Claude Code and Codex record Stop send-backs, follow-up requests, edit stops,
 and crossings in `session_events`. Each row carries the source rule and
 check, its title, bounded paths, and the outcome once a later Stop has
-evidence. MEX reads the journal for evidence and never runs the requested
+evidence. A send-back the agent ended its turn without doing is stored as
+`missed`, the word schema 17 allows, and read as `skipped`: the send-back
+lets the agent skip a chore the person asked it not to do, and say so. MEX reads the journal for evidence and never runs the requested
 command. Session events and outbox rows expire with the journal's 90-day age
 limit.
 

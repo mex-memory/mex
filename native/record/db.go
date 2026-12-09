@@ -300,6 +300,17 @@ func openHookDatabaseWithin(ctx context.Context, location Location, limits budge
 	if location.Directory == "" {
 		location.Directory = filepath.Dir(location.Hooks)
 	}
+	// A whole, current store needs no recovery, so it opens without the
+	// recovery lock. That lock is held through the header read's busy
+	// retries; with every hook taking it, hooks started together queued on
+	// it and ran out of time ("record-open"). Anything else, a store to
+	// create, migrate or set aside, takes the lock as before.
+	if info, statErr := os.Stat(location.Hooks); statErr == nil && info.Mode().IsRegular() && info.Size() >= 512 {
+		hooks, err := openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout, true)
+		if !Damaged(err) && !errors.Is(err, errNotCurrent) {
+			return hooks, err
+		}
+	}
 	lock, err := lockHooksOpen(ctx, location.Hooks)
 	if err != nil {
 		return nil, err
@@ -311,7 +322,7 @@ func openHookDatabaseWithin(ctx context.Context, location Location, limits budge
 		return nil, err
 	}
 	if !short {
-		hooks, err := openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout)
+		hooks, err := openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout, false)
 		if !Damaged(err) {
 			return hooks, err
 		}
@@ -319,7 +330,7 @@ func openHookDatabaseWithin(ctx context.Context, location Location, limits budge
 	if _, err = setAsideHooks(ctx, location.Hooks, time.Now()); err != nil {
 		return nil, err
 	}
-	return openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout)
+	return openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout, false)
 }
 
 // SQLite can read less than a page as an empty database and write a page
@@ -335,10 +346,18 @@ func shortHooksFile(path string) (bool, error) {
 	return info.Mode().IsRegular() && info.Size() < 512, nil
 }
 
-func openHookDatabaseOnce(ctx context.Context, location Location, limits budget, counterOnly bool, busyTimeout int) (*Hooks, error) {
+// errNotCurrent: the store needs creating or migrating, which only an open
+// holding the recovery lock does.
+var errNotCurrent = errors.New("hooks.db needs migrating")
+
+func openHookDatabaseOnce(ctx context.Context, location Location, limits budget, counterOnly bool, busyTimeout int, currentOnly bool) (*Hooks, error) {
 	db, version, err := openHookFile(ctx, location.Hooks, limits, busyTimeout)
 	if err != nil {
 		return nil, err
+	}
+	if currentOnly && version != SchemaVersion {
+		_ = db.Close()
+		return nil, errNotCurrent
 	}
 	var counterReader *sql.DB
 	if counterOnly {

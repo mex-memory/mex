@@ -358,6 +358,9 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	captureEnv := capture.Env{RecordDirectory: recordDirectory, Now: now, Getenv: h.env, Attributed: attributedEdits(recordDirectory, ev)}
 	share := prepareShellShare(ev, recordDirectory, h.mex)
 	captureEnv.Share = share
+	if ev.AgentID != "" && (ev.Agent == "claude-code" || ev.Agent == "codex") {
+		captureEnv.Subagent = noteSubagentRows(ev, recordDirectory, now)
+	}
 	captureLifecycle := ev.Kind == contract.SessionStart || ev.Kind == contract.SessionEnd || ev.Kind == contract.PreCompact
 	if captureOn {
 		if err := capture.Hook(ev, captureEnv); err != nil {
@@ -468,8 +471,9 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 					})
 				}
 			}
-			changed := loadChanged(changedPath(recordDirectory, ev))
+			changed := stopChanges(recordDirectory, ev)
 			senv.StopEdits = changed.StopEdits
+			senv.SubagentRows = changed.Rows
 			if changed.StopGap != nil {
 				senv.StopCaptureGap = *changed.StopGap
 			}

@@ -189,6 +189,51 @@ func TestPersonStopAsksForACommandAndRecordsWhetherItRan(t *testing.T) {
 	}
 }
 
+// The person decides, through the agent. Sent back once, the agent declines
+// (the person asked it not to run anything) and stops again: that Stop is
+// silent, and the record and `mex what` say skipped, not missed.
+func TestPersonStopRecordsADeclinedChoreAsSkipped(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			h, env := fakeHome(t, true)
+			root, err := place.RealPath(repo(t, t.TempDir()))
+			if err != nil {
+				t.Fatal(err)
+			}
+			register(t, h, root, projectID, "on", "")
+			hooks := seedStopProof(t, h, root, agent, "declined")
+			line, out := personHook(t, env, agent, "Stop", "declined", root, nil)
+			if !strings.Contains(line, stopProofCommand) || !strings.Contains(out, "sending you back once") ||
+				!strings.Contains(out, "unless the person asked you not to") || !strings.Contains(out, "what you skipped and why") {
+				t.Fatal(out)
+			}
+			line, out = personHook(t, env, agent, "Stop", "declined", root, map[string]any{"stop_hook_active": true})
+			if line != "" || strings.Contains(out, "sending you back") {
+				t.Fatalf("the continuing Stop was not silent: %q %s", line, out)
+			}
+			events, _, err := localrecord.ReadSessionActivity(hooksLocation(h, h.mex).Hooks, agent, "declined", root)
+			if err != nil || len(events) != 2 {
+				t.Fatalf("%+v %v", events, err)
+			}
+			for _, e := range events {
+				// The record keeps schema 17's word; readers say skipped.
+				if e.Outcome != "missed" {
+					t.Fatalf("%+v", e)
+				}
+			}
+			rows := strings.Join(typedWhat(t, env, root, agent, "declined"), "\n")
+			if !strings.Contains(rows, "run "+stopProofCommand+" (skipped)") || strings.Contains(rows, "not done") {
+				t.Fatal(rows)
+			}
+			// A later turn with another edit there is not sent back again.
+			appendStopEdit(t, hooks, localrecord.Session{SessionID: "declined", Agent: agent, ProjectID: projectID, Checkout: root}, "packages/api/src/other.ts")
+			if line, out := personHook(t, env, agent, "Stop", "declined", root, nil); line != "" || strings.Contains(out, "sending you back") {
+				t.Fatalf("sent back twice: %q %s", line, out)
+			}
+		})
+	}
+}
+
 func TestPersonPromptedRepliesUseOnlyThePersonChannel(t *testing.T) {
 	for _, agent := range []string{"claude-code", "codex"} {
 		t.Run(agent, func(t *testing.T) {

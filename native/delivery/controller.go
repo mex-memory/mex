@@ -54,6 +54,9 @@ type Environment struct {
 	Changed        ChangedLines
 	StopEdits      []StopEdit
 	StopCaptureGap time.Time
+	// SubagentRows are the session's subagents' commands and edits. They
+	// never enter the journal; the main agent's Stop checks them as its own.
+	SubagentRows []SubagentRow
 	// KeepStopRecord transfers the checks' connection to the Stop outbox.
 	KeepStopRecord     func(*record.Hooks)
 	ShellMtimes        map[string]int64

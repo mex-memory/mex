@@ -55,6 +55,7 @@ type toolView struct {
 	output           *contract.ToolOutput
 	project          string
 	checkout         string
+	subagent         bool // the call is a subagent's
 }
 
 type candidate struct {
@@ -142,7 +143,7 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 	var out []toolView
 	for i := range tools {
 		t := tools[i]
-		base := toolView{name: t.Name, output: t.Output, project: ev.ProjectID, checkout: ev.Checkout, start: 1}
+		base := toolView{name: t.Name, output: t.Output, project: ev.ProjectID, checkout: ev.Checkout, start: 1, subagent: ev.AgentID != ""}
 		if t.Input.Offset != nil {
 			base.start = max(1, *t.Input.Offset)
 		}
@@ -467,7 +468,7 @@ func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool
 			case "procedure":
 				if v.created && createsMatch(it, v.rel) {
 					add(momentCreate, tierFile, false, false)
-				} else if momentRecipe(it, v.rel) && !broadLearned(e) {
+				} else if (momentRecipe(it, v.rel) || v.subagent && subagentFollowUp(it, v.rel)) && !broadLearned(e) {
 					// A co-change or generator rule, at the first edit in its
 					// area: "after changes in internal/ls, run ...".
 					out = append(out, candidate{item: it, moment: momentEdit, tier: scopeTier(it, v.rel), rel: v.rel, lineOnly: true})
@@ -744,6 +745,18 @@ func momentRecipe(it *entries.Item, rel string) bool {
 		}
 	}
 	return inScope(it, rel)
+}
+
+// subagentFollowUp: a file to add in the same turn, at a subagent's first
+// edit in the rule's area. The main agent's Stop checks it only once the
+// subagent has handed back, and a subagent gets no prompt that could bring
+// it up. The main agent keeps the Stop check alone.
+func subagentFollowUp(it *entries.Item, rel string) bool {
+	file := false
+	for _, w := range it.Entry.When {
+		file = file || w.Type == "file" && strings.TrimSpace(w.Pattern) != ""
+	}
+	return file && !repoWideScope(it.Entry) && inScope(it, rel)
 }
 
 func createsMatch(it *entries.Item, rel string) bool {

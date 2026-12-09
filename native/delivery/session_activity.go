@@ -2,8 +2,6 @@ package delivery
 
 import (
 	"fmt"
-	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"time"
@@ -119,7 +117,8 @@ func QuotedTitle(title string, room int) string {
 
 // SettleSessionActivity observes evidence already captured by hooks. It runs
 // even when proof checks are disabled and never executes the requested action.
-func SettleSessionActivity(ev contract.Event, h *record.Hooks, events []record.SessionEvent, now time.Time) error {
+// A subagent the main agent sent can do the chore too: its commands count.
+func SettleSessionActivity(ev contract.Event, h *record.Hooks, events []record.SessionEvent, subagents []SubagentRow, now time.Time) error {
 	if len(events) == 0 {
 		return nil
 	}
@@ -134,6 +133,12 @@ func SettleSessionActivity(ev contract.Event, h *record.Hooks, events []record.S
 	if err != nil {
 		return err
 	}
+	for _, r := range subagents {
+		at, err := time.Parse(time.RFC3339Nano, r.TS)
+		if err == nil && r.Row.Kind == "command" && at.After(since) && at.Before(now) {
+			rows = append(rows, record.JournalEntry{TS: r.TS, JournalRow: r.Row})
+		}
+	}
 	changes, err := h.SessionCrossings(session, since, now)
 	if err != nil {
 		return err
@@ -143,6 +148,10 @@ func SettleSessionActivity(ev contract.Event, h *record.Hooks, events []record.S
 		if !e.Created.Before(now) {
 			continue
 		}
+		// Asked once at Stop, the agent ended its turn without the chore. The
+		// send-back lets it skip one the person asked it not to do, so readers
+		// call this outcome skipped; the record's word for it stays "missed",
+		// which every schema 17 reader accepts.
 		outcome := "missed"
 		if e.Kind == "edit_stop" {
 			outcome = "followed"
@@ -163,16 +172,6 @@ func SettleSessionActivity(ev contract.Event, h *record.Hooks, events []record.S
 
 func followedStop(ev contract.Event, e record.SessionEvent, rows []record.JournalEntry) bool {
 	switch e.CheckKind {
-	case "lockfile":
-		return len(e.Files) > 0 && !slices.ContainsFunc(e.Files, func(file string) bool {
-			_, err := os.Stat(filepath.Join(ev.Checkout, filepath.FromSlash(file)))
-			return !os.IsNotExist(err)
-		})
-	case "generated":
-		return hasLaterCommand(rows, e.Created) && len(e.Files) > 0 && !slices.ContainsFunc(e.Files, func(file string) bool {
-			info, err := os.Stat(filepath.Join(ev.Checkout, filepath.FromSlash(file)))
-			return !os.IsNotExist(err) && (err != nil || !info.ModTime().After(e.Created))
-		})
 	case "follow":
 		return followSatisfied(ev, e, rows)
 	}
@@ -210,10 +209,6 @@ func followedStop(ev contract.Event, e record.SessionEvent, rows []record.Journa
 		}
 	}
 	return false
-}
-
-func hasLaterCommand(rows []record.JournalEntry, since time.Time) bool {
-	return slices.ContainsFunc(rows, func(row record.JournalEntry) bool { return afterSessionEvent(row, since) })
 }
 
 func afterSessionEvent(row record.JournalEntry, since time.Time) bool {

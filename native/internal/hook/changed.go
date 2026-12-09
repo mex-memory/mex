@@ -5,14 +5,18 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/delivery"
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/filelock"
 	"github.com/mex-memory/mex/native/internal/shellparse"
+	localrecord "github.com/mex-memory/mex/native/record"
 )
 
 // The lines a session's edits changed, for the card after a full test run.
@@ -31,6 +35,9 @@ type changeState struct {
 	ShellMtimes map[string]int64      `json:"shell_mtimes,omitempty"`
 	StopEdits   []delivery.StopEdit   `json:"stop_edits,omitempty"`
 	StopGap     *time.Time            `json:"stop_gap,omitempty"`
+	// A subagent's commands and edits, for the main agent's Stop.
+	Rows []delivery.SubagentRow `json:"rows,omitempty"`
+	Seq  int64                  `json:"seq,omitempty"`
 }
 
 func changedPath(recordDirectory string, ev contract.Event) string {
@@ -62,47 +69,46 @@ func noteChanged(ev contract.Event, recordDirectory string, edits []fileEdit, no
 	if len(edits) == 0 || recordDirectory == "" || ev.SessionID == "" {
 		return
 	}
-	file := changedPath(recordDirectory, ev)
-	state := loadChanged(file)
-	for _, edit := range edits {
-		if edit.indexed {
-			state.Lines.Apply(edit.path, edit.ranges, edit.placed)
-		}
-		if edit.rel != "" {
-			if len(edit.ranges) > 64 {
-				edit.ranges, edit.placed = nil, false
+	updateChanged(changedPath(recordDirectory, ev), func(state *changeState) {
+		for _, edit := range edits {
+			if edit.indexed {
+				state.Lines.Apply(edit.path, edit.ranges, edit.placed)
 			}
-			state.StopEdits = append(state.StopEdits, delivery.StopEdit{
-				Path: edit.rel, At: now.UTC().Format(time.RFC3339Nano), Ranges: edit.ranges,
-				Placed: edit.placed, Documentation: edit.documentation, Whole: edit.whole,
-			})
+			if edit.rel != "" {
+				if len(edit.ranges) > 64 {
+					edit.ranges, edit.placed = nil, false
+				}
+				state.StopEdits = append(state.StopEdits, delivery.StopEdit{
+					Path: edit.rel, At: now.UTC().Format(time.RFC3339Nano), Ranges: edit.ranges,
+					Placed: edit.placed, Documentation: edit.documentation, Whole: edit.whole,
+				})
+			}
 		}
-	}
-	if len(state.StopEdits) > maxStopEdits {
-		state.StopEdits = state.StopEdits[len(state.StopEdits)-maxStopEdits:]
-	}
-	writeChanged(file, state)
+		if len(state.StopEdits) > maxStopEdits {
+			state.StopEdits = state.StopEdits[len(state.StopEdits)-maxStopEdits:]
+		}
+	})
 }
 
 func noteShellChanged(file string, changes delivery.ChangedLines, mtimes map[string]int64) {
-	state := loadChanged(file)
-	state.Lines.RecordWorktreeDiff(changes)
-	if state.ShellMtimes == nil {
-		state.ShellMtimes = map[string]int64{}
-	}
-	for path, mtime := range mtimes {
-		state.ShellMtimes[path] = mtime
-	}
-	for len(state.ShellMtimes) > maxShellMtimes {
-		var oldest string
-		for path, mtime := range state.ShellMtimes {
-			if oldest == "" || mtime < state.ShellMtimes[oldest] {
-				oldest = path
-			}
+	updateChanged(file, func(state *changeState) {
+		state.Lines.RecordWorktreeDiff(changes)
+		if state.ShellMtimes == nil {
+			state.ShellMtimes = map[string]int64{}
 		}
-		delete(state.ShellMtimes, oldest)
-	}
-	writeChanged(file, state)
+		for path, mtime := range mtimes {
+			state.ShellMtimes[path] = mtime
+		}
+		for len(state.ShellMtimes) > maxShellMtimes {
+			var oldest string
+			for path, mtime := range state.ShellMtimes {
+				if oldest == "" || mtime < state.ShellMtimes[oldest] {
+					oldest = path
+				}
+			}
+			delete(state.ShellMtimes, oldest)
+		}
+	})
 }
 
 func noteStopShellChanges(ev contract.Event, directory string, now time.Time, share *capture.Share) {
@@ -129,13 +135,81 @@ func noteStopShellChanges(ev contract.Event, directory string, now time.Time, sh
 	if len(edits) == 0 {
 		return
 	}
-	file := changedPath(directory, ev)
-	state := loadChanged(file)
-	state.StopEdits = append(state.StopEdits, edits...)
-	if len(state.StopEdits) > maxStopEdits {
-		state.StopEdits = state.StopEdits[len(state.StopEdits)-maxStopEdits:]
+	updateChanged(changedPath(directory, ev), func(state *changeState) {
+		state.StopEdits = append(state.StopEdits, edits...)
+		if len(state.StopEdits) > maxStopEdits {
+			state.StopEdits = state.StopEdits[len(state.StopEdits)-maxStopEdits:]
+		}
+	})
+}
+
+const (
+	// maxSubagentFiles bounds the subagent edit files one Stop reads.
+	maxSubagentFiles = 64
+	// maxSubagentRowBytes bounds the text of the rows one subagent keeps.
+	maxSubagentRowBytes = 256 << 10
+	maxSubagentRows     = 1024
+	// changedLockWait bounds the wait for an edit file's lock.
+	changedLockWait = 100 * time.Millisecond
+)
+
+// noteSubagentRows keeps a subagent's journal rows in its edit file, for the
+// main agent's Stop. When the oldest must go to stay in bounds, or the lock
+// can't be had, a capture gap keeps that Stop from judging a partial turn.
+func noteSubagentRows(ev contract.Event, directory string, now time.Time) func(string, []localrecord.JournalRow) error {
+	return func(ts string, rows []localrecord.JournalRow) error {
+		ok := updateChanged(changedPath(directory, ev), func(state *changeState) {
+			size := 0
+			for _, r := range state.Rows {
+				size += len(r.Row.Text) + len(r.Row.RunnerParts) + 64
+			}
+			for _, r := range rows {
+				state.Seq++
+				state.Rows = append(state.Rows, delivery.SubagentRow{Seq: state.Seq, TS: ts, Row: r})
+				size += len(r.Text) + len(r.RunnerParts) + 64
+			}
+			for (size > maxSubagentRowBytes || len(state.Rows) > maxSubagentRows) && len(state.Rows) > 0 {
+				size -= len(state.Rows[0].Row.Text) + len(state.Rows[0].Row.RunnerParts) + 64
+				state.Rows = state.Rows[1:]
+				state.StopGap = &now
+			}
+		})
+		if !ok {
+			return errors.New("subagent rows not kept")
+		}
+		return nil
 	}
-	writeChanged(file, state)
+}
+
+// stopChanges is what the main agent's Stop needs from the session's edit
+// files: its own and every subagent's, with the subagents' rows. The main
+// agent owns what its subagents changed. A capture gap in any of them keeps
+// Stop quiet.
+func stopChanges(recordDirectory string, ev contract.Event) changeState {
+	main := changedPath(recordDirectory, ev)
+	state := loadChanged(main)
+	if ev.AgentID != "" {
+		return state
+	}
+	files, _ := filepath.Glob(filepath.Join(filepath.Dir(main), safeName(ev.SessionID)+".*.json"))
+	if len(files) > maxSubagentFiles {
+		gap := time.Now()
+		state.StopGap = &gap // too many to read: don't judge the turn
+		return state
+	}
+	for _, file := range files {
+		sub := loadChanged(file)
+		key := strings.TrimSuffix(filepath.Base(file), ".json")
+		for _, r := range sub.Rows {
+			r.Agent = key
+			state.Rows = append(state.Rows, r)
+		}
+		state.StopEdits = append(state.StopEdits, sub.StopEdits...)
+		if sub.StopGap != nil && (state.StopGap == nil || sub.StopGap.After(*state.StopGap)) {
+			state.StopGap = sub.StopGap
+		}
+	}
+	return state
 }
 
 func noteStopCaptureGap(ev contract.Event, directory string, now time.Time) {
@@ -143,26 +217,41 @@ func noteStopCaptureGap(ev contract.Event, directory string, now time.Time) {
 		ev.Kind != contract.PostTool && ev.Kind != contract.PostToolFailure {
 		return
 	}
-	file := changedPath(directory, ev)
-	state := loadChanged(file)
-	state.StopGap = &now
-	writeChanged(file, state)
+	updateChanged(changedPath(directory, ev), func(state *changeState) { state.StopGap = &now })
 }
 
-func writeChanged(file string, state changeState) {
+// updateChanged changes one edit file under its lock: a subagent's parallel
+// tool calls each add rows, and none may be lost. Without the lock in time
+// the change is still made, as before, and false says so.
+func updateChanged(file string, change func(*changeState)) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), changedLockWait)
+	defer cancel()
+	_ = os.MkdirAll(filepath.Dir(file), 0o700)
+	lock, err := filelock.Lock(ctx, file)
+	if err == nil {
+		defer filelock.Unlock(lock)
+	}
+	state := loadChanged(file)
+	change(&state)
+	return writeChanged(file, state) && err == nil
+}
+
+func writeChanged(file string, state changeState) bool {
 	data, err := json.Marshal(state)
 	if err != nil || os.MkdirAll(filepath.Dir(file), 0o700) != nil {
-		return
+		return false
 	}
 	var suffix [6]byte
 	_, _ = rand.Read(suffix[:])
 	tmp := file + "." + hex.EncodeToString(suffix[:]) + ".tmp"
 	if os.WriteFile(tmp, data, 0o600) != nil {
-		return
+		return false
 	}
 	if os.Rename(tmp, file) != nil {
 		_ = os.Remove(tmp)
+		return false
 	}
+	return true
 }
 
 // attributedEdits is the files this session already recorded, so a later

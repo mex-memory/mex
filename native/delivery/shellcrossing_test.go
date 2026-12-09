@@ -215,7 +215,7 @@ func TestUnnamedScriptDoesNotRecordACrossing(t *testing.T) {
 
 func TestStopJoinsTheCrossingLineAndTheSendBack(t *testing.T) {
 	f, root := datesRepo(t, "claude-code")
-	recipesFacts(f, pnpmRepo)
+	apiObligation(f)
 	const line = "Dates stay on date-fns."
 	cmd := "cat > apps/api/dates.ts <<'EOF'\nimport m from 'moment'\nexport {}\nEOF\n"
 	tool := shellTool(f.agent, cmd)
@@ -228,9 +228,8 @@ func TestStopJoinsTheCrossingLineAndTheSendBack(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(root, "apps", "api", "dates.ts"), []byte("import m from 'moment'\nexport {}\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	f.file("pnpm-lock.yaml", "lockfileVersion: 9\n")
-	f.journal(editRow("apps/api/dates.ts"), commandRow("npm install", 0))
-	f.file("packages/api/package-lock.json", "{}\n")
+	f.file("packages/api/src/x.ts", "export {}\n")
+	f.journal(editRow("apps/api/dates.ts"), editRow("packages/api/src/x.ts"))
 	stop := stopNow(f)
 	if stop.Decision != contract.Deny {
 		t.Fatalf("the finish-line check did not send the agent back: %+v", stop)
@@ -238,16 +237,16 @@ func TestStopJoinsTheCrossingLineAndTheSendBack(t *testing.T) {
 	if strings.Contains(stop.Reason, "crossed a rule") || strings.Contains(stop.Reason, line) {
 		t.Fatalf("the model was given the person line:\n%s", stop.Reason)
 	}
-	if !strings.Contains(stop.Reason, "lockfile from npm") {
+	if !strings.Contains(stop.Reason, "npm run -w packages/api test") {
 		t.Fatalf("reason lacks the send-back:\n%s", stop.Reason)
 	}
-	if !strings.Contains(stop.PersonLine, "fix packages/api/package-lock.json") || !strings.Contains(stop.PersonLine, "crossed a rule") || !strings.Contains(stop.PersonLine, "apps/api/dates.ts") {
+	if !strings.Contains(stop.PersonLine, "run npm run -w packages/api test") || !strings.Contains(stop.PersonLine, "crossed a rule") || !strings.Contains(stop.PersonLine, "apps/api/dates.ts") {
 		t.Fatalf("person line is not both sentences: %q", stop.PersonLine)
 	}
 	if strings.Contains(stop.PersonLine, "\n") || strings.Contains(stop.PersonLine, "sending you back") {
 		t.Fatalf("person line is more than one line, or the model prompt: %q", stop.PersonLine)
 	}
-	assertShownToPerson(t, stop, "fix packages/api/package-lock.json", true)
+	assertShownToPerson(t, stop, "run npm run -w packages/api test", true)
 	assertShownToPerson(t, stop, "crossed a rule", true)
 	f.journal(editRow("apps/api/other.ts"))
 	again := stopNow(f)

@@ -53,6 +53,10 @@ type Env struct {
 	// Share is the hook's one worktree snapshot. The rule check reads the
 	// same one. Nil reads git on its own.
 	Share *Share
+	// Subagent keeps a subagent's rows, which never enter the journal: a
+	// subagent's commands are not the person's. Stop reads them for the
+	// main agent, which owns the subagent's work. Nil drops them.
+	Subagent func(ts string, rows []record.JournalRow) error
 }
 
 func (e Env) getenv(k string) string {
@@ -62,15 +66,16 @@ func (e Env) getenv(k string) string {
 	return e.Getenv(k)
 }
 
-// Rows turns one event into journal rows. Only the main agent types;
-// subagents type nothing, and their commands and edits are left out too so a
-// subagent's failure is never the person's "last failing command".
+// Rows turns one event into journal rows. Only the main agent types. A
+// subagent's commands and edits go under its own key (Save), so Stop can
+// check them while a subagent's failure is never the person's "last failing
+// command".
 func Rows(ev contract.Event, env Env) []record.JournalRow {
-	if ev.AgentID != "" {
-		return nil
-	}
 	switch ev.Kind {
 	case contract.Prompt:
+		if ev.AgentID != "" {
+			return nil
+		}
 		if ev.Prompt == nil || strings.TrimSpace(ev.Prompt.Text) == "" {
 			return nil
 		}
@@ -652,12 +657,19 @@ func Save(ev contract.Event, env Env) error {
 	if len(rows) == 0 || ev.SessionID == "" || env.RecordDirectory == "" {
 		return nil
 	}
+	ts := now(env).UTC().Format(time.RFC3339Nano)
+	if ev.AgentID != "" {
+		if env.Subagent == nil {
+			return nil
+		}
+		return env.Subagent(ts, rows)
+	}
 	h, err := openHooks(env.RecordDirectory)
 	if err != nil {
 		return err
 	}
 	defer h.Close()
-	return h.AppendJournal(record.Session{SessionID: ev.SessionID, Agent: ev.Agent, ProjectID: ev.ProjectID, Checkout: ev.Checkout}, now(env).UTC().Format(time.RFC3339Nano), rows)
+	return h.AppendJournal(record.Session{SessionID: ev.SessionID, Agent: ev.Agent, ProjectID: ev.ProjectID, Checkout: ev.Checkout}, ts, rows)
 }
 
 func now(env Env) time.Time {

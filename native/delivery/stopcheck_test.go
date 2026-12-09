@@ -533,10 +533,10 @@ func TestStopDirectTestsSpendOneBudgetPerEpoch(t *testing.T) {
 func TestStopChecksTiming(t *testing.T) {
 	f := rescueFixture(t)
 	f.start("startup")
-	checkStopTiming(f, nil)
+	checkStopTiming(f)
 }
 
-func checkStopTiming(f *fixture, generatedVerdicts []record.Verdict) {
+func checkStopTiming(f *fixture) {
 	t := f.t
 	t.Helper()
 	const (
@@ -544,8 +544,7 @@ func checkStopTiming(f *fixture, generatedVerdicts []record.Verdict) {
 		rowCount        = 2000
 		runCount        = 5
 	)
-	verdicts := make([]record.Verdict, 0, obligationCount+len(generatedVerdicts))
-	verdicts = append(verdicts, generatedVerdicts...)
+	verdicts := make([]record.Verdict, 0, obligationCount)
 	for i := range obligationCount {
 		id := fmt.Sprintf("mx_stop%02d", i)
 		folder := fmt.Sprintf("packages/ci-%02d", i)
@@ -608,15 +607,6 @@ func checkStopTiming(f *fixture, generatedVerdicts []record.Verdict) {
 	snap, err := entries.LoadLight(f.dir, f.home, f.project, f.root)
 	if err != nil || len(snap.Items) != len(verdicts) {
 		t.Fatalf("entry fixture has %d entries, want %d (load error: %v)", len(snap.Items), len(verdicts), err)
-	}
-	generated := 0
-	for _, item := range snap.Items {
-		if item.Entry.Kind == "pitfall" && item.Generated {
-			generated++
-		}
-	}
-	if generated != len(generatedVerdicts) {
-		t.Fatalf("entry fixture has %d generated-file pitfalls, want %d", generated, len(generatedVerdicts))
 	}
 	slices.Sort(timings)
 	median, slowest := timings[runCount/2], timings[runCount-1]
@@ -1053,9 +1043,8 @@ func TestStopPersonLineNamesWhatWasAsked(t *testing.T) {
 		want  string
 	}{
 		{[]stopFinding{{checkKind: "command", proof: []string{"npm test"}}}, "asked the agent to run npm test before finishing"},
-		{[]stopFinding{{checkKind: "tests", proof: []string{"src/a.test.ts"}}, {checkKind: "lockfile", files: []string{"yarn.lock"}}},
-			"asked the agent to run src/a.test.ts and fix yarn.lock before finishing"},
-		{[]stopFinding{{checkKind: "generated", files: []string{"api.gen.ts"}}}, "asked the agent to regenerate api.gen.ts before finishing"},
+		{[]stopFinding{{checkKind: "tests", proof: []string{"src/a.test.ts"}}, {checkKind: "follow", proof: []string{".changeset/*.md"}}},
+			"asked the agent to run src/a.test.ts and add .changeset/*.md before finishing"},
 		// A finding without its target still says something true instead of failing.
 		{[]stopFinding{{checkKind: "command", title: "Run the API checks."}}, `asked the agent to follow up on "Run the API checks" before finishing`},
 		{[]stopFinding{{checkKind: "follow", proof: []string{".changeset/*.md"}}}, "asked the agent to add .changeset/*.md before finishing"},

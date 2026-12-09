@@ -58,6 +58,15 @@ func typedPrompt(text string) string {
 	return strings.TrimLeft(text[end+len(hostBlockClose):], "\r\n")
 }
 
+// hostNotification is a prompt Claude Code wrote, not the person: a
+// background task's result, delivered as a prompt that starts with a
+// <task-notification> block naming the task. It is the agent's own text, so
+// it is never "what the person said".
+func hostNotification(text string) bool {
+	text = strings.TrimLeft(text, " \t\r\n")
+	return strings.HasPrefix(text, "<task-notification>") && strings.Contains(text[:min(len(text), 512)], "<task-id>")
+}
+
 var caps = adapter.Capabilities{
 	Agent: Agent,
 	Kinds: []adapter.KindSupport{
@@ -159,7 +168,7 @@ func (Profile) Parse(nativeEvent string, raw []byte) (contract.Event, error) {
 		ev.Source = p.Source
 	case contract.Prompt:
 		// Claude Code doesn't say whether a prompt was typed or pasted.
-		ev.Prompt = &contract.PromptIn{Text: typedPrompt(p.Prompt), Typed: true}
+		ev.Prompt = &contract.PromptIn{Text: typedPrompt(p.Prompt), Typed: !hostNotification(p.Prompt)}
 	case contract.PreTool:
 		t := parseTool(p.ToolName, p.ToolInput, p.Cwd)
 		ev.Tool = &t

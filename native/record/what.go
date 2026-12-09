@@ -39,7 +39,7 @@ type WhatEvent struct {
 	Epoch     int      `json:"epoch"`
 	Subagent  string   `json:"subagent,omitempty"`
 	At        string   `json:"at"`
-	// Outcome is followed, missed or deliberate once a later hook has seen
+	// Outcome is followed, skipped or deliberate once a later hook has seen
 	// what the agent did, and "" until then.
 	Outcome string `json:"outcome"`
 }
@@ -266,10 +266,6 @@ func (e WhatEvent) Ask() string {
 	switch {
 	case (e.CheckKind == "command" || e.CheckKind == "tests") && len(e.Proof) > 0:
 		return "run " + e.Proof[0]
-	case e.CheckKind == "lockfile" && len(e.Files) > 0:
-		return "fix " + e.Files[0]
-	case e.CheckKind == "generated" && len(e.Files) > 0:
-		return "regenerate " + e.Files[0]
 	case e.CheckKind == "follow" && len(e.Proof) > 0:
 		return "add " + strings.Join(e.Proof, " and ")
 	case e.Title != "":
@@ -289,11 +285,11 @@ func askRow(head string, events []WhatEvent) string {
 	done, known := 0, 0
 	plain := make([]string, 0, len(events))
 	for _, e := range events {
-		switch e.Outcome {
-		case "followed":
+		switch {
+		case e.Outcome == "followed":
 			done++
 			known++
-		case "missed":
+		case e.Outcome == "skipped":
 			known++
 		}
 		plain = append(plain, e.Ask())
@@ -301,15 +297,19 @@ func askRow(head string, events []WhatEvent) string {
 	n := len(events)
 	switch {
 	case known < n:
-		head += fmt.Sprintf(" (%d done, %d not done, %d not checked yet)", done, known-done, n-known)
+		head += fmt.Sprintf(" (%d done, %d skipped, %d not checked yet)", done, known-done, n-known)
 	case done == n && n == 2:
 		head += " (both done)"
 	case done == n:
 		head += fmt.Sprintf(" (all %d done)", n)
+	case done == 0 && n == 1:
+		head += " (skipped)"
+	case done == 0 && n == 2:
+		head += " (both skipped)"
 	case done == 0:
-		head += " (none done)"
+		head += fmt.Sprintf(" (all %d skipped)", n)
 	default:
-		head += fmt.Sprintf(" (%d of %d done)", done, n)
+		head += fmt.Sprintf(" (%d done, %d skipped)", done, n-done)
 	}
 	return titledRow(head, plain)
 }
@@ -318,11 +318,11 @@ func eventAsks(events []WhatEvent) []string {
 	asks := make([]string, 0, len(events))
 	for _, e := range events {
 		ask := e.Ask()
-		switch e.Outcome {
-		case "followed":
+		switch {
+		case e.Outcome == "followed":
 			ask += " (done)"
-		case "missed":
-			ask += " (not done)"
+		case e.Outcome == "skipped":
+			ask += " (skipped)"
 		}
 		asks = append(asks, ask)
 	}
@@ -339,8 +339,8 @@ func eventAfter(e WhatEvent) string {
 		return "the agent went ahead"
 	case e.Outcome == "followed":
 		return "done"
-	case e.Outcome == "missed":
-		return "not done"
+	case e.Outcome == "skipped":
+		return "skipped"
 	case e.Outcome == "":
 		return "not checked yet"
 	}
@@ -649,6 +649,11 @@ func ReadWhat(file, session, project, checkout string) (WhatSummary, error) {
 			e.Files, e.Proof = nil, nil
 		}
 		e.Title = strings.Join(strings.Fields(e.Title), " ")
+		if e.Outcome == "missed" {
+			// The agent was sent back and ended its turn without the chore.
+			// It may have been asked not to: that is a skip, not a miss.
+			e.Outcome = "skipped"
+		}
 		out.Events = append(out.Events, e)
 	}
 	return out, events.Err()

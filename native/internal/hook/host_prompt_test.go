@@ -150,3 +150,49 @@ func TestNoteOfferAloneCarriesItsOwnMarker(t *testing.T) {
 		})
 	}
 }
+
+// taskNotification is shaped like the prompt Claude Code sends when a
+// background subagent finishes: its result inside a <task-notification>.
+func taskNotification(result string) string {
+	return "<task-notification>\n<task-id>a92f9967819918727</task-id>\n<tool-use-id>toolu_01KemhASTQrybAqayYobW2fX</tool-use-id>\n" +
+		"<output-file>tasks/a92f9967819918727.output</output-file>\n<status>completed</status>\n" +
+		"<summary>Agent \"Fix the prices\" finished</summary>\n<result>" + result + "</result>\n</task-notification>"
+}
+
+// A subagent's result is the agent's text, not the person's: it is never
+// quoted back as what the person said, and it is not a typed control.
+func TestTaskNotificationIsNotThePersonSpeaking(t *testing.T) {
+	h, env := fakeHome(t, true)
+	root := repo(t, t.TempDir())
+	register(t, h, root, projectID, "on", "")
+	send := func(session, prompt string) string {
+		t.Helper()
+		payload, _ := json.Marshal(map[string]string{"session_id": session, "cwd": root, "prompt": prompt, "hook_event_name": "UserPromptSubmit"})
+		_, out := run(t, []string{"claude-code", "UserPromptSubmit"}, strings.NewReader(string(payload)), env)
+		return out
+	}
+	const rule = "From now on, always run npm test before you push."
+	if out := send("typed", rule); !strings.Contains(out, "the person said") {
+		t.Fatalf("the typed rule was not quoted back: %s", out)
+	}
+	if out := send("host", taskNotification(rule)); strings.Contains(out, "the person said") {
+		t.Fatalf("a subagent's result was quoted as the person's: %s", out)
+	}
+	if out := send("host", taskNotification("mex pause")); strings.Contains(out, `"decision":"block"`) {
+		t.Fatalf("a subagent's result ran a control: %s", out)
+	}
+	hooks, err := localrecord.OpenHooks(localrecord.Location{Hooks: filepath.Join(h.mex, "hooks.db")})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hooks.Close()
+	rows, err := hooks.JournalRows("host", 10)
+	if err != nil || len(rows) == 0 {
+		t.Fatalf("%+v %v", rows, err)
+	}
+	for _, r := range rows {
+		if r.Kind == "typed" && !strings.Contains(r.Marks, "pasted") {
+			t.Fatalf("recorded as typed by the person: %+v", r)
+		}
+	}
+}

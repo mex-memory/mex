@@ -30,7 +30,8 @@ agent's "do nothing" reply on any error, so a MEX failure never stops the agent.
 | Kiro *(0.9.0)* | Session start, prompt | PreCompact adds context | Pre-tool exit 2, reason to the model | To check | To check | Stop confirm dialog |
 
 Stop proof checks (continue the turn with a reason the model reads) run on
-Claude Code and Codex. Cursor (`followup_message`), Antigravity (`decision:
+Claude Code and Codex. They send the agent back for tests, CI commands and
+required files such as a changeset, never for a generated file or a lockfile. Cursor (`followup_message`), Antigravity (`decision:
 "continue"`) and Gemini CLI (`AfterAgent` deny retries with the reason) have
 the code, but it stays off until their support lands.
 

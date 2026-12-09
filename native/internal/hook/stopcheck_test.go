@@ -249,7 +249,7 @@ func TestStopStaysSilentWhenALockedJournalMissedTheCheck(t *testing.T) {
 	}
 }
 
-func TestStopGeneratedFileThroughTheHook(t *testing.T) {
+func TestStopNeverSendsBackForAGeneratedFileThroughTheHook(t *testing.T) {
 	const (
 		entryID    = "mx_stopgen"
 		editedFile = "src/gen/api.ts"
@@ -258,10 +258,8 @@ func TestStopGeneratedFileThroughTheHook(t *testing.T) {
 		name, agent string
 		stopActive  bool
 	}{
-		{name: "claude-code/sent back once", agent: "claude-code"},
-		{name: "claude-code/already continuing", agent: "claude-code", stopActive: true},
-		{name: "codex/sent back once", agent: "codex"},
-		{name: "codex/already continuing", agent: "codex", stopActive: true},
+		{name: "claude-code", agent: "claude-code"},
+		{name: "codex", agent: "codex"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -313,30 +311,8 @@ Regenerate files under src/gen/ after changing their inputs.
 			}
 			args := []string{c.agent, "Stop"}
 			code, out := run(t, args, bytes.NewReader(payload), env)
-			if c.stopActive {
-				assertEmptyReply(t, code, out)
-				return
-			}
-			if code != 0 {
-				t.Fatalf("first Stop exit code = %d, want 0 (reply %q)", code, out)
-			}
-			var reply struct {
-				Decision string `json:"decision"`
-				Reason   string `json:"reason"`
-			}
-			if err := json.Unmarshal([]byte(out), &reply); err != nil {
-				t.Fatalf("first Stop reply %q is not valid JSON: %v", out, err)
-			}
-			if c.agent == "claude-code" {
-				if strings.Contains(out, `"decision"`) || !strings.Contains(out, "additionalContext") || !strings.Contains(out, "by hand") || !strings.Contains(out, entryID) {
-					t.Fatalf("want non-error feedback naming a hand edit and %q, got %s", entryID, out)
-				}
-			} else if reply.Decision != "block" || !strings.Contains(reply.Reason, "by hand") || !strings.Contains(reply.Reason, entryID) {
-				t.Fatalf("want a block with reason naming a hand edit and %q, got %s", entryID, out)
-			}
-
-			appendStopEdit(t, hooks, session, editedFile)
-			code, out = run(t, args, bytes.NewReader(payload), env)
+			// A hand edit to a generated file is a hint at the edit, never a
+			// send-back at Stop.
 			assertEmptyReply(t, code, out)
 		})
 	}

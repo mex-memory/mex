@@ -25,7 +25,7 @@ interface Event {
   epoch: number;
   subagent?: string;
   at: string;
-  outcome: "" | "followed" | "missed" | "deliberate";
+  outcome: "" | "followed" | "skipped" | "deliberate";
 }
 export interface SessionSummary {
   session: string;

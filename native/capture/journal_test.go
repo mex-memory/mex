@@ -10,6 +10,7 @@ import (
 
 	"github.com/mex-memory/mex/native/internal/contract"
 	"github.com/mex-memory/mex/native/internal/shellparse"
+	"github.com/mex-memory/mex/native/record"
 )
 
 func prompt(text string) contract.Event {
@@ -69,10 +70,23 @@ func TestSubagentsTypeNothing(t *testing.T) {
 	if rows := Rows(ev, Env{}); rows != nil {
 		t.Fatal(rows)
 	}
+	// A subagent's command goes to the hook's subagent record, never the
+	// journal: its failure is not the person's last failing command.
 	cmd := shell(contract.PostToolFailure, "claude-code", "npm test", &contract.ToolOutput{})
-	cmd.AgentID = "sub-1"
-	if rows := Rows(cmd, Env{}); rows != nil {
-		t.Fatal(rows)
+	cmd.SessionID, cmd.ProjectID, cmd.AgentID = "s", "p", "sub-1"
+	dir := t.TempDir()
+	var kept []record.JournalRow
+	if err := Save(cmd, Env{RecordDirectory: dir, Subagent: func(_ string, rows []record.JournalRow) error {
+		kept = append(kept, rows...)
+		return nil
+	}}); err != nil || len(kept) != 1 || kept[0].Kind != "command" || kept[0].Text != "npm test" {
+		t.Fatalf("%+v %v", kept, err)
+	}
+	if err := Save(cmd, Env{RecordDirectory: dir}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "hooks.db")); !os.IsNotExist(err) {
+		t.Fatalf("a subagent's row reached the journal: %v", err)
 	}
 }
 
@@ -267,7 +281,7 @@ func TestEditRowsArePathsInTheCheckout(t *testing.T) {
 		name string
 		ev   contract.Event
 		want string
-	}{"subagent", sub, ""})
+	}{"subagent", sub, "w.md"})
 	for _, c := range cases {
 		var got []string
 		for _, r := range Rows(c.ev, Env{}) {

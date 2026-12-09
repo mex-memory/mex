@@ -113,7 +113,8 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 		env.fail("stop-check", err)
 		return contract.Reply{}
 	}
-	if len(rows) == 0 && !gap {
+	subRows, subSeen := newSubagentRows(env.SubagentRows, cursor.Subagents)
+	if len(rows) == 0 && len(subRows) == 0 && !gap {
 		return contract.Reply{}
 	}
 	now := env.Now
@@ -124,14 +125,15 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 	if len(rows) > 0 {
 		last = rows[0].ID
 	}
-	if err := saveStopCursor(cursorFile, stopCursor{Last: last, At: now.UTC().Format(time.RFC3339Nano)}); err != nil {
+	if err := saveStopCursor(cursorFile, stopCursor{Last: last, At: now.UTC().Format(time.RFC3339Nano), Subagents: subSeen}); err != nil {
 		env.fail("stop-check", err)
 		return contract.Reply{} // without a cursor the next stop could read this turn again
 	}
-	if ev.StopActive || gap || len(rows) > stopJournalRows {
+	if ev.StopActive || gap || len(rows)+len(subRows) > stopJournalRows {
 		return contract.Reply{}
 	}
 	slices.Reverse(rows)
+	rows = withSubagentRows(rows, subRows)
 	turn := readTurn(rows, env.StopEdits)
 	if len(turn.lastEdit) == 0 && !turn.commands {
 		return contract.Reply{}
@@ -215,7 +217,6 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 				item := fullItem(it)
 				return item != nil && shape(candidate{item: item, rel: rel}, held, senv).action == "given"
 			}
-			found = append(found, generatedFindings(ev, &snap, turn, state, broadLearned, supported, fullItem)...)
 			found = append(found, obligationFindings(&snap, turn, state, broadLearned, supported, newEditTests(ev, env, turn), ev.Checkout)...)
 			found = append(found, followFindings(ev, &snap, turn, state, broadLearned, supported, since)...)
 		}
@@ -223,11 +224,6 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 			if f, ok := directTestsFinding(ev, env, turn, found); ok {
 				found = append(found, f)
 			}
-		}
-	}
-	if !state.Stopped[stopLockfileRule] {
-		if f, ok := lockfileFinding(ev, env, turn, since); ok {
-			found = append(found, f)
 		}
 	}
 	if len(found) == 0 {
@@ -280,8 +276,6 @@ func previousStopPersonLine(found []stopFinding) string {
 	switch found[0].rule {
 	case stopTestsRule:
 		return "MEX asked the agent to run the tests before finishing."
-	case stopLockfileRule:
-		return "MEX asked the agent to fix the lockfile before finishing."
 	default:
 		return "MEX asked the agent to follow up on a check before finishing."
 	}
@@ -298,10 +292,6 @@ func stopPersonLine(found []stopFinding) string {
 		switch {
 		case (f.checkKind == "command" || f.checkKind == "tests") && len(f.proof) > 0:
 			asks = append(asks, "run "+f.proof[0])
-		case f.checkKind == "lockfile" && len(f.files) > 0:
-			asks = append(asks, "fix "+f.files[0])
-		case f.checkKind == "generated" && len(f.files) > 0:
-			asks = append(asks, "regenerate "+f.files[0])
 		case f.checkKind == "follow" && len(f.proof) > 0:
 			asks = append(asks, "add "+joinOr(f.proof, "and"))
 		case f.title != "":
@@ -497,16 +487,6 @@ func (t stopTurn) command(r record.JournalEntry) stopCommand {
 	c := stopCommand{parts: parts, status: shellparse.PartStatuses(parts, exit, r.RunnerVerdicts()...)}
 	t.parsed[r.ID] = c
 	return c
-}
-
-// commandAfter reports whether there's a command row after the edit.
-func (t stopTurn) commandAfter(after int64) bool {
-	for _, r := range t.rows {
-		if r.ID > after && r.Kind == "command" {
-			return true
-		}
-	}
-	return false
 }
 
 func (c stopCommand) covers(writePart int, legacySame bool, match func(segment string) bool) bool {
@@ -809,7 +789,9 @@ func stopMessage(found []stopFinding) string {
 		b.WriteString("\n\n- ")
 		b.WriteString(f.line)
 	}
-	b.WriteString("\n\nIf a command can't run here, tell the person why instead of skipping it. MEX won't send you back for these again.")
+	// The person decides, through the agent: only the agent can tell
+	// whether they asked to skip a chore, in whatever words they used.
+	b.WriteString("\n\nDo these unless the person asked you not to. If they did, or a command can't run here, say in one line what you skipped and why. MEX won't send you back for these again.")
 	return b.String()
 }
 
@@ -854,6 +836,8 @@ func pick(n int, one, many string) string {
 type stopCursor struct {
 	Last int64  `json:"last"`
 	At   string `json:"at,omitempty"`
+	// Subagents is the last row each subagent's file has had read.
+	Subagents map[string]int64 `json:"subagents,omitempty"`
 }
 
 func stopCursorPath(recordDirectory string, ev contract.Event) string {
@@ -885,7 +869,7 @@ func PruneStopCursors(recordDirectory string, now time.Time) {
 
 func loadStopCursor(file string) stopCursor {
 	var c stopCursor
-	if data, err := os.ReadFile(file); err == nil && len(data) < 4096 {
+	if data, err := os.ReadFile(file); err == nil && len(data) < 16<<10 {
 		_ = json.Unmarshal(data, &c)
 	}
 	c.Last = max(c.Last, 0)

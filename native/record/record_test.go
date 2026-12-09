@@ -383,10 +383,32 @@ func TestDamagedHooksDatabaseIsSetAsideAndReplaced(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
+	// A whole, current store opens without waiting for the recovery lock:
+	// hooks started together used to queue on it and run out of time.
+	healthy, err := openHookDatabaseWithin(ctx, location, testBudget, false, WriterBusyTimeoutMS)
+	if err != nil {
+		unlockHooksOpen(lock)
+		t.Fatal("a healthy store waited for the recovery lock", err)
+	}
+	healthy.Close()
+	// A damaged one still needs the lock to be set aside, and fails open.
+	if err := os.WriteFile(location.Hooks, junk, 0o600); err != nil {
+		unlockHooksOpen(lock)
+		t.Fatal(err)
+	}
 	_, err = openHookDatabaseWithin(ctx, location, testBudget, false, WriterBusyTimeoutMS)
 	unlockHooksOpen(lock)
 	if !errors.Is(err, ErrRecoveryBusy) || !errors.Is(err, context.DeadlineExceeded) || !Unavailable(err) {
 		t.Fatal("an active open lock did not fail open at the deadline", err)
+	}
+	if data, _ := os.ReadFile(location.Hooks); string(data) != string(junk) {
+		t.Fatal("a damaged store was set aside without the lock")
+	}
+	if _, err := SetAsideDamagedHooks(t.Context(), location.Hooks, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareHooks(location); err != nil {
+		t.Fatal(err)
 	}
 	if moved, err := SetAsideDamagedHooks(t.Context(), location.Hooks, time.Now()); moved != "" || err != nil {
 		t.Fatal("a released lock prevented reopening the healthy database", moved, err)

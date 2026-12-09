@@ -1,6 +1,7 @@
 package record
 
 import (
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -34,13 +35,13 @@ func TestWhatRowsNameTitlesAndFitOneRow(t *testing.T) {
 	}
 	items = append(items, WhatItem{ID: "mx_y", Title: "Run unit tests", Kind: "recipe", Action: "given"})
 	s := WhatSummary{Items: items, Events: []WhatEvent{
-		{Kind: "stop_send_back", Rule: "r", CheckKind: "lockfile", Files: []string{"package-lock.json"}, Outcome: "missed"},
-		{Kind: "followup_asked", Rule: "r", CheckKind: "lockfile", Files: []string{"package-lock.json"}, Outcome: "missed"},
+		{Kind: "stop_send_back", Rule: "r", CheckKind: "command", Files: []string{"src/a.ts"}, Proof: []string{"npm test"}, Outcome: "skipped"},
+		{Kind: "followup_asked", Rule: "r", CheckKind: "command", Files: []string{"src/a.ts"}, Proof: []string{"npm test"}, Outcome: "skipped"},
 		{Kind: "followup_asked", Rule: "other", Title: "Check the migration", Epoch: 1},
 	}}
 	rows := s.Overview()
 	want := []string{"Gave 13 (1 recipe, 12 team rules): Keep the cache warm before deploys, ",
-		"Sent the agent back 1 time at Stop: fix package-lock.json (not done)",
+		"Sent the agent back 1 time at Stop: run npm test (skipped)",
 		"Asked for 1 follow-up: follow up on Check the migration"}
 	if len(rows) != 3 || !strings.HasPrefix(rows[0], want[0]) || !strings.HasSuffix(rows[0], "more") || rows[1] != want[1] || rows[2] != want[2] {
 		t.Fatalf("%q", rows)
@@ -76,14 +77,20 @@ func TestWhatSendBacksShowWhetherEachWasDone(t *testing.T) {
 		t.Fatal(got)
 	}
 	long := "npx vitest run --maxWorkers=1 src/hooks/shim/__tests__/binary.test.ts src/telemetry/__tests__/background.test.ts"
-	cases := map[string][]WhatEvent{
-		"Sent the agent back 2 times at Stop (both done): ":                             {send("command", []string{long}, "followed"), send("follow", []string{".changeset/*.md"}, "followed")},
-		"Sent the agent back 2 times at Stop (1 of 2 done): ":                           {send("command", []string{long}, "followed"), send("follow", []string{".changeset/*.md"}, "missed")},
-		"Sent the agent back 2 times at Stop (none done): ":                             {send("command", []string{long}, "missed"), send("follow", []string{".changeset/*.md"}, "missed")},
-		"Sent the agent back 2 times at Stop (1 done, 0 not done, 1 not checked yet): ": {send("command", []string{long}, "followed"), send("follow", []string{".changeset/*.md"}, "")},
+	f, s := "follow", ".changeset/*.md"
+	cases := []struct {
+		head   string
+		events []WhatEvent
+	}{
+		{"(both done)", []WhatEvent{send("command", []string{long}, "followed"), send(f, []string{s}, "followed")}},
+		{"(1 done, 1 skipped)", []WhatEvent{send("command", []string{long}, "followed"), send(f, []string{s}, "skipped")}},
+		{"(both skipped)", []WhatEvent{send("command", []string{long}, "skipped"), send(f, []string{s}, "skipped")}},
+		{"(1 done, 0 skipped, 1 not checked yet)", []WhatEvent{send("command", []string{long}, "followed"), send(f, []string{s}, "")}},
+		{"(all 3 skipped)", []WhatEvent{send("command", []string{long}, "skipped"), send(f, []string{s}, "skipped"), send("tests", []string{"src/a.test.ts"}, "skipped")}},
 	}
-	for head, events := range cases {
-		if got := rowOf(events...); !strings.HasPrefix(got, head) || len(got) > whatRow || strings.Contains(got, "(done)") {
+	for _, c := range cases {
+		head := fmt.Sprintf("Sent the agent back %d times at Stop %s: ", len(c.events), c.head)
+		if got := rowOf(c.events...); !strings.HasPrefix(got, head) || len(got) > whatRow || strings.Contains(got, "(done)") {
 			t.Errorf("%q", got)
 		}
 	}

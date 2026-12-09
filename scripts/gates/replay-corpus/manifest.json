@@ -298,7 +298,7 @@
           "event": "Stop",
           "reply": {
             "decision": "block",
-            "reason": "MEX is sending you back once before you finish. From what it saw this turn:\n\n- You edited `src/total.mjs`. CI runs `npm test` in `.github/workflows/ci.yml` for changes there, and it has not run since your last edit there. Run `npm test` now. (mx_cicheck01)\n\nIf a command can't run here, tell the person why instead of skipping it. MEX won't send you back for these again.",
+            "reason": "MEX is sending you back once before you finish. From what it saw this turn:\n\n- You edited `src/total.mjs`. CI runs `npm test` in `.github/workflows/ci.yml` for changes there, and it has not run since your last edit there. Run `npm test` now. (mx_cicheck01)\n\nDo these unless the person asked you not to. If they did, or a command can't run here, say in one line what you skipped and why. MEX won't send you back for these again.",
             "systemMessage": "MEX · asked the agent to run npm test before finishing · mex what"
           }
         },
