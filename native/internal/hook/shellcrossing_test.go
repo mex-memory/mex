@@ -110,7 +110,7 @@ func TestShellCrossThroughTheHook(t *testing.T) {
 	stop := hookSend(t, env, "claude-code", "Stop", map[string]any{
 		"session_id": "s-claude", "cwd": root, "hook_event_name": "Stop",
 	})
-	if !strings.Contains(stop, `"systemMessage"`) || !strings.Contains(stop, "Dates stay on date-fns.") || !strings.Contains(stop, "apps/api/dates.ts") || strings.Contains(stop, `"decision":"block"`) {
+	if !strings.Contains(stop, `"systemMessage"`) || !strings.Contains(stop, "Dates stay on date-fns.") || !strings.Contains(stop, "went ahead") || strings.Contains(stop, `"decision":"block"`) {
 		t.Fatalf("claude stop: %s", stop)
 	}
 
@@ -137,8 +137,12 @@ func TestShellCrossThroughTheHook(t *testing.T) {
 	stop = hookSend(t, env, "codex", "Stop", map[string]any{
 		"session_id": "s-codex", "cwd": root, "hook_event_name": "Stop",
 	})
-	if !strings.Contains(stop, "systemMessage") || !strings.Contains(stop, "Dates stay on date-fns.") || strings.Contains(stop, `"decision":"block"`) {
+	if strings.Contains(stop, "systemMessage") || strings.Contains(stop, "Dates stay on date-fns.") || strings.Contains(stop, `"decision":"block"`) {
 		t.Fatalf("codex stop: %s", stop)
+	}
+	events, lines, err := localrecord.ReadSessionActivity(filepath.Join(h.mex, "hooks.db"), "codex", "s-codex", root)
+	if err != nil || len(events) != 2 || len(lines) != 2 || lines[0].ShownAt != "" || lines[1].ShownAt != "" {
+		t.Fatalf("codex pending activity: %v %v %v", events, lines, err)
 	}
 	if err := hooks.Close(); err != nil {
 		t.Fatal(err)

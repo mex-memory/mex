@@ -241,13 +241,13 @@ func TestStopJoinsTheCrossingLineAndTheSendBack(t *testing.T) {
 	if !strings.Contains(stop.Reason, "lockfile from npm") {
 		t.Fatalf("reason lacks the send-back:\n%s", stop.Reason)
 	}
-	if !strings.Contains(stop.PersonLine, "fix the lockfile") || !strings.Contains(stop.PersonLine, "crossed a rule") || !strings.Contains(stop.PersonLine, "apps/api/dates.ts") {
+	if !strings.Contains(stop.PersonLine, "fix packages/api/package-lock.json") || !strings.Contains(stop.PersonLine, "crossed a rule") || !strings.Contains(stop.PersonLine, "apps/api/dates.ts") {
 		t.Fatalf("person line is not both sentences: %q", stop.PersonLine)
 	}
 	if strings.Contains(stop.PersonLine, "\n") || strings.Contains(stop.PersonLine, "sending you back") {
 		t.Fatalf("person line is more than one line, or the model prompt: %q", stop.PersonLine)
 	}
-	assertShownToPerson(t, stop, "fix the lockfile", true)
+	assertShownToPerson(t, stop, "fix packages/api/package-lock.json", true)
 	assertShownToPerson(t, stop, "crossed a rule", true)
 	f.journal(editRow("apps/api/other.ts"))
 	again := stopNow(f)

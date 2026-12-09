@@ -231,6 +231,20 @@ func (hooks *Hooks) trimJournalOnce(ctx context.Context, conn *sql.Conn, cutoff 
 	if err != nil {
 		return false, err
 	}
+	for _, query := range []string{
+		"DELETE FROM session_events WHERE id IN (SELECT id FROM session_events WHERE created<? ORDER BY created LIMIT ?)",
+		"DELETE FROM session_outbox WHERE id IN (SELECT id FROM session_outbox WHERE created<? ORDER BY created LIMIT ?)",
+	} {
+		result, err := conn.ExecContext(ctx, query, cutoff.UTC().Format(time.RFC3339Nano), journalTrimStep)
+		if err != nil {
+			return false, err
+		}
+		n, err := result.RowsAffected()
+		if err != nil {
+			return false, err
+		}
+		more = more || n == journalTrimStep
+	}
 	_, err = conn.ExecContext(ctx, "COMMIT")
 	return more, err
 }

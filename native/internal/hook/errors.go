@@ -153,7 +153,7 @@ func errorsNotice(recordDirectory string, now time.Time) (line, mark string) {
 	e := loadHookErrors(hookErrorsPath(recordDirectory))
 	shown, _ := time.Parse(time.RFC3339Nano, e.ShownAt)
 	count := 0
-	var first time.Time
+	var first, last time.Time
 	for _, r := range e.Recent {
 		at, err := time.Parse(time.RFC3339Nano, r.At)
 		if err != nil || r.Kind == errBusy || !at.After(shown) {
@@ -162,6 +162,9 @@ func errorsNotice(recordDirectory string, now time.Time) (line, mark string) {
 		count++
 		if first.IsZero() || at.Before(first) {
 			first = at
+		}
+		if at.After(last) {
+			last = at
 		}
 	}
 	if count == 0 {
@@ -177,7 +180,7 @@ func errorsNotice(recordDirectory string, now time.Time) (line, mark string) {
 	if count == 1 {
 		noun = "hook error"
 	}
-	return fmt.Sprintf("MEX · %d %s %s, your agent kept working · `mex doctor`", count, noun, when), now.UTC().Format(time.RFC3339Nano)
+	return fmt.Sprintf("MEX · %d %s %s, your agent kept working · `mex doctor`", count, noun, when), last.UTC().Format(time.RFC3339Nano)
 }
 
 // markErrorsShown records that the line named every error up to mark.
@@ -188,6 +191,11 @@ func markErrorsShown(recordDirectory, mark string) {
 		return
 	}
 	e := loadHookErrors(file)
+	shown, _ := time.Parse(time.RFC3339Nano, e.ShownAt)
+	next, _ := time.Parse(time.RFC3339Nano, mark)
+	if !next.After(shown) {
+		return
+	}
 	e.ShownAt = mark
 	_ = e.save(file)
 }

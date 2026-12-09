@@ -63,7 +63,7 @@ func generatedFindings(ev contract.Event, snap *entries.Snapshot, turn stopTurn,
 		if f := fullItem(it); f != nil && f.Entry.OneLine != "" {
 			why = f.Entry.OneLine
 		}
-		out = append(out, stopFinding{rule: e.ID, files: edited, line: fmt.Sprintf(
+		out = append(out, stopFinding{rule: e.ID, files: edited, title: e.OneLine, checkKind: "generated", line: fmt.Sprintf(
 			"You edited %s by hand. %s Undo the hand edit, make the change where the file is generated from, and regenerate it. (%s)",
 			namedFiles(edited), why, e.ID)})
 		if len(out) == stopMaxGenerated {
@@ -240,7 +240,7 @@ func lockfileFinding(ev contract.Event, env Environment, turn stopTurn) (stopFin
 	if len(found) == 0 {
 		return stopFinding{}, false
 	}
-	return stopFinding{rule: stopLockfileRule, files: found, line: fmt.Sprintf(
+	return stopFinding{rule: stopLockfileRule, files: found, title: "Lockfile", checkKind: "lockfile", line: fmt.Sprintf(
 		"This turn left %s, a lockfile from %s, but this repo uses %s. Delete %s and install with `%s` instead.",
 		namedFiles(found), wrong, facts.Manager, pick(len(found), "it", "them"), installCommand[facts.Manager])}, true
 }

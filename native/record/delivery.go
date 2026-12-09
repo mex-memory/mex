@@ -84,6 +84,7 @@ type DeliveryRequest struct {
 	SurfaceMode   func(string) string
 	Offline       bool // saved sessions cannot change a gate
 	Notify        bool // only when the adapter can show a person-facing line
+	DeferNotice   bool // the hook acknowledges these through its outbox
 	Conflicts     []DeliveryConflict
 	Similar       func(DeliveryCandidate, []GivenRow) string
 	// OnceEntry makes the whole batch conditional on its epoch marker being
@@ -674,7 +675,7 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 	}
 	next("record-surface-gates")
 	if req.Notify && !req.Offline {
-		result.Notices, err = claimSurfaceNotices(ctx, conn, req.Session.ProjectID)
+		result.Notices, err = claimSurfaceNotices(ctx, conn, req.Session.ProjectID, req.DeferNotice)
 		if err != nil {
 			return result, err
 		}

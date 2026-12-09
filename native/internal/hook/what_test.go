@@ -31,7 +31,7 @@ func TestWhatPromptHasNoModelContext(t *testing.T) {
 	register(t, h, root, projectID, "on", "")
 	payload, _ := json.Marshal(map[string]string{"session_id": "s", "cwd": root, "prompt": " MEX WHAT "})
 	out := string(handle("claude-code", "UserPromptSubmit", payload, true, h, time.Now()))
-	if !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, "MEX · this session:") || strings.Contains(out, "additionalContext") {
+	if !strings.Contains(out, `"decision":"block"`) || !strings.Contains(out, `"reason":"MEX · This session gave`) || strings.Contains(out, "additionalContext") {
 		t.Fatal(out)
 	}
 	summary, err := localrecord.ReadWhat(filepath.Join(h.mex, "hooks.db"), "s", projectID, root)

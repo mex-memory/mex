@@ -141,7 +141,7 @@ func hookSession(ev contract.Event) localrecord.Session {
 
 type ledgerPersonNotice struct{ id, text string }
 
-func ledgerNotice(ev contract.Event, h home, directory string, now time.Time) string {
+func ledgerNotice(ev contract.Event, h home, directory string, now time.Time, queue ...func(ledgerPersonNotice)) string {
 	if !h.outputLevers() || directory == "" || ev.Kind != contract.SessionStart || ev.AgentID != "" || ev.SessionID == "" || capture.Scripted(ev.Agent, h.env) {
 		return ""
 	}
@@ -177,6 +177,12 @@ func ledgerNotice(ev contract.Event, h home, directory string, now time.Time) st
 	}
 	pending = append(pending, compactionLedgerNotices(ev, directory)...)
 	if len(pending) == 0 {
+		return ""
+	}
+	if len(queue) != 0 {
+		for _, notice := range pending {
+			queue[0](notice)
+		}
 		return ""
 	}
 	hooks, err := localrecord.OpenHooks(hooksLocation(h, directory))

@@ -1067,6 +1067,31 @@ Hooks migrations 0011 (ledger settlements), 0012 (pricing), and 0013
 for search answers, budget lanes, and false-send counts. Earlier settlements
 without session metrics remain available to the per-lever ledger.
 
+### Session activity and person notices (hooks migration 16)
+
+Claude Code and Codex record Stop send-backs, follow-up requests, edit stops,
+and crossings in `session_events`. Each row carries the source rule and
+check, its title, bounded paths, and the outcome once a later Stop has
+evidence. MEX reads the journal for evidence and never runs the requested
+command. Session events and outbox rows expire with the journal's 90-day age
+limit.
+
+`session_outbox` keeps pending notice text and records the successful display
+moment. The shim uses a per-session file to find queued work without opening
+SQLite on an idle pre-tool hook. It sends at most one line per hook reply.
+Explicit controls have their own reply. Activity uses one merged line per
+turn and a session cap. Unprompted information has a separate one-per-session
+budget. Checkout notices can wait for a later session in that checkout.
+
+Queued lines wait for a session start, prompt or Stop that the host shows.
+Claude Code names its surface in `CLAUDE_CODE_ENTRYPOINT`: the terminal
+(`cli`) shows session start lines; the desktop app and VS Code hide them
+and show the prompt and Stop. An unknown surface and every Codex surface use
+the prompt and Stop. Tool hooks never read the outbox. The table is
+`personDisplay` in `native/internal/hook/person_lines.go`. A successful full stdout write
+records a receipt. A short write leaves the line pending. A short notice
+about a proposed rule change leaves the exact diff for Review.
+
 ### Capture journal: edit rows and retention (hooks migration 15)
 
 - **Edit rows.** `journal.kind` also takes `edit`: one row per file a

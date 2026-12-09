@@ -156,11 +156,15 @@ func TestStopProofThroughTheHook(t *testing.T) {
 				} else if reply.Decision != "block" || !strings.Contains(reply.Reason, stopProofCommand) {
 					t.Fatalf("want a block with reason naming %q, got %s", stopProofCommand, out)
 				}
-				const ask = "MEX asked the agent to follow up on a check before finishing."
+				const ask = "MEX · asked the agent to run " + stopProofCommand + " before finishing"
+				// Both hosts show a Stop systemMessage; the model gets only the reason.
 				if c.agent == "claude-code" || c.agent == "codex" {
-					if !strings.Contains(out, `"systemMessage":"`+ask) || strings.Contains(out, `"additionalContext":"`+ask) {
+					if !strings.Contains(out, `"systemMessage":"`+ask) || strings.Contains(out, `"additionalContext":"`+ask) ||
+						strings.Contains(reply.Reason, ask) {
 						t.Fatalf("the person line was not kept off the model prompt: %s", out)
 					}
+				} else if strings.Contains(out, ask) {
+					t.Fatalf("the line reached a surface without a confirmed person channel: %s", out)
 				}
 			case c.agent == "kiro":
 				if code != 0 || out != "" {

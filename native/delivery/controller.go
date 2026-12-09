@@ -35,6 +35,8 @@ type Environment struct {
 	Offline               bool
 	CaptureDisabled       bool
 	Notices               bool // adapter supports person-facing output on this event
+	SurfaceNotice         func(string)
+	SessionActivity       func(epoch int, events []record.SessionEvent, personText string)
 	// NoContext: the agent's profile has no channel to the model for this
 	// event, so moments must not be sent or recorded as given.
 	NoContext   bool
@@ -350,6 +352,15 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 	h.Trace = env.Trace
 	defer h.Close()
 	var notices []string
+	collectNotices := func(items []string) {
+		if env.SurfaceNotice == nil {
+			notices = append(notices, items...)
+			return
+		}
+		for _, id := range items {
+			env.SurfaceNotice(id)
+		}
+	}
 	if pending || len(logged) > 0 {
 		req := baseRequest(ev, env, ev.ProjectID, ev.Checkout)
 		req.SurfaceTools = logged
@@ -357,13 +368,14 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 			req.SurfaceTools = append(req.SurfaceTools, surfaceTools(ev, env)...)
 		}
 		req.Notify = env.Notices
+		req.DeferNotice = env.SurfaceNotice != nil
 		res, observeErr := h.CheckAndMark(req)
 		if observeErr != nil {
 			restoreLog()
 			err = observeErr
 			return contract.Reply{}, err
 		}
-		notices = append(notices, res.Notices...)
+		collectNotices(res.Notices)
 	}
 
 	var blocks []string
@@ -372,6 +384,7 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 		req.Reason, req.CompactSignal = reason, signal
 		req.EndEpoch = isEnd
 		req.Notify = env.Notices
+		req.DeferNotice = env.SurfaceNotice != nil
 		req.Budget = replayBudget(ev, env)
 		if ev.Model == "" && ev.AgentID == "" && env.BudgetPercent == 0 {
 			req.Budget = 0 // keep the known window across signals without model metadata
@@ -380,8 +393,11 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 		if err != nil {
 			return contract.Reply{}, err
 		}
-		notices = append(notices, res.Notices...)
+		collectNotices(res.Notices)
 		if isEnd {
+			if env.SurfaceNotice != nil {
+				return contract.Reply{}, nil
+			}
 			return contract.Reply{PersonLine: strings.Join(res.Notices, " ")}, nil
 		}
 		if ev.Agent == "claude-code" && ev.Kind == contract.PostCompact {

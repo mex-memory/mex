@@ -1,0 +1,162 @@
+package hook
+
+import (
+	"fmt"
+	"path/filepath"
+	"strings"
+
+	"github.com/mex-memory/mex/native/internal/contract"
+	localrecord "github.com/mex-memory/mex/native/record"
+	"github.com/mex-memory/mex/native/record/place"
+)
+
+func (a *sessionOutbox) prompted(what, next string) string {
+	line := personLine(what, next)
+	if a.h.afterOutput != nil && a.directory != "" && a.ev.SessionID != "" && len(a.ev.SessionID) <= 512 {
+		a.h.afterOutput(func() {
+			// An explicit read on a fresh installation need not create a localrecord.
+			if !exists(filepath.Join(a.directory, "hooks.db")) {
+				return
+			}
+			hooks, err := a.open()
+			if err == nil {
+				defer hooks.Close()
+				_ = hooks.RecordPromptedLine(hookSession(a.ev), line, string(a.ev.Kind), a.now)
+			}
+		})
+	}
+	return line
+}
+
+func (a *sessionOutbox) pauseLine(paused, globalOff, repoOff bool) string {
+	what, next := "Resumed for this session", "mex what"
+	if paused {
+		what, next = "Paused for this session", "mex resume"
+	}
+	if globalOff {
+		what += ", MEX is off everywhere"
+	} else if repoOff {
+		what += ", MEX is off for this repo"
+	}
+	return a.prompted(what, next)
+}
+
+func (a *sessionOutbox) offNotice(blocked func(string) bool) {
+	if a.ev.AgentID != "" || a.ev.Cwd == "" || a.directory == "" ||
+		!(a.ev.Kind == contract.SessionStart || a.ev.Kind == contract.Prompt || a.ev.Kind == contract.Stop) {
+		return
+	}
+	folder := existingFolder(a.ev.Cwd)
+	if folder == "" {
+		return
+	}
+	real, err := place.RealPath(folder)
+	if err != nil {
+		return
+	}
+	a.ev.Checkout = repoRoot(real)
+	key := "off-" + place.ShortHash(a.ev.Checkout)
+	if a.ev.Kind != contract.SessionStart || blocked(a.ev.Cwd) || exists(filepath.Join(a.directory, "hook-notices", key)) {
+		return
+	}
+	if legacyRepo(a.ev.Checkout) {
+		a.info(key, "off", "This repo has MEX 0.8 files", "mex upgrade", offLinePriority, true, "")
+	} else {
+		a.info(key, "off", "Off in this repo", "mex", offLinePriority, true, "")
+	}
+}
+
+func (a *sessionOutbox) surfaceNotice(id string) {
+	if id != "" {
+		a.info("surface:"+a.ev.ProjectID+":"+id, "surface", id+" turned off after two failed efficacy checks",
+			"mex report", deliveryLinePriority, true, id)
+	}
+}
+
+func (a *sessionOutbox) notices(lever string, captureOn bool) {
+	ev := a.ev
+	if ev.AgentID != "" || ev.SessionID == "" || ev.Kind == contract.PreTool && lever == "" {
+		return
+	}
+	// Sources that check the worktree stay off the pre-tool path.
+	if ev.Kind == contract.SessionStart || ev.Kind == contract.Prompt || ev.Kind == contract.Stop {
+		if id, raw := judgeNotice(ev, a.h, a.directory); id != "" {
+			a.judgeID = id
+			if strings.HasSuffix(id, ".preview") {
+				// A summary cannot authorize publication of an unseen diff.
+				a.info(id, "judge", "A rule update was proposed", "mex review", judgeLinePriority, false, "")
+			} else {
+				first, _, _ := strings.Cut(raw, "\n")
+				a.info(id, "judge", first, "mex review", judgeLinePriority, false, noticeIDs(id))
+			}
+		}
+	}
+	if ev.Kind == contract.SessionStart {
+		if line, mark := errorsNotice(a.directory, a.now); line != "" {
+			a.info("errors:"+mark, "errors", line, "", errorLinePriority, true, mark)
+		}
+	}
+	if ids, line := adviceNotice(ev, a.h, a.directory); len(ids) != 0 {
+		a.info("advice:"+place.ShortHash(strings.Join(ids, "\x00")), "advice", line, "", adviceLinePriority, true, noticeIDs(ids...))
+	}
+	if captureOn {
+		compactOfferNotice(ev, a.h, a.directory, a.now, func(id, command string) {
+			a.info(id, "compact", "MEX measured enough long sessions to suggest a compaction window", command,
+				offerLinePriority, true, noticeIDs(id))
+		})
+	}
+	ledgerNotice(ev, a.h, a.directory, a.now, func(n ledgerPersonNotice) {
+		what, step, _ := strings.Cut(n.text, ". Run ")
+		next := "mex report"
+		if _, cmd, ok := strings.Cut(step, "`"); ok {
+			next, _, _ = strings.Cut(cmd, "`")
+		}
+		if name, ok := strings.CutPrefix(what, "MEX turned off "); ok {
+			name, _, _ = strings.Cut(name, " after ")
+			what = "Turned off " + name + " after 10 sessions with no estimated savings"
+		}
+		a.info(n.id, "ledger", what, next, ledgerLinePriority, true, noticeIDs(n.id))
+	})
+	if lever != "" {
+		what, step, _ := strings.Cut(lever, ". Run ")
+		next := "mex what"
+		if _, cmd, ok := strings.Cut(step, "`"); ok {
+			next, _, _ = strings.Cut(cmd, "`")
+		} else if strings.Contains(lever, "/compact") {
+			what, _, _ = strings.Cut(lever, ". Starting")
+			next = "/clear or /compact"
+			if ev.Agent == "codex" {
+				next = "/new or /compact"
+			}
+		}
+		a.info("lever:"+a.identity()+":"+place.ShortHash(lever), "lever", what, next, ledgerLinePriority, false, "")
+	}
+}
+
+func (a *sessionOutbox) personalNotices(notes []personalNote) {
+	for _, note := range notes {
+		body, _, _ := strings.Cut(note.Note, "\n")
+		next := "mex doctor"
+		if what, cmd, ok := strings.Cut(body, "Unstage it with: "); ok {
+			body, next = strings.TrimSpace(what), cmd
+			if len(next) > 45 {
+				next = "mex doctor"
+			}
+		}
+		a.info("personal:"+a.ev.ProjectID+":"+place.ShortHash(note.Key+"\x00"+body), "personal", body, next,
+			personalLinePriority, true, note.Key)
+	}
+}
+
+func (a *sessionOutbox) commitPersonalReceipt(l localrecord.SessionLine) {
+	rememberPersonalExclude(a.h.mex, a.ev.ProjectID, []personalNote{{Key: l.Receipt}})
+}
+
+func whatPersonLine(summary localrecord.WhatSummary) string {
+	qualifier := ""
+	if summary.Partial {
+		qualifier = "at least "
+	}
+	return fmt.Sprintf("This session gave %s%d items, withheld %s%d and shortened %s%d outputs",
+		qualifier, summary.Gave, qualifier, summary.Withheld, qualifier, summary.Replaced)
+}

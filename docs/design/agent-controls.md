@@ -38,10 +38,11 @@ and `KindSupport.ConsumePrompt`. Only prompt events support it. Both current
 profiles render it as exit-zero JSON:
 
 ```json
-{"decision":"block","reason":"MEX is paused for this session. Type `mex resume` to resume."}
+{"decision":"block","reason":"MEX · Paused for this session · mex resume"}
 ```
 
-The reason is a confirmation for the person. No model context is attached.
+The reason is a confirmation for the person: every host shows it and the
+consumed prompt never reaches the model. No model context is attached.
 Tool/stop deny semantics are unchanged. Longer requests, quoted commands,
 case variants and subagent prompts are passed through. The handler requires
 a nonempty session ID and a successful durable state/mirror write before

@@ -77,7 +77,7 @@ type failedJudgeOutput struct{}
 
 func (failedJudgeOutput) Write([]byte) (int, error) { return 0, io.ErrClosedPipe }
 
-func TestJudgePreviewReceiptFollowsCompleteVisibleOutput(t *testing.T) {
+func TestJudgePreviewSummaryDoesNotAuthorizeATrackedUpdate(t *testing.T) {
 	for _, agent := range []string{"claude-code", "codex"} {
 		t.Run(agent, func(t *testing.T) {
 			h, env := fakeHome(t, true)
@@ -103,14 +103,17 @@ func TestJudgePreviewReceiptFollowsCompleteVisibleOutput(t *testing.T) {
 			}
 			_, out := run(t, []string{agent, "UserPromptSubmit"}, strings.NewReader(string(payload)), env)
 			var reply map[string]any
-			if json.Unmarshal([]byte(out), &reply) != nil || !strings.Contains(out, "old claim") || !shown() {
-				t.Fatalf("not displayed and receipted: %s", out)
+			if json.Unmarshal([]byte(out), &reply) != nil || strings.Contains(out, "old claim") || shown() {
+				t.Fatalf("summary exposed the diff or authorized the update: %s", out)
+			}
+			if strings.Contains(out, "A rule update was proposed") != (agent == "claude-code") {
+				t.Fatalf("wrong visibility: %s", out)
 			}
 			if reply["decision"] != nil {
 				t.Fatal("preview consumed or blocked the person's prompt")
 			}
 			_, again := run(t, []string{agent, "UserPromptSubmit"}, strings.NewReader(string(payload)), env)
-			if strings.Contains(again, "old claim") {
+			if strings.Contains(again, "A rule update was proposed") || strings.Contains(again, "old claim") {
 				t.Fatal("preview was repeated")
 			}
 		})

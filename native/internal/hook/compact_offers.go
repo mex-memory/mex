@@ -40,7 +40,7 @@ func requestCompactOffer(ev contract.Event, h home, directory string) bool {
 	return f.Close() == nil
 }
 
-func compactOfferNotice(ev contract.Event, h home, directory string, now time.Time) string {
+func compactOfferNotice(ev contract.Event, h home, directory string, now time.Time, queue ...func(id, command string)) string {
 	if ev.AgentID != "" || ev.SessionID == "" || ev.Checkout == "" {
 		return ""
 	}
@@ -73,6 +73,10 @@ func compactOfferNotice(ev contract.Event, h home, directory string, now time.Ti
 	}
 	current, err := root.Lstat(name)
 	if err != nil || !os.SameFile(info, current) {
+		return ""
+	}
+	if len(queue) != 0 {
+		queue[0]("compaction.offer."+ev.Agent, command)
 		return ""
 	}
 	hooks, err := localrecord.OpenHooks(hooksLocation(h, directory))

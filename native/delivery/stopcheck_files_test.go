@@ -175,7 +175,7 @@ func TestStopSendsBackForTheWrongLockfile(t *testing.T) {
 			t.Fatalf("reason lacks %q:\n%s", want, r.Reason)
 		}
 	}
-	const ask = "MEX asked the agent to fix the lockfile before finishing."
+	const ask = "asked the agent to fix packages/api/package-lock.json before finishing"
 	if r.PersonLine != ask || strings.Contains(r.Reason, ask) {
 		t.Fatalf("person line: %q\nreason: %s", r.PersonLine, r.Reason)
 	}

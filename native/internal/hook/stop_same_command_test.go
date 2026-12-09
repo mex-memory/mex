@@ -139,7 +139,7 @@ CI runs npm run check.
 					}
 					return
 				}
-				if !strings.Contains(out, "npm run check") || !strings.Contains(out, "systemMessage") {
+				if !strings.Contains(out, "npm run check") || !strings.Contains(out, `"systemMessage":"MEX · asked the agent to run npm run check`) {
 					t.Fatalf("send-back lacks the check or the person line: %s", out)
 				}
 				if agent.name == "claude-code" {

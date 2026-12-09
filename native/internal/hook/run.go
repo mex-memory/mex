@@ -159,6 +159,13 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 	h.usageLocation = resolveUsage
 	var afterOutput []func()
 	h.afterOutput = func(done func()) { afterOutput = append(afterOutput, done) }
+	var afterRun []func()
+	h.afterRun = func(done func()) { afterRun = append(afterRun, done) }
+	defer func() {
+		for _, done := range afterRun {
+			done()
+		}
+	}()
 	out := handle(agent, nativeEvent, payload, ok, h, time.Now(), func(actual string, sessionStart, failed bool) {
 		usageLocation, usageEnabled := resolveUsage()
 		if usageEnabled {
@@ -251,6 +258,8 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	path, isFile := eventPath(ev)
 	checkout, state := findCheckout(recordDirectory, path, isFile, now)
 	ev.ProjectID, ev.Checkout = checkout.ProjectID, checkout.Root
+	managedLines := managesPersonLines(ev)
+	outbox := sessionOutbox{ev: ev, h: h, directory: recordDirectory, surface: displaySurface(ev.Agent, h.getenv), now: now}
 	if whatPrompt(ev) && state != unregistered {
 		observeAllowed = false
 		support, _ := profile.Capabilities().Support(contract.Prompt)
@@ -266,7 +275,11 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		if err != nil {
 			return profile.EmptyReply(nativeEvent)
 		}
-		out, _ := profile.Render(ev, contract.Reply{ConsumePrompt: true, PersonLine: summary.Line()})
+		line := summary.Line()
+		if managedLines {
+			line = outbox.prompted(whatPersonLine(summary), "mex hub")
+		}
+		out, _ := profile.Render(ev, contract.Reply{ConsumePrompt: true, PersonLine: line})
 		return out
 	}
 	if paused, recognized := sessionControl(ev); recognized && state != unregistered {
@@ -284,6 +297,9 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		} else if state == switchedOff {
 			line += " MEX is still off for this repo."
 		}
+		if managedLines {
+			line = outbox.pauseLine(paused, global.Off, state == switchedOff)
+		}
 		out, _ := profile.Render(ev, contract.Reply{ConsumePrompt: true, PersonLine: line})
 		return out
 	}
@@ -300,6 +316,11 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}
 	if state != switchedOn {
 		reply := contract.Reply{}
+		if managedLines && state == unregistered {
+			outbox.offNotice(pathBlocksNotice)
+			out, _ := outbox.render(profile, reply)
+			return out
+		}
 		if state == unregistered && ev.Kind == contract.SessionStart && ev.AgentID == "" && !pathBlocksNotice(ev.Cwd) {
 			reply.PersonLine = firstOffNotice(recordDirectory, ev.Cwd)
 		}
@@ -313,8 +334,18 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 
 	// Explicit note commands apply in both study arms.
 	if reply, handled := typedNote(ev, h); handled {
+		if managedLines {
+			what, next := reply.PersonLine, "mex what"
+			if saved, _, ok := strings.Cut(what, ". It stays on this machine"); ok {
+				what, next = saved+" on this machine", "mex share"
+			}
+			reply.PersonLine = outbox.prompted(what, next)
+		}
 		out, _ := profile.Render(ev, reply)
 		return out
+	}
+	if managedLines && ev.Kind == contract.Prompt && showsPersonLine(ev, outbox.surface) {
+		startPersonTurn(recordDirectory, ev, now)
 	}
 	captureOn := captureEnabled(recordDirectory, ev.ProjectID, global)
 	holdout := ledgerHoldout(ev, h, recordDirectory, global.LedgerHoldout, captureOn, now)
@@ -333,6 +364,10 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		if captureOn && captureLifecycle {
 			capture.StageLedgerFinish(ev, captureEnv, global.LedgerHoldout)
 			startBackground(h, recordDirectory)
+		}
+		if managedLines {
+			out, _ := outbox.render(profile, contract.Reply{})
+			return out
 		}
 		return profile.EmptyReply(nativeEvent)
 	}
@@ -378,6 +413,10 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		}
 		return c.ProjectID, c.Root
 	}}
+	if managedLines {
+		denv.SessionActivity = outbox.activity
+		denv.SurfaceNotice = outbox.surfaceNotice
+	}
 	reply, deliveryErr := delivery.Handle(originalBatchReads(ev, h, recordDirectory), denv)
 	if deliveryErr != nil {
 		if h.deliveryError != nil {
@@ -407,7 +446,11 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			if changed.StopGap != nil {
 				senv.StopCaptureGap = *changed.StopGap
 			}
-			reply = mergeReplies(reply, delivery.StopChecks(ev, senv))
+			stop := delivery.StopChecks(ev, senv)
+			if managedLines {
+				stop.PersonLine = ""
+			}
+			reply = mergeReplies(reply, stop)
 		}
 	}
 	leverStart := time.Now()
@@ -431,7 +474,10 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}
 	noticeID := ""
 	var adviceNoticeIDs []string
-	if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.PersonLine && !failed {
+	if managedLines && !failed {
+		outbox.notices(reply.PersonLine, captureOn)
+	}
+	if support, ok := profile.Capabilities().Support(ev.Kind); !managedLines && ok && support.PersonLine && !failed {
 		if id, text := judgeNotice(ev, h, recordDirectory); id != "" {
 			noticeID = id
 			if reply.PersonLine != "" {
@@ -440,7 +486,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			reply.PersonLine += text
 		}
 	}
-	if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.PersonLine && !failed {
+	if support, ok := profile.Capabilities().Support(ev.Kind); !managedLines && ok && support.PersonLine && !failed {
 		if ids, text := adviceNotice(ev, h, recordDirectory); len(ids) > 0 {
 			adviceNoticeIDs = ids
 			if reply.PersonLine != "" {
@@ -476,7 +522,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	// Calm errors: one line at a session start names hook errors since the
 	// line last ran, and points to mex doctor.
 	errorsMark := ""
-	if ev.Kind == contract.SessionStart && ev.AgentID == "" && !failed {
+	if !managedLines && ev.Kind == contract.SessionStart && ev.AgentID == "" && !failed {
 		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.PersonLine {
 			if line, mark := errorsNotice(recordDirectory, now); line != "" {
 				errorsMark = mark
@@ -492,7 +538,9 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	// and the check itself only reads files until one of them is actually gone.
 	personalNotes := personalExcludeNotice(ev, h)
 	personalShown := false
-	if len(personalNotes) > 0 {
+	if managedLines {
+		outbox.personalNotices(personalNotes)
+	} else if len(personalNotes) > 0 {
 		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.PersonLine {
 			personalShown = true
 			if reply.PersonLine != "" {
@@ -501,7 +549,13 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			reply.PersonLine += joinPersonalNotes(personalNotes)
 		}
 	}
-	out, dropped := profile.Render(ev, reply)
+	var out []byte
+	var dropped []string
+	if managedLines {
+		out, dropped = outbox.render(profile, reply)
+	} else {
+		out, dropped = profile.Render(ev, reply)
+	}
 	if len(personalNotes) > 0 && personalShown && !slices.Contains(dropped, "person_line") && !slices.Contains(dropped, "all") {
 		rememberPersonalExclude(h.mex, ev.ProjectID, personalNotes)
 	}

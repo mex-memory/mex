@@ -179,7 +179,9 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 			// The agent went ahead: this rule is being changed on purpose.
 			if !state.Passed[id] {
 				state.Passed[id] = true
-				state.remember(b)
+				if env.SessionActivity == nil {
+					state.remember(b)
+				}
 				overrides = append(overrides, b)
 			}
 			continue
@@ -188,6 +190,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	}
 	if len(stop) == 0 {
 		if len(overrides) > 0 && state.save(file) == nil {
+			recordBumpActivity(ev, env, epoch.Number, nil, overrides)
 			noteCrossings(env, overrides)
 			bumpReceipts(h, ev, env, epoch.Number, overrides, "control", "override")
 		}
@@ -201,6 +204,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	if state.save(file) != nil {
 		return contract.Reply{} // without a record it could stop twice
 	}
+	recordBumpActivity(ev, env, epoch.Number, stop, overrides)
 	noteCrossings(env, overrides)
 	bumpReceipts(h, ev, env, epoch.Number, overrides, "control", "override")
 	fullStops := map[[4]string]bool{}

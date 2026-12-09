@@ -19,6 +19,7 @@ import (
 // temp folder through the environment.
 type home struct {
 	afterOutput   func(func()) // receipt callbacks run only after a complete stdout write
+	afterRun      func(func()) // release resources even when stdout fails
 	deliveryError func(error)  // explicit diagnostic mode only; never model context
 	deliveryTrace func(string, time.Duration)
 	scorer        string // MEX_DELIVERY_SCORER override; no I/O

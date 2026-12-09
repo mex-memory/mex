@@ -19,7 +19,7 @@ import (
 	"modernc.org/sqlite"
 )
 
-const SchemaVersion = 16
+const SchemaVersion = 17
 
 // Node adds record.db columns this reader does not use. Keep this at Node's RECORD_SCHEMA_VERSION.
 const RecordSchemaVersion = 9
@@ -53,6 +53,7 @@ var hookMigrationFiles = [...]string{
 	"0009_budget_lanes.sql", "0010_false_send_counts.sql", "0011_ledger_settlements.sql", "0012_ledger_pricing.sql",
 	"0013_ledger_session_metrics.sql", "0014_output_levers.sql", "0015_journal_edits.sql",
 	"0016_stop_evidence.sql",
+	"0017_session_activity.sql",
 }
 
 type migration struct {

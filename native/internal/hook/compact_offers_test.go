@@ -59,12 +59,14 @@ func TestCompactionOfferNoticeIsPersonOnlyAndOncePerHost(t *testing.T) {
 				}
 			}
 			reply := send("UserPromptSubmit", checkout, "first")
-			if !strings.Contains(string(reply["systemMessage"]), command+" to review the offer") ||
-				strings.Contains(string(reply["hookSpecificOutput"]), "to review the offer") {
+			visible := agent == "claude-code"
+			if strings.Contains(string(reply["systemMessage"]), " · "+command) != visible ||
+				strings.Contains(string(reply["hookSpecificOutput"]), "suggest a compaction window") {
 				t.Fatalf("expected a person-only offer: %v", reply)
 			}
 			write(t, path, "1\n")
-			if reply := send("SessionStart", checkout, "second"); reply["systemMessage"] != nil {
+			send("SessionStart", checkout, "second")
+			if reply := send("UserPromptSubmit", checkout, "second"); reply["systemMessage"] != nil {
 				t.Fatalf("notice repeated in another session: %s", reply["systemMessage"])
 			}
 		})

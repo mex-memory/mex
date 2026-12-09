@@ -153,7 +153,8 @@ export function replayEvidence(checks) {
 }
 
 function isolatedEnv(directory) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:MEX_|GIT_)/i.test(key)));
+  // The host's own variables (such as the Claude surface) would change which moment shows a line.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:MEX_|GIT_|CLAUDE_CODE_|CLAUDECODE$)/i.test(key)));
   for (const name of ['MEX_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'HOME', 'USERPROFILE', 'LOCALAPPDATA']) {
     env[name] = join(directory, name);
     mkdirSync(env[name], { recursive: true });

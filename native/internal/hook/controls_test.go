@@ -169,7 +169,7 @@ func TestControlsKeepCaptureAndBroaderOffIndependent(t *testing.T) {
 	}
 	control, _ := json.Marshal(map[string]string{"session_id": "s", "cwd": root, "prompt": "mex resume"})
 	_, out := run(t, []string{"claude-code", "UserPromptSubmit"}, strings.NewReader(string(control)), env)
-	if !strings.Contains(out, "still off everywhere") || !h.controls().Off {
+	if !strings.Contains(out, "MEX is off everywhere") || !h.controls().Off {
 		t.Fatalf("resume cleared global off: %s", out)
 	}
 	write(t, filepath.Join(h.mex, "controls.json"), `{"version":1,"off":false,"capture":true}`)

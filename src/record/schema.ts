@@ -1,7 +1,7 @@
 /** Node alone owns these numbered, forward-only record.db migrations. The hook refuses a newer file, so native/record.RecordSchemaVersion must accept this version. */
 export const RECORD_SCHEMA_VERSION = 9;
 /** The hooks.db migrations are owned by Go. */
-export const HOOKS_SCHEMA_VERSION = 16;
+export const HOOKS_SCHEMA_VERSION = 17;
 export const LEDGER_REPORT_SCHEMA_VERSION = 13;
 export interface Migration { version: number; sql: string; }
 export const recordMigrations: readonly Migration[] = [{ version: 1, sql: `

@@ -124,29 +124,39 @@ func TestOffNoticeOncePerRepo(t *testing.T) {
 	if err := os.MkdirAll(sub, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	code, out := run(t, []string{"claude-code", "SessionStart"}, strings.NewReader(sessionStart(sub)), env)
-	var reply struct {
-		SystemMessage string `json:"systemMessage"`
+	if line, _ := personHook(t, env, "claude-code", "SessionStart", "s1", sub, nil); line != "" {
+		t.Fatal(line)
 	}
-	if err := json.Unmarshal([]byte(out), &reply); code != 0 || err != nil || reply.SystemMessage != offNotice {
-		t.Fatalf("first session: code %d, %q", code, out)
+	if line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", "s1", sub, nil); line != "MEX · Off in this repo · mex" {
+		t.Fatal(line)
 	}
 	// Same repo, another folder and another agent: once per repo.
 	for _, agent := range []string{"claude-code", "codex"} {
-		_, out = run(t, []string{agent, "SessionStart"}, strings.NewReader(sessionStart(root)), env)
-		assertEmptyReply(t, 0, out)
+		personHook(t, env, agent, "SessionStart", "s2", root, nil)
+		if line, _ := personHook(t, env, agent, "UserPromptSubmit", "s2", root, nil); line != "" {
+			t.Fatal(line)
+		}
 	}
 	// Other events never carry it.
-	_, out = run(t, []string{"claude-code", "Stop"}, strings.NewReader(`{"session_id":"s","hook_event_name":"Stop","cwd":"`+strings.ReplaceAll(t.TempDir(), `\`, `\\`)+`"}`), env)
+	_, out := run(t, []string{"claude-code", "Stop"}, strings.NewReader(`{"session_id":"s","hook_event_name":"Stop","cwd":"`+strings.ReplaceAll(t.TempDir(), `\`, `\\`)+`"}`), env)
 	assertEmptyReply(t, 0, out)
 }
 
-func TestOffNoticeCodexFormat(t *testing.T) {
-	_, env := fakeHome(t, true)
+func TestOffNoticeWaitsOnCodexWithoutAConfirmedSurface(t *testing.T) {
+	h, env := fakeHome(t, true)
 	root := repo(t, t.TempDir())
-	_, out := run(t, []string{"codex", "SessionStart"}, strings.NewReader(sessionStart(root)), env)
-	if !strings.Contains(out, `"systemMessage":"MEX is off here.`) {
-		t.Fatalf("got %q", out)
+	real, err := place.RealPath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop"} {
+		if line, _ := personHook(t, env, "codex", event, "s", root, nil); line != "" {
+			t.Fatal(line)
+		}
+	}
+	_, lines, err := localrecord.ReadSessionActivity(filepath.Join(h.mex, "hooks.db"), "codex", "s", real)
+	if err != nil || len(lines) != 1 || lines[0].Kind != "off" || lines[0].ShownAt != "" {
+		t.Fatalf("want one pending off notice, got %+v %v", lines, err)
 	}
 }
 
@@ -157,13 +167,11 @@ func TestOffNoticeNamesTheUpgradeInA08Repo(t *testing.T) {
 	upgraded := repo(t, t.TempDir())
 	write(t, filepath.Join(upgraded, ".mex", "ROUTER.md"), "# Router\n")
 	write(t, filepath.Join(upgraded, ".mex", "config.json"), `{"knowledge":{"version":1,"shared":true},"upgrade":{"from":"0.8"}}`)
-	for root, want := range map[string]string{legacy: legacyNotice, upgraded: offNotice} {
-		_, out := run(t, []string{"claude-code", "SessionStart"}, strings.NewReader(sessionStart(root)), env)
-		var reply struct {
-			SystemMessage string `json:"systemMessage"`
-		}
-		if err := json.Unmarshal([]byte(out), &reply); err != nil || reply.SystemMessage != want {
-			t.Errorf("%s: got %q, want %q", root, out, want)
+	for root, want := range map[string]string{legacy: "mex upgrade", upgraded: "mex"} {
+		session := place.ShortHash(root)
+		personHook(t, env, "claude-code", "SessionStart", session, root, nil)
+		if line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", session, root, nil); !strings.HasSuffix(line, " · "+want) {
+			t.Errorf("%s: got %q, want next step %q", root, line, want)
 		}
 	}
 }

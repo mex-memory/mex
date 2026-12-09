@@ -90,7 +90,7 @@ func TestStopSendsBackOnceForAMissedCIObligation(t *testing.T) {
 			t.Fatalf("reason lacks %q:\n%s", want, r.Reason)
 		}
 	}
-	const ask = "MEX asked the agent to follow up on a check before finishing."
+	const ask = "asked the agent to run npm run -w packages/api test before finishing"
 	if r.PersonLine != ask || strings.Contains(r.PersonLine, "sending you back") {
 		t.Fatalf("person line: %q", r.PersonLine)
 	}
@@ -98,7 +98,7 @@ func TestStopSendsBackOnceForAMissedCIObligation(t *testing.T) {
 	// The agent's continuation edits there again and still doesn't run it:
 	// never twice for one rule in one epoch.
 	f.journal(editRow("packages/api/src/other.ts"))
-	if r := stopNow(f); r.Decision != "" || strings.Contains(r.PersonLine, "MEX asked") {
+	if r := stopNow(f); r.Decision != "" || r.PersonLine != "" {
 		t.Fatalf("sent back twice: %+v", r)
 	}
 	// A new epoch (compaction) may send it back once more.
@@ -445,7 +445,7 @@ func TestStopDirectTests(t *testing.T) {
 					t.Fatalf("reason lacks %q:\n%s", want, r.Reason)
 				}
 			}
-			const ask = "MEX asked the agent to run the tests before finishing."
+			const ask = "asked the agent to run " + stopTestFile + " before finishing"
 			if r.PersonLine != ask || strings.Contains(r.Reason, ask) {
 				t.Fatalf("person line: %q\nreason: %s", r.PersonLine, r.Reason)
 			}
@@ -981,5 +981,26 @@ func TestStopNodeTestNamesTheEditedFile(t *testing.T) {
 				t.Fatalf("filtered run did not send back: %+v", r)
 			}
 		})
+	}
+}
+
+func TestStopPersonLineNamesWhatWasAsked(t *testing.T) {
+	cases := []struct {
+		found []stopFinding
+		want  string
+	}{
+		{[]stopFinding{{checkKind: "command", proof: []string{"npm test"}}}, "asked the agent to run npm test before finishing"},
+		{[]stopFinding{{checkKind: "tests", proof: []string{"src/a.test.ts"}}, {checkKind: "lockfile", files: []string{"yarn.lock"}}},
+			"asked the agent to run src/a.test.ts and fix yarn.lock before finishing"},
+		{[]stopFinding{{checkKind: "generated", files: []string{"api.gen.ts"}}}, "asked the agent to regenerate api.gen.ts before finishing"},
+		// A finding without its target still says something true instead of failing.
+		{[]stopFinding{{checkKind: "command", title: "Run the API checks"}}, "asked the agent to follow up on Run the API checks before finishing"},
+		{[]stopFinding{{checkKind: "new"}}, "asked the agent to follow up on a check before finishing"},
+		{nil, ""},
+	}
+	for _, c := range cases {
+		if got := stopPersonLine(c.found); got != c.want {
+			t.Errorf("%+v: got %q, want %q", c.found, got, c.want)
+		}
 	}
 }

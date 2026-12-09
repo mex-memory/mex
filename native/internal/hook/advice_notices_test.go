@@ -81,15 +81,20 @@ func TestAdviceReceiptFollowsCompleteVisibleOutput(t *testing.T) {
 				}
 				return seen
 			}
-			Run([]string{agent, "SessionStart"}, strings.NewReader(string(payload)), failedJudgeOutput{}, io.Discard, env)
+			_, start := run(t, []string{agent, "SessionStart"}, strings.NewReader(string(payload)), env)
+			if strings.Contains(start, "local advisories") || shown() {
+				t.Fatal("hidden start displayed or acknowledged the advisory")
+			}
+			Run([]string{agent, "UserPromptSubmit"}, strings.NewReader(string(payload)), failedJudgeOutput{}, io.Discard, env)
 			if shown() {
 				t.Fatal("failed output marked advisory shown")
 			}
-			_, out := run(t, []string{agent, "SessionStart"}, strings.NewReader(string(payload)), env)
-			if !strings.Contains(out, "local advisories") || !shown() {
+			_, out := run(t, []string{agent, "UserPromptSubmit"}, strings.NewReader(string(payload)), env)
+			want := agent == "claude-code"
+			if strings.Contains(out, "local advisories") != want || shown() != want {
 				t.Fatal(out, shown())
 			}
-			_, again := run(t, []string{agent, "SessionStart"}, strings.NewReader(string(payload)), env)
+			_, again := run(t, []string{agent, "UserPromptSubmit"}, strings.NewReader(string(payload)), env)
 			if strings.Contains(again, "local advisories") {
 				t.Fatal(again)
 			}

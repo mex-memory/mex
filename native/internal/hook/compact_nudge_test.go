@@ -56,7 +56,7 @@ func TestCompactTopicNudgeIsPersonOnlyAndOncePerContext(t *testing.T) {
 			}
 			got := send("UserPromptSubmit", "Design keyboard navigation for toolbar menus.")
 			person := string(got["systemMessage"])
-			if !strings.Contains(person, "270k") || !strings.Contains(person, test.command) || !strings.Contains(person, "/compact") ||
+			if (strings.Contains(person, "270k") && strings.Contains(person, test.command) && strings.Contains(person, "/compact")) != (test.agent == "claude-code") ||
 				strings.Contains(string(got["hookSpecificOutput"]), "Starting a new topic") {
 				t.Fatalf("expected a person-only compaction nudge: %v", got)
 			}
@@ -69,8 +69,8 @@ func TestCompactTopicNudgeIsPersonOnlyAndOncePerContext(t *testing.T) {
 				t.Fatalf("nudge used the stale pre-compaction count: %s", got["systemMessage"])
 			}
 			write(t, path, test.count+"\n"+test.boundary+"\n"+test.count+"\n")
-			if got := send("UserPromptSubmit", "Polish printer calibration reference charts."); !strings.Contains(string(got["systemMessage"]), "270k") {
-				t.Fatalf("nudge did not reset on compaction: %s", got["systemMessage"])
+			if got := send("UserPromptSubmit", "Polish printer calibration reference charts."); got["systemMessage"] != nil {
+				t.Fatalf("a second notice escaped the session budget: %s", got["systemMessage"])
 			}
 		})
 	}
