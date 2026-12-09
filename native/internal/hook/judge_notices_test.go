@@ -106,7 +106,7 @@ func TestJudgePreviewSummaryDoesNotAuthorizeATrackedUpdate(t *testing.T) {
 			if json.Unmarshal([]byte(out), &reply) != nil || strings.Contains(out, "old claim") || shown() {
 				t.Fatalf("summary exposed the diff or authorized the update: %s", out)
 			}
-			if strings.Contains(out, "A rule update was proposed") != (agent == "claude-code") {
+			if !strings.Contains(out, "A rule update was proposed") || strings.Contains(out, "additionalContext\":\"MEX ·") {
 				t.Fatalf("wrong visibility: %s", out)
 			}
 			if reply["decision"] != nil {

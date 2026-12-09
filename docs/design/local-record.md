@@ -1081,7 +1081,9 @@ moment. The shim uses a per-session file to find queued work without opening
 SQLite on an idle pre-tool hook. It sends at most one line per hook reply.
 Explicit controls have their own reply. Activity uses one merged line per
 turn and a session cap. Unprompted information has a separate one-per-session
-budget. Checkout notices can wait for a later session in that checkout.
+budget. A compaction nudge is outside that budget: it shows once per context
+and again after compaction, because the context it describes is new.
+Checkout notices can wait for a later session in that checkout.
 
 Queued lines wait for a session start, prompt or Stop that the host shows.
 Claude Code names its surface in `CLAUDE_CODE_ENTRYPOINT`: the terminal

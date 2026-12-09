@@ -91,7 +91,9 @@ func PipelineExit(command, output string, code *int) (exit *int, piped bool) {
 }
 
 // summaryPart binds a verdict only when the output has one possible source.
-// Combining two runners in one hook response loses that association.
+// A script interpreter or a file tool beside a check is not another source:
+// those commands do not print a runner summary. Two checks, or a check beside
+// another command that can print one, stay unknown.
 func summaryPart(command, output string) int {
 	if output == "" {
 		return 0
@@ -103,12 +105,8 @@ func summaryPart(command, output string) int {
 		if len(words) == 0 || strings.HasPrefix(text, "#") || shellparse.ProvenReadOnly(text) {
 			continue
 		}
-		program := strings.TrimSuffix(strings.ToLower(words[0]), ".exe")
-		if passThrough[program] || strings.HasPrefix(program, "format-") {
-			continue
-		}
-		switch program {
-		case "cd", "true", "false", "set", "sed", "set-content", "add-content":
+		program := programBase(words[0])
+		if passThrough[program] || strings.HasPrefix(program, "format-") || !summaryCandidate(program, text) {
 			continue
 		}
 		if candidate != 0 {
@@ -126,6 +124,41 @@ func summaryPart(command, output string) int {
 		return candidate
 	}
 	return 0
+}
+
+// summaryCandidate reports a part that can print a runner summary. File tools
+// and interpreters running an ordinary script cannot; an interpreter whose
+// words name a runner can.
+func summaryCandidate(program, text string) bool {
+	switch program {
+	case "cd", "true", "false", "set", "sed", "set-content", "add-content",
+		"cp", "mv", "rm", "mkdir", "touch", "chmod", "git", "copy", "move", "del":
+		return false
+	case "node", "nodejs", "bun", "deno", "python", "python3", "py", "ruby", "perl", "php":
+		return summarySource(text)
+	}
+	return true
+}
+
+func summarySource(text string) bool {
+	if shellparse.CheckLike(text) {
+		return true
+	}
+	for _, w := range strings.Fields(shellparse.WithoutRedirects(text)) {
+		switch programBase(w) {
+		case "pytest", "py.test", "phpunit", "rspec", "gotestsum", "vitest", "jest", "mocha", "richgo":
+			return true
+		}
+	}
+	return false
+}
+
+func programBase(w string) string {
+	w = strings.ReplaceAll(w, "\\", "/")
+	if i := strings.LastIndex(w, "/"); i >= 0 {
+		w = w[i+1:]
+	}
+	return strings.TrimSuffix(strings.ToLower(w), ".exe")
 }
 
 type summary struct {

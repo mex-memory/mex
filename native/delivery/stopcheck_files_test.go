@@ -127,13 +127,22 @@ func TestStopDistinguishesGeneratedOutputFromNamedWrites(t *testing.T) {
 		{"redirected generator output", "npm run generate > src/gen/api.ts", 1, false},
 		{"in place edit", "sed -i 's/a/b/' src/gen/api.ts", 1, true},
 		{"literal shell write", "cat > src/gen/api.ts <<'EOF'\n// DO NOT EDIT\nEOF\n", 1, true},
+		{"generator after the hand edit", "sed -i 's/a/b/' src/gen/api.ts; npm run generate", 1, false},
+		{"generator before the hand edit", "npm run generate; sed -i 's/a/b/' src/gen/api.ts", 2, true},
+		{"later generator left the file alone", "npm run generate", 0, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			f := newFixture(t)
 			generatedPitfall(f)
 			f.start("startup")
 			const rel = "src/gen/api.ts"
-			f.file(rel, "// DO NOT EDIT\nexport const x = 2\n")
+			p := f.file(rel, "// DO NOT EDIT\nexport const x = 2\n")
+			// The journal row is written after the command, so a generator in
+			// that command cannot leave a newer mtime than the edit row.
+			past := time.Now().Add(-time.Hour)
+			if err := os.Chtimes(filepath.FromSlash(p), past, past); err != nil {
+				t.Fatal(err)
+			}
 			row := editRow(rel)
 			row.ShellPart = tc.part
 			f.journal(row, commandRow(tc.command, 0))

@@ -201,8 +201,11 @@ func TestHeldOutTypedNoteSavesAndConsumesPrompt(t *testing.T) {
 			code, out = run(t, []string{fixture.agent, "UserPromptSubmit"}, promptPayload(fixture.session, root, "mex note: "+note), env)
 			var reply map[string]string
 			const confirmation = "MEX · Saved personal note " + noteID + " on this machine · mex share"
+			// A consumed prompt's confirmation is the block reason. That is the
+			// channel every surface shows, and it never reaches the model.
 			if err := json.Unmarshal([]byte(out), &reply); code != 0 || err != nil || len(reply) != 2 ||
-				reply["decision"] != "block" || reply["systemMessage"] != confirmation {
+				reply["decision"] != "block" || reply["reason"] != confirmation ||
+				strings.Contains(out, "systemMessage") || strings.Contains(out, "additionalContext") {
 				t.Fatalf("note hook exit %d, reply %q, error %v", code, out, err)
 			}
 			body, err := os.ReadFile(savedNote)

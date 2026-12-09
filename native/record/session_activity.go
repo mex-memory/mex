@@ -99,7 +99,7 @@ func (h *Hooks) SessionLineBudget(session Session, turn string) (infos, events i
 	ctx, cancel := context.WithTimeout(context.Background(), h.budget.reader)
 	defer cancel()
 	err = h.db.QueryRowContext(ctx, `SELECT
-		count(DISTINCT CASE WHEN kind NOT IN ('event','event-limit','prompted') THEN shown_at END),
+		count(DISTINCT CASE WHEN kind NOT IN ('event','event-limit','prompted','lever') THEN shown_at END),
 		count(DISTINCT CASE WHEN kind IN ('event','event-limit') THEN shown_at END),
 		coalesce(max(kind IN ('event','event-limit') AND shown_at>=?),0)
 		FROM session_outbox WHERE shown_agent=? AND shown_session=? AND shown_at IS NOT NULL`,
@@ -134,7 +134,7 @@ func (h *Hooks) AlreadyShowedLine(session Session, kind, text string) (bool, err
 	var one int
 	err := h.db.QueryRowContext(ctx, `SELECT 1 FROM session_outbox WHERE shown_text=? AND
 		shown_at IS NOT NULL AND ((kind='event' AND ?='event' AND shown_agent=? AND shown_session=?) OR
-		(kind NOT IN ('event','prompted','errors') AND ? NOT IN ('event','errors') AND checkout=?)) LIMIT 1`,
+		(kind NOT IN ('event','prompted','errors','lever') AND ? NOT IN ('event','errors','lever') AND checkout=?)) LIMIT 1`,
 		text, kind, session.Agent, session.SessionID, kind, session.Checkout).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

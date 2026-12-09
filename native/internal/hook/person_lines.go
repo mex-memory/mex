@@ -100,7 +100,7 @@ func shortenLine(text string, limit int) string {
 
 func personLine(text, next string) string {
 	text, next = plainLineText(text), plainLineText(next)
-	text = strings.TrimPrefix(strings.TrimPrefix(text, "MEX · "), "MEX: ")
+	text = strings.TrimPrefix(strings.TrimPrefix(strings.TrimPrefix(text, "MEX · "), "MEX: "), "MEX ")
 	if what, step, ok := strings.Cut(text, " · "); ok && next == "" {
 		text, next = what, step
 	}
@@ -347,11 +347,19 @@ func choosePersonLine(pending []localrecord.SessionLine, infos, events int, even
 		}
 		return eventLines, personLine(mergeEventLines(eventLines), "mex what")
 	}
+	// A compaction nudge keeps its own once-per-context flag, which resets
+	// after compaction. It must not spend the one info line: that would
+	// leave the reset nudge queued for the rest of the session.
 	if infos == 0 {
 		for _, l := range pending {
-			if l.Kind != "event" {
+			if l.Kind != "event" && l.Kind != "lever" {
 				return []localrecord.SessionLine{l}, l.Text
 			}
+		}
+	}
+	for _, l := range pending {
+		if l.Kind == "lever" {
+			return []localrecord.SessionLine{l}, l.Text
 		}
 	}
 	return nil, ""

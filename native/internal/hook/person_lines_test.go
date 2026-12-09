@@ -160,7 +160,7 @@ func TestPersonStopAsksForACommandAndRecordsWhetherItRan(t *testing.T) {
 			register(t, h, root, projectID, "on", "")
 			seedStopProof(t, h, root, agent, "proof")
 			line, out := personHook(t, env, agent, "Stop", "proof", root, nil)
-			if !strings.Contains(out, stopProofCommand) || agent == "claude-code" && !strings.Contains(line, stopProofCommand) {
+			if !strings.Contains(line, stopProofCommand) || !strings.Contains(out, stopProofCommand) {
 				t.Fatal(out)
 			}
 			loc := hooksLocation(h, h.mex)
@@ -226,6 +226,10 @@ func TestPersonComposerKeepsUnicodeOnOneRowAndTheNextStep(t *testing.T) {
 	if !utf8.ValidString(line) || len(line) >= 120 || !strings.HasSuffix(line, " · mex what") ||
 		strings.ContainsAny(line, "\r\n\u2028\u2029\u202e\x00") {
 		t.Fatal(line)
+	}
+	repeated := personLine("MEX measured enough long sessions to suggest a compaction window", "mex compact")
+	if strings.Contains(repeated, "MEX · MEX") || !strings.HasPrefix(repeated, "MEX · measured enough") {
+		t.Fatal(repeated)
 	}
 }
 
@@ -598,5 +602,47 @@ func TestPersonRoutesLedgerAndDeliveryNoticesByPriority(t *testing.T) {
 	personHook(t, env, "claude-code", "SessionStart", "two", root, nil)
 	if line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", "two", root, nil); !strings.Contains(line, "shell output trimming") || !strings.HasSuffix(line, " · mex on --lever shell-trim") {
 		t.Fatalf("ledger notice missing: %q", line)
+	}
+}
+
+// A compaction nudge is outside the one-info budget, so a notice can still
+// be shown later in the same session.
+func TestPersonNudgeLeavesTheInfoLineFree(t *testing.T) {
+	h, env := fakeHome(t, true)
+	root, err := place.RealPath(repo(t, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	register(t, h, root, projectID, "on", "")
+	const session = "nudge-budget"
+	seed := func(key, kind, text, next string, priority int) {
+		t.Helper()
+		outbox := sessionOutbox{ev: contract.Event{Agent: "claude-code", SessionID: session, Checkout: root, ProjectID: projectID}, h: h, directory: h.mex, now: time.Now()}
+		outbox.lines = append(outbox.lines, localrecord.SessionLine{Key: key, Kind: kind, Text: personLine(text, next), Priority: priority})
+		base := filepath.Join(h.mex, "person-outbox")
+		if err := os.MkdirAll(base, 0700); err != nil {
+			t.Fatal(err)
+		}
+		hooks, err := localrecord.OpenHooks(hooksLocation(h, h.mex))
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hooks.Close()
+		if !outbox.save(hooks, filepath.Join(base, outbox.identity()), filepath.Join(base, "repo-"+place.ShortHash(root))) {
+			t.Fatal("could not seed the outbox")
+		}
+	}
+	prompt := func() string {
+		t.Helper()
+		line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", session, root, map[string]any{"prompt": "continue"})
+		return line
+	}
+	seed("nudge", "lever", "Context is about 270k tokens", "/compact", ledgerLinePriority)
+	if got := prompt(); !strings.Contains(got, "270k") || strings.Contains(got, "hook error") {
+		t.Fatal(got)
+	}
+	seed("notice", "info", "1 hook error today, your agent kept working", "mex doctor", errorLinePriority)
+	if got := prompt(); !strings.Contains(got, "hook error") || strings.Contains(got, "270k") {
+		t.Fatal(got)
 	}
 }

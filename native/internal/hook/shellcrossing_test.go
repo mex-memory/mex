@@ -137,12 +137,18 @@ func TestShellCrossThroughTheHook(t *testing.T) {
 	stop = hookSend(t, env, "codex", "Stop", map[string]any{
 		"session_id": "s-codex", "cwd": root, "hook_event_name": "Stop",
 	})
-	if strings.Contains(stop, "systemMessage") || strings.Contains(stop, "Dates stay on date-fns.") || strings.Contains(stop, `"decision":"block"`) {
+	if !strings.Contains(stop, `"systemMessage"`) || !strings.Contains(stop, "went ahead") || !strings.Contains(stop, "Dates stay on date-fns.") ||
+		strings.Contains(stop, `"decision":"block"`) || strings.Contains(stop, "additionalContext") {
 		t.Fatalf("codex stop: %s", stop)
 	}
 	events, lines, err := localrecord.ReadSessionActivity(filepath.Join(h.mex, "hooks.db"), "codex", "s-codex", root)
-	if err != nil || len(events) != 2 || len(lines) != 2 || lines[0].ShownAt != "" || lines[1].ShownAt != "" {
-		t.Fatalf("codex pending activity: %v %v %v", events, lines, err)
+	if err != nil || len(events) != 2 || len(lines) != 2 {
+		t.Fatalf("codex activity: %v %v %v", events, lines, err)
+	}
+	for _, l := range lines {
+		if l.ShownAt == "" || l.Moment != "stop" {
+			t.Fatalf("codex line was not marked shown at stop: %+v", l)
+		}
 	}
 	if err := hooks.Close(); err != nil {
 		t.Fatal(err)

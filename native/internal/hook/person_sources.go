@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"github.com/mex-memory/mex/native/internal/contract"
 	localrecord "github.com/mex-memory/mex/native/record"
@@ -101,7 +102,7 @@ func (a *sessionOutbox) notices(lever string, captureOn bool) {
 	}
 	if captureOn {
 		compactOfferNotice(ev, a.h, a.directory, a.now, func(id, command string) {
-			a.info(id, "compact", "MEX measured enough long sessions to suggest a compaction window", command,
+			a.info(id, "compact", "Measured enough long sessions to suggest a compaction window", command,
 				offerLinePriority, true, noticeIDs(id))
 		})
 	}
@@ -129,7 +130,10 @@ func (a *sessionOutbox) notices(lever string, captureOn bool) {
 				next = "/new or /compact"
 			}
 		}
-		a.info("lever:"+a.identity()+":"+place.ShortHash(lever), "lever", what, next, ledgerLinePriority, false, "")
+		// The same sentence can be true again after compaction. The nudge state
+		// decides whether it is new; the key includes the time so the old row
+		// does not swallow it.
+		a.info("lever:"+a.identity()+":"+a.now.UTC().Format(time.RFC3339Nano)+":"+place.ShortHash(lever), "lever", what, next, ledgerLinePriority, false, "")
 	}
 }
 

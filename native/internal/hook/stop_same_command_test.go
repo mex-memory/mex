@@ -71,6 +71,8 @@ CI runs npm run check.
 		{name: "or list skips check", command: "echo x > core/order.js; true || npm run check", back: true},
 		{name: "passing pipeline", command: "echo x > core/order.js; npm run check 2>&1 | tail", output: "Tests  2 passed"},
 		{name: "failing pipeline", command: "echo x > core/order.js; npm run check 2>&1 | tail", output: "Tests  1 failed", back: true},
+		{name: "script hides a failing pipeline", command: "echo x > core/order.js; node edit.mjs; npm run check 2>&1 | tail", output: "Tests  1 failed", back: true},
+		{name: "script beside a passing pipeline", command: "echo x > core/order.js; node edit.mjs; npm run check 2>&1 | tail", output: "Tests  2 passed"},
 		{name: "check after write with tee", command: "echo x > core/order.js && npm run check | tee out.txt", output: "Tests  2 passed"},
 		{name: "check alone with tee", command: "npm run check | tee out.txt", output: "Tests  1 failed"},
 		{name: "check after write with redirect", command: "echo x > core/order.js; npm run check > out.log"},

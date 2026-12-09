@@ -600,6 +600,27 @@ func TestStopDoesNotClaimConcurrentWritesFromAFailedCall(t *testing.T) {
 	}
 }
 
+func TestStopDoesNotSendBackForAFileTheCheckItselfWrote(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			h, env := fakeHome(t, true)
+			root := gitRepo(t)
+			register(t, h, root, projectID, "on", "")
+			const session = "stop-check-output"
+			seedStopProof(t, h, root, agent, session)
+			write(t, filepath.Join(root, "packages", "api", "fmt.ts"), "export const formatted = true\n")
+			if code, out, stderr := postShell(t, env, agent, "Bash", root, session, stopProofCommand, 0); code != 0 || stderr != "" {
+				t.Fatalf("shell exit %d: %s %s", code, out, stderr)
+			}
+			calls := capture.GitCalls()
+			code, out, stderr := stopShell(t, env, agent, root, session)
+			if code != 0 || stderr != "" || strings.TrimSpace(out) != "{}" || capture.GitCalls() != calls {
+				t.Fatalf("the check's own file: exit %d calls %d->%d %s %s", code, calls, capture.GitCalls(), out, stderr)
+			}
+		})
+	}
+}
+
 func TestStopCountsAFileAScriptChangedDuringTheCall(t *testing.T) {
 	for _, agent := range []string{"claude-code", "codex"} {
 		for _, checked := range []bool{false, true} {

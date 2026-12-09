@@ -71,6 +71,27 @@ func TestPipelineExitRunnerSummaries(t *testing.T) {
 	}
 }
 
+func TestSummaryPartAttributesTheCheckBesideAWriter(t *testing.T) {
+	cases := []struct {
+		name, command, output string
+		want                  int
+	}{
+		{"script then a failing pipeline", "node edit.mjs; npm test 2>&1 | tail", "Tests  1 failed\n", -2},
+		{"script then a passing pipeline", "node edit.mjs; npm test 2>&1 | tail", "Tests  2 passed\n", 2},
+		{"python module then a filter", "node edit.mjs; python -m pytest | tail", "==== 1 failed in 0.12s ====\n", -2},
+		{"a custom script is its own source", "./scripts/ci.sh | tail", "Tests  1 failed\n", -1},
+		{"two checks stay unknown", "npm test; npm run lint", "Tests  1 failed\n", 0},
+		{"a script beside a check stays unknown", "./scripts/ci.sh; npm test | tail", "Tests  1 failed\n", 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if got := summaryPart(c.command, c.output); got != c.want {
+				t.Fatalf("summaryPart = %d, want %d", got, c.want)
+			}
+		})
+	}
+}
+
 func TestPipelineExitKeepsOrDropsTheShellsCode(t *testing.T) {
 	cases := map[string]struct {
 		command, want string

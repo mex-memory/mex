@@ -81,6 +81,7 @@ func TestAdviceReceiptFollowsCompleteVisibleOutput(t *testing.T) {
 				}
 				return seen
 			}
+			// No surface is named, so a session start stays queued until the prompt.
 			_, start := run(t, []string{agent, "SessionStart"}, strings.NewReader(string(payload)), env)
 			if strings.Contains(start, "local advisories") || shown() {
 				t.Fatal("hidden start displayed or acknowledged the advisory")
@@ -90,8 +91,7 @@ func TestAdviceReceiptFollowsCompleteVisibleOutput(t *testing.T) {
 				t.Fatal("failed output marked advisory shown")
 			}
 			_, out := run(t, []string{agent, "UserPromptSubmit"}, strings.NewReader(string(payload)), env)
-			want := agent == "claude-code"
-			if strings.Contains(out, "local advisories") != want || shown() != want {
+			if !strings.Contains(out, "local advisories") || !shown() || strings.Contains(out, "additionalContext\":\"MEX ·") {
 				t.Fatal(out, shown())
 			}
 			_, again := run(t, []string{agent, "UserPromptSubmit"}, strings.NewReader(string(payload)), env)

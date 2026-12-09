@@ -125,6 +125,7 @@ func TestStopObligationSettledByACommandAfterTheLastEdit(t *testing.T) {
 		"writes on both sides of the check":                            {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node a.mjs; npm run -w packages/api test; node b.mjs", 0)}},
 		"a removal after the check":                                    {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test; rm edit.mjs", 0)}},
 		"a status without a runner summary leaves the check uncertain": {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("node edit.mjs; npm run -w packages/api test; git status --short", 1)}},
+		"and list with a later failure and no summary":                 {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("npm run -w packages/api test && git status", 1)}},
 		"a runner summary shows an earlier failure":                    {rows: []record.JournalRow{editRow("packages/api/a.ts"), {Kind: "command", Text: "npm test; git status", RunnerPart: -1}}, deny: true},
 		"a truncated command":                                          {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow(shellparse.TruncatedPart+"\nnpm run lint", 0)}},
 		"from inside the package":                                      {rows: []record.JournalRow{editRow("packages/api/a.ts"), commandRow("cd packages/api && npm test", 0)}},

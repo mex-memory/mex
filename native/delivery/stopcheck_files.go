@@ -103,6 +103,12 @@ func regenerated(ev contract.Event, rel string, editID int64, turn stopTurn) boo
 		if writePart > 0 && cmd.generatedAt(edit) {
 			return true // the generator's own named output
 		}
+		// The edit row is stamped when the command returns, so a generator
+		// later in that same command cannot leave a newer mtime. A generator
+		// in a later command still has to show a newer file.
+		if writePart > 0 && cmd.covers(writePart, false, generatorCommand) {
+			return true
+		}
 		if err == nil && ok && info.ModTime().After(at) && cmd.covers(writePart, false, generatorCommand) {
 			return true
 		}

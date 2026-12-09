@@ -142,21 +142,66 @@ func TestOffNoticeOncePerRepo(t *testing.T) {
 	assertEmptyReply(t, 0, out)
 }
 
-func TestOffNoticeWaitsOnCodexWithoutAConfirmedSurface(t *testing.T) {
-	h, env := fakeHome(t, true)
-	root := repo(t, t.TempDir())
-	real, err := place.RealPath(root)
-	if err != nil {
-		t.Fatal(err)
+func TestOffNoticeShowsAtTheFirstMomentEachSurfaceShows(t *testing.T) {
+	cases := []struct {
+		agent, entrypoint, first string
+	}{
+		{"codex", "", "UserPromptSubmit"},
+		{"codex", "cli", "UserPromptSubmit"},
+		{"claude-code", "cli", "SessionStart"},
+		{"claude-code", "claude-desktop", "UserPromptSubmit"},
+		{"claude-code", "claude-vscode", "UserPromptSubmit"},
+		{"claude-code", "", "UserPromptSubmit"},
+		{"claude-code", "sdk-ts", "UserPromptSubmit"},
 	}
-	for _, event := range []string{"SessionStart", "UserPromptSubmit", "Stop"} {
-		if line, _ := personHook(t, env, "codex", event, "s", root, nil); line != "" {
-			t.Fatal(line)
+	for _, c := range cases {
+		name := c.entrypoint
+		if name == "" {
+			name = "unknown"
 		}
-	}
-	_, lines, err := localrecord.ReadSessionActivity(filepath.Join(h.mex, "hooks.db"), "codex", "s", real)
-	if err != nil || len(lines) != 1 || lines[0].Kind != "off" || lines[0].ShownAt != "" {
-		t.Fatalf("want one pending off notice, got %+v %v", lines, err)
+		t.Run(c.agent+"/"+name, func(t *testing.T) {
+			h, env := fakeHome(t, true)
+			env = withEnv(env, map[string]string{"CLAUDE_CODE_ENTRYPOINT": c.entrypoint})
+			root := repo(t, t.TempDir())
+			real, err := place.RealPath(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db := filepath.Join(h.mex, "hooks.db")
+			read := func() []localrecord.SessionLine {
+				t.Helper()
+				_, lines, err := localrecord.ReadSessionActivity(db, c.agent, "s", real)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lines
+			}
+			const want = "MEX · Off in this repo · mex"
+			line, _ := personHook(t, env, c.agent, "SessionStart", "s", root, nil)
+			lines := read()
+			if len(lines) != 1 || lines[0].Kind != "off" {
+				t.Fatalf("session start queued %+v", lines)
+			}
+			if c.first == "SessionStart" {
+				if line != want || lines[0].ShownAt == "" || lines[0].Moment != "session_start" {
+					t.Fatalf("session start line %q row %+v", line, lines[0])
+				}
+			} else if line != "" || lines[0].ShownAt != "" || lines[0].Moment != "" {
+				t.Fatalf("hidden session start was marked shown: %q %+v", line, lines[0])
+			}
+			line, _ = personHook(t, env, c.agent, "UserPromptSubmit", "s", root, nil)
+			lines = read()
+			if c.first == "UserPromptSubmit" {
+				if line != want || len(lines) != 1 || lines[0].ShownAt == "" || lines[0].Moment != "prompt" {
+					t.Fatalf("prompt line %q row %+v", line, lines)
+				}
+			} else if line != "" {
+				t.Fatalf("repeated at the prompt: %q", line)
+			}
+			if line, _ = personHook(t, env, c.agent, "Stop", "s", root, nil); line != "" {
+				t.Fatalf("repeated at stop: %q", line)
+			}
+		})
 	}
 }
 
