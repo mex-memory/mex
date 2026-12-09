@@ -36,16 +36,19 @@ func judgeNotice(ev contract.Event, h home, directory string) (string, string) {
 	location := hooksLocation(h, directory)
 	reader, err := localrecord.OpenRecord(location)
 	if err != nil {
+		noteFeatureError(directory, ev.Agent, string(ev.Kind), codeNotice, err, time.Now())
 		return "", ""
 	}
 	defer reader.Close()
 	hooks, err := localrecord.OpenHooks(location)
 	if err != nil {
+		noteFeatureError(directory, ev.Agent, string(ev.Kind), codeNotice, err, time.Now())
 		return "", ""
 	}
 	defer hooks.Close()
 	for _, id := range ids {
 		if shown, err := hooks.NoticeShown(id); err != nil {
+			noteFeatureError(directory, ev.Agent, string(ev.Kind), codeNotice, err, time.Now())
 			return "", ""
 		} else if shown {
 			continue
@@ -56,6 +59,7 @@ func judgeNotice(ev contract.Event, h home, directory string) (string, string) {
 		}
 		notice, err := reader.JudgeNotice(id, kind+"-preview."+key, kind+"-updated."+key)
 		if err != nil {
+			noteFeatureError(directory, ev.Agent, string(ev.Kind), codeNotice, err, time.Now())
 			return "", ""
 		}
 		if notice == nil {

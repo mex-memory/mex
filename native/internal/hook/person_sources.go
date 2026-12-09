@@ -79,6 +79,9 @@ func (a *sessionOutbox) notices(lever string, captureOn bool) {
 	if ev.AgentID != "" || ev.SessionID == "" || ev.Kind == contract.PreTool && lever == "" {
 		return
 	}
+	if faultFeature(a.directory, ev.Agent, string(ev.Kind), codeNotice, a.now) {
+		return
+	}
 	// Sources that check the worktree stay off the pre-tool path.
 	if ev.Kind == contract.SessionStart || ev.Kind == contract.Prompt || ev.Kind == contract.Stop {
 		if id, raw := judgeNotice(ev, a.h, a.directory); id != "" {
@@ -95,6 +98,9 @@ func (a *sessionOutbox) notices(lever string, captureOn bool) {
 	if ev.Kind == contract.SessionStart {
 		if line, mark := errorsNotice(a.directory, a.now); line != "" {
 			a.info("errors:"+mark, "errors", line, "", errorLinePriority, true, mark)
+		}
+		if line, mark := busyNotice(a.directory, a.now); line != "" {
+			a.info("busy:"+mark, "busy", line, "", busyLinePriority, true, mark)
 		}
 	}
 	if ids, line := adviceNotice(ev, a.h, a.directory); len(ids) != 0 {

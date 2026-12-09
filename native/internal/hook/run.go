@@ -396,7 +396,19 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	if share != nil && !share.Ready() {
 		share.SetDirs(shellHintDirs(ev, recordDirectory, hookShellCommands(ev), changes))
 	}
-	denv := delivery.Environment{Notices: canNotice, NoContext: !known || toModel.Context == adapter.ChannelNone, CaptureDisabled: !captureOn, Trace: h.deliveryTrace, Scorer: h.scorer, Aids: h.aids, Surfaces: h.surfaces, Home: h.mex, RecordDirectory: recordDirectory, Now: now, Changed: changes.Lines, ShellMtimes: changes.ShellMtimes, Worktree: share, RecordShellChanges: func(changed delivery.ChangedLines, mtimes map[string]int64) {
+	if ev.Kind == contract.SessionStart && ev.AgentID == "" && (ev.Agent == "claude-code" || ev.Agent == "codex") {
+		noteKilledHooks(recordDirectory, now)
+	}
+	h.armGiveUp(ev.Agent, nativeEvent, now)
+	stopMark := armSlowHookMark(recordDirectory, ev.Agent, nativeEvent, now)
+	defer stopMark()
+	if h.ranOut(recordDirectory, ev.Agent, nativeEvent, now) {
+		out, _ := profile.Render(ev, contract.Reply{})
+		return out
+	}
+	denv := delivery.Environment{Notices: canNotice, NoContext: !known || toModel.Context == adapter.ChannelNone, CaptureDisabled: !captureOn, Trace: h.deliveryTrace, Scorer: h.scorer, Aids: h.aids, Surfaces: h.surfaces, Home: h.mex, RecordDirectory: recordDirectory, Now: now, Changed: changes.Lines, ShellMtimes: changes.ShellMtimes, Worktree: share, Fail: func(feature string, err error) {
+		noteFeatureError(recordDirectory, ev.Agent, nativeEvent, feature, err, now)
+	}, RecordShellChanges: func(changed delivery.ChangedLines, mtimes map[string]int64) {
 		noteShellChanged(changedPath(recordDirectory, ev), changed, mtimes)
 	}, KeepSession: func(agent, id string) bool {
 		info, err := os.Stat(filepath.Join(h.heartbeatDir(agent), safeName(id)))
@@ -431,14 +443,14 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		}
 	}
 	// The speed bump, on every agent whose pre-tool hook can deny a call.
-	if ev.Kind == contract.PreTool && !h.levers.raw && !h.levers.noBump && !failed {
+	if !h.ranOut(recordDirectory, ev.Agent, nativeEvent, now) && ev.Kind == contract.PreTool && !h.levers.raw && !h.levers.noBump && !failed {
 		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.Deny {
 			reply = mergeReplies(reply, delivery.SpeedBump(ev, denv))
 		}
 	}
 	// Proof checks at Stop, on every agent that can send the agent back.
 	// They read the session's changed lines, which other stops don't load.
-	if ev.Kind == contract.Stop && (ev.Agent == "claude-code" || ev.Agent == "codex" || h.getenv("MEX_EARLY_AGENTS") == "1") && !h.levers.raw && !h.levers.noStop && !failed && reply.Decision != contract.Deny {
+	if !h.ranOut(recordDirectory, ev.Agent, nativeEvent, now) && ev.Kind == contract.Stop && (ev.Agent == "claude-code" || ev.Agent == "codex" || h.getenv("MEX_EARLY_AGENTS") == "1") && !h.levers.raw && !h.levers.noStop && !failed && reply.Decision != contract.Deny {
 		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.Deny {
 			senv := denv
 			changed := loadChanged(changedPath(recordDirectory, ev))
@@ -454,30 +466,39 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		}
 	}
 	leverStart := time.Now()
-	leverReply, measured := levers(ev, h, recordDirectory, now, captureOn)
+	var leverReply contract.Reply
+	var measured *localrecord.LeverObservation
+	if !h.ranOut(recordDirectory, ev.Agent, nativeEvent, now) {
+		leverReply, measured = levers(ev, h, recordDirectory, now, captureOn)
+	}
 	leverTime := time.Since(leverStart)
 	leverDenied := reply.Decision != contract.Deny
 	reply = mergeReplies(reply, leverReply)
 	// One line, once per session, after a commit that reads like a decision.
-	if line := delivery.DecisionPrompt(ev, recordDirectory); line != "" {
-		if reply.Context != "" {
-			reply.Context += "\n\n"
+	late := h.ranOut(recordDirectory, ev.Agent, nativeEvent, now)
+	if !late {
+		if line := delivery.DecisionPrompt(ev, recordDirectory); line != "" {
+			if reply.Context != "" {
+				reply.Context += "\n\n"
+			}
+			reply.Context += line
 		}
-		reply.Context += line
 	}
 	// A rule stated in passing, quoted back so the agent can keep it.
-	if line := delivery.RulePrompt(ev); line != "" && !failed {
-		if reply.Context != "" {
-			reply.Context += "\n\n"
+	if !late {
+		if line := delivery.RulePrompt(ev); line != "" && !failed {
+			if reply.Context != "" {
+				reply.Context += "\n\n"
+			}
+			reply.Context += line
 		}
-		reply.Context += line
 	}
 	noticeID := ""
 	var adviceNoticeIDs []string
-	if managedLines && !failed {
+	if !late && managedLines && !failed {
 		outbox.notices(reply.PersonLine, captureOn)
 	}
-	if support, ok := profile.Capabilities().Support(ev.Kind); !managedLines && ok && support.PersonLine && !failed {
+	if support, ok := profile.Capabilities().Support(ev.Kind); !late && !managedLines && ok && support.PersonLine && !failed {
 		if id, text := judgeNotice(ev, h, recordDirectory); id != "" {
 			noticeID = id
 			if reply.PersonLine != "" {
@@ -486,7 +507,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			reply.PersonLine += text
 		}
 	}
-	if support, ok := profile.Capabilities().Support(ev.Kind); !managedLines && ok && support.PersonLine && !failed {
+	if support, ok := profile.Capabilities().Support(ev.Kind); !late && !managedLines && ok && support.PersonLine && !failed {
 		if ids, text := adviceNotice(ev, h, recordDirectory); len(ids) > 0 {
 			adviceNoticeIDs = ids
 			if reply.PersonLine != "" {
@@ -510,7 +531,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		}
 	}
 	var completeStopPointer func(bool)
-	if ev.Kind == contract.Prompt && !failed && known && toModel.Context != adapter.ChannelNone && h.afterOutput != nil {
+	if !late && ev.Kind == contract.Prompt && !failed && known && toModel.Context != adapter.ChannelNone && h.afterOutput != nil {
 		if pointer, complete := stopCheckPrompt(ev, h, recordDirectory, now); pointer != "" {
 			if reply.Context != "" {
 				reply.Context += "\n\n"

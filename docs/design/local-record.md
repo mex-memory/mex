@@ -1262,6 +1262,47 @@ missing or unreadable file means "MEX is off here", which is the safe answer.
 | `<record directory>/check-entries/<key>.stage` | the shim, when the free stage hands its rest to a detached run | the shim | empty lock file: one detached `--check-stage` run per checkout; older than 40 s means its run died |
 | `<record directory>/delivery-entries/<key>.json` | Go delivery snapshot loader | Go delivery | bounded cache of full parsed entries by path, size and modification time; key is the short hash of project id, newline and checkout; source metadata is checked on every load; safe to delete |
 
+### hook-errors.json
+
+The shim writes `<record directory>/hook-errors.json` when a hook fails and
+still lets the agent continue. The file is not SQLite, so it can be written
+when `hooks.db` is the thing that failed. Version stays 1. A reader that sees
+another version, or a kind it does not know (`panic`, `parse`, `delivery`,
+`busy`), ignores the whole file. `code` is optional. A file from before codes
+existed still reads.
+
+Counts are totals. `recent` keeps the last 20 details. The person line counts
+the totals since that line last showed, not the length of `recent`. Two hooks
+failing at once share `hook-errors.json.recover-lock`, the same lock helper
+the speed bump uses. The lock is taken only while recording an error.
+
+| Field | Meaning |
+| --- | --- |
+| `version` | `1` |
+| `counts` | Lifetime totals by kind |
+| `codes` | Lifetime totals by code |
+| `code_since` | When each code was first recorded |
+| `first` | When the first error was recorded |
+| `shown`, `shown_at`, `error_since` | What the non-busy line has already named |
+| `busy_shown`, `busy_since` | What the busy line has already named |
+| `recent` | `{at, agent, event, kind, code, detail}` for the last 20 |
+
+| Code | Kind | Meaning | What to do |
+| --- | --- | --- | --- |
+| `panic` | panic | MEX recovered from a crash in a hook | If it repeats, run mex install and report the details |
+| `parse` | parse | A hook payload could not be read | If it repeats, run mex install |
+| `delivery` | delivery | MEX could not finish a hook's work | If it repeats, report the details |
+| `speed-bump` | delivery | The speed bump could not check an edit | Your agent kept working. If it repeats, report the details |
+| `stop-check` | delivery | The stop checks could not run | Your agent kept working. If it repeats, report the details |
+| `lever` | delivery | A presentation lever could not run | Your agent kept working. If it repeats, report the details |
+| `notice` | delivery | A notice could not be prepared | Your agent kept working. If it repeats, report the details |
+| `locked` | busy | The local record was locked, so MEX skipped the hook | Your agent kept working. It usually clears on its own |
+| `deadline` | busy | A hook ran out of time, so MEX skipped it | If this keeps happening, run mex doctor |
+| `killed` | busy | The host stopped a hook before MEX could finish | If this keeps happening, run mex doctor |
+
+A busy code is announced only when three or more are still unshown. One or
+two is a blip. The line names the real count.
+
 File heartbeats remain for calls that do not open SQLite. Lifecycle transactions
 also update `sessions.last_seen_at`; `mex-hook --status` reads both sources and
 counts a session once. The database status reader never creates or migrates a

@@ -61,6 +61,7 @@ func displaySurface(agent string, getenv Env) string {
 
 const (
 	errorLinePriority    = 10
+	busyLinePriority     = 11
 	judgeLinePriority    = 20
 	offLinePriority      = 30
 	adviceLinePriority   = 40
@@ -281,8 +282,11 @@ func (a *sessionOutbox) render(profile adapter.Profile, reply contract.Reply) ([
 	if len(chosen) == 0 {
 		return render()
 	}
-	if chosen[0].Kind == "errors" {
+	if chosen[0].Kind == "errors" || chosen[0].Kind == "busy" {
 		current, mark := errorsNotice(a.directory, a.now)
+		if chosen[0].Kind == "busy" {
+			current, mark = busyNotice(a.directory, a.now)
+		}
 		chosen[0].Receipt = mark
 		line = personLine(current, "")
 	}
@@ -420,7 +424,7 @@ func writeOutboxLocal(directory, subdir, name string, data []byte) {
 func (a *sessionOutbox) receipts(hooks *localrecord.Hooks, lines []localrecord.SessionLine) {
 	for _, l := range lines {
 		switch l.Kind {
-		case "errors":
+		case "errors", "busy":
 			markErrorsShown(a.directory, l.Receipt)
 		case "judge", "advice", "ledger", "compact":
 			var ids []string

@@ -187,6 +187,7 @@ func ledgerNotice(ev contract.Event, h home, directory string, now time.Time, qu
 	}
 	hooks, err := localrecord.OpenHooks(hooksLocation(h, directory))
 	if err != nil {
+		noteFeatureError(directory, ev.Agent, string(ev.Kind), codeNotice, err, now)
 		return ""
 	}
 	defer hooks.Close()

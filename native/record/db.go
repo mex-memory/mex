@@ -335,7 +335,7 @@ func shortHooksFile(path string) (bool, error) {
 }
 
 func openHookDatabaseOnce(ctx context.Context, location Location, limits budget, counterOnly bool, busyTimeout int) (*Hooks, error) {
-	db, err := openDatabaseWithBusyTimeout(location.Hooks, false, busyTimeout)
+	db, version, err := openHookFile(ctx, location.Hooks, limits, busyTimeout)
 	if err != nil {
 		return nil, err
 	}
@@ -361,16 +361,8 @@ func openHookDatabaseOnce(ctx context.Context, location Location, limits budget,
 			return nil, err
 		}
 	}
-	version, err := schemaVersion(ctx, db)
-	if err == nil && version > SchemaVersion {
+	if version > SchemaVersion {
 		err = futureSchema("hooks.db", version)
-	}
-	if err == nil {
-		var mode string
-		err = db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode)
-		if err == nil && mode != "wal" {
-			_, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL")
-		}
 	}
 	if err == nil && version < SchemaVersion {
 		var steps []migration
@@ -690,13 +682,23 @@ func (hooks *Hooks) write(ctx context.Context, statement string, args ...any) er
 }
 
 func (hooks *Hooks) retryStatement(ctx context.Context, conn *sql.Conn, statement string, args ...any) error {
+	return retryConn(ctx, conn, hooks.budget.writerBusy, hooks.busyTimeout(), func() error {
+		_, err := conn.ExecContext(ctx, statement, args...)
+		return err
+	})
+}
+
+// retryConn runs one statement in short busy waits. SQLite's own handler
+// backs off to 50–100ms sleeps, so hooks that start together miss a lock
+// that frees in between. The total wait stays `busy`; it does not restart.
+func retryConn(ctx context.Context, conn *sql.Conn, busy time.Duration, restoreMS int, run func() error) error {
 	var err error
-	until := time.Now().Add(hooks.budget.writerBusy)
+	until := time.Now().Add(busy)
 	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-25*time.Millisecond).Before(until) {
 		until = deadline.Add(-25 * time.Millisecond)
 	}
 	defer func() {
-		_, _ = conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", hooks.busyTimeout()))
+		_, _ = conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", restoreMS))
 	}()
 	for {
 		remaining := time.Until(until).Milliseconds()
@@ -713,7 +715,7 @@ func (hooks *Hooks) retryStatement(ctx context.Context, conn *sql.Conn, statemen
 		if _, err = conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout=%d", wait)); err != nil {
 			return err
 		}
-		_, err = conn.ExecContext(ctx, statement, args...)
+		err = run()
 		if err == nil {
 			return nil
 		}
@@ -730,6 +732,85 @@ func (hooks *Hooks) retryStatement(ctx context.Context, conn *sql.Conn, statemen
 		case <-time.After(time.Millisecond):
 		}
 	}
+}
+
+// openHookFile opens hooks.db and reads the header. A hook's connection used
+// to keep SQLite's 200ms busy handler for that first read, which sleeps
+// through a lock that frees in between. Short tries restart the handler.
+// The connection is put back on the caller's busy timeout before return.
+func openHookFile(ctx context.Context, path string, limits budget, busyTimeout int) (*sql.DB, int, error) {
+	if busyTimeout <= 25 {
+		db, version, err := openHookFileOnce(ctx, path, busyTimeout)
+		if err != nil {
+			if db != nil {
+				_ = db.Close()
+			}
+			return nil, 0, err
+		}
+		return db, version, nil
+	}
+	until := time.Now().Add(limits.writerBusy)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-25*time.Millisecond).Before(until) {
+		until = deadline.Add(-25 * time.Millisecond)
+	}
+	var last error
+	for {
+		if err := ctx.Err(); err != nil {
+			if last != nil {
+				return nil, 0, last
+			}
+			return nil, 0, err
+		}
+		if !time.Now().Before(until) {
+			if last != nil {
+				return nil, 0, last
+			}
+			return nil, 0, context.DeadlineExceeded
+		}
+		db, version, err := openHookFileOnce(ctx, path, 25)
+		if err == nil {
+			if _, err = db.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", busyTimeout)); err != nil {
+				_ = db.Close()
+				return nil, 0, err
+			}
+			return db, version, nil
+		}
+		if db != nil {
+			_ = db.Close()
+		}
+		last = err
+		if !lockedDatabase(err) {
+			return nil, 0, err
+		}
+		if time.Until(until) <= time.Millisecond {
+			return nil, 0, err
+		}
+		select {
+		case <-ctx.Done():
+		case <-time.After(time.Millisecond):
+		}
+	}
+}
+
+func openHookFileOnce(ctx context.Context, path string, busyTimeout int) (*sql.DB, int, error) {
+	db, err := openDatabaseWithBusyTimeout(path, false, busyTimeout)
+	if err != nil {
+		return nil, 0, err
+	}
+	var version int
+	if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return db, 0, err
+	}
+	var mode string
+	if err = db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
+		return db, version, err
+	}
+	if mode != "wal" {
+		if _, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
+			return db, version, err
+		}
+	}
+	return db, version, nil
 }
 
 func (hooks *Hooks) Session(id string) (*Session, error) {

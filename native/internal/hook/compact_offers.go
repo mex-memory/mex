@@ -81,12 +81,14 @@ func compactOfferNotice(ev contract.Event, h home, directory string, now time.Ti
 	}
 	hooks, err := localrecord.OpenHooks(hooksLocation(h, directory))
 	if err != nil {
+		noteFeatureError(directory, ev.Agent, string(ev.Kind), codeNotice, err, now)
 		return ""
 	}
 	defer hooks.Close()
 	session := localrecord.Session{SessionID: ev.SessionID, Agent: ev.Agent, ProjectID: ev.ProjectID, Checkout: ev.Checkout}
 	first, err := hooks.ShowOnce(session, "compaction.offer."+ev.Agent, now.UTC().Format(time.RFC3339Nano))
 	if err != nil {
+		noteFeatureError(directory, ev.Agent, string(ev.Kind), codeNotice, err, now)
 		return ""
 	}
 	_ = root.Remove(name)

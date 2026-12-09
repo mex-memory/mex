@@ -36,6 +36,10 @@ type home struct {
 	levers        leverOptions
 	// getenv is the hook's environment, for marks such as a scripted prompt.
 	getenv Env
+	// giveUp is when this call stops so the host does not kill it.
+	// Zero means this agent has no installed timeout to beat.
+	giveUp time.Time
+	gaveUp bool
 }
 
 func homeFrom(getenv Env) home {

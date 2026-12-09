@@ -90,7 +90,7 @@ func (h *Hooks) PendingSessionLines(session Session, includeTransfer bool) ([]Se
 	rows, err := h.db.QueryContext(ctx, `SELECT id,source_key,kind,text,receipt,priority,prompted,transferable,created,
 		'','','' FROM session_outbox WHERE shown_at IS NULL AND dismissed=0 AND
 		((agent=? AND session_id=? AND checkout=?) OR
-		(? AND transferable=1 AND checkout=? AND (agent=? OR kind IN ('errors','off','advice','surface','personal'))))
+		(? AND transferable=1 AND checkout=? AND (agent=? OR kind IN ('errors','busy','off','advice','surface','personal'))))
 		ORDER BY priority,id LIMIT ?`, session.Agent, session.SessionID, session.Checkout, includeTransfer, session.Checkout, session.Agent, sessionActivityLimit)
 	return scanSessionLines(rows, err)
 }

@@ -12,6 +12,7 @@ package hook
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"time"
 
@@ -69,7 +70,8 @@ type leverOptions struct {
 // delivery's; it never fails the call.
 func levers(ev contract.Event, h home, recordDirectory string, now time.Time, captureOn bool) (reply contract.Reply, observation *localrecord.LeverObservation) {
 	defer func() {
-		if recover() != nil {
+		if r := recover(); r != nil {
+			noteHookError(recordDirectory, ev.Agent, string(ev.Kind), errPanic, fmt.Sprint(r), now)
 			reply = contract.Reply{}
 			observation = nil
 		}
@@ -91,8 +93,12 @@ func levers(ev contract.Event, h home, recordDirectory string, now time.Time, ca
 	if !enabled && !nudgeEvent {
 		return
 	}
+	if faultFeature(recordDirectory, ev.Agent, string(ev.Kind), codeLever, now) {
+		return
+	}
 	hooks, err := localrecord.OpenHooks(hooksLocation(h, recordDirectory))
 	if err != nil {
+		noteFeatureError(recordDirectory, ev.Agent, string(ev.Kind), codeLever, err, now)
 		return
 	}
 	defer hooks.Close()
@@ -118,6 +124,7 @@ func levers(ev contract.Event, h home, recordDirectory string, now time.Time, ca
 			return json.Marshal(state)
 		})
 		if err != nil {
+			noteFeatureError(recordDirectory, ev.Agent, string(ev.Kind), codeLever, err, now)
 			reply.PersonLine = ""
 		}
 	}
@@ -216,6 +223,7 @@ func levers(ev contract.Event, h home, recordDirectory string, now time.Time, ca
 		return nil, nil
 	})
 	if err != nil {
+		noteFeatureError(recordDirectory, ev.Agent, string(ev.Kind), codeLever, err, now)
 		return contract.Reply{PersonLine: nudgeLine}, nil
 	}
 	if reply.PersonLine == "" {

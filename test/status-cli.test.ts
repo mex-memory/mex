@@ -47,4 +47,15 @@ it("status and doctor share a read-only JSON view without a legacy scaffold", ()
   const withErrors = run("status", "--json");
   expect(withErrors.status, withErrors.stderr).toBe(0);
   expect(JSON.parse(withErrors.stdout).hookErrors).toEqual({ total: 1, announced: 1, counts, first, recent });
+  const codes = { deadline: 3 }, codeSince = { deadline: first };
+  const codedRecent = [{ at: first, agent: "claude-code", event: "Stop", kind: "busy", code: "deadline", detail: "ran out of time" }];
+  writeFileSync(join(home, "hook-errors.json"), JSON.stringify({ version: 1, counts: { busy: 3 }, codes, code_since: codeSince, first, recent: codedRecent }));
+  const coded = run("doctor", "--json");
+  const codedView = JSON.parse(coded.stdout).hookErrors;
+  expect(codedView.codes).toEqual(codes);
+  expect(codedView.codeSince).toEqual(codeSince);
+  expect(codedView.recent[0].code).toBe("deadline");
+  expect(coded.stdout).not.toContain("ran out of time is private");
+  const text = run("doctor");
+  expect(text.stdout).toContain("deadline: 3 since 17 Nov - A hook ran out of time, so MEX skipped it. If this keeps happening, run mex doctor");
 });

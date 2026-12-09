@@ -94,6 +94,29 @@ it.each([
   expect(formatStatus(view, { doctor: true })).not.toContain("Hook errors:");
 });
 
+it("names hook error codes in doctor and in the JSON view", () => {
+  const f = fixture();
+  const counts = { busy: 6, delivery: 1 };
+  const codes = { deadline: 6, "stop-check": 1 };
+  const codeSince = { deadline: firstHookError, "stop-check": new Date(2026, 10, 25, 10, 41).toISOString() };
+  const recent = [
+    { ...busyError, code: "deadline" },
+    { at: codeSince["stop-check"], agent: "codex", event: "Stop", kind: "delivery", code: "stop-check", detail: "could not read the turn" },
+  ];
+  writeFileSync(join(f.location.directory, "hook-errors.json"), JSON.stringify({
+    version: 1, counts, codes, code_since: codeSince, first: firstHookError, recent,
+  }));
+  const view = readStatus(f.options);
+  expect(view.hookErrors).toMatchObject({ codes, codeSince, total: 7, announced: 1 });
+  const doctor = formatStatus(view, { doctor: true, now: new Date(2026, 10, 25, 12).getTime() });
+  expect(doctor).toContain("Hook errors: 7 since 24 Nov · your agents kept working");
+  expect(doctor).toContain("  stop-check: 1 since 25 Nov · The stop checks could not run. Your agent kept working. If it repeats, report the details");
+  expect(doctor).toContain("  deadline: 6 since 24 Nov · A hook ran out of time, so MEX skipped it. If this keeps happening, run mex doctor");
+  expect(doctor).toContain("25 Nov 10:41  codex Stop  stop-check  could not read the turn");
+  expect(doctor).not.toContain("expected under load");
+  expect(statusProblems(view, new Date(2026, 10, 25, 12).getTime()).join("\n")).toContain("1 hook error in the last 7 days");
+});
+
 it("lists busy errors in doctor without adding a problem or a status summary", () => {
   const f = fixture(), before = readStatus(f.options);
   writeFileSync(join(f.location.directory, "hook-errors.json"), JSON.stringify(busyErrors));

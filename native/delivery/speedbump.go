@@ -71,12 +71,16 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	if t := ev.Tool.Name; t != contract.ToolEdit && t != contract.ToolWrite && t != contract.ToolPatch && t != contract.ToolShell {
 		return contract.Reply{}
 	}
+	if env.fault("speed-bump") {
+		return contract.Reply{}
+	}
 	found := bumpCandidates(ev, env)
 	if len(found) == 0 {
 		return contract.Reply{}
 	}
 	h, err := record.OpenHooks(record.Location{Directory: env.RecordDirectory, Hooks: filepath.Join(env.RecordDirectory, "hooks.db")})
 	if err != nil {
+		env.fail("speed-bump", err)
 		return contract.Reply{}
 	}
 	defer h.Close()
@@ -86,6 +90,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	defer retirements.Close()
 	epoch, _, err := h.CurrentEpoch(ev.SessionID, ev.AgentID)
 	if err != nil {
+		env.fail("speed-bump", err)
 		return contract.Reply{}
 	}
 	file := bumpStatePath(env.RecordDirectory, ev)
@@ -201,7 +206,8 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	for _, b := range stop {
 		state.Stopped[b.item.Entry.ID] = true
 	}
-	if state.save(file) != nil {
+	if err := state.save(file); err != nil {
+		env.fail("speed-bump", err)
 		return contract.Reply{} // without a record it could stop twice
 	}
 	recordBumpActivity(ev, env, epoch.Number, stop, overrides)

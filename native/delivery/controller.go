@@ -54,7 +54,9 @@ type Environment struct {
 	RecordShellChanges func(ChangedLines, map[string]int64)
 	// Worktree is the hook's one git snapshot, shared with capture.
 	// Nil reads on its own. Tests leave it nil and stub snapshotWorktree.
-	Worktree     *capture.Share
+	Worktree *capture.Share
+	// Fail records an error from a feature that still lets the agent continue.
+	Fail         func(feature string, err error)
 	shellChanges ChangedLines
 	shellHunks   map[string]shellHunk
 }
@@ -70,6 +72,29 @@ func EpochBudget(model string, subagent bool) int {
 		return 3000
 	}
 	return 2000
+}
+
+// FeatureFault is nil except in tests. A non-nil error makes the speed bump
+// or the stop checks record it and do nothing, which is how a real failure
+// inside them already behaves.
+var FeatureFault func(feature string) error
+
+func (env Environment) fail(feature string, err error) {
+	if err != nil && env.Fail != nil {
+		env.Fail(feature, err)
+	}
+}
+
+func (env Environment) fault(feature string) bool {
+	if FeatureFault == nil {
+		return false
+	}
+	err := FeatureFault(feature)
+	if err == nil {
+		return false
+	}
+	env.fail(feature, err)
+	return true
 }
 
 func replayBudget(ev contract.Event, env Environment) int {

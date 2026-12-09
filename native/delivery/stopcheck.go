@@ -86,6 +86,9 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 	if env.CaptureDisabled || ev.Kind != contract.Stop || ev.SessionID == "" || ev.AgentID != "" || ev.ProjectID == "" || ev.Checkout == "" || env.RecordDirectory == "" {
 		return contract.Reply{}
 	}
+	if env.fault("stop-check") {
+		return contract.Reply{}
+	}
 	// No record yet means no journal: a stop never creates one.
 	hooksDB := filepath.Join(env.RecordDirectory, "hooks.db")
 	if _, err := os.Stat(hooksDB); err != nil {
@@ -93,6 +96,7 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 	}
 	h, err := record.OpenHooks(record.Location{Directory: env.RecordDirectory, Hooks: hooksDB})
 	if err != nil {
+		env.fail("stop-check", err)
 		return contract.Reply{}
 	}
 	defer h.Close()
@@ -105,7 +109,11 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 	previousStop, _ := time.Parse(time.RFC3339Nano, cursor.At)
 	gap := env.StopCaptureGap.After(previousStop)
 	rows, err := h.StopJournalAfter(ev.SessionID, cursor.Last, stopJournalRows)
-	if err != nil || len(rows) == 0 && !gap {
+	if err != nil {
+		env.fail("stop-check", err)
+		return contract.Reply{}
+	}
+	if len(rows) == 0 && !gap {
 		return contract.Reply{}
 	}
 	now := env.Now
@@ -116,7 +124,8 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 	if len(rows) > 0 {
 		last = rows[0].ID
 	}
-	if saveStopCursor(cursorFile, stopCursor{Last: last, At: now.UTC().Format(time.RFC3339Nano)}) != nil {
+	if err := saveStopCursor(cursorFile, stopCursor{Last: last, At: now.UTC().Format(time.RFC3339Nano)}); err != nil {
+		env.fail("stop-check", err)
 		return contract.Reply{} // without a cursor the next stop could read this turn again
 	}
 	if ev.StopActive || gap || len(rows) > stopJournalRows {
@@ -131,6 +140,7 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 
 	epoch, _, err := h.CurrentEpoch(ev.SessionID, ev.AgentID)
 	if err != nil {
+		env.fail("stop-check", err)
 		return contract.Reply{}
 	}
 	budgetFile := bumpStatePath(env.RecordDirectory, ev)
@@ -143,7 +153,8 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 		if line == "" {
 			return
 		}
-		if state.save(budgetFile) != nil {
+		if err := state.save(budgetFile); err != nil {
+			env.fail("stop-check", err)
 			return // untold on disk, so a later stop can still say it
 		}
 		if reply.PersonLine == "" {
@@ -222,7 +233,8 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 	for _, f := range found {
 		state.Stopped[f.rule] = true
 	}
-	if state.save(budgetFile) != nil {
+	if err := state.save(budgetFile); err != nil {
+		env.fail("stop-check", err)
 		return contract.Reply{} // without a record it could send back twice
 	}
 	recordStopActivity(ev, env, epoch.Number, found)
