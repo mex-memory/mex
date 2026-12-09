@@ -65,6 +65,11 @@ JSONL recordings. Its manifest pins the data and the expected replies. The
 adapter builds the hook, indexes a fresh copy of the fixture, stores the
 entry verdicts, and feeds the recordings into the agents' hook entry points
 in fresh homes. It replays the recorded tool inputs and results as data.
+Events take the hosts' shapes: Claude Code gets a PostToolUse or
+PostToolUseFailure per call and then the batch, and Codex gets its shell
+calls as `Bash`. Each turn the agent worked in ends in a Stop. When a Stop
+sends the agent back, the next Stop goes out at once, marked as continuing,
+as the host sends it.
 
 Each session runs twice. All replies must match the reviewed expected bytes
 in the same event order. The comparison replaces per-run receipt IDs with a
@@ -79,6 +84,18 @@ install the Go modules beforehand. The replay needs only those local tools
 and the committed corpus. The [corpus README](replay-corpus/README.md) shows
 how to add a public harness session and regenerate and review the manifest.
 Gate reports contain only the outcome and counted checks.
+
+**Stop replay (local, not a gate).** `stop-replay.mjs` replays your own saved
+Claude Code transcripts and Codex rollouts through a built hook and lists
+each Stop send-back with its turn, reason, the turn's commands with their
+exit codes, and its edits, for a person to label right or wrong. `prepare`
+adds a detached worktree at a commit and turns MEX on there in a scratch
+home without models. `run` makes each session's file changes in that
+checkout before their PostToolUse and puts every file back after the
+session. It never runs a session's commands, so files those commands wrote
+and the times on disk that the generated-file and lockfile checks read are
+not reproduced. Its output holds your sessions' commands: keep it outside
+the repository.
 
 **Three-repo upgrade.** `upgrade-corpus/` holds preserved MEX 0.8 scaffolds as
 data, one JSON bundle per project, pinned by `manifest.json`, whose digest is

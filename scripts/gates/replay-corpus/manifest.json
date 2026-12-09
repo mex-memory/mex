@@ -91,6 +91,10 @@
           "reply": {}
         },
         {
+          "event": "PostToolUse",
+          "reply": {}
+        },
+        {
           "event": "PostToolBatch",
           "reply": {
             "hookSpecificOutput": {
@@ -114,6 +118,10 @@
         },
         {
           "event": "PreToolUse",
+          "reply": {}
+        },
+        {
+          "event": "PostToolUse",
           "reply": {}
         },
         {
@@ -144,6 +152,10 @@
           "reply": {}
         },
         {
+          "event": "PostToolUse",
+          "reply": {}
+        },
+        {
           "event": "PostToolBatch",
           "reply": {}
         },
@@ -157,6 +169,10 @@
         },
         {
           "event": "PostCompact",
+          "reply": {}
+        },
+        {
+          "event": "Stop",
           "reply": {}
         },
         {
@@ -219,6 +235,10 @@
               "additionalContext": "[mex block]\ncache.ts:1-3\nexport function openCache() {\n  return new Map();\n}"
             }
           }
+        },
+        {
+          "event": "Stop",
+          "reply": {}
         }
       ]
     }

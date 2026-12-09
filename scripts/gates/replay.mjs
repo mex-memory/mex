@@ -6,11 +6,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { priceSession } from '../delivery-replay/cost.mjs';
 import { runProcess } from './process.mjs';
-import { replayEvents } from './replay-events.mjs';
+import { replayEvents, sendEvents } from './replay-events.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const corpusDir = join(root, 'scripts', 'gates', 'replay-corpus');
-export const REPLAY_CORPUS_SHA256 = '86d1494b1a8c385595f24a3128f15bf5519a0525d39e95472ad33269c6b0df17';
+export const REPLAY_CORPUS_SHA256 = '1bee3b461f2bbffefe0ba1861b940bc713ffac7aa636674f1380fefec29a3768';
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const maxFileBytes = 8 << 20;
 const fail = (condition, message) => { if (!condition) throw new Error(message); };
@@ -220,11 +220,12 @@ async function runSession(corpus, session, directory, binary, cli) {
   const replies = [];
   const events = replayEvents(session.records, { ...session, log, checkout: checkout.root, session: 'saved-session' });
   fail(events.length <= 512, 'Too many replay events');
-  for (const { event, input } of events) {
+  await sendEvents(events, async (event, input) => {
     const reply = JSON.parse(await run(binary, [session.agent, event], { ...options, input: JSON.stringify(input), timeoutMs: 10_000 }, 'Replay ' + event));
     fail(reply && typeof reply === 'object' && !Array.isArray(reply), 'Invalid hook reply');
     replies.push({ event, reply: canonicalReply(reply) });
-  }
+    return reply;
+  });
   const db = new DatabaseSync(join(home, 'hooks.db'), { readOnly: true });
   try {
     const receipts = db.prepare('SELECT entry_id, form, action FROM deliveries').all();

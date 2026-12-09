@@ -90,12 +90,18 @@ test('the pinned replies cover the recorded delivery moments', () => {
   assert.match(reply(claude, 0).additionalContext, /mx_brief01/);
   assert.deepEqual(claude.expected[1], { event: 'UserPromptSubmit', reply: {} });
   assert.match(reply(claude, 2).additionalContext, /^\[mex block\]\npool\.ts:1 export function rotatePool\(\) \{\n\nMEX: the person said "Inspect rotatePool in pool\.ts"\. If it is a lasting rule or fact for later sessions, save it in their words with mex note "<their words>" and tell them\. If it is only this task, do nothing\.$/);
-  assert.match(reply(claude, 4).additionalContext, /mx_recipe01/);
-  assert.match(reply(claude, 6).additionalContext, /mx_fix001/);
-  assert.match(reply(claude, 8).additionalContext, /mx_pool01/);
-  assert.equal(reply(claude, 9).permissionDecision, 'deny');
-  assert.match(reply(claude, 9).permissionDecisionReason, /openRawPool/);
-  assert.deepEqual(claude.expected[15], { event: 'PostCompact', reply: {} });
+  assert.match(reply(claude, 5).additionalContext, /mx_recipe01/);
+  assert.match(reply(claude, 7).additionalContext, /mx_fix001/);
+  assert.match(reply(claude, 10).additionalContext, /mx_pool01/);
+  assert.equal(reply(claude, 11).permissionDecision, 'deny');
+  assert.match(reply(claude, 11).permissionDecisionReason, /openRawPool/);
+  assert.deepEqual(claude.expected[18], { event: 'PostCompact', reply: {} });
+  // Each call has its own PostToolUse, as Claude Code sends it, and each
+  // turn ends in a Stop. These turns' commands and the denied edit don't
+  // send the agent back.
+  assert.deepEqual(claude.expected.filter(({ event }) => event === 'PostToolUse'), Array(3).fill({ event: 'PostToolUse', reply: {} }));
+  assert.deepEqual(claude.expected.slice(-2), [{ event: 'Stop', reply: {} }, { event: 'SessionEnd', reply: {} }]);
+  assert.deepEqual(codex.expected.at(-1), { event: 'Stop', reply: {} });
   assert.match(reply(codex, 0).additionalContext, /mx_brief01/);
   assert.match(reply(codex, 3).additionalContext, /cache\.ts:1-3\n.*openCache/);
 });
