@@ -19,7 +19,7 @@ import (
 	"modernc.org/sqlite"
 )
 
-const SchemaVersion = 17
+const SchemaVersion = 18
 
 // Node adds record.db columns this reader does not use. Keep this at Node's RECORD_SCHEMA_VERSION.
 const RecordSchemaVersion = 9
@@ -54,6 +54,7 @@ var hookMigrationFiles = [...]string{
 	"0013_ledger_session_metrics.sql", "0014_output_levers.sql", "0015_journal_edits.sql",
 	"0016_stop_evidence.sql",
 	"0017_session_activity.sql",
+	"0018_runner_parts.sql",
 }
 
 type migration struct {
@@ -734,83 +735,72 @@ func retryConn(ctx context.Context, conn *sql.Conn, busy time.Duration, restoreM
 	}
 }
 
-// openHookFile opens hooks.db and reads the header. A hook's connection used
-// to keep SQLite's 200ms busy handler for that first read, which sleeps
-// through a lock that frees in between. Short tries restart the handler.
-// The connection is put back on the caller's busy timeout before return.
+// openHookFile opens hooks.db and reads the header. Short busy waits restart
+// SQLite's backoff without opening and configuring a fresh connection on
+// each attempt. Restore the caller's busy timeout before returning it.
 func openHookFile(ctx context.Context, path string, limits budget, busyTimeout int) (*sql.DB, int, error) {
-	if busyTimeout <= 25 {
-		db, version, err := openHookFileOnce(ctx, path, busyTimeout)
-		if err != nil {
-			if db != nil {
-				_ = db.Close()
-			}
-			return nil, 0, err
-		}
-		return db, version, nil
-	}
-	until := time.Now().Add(limits.writerBusy)
-	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-25*time.Millisecond).Before(until) {
-		until = deadline.Add(-25 * time.Millisecond)
-	}
-	var last error
-	for {
-		if err := ctx.Err(); err != nil {
-			if last != nil {
-				return nil, 0, last
-			}
-			return nil, 0, err
-		}
-		if !time.Now().Before(until) {
-			if last != nil {
-				return nil, 0, last
-			}
-			return nil, 0, context.DeadlineExceeded
-		}
-		db, version, err := openHookFileOnce(ctx, path, 25)
-		if err == nil {
-			if _, err = db.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", busyTimeout)); err != nil {
-				_ = db.Close()
-				return nil, 0, err
-			}
-			return db, version, nil
-		}
-		if db != nil {
-			_ = db.Close()
-		}
-		last = err
-		if !lockedDatabase(err) {
-			return nil, 0, err
-		}
-		if time.Until(until) <= time.Millisecond {
-			return nil, 0, err
-		}
-		select {
-		case <-ctx.Done():
-		case <-time.After(time.Millisecond):
-		}
-	}
-}
-
-func openHookFileOnce(ctx context.Context, path string, busyTimeout int) (*sql.DB, int, error) {
-	db, err := openDatabaseWithBusyTimeout(path, false, busyTimeout)
+	const headerSliceMS = 25
+	db, err := openDatabaseWithBusyTimeout(path, false, min(busyTimeout, headerSliceMS))
 	if err != nil {
 		return nil, 0, err
 	}
 	var version int
-	if err = db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
-		return db, 0, err
+	read := func() error {
+		var err error
+		version, err = readHookHeader(ctx, db)
+		return err
+	}
+	if busyTimeout <= headerSliceMS {
+		err = read()
+	} else {
+		err = retryHookHeader(ctx, limits.writerBusy, read)
+		if err == nil {
+			_, err = db.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", busyTimeout))
+		}
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, 0, err
+	}
+	return db, version, nil
+}
+
+func retryHookHeader(ctx context.Context, wait time.Duration, read func() error) error {
+	until := time.Now().Add(wait)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-25*time.Millisecond).Before(until) {
+		until = deadline.Add(-25 * time.Millisecond)
+	}
+	for {
+		err := read()
+		if !lockedDatabase(err) || time.Until(until) <= time.Millisecond {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Millisecond):
+		}
+		if !time.Now().Before(until) {
+			return err
+		}
+	}
+}
+
+func readHookHeader(ctx context.Context, db *sql.DB) (int, error) {
+	version, err := schemaVersion(ctx, db)
+	if err != nil {
+		return 0, err
 	}
 	var mode string
 	if err = db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
-		return db, version, err
+		return 0, err
 	}
 	if mode != "wal" {
 		if _, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
-			return db, version, err
+			return 0, err
 		}
 	}
-	return db, version, nil
+	return version, nil
 }
 
 func (hooks *Hooks) Session(id string) (*Session, error) {

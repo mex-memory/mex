@@ -169,3 +169,10 @@ func (a *sessionOutbox) personalNotices(notes []personalNote) {
 func (a *sessionOutbox) commitPersonalReceipt(l localrecord.SessionLine) {
 	rememberPersonalExclude(a.h.mex, a.ev.ProjectID, []personalNote{{Key: l.Receipt}})
 }
+
+func countNoun(count int, one, many string) string {
+	if count == 1 {
+		return one
+	}
+	return many
+}

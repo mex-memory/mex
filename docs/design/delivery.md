@@ -1012,6 +1012,15 @@ subagents. Only batch read-risk scans load it. When full, new reads stay whole.
 State pruning removes the corresponding originals; clear and context-changing
 compaction remove the session originals.
 
+## Generated files at Stop
+
+A named write to a generated file can prompt a follow-up. If a generator
+runs later in the same shell call, Stop checks the output path when the
+command identifies it. An opaque generator could have rewritten the file
+after the edit. The hook gets a single snapshot after that call, so it
+keeps quiet in that case. A generator in a later call needs evidence that
+the file changed after the edit.
+
 ## Required files at Stop
 
 A procedure, rule or decision can name a checkout-relative path or glob on
@@ -1021,9 +1030,10 @@ Stop sends the agent back once when the turn edited something in the rule's
 scope and that file was not created or edited. The journal's edit rows count,
 including a patch or a shell write. If the journal missed the file, Stop stats
 that one path, or the files under the glob's directory. It does not run git
-or any other repo command. A glob with no directory prefix is checked from
-the journal only. Tests and documentation do not start the check. The file
-the rule asks for can still satisfy it.
+or any other repo command. Stop keeps quiet when the journal has no match
+for a glob without a directory prefix, or when the directory lookup cannot
+finish within its bounds. Tests and documentation do not start the check.
+The file the rule asks for can still satisfy it.
 
 The reason names the rule and the missing path. The person line is the same
 Stop line as the other send-backs. The send-back is recorded on the session

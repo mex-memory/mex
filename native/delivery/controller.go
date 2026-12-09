@@ -47,9 +47,11 @@ type Environment struct {
 	// every tool uses the event's own checkout.
 	Resolve Resolver
 	// Changed holds session edits for signature and test cards.
-	Changed            ChangedLines
-	StopEdits          []StopEdit
-	StopCaptureGap     time.Time
+	Changed        ChangedLines
+	StopEdits      []StopEdit
+	StopCaptureGap time.Time
+	// KeepStopRecord transfers the checks' connection to the Stop outbox.
+	KeepStopRecord     func(*record.Hooks)
 	ShellMtimes        map[string]int64
 	RecordShellChanges func(ChangedLines, map[string]int64)
 	// Worktree is the hook's one git snapshot, shared with capture.

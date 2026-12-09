@@ -128,6 +128,10 @@ func TestStopDistinguishesGeneratedOutputFromNamedWrites(t *testing.T) {
 		{"in place edit", "sed -i 's/a/b/' src/gen/api.ts", 1, true},
 		{"literal shell write", "cat > src/gen/api.ts <<'EOF'\n// DO NOT EDIT\nEOF\n", 1, true},
 		{"generator after the hand edit", "sed -i 's/a/b/' src/gen/api.ts; npm run generate", 1, false},
+		{"descriptor generator only writes another file", "sed -i 's/a/b/' src/gen/api.ts; protoc --descriptor_set_out=other.pb schema.proto", 1, true},
+		{"descriptor generator names the edited file", "sed -i 's/a/b/' src/gen/api.ts; protoc --descriptor_set_out=src/gen/api.ts schema.proto", 1, false},
+		{"descriptor generator also has a plugin output", "sed -i 's/a/b/' src/gen/api.ts; protoc --descriptor_set_out=other.pb --custom_out=src/gen schema.proto", 1, false},
+		{"generator after the hand edit was skipped", "sed -i 's/a/b/' src/gen/api.ts; false && npm run generate", 1, true},
 		{"generator before the hand edit", "npm run generate; sed -i 's/a/b/' src/gen/api.ts", 2, true},
 		{"later generator left the file alone", "npm run generate", 0, true},
 	} {

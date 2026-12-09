@@ -179,6 +179,33 @@ func TestStopDoesNotRequireACustomCheckForItsOutputFile(t *testing.T) {
 	}
 }
 
+func TestStopKeepsQuietWhenADiscoveredWriteCouldBeBeforeTheCheck(t *testing.T) {
+	const check = "npm run -w packages/api test"
+	discovered := record.JournalRow{Kind: "edit", Text: "packages/api/routes.ts", ShellPart: -1}
+	for _, tc := range []struct {
+		name string
+		rows []record.JournalRow
+		deny bool
+	}{
+		{"same shell snapshot", []record.JournalRow{discovered, commandRow(check+"; node edit.mjs", 0)}, false},
+		{"check in an earlier call", []record.JournalRow{commandRow(check, 0), discovered, commandRow("node edit.mjs", 0)}, true},
+		{"check in a later call", []record.JournalRow{discovered, commandRow("node edit.mjs", 0), commandRow(check, 0)}, false},
+		{"no passing check", []record.JournalRow{discovered, commandRow("node edit.mjs; "+check, 1)}, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			apiObligation(f)
+			f.start("startup")
+			for _, row := range tc.rows {
+				f.journal(row)
+			}
+			if r := stopNow(f); (r.Decision == contract.Deny) != tc.deny {
+				t.Fatalf("want deny=%v: %+v", tc.deny, r)
+			}
+		})
+	}
+}
+
 func TestStopReadsEachTurnOnce(t *testing.T) {
 	f := newFixture(t)
 	apiObligation(f)

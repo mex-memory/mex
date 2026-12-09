@@ -221,6 +221,23 @@ func TestPersonNoPreToolOpenWhenOutboxIsEmpty(t *testing.T) {
 	}
 }
 
+func TestStopOutboxTakesTheChecksConnection(t *testing.T) {
+	h, _ := fakeHome(t, true)
+	db, err := localrecord.OpenHooksUnhurried(hooksLocation(h, h.mex))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	outbox := sessionOutbox{directory: h.mex, h: h, stopRecord: db}
+	got, err := outbox.open()
+	if err != nil || got != db || outbox.stopRecord != nil {
+		if got != nil && got != db {
+			_ = got.Close()
+		}
+		t.Fatalf("outbox did not take the open connection: %v", err)
+	}
+}
+
 func TestPersonComposerKeepsUnicodeOnOneRowAndTheNextStep(t *testing.T) {
 	line := personLine("rule\nname\rwith\u2028unexpected\u2029breaks\u202e\x00 "+strings.Repeat("界", 60), "mex what")
 	if !utf8.ValidString(line) || len(line) >= 120 || !strings.HasSuffix(line, " · mex what") ||

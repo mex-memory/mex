@@ -355,13 +355,18 @@ func TestUnnamedShellWriteIsJournaledFromGit(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(root, "core"), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(root, "core", "order.js"), []byte("export const n = 1\n"), 0o600); err != nil {
+	file := filepath.Join(root, "core", "order.js")
+	if err := os.WriteFile(file, []byte("export const n = 1\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	git("init")
 	git("add", "-A")
 	git("commit", "-m", "base")
-	if err := os.WriteFile(filepath.Join(root, "core", "order.js"), []byte("export const n = 2\n"), 0o600); err != nil {
+	tracked, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(file, []byte("export const n = 2\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.WriteFile(filepath.Join(root, "core", "order.js.tmp"), []byte("scratch\n"), 0o600); err != nil {
@@ -376,16 +381,17 @@ func TestUnnamedShellWriteIsJournaledFromGit(t *testing.T) {
 		}
 		return strings.Join(parts, "|")
 	}
-	env := Env{Now: time.Now()}
+	// Give the same-size rewrite a different timestamp from the index.
+	// Counting back from wall time could set it back to the staged stamp.
+	mtime := tracked.ModTime().Add(3 * time.Second)
+	env := Env{Now: mtime.Add(time.Second)}
 	ok.Duration = 30 * time.Second
-	file := filepath.Join(root, "core", "order.js")
-	mtime := env.Now.Add(-time.Second)
 	if err := os.Chtimes(file, mtime, mtime); err != nil {
 		t.Fatal(err)
 	}
 	share := &Share{}
-	if _, _, ok := share.Snapshot(t.Context(), root); !ok {
-		t.Fatal("snapshot")
+	if patch, _, ok := share.Snapshot(t.Context(), root); !ok || !strings.Contains(patch, "+++ b/core/order.js") {
+		t.Fatal("the fixture's same-size rewrite is missing from the Git snapshot")
 	}
 	env.Share = share
 	wrote := shell(contract.PostTool, "claude-code", "node scripts/fix.js", ok)

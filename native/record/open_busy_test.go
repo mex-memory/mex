@@ -6,56 +6,22 @@ import (
 	"time"
 )
 
-// lockExclusiveFor holds an exclusive lock, which blocks readers when the
-// database is not in WAL mode, except for one short window. SQLite's own
-// busy wait backs off to long sleeps and misses that window; the open path
-// must not. The caller puts the database in DELETE journal mode first: in
-// WAL mode an exclusive transaction does not block a reader, so this would
-// not be the failure openHooks hits.
-func lockExclusiveFor(t *testing.T, location Location, after, window time.Duration) (wait func()) {
+// lockExclusive holds a reader-blocking transaction in DELETE journal mode.
+func lockExclusive(t *testing.T, location Location) (release func()) {
 	t.Helper()
 	db, err := openDatabaseWithBusyTimeout(location.Hooks, false, 0)
 	if err != nil {
 		t.Fatal(err)
 	}
-	conn, err := db.Conn(context.Background())
-	if err != nil {
+	t.Cleanup(func() { _ = db.Close() })
+	if _, err := db.Exec("BEGIN EXCLUSIVE"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := conn.ExecContext(context.Background(), "BEGIN EXCLUSIVE"); err != nil {
-		t.Fatal(err)
-	}
-	start := time.Now()
-	done := make(chan error, 1)
-	go func() {
-		time.Sleep(time.Until(start.Add(after)))
-		if _, err := conn.ExecContext(context.Background(), "COMMIT"); err != nil {
-			done <- err
-			return
-		}
-		time.Sleep(window)
-		for {
-			_, err := conn.ExecContext(context.Background(), "BEGIN EXCLUSIVE")
-			if err == nil {
-				break
-			}
-			if !Unavailable(err) || time.Since(start) > 5*time.Second {
-				done <- err
-				return
-			}
-			time.Sleep(time.Millisecond)
-		}
-		time.Sleep(time.Until(start.Add(WriterOperationTimeout + 50*time.Millisecond)))
-		_, err := conn.ExecContext(context.Background(), "COMMIT")
-		done <- err
-	}()
 	return func() {
 		t.Helper()
-		if err := <-done; err != nil {
-			t.Error(err)
+		if _, err := db.Exec("COMMIT"); err != nil {
+			t.Fatal(err)
 		}
-		_ = conn.Close()
-		_ = db.Close()
 	}
 }
 
@@ -75,8 +41,9 @@ func deleteJournal(t *testing.T, location Location) {
 	}
 }
 
-// Hooks that open together used to fail at the first read: user_version and
-// journal_mode sat on SQLite's own backoff and slept through a free lock.
+// Release an actual SQLite lock only after observing the first blocked
+// header read. A time-based release can happen before that read starts,
+// or a short release window can disappear entirely under scheduler load.
 func TestOpenHooksReadsWhenTheLockFreesUp(t *testing.T) {
 	location := testLocation(t)
 	ready, err := openHooks(location, testBudget)
@@ -86,21 +53,32 @@ func TestOpenHooksReadsWhenTheLockFreesUp(t *testing.T) {
 	if err := ready.Close(); err != nil {
 		t.Fatal(err)
 	}
-	for round := 0; round < 3; round++ {
-		deleteJournal(t, location)
-		// 170ms is inside the long sleep of SQLite's own 200ms handler.
-		// A 30ms gap there is missed by that handler and caught by the 25ms waits.
-		wait := lockExclusiveFor(t, location, 170*time.Millisecond, 30*time.Millisecond)
-		start := time.Now()
-		opened, err := openHooks(location, hookBudget)
-		elapsed := time.Since(start)
-		wait()
-		if err != nil {
-			t.Fatalf("round %d after %s: %v", round, elapsed, err)
+	deleteJournal(t, location)
+	release := lockExclusive(t, location)
+
+	db, err := openDatabaseWithBusyTimeout(location.Hooks, false, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), testBudget.writer)
+	defer cancel()
+	attempts := 0
+	err = retryHookHeader(ctx, testBudget.writer, func() error {
+		attempts++
+		version, err := readHookHeader(ctx, db)
+		if attempts == 1 {
+			if !lockedDatabase(err) {
+				t.Fatalf("first header read should hit the lock, got version %d, err %v", version, err)
+			}
+			release()
+		} else if version != SchemaVersion {
+			t.Fatalf("header after release: version %d, err %v", version, err)
 		}
-		if err := opened.Close(); err != nil {
-			t.Fatal(err)
-		}
+		return err
+	})
+	if err != nil || attempts != 2 {
+		t.Fatalf("header retry: %d attempts, %v", attempts, err)
 	}
 }
 
@@ -115,12 +93,11 @@ func TestOpenHooksFailsOpenWhenTheLockStaysTaken(t *testing.T) {
 		t.Fatal(err)
 	}
 	deleteJournal(t, location)
-	held := WriterOperationTimeout + 100*time.Millisecond
-	wait := lockExclusiveFor(t, location, held, 0)
+	release := lockExclusive(t, location)
+	defer release()
 	start := time.Now()
 	opened, err := openHooks(location, hookBudget)
 	elapsed := time.Since(start)
-	wait()
 	if opened != nil {
 		_ = opened.Close()
 	}

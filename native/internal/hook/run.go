@@ -458,6 +458,16 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	if !h.ranOut(recordDirectory, ev.Agent, nativeEvent, now) && ev.Kind == contract.Stop && (ev.Agent == "claude-code" || ev.Agent == "codex" || h.getenv("MEX_EARLY_AGENTS") == "1") && !h.levers.raw && !h.levers.noStop && !failed && reply.Decision != contract.Deny {
 		if support, ok := profile.Capabilities().Support(ev.Kind); ok && support.Deny {
 			senv := denv
+			if managedLines && h.afterRun != nil {
+				senv.KeepStopRecord = func(db *localrecord.Hooks) {
+					outbox.stopRecord = db
+					h.afterRun(func() {
+						if outbox.stopRecord != nil {
+							_ = outbox.stopRecord.Close()
+						}
+					})
+				}
+			}
 			changed := loadChanged(changedPath(recordDirectory, ev))
 			senv.StopEdits = changed.StopEdits
 			if changed.StopGap != nil {

@@ -246,7 +246,7 @@ func shellEditRows(ev contract.Event, env Env, commandRow record.JournalRow) []r
 		modern := stopEvidence(ev)
 		if modern {
 			parts := shellparse.OrderedParts(command)
-			status := shellparse.PartStatuses(parts, commandRow.ShellExit, commandRow.RunnerPart)
+			status := shellparse.PartStatuses(parts, commandRow.ShellExit, commandRow.RunnerVerdicts()...)
 			checkUnits := map[int]int{}
 			for i, p := range parts {
 				if status[i].Ran && checkUnits[status[i].Unit] == 0 && shellparse.CheckLike(p.Text) {
@@ -288,7 +288,7 @@ func shellEditRows(ev contract.Event, env Env, commandRow record.JournalRow) []r
 		}
 		// A failed call may have made named writes before it failed. A dirty
 		// file it didn't name gives no evidence that this call touched it.
-		if modern && (ev.Kind == contract.PostToolFailure || commandRow.RunnerPart < 0) {
+		if modern && (ev.Kind == contract.PostToolFailure || commandRow.RunnerPart < 0 || strings.Contains(commandRow.RunnerParts, "-")) {
 			return out
 		}
 		if discover, block := shellparse.Discover(command, cwd); discover && !block {
@@ -420,7 +420,20 @@ func commandRow(ev contract.Event, t *contract.Tool) (record.JournalRow, bool) {
 		row.ShellIncomplete = t.Output.Interrupted || t.Output.Background
 		if !row.ShellIncomplete {
 			row.ShellExit = hostExit
-			row.RunnerPart = summaryPart(t.Input.Command, output)
+			verdicts := summaryParts(row.Text, output)
+			if len(verdicts) == 1 {
+				row.RunnerPart = verdicts[0]
+			} else if len(verdicts) > 1 {
+				parts := []byte(strings.Repeat(".", max(verdicts[len(verdicts)-1], -verdicts[len(verdicts)-1])))
+				for _, part := range verdicts {
+					if part > 0 {
+						parts[part-1] = '+'
+					} else {
+						parts[-part-1] = '-'
+					}
+				}
+				row.RunnerParts = string(parts)
+			}
 		}
 	}
 	// Otherwise a Codex row keeps its call id: its transcript has the code. A

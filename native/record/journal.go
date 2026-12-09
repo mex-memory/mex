@@ -32,7 +32,7 @@ const (
 var journalCap int64 = JournalCapBytes
 
 // journalRowBytes is a row's size as journal_size counts it (migration 15).
-const journalRowBytes = `length(CAST(text AS BLOB))+length(CAST(session_id AS BLOB))+length(CAST(ts AS BLOB))+coalesce(length(CAST(call_id AS BLOB)),0)+16`
+const journalRowBytes = `length(CAST(text AS BLOB))+length(CAST(session_id AS BLOB))+length(CAST(ts AS BLOB))+coalesce(length(CAST(call_id AS BLOB)),0)+length(runner_parts)+16`
 
 // MaxCallID bounds the host call id a command row keeps.
 const MaxCallID = 128
@@ -54,10 +54,32 @@ type JournalRow struct {
 	ShellOutput bool // a named write that captures shell output
 	// RunnerPart is a one-based part index: positive for a passing runner
 	// summary, negative for a failing one. The summary text isn't saved.
-	RunnerPart      int
+	RunnerPart int
+	// RunnerParts keeps one sign per part when more than one runner can be
+	// identified. Dots represent unknown verdicts.
+	RunnerParts     string
 	ShellExit       *int // host status before the pipeline correction
 	ShellIncomplete bool // the host says the shell was interrupted or moved to the background
 	ShellObserved   bool // the host status was recorded separately from the continuity status
+}
+
+func (r JournalRow) RunnerVerdicts() []int {
+	if r.RunnerParts == "" {
+		if r.RunnerPart == 0 {
+			return nil
+		}
+		return []int{r.RunnerPart}
+	}
+	var verdicts []int
+	for i, sign := range r.RunnerParts {
+		switch sign {
+		case '+':
+			verdicts = append(verdicts, i+1)
+		case '-':
+			verdicts = append(verdicts, -(i + 1))
+		}
+	}
+	return verdicts
 }
 
 // JournalEntry is a stored row.
@@ -78,7 +100,10 @@ func validJournalRow(r JournalRow) bool {
 		return false
 	}
 	if r.ShellPart < -2 || r.ShellPart != 0 && r.Kind != "edit" || r.ShellOutput && r.ShellPart <= 0 ||
-		(r.RunnerPart != 0 || r.ShellExit != nil || r.ShellIncomplete || r.ShellObserved) && r.Kind != "command" {
+		(r.RunnerPart != 0 || r.RunnerParts != "" || r.ShellExit != nil || r.ShellIncomplete || r.ShellObserved) && r.Kind != "command" {
+		return false
+	}
+	if len(r.RunnerParts) > 8192 || strings.Trim(r.RunnerParts, ".+-") != "" || r.RunnerPart != 0 && r.RunnerParts != "" {
 		return false
 	}
 	switch r.Kind {
@@ -129,8 +154,8 @@ func (hooks *Hooks) AppendJournal(session Session, ts string, rows []JournalRow)
 		if r.CallID != "" {
 			callID = r.CallID
 		}
-		res, err := conn.ExecContext(ctx, `INSERT INTO journal(session_id,ts,kind,text,exit_code,marks,call_id,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			session.SessionID, ts, r.Kind, r.Text, code, r.Marks, callID, r.ShellPart, r.ShellOutput, r.RunnerPart, r.ShellExit, r.ShellIncomplete, r.ShellObserved)
+		res, err := conn.ExecContext(ctx, `INSERT INTO journal(session_id,ts,kind,text,exit_code,marks,call_id,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed,runner_parts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			session.SessionID, ts, r.Kind, r.Text, code, r.Marks, callID, r.ShellPart, r.ShellOutput, r.RunnerPart, r.ShellExit, r.ShellIncomplete, r.ShellObserved, r.RunnerParts)
 		if err != nil {
 			return err
 		}
@@ -323,9 +348,9 @@ func (hooks *Hooks) StopJournalAfter(sessionID string, after int64, limit int) (
 func (hooks *Hooks) journalAfter(sessionID string, after int64, limit int, newest bool) ([]JournalEntry, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), hooks.budget.reader)
 	defer cancel()
-	query := `SELECT id,ts,kind,substr(text,1,8192),exit_code,marks,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed FROM journal WHERE session_id=? AND id>? ORDER BY id LIMIT ?`
+	query := `SELECT id,ts,kind,substr(text,1,8192),exit_code,marks,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed,runner_parts FROM journal WHERE session_id=? AND id>? ORDER BY id LIMIT ?`
 	if newest {
-		query = `SELECT id,ts,kind,CASE WHEN kind!='typed' THEN substr(text,1,8192) ELSE '' END,exit_code,marks,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed
+		query = `SELECT id,ts,kind,CASE WHEN kind!='typed' THEN substr(text,1,8192) ELSE '' END,exit_code,marks,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed,runner_parts
 			FROM journal WHERE session_id=? AND id>? ORDER BY id DESC LIMIT ?`
 	}
 	rows, err := hooks.db.QueryContext(ctx, query, sessionID, after, limit)
@@ -337,7 +362,7 @@ func (hooks *Hooks) journalAfter(sessionID string, after int64, limit int, newes
 	for rows.Next() {
 		e := JournalEntry{SessionID: sessionID}
 		var code, shellCode sql.NullInt64
-		if err := rows.Scan(&e.ID, &e.TS, &e.Kind, &e.Text, &code, &e.Marks, &e.ShellPart, &e.ShellOutput, &e.RunnerPart, &shellCode, &e.ShellIncomplete, &e.ShellObserved); err != nil {
+		if err := rows.Scan(&e.ID, &e.TS, &e.Kind, &e.Text, &code, &e.Marks, &e.ShellPart, &e.ShellOutput, &e.RunnerPart, &shellCode, &e.ShellIncomplete, &e.ShellObserved, &e.RunnerParts); err != nil {
 			return nil, err
 		}
 		if code.Valid {

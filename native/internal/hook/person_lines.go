@@ -118,14 +118,15 @@ func personLine(text, next string) string {
 }
 
 type sessionOutbox struct {
-	ev        contract.Event
-	h         home
-	directory string
-	surface   string
-	now       time.Time
-	events    []localrecord.SessionEvent
-	lines     []localrecord.SessionLine
-	judgeID   string
+	ev         contract.Event
+	h          home
+	directory  string
+	surface    string
+	now        time.Time
+	events     []localrecord.SessionEvent
+	lines      []localrecord.SessionLine
+	judgeID    string
+	stopRecord *localrecord.Hooks
 }
 
 func (a *sessionOutbox) identity() string {
@@ -178,6 +179,11 @@ func (a *sessionOutbox) open() (*localrecord.Hooks, error) {
 		if !safefile.Regular(filepath.Join(a.directory, name)) {
 			return nil, fmt.Errorf("redirected hooks record")
 		}
+	}
+	if a.stopRecord != nil {
+		hooks := a.stopRecord
+		a.stopRecord = nil
+		return hooks, nil
 	}
 	return localrecord.OpenHooks(hooksLocation(a.h, a.directory))
 }

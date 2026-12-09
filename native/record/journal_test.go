@@ -260,14 +260,24 @@ func TestStopEvidenceMigratesThePreviousJournal(t *testing.T) {
 	if err := h.AppendJournal(Session{SessionID: "s1"}, "t", []JournalRow{
 		{Kind: "edit", Text: "src/a.ts", ShellPart: 1},
 		{Kind: "command", Text: "npm test; git status", RunnerPart: -1, ShellExit: &zero},
+		{Kind: "command", Text: "npm test; npm run lint", RunnerParts: "-+", ShellExit: &zero},
 	}); err != nil {
 		t.Fatal(err)
 	}
 	rows, err := h.StopJournalAfter("s1", 0, 3)
-	if err != nil || len(rows) != 3 || rows[0].RunnerPart != -1 || rows[0].ShellExit == nil ||
-		*rows[0].ShellExit != 0 || rows[1].ShellPart != 1 || rows[2].ID != 1 ||
-		rows[2].RunnerPart != 0 || rows[2].ShellExit != nil || rows[2].ExitCode == nil || *rows[2].ExitCode != 1 {
+	if err != nil || len(rows) != 4 || rows[0].RunnerParts != "-+" || rows[1].RunnerPart != -1 || rows[1].ShellExit == nil ||
+		*rows[1].ShellExit != 0 || rows[2].ShellPart != 1 || rows[3].ID != 1 ||
+		rows[3].RunnerParts != "" || rows[3].RunnerPart != 0 || rows[3].ShellExit != nil || rows[3].ExitCode == nil || *rows[3].ExitCode != 1 {
 		t.Fatalf("old and new command evidence: %+v, %v", rows, err)
+	}
+	if counted, actual := journalBytes(t, h); counted != actual {
+		t.Fatalf("retention counted %d bytes, want %d", counted, actual)
+	}
+	if _, err := h.db.Exec("DELETE FROM journal WHERE id=?", rows[0].ID); err != nil {
+		t.Fatal(err)
+	}
+	if counted, actual := journalBytes(t, h); counted != actual {
+		t.Fatalf("after delete retention counted %d bytes, want %d", counted, actual)
 	}
 }
 

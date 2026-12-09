@@ -27,6 +27,7 @@ import (
 	"slices"
 	"sort"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mex-memory/mex/native/delivery/entries"
@@ -67,17 +68,12 @@ type stopTurn struct {
 	editIndex map[int64]int
 	parsed    map[int64]stopCommand
 	shellCall map[int64]int64
-	// lastEdit is each edited file's last edit row id, and lastEditAt the
-	// time that row was written, after the edit.
+	// lastEdit is each edited file's last edit row id.
 	lastEdit   map[string]int64
-	lastEditAt map[string]time.Time
 	proofEdits map[string]int64
 	changed    ChangedLines
 	// commands is true when the turn ran a shell command.
 	commands bool
-	// since is when the turn began: the previous stop, else the session's
-	// start. Zero when neither is known.
-	since time.Time
 }
 
 // StopChecks decides one stop event. The caller passes only events from
@@ -99,7 +95,11 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 		env.fail("stop-check", err)
 		return contract.Reply{}
 	}
-	defer h.Close()
+	if env.KeepStopRecord != nil {
+		defer env.KeepStopRecord(h)
+	} else {
+		defer h.Close()
+	}
 
 	// The turn: the journal rows since the last stop this session handled.
 	// The cursor moves on every stop, sent back or not, so each turn is read
@@ -136,7 +136,7 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 	if len(turn.lastEdit) == 0 && !turn.commands {
 		return contract.Reply{}
 	}
-	turn.since = turnStart(h, ev, cursor)
+	since := sync.OnceValue(func() time.Time { return turnStart(h, ev, cursor) })
 
 	epoch, _, err := h.CurrentEpoch(ev.SessionID, ev.AgentID)
 	if err != nil {
@@ -172,6 +172,9 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 			defer senv.close()
 			var full map[[2]string]*entries.Item
 			fullItem := func(it *entries.Item) *entries.Item {
+				if !snap.Light {
+					return it
+				}
 				if full == nil {
 					full = map[[2]string]*entries.Item{}
 					if loaded, err := entries.Load(env.RecordDirectory, env.Home, ev.ProjectID, ev.Checkout); err == nil {
@@ -214,7 +217,7 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 			}
 			found = append(found, generatedFindings(ev, &snap, turn, state, broadLearned, supported, fullItem)...)
 			found = append(found, obligationFindings(&snap, turn, state, broadLearned, supported)...)
-			found = append(found, followFindings(ev, &snap, turn, state, broadLearned, supported)...)
+			found = append(found, followFindings(ev, &snap, turn, state, broadLearned, supported, since)...)
 		}
 		if !state.Stopped[stopTestsRule] {
 			if f, ok := directTestsFinding(ev, env, turn, found); ok {
@@ -223,7 +226,7 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 		}
 	}
 	if !state.Stopped[stopLockfileRule] {
-		if f, ok := lockfileFinding(ev, env, turn); ok {
+		if f, ok := lockfileFinding(ev, env, turn, since); ok {
 			found = append(found, f)
 		}
 	}
@@ -238,16 +241,33 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 		return contract.Reply{} // without a record it could send back twice
 	}
 	recordStopActivity(ev, env, epoch.Number, found)
-	for _, f := range found {
-		if strings.HasPrefix(f.rule, "mx_") {
-			noteViolation(env.RecordDirectory, ev.ProjectID, f.rule, env.Now)
-		}
-	}
+	noteStopViolations(ev, env, found)
 	line := stopPersonLine(found)
 	if ev.Agent != "claude-code" && ev.Agent != "codex" {
 		line = previousStopPersonLine(found)
 	}
 	return contract.Reply{Decision: contract.Deny, Reason: stopMessage(found), PersonLine: line}
+}
+
+func noteStopViolations(ev contract.Event, env Environment, found []stopFinding) {
+	var monitor *PatternMonitor
+	now := env.Now
+	if now.IsZero() {
+		now = time.Now()
+	}
+	for _, f := range found {
+		// File-only follow-ups have their own session record and never enter
+		// the pattern digest. They don't need a second write to that monitor.
+		if f.checkKind != "follow" && strings.HasPrefix(f.rule, "mx_") {
+			if monitor == nil {
+				monitor = loadMonitor(env.RecordDirectory, ev.ProjectID)
+			}
+			monitor.note(f.rule, false, true, now)
+		}
+	}
+	if monitor != nil {
+		_ = monitor.save(env.RecordDirectory, ev.ProjectID)
+	}
 }
 
 func previousStopPersonLine(found []stopFinding) string {
@@ -283,7 +303,7 @@ func stopPersonLine(found []stopFinding) string {
 		case f.checkKind == "generated" && len(f.files) > 0:
 			asks = append(asks, "regenerate "+f.files[0])
 		case f.checkKind == "follow" && len(f.proof) > 0:
-			asks = append(asks, "add "+f.proof[0])
+			asks = append(asks, "add "+joinOr(f.proof, "and"))
 		case f.title != "":
 			asks = append(asks, "follow up on "+f.title)
 		default:
@@ -307,7 +327,7 @@ type StopEdit struct {
 }
 
 func readTurn(rows []record.JournalEntry, edits []StopEdit) stopTurn {
-	t := stopTurn{rows: rows, lastEdit: map[string]int64{}, lastEditAt: map[string]time.Time{},
+	t := stopTurn{rows: rows, lastEdit: map[string]int64{},
 		proofEdits: map[string]int64{}, changed: ChangedLines{}, editIndex: map[int64]int{},
 		parsed: map[int64]stopCommand{}, shellCall: map[int64]int64{}}
 	var commandID int64
@@ -315,10 +335,8 @@ func readTurn(rows []record.JournalEntry, edits []StopEdit) stopTurn {
 		switch row := rows[i]; {
 		case row.Kind == "command":
 			commandID = row.ID
-		case row.ShellPart > 0 && commandID != 0:
+		case row.Kind == "edit" && (row.ShellPart > 0 || row.ShellPart == -1) && commandID != 0:
 			t.shellCall[row.ID] = commandID
-		case row.ShellPart == -1:
-			// Discoveries, if any, are between the named edits and command.
 		default:
 			commandID = 0
 		}
@@ -360,9 +378,6 @@ func readTurn(rows []record.JournalEntry, edits []StopEdit) stopTurn {
 				} else {
 					t.changed.apply(r.Text, edit.Ranges, edit.Placed, !edit.Documentation, true)
 				}
-			}
-			if at, err := time.Parse(time.RFC3339Nano, r.TS); err == nil {
-				t.lastEditAt[r.Text] = at
 			}
 		case r.Kind == "command":
 			t.commands = true
@@ -414,6 +429,9 @@ func (t stopTurn) coveredBy(edit, command record.JournalEntry, match func(string
 	if t.shellCall[edit.ID] == command.ID {
 		part = edit.ShellPart
 	}
+	// A discovered edit has one post-call snapshot. Even a check can write
+	// files. Without an intermediate observation a passing check in that
+	// same call might have covered the file, so leave it alone.
 	return t.command(command).covers(part, edit.ShellPart == 0 && edit.TS != "" && command.TS == edit.TS, match)
 }
 
@@ -459,17 +477,15 @@ func (t stopTurn) command(r record.JournalEntry) stopCommand {
 	}
 	parts := shellparse.OrderedParts(r.Text)
 	exit := r.ShellExit
-	if exit == nil && r.RunnerPart == 0 && !r.ShellObserved {
+	if exit == nil && r.RunnerPart == 0 && r.RunnerParts == "" && !r.ShellObserved {
 		exit = r.ExitCode
 	}
-	c := stopCommand{parts: parts, status: shellparse.PartStatuses(parts, exit, r.RunnerPart)}
+	c := stopCommand{parts: parts, status: shellparse.PartStatuses(parts, exit, r.RunnerVerdicts()...)}
 	t.parsed[r.ID] = c
 	return c
 }
 
-// commandAfter reports a command row after the edit, whatever it ran and
-// however it exited. A generated file was rewritten when any later command
-// ran and the file is newer; that is not a proof check.
+// commandAfter reports whether there's a command row after the edit.
 func (t stopTurn) commandAfter(after int64) bool {
 	for _, r := range t.rows {
 		if r.ID > after && r.Kind == "command" {

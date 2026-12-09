@@ -7,6 +7,8 @@ package delivery
 // send-back, on the same once-per-rule budget as the other Stop checks.
 
 import (
+	"errors"
+	"io"
 	"os"
 	"regexp"
 	"sort"
@@ -39,8 +41,9 @@ func learnedFollowUps() bool {
 	return os.Getenv("MEX_LEARNED_FOLLOWUPS") == "1"
 }
 
-func followFindings(ev contract.Event, snap *entries.Snapshot, turn stopTurn, state *bumpState, broadLearned func(*entries.Entry) bool, supported func(*entries.Item, string) bool) []stopFinding {
+func followFindings(ev contract.Event, snap *entries.Snapshot, turn stopTurn, state *bumpState, broadLearned func(*entries.Entry) bool, supported func(*entries.Item, string) bool, turnStart func() time.Time) []stopFinding {
 	var out []stopFinding
+	var touched map[string]bool
 	for i := range snap.Items {
 		it := &snap.Items[i]
 		e := it.Entry
@@ -63,7 +66,15 @@ func followFindings(ev contract.Event, snap *entries.Snapshot, turn stopTurn, st
 		}
 		var missing []string
 		for _, g := range required {
-			if !requiredTouched(ev, turn, g) {
+			present, checked := touched[g.pattern]
+			if !checked {
+				present = requiredTouched(ev, turn, g, turnStart)
+				if touched == nil {
+					touched = make(map[string]bool)
+				}
+				touched[g.pattern] = present
+			}
+			if !present {
 				missing = append(missing, g.pattern)
 			}
 		}
@@ -147,13 +158,13 @@ func matchesFollow(required []followGlob, rel string) bool {
 // requiredTouched is true when this turn's journal edited a matching file,
 // whatever wrote it, or a matching file is newer than the turn. A lookup that
 // cannot be finished stays quiet rather than sending the agent back.
-func requiredTouched(ev contract.Event, turn stopTurn, g followGlob) bool {
+func requiredTouched(ev contract.Event, turn stopTurn, g followGlob, turnStart func() time.Time) bool {
 	for rel := range turn.lastEdit {
 		if g.re.MatchString(cleanRel(rel)) {
 			return true
 		}
 	}
-	newer, checked := fileNewSince(ev.Checkout, g.pattern, turn.since, g.re)
+	newer, checked := fileNewSince(ev.Checkout, g.pattern, turnStart(), g.re)
 	if !checked {
 		return true
 	}
@@ -161,10 +172,14 @@ func requiredTouched(ev contract.Event, turn stopTurn, g followGlob) bool {
 }
 
 // fileNewSince stats one file, or the files under a glob's concrete directory.
-// A glob with no directory prefix is journal-only: walking the checkout from
-// a hook is not bounded. checked is false when the lookup itself failed.
+// A glob with no directory prefix could match an unjournaled file anywhere.
+// Stop stays quiet when confirming absence would require a checkout walk.
 func fileNewSince(root, pattern string, since time.Time, re *regexp.Regexp) (newer, checked bool) {
 	if since.IsZero() || root == "" || re == nil {
+		return false, false
+	}
+	dir, wide := followDir(pattern)
+	if wide {
 		return false, false
 	}
 	base, err := os.OpenRoot(root)
@@ -175,12 +190,17 @@ func fileNewSince(root, pattern string, since time.Time, re *regexp.Regexp) (new
 	if !strings.ContainsAny(pattern, "*?[{") {
 		return statNewer(base, pattern, since, re)
 	}
-	dir, wide := followDir(pattern)
-	if wide {
-		return false, true
+	// Only a ** segment can consume an unbounded number of directories.
+	depth := 0
+	for segment := range strings.SplitSeq(pattern[len(dir)+1:], "/") {
+		if segment == "**" {
+			depth = 0
+			break
+		}
+		depth++
 	}
 	seen := 0
-	return walkNewer(base, dir, since, re, 0, &seen)
+	return walkNewer(base, dir, since, re, depth-1, 0, &seen)
 }
 
 func followDir(pattern string) (string, bool) {
@@ -211,7 +231,7 @@ func statNewer(base *os.Root, rel string, since time.Time, re *regexp.Regexp) (b
 	return info.ModTime().After(since), true
 }
 
-func walkNewer(base *os.Root, dir string, since time.Time, re *regexp.Regexp, depth int, seen *int) (bool, bool) {
+func walkNewer(base *os.Root, dir string, since time.Time, re *regexp.Regexp, remaining, depth int, seen *int) (bool, bool) {
 	if depth > followWalkDepth || *seen >= followWalkFiles {
 		return false, false
 	}
@@ -228,7 +248,7 @@ func walkNewer(base *os.Root, dir string, since time.Time, re *regexp.Regexp, de
 	}
 	list, err := f.ReadDir(followWalkFiles + 1)
 	f.Close()
-	if err != nil && len(list) == 0 {
+	if err != nil && !errors.Is(err, io.EOF) {
 		return false, false
 	}
 	// A directory larger than the bound is unfinished. Stay quiet rather than
@@ -242,11 +262,14 @@ func walkNewer(base *os.Root, dir string, since time.Time, re *regexp.Regexp, de
 		if dir != "" {
 			rel = dir + "/" + rel
 		}
-		info, err := base.Lstat(rel)
-		if err != nil || info.Mode()&os.ModeSymlink != 0 {
+		*seen++
+		if entry.Type()&os.ModeSymlink != 0 {
 			continue
 		}
-		if info.IsDir() {
+		if entry.IsDir() {
+			if remaining == 0 {
+				continue
+			}
 			switch entry.Name() {
 			case ".git", "node_modules", ".mex":
 				continue
@@ -254,18 +277,16 @@ func walkNewer(base *os.Root, dir string, since time.Time, re *regexp.Regexp, de
 			if depth+1 > followWalkDepth {
 				return false, false
 			}
-			newer, checked := walkNewer(base, rel, since, re, depth+1, seen)
+			newer, checked := walkNewer(base, rel, since, re, remaining-1, depth+1, seen)
 			if !checked || newer {
 				return newer, checked
 			}
 			continue
 		}
-		if !info.Mode().IsRegular() {
-			continue
-		}
-		*seen++
-		if re.MatchString(rel) && info.ModTime().After(since) {
-			return true, true
+		if re.MatchString(rel) {
+			if newer, checked := statNewer(base, rel, since, re); newer || !checked {
+				return newer, checked
+			}
 		}
 	}
 	if incomplete {

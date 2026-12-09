@@ -23,7 +23,15 @@ type PartStatus struct {
 // pipeline is one unit: its aggregate status alone can't tell which stage
 // failed. A runner verdict, when attributable, describes just its stage.
 // runner is the signed, one-based index of the part (+ pass, - fail).
-func PartStatuses(parts []Part, exit *int, runner int) []PartStatus {
+func PartStatuses(parts []Part, exit *int, runners ...int) []PartStatus {
+	verdicts := make(map[int]int, len(runners))
+	for _, runner := range runners {
+		if runner > 0 {
+			verdicts[runner-1] = canPass
+		} else if runner < 0 {
+			verdicts[-(runner + 1)] = canFail
+		}
+	}
 	type unit struct {
 		start, end int
 		run, skip  int
@@ -34,6 +42,9 @@ func PartStatuses(parts []Part, exit *int, runner int) []PartStatus {
 		if p.Pipeline() && len(units) != 0 {
 			u := &units[len(units)-1]
 			u.end, u.status = i+1, unknownStatus
+			if verdicts[i] != 0 {
+				u.skip = 0
+			}
 			continue
 		}
 		u := unit{start: i, end: i + 1, run: unknownStatus, status: unknownStatus}
@@ -44,10 +55,13 @@ func PartStatuses(parts []Part, exit *int, runner int) []PartStatus {
 			u.run, u.skip = canFail, canPass
 		}
 		switch {
-		case runner == i+1, p.Text == "true", p.Text == ":":
+		case verdicts[i] == canPass, p.Text == "true", p.Text == ":":
 			u.status = canPass
-		case runner == -(i + 1), p.Text == "false":
+		case verdicts[i] == canFail, p.Text == "false":
 			u.status = canFail
+		}
+		if verdicts[i] != 0 {
+			u.skip = 0
 		}
 		units = append(units, u)
 	}
@@ -77,7 +91,7 @@ func PartStatuses(parts []Part, exit *int, runner int) []PartStatus {
 		u := units[i]
 		ran := want&u.status != 0 && possible[i]&u.run != 0
 		for j := u.start; j < u.end; j++ {
-			pass := ran && runner != -(j+1)
+			pass := ran && verdicts[j] != canFail
 			if u.end-u.start == 1 {
 				pass = pass && want&u.status&canPass != 0
 			}
@@ -95,7 +109,7 @@ func PartStatuses(parts []Part, exit *int, runner int) []PartStatus {
 // CheckLike identifies common check invocations whose redirected output is a
 // transcript of the check. This only classifies capture, never CI coverage.
 func CheckLike(text string) bool {
-	words := skipAssign(Words(WithoutRedirects(text)))
+	words := InvocationWords(text)
 	for len(words) > 1 {
 		switch strings.ToLower(baseName(words[0])) {
 		case "npx", "command":
@@ -125,4 +139,10 @@ program:
 		}
 	}
 	return false
+}
+
+// InvocationWords returns the program and arguments without shell assignments
+// or output redirections.
+func InvocationWords(text string) []string {
+	return skipAssign(Words(WithoutRedirects(text)))
 }

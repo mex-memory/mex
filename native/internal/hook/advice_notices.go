@@ -63,5 +63,9 @@ func adviceNotice(ev contract.Event, h home, directory string) ([]string, string
 	if current, ok := judgeGitPosition(ev.Checkout); !ok || current != at {
 		return nil, ""
 	}
-	return pending, fmt.Sprintf("MEX · %d local advisories about advice used earlier on %s · details: mex report", len(pending), strings.TrimPrefix(at.Branch, "refs/heads/"))
+	return pending, advicePersonLine(len(pending), strings.TrimPrefix(at.Branch, "refs/heads/"))
+}
+
+func advicePersonLine(count int, branch string) string {
+	return personLine(fmt.Sprintf("%d local %s about earlier advice on %s", count, countNoun(count, "advisory", "advisories"), branch), "mex report")
 }

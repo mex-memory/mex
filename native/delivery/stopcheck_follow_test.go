@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/scope"
 	"github.com/mex-memory/mex/native/record"
 )
 
@@ -67,6 +68,9 @@ func TestStopSendsBackWhenARequiredFileIsMissing(t *testing.T) {
 			const ask = "asked the agent to add .changeset/*.md before finishing"
 			if r.PersonLine != ask || strings.Contains(r.Reason, ask) {
 				t.Fatalf("person line: %q\nreason: %s", r.PersonLine, r.Reason)
+			}
+			if _, err := os.Stat(monitorPath(f.dir, f.project)); !os.IsNotExist(err) {
+				t.Fatalf("a file follow-up wrote to the pattern monitor: %v", err)
 			}
 			assertShownToPerson(t, r, ask, true)
 			f.journal(editRow("packages/api/src/y.ts"))
@@ -159,6 +163,52 @@ func TestStopAnOlderRequiredFileDoesNotCount(t *testing.T) {
 	}
 }
 
+func TestFileFollowUpChecksOnlyReachablePaths(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "changes", "nested"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(root, "bounded", "deep", "a", "b", "c", "d"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(filepath.Join(root, "empty"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "changes", "nested", "note.md"), []byte("# Note\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		pattern        string
+		newer, checked bool
+	}{
+		{"empty/*.md", false, true},
+		{"changes/*.md", false, true},
+		{"changes/*/*.md", true, true},
+		{"changes/**/*.md", true, true},
+		{"bounded/*.md", false, true},
+		{"bounded/**/*.md", false, false},
+		{"**/note.md", false, false},
+	} {
+		t.Run(tc.pattern, func(t *testing.T) {
+			re, err := scope.CompileGlob(tc.pattern)
+			if err != nil {
+				t.Fatal(err)
+			}
+			newer, checked := fileNewSince(root, tc.pattern, time.Now().Add(-time.Hour), re)
+			if newer != tc.newer || checked != tc.checked {
+				t.Fatalf("newer=%v checked=%v, want %v %v", newer, checked, tc.newer, tc.checked)
+			}
+		})
+	}
+	re, err := scope.CompileGlob("**/note.md")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !requiredTouched(contract.Event{Checkout: root}, stopTurn{}, followGlob{pattern: "**/note.md", re: re}, time.Now) {
+		t.Fatal("an unfinished lookup would send the agent back")
+	}
+}
+
 func TestStopNamesOnlyTheRequiredFileStillMissing(t *testing.T) {
 	f := newFixture(t)
 	const body = "{\"ignore\":[]}\n"
@@ -183,6 +233,13 @@ func TestStopNamesOnlyTheRequiredFileStillMissing(t *testing.T) {
 	}
 	if r.PersonLine != "asked the agent to add .changeset/*.md before finishing" {
 		t.Fatalf("person line: %q", r.PersonLine)
+	}
+}
+
+func TestStopPersonLineNamesMultipleRequiredFiles(t *testing.T) {
+	found := []stopFinding{{checkKind: "follow", proof: []string{"CHANGELOG.md", ".changeset/*.md"}}}
+	if got := stopPersonLine(found); got != "asked the agent to add CHANGELOG.md and .changeset/*.md before finishing" {
+		t.Fatal(got)
 	}
 }
 

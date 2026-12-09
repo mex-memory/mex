@@ -1067,7 +1067,7 @@ Hooks migrations 0011 (ledger settlements), 0012 (pricing), and 0013
 for search answers, budget lanes, and false-send counts. Earlier settlements
 without session metrics remain available to the per-lever ledger.
 
-### Session activity and person notices (hooks migration 16)
+### Session activity and person notices (hooks migration 17)
 
 Claude Code and Codex record Stop send-backs, follow-up requests, edit stops,
 and crossings in `session_events`. Each row carries the source rule and
@@ -1095,6 +1095,13 @@ records a receipt. A short write leaves the line pending. A short notice
 about a proposed rule change leaves the exact diff for Review.
 
 ### Capture journal: edit rows and retention (hooks migration 15)
+
+Claude Code and Codex keep attributed shell runner verdicts as part indexes.
+Migration 18 lets a command row keep several verdicts when the output
+identifies its reporters. The journal counts the extra bytes toward retention.
+Earlier rows with a single verdict still work. The journal keeps no runner
+output. When two parts could have printed the same result, that result cannot
+establish that either part failed.
 
 - **Edit rows.** `journal.kind` also takes `edit`: one row per file a
   successful main-agent edit, write or patch changed, with `text` the path
