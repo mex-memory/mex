@@ -59,6 +59,8 @@ func TestReplies(t *testing.T) {
 		{Name: "post-compact-all-dropped", Fixture: "PostCompact", Reply: contract.Reply{Context: "x", PersonLine: "y"}, Dropped: []string{"context", "person_line"}},
 		{Name: "subagent-context", Fixture: "SubagentStart", Reply: contract.Reply{Context: "[mex sub]\nbrief"}},
 		{Name: "stop-deny", Fixture: "Stop", Reply: contract.Reply{Decision: contract.Deny, Reason: "[mex proof]\nrun the tests first"}},
+		// A send-back the person reads as "Stop hook says" names itself.
+		{Name: "stop-deny-names-the-send-back", Fixture: "Stop", Reply: contract.Reply{Decision: contract.Deny, Reason: "run the tests first"}},
 		{Name: "stop-context", Fixture: "Stop", Reply: contract.Reply{Context: "[mex proof]\nrun the tests"}},
 		{Name: "session-end-dropped", Fixture: "SessionEnd", Reply: contract.Reply{Context: "x"}, Dropped: []string{"context"}},
 	})

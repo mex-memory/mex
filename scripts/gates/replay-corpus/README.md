@@ -3,8 +3,11 @@
 The two seed sessions are hand-written in native JSONL formats. Claude Code
 exercises the brief, prompt pointer, silent generic prompt, read pitfall, command
 recipe, failure fix, edit denial, and compaction. Codex exercises the brief and
-the search span. The fixture also has a changed fact and a broken recipe. Both
-agents carry recorded token counts.
+the search span. The fixture also has a changed fact and a broken recipe. A
+third session, `codex-stop.jsonl`, edits `src/total.mjs` in its own small
+subject (`stop/`) and runs nothing. Its CI check (`mx_cicheck01`) makes the
+Stop send the agent back once, so the gate pins that reply and the
+continuing Stop after it. Every session carries recorded token counts.
 
 ## Add a session
 

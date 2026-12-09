@@ -172,7 +172,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 			shaped := shapeBump(b, it, verdict)
 			if shaped.action != "given" {
 				if it.Entry.Learned() && shaped.action == "replaced" && rechecking == "" {
-					rechecking = learnedPointer(id)
+					rechecking = contract.MarkAs("recheck", learnedPointer(id))
 				}
 				continue
 			}
@@ -182,8 +182,11 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 		}
 		if state.Stopped[id] {
 			// The agent went ahead: this rule is being changed on purpose.
-			if !state.Passed[id] {
+			// Each file it goes ahead in is its own crossing, the stopped
+			// edit made again too, so every file is named.
+			if !state.passedIn(id, b.rel) {
 				state.Passed[id] = true
+				state.PassedFiles[id] = append(state.PassedFiles[id], b.rel)
 				if env.SessionActivity == nil {
 					state.remember(b)
 				}
@@ -658,7 +661,19 @@ type bumpState struct {
 	Epoch   int             `json:"epoch"`
 	Stopped map[string]bool `json:"stopped"`
 	Passed  map[string]bool `json:"passed"` // stopped, then repeated: deliberate
-	Crossed []crossedNote   `json:"crossed,omitempty"`
+	// PassedFiles are the files each passed rule was crossed in.
+	PassedFiles map[string][]string `json:"passed_files,omitempty"`
+	Crossed     []crossedNote       `json:"crossed,omitempty"`
+}
+
+// passedIn reports a crossing of the rule already recorded for this file.
+// A state saved before files were kept knows only the rule.
+func (s *bumpState) passedIn(id, rel string) bool {
+	files, kept := s.PassedFiles[id]
+	if !kept {
+		return s.Passed[id] && rel == ""
+	}
+	return slices.Contains(files, rel)
 }
 
 func (s *bumpState) remember(b bump) {
@@ -749,6 +764,9 @@ func loadBumpState(file string, epoch int) *bumpState {
 	if s.Passed == nil {
 		s.Passed = map[string]bool{}
 	}
+	if s.PassedFiles == nil {
+		s.PassedFiles = map[string][]string{}
+	}
 	return s
 }
 
@@ -833,6 +851,18 @@ func mergeBump(disk, ours *bumpState) *bumpState {
 	for id, on := range ours.Passed {
 		if on {
 			out.Passed[id] = true
+		}
+	}
+	for _, side := range []*bumpState{disk, ours} {
+		for id, files := range side.PassedFiles {
+			if out.PassedFiles == nil {
+				out.PassedFiles = map[string][]string{}
+			}
+			for _, rel := range files {
+				if !slices.Contains(out.PassedFiles[id], rel) {
+					out.PassedFiles[id] = append(out.PassedFiles[id], rel)
+				}
+			}
 		}
 	}
 	seen := map[string]int{}

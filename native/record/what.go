@@ -104,10 +104,10 @@ func (s WhatSummary) Overview() []string {
 		rows = append(rows, titledRow(fmt.Sprintf("The agent went ahead against %d %s", len(crossed), plural(len(crossed), "rule", "rules")), eventTitles(crossed)))
 	}
 	if len(sent) > 0 {
-		rows = append(rows, titledRow(fmt.Sprintf("Sent the agent back %d %s at Stop", len(sent), plural(len(sent), "time", "times")), eventAsks(sent)))
+		rows = append(rows, askRow(fmt.Sprintf("Sent the agent back %d %s at Stop", len(sent), plural(len(sent), "time", "times")), sent))
 	}
 	if len(asked) > 0 {
-		rows = append(rows, titledRow(fmt.Sprintf("Asked for %d %s", len(asked), plural(len(asked), "follow-up", "follow-ups")), eventAsks(asked)))
+		rows = append(rows, askRow(fmt.Sprintf("Asked for %d %s", len(asked), plural(len(asked), "follow-up", "follow-ups")), asked))
 	}
 	return rows
 }
@@ -123,11 +123,12 @@ func (s WhatSummary) Answer(state WhatState) []string {
 		}
 		return []string{"MEX · Nothing from MEX in this session yet · mex brief shows what a new session gets"}
 	}
+	// One answer carries the MEX prefix once, on its first row.
 	out := append([]string{"MEX · This session so far:"}, rows...)
 	if status != "" {
-		out = append(out, status)
+		out = append(out, strings.TrimPrefix(status, "MEX · "))
 	}
-	return append(out, "MEX · Times, files and what came next · mex what in a terminal")
+	return append(out, "Times, files and what came next · mex what in a terminal")
 }
 
 func (s WhatSummary) statusRow(state WhatState) string {
@@ -269,10 +270,48 @@ func (e WhatEvent) Ask() string {
 		return "fix " + e.Files[0]
 	case e.CheckKind == "generated" && len(e.Files) > 0:
 		return "regenerate " + e.Files[0]
+	case e.CheckKind == "follow" && len(e.Proof) > 0:
+		return "add " + strings.Join(e.Proof, " and ")
 	case e.Title != "":
 		return "follow up on " + e.Title
 	}
 	return "follow up on a check"
+}
+
+// askRow lists each ask with whether the agent did it, while that fits one
+// row. Otherwise the head counts how many were done, so a request not done
+// is never hidden behind "+N more".
+func askRow(head string, events []WhatEvent) string {
+	asks := eventAsks(events)
+	if row := titledRow(head, asks); !strings.Contains(row, " more") && !strings.Contains(row, " not named)") && !strings.HasSuffix(row, "…") && len(row) <= whatRow {
+		return row
+	}
+	done, known := 0, 0
+	plain := make([]string, 0, len(events))
+	for _, e := range events {
+		switch e.Outcome {
+		case "followed":
+			done++
+			known++
+		case "missed":
+			known++
+		}
+		plain = append(plain, e.Ask())
+	}
+	n := len(events)
+	switch {
+	case known < n:
+		head += fmt.Sprintf(" (%d done, %d not done, %d not checked yet)", done, known-done, n-known)
+	case done == n && n == 2:
+		head += " (both done)"
+	case done == n:
+		head += fmt.Sprintf(" (all %d done)", n)
+	case done == 0:
+		head += " (none done)"
+	default:
+		head += fmt.Sprintf(" (%d of %d done)", done, n)
+	}
+	return titledRow(head, plain)
 }
 
 func eventAsks(events []WhatEvent) []string {

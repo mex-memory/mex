@@ -216,7 +216,7 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 				return item != nil && shape(candidate{item: item, rel: rel}, held, senv).action == "given"
 			}
 			found = append(found, generatedFindings(ev, &snap, turn, state, broadLearned, supported, fullItem)...)
-			found = append(found, obligationFindings(&snap, turn, state, broadLearned, supported)...)
+			found = append(found, obligationFindings(&snap, turn, state, broadLearned, supported, newEditTests(ev, env, turn), ev.Checkout)...)
 			found = append(found, followFindings(ev, &snap, turn, state, broadLearned, supported, since)...)
 		}
 		if !state.Stopped[stopTestsRule] {
@@ -305,7 +305,7 @@ func stopPersonLine(found []stopFinding) string {
 		case f.checkKind == "follow" && len(f.proof) > 0:
 			asks = append(asks, "add "+joinOr(f.proof, "and"))
 		case f.title != "":
-			asks = append(asks, "follow up on "+f.title)
+			asks = append(asks, "follow up on "+QuotedTitle(f.title, 60))
 		default:
 			asks = append(asks, "follow up on a check")
 		}
@@ -406,6 +406,16 @@ func turnStart(h *record.Hooks, ev contract.Event, cursor stopCursor) time.Time 
 // is the command's non-zero status does not count. When the order cannot
 // be known, the command covers the edit, so Stop does not send the agent back.
 func (t stopTurn) ranAfter(after int64, match func(segment string) bool) bool {
+	return t.ranAfterWith(after, match, false)
+}
+
+// ranTestsAfter is ranAfter for a test run: a run whose tests failed still
+// ran them. The agent saw the result; asking it to run them again is wrong.
+func (t stopTurn) ranTestsAfter(after int64, match func(segment string) bool) bool {
+	return t.ranAfterWith(after, match, true)
+}
+
+func (t stopTurn) ranAfterWith(after int64, match func(segment string) bool, failedCounts bool) bool {
 	index, found := t.editIndex[after]
 	if !found {
 		return false
@@ -414,7 +424,7 @@ func (t stopTurn) ranAfter(after int64, match func(segment string) bool) bool {
 		if r.Kind != "command" {
 			continue
 		}
-		if t.coveredBy(t.rows[index], r, match) {
+		if t.coveredByWith(t.rows[index], r, match, failedCounts) {
 			return true
 		}
 	}
@@ -422,6 +432,10 @@ func (t stopTurn) ranAfter(after int64, match func(segment string) bool) bool {
 }
 
 func (t stopTurn) coveredBy(edit, command record.JournalEntry, match func(string) bool) bool {
+	return t.coveredByWith(edit, command, match, false)
+}
+
+func (t stopTurn) coveredByWith(edit, command record.JournalEntry, match func(string) bool, failedCounts bool) bool {
 	if command.ID <= edit.ID {
 		return false
 	}
@@ -432,7 +446,7 @@ func (t stopTurn) coveredBy(edit, command record.JournalEntry, match func(string
 	// A discovered edit has one post-call snapshot. Even a check can write
 	// files. Without an intermediate observation a passing check in that
 	// same call might have covered the file, so leave it alone.
-	return t.command(command).covers(part, edit.ShellPart == 0 && edit.TS != "" && command.TS == edit.TS, match)
+	return t.command(command).coversWith(part, edit.ShellPart == 0 && edit.TS != "" && command.TS == edit.TS, match, failedCounts)
 }
 
 func (t stopTurn) commandOutput(editID int64, match func(string) bool) bool {
@@ -496,6 +510,12 @@ func (t stopTurn) commandAfter(after int64) bool {
 }
 
 func (c stopCommand) covers(writePart int, legacySame bool, match func(segment string) bool) bool {
+	return c.coversWith(writePart, legacySame, match, false)
+}
+
+// coversWith counts a matching part that could pass, or with failedCounts
+// any matching part that ran.
+func (c stopCommand) coversWith(writePart int, legacySame bool, match func(segment string) bool, failedCounts bool) bool {
 	if len(c.parts) > 0 && c.parts[0].Text == shellparse.TruncatedPart {
 		return true
 	}
@@ -510,7 +530,7 @@ func (c stopCommand) covers(writePart int, legacySame bool, match func(segment s
 		}
 	}
 	for i, part := range c.parts {
-		if !c.status[i].CouldPass || !match(shellparse.WithoutRedirects(part.Text)) {
+		if !(c.status[i].CouldPass || failedCounts && c.status[i].Ran) || !match(shellparse.WithoutRedirects(part.Text)) {
 			continue
 		}
 		if writePart > 0 && (writePart > len(c.parts) || c.status[i].Unit <= c.status[writePart-1].Unit) {
@@ -535,108 +555,6 @@ func contentWriter(part string, match func(string) bool) bool {
 }
 
 // â”€â”€ CI obligations â”€â”€
-
-// obligationFindings: knowledge-08's CI path obligations ("after changes in
-// X, run Y") whose area the turn edited, where none of their commands ran
-// after the last edit in that area. A check counts when it ran after that
-// edit, and not when the hook can see that the check itself failed.
-func obligationFindings(snap *entries.Snapshot, turn stopTurn, state *bumpState, broadLearned func(*entries.Entry) bool, supported func(*entries.Item, string) bool) []stopFinding {
-	var out []stopFinding
-	for i := range snap.Items {
-		it := &snap.Items[i]
-		e := it.Entry
-		if e == nil || !stopObligation(e) || it.NeedsHintGate || state.Stopped[e.ID] {
-			continue
-		}
-		commands := obligationCommands(e)
-		if len(commands) == 0 {
-			continue
-		}
-		var edited []string
-		for rel := range turn.proofEdits {
-			if inScope(it, rel) {
-				edited = append(edited, rel)
-			}
-		}
-		if len(edited) == 0 {
-			continue
-		}
-		matches := func(segment string) bool {
-			for _, c := range commands {
-				if sameCommand(segment, c) {
-					return true
-				}
-			}
-			return false
-		}
-		var latest record.JournalEntry
-		for i := len(turn.rows) - 1; i >= 0; i-- {
-			row := turn.rows[i]
-			if row.Kind == "command" && turn.command(row).covers(0, false, matches) {
-				latest = row
-				break
-			}
-		}
-		edited = slices.DeleteFunc(edited, func(rel string) bool {
-			id := turn.proofEdits[rel]
-			return turn.commandOutput(id, matches) || turn.coveredBy(turn.rows[turn.editIndex[id]], latest, matches)
-		})
-		if len(edited) == 0 {
-			continue
-		}
-		sort.Strings(edited)
-		if broadLearned(e) || !supported(it, edited[0]) {
-			continue
-		}
-		out = append(out, stopFinding{rule: e.ID, files: edited, title: e.OneLine, checkKind: "command", proof: commands, line: obligationLine(e, edited, commands)})
-		if len(out) == stopMaxObligations {
-			break
-		}
-	}
-	sort.Slice(out, func(i, j int) bool { return out[i].rule < out[j].rule })
-	return out
-}
-
-// obligationCommands are the commands an obligation's command checks name.
-func obligationCommands(e *entries.Entry) []string {
-	var out []string
-	for _, c := range e.Checks {
-		if c.Kind != "command" {
-			continue
-		}
-		if run, ok := c.Target["run"].(string); ok && strings.TrimSpace(run) != "" && !contains(out, run) {
-			out = append(out, strings.TrimSpace(run))
-		}
-	}
-	return out
-}
-
-// stopObligation is a procedure mined from CI or from a finish line in a
-// root instruction file. Both name a command the agent was told to run.
-func stopObligation(e *entries.Entry) bool {
-	return e.Kind == "procedure" && (e.Source.Type == "ci" || e.Source.Type == "rule-file")
-}
-
-func obligationLine(e *entries.Entry, edited, commands []string) string {
-	run := make([]string, len(commands))
-	for i, c := range commands {
-		run[i] = "`" + c + "`"
-	}
-	if e.Source.Type == "rule-file" {
-		file := e.Source.Ref
-		if file == "" {
-			file = "the repo instructions"
-		}
-		return fmt.Sprintf("You edited %s. `%s` says to run %s before you finish, and %s not run since your last edit. Run %s now. (%s)",
-			namedFiles(edited), file, joinOr(run, "and"), pick(len(run), "it has", "they have"), joinOr(run, "and"), e.ID)
-	}
-	where := ""
-	if e.Source.Ref != "" {
-		where = " in `" + e.Source.Ref + "`"
-	}
-	return fmt.Sprintf("You edited %s. CI runs %s%s for changes there, and %s not run since your last edit there. Run %s now. (%s)",
-		namedFiles(edited), joinOr(run, "and"), where, pick(len(run), "it has", "they have"), joinOr(run, "and"), e.ID)
-}
 
 // sameCommand reports whether one shell segment runs an obligation's
 // command. Whitespace and leading environment assignments are ignored, so
@@ -761,7 +679,7 @@ func directTestsFinding(ev contract.Event, env Environment, turn stopTurn, oblig
 	for _, rel := range sourceFiles {
 		spans := turnChanges[rel]
 		if len(spans) > 0 && spans[len(spans)-1].To != math.MaxInt32 &&
-			!turn.ranAfter(turn.proofEdits[rel], wholeSuite) {
+			!turn.ranTestsAfter(turn.proofEdits[rel], wholeSuite) {
 			changed[rel] = spans
 		}
 	}
@@ -808,12 +726,13 @@ func directTestsFinding(ev contract.Event, env Environment, turn stopTurn, oblig
 			}
 			tests = conventionTests(root, rel, turnChanges[rel])
 		}
-		if len(tests) == 0 || turn.ranAfter(turn.proofEdits[rel], func(segment string) bool {
+		runs := func(segment string) bool {
 			if !fromGraph && !conventionRunner(segment, rel) {
 				return false
 			}
-			return wholeSuite(segment) || !cover.notTests[segment] && testCommand(segment) && namesAny(segment, tests)
-		}) {
+			return wholeSuite(segment) || !cover.notTests[segment] && testCommand(segment) && namesAny(segment, tests) || opaqueTestScript(segment)
+		}
+		if len(tests) == 0 || turn.ranTestsAfter(turn.proofEdits[rel], func(segment string) bool { return runs(segment) || throughWrapper(segment, runs) }) {
 			continue
 		}
 		if fromGraph {
@@ -852,16 +771,28 @@ func namesAny(segment string, tests []string) bool {
 	if len(words) < 2 {
 		return false
 	}
-	for _, w := range words[1:] {
-		if strings.HasPrefix(w, "-") {
+	for i := 1; i < len(words); i++ {
+		w := argWord(words[i])
+		if w == "-C" {
+			i++ // the folder the command runs in, not a test it names
 			continue
 		}
+		if strings.HasPrefix(w, "-") || w == "" {
+			continue
+		}
+		slashed := strings.Contains(strings.ReplaceAll(w, "\\", "/"), "/")
 		w = strings.TrimPrefix(path.Clean(strings.ReplaceAll(w, "\\", "/")), "./")
-		if w == "." || w == "" {
+		// Go's `./delivery/...` is the folder and everything under it.
+		w = strings.TrimSuffix(w, "/...")
+		if w == "." || w == "" || w == "..." {
 			continue
 		}
+		// A folder named from where the command ran (`go -C native test
+		// ./delivery`, `cd native && go test ./delivery`) holds the test too.
+		folder := slashed && path.Ext(w) == "" && !strings.ContainsAny(w, "*?")
 		for _, t := range tests {
-			if t == w || strings.HasSuffix(t, "/"+w) || strings.HasPrefix(t, strings.TrimSuffix(w, "/")+"/") || path.Base(t) == w {
+			if t == w || strings.HasSuffix(t, "/"+w) || strings.HasPrefix(t, strings.TrimSuffix(w, "/")+"/") || path.Base(t) == w ||
+				folder && strings.Contains("/"+path.Dir(t)+"/", "/"+strings.TrimSuffix(w, "/")+"/") {
 				return true
 			}
 		}

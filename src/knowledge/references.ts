@@ -4,7 +4,7 @@ import { parseDocument } from "yaml";
 import { absolutePath, realPath } from "../record/project.js";
 import { KnowledgeError, KNOWLEDGE_LIMITS } from "./contract.js";
 import { readBoundedTextFile } from "./files.js";
-import { ciKnownFrom, collectCiScripts, normalizeCiLine, resolveCiLine } from "../repo-start/history/commands.js";
+import { ciKnownFrom, ciStepFolder, collectCiScripts, inCiFolder, normalizeCiLine, resolveCiLine } from "../repo-start/history/commands.js";
 import { readNode } from "../repo-start/recipes/node.js";
 import { makeTargets, readCargo, readGradle, readPython } from "../repo-start/recipes/other.js";
 import { RepoFiles } from "../repo-start/recipes/source.js";
@@ -202,9 +202,12 @@ export function references(root: string): References {
             addRuns(step?.run);
             if (!step || typeof step.run !== "string") continue;
             const known = ciKnownFrom({ env: data?.env }, body, step);
+            // Setup names a step's runner in its folder (`cd native/engine && cargo test`).
+            const folder = ciStepFolder(body, step);
             for (const line of step.run.split(/\r?\n/u)) {
               const resolved = resolveCiLine(line, known);
               if (resolved) addRuns(resolved);
+              if (resolved && folder) addRuns(inCiFolder(folder, resolved));
             }
           }
         }

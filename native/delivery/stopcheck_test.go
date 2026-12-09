@@ -450,6 +450,21 @@ func TestStopDirectTests(t *testing.T) {
 		{name: "test command before last edit", changed: stopSourceFile, rows: []record.JournalRow{edit, commandRow("npm test", 0), edit}, deny: true},
 		{name: "only a test file edited", changed: stopTestFile, rows: []record.JournalRow{editRow(stopTestFile)}},
 		{name: "no graph or file index", changed: stopSourceFile, rows: []record.JournalRow{edit}, noGraph: true},
+		// The repo's documented way to run vitest starts it by its entry file.
+		{name: "vitest started by its entry file", changed: stopSourceFile, rows: []record.JournalRow{edit, commandRow("node node_modules/vitest/vitest.mjs run "+stopTestFile+" --maxWorkers=4", 0)}},
+		{name: "a failing run by the entry file still ran", changed: stopSourceFile, rows: []record.JournalRow{edit, {Kind: "command", Text: "node node_modules/vitest/vitest.mjs run packages/api/tests"}}},
+		{name: "vitest from node_modules/.bin", changed: stopSourceFile, rows: []record.JournalRow{edit, commandRow("node ./node_modules/.bin/vitest run routes.test.ts", 0)}},
+		{name: "the entry file passed by a wrapper", changed: stopSourceFile, rows: []record.JournalRow{edit, commandRow("& C:/scratch/isolated.ps1 -Command node -CommandArgs @('node_modules/vitest/vitest.mjs', 'run', '"+stopTestFile+"')", 0)}},
+		{name: "a test script MEX can't see into", changed: stopSourceFile, rows: []record.JournalRow{edit, commandRow("& C:/scratch/run.ps1 '& C:/scratch/test-affected.ps1'", 0)}},
+		{name: "the entry file on another test", changed: stopSourceFile, rows: []record.JournalRow{edit, commandRow("node node_modules/vitest/vitest.mjs run packages/web/tests/other.test.ts", 0)}, deny: true},
+		{name: "a node script that isn't a runner", changed: stopSourceFile, rows: []record.JournalRow{edit, commandRow("node scripts/build.mjs "+stopTestFile, 0)}, deny: true},
+		{name: "the entry file before the last edit", changed: stopSourceFile, rows: []record.JournalRow{edit, commandRow("node node_modules/vitest/vitest.mjs run "+stopTestFile, 0), edit}, deny: true},
+		// A run whose tests failed still ran them; the agent saw the result.
+		{name: "a failed run of the test", changed: stopSourceFile, rows: []record.JournalRow{edit, commandRow("npx vitest run "+stopTestFile, 1)}},
+		{name: "a failed run that skipped the test", changed: stopSourceFile, rows: []record.JournalRow{edit, {Kind: "command", Text: "npm run build && npx vitest run " + stopTestFile, RunnerPart: -1}}, deny: true},
+		// A wrapper script given the command as a string, as Codex runs it on Windows.
+		{name: "the test run through a wrapper", changed: stopSourceFile, rows: []record.JournalRow{edit, commandRow("& 'C:/scratch/run.ps1' 'npx vitest run "+stopTestFile+" > C:/scratch/v.log 2>&1'", 0)}},
+		{name: "a wrapper running something else", changed: stopSourceFile, rows: []record.JournalRow{edit, commandRow("& 'C:/scratch/run.ps1' 'npm run lint > C:/scratch/l.log 2>&1'", 0)}, deny: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -639,6 +654,22 @@ func TestSameCommand(t *testing.T) {
 	}
 }
 
+// Codex ran `go -C native test ./pattern ./delivery` after its last Go edit.
+func TestNamesAnyGoPackagesFromAnotherFolder(t *testing.T) {
+	tests := []string{"native/delivery/moments_test.go"}
+	for segment, want := range map[string]bool{
+		"go -C native test ./pattern ./delivery ./internal/hook": true,
+		"go test ./delivery":                            true,
+		"go test -p 4 ./pattern ./delivery/... ./check": true,
+		"go test ./pattern":                             false,
+		"go -C native test ./internal/hook":             false,
+	} {
+		if got := testCommand(segment) && namesAny(segment, tests); got != want {
+			t.Errorf("%q = %v, want %v", segment, got, want)
+		}
+	}
+}
+
 func TestNamesAnyTestFile(t *testing.T) {
 	tests := []string{"packages/api/test/routes.test.ts"}
 	for segment, want := range map[string]bool{
@@ -651,6 +682,10 @@ func TestNamesAnyTestFile(t *testing.T) {
 		"vitest packages/api/test/":               true,
 		"vitest packages/web":                     false,
 		"vitest --run":                            false,
+		// A folder named from where the command ran.
+		"vitest ./api/test": true,
+		"vitest ./web/test": false,
+		"vitest test":       false,
 	} {
 		if got := namesAny(segment, tests); got != want {
 			t.Errorf("namesAny(%q) = %v, want %v", segment, got, want)
@@ -1022,7 +1057,10 @@ func TestStopPersonLineNamesWhatWasAsked(t *testing.T) {
 			"asked the agent to run src/a.test.ts and fix yarn.lock before finishing"},
 		{[]stopFinding{{checkKind: "generated", files: []string{"api.gen.ts"}}}, "asked the agent to regenerate api.gen.ts before finishing"},
 		// A finding without its target still says something true instead of failing.
-		{[]stopFinding{{checkKind: "command", title: "Run the API checks"}}, "asked the agent to follow up on Run the API checks before finishing"},
+		{[]stopFinding{{checkKind: "command", title: "Run the API checks."}}, `asked the agent to follow up on "Run the API checks" before finishing`},
+		{[]stopFinding{{checkKind: "follow", proof: []string{".changeset/*.md"}}}, "asked the agent to add .changeset/*.md before finishing"},
+		{[]stopFinding{{checkKind: "command", title: "Run every check the API package lists in its contributing guide before you open a pull request."}},
+			`asked the agent to follow up on "Run every check the API package lists in its contributi…" before finishing`},
 		{[]stopFinding{{checkKind: "new"}}, "asked the agent to follow up on a check before finishing"},
 		{nil, ""},
 	}

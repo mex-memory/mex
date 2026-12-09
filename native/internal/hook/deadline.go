@@ -61,6 +61,10 @@ func hookGiveUp(agent, event string) time.Duration {
 // negative duration so the hook is already out of time.
 var testHookGiveUp func(agent, event string) time.Duration
 
+// testStartBudget, when set, replaces the start brief's budget for its
+// optional part, so a test can pin what a brief holds or what a late one drops.
+var testStartBudget time.Duration
+
 func (h *home) armGiveUp(agent, event string, now time.Time) {
 	if agent != "claude-code" && agent != "codex" {
 		return

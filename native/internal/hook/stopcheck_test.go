@@ -27,7 +27,8 @@ func seedStopProof(t *testing.T, h home, root, agent, session string) *localreco
 	t.Helper()
 	const entryID = "mx_stopproof"
 	write(t, filepath.Join(root, ".github/workflows/api.yml"), "on:\n  pull_request:\n    paths: ['packages/api/**']\n")
-	write(t, filepath.Join(root, "packages/api/package.json"), `{"scripts":{"test":"vitest run"}}`)
+	// The API's tests cover its TypeScript and its Python.
+	write(t, filepath.Join(root, "packages/api/package.json"), `{"scripts":{"test":"vitest run && pytest"}}`)
 	hooks := seedStopEntry(t, h, root, entryID, `---
 mex:
   id: `+entryID+`

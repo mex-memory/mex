@@ -159,7 +159,7 @@ type Result struct {
 // nativeCheckBudget bounds the check of what the agent already loaded from
 // MEX's rule files. It runs once per session, and every stale line it finds
 // is named; what it can't reach gets the general line.
-const nativeCheckBudget = 60 * time.Millisecond
+var nativeCheckBudget = 60 * time.Millisecond
 
 // clock times the native rule-file check; tests move it to cut a check off
 // mid-way, which real time does only on a busy machine.

@@ -48,7 +48,7 @@ func prepareStart(ev contract.Event, env Environment) brief.Result {
 		ws = workingSet(ev, env)
 	}
 	hints := hintGate(env.RecordDirectory, ev.ProjectID, ev.Agent, env.Now)
-	result, _ := brief.Build(brief.Options{Checkout: ev.Checkout, MexHome: env.Home, ProjectID: ev.ProjectID, Agent: ev.Agent, Path: area, RecordDirectory: env.RecordDirectory, SessionID: ev.SessionID, AgentID: ev.AgentID, NativeCwd: ev.Cwd, Deadline: time.Now().Add(100 * time.Millisecond),
+	result, _ := brief.Build(brief.Options{Checkout: ev.Checkout, MexHome: env.Home, ProjectID: ev.ProjectID, Agent: ev.Agent, Path: area, RecordDirectory: env.RecordDirectory, SessionID: ev.SessionID, AgentID: ev.AgentID, NativeCwd: ev.Cwd, Deadline: time.Now().Add(env.startBudget()),
 		IncludeCodexFallback: true, WorkingSet: ws, HintAllowed: func(id string) bool { return hints(&entries.Item{Entry: &entries.Entry{ID: id}}) }})
 	if result.NativeStale {
 		// Best effort: the background process rebuilds MEX's rule files
@@ -178,7 +178,7 @@ const unrecordedBlock = "start-unrecorded"
 // doesn't claim them, and a later moment may give one again.
 func unrecordedStart(ev contract.Event, env Environment, result brief.Result) string {
 	if result.Text == "" {
-		return result.Retractions()
+		return contract.MarkAs("correction", result.Retractions())
 	}
 	sent, lane, _, _, _ := startArms(ev, env, result)
 	var ids []string
@@ -186,6 +186,18 @@ func unrecordedStart(ev contract.Event, env Environment, result brief.Result) st
 		ids = append(ids, item.ID)
 	}
 	return startText(unrecordedBlock, result, sent, lane, ids)
+}
+
+// startBriefBudget bounds the optional part of a start brief: team entries,
+// commands and hints. The person's own notes are checked after it too. A
+// behavior-test build lifts it (behavior_budget.go).
+var startBriefBudget = 100 * time.Millisecond
+
+func (env Environment) startBudget() time.Duration {
+	if env.StartBudget != 0 {
+		return env.StartBudget
+	}
+	return startBriefBudget
 }
 
 // workingSetSurface is the start brief chosen by the working set; plain

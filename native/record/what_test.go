@@ -58,3 +58,33 @@ func TestWhatRowsNameTitlesAndFitOneRow(t *testing.T) {
 		t.Fatalf("%q", got)
 	}
 }
+
+func TestWhatSendBacksShowWhetherEachWasDone(t *testing.T) {
+	send := func(check string, proof []string, outcome string) WhatEvent {
+		return WhatEvent{Kind: "stop_send_back", Rule: "mx_" + check + outcome, CheckKind: check, Proof: proof, Outcome: outcome, Epoch: 1}
+	}
+	rowOf := func(events ...WhatEvent) string {
+		for _, row := range (WhatSummary{Session: "s", Events: events}).Overview() {
+			if strings.HasPrefix(row, "Sent the agent back") {
+				return row
+			}
+		}
+		return ""
+	}
+	if got := rowOf(send("command", []string{"npm run test"}, "followed"), send("follow", []string{".changeset/*.md"}, "followed")); got !=
+		"Sent the agent back 2 times at Stop: run npm run test (done), add .changeset/*.md (done)" {
+		t.Fatal(got)
+	}
+	long := "npx vitest run --maxWorkers=1 src/hooks/shim/__tests__/binary.test.ts src/telemetry/__tests__/background.test.ts"
+	cases := map[string][]WhatEvent{
+		"Sent the agent back 2 times at Stop (both done): ":                             {send("command", []string{long}, "followed"), send("follow", []string{".changeset/*.md"}, "followed")},
+		"Sent the agent back 2 times at Stop (1 of 2 done): ":                           {send("command", []string{long}, "followed"), send("follow", []string{".changeset/*.md"}, "missed")},
+		"Sent the agent back 2 times at Stop (none done): ":                             {send("command", []string{long}, "missed"), send("follow", []string{".changeset/*.md"}, "missed")},
+		"Sent the agent back 2 times at Stop (1 done, 0 not done, 1 not checked yet): ": {send("command", []string{long}, "followed"), send("follow", []string{".changeset/*.md"}, "")},
+	}
+	for head, events := range cases {
+		if got := rowOf(events...); !strings.HasPrefix(got, head) || len(got) > whatRow || strings.Contains(got, "(done)") {
+			t.Errorf("%q", got)
+		}
+	}
+}

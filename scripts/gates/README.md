@@ -72,7 +72,10 @@ sends the agent back, the next Stop goes out at once, marked as continuing,
 as the host sends it.
 
 Each session runs twice. All replies must match the reviewed expected bytes
-in the same event order. The comparison replaces per-run receipt IDs with a
+in the same event order. The hook is the behavior-test build
+(`-tags=mex_behavior_test`): record writes and the start brief get seconds
+instead of milliseconds, so a loaded machine can't drop a write or a brief
+entry and change a reply. Hook speed is measured by its own tests. The comparison replaces per-run receipt IDs with a
 fixed marker. The adapter checks that stale and broken entries contribute
 no claim text or full delivery receipts. It also probes the delivery
 verdict for each of those entries and prices each session's input, cache

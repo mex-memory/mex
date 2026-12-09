@@ -13,6 +13,7 @@ import (
 	"time"
 	"unicode/utf8"
 
+	"github.com/mex-memory/mex/native/delivery"
 	"github.com/mex-memory/mex/native/internal/contract"
 	localrecord "github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
@@ -124,7 +125,8 @@ func TestPersonEditAndCrossingAreRecordedWhenProofChecksAreOff(t *testing.T) {
 			if strings.Contains(out, "no longer maintained") {
 				t.Fatal(out)
 			}
-			if !strings.Contains(line, "stopped an edit") || !strings.Contains(line, "went ahead") {
+			// The stop and its crossing are in one file: the crossing tells both.
+			if line != `MEX · the agent went ahead against "Dates in the API: date-fns, not moment.js" in apps/api/dates.ts · mex what` {
 				t.Fatal(out)
 			}
 			events, lines, err := localrecord.ReadSessionActivity(filepath.Join(h.mex, "hooks.db"), agent, session, real)
@@ -445,7 +447,7 @@ func TestPersonCodexShowsAQueuedEditStopAtItsNextStop(t *testing.T) {
 		"tool_name": "Bash", "tool_input": map[string]any{"command": "ls"}, "tool_response": "a"}); line != "" {
 		t.Fatal(out)
 	}
-	if line, out := personHook(t, env, "codex", "Stop", session, root, nil); !strings.Contains(line, "stopped an edit") {
+	if line, out := personHook(t, env, "codex", "Stop", session, root, nil); !strings.Contains(line, `stopped 1 edit in apps/api/dates.ts: "Dates in the API: date-fns, not moment.js" · mex what`) {
 		t.Fatal(out)
 	}
 	if line, _ := personHook(t, env, "codex", "UserPromptSubmit", session, root, map[string]any{"prompt": "Continue"}); line != "" {
@@ -661,5 +663,109 @@ func TestPersonNudgeLeavesTheInfoLineFree(t *testing.T) {
 	seed("notice", "info", "1 hook error today, your agent kept working", "mex doctor", errorLinePriority)
 	if got := prompt(); !strings.Contains(got, "hook error") || strings.Contains(got, "270k") {
 		t.Fatal(got)
+	}
+}
+
+// Live on Claude Code: the stopped edit, an edit against the same rule in
+// another file, then the stopped edit again. Each file is a crossing, and
+// the stopped edit is not counted as followed.
+func TestPersonRepeatedStoppedEditIsACrossingInItsFile(t *testing.T) {
+	env, root, file := speedBumpRepo(t)
+	h := homeFrom(env)
+	real, err := place.RealPath(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	other := filepath.Join(root, "apps", "api", "time.ts")
+	write(t, other, "export {}\n")
+	const session = "repeat"
+	edit := func(path string) map[string]any {
+		return map[string]any{"tool_name": "Edit", "tool_input": map[string]any{
+			"file_path": path, "old_string": "export {}", "new_string": "import m from 'moment'\nexport {}", "replace_all": false}}
+	}
+	if _, out := personHook(t, env, "claude-code", "PreToolUse", session, root, edit(file)); !strings.Contains(out, "deny") {
+		t.Fatal(out)
+	}
+	for _, path := range []string{other, file} {
+		if _, out := personHook(t, env, "claude-code", "PreToolUse", session, root, edit(path)); strings.Contains(out, "deny") {
+			t.Fatal(out)
+		}
+	}
+	quiet := withEnv(env, map[string]string{"MEX_STOP_CHECKS": "0"})
+	personHook(t, quiet, "claude-code", "Stop", session, root, nil)
+	events, _, err := localrecord.ReadSessionActivity(filepath.Join(h.mex, "hooks.db"), "claude-code", session, real)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var crossed []string
+	for _, e := range events {
+		switch e.Kind {
+		case "edit_stop":
+			if e.Outcome != "deliberate" || !slices.Equal(e.Files, []string{"apps/api/dates.ts"}) {
+				t.Fatalf("edit stop: %+v\nall %+v", e, events)
+			}
+		case "crossing":
+			crossed = append(crossed, e.Files...)
+		}
+	}
+	slices.Sort(crossed)
+	if !slices.Equal(crossed, []string{"apps/api/dates.ts", "apps/api/time.ts"}) {
+		t.Fatalf("crossings: %v in %+v", crossed, events)
+	}
+}
+
+func TestPersonEventLineShapes(t *testing.T) {
+	stop := func(file, title string) localrecord.SessionLine {
+		return localrecord.SessionLine{Receipt: "edit_stop", Text: "stopped 1 edit in " + file + ": " + delivery.QuotedTitle(title, 100-len("stopped 1 edit in "+file+": "))}
+	}
+	cross := func(file, title string) localrecord.SessionLine {
+		return localrecord.SessionLine{Receipt: "crossing", Text: "the agent went ahead against " + delivery.QuotedTitle(title, 60) + " in " + file}
+	}
+	ask := func(what string) localrecord.SessionLine {
+		return localrecord.SessionLine{Receipt: "stop_send_back", Text: "asked the agent to " + what + " before finishing"}
+	}
+	const long = "`packages/core` never imports `@fx/app`; keep the dependency one-way so core stays publishable on its own."
+	cases := []struct {
+		name  string
+		lines []localrecord.SessionLine
+		want  string
+	}{
+		{"one edit stopped", []localrecord.SessionLine{stop("src/a.ts", "Use date-fns, not moment.")},
+			`MEX · stopped 1 edit in src/a.ts: "Use date-fns, not moment" · mex what`},
+		{"two edits, one rule", []localrecord.SessionLine{stop("src/a.ts", "Use date-fns."), stop("src/b.ts", "Use date-fns.")},
+			`MEX · stopped 2 edits: "Use date-fns" · mex what`},
+		{"two edits, two rules", []localrecord.SessionLine{stop("src/a.ts", "Use date-fns."), stop("src/b.ts", "No default exports.")},
+			`MEX · stopped 2 edits: "Use date-fns" and 1 more rule · mex what`},
+		{"a crossing", []localrecord.SessionLine{cross("src/a.ts", "Use date-fns.")},
+			`MEX · the agent went ahead against "Use date-fns" in src/a.ts · mex what`},
+		{"a crossing in two files", []localrecord.SessionLine{cross("src/a.ts", "Use date-fns."), cross("src/b.ts", "Use date-fns.")},
+			`MEX · the agent went ahead against "Use date-fns" in 2 files · mex what`},
+		{"a send-back", []localrecord.SessionLine{ask("run npm test")},
+			`MEX · asked the agent to run npm test before finishing · mex what`},
+		{"a follow-up", []localrecord.SessionLine{ask("add .changeset/*.md")},
+			`MEX · asked the agent to add .changeset/*.md before finishing · mex what`},
+		{"two send-backs", []localrecord.SessionLine{ask("run npm test"), ask("add .changeset/*.md")},
+			`MEX · asked the agent to run npm test and add .changeset/*.md before finishing · mex what`},
+		{"stopped then crossed, a long rule", []localrecord.SessionLine{stop("packages/core/src/format.js", long), cross("packages/core/src/format.js", long)},
+			`MEX · the agent went ahead against "` + "`packages/core` never imports `@fx/…" + `" in packages/core/src/format.js · mex what`},
+		{"stopped in one file, crossed in another", []localrecord.SessionLine{stop("src/a.ts", "Use date-fns."), cross("src/b.ts", "Use date-fns.")},
+			`MEX · stopped 1 edit and the agent went ahead against "Use date-fns" in src/b.ts · mex what`},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			got := personLine(mergeEventLines(c.lines), "mex what")
+			if got != c.want {
+				t.Fatalf("got  %s\nwant %s", got, c.want)
+			}
+		})
+	}
+	// Every mix stays one row under 120 bytes, with its quotes closed.
+	all := []localrecord.SessionLine{stop("packages/core/src/format.js", long), stop("packages/app/src/x.js", "Another rule."),
+		cross("packages/core/package.json", long), ask("run npx vitest run --maxWorkers=1 src/hooks/shim/__tests__/binary.test.ts"), ask("add .changeset/*.md")}
+	for n := 1; n <= len(all); n++ {
+		got := personLine(mergeEventLines(all[:n]), "mex what")
+		if len(got) >= 120 || !strings.HasPrefix(got, "MEX · ") || !strings.HasSuffix(got, " · mex what") || strings.Count(got, `"`)%2 != 0 {
+			t.Errorf("%d lines: %q (%d bytes)", n, got, len(got))
+		}
 	}
 }

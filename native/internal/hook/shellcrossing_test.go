@@ -110,7 +110,7 @@ func TestShellCrossThroughTheHook(t *testing.T) {
 	stop := hookSend(t, env, "claude-code", "Stop", map[string]any{
 		"session_id": "s-claude", "cwd": root, "hook_event_name": "Stop",
 	})
-	if !strings.Contains(stop, `"systemMessage"`) || !strings.Contains(stop, "Dates stay on date-fns.") || !strings.Contains(stop, "went ahead") || strings.Contains(stop, `"decision":"block"`) {
+	if !strings.Contains(stop, `"systemMessage"`) || !strings.Contains(stop, `\"Dates stay on date-fns\" in apps/api/dates.ts`) || !strings.Contains(stop, "went ahead") || strings.Contains(stop, `"decision":"block"`) {
 		t.Fatalf("claude stop: %s", stop)
 	}
 
@@ -137,7 +137,7 @@ func TestShellCrossThroughTheHook(t *testing.T) {
 	stop = hookSend(t, env, "codex", "Stop", map[string]any{
 		"session_id": "s-codex", "cwd": root, "hook_event_name": "Stop",
 	})
-	if !strings.Contains(stop, `"systemMessage"`) || !strings.Contains(stop, "went ahead") || !strings.Contains(stop, "Dates stay on date-fns.") ||
+	if !strings.Contains(stop, `"systemMessage"`) || !strings.Contains(stop, "went ahead") || !strings.Contains(stop, `\"Dates stay on date-fns\" in apps/api/dates.ts`) ||
 		strings.Contains(stop, `"decision":"block"`) || strings.Contains(stop, "additionalContext") {
 		t.Fatalf("codex stop: %s", stop)
 	}

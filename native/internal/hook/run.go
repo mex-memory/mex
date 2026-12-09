@@ -411,7 +411,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		out, _ := profile.Render(ev, contract.Reply{})
 		return out
 	}
-	denv := delivery.Environment{Notices: canNotice, NoContext: !known || toModel.Context == adapter.ChannelNone, CaptureDisabled: !captureOn, Trace: h.deliveryTrace, Scorer: h.scorer, Aids: h.aids, Surfaces: h.surfaces, Home: h.mex, RecordDirectory: recordDirectory, Now: now, Changed: changes.Lines, ShellMtimes: changes.ShellMtimes, Worktree: share, Fail: func(feature string, err error) {
+	denv := delivery.Environment{StartBudget: testStartBudget, Notices: canNotice, NoContext: !known || toModel.Context == adapter.ChannelNone, CaptureDisabled: !captureOn, Trace: h.deliveryTrace, Scorer: h.scorer, Aids: h.aids, Surfaces: h.surfaces, Home: h.mex, RecordDirectory: recordDirectory, Now: now, Changed: changes.Lines, ShellMtimes: changes.ShellMtimes, Worktree: share, Fail: func(feature string, err error) {
 		noteFeatureError(recordDirectory, ev.Agent, nativeEvent, feature, err, now)
 	}, RecordShellChanges: func(changed delivery.ChangedLines, mtimes map[string]int64) {
 		noteShellChanged(changedPath(recordDirectory, ev), changed, mtimes)
@@ -493,19 +493,13 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	late := h.ranOut(recordDirectory, ev.Agent, nativeEvent, now)
 	if !late {
 		if line := delivery.DecisionPrompt(ev, recordDirectory); line != "" {
-			if reply.Context != "" {
-				reply.Context += "\n\n"
-			}
-			reply.Context += line
+			reply.Context = appendMarked(reply.Context, "decision", line)
 		}
 	}
 	// A rule stated in passing, quoted back so the agent can keep it.
 	if !late {
 		if line := delivery.RulePrompt(ev); line != "" && !failed {
-			if reply.Context != "" {
-				reply.Context += "\n\n"
-			}
-			reply.Context += line
+			reply.Context = appendMarked(reply.Context, "note-offer", line)
 		}
 	}
 	noticeID := ""
@@ -548,10 +542,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	var completeStopPointer func(bool)
 	if !late && ev.Kind == contract.Prompt && !failed && known && toModel.Context != adapter.ChannelNone && h.afterOutput != nil {
 		if pointer, complete := stopCheckPrompt(ev, h, recordDirectory, now); pointer != "" {
-			if reply.Context != "" {
-				reply.Context += "\n\n"
-			}
-			reply.Context += pointer
+			reply.Context = appendMarked(reply.Context, "stop-check", pointer)
 			completeStopPointer = complete
 		}
 	}
@@ -714,4 +705,13 @@ func readPayload(r io.Reader, timeout time.Duration) ([]byte, bool) {
 	case <-time.After(timeout):
 		return nil, false
 	}
+}
+
+// appendMarked adds a block to the context. Alone it names itself, so it
+// never falls back to "[mex unmarked]"; after MEX's own block it is part of it.
+func appendMarked(context, id, block string) string {
+	if context == "" {
+		return contract.MarkAs(id, block)
+	}
+	return context + "\n\n" + block
 }

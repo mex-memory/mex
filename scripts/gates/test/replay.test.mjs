@@ -100,8 +100,24 @@ test('the pinned replies cover the recorded delivery moments', () => {
   // turn ends in a Stop. These turns' commands and the denied edit don't
   // send the agent back.
   assert.deepEqual(claude.expected.filter(({ event }) => event === 'PostToolUse'), Array(3).fill({ event: 'PostToolUse', reply: {} }));
-  assert.deepEqual(claude.expected.slice(-2), [{ event: 'Stop', reply: {} }, { event: 'SessionEnd', reply: {} }]);
+  // The edit the speed bump stopped is told to the person at the turn's Stop.
+  assert.deepEqual(claude.expected.slice(-2), [
+    { event: 'Stop', reply: { systemMessage: 'MEX · stopped 1 edit in pool.ts: "Use the public pool helper when making changes" · mex what' } },
+    { event: 'SessionEnd', reply: {} },
+  ]);
   assert.deepEqual(codex.expected.at(-1), { event: 'Stop', reply: {} });
   assert.match(reply(codex, 0).additionalContext, /mx_brief01/);
   assert.match(reply(codex, 3).additionalContext, /cache\.ts:1-3\n.*openCache/);
+});
+
+test('the send-back session pins a Stop that sends the agent back once', () => {
+  const stop = loadReplayCorpus(corpusDir).sessions.find(({ file }) => file === 'sessions/codex-stop.jsonl');
+  assert.ok(stop, 'the corpus has a session whose Stop sends the agent back');
+  const stops = stop.expected.filter(({ event }) => event === 'Stop');
+  assert.equal(stops.length, 2);
+  assert.equal(stops[0].reply.decision, 'block');
+  assert.match(stops[0].reply.reason, /You edited `src\/total\.mjs`\. CI runs `npm test` in `\.github\/workflows\/ci\.yml`.*\(mx_cicheck01\)/);
+  assert.equal(stops[0].reply.systemMessage, 'MEX · asked the agent to run npm test before finishing · mex what');
+  // The continuing Stop is never sent back again.
+  assert.deepEqual(stops[1], { event: 'Stop', reply: {} });
 });

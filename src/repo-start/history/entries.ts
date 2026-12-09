@@ -16,7 +16,7 @@ import { isTestDataPath } from "../../shared/code-corpus.js";
 import type { RecordLocation } from "../../record/location.js";
 import type { GateContext, GateResult, Proposal, ProposedCheck } from "../../knowledge/gate.js";
 import { checkName, ciMatch, disabledIf, isGenerateLine, linePurpose, packageFor } from "../recipes/ci.js";
-import { checkSpan, ciCheckCommand, ciKnownFrom, finishHit, isNotFullCheck, resolveCiLine, type CheckSpan } from "./commands.js";
+import { checkSpan, ciCheckCommand, ciKnownFrom, ciStepFolder, finishHit, inCiFolder, isNotFullCheck, resolveCiLine, type CheckSpan } from "./commands.js";
 import type { RecipesFile } from "../recipes/index.js";
 import { scriptCommand } from "../recipes/node.js";
 import { pointer, record, RepoFiles, strings } from "../recipes/source.js";
@@ -633,9 +633,19 @@ function collectCiCommands(workflow: Record<string, unknown>, file: string, file
       steps++;
       // The line CI ran is the command. A setup recipe's shorter form (`pytest`, `cargo test`)
       // would hide a filter or a feature flag on that line. The recipe fills in only when the line itself cannot be named.
-      const local = scriptCommandAt(files, recipes, line, workDir, match) ?? (generate ? undefined : workflowCommand(files, line, workDir, file, at)) ?? recipe;
-      if (!local || items.some(item => item.command === local.command)) return;
-      items.push({ command: local.command, check: local.check, span: generate ? { kind: "side" } : checkSpan(local.command) });
+      const script = scriptCommandAt(files, recipes, line, workDir, match);
+      const runner = script || generate ? undefined : workflowCommand(files, line, workDir, file, at);
+      const local = script ?? runner ?? recipe;
+      if (!local) return;
+      // A runner line runs in the step's folder (`cargo test` in `native/engine`). The command
+      // says so in the form a person types from the root, so Stop can scope it to that folder.
+      // A package script and a recipe are already named from the root.
+      const folder = runner ? ciStepFolder(job, step) : "";
+      if (folder === undefined) { skip(out, "CI step in a folder that can't be named"); return; }
+      const command = inCiFolder(folder, local.command);
+      if (items.some(item => item.command === command)) return;
+      const check: ProposedCheck = folder && local.check.kind === "command" ? { ...local.check, target: { ...local.check.target, run: command } } : local.check;
+      items.push({ command, check, span: generate ? { kind: "side" } : checkSpan(local.command) });
     });
   }
   return { items, steps };

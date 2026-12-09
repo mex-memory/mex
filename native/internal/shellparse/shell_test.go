@@ -214,3 +214,16 @@ func TestOutput(t *testing.T) {
 		t.Errorf("plain output changed: %q %v", got, code)
 	}
 }
+
+// PowerShell's `*>` sends every stream to a file; the command is what's left.
+func TestWithoutRedirectsDropsPowerShellAllStreams(t *testing.T) {
+	for in, want := range map[string]string{
+		`npm run typecheck *> "$lane/typecheck.log"`: "npm run typecheck",
+		`npm run build:node *>> build.log`:           "npm run build:node",
+		`ls *.ts`:                                    "ls *.ts",
+	} {
+		if got := strings.Join(strings.Fields(WithoutRedirects(in)), " "); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}

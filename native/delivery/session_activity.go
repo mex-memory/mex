@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/mex-memory/mex/native/internal/contract"
 	"github.com/mex-memory/mex/native/internal/shellparse"
@@ -32,11 +34,11 @@ func recordBumpActivity(ev contract.Event, env Environment, epoch int, stopped, 
 		return
 	}
 	for _, change := range []struct {
-		rules                       []bump
-		kind, verb, reason, outcome string
+		rules                 []bump
+		kind, reason, outcome string
 	}{
-		{stopped, "edit_stop", "stopped an edit", "Edit matched the rule", ""},
-		{crossed, "crossing", "the agent went ahead against", "Agent repeated an edit against the rule", "deliberate"},
+		{stopped, "edit_stop", "Edit matched the rule", ""},
+		{crossed, "crossing", "Agent repeated an edit against the rule", "deliberate"},
 	} {
 		if len(change.rules) == 0 {
 			continue
@@ -47,20 +49,72 @@ func recordBumpActivity(ev contract.Event, env Environment, epoch int, stopped, 
 			events = append(events, record.SessionEvent{AgentID: ev.AgentID, Kind: change.kind,
 				RuleID: e.ID, CheckKind: b.trigger.Type, Title: e.OneLine, Files: []string{b.rel}, Reason: change.reason, Outcome: change.outcome})
 		}
-		text := change.verb
-		if len(events) == 1 {
-			if change.kind == "edit_stop" {
-				text += " over"
-			}
-			text += " " + events[0].Title
-		} else {
-			if change.kind == "edit_stop" {
-				text += " over"
-			}
-			text += fmt.Sprintf(" %d rules", len(events))
-		}
-		env.SessionActivity(epoch, events, text)
+		env.SessionActivity(epoch, events, bumpPersonText(change.kind, events))
 	}
+}
+
+// personTextBudget is the room a person line leaves for its text: under 120
+// bytes with "MEX · " in front and " · mex what" after.
+const personTextBudget = 100
+
+// bumpPersonText names what happened, the rule in quotes and the file:
+// `stopped 1 edit in src/a.ts: "Use date-fns"`, or `the agent went ahead
+// against "Use date-fns" in src/a.ts`. More rules from the same edit are
+// counted.
+func bumpPersonText(kind string, events []record.SessionEvent) string {
+	file := ""
+	if len(events[0].Files) > 0 {
+		file = personFile(events[0].Files[0])
+	}
+	more := ""
+	if n := len(events) - 1; n > 0 {
+		more = fmt.Sprintf(" and %d more %s", n, pick(n, "rule", "rules"))
+	}
+	if kind == "edit_stop" {
+		head := "stopped 1 edit: "
+		if file != "" {
+			head = "stopped 1 edit in " + file + ": "
+		}
+		return head + QuotedTitle(events[0].Title, personTextBudget-len(head)-len(more)) + more
+	}
+	where := ""
+	if file != "" {
+		where = " in " + file
+	}
+	head := "the agent went ahead against "
+	return head + QuotedTitle(events[0].Title, personTextBudget-len(head)-len(more)-len(where)) + more + where
+}
+
+// personFile keeps a long path readable on one row: its last two parts.
+func personFile(rel string) string {
+	if len(rel) <= 48 {
+		return rel
+	}
+	parts := strings.Split(rel, "/")
+	if len(parts) > 2 {
+		return "…/" + strings.Join(parts[len(parts)-2:], "/")
+	}
+	return rel
+}
+
+// QuotedTitle is a rule's title for a person line: one row, in double
+// quotes, without its closing period, and shortened with an ellipsis
+// inside the quotes when it would pass room bytes.
+func QuotedTitle(title string, room int) string {
+	t := strings.TrimSpace(strings.Join(strings.Fields(title), " "))
+	t = strings.TrimRight(t, ".")
+	if t == "" {
+		return `"a rule"`
+	}
+	room = max(room, 16)
+	if len(t)+2 <= room {
+		return `"` + t + `"`
+	}
+	end := room - 2 - len("…")
+	for end > 0 && !utf8.RuneStart(t[end]) {
+		end--
+	}
+	return `"` + strings.TrimSpace(t[:end]) + `…"`
 }
 
 // SettleSessionActivity observes evidence already captured by hooks. It runs
@@ -122,8 +176,16 @@ func followedStop(ev contract.Event, e record.SessionEvent, rows []record.Journa
 	case "follow":
 		return followSatisfied(ev, e, rows)
 	}
+	// A command counts as done the way Stop counts it: the same command, or a
+	// run that settles it for the files it was asked for.
 	match := func(segment string) bool {
-		return slices.ContainsFunc(e.Proof, func(command string) bool { return sameCommand(segment, command) })
+		return slices.ContainsFunc(e.Proof, func(command string) bool {
+			if sameCommand(segment, command) {
+				return true
+			}
+			c := parseObligationCommand(command, ev.Checkout)
+			return e.CheckKind == "command" && !c.opaque && slices.ContainsFunc(e.Files, func(rel string) bool { return c.settledBy(segment, rel, nil) })
+		})
 	}
 	if e.CheckKind == "tests" {
 		cover := newScriptCover(ev.Checkout)

@@ -12,6 +12,17 @@
         "stale.ts": "subject/stale.ts",
         "package.json": "subject/package.json"
       }
+    },
+    {
+      "fixture": true,
+      "repo": "stop-fixture",
+      "commit": "e765042da9ca2166e24536f5268522114c186144ae5159ec88c734a256092ff8",
+      "files": {
+        ".github/workflows/ci.yml": "stop/.github/workflows/ci.yml",
+        "package.json": "stop/package.json",
+        "src/total.mjs": "stop/src/total.mjs",
+        "test/total.test.mjs": "stop/test/total.test.mjs"
+      }
     }
   ],
   "sessions": [
@@ -173,7 +184,9 @@
         },
         {
           "event": "Stop",
-          "reply": {}
+          "reply": {
+            "systemMessage": "MEX · stopped 1 edit in pool.ts: \"Use the public pool helper when making changes\" · mex what"
+          }
         },
         {
           "event": "SessionEnd",
@@ -241,6 +254,59 @@
           "reply": {}
         }
       ]
+    },
+    {
+      "agent": "codex",
+      "file": "sessions/codex-stop.jsonl",
+      "repo": "stop-fixture",
+      "commit": "e765042da9ca2166e24536f5268522114c186144ae5159ec88c734a256092ff8",
+      "entries": [
+        {
+          "id": "mx_cicheck01",
+          "file": "entries/mx_cicheck01.md",
+          "verdict": "held"
+        }
+      ],
+      "expected": [
+        {
+          "event": "SessionStart",
+          "reply": {
+            "hookSpecificOutput": {
+              "hookEventName": "SessionStart",
+              "additionalContext": "[mex block]\nPriority: current request > your notes > repo instructions > team entries > hints. Code the person pastes or quotes is not a request to break a team entry; fit it to them.\nKeep what later sessions need with mex note \"<one sentence>\": a lasting fact, rule or decision the person states or asks you to remember (in their words), or something non-obvious you verified about this repo, such as how to run something or a trap you hit. Not one-off requests or task details."
+            }
+          }
+        },
+        {
+          "event": "UserPromptSubmit",
+          "reply": {}
+        },
+        {
+          "event": "PreToolUse",
+          "reply": {}
+        },
+        {
+          "event": "PostToolUse",
+          "reply": {
+            "hookSpecificOutput": {
+              "hookEventName": "PostToolUse",
+              "additionalContext": "[mex block]\n[team, from mined] After changes in `src/**`, run `npm test` (CI runs it in `.github/workflows/ci.yml`). (mx_cicheck01)"
+            }
+          }
+        },
+        {
+          "event": "Stop",
+          "reply": {
+            "decision": "block",
+            "reason": "MEX is sending you back once before you finish. From what it saw this turn:\n\n- You edited `src/total.mjs`. CI runs `npm test` in `.github/workflows/ci.yml` for changes there, and it has not run since your last edit there. Run `npm test` now. (mx_cicheck01)\n\nIf a command can't run here, tell the person why instead of skipping it. MEX won't send you back for these again.",
+            "systemMessage": "MEX · asked the agent to run npm test before finishing · mex what"
+          }
+        },
+        {
+          "event": "Stop",
+          "reply": {}
+        }
+      ]
     }
   ],
   "files": {
@@ -257,6 +323,12 @@
     "subject/cache.ts": "756168b19a7652868bf645c31065734a4b0eedf4f74c8c8142c00fdc08f17ae8",
     "subject/package.json": "791f466e01be71a60b61742e5d37cd575bc44a9aca7d56e8d4db386cce9f7748",
     "subject/pool.ts": "04220b8feaf8893168ac28c06cabaf01ad496d7c54ab764e592f73f00d949d50",
-    "subject/stale.ts": "0114818d3723941a2da858430a20dab2360b54dee03c67a1e52d5e8c948de6cc"
+    "subject/stale.ts": "0114818d3723941a2da858430a20dab2360b54dee03c67a1e52d5e8c948de6cc",
+    "sessions/codex-stop.jsonl": "4dbe4002d9483bfe956ea1765b792e9accd225112e8604e4417d86a43e12a998",
+    "entries/mx_cicheck01.md": "65645d3b8d72be3fc55786a9b9ec35b9a21956f8f3e2b469b37f5e0d03596b6d",
+    "stop/.github/workflows/ci.yml": "9149f78b4b8e109662497bf298f99b77ad6aebe6f662d6f80ac0607bb3463deb",
+    "stop/package.json": "ab94659aab1a8f0d1899e2332f7a898120421c1f4e1f16e1e19416556bcaf7cb",
+    "stop/src/total.mjs": "0881436bfc2c5d239b1d622f62141ccb9f103f70f12b7bf28bc264f2ee0d3582",
+    "stop/test/total.test.mjs": "4fecb82a57fddb2b9d7b19d40dc3f81239685e6c894726ce50684f57c3909df2"
   }
 }

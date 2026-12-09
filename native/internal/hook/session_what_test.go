@@ -95,10 +95,13 @@ func TestTypedWhatSaysWhatMEXDidThisSession(t *testing.T) {
 				"Stopped 1 edit: Don't edit generated files",
 				"The agent went ahead against 1 rule: Don't edit generated files",
 				"Sent the agent back 1 time at Stop: run npm test (done)",
-				"MEX · Times, files and what came next · mex what in a terminal",
+				"Times, files and what came next · mex what in a terminal",
 			}
 			if strings.Join(rows, "\n") != strings.Join(want, "\n") {
 				t.Fatalf("got:\n%s", strings.Join(rows, "\n"))
+			}
+			if strings.Count(strings.Join(rows, "\n"), "MEX · ") != 1 {
+				t.Fatalf("one answer carries the prefix once:\n%s", strings.Join(rows, "\n"))
 			}
 			for _, row := range rows {
 				if len(row) >= 120 || strings.Contains(row, "mex hub") || strings.Contains(row, "mex status") || strings.Contains(row, " 0 ") {
@@ -132,16 +135,16 @@ func TestTypedWhatSaysWhenMEXIsPausedOrOff(t *testing.T) {
 	}
 	send("mex pause")
 	rows := typedWhat(t, env, root, "claude-code", "s")
-	if !strings.Contains(strings.Join(rows, "\n"), "\nMEX · Paused for this session · mex resume\nMEX · Times, files") {
+	if !strings.Contains(strings.Join(rows, "\n"), "\nPaused for this session · mex resume\nTimes, files") {
 		t.Fatal(rows)
 	}
 	send("mex resume")
 	register(t, h, root, projectID, "off", "")
-	if rows = typedWhat(t, env, root, "claude-code", "s"); rows[len(rows)-2] != "MEX · Off in this repo · mex on" {
+	if rows = typedWhat(t, env, root, "claude-code", "s"); rows[len(rows)-2] != "Off in this repo · mex on" {
 		t.Fatal(rows)
 	}
 	write(t, filepath.Join(h.mex, "controls.json"), `{"version":1,"off":true,"capture":true}`)
-	if rows = typedWhat(t, env, root, "claude-code", "s"); rows[len(rows)-2] != "MEX · Off everywhere · mex on --all" {
+	if rows = typedWhat(t, env, root, "claude-code", "s"); rows[len(rows)-2] != "Off everywhere · mex on --all" {
 		t.Fatal(rows)
 	}
 }

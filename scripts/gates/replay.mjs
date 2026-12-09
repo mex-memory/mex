@@ -10,7 +10,7 @@ import { replayEvents, sendEvents } from './replay-events.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const corpusDir = join(root, 'scripts', 'gates', 'replay-corpus');
-export const REPLAY_CORPUS_SHA256 = '1bee3b461f2bbffefe0ba1861b940bc713ffac7aa636674f1380fefec29a3768';
+export const REPLAY_CORPUS_SHA256 = 'f258db801997eba55671c008f3b2f7b30f47829f49dc129d2664ea0d3c156fd2';
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const maxFileBytes = 8 << 20;
 const fail = (condition, message) => { if (!condition) throw new Error(message); };
@@ -252,7 +252,11 @@ async function inspectReplay({ root: candidate, directory = corpusDir, refresh =
       { env: goEnv, timeoutMs: 10_000 }, 'Read Go cache locations')).trim().split(/\r?\n/);
     const env = { ...isolatedEnv(join(work, 'build')), CGO_ENABLED: '0', GOFLAGS: '', GOPROXY: 'off', GOSUMDB: 'off',
       GOTOOLCHAIN: 'local', GOCACHE, GOMODCACHE };
-    await run('go', ['build', '-buildvcs=false', '-trimpath', '-p', '2', '-o', binary, './cmd/mex-hook'],
+    // The gate checks what the hook delivers, not how fast: the behavior-test
+    // build gives record writes and the start brief seconds instead of
+    // milliseconds, so a busy machine can't change a pinned reply. Hook speed
+    // has its own gate.
+    await run('go', ['build', '-buildvcs=false', '-trimpath', '-tags=mex_behavior_test', '-p', '2', '-o', binary, './cmd/mex-hook'],
       { cwd: join(candidate, 'native'), env, timeoutMs: 180_000 }, 'Build the hook');
     const checks = [];
     for (const [index, session] of corpus.sessions.entries()) {

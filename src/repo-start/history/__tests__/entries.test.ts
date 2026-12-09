@@ -342,6 +342,29 @@ describe("CI path obligations", () => {
     });
   });
 
+  it("names a runner step from its folder, so the command runs from the root", { timeout: 60_000 }, async () => {
+    const f = fixture({
+      "package.json": JSON.stringify({ name: "root", private: true, scripts: { test: "vitest run" } }),
+      "native/engine/Cargo.toml": "[package]\nname = \"engine\"\nversion = \"0.1.0\"\n",
+      "native/engine/src/lib.rs": "pub fn one() -> u8 { 1 }\n",
+      "tools/gen/Cargo.toml": "[package]\nname = \"gen\"\nversion = \"0.1.0\"\n",
+      ".github/workflows/ci.yml": "on: [push, pull_request]\njobs:\n  node:\n    runs-on: ubuntu-latest\n    steps:\n      - run: npm test\n"
+        + "  rust:\n    runs-on: ubuntu-latest\n    defaults:\n      run:\n        working-directory: native/engine\n    steps:\n      - run: cargo test --locked\n",
+      ".github/workflows/gen.yml": "on:\n  pull_request:\n    paths: [\"tools/gen/**\"]\njobs:\n  gen:\n    runs-on: ubuntu-latest\n    steps:\n      - working-directory: ./tools/gen/\n        run: cargo test\n",
+      ".github/workflows/odd.yml": "on:\n  pull_request:\n    paths: [\"odd/**\"]\njobs:\n  odd:\n    runs-on: ubuntu-latest\n    steps:\n      - working-directory: ${{ matrix.dir }}\n        run: cargo test\n",
+    });
+    await prepare(f);
+    const result = await run(f);
+    expect(result.summary).toContain("1 skipped: CI step in a folder that can't be named");
+    const procedures = active(f).filter(entry => entry.mex.kind === "procedure");
+    const ci = procedures.find(entry => entry.mex.source.ref === ".github/workflows/ci.yml")!;
+    expect(ci.text).toContain("`cd native/engine && cargo test --locked`");
+    expect(ci.mex.checks).toContainEqual(expect.objectContaining({ kind: "command", target: expect.objectContaining({ run: "cd native/engine && cargo test --locked" }) }));
+    const gen = procedures.find(entry => entry.mex.source.ref === ".github/workflows/gen.yml")!;
+    expect(gen.mex.checks.slice(1)).toMatchObject([{ kind: "command", target: { run: "cd tools/gen && cargo test", file: ".github/workflows/gen.yml" } }]);
+    expect(procedures.some(entry => entry.mex.source.ref === ".github/workflows/odd.yml")).toBe(false);
+  });
+
   it("names a package script a test, build or lint step runs when no setup recipe covers it", { timeout: 60_000 }, async () => {
     const steps = (directory: string | undefined, body: string, extra = "") => `on:\n  pull_request:\n    paths: ["packages/api/**"]\njobs:\n  check:\n    runs-on: ubuntu-latest\n${extra}${directory ? `    defaults:\n      run:\n        working-directory: ${directory}\n` : ""}    steps:\n${body}`;
     const f = fixture({

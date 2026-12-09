@@ -1012,6 +1012,35 @@ subagents. Only batch read-risk scans load it. When full, new reads stay whole.
 State pruning removes the corresponding originals; clear and context-changing
 compaction remove the session originals.
 
+## CI obligations at Stop
+
+One CI entry can list several commands from several jobs. Stop judges each
+command on its own and names only the commands an edit needs, with only the
+edits they check.
+
+A command checks an edit when it names a path (file, folder or glob) that
+holds the edit, or a test file the edited source's direct tests include
+(code map, else the filename convention the direct-tests check uses). A
+command that names no path checks the folder it runs in. At the root it
+checks every edit in the entry's scope. A command of a known toolchain checks
+only that toolchain's files: a Go edit never needs `npm run build`. Setup
+saves a runner step from its job's `working-directory` as
+`cd <folder> && <command>`, so it can be typed from the root. That adds no
+entry field, so older entries and readers keep working.
+
+After the last edit it checks, a command counts as run when the same
+command ran, or the same runner on a part of what it names (one file of a
+glob), or on more of it. A part of a folder counts only when it holds the
+edit. A test command that names no path is also met by any test run of its
+toolchain that covers the edited file: it names a direct test, runs the
+whole suite, or, when no direct test is known, is any test run. A build,
+compile or typecheck is met by another of the same toolchain (`npm run
+build:node` for `npm run build`; Go and Rust test runs compile). Lint and
+format are met by the same tool. A chained or wrapped command, a variable,
+or a path outside the checkout cannot be judged, so it never sends the agent
+back. The journal keeps no shell folder, so a run's paths count from the
+root, from the command's folder, or from a folder the run moved to.
+
 ## Generated files at Stop
 
 A named write to a generated file can prompt a follow-up. If a generator

@@ -47,9 +47,15 @@ func (h *Hooks) SaveSessionActivity(session Session, now time.Time, events []Ses
 	for _, e := range events {
 		files, _ := json.Marshal(e.Files)
 		proof, _ := json.Marshal(e.Proof)
-		_, err = conn.ExecContext(ctx, `INSERT OR IGNORE INTO session_events
+		// One row per rule, kind and epoch. A rule crossed again in another
+		// file adds that file to its crossing, so every file is named.
+		_, err = conn.ExecContext(ctx, `INSERT INTO session_events
 			(session_id,agent,agent_id,project_id,checkout,epoch,created,kind,rule_id,check_kind,title,files,reason,proof,outcome)
-			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,nullif(?,''))`, session.SessionID, session.Agent, e.AgentID,
+			VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,nullif(?,''))
+			ON CONFLICT(agent,session_id,agent_id,checkout,epoch,kind,rule_id) DO UPDATE SET
+			files=(SELECT json_group_array(value) FROM (SELECT value FROM json_each(session_events.files)
+				UNION SELECT value FROM json_each(excluded.files) LIMIT 16))
+			WHERE session_events.kind='crossing' AND json_valid(session_events.files) AND json_valid(excluded.files)`, session.SessionID, session.Agent, e.AgentID,
 			session.ProjectID, session.Checkout, e.Epoch, at, e.Kind, e.RuleID, e.CheckKind, e.Title, string(files), e.Reason, string(proof), e.Outcome)
 		if err != nil {
 			return err
@@ -273,7 +279,7 @@ func ReadSessionActivity(file, agent, session, checkout string) ([]SessionEvent,
 	ctx, cancel := context.WithTimeout(context.Background(), ReaderOperationTimeout)
 	defer cancel()
 	version, err := schemaVersion(ctx, db)
-	if err != nil || version < 16 {
+	if err != nil || version < 17 {
 		return nil, nil, err
 	}
 	if version > SchemaVersion {

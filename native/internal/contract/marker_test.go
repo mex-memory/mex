@@ -29,6 +29,12 @@ func TestIsMarkedAndEnsure(t *testing.T) {
 	if got := EnsureMarked("[mex a]\nnote"); got != "[mex a]\nnote" {
 		t.Errorf("marked text changed: %q", got)
 	}
+	if got := MarkAs("send-back", "note"); got != "[mex send-back]\nnote" {
+		t.Errorf("got %q", got)
+	}
+	if got := MarkAs("send-back", "[mex a]\nnote"); got != "[mex a]\nnote" || MarkAs("x", "") != "" {
+		t.Errorf("marked or empty text changed: %q", got)
+	}
 	if EnsureMarked("") != "" {
 		t.Error("empty context must stay empty")
 	}

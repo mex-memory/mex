@@ -132,3 +132,21 @@ func TestVSCodeFirstPromptIsWhatThePersonTyped(t *testing.T) {
 		t.Fatal("codex prompt changed")
 	}
 }
+
+// The note offer can be the only block MEX sends. It names itself rather
+// than falling back to "[mex unmarked]".
+func TestNoteOfferAloneCarriesItsOwnMarker(t *testing.T) {
+	for _, agent := range []string{"claude-code", "codex"} {
+		t.Run(agent, func(t *testing.T) {
+			h, env := fakeHome(t, true)
+			root := repo(t, t.TempDir())
+			register(t, h, root, projectID, "on", "")
+			prepareStore(t, h)
+			payload, _ := json.Marshal(map[string]any{"session_id": "offer", "hook_event_name": "UserPromptSubmit", "cwd": root, "prompt": "Always use pnpm in this repo."})
+			code, out := run(t, []string{agent, "UserPromptSubmit"}, strings.NewReader(string(payload)), env)
+			if code != 0 || !strings.Contains(out, `[mex note-offer]\nMEX: the person said`) || strings.Contains(out, "unmarked") {
+				t.Fatal(code, out)
+			}
+		})
+	}
+}

@@ -73,7 +73,7 @@ func IndexedWrites(command, cwd string) []IndexedWrite {
 	skeleton, heres := stripHereStrings(skeleton)
 	var out []IndexedWrite
 	add := func(w Write, part int, output bool) {
-		if w.Path == "" || isNullTarget(w.Path) || scratchPath(w.Path) {
+		if w.Path == "" || isNullTarget(w.Path) || scratchPath(w.Path) || strings.Contains(w.Path, unknownCwdMark) {
 			return
 		}
 		if len(out) >= 4*maxWrites {
@@ -90,11 +90,14 @@ func IndexedWrites(command, cwd string) []IndexedWrite {
 			continue
 		}
 		words := Words(seg)
-		if len(words) == 2 && isCd(words[0]) {
-			// A variable or glob is the shell's own state; later paths stay
-			// where the command started rather than under a made-up folder.
-			if !badPath(words[1]) {
-				cwd = Resolve(cwd, words[1])
+		if len(words) > 0 && isCd(words[0]) {
+			// A variable, a glob, `cd -` or a home folder is the shell's own
+			// state. Later relative writes in this command land somewhere MEX
+			// can't know, so they are not named edits.
+			if target, ok := cdTarget(words); ok {
+				cwd = Resolve(cwd, target)
+			} else {
+				cwd = unknownCwd
 			}
 			continue
 		}
@@ -612,7 +615,8 @@ func trimRedirectFD(cur string) string {
 		return cur
 	}
 	saw := false
-	if cur[k] == '&' {
+	if cur[k] == '&' || cur[k] == '*' {
+		// `&>` in bash; `*>` is PowerShell's redirect of every stream.
 		saw = true
 		k--
 	}
@@ -916,8 +920,40 @@ func evalScript(words []string) string {
 	return ""
 }
 
+// unknownCwd stands for a folder a `cd` moved to that MEX can't resolve.
+// A relative path resolved against it keeps the mark and is dropped; it is
+// deep enough that a few `..` can't climb out of it.
+const (
+	unknownCwdMark = "<unknown folder>"
+	unknownCwd     = "/" + unknownCwdMark + "/1/2/3/4/5/6/7/8/9/10/11/12/13/14/15/16"
+)
+
+// cdTarget is the one folder a cd names, when MEX can resolve it.
+func cdTarget(words []string) (string, bool) {
+	target := ""
+	for _, w := range words[1:] {
+		switch {
+		case strings.EqualFold(w, "-Path") || strings.EqualFold(w, "-LiteralPath") || strings.EqualFold(w, "/d"):
+		case w == "--" || strings.HasPrefix(w, "-") && w != "-":
+		case target != "":
+			return "", false
+		default:
+			target = w
+		}
+	}
+	if target == "" || badPath(target) {
+		return "", false
+	}
+	return target, true
+}
+
+// badPath is a word that isn't a literal path: a variable, a glob, a home
+// folder, or a PowerShell expression such as (Join-Path $dir 'x.log').
 func badPath(p string) bool {
 	if p == "" || p == "-" || strings.HasPrefix(p, "&") || strings.HasPrefix(p, "~") {
+		return true
+	}
+	if strings.HasPrefix(p, "(") || strings.HasPrefix(p, "@(") || strings.HasPrefix(p, "[") || strings.HasPrefix(p, "{") {
 		return true
 	}
 	if strings.ContainsAny(p, "*?$`\r\n") || strings.Contains(p, "__HS_") || strings.Contains(p, "__DOC_") {

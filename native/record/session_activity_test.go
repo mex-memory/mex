@@ -82,3 +82,32 @@ func TestMigrateBetaSessionActivityAndRetainJournal(t *testing.T) {
 		t.Fatalf("session reader after receipt: events=%v lines=%v err=%v", events, lines, err)
 	}
 }
+
+// Migration 16 added only journal columns; the session tables came in 17.
+// A record a reader finds at 16 has no activity yet, not an error.
+func TestReadSessionActivityOnARecordBeforeTheSessionTables(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "hooks.db")
+	db, err := sql.Open("sqlite", file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range hookMigrationFiles[:16] {
+		step, err := schemas.ReadFile("schema/hooks/" + name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.Exec(string(step)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err = db.Exec(`PRAGMA user_version=16`); err != nil {
+		t.Fatal(err)
+	}
+	if err = db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if events, lines, err := ReadSessionActivity(file, "codex", "s", "checkout"); err != nil || len(events)+len(lines) != 0 {
+		t.Fatalf("events=%v lines=%v err=%v", events, lines, err)
+	}
+}

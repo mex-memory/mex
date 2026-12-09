@@ -158,6 +158,10 @@ func (a *sessionOutbox) activity(epoch int, events []localrecord.SessionEvent, p
 	}
 	slices.Sort(keys)
 	key := "event:" + a.identity() + ":" + place.ShortHash(fmt.Sprint(epoch, ":", events[0].Kind, ":", strings.Join(keys, ",")))
+	if events[0].Kind == "crossing" {
+		// Crossing the same rule in another file is news; the same file is not.
+		key += ":" + place.ShortHash(strings.Join(events[0].Files, ","))
+	}
 	a.lines = append(a.lines, localrecord.SessionLine{Key: key, Kind: "event", Receipt: events[0].Kind, Text: shortenLine(plainLineText(personText), 220)})
 }
 
@@ -375,31 +379,163 @@ func choosePersonLine(pending []localrecord.SessionLine, infos, events int, even
 	return nil, ""
 }
 
+// mergeEventLines makes one row of the turn's event lines. Each kind gives
+// one part: one line as it is, several counted with the first rule named.
+// When the row would be too long, the parts drop their rule titles, and the
+// crossing keeps its title, the one the person most needs.
 func mergeEventLines(lines []localrecord.SessionLine) string {
-	var fragments []string
+	var order []string
+	byKind := map[string][]string{}
 	for _, l := range lines {
-		if !slices.Contains(fragments, l.Text) {
-			fragments = append(fragments, l.Text)
+		kind := l.Receipt
+		if _, seen := byKind[kind]; !seen {
+			order = append(order, kind)
+		}
+		if !slices.Contains(byKind[kind], l.Text) {
+			byKind[kind] = append(byKind[kind], l.Text)
 		}
 	}
-	line := strings.Join(fragments, " and ")
-	if len(line) <= 96 || len(fragments) == 1 {
+	join := func(short bool, room int) string {
+		parts := make([]string, 0, len(order))
+		for _, kind := range order {
+			if part := mergeKind(kind, byKind[kind], short, room); part != "" && !slices.Contains(parts, part) {
+				parts = append(parts, part)
+			}
+		}
+		return strings.Join(parts, " and ")
+	}
+	if line := join(false, 0); len(line) <= eventTextBudget {
 		return line
 	}
-	fragments = fragments[:0]
-	for _, l := range lines {
-		fragment := l.Text
-		switch l.Receipt {
-		case "edit_stop":
-			fragment, _, _ = strings.Cut(fragment, " over ")
-		case "stop_send_back":
-			fragment = strings.TrimSuffix(strings.Replace(fragment, "asked the agent to ", "asked to ", 1), " before finishing")
-		}
-		if !slices.Contains(fragments, fragment) {
-			fragments = append(fragments, fragment)
+	// An edit stopped in a file the agent then went ahead in is told by the
+	// crossing itself.
+	if crossings, ok := byKind["crossing"]; ok && len(byKind["edit_stop"]) > 0 {
+		crossed := lineFiles(crossings, `" in `)
+		if !slices.ContainsFunc(lineFiles(byKind["edit_stop"], "stopped 1 edit in "), func(f string) bool { return !slices.Contains(crossed, f) }) {
+			delete(byKind, "edit_stop")
+			order = slices.DeleteFunc(order, func(kind string) bool { return kind == "edit_stop" })
 		}
 	}
-	return strings.Join(fragments, " and ")
+	// The crossing's title gets the room the rest of the short row leaves.
+	line := join(true, 0)
+	if _, crossed := byKind["crossing"]; crossed && len(line) > eventTextBudget {
+		if titles := quotedTitles(byKind["crossing"]); len(titles) > 0 {
+			line = join(true, max(16, eventTextBudget-(len(line)-len(titles[0]))))
+		}
+	}
+	return line
+}
+
+// eventTextBudget is the text a line has room for before " · mex what".
+const eventTextBudget = 100
+
+func mergeKind(kind string, texts []string, short bool, room int) string {
+	switch kind {
+	case "edit_stop":
+		if len(texts) == 1 && !short {
+			return texts[0]
+		}
+		n := len(texts)
+		head := fmt.Sprintf("stopped %d %s", n, plural(n, "edit", "edits"))
+		if short {
+			return head
+		}
+		titles := quotedTitles(texts)
+		if len(titles) == 0 {
+			return head
+		}
+		return head + ": " + titles[0] + moreRules(len(titles)-1)
+	case "crossing":
+		if len(texts) == 1 && !short {
+			return texts[0]
+		}
+		titles := quotedTitles(texts)
+		files := map[string]bool{}
+		for _, t := range texts {
+			if _, file, ok := strings.Cut(t, `" in `); ok {
+				files[file] = true
+			}
+		}
+		where := ""
+		if len(files) > 1 {
+			where = fmt.Sprintf(" in %d files", len(files))
+		} else {
+			for file := range files {
+				where = " in " + file
+			}
+		}
+		if len(titles) == 0 {
+			return "the agent went ahead against a rule" + where
+		}
+		if short && room > 0 {
+			// Keep the title: shorten it to what the row has room for.
+			title := strings.Trim(titles[0], `"`)
+			return "the agent went ahead against " + delivery.QuotedTitle(title, room) + moreRules(len(titles)-1) + where
+		}
+		return "the agent went ahead against " + titles[0] + moreRules(len(titles)-1) + where
+	case "stop_send_back":
+		var asks []string
+		for _, t := range texts {
+			ask := strings.TrimSuffix(strings.TrimPrefix(t, "asked the agent to "), " before finishing")
+			if !slices.Contains(asks, ask) {
+				asks = append(asks, ask)
+			}
+		}
+		if short {
+			return "asked to " + strings.Join(asks, " and ")
+		}
+		return "asked the agent to " + strings.Join(asks, " and ") + " before finishing"
+	}
+	return strings.Join(texts, " and ")
+}
+
+// lineFiles are the files event lines name after marker: the crossing's
+// trailing "in <file>", or the edit stop's "in <file>:". A line without one
+// names "".
+func lineFiles(texts []string, marker string) []string {
+	var out []string
+	for _, t := range texts {
+		_, file, ok := strings.Cut(t, marker)
+		if file, _, _ = strings.Cut(file, `: "`); !ok {
+			file = ""
+		}
+		out = append(out, file)
+	}
+	return out
+}
+
+// quotedTitles are the distinct rule titles the lines name in quotes.
+func quotedTitles(texts []string) []string {
+	var out []string
+	for _, t := range texts {
+		start := strings.IndexByte(t, '"')
+		if start < 0 {
+			continue
+		}
+		end := strings.IndexByte(t[start+1:], '"')
+		if end < 0 {
+			continue
+		}
+		title := t[start : start+end+2]
+		if !slices.Contains(out, title) {
+			out = append(out, title)
+		}
+	}
+	return out
+}
+
+func plural(n int, one, many string) string {
+	if n == 1 {
+		return one
+	}
+	return many
+}
+
+func moreRules(n int) string {
+	if n <= 0 {
+		return ""
+	}
+	return fmt.Sprintf(" and %d more %s", n, plural(n, "rule", "rules"))
 }
 
 func sessionTurn(directory string, ev contract.Event) string {

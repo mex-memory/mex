@@ -347,7 +347,9 @@ func (pr Profile) Render(ev contract.Event, r contract.Reply) ([]byte, []string)
 			// stop-hook problem. One more instruction before the turn ends
 			// is non-error feedback, so the reason goes to additionalContext.
 			if r.Reason != "" {
-				marked := contract.EnsureMarked(r.Reason)
+				// The person sees this reason as "Stop hook says": its marker
+				// names what it is.
+				marked := contract.MarkAs("send-back", r.Reason)
 				if spec.AdditionalContext != "" {
 					spec.AdditionalContext += "\n\n" + marked
 				} else {
