@@ -474,7 +474,7 @@ func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool
 					// A subagent's follow-up goes out whole: its one line says
 					// what the repo does, not which file to add, and the subagent
 					// gets this once with no later reminder before it hands back.
-					out = append(out, candidate{item: it, moment: momentEdit, tier: scopeTier(it, v.rel), rel: v.rel, lineOnly: momentRecipe(it, v.rel)})
+					out = append(out, followUpCandidate(it, v.rel, v.subagent))
 				}
 			}
 		case contract.ToolShell:
@@ -760,6 +760,16 @@ func subagentFollowUp(it *entries.Item, rel string) bool {
 		file = file || w.Type == "file" && strings.TrimSpace(w.Pattern) != ""
 	}
 	return file && !repoWideScope(it.Entry) && inScope(it, rel)
+}
+
+// followUpCandidate is the edit moment of a co-change rule or of a subagent's
+// follow-up. The follow-up is exempt from the budget: a subagent's main lane
+// is a tenth of 600 tokens, so one recipe given earlier left no room for it,
+// and a follow-up held back never comes again before the hand-back.
+func followUpCandidate(it *entries.Item, rel string, subagent bool) candidate {
+	recipe := momentRecipe(it, rel)
+	return candidate{item: it, moment: momentEdit, tier: scopeTier(it, rel), rel: rel, lineOnly: recipe,
+		exempt: subagent && !recipe && subagentFollowUp(it, rel)}
 }
 
 func createsMatch(it *entries.Item, rel string) bool {

@@ -596,8 +596,10 @@ under the 600-token moment ceiling; items that don't fit are logged as held back
 in one-line form beyond the ceiling. Under the ledger lock each item must clear
 the online-knapsack bar psi(z) = (U*e/L)^z * (L/e) for value per token, where z
 is the share of the epoch budget used; past three epoch budgets in a session z
-rises by 0.5. Exact matches and failure fixes are exempt from the budget;
-failure fixes and corrections use the reserved lane. Withheld and held-back
+rises by 0.5. Exact matches, failure fixes and a subagent's required follow-up
+(a file to add, at its first edit in the area) are exempt from the budget: a
+subagent's main lane is 60 tokens, and a follow-up held back there never comes
+again before the hand-back. Failure fixes and corrections use the reserved lane. Withheld and held-back
 outcomes are logged once per entry per epoch.
 
 The rendered block is `[mex <block id>]` then one line per item, ending with

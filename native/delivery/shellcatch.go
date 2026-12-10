@@ -161,7 +161,7 @@ func shellProcedures(v toolView, env Environment, snap *entries.Snapshot, broadL
 					changed[rel] = was
 				}
 				if was && (momentRecipe(it, rel) || v.subagent && subagentFollowUp(it, rel)) && !broadLearned(it.Entry) {
-					out = append(out, candidate{item: it, moment: momentEdit, tier: scopeTier(it, rel), rel: rel, lineOnly: momentRecipe(it, rel)})
+					out = append(out, followUpCandidate(it, rel, v.subagent))
 					break scopes
 				}
 			}
