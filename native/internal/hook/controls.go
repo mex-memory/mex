@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/mex-memory/mex/native/internal/contract"
 	localrecord "github.com/mex-memory/mex/native/record"
@@ -113,7 +114,10 @@ func sessionPaused(directory, agent, session string) bool {
 		return false
 	}
 	_, err := os.Lstat(pausePath(directory, agent, session))
-	return !errors.Is(err, os.ErrNotExist)
+	// An unreadable marker counts as paused, but a pause folder that is a plain
+	// file can hold no marker. Unix says ENOTDIR there where Windows says the
+	// path is missing; both mean the session is not paused.
+	return !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR)
 }
 
 func publishPause(file string, paused bool) error {
