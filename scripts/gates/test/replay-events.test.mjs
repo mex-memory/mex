@@ -80,6 +80,63 @@ test('after recorded Stop feedback, the next Claude Code Stop in that turn is co
   assert.deepEqual(names(events).filter((name) => name.startsWith('Stop')), ['Stop(false)', 'Stop(true)', 'Stop(false)']);
 });
 
+const timed = (row, second) => ({ ...row, timestamp: `2026-11-15T12:00:${String(second).padStart(2, '0')}.000Z` });
+const tag = (events) => events.map(({ event, input }) => names([{ event, input }])[0] + (input.agent_id ? '@' + input.agent_id : ''));
+
+test('a background subagent works between the main Stops, and its result is the host prompt that starts the next turn', () => {
+  const sub = { id: 'a1', type: 'general-purpose', records: [
+    timed(user('Make the change.', { isSidechain: true, agentId: 'a1' }), 4),
+    timed(assistant('s1', [call('u1', 'Edit', { file_path: '/old/repo/a.ts', old_string: 'a', new_string: 'b' })], 'tool_use', { isSidechain: true }), 5),
+    timed(user([result('u1', 'ok')], { isSidechain: true, toolUseResult: { filePath: '/old/repo/a.ts' } }), 6),
+    timed(assistant('s2', [{ type: 'text', text: 'Done.' }], 'end_turn', { isSidechain: true }), 7),
+  ] };
+  const events = replayEvents([
+    timed(user('Have a subagent change a.ts.'), 1),
+    timed(assistant('m1', [call('t1', 'Agent', { prompt: 'Make the change.', subagent_type: 'general-purpose' })]), 2),
+    timed(user([result('t1', 'Async agent launched successfully.')]), 3),
+    timed(assistant('m2', [{ type: 'text', text: 'It is working on it.' }], 'end_turn'), 3),
+    // Its own notes, not a prompt.
+    timed(user('<system-reminder>tools used</system-reminder>', { isMeta: true }), 8),
+    timed(user('<task-notification>\n<task-id>a1</task-id>\n<status>completed</status>\n</task-notification>',
+      { origin: { kind: 'task-notification' }, promptSource: 'system' }), 8),
+    timed(assistant('m3', [{ type: 'text', text: 'It changed a.ts.' }], 'end_turn'), 9),
+  ], { ...claudeOptions, subagents: [sub] });
+  assert.deepEqual(tag(events), ['SessionStart', 'UserPromptSubmit', 'PreToolUse:Agent', 'PostToolUse:Agent', 'PostToolBatch', 'Stop(false)',
+    'SubagentStart@a1', 'PreToolUse:Edit@a1', 'PostToolUse:Edit@a1', 'PostToolBatch@a1',
+    'UserPromptSubmit', 'Stop(false)', 'SessionEnd']);
+  for (const { input } of events.filter(({ input }) => input.agent_id)) {
+    assert.equal(input.session_id, 's', 'the main session');
+    assert.equal(input.agent_type, 'general-purpose');
+  }
+  const edit = events.find(({ event, input }) => event === 'PostToolUse' && input.agent_id);
+  assert.equal(edit.input.tool_input.file_path, '/work/repo/a.ts');
+  assert.match(events.at(-3).input.prompt, /^<task-notification>/, 'the result goes in as the host sends it');
+  assert.equal(events.some(({ event, input }) => event === 'UserPromptSubmit' && input.prompt === 'Make the change.'), false,
+    "the subagent's task is not a prompt");
+});
+
+test('a foreground subagent works inside the Agent call, and a hand-back message is a prompt', () => {
+  const sub = { id: 'a2', records: [
+    timed(user('Run it.', { isSidechain: true }), 3),
+    timed(assistant('s1', [call('u1', 'Bash', { command: 'npm test' })], 'tool_use', { isSidechain: true }), 4),
+    timed(user([result('u1', 'pass')], { isSidechain: true }), 5),
+  ] };
+  const events = replayEvents([
+    timed(user('Test it with a subagent.'), 1),
+    timed(assistant('m1', [call('t1', 'Agent', { prompt: 'Run it.' })]), 2),
+    timed(user([result('t1', 'All pass.')]), 6),
+    // Written late but kept in place: an out-of-order row doesn't move.
+    timed(assistant('m2', [{ type: 'text', text: 'Passed.' }], 'end_turn'), 2),
+    timed(user('Another Claude session sent a message:\n<agent-message from="a2">\n[Subagent hand-back] All pass.\n</agent-message>',
+      { isMeta: true, origin: { kind: 'peer', from: 'a2' } }), 7),
+    timed(assistant('m3', [{ type: 'text', text: 'Noted.' }], 'end_turn'), 8),
+  ], { ...claudeOptions, subagents: [sub] });
+  assert.deepEqual(tag(events), ['SessionStart', 'UserPromptSubmit', 'PreToolUse:Agent',
+    'SubagentStart@a2', 'PreToolUse:Bash@a2', 'PostToolUse:Bash@a2', 'PostToolBatch@a2',
+    'PostToolUse:Agent', 'PostToolBatch', 'Stop(false)', 'UserPromptSubmit', 'Stop(false)', 'SessionEnd']);
+  assert.equal(events.find(({ input }) => input.agent_id === 'a2').input.agent_type, undefined, 'no meta file: no type');
+});
+
 const rollout = (...rows) => [
   { type: 'session_meta', payload: { id: 'c1', cwd: '/old/repo', cli_version: '0.165.0' } },
   { type: 'turn_context', payload: { cwd: '/old/repo', model: 'gpt-6.1-sol' } },
@@ -163,4 +220,56 @@ test('a Claude Code send-back is context at Stop, and gets its continuing Stop t
     return input.stop_hook_active ? {} : claude;
   });
   assert.deepEqual(sent, [false, true]);
+});
+
+test('a command that names the recorded checkout names the replay checkout, in the same spelling', () => {
+  const windows = (row) => ({ ...row, cwd: 'C:\\Old\\repo' });
+  const commands = [
+    'cd C:/Old/repo && npm test',
+    'cd "C:\\Old\\repo\\src"; ls',
+    'cd /c/old/repo && printf x > .changeset/a.md',
+    'ls C:/Old/repo2 C:/Old/repository',
+  ];
+  const events = replayEvents([
+    windows(user('Go.')),
+    windows(assistant('m1', commands.map((command, i) => call('t' + i, i === 1 ? 'PowerShell' : 'Bash', { command })))),
+  ], { ...claudeOptions, checkout: 'D:/work/fixture' });
+  assert.deepEqual(events.filter(({ event }) => event === 'PreToolUse').map(({ input }) => input.tool_input.command), [
+    'cd D:/work/fixture && npm test',
+    'cd "D:\\work\\fixture\\src"; ls',
+    'cd /d/work/fixture && printf x > .changeset/a.md',
+    'ls C:/Old/repo2 C:/Old/repository',
+  ]);
+  const codex = replayEvents(rollout(
+    ask('Test it.'),
+    { type: 'function_call', name: 'exec_command', arguments: JSON.stringify({ cmd: 'cd /old/repo && npm test', workdir: '/old/repo' }), call_id: 'c1' },
+    { type: 'function_call', name: 'shell', arguments: JSON.stringify({ command: ['bash', '-lc', 'ls /old/repo/src /old/repository'] }), call_id: 'c2' },
+  ), codexOptions);
+  const [exec, shell] = codex.filter(({ event }) => event === 'PreToolUse').map(({ input }) => input.tool_input);
+  assert.equal(exec.command, 'cd /work/repo && npm test');
+  assert.equal(exec.workdir, '/work/repo');
+  assert.deepEqual(shell.command, ['bash', '-lc', 'ls /work/repo/src /old/repository']);
+});
+
+test('a call turned down before it ran gets no PostToolUseFailure, and invalid input no hook at all', () => {
+  const calls = [
+    ['t1', 'Bash', 'Permission to use Bash has been denied. IMPORTANT: You *may* attempt this another way.'],
+    ['t2', 'Edit', '<tool_use_error>String to replace not found in file.</tool_use_error>'],
+    ['t3', 'Edit', 'PreToolUse:Edit hook error: stopped this edit once.'],
+    ['t4', 'Bash', 'Claude Code can\'t be sure it read this command the way the shell will.'],
+    ['t5', 'Bash', 'Exit code 1\nfailed'],
+    ['t6', 'Bash', 'Some new denial wording.', { permissionDecision: { decision: 'reject', source: 'config' }, toolDenialKind: 'permission-rule' }],
+  ];
+  const rows = (side) => [
+    assistant('m1', calls.map(([id, name]) => call(id, name, { command: 'npm test', file_path: '/old/repo/a.ts' })), 'tool_use', side),
+    ...calls.map(([id, , output, marks]) => user([result(id, output, true)], { ...side, ...marks })),
+  ];
+  const events = replayEvents([user('Go.'), ...rows({})], claudeOptions);
+  assert.deepEqual(names(events), ['SessionStart', 'UserPromptSubmit', 'PreToolUse:Bash', 'PreToolUse:Edit', 'PreToolUse:Bash', 'PreToolUse:Bash',
+    'PreToolUse:Bash', 'PostToolUseFailure:Bash', 'Stop(false)', 'SessionEnd']);
+  assert.deepEqual(events.filter(({ event }) => event === 'PreToolUse').map(({ input }) => input.tool_use_id), ['t1', 't3', 't4', 't5', 't6']);
+  assert.deepEqual(events.filter(({ event }) => event === 'PostToolUseFailure').map(({ input }) => input.tool_use_id), ['t5'], 'a marked denial, whatever its words');
+  const sub = replayEvents([user('Go.')], { ...claudeOptions, subagents: [{ id: 'a1', records: rows({ isSidechain: true }) }] });
+  assert.deepEqual(tag(sub).slice(2, -1), ['SubagentStart@a1', 'PreToolUse:Bash@a1', 'PreToolUse:Edit@a1', 'PreToolUse:Bash@a1', 'PreToolUse:Bash@a1',
+    'PreToolUse:Bash@a1', 'PostToolUseFailure:Bash@a1'], 'the same in a subagent');
 });

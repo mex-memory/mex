@@ -193,9 +193,99 @@ class Disk {
     }
     if (after === null) note('edit did not apply', full);
     else this.write(full, after);
+    this.change = after === null ? null : { before, after };
     done.push(this.rel(full));
     return done;
   }
+}
+
+// ── Structured results ──
+
+const lines = (text) => text === '' ? [] : text.replace(/\r?\n$/, '').split(/\r?\n/);
+
+// The shortest line edit from a to b (Myers), as [' ' | '-' | '+', line].
+// Past maxSteps differences it gives up and replaces the whole middle.
+function lineDiff(a, b, maxSteps = 4000) {
+  let start = 0;
+  while (start < a.length && start < b.length && a[start] === b[start]) start++;
+  let endA = a.length, endB = b.length;
+  while (endA > start && endB > start && a[endA - 1] === b[endB - 1]) { endA--; endB--; }
+  const head = a.slice(0, start).map((line) => [' ', line]);
+  const tail = a.slice(endA).map((line) => [' ', line]);
+  const x0 = a.slice(start, endA), y0 = b.slice(start, endB);
+  const n = x0.length, m = y0.length, max = n + m;
+  const whole = () => [...x0.map((line) => ['-', line]), ...y0.map((line) => ['+', line])];
+  if (!n || !m || max > 2 * maxSteps) return [...head, ...whole(), ...tail];
+  const v = new Int32Array(2 * max + 2);
+  const trace = [];
+  for (let d = 0; d <= Math.min(max, maxSteps); d++) {
+    trace.push(v.slice());
+    for (let k = -d; k <= d; k += 2) {
+      let x = k === -d || (k !== d && v[max + k - 1] < v[max + k + 1]) ? v[max + k + 1] : v[max + k - 1] + 1;
+      let y = x - k;
+      while (x < n && y < m && x0[x] === y0[y]) { x++; y++; }
+      v[max + k] = x;
+      if (x < n || y < m) continue;
+      const ops = [];
+      for (let step = trace.length - 1; step > 0; step--) {
+        const before = trace[step];
+        const diagonal = x - y;
+        const from = diagonal === -step || (diagonal !== step && before[max + diagonal - 1] < before[max + diagonal + 1]) ? diagonal + 1 : diagonal - 1;
+        const fromX = before[max + from], fromY = fromX - from;
+        while (x > fromX && y > fromY) { ops.push([' ', x0[--x]]); y--; }
+        if (x === fromX) ops.push(['+', y0[--y]]);
+        else ops.push(['-', x0[--x]]);
+      }
+      while (x > 0 && y > 0) { ops.push([' ', x0[--x]]); y--; }
+      return [...head, ...ops.reverse(), ...tail];
+    }
+  }
+  return [...head, ...whole(), ...tail];
+}
+
+/**
+ * The structuredPatch Claude Code reports for an edit: hunks of changed
+ * lines with three lines of context, line numbers from 1.
+ */
+export function structuredPatch(before, after, context = 3) {
+  const ops = lineDiff(lines(before), lines(after));
+  const at = [];
+  let oldLine = 1, newLine = 1;
+  for (const [kind] of ops) {
+    at.push([oldLine, newLine]);
+    if (kind !== '+') oldLine++;
+    if (kind !== '-') newLine++;
+  }
+  const changes = ops.flatMap(([kind], i) => kind === ' ' ? [] : [i]);
+  // Changes closer than twice the context share a hunk.
+  const out = [];
+  for (let i = 0; i < changes.length;) {
+    const begin = changes[i];
+    let last = begin;
+    while (i + 1 < changes.length && changes[i + 1] - last <= 2 * context) last = changes[++i];
+    i++;
+    const from = Math.max(0, begin - context), to = Math.min(ops.length - 1, last + context);
+    const part = ops.slice(from, to + 1);
+    const oldLines = part.filter(([kind]) => kind !== '+').length, newLines = part.filter(([kind]) => kind !== '-').length;
+    out.push({ oldStart: oldLines ? at[from][0] : at[from][0] - 1, oldLines, newStart: newLines ? at[from][1] : at[from][1] - 1, newLines,
+      lines: part.map(([kind, line]) => kind + line) });
+  }
+  return out;
+}
+
+// The result Claude Code gives an Edit, Write or MultiEdit hook. A subagent's
+// transcript doesn't keep it, so it is rebuilt from the change the replay made.
+function structuredResult(tool, input, { before, after }) {
+  const filePath = input.file_path;
+  if (tool === 'Write') {
+    return before === null ? { type: 'create', filePath, content: after, structuredPatch: [], originalFile: null, userModified: false }
+      : { type: 'update', filePath, content: after, structuredPatch: structuredPatch(before, after), originalFile: before, userModified: false };
+  }
+  if (tool === 'Edit') {
+    return { filePath, oldString: input.old_string, newString: input.new_string, originalFile: before,
+      structuredPatch: structuredPatch(before, after), userModified: false, replaceAll: Boolean(input.replace_all) };
+  }
+  return { filePath, edits: input.edits, originalFileContents: before, structuredPatch: structuredPatch(before, after), userModified: false };
 }
 
 // ── Sessions ──
@@ -207,6 +297,20 @@ function readRecords(file) {
     try { records.push(JSON.parse(line)); } catch { /* A torn last line. */ }
   }
   return records;
+}
+
+// Claude Code keeps each subagent's transcript next to the session's, in
+// <session>/subagents/agent-<id>.jsonl, with its type in agent-<id>.meta.json.
+function subagentsOf(file) {
+  const dir = join(dirname(file), basename(file, '.jsonl'), 'subagents');
+  if (!existsSync(dir)) return [];
+  return readdirSync(dir).filter((name) => /^agent-[\w-]+\.jsonl$/.test(name)).sort().map((name) => {
+    const records = readRecords(join(dir, name));
+    let meta = {};
+    try { meta = JSON.parse(readFileSync(join(dir, name.replace(/\.jsonl$/, '.meta.json')), 'utf8')); } catch { /* No meta: no type. */ }
+    const id = records.find((row) => row.agentId)?.agentId ?? name.slice('agent-'.length, -'.jsonl'.length);
+    return { id, type: typeof meta.agentType === 'string' ? meta.agentType : undefined, records };
+  }).filter((sub) => sub.records.length);
 }
 
 function exitOf(event, input, result) {
@@ -268,24 +372,37 @@ export async function replaySession(file, { send, checkout, lean = false, suffix
   const disk = new Disk(checkout, known);
   const out = { file, agent, session, commit, base: (codex ? '' : 'recorded original file text, else ')
     + (known ? 'the session commit for each touched file' : "the checkout's file"),
-    events: 0, turns: 0, turnsWithEdits: 0, stops: 0, sentBack: [], denied: [], broken: 0, notes: disk.notes, ms: [] };
+    events: 0, turns: 0, turnsWithEdits: 0, subagentTurns: 0, stops: 0, sentBack: [], quiet: [], denied: [], broken: 0, notes: disk.notes, ms: [] };
+  const subagents = codex ? [] : subagentsOf(file);
+  out.subagents = subagents.length;
   let events;
-  try { events = replayEvents(records, { agent, log: file, checkout, session }); }
+  try { events = replayEvents(records, { agent, log: file, checkout, session, subagents }); }
   catch (error) { out.skipped = error.message; return out; }
-  let turn = { commands: [], edits: [] };
+  // A turn's edits and commands, for listing a send-back. What a background
+  // subagent did after the last Stop counts toward the next one, as in the
+  // hook, even when the host's prompt with its result starts that turn.
+  const fresh = (from) => ({ commands: from ? from.commands.filter((c) => c.subagent) : [],
+    edits: from ? [...from.subagentEdits] : [], subagentEdits: from ? [...from.subagentEdits] : [] });
+  let turn = fresh();
   const kept = lean ? events.filter(({ event, input }) => event !== 'PostToolBatch'
     && (!input.tool_name || shellTools.has(input.tool_name) || editTools.has(input.tool_name))) : events;
   try {
     await sendEvents(kept, async (event, input, { result, repeat }) => {
       const tool = input.tool_name;
-      if (event === 'UserPromptSubmit') turn = { commands: [], edits: [] };
+      if (event === 'UserPromptSubmit') turn = fresh(turn);
+      const by = input.agent_id ? { subagent: input.agent_id } : {};
       // The file changes before its PostToolUse, as when the tool ran.
       if (event === 'PostToolUse' && editTools.has(tool)) {
+        disk.change = null;
         const changed = disk.apply(tool, input.tool_input ?? {}, result);
+        if (!codex && tool !== 'apply_patch' && disk.change && (typeof input.tool_response !== 'object' || input.tool_response === null)) {
+          input = { ...input, tool_response: structuredResult(tool, input.tool_input, disk.change) };
+        }
         turn.edits.push(...changed.filter((rel) => !turn.edits.includes(rel)));
+        if (by.subagent) turn.subagentEdits.push(...changed.filter((rel) => !turn.subagentEdits.includes(rel)));
       }
       if ((event === 'PostToolUse' || event === 'PostToolUseFailure') && shellTools.has(tool)) {
-        turn.commands.push({ command: clip(input.tool_input?.command), exit: exitOf(event, input, result) });
+        turn.commands.push({ command: clip(input.tool_input?.command), exit: exitOf(event, input, result), ...by });
       }
       const sent = await send(agent, event, input);
       out.events++;
@@ -293,7 +410,7 @@ export async function replaySession(file, { send, checkout, lean = false, suffix
       if (!sent.reply || sent.code !== 0) out.broken++;
       const specific = sent.reply?.hookSpecificOutput;
       if (event === 'PreToolUse' && (specific?.permissionDecision === 'deny' || sent.reply?.decision === 'block')) {
-        out.denied.push({ turn: out.turns + 1, tool, reason: clip(specific?.permissionDecisionReason ?? sent.reply?.reason, 400) });
+        out.denied.push({ turn: out.turns + 1, tool, ...by, reason: clip(specific?.permissionDecisionReason ?? sent.reply?.reason, 400) });
       }
       if (event !== 'Stop') return sent.reply;
       if (repeat) {
@@ -303,13 +420,18 @@ export async function replaySession(file, { send, checkout, lean = false, suffix
       out.stops++;
       out.turns++;
       if (turn.edits.length) out.turnsWithEdits++;
+      if (turn.subagentEdits.length) out.subagentTurns++;
       if (sentBack(sent.reply)) {
         // Codex carries the reason in the block; Claude Code in Stop context.
         const reason = sent.reply.reason ?? sent.reply.hookSpecificOutput?.additionalContext ?? '';
         out.sentBack.push({ turn: out.turns, reason, personLine: sent.reply.systemMessage ?? '',
-          commands: turn.commands.slice(-40), commandCount: turn.commands.length, edits: turn.edits });
+          commands: turn.commands.slice(-40), commandCount: turn.commands.length, edits: turn.edits, subagentEdits: turn.subagentEdits });
+      } else if (turn.edits.length) {
+        // A turn with edits and no send-back, to look for a check that should have fired.
+        out.quiet.push({ turn: out.turns, commands: turn.commands.slice(-40), commandCount: turn.commands.length,
+          edits: turn.edits, subagentEdits: turn.subagentEdits });
       }
-      turn = { commands: [], edits: [] };
+      turn = fresh();
       return sent.reply;
     });
   } finally {
@@ -395,7 +517,8 @@ async function run(opts) {
     // Written after each session, so a cut-off run resumes where it stopped.
     writeFileSync(opts.out + '.tmp', JSON.stringify(results, null, 1));
     renameSync(opts.out + '.tmp', opts.out);
-    console.log([basename(file), result.agent, 'events ' + result.events, 'stops ' + result.stops, 'sent back ' + result.sentBack.length,
+    console.log([basename(file), result.agent, 'events ' + result.events, 'stops ' + result.stops, 'subagents ' + (result.subagents ?? 0),
+      'subagent turns ' + (result.subagentTurns ?? 0), 'sent back ' + result.sentBack.length,
       'denied ' + result.denied.length, result.skipped ?? '', result.seconds + ' s'].join(' · '));
   }
 }
