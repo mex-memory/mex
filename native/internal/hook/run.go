@@ -188,7 +188,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 			done()
 		}
 	}()
-	out := handle(agent, nativeEvent, payload, ok, h, time.Now(), func(actual string, sessionStart, failed bool) {
+	out := handle(agent, nativeEvent, payload, ok, h, hookNow(), func(actual string, sessionStart, failed bool) {
 		usageLocation, usageEnabled := resolveUsage()
 		if usageEnabled {
 			recordHookUsage(usageLocation, actual, sessionStart, failed, time.Since(started))
