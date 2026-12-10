@@ -45,7 +45,13 @@ func newFixture(t *testing.T) *fixture {
 // production deadline/fail-open behavior separately.
 func uninitializedFixture(t *testing.T) *fixture {
 	t.Helper()
-	f := &fixture{t: t, root: slash(t.TempDir()), home: t.TempDir(), dir: t.TempDir(), project: "project", session: "s1", agent: "claude-code", now: time.Now(), verdicts: map[string]string{}}
+	// The hook hands delivery a checkout with links resolved. Do the same, or
+	// on macOS the root stays under /var while files resolve to /private/var.
+	root, err := filepath.EvalSymlinks(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	f := &fixture{t: t, root: slash(root), home: t.TempDir(), dir: t.TempDir(), project: "project", session: "s1", agent: "claude-code", now: time.Now(), verdicts: map[string]string{}}
 	return f
 }
 
