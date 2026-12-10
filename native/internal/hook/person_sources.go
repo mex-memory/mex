@@ -129,6 +129,15 @@ func (a *sessionOutbox) notices(lever string, captureOn bool) {
 		if name, ok := strings.CutPrefix(what, "MEX turned off "); ok {
 			name, _, _ = strings.Cut(name, " after ")
 			what = "Turned off " + name + ": no savings in 10 sessions"
+		} else if setting, ok := strings.CutPrefix(what, "MEX restored "); ok {
+			setting, _, _ = strings.Cut(setting, " after ")
+			what = "Restored " + setting + ": no savings"
+		} else if name, ok := strings.CutPrefix(what, "MEX's priced ledger estimated zero or negative savings for "); ok {
+			// Report-only: the whole sentence would be cut off before it says
+			// that nothing was changed.
+			name, _, _ = strings.Cut(name, " over the last ")
+			name, _, _ = strings.Cut(name, ". ")
+			what = "No savings from " + name + " yet; MEX changed nothing"
 		}
 		a.info(n.id, "ledger", what, next, ledgerLinePriority, true, noticeIDs(n.id))
 	})

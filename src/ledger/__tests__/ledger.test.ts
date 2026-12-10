@@ -229,14 +229,14 @@ it("reports priced losses and preserves gates and settings by default, with enfo
       expect(existsSync(gate)).toBe(false);
       expect(existsSync(join(home, "ledger-report.shell-trim"))).toBe(i === 10);
     }
-    expect(hook("SessionStart", "after-report", { source: "startup" }).systemMessage).toContain("Ledger auto-off is in report-only mode.");
+    expect(hook("SessionStart", "after-report", { source: "startup" }).systemMessage).toBe("MEX · No savings from shell output trimming yet; MEX changed nothing · run mex report in a terminal");
     expect(shell("after-report", "npm test", longOutput, "still-active").hookSpecificOutput?.updatedToolOutput?.stdout.length).toBeLessThan(longOutput.length);
     expect(hook("SessionStart", "report-seen", { source: "startup" }).systemMessage).toBeUndefined();
 
     publishLeverGates(writer, reader!, "enforce");
     expect(stopped()).toBe(true);
     const notice = hook("SessionStart", "after-off", { source: "startup" });
-    expect(notice.systemMessage).toContain("turned off shell output trimming after the last 10 measured sessions");
+    expect(notice.systemMessage).toContain("Turned off shell output trimming: no savings in 10 sessions");
     expect(notice.systemMessage).toContain("mex on --lever shell-trim");
     expect(shell("after-off", "npm test", longOutput, "later").hookSpecificOutput?.updatedToolOutput).toBeUndefined();
     expect(hook("SessionStart", "later", { source: "startup" }).systemMessage).toBeUndefined();
@@ -253,7 +253,7 @@ it("reports priced losses and preserves gates and settings by default, with enfo
     for (let i = 1; i <= 10; i++) {
       await settleLosingSession("retry-" + i);
       expect(readFileSync(gate, "utf8")).toBe(rearmedGate);
-      if (i === 10) expect(hook("SessionStart", "fresh-report", { source: "startup" }).systemMessage).toContain("Ledger auto-off is in report-only mode.");
+      if (i === 10) expect(hook("SessionStart", "fresh-report", { source: "startup" }).systemMessage).toBe("MEX · No savings from shell output trimming yet; MEX changed nothing · run mex report in a terminal");
       publishLeverGates(writer, reader!, "enforce");
       expect(stopped()).toBe(i === 10);
     }
@@ -278,11 +278,11 @@ it("reports priced losses and preserves gates and settings by default, with enfo
     await reviewManagedCompaction(writer);
     expect(readFileSync(path, "utf8")).toBe(applied);
     expect(writer.db.prepare("SELECT value FROM settings WHERE scope='compaction'").get()).toEqual(managed);
-    expect(hook("SessionStart", "after-window-report", { source: "startup" }).systemMessage).toContain("Ledger rollback is in report-only mode.");
+    expect(hook("SessionStart", "after-window-report", { source: "startup" }).systemMessage).toBe("MEX · No savings from an accepted compaction setting yet; MEX changed nothing · run mex report in a terminal");
     expect(hook("SessionStart", "window-report-seen", { source: "startup" }).systemMessage).toBeUndefined();
     await reviewManagedCompaction(writer, "enforce");
     expect(readFileSync(path, "utf8")).toBe(original);
-    expect(hook("SessionStart", "after-window", { source: "startup" }).systemMessage).toContain("restored the previous compaction setting");
+    expect(hook("SessionStart", "after-window", { source: "startup" }).systemMessage).toBe("MEX · Restored the previous compaction setting: no savings · run mex report in a terminal");
   } finally {
     reader?.close();
     writer.close();

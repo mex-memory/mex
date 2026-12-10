@@ -674,6 +674,47 @@ func TestPersonRoutesLedgerAndDeliveryNoticesByPriority(t *testing.T) {
 	}
 }
 
+// A ledger that only reports, and turns nothing off, says so in a whole line.
+func TestPersonLedgerReportLineIsWhole(t *testing.T) {
+	h, env := fakeHome(t, true)
+	root, err := place.RealPath(repo(t, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	register(t, h, root, projectID, "on", "")
+	prepareStore(t, h)
+	env = withEnv(env, map[string]string{"MEX_LEVERS": "on"})
+	write(t, filepath.Join(h.mex, "ledger-report.shell-trim"), "0")
+	personHook(t, env, "claude-code", "SessionStart", "report", root, nil)
+	line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", "report", root, nil)
+	if line != "MEX · No savings from shell output trimming yet; MEX changed nothing · run mex report in a terminal" {
+		t.Fatalf("ledger report line: %q", line)
+	}
+}
+
+// The compaction ledger's lines are whole too, whether it only reports or
+// put the previous setting back.
+func TestPersonCompactionLedgerLinesAreWhole(t *testing.T) {
+	for _, c := range []struct{ state, want string }{
+		{"report:", "MEX · No savings from an accepted compaction setting yet; MEX changed nothing · run mex report in a terminal"},
+		{"", "MEX · Restored the previous compaction setting: no savings · run mex report in a terminal"},
+	} {
+		h, env := fakeHome(t, true)
+		root, err := place.RealPath(repo(t, t.TempDir()))
+		if err != nil {
+			t.Fatal(err)
+		}
+		register(t, h, root, projectID, "on", "")
+		prepareStore(t, h)
+		env = withEnv(env, map[string]string{"MEX_LEVERS": "on"})
+		write(t, filepath.Join(h.mex, "ledger-compaction.claude-code.user"), c.state+strings.Repeat("a", 24))
+		personHook(t, env, "claude-code", "SessionStart", "window", root, nil)
+		if line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", "window", root, nil); line != c.want {
+			t.Fatalf("compaction ledger line: %q", line)
+		}
+	}
+}
+
 // A compaction nudge is outside the one-info budget, so a notice can still
 // be shown later in the same session.
 func TestPersonNudgeLeavesTheInfoLineFree(t *testing.T) {
