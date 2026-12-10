@@ -61,13 +61,16 @@ func typedPrompt(text string) string {
 // Claude Code writes some prompts itself and sends them like the person's.
 // These are every shape found in real sessions' prompts (hosts 2.1.33x–2.1.34x):
 //   - a background task's result: a <task-notification> block naming the task;
-//   - a message from a subagent (its hand-back) or from another session:
-//     a header line, then an <agent-message> or <cross-session-message> block;
+//   - a message from a subagent (its hand-back) or from another session: an
+//     <agent-message> or <cross-session-message> block. The transcript puts a
+//     header line before it; the hook's prompt (2.1.340) starts at the block;
 //   - a notice that a watched session went idle, saying it is automated;
 //   - the turn that resumes work after a usage limit resets.
 const (
 	taskNotification = "<task-notification>"
 	peerHeader       = "Another Claude session sent a message:"
+	agentMessage     = "<agent-message from="
+	sessionMessage   = "<cross-session-message from="
 	idleNotice       = "[Cross-session idle notice] "
 	idleAutomated    = "This is an automated notice"
 	limitResumeStart = "Your "
@@ -87,7 +90,13 @@ func hostNotification(text string) bool {
 		return strings.Contains(head, "<task-id>")
 	case strings.HasPrefix(head, peerHeader):
 		rest := strings.TrimLeft(head[len(peerHeader):], " \t\r\n")
-		return strings.HasPrefix(rest, "<agent-message from=") || strings.HasPrefix(rest, "<cross-session-message from=")
+		return strings.HasPrefix(rest, agentMessage) || strings.HasPrefix(rest, sessionMessage)
+	case strings.HasPrefix(head, agentMessage) || strings.HasPrefix(head, sessionMessage):
+		// Without the header, the tag must stand alone on the first line, as
+		// the host writes it: a person's prompt that starts with the tag and
+		// goes on is still the person's.
+		line, _, ok := strings.Cut(head, "\n")
+		return ok && strings.HasSuffix(strings.TrimRight(line, " \t\r"), `">`)
 	case strings.HasPrefix(head, idleNotice):
 		return strings.Contains(head, idleAutomated)
 	case strings.HasPrefix(head, limitResumeStart):

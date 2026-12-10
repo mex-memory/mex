@@ -105,7 +105,7 @@ func TestBusyLineStaysShortForALargeCount(t *testing.T) {
 		t.Fatalf("locked line %d %q", len(line), line)
 	}
 	for range 100 {
-		noteHookErrorCode(dir, "codex", "SessionEnd", errBusy, codeKilled, "stopped", first)
+		noteHookErrorCode(dir, "codex", "PreToolUse", errBusy, codeKilled, "stopped", first)
 	}
 	// The locked batch is still unshown, so the codes are mixed.
 	line, mark := busyNotice(dir, now)

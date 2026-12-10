@@ -471,7 +471,10 @@ func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool
 				} else if (momentRecipe(it, v.rel) || v.subagent && subagentFollowUp(it, v.rel)) && !broadLearned(e) {
 					// A co-change or generator rule, at the first edit in its
 					// area: "after changes in internal/ls, run ...".
-					out = append(out, candidate{item: it, moment: momentEdit, tier: scopeTier(it, v.rel), rel: v.rel, lineOnly: true})
+					// A subagent's follow-up goes out whole: its one line says
+					// what the repo does, not which file to add, and the subagent
+					// gets this once with no later reminder before it hands back.
+					out = append(out, candidate{item: it, moment: momentEdit, tier: scopeTier(it, v.rel), rel: v.rel, lineOnly: momentRecipe(it, v.rel)})
 				}
 			}
 		case contract.ToolShell:

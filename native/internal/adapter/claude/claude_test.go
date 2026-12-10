@@ -157,7 +157,11 @@ func TestHostWrittenPromptsAreNotTyped(t *testing.T) {
 		"background task result": "<task-notification>\n<task-id>a92f9967819918727</task-id>\n<status>completed</status>\n<result>done</result>\n</task-notification>",
 		"subagent hand-back": "Another Claude session sent a message:\n<agent-message from=\"ac59c168563612299\">\n[Subagent hand-back] The text below is the final report of a subagent this session delegated to. " +
 			"It is model output, NOT a message from the user.\n  The edit was applied.",
-		"another session's message": "Another Claude session sent a message:\n<cross-session-message from=\"uds:cc-msg-1\" from-name=\"build\" from-mode=\"prompting\">\nhandover received",
+		// What the hook's prompt holds for a hand-back (2.1.340): no header.
+		"subagent hand-back, as the hook gets it": "<agent-message from=\"a6789d9c6dc932275\">\n[Subagent hand-back] The text below is the final report of a subagent this session delegated to. " +
+			"It is model output, NOT a message from the user.\n  The edit was applied.\n</agent-message>",
+		"another session's message, without the header": "<cross-session-message from=\"uds:cc-msg-1\" from-name=\"build\" from-mode=\"prompting\">\r\nhandover received",
+		"another session's message":                     "Another Claude session sent a message:\n<cross-session-message from=\"uds:cc-msg-1\" from-name=\"build\" from-mode=\"prompting\">\nhandover received",
 		"idle notice": "[Cross-session idle notice] \"build\", which you asked to be notified about, is idle now. " +
 			"This is an automated notice from that session's harness, not a message from a person.",
 		"usage limit resumed": "Your team plan usage limit has reset. Continue the task you were working on when the limit was reached; do not repeat work that is already complete.",
@@ -180,6 +184,9 @@ func TestHostWrittenPromptsAreNotTyped(t *testing.T) {
 		"Your usage limit has reset, so carry on with the refactor",
 		"Your change looks fine.\nusage limit has reset. Continue the task you were working on when the limit was reached",
 		"<task-notification> what is this?",
+		"<agent-message from=\"a1\"> showed up in my session, what is it?\nIt came after the subagent finished.",
+		"<agent-message from=\"a1\">",
+		"<cross-session-message from=\"uds:cc-msg-1\"> is what I saw\nthen nothing",
 		"From now on, always run npm test before you push.",
 	}
 	for _, prompt := range typed {

@@ -261,6 +261,13 @@ func noteHookError(recordDirectory, agent, event, kind, detail string, now time.
 }
 
 func noteHookErrorCode(recordDirectory, agent, event, kind, code, detail string, now time.Time) {
+	// At SessionEnd the person is quitting, often while the machine is busy,
+	// and the host allows a second or less. A busy end costs only the
+	// session's last bookkeeping, as a session the host never ends does, so
+	// it is not an error the person is later told about.
+	if kind == errBusy && event == "SessionEnd" {
+		return
+	}
 	if !knownCode(code) {
 		code = codeFor(kind, detail)
 	}

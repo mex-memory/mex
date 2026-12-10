@@ -96,9 +96,11 @@ control, never a prompt moment, and capture records it as pasted. The shapes,
 taken from real sessions' prompts:
 
 - a background task's result: a `<task-notification>` block naming the task;
-- a subagent's hand-back, or another session's message: the line
-  `Another Claude session sent a message:` followed by an `<agent-message>` or
-  `<cross-session-message>` block;
+- a subagent's hand-back, or another session's message: an `<agent-message>`
+  or `<cross-session-message>` block, its opening tag alone on the first line.
+  The transcript puts the line `Another Claude session sent a message:` before
+  it, but the prompt the hook gets (2.1.340) starts at the block, so both forms
+  count;
 - `[Cross-session idle notice]` with the host's "This is an automated notice";
 - the turn that resumes work after a usage limit resets ("Your … usage limit
   has reset. Continue the task you were working on when the limit was reached").

@@ -312,6 +312,15 @@ give-up time, the hook binary writes the empty reply itself, records
 `deadline` with the step within 150 ms, and exits. `--delivery-trace` also
 prints when each step starts, as `hook-<step>`.
 
+SessionEnd is the exception to recording these. Claude Code's SessionEnd hooks
+share 1.5 s and MEX installs 1 s, so on Windows delivery has about 300 ms, and
+a person often quits while the machine is busy. The session's finish for
+learning capture and its ledger request are written before delivery, so a busy
+end loses only that session's last bookkeeping (closing its epoch and settling
+its open delivery windows), as a session the host never ends does. So a deadline, a kill or a
+locked record at SessionEnd is not a hook error and is never shown; any other
+failure there still is.
+
 Epoch intent starts as `investigating`; an observed edit establishes
 `working`, literal removal can establish `changing`, and conservative typed
 shortcuts can establish `changing` or `reproducing`. A structured dependency

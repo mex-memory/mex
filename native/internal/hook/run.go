@@ -394,9 +394,12 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		}
 		noteStopShellChanges(ev, recordDirectory, now, share)
 	}
+	// The session's ledger request is staged before delivery: a session end
+	// often gives up in delivery on a busy machine, and nothing else would
+	// ask for that session's ledger later.
+	ledgerReady := captureOn && capture.StageLedgerFinish(ev, captureEnv, global.LedgerHoldout)
 	if holdout {
 		if captureOn && captureLifecycle {
-			capture.StageLedgerFinish(ev, captureEnv, global.LedgerHoldout)
 			startBackground(h, recordDirectory)
 		}
 		if managedLines {
@@ -670,7 +673,6 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	// separately, after the complete reply has reached stdout.
 	// SessionEnd too: rule files waiting for this session can be rebuilt now.
 	offerReady := captureOn && requestCompactOffer(ev, h, recordDirectory)
-	ledgerReady := captureOn && capture.StageLedgerFinish(ev, captureEnv, global.LedgerHoldout)
 	if captureLifecycle || judgeReady ||
 		offerReady || ledgerReady || (ev.Kind == contract.PostCompact && watchingCompaction(recordDirectory)) {
 		startBackground(h, recordDirectory)

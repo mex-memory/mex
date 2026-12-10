@@ -116,7 +116,8 @@ func shellCaught(v toolView, env Environment, snap *entries.Snapshot) []candidat
 // (a CI obligation, "after changes in packages/api, run ...") whose area a
 // shell command changed: a generator, `sed -i` or `>>` edits files as surely
 // as the Edit tool does. The moment is the same as an Edit's, so the ledger
-// gives it once per epoch whichever way the files changed.
+// gives it once per epoch whichever way the files changed. A subagent also
+// gets its required follow-up here, whole, as at an Edit.
 func shellProcedures(v toolView, env Environment, snap *entries.Snapshot, broadLearned func(*entries.Entry) bool) []candidate {
 	if v.name != contract.ToolShell || v.checkout == "" || v.project == "" || v.command == "" || readsOrSearches(v.command) || snap == nil {
 		return nil
@@ -159,8 +160,8 @@ func shellProcedures(v toolView, env Environment, snap *entries.Snapshot, broadL
 					_, was = changedFile(idx, v.checkout, rel, since)
 					changed[rel] = was
 				}
-				if was && momentRecipe(it, rel) && !broadLearned(it.Entry) {
-					out = append(out, candidate{item: it, moment: momentEdit, tier: scopeTier(it, rel), rel: rel, lineOnly: true})
+				if was && (momentRecipe(it, rel) || v.subagent && subagentFollowUp(it, rel)) && !broadLearned(it.Entry) {
+					out = append(out, candidate{item: it, moment: momentEdit, tier: scopeTier(it, rel), rel: rel, lineOnly: momentRecipe(it, rel)})
 					break scopes
 				}
 			}

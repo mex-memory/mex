@@ -23,8 +23,12 @@ const (
 	// 10,000-file Windows checkout one diff took 160-170 ms, nearly all
 	// process startup; leave room for a busy machine, under one deadline
 	// for every Git read of that command.
-	shellDiffBudget = 500 * time.Millisecond
+	shellDiffBudgetDefault = 500 * time.Millisecond
 )
+
+// shellDiffBudget is a variable so behaviour tests on a loaded machine
+// don't fail on Git's start-up time; see UseBehaviorTestBudget.
+var shellDiffBudget = shellDiffBudgetDefault
 
 // snapshotWorktree and diffTracked are the git reads a shell command may
 // start. Tests replace them to prove a read-only command never does.
