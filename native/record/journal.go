@@ -59,7 +59,7 @@ type JournalRow struct {
 	// identified. Dots represent unknown verdicts.
 	RunnerParts     string
 	ShellExit       *int // host status before the pipeline correction
-	ShellIncomplete bool // the host says the shell was interrupted or moved to the background
+	ShellIncomplete bool // the host says the shell was interrupted (older hooks also marked a run moved to the background)
 	ShellObserved   bool // the host status was recorded separately from the continuity status
 }
 

@@ -422,7 +422,10 @@ func commandRow(ev contract.Event, t *contract.Tool) (record.JournalRow, bool) {
 	row := record.JournalRow{Kind: "command", Text: boundCommand(Redact(strings.TrimSpace(t.Input.Command))), ExitCode: exit}
 	if stopEvidence(ev) && t.Output != nil {
 		row.ShellObserved = true
-		row.ShellIncomplete = t.Output.Interrupted || t.Output.Background
+		// A run moved to the background has started and reports to the agent
+		// when it ends, so Stop counts it with its result unknown. A run cut
+		// short didn't finish.
+		row.ShellIncomplete = t.Output.Interrupted
 		if !row.ShellIncomplete {
 			row.ShellExit = hostExit
 			verdicts := summaryParts(row.Text, output)

@@ -1065,6 +1065,11 @@ or a path outside the checkout cannot be judged, so it never sends the agent
 back. The journal keeps no shell folder, so a run's paths count from the
 root, from the command's folder, or from a folder the run moved to.
 
+A run the agent moved to the background (Claude Code's `run_in_background`)
+counts once it has started, for these commands and for the direct tests: its
+result is unknown at Stop, and Claude Code hands it to the agent when the run
+ends. A run cut short (`is_interrupt`) does not count.
+
 ## What Stop sends the agent back for
 
 Stop sends the agent back for three kinds of chore: tests that cover an
