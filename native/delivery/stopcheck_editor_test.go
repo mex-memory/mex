@@ -18,7 +18,7 @@ func TestStopReasonOpeningNamesTheEditor(t *testing.T) {
 		{Agent: "a1", Seq: 2, TS: "2026-12-09T10:00:02Z", Row: record.JournalRow{Kind: "edit", Text: "src/main.js", ShellPart: -2}},
 	}
 	rows, bySubagent := withSubagentRows(main, sub)
-	turn := readTurn(rows, nil)
+	turn := readTurn(rows, nil, nil)
 	turn.markSubagentEdits(bySubagent)
 	if !turn.subagentOnly["src/price.js"] || turn.subagentOnly["src/main.js"] {
 		t.Fatalf("subagent-only files: %v", turn.subagentOnly)

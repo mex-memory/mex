@@ -24,11 +24,12 @@ import (
 // and moment, as seen in live sessions. Claude names its surface in
 // CLAUDE_CODE_ENTRYPOINT; the "" row is for a value MEX has not seen and holds
 // only moments every probed surface shows. Desktop folds lines under a
-// collapsed notice the person can open; that counts as shown. Codex looks the
-// same on every surface from a hook, so it has only the "" row; its terminal
-// also shows tool moments and SessionStart, the latter only with the first
-// prompt. The rollout's first line names the Codex surface, if this ever
-// needs to be finer.
+// collapsed notice the person can open; that counts as shown. Codex names its
+// surface in the rollout's first line (originator). Its terminal shows every
+// moment, and SessionStart only with the first prompt; an unknown or missing
+// surface is served as the terminal is. VS Code shows lines in a card above
+// the composer, but not with a blocking Stop (see blockHidesLine). The app
+// shows no line at any moment: its lines wait, and `mex what` has them.
 var personDisplay = map[string]map[string][]contract.Kind{
 	"claude-code": {
 		"cli":            {contract.SessionStart, contract.Prompt, contract.PreTool, contract.PostTool, contract.Stop},
@@ -37,8 +38,18 @@ var personDisplay = map[string]map[string][]contract.Kind{
 		"":               {contract.Prompt, contract.Stop},
 	},
 	"codex": {
-		"": {contract.Prompt, contract.Stop},
+		"codex-tui":     {contract.Prompt, contract.PreTool, contract.PostTool, contract.Stop},
+		"codex_vscode":  {contract.Prompt, contract.PostTool, contract.Stop},
+		"Codex Desktop": {},
+		"":              {contract.Prompt, contract.Stop},
 	},
+}
+
+// blockHidesLine names surfaces that show a blocking Stop's reason but not
+// its line. The line waits for the next moment shown: the Stop that follows
+// the send-back, else the next prompt.
+var blockHidesLine = map[string]map[string]bool{
+	"codex": {"codex_vscode": true},
 }
 
 // Queued lines wait for a turn boundary. At a tool moment the host already
@@ -46,14 +57,23 @@ var personDisplay = map[string]map[string][]contract.Kind{
 // tool hooks stay off hooks.db.
 var outboxMoments = []contract.Kind{contract.SessionStart, contract.Prompt, contract.Stop}
 
-// displaySurface names the surface row for this hook. Only Claude reports
-// one; an unknown, long or missing value uses the common row.
-func displaySurface(agent string, getenv Env) string {
-	if agent != "claude-code" || getenv == nil {
+// displaySurface names the surface row for this hook. An unknown, long or
+// missing value uses the common row. Only moments that can show a queued
+// line look for it.
+func displaySurface(ev contract.Event, h home) string {
+	if ev.AgentID != "" || !slices.Contains(outboxMoments, ev.Kind) {
 		return ""
 	}
-	surface := getenv("CLAUDE_CODE_ENTRYPOINT")
-	if _, known := personDisplay[agent][surface]; !known {
+	var surface string
+	switch ev.Agent {
+	case "claude-code":
+		if h.getenv != nil {
+			surface = h.getenv("CLAUDE_CODE_ENTRYPOINT")
+		}
+	case "codex":
+		surface = codexSurface(ev, h)
+	}
+	if _, known := personDisplay[ev.Agent][surface]; !known {
 		return ""
 	}
 	return surface
@@ -219,7 +239,8 @@ func (a *sessionOutbox) render(profile adapter.Profile, reply contract.Reply) ([
 		return render()
 	}
 	hasNew := len(a.lines)+len(a.events) > 0
-	visible := showsPersonLine(a.ev, a.surface)
+	visible := showsPersonLine(a.ev, a.surface) &&
+		!(a.ev.Kind == contract.Stop && reply.Decision == contract.Deny && blockHidesLine[a.ev.Agent][a.surface])
 	settle := a.ev.Kind == contract.Stop && a.ev.AgentID == ""
 	if !hasNew && !visible && !settle {
 		return render()

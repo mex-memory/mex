@@ -523,12 +523,12 @@ func TestPersonDisplayTableBySurface(t *testing.T) {
 		{"cursor", "cli", nil},
 	}
 	for _, c := range cases {
-		surface := displaySurface(c.agent, func(k string) string {
+		surface := displaySurface(contract.Event{Agent: c.agent, Kind: contract.Prompt}, home{getenv: func(k string) string {
 			if k == "CLAUDE_CODE_ENTRYPOINT" {
 				return c.entrypoint
 			}
 			return ""
-		})
+		}})
 		for _, kind := range all {
 			want := slices.Contains(c.shown, kind)
 			if got := showsPersonLine(contract.Event{Agent: c.agent, Kind: kind}, surface); got != want {

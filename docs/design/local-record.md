@@ -1096,8 +1096,16 @@ Checkout notices can wait for a later session in that checkout.
 Queued lines wait for a session start, prompt or Stop that the host shows.
 Claude Code names its surface in `CLAUDE_CODE_ENTRYPOINT`: the terminal
 (`cli`) shows session start lines; the desktop app and VS Code hide them
-and show the prompt and Stop. An unknown surface and every Codex surface use
-the prompt and Stop. Tool hooks never read the outbox. The table is
+and show the prompt and Stop. An unknown surface uses the prompt and Stop.
+Codex names its surface in the rollout's first line (`session_meta.payload.
+originator`), read once per session from its first 4 KiB and kept in the
+session's heartbeat; `CODEX_INTERNAL_ORIGINATOR_OVERRIDE` is the fallback.
+The terminal (`codex-tui`) and an unknown or missing surface use the prompt
+and Stop. VS Code (`codex_vscode`) does too, except a blocking Stop: it shows
+the send-back reason but not the line, so the line waits for the follow-up
+Stop or the next prompt. The app (`Codex Desktop`) shows no line at any
+moment, so its lines stay pending and `mex what` lists them. Tool hooks
+never read the outbox. The table is
 `personDisplay` in `native/internal/hook/person_lines.go`. A successful full stdout write
 records a receipt. A short write leaves the line pending. A short notice
 about a proposed rule change leaves the exact diff for Review.
@@ -1127,6 +1135,12 @@ establish that either part failed.
   as an `item_completed` event whose `CommandExecution` item has that id and
   its `exit_code`. Node reads the code from the rollout off the hook path
   (`src/knowledge/codex-exits.ts`): the fail-pass job and the producer gate.
+  Stop reads it too, in the hook, only when a check needs that command's
+  result: the rollout is read backward in 64 KiB chunks, newest first, and
+  stops at the call's item, at a chunk whose first line is more than 60 s
+  older than the command's journal row (the item is written just before the
+  PostToolUse hook), or after 8 MiB; a line is parsed only when it names the
+  call. Not found means unknown, as before.
 - **Migration 15** rebuilds `journal` for the new CHECK in one transaction:
   rows, ids, the `journal_session_id` index and the AUTOINCREMENT allocation
   point are kept, so ids are never reused.

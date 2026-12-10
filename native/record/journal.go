@@ -348,9 +348,9 @@ func (hooks *Hooks) StopJournalAfter(sessionID string, after int64, limit int) (
 func (hooks *Hooks) journalAfter(sessionID string, after int64, limit int, newest bool) ([]JournalEntry, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), hooks.budget.reader)
 	defer cancel()
-	query := `SELECT id,ts,kind,substr(text,1,8192),exit_code,marks,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed,runner_parts FROM journal WHERE session_id=? AND id>? ORDER BY id LIMIT ?`
+	query := `SELECT id,ts,kind,substr(text,1,8192),exit_code,marks,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed,runner_parts,coalesce(call_id,'') FROM journal WHERE session_id=? AND id>? ORDER BY id LIMIT ?`
 	if newest {
-		query = `SELECT id,ts,kind,CASE WHEN kind!='typed' THEN substr(text,1,8192) ELSE '' END,exit_code,marks,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed,runner_parts
+		query = `SELECT id,ts,kind,CASE WHEN kind!='typed' THEN substr(text,1,8192) ELSE '' END,exit_code,marks,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed,runner_parts,coalesce(call_id,'')
 			FROM journal WHERE session_id=? AND id>? ORDER BY id DESC LIMIT ?`
 	}
 	rows, err := hooks.db.QueryContext(ctx, query, sessionID, after, limit)
@@ -362,7 +362,7 @@ func (hooks *Hooks) journalAfter(sessionID string, after int64, limit int, newes
 	for rows.Next() {
 		e := JournalEntry{SessionID: sessionID}
 		var code, shellCode sql.NullInt64
-		if err := rows.Scan(&e.ID, &e.TS, &e.Kind, &e.Text, &code, &e.Marks, &e.ShellPart, &e.ShellOutput, &e.RunnerPart, &shellCode, &e.ShellIncomplete, &e.ShellObserved, &e.RunnerParts); err != nil {
+		if err := rows.Scan(&e.ID, &e.TS, &e.Kind, &e.Text, &code, &e.Marks, &e.ShellPart, &e.ShellOutput, &e.RunnerPart, &shellCode, &e.ShellIncomplete, &e.ShellObserved, &e.RunnerParts, &e.CallID); err != nil {
 			return nil, err
 		}
 		if code.Valid {

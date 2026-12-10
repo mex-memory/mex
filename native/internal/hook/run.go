@@ -287,7 +287,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	checkout, state := findCheckout(recordDirectory, path, isFile, now)
 	ev.ProjectID, ev.Checkout = checkout.ProjectID, checkout.Root
 	managedLines := managesPersonLines(ev)
-	outbox := sessionOutbox{ev: ev, h: h, directory: recordDirectory, surface: displaySurface(ev.Agent, h.getenv), now: now}
+	outbox := sessionOutbox{ev: ev, h: h, directory: recordDirectory, surface: displaySurface(ev, h), now: now}
 	if whatPrompt(ev) && state != unregistered {
 		observeAllowed = false
 		support, _ := profile.Capabilities().Support(contract.Prompt)
@@ -334,6 +334,10 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}
 	if global.Off || state == switchedOff || sessionPaused(recordDirectory, agent, ev.SessionID) {
 		observeAllowed = false
+		return profile.EmptyReply(nativeEvent)
+	}
+	// An end alone would only invent a session that started as it ended.
+	if ev.Kind == contract.SessionEnd && !h.sawSession(agent, ev.SessionID, recordDirectory) {
 		return profile.EmptyReply(nativeEvent)
 	}
 	h.beat(agent, ev.SessionID, ev.Cwd, ev.Kind == contract.SessionStart, now)
@@ -509,6 +513,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			changed := stopChanges(recordDirectory, ev)
 			senv.StopEdits = changed.StopEdits
 			senv.SubagentRows = changed.Rows
+			senv.HostExit = codexHostExit(h, ev)
 			if changed.StopGap != nil {
 				senv.StopCaptureGap = *changed.StopGap
 			}

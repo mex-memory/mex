@@ -76,6 +76,7 @@ type stopTurn struct {
 	commands bool
 	// subagentOnly are the files only subagents edited this turn.
 	subagentOnly map[string]bool
+	hostExit     func(callID, at string) (int, bool)
 }
 
 func (t *stopTurn) markSubagentEdits(bySubagent map[int64]bool) {
@@ -159,7 +160,7 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 	}
 	slices.Reverse(rows)
 	rows, bySubagent := withSubagentRows(rows, subRows)
-	turn := readTurn(rows, env.StopEdits)
+	turn := readTurn(rows, env.StopEdits, env.HostExit)
 	turn.markSubagentEdits(bySubagent)
 	if len(turn.lastEdit) == 0 && !turn.commands {
 		return contract.Reply{}
@@ -342,8 +343,8 @@ type StopEdit struct {
 	ShellSpans []LineSpan `json:"shell_spans,omitempty"`
 }
 
-func readTurn(rows []record.JournalEntry, edits []StopEdit) stopTurn {
-	t := stopTurn{rows: rows, lastEdit: map[string]int64{},
+func readTurn(rows []record.JournalEntry, edits []StopEdit, hostExit func(string, string) (int, bool)) stopTurn {
+	t := stopTurn{rows: rows, hostExit: hostExit, lastEdit: map[string]int64{},
 		proofEdits: map[string]int64{}, changed: ChangedLines{}, editIndex: map[int64]int{},
 		parsed: map[int64]stopCommand{}, shellCall: map[int64]int64{}}
 	var commandID int64
@@ -507,6 +508,12 @@ func (t stopTurn) command(r record.JournalEntry) stopCommand {
 	}
 	parts := shellparse.OrderedParts(r.Text)
 	exit := r.ShellExit
+	if exit == nil && r.ExitCode == nil && r.CallID != "" && t.hostExit != nil {
+		// Only the host's transcript has this command's code.
+		if code, ok := t.hostExit(r.CallID, r.TS); ok {
+			exit = &code
+		}
+	}
 	if exit == nil && r.RunnerPart == 0 && r.RunnerParts == "" && !r.ShellObserved {
 		exit = r.ExitCode
 	}

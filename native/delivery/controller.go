@@ -54,6 +54,11 @@ type Environment struct {
 	Changed        ChangedLines
 	StopEdits      []StopEdit
 	StopCaptureGap time.Time
+	// HostExit looks up a command's exit code in the host's own transcript,
+	// by the call id its hook gave and the time its row was journaled. Codex
+	// hooks don't carry the code. It is asked only for a command a check
+	// needs; false means unknown.
+	HostExit func(callID, at string) (int, bool)
 	// SubagentRows are the session's subagents' commands and edits. They
 	// never enter the journal; the main agent's Stop checks them as its own.
 	SubagentRows []SubagentRow

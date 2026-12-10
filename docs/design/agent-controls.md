@@ -76,8 +76,11 @@ profiles render it as exit-zero JSON:
 
 The reason is a confirmation for the person: every host shows it and the
 consumed prompt never reaches the model. No model context is attached.
-Tool/stop deny semantics are unchanged. Longer requests, quoted commands,
-case variants and subagent prompts are passed through. The handler requires
+Tool/stop deny semantics are unchanged. `mex pause`, `mex resume` and
+`mex what` all match the same way: the whole prompt, ignoring case and the
+spaces or newline around it (the Codex app and Codex in VS Code end a typed
+line with a newline). Longer requests, quoted commands and subagent prompts
+are passed through. The handler requires
 a nonempty session ID and a successful durable state/mirror write before
 consuming a prompt. Failure allows the agent to continue normally.
 
@@ -110,6 +113,16 @@ mid-prompt is still the person speaking. Codex's own injected text (its
 environment and instruction blocks, and the prompt a Stop hook continues with)
 never reaches its prompt hook: a probe saw no UserPromptSubmit for a Stop
 continuation. No subagent hand-back prompt is known for Codex.
+
+The Codex app starts a hidden thread of its own when a project opens: it asks
+the model for suggestions, and runs a full turn with tools and every hook. Its
+events have no `transcript_path` and `permission_mode` `bypassPermissions`;
+every thread a person starts, on any surface, has a transcript path. The Codex
+adapter skips every event with both marks: an empty reply, and nothing
+recorded (no session, journal, brief or send-back). Only the anonymous hook
+call count sees it. Should that thread ever get a rollout, its prompt (it
+starts `# Overview` then `Generate 0 to 3 hyperpersonalized suggestions`) is
+still marked not typed.
 
 Both current agent payloads omit typed/pasted provenance. The adapters mark
 prompts typed, so an exact pasted control is indistinguishable from an exact

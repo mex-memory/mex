@@ -70,7 +70,7 @@ func TestSessionControlsSurviveHookProcessRestarts(t *testing.T) {
 				}
 				return string(out)
 			}
-			if out := invoke("UserPromptSubmit", "s", "mex pause"); !strings.Contains(out, `"decision":"block"`) {
+			if out := invoke("UserPromptSubmit", "s", "mex pause\n"); !strings.Contains(out, `"decision":"block"`) {
 				t.Fatalf("pause: %s", out)
 			}
 			if out := invoke("SessionStart", "s", ""); out != "{}\n" {
@@ -97,7 +97,7 @@ func TestSessionControlsSurviveHookProcessRestarts(t *testing.T) {
 			if len(files) != 1 {
 				t.Fatal("pause affected another session")
 			}
-			if out := invoke("UserPromptSubmit", "s", "mex resume"); !strings.Contains(out, `"decision":"block"`) {
+			if out := invoke("UserPromptSubmit", "s", "Mex Resume\r\n"); !strings.Contains(out, `"decision":"block"`) {
 				t.Fatalf("resume: %s", out)
 			}
 			invoke("UserPromptSubmit", "s", "normal prompt")
@@ -122,7 +122,20 @@ func TestSessionControlRequiresAnExactMainTypedPrompt(t *testing.T) {
 	if _, ok := sessionControl(ev); !ok {
 		t.Fatal("typed control not recognized")
 	}
-	for _, text := range []string{"explain mex pause", "`mex pause`", "mex pause\nplease", " mex pause", "MEX PAUSE"} {
+	// The Codex app and Codex in VS Code end the typed line with a newline.
+	for text, want := range map[string]bool{"mex pause\n": true, " mex pause\r\n": true, "MEX PAUSE": true, "mex resume\n": false, "Mex Resume": false} {
+		ev.Prompt.Text = text
+		if paused, ok := sessionControl(ev); !ok || paused != want {
+			t.Fatalf("%q: paused=%v recognized=%v", text, paused, ok)
+		}
+	}
+	for text, want := range map[string]bool{"mex what\n": true, "MEX WHAT": true, "mex what now": false, "mex pause": false} {
+		ev.Prompt.Text = text
+		if whatPrompt(ev) != want {
+			t.Fatalf("what %q", text)
+		}
+	}
+	for _, text := range []string{"explain mex pause", "`mex pause`", "mex pause\nplease", "mex  pause", "mex pause."} {
 		ev.Prompt.Text = text
 		if _, ok := sessionControl(ev); ok {
 			t.Fatalf("consumed %q", text)
