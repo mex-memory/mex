@@ -134,13 +134,16 @@ func (h *Hooks) CompleteSessionLines(session Session, lines []SessionLine, text,
 		now.UTC().Format(time.RFC3339Nano), session.SessionID, session.Agent, text, moment, string(data))
 }
 
+// AlreadyShowedLine reports a line this checkout already showed. A ledger
+// line is not compared by text: each one is a new trial's result, and the
+// receipt it carries already keeps the same trial from being told twice.
 func (h *Hooks) AlreadyShowedLine(session Session, kind, text string) (bool, error) {
 	ctx, cancel := context.WithTimeout(context.Background(), h.budget.reader)
 	defer cancel()
 	var one int
 	err := h.db.QueryRowContext(ctx, `SELECT 1 FROM session_outbox WHERE shown_text=? AND
 		shown_at IS NOT NULL AND ((kind='event' AND ?='event' AND shown_agent=? AND shown_session=?) OR
-		(kind NOT IN ('event','prompted','errors','lever') AND ? NOT IN ('event','errors','lever') AND checkout=?)) LIMIT 1`,
+		(kind NOT IN ('event','prompted','errors','lever','ledger') AND ? NOT IN ('event','errors','lever','ledger') AND checkout=?)) LIMIT 1`,
 		text, kind, session.Agent, session.SessionID, kind, session.Checkout).Scan(&one)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, nil

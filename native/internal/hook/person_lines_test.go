@@ -692,6 +692,38 @@ func TestPersonLedgerReportLineIsWhole(t *testing.T) {
 	}
 }
 
+// A ledger trial that ends the same way as the last one is still news: the
+// person turned the lever back on in between. The same trial is told once.
+func TestPersonLedgerTellsEachTrialOnce(t *testing.T) {
+	h, env := fakeHome(t, true)
+	root, err := place.RealPath(repo(t, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	register(t, h, root, projectID, "on", "")
+	prepareStore(t, h)
+	env = withEnv(env, map[string]string{"MEX_LEVERS": "on"})
+	const want = "MEX · No savings from shell output trimming yet; MEX changed nothing · run mex report in a terminal"
+	shown := func(session string) string {
+		t.Helper()
+		personHook(t, env, "claude-code", "SessionStart", session, root, nil)
+		line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", session, root, nil)
+		return line
+	}
+	write(t, filepath.Join(h.mex, "ledger-report.shell-trim"), "0")
+	if line := shown("first"); line != want {
+		t.Fatalf("first trial: %q", line)
+	}
+	if line := shown("again"); line != "" {
+		t.Fatalf("the same trial told twice: %q", line)
+	}
+	write(t, filepath.Join(h.mex, "ledger-off.shell-trim"), `{"version":1,"off":false,"rearmed_at":1700000000000}`)
+	write(t, filepath.Join(h.mex, "ledger-report.shell-trim"), "1700000000000")
+	if line := shown("second"); line != want {
+		t.Fatalf("second trial: %q", line)
+	}
+}
+
 // The compaction ledger's lines are whole too, whether it only reports or
 // put the previous setting back.
 func TestPersonCompactionLedgerLinesAreWhole(t *testing.T) {
