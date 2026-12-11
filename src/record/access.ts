@@ -1,8 +1,8 @@
-import { closeSync, lstatSync, openSync } from "node:fs";
+import { closeSync, lstatSync, openSync, type Stats } from "node:fs";
 import { join, dirname } from "node:path";
 import { openSqlite } from "./sqlite.js";
 
-export function fileStat(path: string): ReturnType<typeof lstatSync> | undefined {
+export function fileStat(path: string): Stats | undefined {
   try { return lstatSync(path); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
 }

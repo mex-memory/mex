@@ -1,6 +1,7 @@
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { closeSync, existsSync, openSync, renameSync, statSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
 import { cliEntryPath } from "../hooks/shim/launcher.js";
 import { VERSION } from "../version.js";
 import { openRecord, openRecordReadOnly, type RecordReader, type RecordWriter } from "./index.js";
@@ -26,6 +27,7 @@ import { queueStopChecks, stopChecksPending } from "../learn-deeper/stop-check.j
 import { queueDueWeekly, weeklyWakeDue } from "../learn-deeper/weekly-schedule.js";
 import { backgroundUninstalled } from "./background-stop.js";
 import { helperForHome } from "./process-identity.js";
+import { backupDate, recordBackupDue, RECORD_BACKUP_TIMEOUT_MS } from "./backups.js";
 
 /**
  * The background process: started on demand, one per user, runs jobs batch by batch.
@@ -503,6 +505,8 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
   let shutdownPoll: NodeJS.Timeout | undefined;
   let held = false;
   let graph: BackgroundGraph | undefined;
+  let backupChild: ChildProcess | undefined;
+  let backupDay: string | undefined;
   let startedAt = clock();
   let progressAtStart = "";
   let marked = false;
@@ -575,6 +579,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
   };
   const stop = (reason: ExitReason): ExitReason => {
     log(`stopping: ${reason}`);
+    backupChild?.kill();
     try { graph?.stop(); } catch { /* closing */ }
     let handoff: (() => void) | undefined;
     if (reason === "memory") try { handoff = prepareMemoryHandoff(); } catch { /* work stays queued for the next command */ }
@@ -620,6 +625,25 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
       const row = lease(writer);
       if (row.request === "exit") return stop("handover");
       if (memory() > settings.memoryMb * 1024 * 1024) return stop("memory");
+      const now = new Date(clock());
+      const day = backupDate(now);
+      if (day !== backupDay && !backupChild) {
+        backupDay = day;
+        const entry = fileURLToPath(new URL("./record-backup-worker.js", import.meta.url));
+        if (recordBackupDue(writer.location.home, now) && existsSync(entry)) {
+          // Keep SQLite and integrity verification off the helper's jobs and heartbeat loop.
+          try {
+            const child = spawn(process.execPath, [entry, writer.location.home, day], {
+              stdio: ["ignore", "inherit", "inherit"], windowsHide: true,
+            });
+            backupChild = child;
+            const timeout = setTimeout(() => { log(`record backup ${day}: timeout`); child.kill(); }, RECORD_BACKUP_TIMEOUT_MS);
+            timeout.unref();
+            child.once("error", () => log(`record backup ${day}: worker unavailable`));
+            child.once("close", () => { clearTimeout(timeout); backupChild = undefined; });
+          } catch { log(`record backup ${day}: worker unavailable`); }
+        }
+      }
       // One pass under the cap means this process is doing the work. Drop the pause line.
       // The restart count stays, so a stop in the next few seconds still refuses to chain.
       if (!clearedHold) {
