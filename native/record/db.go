@@ -894,6 +894,7 @@ type Reader struct {
 	db      *sql.DB
 	Version int
 	budget  budget
+	unlock  func()
 }
 type Project struct {
 	ID, RootPath, Kind, CreatedAt string
@@ -917,24 +918,34 @@ func openRecord(location Location, limits budget) (*Reader, error) {
 	if _, err := os.Stat(location.Record); err != nil {
 		return nil, err
 	}
-	db, err := openDatabase(location.Record, true)
+	ctx, cancel := context.WithTimeout(context.Background(), limits.reader)
+	defer cancel()
+	unlock, err := lockRecordRead(ctx, location.Record)
 	if err != nil {
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), limits.reader)
-	defer cancel()
+	db, err := openDatabase(location.Record, true)
+	if err != nil {
+		unlock()
+		return nil, err
+	}
 	version, err := schemaVersion(ctx, db)
 	if err == nil && version > RecordSchemaVersion {
 		err = futureSchema("record.db", version, RecordSchemaVersion)
 	}
 	if err != nil {
 		_ = db.Close()
+		unlock()
 		return nil, err
 	}
-	return &Reader{db, version, limits}, nil
+	return &Reader{db, version, limits, unlock}, nil
 }
 
-func (reader *Reader) Close() error { return reader.db.Close() }
+func (reader *Reader) Close() error {
+	err := reader.db.Close()
+	reader.unlock()
+	return err
+}
 
 // CheckoutProjectID is the hook path: native path normalization and one indexed
 // read, never Git. Only an unregistered checkout may need ResolveProject.
