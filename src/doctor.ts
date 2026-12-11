@@ -13,12 +13,20 @@ export async function runDoctorBackups(json: boolean): Promise<void> {
   const { listRecordBackups, lastRecordBackupAttempt } = await import("./record/backups.js");
   const { recordDatabaseHealth } = await import("./record/health.js");
   const health = recordDatabaseHealth();
-  const copies = listRecordBackups(), lastAttempt = lastRecordBackupAttempt();
+  let copies: ReturnType<typeof listRecordBackups> = [];
+  let lastAttempt: ReturnType<typeof lastRecordBackupAttempt>;
+  let copiesUnavailable: true | undefined;
+  try { copies = listRecordBackups(); }
+  catch { copiesUnavailable = true; }
+  try { lastAttempt = lastRecordBackupAttempt(); }
+  catch { /* A receipt can be pruned while the list is being read. */ }
   if (json) {
-    console.log(JSON.stringify({ copies, lastAttempt, health }, null, 2));
+    console.log(JSON.stringify({ copies, copiesUnavailable, lastAttempt, health }, null, 2));
     return;
   }
-  console.log(copies.length ? `Database copies (UTC)\n${copies.map(({ date }) => `  ${date}`).join("\n")}` : "No database copies are available.");
+  if (!health.readable) console.log(`${health.code}: ${health.message}`);
+  if (copiesUnavailable) console.log("RECORD_BACKUPS_UNAVAILABLE: MEX could not inspect the database copies.");
+  else console.log(copies.length ? `Database copies (UTC)\n${copies.map(({ date }) => `  ${date}`).join("\n")}` : "No database copies are available.");
   if (lastAttempt) console.log(`Last backup attempt on ${lastAttempt.date} (UTC) · ${lastAttempt.result}`);
   if (!health.readable && health.pendingRestore) {
     const { date, requestId } = health.pendingRestore;
