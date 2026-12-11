@@ -1,6 +1,7 @@
 import { createInterface } from "node:readline";
 import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { nativeBinary } from "../knowledge/check.js";
+import { modelCapPercent } from "../settings/values.js";
 import { knowledgeProject } from "../knowledge/context.js";
 import { CEILING_WAIT, recordedModelSpend } from "../model-runner/consent.js";
 import type { ModelSetup } from "../model-runner/index.js";
@@ -614,7 +615,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     // The same counts on the dry run, the offer and the no-sources note.
     const readLine = snapshot && `Read ${counted(seenPulls, "pull request", "pull requests")}${upstream ? ` in the parent repo, ${upstream},` : ""} with comments or descriptions from people${omitted ? `; ${count(omitted)} more had only bot comments or nothing to read` : ""}.`;
     if (options.dryRun) {
-      if (procedures) quote.push("Includes an estimate for up to five cheap procedure calls within the 3% automatic allowance.");
+      if (procedures) quote.push(`Includes an estimate for up to five cheap procedure calls within the ${modelCapPercent(reader)}% automatic allowance.`);
       write(snapshot || current.inventory.bands.length
         ? "Deep analysis dry run. Read review history and local Git history. Spent no tokens."
         : "Deep analysis dry run. Read local Git history. Spent no tokens.");

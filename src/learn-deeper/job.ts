@@ -23,6 +23,7 @@ import { AgentActive, canTakeScreenRead, CURSOR_KEY, harvestClient, initialState
 import type { HarvestPlan } from "./harvest/types.js";
 import { planWeekly, queuePatternRecount, RefreshDeferred, sweepExpiredTrials, sweepWeeklyRetirements, weeklySources } from "./weekly.js";
 import { DAY_MS, nextWeeklyAt, publishWeeklyWake, SCHEDULE, scheduleFromPlan, sessionsActive, WEEKLY_KIND, WeeklySchedule, weeklySchedule } from "./weekly-schedule.js";
+import { modelCapPercent } from "../settings/values.js";
 import { cancelLearning, clearRunEffects } from "./cancel.js";
 import { activityKey, reviewActivity, saveActivity, sourcesRead, type DeepActivity, type DeepOutcome } from "./activity.js";
 import type { WriterModel } from "./entries.js";
@@ -369,7 +370,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
           if (error instanceof ModelWaitError || error instanceof SourceError || error instanceof ModelRunError
             || error instanceof RefreshDeferred || error instanceof KnowledgeError) {
             const why = error instanceof ModelWaitError && error.reason === "cap"
-              ? "The measured rolling 3% allowance is unavailable or cannot cover the next weekly batch."
+              ? `The measured rolling ${modelCapPercent(writer)}% allowance is unavailable or cannot cover the next weekly batch.`
               : error instanceof KnowledgeError && error.code !== "LEARN_SOURCES" ? "The local or team knowledge could not be read for weekly learning." : error.message;
             return finishGap(why);
           }

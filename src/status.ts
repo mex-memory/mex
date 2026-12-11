@@ -15,7 +15,7 @@ import { listJobs, ownerPid, processAlive, type JobRow } from "./record/jobs.js"
 import { backgroundStatus, describeBackground } from "./record/background.js";
 import { modelBudgetSnapshot } from "./model-runner/budget-queue.js";
 import { AGENT_SUPPORT_LATER, detectAgents, releaseAgent } from "./model-runner/agents.js";
-import { DEFAULT_CAP_BASIS_POINTS } from "./model-runner/budget-policy.js";
+import { modelCapPercent } from "./settings/values.js";
 import { weightedTokens } from "./model-runner/budget-policy.js";
 import { modelWeights } from "./model-runner/budget-prices.js";
 import { mexSpendTotals, type Tokens } from "./record/usage.js";
@@ -228,11 +228,11 @@ export function readStatus(options: StatusOptions = {}): StatusView {
         const used = reader.all<Tokens & { model: string }>("SELECT model,sum(input) input,sum(cache_write) cache_write,sum(cache_read) cache_read,sum(output) output FROM model_calls WHERE kind='headless' AND ts>=? AND ts<? GROUP BY model", from, through)
           .reduce((sum, row) => sum + weightedTokens(row, modelWeights(row.model, row)), 0);
         return { runs: spend.spend.reduce((sum, row) => sum + row.calls, 0), percent: budget.ownUsageReadable && budget.lastSevenUnits > 0 ? 100 * used / budget.lastSevenUnits : null,
-          capPercent: DEFAULT_CAP_BASIS_POINTS / 100, estimated: true as const };
+          capPercent: budget.capPercent, estimated: true as const };
       });
     } else if (location && !existsSync(location.record)) {
       view.background = { waiting: 0, running: 0 };
-      view.modelUse = { runs: 0, percent: null, capPercent: DEFAULT_CAP_BASIS_POINTS / 100, estimated: true };
+      view.modelUse = { runs: 0, percent: null, capPercent: modelCapPercent(), estimated: true };
     }
     return view;
   } finally { reader?.close(); }

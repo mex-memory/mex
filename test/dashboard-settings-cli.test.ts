@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { afterEach, beforeEach, expect, it } from "vitest";
 import { openRecord, openRecordReadOnly } from "../src/record/index.js";
-import { getUi, setSetting } from "../src/settings/index.js";
+import { getSetting, getUi, setSetting } from "../src/settings/index.js";
 
 let base: string, home: string, first: string, second: string;
 beforeEach(() => {
@@ -14,6 +14,20 @@ beforeEach(() => {
   second = join(base, "second");
   mkdirSync(first);
   mkdirSync(second);
+});
+
+it("accepts the four monthly limits as a computer-wide percentage", () => {
+  expect(config(first, "get", "model.capPercent").stdout.trim()).toBe("3");
+  for (const value of ["1", "3", "5", "10"]) {
+    const saved = config(first, "set", "model.capPercent", value);
+    expect(saved.status, saved.stderr).toBe(0);
+    expect(getSetting("model.capPercent", { home })).toBe(Number(value));
+  }
+  const invalid = config(first, "set", "model.capPercent", "4");
+  expect(invalid.status).toBe(1);
+  expect(invalid.stderr.trim()).toBe("Choose 1, 3, 5 or 10 percent.");
+  expect(config(first, "set", "model.capPercent", "1", "--project").stderr).toContain("whole computer");
+  expect(config(second, "get", "model.capPercent").stdout.trim()).toBe("10");
 });
 afterEach(() => rmSync(base, { recursive: true, force: true }));
 

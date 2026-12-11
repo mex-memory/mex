@@ -23,7 +23,7 @@ The next mex in a terminal asks about at most 5 rules it isn't sure of;
 the rest stay off. mex learn --review lists every learned rule.
 
 Weekly refresh checks for new reviews and docs every 7–14 days when idle,
-signed in, and within the 3% automatic allowance. Use --no-weekly for a
+signed in, and within the automatic allowance (3% by default). Use --no-weekly for a
 one-time run. To pause an existing refresh, mex off turns MEX off here.
 
 Project trials
@@ -51,6 +51,7 @@ Options:
 
 Settings:
   ui browser|terminal
+  model.capPercent 1|3|5|10
 "
 `;
 

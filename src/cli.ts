@@ -1,5 +1,5 @@
 import { isLearningTrial, learningTrials, setLearningTrial } from "./learn-deeper/trial-settings.js";
-import { isSettingsKey, settings, settingsHelp } from "./settings/values.js";
+import { isSettingsKey, modelCapPercent, settings, settingsHelp } from "./settings/values.js";
 import chalk from "chalk";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { existsSync, realpathSync } from "node:fs";
@@ -1163,7 +1163,7 @@ program
     "the rest stay off. mex learn --review lists every learned rule.",
     "",
     "Weekly refresh checks for new reviews and docs every 7–14 days when idle,",
-    "signed in, and within the 3% automatic allowance. Use --no-weekly for a",
+    "signed in, and within the automatic allowance (3% by default). Use --no-weekly for a",
     "one-time run. To pause an existing refresh, mex off turns MEX off here.",
     "",
     "Project trials",
@@ -1452,7 +1452,7 @@ configCmd
   .command("get <key>")
   .description("Show a setting's current value")
   .option("--project", "Read the setting for this repository")
-  .addHelpText("after", `\nSettings:\n${settingsHelp()}\n`)
+  .addHelpText("after", `\nSettings:\n${settingsHelp()}`)
   .action(async (key: string, options: { project?: boolean }) => {
     try {
       if (!isSettingsKey(key)) throw new Error(`Unknown setting "${key}". See mex config get --help.`);
@@ -1468,7 +1468,7 @@ configCmd
   .command("set <key> <value>")
   .description("Set a config value (e.g. agent.defaults on|off, telemetry on|off)")
   .option("--project", `Set agent.defaults, delivery.scorer, delivery.surface.<id>, learning.agent, learning.sharing or ${learningTrials.join(", ")} for the registered project`)
-  .addHelpText("after", `\nSettings:\n${settingsHelp()}\n`)
+  .addHelpText("after", `\nSettings:\n${settingsHelp()}`)
   .action(async (key: string, value: string, options: { project?: boolean }) => {
     try {
       if (isSettingsKey(key)) {
@@ -1521,11 +1521,13 @@ configCmd
         if (value !== "on" && value !== "off") throw new Error("Use on or off for learning.statements.");
         const { openRecord } = await import("./record/index.js");
         const writer = openRecord({ create: true });
+        let cap: number;
         try {
           writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('global','learning.statements',?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value").run(value);
+          cap = modelCapPercent(writer);
         } finally { writer.close(); }
         console.log(value === "on"
-          ? "MEX now learns lasting statements from what you type, in the background with your agent's smallest model, at most 3% of your usage. Turn off: mex config set learning.statements off"
+          ? `MEX now learns lasting statements from what you type, in the background with your agent's smallest model, at most ${cap}% of your usage. Turn off: mex config set learning.statements off`
           : "MEX no longer learns from what you type. Notes you save with mex note still get their checks.");
       } else if (key === "learning.sessions") {
         const { sessionLearningRefusal, setSessionLearning } = await import("./knowledge/session-learning.js");
