@@ -1,6 +1,6 @@
 import { chmodSync, readFileSync, unlinkSync, utimesSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { setGlobalEnabled } from "../../controls/index.js";
 import { HOOK_DAY_MS } from "../../record/hook-errors.js";
 import { activeRows, uninstallAgents } from "../index.js";
@@ -141,4 +141,17 @@ it("uses the rewrite time when a second removal is first seen after the daemon w
   await invoke(f, now + 2 * HOOK_DAY_MS);
   expect(look(f).needsYou[0].code).toBe("removed-again");
   expect(live(f)).toBe(rewritten);
+});
+
+it("reuses a recent PowerShell answer for commands and asks again in the background", async () => {
+  const f = guardFixture("codex", "win32", true);
+  const powershell = vi.fn(() => ({ script: "C:\\fixture\\node.exe", policy: "Restricted" }));
+  const now = Date.now();
+  await checkHookGuard({ ...f.options, powershell, trigger: "command", now });
+  await checkHookGuard({ ...f.options, powershell, trigger: "command", now: now + 1_000 });
+  expect(powershell).toHaveBeenCalledTimes(1);
+  await runHookGuard(f.writer, { ...f.options, powershell, trigger: "background", now: now + 2_000 });
+  expect(powershell).toHaveBeenCalledTimes(2);
+  await checkHookGuard({ ...f.options, powershell, trigger: "command", now: now + HOOK_DAY_MS + 3_000 });
+  expect(powershell).toHaveBeenCalledTimes(3);
 });

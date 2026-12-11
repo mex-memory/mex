@@ -8,7 +8,7 @@ import { withContainedArtifactLock } from "../team/artifacts/filesystem.js";
 import { assertUntracked, samePath, snapshotBytes, type Snapshot } from "./files.js";
 import { configuredHookPath, GUARDED_AGENTS, GUARD_NAMES, inspectAgentHooks, inspectionProblem, LAST_HOOK_INSTALL,
   type HookCause, type HookDiagnosisOptions, type HookInspection, type HookInstallEvidence } from "./hook-diagnosis.js";
-import type { GuardAgent } from "./hook-policy.js";
+import { readPowerShellPolicy, type GuardAgent } from "./hook-policy.js";
 import { editSettingsDocument } from "./settings-document.js";
 import { object } from "./settings.js";
 import { replaceHookSettings } from "./settings-write.js";
@@ -32,6 +32,10 @@ const stateSchema = z.object({
   pending: intent.optional(), leftOff: z.boolean().optional(), hold: z.boolean().optional(), blocked: z.string().optional(),
   activity: z.array(activity).max(32), needsYou: z.array(need).max(16),
   checkedSessionsAt: z.number().optional(), scannedThrough: z.number().optional(), pendingActivityAt: z.number().optional(), silentSince: z.number().optional(),
+  powershell: z.object({ at: z.number(), value: z.object({
+    script: z.string().max(4096).optional(), policy: z.string().max(64).optional(), signature: z.string().max(64).optional(),
+    remote: z.boolean().optional(), managed: z.boolean().optional(),
+  }).optional() }).optional(),
 });
 type GuardState = z.infer<typeof stateSchema>;
 export type HookGuardActivity = z.infer<typeof activity>;
@@ -183,7 +187,17 @@ function checkAgent(writer: RecordWriter, agent: GuardAgent, options: HookGuardO
     if (value !== input) writer.db.prepare(`INSERT INTO settings(scope,key,value) VALUES(?,?,?)
       ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`).run(SCOPE, agent, value);
   };
-  const opts = { ...effectiveOptions(agent, options, state), home: writer.location.home, now };
+  const opts: HookGuardOptions = { ...effectiveOptions(agent, options, state), home: writer.location.home, now };
+  // The PowerShell probe starts a process on Windows. Commands reuse a recent answer;
+  // the background process and the dashboard ask again each guard period.
+  const probe = options.powershell ?? readPowerShellPolicy;
+  opts.powershell = (program, env) => {
+    const cached = state.powershell;
+    if (options.trigger === "command" && cached && now >= cached.at && now - cached.at < HOOK_DAY_MS) return cached.value;
+    const value = probe(program, env);
+    state.powershell = { at: now, ...(value ? { value } : {}) };
+    return value;
+  };
   const observation = inspectAgentHooks(agent, opts, install);
   const { diagnosis, snapshot } = observation;
   if (options.trigger !== "background" && diagnosis.settingsPath) state.configuredPath = diagnosis.settingsPath;
