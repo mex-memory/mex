@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 const mocks = vi.hoisted(() => ({ hub: vi.fn(), setup: vi.fn(), entry: vi.fn(), parseTools: vi.fn(), capture: vi.fn(), next: vi.fn(), repoStart: vi.fn() }));
 vi.mock("../src/repo-start/command.js", () => ({ runRepoStart: mocks.repoStart }));
 vi.mock("../src/hub/command.js", () => ({ launchHub: mocks.hub }));
+vi.mock("../src/hub/machine/command.js", () => ({ runMachineHub: mocks.hub }));
 vi.mock("../src/setup/index.js", () => ({ runSetup: mocks.setup, parseSetupTools: mocks.parseTools }));
 vi.mock("../src/setup/entry.js", () => ({ resolveDefaultEntry: mocks.entry, findSetupProjectRoot: () => "/project" }));
 vi.mock("../src/setup/next.js", () => ({ runSetupNext: mocks.next }));
@@ -56,7 +57,7 @@ describe("setup entry points", () => {
   it.each([
     [["setup", "--browser"], { openBrowser: true, setup: true }],
     [["setup", "--browser", "--mode", "agent-memory", "--no-open", "--port", "48124"], { openBrowser: false, setup: true, mode: "agent-memory", port: 48124 }],
-    [["hub", "--no-open"], { openBrowser: false }],
+    [["hub", "--no-open", "--foreground"], { openBrowser: false, foreground: true }],
   ] as const)("launches the browser flow for %j", async (args, options) => {
     const { program } = await import("../src/cli.js");
     await program.parseAsync([...args], { from: "user" });

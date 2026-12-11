@@ -5,7 +5,7 @@ import { cliEntryPath } from "../hooks/shim/launcher.js";
 import { VERSION } from "../version.js";
 import { openRecord, openRecordReadOnly, type RecordReader, type RecordWriter } from "./index.js";
 import { recordLocation, type LocationOptions } from "./location.js";
-import { enqueueJob, hasPendingWork, helperWork, ownerId, processAlive, recoverInterruptedJobs, releaseJobs, requeueReadyJobs, runOneBatch, type EnqueueOptions, type EnqueueResult, type StuckJob } from "./jobs.js";
+import { enqueueJob, hasPendingWork, helperWork, ownerId, processAlive, recoverInterruptedJobs, releaseJobs, requeueReadyJobs, runOneBatch, type BeforeJobInsert, type EnqueueOptions, type EnqueueResult, type StuckJob } from "./jobs.js";
 import { decodeMemoryRestart, encodeMemoryRestart, MEMORY_HOLD_REASON, MEMORY_RESTART_KEY, nextMemoryRestart } from "./memory-restart.js";
 import { checkpointLearningRows } from "./learning-rows.js";
 import "./job-kinds.js";
@@ -26,12 +26,16 @@ import { queueStopChecks, stopChecksPending } from "../learn-deeper/stop-check.j
 import { queueDueWeekly, weeklyWakeDue } from "../learn-deeper/weekly-schedule.js";
 import { backgroundUninstalled } from "./background-stop.js";
 import { helperForHome } from "./process-identity.js";
+import { BackgroundHubHost } from "../hub/machine/host.js";
+import { clearBoundForPid } from "../hub/machine/state.js";
 
 /**
  * The background process: started on demand, one per user, runs jobs batch by batch.
- * It talks to everything else only through record.db (job rows, requests, the lease);
- * it opens no network listener. Hooks never wait on it, and everything works without it:
- * pending work runs in the foreground (`mex jobs run`) or at the next start.
+ * It talks to everything else only through record.db (job rows, requests, the lease).
+ * Its only listener is the Hub, on a separate thread, started when `mex hub` or an open tab
+ * asks for it (background.hub_until) and stopped when nobody has. Hooks never wait on it,
+ * and everything works without it: pending work runs in the foreground (`mex jobs run`) or
+ * at the next start, and `mex hub` serves from the terminal.
  */
 
 export const BACKGROUND_DEFAULTS = {
@@ -255,8 +259,8 @@ function batchParked(writer: RecordWriter): boolean {
 }
 
 /** Queue a job and leave the marker, so the next `mex` command or session start runs it. */
-export function queueJob(writer: RecordWriter, options: EnqueueOptions): EnqueueResult {
-  const result = enqueueJob(writer, options);
+export function queueJob(writer: RecordWriter, options: EnqueueOptions, beforeInsert?: BeforeJobInsert): EnqueueResult {
+  const result = enqueueJob(writer, options, beforeInsert);
   markPending(writer);
   return result;
 }
@@ -485,7 +489,7 @@ export interface RunOptions extends LocationOptions {
   /** Test seam. Replaces the real spawn. Return a pid when the successor starts. */
   startSuccessor?: (entry: string, args: readonly string[]) => number | undefined;
 }
-export type ExitReason = "lease-held" | "handover" | "idle" | "memory" | "lease-lost" | "disabled" | "error";
+export type ExitReason = "lease-held" | "handover" | "idle" | "memory" | "lease-lost" | "disabled" | "home-missing" | "error";
 
 /** The background process's main loop. Resolves with why it stopped. */
 export async function runBackground(options: RunOptions = {}): Promise<ExitReason> {
@@ -494,6 +498,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
   const locationOptions = { ...options, ...(home ? { home } : {}) };
   if (!backgroundRecordAvailable(locationOptions)) return "disabled";
   const writer = openRecord({ ...locationOptions, existingOnly: true });
+  const homeExists = () => existsSync(writer.location.home);
   const settings = { ...backgroundSettings(writer), ...options.settings };
   const clock = options.clock ?? Date.now;
   const memory = options.memory ?? (() => process.memoryUsage().rss);
@@ -507,6 +512,8 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
   let progressAtStart = "";
   let marked = false;
   let clearedHold = false;
+  let hubTimer: NodeJS.Timeout | undefined;
+  const hub = new BackgroundHubHost({ home, cache: options.cache, log });
   const stamp = () => new Date(clock()).toISOString();
   const shutdown = new AbortController();
   const checkUninstall = () => {
@@ -538,7 +545,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
   const release = () => {
     if (heartbeat) clearInterval(heartbeat);
     if (shutdownPoll) clearInterval(shutdownPoll);
-    if (held) {
+    if (held && homeExists()) {
       try { writer.db.prepare("UPDATE background SET owner=NULL,pid=NULL,heartbeat_at=NULL,request=NULL WHERE id=1 AND owner=?").run(self); } catch { /* lease expires */ }
       held = false;
     }
@@ -576,6 +583,9 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
   const stop = (reason: ExitReason): ExitReason => {
     log(`stopping: ${reason}`);
     try { graph?.stop(); } catch { /* closing */ }
+    if (hubTimer) clearInterval(hubTimer);
+    void hub.stop().catch(() => { /* the thread ends with the process */ });
+    try { if (homeExists()) clearBoundForPid(writer, process.pid); } catch { /* readers check the pid and the handshake */ }
     let handoff: (() => void) | undefined;
     if (reason === "memory") try { handoff = prepareMemoryHandoff(); } catch { /* work stays queued for the next command */ }
     release();
@@ -597,7 +607,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     progressAtStart = jobProgressMark(writer);
     marked = true;
     log(`started pid ${process.pid}, version ${VERSION}`);
-    heartbeat = setInterval(() => { try { if (!beat()) held = false; } catch { /* next beat */ } }, settings.heartbeatMs);
+    heartbeat = setInterval(() => { try { if (!homeExists() || !beat()) held = false; } catch { /* next beat */ } }, settings.heartbeatMs);
     heartbeat.unref();
     shutdownPoll = setInterval(() => { try { checkUninstall(); } catch { /* retry on the next poll */ } }, 100);
     shutdownPoll.unref();
@@ -605,6 +615,15 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     checkpointLearningRows(writer.db, true);
     if (recovered) log(`recovered ${recovered} interrupted job${recovered === 1 ? "" : "s"}`);
     graph = new BackgroundGraph(writer, queueJob, log, shutdown.signal);
+    // The Hub is checked on its own timer, so `mex hub` gets an answer between the awaits of a long batch.
+    let ticking = false;
+    hubTimer = setInterval(() => {
+      if (ticking || !held || !homeExists()) return;
+      ticking = true;
+      void Promise.resolve().then(() => hub.tick(lease(writer).hub_until, clock(), settings.idleMs))
+        .catch(() => { /* next tick */ }).finally(() => { ticking = false; });
+    }, Math.min(500, settings.pollMs));
+    hubTimer.unref();
     let lastWork = clock();
     // One admit on start, so a setting that changed is tried even during a backoff.
     let admitBlocked = true;
@@ -615,6 +634,10 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     let lastTelemetry = -Infinity;
     let lastFreshness = -Infinity;
     for (;;) {
+      if (!homeExists()) {
+        await hub.stop();
+        return stop("home-missing");
+      }
       if (!backgroundEnabled(writer)) return stop("disabled");
       if (!held || !beat()) return stop("lease-lost");
       const row = lease(writer);
@@ -696,11 +719,11 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     }
   } catch (error) {
     log(`error: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
-    return stop("error");
+    return stop(homeExists() ? "error" : "home-missing");
   }
 }
 
-/** The seam for the Hub (a later ticket): an open Hub tab keeps the process alive until `untilMs`. */
+/** An open Hub tab keeps the process alive until `untilMs`. The Hub itself uses `keepHubOpen`, which never shortens it. */
 export function noteHubActivity(writer: RecordWriter, untilMs: number): void {
   writer.db.prepare("UPDATE background SET hub_until=? WHERE id=1").run(new Date(untilMs).toISOString());
 }

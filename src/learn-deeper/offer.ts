@@ -29,6 +29,7 @@ import { procedureEstimate } from "./procedures.js";
 import { leftOutLines, mergeGapLines } from "./harvest/evidence.js";
 import { previewHarvest, planHarvest, type HarvestCapture } from "./harvest/index.js";
 import { harvestClient, savedCursor } from "./pipeline.js";
+import { LEARNING_DISMISSED } from "./queue.js";
 import { saveScreenRead } from "./screen-read.js";
 import { reviewReadNotice, startReviewRead, type ReviewProgress, type ReviewResult, type ReviewRun, type ReviewSnapshot } from "./review-read.js";
 
@@ -755,6 +756,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     });
     // Starting is the decision, so a saved skip must not hide the job on the next mex.
     writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(projectId, SKIP_KEY);
+    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(projectId, LEARNING_DISMISSED);
     const started = ensureBackground({ home: writer.location.home });
     write(queued.existing ? "Deep analysis is already queued or running. See `mex jobs`."
       : `Deep analysis: ${!started.started && started.reason === "disabled" ? "queued · run `mex jobs run` to continue" : `started with ${agentName(plan.agent)} · in the background`}`);

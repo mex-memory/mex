@@ -31,6 +31,8 @@ export interface Gap {
   id: string;
   type: GapType;
   subject: string;
+  /** Files the answer was based on, for preview revision checks. */
+  evidencePaths: string[];
   /** One line, in plain words. */
   question: string;
   title?: string;
@@ -49,6 +51,8 @@ export interface GapInput {
   facts?: CodeFactsFile;
   /** Ids already answered or skipped. */
   answered?: ReadonlySet<string>;
+  /** A read-only surface can omit recency hints that need Git. */
+  ruleHistory?: boolean;
 }
 
 const code = (text: string) => `\`${text}\``;
@@ -95,7 +99,8 @@ function ruleConflicts(input: GapInput): Gap[] {
     if (!onlyA.length || !onlyB.length) continue;
     const checkA = a.entry.mex.checks.map(checkOf).find(Boolean), checkB = b.entry.mex.checks.map(checkOf).find(Boolean);
     if (!checkA || !checkB) continue;
-    const timeA = lastChanged(input.root, a.path), timeB = lastChanged(input.root, b.path);
+    const timeA = input.ruleHistory === false ? 0 : lastChanged(input.root, a.path);
+    const timeB = input.ruleHistory === false ? 0 : lastChanged(input.root, b.path);
     const question = `${code(a.path)} says ${code(onlyA[0]!)}, ${code(b.path)} says ${code(onlyB[0]!)} (under "${item.heading}"). Which is right?`;
     const isTest = /^test/iu.test(item.heading ?? "");
     const ciRuns = (name: string) => input.recipes?.recipes.some(recipe =>
@@ -119,6 +124,7 @@ function ruleConflicts(input: GapInput): Gap[] {
       details: [`${a.path} says ${code(onlyA[0]!)}.${ciA ? " CI runs it." : ""}`, `${b.path} says ${code(onlyB[0]!)} (under "${item.heading}").${ciB ? " CI runs it." : ""}`],
       choices: [{ key: "1", label: `${code(onlyA[0]!)} — ${a.path} is right` }, { key: "2", label: `${code(onlyB[0]!)} — ${b.path} is right` }],
       ...(suggested ? { suggested } : {}),
+      evidencePaths: [a.path, b.path],
       resolve: (choice, date) => {
         const subject = `${a.path}\n${b.path}\n${item.heading}`;
         if (choice === "1") return { subject, summary: answer(onlyA[0]!, a.path), proposals: [side(a, onlyB, onlyA, b, [checkA, checkB], date, `${a.path} is right.`)] };
@@ -160,6 +166,7 @@ function testCommands(input: GapInput): Gap[] {
       details: [one, two].map(command => `${where(command)} defines ${code(command.command)}.${inCi(command) ? " CI runs it." : ""}`),
       choices: [{ key: "1", label: code(one.command) }, { key: "2", label: code(two.command) }, { key: "3", label: "Both" }],
       ...(suggested ? { suggested } : {}),
+      evidencePaths: [where(one), where(two)],
       resolve: (choice, date) => ({
         subject: pkg,
         summary: choice === "3" ? `the test commands are ${code(one.command)} and ${code(two.command)}` : `the test command is ${code(choice === "2" ? two.command : one.command)}`,
@@ -189,6 +196,7 @@ function layerExceptions(input: GapInput): Gap[] {
       question: "Is that allowed?",
       details: [question.replace(/ Is that allowed\?$/u, "")],
       choices: [{ key: "1", label: `No — keep ${rule.from} away from ${rule.to}` }, { key: "2", label: rule.back === 1 ? "Yes — that import is fine" : "Yes — those imports are fine" }],
+      evidencePaths: [`${rule.to}/package.json`, ...rule.files.slice(0, 2)],
       suggested: "1",
       resolve: (choice, date) => ({
         subject: `${rule.from}\n${rule.to}`,
@@ -220,6 +228,7 @@ function handEdited(input: GapInput): Gap[] {
       question: "Should changes go through its generator?",
       details: [question.replace(/ Should changes go through its generator\?$/u, "")],
       choices: [{ key: "1", label: "Yes — change the generator" }, { key: HAND_EDITS_FINE, label: "No — hand edits are fine" }],
+      evidencePaths: [item.path],
       suggested: "1",
       // A yes confirms the pitfall code facts already keeps for the header; a no makes code facts drop it.
       resolve: () => ({ subject: item.path, proposals: [] }),

@@ -12,7 +12,8 @@ import { PUBLIC_COMMAND_ORDER } from "./cli-tools.js";
 import { buildKnowledgeCommands } from "./knowledge/cli.js";
 import { buildUpgradeCommand } from "./upgrade/cli.js";
 import { unsupportedNodeMessage } from "./node-version.js";
-import { captureEvent, flush, isEnabled, getProjectTelemetryContext, getTelemetryInspection, disableTelemetry, enableTelemetry, showFirstRunNotice, reportingHeldUntil } from "./telemetry/index.js";
+import { captureEvent, flush, isEnabled, getProjectTelemetryContext, getTelemetryInspection, showFirstRunNotice, reportingHeldUntil } from "./telemetry/index.js";
+import { changeTelemetryPreference } from "./telemetry/preference.js";
 import { mexHomeDir, setGlobalConfigKey } from "./global-config.js";
 import { createCliTelemetry, telemetryProjectLocation } from "./cli-telemetry.js";
 export { isTelemetryExemptCommand } from "./cli-telemetry.js";
@@ -123,11 +124,6 @@ export function isFirstRunNoticeExemptCommand(commandName?: string): boolean {
     || commandName === "status" || commandName === "doctor";
 }
 
-async function runBrowserCommand(options: { port?: number; open: boolean; mode?: string; setup?: boolean }): Promise<void> {
-  const { launchHub } = await import("./hub/command.js");
-  await launchHub({ port: options.port, openBrowser: options.open, mode: options.mode, setup: options.setup });
-}
-
 async function reportSetupCommandError(error: unknown): Promise<void> {
   const { SetupError } = await import("./setup/errors.js");
   console.error(error instanceof SetupError ? error.userMessage : error instanceof Error ? error.message : String(error));
@@ -142,7 +138,8 @@ async function runSetupCommand(options: {
   try {
     if (!options.dryRun) showFirstRunNotice();
     if (options.browser) {
-      await runBrowserCommand({ ...options, setup: true });
+      const { launchHub } = await import("./hub/command.js");
+      await launchHub({ port: options.port, openBrowser: options.open, mode: options.mode, setup: true });
       return;
     }
     const setup = await import("./setup/index.js");
@@ -318,15 +315,24 @@ program.command("capture <state>")
 
 program
   .command("hub", { hidden: true })
-  .description("Show the 0.9 Hub notice; open the Hub in a 0.8 repo")
+  .description("Open the MEX Hub")
   .option("--port <n>", "Bind a specific loopback port", parsePortArg)
   .option("--no-open", "Do not open the browser automatically")
-  .action(async (_opts: { port?: number; open: boolean }, command: Command) => {
+  .option("--foreground", "Serve from this terminal instead of the background process")
+  .action(async (_opts: { port?: number; open: boolean; foreground?: boolean }, command: Command) => {
     const opts = command.optsWithGlobals();
     try {
       showFirstRunNotice();
-      const { launchHub } = await import("./hub/command.js");
-      await launchHub({ port: opts.port, openBrowser: opts.open });
+      if (!opts.foreground) {
+        const { findSetupProjectRoot } = await import("./setup/entry.js");
+        if (existsSync(join(findSetupProjectRoot(), ".mex", "ROUTER.md"))) {
+          const { launchHub } = await import("./hub/command.js");
+          await launchHub({ port: opts.port, openBrowser: opts.open });
+          return;
+        }
+      }
+      const { runMachineHub } = await import("./hub/machine/command.js");
+      await runMachineHub({ port: opts.port, openBrowser: opts.open, foreground: opts.foreground });
     } catch (err) {
       console.error((err as Error).message);
       process.exitCode = 1;
@@ -381,8 +387,8 @@ const setupCommand = program
   .addOption(new Option("--browser", "Run the 0.8 setup in the local browser Hub").conflicts(["cli", "dryRun", "tool", "yes", "force", "legacy"]).hideHelp())
   .addOption(new Option("--mode <mode>", "0.8 setup: template mode, code-repo or agent-memory").hideHelp())
   .addOption(new Option("--dry-run", "0.8 setup: show what would happen without making changes").hideHelp())
-  .addOption(new Option("--port <n>", "With --browser: bind a specific loopback port").argParser(parsePortArg).hideHelp())
-  .addOption(new Option("--no-open", "With --browser: show the Hub link without opening a browser").hideHelp())
+  .addOption(new Option("--port <n>", "Legacy setup port flag").argParser(parsePortArg).hideHelp())
+  .addOption(new Option("--no-open", "Legacy setup browser flag").hideHelp())
   .addOption(new Option("--tool <tool>", "0.8 setup: preselect an AI tool").argParser((value: string, previous: string[] = []) => [...previous, value]).hideHelp())
   .addOption(new Option("--yes", "0.8 setup: never wait on a question").hideHelp())
   .addOption(new Option("--force", "0.8 setup: run the full flow").hideHelp())
@@ -1369,15 +1375,14 @@ function describeTelemetryReason(reason: string | undefined): string {
  * anyone looks for it. An alias costs nothing; a user who cannot find the
  * opt-out costs trust.
  */
-function disableTelemetryWithNotice(): void {
-  const result = disableTelemetry();
+async function changeTelemetryWithNotice(enabled: boolean): Promise<void> {
+  const result = await changeTelemetryPreference(enabled);
   if (!result.purged) console.log("Telemetry is off; the local queue could not be cleared because it is busy or unavailable.");
 }
 
-function setTelemetryEnabled(enabled: boolean): void {
+async function setTelemetryEnabled(enabled: boolean): Promise<void> {
   try {
-    if (enabled) enableTelemetry();
-    else disableTelemetryWithNotice();
+    await changeTelemetryWithNotice(enabled);
   } catch (err) {
     console.error((err as Error).message);
     process.exitCode = 1;
@@ -1536,8 +1541,7 @@ configCmd
           process.exitCode = 1;
           return;
         }
-        if (value === "off") disableTelemetryWithNotice();
-        else enableTelemetry();
+        await changeTelemetryWithNotice(value === "on");
         console.log(`Telemetry set to "${value}" in ~/.mex/config.json`);
       } else if (key === "feedback") {
         if (value !== "on" && value !== "off") {

@@ -25,7 +25,7 @@ export default defineConfig({
     screenshot: "only-on-failure",
   },
   webServer: {
-    command: "npm run dev --workspace @mex/hub-web -- --host 127.0.0.1 --port 4173",
+    command: "npm run dev --workspace @mex/hub-web -- --mode legacy --host 127.0.0.1 --port 4173",
     url: "http://127.0.0.1:4173",
     reuseExistingServer: !process.env.CI,
     timeout: 30_000,

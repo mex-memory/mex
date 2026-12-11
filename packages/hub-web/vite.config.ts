@@ -5,6 +5,7 @@ import { readFileSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { hubContractAliases } from "./scripts/contract-aliases.mjs";
+import { version } from "../../package.json";
 
 const packageRoot = dirname(fileURLToPath(import.meta.url));
 const fixtureModuleId = "virtual:mex-hub-fixture-api";
@@ -47,11 +48,21 @@ function isolateRelayComboboxRuntime(): Plugin {
   };
 }
 
-export default defineConfig(({ command }) => ({
+export default defineConfig(({ command, mode }) => ({
+  define: { __MEX_HUB_VERSION__: JSON.stringify(version) },
   esbuild: {
     legalComments: "eof",
   },
-  plugins: [react(), tailwindcss(), isolateRelayComboboxRuntime()],
+  plugins: [
+    react(), tailwindcss(), isolateRelayComboboxRuntime(),
+    {
+      name: "mex-legacy-development-entry",
+      apply: "serve",
+      transformIndexHtml: mode === "legacy"
+        ? html => html.replace("/src/main.tsx", "/src/legacy.tsx").replace("<title>MEX Hub", "<title>MEX Project Hub")
+        : undefined,
+    },
+  ],
   resolve: {
     alias: {
       "@": resolve(packageRoot, "src"),
@@ -64,13 +75,18 @@ export default defineConfig(({ command }) => ({
       ),
     },
   },
+  optimizeDeps: {
+    // Prebundle the primitives used by the Home progress bars and lazy Jobs dialog.
+    include: ["@base-ui/react/progress", "@base-ui/react/alert-dialog"],
+  },
   build: {
-    outDir: "../../dist/hub",
+    outDir: mode === "legacy" ? "../../dist/hub-legacy" : "../../dist/hub",
     emptyOutDir: true,
     manifest: true,
     sourcemap: false,
     target: "es2022",
     rollupOptions: {
+      ...(mode === "legacy" ? { input: resolve(packageRoot, "legacy.html") } : {}),
       output: {
         manualChunks(id) { if (id.includes("/node_modules/dompurify/")) return "diagram-sanitizer"; },
         entryFileNames: "assets/[name]-[hash].js",

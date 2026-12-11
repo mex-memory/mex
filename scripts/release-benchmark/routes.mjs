@@ -1,83 +1,28 @@
-/**
- * One benchmark identity for every operational workbench in Hub AppRoutes.
- *
- * Several routes intentionally share one lazy module. They still receive
- * separate measurements and budgets: this is a per-route contract, not a
- * per-chunk inventory.
- */
-export const RELEASE_ROUTE_MANIFEST_HINTS = Object.freeze({
-  home: Object.freeze(["HomePage", "hub-contracts/dist/overview"]),
-  search: Object.freeze(["SearchPage"]),
-  knowledge: Object.freeze(["ContextPage"]),
-  knowledgeDetail: Object.freeze(["KnowledgePage"]),
-  code: Object.freeze(["SearchPage"]),
-  codeSymbol: Object.freeze(["SymbolPage"]),
-  diagrams: Object.freeze(["DiagramsPage", "hub-contracts/dist/statechart"]),
-  diagramDetail: Object.freeze(["DiagramsPage", "StatechartCanvas", "stateDiagram-v2-", "hub-contracts/dist/statechart"]),
-  playbooks: Object.freeze(["CapabilityPage"]),
-  catchUp: Object.freeze(["CapabilityPage"]),
-  relays: Object.freeze(["RelayPage"]),
-  members: Object.freeze(["MembersPage"]),
-  activity: Object.freeze(["ActivityPage"]),
-  jobs: Object.freeze(["JobsPage"]),
-  health: Object.freeze(["HealthPage"]),
-  settings: Object.freeze(["SettingsPage"]),
-  notFound: Object.freeze(["CapabilityPage"]),
-});
-
-export const RELEASE_ROUTE_KEYS = Object.freeze(Object.keys(RELEASE_ROUTE_MANIFEST_HINTS));
-
-// In a completed project, /setup only replaces the URL with Home. The setup
-// wizard is a separate lazy application boundary and has its own asset checks.
-export const RELEASE_ROUTE_REDIRECTS = Object.freeze({ setup: "/" });
-
 export const RELEASE_ROUTE_PATTERNS = Object.freeze({
-  home: "(index)",
-  search: "search",
-  knowledge: "knowledge",
-  knowledgeDetail: "knowledge/:id",
-  code: "code",
-  codeSymbol: "code/symbols/:id",
-  diagrams: "diagrams",
-  diagramDetail: "diagrams/:kind/:id",
-  playbooks: "playbooks",
-  catchUp: "catch-up",
-  relays: "relays",
-  members: "members",
-  activity: "activity",
-  jobs: "jobs",
-  health: "health",
-  settings: "settings",
-  notFound: "*",
+  home: "/",
+  repo: "/repos/:projectId",
 });
 
-export function releaseWorkbenchPaths({ knowledgeEntityId, codeSymbolId }) {
-  const knowledgeId = boundedIdentifier(knowledgeEntityId, "Knowledge entity");
-  const symbolId = boundedIdentifier(codeSymbolId, "Code symbol");
-  return {
-    home: "/",
-    search: "/search?q=releaseBenchmarkNeedle",
-    knowledge: "/knowledge",
-    knowledgeDetail: `/knowledge/${encodeURIComponent(knowledgeId)}`,
-    code: "/code?q=releaseBenchmarkNeedle",
-    codeSymbol: `/code/symbols/${encodeURIComponent(symbolId)}`,
-    diagrams: "/diagrams",
-    diagramDetail: `/diagrams/saved/${"d".repeat(32)}`,
-    playbooks: "/playbooks",
-    catchUp: "/catch-up",
-    relays: "/relays",
-    members: "/members",
-    activity: "/activity",
-    jobs: "/jobs",
-    health: "/health",
-    settings: "/settings",
-    notFound: "/release-benchmark-not-found",
-  };
-}
+export const RELEASE_ROUTE_KEYS = Object.freeze(Object.keys(RELEASE_ROUTE_PATTERNS));
 
-function boundedIdentifier(value, label) {
-  if (typeof value !== "string" || value.length === 0 || value.length > 512) {
-    throw new Error(`${label} ID must contain between 1 and 512 characters.`);
+// The two Home routes share one lazy page. Other workbenches load their own chunks.
+export const RELEASE_ROUTE_MANIFEST_HINTS = Object.freeze({
+  home: Object.freeze(["HomePage", "src/machine/HomePage.tsx"]),
+  repo: Object.freeze(["HomePage", "src/machine/HomePage.tsx", "RepoPage"]),
+  jobs: Object.freeze(["JobsPage", "src/machine/JobsPage.tsx"]),
+  knowledge: Object.freeze(["KnowledgePage", "src/machine/KnowledgePage.tsx"]),
+  review: Object.freeze(["ReviewPage", "src/machine/ReviewPage.tsx"]),
+  agents: Object.freeze(["AgentsPage", "src/machine/AgentsPage.tsx"]),
+  settings: Object.freeze(["SettingsPage", "src/machine/SettingsPage.tsx"]),
+  setup: Object.freeze(["SetupPage", "src/machine/SetupPage.tsx"]),
+});
+
+export function releaseWorkbenchPaths({ projectId }) {
+  if (typeof projectId !== "string" || !/^[gf]-[a-f0-9]{24}$/u.test(projectId)) {
+    throw new Error("The benchmark checkout must have a machine project ID.");
   }
-  return value;
+  return {
+    home: RELEASE_ROUTE_PATTERNS.home,
+    repo: RELEASE_ROUTE_PATTERNS.repo.replace(":projectId", projectId),
+  };
 }

@@ -268,7 +268,7 @@ export async function runSetupHubCommand(options: RunSetupHubCommandOptions): Pr
 }
 
 export function resolveHubAssetRoot(moduleUrl = import.meta.url): string {
-  return join(dirname(fileURLToPath(moduleUrl)), "hub");
+  return join(dirname(fileURLToPath(moduleUrl)), "hub-legacy");
 }
 
 interface ComposeProductionHubOptions {

@@ -34,6 +34,10 @@ export interface NativeWrite {
 const hash = (text: string) => `sha256:${createHash("sha256").update(text).digest("hex")}`;
 const namedScopedRule = (path: string) => posix.basename(path).startsWith("mex-local-area-");
 
+export function readNativeManifest(path: string): NativeManifest {
+  return parseManifest(readText(path));
+}
+
 function parseManifest(text: string | undefined): NativeManifest {
   if (text === undefined) return { version: 1, files: {} };
   try {
@@ -144,6 +148,14 @@ function gitPath(root: string, name: string): string | undefined {
 /** git's per-clone exclude file (worktrees share it). */
 export function excludeFile(root: string): string | undefined {
   return gitPath(root, "info/exclude");
+}
+
+/** The literal paths in the generated personal rules block. */
+export function localRuleExcludePaths(text: string): Set<string> {
+  const lines = text.split(/\r?\n/u);
+  const start = lines.indexOf(EXCLUDE_START);
+  const end = lines.indexOf(EXCLUDE_END, start + 1);
+  return new Set(start < 0 || end < 0 ? [] : lines.slice(start + 1, end));
 }
 
 function indexRevision(index: string): string | undefined {
