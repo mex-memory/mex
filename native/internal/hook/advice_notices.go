@@ -3,6 +3,7 @@ package hook
 import (
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/mex-memory/mex/native/internal/contract"
 	localrecord "github.com/mex-memory/mex/native/record"
@@ -25,11 +26,13 @@ func adviceNotice(ev contract.Event, h home, directory string) ([]string, string
 	location := hooksLocation(h, directory)
 	reader, err := localrecord.OpenRecord(location)
 	if err != nil {
+		noteFeatureError(directory, ev.Agent, string(ev.Kind), codeNotice, err, time.Now())
 		return nil, ""
 	}
 	defer reader.Close()
 	hooks, err := localrecord.OpenHooks(location)
 	if err != nil {
+		noteFeatureError(directory, ev.Agent, string(ev.Kind), codeNotice, err, time.Now())
 		return nil, ""
 	}
 	defer hooks.Close()
@@ -47,6 +50,7 @@ func adviceNotice(ev contract.Event, h home, directory string) ([]string, string
 		}
 		shown, err := hooks.NoticeShown(a.ID)
 		if err != nil {
+			noteFeatureError(directory, ev.Agent, string(ev.Kind), codeNotice, err, time.Now())
 			return nil, ""
 		}
 		if !shown {
@@ -59,5 +63,9 @@ func adviceNotice(ev contract.Event, h home, directory string) ([]string, string
 	if current, ok := judgeGitPosition(ev.Checkout); !ok || current != at {
 		return nil, ""
 	}
-	return pending, fmt.Sprintf("MEX · %d local advisories about advice used earlier on %s · details: mex report", len(pending), strings.TrimPrefix(at.Branch, "refs/heads/"))
+	return pending, advicePersonLine(len(pending), strings.TrimPrefix(at.Branch, "refs/heads/"))
+}
+
+func advicePersonLine(count int, branch string) string {
+	return personLine(fmt.Sprintf("%d local %s about earlier advice on %s", count, countNoun(count, "advisory", "advisories"), branch), "mex report")
 }

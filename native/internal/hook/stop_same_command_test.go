@@ -51,15 +51,39 @@ CI runs npm run check.
 	}
 	cases := []struct {
 		name, command, tool string
+		output              string
 		exit                int
 		back                bool
 		kept                bool
+		onlyLater           bool
 	}{
 		{name: "script then check", command: longScript, exit: 0, kept: true},
 		{name: "check then edit", command: "npm run check; echo x > core/order.js", exit: 0, back: true},
 		{name: "failed check", command: "echo x > core/order.js; npm run check", exit: 1, back: true},
 		{name: "edit and no check", command: "echo x > core/order.js", exit: 0, back: true},
-		{name: "writes on both sides", command: "echo x > core/a.js; npm run check; echo y > core/b.js", exit: 0},
+		{name: "writes on both sides", command: "echo x > core/a.js; npm run check; echo y > core/b.js", back: true, onlyLater: true},
+		{name: "same file on both sides", command: "echo x > core/order.js; npm run check; echo y > core/order.js", back: true},
+		{name: "status hides failed check", command: "echo x > core/order.js; npm run check; git status", output: "npm error script failed", back: true},
+		{name: "a passing summary before a failed status", command: "echo x > core/order.js; npm run check && git status", output: "Tests  2 passed", exit: 1},
+		{name: "failure stops and list", command: "echo x > core/order.js; npm run check && git status", output: "Tests  1 failed", exit: 1, back: true},
+		{name: "failure recovered by or list", command: "echo x > core/order.js; npm run check || true", output: "Tests  1 failed", back: true},
+		{name: "and list skips check", command: "echo x > core/order.js; false && npm run check", exit: 1, back: true},
+		{name: "or list skips check", command: "echo x > core/order.js; true || npm run check", back: true},
+		{name: "passing pipeline", command: "echo x > core/order.js; npm run check 2>&1 | tail", output: "Tests  2 passed"},
+		{name: "failing pipeline", command: "echo x > core/order.js; npm run check 2>&1 | tail", output: "Tests  1 failed", back: true},
+		{name: "script hides a failing pipeline", command: "echo x > core/order.js; node edit.mjs; npm run check 2>&1 | tail", output: "Tests  1 failed", back: true},
+		{name: "script beside a passing pipeline", command: "echo x > core/order.js; node edit.mjs; npm run check 2>&1 | tail", output: "Tests  2 passed"},
+		{name: "check after write with tee", command: "echo x > core/order.js && npm run check | tee out.txt", output: "Tests  2 passed"},
+		{name: "check alone with tee", command: "npm run check | tee out.txt", output: "Tests  1 failed"},
+		{name: "check after write with redirect", command: "echo x > core/order.js; npm run check > out.log"},
+		{name: "truncated command", command: "echo x > core/order.js; npm run check; " + strings.Repeat("git status; ", 250)},
+		{name: "no exit header", command: "echo x > core/order.js; npm run check", output: "Tests  2 passed", exit: -1},
+		{name: "ambiguous summary without an exit header", command: "echo x > core/order.js; npm run other; npm run check", output: "Tests  1 failed", exit: -1},
+		{name: "npm lifecycle headers separate a failed check from a passing script", command: "echo x > core/order.js; npm run check; npm run lint", output: "\n> app@1.0.0 check\n> vitest run\n\nTests  1 failed\n\n> app@1.0.0 lint\n> eslint .\n", back: true},
+		{name: "npm lifecycle headers keep a passing check separate from a failed script", command: "echo x > core/order.js; npm run check; npm run lint", output: "\n> app@1.0.0 check\n> vitest run\n\nTests  2 passed\n\n> app@1.0.0 lint\n> eslint .\n\nnpm error script failed", exit: 1},
+		{name: "unique npm error before a second runner", command: "echo x > core/order.js; npm run check; npx vitest run x", output: "npm error script failed\nTests  2 passed", back: true},
+		{name: "failed npm check skips the second runner", command: "echo x > core/order.js; npm run check && npx vitest run x", output: "npm error script failed", exit: 1, back: true},
+		{name: "anonymous summary between different commands", command: "echo x > core/order.js; npm run check; npx vitest run x", output: "Tests  1 failed"},
 		{name: "sed then check", command: "sed -i 's/a/b/' core/order.js; npm run check", exit: 0},
 		{name: "check then sed", command: "npm run check; sed -i 's/a/b/' core/order.js", exit: 0, back: true},
 		{name: "powershell then check", command: "Set-Content core/order.js -Value 'x'; npm run check", tool: "PowerShell", exit: 0},
@@ -86,7 +110,7 @@ CI runs npm run check.
 				if agent.name == "codex" {
 					tool = "command_execution"
 				}
-				code, out, stderr := postShell(t, env, agent.name, tool, root, session, c.command, c.exit)
+				code, out, stderr := postShell(t, env, agent.name, tool, root, session, c.command, c.exit, c.output)
 				if code != 0 || stderr != "" {
 					t.Fatalf("shell hook exit %d stderr %q out %s", code, stderr, out)
 				}
@@ -113,13 +137,16 @@ CI runs npm run check.
 				if sent != c.back {
 					t.Fatalf("send-back=%v, want %v: %s", sent, c.back, out)
 				}
+				if c.onlyLater && (!strings.Contains(out, "core/b.js") || strings.Contains(out, "core/a.js")) {
+					t.Fatalf("the earlier write had a passing check: %s", out)
+				}
 				if !c.back {
 					if strings.Contains(out, "has not run since") || strings.Contains(out, `"decision"`) {
 						t.Fatalf("a settled check was sent back: %s", out)
 					}
 					return
 				}
-				if !strings.Contains(out, "npm run check") || !strings.Contains(out, "systemMessage") {
+				if !strings.Contains(out, "npm run check") || !strings.Contains(out, `"systemMessage":"MEX · asked the agent to run npm run check`) {
 					t.Fatalf("send-back lacks the check or the person line: %s", out)
 				}
 				if agent.name == "claude-code" {
@@ -136,23 +163,32 @@ CI runs npm run check.
 	}
 }
 
-func postShell(t *testing.T, env Env, agent, tool, root, session, command string, exit int) (int, string, string) {
+func postShell(t *testing.T, env Env, agent, tool, root, session, command string, exit int, outputs ...string) (int, string, string) {
 	t.Helper()
 	payload := map[string]any{
 		"session_id": session, "cwd": root, "tool_name": tool,
-		"tool_input": map[string]any{"command": command},
+		"tool_input":  map[string]any{"command": command},
+		"duration_ms": 1000,
+	}
+	output := "done"
+	if len(outputs) > 0 && outputs[0] != "" {
+		output = outputs[0]
 	}
 	switch {
 	case agent == "codex":
 		payload["hook_event_name"] = "PostToolUse"
 		payload["turn_id"] = "t1"
-		payload["tool_response"] = "Exit code: " + strconv.Itoa(exit) + "\nWall time: 1 seconds\nOutput:\ndone\n"
-	case exit != 0:
+		header := "Exit code: " + strconv.Itoa(exit) + "\nWall time: 1 seconds\nOutput:\n"
+		if exit < 0 {
+			header = ""
+		}
+		payload["tool_response"] = header + output + "\n"
+	case exit > 0:
 		payload["hook_event_name"] = "PostToolUseFailure"
-		payload["error"] = "Exit code " + strconv.Itoa(exit) + "\ncheck failed"
+		payload["error"] = "Exit code " + strconv.Itoa(exit) + "\n" + output
 	default:
 		payload["hook_event_name"] = "PostToolUse"
-		payload["tool_response"] = "ok"
+		payload["tool_response"] = output
 	}
 	return runCaptured(t, []string{agent, payload["hook_event_name"].(string)}, payload, env)
 }

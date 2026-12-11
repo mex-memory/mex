@@ -17,6 +17,14 @@ type Write struct {
 	Append  bool
 }
 
+// IndexedWrite is a write with its zero-based command part and whether the
+// destination receives command output.
+type IndexedWrite struct {
+	Write
+	Part   int
+	Output bool
+}
+
 type heredocDoc struct {
 	literal bool
 	body    string
@@ -39,30 +47,42 @@ type redir struct {
 // A quoted heredoc, a here-string, an echo argument or a string literal passed
 // to writeFileSync is the new text. A computed write names the file only.
 func Writes(command, cwd string) []Write {
+	var out []Write
+	seen := map[string]int{}
+	for _, w := range IndexedWrites(command, cwd) {
+		if i, ok := seen[w.Path]; ok {
+			if w.Visible && !out[i].Visible {
+				out[i] = w.Write
+			}
+			continue
+		}
+		if len(out) >= maxWrites {
+			break
+		}
+		seen[w.Path] = len(out)
+		out = append(out, w.Write)
+	}
+	return out
+}
+
+func IndexedWrites(command, cwd string) []IndexedWrite {
 	if len(command) > maxCommand {
 		command = command[:maxCommand]
 	}
 	skeleton, docs := stripHeredocs(command)
 	skeleton, heres := stripHereStrings(skeleton)
-	var out []Write
-	seen := map[string]int{}
-	add := func(w Write) {
-		if w.Path == "" || isNullTarget(w.Path) || scratchPath(w.Path) {
+	var out []IndexedWrite
+	add := func(w Write, part int, output bool) {
+		if w.Path == "" || isNullTarget(w.Path) || scratchPath(w.Path) || strings.Contains(w.Path, unknownCwdMark) {
 			return
 		}
-		if i, ok := seen[w.Path]; ok {
-			if w.Visible && !out[i].Visible {
-				out[i] = w
-			}
+		if len(out) >= 4*maxWrites {
 			return
 		}
-		if len(out) >= maxWrites {
-			return
-		}
-		seen[w.Path] = len(out)
-		out = append(out, w)
+		out = append(out, IndexedWrite{Write: w, Part: part, Output: output})
 	}
-	for _, seg := range Segments(skeleton) {
+	for i, part := range splitParts(skeleton) {
+		seg := part.Text
 		// Same reason as reads: a long echo or a test command has no write
 		// in it, and splitting every word is what made the hook slow.
 		prog := leadingProgram(seg)
@@ -70,11 +90,14 @@ func Writes(command, cwd string) []Write {
 			continue
 		}
 		words := Words(seg)
-		if len(words) == 2 && isCd(words[0]) {
-			// A variable or glob is the shell's own state; later paths stay
-			// where the command started rather than under a made-up folder.
-			if !badPath(words[1]) {
-				cwd = Resolve(cwd, words[1])
+		if len(words) > 0 && isCd(words[0]) {
+			// A variable, a glob, `cd -` or a home folder is the shell's own
+			// state. Later relative writes in this command land somewhere MEX
+			// can't know, so they are not named edits.
+			if target, ok := cdTarget(words); ok {
+				cwd = Resolve(cwd, target)
+			} else {
+				cwd = unknownCwd
 			}
 			continue
 		}
@@ -94,10 +117,10 @@ func Writes(command, cwd string) []Write {
 					w.Visible, w.Text = true, text
 				}
 			}
-			add(w)
+			add(w, i, true)
 		}
 		for _, w := range programWrites(seg, cwd, doc, hasDoc, heres) {
-			add(w)
+			add(w, i, prog == "tee" || prog == "tee-object")
 		}
 	}
 	return out
@@ -212,6 +235,7 @@ func stripHeredocs(command string) (string, []heredocDoc) {
 				b.WriteString("<<")
 				continue
 			}
+			header := command[i : i+nl]
 			i += nl + 1
 			var lines []string
 			closed := false
@@ -243,6 +267,8 @@ func stripHeredocs(command string) (string, []heredocDoc) {
 				literal = false
 			}
 			b.WriteString("<<__DOC_" + strconv.Itoa(len(docs)) + "__")
+			b.WriteString(header)
+			b.WriteByte('\n')
 			docs = append(docs, heredocDoc{literal: literal, body: body})
 			continue
 		}
@@ -565,9 +591,9 @@ func blankRedirects(s string) string {
 		if i+1 < len(s) && s[i+1] == '>' {
 			i++
 		}
+		// `>&1`, `>&-` and `>& file`: the target is a word like a file's.
 		if i+1 < len(s) && s[i+1] == '&' {
 			i++
-			continue
 		}
 		for i+1 < len(s) && (s[i+1] == ' ' || s[i+1] == '\t') {
 			i++
@@ -589,7 +615,8 @@ func trimRedirectFD(cur string) string {
 		return cur
 	}
 	saw := false
-	if cur[k] == '&' {
+	if cur[k] == '&' || cur[k] == '*' {
+		// `&>` in bash; `*>` is PowerShell's redirect of every stream.
 		saw = true
 		k--
 	}
@@ -893,8 +920,40 @@ func evalScript(words []string) string {
 	return ""
 }
 
+// unknownCwd stands for a folder a `cd` moved to that MEX can't resolve.
+// A relative path resolved against it keeps the mark and is dropped; it is
+// deep enough that a few `..` can't climb out of it.
+const (
+	unknownCwdMark = "<unknown folder>"
+	unknownCwd     = "/" + unknownCwdMark + "/1/2/3/4/5/6/7/8/9/10/11/12/13/14/15/16"
+)
+
+// cdTarget is the one folder a cd names, when MEX can resolve it.
+func cdTarget(words []string) (string, bool) {
+	target := ""
+	for _, w := range words[1:] {
+		switch {
+		case strings.EqualFold(w, "-Path") || strings.EqualFold(w, "-LiteralPath") || strings.EqualFold(w, "/d"):
+		case w == "--" || strings.HasPrefix(w, "-") && w != "-":
+		case target != "":
+			return "", false
+		default:
+			target = w
+		}
+	}
+	if target == "" || badPath(target) {
+		return "", false
+	}
+	return target, true
+}
+
+// badPath is a word that isn't a literal path: a variable, a glob, a home
+// folder, or a PowerShell expression such as (Join-Path $dir 'x.log').
 func badPath(p string) bool {
 	if p == "" || p == "-" || strings.HasPrefix(p, "&") || strings.HasPrefix(p, "~") {
+		return true
+	}
+	if strings.HasPrefix(p, "(") || strings.HasPrefix(p, "@(") || strings.HasPrefix(p, "[") || strings.HasPrefix(p, "{") {
 		return true
 	}
 	if strings.ContainsAny(p, "*?$`\r\n") || strings.Contains(p, "__HS_") || strings.Contains(p, "__DOC_") {

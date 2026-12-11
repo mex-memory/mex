@@ -6,11 +6,11 @@ import { DatabaseSync } from 'node:sqlite';
 import { fileURLToPath } from 'node:url';
 import { priceSession } from '../delivery-replay/cost.mjs';
 import { runProcess } from './process.mjs';
-import { replayEvents } from './replay-events.mjs';
+import { replayEvents, sendEvents } from './replay-events.mjs';
 
 const root = fileURLToPath(new URL('../../', import.meta.url));
 const corpusDir = join(root, 'scripts', 'gates', 'replay-corpus');
-export const REPLAY_CORPUS_SHA256 = '86d1494b1a8c385595f24a3128f15bf5519a0525d39e95472ad33269c6b0df17';
+export const REPLAY_CORPUS_SHA256 = '292c38c5751b40a6c20f598f92510d7dea10388d8838519a3f401d226e10d605';
 const sha256 = (bytes) => createHash('sha256').update(bytes).digest('hex');
 const maxFileBytes = 8 << 20;
 const fail = (condition, message) => { if (!condition) throw new Error(message); };
@@ -153,7 +153,8 @@ export function replayEvidence(checks) {
 }
 
 function isolatedEnv(directory) {
-  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:MEX_|GIT_)/i.test(key)));
+  // The host's own variables (such as the Claude surface) would change which moment shows a line.
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/^(?:MEX_|GIT_|CLAUDE_CODE_|CLAUDECODE$)/i.test(key)));
   for (const name of ['MEX_HOME', 'CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'HOME', 'USERPROFILE', 'LOCALAPPDATA']) {
     env[name] = join(directory, name);
     mkdirSync(env[name], { recursive: true });
@@ -219,11 +220,12 @@ async function runSession(corpus, session, directory, binary, cli) {
   const replies = [];
   const events = replayEvents(session.records, { ...session, log, checkout: checkout.root, session: 'saved-session' });
   fail(events.length <= 512, 'Too many replay events');
-  for (const { event, input } of events) {
+  await sendEvents(events, async (event, input) => {
     const reply = JSON.parse(await run(binary, [session.agent, event], { ...options, input: JSON.stringify(input), timeoutMs: 10_000 }, 'Replay ' + event));
     fail(reply && typeof reply === 'object' && !Array.isArray(reply), 'Invalid hook reply');
     replies.push({ event, reply: canonicalReply(reply) });
-  }
+    return reply;
+  });
   const db = new DatabaseSync(join(home, 'hooks.db'), { readOnly: true });
   try {
     const receipts = db.prepare('SELECT entry_id, form, action FROM deliveries').all();
@@ -250,7 +252,11 @@ async function inspectReplay({ root: candidate, directory = corpusDir, refresh =
       { env: goEnv, timeoutMs: 10_000 }, 'Read Go cache locations')).trim().split(/\r?\n/);
     const env = { ...isolatedEnv(join(work, 'build')), CGO_ENABLED: '0', GOFLAGS: '', GOPROXY: 'off', GOSUMDB: 'off',
       GOTOOLCHAIN: 'local', GOCACHE, GOMODCACHE };
-    await run('go', ['build', '-buildvcs=false', '-trimpath', '-p', '2', '-o', binary, './cmd/mex-hook'],
+    // The gate checks what the hook delivers, not how fast: the behavior-test
+    // build gives record writes and the start brief seconds instead of
+    // milliseconds, so a busy machine can't change a pinned reply. Hook speed
+    // has its own gate.
+    await run('go', ['build', '-buildvcs=false', '-trimpath', '-tags=mex_behavior_test', '-p', '2', '-o', binary, './cmd/mex-hook'],
       { cwd: join(candidate, 'native'), env, timeoutMs: 180_000 }, 'Build the hook');
     const checks = [];
     for (const [index, session] of corpus.sessions.entries()) {

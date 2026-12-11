@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/mex-memory/mex/native/internal/contract"
 	localrecord "github.com/mex-memory/mex/native/record"
@@ -113,7 +114,10 @@ func sessionPaused(directory, agent, session string) bool {
 		return false
 	}
 	_, err := os.Lstat(pausePath(directory, agent, session))
-	return !errors.Is(err, os.ErrNotExist)
+	// An unreadable marker counts as paused, but a pause folder that is a plain
+	// file can hold no marker. Unix says ENOTDIR there where Windows says the
+	// path is missing; both mean the session is not paused.
+	return !errors.Is(err, os.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR)
 }
 
 func publishPause(file string, paused bool) error {
@@ -151,13 +155,10 @@ func publishPause(file string, paused bool) error {
 
 // Recognize only a whole main-session control. Never search prose for commands.
 func sessionControl(ev contract.Event) (paused bool, recognized bool) {
-	if ev.Kind != contract.Prompt || ev.AgentID != "" || ev.Prompt == nil || !ev.Prompt.Typed || ev.SessionID == "" || len(ev.SessionID) > 512 {
-		return false, false
-	}
-	switch ev.Prompt.Text {
-	case "mex pause":
+	switch {
+	case typedControl(ev, "mex pause"):
 		return true, true
-	case "mex resume":
+	case typedControl(ev, "mex resume"):
 		return false, true
 	}
 	return false, false
@@ -180,7 +181,17 @@ func changeSessionPause(ev contract.Event, directory string, paused bool) bool {
 }
 
 func whatPrompt(ev contract.Event) bool {
-	return ev.Kind == contract.Prompt && ev.AgentID == "" && ev.Prompt != nil && ev.Prompt.Typed && ev.SessionID != "" && strings.EqualFold(strings.TrimSpace(ev.Prompt.Text), "mex what")
+	return typedControl(ev, "mex what")
+}
+
+// typedControl reports a main-session prompt that is the whole control and
+// nothing else. Every control matches the same way: some hosts end the typed
+// line with a newline, and case doesn't change what the person meant.
+func typedControl(ev contract.Event, control string) bool {
+	if ev.Kind != contract.Prompt || ev.AgentID != "" || ev.Prompt == nil || !ev.Prompt.Typed || ev.SessionID == "" || len(ev.SessionID) > 512 {
+		return false
+	}
+	return strings.EqualFold(strings.TrimSpace(ev.Prompt.Text), control)
 }
 
 func (h home) outputLevers() bool {

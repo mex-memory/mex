@@ -62,7 +62,7 @@ func TestHooksSchema(t *testing.T) {
 		names = append(names, name)
 	}
 	rows.Close()
-	if strings.Join(names, ",") != "aliases,compact_nudge_state,counters_go,deliveries,delivery_conflicts,delivery_touches,epoch_files,epoch_offers,epochs,followups,journal,journal_size,lane_offers,ledger,ledger_context,ledger_session_metrics,ledger_settlements,ledger_trials,lever_state,notices_shown,outline_guard,outline_originals,outputs,sessions,surface_cost_checks,surface_firings,surface_gates,surface_session_first,surface_stats,surface_windows,verdicts" {
+	if strings.Join(names, ",") != "aliases,compact_nudge_state,counters_go,deliveries,delivery_conflicts,delivery_touches,epoch_files,epoch_offers,epochs,followups,journal,journal_size,lane_offers,ledger,ledger_context,ledger_session_metrics,ledger_settlements,ledger_trials,lever_state,notices_shown,outline_guard,outline_originals,outputs,session_events,session_outbox,sessions,surface_cost_checks,surface_firings,surface_gates,surface_session_first,surface_stats,surface_windows,verdicts" {
 		t.Fatal(names)
 	}
 	session := Session{"s", "test", "f-012345678901234567890123", "/fixture", "now", "later", false}
@@ -383,10 +383,32 @@ func TestDamagedHooksDatabaseIsSetAsideAndReplaced(t *testing.T) {
 	}
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Millisecond)
 	defer cancel()
+	// A whole, current store opens without waiting for the recovery lock:
+	// hooks started together used to queue on it and run out of time.
+	healthy, err := openHookDatabaseWithin(ctx, location, testBudget, false, WriterBusyTimeoutMS)
+	if err != nil {
+		unlockHooksOpen(lock)
+		t.Fatal("a healthy store waited for the recovery lock", err)
+	}
+	healthy.Close()
+	// A damaged one still needs the lock to be set aside, and fails open.
+	if err := os.WriteFile(location.Hooks, junk, 0o600); err != nil {
+		unlockHooksOpen(lock)
+		t.Fatal(err)
+	}
 	_, err = openHookDatabaseWithin(ctx, location, testBudget, false, WriterBusyTimeoutMS)
 	unlockHooksOpen(lock)
 	if !errors.Is(err, ErrRecoveryBusy) || !errors.Is(err, context.DeadlineExceeded) || !Unavailable(err) {
 		t.Fatal("an active open lock did not fail open at the deadline", err)
+	}
+	if data, _ := os.ReadFile(location.Hooks); string(data) != string(junk) {
+		t.Fatal("a damaged store was set aside without the lock")
+	}
+	if _, err := SetAsideDamagedHooks(t.Context(), location.Hooks, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if err := PrepareHooks(location); err != nil {
+		t.Fatal(err)
 	}
 	if moved, err := SetAsideDamagedHooks(t.Context(), location.Hooks, time.Now()); moved != "" || err != nil {
 		t.Fatal("a released lock prevented reopening the healthy database", moved, err)

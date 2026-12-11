@@ -90,12 +90,34 @@ test('the pinned replies cover the recorded delivery moments', () => {
   assert.match(reply(claude, 0).additionalContext, /mx_brief01/);
   assert.deepEqual(claude.expected[1], { event: 'UserPromptSubmit', reply: {} });
   assert.match(reply(claude, 2).additionalContext, /^\[mex block\]\npool\.ts:1 export function rotatePool\(\) \{\n\nMEX: the person said "Inspect rotatePool in pool\.ts"\. If it is a lasting rule or fact for later sessions, save it in their words with mex note "<their words>" and tell them\. If it is only this task, do nothing\.$/);
-  assert.match(reply(claude, 4).additionalContext, /mx_recipe01/);
-  assert.match(reply(claude, 6).additionalContext, /mx_fix001/);
-  assert.match(reply(claude, 8).additionalContext, /mx_pool01/);
-  assert.equal(reply(claude, 9).permissionDecision, 'deny');
-  assert.match(reply(claude, 9).permissionDecisionReason, /openRawPool/);
-  assert.deepEqual(claude.expected[15], { event: 'PostCompact', reply: {} });
+  assert.match(reply(claude, 5).additionalContext, /mx_recipe01/);
+  assert.match(reply(claude, 7).additionalContext, /mx_fix001/);
+  assert.match(reply(claude, 10).additionalContext, /mx_pool01/);
+  assert.equal(reply(claude, 11).permissionDecision, 'deny');
+  assert.match(reply(claude, 11).permissionDecisionReason, /openRawPool/);
+  assert.deepEqual(claude.expected[18], { event: 'PostCompact', reply: {} });
+  // Each call has its own PostToolUse, as Claude Code sends it, and each
+  // turn ends in a Stop. These turns' commands and the denied edit don't
+  // send the agent back.
+  assert.deepEqual(claude.expected.filter(({ event }) => event === 'PostToolUse'), Array(3).fill({ event: 'PostToolUse', reply: {} }));
+  // The edit the speed bump stopped is told to the person at the turn's Stop.
+  assert.deepEqual(claude.expected.slice(-2), [
+    { event: 'Stop', reply: { systemMessage: 'MEX · stopped 1 edit in pool.ts: "Use the public pool helper when making changes" · type mex what to see more' } },
+    { event: 'SessionEnd', reply: {} },
+  ]);
+  assert.deepEqual(codex.expected.at(-1), { event: 'Stop', reply: {} });
   assert.match(reply(codex, 0).additionalContext, /mx_brief01/);
   assert.match(reply(codex, 3).additionalContext, /cache\.ts:1-3\n.*openCache/);
+});
+
+test('the send-back session pins a Stop that sends the agent back once', () => {
+  const stop = loadReplayCorpus(corpusDir).sessions.find(({ file }) => file === 'sessions/codex-stop.jsonl');
+  assert.ok(stop, 'the corpus has a session whose Stop sends the agent back');
+  const stops = stop.expected.filter(({ event }) => event === 'Stop');
+  assert.equal(stops.length, 2);
+  assert.equal(stops[0].reply.decision, 'block');
+  assert.match(stops[0].reply.reason, /You edited `src\/total\.mjs`\. CI runs `npm test` in `\.github\/workflows\/ci\.yml`.*\(mx_cicheck01\)/);
+  assert.equal(stops[0].reply.systemMessage, 'MEX · asked the agent to run npm test before finishing · type mex what to see more');
+  // The continuing Stop is never sent back again.
+  assert.deepEqual(stops[1], { event: 'Stop', reply: {} });
 });

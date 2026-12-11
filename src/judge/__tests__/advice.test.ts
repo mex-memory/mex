@@ -2,7 +2,7 @@ import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vite
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, symlinkSync, unlinkSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
 import { openRecord, type RecordWriter } from "../../record/index.js";
@@ -30,14 +30,15 @@ beforeAll(async () => {
   binary = await behaviorHookBinary(base);
 },300_000);
 beforeEach(() => {
-  const folder=realPath(mkdtempSync(join(base,"case-"))); root=join(folder,"repo"); home=join(folder,"home"); mkdirSync(root);
+  const folder=realPath(mkdtempSync(join(base,"case-"))); root=join(folder,"repo"); home=join(folder,".mex"); mkdirSync(root);
   git("init","-q","-b","work"); git("config","user.name","Fixture"); git("config","user.email","fixture@example.invalid");
   writeFileSync(join(root,"package.json"),old); baseline=commit("baseline");
   content=serializeEntry(note()); mkdirSync(join(root,".mex/learned"),{recursive:true}); writeFileSync(join(root,".mex/learned/mx_advice.md"),content);
   vi.stubEnv("MEX_HOME",home); vi.stubEnv("MEX_HOOK_BINARY",binary);
   writer=openRecord({home,projectPath:root,isNetwork:()=>false}); project=writer.checkout(root)!.project_id;
   hooks=new DatabaseSync(writer.location.hooks);
-  hooks.exec(`CREATE TABLE deliveries(id TEXT PRIMARY KEY,project_id TEXT,checkout TEXT,agent_id TEXT,epoch INTEGER,session_id TEXT,entry_id TEXT,form TEXT,action TEXT,moment TEXT,detail TEXT,title TEXT DEFAULT '',kind TEXT DEFAULT 'fact',level TEXT DEFAULT 'team');
+  hooks.exec(`CREATE TABLE deliveries(id TEXT PRIMARY KEY,project_id TEXT,checkout TEXT,agent_id TEXT,epoch INTEGER,session_id TEXT,entry_id TEXT,form TEXT,action TEXT,moment TEXT,detail TEXT,title TEXT DEFAULT '',kind TEXT DEFAULT 'fact',level TEXT DEFAULT 'team',ts TEXT DEFAULT '');
+    CREATE TABLE sessions(session_id TEXT PRIMARY KEY,agent TEXT,project_id TEXT,checkout TEXT,started_at TEXT,last_seen_at TEXT,paused INTEGER DEFAULT 0);
     CREATE TABLE epochs(session_id TEXT,agent_id TEXT,epoch INTEGER,closed INTEGER);
     CREATE TABLE delivery_touches(delivery_id TEXT);
     CREATE TABLE followups(id INTEGER PRIMARY KEY,delivery_id TEXT,kind TEXT,detail TEXT);
@@ -122,7 +123,9 @@ it("keeps temporal command associations out of advice-following estimates",()=>{
   receipt("unrelated",baseline);
   hooks.prepare("INSERT INTO epochs VALUES('session-unrelated','',0,1)").run();
   hooks.prepare("INSERT INTO followups(delivery_id,kind,detail) VALUES('unrelated','command',?)").run(JSON.stringify({version:1,key:"b".repeat(64),summary:"ran a shell command (arguments omitted)",external:false}));
-  const summary=()=>what({projectPath:root,home},"session-unrelated");
+  // The hook binary answers mex what. It finds the record as MEX does, in MEX_HOME/.mex.
+  vi.stubEnv("MEX_HOME",dirname(home));
+  const summary=()=>what({projectPath:root},"session-unrelated");
   expect(summary()).toMatchObject({gave:1,closedDeliveries:1,estimatedFalse:1});
   hooks.prepare("INSERT INTO followups(delivery_id,kind,detail) VALUES('unrelated','followed',NULL)").run();
   expect(summary().estimatedFalse).toBe(0);

@@ -320,6 +320,24 @@ export interface CiKnown {
   matrix: Record<string, string[]>;
 }
 
+/**
+ * The folder a workflow step runs in, from the root: the step's `working-directory`, else the
+ * job's default. "" is the root. Undefined when a person could not type it (an expression, a
+ * space, a parent folder).
+ */
+export function ciStepFolder(job: Record<string, unknown>, step: Record<string, unknown>): string | undefined {
+  const raw = step["working-directory"] ?? record(record(job.defaults)?.run)?.["working-directory"];
+  if (typeof raw !== "string") return "";
+  const folder = raw.trim().replace(/^\.(?:\/+|$)/u, "").replace(/\/+$/u, "");
+  if (!folder) return "";
+  return /^[A-Za-z0-9_.@+-]+(?:\/[A-Za-z0-9_.@+-]+)*$/u.test(folder) && !folder.split("/").includes("..") ? folder : undefined;
+}
+
+/** A command that runs in a folder, written the way a person runs it from the root. */
+export function inCiFolder(folder: string, command: string): string {
+  return folder ? `cd ${folder} && ${command}` : command;
+}
+
 /** Env and matrix literals a step can fill into a command. A key with several values is left out. */
 export function ciKnownFrom(workflow: Record<string, unknown>, job: Record<string, unknown>, step: Record<string, unknown>): CiKnown {
   const matrix = matrixLiterals(record(record(job.strategy)?.matrix));

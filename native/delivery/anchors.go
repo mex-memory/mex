@@ -223,7 +223,7 @@ func armAnchors(anchors []Anchor, snap *entries.Snapshot) []candidate {
 		for _, a := range anchors {
 			hit := inScope(it, a.Path)
 			for _, w := range it.Entry.When {
-				if w.Match == "literal" && w.Pattern != "" && strings.Contains(a.Text, w.Pattern) {
+				if w.Type != "file" && w.Match == "literal" && w.Pattern != "" && strings.Contains(a.Text, w.Pattern) {
 					hit = true
 				}
 			}

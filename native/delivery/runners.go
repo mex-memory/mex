@@ -22,20 +22,28 @@ func directTestRunner(words []string) bool {
 	b := baseName(words[0])
 	switch b {
 	case "go":
-		return len(words) > 1 && words[1] == "test" && !wordsContain(words, "-c")
+		// `go -C native test` runs in another folder; the subcommand follows.
+		if len(words) > 3 && words[1] == "-C" {
+			words = append([]string{words[0]}, words[3:]...)
+		}
+		return len(words) > 1 && words[1] == "test" && !wordsContain(words, "-c") && !goListsTests(words)
 	case "richgo":
 		return len(words) > 1 && words[1] == "test"
 	case "gotestsum":
 		return true
 	case "cargo":
 		sub := cargoSub(words)
-		return sub == "test" || sub == "nextest"
+		return (sub == "test" || sub == "nextest") && !wordsContain(words, "--no-run")
 	case "dotnet":
-		return len(words) > 1 && words[1] == "test"
+		return len(words) > 1 && words[1] == "test" && !wordsContain(words, "--list-tests") && !wordsContain(words, "-t")
 	case "deno", "vp", "bun":
 		return len(words) > 1 && words[1] == "test"
-	case "pytest", "py.test", "tox", "nox", "vitest", "jest", "mocha", "rspec":
+	case "pytest", "py.test":
+		return !wordsContain(words, "--collect-only") && !wordsContain(words, "--co")
+	case "tox", "nox", "vitest", "jest", "mocha", "rspec", "ava", "tap", "uvu":
 		return true
+	case "playwright":
+		return len(words) > 1 && words[1] == "test"
 	case "ctest":
 		// -N lists tests and does not run them.
 		return !wordsContain(words, "-N") && !wordsContain(words, "--show-only")
@@ -1079,6 +1087,13 @@ func (c *scriptCover) workspaceDirs() []string {
 func (c *scriptCover) expandGlob(pattern string) []string {
 	pattern = strings.TrimPrefix(strings.ReplaceAll(pattern, "\\", "/"), "./")
 	pattern = strings.Trim(pattern, "/")
+	if pattern != "" && !strings.ContainsAny(pattern, "*?[{!") {
+		// A workspace listed by its folder (`"workspaces": ["packages/api"]`).
+		if c.manifestExists(pattern) {
+			return []string{pattern}
+		}
+		return nil
+	}
 	if strings.Contains(pattern, "**") || strings.Count(pattern, "*") != 1 || !strings.HasSuffix(pattern, "/*") {
 		return nil
 	}
@@ -1145,6 +1160,8 @@ func unwrapRunners(words []string) []string {
 	for len(words) > 0 {
 		b := baseName(words[0])
 		switch {
+		case (b == "node" || b == "nodejs") && nodeEntryRunner(words) != nil:
+			words = nodeEntryRunner(words)
 		case b == "bundle" && len(words) > 1 && words[1] == "exec":
 			words = words[2:]
 		case (b == "uv" || b == "poetry" || b == "pipenv") && len(words) > 1 && words[1] == "run":
@@ -1160,6 +1177,57 @@ func unwrapRunners(words []string) []string {
 		}
 	}
 	return words
+}
+
+// nodeEntryRunner reads `node node_modules/vitest/vitest.mjs run …` and
+// `node node_modules/.bin/jest …` as the runner they start, followed by its
+// arguments. Node's own flags before the entry are skipped.
+func nodeEntryRunner(words []string) []string {
+	for i := 1; i < len(words); i++ {
+		w := words[i]
+		if strings.HasPrefix(w, "-") {
+			continue
+		}
+		if runner := nodeModulesRunner(w); runner != "" {
+			return append([]string{runner}, words[i+1:]...)
+		}
+		return nil
+	}
+	return nil
+}
+
+// nodeModulesRunner names the test runner a node_modules path starts, or "".
+func nodeModulesRunner(p string) string {
+	p = strings.ReplaceAll(p, "\\", "/")
+	at := strings.LastIndex(p, "node_modules/")
+	if at < 0 {
+		return ""
+	}
+	rest := p[at+len("node_modules/"):]
+	if bin, ok := strings.CutPrefix(rest, ".bin/"); ok {
+		name := baseName(bin)
+		name = strings.TrimSuffix(strings.TrimSuffix(strings.TrimSuffix(name, ".js"), ".mjs"), ".cjs")
+		if testRunnerPackages[name] != "" && !strings.Contains(bin, "/") {
+			return testRunnerPackages[name]
+		}
+		return ""
+	}
+	pkg, entry, ok := strings.Cut(rest, "/")
+	if strings.HasPrefix(pkg, "@") && ok {
+		var name string
+		name, entry, ok = strings.Cut(entry, "/")
+		pkg += "/" + name
+	}
+	if !ok || entry == "" {
+		return ""
+	}
+	return testRunnerPackages[pkg]
+}
+
+// testRunnerPackages maps a package, or its bin name, to the runner it is.
+var testRunnerPackages = map[string]string{
+	"vitest": "vitest", "jest": "jest", "jest-cli": "jest", "mocha": "mocha", "_mocha": "mocha",
+	"@playwright/test": "playwright", "playwright": "playwright", "ava": "ava", "tap": "tap", "uvu": "uvu",
 }
 
 func scriptOfCover(words []string) (string, string) {
@@ -1419,6 +1487,17 @@ func taskLeaf(task string) string {
 func argsHave(words []string, name string) bool {
 	for _, w := range words {
 		if strings.HasSuffix(baseName(w), name) {
+			return true
+		}
+	}
+	return false
+}
+
+// goListsTests: -list prints matching test names without running them.
+func goListsTests(words []string) bool {
+	for _, w := range words {
+		flag := strings.TrimPrefix(strings.TrimPrefix(w, "-"), "-")
+		if flag != w && (flag == "list" || strings.HasPrefix(flag, "list=")) {
 			return true
 		}
 	}

@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"strings"
+	"time"
 )
 
 func ValidLedgerTrial(trial string) bool {
@@ -71,6 +72,10 @@ func readLedgerHoldout(ctx context.Context, db queryRow, session, agent, trial s
 
 // ReadLedgerHoldout checks an opted-in candidate without ever creating a DB.
 func ReadLedgerHoldout(file, session, agent, trial string) (bool, error) {
+	return readLedgerHoldoutFile(file, session, agent, trial, ReaderOperationTimeout)
+}
+
+func readLedgerHoldoutFile(file, session, agent, trial string, timeout time.Duration) (bool, error) {
 	if _, err := os.Stat(file); err != nil {
 		if os.IsNotExist(err) {
 			return false, nil
@@ -82,7 +87,7 @@ func ReadLedgerHoldout(file, session, agent, trial string) (bool, error) {
 		return false, err
 	}
 	defer db.Close()
-	ctx, cancel := context.WithTimeout(context.Background(), ReaderOperationTimeout)
+	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	version, err := schemaVersion(ctx, db)
 	if err != nil || version < 13 {

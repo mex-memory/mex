@@ -124,29 +124,84 @@ func TestOffNoticeOncePerRepo(t *testing.T) {
 	if err := os.MkdirAll(sub, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	code, out := run(t, []string{"claude-code", "SessionStart"}, strings.NewReader(sessionStart(sub)), env)
-	var reply struct {
-		SystemMessage string `json:"systemMessage"`
+	if line, _ := personHook(t, env, "claude-code", "SessionStart", "s1", sub, nil); line != "" {
+		t.Fatal(line)
 	}
-	if err := json.Unmarshal([]byte(out), &reply); code != 0 || err != nil || reply.SystemMessage != offNotice {
-		t.Fatalf("first session: code %d, %q", code, out)
+	if line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", "s1", sub, nil); line != "MEX · Off in this repo · run mex in a terminal to turn it on" {
+		t.Fatal(line)
 	}
 	// Same repo, another folder and another agent: once per repo.
 	for _, agent := range []string{"claude-code", "codex"} {
-		_, out = run(t, []string{agent, "SessionStart"}, strings.NewReader(sessionStart(root)), env)
-		assertEmptyReply(t, 0, out)
+		personHook(t, env, agent, "SessionStart", "s2", root, nil)
+		if line, _ := personHook(t, env, agent, "UserPromptSubmit", "s2", root, nil); line != "" {
+			t.Fatal(line)
+		}
 	}
 	// Other events never carry it.
-	_, out = run(t, []string{"claude-code", "Stop"}, strings.NewReader(`{"session_id":"s","hook_event_name":"Stop","cwd":"`+strings.ReplaceAll(t.TempDir(), `\`, `\\`)+`"}`), env)
+	_, out := run(t, []string{"claude-code", "Stop"}, strings.NewReader(`{"session_id":"s","hook_event_name":"Stop","cwd":"`+strings.ReplaceAll(t.TempDir(), `\`, `\\`)+`"}`), env)
 	assertEmptyReply(t, 0, out)
 }
 
-func TestOffNoticeCodexFormat(t *testing.T) {
-	_, env := fakeHome(t, true)
-	root := repo(t, t.TempDir())
-	_, out := run(t, []string{"codex", "SessionStart"}, strings.NewReader(sessionStart(root)), env)
-	if !strings.Contains(out, `"systemMessage":"MEX is off here.`) {
-		t.Fatalf("got %q", out)
+func TestOffNoticeShowsAtTheFirstMomentEachSurfaceShows(t *testing.T) {
+	cases := []struct {
+		agent, entrypoint, first string
+	}{
+		{"codex", "", "UserPromptSubmit"},
+		{"codex", "cli", "UserPromptSubmit"},
+		{"claude-code", "cli", "SessionStart"},
+		{"claude-code", "claude-desktop", "UserPromptSubmit"},
+		{"claude-code", "claude-vscode", "UserPromptSubmit"},
+		{"claude-code", "", "UserPromptSubmit"},
+		{"claude-code", "sdk-ts", "UserPromptSubmit"},
+	}
+	for _, c := range cases {
+		name := c.entrypoint
+		if name == "" {
+			name = "unknown"
+		}
+		t.Run(c.agent+"/"+name, func(t *testing.T) {
+			h, env := fakeHome(t, true)
+			env = withEnv(env, map[string]string{"CLAUDE_CODE_ENTRYPOINT": c.entrypoint})
+			root := repo(t, t.TempDir())
+			real, err := place.RealPath(root)
+			if err != nil {
+				t.Fatal(err)
+			}
+			db := filepath.Join(h.mex, "hooks.db")
+			read := func() []localrecord.SessionLine {
+				t.Helper()
+				_, lines, err := localrecord.ReadSessionActivity(db, c.agent, "s", real)
+				if err != nil {
+					t.Fatal(err)
+				}
+				return lines
+			}
+			const want = "MEX · Off in this repo · run mex in a terminal to turn it on"
+			line, _ := personHook(t, env, c.agent, "SessionStart", "s", root, nil)
+			lines := read()
+			if len(lines) != 1 || lines[0].Kind != "off" {
+				t.Fatalf("session start queued %+v", lines)
+			}
+			if c.first == "SessionStart" {
+				if line != want || lines[0].ShownAt == "" || lines[0].Moment != "session_start" {
+					t.Fatalf("session start line %q row %+v", line, lines[0])
+				}
+			} else if line != "" || lines[0].ShownAt != "" || lines[0].Moment != "" {
+				t.Fatalf("hidden session start was marked shown: %q %+v", line, lines[0])
+			}
+			line, _ = personHook(t, env, c.agent, "UserPromptSubmit", "s", root, nil)
+			lines = read()
+			if c.first == "UserPromptSubmit" {
+				if line != want || len(lines) != 1 || lines[0].ShownAt == "" || lines[0].Moment != "prompt" {
+					t.Fatalf("prompt line %q row %+v", line, lines)
+				}
+			} else if line != "" {
+				t.Fatalf("repeated at the prompt: %q", line)
+			}
+			if line, _ = personHook(t, env, c.agent, "Stop", "s", root, nil); line != "" {
+				t.Fatalf("repeated at stop: %q", line)
+			}
+		})
 	}
 }
 
@@ -157,13 +212,11 @@ func TestOffNoticeNamesTheUpgradeInA08Repo(t *testing.T) {
 	upgraded := repo(t, t.TempDir())
 	write(t, filepath.Join(upgraded, ".mex", "ROUTER.md"), "# Router\n")
 	write(t, filepath.Join(upgraded, ".mex", "config.json"), `{"knowledge":{"version":1,"shared":true},"upgrade":{"from":"0.8"}}`)
-	for root, want := range map[string]string{legacy: legacyNotice, upgraded: offNotice} {
-		_, out := run(t, []string{"claude-code", "SessionStart"}, strings.NewReader(sessionStart(root)), env)
-		var reply struct {
-			SystemMessage string `json:"systemMessage"`
-		}
-		if err := json.Unmarshal([]byte(out), &reply); err != nil || reply.SystemMessage != want {
-			t.Errorf("%s: got %q, want %q", root, out, want)
+	for root, want := range map[string]string{legacy: "run mex upgrade in a terminal", upgraded: "run mex in a terminal to turn it on"} {
+		session := place.ShortHash(root)
+		personHook(t, env, "claude-code", "SessionStart", session, root, nil)
+		if line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", session, root, nil); !strings.HasSuffix(line, " · "+want) {
+			t.Errorf("%s: got %q, want next step %q", root, line, want)
 		}
 	}
 }

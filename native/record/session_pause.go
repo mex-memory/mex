@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"os"
 	"time"
 )
 
@@ -22,7 +23,7 @@ func (hooks *Hooks) SetSessionPaused(session Session, publish func(bool) error) 
 		return err
 	}
 	defer conn.Close()
-	if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
+	if err := hooks.retryStatement(ctx, conn, "BEGIN IMMEDIATE"); err != nil {
 		return err
 	}
 	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
@@ -48,4 +49,66 @@ VALUES(?,?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET last_seen_at=exclude
 		_ = publish(previous)
 	}
 	return err
+}
+
+// CheckoutSessions lists the sessions recorded for one checkout, most recently
+// seen first, for the terminal session commands. It never creates or
+// migrates storage.
+func CheckoutSessions(file, project, checkout string, limit int) ([]Session, error) {
+	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	db, err := openDatabase(file, true)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), ReaderOperationTimeout)
+	defer cancel()
+	version, err := schemaVersion(ctx, db)
+	if err != nil {
+		return nil, err
+	}
+	if version > SchemaVersion {
+		return nil, futureSchema("hooks.db", version)
+	}
+	rows, err := db.QueryContext(ctx, `SELECT session_id,agent,project_id,checkout,started_at,last_seen_at,paused FROM sessions
+		WHERE project_id=? AND checkout=? ORDER BY last_seen_at DESC,session_id LIMIT ?`, project, checkout, limit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sessions []Session
+	for rows.Next() {
+		var s Session
+		if err = rows.Scan(&s.SessionID, &s.Agent, &s.ProjectID, &s.Checkout, &s.StartedAt, &s.LastSeenAt, &s.Paused); err != nil {
+			return nil, err
+		}
+		sessions = append(sessions, s)
+	}
+	return sessions, rows.Err()
+}
+
+// FindSession reads one session by id without creating storage.
+func FindSession(file, id string) (*Session, error) {
+	if _, err := os.Stat(file); errors.Is(err, os.ErrNotExist) {
+		return nil, nil
+	}
+	db, err := openDatabase(file, true)
+	if err != nil {
+		return nil, err
+	}
+	defer db.Close()
+	ctx, cancel := context.WithTimeout(context.Background(), ReaderOperationTimeout)
+	defer cancel()
+	var s Session
+	err = db.QueryRowContext(ctx, "SELECT session_id,agent,project_id,checkout,started_at,last_seen_at,paused FROM sessions WHERE session_id=?", id).
+		Scan(&s.SessionID, &s.Agent, &s.ProjectID, &s.Checkout, &s.StartedAt, &s.LastSeenAt, &s.Paused)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &s, nil
 }

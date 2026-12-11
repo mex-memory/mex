@@ -38,10 +38,10 @@ export function buildKnowledgeCommands(): Command[] {
         for (const line of formatPatternReport(patterns)) console.log(line);
       }
     }));
-  const sessionWhat = new Command("what").description("Read what MEX gave or withheld this session")
+  const sessionWhat = new Command("what").description("Show what MEX did in the latest session here")
  .option("--session <id>","Session identifier").option("--surfaces","Read surface efficacy and controls").option("--json","Print receipt titles and counts as JSON")
  .action(async opts=>run(opts.json,async()=>{
-   const {what,whatLine,surfaces}=await import("./what.js");
+   const {what,surfaces}=await import("./what.js");
    if (opts.surfaces) {
      const result=surfaces({projectPath:process.cwd()});
      if(opts.json)console.log(JSON.stringify({ok:true,...result}));
@@ -54,8 +54,22 @@ export function buildKnowledgeCommands(): Command[] {
      }
      return;
    }
-   const result=what({projectPath:process.cwd()},opts.session);if(opts.json)console.log(JSON.stringify({ok:true,...result}));else {console.log(whatLine(result));for(const it of result.items)console.log(`${it.action} ${it.id} ${it.title}`);if(result.partial)console.log("More receipts exist; this view reached its work limit.");}
+   const result=what({projectPath:process.cwd()},opts.session);if(opts.json)console.log(JSON.stringify(result));else console.log(result.lines.join("\n"));
  }));
+  // The terminal twin of typing mex pause or mex resume in a session. Copilot, Devin,
+  // Kiro and OpenCode can't consume a typed prompt, so this is their only session control.
+  const sessionSwitches = (["pause", "resume"] as const).map(action => new Command(action)
+    .description(action === "pause" ? "Pause MEX for the session running here" : "Resume MEX for a paused session here")
+    .option("--session <id>", "Act on this session instead")
+    .option("--json", "Print the session acted on as JSON")
+    .action(async opts => run(opts.json, async () => {
+      const { setSessionPause } = await import("./what.js");
+      const result = setSessionPause(action === "pause", { projectPath: process.cwd() }, opts.session);
+      if (opts.json) console.log(JSON.stringify(result));
+      else if (result.ok) console.log(result.message);
+      else console.error(result.message);
+      if (!result.ok) process.exitCode = 1;
+    })));
  const save = new Command("note")
     .alias("log")
     .description("Save a personal fact and its reason (log remains an alias for one release)")
@@ -473,7 +487,7 @@ export function buildKnowledgeCommands(): Command[] {
         console.log(`${r.id} [${label[r.state]}] ${r.one_line}\n  cites ${r.commit.slice(0, 7)}${last ? `; ${last.event} ${last.at.slice(0, 10)} via ${last.matched_by}${last.landed_sha ? ` (${last.landed_sha.slice(0, 7)})` : ""}` : ""}`);
       }
     }));
-  return [adviceReport, sessionWhat, save, search, full, change, ...retire, ...aids, entries, decisions, hints, rules, share, brief, buildReviewCommand()];
+  return [adviceReport, sessionWhat, ...sessionSwitches, save, search, full, change, ...retire, ...aids, entries, decisions, hints, rules, share, brief, buildReviewCommand()];
 }
 /** After a share: the pull request, or the push command (MEX doesn't push on its own). */
 function nextStep(done: { branch: string; pr?: string }): string {

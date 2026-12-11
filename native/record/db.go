@@ -9,6 +9,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -19,7 +20,7 @@ import (
 	"modernc.org/sqlite"
 )
 
-const SchemaVersion = 15
+const SchemaVersion = 18
 
 // Node adds record.db columns this reader does not use. Keep this at Node's RECORD_SCHEMA_VERSION.
 const RecordSchemaVersion = 9
@@ -52,6 +53,9 @@ var hookMigrationFiles = [...]string{
 	"0005_probes.sql", "0006_intent.sql", "0007_surfaces.sql", "0008_search_answers.sql",
 	"0009_budget_lanes.sql", "0010_false_send_counts.sql", "0011_ledger_settlements.sql", "0012_ledger_pricing.sql",
 	"0013_ledger_session_metrics.sql", "0014_output_levers.sql", "0015_journal_edits.sql",
+	"0016_stop_evidence.sql",
+	"0017_session_activity.sql",
+	"0018_runner_parts.sql",
 }
 
 type migration struct {
@@ -191,16 +195,21 @@ func databaseURI(path string) (url.URL, error) {
 }
 
 func openDatabaseWithBusyTimeout(path string, readOnly bool, busyTimeout int) (*sql.DB, error) {
+	mode := "rwc"
+	if readOnly {
+		mode = "ro"
+	}
+	return openDatabaseMode(path, mode, busyTimeout)
+}
+
+func openDatabaseMode(path, mode string, busyTimeout int) (*sql.DB, error) {
+	readOnly := mode == "ro"
 	uri, err := databaseURI(path)
 	if err != nil {
 		return nil, err
 	}
 	query := url.Values{}
-	if readOnly {
-		query.Set("mode", "ro")
-	} else {
-		query.Set("mode", "rwc")
-	}
+	query.Set("mode", mode)
 	query.Add("_pragma", fmt.Sprintf("busy_timeout(%d)", busyTimeout))
 	query.Add("_pragma", "foreign_keys(1)")
 	if readOnly {
@@ -297,6 +306,20 @@ func openHookDatabaseWithin(ctx context.Context, location Location, limits budge
 	if location.Directory == "" {
 		location.Directory = filepath.Dir(location.Hooks)
 	}
+	// A whole, current store needs no recovery, so it opens without the
+	// recovery lock. That lock is held through the header read's busy
+	// retries; with every hook taking it, hooks started together queued on
+	// it and ran out of time ("record-open"). Anything else, a store to
+	// create, migrate or set aside, takes the lock as before.
+	if walDatabaseHeader(location.Hooks) {
+		// Busy means the store is live: say so without queueing on the lock.
+		// Anything else, such as a store set aside a moment ago, is for the
+		// locked open below to judge.
+		hooks, err := openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout, true)
+		if err == nil || lockedDatabase(err) || ctx.Err() != nil {
+			return hooks, err
+		}
+	}
 	lock, err := lockHooksOpen(ctx, location.Hooks)
 	if err != nil {
 		return nil, err
@@ -308,7 +331,7 @@ func openHookDatabaseWithin(ctx context.Context, location Location, limits budge
 		return nil, err
 	}
 	if !short {
-		hooks, err := openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout)
+		hooks, err := openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout, false)
 		if !Damaged(err) {
 			return hooks, err
 		}
@@ -316,7 +339,7 @@ func openHookDatabaseWithin(ctx context.Context, location Location, limits budge
 	if _, err = setAsideHooks(ctx, location.Hooks, time.Now()); err != nil {
 		return nil, err
 	}
-	return openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout)
+	return openHookDatabaseOnce(ctx, location, limits, counterOnly, busyTimeout, false)
 }
 
 // SQLite can read less than a page as an empty database and write a page
@@ -332,10 +355,39 @@ func shortHooksFile(path string) (bool, error) {
 	return info.Mode().IsRegular() && info.Size() < 512, nil
 }
 
-func openHookDatabaseOnce(ctx context.Context, location Location, limits budget, counterOnly bool, busyTimeout int) (*Hooks, error) {
-	db, err := openDatabaseWithBusyTimeout(location.Hooks, false, busyTimeout)
+// walDatabaseHeader reports a file that starts like a whole SQLite database
+// in WAL mode. Only such a file is opened without the recovery lock: SQLite
+// may write to anything else it opens, and recovery may be renaming it.
+func walDatabaseHeader(path string) bool {
+	f, err := os.Open(path)
+	if err != nil {
+		return false
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil || !info.Mode().IsRegular() || info.Size() < 512 {
+		return false
+	}
+	header := make([]byte, 20)
+	if _, err := io.ReadFull(f, header); err != nil {
+		return false
+	}
+	// Bytes 18 and 19 are the write and read versions; 2 is WAL.
+	return string(header[:16]) == "SQLite format 3\x00" && header[18] == 2 && header[19] == 2
+}
+
+// errNotCurrent: the store needs creating or migrating, which only an open
+// holding the recovery lock does.
+var errNotCurrent = errors.New("hooks.db needs migrating")
+
+func openHookDatabaseOnce(ctx context.Context, location Location, limits budget, counterOnly bool, busyTimeout int, currentOnly bool) (*Hooks, error) {
+	db, version, err := openHookFile(ctx, location.Hooks, limits, busyTimeout, !currentOnly)
 	if err != nil {
 		return nil, err
+	}
+	if currentOnly && version != SchemaVersion {
+		_ = db.Close()
+		return nil, errNotCurrent
 	}
 	var counterReader *sql.DB
 	if counterOnly {
@@ -359,16 +411,8 @@ func openHookDatabaseOnce(ctx context.Context, location Location, limits budget,
 			return nil, err
 		}
 	}
-	version, err := schemaVersion(ctx, db)
-	if err == nil && version > SchemaVersion {
+	if version > SchemaVersion {
 		err = futureSchema("hooks.db", version)
-	}
-	if err == nil {
-		var mode string
-		err = db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode)
-		if err == nil && mode != "wal" {
-			_, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL")
-		}
 	}
 	if err == nil && version < SchemaVersion {
 		var steps []migration
@@ -688,13 +732,23 @@ func (hooks *Hooks) write(ctx context.Context, statement string, args ...any) er
 }
 
 func (hooks *Hooks) retryStatement(ctx context.Context, conn *sql.Conn, statement string, args ...any) error {
+	return retryConn(ctx, conn, hooks.budget.writerBusy, hooks.busyTimeout(), func() error {
+		_, err := conn.ExecContext(ctx, statement, args...)
+		return err
+	})
+}
+
+// retryConn runs one statement in short busy waits. SQLite's own handler
+// backs off to 50–100ms sleeps, so hooks that start together miss a lock
+// that frees in between. The total wait stays `busy`; it does not restart.
+func retryConn(ctx context.Context, conn *sql.Conn, busy time.Duration, restoreMS int, run func() error) error {
 	var err error
-	until := time.Now().Add(hooks.budget.writerBusy)
+	until := time.Now().Add(busy)
 	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-25*time.Millisecond).Before(until) {
 		until = deadline.Add(-25 * time.Millisecond)
 	}
 	defer func() {
-		_, _ = conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", hooks.busyTimeout()))
+		_, _ = conn.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", restoreMS))
 	}()
 	for {
 		remaining := time.Until(until).Milliseconds()
@@ -711,7 +765,7 @@ func (hooks *Hooks) retryStatement(ctx context.Context, conn *sql.Conn, statemen
 		if _, err = conn.ExecContext(ctx, fmt.Sprintf("PRAGMA busy_timeout=%d", wait)); err != nil {
 			return err
 		}
-		_, err = conn.ExecContext(ctx, statement, args...)
+		err = run()
 		if err == nil {
 			return nil
 		}
@@ -728,6 +782,86 @@ func (hooks *Hooks) retryStatement(ctx context.Context, conn *sql.Conn, statemen
 		case <-time.After(time.Millisecond):
 		}
 	}
+}
+
+// openHookFile opens hooks.db and reads the header. Short busy waits restart
+// SQLite's backoff without opening and configuring a fresh connection on
+// each attempt. Restore the caller's busy timeout before returning it.
+//
+// Only an open holding the recovery lock may create the file or change its
+// journal mode. Without the lock, the file seen a moment ago may have just
+// been set aside, and its replacement may still be half made: writing to
+// either races the recovery.
+func openHookFile(ctx context.Context, path string, limits budget, busyTimeout int, create bool) (*sql.DB, int, error) {
+	const headerSliceMS = 25
+	mode := "rw"
+	if create {
+		mode = "rwc"
+	}
+	db, err := openDatabaseMode(path, mode, min(busyTimeout, headerSliceMS))
+	if err != nil {
+		return nil, 0, err
+	}
+	var version int
+	read := func() error {
+		var err error
+		version, err = readHookHeader(ctx, db, create)
+		return err
+	}
+	if busyTimeout <= headerSliceMS {
+		err = read()
+	} else {
+		err = retryHookHeader(ctx, limits.writerBusy, read)
+		if err == nil {
+			_, err = db.ExecContext(context.Background(), fmt.Sprintf("PRAGMA busy_timeout=%d", busyTimeout))
+		}
+	}
+	if err != nil {
+		_ = db.Close()
+		return nil, 0, err
+	}
+	return db, version, nil
+}
+
+func retryHookHeader(ctx context.Context, wait time.Duration, read func() error) error {
+	until := time.Now().Add(wait)
+	if deadline, ok := ctx.Deadline(); ok && deadline.Add(-25*time.Millisecond).Before(until) {
+		until = deadline.Add(-25 * time.Millisecond)
+	}
+	for {
+		err := read()
+		if !lockedDatabase(err) || time.Until(until) <= time.Millisecond {
+			return err
+		}
+		select {
+		case <-ctx.Done():
+			return err
+		case <-time.After(time.Millisecond):
+		}
+		if !time.Now().Before(until) {
+			return err
+		}
+	}
+}
+
+func readHookHeader(ctx context.Context, db *sql.DB, setWAL bool) (int, error) {
+	version, err := schemaVersion(ctx, db)
+	if err != nil {
+		return 0, err
+	}
+	var mode string
+	if err = db.QueryRowContext(ctx, "PRAGMA journal_mode").Scan(&mode); err != nil {
+		return 0, err
+	}
+	if mode != "wal" {
+		if !setWAL {
+			return 0, errNotCurrent
+		}
+		if _, err = db.ExecContext(ctx, "PRAGMA journal_mode=WAL"); err != nil {
+			return 0, err
+		}
+	}
+	return version, nil
 }
 
 func (hooks *Hooks) Session(id string) (*Session, error) {

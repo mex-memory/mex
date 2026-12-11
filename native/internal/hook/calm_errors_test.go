@@ -62,7 +62,7 @@ func TestHookIgnoresUnknownClaudeEvent(t *testing.T) {
 	}
 }
 
-func TestClaudeShowsNewHookErrorsAtSessionStart(t *testing.T) {
+func TestClaudeShowsNewHookErrorsAtTheFirstPrompt(t *testing.T) {
 	h, env := fakeHome(t, true)
 	root := repo(t, t.TempDir())
 	register(t, h, root, projectID, "on", "")
@@ -79,7 +79,11 @@ func TestClaudeShowsNewHookErrorsAtSessionStart(t *testing.T) {
 			t.Fatal(err)
 		}
 		code, out := run(t, []string{"claude-code", "SessionStart"}, bytes.NewReader(payload), env)
-		assertHookErrorNotice(t, code, out, wantNotice)
+		assertHookErrorNotice(t, code, out, false)
+		line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", sessionID, root, nil)
+		if strings.Contains(line, "1 hook error") != wantNotice {
+			t.Fatal(line)
+		}
 	}
 
 	noteHookError(h.mex, "claude-code", "Stop", errPanic, "test panic", time.Now().Add(-time.Minute))
@@ -114,7 +118,14 @@ func TestSubagentStartLeavesHookErrorForCodexSessionStart(t *testing.T) {
 	}
 
 	code, out = run(t, []string{"codex", "SessionStart"}, strings.NewReader(sessionStart(root)), env)
-	assertHookErrorNotice(t, code, out, true)
+	assertHookErrorNotice(t, code, out, false)
+	if got := readHookErrorRecord(t, h.mex).ShownAt; got != shownAt {
+		t.Fatalf("unknown Codex surface marked an error shown: %q", got)
+	}
+	line, _ := personHook(t, env, "claude-code", "UserPromptSubmit", "claude-main", root, nil)
+	if !strings.Contains(line, "1 hook error") {
+		t.Fatal(line)
+	}
 }
 
 func TestHookRecordsRecoveredPanic(t *testing.T) {
@@ -153,7 +164,7 @@ func assertHookErrorNotice(t *testing.T, code int, out string, wantNotice bool) 
 		}
 		return
 	}
-	if !strings.Contains(reply.SystemMessage, "MEX · 1 hook error ") || !strings.Contains(reply.SystemMessage, "`mex doctor`") {
+	if !strings.Contains(reply.SystemMessage, "MEX · 1 hook error ") || !strings.Contains(reply.SystemMessage, "run mex doctor in a terminal") {
 		t.Fatalf("systemMessage = %q, want a notice for one hook error with the mex doctor command", reply.SystemMessage)
 	}
 }

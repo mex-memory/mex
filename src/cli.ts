@@ -116,7 +116,7 @@ export function isFirstRunNoticeExemptCommand(commandName?: string): boolean {
     || commandName === "spec"
     || commandName === "note" || commandName === "log" || commandName === "recall" || commandName === "expand"
     || commandName === "edit" || commandName === "wrong" || commandName === "forget"
-    || commandName === "what" || commandName === "report"
+    || commandName === "what" || commandName === "pause" || commandName === "resume" || commandName === "report"
     || commandName === "hints" || commandName === "rules" || commandName === "share" || commandName === "brief" || commandName === "upgrade"
     || commandName === "skills" || commandName === "install" || commandName === "uninstall"
     || commandName === "off" || commandName === "on" || commandName === "capture" || commandName === "handoff" || commandName === "compact"
@@ -188,7 +188,7 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
   let family = actionCommand;
   while (family.parent && family.parent !== program) family = family.parent;
   // Uninstall must not recreate the launcher or restart pending jobs.
-  if (family.name() === "uninstall" || family.name() === "off" || family.name() === "capture" || family.name() === "compact"
+  if (family.name() === "uninstall" || family.name() === "off" || family.name() === "pause" || family.name() === "capture" || family.name() === "compact"
     || family.name() === "status" || family.name() === "doctor"
     || (family.name() === "report" && (family.opts().ledger || family.opts().holdout))
     || (family.name() === "upgrade" && (Number(process.exitCode ?? 0) !== 0 || (!family.opts().apply && !family.opts().finish)))
@@ -1595,7 +1595,9 @@ const publicDescriptions: Record<string, string> = {
   rules: "Read agent rule files and show lines that need review",
   handoff: "Leave a branch handoff for a teammate",
   upgrade: "Preview the upgrade from 0.8; apply after review",
-  what: "Show what MEX gave or held back this session",
+  what: "Show what MEX did in the latest session here",
+  pause: "Pause MEX for the agent session running here",
+  resume: "Resume MEX for a paused agent session here",
   brief: "Preview what a new session will receive",
   config: "Change MEX settings",
   telemetry: "Inspect anonymous usage counts or turn them off",

@@ -496,6 +496,18 @@ describe("agent settings format", () => {
     expect((result.hooks as any).SessionEnd[0].hooks[0].timeout).toBe(3);
   });
 
+  it("installs Claude and Codex timeouts the hook can finish inside", () => {
+    // The hook gives up 400 ms before these. A change here has to change the hook too.
+    const command = { path: "mex-hook", args: [] as string[] };
+    for (const agent of ["claude-code", "codex"] as const) {
+      const hooks = parseSettings(installSettings(null, agent, command, "linux")).hooks as Record<string, Array<{ hooks: Array<{ timeout: number }> }>>;
+      for (const [event, group] of Object.entries(hooks)) {
+        const want = event === "SessionEnd" ? agent === "claude-code" ? 1 : 3 : 10;
+        expect(group[0]?.hooks[0]?.timeout, `${agent} ${event}`).toBe(want);
+      }
+    }
+  });
+
   it("leaves a settings file alone on reinstall, and keeps the person's order when something does change", () => {
     const command = { path: "C:\\home\\.mex\\bin\\mex-hook.exe", args: [] };
     const mine = { hooks: [{ type: "command", command: "my-hook.exe" }] };

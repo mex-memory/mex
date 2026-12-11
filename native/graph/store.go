@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 
 	"github.com/mex-memory/mex/native/index"
 	"github.com/mex-memory/mex/native/internal/sqliteuri"
@@ -113,12 +114,18 @@ func OpenStore(recordDirectory, projectID, checkout string, isTest func(string) 
 // testDirectory and testFile tell a test file by its path, as the file index
 // does (src/file-index/classify.ts), for reads without a file index.
 var (
-	testDirectory = regexp.MustCompile(`(?i)(^|/)(__tests__|__test__|tests?|specs?|e2e|cypress)/`)
-	testFile      = regexp.MustCompile(`(?i)\.(test|spec|e2e-spec|e2e)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.pyi?$|_tests?\.pyi?$|(^|/)conftest\.py$|(^|/)tests?\.rs$|_tests?\.rs$|tests?\.cs$|_test\.go$`)
+	testDirectory = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`(?i)(^|/)(__tests__|__test__|tests?|specs?|e2e|cypress)/`)
+	})
+	testFile = sync.OnceValue(func() *regexp.Regexp {
+		return regexp.MustCompile(`(?i)\.(test|spec|e2e-spec|e2e)\.[cm]?[jt]sx?$|(^|/)test_[^/]*\.(pyi?|rb)$|_tests?\.pyi?$|(^|/)conftest\.py$|(^|/)tests?\.rs$|_tests?\.rs$|tests?\.cs$|_test\.go$|_(test|spec)\.rb$|(?-i:Test)\.(java|php)$`)
+	})
 )
 
 // TestPath tells a test file by its path alone.
-func TestPath(path string) bool { return testDirectory.MatchString(path) || testFile.MatchString(path) }
+func TestPath(path string) bool {
+	return testDirectory().MatchString(path) || testFile().MatchString(path)
+}
 
 func attachOverlayBase(db *sql.DB, base string) error {
 	var named string

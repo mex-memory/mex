@@ -71,12 +71,16 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	if t := ev.Tool.Name; t != contract.ToolEdit && t != contract.ToolWrite && t != contract.ToolPatch && t != contract.ToolShell {
 		return contract.Reply{}
 	}
+	if env.fault("speed-bump") {
+		return contract.Reply{}
+	}
 	found := bumpCandidates(ev, env)
 	if len(found) == 0 {
 		return contract.Reply{}
 	}
 	h, err := record.OpenHooks(record.Location{Directory: env.RecordDirectory, Hooks: filepath.Join(env.RecordDirectory, "hooks.db")})
 	if err != nil {
+		env.fail("speed-bump", err)
 		return contract.Reply{}
 	}
 	defer h.Close()
@@ -86,6 +90,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	defer retirements.Close()
 	epoch, _, err := h.CurrentEpoch(ev.SessionID, ev.AgentID)
 	if err != nil {
+		env.fail("speed-bump", err)
 		return contract.Reply{}
 	}
 	file := bumpStatePath(env.RecordDirectory, ev)
@@ -167,7 +172,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 			shaped := shapeBump(b, it, verdict)
 			if shaped.action != "given" {
 				if it.Entry.Learned() && shaped.action == "replaced" && rechecking == "" {
-					rechecking = learnedPointer(id)
+					rechecking = contract.MarkAs("recheck", learnedPointer(id))
 				}
 				continue
 			}
@@ -177,9 +182,14 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 		}
 		if state.Stopped[id] {
 			// The agent went ahead: this rule is being changed on purpose.
-			if !state.Passed[id] {
+			// Each file it goes ahead in is its own crossing, the stopped
+			// edit made again too, so every file is named.
+			if !state.passedIn(id, b.rel) {
 				state.Passed[id] = true
-				state.remember(b)
+				state.PassedFiles[id] = append(state.PassedFiles[id], b.rel)
+				if env.SessionActivity == nil {
+					state.remember(b)
+				}
 				overrides = append(overrides, b)
 			}
 			continue
@@ -188,6 +198,7 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	}
 	if len(stop) == 0 {
 		if len(overrides) > 0 && state.save(file) == nil {
+			recordBumpActivity(ev, env, epoch.Number, nil, overrides)
 			noteCrossings(env, overrides)
 			bumpReceipts(h, ev, env, epoch.Number, overrides, "control", "override")
 		}
@@ -198,9 +209,11 @@ func SpeedBump(ev contract.Event, env Environment) contract.Reply {
 	for _, b := range stop {
 		state.Stopped[b.item.Entry.ID] = true
 	}
-	if state.save(file) != nil {
+	if err := state.save(file); err != nil {
+		env.fail("speed-bump", err)
 		return contract.Reply{} // without a record it could stop twice
 	}
+	recordBumpActivity(ev, env, epoch.Number, stop, overrides)
 	noteCrossings(env, overrides)
 	bumpReceipts(h, ev, env, epoch.Number, overrides, "control", "override")
 	fullStops := map[[4]string]bool{}
@@ -648,7 +661,19 @@ type bumpState struct {
 	Epoch   int             `json:"epoch"`
 	Stopped map[string]bool `json:"stopped"`
 	Passed  map[string]bool `json:"passed"` // stopped, then repeated: deliberate
-	Crossed []crossedNote   `json:"crossed,omitempty"`
+	// PassedFiles are the files each passed rule was crossed in.
+	PassedFiles map[string][]string `json:"passed_files,omitempty"`
+	Crossed     []crossedNote       `json:"crossed,omitempty"`
+}
+
+// passedIn reports a crossing of the rule already recorded for this file.
+// A state saved before files were kept knows only the rule.
+func (s *bumpState) passedIn(id, rel string) bool {
+	files, kept := s.PassedFiles[id]
+	if !kept {
+		return s.Passed[id] && rel == ""
+	}
+	return slices.Contains(files, rel)
 }
 
 func (s *bumpState) remember(b bump) {
@@ -739,6 +764,9 @@ func loadBumpState(file string, epoch int) *bumpState {
 	if s.Passed == nil {
 		s.Passed = map[string]bool{}
 	}
+	if s.PassedFiles == nil {
+		s.PassedFiles = map[string][]string{}
+	}
 	return s
 }
 
@@ -823,6 +851,18 @@ func mergeBump(disk, ours *bumpState) *bumpState {
 	for id, on := range ours.Passed {
 		if on {
 			out.Passed[id] = true
+		}
+	}
+	for _, side := range []*bumpState{disk, ours} {
+		for id, files := range side.PassedFiles {
+			if out.PassedFiles == nil {
+				out.PassedFiles = map[string][]string{}
+			}
+			for _, rel := range files {
+				if !slices.Contains(out.PassedFiles[id], rel) {
+					out.PassedFiles[id] = append(out.PassedFiles[id], rel)
+				}
+			}
 		}
 	}
 	seen := map[string]int{}

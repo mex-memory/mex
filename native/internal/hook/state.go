@@ -4,6 +4,7 @@ import (
 	"bufio"
 	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/mex-memory/mex/native/internal/contract"
+	localrecord "github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
 )
 
@@ -19,6 +21,7 @@ import (
 // temp folder through the environment.
 type home struct {
 	afterOutput   func(func()) // receipt callbacks run only after a complete stdout write
+	afterRun      func(func()) // release resources even when stdout fails
 	deliveryError func(error)  // explicit diagnostic mode only; never model context
 	deliveryTrace func(string, time.Duration)
 	scorer        string // MEX_DELIVERY_SCORER override; no I/O
@@ -35,7 +38,16 @@ type home struct {
 	levers        leverOptions
 	// getenv is the hook's environment, for marks such as a scripted prompt.
 	getenv Env
+	// giveUp is when this call stops so the host does not kill it.
+	// Zero means this agent has no installed timeout to beat.
+	giveUp time.Time
+	gaveUp bool
+	// guard is this call's clock and step; nil outside Run.
+	guard *runGuard
 }
+
+// at names the step this call is in, for a slow call's mark.
+func (h home) at(step string) { h.guard.at(step) }
 
 func homeFrom(getenv Env) home {
 	user := getenv("HOME")
@@ -114,6 +126,8 @@ type heartbeatFile struct {
 	// Ended is set by SessionEnd: MEX's rule files may be rebuilt now. The
 	// file stays, so a resumed session keeps its once-per-session state.
 	Ended string `json:"ended,omitempty"`
+	// Surface is the Codex surface the rollout named, once a hook read it.
+	Surface string `json:"surface,omitempty"`
 }
 
 // beat records that a session's hooks ran. The file's modification time is the
@@ -158,6 +172,30 @@ func (h home) endBeat(agent, sessionID string, now time.Time) {
 	body, _ := json.Marshal(beat)
 	_ = os.WriteFile(file, body, 0o600)
 	_ = os.Chtimes(file, now, now)
+}
+
+// sawSession reports whether any earlier hook of this session ran here: it
+// left a heartbeat, or a session row if its heartbeat was since pruned. A
+// session end with neither is a thread no other hook saw, such as the Codex
+// app's hidden thread, whose end payload lacks the mark that skips the rest.
+// Any doubt counts as seen, so a real session always closes.
+func (h home) sawSession(agent, sessionID, recordDirectory string) bool {
+	if sessionID == "" {
+		return true
+	}
+	if _, err := os.Lstat(filepath.Join(h.heartbeatDir(agent), safeName(sessionID))); !errors.Is(err, os.ErrNotExist) {
+		return true
+	}
+	if _, err := os.Lstat(filepath.Join(recordDirectory, "hooks.db")); errors.Is(err, os.ErrNotExist) {
+		return false
+	}
+	hooks, err := localrecord.OpenHooks(hooksLocation(h, recordDirectory))
+	if err != nil {
+		return true
+	}
+	defer hooks.Close()
+	session, err := hooks.Session(sessionID)
+	return err != nil || session != nil
 }
 
 func (h home) pruneHeartbeats(dir string, now time.Time) {

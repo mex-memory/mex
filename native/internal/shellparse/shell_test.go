@@ -214,3 +214,35 @@ func TestOutput(t *testing.T) {
 		t.Errorf("plain output changed: %q %v", got, code)
 	}
 }
+
+// PowerShell's `*>` sends every stream to a file; the command is what's left.
+func TestWithoutRedirectsDropsPowerShellAllStreams(t *testing.T) {
+	for in, want := range map[string]string{
+		`npm run typecheck *> "$lane/typecheck.log"`: "npm run typecheck",
+		`npm run build:node *>> build.log`:           "npm run build:node",
+		`ls *.ts`:                                    "ls *.ts",
+	} {
+		if got := strings.Join(strings.Fields(WithoutRedirects(in)), " "); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}
+
+// A redirect to another stream (`2>&1`, `>&2`, `>&-`) or `>& file` leaves no
+// word behind: `npm test 2>&1` is the command `npm test`, not `npm test 1`.
+func TestWithoutRedirectsDropsStreamCopies(t *testing.T) {
+	for in, want := range map[string]string{
+		`npm test 2>&1`:                   "npm test",
+		`npm test 2>&1 | tail -5`:         "npm test | tail -5",
+		`go test ./... >&2`:               "go test ./...",
+		`make check 2>&-`:                 "make check",
+		`npm run build >& build.log`:      "npm run build",
+		`npm test > out.log 2>&1 && echo`: "npm test && echo",
+		`echo 2 > file`:                   "echo 2",
+		`echo "a >&1 b"`:                  `echo "a >&1 b"`,
+	} {
+		if got := strings.Join(strings.Fields(WithoutRedirects(in)), " "); got != want {
+			t.Errorf("%q: got %q, want %q", in, got, want)
+		}
+	}
+}

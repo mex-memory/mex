@@ -17,7 +17,10 @@ var carryWait = 1500 * time.Millisecond
 // UseBehaviorTestBudget is for test binaries that check what a hook delivers,
 // not how fast: a loaded test machine can take seconds over the git calls.
 // Production never calls it.
-func UseBehaviorTestBudget() { carryWait = 30 * time.Second }
+func UseBehaviorTestBudget() {
+	carryWait = 30 * time.Second
+	shellDiffBudget = 30 * time.Second
+}
 
 // gatherCarries reads what the person's earlier work left. The handoff and
 // the person's own continuity each run git, so they run side by side.

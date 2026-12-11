@@ -299,6 +299,28 @@ prose is persisted there; canonical selected text is still proved afresh.
 `--delivery-trace` emits diagnostic phase durations to stderr only, including
 record open, lock, reads, admission/write and commit. Deadlines are unchanged.
 
+A host kills a hook at its installed timeout and keeps nothing from it. A
+Claude Code or Codex hook therefore starts its clock before it reads the
+payload. Between steps it gives up on its own at the timeout minus a margin
+(400 ms; on Windows 1 s for Codex, which starts the hook through PowerShell,
+and 700 ms for Claude Code, where the first start of a newly installed binary
+took up to 263 ms). It names the step it is in (`read`, `checkout`, `capture`,
+`delivery`, `stop-check`, `reply` and others). Once it has run 100 ms it keeps
+a mark in `hook-runs/<pid>` with that step, so the next session start records a
+kill as `killed` with the step. If the reply is still not out 100 ms after the
+give-up time, the hook binary writes the empty reply itself, records
+`deadline` with the step within 150 ms, and exits. `--delivery-trace` also
+prints when each step starts, as `hook-<step>`.
+
+SessionEnd is the exception to recording these. Claude Code's SessionEnd hooks
+share 1.5 s and MEX installs 1 s, so on Windows delivery has about 300 ms, and
+a person often quits while the machine is busy. The session's finish for
+learning capture and its ledger request are written before delivery, so a busy
+end loses only that session's last bookkeeping (closing its epoch and settling
+its open delivery windows), as a session the host never ends does. So a deadline, a kill or a
+locked record at SessionEnd is not a hook error and is never shown; any other
+failure there still is.
+
 Epoch intent starts as `investigating`; an observed edit establishes
 `working`, literal removal can establish `changing`, and conservative typed
 shortcuts can establish `changing` or `reproducing`. A structured dependency
@@ -319,10 +341,42 @@ and risk; they never delete entries. Generic corrections are not guessed.
 The estimated false-send projection uses only closed epochs with neither a
 followup nor later scope touch; unobserved events limit that estimate.
 
-`mex what [--session id] [--json]` reads receipt titles and counts without
-creating or migrating storage. An exact, trimmed, case-insensitive typed
-`mex what` is consumed with one person-facing `MEX ·` line and no model
-context. It works through the existing prompt-consumption capability.
+### What MEX did in a session
+
+One Go projection (`native/record/what.go`) holds the wording; the typed
+answer and the terminal list print the same rows. It reads, without creating
+or migrating storage:
+
+- receipts given or replaced, by kind, with titles (never entry bodies), time,
+  moment and what the agent did next (used, didn't use, opened, reported
+  wrong). Internal `mex:` markers are left out;
+- receipts withheld as out of date;
+- long file reads shortened to an outline (`outline_originals`, hooks schema
+  14 and later);
+- session activity (hooks schema 17 and later): edits stopped, rules the agent
+  went ahead against, send-backs at Stop with the command or file asked for
+  and whether the agent did it or skipped it, and follow-ups asked for. A send-back records
+  its follow-up too; the overview says it once.
+
+An older record simply has fewer parts. Zero parts are left out.
+
+An exact, trimmed, case-insensitive typed `mex what` in the main session is
+consumed with no model context. The answer is a few short rows under 120
+bytes: `MEX · This session so far:`, one row per kind of thing, a row when the
+session is paused or MEX is off for the repo or everywhere, and last
+`MEX · Times, files and what came next · run mex what in a terminal`. With
+nothing to report it is one row that says so.
+
+`mex what [--session id] [--json]` in a terminal asks the hook binary
+(`mex-hook --what`, request `{"cwd","session"}` on stdin) so the wording
+comes from the same program. It lists the latest session in this checkout,
+from the record and the heartbeat files, or the one named. `--json` keeps the
+earlier fields (`session`, `gave`, `withheld`, `replaced`, `items`,
+`estimatedFalse`, `closedDeliveries`, `partial`) and adds `agent`, `lastSeen`,
+`paused`, `registered`, `repoOff`, `globalOff`, `events`, `lines`, and
+`at`, `moment` and `after` on each item. Without the hook binary, a machine
+with no session record reports no sessions; one with a record says the hook
+program is missing.
 
 `scripts/delivery-replay/` converts saved transcripts into normalized events
 and feeds the real binary's controller. It never executes saved commands or
@@ -542,8 +596,10 @@ under the 600-token moment ceiling; items that don't fit are logged as held back
 in one-line form beyond the ceiling. Under the ledger lock each item must clear
 the online-knapsack bar psi(z) = (U*e/L)^z * (L/e) for value per token, where z
 is the share of the epoch budget used; past three epoch budgets in a session z
-rises by 0.5. Exact matches and failure fixes are exempt from the budget;
-failure fixes and corrections use the reserved lane. Withheld and held-back
+rises by 0.5. Exact matches, failure fixes and a subagent's required follow-up
+(a file to add, at its first edit in the area) are exempt from the budget: a
+subagent's main lane is 60 tokens, and a follow-up held back there never comes
+again before the hand-back. Failure fixes and corrections use the reserved lane. Withheld and held-back
 outcomes are logged once per entry per epoch.
 
 The rendered block is `[mex <block id>]` then one line per item, ending with
@@ -979,3 +1035,112 @@ Original read-risk scan text is stored separately in hooks.db `outline_originals
 subagents. Only batch read-risk scans load it. When full, new reads stay whole.
 State pruning removes the corresponding originals; clear and context-changing
 compaction remove the session originals.
+
+## CI obligations at Stop
+
+One CI entry can list several commands from several jobs. Stop judges each
+command on its own and names only the commands an edit needs, with only the
+edits they check.
+
+A command checks an edit when it names a path (file, folder or glob) that
+holds the edit, or a test file the edited source's direct tests include
+(code map, else the filename convention the direct-tests check uses). A
+command that names no path checks the folder it runs in. At the root it
+checks every edit in the entry's scope. A command of a known toolchain checks
+only that toolchain's files: a Go edit never needs `npm run build`. Setup
+saves a runner step from its job's `working-directory` as
+`cd <folder> && <command>`, so it can be typed from the root. That adds no
+entry field, so older entries and readers keep working.
+
+After the last edit it checks, a command counts as run when the same
+command ran, or the same runner on a part of what it names (one file of a
+glob), or on more of it. A part of a folder counts only when it holds the
+edit. A test command that names no path is also met by any test run of its
+toolchain that covers the edited file: it names a direct test, runs the
+whole suite, or, when no direct test is known, is any test run. A build,
+compile or typecheck is met by another of the same toolchain (`npm run
+build:node` for `npm run build`; Go and Rust test runs compile). Lint and
+format are met by the same tool. A chained or wrapped command, a variable,
+or a path outside the checkout cannot be judged, so it never sends the agent
+back. The journal keeps no shell folder, so a run's paths count from the
+root, from the command's folder, or from a folder the run moved to.
+
+A run the agent moved to the background (Claude Code's `run_in_background`)
+counts once it has started, for these commands and for the direct tests: its
+result is unknown at Stop, and Claude Code hands it to the agent when the run
+ends. A run cut short (`is_interrupt`) does not count.
+
+## What Stop sends the agent back for
+
+Stop sends the agent back for three kinds of chore: tests that cover an
+edit, CI commands, and required files (a changeset, a file a pull request
+template names). Those are the chores agents were measured skipping: without
+MEX, agents left out every changeset and often the tests.
+
+Two other checks were removed, because agents were not seen getting them
+wrong and a wrong send-back costs the person's trust:
+
+- A hand-edited generated file is a hint at the edit instead. The
+  generated-file pitfall reaches the agent after an Edit, Write or
+  `apply_patch` of the file, and after a shell write that names it (`sed -i`,
+  a redirect), on Claude Code and Codex. No measured session edited a
+  generated file by hand.
+- A lockfile gets no check and no hint. No measured session left the wrong
+  one, and npm, pnpm and yarn keep the lockfile right when the agent
+  installs with them.
+
+A subagent's edits and commands are checked at the main agent's Stop. They
+never enter the journal, so a subagent's failure is never the person's last
+failing command: the hook keeps them in the subagent's edit file, under a
+lock so parallel tool calls lose none. The main Stop reads every subagent
+row it has not read yet, merged with its own turn by time. The main agent
+owns the result, so the send-back goes to it, once per rule; a background
+subagent's work is checked at the first main Stop after its rows were
+written, which is the one after its result comes back. A subagent that ran
+the tests after its edit counts, and so does one the main agent sends to do
+a chore after a send-back. MEX installs no SubagentStop check: one owner, one
+nudge, and the subagent gets the hints at its edits instead.
+
+A file a generator wrote in the turn is not an edit the tests or CI checks
+ask about; the edit to what it is generated from is.
+
+## Required files at Stop
+
+A procedure, rule or decision can name a checkout-relative path or glob on
+`when` with type `file`. That is a file the same turn must add or update. It
+is not the code-pattern type `required`, and it is not a `creates` co-change.
+Stop sends the agent back once when the turn edited something in the rule's
+scope and that file was not created or edited. The journal's edit rows count,
+including a patch or a shell write. If the journal missed the file, Stop stats
+that one path, or the files under the glob's directory. It does not run git
+or any other repo command. Stop keeps quiet when the journal has no match
+for a glob without a directory prefix, or when the directory lookup cannot
+finish within its bounds. Tests and documentation do not start the check.
+The file the rule asks for can still satisfy it.
+
+The reason names the rule and the missing path. The person line is the same
+Stop line as the other send-backs. The send-back is recorded on the session
+and settles when a later edit matches the path, or the file is newer than the
+send-back.
+
+Two free producers write these entries at setup and refresh, as code facts,
+so they show up with the other entries and retire when the source file is
+gone. A `.changeset/config.json` becomes one procedure for the workspace
+packages it still versions: ignored packages and packages the config leaves
+unversioned are left out, and a repo with no remaining packages gets no
+entry. A pull request template becomes one procedure per checklist line that
+names a file. A changelog, a docs folder, or a migration's down file counts
+only when the line names that path, or the repo already has that file or an
+up/down pair. A line that does not name a path is skipped.
+
+The source is `config` for a changeset and `docs` for a template. The
+evidence stays `mined`, so Stop fires only while the check holds, the same
+rule as a CI obligation.
+
+A deep-analysis review can also name follow paths. They are kept on the
+writer entry and copied onto `when` only when `MEX_LEARNED_FOLLOWUPS=1`.
+Stop ignores a learned `file` trigger unless that variable is `1`. Leave it
+unset until a fresh paid measurement shows each path is a file the review
+actually required, Stop would have fired only when that file was missing,
+and a person confirms fewer than 1 in 5 of at least 20 such follow-ups would
+have been wrong.

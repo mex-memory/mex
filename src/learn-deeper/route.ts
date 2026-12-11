@@ -22,6 +22,7 @@ import type { ProofResult, ProvenPattern } from "./prove.js";
 import { stoppingType } from "./prove.js";
 import { squash } from "./lesson-text.js";
 import type { WriterEntry } from "./write.js";
+import { learnedFileWhen } from "./follow.js";
 import { LEARNED_TRIAL_LABEL } from "./trial-outcomes.js";
 import type { WriterModel } from "./entries.js";
 
@@ -196,6 +197,7 @@ export function routeEntry(proof: ProofResult, plan: { host: string; slug: strin
   const convertedPitfall = draft.kind === "pitfall" && (proven || scopes.length === 1 && scopes[0] === "**" && !proof.symbol);
   const status = learnedStatus(gateKept, !!cluster.refused, !!kept);
   const key = JSON.stringify([plan.host, plan.slug.toLowerCase(), "lesson", cluster.key]);
+  const when = [...(stored.length ? stored.map(({ type, match, pattern }) => ({ type, match, pattern })) : []), ...learnedFileWhen(draft.follow)];
   const proposal: Proposal = {
     producer: "learn-deeper", ...(cluster.earlier ? { id: cluster.earlier } : { key }),
     kind: convertedPitfall ? "rule" : draft.kind as Proposal["kind"], text, oneLine: proof.claim.slice(0, KNOWLEDGE_LIMITS.oneLineCharacters),
@@ -203,7 +205,7 @@ export function routeEntry(proof: ProofResult, plan: { host: string; slug: strin
     ...(proof.fix && fixKinds.has(draft.kind) ? { fix: { ...proof.fix, path: slashPath(proof.fix.path) } } : {}),
     source: { type: sourceType, ref, ...(kept ? { quote: kept.quote, text: kept.text } : {}) },
     evidenceClass: sourceType, evidence: members.map(candidate => candidate.id).slice(0, 32),
-    anchors: { scope: scopes, ...(stored.length ? { when: stored.map(({ type, match, pattern }) => ({ type, match, pattern })) } : {}) },
+    anchors: { scope: scopes, ...(when.length ? { when } : {}) },
     checks, model, label: `${status === "active" ? LEARNED_TRIAL_LABEL : ""}${label(cluster)}`.slice(0, 80 - labelSuffix.length) + labelSuffix, status,
   };
   const patternCounts = new Map<string, number>();

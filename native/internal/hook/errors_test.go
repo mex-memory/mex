@@ -73,7 +73,7 @@ func TestErrorsNoticeOncePerNewErrors(t *testing.T) {
 	noteHookError(dir, "claude-code", "Stop", errDelivery, "boom", now.Add(-26*time.Hour))
 	noteHookError(dir, "codex", "Stop", errPanic, "boom", now.Add(-time.Hour))
 	line, mark := errorsNotice(dir, now)
-	if line != "MEX · 2 hook errors yesterday, your agent kept working · `mex doctor`" {
+	if line != "MEX · 2 hook errors yesterday, your agent kept working · run mex doctor in a terminal" {
 		t.Fatalf("line: %q", line)
 	}
 	markErrorsShown(dir, mark)
@@ -82,7 +82,7 @@ func TestErrorsNoticeOncePerNewErrors(t *testing.T) {
 	}
 	// A new error after the line ran is announced on its own.
 	noteHookError(dir, "codex", "Stop", errParse, "bad json", now.Add(2*time.Minute))
-	if line, _ := errorsNotice(dir, now.Add(3*time.Minute)); line != "MEX · 1 hook error today, your agent kept working · `mex doctor`" {
+	if line, _ := errorsNotice(dir, now.Add(3*time.Minute)); line != "MEX · 1 hook error today, your agent kept working · run mex doctor in a terminal" {
 		t.Fatalf("line: %q", line)
 	}
 	// Older errors read "since <date>".

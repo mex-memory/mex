@@ -1,14 +1,18 @@
 import { Command } from "commander";
 import { KnowledgeError } from "../knowledge/entry.js";
 import type { ReviewAction } from "./actions.js";
+import type { RulePreview } from "./preview.js";
 
 export function buildReviewCommand(): Command {
   const command = new Command("review").description("Review rules that need your decision")
     .option("--json", "Print the visible queue as JSON")
     .action(async opts => run(opts.json, async () => {
       const { reviewQueue } = await import("./queue.js"), result = reviewQueue({ projectPath: process.cwd() });
-      if (opts.json) { console.log(JSON.stringify({ ok: true, ...result })); return; }
-      if (!result.items.length) { console.log("No rules waiting for Review."); return; }
+      const { rulePreviews } = await import("./preview.js"), previews = rulePreviews(process.cwd());
+      // JSON shows the diffs but never records that a person saw them.
+      if (opts.json) { console.log(JSON.stringify({ ok: true, ...result, previews: previews.map(({ hash: _hash, ...preview }) => preview) })); return; }
+      await showPreviews(previews);
+      if (!result.items.length) { if (!previews.length) console.log("No rules waiting for Review."); return; }
       for (const [index, card] of result.items.entries()) {
         if (card.upkeep) {
           const action = card.upkeep === "noise" ? `\nRestore: mex review restore ${card.entry.mex.id}`
@@ -57,6 +61,18 @@ export function buildReviewCommand(): Command {
       });
   }
   return command;
+}
+async function showPreviews(previews: RulePreview[]): Promise<void> {
+  if (!previews.length) return;
+  const { canRecordPreview, recordPreviewSeen } = await import("./preview.js");
+  const person = canRecordPreview(false);
+  const { askYesNo } = await import("../repo-start/command.js");
+  for (const preview of previews) {
+    console.log(`Rule update proposed in a ${preview.agent === "codex" ? "Codex" : "Claude Code"} session:\n${preview.text.trimEnd()}\n`);
+    if (!person) { console.log("Only you can let it go ahead: run mex review in your own terminal.\n"); continue; }
+    if (!await askYesNo(["Let MEX make exactly this change? [y/N]"], line => console.log(line))) { console.log("Nothing changed.\n"); continue; }
+    console.log(`${recordPreviewSeen(process.cwd(), preview).message}\n`);
+  }
 }
 async function run(json: boolean | undefined, action: () => Promise<void>): Promise<void> {
   try { await action(); }

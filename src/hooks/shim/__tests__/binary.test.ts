@@ -244,7 +244,7 @@ describe.skipIf(!realBinary)("with the real Go binary", () => {
 
   it("knows where MEX is on from the checkouts Node registered, and says so once elsewhere", () => {
     const base = mkdtempSync(join(tmp, "home-"));
-    const env = { ...process.env, MEX_HOME: base, HOME: base, USERPROFILE: base };
+    const env = { ...process.env, MEX_HOME: base, HOME: base, USERPROFILE: base, CLAUDE_CODE_ENTRYPOINT: "" };
     const on = join(base, "on-repo");
     const plain = join(base, "plain-repo");
     for (const repo of [on, plain]) mkdirSync(join(repo, ".git"), { recursive: true });
@@ -260,7 +260,13 @@ describe.skipIf(!realBinary)("with the real Go binary", () => {
       },
     });
     expect(start(on)).toBe("{}\n"); // The start brief is stable: never resent.
-    expect(JSON.parse(start(plain))).toEqual({ systemMessage: "MEX is off here. Run `mex` to turn it on." });
+    // A host that doesn't say where it shows lines gets them at the next prompt, not at start.
+    const prompt = (cwd: string) => execFileSync(built, ["claude-code", "UserPromptSubmit"], {
+      input: JSON.stringify({ session_id: "s", hook_event_name: "UserPromptSubmit", prompt: "hello", cwd }), encoding: "utf8", env,
+    });
+    expect(start(plain)).toBe("{}\n");
+    expect(JSON.parse(prompt(plain))).toEqual({ systemMessage: "MEX · Off in this repo · run mex in a terminal to turn it on" });
+    expect(prompt(plain)).toBe("{}\n");
     expect(start(plain)).toBe("{}\n");
   });
 });

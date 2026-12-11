@@ -4,29 +4,63 @@ import { readBoundedTextFile } from "../knowledge/files.js";
 
 const kind = z.enum(["panic", "parse", "delivery", "busy"]);
 const timestamp = z.string().datetime({ offset: true }).refine(at => Number.isFinite(Date.parse(at)));
+const code = z.string().min(1).max(32);
+const count = z.number().int().nonnegative().safe();
 const hookErrorsFile = z.object({
   version: z.literal(1),
-  counts: z.record(kind, z.number().int().nonnegative().safe()),
+  counts: z.record(kind, count),
+  codes: z.record(code, count).optional(),
+  code_since: z.record(code, timestamp).optional(),
   first: timestamp,
   recent: z.array(z.object({
     at: timestamp,
     agent: z.string(),
     event: z.string(),
     kind,
+    code: code.optional(),
     detail: z.string(),
   })).max(20),
 });
 
-export type HookErrors = Omit<z.infer<typeof hookErrorsFile>, "version"> & { total: number; announced: number };
+type HookErrorRecent = { at: string; agent: string; event: string; kind: string; code?: string; detail: string };
+export type HookErrors = {
+  total: number;
+  announced: number;
+  counts: Record<string, number>;
+  first: string;
+  recent: HookErrorRecent[];
+  codes?: Record<string, number>;
+  codeSince?: Record<string, string>;
+};
+
+/** What a code means, and what the person can do. Doctor shows these words. */
+export const HOOK_ERROR_CODES: ReadonlyArray<readonly [string, string, string]> = [
+  ["panic", "MEX recovered from a crash in a hook", "If it repeats, run mex install and report the details"],
+  ["parse", "A hook payload could not be read", "If it repeats, run mex install"],
+  ["delivery", "MEX could not finish a hook's work", "If it repeats, report the details"],
+  ["speed-bump", "The speed bump could not check an edit", "Your agent kept working. If it repeats, report the details"],
+  ["stop-check", "The stop checks could not run", "Your agent kept working. If it repeats, report the details"],
+  ["lever", "A presentation lever could not run", "Your agent kept working. If it repeats, report the details"],
+  ["notice", "A notice could not be prepared", "Your agent kept working. If it repeats, report the details"],
+  ["locked", "The local record was locked, so MEX skipped the hook", "Your agent kept working. It usually clears on its own"],
+  ["deadline", "A hook ran out of time, so MEX skipped it", "If this keeps happening, run mex doctor"],
+  ["killed", "The host stopped a hook before MEX could finish", "If this keeps happening, run mex doctor"],
+];
 
 /** Read the Go hook's bounded error file without opening either database. */
 export function readHookErrors(directory: string): HookErrors | null {
   try {
     const text = readBoundedTextFile(join(directory, "hook-errors.json"), 64 << 10);
     if (text === undefined) return null;
-    const { counts, first, recent } = hookErrorsFile.parse(JSON.parse(text));
-    const total = Object.values(counts).reduce((sum, count) => sum + count, 0);
+    const parsed = hookErrorsFile.parse(JSON.parse(text));
+    const total = Object.values(parsed.counts).reduce((sum, n) => sum + n, 0);
     if (!Number.isSafeInteger(total)) return null;
-    return { total, announced: total - (counts.busy ?? 0), counts, first, recent };
+    const recent: HookErrorRecent[] = parsed.recent.map(error => error.code
+      ? error
+      : { at: error.at, agent: error.agent, event: error.event, kind: error.kind, detail: error.detail });
+    const errors: HookErrors = { total, announced: total - (parsed.counts.busy ?? 0), counts: parsed.counts, first: parsed.first, recent };
+    if (parsed.codes && Object.keys(parsed.codes).length > 0) errors.codes = parsed.codes;
+    if (parsed.code_since && Object.keys(parsed.code_since).length > 0) errors.codeSince = parsed.code_since;
+    return errors;
   } catch { return null; }
 }

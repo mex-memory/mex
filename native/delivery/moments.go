@@ -55,6 +55,7 @@ type toolView struct {
 	output           *contract.ToolOutput
 	project          string
 	checkout         string
+	subagent         bool // the call is a subagent's
 }
 
 type candidate struct {
@@ -142,7 +143,7 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 	var out []toolView
 	for i := range tools {
 		t := tools[i]
-		base := toolView{name: t.Name, output: t.Output, project: ev.ProjectID, checkout: ev.Checkout, start: 1}
+		base := toolView{name: t.Name, output: t.Output, project: ev.ProjectID, checkout: ev.Checkout, start: 1, subagent: ev.AgentID != ""}
 		if t.Input.Offset != nil {
 			base.start = max(1, *t.Input.Offset)
 		}
@@ -467,10 +468,13 @@ func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool
 			case "procedure":
 				if v.created && createsMatch(it, v.rel) {
 					add(momentCreate, tierFile, false, false)
-				} else if momentRecipe(it, v.rel) && !broadLearned(e) {
+				} else if (momentRecipe(it, v.rel) || v.subagent && subagentFollowUp(it, v.rel)) && !broadLearned(e) {
 					// A co-change or generator rule, at the first edit in its
 					// area: "after changes in internal/ls, run ...".
-					out = append(out, candidate{item: it, moment: momentEdit, tier: scopeTier(it, v.rel), rel: v.rel, lineOnly: true})
+					// A subagent's follow-up goes out whole: its one line says
+					// what the repo does, not which file to add, and the subagent
+					// gets this once with no later reminder before it hands back.
+					out = append(out, followUpCandidate(it, v.rel, v.subagent))
 				}
 			}
 		case contract.ToolShell:
@@ -681,7 +685,7 @@ func promptAnchored(it *entries.Item, text string) bool {
 		}
 	}
 	for _, w := range it.Entry.When {
-		if w.Match != "literal" || len(strings.TrimSpace(w.Pattern)) < 3 || w.Type == "creates" {
+		if w.Type == "file" || w.Match != "literal" || len(strings.TrimSpace(w.Pattern)) < 3 || w.Type == "creates" {
 			continue
 		}
 		if isWordLike(w.Pattern) {
@@ -733,7 +737,8 @@ func isManifest(rel string) bool { return manifests[path.Base(rel)] }
 // edit inside that area. Repo-wide procedures belong to the start brief.
 func momentRecipe(it *entries.Item, rel string) bool {
 	for _, w := range it.Entry.When {
-		if w.Type == "creates" {
+		// A required file is checked once, at Stop, not on every edit in scope.
+		if w.Type == "creates" || w.Type == "file" {
 			return false
 		}
 	}
@@ -745,7 +750,45 @@ func momentRecipe(it *entries.Item, rel string) bool {
 	return inScope(it, rel)
 }
 
+// subagentFollowUp: a file to add in the same turn, at a subagent's first
+// edit in the rule's area. The main agent's Stop checks it only once the
+// subagent has handed back, and a subagent gets no prompt that could bring
+// it up. The main agent keeps the Stop check alone.
+func subagentFollowUp(it *entries.Item, rel string) bool {
+	file := false
+	for _, w := range it.Entry.When {
+		file = file || w.Type == "file" && strings.TrimSpace(w.Pattern) != ""
+	}
+	return file && !repoWideScope(it.Entry) && inScope(it, rel)
+}
+
+// followUpCandidate is the edit moment of a co-change rule or of a subagent's
+// follow-up. The follow-up is exempt from the budget: a subagent's main lane
+// is a tenth of 600 tokens, so one recipe given earlier left no room for it,
+// and a follow-up held back never comes again before the hand-back.
+func followUpCandidate(it *entries.Item, rel string, subagent bool) candidate {
+	recipe := momentRecipe(it, rel)
+	return candidate{item: it, moment: momentEdit, tier: scopeTier(it, rel), rel: rel, lineOnly: recipe,
+		exempt: subagent && !recipe && subagentFollowUp(it, rel)}
+}
+
 func createsMatch(it *entries.Item, rel string) bool {
+	// A follow-up names a file to add. It is not a co-change on the new file.
+	file, creates := false, false
+	for _, w := range it.Entry.When {
+		if strings.TrimSpace(w.Pattern) == "" {
+			continue
+		}
+		if w.Type == "file" {
+			file = true
+		}
+		if w.Type == "creates" {
+			creates = true
+		}
+	}
+	if file && !creates {
+		return false
+	}
 	ts := triggers(it, "creates")
 	if len(ts) == 0 {
 		for _, w := range it.Entry.When {

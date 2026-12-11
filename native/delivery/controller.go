@@ -25,6 +25,10 @@ import (
 )
 
 type Environment struct {
+	// StartBudget replaces the start brief's budget for its optional part.
+	// Zero is the production budget. Tests that check what a brief holds,
+	// not how fast it is, set it so a busy machine can't change the answer.
+	StartBudget           time.Duration
 	BudgetPercent         int // explicit offline replay only; ordinary hooks leave zero
 	fileIndexes           *fileIndexCache
 	policy                *policyCache
@@ -35,6 +39,8 @@ type Environment struct {
 	Offline               bool
 	CaptureDisabled       bool
 	Notices               bool // adapter supports person-facing output on this event
+	SurfaceNotice         func(string)
+	SessionActivity       func(epoch int, events []record.SessionEvent, personText string)
 	// NoContext: the agent's profile has no channel to the model for this
 	// event, so moments must not be sent or recorded as given.
 	NoContext   bool
@@ -45,13 +51,26 @@ type Environment struct {
 	// every tool uses the event's own checkout.
 	Resolve Resolver
 	// Changed holds session edits for signature and test cards.
-	Changed            ChangedLines
-	StopEdits          []StopEdit
+	Changed        ChangedLines
+	StopEdits      []StopEdit
+	StopCaptureGap time.Time
+	// HostExit looks up a command's exit code in the host's own transcript,
+	// by the call id its hook gave and the time its row was journaled. Codex
+	// hooks don't carry the code. It is asked only for a command a check
+	// needs; false means unknown.
+	HostExit func(callID, at string) (int, bool)
+	// SubagentRows are the session's subagents' commands and edits. They
+	// never enter the journal; the main agent's Stop checks them as its own.
+	SubagentRows []SubagentRow
+	// KeepStopRecord transfers the checks' connection to the Stop outbox.
+	KeepStopRecord     func(*record.Hooks)
 	ShellMtimes        map[string]int64
 	RecordShellChanges func(ChangedLines, map[string]int64)
 	// Worktree is the hook's one git snapshot, shared with capture.
 	// Nil reads on its own. Tests leave it nil and stub snapshotWorktree.
-	Worktree     *capture.Share
+	Worktree *capture.Share
+	// Fail records an error from a feature that still lets the agent continue.
+	Fail         func(feature string, err error)
 	shellChanges ChangedLines
 	shellHunks   map[string]shellHunk
 }
@@ -67,6 +86,29 @@ func EpochBudget(model string, subagent bool) int {
 		return 3000
 	}
 	return 2000
+}
+
+// FeatureFault is nil except in tests. A non-nil error makes the speed bump
+// or the stop checks record it and do nothing, which is how a real failure
+// inside them already behaves.
+var FeatureFault func(feature string) error
+
+func (env Environment) fail(feature string, err error) {
+	if err != nil && env.Fail != nil {
+		env.Fail(feature, err)
+	}
+}
+
+func (env Environment) fault(feature string) bool {
+	if FeatureFault == nil {
+		return false
+	}
+	err := FeatureFault(feature)
+	if err == nil {
+		return false
+	}
+	env.fail(feature, err)
+	return true
 }
 
 func replayBudget(ev contract.Event, env Environment) int {
@@ -214,7 +256,7 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 			if text != "" {
 				reply, hookErr = contract.Reply{Context: text}, &PartialError{Err: hookErr}
 			} else if start.NativeStale {
-				reply, hookErr = contract.Reply{Context: start.Retractions()}, nil
+				reply, hookErr = contract.Reply{Context: contract.MarkAs("correction", start.Retractions())}, nil
 			}
 		}()
 	}
@@ -349,6 +391,15 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 	h.Trace = env.Trace
 	defer h.Close()
 	var notices []string
+	collectNotices := func(items []string) {
+		if env.SurfaceNotice == nil {
+			notices = append(notices, items...)
+			return
+		}
+		for _, id := range items {
+			env.SurfaceNotice(id)
+		}
+	}
 	if pending || len(logged) > 0 {
 		req := baseRequest(ev, env, ev.ProjectID, ev.Checkout)
 		req.SurfaceTools = logged
@@ -356,13 +407,14 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 			req.SurfaceTools = append(req.SurfaceTools, surfaceTools(ev, env)...)
 		}
 		req.Notify = env.Notices
+		req.DeferNotice = env.SurfaceNotice != nil
 		res, observeErr := h.CheckAndMark(req)
 		if observeErr != nil {
 			restoreLog()
 			err = observeErr
 			return contract.Reply{}, err
 		}
-		notices = append(notices, res.Notices...)
+		collectNotices(res.Notices)
 	}
 
 	var blocks []string
@@ -371,6 +423,7 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 		req.Reason, req.CompactSignal = reason, signal
 		req.EndEpoch = isEnd
 		req.Notify = env.Notices
+		req.DeferNotice = env.SurfaceNotice != nil
 		req.Budget = replayBudget(ev, env)
 		if ev.Model == "" && ev.AgentID == "" && env.BudgetPercent == 0 {
 			req.Budget = 0 // keep the known window across signals without model metadata
@@ -379,8 +432,11 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 		if err != nil {
 			return contract.Reply{}, err
 		}
-		notices = append(notices, res.Notices...)
+		collectNotices(res.Notices)
 		if isEnd {
+			if env.SurfaceNotice != nil {
+				return contract.Reply{}, nil
+			}
 			return contract.Reply{PersonLine: strings.Join(res.Notices, " ")}, nil
 		}
 		if ev.Agent == "claude-code" && ev.Kind == contract.PostCompact {

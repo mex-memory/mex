@@ -8,7 +8,7 @@ import { MAX_SETTINGS_BYTES, readSnapshot, snapshotBytes } from "./install/files
 import { EVENTS, installSettings, object, parseSettings, type Agent } from "./install/settings.js";
 import { binaryFileName, selfTestBinary } from "./hooks/shim/binary.js";
 import { openHooksReadOnly, openRecordReadOnly, recordLocation, type CheckoutRow, type RecordReader } from "./record/index.js";
-import { readHookErrors, type HookErrors } from "./record/hook-errors.js";
+import { HOOK_ERROR_CODES, readHookErrors, type HookErrors } from "./record/hook-errors.js";
 import { realPath } from "./record/project.js";
 import type { LocationOptions } from "./record/location.js";
 import { listJobs, ownerPid, processAlive, type JobRow } from "./record/jobs.js";
@@ -320,6 +320,27 @@ function hookErrorDate(at: string): string {
   return new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "short" });
 }
 
+/** Code rows for doctor. Null when the file has no codes, so an older file keeps the kind summary. */
+function hookErrorCodeLines(errors: HookErrors): string[] | null {
+  if (!errors.codes) return null;
+  const coded = Object.values(errors.codes).reduce((sum, count) => sum + count, 0);
+  if (coded === 0) return null;
+  const lines: string[] = [];
+  if (errors.total > coded) lines.push(`  ${errors.total - coded} earlier, recorded before these codes`);
+  const known = new Set<string>();
+  for (const [code, meaning, action] of HOOK_ERROR_CODES) {
+    const count = errors.codes[code];
+    if (!count) continue;
+    known.add(code);
+    lines.push(`  ${code}: ${count} since ${hookErrorDate(errors.codeSince?.[code] ?? errors.first)} · ${meaning}. ${action}`);
+  }
+  for (const [code, count] of Object.entries(errors.codes)) {
+    if (!count || known.has(code)) continue;
+    lines.push(`  ${code}: ${count} since ${hookErrorDate(errors.codeSince?.[code] ?? errors.first)} · MEX could not finish a hook's work. If it repeats, report the details`);
+  }
+  return lines;
+}
+
 /** One line for this repo. A thrown read means the record is unusable, so the caller prints nothing. */
 function deepAnalysisStatus(reader: RecordReader, projectId: string, now: number): { text: string; paused?: true } | undefined {
   const job = reader.get<Pick<JobRow, "kind" | "state" | "reason" | "checkpoint" | "updated_at" | "finished_at">>(
@@ -353,13 +374,17 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
   if (errors && (options.doctor ? errors.total > 0 : late.length > 0)) {
     const since = hookErrorDate(errors.first);
     if (options.doctor) {
-      const counts = Object.entries(errors.counts)
-        .filter(([, count]) => count > 0)
-        .map(([kind, count]) => `${count} ${kind}${kind === "busy" ? " (a locked database; expected under load)" : ""}`);
-      lines.push("", `Hook errors: ${errors.total} since ${since} (${counts.join(", ")}) · your agents kept working`);
+      const coded = hookErrorCodeLines(errors);
+      if (coded) lines.push("", `Hook errors: ${errors.total} since ${since} · your agents kept working`, ...coded);
+      else {
+        const counts = Object.entries(errors.counts)
+          .filter(([, count]) => count > 0)
+          .map(([kind, count]) => `${count} ${kind}${kind === "busy" ? " (a locked database; expected under load)" : ""}`);
+        lines.push("", `Hook errors: ${errors.total} since ${since} (${counts.join(", ")}) · your agents kept working`);
+      }
       for (const error of errors.recent.slice(-5).reverse()) {
         const time = new Date(error.at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
-        const text = stripVTControlCharacters(`${error.agent} ${error.event}  ${error.kind}  ${error.detail}`)
+        const text = stripVTControlCharacters(`${error.agent} ${error.event}  ${error.code ?? error.kind}  ${error.detail}`)
           .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, " ").trimEnd();
         lines.push(`  ${hookErrorDate(error.at)} ${time}  ${text}`);
       }

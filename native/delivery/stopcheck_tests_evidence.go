@@ -66,6 +66,11 @@ func targetsDefinition(view graph.View, link graph.TestLink, name string) bool {
 	ext := path.Ext(base)
 	stem := strings.TrimSuffix(base, ext)
 	rules := testEvidence()
+	lines := view.Src(file)
+	if link.Test.Start < 1 || link.Line < link.Test.Start || link.Line > len(lines) || link.Line > link.Test.End {
+		return false
+	}
+	line := lines[link.Line-1]
 	var header *regexp.Regexp
 	switch ext {
 	case ".ts", ".tsx", ".mts", ".cts", ".js", ".jsx", ".mjs", ".cjs":
@@ -88,18 +93,16 @@ func targetsDefinition(view graph.View, link graph.TestLink, name string) bool {
 			return false
 		}
 		header = rules.goTest
+	case ".cs", ".rs":
+		return namesTarget(link.Test.Name, name) && invokes(line, name) &&
+			attributedTest(lines, link.Test.Start-1, ext)
 	default:
-		return false
-	}
-	lines := view.Src(file)
-	if link.Test.Start < 1 || link.Line < link.Test.Start || link.Line > len(lines) || link.Line > link.Test.End {
 		return false
 	}
 	match := header.FindStringSubmatch(lines[link.Test.Start-1])
 	if len(match) == 0 {
 		return false
 	}
-	line := lines[link.Line-1]
 	assertion := rules.assertion.FindStringSubmatch(line)
 	if len(assertion) > 0 && assertion[1] == name {
 		return true
@@ -107,6 +110,26 @@ func targetsDefinition(view graph.View, link graph.TestLink, name string) bool {
 	// A target named by the case still needs a live invocation. A relocated
 	// edge can otherwise land on an import, string or comment.
 	return namesTarget(match[1], name) && invokes(line, name)
+}
+
+func attributedTest(lines []string, start int, ext string) bool {
+	for i := start; i >= max(0, start-5); i-- {
+		line := strings.TrimSpace(lines[i])
+		if ext == ".rs" && (line == "#[test]" || line == "#[tokio::test]" || line == "#[async_std::test]") {
+			return true
+		}
+		if ext == ".cs" {
+			for _, attribute := range []string{"Fact", "Theory", "Test", "TestCase", "TestMethod", "DataTestMethod"} {
+				if strings.HasPrefix(line, "["+attribute+"]") || strings.HasPrefix(line, "["+attribute+"(") {
+					return true
+				}
+			}
+		}
+		if i < start && line != "" && !strings.HasPrefix(line, "[") && !strings.HasPrefix(line, "#[") {
+			break
+		}
+	}
+	return false
 }
 
 func invokes(line, name string) bool {
@@ -199,15 +222,24 @@ func stopDefinitionEnd(lines []string, symbol graph.Symbol) (int, bool) {
 		}
 		return end, true
 	}
-	if !strings.Contains(line, "function "+symbol.Name+"(") &&
+	extension := path.Ext(symbol.Path)
+	languageDeclaration := extension == ".rs" && strings.Contains(line, "fn "+symbol.Name+"(") ||
+		extension == ".cs" && invokes(line, symbol.Name)
+	if !languageDeclaration && !strings.Contains(line, "function "+symbol.Name+"(") &&
 		!strings.Contains(line, "func "+symbol.Name+"(") &&
 		!strings.HasPrefix(line, symbol.Name+"(") &&
 		!strings.HasPrefix(line, "const "+symbol.Name+" ") &&
 		!strings.HasPrefix(line, "export const "+symbol.Name+" ") {
 		return 0, false
 	}
-	if strings.HasSuffix(line, "{") {
-		for i := symbol.Start; i < len(lines); i++ {
+	firstBody := symbol.Start
+	open := strings.HasSuffix(line, "{")
+	if extension == ".cs" && symbol.Start < len(lines) && strings.TrimSpace(lines[symbol.Start]) == "{" {
+		open = true
+		firstBody++
+	}
+	if open {
+		for i := firstBody; i < len(lines); i++ {
 			trimmed := strings.TrimSpace(lines[i])
 			if trimmed == "" {
 				continue
