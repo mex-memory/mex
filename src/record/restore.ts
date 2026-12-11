@@ -14,8 +14,9 @@ import { openSqlite } from "./sqlite.js";
 
 const RECOVERY_DIRECTORY = "record-recovery";
 const RESTORE_WAIT_MS = 5_000;
-// Go's evaluationReader is 2 s, longer than the hook and Node reader open budgets.
-const LOCKLESS_READER_GRACE_MS = 2_100;
+// A reader that found no lock file keeps its handle until it closes, not just while
+// opening. Hooks give up within 10 s (native/internal/hook/deadline.go), so wait past that.
+const LOCKLESS_READER_GRACE_MS = 11_000;
 const SQLITE_READONLY = 8;
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/u;
 

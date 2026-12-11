@@ -182,7 +182,7 @@ describe("record recovery", () => {
     unlinkSync(accessPath());
     const reader = openRecordReadOnly({ home })!;
     const sleep = vi.fn(async (ms: number) => {
-      expect(ms).toBeGreaterThan(2_000);
+      expect(ms).toBeGreaterThan(10_000);
       expect(lstatSync(accessPath()).size).toBe(0);
       const unlock = lockRecordAccess(live(), "shared", 0);
       unlock();
@@ -202,7 +202,7 @@ describe("record recovery", () => {
     const sleep = vi.fn(async (_ms: number) => {});
     try {
       expect(await restoreRecordBackup({ date: day }, { home, waitMs: 0, sleep })).toMatchObject({ status: "restored" });
-      expect(sleep).toHaveBeenCalledExactlyOnceWith(1_600);
+      expect(sleep).toHaveBeenCalledExactlyOnceWith(10_500);
     } finally { clock.mockRestore(); }
   });
 
