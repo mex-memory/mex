@@ -91,7 +91,7 @@ export function hookPolicy(agent: GuardAgent, path: string, settings: SettingsOb
   } } : { codexConfig: config };
 }
 
-export interface CodexRegistration { event: string; group: number; index: number; handler: SettingsObject; }
+export interface CodexRegistration { event: string; group: number; index: number; handler: SettingsObject; missing?: boolean; }
 function codexEvent(event: string): string { return event.replace(/[A-Z]/gu, (letter, index) => (index ? "_" : "") + letter.toLowerCase()); }
 
 /** Mirrors Codex 0.165's normalized hash for the command-only groups MEX installs. */
@@ -107,11 +107,12 @@ export function codexHookHash(event: string, handler: SettingsObject, platform: 
 export function codexApproval(config: SettingsObject, path: string, registrations: readonly CodexRegistration[],
   platform: NodeJS.Platform, complete: boolean): PolicyProblem | undefined {
   const states = object(config.hooks) && object(config.hooks.state) ? config.hooks.state : {};
-  for (const { event, group, index, handler } of registrations) {
+  for (const { event, group, index, handler, missing } of registrations) {
     const tuple = `${path}:${codexEvent(event)}:${group}:${index}`;
     const state = states[tuple] ?? states["file:" + tuple];
-    if (object(state) && state.enabled === false
-      || complete && (!object(state) || state.trusted_hash !== codexHookHash(event, handler, platform))) {
+    const hash = codexHookHash(event, handler, platform);
+    const paused = object(state) && state.enabled === false && (!missing || state.trusted_hash === undefined || state.trusted_hash === hash);
+    if (paused || (complete && (!object(state) || state.trusted_hash !== hash))) {
       return { code: "codex-approval-required", path: join(dirname(path), "config.toml"),
         message: "Waiting for your approval in Codex. Use /hooks in the CLI or Review hooks in the app. MEX can't approve hooks for you." };
     }
@@ -140,7 +141,9 @@ export function readPowerShellPolicy(program: string, env: NodeJS.ProcessEnv): P
        managed = ((Get-ExecutionPolicy -Scope MachinePolicy) -ne 'Undefined' -or
                   (Get-ExecutionPolicy -Scope UserPolicy) -ne 'Undefined') } | ConvertTo-Json -Compress
   `;
-  const result = spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", script], {
+  const root = process.env.SystemRoot || "C:\\Windows";
+  const powershell = join(root, "System32", "WindowsPowerShell", "v1.0", "powershell.exe");
+  const result = spawnSync(powershell, ["-NoProfile", "-NonInteractive", "-Command", script], {
     env: { ...env, MEX_HOOK_GUARD_PROGRAM: program }, encoding: "utf8", windowsHide: true, timeout: 1200, maxBuffer: 4096,
   });
   if (result.status !== 0 || !result.stdout?.trim()) return undefined;

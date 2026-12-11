@@ -36,9 +36,9 @@ export function replaceHookSettings(home: string, path: string, expected: Snapsh
   if (equalSnapshot(expected, desired)) return;
   const actual = readSnapshot(path, MAX_SETTINGS_BYTES);
   if (!equalSnapshot(actual, expected)) throw new Error(`File changed before installation could write it: ${path}`);
+  if (Buffer.byteLength(desired.data ?? "", "base64") > MAX_SETTINGS_BYTES) throw new Error("Hook settings exceed their size bound.");
   parseSettings(snapshotBytes(actual));
   parseSettings(snapshotBytes(desired));
-  if (Buffer.byteLength(desired.data ?? "", "base64") > MAX_SETTINGS_BYTES) throw new Error("Hook settings exceed their size bound.");
   assertSettingsWritable(path, actual);
   const backup = hookSettingsBackupPath(home, path);
   const previous = readSnapshot(backup, MAX_BACKUP_BYTES);

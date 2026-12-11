@@ -1,3 +1,4 @@
+import { isUtf8 } from "node:buffer";
 import { applyEdits, createScanner, getNodeValue, parseTree, printParseErrorCode, SyntaxKind, type Edit, type Node, type ParseError } from "jsonc-parser";
 
 export class SettingsSyntaxError extends Error {
@@ -5,6 +6,15 @@ export class SettingsSyntaxError extends Error {
 }
 
 export function settingsDocument(bytes: Buffer): { text: string; root: Node; value: unknown } {
+  if (!isUtf8(bytes)) {
+    let start = 0;
+    for (let line = 1; start < bytes.length; line++) {
+      const index = bytes.indexOf(0x0a, start);
+      const stop = index < 0 ? bytes.length : index;
+      if (!isUtf8(bytes.subarray(start, stop))) throw new SettingsSyntaxError(line, "Settings must be UTF-8.");
+      start = stop + 1;
+    }
+  }
   const text = bytes.toString("utf8");
   // Replace the BOM only for parsing so offsets still refer to the original.
   const errors: ParseError[] = [];

@@ -1,6 +1,6 @@
-import { realpathSync, statSync } from "node:fs";
+import { lstatSync, realpathSync, statSync } from "node:fs";
 import { homedir } from "node:os";
-import { delimiter, isAbsolute, join } from "node:path";
+import { delimiter, dirname, isAbsolute, join } from "node:path";
 import { binaryFileName } from "../hooks/shim/binary.js";
 import { launcherFile } from "../hooks/shim/launcher.js";
 import { openRecordReadOnly, type RecordReader } from "../record/index.js";
@@ -44,6 +44,7 @@ type MissingGroup = { event: string; definition: ReturnType<typeof hookGroup> };
 export interface HookInspection {
   diagnosis: HookDiagnosis;
   snapshot?: Snapshot;
+  modifiedAt?: number;
   settings?: Record<string, unknown>;
   missingGroups: MissingGroup[];
 }
@@ -52,6 +53,14 @@ function executable(path: string, platform: NodeJS.Platform): boolean {
   try {
     const stat = statSync(path);
     return stat.isFile() && (platform === "win32" || (stat.mode & 0o111) !== 0);
+  } catch { return false; }
+}
+
+function ownedExecutable(path: string, platform: NodeJS.Platform): boolean {
+  try {
+    const stat = lstatSync(path);
+    return samePath(installPath(path), path) && stat.isFile() && stat.nlink === 1
+      && (platform === "win32" || (stat.mode & 0o111) !== 0);
   } catch { return false; }
 }
 
@@ -75,8 +84,8 @@ function launchProblem(command: HookCommand, home: string, env: NodeJS.ProcessEn
   const unavailable = (path: string, message: string): HookCause => ({ code: "command-unavailable", path, message: message + " " + fix });
   if (command.path === "node") {
     if (!onPath("node", env, platform)) return unavailable(command.path, "The Node command that starts the MEX hook is missing from PATH.");
-    if (!executable(command.args[0]!, "win32")) return unavailable(command.args[0]!, "The MEX hook command is missing.");
-  } else if (!executable(command.path, platform)) return unavailable(command.path, "The MEX hook command is missing or cannot run.");
+    if (!ownedExecutable(command.args[0]!, "win32")) return unavailable(command.args[0]!, "The MEX hook command is missing.");
+  } else if (!ownedExecutable(command.path, platform)) return unavailable(command.path, "The MEX hook command is missing or cannot run.");
   const path = launcherFile(home);
   try {
     const bytes = snapshotBytes(readSnapshot(path, 4096));
@@ -89,7 +98,9 @@ function launchProblem(command: HookCommand, home: string, env: NodeJS.ProcessEn
     const first = onPath("mex", env, platform);
     if (first) {
       const target = realpathSync.native(first);
-      if (target.endsWith(".js") && !samePath(target, launcher.entry)) return unavailable(target, "A different MEX installation comes first on PATH.");
+      const npmEntry = join(dirname(first), "node_modules", "mex-agent", "dist", "cli.js");
+      const found = target.endsWith(".js") ? target : platform === "win32" && executable(npmEntry, "win32") ? npmEntry : undefined;
+      if (found && !samePath(found, launcher.entry)) return unavailable(found, "A different MEX installation comes first on PATH.");
     }
   } catch { return unavailable(path, "MEX's launcher could not be read."); }
   return null;
@@ -126,6 +137,7 @@ export function inspectAgentHooks(agent: GuardAgent, options: HookDiagnosisOptio
     diagnosis.settingsPath = configuredHookPath(agent, options);
     const path = diagnosis.settingsPath = installPath(diagnosis.settingsPath);
     const snapshot = result.snapshot = readSnapshot(path, MAX_SETTINGS_BYTES);
+    if (snapshot.data !== null) result.modifiedAt = lstatSync(path).mtimeMs;
     const settings = result.settings = parseSettings(snapshotBytes(snapshot));
     const live = object(settings.hooks) ? settings.hooks : {};
     const moved = evidence && !samePath(evidence.path, path);
@@ -149,7 +161,13 @@ export function inspectAgentHooks(agent: GuardAgent, options: HookDiagnosisOptio
         .some(({ definition }) => sameHookDefinition(group, definition)));
       if (index < 0) {
         missing.push(event);
-        if (expected) result.missingGroups.push({ event, definition: expected.definition });
+        if (expected) {
+          result.missingGroups.push({ event, definition: expected.definition });
+          const registeredIndex = history.findIndex(group => sameHookDefinition(group, expected.definition));
+          if (groups[registeredIndex] === undefined && expected.definition.hooks) codexRegistrations.push({
+            event, group: registeredIndex, index: 0, handler: expected.definition.hooks[0], missing: true,
+          });
+        }
         if (groups.some(group => object(group) && Array.isArray(group.hooks) && group.hooks.some(isOwned))) modified = true;
       } else {
         const group = groups[index] as { hooks: Record<string, unknown>[] };
