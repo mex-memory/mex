@@ -1,12 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { backup, DatabaseSync } from "node:sqlite";
-import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
-import { lockRecordAccess, restoreMarker } from "../access.js";
+import { lockRecordAccess, RECORD_SIDECARS, restoreMarker } from "../access.js";
 import { BACKUP_DIRECTORY, lastRecordBackupAttempt, listRecordBackups, runRecordBackup } from "../backups.js";
 import { recordDatabaseHealth } from "../health.js";
+import { HOOK_CHECKOUTS_DIRECTORY } from "../hook-checkouts.js";
 import { openRecord, openRecordReadOnly, type RecordWriter } from "../index.js";
 import { restoreRecordBackup } from "../restore.js";
 
@@ -22,6 +23,17 @@ function setValue(value: string) {
   writer.db.prepare("INSERT OR REPLACE INTO settings VALUES('backup','value',?)").run(value);
 }
 
+function interruptRestore(requestId: string) {
+  const recovery = join(home, "record-recovery", `${day}-${requestId}`);
+  mkdirSync(recovery, { recursive: true, mode: 0o700 });
+  const staged = join(recovery, "replacement.db");
+  copyFileSync(copyPath(), staged);
+  if (process.platform !== "win32") chmodSync(staged, 0o600);
+  const { dev, ino } = lstatSync(staged, { bigint: true });
+  writeFileSync(restoreMarker(live()), `${day} ${requestId} ${dev}:${ino}\n`, { mode: 0o600 });
+  return { recovery, staged };
+}
+
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "mex-backup-"));
   writer = openRecord({ home, isNetwork: () => false });
@@ -35,7 +47,8 @@ afterEach(() => {
 describe("daily record copies", () => {
   it("makes a standalone copy of committed WAL data and claims the day once", async () => {
     expect(statSync(live() + "-wal").size).toBeGreaterThan(0);
-    expect(await runRecordBackup(options())).toBe("created");
+    const concurrent = await Promise.all([runRecordBackup(options()), runRecordBackup(options())]);
+    expect(concurrent.sort()).toEqual(["already-attempted", "created"]);
     expect(await runRecordBackup(options())).toBe("already-attempted");
     const copy = new DatabaseSync(copyPath(), { readOnly: true });
     try {
@@ -56,6 +69,34 @@ describe("daily record copies", () => {
       ["10", "09", "08", "07", "06", "05", "04"].map(suffix => `2026-12-${suffix}`),
     );
     expect(readdirSync(copies())).toHaveLength(14);
+  });
+
+  it("bounds attempt receipts while restore repeatedly holds the record lock", async () => {
+    writer.close();
+    const unlock = lockRecordAccess(live(), "exclusive", 0);
+    try {
+      for (let index = 1; index <= 10; index++) {
+        const now = new Date(Date.UTC(2026, 11, index));
+        expect(await runRecordBackup({ home, now })).toBe("busy");
+      }
+      expect(readdirSync(copies()).sort()).toEqual(
+        ["04", "05", "06", "07", "08", "09", "10"].map(suffix => `2026-12-${suffix}.attempt`),
+      );
+    } finally { unlock(); }
+  });
+
+  it("keeps copies with the local database when a network home uses a cache", async () => {
+    const networkHome = join(home, "network");
+    const cache = join(home, "cache");
+    const location = { home: networkHome, cache, isNetwork: () => true };
+    const cachedWriter = openRecord(location);
+    const cachedCopies = join(cachedWriter.location.directory, BACKUP_DIRECTORY);
+    cachedWriter.close();
+    expect(await runRecordBackup({ ...location, now: new Date(day) })).toBe("created");
+    expect(listRecordBackups(location)).toEqual([{ date: day }]);
+    expect(existsSync(join(cachedCopies, `${day}.db`))).toBe(true);
+    expect(existsSync(join(networkHome, BACKUP_DIRECTORY))).toBe(false);
+    expect(await restoreRecordBackup({ date: day }, location)).toMatchObject({ status: "restored" });
   });
 
   it("skips a real SQLite busy error and records the skipped date", async () => {
@@ -146,18 +187,24 @@ describe("record recovery", () => {
     } finally { current.close(); }
   });
 
-  it("keeps the unreadable main file and its sidecars, and reports the available dates", async () => {
+  it.each(["broken current database", ""])("keeps all sidecars beside an unreadable main file (%j)", async current => {
     expect(await runRecordBackup(options())).toBe("created");
     writer.close();
-    writeFileSync(live(), "broken current database");
-    writeFileSync(live() + "-wal", "broken WAL");
+    writeFileSync(live(), current);
+    for (const suffix of RECORD_SIDECARS) writeFileSync(live() + suffix, `original ${suffix}`);
+    expect(() => openRecordReadOnly({ home })).toThrow(/incomplete/);
+    expect(() => openRecord({ home })).toThrow(/incomplete/);
+    const tomorrow = new Date("2026-12-12");
+    expect(await runRecordBackup({ home, now: tomorrow })).toBe("integrity");
     expect(recordDatabaseHealth({ home })).toMatchObject({
       readable: false, code: "RECORD_DB_UNREADABLE", copies: [{ date: day }],
     });
     const result = await restoreRecordBackup({ date: day }, { home, waitMs: 0 });
     if (result.status === "busy") throw new Error("restore did not succeed");
-    expect(readFileSync(join(result.recoveryDirectory, "record.db"), "utf8")).toBe("broken current database");
-    expect(readFileSync(join(result.recoveryDirectory, "record.db-wal"), "utf8")).toBe("broken WAL");
+    expect(readFileSync(join(result.recoveryDirectory, "record.db"), "utf8")).toBe(current);
+    for (const suffix of RECORD_SIDECARS) {
+      expect(readFileSync(join(result.recoveryDirectory, "record.db" + suffix), "utf8")).toBe(`original ${suffix}`);
+    }
     expect(recordDatabaseHealth({ home })).toEqual({ readable: true });
   });
 
@@ -169,6 +216,20 @@ describe("record recovery", () => {
     await expect(restoreRecordBackup({ date: day }, { home, waitMs: 0 })).rejects.toThrow();
     expect(readFileSync(live())).toEqual(current);
     expect(existsSync(restoreMarker(live()))).toBe(false);
+  });
+
+  it.skipIf(process.platform === "win32")("keeps files outside a redirected hook checkout directory during restore", async () => {
+    expect(await runRecordBackup(options())).toBe("created");
+    writer.close();
+    const mirror = join(home, HOOK_CHECKOUTS_DIRECTORY);
+    rmSync(mirror, { recursive: true });
+    const elsewhere = join(home, "other-store");
+    mkdirSync(elsewhere);
+    const file = join(elsewhere, "other.json");
+    writeFileSync(file, "untouched");
+    symlinkSync(elsewhere, mirror);
+    expect(await restoreRecordBackup({ date: day }, { home })).toMatchObject({ status: "restored" });
+    expect(readFileSync(file, "utf8")).toBe("untouched");
   });
 
   it("waits for MEX readers and writers, and admits no replacement while any remain", async () => {
@@ -187,12 +248,12 @@ describe("record recovery", () => {
     } finally { reader.close(); }
   });
 
-  it("refuses to replace a database with an active SQLite writer outside the MEX opener", async () => {
+  it.each(["WAL", "DELETE"])("refuses a legacy SQLite writer in %s mode", async journalMode => {
     expect(await runRecordBackup(options())).toBe("created");
     writer.close();
     const peer = new DatabaseSync(live());
     try {
-      peer.exec("BEGIN IMMEDIATE; UPDATE settings SET value='peer' WHERE scope='backup'");
+      peer.exec(`PRAGMA journal_mode=${journalMode}; BEGIN IMMEDIATE; UPDATE settings SET value='peer' WHERE scope='backup'`);
       expect(await restoreRecordBackup({ date: day }, { home, waitMs: 0 })).toMatchObject({ status: "busy" });
       peer.exec("COMMIT");
       expect(peer.prepare("SELECT value FROM settings WHERE scope='backup'").get()?.value).toBe("peer");
@@ -204,11 +265,7 @@ describe("record recovery", () => {
     setValue("later");
     writer.close();
     const requestId = "retry";
-    const recovery = join(home, "record-recovery", `${day}-${requestId}`);
-    mkdirSync(recovery, { recursive: true, mode: 0o700 });
-    copyFileSync(copyPath(), join(recovery, "replacement.db"));
-    if (process.platform !== "win32") chmodSync(join(recovery, "replacement.db"), 0o600);
-    writeFileSync(restoreMarker(live()), `${day} ${requestId}\n`, { mode: 0o600 });
+    const { recovery } = interruptRestore(requestId);
     renameSync(live(), join(recovery, "record.db"));
     expect(recordDatabaseHealth({ home })).toMatchObject({ code: "RECORD_RESTORE_PENDING", pendingRestore: { date: day, requestId } });
     expect(() => openRecord({ home })).toThrow(/unfinished/);
@@ -217,6 +274,30 @@ describe("record recovery", () => {
     expect(await restoreRecordBackup(request, { home, waitMs: 0 })).toMatchObject({ status: "already-restored" });
     expect(recordDatabaseHealth({ home })).toEqual({ readable: true });
     if (process.platform !== "win32") expect(statSync(recovery).mode & 0o777).toBe(0o700);
+  });
+
+  it("resumes a crash after the staged database was installed", async () => {
+    expect(await runRecordBackup(options())).toBe("created");
+    writer.close();
+    const requestId = "installed";
+    const { recovery, staged } = interruptRestore(requestId);
+    renameSync(live(), join(recovery, "record.db"));
+    renameSync(staged, live());
+    expect(await restoreRecordBackup({ date: day, requestId }, { home, waitMs: 0 })).toMatchObject({ status: "restored" });
+    expect(recordDatabaseHealth({ home })).toEqual({ readable: true });
+  });
+
+  it("refuses to complete interrupted recovery if the staged database disappeared", async () => {
+    expect(await runRecordBackup(options())).toBe("created");
+    setValue("later");
+    writer.close();
+    if (process.platform !== "win32") chmodSync(live(), 0o600);
+    const requestId = "missing";
+    const { recovery, staged } = interruptRestore(requestId);
+    unlinkSync(staged);
+    await expect(restoreRecordBackup({ date: day, requestId }, { home, waitMs: 0 })).rejects.toThrow(/staged database is missing/);
+    expect(existsSync(join(recovery, "complete"))).toBe(false);
+    expect(recordDatabaseHealth({ home })).toMatchObject({ code: "RECORD_RESTORE_PENDING" });
   });
 
   it("blocks new record opens for the duration of exclusive replacement", () => {
