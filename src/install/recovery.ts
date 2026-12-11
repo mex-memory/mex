@@ -1,7 +1,8 @@
 import { isAbsolute, join } from "node:path";
 import { statSync } from "node:fs";
 import { withContainedArtifactLock } from "../team/artifacts/filesystem.js";
-import { equalSnapshot, MAX_SETTINGS_BYTES, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
+import { equalSnapshot, MAX_SETTINGS_BYTES, readSnapshot, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
+import { replaceHookSettings } from "./settings-write.js";
 import { object, undoSettings } from "./settings.js";
 
 export interface RecoveryRow { path: string; old_value: string; new_value: string; }
@@ -25,7 +26,7 @@ export function decodeRecorded(value: string): Recorded {
 }
 
 /** No database, Git, repository commands or package imports on this path. */
-export function restoreSettings(row: RecoveryRow): void {
+export function restoreSettings(home: string, row: RecoveryRow): void {
   if (!isAbsolute(row.path)) throw new Error("Invalid installation path.");
   const before = decodeSnapshot(row.old_value);
   const after = decodeSnapshot(row.new_value);
@@ -37,7 +38,7 @@ export function restoreSettings(row: RecoveryRow): void {
     if (current.data === null || after.data === null) throw new Error("Changed settings were kept.");
     desired = { data: undoSettings(snapshotBytes(current)!, snapshotBytes(before), snapshotBytes(after)!).toString("base64"), mode: current.mode };
   }
-  replaceFile(row.path, current, desired);
+  replaceHookSettings(home, row.path, current, desired);
 }
 
 /** Only a valid launcher naming a definitely absent CLI authorizes cleanup. */
@@ -69,7 +70,7 @@ export async function applyOrphanRecovery(home: string): Promise<boolean> {
     const blocked = new Set<string>();
     for (const row of recovery.rows) {
       if (blocked.has(row.path)) continue;
-      try { restoreSettings(row as unknown as RecoveryRow); } catch { blocked.add(row.path); }
+      try { restoreSettings(home, row as unknown as RecoveryRow); } catch { blocked.add(row.path); }
     }
     return blocked.size === 0;
     });

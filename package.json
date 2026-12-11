@@ -93,6 +93,7 @@
     "hono": "^4.13.3",
     "ignore": "7.0.5",
     "ink": "^7.0.3",
+    "jsonc-parser": "3.3.1",
     "oxc-parser": "0.156.0",
     "react": "^19.2.6",
     "remark-frontmatter": "^5.0.0",
