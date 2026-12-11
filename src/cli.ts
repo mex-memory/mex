@@ -205,7 +205,9 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
   try {
     // Default sync decides whether its own accepted work may continue. A held
     // or paused invocation must not wake an unrelated host's queued judge.
-    if (!(family.name() === "sync" && !family.opts().deep) && existsSync(join(mexHomeDir(), "jobs-pending"))) {
+    // A settings change can also make a weekly schedule due before it has queued a job.
+    const savedSetting = family.name() === "config" && actionCommand.name() === "set" && Number(process.exitCode ?? 0) === 0;
+    if (!(family.name() === "sync" && !family.opts().deep) && (savedSetting || existsSync(join(mexHomeDir(), "jobs-pending")))) {
       const { restartIfPending } = await import("./record/background.js");
       restartIfPending();
     }

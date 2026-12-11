@@ -112,9 +112,11 @@ export function networkKind(now = Date.now, connect = async (schedule: WeeklySch
       let judge = checkpoint.judge ?? false;
       writer.db.exec("BEGIN IMMEDIATE");
       try {
+        const paused = weeklyRefreshPreference(writer, project) === "off";
         const live = writer.db.prepare("SELECT state,owner,request FROM jobs WHERE id=?").get(job.id);
-        if (!allowed() || live?.state !== "running" || live.owner !== job.owner || live.request !== null) {
+        if (paused || !allowed() || live?.state !== "running" || live.owner !== job.owner || live.request !== null) {
           writer.db.exec("COMMIT");
+          if (paused) return { checkpoint, wait: WEEKLY_OFF, hold: "blocked" };
           return { checkpoint, wait: "Waiting to save learned source checks", hold: "soon", until: now() + SOON_RETRY_MS };
         }
         const set = writer.db.prepare("INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value");

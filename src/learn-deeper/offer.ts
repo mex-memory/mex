@@ -1,7 +1,7 @@
 import { createInterface } from "node:readline";
 import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { nativeBinary } from "../knowledge/check.js";
-import { modelCapPercent, weeklyRefreshPreference } from "../settings/values.js";
+import { modelCapPercent } from "../settings/values.js";
 import { knowledgeProject } from "../knowledge/context.js";
 import { CEILING_WAIT, recordedModelSpend } from "../model-runner/consent.js";
 import type { ModelSetup } from "../model-runner/index.js";
@@ -645,7 +645,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       ...(closedIssues ? [counted(closedIssues, "closed issue", "closed issues")] : []),
     ];
     const found = foundPulls ?? pulls;
-    const weekly = options.weekly !== false && weeklyRefreshPreference(reader, projectId) === "on";
+    const weekly = options.weekly !== false;
     const coverage = current.gaps.find(gap => gap.startsWith("Analyses ") || gap.startsWith("Some pull requests with comments from people were left out"));
     const introduction = offerIntroduction(name, found, seenPulls, otherSources, { bots: botPulls, ...(coverage ? { coverage } : {}), ...readOptions });
     const screenWrite = options.screenWrite ?? write;
@@ -713,7 +713,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     if (deferred && reviewRun) pendingReview = { ...reviewRun.progress };
     reviewRun?.stop();
     plan = Plan.parse({ checkout: root, head, origin: repo, source: access.source, visibility: access.visibility, agent,
-      setup, ...window, preferred: preferredFolders(projectId, root), pulls: [], docs: [], sessions: [], refresh: options.weekly !== false,
+      setup, ...window, preferred: preferredFolders(projectId, root), pulls: [], docs: [], sessions: [], refresh: weekly,
       gaps, estimate, ceiling, harvest: current,
       ...(github ? { reviewRead: true } : {}),
       ...(procedures ? { procedures: true } : {}) });
