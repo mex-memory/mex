@@ -122,11 +122,23 @@ never executes a Git command. One proof file per checkout is limited to
 128 files / 64 KiB, with source files limited to 64 KiB.
 
 An owned team rewrite first queues its exact diff for the originating session's
-person-visible hook channel. It waits until Go has written the complete reply
-and recorded a `notices_shown` receipt. It then rechecks branch, HEAD, original
+person-visible hook channel. Agents without managed MEX lines show the whole
+diff there, and Go records a `notices_shown` receipt once the complete reply
+is written. Claude Code and Codex sessions show only "A rule update was
+proposed · run mex review in a terminal", which never counts as a receipt. Bare
+`mex review` asks the hook binary (`--judge-preview`) for the session's unseen
+previews that still match the branch and prints each exact diff. Only a person
+at an interactive terminal (both streams TTYs, no agent or CI variable, no
+`--json`) who answers yes gives the receipt: Go records it for that session
+only if the SHA-256 of the text shown still matches, and the binary itself
+refuses when an agent variable is set. `mex what`, typed or in a terminal,
+says a rule update is waiting until then, for hosts such as the Codex app that
+show no lines. A preview nobody sees within five minutes moves to Review.
+The fix then rechecks branch, HEAD, original
 entry, all source hashes, evaluator observations, ownership, retirement,
 consent and runner ownership before applying through the existing team writer.
-A visible follow-up says which file changed and that it belongs in the same PR.
+A visible follow-up says which file changed and that it belongs in the same PR;
+for Claude Code and Codex, `mex review` says so when the receipt is recorded.
 Final publication runs under a Git-owned, verify-only prepared transaction
 holding HEAD and its referent. The branch, inputs, ownership and consent are
 checked again under those locks. The transaction always aborts, disables

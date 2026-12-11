@@ -20,6 +20,7 @@ import { indexDirectory, writePatterns } from "../../file-index/store.js";
 import { runJudgeSync } from "../sync.js";
 import { realPath, shortHash } from "../../record/project.js";
 import { resultKey } from "../result.js";
+import { canRecordPreview, recordPreviewSeen, rulePreviews } from "../../review/preview.js";
 import type { NativeReport } from "../../knowledge/check.js";
 
 let base: string, binary: string;
@@ -382,6 +383,7 @@ it("takes a real broken verdict through a fake judge and records current checks 
 it("routes a real paired hook edit through a visible preview to the same PR without a second model call", async () => {
   const root = join(base, "owned-repo"), userHome = join(base, "owned-home"), home = join(userHome, ".mex"); mkdirSync(root);
   vi.stubEnv("MEX_HOME", userHome); vi.stubEnv("MEX_HOOK_BINARY", binary);
+  for (const name of ["CLAUDECODE", "CLAUDE_CODE_CHILD_SESSION", "CODEX_THREAD_ID", "CODEX_SANDBOX", "CODEX_CI", "AI_AGENT"]) vi.stubEnv(name, "");
   const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: "pipe" }).trim();
   git("init", "-q", "-b", "work"); git("config", "user.name", "Fixture"); git("config", "user.email", "fixture@example.invalid");
   const path = join(root, "package.json"), before = '{"scripts":{"test":"old-test"}}\n', after = '{"scripts":{"test":"new-test"}}\n';
@@ -416,15 +418,36 @@ it("routes a real paired hook edit through a visible preview to the same PR with
     await run(); await run();
     expect(writer.db.prepare("SELECT state FROM jobs WHERE id=?").get(job.id!)!.state).toBe("waiting");
     expect(readFileSync(file, "utf8")).toBe(original);
+    // The session gets one line, never the diff, and that line authorizes nothing.
     const reply = hook("UserPromptSubmit", { prompt: "continue" });
-    expect(reply.systemMessage).toContain("-The test script runs old-test."); expect(reply.systemMessage).toContain("+The test script runs new-test.");
+    expect(reply.systemMessage).toContain("A rule update was proposed"); expect(JSON.stringify(reply)).not.toContain("old-test");
+    expect(requeueReadyJobs(writer)).toBe(0);
+    // The person sees the exact diff in mex review, from the terminal the line names.
+    const [preview, ...others] = rulePreviews(root);
+    expect(others).toEqual([]);
+    expect(preview!.text).toContain("-The test script runs old-test."); expect(preview!.text).toContain("+The test script runs new-test.");
+    // An agent running mex review in its own shell can't give the receipt, not even by asking the hook program directly.
+    expect(canRecordPreview(false, { env: { CLAUDECODE: "1" }, stdinTTY: true, stdoutTTY: true })).toBe(false);
+    for (const name of ["CLAUDECODE", "CODEX_THREAD_ID"]) {
+      vi.stubEnv(name, "1");
+      expect(recordPreviewSeen(root, preview!).recorded).toBe(false);
+      vi.stubEnv(name, "");
+    }
+    // A receipt is for the exact text shown.
+    expect(recordPreviewSeen(root, { ...preview!, hash: hash("another diff").slice(7) }).recorded).toBe(false);
+    expect(requeueReadyJobs(writer)).toBe(0); expect(readFileSync(file, "utf8")).toBe(original);
+    expect(canRecordPreview(false, { env: {}, stdinTTY: true, stdoutTTY: true })).toBe(true);
+    expect(recordPreviewSeen(root, preview!)).toMatchObject({ recorded: true, message: expect.stringContaining("same PR") });
+    expect(rulePreviews(root)).toEqual([]);
     expect(requeueReadyJobs(writer)).toBe(1); await run(); await run();
     expect(writer.db.prepare("SELECT state FROM jobs WHERE id=?").get(job.id!)!.state).toBe("done");
     expect(model).toHaveBeenCalledTimes(1); expect(readFileSync(file, "utf8")).toContain("The test script runs new-test.");
     expect(git("diff", "--cached", "--name-only")).toBe("");
     expect(git("diff", "--name-only").split("\n")).toEqual([".mex/learned/mx_owned00.md", "package.json"]);
     expect((await evaluate(request)).items?.[0]?.verdict).toBe("held");
-    expect(hook("UserPromptSubmit", { prompt: "continue" }).systemMessage).toContain("same PR");
+    // The session already spent its one MEX line on the preview; the person's own receipt said where the change goes.
+    expect(writer.db.prepare("SELECT text FROM notices WHERE id LIKE 'judge.fix.%.updated'").get()!.text).toContain("same PR");
+    expect(JSON.stringify(hook("UserPromptSubmit", { prompt: "continue" }))).not.toContain("rule update");
   } finally { writer.close(); }
 });
 

@@ -97,6 +97,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 			return whatReport(stdin, stdout, getenv)
 		case "--session-pause":
 			return sessionPauseCommand(stdin, stdout, getenv)
+		case "--judge-preview":
+			return judgePreviewCommand(stdin, stdout, getenv)
 		case "--surfaces":
 			return surfaceReport(stdin, stdout, getenv)
 		case "--span-study":
@@ -304,7 +306,8 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			return profile.EmptyReply(nativeEvent)
 		}
 		summary.Paused = summary.Paused || sessionPaused(recordDirectory, agent, ev.SessionID)
-		line := strings.Join(summary.Answer(localrecord.WhatState{RepoOff: state == switchedOff, GlobalOff: global.Off}), "\n")
+		line := strings.Join(summary.Answer(localrecord.WhatState{RepoOff: state == switchedOff, GlobalOff: global.Off,
+			RuleUpdate: previewWaiting(ev, h, recordDirectory)}), "\n")
 		if managedLines {
 			line = outbox.promptedText(line)
 		}

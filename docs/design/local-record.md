@@ -1108,7 +1108,8 @@ moment, so its lines stay pending and `mex what` lists them. Tool hooks
 never read the outbox. The table is
 `personDisplay` in `native/internal/hook/person_lines.go`. A successful full stdout write
 records a receipt. A short write leaves the line pending. A short notice
-about a proposed rule change leaves the exact diff for Review.
+about a proposed rule change never counts as seeing its diff: the person sees
+it in `mex review`, which asks Go to record the receipt (see knowledge-judge.md).
 
 ### Capture journal: edit rows and retention (hooks migration 15)
 

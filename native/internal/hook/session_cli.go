@@ -221,6 +221,9 @@ func whatReport(stdin io.Reader, stdout io.Writer, getenv Env) int {
 		summary.Paused = summary.Paused || summary.Agent != "" && sessionPaused(directory, summary.Agent, summary.Session)
 	}
 	out.WhatSummary = summary
+	// A failed preview read never hides the session summary.
+	previews, _ := pendingPreviews(h, directory, req.Cwd, now)
+	out.RuleUpdate = len(previews) > 0
 	out.Lines = summary.Report(out.WhatState, now)
 	writeJSON(stdout, out)
 	return 0

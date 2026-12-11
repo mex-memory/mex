@@ -47,6 +47,8 @@ export interface WhatReport extends SessionSummary {
   registered: boolean;
   repoOff: boolean;
   globalOff: boolean;
+  /** A proposed rule update waits for the person to see its diff in `mex review`. */
+  ruleUpdate?: boolean;
   lines: string[];
 }
 export interface PauseResult {
@@ -67,7 +69,7 @@ function checkSession(session: string): void {
 }
 
 /** Asks the hook binary, the only writer of session records, so the wording is the one hooks use. */
-function askHook(mode: "--what" | "--session-pause", request: Record<string, unknown>): unknown {
+export function askHook(mode: "--what" | "--session-pause" | "--judge-preview", request: Record<string, unknown>): unknown {
   const binary = rankBinary();
   if (!binary) return undefined;
   const result = spawnSync(binary, [mode], {

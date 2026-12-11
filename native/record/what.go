@@ -64,7 +64,12 @@ type WhatSummary struct {
 type WhatState struct {
 	RepoOff   bool `json:"repoOff"`
 	GlobalOff bool `json:"globalOff"`
+	// RuleUpdate is a proposed rule update whose diff the person hasn't seen.
+	// Some hosts show no session lines at all, so `mex what` says it too.
+	RuleUpdate bool `json:"ruleUpdate"`
 }
+
+const ruleUpdateRow = "A rule update is waiting for you · "
 
 // whatRow keeps each row on one line of a narrow terminal.
 const whatRow = 119
@@ -117,16 +122,25 @@ func (s WhatSummary) Overview() []string {
 func (s WhatSummary) Answer(state WhatState) []string {
 	rows := s.Overview()
 	status := s.statusRow(state)
+	update := ""
+	if state.RuleUpdate {
+		update = "MEX · " + ruleUpdateRow + RunInTerminal("mex review")
+	}
 	if len(rows) == 0 {
-		if status != "" {
-			return []string{status}
+		if status != "" && update != "" {
+			return []string{status, strings.TrimPrefix(update, "MEX · ")}
+		}
+		if status != "" || update != "" {
+			return []string{status + update}
 		}
 		return []string{"MEX · Nothing from MEX in this session yet · " + NextStep("mex brief") + " to see what a new session gets"}
 	}
 	// One answer carries the MEX prefix once, on its first row.
 	out := append([]string{"MEX · This session so far:"}, rows...)
-	if status != "" {
-		out = append(out, strings.TrimPrefix(status, "MEX · "))
+	for _, row := range []string{status, update} {
+		if row != "" {
+			out = append(out, strings.TrimPrefix(row, "MEX · "))
+		}
 	}
 	return append(out, "Times, files and what came next · "+RunInTerminal("mex what"))
 }
@@ -164,6 +178,9 @@ func (s WhatSummary) Report(state WhatState, now time.Time) []string {
 	rows = append(rows, overview...)
 	if status := s.statusRow(state); status != "" {
 		rows = append(rows, strings.TrimPrefix(status, "MEX · "))
+	}
+	if state.RuleUpdate {
+		rows = append(rows, ruleUpdateRow+"run mex review to see its diff and let it go ahead")
 	}
 	section := func(title string, lines []string) {
 		if len(lines) > 0 {
