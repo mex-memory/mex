@@ -1,5 +1,5 @@
-import { lockRecordAccess, RecordRestorePending } from "./access.js";
-import { checkRecord, listRecordBackups, RecordSchemaNewer, regularFile, sqliteBusy, type RecordBackup } from "./backups.js";
+import { fileStat, hasSqliteHeader, lockRecordAccess, RecordRestorePending, restoreMarker } from "./access.js";
+import { checkRecord, checkRecordSidecars, listRecordBackups, RecordSchemaNewer, regularFile, sqliteBusy, type RecordBackup } from "./backups.js";
 import { recordLocation, type LocationOptions } from "./location.js";
 import { interruptedRecordRestore } from "./restore.js";
 import { openSqlite } from "./sqlite.js";
@@ -36,10 +36,12 @@ export function recordDatabaseHealth(options: LocationOptions = {}): RecordDatab
     return result;
   };
   try {
-    if (interruptedRecordRestore(location)) return failure("RECORD_RESTORE_PENDING");
+    if (fileStat(restoreMarker(location.record))) return failure("RECORD_RESTORE_PENDING");
     if (!regularFile(location.record)) return failure("RECORD_DB_MISSING");
     const unlock = lockRecordAccess(location.record, "shared", 10);
     try {
+      if (!hasSqliteHeader(location.record)) return failure("RECORD_DB_UNREADABLE");
+      checkRecordSidecars(location.record);
       const db = openSqlite(location.record, true);
       try {
         db.exec("PRAGMA busy_timeout=10; BEGIN");

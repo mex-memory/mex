@@ -1,37 +1,50 @@
-import { closeSync, constants, copyFileSync, openSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, constants, copyFileSync, lstatSync, openSync, readFileSync, renameSync, rmdirSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { repairControlMirrors } from "../controls/mirrors.js";
-import { fileStat, lockRecordAccess, restoreMarker } from "./access.js";
+import { fileStat, hasSqliteHeader, lockRecordAccess, RECORD_SIDECARS, restoreMarker } from "./access.js";
 import {
-  BACKUP_DIRECTORY, backupFailure, checkRecord, privateDirectory, regularFile,
-  sqliteBusy, syncDirectory, syncPath, validBackupDate, verifyRecordBackup,
+  BACKUP_DIRECTORY, backupFailure, checkRecord, checkRecordSidecars, privateDirectory, regularFile,
+  sqliteBusy, sqliteCode, syncDirectory, syncPath, validBackupDate, verifyRecordBackup,
 } from "./backups.js";
 import { writeHookCheckouts } from "./hook-checkouts.js";
 import { recordLocation, type LocationOptions, type RecordLocation } from "./location.js";
 import { openSqlite } from "./sqlite.js";
 
 const RECOVERY_DIRECTORY = "record-recovery";
-const SIDECARS = ["-wal", "-shm", "-journal"] as const;
 const RESTORE_WAIT_MS = 5_000;
+const SQLITE_READONLY = 8;
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/u;
 
 export interface RecordRestoreRequest { date: string; requestId?: string }
-type RestoreIntent = Required<RecordRestoreRequest>;
+type RestoreIntent = Required<RecordRestoreRequest> & { replacement: string };
 export type RecordRestoreResult =
   | { status: "restored" | "already-restored"; date: string; recoveryDirectory: string }
   | { status: "busy"; date: string };
 
-export function interruptedRecordRestore(location: RecordLocation): RestoreIntent | undefined {
+function readRestoreIntent(location: RecordLocation): RestoreIntent | undefined {
   const marker = restoreMarker(location.record);
-  if (!regularFile(marker, true)) return undefined;
-  if (fileStat(marker)!.size > 80) throw new Error("The database recovery marker is invalid.");
-  const match = /^(\S+) (\S+)\n$/u.exec(readFileSync(marker, "utf8"));
+  let text: string;
+  try {
+    if (!regularFile(marker, true)) return undefined;
+    const stat = lstatSync(marker);
+    if (stat.size > 128) throw new Error("The database recovery marker is invalid.");
+    text = readFileSync(marker, "utf8");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
+    throw error;
+  }
+  const match = /^(\S+) (\S+) (\d{1,20}:\d{1,20})\n$/u.exec(text);
   if (!match || !validBackupDate(match[1]) || !REQUEST_ID.test(match[2])) {
     throw new Error("The database recovery marker is invalid.");
   }
-  return { date: match[1], requestId: match[2] };
+  return { date: match[1], requestId: match[2], replacement: match[3] };
+}
+
+export function interruptedRecordRestore(location: RecordLocation): Required<RecordRestoreRequest> | undefined {
+  const intent = readRestoreIntent(location);
+  if (intent) return { date: intent.date, requestId: intent.requestId };
 }
 
 function openCurrent(location: RecordLocation) {
@@ -41,31 +54,43 @@ function openCurrent(location: RecordLocation) {
 /** Ask the lease owner to hand over at its next batch boundary. A broken record
  * may be unable to carry the request, so the separate lock remains authoritative.
  */
-function requestHandoff(location: RecordLocation): void {
-  if (!regularFile(location.record)) return;
+function requestHandoff(location: RecordLocation): boolean {
   try {
     const unlock = lockRecordAccess(location.record, "shared", 0);
     try {
+      if (!regularFile(location.record) || !hasSqliteHeader(location.record)) return true;
+      checkRecordSidecars(location.record);
+      if (fileStat(location.record + "-journal")) return true;
       const db = openCurrent(location);
       try {
         db.prepare("UPDATE background SET request='exit' WHERE id=1 AND owner IS NOT NULL AND pid<>?")
           .run(process.pid);
       } finally { db.close(); }
     } finally { unlock(); }
-  } catch { /* A busy writer or a damaged database may prevent the advisory request. */ }
+    return true;
+  } catch (error) {
+    // An active transaction may outlast the first advisory request.
+    return !sqliteBusy(error);
+  }
 }
 
-async function lockForRestore(location: RecordLocation, waitMs: number): Promise<(() => void) | undefined> {
+async function lockForRestore(location: RecordLocation, waitMs: number, source?: string): Promise<(() => void) | undefined> {
   const deadline = performance.now() + waitMs;
-  let requested = false;
+  let requested = !source;
+  let nextRequest = -Infinity;
+  let verified = false;
   for (;;) {
     try { return lockRecordAccess(location.record, "exclusive", 0); }
     catch (error) { if (!sqliteBusy(error)) throw error; }
     const remaining = deadline - performance.now();
     if (remaining <= 0) return undefined;
-    if (!requested) {
-      requested = true;
-      requestHandoff(location);
+    if (source && !requested && performance.now() >= nextRequest) {
+      if (!verified) {
+        verifyRecordBackup(source);
+        verified = true;
+      }
+      requested = requestHandoff(location);
+      nextRequest = performance.now() + 250;
     }
     await delay(Math.min(50, remaining));
   }
@@ -74,12 +99,18 @@ async function lockForRestore(location: RecordLocation, waitMs: number): Promise
 /** An older MEX or an external SQLite client may already have the live file open. */
 function checkLegacyHandles(location: RecordLocation): void {
   if (!regularFile(location.record)) return;
-  // A writable SQLite probe can checkpoint or discard a damaged WAL at close.
-  // Read the existing header first and leave an unreadable record's files alone.
+  checkRecordSidecars(location.record);
+  const journal = fileStat(location.record + "-journal");
+  if (!hasSqliteHeader(location.record)) {
+    // An empty file with no sidecars could be a legacy writer's first open.
+    // SQLite can discard orphaned sidecars even when opened read-only.
+    if (fileStat(location.record)!.size !== 0
+      || RECORD_SIDECARS.some(suffix => fileStat(location.record + suffix))) return;
+  }
   const reader = openSqlite(location.record, true);
   try { reader.prepare("PRAGMA user_version").get(); }
   catch (error) {
-    if (backupFailure(error) === "integrity") return;
+    if (backupFailure(error) === "integrity" || (journal && sqliteCode(error) === SQLITE_READONLY)) return;
     throw error;
   } finally { reader.close(); }
   const db = openCurrent(location);
@@ -91,9 +122,16 @@ function checkLegacyHandles(location: RecordLocation): void {
   } finally { db.close(); }
 }
 
+function removeStagedCopy(candidate: string): void {
+  for (const suffix of ["", ...RECORD_SIDECARS]) {
+    const file = candidate + suffix;
+    if (regularFile(file, true)) unlinkSync(file);
+  }
+}
+
 function stageCopy(source: string, candidate: string): void {
   if (!regularFile(source, true)) throw new Error("The requested database copy is missing.");
-  if (regularFile(candidate, true)) unlinkSync(candidate);
+  removeStagedCopy(candidate);
   // The source is a closed, standalone copy. Verify the staged bytes before moving the live files.
   copyFileSync(source, candidate, constants.COPYFILE_EXCL);
   const db = openSqlite(candidate);
@@ -113,21 +151,27 @@ function stageCopy(source: string, candidate: string): void {
   syncPath(candidate);
 }
 
+function replacementIdentity(path: string): string {
+  const { dev, ino } = lstatSync(path, { bigint: true });
+  return `${dev}:${ino}`;
+}
+
 function beginRestore(location: RecordLocation, recovery: string, intent: RestoreIntent): void {
   const temporary = join(recovery, "intent");
   if (regularFile(temporary, true)) unlinkSync(temporary);
-  writeFileSync(temporary, `${intent.date} ${intent.requestId}\n`, { flag: "wx", mode: 0o600 });
+  writeFileSync(temporary, `${intent.date} ${intent.requestId} ${intent.replacement}\n`, { flag: "wx", mode: 0o600 });
   syncPath(temporary);
   syncDirectory(recovery);
   renameSync(temporary, restoreMarker(location.record));
   syncDirectory(location.directory);
 }
 
-function finishRestore(location: RecordLocation, recovery: string, candidate: string, complete: string): void {
+function finishRestore(location: RecordLocation, recovery: string, candidate: string, complete: string, intent: RestoreIntent): void {
   if (regularFile(candidate, true)) {
+    if (replacementIdentity(candidate) !== intent.replacement) throw new Error("The staged database changed during recovery.");
     // Refuse unexpected paths before moving anything. A previous attempt may
     // already have moved any prefix of these files into the recovery directory.
-    const files = [...SIDECARS, ""].map(suffix => ({
+    const files = [...RECORD_SIDECARS, ""].map(suffix => ({
       live: location.record + suffix, saved: join(recovery, "record.db" + suffix),
     }));
     for (const { live, saved } of files) {
@@ -141,8 +185,11 @@ function finishRestore(location: RecordLocation, recovery: string, candidate: st
     renameSync(candidate, location.record);
     syncDirectory(recovery);
     syncDirectory(location.directory);
-  } else if (!regularFile(location.record, true)) {
-    throw new Error("The staged database is missing. Keep the files in the recovery directory for inspection.");
+  } else {
+    if (!regularFile(location.record, true) || replacementIdentity(location.record) !== intent.replacement) {
+      throw new Error("The staged database is missing. Keep the files in the recovery directory for inspection.");
+    }
+    verifyRecordBackup(location.record);
   }
 
   const db = openCurrent(location);
@@ -185,12 +232,12 @@ export async function restoreRecordBackup(request: RecordRestoreRequest, options
     }
     if (!privateDirectory(copies) || !regularFile(source, true)) throw new Error("The requested database copy is missing.");
   }
-  const unlock = await lockForRestore(location, waitMs);
+  const unlock = await lockForRestore(location, waitMs, pending ? undefined : source);
   if (!unlock) return { status: "busy", date };
   const candidate = join(recovery, "replacement.db");
   let staging = false;
   try {
-    const currentIntent = interruptedRecordRestore(location);
+    let currentIntent = readRestoreIntent(location);
     if (currentIntent && (currentIntent.date !== date || currentIntent.requestId !== requestId)) {
       throw new Error("Finish the interrupted database restore first. Run mex doctor backups.");
     }
@@ -202,9 +249,10 @@ export async function restoreRecordBackup(request: RecordRestoreRequest, options
       staging = true;
       stageCopy(source, candidate);
       checkLegacyHandles(location);
-      beginRestore(location, recovery, { date, requestId });
+      currentIntent = { date, requestId, replacement: replacementIdentity(candidate) };
+      beginRestore(location, recovery, currentIntent);
     } else if (regularFile(candidate, true)) verifyRecordBackup(candidate);
-    finishRestore(location, recovery, candidate, complete);
+    finishRestore(location, recovery, candidate, complete, currentIntent);
     return { status: "restored", date, recoveryDirectory: recovery };
   } catch (error) {
     if (sqliteBusy(error) && !fileStat(restoreMarker(location.record))) return { status: "busy", date };
@@ -212,10 +260,9 @@ export async function restoreRecordBackup(request: RecordRestoreRequest, options
   } finally {
     try {
       if (staging && !fileStat(restoreMarker(location.record)) && !fileStat(complete)) {
-        for (const name of ["replacement.db", ...SIDECARS.map(suffix => "replacement.db" + suffix), "intent"]) {
-          const file = join(recovery, name);
-          if (regularFile(file)) unlinkSync(file);
-        }
+        removeStagedCopy(candidate);
+        const temporary = join(recovery, "intent");
+        if (regularFile(temporary, true)) unlinkSync(temporary);
         rmdirSync(recovery);
       }
     } catch { /* Unpublished staging remains private if cleanup fails. */ }
