@@ -2,7 +2,7 @@ import type { DatabaseSync } from "node:sqlite";
 import { closeSync, fsyncSync, mkdirSync, openSync, opendirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
-import { fileStat, lockRecordAccess, RecordRestorePending } from "./access.js";
+import { fileStat, hasSqliteHeader, lockRecordAccess, RECORD_SIDECARS, RecordRestorePending } from "./access.js";
 import { recordLocation, type LocationOptions } from "./location.js";
 import { RECORD_SCHEMA_VERSION } from "./schema.js";
 import { openSqlite, recordSqlite } from "./sqlite.js";
@@ -65,6 +65,10 @@ export function regularFile(path: string, privateOnly = false): boolean {
   return true;
 }
 
+export function checkRecordSidecars(path: string): void {
+  for (const suffix of RECORD_SIDECARS) regularFile(path + suffix);
+}
+
 export function syncPath(path: string, directory = false): void {
   const fd = openSync(path, directory ? "r" : "r+");
   try { fsyncSync(fd); }
@@ -93,13 +97,12 @@ function scan(directory: string): { copies: string[]; attempts: string[] } {
 }
 
 export function listRecordBackups(options: LocationOptions = {}): RecordBackup[] {
-  const { home } = recordLocation({ ...options, create: false });
-  return scan(join(home, BACKUP_DIRECTORY)).copies.slice(0, RECORD_BACKUP_LIMIT).map(date => ({ date }));
+  const { directory } = recordLocation({ ...options, create: false });
+  return scan(join(directory, BACKUP_DIRECTORY)).copies.slice(0, RECORD_BACKUP_LIMIT).map(date => ({ date }));
 }
 
 export function lastRecordBackupAttempt(options: LocationOptions = {}): { date: string; result: string } | undefined {
-  const { home } = recordLocation({ ...options, create: false });
-  const directory = join(home, BACKUP_DIRECTORY);
+  const directory = join(recordLocation({ ...options, create: false }).directory, BACKUP_DIRECTORY);
   const [date] = scan(directory).attempts;
   if (!date) return undefined;
   const path = join(directory, `${date}.attempt`);
@@ -109,9 +112,9 @@ export function lastRecordBackupAttempt(options: LocationOptions = {}): { date: 
   return { date, result: /^(created|busy|disk-full|integrity|timeout|unavailable)$/u.test(result) ? result : "unfinished" };
 }
 
-export function recordBackupDue(home: string, now = new Date()): boolean {
+export function recordBackupDue(recordDirectory: string, now = new Date()): boolean {
   try {
-    const directory = join(home, BACKUP_DIRECTORY);
+    const directory = join(recordDirectory, BACKUP_DIRECTORY);
     return !privateDirectory(directory) || !fileStat(join(directory, `${backupDate(now)}.attempt`));
   } catch { return false; }
 }
@@ -164,7 +167,7 @@ function finishCopy(path: string): void {
 }
 
 function removeStaging(directory: string, date: string): void {
-  for (const suffix of ["", "-journal", "-wal", "-shm"]) {
+  for (const suffix of ["", ...RECORD_SIDECARS]) {
     const file = join(directory, `${date}.partial${suffix}`);
     if (regularFile(file)) unlinkSync(file);
   }
@@ -183,7 +186,7 @@ export async function runRecordBackup(options: LocationOptions & {
   try {
     const location = recordLocation({ ...options, create: false });
     if (!regularFile(location.record)) return outcome;
-    const directory = join(location.home, BACKUP_DIRECTORY);
+    const directory = join(location.directory, BACKUP_DIRECTORY);
     privateDirectory(directory, true);
     const target = join(directory, `${date}.db`);
     if (regularFile(target, true)) return "already-attempted";
@@ -192,17 +195,19 @@ export async function runRecordBackup(options: LocationOptions & {
       if ((error as NodeJS.ErrnoException).code === "EEXIST") return "already-attempted";
       throw error;
     }
-    unlock = lockRecordAccess(location.record, "shared", 0);
     // Prune abandoned temporary files and old receipts without looking outside this directory.
+    // Do this even on days when a pending restore keeps the database locked.
     const before = scan(directory);
     for (const old of before.attempts.slice(RECORD_BACKUP_LIMIT)) {
       if (old === date) continue;
       removeStaging(directory, old);
       unlinkSync(join(directory, `${old}.attempt`));
     }
+    unlock = lockRecordAccess(location.record, "shared", 0);
     // Repair any overage from a process interrupted just after publication.
     for (const old of before.copies.slice(RECORD_BACKUP_LIMIT)) unlinkSync(join(directory, `${old}.db`));
-
+    if (!hasSqliteHeader(location.record)) throw new BackupIntegrityError("Missing SQLite header.");
+    checkRecordSidecars(location.record);
     const source = openSqlite(location.record, true);
     try {
       // Pin a committed WAL snapshot before handing work to SQLite's online backup.

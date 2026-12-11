@@ -170,7 +170,7 @@ export async function restoreRecordBackup(request: RecordRestoreRequest, options
   const waitMs = options.waitMs ?? RESTORE_WAIT_MS;
   if (!Number.isFinite(waitMs) || waitMs < 0 || waitMs > RESTORE_WAIT_MS) throw new Error("Invalid database restore wait.");
   const location = recordLocation({ ...options, create: false });
-  const copies = join(location.home, BACKUP_DIRECTORY);
+  const copies = join(location.directory, BACKUP_DIRECTORY);
   const source = join(copies, `${date}.db`);
   const root = join(location.directory, RECOVERY_DIRECTORY);
   const recovery = join(root, `${date}-${requestId}`);

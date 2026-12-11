@@ -630,7 +630,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
       if (day !== backupDay && !backupChild) {
         backupDay = day;
         const entry = fileURLToPath(new URL("./record-backup-worker.js", import.meta.url));
-        if (recordBackupDue(writer.location.home, now) && existsSync(entry)) {
+        if (recordBackupDue(writer.location.directory, now) && existsSync(entry)) {
           // Keep SQLite and integrity verification off the helper's jobs and heartbeat loop.
           try {
             const child = spawn(process.execPath, [entry, writer.location.home, day], {
