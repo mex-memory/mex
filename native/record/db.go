@@ -924,6 +924,10 @@ func openRecord(location Location, limits budget) (*Reader, error) {
 	if err != nil {
 		return nil, err
 	}
+	if err := refuseTruncatedRecordWithSidecars(location.Record); err != nil {
+		unlock()
+		return nil, err
+	}
 	db, err := openDatabase(location.Record, true)
 	if err != nil {
 		unlock()

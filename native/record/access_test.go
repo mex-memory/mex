@@ -31,6 +31,9 @@ func TestRecordReadCoordinatesWithRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer exclusive.Close()
+	if _, err := exclusive.Exec("PRAGMA journal_mode=MEMORY"); err != nil {
+		t.Fatal(err)
+	}
 	if _, err := exclusive.Exec("BEGIN EXCLUSIVE"); err == nil {
 		t.Fatal("restore acquired exclusive access while a native reader was open")
 	}
@@ -64,4 +67,41 @@ func TestRecordReadCoordinatesWithRestore(t *testing.T) {
 		t.Fatal(err)
 	}
 	resumed.Close()
+}
+
+func TestRecordReadKeepsWALBesideTruncatedDatabase(t *testing.T) {
+	dir := t.TempDir()
+	path := filepath.Join(dir, "record.db")
+	wal := path + "-wal"
+	if err := os.WriteFile(path, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(wal, []byte("original WAL"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if reader, err := OpenRecord(Location{Record: path}); err == nil {
+		reader.Close()
+		t.Fatal("opened a truncated record with a WAL")
+	}
+	if got, err := os.ReadFile(wal); err != nil || string(got) != "original WAL" {
+		t.Fatalf("original WAL changed: %q, %v", got, err)
+	}
+}
+
+func TestRecordReadRefusesHardLinkedAccessLock(t *testing.T) {
+	dir := t.TempDir()
+	record := filepath.Join(dir, "record.db")
+	external := filepath.Join(dir, "external")
+	for _, path := range []string{record, external} {
+		if err := os.WriteFile(path, nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(external, filepath.Join(dir, ".record-access")); err != nil {
+		t.Skipf("hard links unavailable: %v", err)
+	}
+	if reader, err := OpenRecord(Location{Record: record}); err == nil {
+		reader.Close()
+		t.Fatal("accepted a hard-linked access lock")
+	}
 }

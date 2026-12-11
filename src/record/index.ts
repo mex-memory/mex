@@ -8,7 +8,7 @@ import { HOOKS_SCHEMA_VERSION, RECORD_SCHEMA_VERSION, recordMigrations, type Mig
 import { HOOK_CHECKOUTS_DIRECTORY, writeHookCheckouts } from "./hook-checkouts.js";
 import { repairControlMirrors } from "../controls/mirrors.js";
 import { openSqlite } from "./sqlite.js";
-import { lockRecordAccess } from "./access.js";
+import { lockRecordAccess, refuseTruncatedRecordWithSidecars } from "./access.js";
 
 export { recordLocation, projectDataDirectory } from "./location.js";
 export { projectIdentity, repositoryRoot, UnresolvedProject, unresolvedSentence } from "./project.js";
@@ -191,6 +191,7 @@ export function openRecord(options: LocationOptions & {
   const unlock = lockRecordAccess(location.record, "shared", timeout);
   let db: DatabaseSync | undefined;
   try {
+    refuseTruncatedRecordWithSidecars(location.record);
     db = openSqlite(options.existingOnly ? `${pathToFileURL(location.record).href}?mode=rw` : location.record);
     db.exec(`PRAGMA busy_timeout=${timeout}`);
     if (schemaVersion(db) > RECORD_SCHEMA_VERSION) throw newer("record.db", schemaVersion(db));
@@ -221,7 +222,11 @@ function readOnly(file: string, name: string): RecordReader | undefined {
   if (!existsSync(file)) return undefined;
   const unlock = name === "record.db" ? lockRecordAccess(file, "shared", READER_TIMEOUT_MS) : undefined;
   let db: DatabaseSync | undefined;
-  try { db = openSqlite(file, true); return new RecordReader(db, name, unlock); }
+  try {
+    if (name === "record.db") refuseTruncatedRecordWithSidecars(file);
+    db = openSqlite(file, true);
+    return new RecordReader(db, name, unlock);
+  }
   catch (error) { db?.close(); unlock?.(); throw error; }
 }
 export function openRecordReadOnly(options: LocationOptions = {}): RecordReader | undefined {

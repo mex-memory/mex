@@ -1,10 +1,31 @@
-import { closeSync, lstatSync, openSync, type Stats } from "node:fs";
+import { closeSync, fstatSync, lstatSync, openSync, readSync, type Stats } from "node:fs";
 import { join, dirname } from "node:path";
+import { pathToFileURL } from "node:url";
 import { openSqlite } from "./sqlite.js";
 
 export function fileStat(path: string): Stats | undefined {
   try { return lstatSync(path); }
   catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+}
+
+export const RECORD_SIDECARS = ["-wal", "-shm", "-journal"] as const;
+
+export function hasSqliteHeader(path: string): boolean {
+  const fd = openSync(path, "r");
+  try {
+    const header = Buffer.alloc(16);
+    return fstatSync(fd).size >= 512
+      && readSync(fd, header, 0, header.length, 0) === header.length
+      && header.toString("latin1") === "SQLite format 3\0";
+  } finally { closeSync(fd); }
+}
+
+/** SQLite may remove sidecars when opening an empty or truncated main file. */
+export function refuseTruncatedRecordWithSidecars(record: string): void {
+  const file = fileStat(record);
+  if (file && file.size < 512 && RECORD_SIDECARS.some(suffix => fileStat(record + suffix))) {
+    throw new Error("The MEX database is incomplete. Run mex doctor backups.");
+  }
 }
 
 export const restoreMarker = (record: string): string => join(dirname(record), ".record-restore.pending");
@@ -24,11 +45,16 @@ export function lockRecordAccess(record: string, mode: "shared" | "exclusive", t
     catch (error) { if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error; }
   }
   const file = fileStat(path);
-  if (!file?.isFile() || file.nlink !== 1 || file.size !== 0) throw new Error("Unsafe database access lock.");
-  const db = openSqlite(path, mode === "shared");
+  if (!file?.isFile() || file.nlink !== 1 || file.size !== 0
+    || (process.platform !== "win32" && (file.mode & 0o077))
+    || RECORD_SIDECARS.some(suffix => fileStat(path + suffix))) {
+    throw new Error("Unsafe database access lock.");
+  }
+  const db = mode === "shared" ? openSqlite(path, true) : openSqlite(`${pathToFileURL(path).href}?mode=rw`);
   try {
     db.exec(`PRAGMA busy_timeout=${timeout}`);
-    db.exec(mode === "shared" ? "BEGIN; SELECT count(*) FROM sqlite_schema" : "BEGIN EXCLUSIVE");
+    // BEGIN EXCLUSIVE can otherwise create a disk journal even without writes.
+    db.exec(mode === "shared" ? "BEGIN; SELECT count(*) FROM sqlite_schema" : "PRAGMA journal_mode=MEMORY; BEGIN EXCLUSIVE");
     if (mode === "shared" && fileStat(restoreMarker(record))) throw new RecordRestorePending();
     return () => { if (db.isOpen) db.close(); };
   } catch (error) { db.close(); throw error; }
