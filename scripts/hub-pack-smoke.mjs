@@ -34,11 +34,11 @@ if (!npmCli) {
   throw new Error("The packed Hub smoke must run through npm so its CLI entry is known.");
 }
 const work = mkdtempSync(join(tmpdir(), "mex-hub-pack-smoke-"));
+const smokeEnv = createBenchmarkEnvironment(work);
 // Reuse npm's configured cache (setup-node restores it in CI). The consumer
 // projects and node_modules remain fresh; cached registry tarballs do not carry
 // project state. Prefer cached metadata while allowing uncached dependencies.
 const npmCache = runNpm(["config", "get", "cache"], root).trim();
-const smokeEnv = createBenchmarkEnvironment(work);
 let retainWorkspace = false;
 let child;
 
