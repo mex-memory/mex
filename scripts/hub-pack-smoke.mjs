@@ -35,6 +35,8 @@ if (!npmCli) {
 }
 const work = mkdtempSync(join(tmpdir(), "mex-hub-pack-smoke-"));
 const smokeEnv = createBenchmarkEnvironment(work);
+// In-process graph lookups resolve the record directory used by the smoke CLI.
+const graphLocationOptions = { home: join(smokeEnv.MEX_HOME, ".mex") };
 // Reuse npm's configured cache (setup-node restores it in CI). The consumer
 // projects and node_modules remain fresh; cached registry tarballs do not carry
 // project state. Prefer cached metadata while allowing uncached dependencies.
@@ -324,7 +326,7 @@ try {
   run(process.execPath, [cli, "wiki", "rebuild-index", "--json"], project);
   child = spawn(process.execPath, [cli, "hub", "--no-open"], {
     cwd: project,
-    env: { ...process.env, MEX_TELEMETRY: "0", NO_COLOR: "1" },
+    env: smokeEnv,
     stdio: ["ignore", "pipe", "pipe"],
   });
   const bootstrapUrl = await readBootstrapUrl(child);
@@ -670,7 +672,7 @@ try {
 
   for (const kind of ["graph_refresh", "graph_rebuild"]) {
     if (kind === "graph_rebuild") {
-      writeFileSync(currentGraphPath(project), "intentionally corrupt graph for rebuild coverage\n");
+      writeFileSync(currentGraphPath(project, graphLocationOptions), "intentionally corrupt graph for rebuild coverage\n");
       const corruptHealth = await fetch(`${url.origin}/api/v1/health`, {
         headers: { cookie },
         redirect: "error",
@@ -1060,7 +1062,9 @@ async function verifyFreshCodeRepoSetup(tarball, workRoot, cache, version) {
       throw new Error(`Manual fixture population left a required placeholder in ${file}.`);
     }
   }
-  if (!existsSync(currentGraphPath(project)) || !existsSync(join(project, ".mex", "wiki.db"))) throw new Error("Fresh packed setup omitted a derived index.");
+  if (!existsSync(currentGraphPath(project, graphLocationOptions)) || !existsSync(join(project, ".mex", "wiki.db"))) {
+    throw new Error("Fresh packed setup omitted a derived index.");
+  }
   verifySetupIgnoreProtection(project);
   const wiki = JSON.parse(run(process.execPath, [cli, "wiki", "list", "--json"], project));
   if (wiki?.ok !== true || !Array.isArray(wiki?.data?.entities) || wiki.data.entities.length === 0) {
@@ -1134,7 +1138,7 @@ function populateSetupFixture(project) {
 }
 
 function runFreshCodeRepoSetup(cli, project, agentBin, agentInvocation) {
-  const env = { ...process.env, MEX_TELEMETRY: "0", NO_COLOR: "1" };
+  const env = { ...smokeEnv };
   // Replace every spelling of PATH, including Path on Windows, so the sentinel
   // agents always win over any developer-machine installation.
   const originalPath = Object.entries(env).find(([key]) => key.toLowerCase() === "path")?.[1] ?? "";
@@ -1172,7 +1176,7 @@ function runNoninteractiveAgentSetup(cli, project, workRoot) {
 
   // Also exercise selected integrations when no corresponding agent CLI is
   // installed. Keep Node absolute and prove the restricted PATH still has Git.
-  const env = { ...process.env, MEX_TELEMETRY: "0", NO_COLOR: "1" };
+  const env = { ...smokeEnv };
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === "path") delete env[key];
   }
@@ -1334,6 +1338,7 @@ function verifySetupIgnoreProtection(project) {
   for (const path of [".mex/graph.db-wal", ".mex/wiki.db-shm", ".mex/local/team.db"]) {
     const ignored = spawnSync("git", ["check-ignore", "--no-index", "--quiet", "--", path], {
       cwd: project,
+      env: smokeEnv,
     });
     if (ignored.status !== 0) throw new Error(`Packed setup left ${path} trackable.`);
   }
