@@ -41,10 +41,11 @@ function staleQuote() {
   return new HubRequestError(409, "REVISION_CONFLICT", "The learning estimate changed", "Open the current estimate and try again.");
 }
 
-function planRevision({ since: _since, until: _until, ...plan }: LearningPlan) {
-  // Clock movement alone changes the source window bounds. Its selected
-  // sources, pinned revision, agent and budget must all still match.
-  return setupRevision(plan);
+function planRevision({ harvest, ...plan }: LearningPlan) {
+  // The approved window is reused on confirmation. Only the harvest's new
+  // run ID can differ when the pinned inputs and budget are unchanged.
+  const { id: _id, ...scan } = harvest ?? {};
+  return setupRevision({ ...plan, harvest: scan });
 }
 
 export class SetupLearning {
@@ -74,7 +75,7 @@ export class SetupLearning {
           if (current.state === "unavailable") return { state: current.state, reason: current.reason };
           const { plan, minutes } = current;
           const quote = {
-            revision: randomBytes(32).toString("hex"), agent: plan.agent === "claude" ? "Claude Code" : "Codex",
+            revision: randomBytes(32).toString("hex"), agent: plan.agent === "codex" ? "Codex" : "Claude Code",
             tokens: plan.estimate, ceilingTokens: plan.ceiling, seconds: minutes * 60, privateRepo: plan.visibility === "private", weekly: plan.refresh,
           } as const;
           this.#approvals.set(quote.revision, { repoId, session, expires: this.now() + QUOTE_TTL_MS, offerRevision, quote, plan });
@@ -95,7 +96,7 @@ export class SetupLearning {
       const { quote, plan, offerRevision } = approval;
       try {
         await this.#read(repoId, offerRevision, async (reader, root) => {
-          const current = await prepareLearningQuote(reader, { root, projectId: repoId, location: this.location, env: this.env, now: this.now });
+          const current = await prepareLearningQuote(reader, { root, projectId: repoId, location: this.location, env: this.env, now: this.now, window: { since: plan.since, until: plan.until } });
           if (current.state !== "offered" || planRevision(current.plan) !== planRevision(plan)) throw staleQuote();
           // The repository can change while the inventory request is in flight.
           const [head, remote] = await Promise.all([revision(root), origin(root)]);

@@ -7,13 +7,15 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import * as cliTools from "../../../cli-tools.js";
 import * as checker from "../../../knowledge/check.js";
+import * as agents from "../../../model-runner/agents.js";
 import { refreshRuleFiles } from "../../../knowledge/rule-cache.js";
 import { expand } from "../../../knowledge/store.js";
 import { hosts } from "../../../learn-deeper/hosts.js";
 import { offerLearning } from "../../../learn-deeper/offer.js";
-import { BACKFILL_PULLS_PER_BATCH, Plan, quoteCeiling, quoteTokens } from "../../../learn-deeper/plan.js";
+import { Plan, quoteCeiling, reviewWindow } from "../../../learn-deeper/plan.js";
+import { DEFAULT_HARVEST_BUDGET } from "../../../learn-deeper/harvest/index.js";
+import type { ReviewRun } from "../../../learn-deeper/review-read.js";
 import * as learningQuote from "../../../learn-deeper/quote.js";
 import { LEARNING_DISMISSED } from "../../../learn-deeper/queue.js";
 import * as model from "../../../model-runner/index.js";
@@ -176,15 +178,16 @@ async function setup(repo: Repo) {
   return (await snapshot("/setup?repo=" + repo.id, data => !!data.repo)).repo!;
 }
 
-function offerInventory() {
-  vi.spyOn(cliTools, "isCliAvailable").mockImplementation(name => name === "codex");
-  const evaluator = join(base, "evaluator");
-  writeFileSync(evaluator, "stand-in");
-  vi.stubEnv("MEX_HOOK_BINARY", evaluator);
-  return vi.spyOn(hosts["github.com"], "inventory").mockResolvedValue({
-    anonymous: false, more: false, pulls: [{ number: 1, at: iso(-86_400_000) }],
-    source: { host: "github.com", slug: "example/setup-docs" }, visibility: "private",
-  });
+const source = { host: "github.com", slug: "example/setup-docs" } as const;
+
+function offerAccess() {
+  const bin = join(base, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, process.platform === "win32" ? "codex.cmd" : "codex"), "", { mode: 0o755 });
+  const detect = agents.detectAgents;
+  vi.spyOn(agents, "detectAgents").mockImplementation(options => detect({ ...options, userHome: base, env: { PATH: bin } }));
+  vi.stubEnv("MEX_HOOK_BINARY", process.execPath);
+  return vi.spyOn(hosts["github.com"], "access").mockResolvedValue({ source, visibility: "private" });
 }
 
 async function quote(repo: Repo) {
@@ -387,9 +390,9 @@ describe("learning approval", () => {
   it("binds the terminal plan, records consent, queues one job and waits for the earlier map", async () => {
     const repo = project();
     const graph = seedJob(repo, "graph-build");
-    const inventory = offerInventory();
+    const access = offerAccess();
     const shown = await quote(repo);
-    const expected = quoteTokens(1, 1, "codex", "best-only", [], BACKFILL_PULLS_PER_BATCH);
+    const expected = DEFAULT_HARVEST_BUDGET;
     expect(shown).toMatchObject({ agent: "Codex", tokens: expected, ceilingTokens: quoteCeiling(expected), weekly: true, privateRepo: true });
     expect(consent(repo)).toEqual([]);
     const body = { quoteRevision: shown.revision };
@@ -398,12 +401,12 @@ describe("learning approval", () => {
     const step = MachineSetupStepSchema.parse(await response.json());
     expect(step).toMatchObject({ state: "queued", kind: "learn-deeper", scope: repo.path });
     expect(await (await post(setupPath(repo, "learn"), body, "learn")).json()).toEqual(step);
-    expect(inventory).toHaveBeenCalledTimes(2);
+    expect(access).toHaveBeenCalledTimes(2);
     expect(writer.db.prepare("SELECT count(*) AS n FROM jobs WHERE kind='learn-deeper'").get()?.n).toBe(1);
     expect(consent(repo)).toEqual([expect.objectContaining({ version: 1, source: "from the Hub", at: iso(), checkout: repo.path, jobId: step.jobId,
       agent: "codex", tokensEstimate: shown.tokens, ceilingTokens: shown.ceilingTokens, revision: shown.revision, weekly: true })]);
     const job = readJob(step.jobId)!;
-    expect(Plan.parse(JSON.parse(job.params))).toMatchObject({ agent: "codex", refresh: true, waitForSetup: true, docs: ["README.md"], head: git(repo.path, "rev-parse", "HEAD") });
+    expect(Plan.parse(JSON.parse(job.params))).toMatchObject({ agent: "codex", refresh: true, waitForSetup: true, reviewRead: true, harvest: { budget: expected, source }, head: git(repo.path, "rev-parse", "HEAD") });
     const only = new Set([job.id]);
     expect(await runOneBatch(writer, "test", { only })).toBe("idle");
     requestJob(writer, graph, "pause");
@@ -417,7 +420,7 @@ describe("learning approval", () => {
 
   it("rolls consent back if writing the paid job fails", async () => {
     const repo = project();
-    offerInventory();
+    offerAccess();
     const shown = await quote(repo);
     writer.db.exec("CREATE TRIGGER refuse_learning BEFORE INSERT ON jobs WHEN new.kind='learn-deeper' BEGIN SELECT raise(ABORT, 'test failure'); END");
     expect((await post(setupPath(repo, "learn"), { quoteRevision: shown.revision })).status).toBe(500);
@@ -425,20 +428,20 @@ describe("learning approval", () => {
     expect(writer.db.prepare("SELECT id FROM jobs WHERE kind='learn-deeper'").all()).toEqual([]);
   });
 
-  it("rejects another session and a quote whose sources changed at the same price", async () => {
+  it("rejects another session and a quote whose source privacy changed at the same price", async () => {
     const repo = project();
-    const inventory = offerInventory();
+    const access = offerAccess();
     const shown = await quote(repo);
     const body = { quoteRevision: shown.revision };
     expect((await post(setupPath(repo, "learn"), body, undefined, {}, signIn())).status).toBe(409);
-    inventory.mockResolvedValue({ anonymous: false, more: false, pulls: [{ number: 2, at: iso(-86_400_000) }],
-      source: { host: "github.com", slug: "example/setup-docs" }, visibility: "private" });
+    access.mockResolvedValue({ source, visibility: "public" });
     const stale = await post(setupPath(repo, "learn"), body);
     expect(stale.status).toBe(409);
     expect(await stale.json()).toMatchObject({ code: "REVISION_CONFLICT" });
     expect(consent(repo)).toEqual([]);
     const next = await quote(repo);
     expect(next.tokens).toBe(shown.tokens);
+    expect(next.privateRepo).toBe(false);
     expect(next.revision).not.toBe(shown.revision);
   });
 
@@ -446,10 +449,10 @@ describe("learning approval", () => {
     const noRemote = project("no-remote");
     git(noRemote.path, "remote", "remove", "origin");
     const revision = (await setup(noRemote)).offerRevision;
-    const inventory = offerInventory();
+    const access = offerAccess();
     const rejected = await post(setupPath(noRemote, "quote"), { expectedRevision: revision });
     expect(await rejected.json()).toEqual({ state: "no-review-remote" });
-    expect(inventory).not.toHaveBeenCalled();
+    expect(access).not.toHaveBeenCalled();
     expect((await post(setupPath(noRemote, "learn"), { quoteRevision: "a".repeat(64) })).status).toBe(409);
 
     const script = project("script");
@@ -466,7 +469,7 @@ describe("learning approval", () => {
 
   it("remembers Not now after restart and clears it when the terminal starts learning", async () => {
     const repo = project();
-    const inventory = offerInventory();
+    const access = offerAccess();
     const shown = await quote(repo);
     const body = { quoteRevision: shown.revision };
     const skip = () => post(setupPath(repo, "skip-learning"), body, "skip");
@@ -479,22 +482,29 @@ describe("learning approval", () => {
     app.close();
     app = connect();
     expect((await setup(repo)).learnDeeper).toEqual({ state: "skipped" });
-    inventory.mockClear();
+    access.mockClear();
     const messages: string[] = [];
     vi.stubEnv("MEX_SETUP_BACKGROUND_AGENTS", undefined);
     await offerLearning({ root: repo.path, projectId: repo.id, interactive: false, write: line => messages.push(line) });
-    expect(inventory).not.toHaveBeenCalled();
+    expect(access).not.toHaveBeenCalled();
     expect(messages).toContain("To approve learning from reviews and docs, run `mex learn` in a terminal.");
     expect(writer.setting(repo.id, LEARNING_DISMISSED)).toBe("true");
+    writeFileSync(join(repo.path, "CONTRIBUTING.md"), "# Development\n\nYou must run tests before releasing.\n");
+    git(repo.path, "add", "CONTRIBUTING.md");
+    git(repo.path, "commit", "-qm", "Add contributor guide");
+    const stop = new AbortController();
+    const reviewRun: ReviewRun = {
+      window: reviewWindow(), signal: stop.signal, stop: () => stop.abort(), progress: {},
+      result: Promise.resolve({ kind: "ready", snapshot: { access: { source, visibility: "private" },
+        items: [], rows: new Map(), listed: 0, checkedAt: Date.now() } }),
+    };
     const confirm = vi.fn(async () => true);
-    await offerLearning({ root: repo.path, projectId: repo.id, interactive: true, explicit: true, confirm, write: line => messages.push(line) });
-    expect(confirm).toHaveBeenCalledOnce();
-    expect(confirm.mock.calls[0]).toEqual([expect.arrayContaining([
-      `Estimate ${shown.tokens.toLocaleString("en-US")} tokens · ceiling ${shown.ceilingTokens.toLocaleString("en-US")} tokens.`,
-      expect.stringContaining("every 7–14 days"),
-    ]), expect.any(Array)]);
+    await offerLearning({ root: repo.path, projectId: repo.id, interactive: true, explicit: true, confirm, reviewRun, write: line => messages.push(line) });
+    expect(confirm).toHaveBeenCalledExactlyOnceWith(expect.arrayContaining([
+      expect.stringContaining("private repo"),
+    ]), expect.arrayContaining([expect.stringContaining("nothing is shared")]));
     const queued = writer.db.prepare("SELECT params FROM jobs WHERE project_id=? AND kind='learn-deeper'").get(repo.id);
-    expect(Plan.parse(JSON.parse(String(queued?.params)))).toMatchObject({ refresh: true, estimate: shown.tokens, ceiling: shown.ceilingTokens });
+    expect(Plan.parse(JSON.parse(String(queued?.params)))).toMatchObject({ refresh: true, reviewRead: true, harvest: { source } });
     expect(JSON.parse(String(queued?.params)).waitForSetup).toBeUndefined();
     expect(writer.setting(repo.id, LEARNING_DISMISSED)).toBeUndefined();
     expect(consent(repo)).toEqual([]);
