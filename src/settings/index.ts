@@ -1,6 +1,6 @@
 import { openRecord, openRecordReadOnly, type RecordReader } from "../record/index.js";
 import type { LocationOptions } from "../record/location.js";
-import { settings, UI_KEY, writeSetting, type SettingsKey, type SettingValue } from "./values.js";
+import { settings, UI_KEY, writeSetting, type SettingDefinition, type SettingsKey, type SettingValue } from "./values.js";
 
 export { isSettingsKey, type SettingsKey, type SettingValue } from "./values.js";
 export interface SettingsOptions extends Omit<LocationOptions, "create"> {
@@ -15,8 +15,10 @@ function projectScope(record: Pick<RecordReader, "checkout"> | undefined, direct
 }
 
 function scopePath(key: SettingsKey, options: SettingsOptions): string | undefined {
-  if (settings[key].project && options.projectPath === undefined) throw new Error("Choose a repository for this setting. In a terminal, use --project.");
-  if (!settings[key].project && options.projectPath !== undefined) throw new Error("This setting applies to the whole computer. Omit --project.");
+  const definition: SettingDefinition = settings[key];
+  const project = definition.scope === "project";
+  if (project && options.projectPath === undefined) throw new Error("Choose a repository for this setting. In a terminal, use --project.");
+  if (!project && options.projectPath !== undefined) throw new Error("This setting applies to the whole computer. Omit --project.");
   return options.projectPath;
 }
 
@@ -28,7 +30,7 @@ export function getSetting(key: SettingsKey, options: SettingsOptions = {}): Set
   try {
     if (reader?.diagnostic) throw new Error(reader.diagnostic);
     const read: (reader?: Pick<RecordReader, "setting">, scope?: string) => SettingValue<SettingsKey> = settings[key].read;
-    return read(reader, directory === undefined ? "global" : projectScope(reader, directory));
+    return read(reader, directory === undefined ? settings[key].scope : projectScope(reader, directory));
   } finally { reader?.close(); }
 }
 
@@ -44,8 +46,9 @@ export function setSetting(key: SettingsKey, value: unknown, options: SettingsOp
   if (directory !== undefined) getSetting(key, options);
   const writer = openRecord({ ...options, projectPath: undefined, existingOnly: directory !== undefined });
   try {
-    const scope = directory === undefined ? "global" : projectScope(writer, directory);
-    writeSetting(writer.db, scope, key, String(parsed));
+    const definition: SettingDefinition = settings[key];
+    const scope = directory === undefined ? definition.scope : projectScope(writer, directory);
+    writeSetting(writer.db, scope, definition.storage?.key ?? key, definition.storage?.encode(parsed) ?? String(parsed));
     return parsed;
   } finally { writer.close(); }
 }

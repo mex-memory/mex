@@ -5,6 +5,7 @@ type Reader = Pick<RecordReader, "setting">;
 
 export const UI_KEY = "ui";
 export const MODEL_CAP_KEY = "model.capPercent";
+export const BACKGROUND_KEY = "background.enabled";
 export type Ui = "browser" | "terminal";
 
 export function parseUi(value: unknown): Ui {
@@ -31,20 +32,39 @@ export function modelCapPercent(record?: Reader): number {
   return capOption(record?.setting("global", MODEL_CAP_KEY)) ?? DEFAULT_CAP_BASIS_POINTS / 100;
 }
 
+type Switch = "on" | "off";
+function parseSwitch(value: unknown): Switch {
+  if (value === "on" || value === "off") return value;
+  throw new Error("Choose on or off.");
+}
+
+export function backgroundPreference(record?: Reader): Switch {
+  return record?.setting("background", "enabled") === "false" ? "off" : "on";
+}
+
+export interface SettingDefinition {
+  scope: "global" | "background" | "project";
+  usage: string;
+  parse(value: unknown): string | number;
+  read(reader?: Reader, scope?: string): string | number;
+  storage?: { key: string; encode(value: string | number): string };
+}
+
 export const settings = {
   [UI_KEY]: {
-    project: false, usage: "browser|terminal",
+    scope: "global", usage: "browser|terminal",
     parse: parseUi, read: uiPreference,
   },
   [MODEL_CAP_KEY]: {
-    project: false, usage: "1|3|5|10",
+    scope: "global", usage: "1|3|5|10",
     parse: parseModelCap, read: modelCapPercent,
   },
-} satisfies Record<string, {
-  project: boolean; usage: string;
-  parse(value: unknown): string | number;
-  read(reader?: Reader, scope?: string): string | number;
-}>;
+  [BACKGROUND_KEY]: {
+    scope: "background", usage: "on|off",
+    parse: parseSwitch, read: backgroundPreference,
+    storage: { key: "enabled", encode: value => String(value === "on") },
+  },
+} satisfies Record<string, SettingDefinition>;
 
 export type SettingsKey = keyof typeof settings;
 export type SettingValue<K extends SettingsKey> = ReturnType<(typeof settings)[K]["parse"]>;
@@ -54,8 +74,8 @@ export function isSettingsKey(key: string): key is SettingsKey {
 }
 
 export function settingsHelp(): string {
-  return Object.entries(settings).map(([key, { usage, project }]) =>
-    `  ${key} ${usage}${project ? " --project" : ""}`).join("\n");
+  return Object.entries<SettingDefinition>(settings).map(([key, { usage, scope }]) =>
+    `  ${key} ${usage}${scope === "project" ? " --project" : ""}`).join("\n");
 }
 
 /** A single SQLite statement leaves every other settings row intact. */

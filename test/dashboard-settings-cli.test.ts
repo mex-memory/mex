@@ -38,6 +38,22 @@ function config(cwd: string, ...args: string[]) {
   });
 }
 
+it("changes the machine's existing background work switch", () => {
+  expect(config(first, "get", "background.enabled").stdout.trim()).toBe("on");
+  expect(config(first, "set", "background.enabled", "maybe").stderr.trim()).toBe("Choose on or off.");
+  expect(config(first, "set", "background.enabled", "off", "--project").stderr).toContain("whole computer");
+  expect(config(first, "set", "background.enabled", "off").status).toBe(0);
+  const reader = openRecordReadOnly({ home })!;
+  try {
+    expect(reader.setting("background", "enabled")).toBe("false");
+    expect(reader.setting("global", "background.enabled")).toBeUndefined();
+    expect(getSetting("background.enabled", { home })).toBe("off");
+    setSetting("background.enabled", "on", { home });
+    expect(reader.setting("background", "enabled")).toBe("true");
+    expect(config(second, "get", "background.enabled").stdout.trim()).toBe("on");
+  } finally { reader.close(); }
+});
+
 it("shares the UI preference across the CLI, the launch getter and all repositories", () => {
   expect(getUi({ home })).toBe("browser");
   expect(config(first, "get", "ui").stdout.trim()).toBe("browser");

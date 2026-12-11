@@ -26,6 +26,7 @@ import { queueStopChecks, stopChecksPending } from "../learn-deeper/stop-check.j
 import { queueDueWeekly, weeklyWakeDue } from "../learn-deeper/weekly-schedule.js";
 import { backgroundUninstalled } from "./background-stop.js";
 import { helperForHome } from "./process-identity.js";
+import { backgroundPreference } from "../settings/values.js";
 
 /**
  * The background process: started on demand, one per user, runs jobs batch by batch.
@@ -75,14 +76,14 @@ export function backgroundSettings(writer?: SettingsReader): BackgroundSettings 
 /** Global/terminal off and the separate background setting all hold automatic work. */
 export function backgroundEnabled(writer?: SettingsReader): boolean {
   if (process.env.MEX_OFF === "1" || process.env.MEX_BACKGROUND === "0") return false;
-  return !writer || (setting(writer, "enabled") !== "false" && writer.setting("global", "enabled") !== "false" && !backgroundUninstalled(writer));
+  return !writer || (backgroundPreference(writer) === "on" && writer.setting("global", "enabled") !== "false" && !backgroundUninstalled(writer));
 }
 
 /** A leftover launcher may arrive after purge. Automatic background startup never initializes a record. */
 function backgroundRecordAvailable(options: LocationOptions): boolean {
   const reader = openRecordReadOnly(options);
   if (!reader) return false;
-  try { return !reader.diagnostic && !backgroundUninstalled(reader); }
+  try { return !reader.diagnostic && backgroundEnabled(reader); }
   finally { reader.close(); }
 }
 /** True inside MEX's own background process (and the agent runs it starts): never trigger MEX from there. */
@@ -647,8 +648,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
       try { await graph.collect(); } catch { /* the next pass reads them */ }
       queuePendingRefreshes(writer);
       try { await graph.run(clock()); } catch (error) { log(`graph: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`); }
-      checkUninstall();
-      if (shutdown.signal.aborted) return stop("disabled");
+      if (shutdown.signal.aborted || !backgroundEnabled(writer)) return stop("disabled");
       // Hooks request work with bounded files; only Node owns model jobs.
       try { queueStopChecks(writer, queueJob, clock()); } catch { /* a later pass retries */ }
       try { queuePendingJudgements(writer, queueJob, clock()); } catch { /* a later pass retries */ }
@@ -675,8 +675,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
       }
       // Session starts that found their working set missing or behind.
       queueWorkingSetRequests(writer);
-      checkUninstall();
-      if (shutdown.signal.aborted) return stop("disabled");
+      if (shutdown.signal.aborted || !backgroundEnabled(writer)) return stop("disabled");
       const outcome = await runOneBatch(writer, self, { signal: shutdown.signal });
       const work = helperWork(writer, clock(), settings.idleMs);
       // Parking a job on a person or a setting is not work this process can finish.

@@ -52,6 +52,7 @@ Options:
 Settings:
   ui browser|terminal
   model.capPercent 1|3|5|10
+  background.enabled on|off
 "
 `;
 
