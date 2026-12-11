@@ -69,6 +69,8 @@ Options:
                                         repo, without the question
   --no-wait                             Show the first screen and leave the file
                                         index and git history to the background
+  --terminal                            Run setup and remember to use the
+                                        terminal
   -h, --help                            display help for command
 
 Commands:

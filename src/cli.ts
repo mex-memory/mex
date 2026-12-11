@@ -1,5 +1,5 @@
 import { isLearningTrial, learningTrials, setLearningTrial } from "./learn-deeper/trial-settings.js";
-import { isSettingsKey, modelCapPercent, settings, settingsHelp } from "./settings/values.js";
+import { isSettingsKey, modelCapPercent, settings, settingsHelp, UI_KEY } from "./settings/values.js";
 import chalk from "chalk";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { existsSync, realpathSync } from "node:fs";
@@ -220,8 +220,14 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
   }
 });
 
-async function runRepoStartCommand(options: { folder?: boolean; wait?: boolean } = {}): Promise<void> {
+type RepoStartOptions = { folder?: boolean; wait?: boolean };
+
+async function runRepoStartCommand(options: RepoStartOptions = {}, rememberTerminal = false): Promise<void> {
   try {
+    if (rememberTerminal) {
+      const { setSetting } = await import("./settings/index.js");
+      setSetting(UI_KEY, "terminal");
+    }
     const { runRepoStart } = await import("./repo-start/command.js");
     const result = await runRepoStart({ ...(options.folder ? { folder: true } : {}), ...(options.wait === false ? { wait: false } : {}) });
     process.exitCode = result.exitCode;
@@ -243,7 +249,8 @@ program
   .addOption(new Option("--no-open", "Print the Hub link without opening a browser (with `mex hub`)").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
-  .action(async (options: { folder?: boolean; wait?: boolean }) => {
+  .option("--terminal", "Run setup and remember to use the terminal")
+  .action(async (options: RepoStartOptions & { terminal?: boolean }) => {
     const word = program.args[0];
     if (word === "help") { program.outputHelp(); return; }
     if (word) {
@@ -255,7 +262,7 @@ program
     showFirstRunNotice();
     const { showUpdateNotice } = await import("./telemetry/updates.js");
     await showUpdateNotice();
-    await runRepoStartCommand(options);
+    await runRepoStartCommand(options, options.terminal);
   });
 
 program.command("install")
@@ -391,19 +398,25 @@ const setupCommand = program
   .addOption(new Option("--force", "0.8 setup: run the full flow").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
+  .option("--terminal", "Run setup in the terminal for this invocation")
   .addHelpText(
     "after",
     "\n`mex setup` does what `mex` does: it turns MEX on for this repo and shows what it\n"
       + "found. Next: mex note \"<fact>\" adds a note. Undo: mex off.\n",
   )
   .action(async (_opts, command: Command) => {
-    const options = command.optsWithGlobals<Parameters<typeof runSetupCommand>[0] & { legacy?: boolean; cli?: boolean }>();
+    const options = command.optsWithGlobals<Parameters<typeof runSetupCommand>[0] & RepoStartOptions & { terminal?: boolean }>();
     if (options.browser || LEGACY_SETUP_FLAGS.some(flag => (options as Record<string, unknown>)[flag] !== undefined)) {
+      if (options.terminal) {
+        console.error("Use --terminal without the older setup options.");
+        process.exitCode = 1;
+        return;
+      }
       await runSetupCommand(options);
       return;
     }
     showFirstRunNotice();
-    await runRepoStartCommand({ folder: (options as { folder?: boolean }).folder, wait: (options as { wait?: boolean }).wait });
+    await runRepoStartCommand(options);
   });
 
 setupCommand

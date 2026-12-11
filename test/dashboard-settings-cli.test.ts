@@ -38,7 +38,7 @@ function config(cwd: string, ...args: string[]) {
 function mex(cwd: string, ...args: string[]) {
   return spawnSync(process.execPath, [resolve("dist/cli.js"), ...args], {
     cwd, encoding: "utf8", timeout: 15_000,
-    env: { ...process.env, MEX_HOME: base, MEX_BACKGROUND: "0", MEX_TELEMETRY: "0", MEX_INSTALL_AUTO: "0",
+    env: { ...process.env, MEX_HOME: base, MEX_BACKGROUND: "0", MEX_TELEMETRY: "0", MEX_INSTALL_AUTO: "0", MEX_OFFLINE: "1",
       CLAUDE_CONFIG_DIR: join(base, "claude"), CODEX_HOME: join(base, "codex") },
   });
 }
@@ -124,4 +124,16 @@ it("shares the UI preference across the CLI, the launch getter and all repositor
     expect(writer.setting("global", "unrelated")).toBe("keep");
   } finally { writer.close(); }
   expect(config(first, "get", "ui").stdout.trim()).toBe("browser");
+});
+
+it("remembers bare terminal setup and keeps the explicit setup override to one invocation", () => {
+  const once = mex(first, "setup", "--terminal", "--folder", "--no-wait");
+  expect(once.status, once.stderr).toBe(0);
+  expect(once.stdout).toContain("MEX - first");
+  expect(getUi({ home })).toBe("browser");
+
+  const saved = mex(second, "--terminal", "--folder", "--no-wait");
+  expect(saved.status, saved.stderr).toBe(0);
+  expect(saved.stdout).toContain("MEX - second");
+  expect(getUi({ home })).toBe("terminal");
 });
