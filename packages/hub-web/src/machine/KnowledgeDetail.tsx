@@ -44,6 +44,7 @@ function SourceDescription({ source }: { source: Detail["source"] }) {
 const checkKindLabels = {
   key: "Config key", command: "Command", section: "Section", source: "Source file",
   value: "Value", symbol: "Symbol", "legacy-grounding": "Code reference", pattern: "Pattern", relation: "Code relationship",
+  scope: "File scope", until: "Version", quote: "Quote", fixture: "Recorded change",
 };
 const checkStatuses = { held: "upToDate", changed: "codeChanged", broken: "outOfDate" } as const;
 

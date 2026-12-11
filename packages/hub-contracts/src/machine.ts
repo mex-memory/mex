@@ -142,7 +142,7 @@ export const MachineKnowledgeDetailSchema = MachineKnowledgeItemSchema.merge(kno
   source: knowledgeSourceSchema,
   evidence: z.string().max(8192).optional(),
   checks: z.array(z.object({
-    kind: z.enum(["key", "command", "section", "source", "value", "symbol", "legacy-grounding", "pattern", "relation"]),
+    kind: z.enum(["key", "command", "section", "source", "value", "symbol", "legacy-grounding", "pattern", "relation", "scope", "until", "quote", "fixture"]),
     target: z.string().min(1).max(2048),
     result: z.enum(["held", "changed", "broken"]).nullable(),
     checkedAt: isoTimeSchema.nullable(),

@@ -90,6 +90,10 @@ function checkTarget(check: EntryCheck): string {
     case "legacy-grounding": return check.target.file ?? check.target.node;
     case "pattern": return `${check.target.pattern} in ${check.target.scope}`;
     case "relation": return `${check.target.query} · ${check.target.from} → ${check.target.to}`;
+    case "scope": return check.target.glob;
+    case "until": return `${check.target.file} · ${check.target.pointer} · ${check.target.version}`;
+    case "quote": return [check.target.file, check.target.heading].filter(Boolean).join(" · ");
+    case "fixture": return [...new Set(check.target.pairs.map(pair => pair.path))].join(", ");
   }
 }
 
