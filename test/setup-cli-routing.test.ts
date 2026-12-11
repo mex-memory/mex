@@ -57,6 +57,7 @@ describe("setup entry points", () => {
   it.each([
     [["setup", "--browser"], { openBrowser: true, setup: true }],
     [["setup", "--browser", "--mode", "agent-memory", "--no-open", "--port", "48124"], { openBrowser: false, setup: true, mode: "agent-memory", port: 48124 }],
+    [["hub", "--no-open"], { openBrowser: false }],
     [["hub", "--no-open", "--foreground"], { openBrowser: false, foreground: true }],
   ] as const)("launches the browser flow for %j", async (args, options) => {
     const { program } = await import("../src/cli.js");
