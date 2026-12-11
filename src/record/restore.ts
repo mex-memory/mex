@@ -74,6 +74,14 @@ async function lockForRestore(location: RecordLocation, waitMs: number): Promise
 /** An older MEX or an external SQLite client may already have the live file open. */
 function checkLegacyHandles(location: RecordLocation): void {
   if (!regularFile(location.record)) return;
+  // A writable SQLite probe can checkpoint or discard a damaged WAL at close.
+  // Read the existing header first and leave an unreadable record's files alone.
+  const reader = openSqlite(location.record, true);
+  try { reader.prepare("PRAGMA user_version").get(); }
+  catch (error) {
+    if (backupFailure(error) === "integrity") return;
+    throw error;
+  } finally { reader.close(); }
   const db = openCurrent(location);
   try {
     db.exec("PRAGMA locking_mode=EXCLUSIVE; BEGIN EXCLUSIVE; PRAGMA user_version; ROLLBACK");
