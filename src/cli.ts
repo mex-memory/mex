@@ -124,8 +124,7 @@ export function isFirstRunNoticeExemptCommand(commandName?: string): boolean {
 }
 
 async function runBrowserCommand(options: { port?: number; open: boolean; mode?: string; setup?: boolean }): Promise<void> {
-  const { checkCommandHooks } = await import("./install/hook-command-check.js");
-  await checkCommandHooks(process.argv.slice(2), "dashboard");
+  // The background process checks hooks when the dashboard opens, so the launch never waits on it.
   const { launchHub } = await import("./hub/command.js");
   await launchHub({ port: options.port, openBrowser: options.open, mode: options.mode, setup: options.setup });
 }
