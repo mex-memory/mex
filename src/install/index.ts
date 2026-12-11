@@ -528,6 +528,7 @@ async function checkRepairRecovery(home: string, location: LocationOptions, chan
 
 async function repairAgent(options: InstallOptions, repair: NonNullable<InstallOptions["repair"]>): Promise<InstallResult> {
   const { agent, expected } = repair;
+  if (!releaseAgent(agent, options.env)) throw new Error(AGENT_SUPPORT_LATER);
   const platform = options.platform ?? process.platform;
   const location = { home: options.home, cache: repair.cache, isNetwork: repair.isNetwork };
   const { home } = recordLocation({ ...location, create: false });

@@ -52,7 +52,7 @@ beforeEach(() => {
   env = {
     ...process.env, CLAUDE_CONFIG_DIR: join(base, "claude"), CODEX_HOME: join(base, "codex-home"),
     COPILOT_HOME: join(base, "copilot-home"), XDG_CONFIG_HOME: join(base, "xdg"),
-    PATH: [agentBin, process.env.PATH].filter(Boolean).join(delimiter), MEX_OFF: "0", MEX_OFFLINE: "0", MEX_TELEMETRY: "0",
+    PATH: [agentBin, process.env.PATH].filter(Boolean).join(delimiter), MEX_OFF: "0", MEX_OFFLINE: "0", MEX_TELEMETRY: "0", MEX_EARLY_AGENTS: "1",
   };
   vi.stubEnv("MEX_HOME", base);
   writer = openRecord(location());
