@@ -1,5 +1,5 @@
 import type { DatabaseSync } from "node:sqlite";
-import { closeSync, fsyncSync, mkdirSync, openSync, opendirSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
+import { closeSync, fsyncSync, mkdirSync, openSync, opendirSync, readFileSync, renameSync, unlinkSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { fileStat, lockRecordAccess, RecordRestorePending } from "./access.js";
@@ -95,6 +95,18 @@ function scan(directory: string): { copies: string[]; attempts: string[] } {
 export function listRecordBackups(options: LocationOptions = {}): RecordBackup[] {
   const { home } = recordLocation({ ...options, create: false });
   return scan(join(home, BACKUP_DIRECTORY)).copies.slice(0, RECORD_BACKUP_LIMIT).map(date => ({ date }));
+}
+
+export function lastRecordBackupAttempt(options: LocationOptions = {}): { date: string; result: string } | undefined {
+  const { home } = recordLocation({ ...options, create: false });
+  const directory = join(home, BACKUP_DIRECTORY);
+  const [date] = scan(directory).attempts;
+  if (!date) return undefined;
+  const path = join(directory, `${date}.attempt`);
+  const stat = fileStat(path);
+  if (!stat || stat.size > 32 || !regularFile(path, true)) return undefined;
+  const result = readFileSync(path, "utf8").trim();
+  return { date, result: /^(created|busy|disk-full|integrity|timeout|unavailable)$/u.test(result) ? result : "unfinished" };
 }
 
 export function recordBackupDue(home: string, now = new Date()): boolean {
@@ -196,6 +208,10 @@ export async function runRecordBackup(options: LocationOptions & {
       // Pin a committed WAL snapshot before handing work to SQLite's online backup.
       source.exec("BEGIN");
       assertRecordSchema(source);
+      if (source.prepare("PRAGMA journal_mode").get()?.journal_mode !== "wal") {
+        // A read transaction in rollback mode would delay foreground commits.
+        return "unavailable";
+      }
       const temporary = join(directory, `${date}.partial`);
       closeSync(openSync(temporary, "wx", 0o600));
       staging = directory;

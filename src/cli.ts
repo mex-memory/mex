@@ -1267,7 +1267,7 @@ program.command("status", { hidden: true })
     await runStatus(options);
   });
 
-program
+const doctor = program
   .command("doctor")
   .description("Show MEX status and fixes for recorded problems")
   .option("--json", "Print status and problems as an object")
@@ -1282,6 +1282,24 @@ program
       process.exitCode = 1;
       return;
     }
+  });
+
+doctor.command("backups")
+  .description("List the private daily copies of the MEX database")
+  .option("--json", "Print copy dates and database health as an object")
+  .action(async (_options, command: Command) => {
+    const { runDoctorBackups } = await import("./doctor.js");
+    await runDoctorBackups(!!command.optsWithGlobals().json);
+  });
+
+doctor.command("restore <date>")
+  .description("Restore a dated database copy and set the current database aside")
+  .option("--yes", "Confirm the database will roll back to the copy")
+  .option("--request-id <id>", "Use a new restore request or resume the same request")
+  .option("--json", "Print the restore result as an object")
+  .action(async (date: string, _options, command: Command) => {
+    const { runDoctorRestore } = await import("./doctor.js");
+    await runDoctorRestore(date, command.optsWithGlobals());
   });
 
 // ── Knowledge freshness ──
