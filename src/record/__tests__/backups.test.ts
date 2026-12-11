@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { backup, DatabaseSync } from "node:sqlite";
-import { chmodSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs";
+import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
 import { setTimeout as delay } from "node:timers/promises";
@@ -80,8 +80,15 @@ describe("daily record copies", () => {
     expect(lastRecordBackupAttempt({ home })).toEqual({ date: day, result: "disk-full" });
   });
 
-  it("discards a staged SQLite database that fails the result check", async () => {
-    const copy = async (_source: DatabaseSync, target: string) => { writeFileSync(target, "corrupt SQLite bytes"); };
+  it("discards a staged database whose readable schema conceals a corrupt page", async () => {
+    const copy = async (source: DatabaseSync, target: string) => {
+      const pageSize = Number(source.prepare("PRAGMA page_size").get()?.page_size);
+      const tablePage = Number(source.prepare("SELECT rootpage FROM sqlite_schema WHERE name='judgements'").get()?.rootpage);
+      await backup(source, target);
+      const fd = openSync(target, "r+");
+      try { writeSync(fd, Buffer.from([0]), 0, 1, (tablePage - 1) * pageSize); }
+      finally { closeSync(fd); }
+    };
     expect(await runRecordBackup({ ...options(), copy })).toBe("integrity");
     expect(readdirSync(copies())).toEqual([`${day}.attempt`]);
     expect(lastRecordBackupAttempt({ home })).toEqual({ date: day, result: "integrity" });
