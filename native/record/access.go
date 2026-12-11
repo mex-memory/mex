@@ -15,32 +15,22 @@ import (
 // separate from record.db so restore can take it even if the record is corrupt.
 var recordSidecars = [...]string{"-wal", "-shm", "-journal"}
 
-func prepareRecordAccess(path string) error {
+func checkRecordAccess(path string) (bool, error) {
 	info, err := os.Lstat(path)
-	if errors.Is(err, fs.ErrNotExist) {
-		f, createErr := os.OpenFile(path, os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
-		if createErr == nil {
-			if err := f.Close(); err != nil {
-				return err
-			}
-		} else if !errors.Is(createErr, fs.ErrExist) {
-			return createErr
-		}
-		info, err = os.Lstat(path)
+	missing := errors.Is(err, fs.ErrNotExist)
+	if err != nil && !missing {
+		return false, err
 	}
-	if err != nil {
-		return err
-	}
-	if !info.Mode().IsRegular() || info.Size() != 0 ||
-		(runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) || !safefile.Regular(path) {
-		return errors.New("unsafe database access lock")
+	if !missing && (!info.Mode().IsRegular() || info.Size() != 0 ||
+		(runtime.GOOS != "windows" && info.Mode().Perm()&0o077 != 0) || !safefile.Regular(path)) {
+		return false, errors.New("unsafe database access lock")
 	}
 	for _, suffix := range recordSidecars {
 		if _, err := os.Lstat(path + suffix); !errors.Is(err, fs.ErrNotExist) {
-			return errors.New("unsafe database access lock sidecar")
+			return false, errors.New("unsafe database access lock sidecar")
 		}
 	}
-	return nil
+	return !missing, nil
 }
 
 func refuseTruncatedRecordWithSidecars(path string) error {
@@ -62,8 +52,15 @@ func refuseTruncatedRecordWithSidecars(path string) error {
 func lockRecordRead(ctx context.Context, record string) (func(), error) {
 	dir := filepath.Dir(record)
 	path := filepath.Join(dir, ".record-access")
-	if err := prepareRecordAccess(path); err != nil {
+	found, err := checkRecordAccess(path)
+	if err != nil {
 		return nil, err
+	}
+	if !found {
+		if err := refusePendingRestore(dir); err != nil {
+			return nil, err
+		}
+		return func() {}, nil
 	}
 	db, err := openDatabase(path, true)
 	if err != nil {
@@ -85,14 +82,22 @@ func lockRecordRead(ctx context.Context, record string) (func(), error) {
 		err = conn.QueryRowContext(ctx, "SELECT count(*) FROM sqlite_schema").Scan(&count)
 	}
 	if err == nil {
-		_, err = os.Lstat(filepath.Join(dir, ".record-restore.pending"))
-		if errors.Is(err, fs.ErrNotExist) {
-			return unlock, nil
-		}
-		if err == nil {
-			err = errors.New("database restore is unfinished")
-		}
+		err = refusePendingRestore(dir)
+	}
+	if err == nil {
+		return unlock, nil
 	}
 	unlock()
 	return nil, err
+}
+
+func refusePendingRestore(dir string) error {
+	_, err := os.Lstat(filepath.Join(dir, ".record-restore.pending"))
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	if err == nil {
+		return errors.New("database restore is unfinished")
+	}
+	return err
 }

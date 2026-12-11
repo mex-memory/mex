@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backup, DatabaseSync } from "node:sqlite";
 import { chmodSync, closeSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
@@ -17,6 +17,7 @@ let writer: RecordWriter;
 const copies = () => join(home, BACKUP_DIRECTORY);
 const copyPath = () => join(copies(), `${day}.db`);
 const live = () => join(home, "record.db");
+const accessPath = () => join(home, ".record-access");
 const options = () => ({ home, now: new Date(day) });
 
 function setValue(value: string) {
@@ -45,6 +46,14 @@ afterEach(() => {
 });
 
 describe("daily record copies", () => {
+  it("copies and checks an older record without creating its access lock", async () => {
+    writer.close();
+    unlinkSync(accessPath());
+    expect(recordDatabaseHealth({ home })).toEqual({ readable: true });
+    expect(await runRecordBackup(options())).toBe("created");
+    expect(existsSync(accessPath())).toBe(false);
+  });
+
   it("makes a standalone copy of committed WAL data and claims the day once", async () => {
     expect(statSync(live() + "-wal").size).toBeGreaterThan(0);
     const concurrent = await Promise.all([runRecordBackup(options()), runRecordBackup(options())]);
@@ -167,6 +176,36 @@ describe("daily record copies", () => {
 });
 
 describe("record recovery", () => {
+  it("creates an access lock and gives lockless readers time to finish before locking", async () => {
+    expect(await runRecordBackup(options())).toBe("created");
+    writer.close();
+    unlinkSync(accessPath());
+    const reader = openRecordReadOnly({ home })!;
+    const sleep = vi.fn(async (ms: number) => {
+      expect(ms).toBeGreaterThan(2_000);
+      expect(lstatSync(accessPath()).size).toBe(0);
+      const unlock = lockRecordAccess(live(), "shared", 0);
+      unlock();
+      expect(reader.setting("backup", "value")).toBe("before");
+      reader.close();
+    });
+    try {
+      expect(await restoreRecordBackup({ date: day }, { home, waitMs: 0, sleep })).toMatchObject({ status: "restored" });
+      expect(sleep).toHaveBeenCalledOnce();
+    } finally { reader.close(); }
+  });
+
+  it("honors the remaining grace period when another process recently created the access lock", async () => {
+    expect(await runRecordBackup(options())).toBe("created");
+    writer.close();
+    const clock = vi.spyOn(Date, "now").mockReturnValue(lstatSync(accessPath()).ctimeMs + 500);
+    const sleep = vi.fn(async (_ms: number) => {});
+    try {
+      expect(await restoreRecordBackup({ date: day }, { home, waitMs: 0, sleep })).toMatchObject({ status: "restored" });
+      expect(sleep).toHaveBeenCalledExactlyOnceWith(1_600);
+    } finally { clock.mockRestore(); }
+  });
+
   it("detects database health and restores the selected date with a stable receipt", async () => {
     expect(recordDatabaseHealth({ home })).toEqual({ readable: true });
     expect(await runRecordBackup(options())).toBe("created");

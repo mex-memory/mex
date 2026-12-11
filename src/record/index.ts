@@ -188,7 +188,7 @@ export function openRecord(options: LocationOptions & {
   const location = recordLocation(options.existingOnly ? { ...options, create: false } : options);
   // mode=rw closes the gap between detecting an existing record and opening it
   // after another process purges it.
-  const unlock = lockRecordAccess(location.record, "shared", timeout);
+  const unlock = lockRecordAccess(location.record, "write", timeout);
   let db: DatabaseSync | undefined;
   try {
     refuseTruncatedRecordWithSidecars(location.record);
@@ -219,10 +219,10 @@ export function openRecord(options: LocationOptions & {
 }
 
 function readOnly(file: string, name: string): RecordReader | undefined {
-  if (!existsSync(file)) return undefined;
   const unlock = name === "record.db" ? lockRecordAccess(file, "shared", READER_TIMEOUT_MS) : undefined;
   let db: DatabaseSync | undefined;
   try {
+    if (!existsSync(file)) { unlock?.(); return undefined; }
     if (name === "record.db") refuseTruncatedRecordWithSidecars(file);
     db = openSqlite(file, true);
     return new RecordReader(db, name, unlock);

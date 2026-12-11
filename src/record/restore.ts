@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { pathToFileURL } from "node:url";
 import { repairControlMirrors } from "../controls/mirrors.js";
-import { fileStat, hasSqliteHeader, lockRecordAccess, RECORD_SIDECARS, restoreMarker } from "./access.js";
+import { fileStat, hasSqliteHeader, lockRecordAccess, prepareRecordAccess, RECORD_SIDECARS, restoreMarker } from "./access.js";
 import {
   BACKUP_DIRECTORY, backupFailure, checkRecord, checkRecordSidecars, privateDirectory, regularFile,
   sqliteBusy, sqliteCode, syncDirectory, syncPath, validBackupDate, verifyRecordBackup,
@@ -14,6 +14,8 @@ import { openSqlite } from "./sqlite.js";
 
 const RECOVERY_DIRECTORY = "record-recovery";
 const RESTORE_WAIT_MS = 5_000;
+// Go's evaluationReader is 2 s, longer than the hook and Node reader open budgets.
+const LOCKLESS_READER_GRACE_MS = 2_100;
 const SQLITE_READONLY = 8;
 const REQUEST_ID = /^[A-Za-z0-9_-]{1,64}$/u;
 
@@ -56,7 +58,7 @@ function openCurrent(location: RecordLocation) {
  */
 function requestHandoff(location: RecordLocation): boolean {
   try {
-    const unlock = lockRecordAccess(location.record, "shared", 0);
+    const unlock = lockRecordAccess(location.record, "write", 0);
     try {
       if (!regularFile(location.record) || !hasSqliteHeader(location.record)) return true;
       checkRecordSidecars(location.record);
@@ -210,6 +212,7 @@ function finishRestore(location: RecordLocation, recovery: string, candidate: st
  */
 export async function restoreRecordBackup(request: RecordRestoreRequest, options: LocationOptions & {
   waitMs?: number;
+  sleep?: (ms: number) => Promise<void>;
 } = {}): Promise<RecordRestoreResult> {
   const { date, requestId = date } = request;
   if (!validBackupDate(date)) throw new Error("Choose a copy date in YYYY-MM-DD format.");
@@ -232,6 +235,11 @@ export async function restoreRecordBackup(request: RecordRestoreRequest, options
     }
     if (!privateDirectory(copies) || !regularFile(source, true)) throw new Error("The requested database copy is missing.");
   }
+  const { wasMissing, changedAtMs } = prepareRecordAccess(location.record);
+  // Give opens that saw no lock time to finish. A retry or concurrent restore
+  // must also honor the grace period if a peer just created the lock.
+  const age = wasMissing ? 0 : Math.max(0, Date.now() - changedAtMs);
+  if (age < LOCKLESS_READER_GRACE_MS) await (options.sleep ?? delay)(LOCKLESS_READER_GRACE_MS - age);
   const unlock = await lockForRestore(location, waitMs, pending ? undefined : source);
   if (!unlock) return { status: "busy", date };
   const candidate = join(recovery, "replacement.db");

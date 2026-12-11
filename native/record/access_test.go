@@ -3,10 +3,12 @@ package record
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
-func TestRecordReadCoordinatesWithRestore(t *testing.T) {
+func recordForRead(t *testing.T) Location {
+	t.Helper()
 	dir := t.TempDir()
 	location := Location{Record: filepath.Join(dir, "record.db")}
 	db, err := openDatabase(location.Record, false)
@@ -19,6 +21,40 @@ func TestRecordReadCoordinatesWithRestore(t *testing.T) {
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
+	return location
+}
+
+func TestRecordReadWithoutAccessLock(t *testing.T) {
+	location := recordForRead(t)
+	dir := filepath.Dir(location.Record)
+	reader, err := OpenRecord(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := reader.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, ".record-restore.pending"), []byte("interrupted"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if blocked, err := OpenRecord(location); err == nil {
+		blocked.Close()
+		t.Fatal("native reader opened during interrupted recovery")
+	} else if !strings.Contains(err.Error(), "restore is unfinished") {
+		t.Fatalf("unexpected error: %v", err)
+	}
+	if _, err := os.Lstat(filepath.Join(dir, ".record-access")); !os.IsNotExist(err) {
+		t.Fatalf("expected access lock to remain absent, got %v", err)
+	}
+}
+
+func TestRecordReadCoordinatesWithRestore(t *testing.T) {
+	location := recordForRead(t)
+	dir := filepath.Dir(location.Record)
+	access := filepath.Join(dir, ".record-access")
+	if err := os.WriteFile(access, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
 
 	reader, err := OpenRecord(location)
 	if err != nil {
@@ -26,7 +62,7 @@ func TestRecordReadCoordinatesWithRestore(t *testing.T) {
 	}
 	defer reader.Close()
 
-	exclusive, err := openDatabaseWithBusyTimeout(filepath.Join(dir, ".record-access"), false, 0)
+	exclusive, err := openDatabaseMode(access, "rw", 0)
 	if err != nil {
 		t.Fatal(err)
 	}

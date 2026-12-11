@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
-import { mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, symlinkSync, unlinkSync, rmdirSync } from "node:fs";
+import { lstatSync, mkdtempSync, mkdirSync, readFileSync, rmSync, writeFileSync, existsSync, symlinkSync, unlinkSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { spawn } from "node:child_process";
@@ -35,6 +35,10 @@ describe("record schema and ownership", () => {
     const writer = openRecord({ home: directory, projectPath: project, isNetwork: () => false }); closes.push(() => writer.close());
     writer.register(projectIdentity(project));
     expect(schemaVersion(writer.db)).toBe(RECORD_SCHEMA_VERSION);
+    const access = lstatSync(join(writer.location.directory, ".record-access"));
+    expect(access.isFile()).toBe(true);
+    expect(access.size).toBe(0);
+    if (process.platform !== "win32") expect(access.mode & 0o777).toBe(0o600);
     expect(writer.db.prepare("PRAGMA journal_mode").get()!.journal_mode).toBe("wal");
     expect(writer.db.prepare("PRAGMA busy_timeout").get()!.timeout).toBe(5000);
     expect(writer.db.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name").all().map((row) => row.name))
@@ -82,6 +86,20 @@ describe("record schema and ownership", () => {
     const older = openRecordReadOnly({ home: old, isNetwork: () => false })!; closes.push(() => older.close());
     expect(older.version).toBe(0); expect(older.setting("g", "k")).toBe("v");
     expect(older.all("SELECT name FROM sqlite_schema WHERE name='projects'")).toEqual([]);
+  });
+  it("reads an older record without creating an access lock and refuses an unfinished restore", () => {
+    const home = temp();
+    const file = join(home, "record.db");
+    const access = join(home, ".record-access");
+    const db = new DatabaseSync(file);
+    db.exec("PRAGMA user_version=1");
+    db.close();
+    const reader = openRecordReadOnly({ home })!; closes.push(() => reader.close());
+    expect(reader.version).toBe(1);
+    expect(existsSync(access)).toBe(false);
+    writeFileSync(join(home, ".record-restore.pending"), "interrupted");
+    expect(() => openRecordReadOnly({ home })).toThrow(/restore is unfinished/);
+    expect(existsSync(access)).toBe(false);
   });
   it("never creates a missing hooks file or gives its Node reader write permission", () => {
     const home = temp(); expect(openHooksReadOnly({ home, isNetwork: () => false })).toBeUndefined();
