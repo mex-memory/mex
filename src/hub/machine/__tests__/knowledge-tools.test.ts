@@ -244,7 +244,7 @@ describe("Rule files", () => {
     const gate = new Promise<void>(done => { release = done; });
     const list = vi.spyOn(ruleFiles, "listRepositoryFilesAsync").mockImplementationOnce(async () => {
       await gate;
-      return [];
+      return { files: [] };
     });
     const first = post("/rules/refresh", scope);
     try {

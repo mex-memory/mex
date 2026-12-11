@@ -146,7 +146,7 @@ describe("machine Agents and Settings", () => {
     const relative = ".claude/rules/mex-local.md";
     writeNative({ notes: [], files: [{
       path: relative, format: "claude-rules", agents: ["claude-code"], area: "", sharing: "local", text: GENERATED_MARK + " -->\nLocal rule",
-      ids: ["note"], dropped: [],
+      ids: ["note"], dropped: [], defaultCount: 0,
     }] }, { root: path, projectDirectory: projectDir, only: "local" });
     const exclude = join(path, ".git", "info", "exclude");
     ensureExcludeBlock(writer, exclude, REPO_START_BLOCK, ["/.mex/*"]);
