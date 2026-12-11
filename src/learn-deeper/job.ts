@@ -22,8 +22,8 @@ import { REVIEW_FILL_PROGRESS, screenMetaKey, screenReview, ScreenReviewChanged 
 import { AgentActive, canTakeScreenRead, CURSOR_KEY, harvestClient, initialState, PipelineState, publishedBatch, reviewRows, runPipelineBatch, savedCursor, streamedRead } from "./pipeline.js";
 import type { HarvestPlan } from "./harvest/types.js";
 import { planWeekly, queuePatternRecount, RefreshDeferred, sweepExpiredTrials, sweepWeeklyRetirements, weeklySources } from "./weekly.js";
-import { DAY_MS, nextWeeklyAt, publishWeeklyWake, SCHEDULE, scheduleFromPlan, sessionsActive, WEEKLY_KIND, WeeklySchedule, weeklySchedule } from "./weekly-schedule.js";
-import { modelCapPercent } from "../settings/values.js";
+import { DAY_MS, nextWeeklyAt, publishWeeklyWake, SCHEDULE, scheduleFromPlan, sessionsActive, WEEKLY_KIND, WEEKLY_OFF, WeeklySchedule, weeklySchedule } from "./weekly-schedule.js";
+import { modelCapPercent, weeklyRefreshPreference } from "../settings/values.js";
 import { cancelLearning, clearRunEffects } from "./cancel.js";
 import { activityKey, reviewActivity, saveActivity, sourcesRead, type DeepActivity, type DeepOutcome } from "./activity.js";
 import type { WriterModel } from "./entries.js";
@@ -207,7 +207,8 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       if (job.reason === CEILING_WAIT) return false;
       const state = checkpoint(job), now = deps.now();
       const parsed = JSON.parse(job.params);
-      return (!state.retryAt || state.retryAt <= now) && (!weeklyMode || !sessionsActive(writer, now))
+      return (!state.retryAt || state.retryAt <= now)
+        && (!weeklyMode || (weeklyRefreshPreference(writer, job.project_id!) === "on" && !sessionsActive(writer, now)))
         && learningOn(writer, job.project_id!, (weeklyMode ? WeeklySchedule.parse(parsed) : Plan.parse(parsed)).checkout, now);
     },
     async runBatch(context) {
@@ -231,6 +232,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
           outcome: PipelineState.safeParse(state.v2).success ? outcomeFor(PipelineState.parse(state.v2)) : undefined },
         done: true, gaps: true, summary: why, tokens: spent(),
       });
+      if (weekly && weeklyRefreshPreference(writer, project) === "off") return { checkpoint: state, wait: WEEKLY_OFF, hold: "blocked" };
       if (!state.rawPurged) {
         if (weekly && weeklySchedule(writer, project) !== JSON.stringify(weekly)) return { checkpoint: state, done: true, summary: "A newer weekly schedule is in effect." };
         if (!learningOn(writer, project, params.checkout, now)) return { checkpoint: state, wait: "Waiting: MEX is off here", hold: "blocked" };

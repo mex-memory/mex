@@ -38,6 +38,27 @@ function config(cwd: string, ...args: string[]) {
   });
 }
 
+it("sets weekly refresh only for the registered repository", () => {
+  const setup = openRecord({ home, projectPath: first });
+  const project = setup.checkout(first)!.project_id;
+  setup.close();
+  expect(config(first, "get", "learning.weekly", "--project").stdout.trim()).toBe("on");
+  expect(config(first, "set", "learning.weekly", "off").stderr).toContain("use --project");
+  expect(config(first, "set", "learning.weekly", "maybe", "--project").stderr.trim()).toBe("Choose on or off.");
+  expect(config(second, "set", "learning.weekly", "off", "--project").stderr).toContain("Run mex in this repository");
+  const saved = config(first, "set", "learning.weekly", "off", "--project");
+  expect(saved.status, saved.stderr).toBe(0);
+  const other = openRecord({ home, projectPath: second });
+  try {
+    expect(other.setting(project, "learning.weekly")).toBe("off");
+    expect(other.setting("global", "learning.weekly")).toBeUndefined();
+    expect(getSetting("learning.weekly", { home, projectPath: first })).toBe("off");
+    expect(config(second, "get", "learning.weekly", "--project").stdout.trim()).toBe("on");
+    setSetting("learning.weekly", "on", { home, projectPath: first });
+    expect(config(first, "get", "learning.weekly", "--project").stdout.trim()).toBe("on");
+  } finally { other.close(); }
+});
+
 it("changes the machine's existing background work switch", () => {
   expect(config(first, "get", "background.enabled").stdout.trim()).toBe("on");
   expect(config(first, "set", "background.enabled", "maybe").stderr.trim()).toBe("Choose on or off.");

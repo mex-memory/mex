@@ -1164,7 +1164,7 @@ program
     "",
     "Weekly refresh checks for new reviews and docs every 7–14 days when idle,",
     "signed in, and within the automatic allowance (3% by default). Use --no-weekly for a",
-    "one-time run. To pause an existing refresh, mex off turns MEX off here.",
+    "one-time run. To pause refreshes, run mex config set learning.weekly off --project.",
     "",
     "Project trials",
     "  learning.stopCheck     Check scoped prose rules after an agent session.",

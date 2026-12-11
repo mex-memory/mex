@@ -1,6 +1,7 @@
 import { openRecord, openRecordReadOnly, type RecordReader } from "../record/index.js";
 import type { LocationOptions } from "../record/location.js";
-import { settings, UI_KEY, writeSetting, type SettingDefinition, type SettingsKey, type SettingValue } from "./values.js";
+import { publishWeeklyWake } from "../learn-deeper/weekly-schedule.js";
+import { settings, UI_KEY, WEEKLY_REFRESH_KEY, writeSetting, type SettingDefinition, type SettingsKey, type SettingValue } from "./values.js";
 
 export { isSettingsKey, type SettingsKey, type SettingValue } from "./values.js";
 export interface SettingsOptions extends Omit<LocationOptions, "create"> {
@@ -49,6 +50,7 @@ export function setSetting(key: SettingsKey, value: unknown, options: SettingsOp
     const definition: SettingDefinition = settings[key];
     const scope = directory === undefined ? definition.scope : projectScope(writer, directory);
     writeSetting(writer.db, scope, definition.storage?.key ?? key, definition.storage?.encode(parsed) ?? String(parsed));
+    if (key === WEEKLY_REFRESH_KEY) publishWeeklyWake(writer);
     return parsed;
   } finally { writer.close(); }
 }

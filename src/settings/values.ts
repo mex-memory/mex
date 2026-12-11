@@ -6,6 +6,7 @@ type Reader = Pick<RecordReader, "setting">;
 export const UI_KEY = "ui";
 export const MODEL_CAP_KEY = "model.capPercent";
 export const BACKGROUND_KEY = "background.enabled";
+export const WEEKLY_REFRESH_KEY = "learning.weekly";
 export type Ui = "browser" | "terminal";
 
 export function parseUi(value: unknown): Ui {
@@ -42,6 +43,10 @@ export function backgroundPreference(record?: Reader): Switch {
   return record?.setting("background", "enabled") === "false" ? "off" : "on";
 }
 
+export function weeklyRefreshPreference(record?: Reader, project?: string): Switch {
+  return project !== undefined && record?.setting(project, WEEKLY_REFRESH_KEY) === "off" ? "off" : "on";
+}
+
 export interface SettingDefinition {
   scope: "global" | "background" | "project";
   usage: string;
@@ -63,6 +68,10 @@ export const settings = {
     scope: "background", usage: "on|off",
     parse: parseSwitch, read: backgroundPreference,
     storage: { key: "enabled", encode: value => String(value === "on") },
+  },
+  [WEEKLY_REFRESH_KEY]: {
+    scope: "project", usage: "on|off",
+    parse: parseSwitch, read: weeklyRefreshPreference,
   },
 } satisfies Record<string, SettingDefinition>;
 
