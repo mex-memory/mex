@@ -529,7 +529,7 @@ describe("machine Setup question decisions", () => {
     const response = await post(path, requestBody, "answer");
     expect(response.status).toBe(200);
     const result = MachineSetupAnswerResultSchema.parse(await response.json());
-    expect(result.questions).toMatchObject([{ outcome: { status: "saved", line: 'Saved: your agents get it as "you said"' } }]);
+    expect(result.questions).toMatchObject([{ outcome: { status: "saved", line: 'Settled: the test command is `npm test` · your agents get it as "you said"' } }]);
     expect(check).toHaveBeenCalledOnce();
     expect(await (await post(path, requestBody, "answer")).json()).toEqual(result);
     expect((await post(path, requestBody)).status).toBe(409);
