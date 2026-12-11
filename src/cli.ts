@@ -1,5 +1,5 @@
 import { isLearningTrial, learningTrials, setLearningTrial } from "./learn-deeper/trial-settings.js";
-import { isSettingsKey, modelCapPercent, settings, settingsHelp, UI_KEY } from "./settings/values.js";
+import { isSettingsKey, modelCapPercent, settings, settingsHelp } from "./settings/values.js";
 import chalk from "chalk";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { existsSync, realpathSync } from "node:fs";
@@ -224,12 +224,8 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
 
 type RepoStartOptions = { folder?: boolean; wait?: boolean };
 
-async function runRepoStartCommand(options: RepoStartOptions = {}, rememberTerminal = false): Promise<void> {
+async function runRepoStartCommand(options: RepoStartOptions = {}): Promise<void> {
   try {
-    if (rememberTerminal) {
-      const { setSetting } = await import("./settings/index.js");
-      setSetting(UI_KEY, "terminal");
-    }
     const { runRepoStart } = await import("./repo-start/command.js");
     const result = await runRepoStart({ ...(options.folder ? { folder: true } : {}), ...(options.wait === false ? { wait: false } : {}) });
     process.exitCode = result.exitCode;
@@ -251,7 +247,7 @@ program
   .addOption(new Option("--no-open", "Print the Hub link without opening a browser (with `mex hub`)").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
-  .option("--terminal", "Run setup and remember to use the terminal")
+  .option("--terminal", "Run setup in the terminal for this invocation")
   .action(async (options: RepoStartOptions & { terminal?: boolean }) => {
     const word = program.args[0];
     if (word === "help") { program.outputHelp(); return; }
@@ -264,7 +260,7 @@ program
     showFirstRunNotice();
     const { showUpdateNotice } = await import("./telemetry/updates.js");
     await showUpdateNotice();
-    await runRepoStartCommand(options, options.terminal);
+    await runRepoStartCommand(options);
   });
 
 program.command("install")

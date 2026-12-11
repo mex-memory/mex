@@ -161,14 +161,14 @@ it("shares the UI preference across the CLI, the launch getter and all repositor
   expect(config(first, "get", "ui").stdout.trim()).toBe("browser");
 });
 
-it("remembers bare terminal setup and keeps the explicit setup override to one invocation", () => {
+it("keeps both terminal setup flags to one invocation", () => {
   const once = mex(first, "setup", "--terminal", "--folder", "--no-wait");
   expect(once.status, once.stderr).toBe(0);
   expect(once.stdout).toContain("MEX - first");
   expect(getUi({ home })).toBe("browser");
 
-  const saved = mex(second, "--terminal", "--folder", "--no-wait");
-  expect(saved.status, saved.stderr).toBe(0);
-  expect(saved.stdout).toContain("MEX - second");
-  expect(getUi({ home })).toBe("terminal");
+  const bare = mex(second, "--terminal", "--folder", "--no-wait");
+  expect(bare.status, bare.stderr).toBe(0);
+  expect(bare.stdout).toContain("MEX - second");
+  expect(getUi({ home })).toBe("browser");
 });
