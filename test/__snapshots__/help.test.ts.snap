@@ -48,6 +48,9 @@ Options:
               learning.procedures, learning.prDecisions, learning.alwaysOn,
               learning.deep.issues for the registered project
   -h, --help  display help for command
+
+Settings:
+  ui browser|terminal
 "
 `;
 

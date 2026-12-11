@@ -1,4 +1,5 @@
 import { isLearningTrial, learningTrials, setLearningTrial } from "./learn-deeper/trial-settings.js";
+import { isSettingsKey, settings, settingsHelp } from "./settings/values.js";
 import chalk from "chalk";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { existsSync, realpathSync } from "node:fs";
@@ -168,6 +169,7 @@ const cliTelemetry = createCliTelemetry(captureEvent, flush, undefined, (command
   return getProjectTelemetryContext(root, discovery);
 });
 program.hook("preAction", async (_thisCommand, actionCommand) => {
+  if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
   // A personal rule that moved is hidden again before the command, including a
   // dry run. The check reads files only; Git runs when a recorded file is gone.
   try {
@@ -184,6 +186,7 @@ program.hook("preAction", async (_thisCommand, actionCommand) => {
   cliTelemetry.start(actionCommand);
 });
 program.hook("postAction", async (_thisCommand, actionCommand) => {
+  if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
   await cliTelemetry.finish(process.exitCode);
   let family = actionCommand;
   while (family.parent && family.parent !== program) family = family.parent;
@@ -1446,11 +1449,34 @@ const configCmd = program
   .description("Manage mex configuration");
 
 configCmd
+  .command("get <key>")
+  .description("Show a setting's current value")
+  .option("--project", "Read the setting for this repository")
+  .addHelpText("after", `\nSettings:\n${settingsHelp()}\n`)
+  .action(async (key: string, options: { project?: boolean }) => {
+    try {
+      if (!isSettingsKey(key)) throw new Error(`Unknown setting "${key}". See mex config get --help.`);
+      const { getSetting } = await import("./settings/index.js");
+      console.log(getSetting(key, { projectPath: options.project ? process.cwd() : undefined }));
+    } catch (err) {
+      console.error((err as Error).message);
+      process.exitCode = 1;
+    }
+  });
+
+configCmd
   .command("set <key> <value>")
   .description("Set a config value (e.g. agent.defaults on|off, telemetry on|off)")
   .option("--project", `Set agent.defaults, delivery.scorer, delivery.surface.<id>, learning.agent, learning.sharing or ${learningTrials.join(", ")} for the registered project`)
+  .addHelpText("after", `\nSettings:\n${settingsHelp()}\n`)
   .action(async (key: string, value: string, options: { project?: boolean }) => {
     try {
+      if (isSettingsKey(key)) {
+        const { setSetting } = await import("./settings/index.js");
+        const saved = setSetting(key, value, { projectPath: options.project ? process.cwd() : undefined });
+        console.log(`Saved ${key} as ${saved}.`);
+        return;
+      }
       if (options.project && !isLearningTrial(key) && !["agent.defaults", "delivery.scorer", "learning.agent", "learning.sharing"].includes(key) && !key.startsWith("delivery.surface.")) {
         throw new Error(`--project is supported for agent.defaults, delivery.scorer, delivery.surface.<id>, learning.agent, learning.sharing and ${learningTrials.join(", ")}.`);
       }
@@ -1550,7 +1576,7 @@ configCmd
         else enableInvite();
         console.log(`Feedback invite ${value === "off" ? "hidden" : "re-enabled"}.`);
       } else {
-        console.error(`Unknown config key "${key}". Supported keys: telemetry, feedback, learning.agent, learning.statements, learning.sessions, delivery.scorer, delivery.surface.<id>, learning.sharing, delivery.aliases, levers.output, agent.defaults, ${learningTrials.join(", ")}`);
+        console.error(`Unknown config key "${key}". Supported keys: telemetry, feedback, learning.agent, learning.statements, learning.sessions, delivery.scorer, delivery.surface.<id>, learning.sharing, delivery.aliases, levers.output, agent.defaults, ${learningTrials.join(", ")}, ${Object.keys(settings).join(", ")}`);
         process.exitCode = 1;
         return;
       }

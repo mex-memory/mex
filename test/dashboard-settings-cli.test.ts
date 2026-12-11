@@ -1,0 +1,49 @@
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { afterEach, beforeEach, expect, it } from "vitest";
+import { openRecord, openRecordReadOnly } from "../src/record/index.js";
+import { getUi, setSetting } from "../src/settings/index.js";
+
+let base: string, home: string, first: string, second: string;
+beforeEach(() => {
+  base = mkdtempSync(join(tmpdir(), "mex-dashboard-settings-"));
+  home = join(base, ".mex");
+  first = join(base, "first");
+  second = join(base, "second");
+  mkdirSync(first);
+  mkdirSync(second);
+});
+afterEach(() => rmSync(base, { recursive: true, force: true }));
+
+function config(cwd: string, ...args: string[]) {
+  return spawnSync(process.execPath, [resolve("dist/cli.js"), "config", ...args], {
+    cwd, encoding: "utf8", timeout: 15_000,
+    env: { ...process.env, MEX_HOME: base, MEX_BACKGROUND: "0", MEX_TELEMETRY: "0", MEX_INSTALL_AUTO: "0" },
+  });
+}
+
+it("shares the UI preference across the CLI, the launch getter and all repositories", () => {
+  expect(getUi({ home })).toBe("browser");
+  expect(config(first, "get", "ui").stdout.trim()).toBe("browser");
+  expect(existsSync(home)).toBe(false);
+  const invalid = config(first, "set", "ui", "desktop");
+  expect(invalid.status).toBe(1);
+  expect(invalid.stderr.trim()).toBe("Choose browser or terminal.");
+  expect(openRecordReadOnly({ home })).toBeUndefined();
+  expect(config(first, "set", "ui", "terminal", "--project").stderr).toContain("whole computer");
+
+  const saved = config(first, "set", "ui", "terminal");
+  expect(saved.status, saved.stderr).toBe(0);
+  expect(getUi({ home })).toBe("terminal");
+  expect(config(second, "get", "ui").stdout.trim()).toBe("terminal");
+  const writer = openRecord({ home });
+  try {
+    writer.db.prepare("INSERT INTO settings VALUES('global','unrelated','keep')").run();
+    expect(writer.setting("global", "ui")).toBe("terminal");
+    setSetting("ui", "browser", { home });
+    expect(writer.setting("global", "unrelated")).toBe("keep");
+  } finally { writer.close(); }
+  expect(config(first, "get", "ui").stdout.trim()).toBe("browser");
+});
