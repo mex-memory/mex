@@ -124,6 +124,8 @@ export function isFirstRunNoticeExemptCommand(commandName?: string): boolean {
 }
 
 async function runBrowserCommand(options: { port?: number; open: boolean; mode?: string; setup?: boolean }): Promise<void> {
+  const { checkCommandHooks } = await import("./install/hook-command-check.js");
+  await checkCommandHooks(process.argv.slice(2), "dashboard");
   const { launchHub } = await import("./hub/command.js");
   await launchHub({ port: options.port, openBrowser: options.open, mode: options.mode, setup: options.setup });
 }
@@ -290,7 +292,14 @@ program.command("on")
   .option("--lever <name>", "Turn a ledger-paused lever back on for a fresh trial")
   .option("--json", "Print the saved switch state")
   .action(async (options: { all?: boolean; lever?: string; json?: boolean }) => {
-    try { const { runCheckoutSwitch } = await import("./controls/cli.js"); runCheckoutSwitch(true, options); }
+    try {
+      const { runCheckoutSwitch } = await import("./controls/cli.js");
+      runCheckoutSwitch(true, options);
+      if (options.all) {
+        const { checkCommandHooks } = await import("./install/hook-command-check.js");
+        await checkCommandHooks(["on", "--all"]);
+      }
+    }
     catch (error) { console.error((error as Error).message); process.exitCode = 1; }
   });
 
@@ -325,8 +334,7 @@ program
     const opts = command.optsWithGlobals();
     try {
       showFirstRunNotice();
-      const { launchHub } = await import("./hub/command.js");
-      await launchHub({ port: opts.port, openBrowser: opts.open });
+      await runBrowserCommand({ port: opts.port, open: opts.open });
     } catch (err) {
       console.error((err as Error).message);
       process.exitCode = 1;

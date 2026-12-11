@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { unsupportedNodeMessage } from "./node-version.js";
 import { VERSION } from "./version.js";
 import { runRemovedCommand } from "./removed-commands.js";
+import { checkCommandHooks } from "./install/hook-command-check.js";
 
 let isMainModule = false;
 if (process.argv[1]) {
@@ -20,6 +21,7 @@ if (isMainModule) {
     console.error(unsupported);
     process.exitCode = 1;
   } else if (process.argv.length === 3 && ["--version", "-V"].includes(process.argv[2]!)) {
+    await checkCommandHooks(process.argv.slice(2));
     console.log(VERSION);
   } else if (process.argv[2] === "__background" && (process.argv.length === 3 || process.argv.length === 4)) {
     // MEX's own background process: no telemetry, notices or command parsing.
@@ -54,6 +56,7 @@ if (isMainModule) {
     const { runHealPersonalRules } = await import("./knowledge/personal-exclude.js");
     await runHealPersonalRules();
   } else if (process.argv.length === 4 && process.argv[2] === "check" && process.argv[3] === "--quiet") {
+    await checkCommandHooks(process.argv.slice(2));
     // The 0.8 post-commit hook calls this on every commit and prints whatever
     // comes back unless it holds a perfect score, so a perfect score keeps it quiet.
     process.stdout.write("100/100\n");
@@ -72,7 +75,10 @@ if (isMainModule) {
       const { drawEarlyHeader } = await import("./repo-start/early-header.js");
       drawEarlyHeader();
     } catch { /* the screen still draws the header once the command is loaded */ }
+    await checkCommandHooks(process.argv.slice(2));
     const { runCli } = await import("./cli.js");
     runCli();
+  } else {
+    await checkCommandHooks(process.argv.slice(2));
   }
 }

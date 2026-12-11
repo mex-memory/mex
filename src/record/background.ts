@@ -26,6 +26,7 @@ import { queueStopChecks, stopChecksPending } from "../learn-deeper/stop-check.j
 import { queueDueWeekly, weeklyWakeDue } from "../learn-deeper/weekly-schedule.js";
 import { backgroundUninstalled } from "./background-stop.js";
 import { helperForHome } from "./process-identity.js";
+import { HookSettingsWatch } from "../install/hook-watch.js";
 
 /**
  * The background process: started on demand, one per user, runs jobs batch by batch.
@@ -503,6 +504,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
   let shutdownPoll: NodeJS.Timeout | undefined;
   let held = false;
   let graph: BackgroundGraph | undefined;
+  let hookWatch: HookSettingsWatch | undefined;
   let startedAt = clock();
   let progressAtStart = "";
   let marked = false;
@@ -576,6 +578,7 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
   const stop = (reason: ExitReason): ExitReason => {
     log(`stopping: ${reason}`);
     try { graph?.stop(); } catch { /* closing */ }
+    hookWatch?.close();
     let handoff: (() => void) | undefined;
     if (reason === "memory") try { handoff = prepareMemoryHandoff(); } catch { /* work stays queued for the next command */ }
     release();
@@ -605,6 +608,8 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     checkpointLearningRows(writer.db, true);
     if (recovered) log(`recovered ${recovered} interrupted job${recovered === 1 ? "" : "s"}`);
     graph = new BackgroundGraph(writer, queueJob, log, shutdown.signal);
+    hookWatch = new HookSettingsWatch(writer, locationOptions, clock);
+    let hubWasOpen = false;
     let lastWork = clock();
     // One admit on start, so a setting that changed is tried even during a backoff.
     let admitBlocked = true;
@@ -620,6 +625,9 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
       const row = lease(writer);
       if (row.request === "exit") return stop("handover");
       if (memory() > settings.memoryMb * 1024 * 1024) return stop("memory");
+      const hubOpenForGuard = row.hub_until !== null && Date.parse(row.hub_until) > clock();
+      try { await hookWatch.check(hubOpenForGuard && !hubWasOpen); } catch { /* guard checks never stop background jobs */ }
+      hubWasOpen = hubOpenForGuard;
       // One pass under the cap means this process is doing the work. Drop the pause line.
       // The restart count stays, so a stop in the next few seconds still refuses to chain.
       if (!clearedHold) {
