@@ -65,8 +65,8 @@ export function hintExpiryMonths(record?: Reader, project?: string): number {
 export interface SettingDefinition {
   scope: "global" | "background" | "project";
   usage: string;
-  parse(value: unknown): string | number;
-  read(reader?: Reader, scope?: string): string | number;
+  parse(value: unknown): Ui | Switch | number;
+  read(reader?: Reader, scope?: string): Ui | Switch | number;
   storage?: { key: string; encode(value: string | number): string };
 }
 

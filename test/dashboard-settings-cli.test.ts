@@ -1,4 +1,4 @@
-import { spawnSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -84,6 +84,41 @@ it("sets weekly refresh only for the registered repository", () => {
     setSetting("learning.weekly", "on", { home, projectPath: first });
     expect(config(first, "get", "learning.weekly", "--project").stdout.trim()).toBe("on");
   } finally { other.close(); }
+});
+
+it("shares weekly refresh across linked worktrees of the same repository", () => {
+  const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { stdio: "pipe" });
+  git(first, "init", "-q");
+  git(first, "-c", "user.email=fixture@example.test", "-c", "user.name=Fixture", "-c", "commit.gpgsign=false",
+    "commit", "--allow-empty", "-qm", "Initial commit");
+  git(first, "worktree", "add", "--detach", second);
+  for (const projectPath of [first, second]) openRecord({ home, projectPath }).close();
+
+  setSetting("learning.weekly", "off", { home, projectPath: first });
+  expect(config(second, "get", "learning.weekly", "--project").stdout.trim()).toBe("off");
+  const saved = config(second, "set", "learning.weekly", "on", "--project");
+  expect(saved.status, saved.stderr).toBe(0);
+  expect(getSetting("learning.weekly", { home, projectPath: first })).toBe("on");
+});
+
+it("makes CLI and dashboard writes visible to a live reader without replacing other settings", () => {
+  setSetting("ui", "terminal", { home });
+  const reader = openRecordReadOnly({ home })!;
+  const version = () => reader.get<{ data_version: number }>("PRAGMA data_version")!.data_version;
+  try {
+    const before = version();
+    const saved = config(first, "set", "model.capPercent", "5");
+    expect(saved.status, saved.stderr).toBe(0);
+    const afterCli = version();
+    expect(afterCli).not.toBe(before);
+    expect(reader.setting("global", "model.capPercent")).toBe("5");
+
+    expect(setSetting("knowledge.hint_expiry_months", 12, { home })).toBe(12);
+    expect(version()).not.toBe(afterCli);
+    expect(config(second, "get", "knowledge.hint_expiry_months").stdout.trim()).toBe("12");
+    expect(reader.setting("global", "ui")).toBe("terminal");
+    expect(reader.setting("global", "model.capPercent")).toBe("5");
+  } finally { reader.close(); }
 });
 
 it("changes the machine's existing background work switch", () => {
