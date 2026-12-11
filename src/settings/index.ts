@@ -31,7 +31,7 @@ export function getSetting(key: SettingsKey, options: SettingsOptions = {}): Set
   try {
     if (reader?.diagnostic) throw new Error(reader.diagnostic);
     const read: (reader?: Pick<RecordReader, "setting">, scope?: string) => SettingValue<SettingsKey> = settings[key].read;
-    return read(reader, directory === undefined ? settings[key].scope : projectScope(reader, directory));
+    return read(reader, directory === undefined ? undefined : projectScope(reader, directory));
   } finally { reader?.close(); }
 }
 

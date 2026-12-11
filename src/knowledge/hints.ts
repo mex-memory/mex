@@ -4,6 +4,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod";
 import { openRecord, openRecordReadOnly, RecordReader, type RecordWriter } from "../record/index.js";
 import { absolutePath, shortHash } from "../record/project.js";
+import { DEFAULT_HINT_EXPIRY_MONTHS, HINT_EXPIRY_KEY, hintExpiryMonths, parseHintExpiryMonths, writeSetting } from "../settings/values.js";
 import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, serializeEntry, type KnowledgeEntry } from "./entry.js";
 import { knowledgeProject } from "./context.js";
 import { containedDirectory, createEntryFile, readEntryFile, replaceEntryFile } from "./files.js";
@@ -14,7 +15,7 @@ import { claimHash, saveTombstone, saveHashedTombstone, tombstone, localSettings
 import { checkMemorySource, discoverMemory, memoryRoots, normalizeMemoryAgent, MEMORY_LIMITS, type MemoryAgent, type MemoryOptions } from "./host-memory.js";
 import type { NoteInput, PersonalEntry } from "./store.js";
 
-const PREFIX = "knowledge.hint.", EXPIRY = "knowledge.hint_expiry_months";
+const PREFIX = "knowledge.hint.";
 const hash = z.string().regex(/^sha256:[a-f0-9]{64}$/u);
 const HintStateSchema = z.object({
   version: z.literal(1), id: EntryIdSchema, agent: z.enum(["claude-code", "codex"]),
@@ -53,12 +54,6 @@ function put(writer: RecordWriter, projectId: string, key: string, value: unknow
   const bytes = JSON.stringify(value);
   if (Buffer.byteLength(bytes) > 32 * 1024) throw new KnowledgeError("STORE_LIMIT", "Hint state exceeds its size limit.");
   writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value").run(projectId, key, bytes);
-}
-function expiryMonths(reader: Pick<RecordReader, "setting">, projectId: string): number {
-  const raw = reader.setting(projectId, EXPIRY) ?? reader.setting("global", EXPIRY);
-  const months = raw === undefined ? 6 : Number(raw);
-  if (!Number.isSafeInteger(months) || months < 1 || months > 120) throw new KnowledgeError("INVALID_SETTING", "Hint expiry must be between 1 and 120 calendar months.");
-  return months;
 }
 export function hintExpiresAt(lastSeen: number, months: number): number {
   const date = new Date(lastSeen), day = date.getUTCDate();
@@ -100,7 +95,7 @@ export function readHints(options: MemoryOptions, now = new Date()): HintRead {
     if (reader.diagnostic) throw new KnowledgeError("RECORD_UNAVAILABLE", reader.diagnostic);
     const directory = containedDirectory(project.location.home, ["projects", project.projectId, "hints"]);
     if (!directory) return { entries: [], withheld: 0, partial: false };
-    const context = references(project.root), months = expiryMonths(reader, project.projectId);
+    const context = references(project.root), months = hintExpiryMonths(reader, project.projectId);
     const forgotten = retiredClaimHashes(reader, project.projectId);
     let roots;
     try { roots = memoryRoots(options); } catch { return { entries: [], withheld: states(reader, project.projectId).length, partial: true }; }
@@ -155,7 +150,7 @@ export function writeHintMirror(options: MemoryOptions, now = new Date()): void 
     const reader = openRecordReadOnly(options);
     if (!reader) { removeMirror(path); return; }
     let lastSeen: Map<string, number>, months: number;
-    try { lastSeen = new Map(states(reader, project.projectId).map(state => [state.id, state.lastSeen])); months = expiryMonths(reader, project.projectId); }
+    try { lastSeen = new Map(states(reader, project.projectId).map(state => [state.id, state.lastSeen])); months = hintExpiryMonths(reader, project.projectId); }
     finally { reader.close(); }
     const agents: Record<string, Array<{ id: string; expires: string }>> = {};
     for (const agent of HINT_MIRROR_AGENTS) {
@@ -179,12 +174,13 @@ function removeMirror(path: string): void {
 function expireWithWriter(writer: RecordWriter, projectId: string, now: Date, roots: ReturnType<typeof memoryRoots>): { expired: number; retainedFiles: number } {
   const directory = hintDirectory(writer, projectId);
   if (!directory) return { expired: 0, retainedFiles: 0 };
-  const months = expiryMonths(writer, projectId), cleanup: string[] = [];
+  const cleanup: string[] = [];
   let expired = 0;
-  const all = states(writer, projectId);
-  separateStorage(writer.location.home, projectId, [...roots, ...all.map(state => ({ root: state.sourceRoot }))]);
   writer.db.exec("BEGIN IMMEDIATE");
   try {
+    const months = hintExpiryMonths(writer, projectId);
+    const all = states(writer, projectId);
+    separateStorage(writer.location.home, projectId, [...roots, ...all.map(state => ({ root: state.sourceRoot }))]);
     for (const state of all) {
       if (state.confirmed) continue;
       const personal = containedDirectory(writer.location.home, ["projects", projectId, "notes"]);
@@ -226,8 +222,12 @@ export function expireHints(options: MemoryOptions, now = new Date()): { expired
   return result;
 }
 
-export function refreshHints(options: MemoryOptions, now = new Date(), setting?: number) {
-  if (setting !== undefined && (!Number.isSafeInteger(setting) || setting < 1 || setting > 120)) throw new KnowledgeError("INVALID_SETTING", "Hint expiry must be between 1 and 120 calendar months.");
+export function refreshHints(options: MemoryOptions, now = new Date(), setting?: number | string) {
+  let months: number | undefined;
+  if (setting !== undefined) {
+    try { months = parseHintExpiryMonths(setting); }
+    catch (error) { throw new KnowledgeError("INVALID_SETTING", (error as Error).message); }
+  }
   const discovery = discoverMemory(options, now), project = knowledgeProject(options);
   // The repository walk is only needed to check notes; most refreshes find none.
   let walked: ReturnType<typeof references> | undefined;
@@ -264,7 +264,7 @@ export function refreshHints(options: MemoryOptions, now = new Date(), setting?:
     separateStorage(writer.location.home, projectId, allowedRoots);
     writer.db.exec("BEGIN IMMEDIATE");
     try {
-      if (setting !== undefined) put(writer, projectId, EXPIRY, setting);
+      if (months !== undefined) writeSetting(writer.db, "global", HINT_EXPIRY_KEY, String(months));
       const retiredClaims = retiredClaimHashes(writer, projectId);
       for (const { candidate, entry } of prepared) {
         if (tombstone(writer, projectId, entry.mex.id) || retiredClaims.has(claimHash(entry.text))) continue;
@@ -296,12 +296,12 @@ export function refreshHints(options: MemoryOptions, now = new Date(), setting?:
 
 export function hintStatus(options: MemoryOptions) {
   const project = knowledgeProject(options), reader = openRecordReadOnly(options);
-  if (!reader) return { active: 0, confirmed: 0, expiryMonths: 6, lastRefresh: null };
+  if (!reader) return { active: 0, confirmed: 0, expiryMonths: DEFAULT_HINT_EXPIRY_MONTHS, lastRefresh: null };
   try {
     const all = states(reader, project.projectId);
     const raw = reader.setting(project.projectId, "knowledge.hints_status");
     return { active: all.filter(state => !state.confirmed && !project.retired.has(state.id)).length,
-      confirmed: all.filter(state => state.confirmed).length, expiryMonths: expiryMonths(reader, project.projectId), lastRefresh: raw ? JSON.parse(raw) : null };
+      confirmed: all.filter(state => state.confirmed).length, expiryMonths: hintExpiryMonths(reader, project.projectId), lastRefresh: raw ? JSON.parse(raw) : null };
   } finally { reader.close(); }
 }
 
@@ -325,7 +325,7 @@ function confirmHintNow(id: string, input: NoteInput, options: MemoryOptions, no
     writer.db.exec("BEGIN IMMEDIATE");
     try {
       const state = parseState(writer.setting(projectId, stateKey(id)), id);
-      if (!state || state.confirmed || tombstone(writer, projectId, id) || hintExpiresAt(state.lastSeen, expiryMonths(writer, projectId)) <= now.getTime()) throw new KnowledgeError("NOT_FOUND", "No active hint has that id.");
+      if (!state || state.confirmed || tombstone(writer, projectId, id) || hintExpiresAt(state.lastSeen, hintExpiryMonths(writer, projectId)) <= now.getTime()) throw new KnowledgeError("NOT_FOUND", "No active hint has that id.");
       const directory = containedDirectory(writer.location.home, ["projects", projectId, "notes"], true)!;
       createEntryFile(directory, id, serializeEntry(entry));
       put(writer, projectId, stateKey(id), { ...state, confirmed: true });

@@ -47,7 +47,9 @@ func prepareStart(ev contract.Event, env Environment) brief.Result {
 	if mode != "off" {
 		ws = workingSet(ev, env)
 	}
-	hints := hintGate(env.RecordDirectory, ev.ProjectID, ev.Agent, env.Now)
+	hintExpiry := hintPolicy{directory: env.RecordDirectory}
+	defer hintExpiry.close()
+	hints := hintGate(&hintExpiry, ev.ProjectID, ev.Agent, env.Now)
 	result, _ := brief.Build(brief.Options{Checkout: ev.Checkout, MexHome: env.Home, ProjectID: ev.ProjectID, Agent: ev.Agent, Path: area, RecordDirectory: env.RecordDirectory, SessionID: ev.SessionID, AgentID: ev.AgentID, NativeCwd: ev.Cwd, Deadline: time.Now().Add(env.startBudget()),
 		IncludeCodexFallback: true, WorkingSet: ws, HintAllowed: func(id string) bool { return hints(&entries.Item{Entry: &entries.Entry{ID: id}}) }})
 	if result.NativeStale {

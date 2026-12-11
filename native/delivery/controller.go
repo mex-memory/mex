@@ -600,9 +600,11 @@ func baseRequest(ev contract.Event, env Environment, project, checkout string) r
 	}
 }
 
-// collect finds candidates per checkout without touching SQLite. Snapshots
-// load once per checkout per call.
+// collect finds candidates per checkout. Snapshots load once per checkout per
+// call, and the hint policy opens the record only when a listed hint matches.
 func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[]answerCard, retirements *entries.Retirements) []*group {
+	hintExpiry := hintPolicy{directory: env.RecordDirectory}
+	defer hintExpiry.close()
 	byCheckout := map[string]*group{}
 	var order []*group
 	get := func(project, checkout string) *group {
@@ -626,6 +628,7 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 	}
 	if ev.Kind == contract.Prompt {
 		if g := get(ev.ProjectID, ev.Checkout); g != nil && g.snap != nil {
+			gate := hintGate(&hintExpiry, g.project, ev.Agent, env.Now)
 			finish := phase(env.Trace, "prompt-index")
 			ix, snapshot, err := entries.PromptIndex(env.RecordDirectory, env.Home, g.project, g.checkout, *g.snap, aidsSetting(env))
 			finish()
@@ -633,7 +636,6 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 				g.snap = &snapshot
 				g.cands = promptMoments(ev.Prompt.Text, g.snap)
 				byID := map[string]*entries.Item{}
-				gate := hintGate(env.RecordDirectory, g.project, ev.Agent, env.Now)
 				for i := range g.snap.Items {
 					it := &g.snap.Items[i]
 					if it.NeedsHintGate && !gate(it) {
@@ -664,7 +666,7 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 			if vocabulary != nil {
 				// Vocabulary pointers bypass the delivery packer, so check their
 				// source entries before handing the cards to the renderer.
-				pointers := vocabularyPointers(ev, env, g.snap, hintGate(env.RecordDirectory, g.project, ev.Agent, env.Now))
+				pointers := vocabularyPointers(ev, env, g.snap, gate)
 				for _, p := range pointers {
 					for i := range g.snap.Items {
 						it := &g.snap.Items[i]
@@ -701,7 +703,7 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 			}
 			gate := hintGates[g.project]
 			if gate == nil {
-				gate = hintGate(env.RecordDirectory, g.project, ev.Agent, env.Now)
+				gate = hintGate(&hintExpiry, g.project, ev.Agent, env.Now)
 				hintGates[g.project] = gate
 			}
 			g.views = append(g.views, v)

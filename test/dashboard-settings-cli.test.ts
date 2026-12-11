@@ -32,11 +32,38 @@ it("accepts the four monthly limits as a computer-wide percentage", () => {
 afterEach(() => rmSync(base, { recursive: true, force: true }));
 
 function config(cwd: string, ...args: string[]) {
-  return spawnSync(process.execPath, [resolve("dist/cli.js"), "config", ...args], {
+  return mex(cwd, "config", ...args);
+}
+
+function mex(cwd: string, ...args: string[]) {
+  return spawnSync(process.execPath, [resolve("dist/cli.js"), ...args], {
     cwd, encoding: "utf8", timeout: 15_000,
-    env: { ...process.env, MEX_HOME: base, MEX_BACKGROUND: "0", MEX_TELEMETRY: "0", MEX_INSTALL_AUTO: "0" },
+    env: { ...process.env, MEX_HOME: base, MEX_BACKGROUND: "0", MEX_TELEMETRY: "0", MEX_INSTALL_AUTO: "0",
+      CLAUDE_CONFIG_DIR: join(base, "claude"), CODEX_HOME: join(base, "codex") },
   });
 }
+
+it("shares the machine hint lifetime with the existing hints refresh command", () => {
+  const key = "knowledge.hint_expiry_months";
+  expect(config(first, "get", key).stdout.trim()).toBe("6");
+  for (const invalid of ["0", "121", "1.5", "forever"]) {
+    const result = config(first, "set", key, invalid);
+    expect(result.status).toBe(1);
+    expect(result.stderr.trim()).toBe("Choose a whole number between 1 and 120 months.");
+  }
+  expect(config(first, "set", key, "1", "--project").stderr).toContain("whole computer");
+  expect(config(first, "set", key, "1").status).toBe(0);
+  expect(getSetting(key, { home })).toBe(1);
+  expect(config(second, "get", key).stdout.trim()).toBe("1");
+  const invalidRefresh = mex(first, "hints", "refresh", "--expiry-months", "forever", "--json");
+  expect(invalidRefresh.status).toBe(1);
+  expect(JSON.parse(invalidRefresh.stdout)).toMatchObject({
+    error: { code: "INVALID_SETTING", message: "Choose a whole number between 1 and 120 months." },
+  });
+  const refresh = mex(first, "hints", "refresh", "--expiry-months", "120");
+  expect(refresh.status, refresh.stderr).toBe(0);
+  expect(config(second, "get", key).stdout.trim()).toBe("120");
+});
 
 it("sets weekly refresh only for the registered repository", () => {
   const setup = openRecord({ home, projectPath: first });

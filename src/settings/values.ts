@@ -7,6 +7,8 @@ export const UI_KEY = "ui";
 export const MODEL_CAP_KEY = "model.capPercent";
 export const BACKGROUND_KEY = "background.enabled";
 export const WEEKLY_REFRESH_KEY = "learning.weekly";
+export const HINT_EXPIRY_KEY = "knowledge.hint_expiry_months";
+export const DEFAULT_HINT_EXPIRY_MONTHS = 6;
 export type Ui = "browser" | "terminal";
 
 export function parseUi(value: unknown): Ui {
@@ -47,6 +49,19 @@ export function weeklyRefreshPreference(record?: Reader, project?: string): Swit
   return project !== undefined && record?.setting(project, WEEKLY_REFRESH_KEY) === "off" ? "off" : "on";
 }
 
+export function parseHintExpiryMonths(value: unknown): number {
+  const months = typeof value === "string" && /^\d{1,3}$/u.test(value) ? Number(value) : value;
+  if (typeof months === "number" && Number.isInteger(months) && months >= 1 && months <= 120) return months;
+  throw new Error("Choose a whole number between 1 and 120 months.");
+}
+
+/** Older hints refresh commands saved a repository lifetime. Keep it until a machine choice is saved. */
+export function hintExpiryMonths(record?: Reader, project?: string): number {
+  const raw = record?.setting("global", HINT_EXPIRY_KEY)
+    ?? (project === undefined ? undefined : record?.setting(project, HINT_EXPIRY_KEY));
+  return raw === undefined ? DEFAULT_HINT_EXPIRY_MONTHS : parseHintExpiryMonths(raw);
+}
+
 export interface SettingDefinition {
   scope: "global" | "background" | "project";
   usage: string;
@@ -72,6 +87,10 @@ export const settings = {
   [WEEKLY_REFRESH_KEY]: {
     scope: "project", usage: "on|off",
     parse: parseSwitch, read: weeklyRefreshPreference,
+  },
+  [HINT_EXPIRY_KEY]: {
+    scope: "global", usage: "1–120 months (enter a number)",
+    parse: parseHintExpiryMonths, read: hintExpiryMonths,
   },
 } satisfies Record<string, SettingDefinition>;
 
