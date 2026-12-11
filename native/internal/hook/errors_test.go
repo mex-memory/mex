@@ -106,3 +106,19 @@ func TestHookErrorsIgnoreAForeignFile(t *testing.T) {
 		t.Fatalf("%+v", e)
 	}
 }
+
+func TestDashboardThresholdOutlivesRecentDetails(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	for i := range 3 {
+		noteHookErrorCode(dir, "claude-code", "Stop", errDelivery, codeNotice, "fixture", now.Add(time.Duration(i)*time.Second))
+	}
+	for i := range hookErrorsKept + 1 {
+		noteHookErrorCode(dir, "claude-code", "Stop", errBusy, codeLocked, "fixture", now.Add(time.Duration(i+3)*time.Second))
+	}
+	errors := loadHookErrors(hookErrorsPath(dir))
+	claude := errors.LastThree["claude-code"]
+	if len(errors.Recent) != hookErrorsKept || errors.Recent[0].Code != codeLocked || len(claude[codeNotice]) != 3 || len(claude[codeLocked]) != 0 {
+		t.Fatalf("threshold history lost or includes lock contention: %+v", claude)
+	}
+}
