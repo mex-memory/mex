@@ -53,7 +53,7 @@ export function previewBrief(options: KnowledgeOptions, agent: string, area?: st
   checkAgent(agent);
   const project = knowledgeProject(options);
   const { binary, input, env } = briefCommand(project, agent, relativeBriefPath(project.root, area), options.env);
-  const result = spawnSync(binary, ["--brief-run"], { ...processLimits, input, env });
+  const result = spawnSync(binary, ["--brief-run"], { ...processLimits, input, env, windowsHide: true });
   return readBrief(result.stdout, !result.error && result.status === 0);
 }
 
@@ -92,7 +92,7 @@ export async function previewBriefAsync(
   const { binary, input, env } = briefCommand(project, agent, path, options.env);
   options.signal?.throwIfAborted();
   return new Promise((complete, reject) => {
-    const child = execFile(binary, ["--brief-run"], { ...processLimits, env, signal: options.signal, killSignal: "SIGKILL" },
+    const child = execFile(binary, ["--brief-run"], { ...processLimits, env, signal: options.signal, killSignal: "SIGKILL", windowsHide: true },
       (error, stdout) => {
         try { complete(readBrief(stdout, !error)); }
         catch (error) { reject(error); }
