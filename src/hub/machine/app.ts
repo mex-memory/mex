@@ -36,6 +36,7 @@ import { answerHubSetup } from "./setup-question-actions.js";
 import { SetupLearning } from "./setup-learning.js";
 import { changeSetupStep } from "./setup-step-actions.js";
 import { SetupData, setupRepoId } from "./setup-data.js";
+import { changeSetupRun, kickSetup, readSetupRuns, setupWriteError, startSetupRuns, withSetupWriter } from "./setup-runs.js";
 import { takeSettingsSnapshot } from "./settings-snapshot.js";
 import { applyRecordSetting, applyTelemetrySetting, refreshCheckoutRules } from "./settings-writes.js";
 import { takeUninstallSnapshot } from "./uninstall-snapshot.js";
@@ -391,6 +392,31 @@ export function createMachineHubApp(options: MachineHubOptions) {
   app.get("/api/v1/setup", (context) => {
     const { repo } = readStrictQuery(context.req.raw, ["repo"]);
     return context.json(setup.get(repo));
+  });
+
+  app.post("/api/v1/setup/start", async (context) => {
+    const body = await readBoundedJson(context.req.raw, 64 << 10);
+    const env = options.env ?? process.env;
+    try {
+      const result = await withSetupWriter(location, writer => startSetupRuns(writer, body, env));
+      if (result.repos.some(repo => repo.outcome === "queued")) {
+        kickSetup(location, env, options.agentEntry);
+        events.controlsChanged("setup", "jobs");
+      }
+      return context.json(result);
+    } catch (error) { return problem(context, setupWriteError(error)); }
+  });
+
+  app.get("/api/v1/setup/runs", context => context.json(readSetupRuns(location)));
+
+  app.post("/api/v1/setup/runs/:runId", async (context) => {
+    const body = await readBoundedJson(context.req.raw, 64 << 10);
+    try {
+      const updated = await withSetupWriter(location, writer => changeSetupRun(writer, context.req.param("runId"), body));
+      kickSetup(location, options.env ?? process.env, options.agentEntry);
+      events.controlsChanged("setup", "jobs");
+      return context.json(updated);
+    } catch (error) { return problem(context, setupWriteError(error)); }
   });
 
   app.post("/api/v1/setup/:repo/quote", (context) => machinePost(context, body =>
