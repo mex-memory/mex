@@ -97,6 +97,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 			return whatReport(stdin, stdout, getenv)
 		case "--session-pause":
 			return sessionPauseCommand(stdin, stdout, getenv)
+		case "--session-pause-exact":
+			return sessionPauseCommand(stdin, stdout, getenv, true)
 		case "--judge-preview":
 			return judgePreviewCommand(stdin, stdout, getenv)
 		case "--surfaces":
@@ -337,6 +339,9 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}
 	if global.Off || state == switchedOff || sessionPaused(recordDirectory, agent, ev.SessionID) {
 		observeAllowed = false
+		if ev.Kind == contract.SessionEnd && ev.SessionID != "" {
+			h.endBeat(agent, ev.SessionID, now)
+		}
 		return profile.EmptyReply(nativeEvent)
 	}
 	// An end alone would only invent a session that started as it ended.
