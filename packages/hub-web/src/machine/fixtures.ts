@@ -107,7 +107,7 @@ function dayKey(date: Date) {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-function recentSessions(now: number): HomeOverview["sessions"] {
+function recentSessions(now: number): Array<{ id: string; repoId: string; agent: string; at: string; gave: number; heldBack: number; replaced: number }> {
   const minutesAgo = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
   const daysAgo = (days: number, hour: number) => {
     const date = localDay(now, days);
@@ -134,9 +134,9 @@ function recentSessions(now: number): HomeOverview["sessions"] {
   ];
 }
 
-function homeMetrics(now: number, sessions: HomeOverview["sessions"]) {
+function homeMetrics(now: number, sessions: Array<{ id: string; repoId: string; agent: string; at: string; gave: number; heldBack: number; replaced: number }>) {
   const activity = Array.from({ length: 7 }, (_, index) => ({
-    day: dayKey(localDay(now, 6 - index)), sessions: 0, gave: 0, heldBack: 0, replaced: 0,
+    day: dayKey(localDay(now, 6 - index)), sessions: 0, gave: 0, heldBack: 0,
   }));
   const byDay = new Map(activity.map((day) => [day.day, day]));
   const agents = new Set<string>();
@@ -147,9 +147,8 @@ function homeMetrics(now: number, sessions: HomeOverview["sessions"]) {
     day.sessions += 1;
     day.gave += session.gave;
     day.heldBack += session.heldBack;
-    day.replaced += session.replaced;
   }
-  return { activity, agents: [...agents], week };
+  return { activity, agents: [...agents] };
 }
 
 function fixtureTime(hour: number, minute: number, daysAgo = 0) {
@@ -401,7 +400,7 @@ export function getFixture(variant: FixtureVariant): HubFixture {
     return {
       session,
       projects: [],
-      overview: { ...homeMetrics(now, []), week: { ...week, percent: 0 }, generatedAt, byRepo: {}, needs: [], needsCount: {}, knowledge: {}, sessions: [] },
+      overview: { ...homeMetrics(now, []), generatedAt, byRepo: {}, needs: [], needsCount: {}, knowledge: {} },
       jobs: [],
       knowledge: notes,
       review, agents, settings, setup: { repos: [] },
@@ -420,6 +419,6 @@ export function getFixture(variant: FixtureVariant): HubFixture {
   return {
     session, projects: listedProjects, jobs: setup ? fixtureSetupJobs(setup) : jobs,
     knowledge: notes, review, agents, settings, setup,
-    overview: { ...homeMetrics(now, sessions), generatedAt, byRepo, ...waiting, knowledge: scopedKnowledge, sessions },
+    overview: { ...homeMetrics(now, sessions), generatedAt, byRepo, ...waiting, knowledge: scopedKnowledge },
   };
 }

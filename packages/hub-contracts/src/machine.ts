@@ -363,18 +363,19 @@ export const MachineDailyActivitySchema = z.object({
   sessions: countSchema,
   gave: countSchema,
   heldBack: countSchema,
-  replaced: countSchema,
 });
 
 const homeMetricsSchema = z.object({
   activity: z.array(MachineDailyActivitySchema).length(7).readonly(),
   agents: z.array(z.string()).readonly(),
-  week: z.object({ percent: z.number().finite().nonnegative().nullable(), capPercent: z.number().positive() }),
+  setUpAt: isoTimeSchema.optional(),
 });
 
 export const MachineHomeSchema = homeMetricsSchema.extend({
   generatedAt: isoTimeSchema,
   pending: z.boolean().optional(),
+  activityUpdating: z.boolean().optional(),
+  activityReady: z.boolean().optional(),
   byRepo: z.record(homeMetricsSchema).readonly(),
   needs: z.array(z.object({
     id: z.string(),
@@ -384,16 +385,10 @@ export const MachineHomeSchema = homeMetricsSchema.extend({
     kind: z.enum(["rule", "missingFolder"]).optional(),
   })).max(20).readonly(),
   needsCount: z.record(z.object({ count: countSchema, oldest: isoTimeSchema })).readonly(),
-  knowledge: z.record(MachineKnowledgeSummarySchema).readonly(),
-  sessions: z.array(z.object({
-    id: z.string(),
-    repoId: z.string(),
-    agent: z.string(),
-    at: isoTimeSchema,
-    gave: countSchema,
-    heldBack: countSchema,
-    replaced: countSchema,
-  })).max(20).readonly(),
+  knowledge: z.record(MachineKnowledgeSummarySchema.extend({
+    onTrial: countSchema.optional(),
+    checkedAt: isoTimeSchema.optional(),
+  })).readonly(),
 });
 
 const hubJobStateSchema = z.discriminatedUnion("phase", [
@@ -819,7 +814,7 @@ export const MachineSettingsSchema = z.object({
     weekly: z.object({ nextRunAt: isoTimeSchema }).nullable(),
     weeklyUnavailable: z.boolean().optional(),
   })).max(128),
-  ai: homeMetricsSchema.shape.week,
+  ai: z.object({ percent: z.number().finite().nonnegative().nullable(), capPercent: z.number().positive() }),
   telemetry: machineToggleSchema.extend({ explanation: machineLabelSchema.optional() }),
   outbound: MachineOutboundSchema,
   hints: z.object({

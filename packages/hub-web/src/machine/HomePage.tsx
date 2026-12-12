@@ -1,461 +1,320 @@
+import { useQuery } from "@tanstack/react-query";
+import {
+  MachineAgentSessionsSchema, MachineUsageSchema, type MachineAgentSession, type MachineDeepRun,
+  type MachineProject, type MachineRepoSetup, type MachineReviewRow,
+} from "@mex/hub-contracts/machine";
+import { ArrowRight, FolderX } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
-import type { MachineProject } from "@mex/hub-contracts/machine";
-import { ArrowRight, ArrowUpRight, Check, FolderX, Info } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
-import { Button, buttonVariants } from "../components/primitives/button";
-import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../components/primitives/tooltip";
-import { ActivityChart, ActivityLegend, KnowledgeChart, KnowledgeLegend, SessionsSparkline } from "./HomeCharts";
-import { UsageMeter } from "./UsageMeter";
-import { JobProgress, jobLabel, jobProgressPercent, JobStatus } from "./JobStatus";
-import { fullDateTime, relativeTime } from "./local-time";
-import { RepoCheckouts } from "./pages";
-import { repoPrefix, reviewHref, waitingAge } from "./review-model";
-import type { HomeOverview, HubJob, KnowledgeKind, KnowledgeSummary } from "./types";
-import { CopyButton, PageRequestState, type PageLoad } from "./ui";
+import { Button } from "../components/primitives/button";
+import { requestJson } from "./api";
+import { queryOptions, useAgents, type ControlConnection } from "./data";
+import { LiveRun, useDeepRun } from "./DeepAnalysis";
+import { deepOfferHref } from "./deep-analysis-links";
+import { ActivityChart, ActivityLegend, KnowledgeChart, KnowledgeLegend } from "./HomeCharts";
+import { jobHash, runHref } from "./job-links";
+import { jobIsActive, jobLabel, jobProgressPercent, JobStatus } from "./JobStatus";
+import { localShortDate, relativeTime } from "./local-time";
+import { ReviewFocus } from "./ReviewFocus";
+import { useReviewActions, useReviewCard, useReviewQueue, useReviewRefresh } from "./review-data";
+import { reviewHref } from "./review-model";
+import { dashboardPath, repoPrefix } from "./routes";
+import type { HomeOverview, HubJob, JobAction, MachineAgent, ReviewPreview } from "./types";
+import { PageRequestState, type PageLoad } from "./ui";
+import { ChartData, UsageMeter } from "./UsageMeter";
 import styles from "./home.module.css";
 import shared from "./machine.module.css";
 
-const ruleLimit = 4;
-const sessionLimit = 3;
-const kinds = ["rule", "recipe", "decision", "pitfall", "procedure", "fact", "hint"] as const satisfies readonly KnowledgeKind[];
-const emptyKnowledge: KnowledgeSummary = {
-  total: 0, upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, onlyYou: 0, team: 0, byKind: {},
-};
 const number = new Intl.NumberFormat();
+const list = new Intl.ListFormat();
+const limit = 3;
+type Knowledge = HomeOverview["knowledge"][string];
 
-type RepoNames = ReadonlyMap<string, string>;
-type Rule = HomeOverview["needs"][number];
-type NeedsCount = HomeOverview["needsCount"][string];
-type FolderIssue = { key: string; repoId: string; text: string; path?: string };
-
-function HomeCard({ id, title, layout, meta, extra, children }: {
-  id?: string;
-  title: string;
-  layout: string;
-  meta?: string;
-  extra?: ReactNode;
-  children: ReactNode;
+function HomeCard({ title, action, children, className = "" }: {
+  title: string; action?: ReactNode; children: ReactNode; className?: string;
 }) {
-  const titleId = useId();
-  return (
-    <section aria-labelledby={titleId} className={`${styles.card} ${layout}`} id={id} tabIndex={id ? -1 : undefined}>
-      <div className={styles.cardHeading}>
-        <div>
-          <h2 id={titleId}>{title}</h2>
-          {meta && <span> · {meta}</span>}
-        </div>
-        {extra}
-      </div>
-      {children}
-    </section>
-  );
+  const id = useId();
+  return <section aria-labelledby={id} className={className}>
+    <div className={styles.cardHeading}><h2 id={id}>{title}</h2>{action}</div>
+    {children}
+  </section>;
 }
 
-function StatTile({ label, value, note, href, action, children }: {
-  label: string;
-  value: string | number;
-  note: ReactNode;
-  href?: string;
-  action?: ReactNode;
-  children?: ReactNode;
+function HomeReviewCard({ row, repo, live, fixture, onDone }: {
+  row: MachineReviewRow; repo: string; live?: ControlConnection; fixture?: ReviewPreview; onDone: (key: string) => void;
 }) {
-  return (
-    <div className={styles.tile}>
-      <div className={styles.tileHeading}>
-        {href?.startsWith("#") ? (
-          <a className={styles.tileAction} href={href}>{label}<ArrowUpRight aria-hidden="true" /></a>
-        ) : href ? (
-          <Link className={styles.tileAction} to={href}>{label}<ArrowUpRight aria-hidden="true" /></Link>
-        ) : <span>{label}</span>}
-        {action}
-      </div>
-      <div className={styles.tileValue}>{typeof value === "number" ? number.format(value) : value}</div>
-      <div className={styles.tileNote}>{note}</div>
-      <div className={styles.tileVisual}>{children}</div>
-    </div>
-  );
+  const item = useReviewCard(live ? row.key : undefined, live?.events ?? "connecting");
+  const act = useReviewActions(live?.csrfToken ?? "", live?.reportDataError ?? (() => {}));
+  const refresh = useReviewRefresh();
+  const title = useRef<HTMLHeadingElement>(null);
+  const { search } = useLocation();
+  const card = item.data ?? fixture?.queue?.cards.find(({ key }) => key === row.key);
+  if (!card) return <article>
+    <h3>{row.claim}</h3><p>{row.reason}</p>
+    <Link to={reviewHref(row.repoId, row.key, search)}>Open in Review</Link>
+  </article>;
+  const done = () => { onDone(row.key); refresh(); };
+  return <ReviewFocus card={card} compact now={Date.now()} repo={repo} review={fixture ?? { act, removeCompleted: refresh }}
+    titleRef={title} leaving={false} live={!!live} onApplied={done} onHandled={done} />;
 }
 
-function RuleRows({ rules, repoNames, now, cardHref }: {
-  rules: readonly Rule[];
-  repoNames: RepoNames;
-  now: Date;
-  cardHref: (key: string) => string;
+function NeedsYou({ overview, project, projects, agents, live, fixture, checkAgents, checking }: {
+  overview?: HomeOverview; project?: MachineProject; projects: readonly MachineProject[]; agents?: readonly MachineAgent[];
+  live?: ControlConnection; fixture?: ReviewPreview; checkAgents: () => void; checking: boolean;
 }) {
-  return (
-    <ul className={styles.rows} role="list">
-      {rules.map(({ id, rule, repoId, waitingSince }) => (
-        <li className={styles.needRow} key={repoId + ":" + id}>
-          <Link className={styles.needLink} to={cardHref(repoId + ":" + id)}>
-            <span title={rule}>{rule}</span>
-            <div className={styles.ruleMeta}>
-              {repoNames.has(repoId) && <span className={styles.repoChip}>{repoNames.get(repoId)}</span>}
-              <time dateTime={waitingSince}>{waitingAge(waitingSince, now.getTime())}</time>
-            </div>
-          </Link>
-        </li>
-      ))}
-    </ul>
-  );
-}
-
-function NeedsYou({ rules, count, pending, folders, repoNames, now, search, scopeId }: {
-  rules: readonly Rule[];
-  count: number;
-  pending: boolean;
-  folders: readonly FolderIssue[];
-  repoNames: RepoNames;
-  now: Date;
-  search: string;
-  scopeId?: string;
-}) {
-  const more = count - Math.min(rules.length, ruleLimit);
-  const href = (key?: string) => reviewHref(scopeId, key, search);
-
-  return (
-    <HomeCard title="Needs you" id="needs-you" layout={styles.reviewCard}>
-      {rules.length > 0 && <RuleRows cardHref={href} rules={rules.slice(0, ruleLimit)} repoNames={repoNames} now={now} />}
-      {folders.map(({ key, repoId, text, path }) => (
-        <div className={styles.folderIssue} key={key}>
-          <FolderX aria-hidden="true" />
-          <span title={path}>{text}</span>
-          <Link className={shared.textLink} to={repoPrefix(repoId) + search + "#checkouts"}>Fix</Link>
-        </div>
-      ))}
-      {pending && <p className={styles.quietState}>—</p>}
-      {!pending && !count && !folders.length && (
-        <p className={styles.quietState}><Check aria-hidden="true" />Nothing needs you right now.</p>
-      )}
-      {(!pending || count > 0) && (
-        <div className={styles.cardActions}>
-          <Link className={buttonVariants({ size: "sm", variant: count ? "default" : "outline" }) + " " + shared.reviewAction} to={href()}>
-            Open Review <ArrowRight aria-hidden="true" />
-          </Link>
-          {more > 0 && <span>+{number.format(more)} more</span>}
-        </div>
-      )}
-    </HomeCard>
-  );
-}
-
-/** Where the waiting rules are: by repo across all repos, by age inside one repo. */
-function WaitingBreakdown({ counts, repoNames, scoped, now }: {
-  counts: readonly [string, NeedsCount][];
-  repoNames: RepoNames;
-  scoped: boolean;
-  now: Date;
-}) {
-  if (!counts.length) return null;
-  const { count, oldest } = counts[0][1];
-  let parts: string[];
-  if (scoped && Date.parse(oldest) >= now.getTime() - 7 * 86_400_000) {
-    parts = [`${number.format(count)} this week`, "0 older"];
-  } else {
-    const sorted = [...counts].sort((a, b) => b[1].count - a[1].count);
-    parts = sorted.slice(0, 2).map(([id, repo]) => `${repoNames.get(id) ?? id} ${number.format(repo.count)}`);
-    if (sorted.length > 2) parts.push(`+${number.format(sorted.length - 2)}`);
-  }
-  const text = parts.join(" · ");
-  return <p className={styles.tileBreakdown} title={text}>{text}</p>;
-}
-
-function Activity({ days, sessions, repoNames, now, showSetup }: {
-  days: HomeOverview["activity"];
-  sessions: HomeOverview["sessions"];
-  repoNames: RepoNames;
-  now: Date;
-  showSetup: boolean;
-}) {
-  return (
-    <HomeCard
-      extra={days.some(({ sessions, gave, heldBack, replaced }) => sessions || gave || heldBack || replaced) && <ActivityLegend />}
-      id="activity"
-      layout={styles.activityCard}
-      meta="last 7 days"
-      title="What MEX did"
-    >
-      <ActivityChart days={days} />
-      {showSetup && (
-        <div className={styles.setup}>
-          <p className={shared.muted}>Run <code>mex</code> inside a repo to set it up.</p>
-          <CopyButton text="mex" />
-        </div>
-      )}
-      {sessions.length > 0 && (
-        <div className={styles.latest} id="latest-sessions">
-          <div className={styles.cardHeading}>
-            <h3>Latest sessions</h3>
-            <a className={shared.textLink} href="#latest-sessions">See all <ArrowRight aria-hidden="true" /></a>
+  const { search } = useLocation();
+  const queue = useReviewQueue(project?.id, live?.events ?? "connecting", !!live);
+  const first = queue.data?.pages[0] ?? fixture?.queue;
+  const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
+  const [notice, setNotice] = useState("");
+  const heading = useRef<HTMLDivElement>(null);
+  const checkId = useId();
+  const codex = agents?.find(agent => agent.id === "codex" && agent.state === "needsApproval");
+  const scope = project ? [project] : projects;
+  const missing = scope.filter(({ checkouts }) => checkouts.length && checkouts.every(({ exists }) => !exists));
+  const count = (project ? first?.byRepo[project.id] : first?.total) ??
+    Object.entries(overview?.needsCount ?? {}).reduce((total, [id, entry]) => total + (!project || id === project.id ? entry.count : 0), 0);
+  const room = limit - Number(!!codex) - Math.min(1, missing.length);
+  const rows = first?.cards.filter(row => (!project || row.repoId === project.id) && !removed.has(row.key)).slice(0, room) ?? [];
+  const legacy = first ? [] : overview?.needs.filter(row => !project || row.repoId === project.id).slice(0, room) ?? [];
+  const pending = overview?.pending || first?.updatingSince || !!live && queue.isPending;
+  const href = reviewHref(project?.id, undefined, search);
+  const done = (key: string) => {
+    setRemoved(previous => new Set(previous).add(key));
+    setNotice("Review updated.");
+    heading.current?.focus();
+  };
+  return <div ref={heading} tabIndex={-1} aria-label="Needs you">
+    <HomeCard title="Needs you" action={count > 0 && <Link to={href}>See all {number.format(count)} in Review</Link>}>
+      {notice && <p role="status" className={shared.srOnly}>{notice}</p>}
+      {(rows.length > 0 || legacy.length > 0 || codex || missing.length > 0) ? <div className={styles.needs}>
+        {rows.map(row => <HomeReviewCard key={row.key} row={row} repo={projects.find(repo => repo.id === row.repoId)?.name ?? "Repo"}
+          live={live} fixture={fixture} onDone={done} />)}
+        {legacy.map(row => <article key={row.repoId + ":" + row.id}><h3>{row.rule}</h3>
+          <Link to={reviewHref(project?.id, row.repoId + ":" + row.id, search)}>Open in Review</Link></article>)}
+        {codex && <article>
+          <h3>Codex</h3><p>Codex hasn’t approved MEX’s hooks yet, so it skips them.</p>
+          <p>Type <code>/hooks</code> in Codex, or use Review hooks in the Codex app.</p>
+          <div className={styles.actions}>
+            <Link to={dashboardPath("agents") + "/codex" + search}>Show me how</Link>
+            <Button size="sm" variant="outline" type="button" onClick={checkAgents} disabled={checking}
+              aria-describedby={checking ? checkId : undefined}>Check again</Button>
           </div>
-          <ul className={styles.rows} role="list">
-            {sessions.slice(0, sessionLimit).map((session) => {
-              const repo = repoNames.get(session.repoId);
-              const at = new Date(session.at);
-              const age = relativeTime(at, now);
-              return (
-                <li className={styles.sessionRow} key={session.id}>
-                  <span><strong>{session.agent}</strong>{repo && ` · ${repo}`} · <time dateTime={session.at} title={fullDateTime.format(at)}>{age}</time></span>
-                  <span className={styles.sessionResult}>gave {number.format(session.gave)} · held back {number.format(session.heldBack)}</span>
-                </li>
-              );
-            })}
-          </ul>
-        </div>
-      )}
+          {checking && <p id={checkId} role="status">Checking Codex’s hooks…</p>}
+        </article>}
+        {!!missing.length && <article>
+          <h3><FolderX aria-hidden="true" /> Repo folder missing</h3>
+          <p>MEX can’t find {list.format(missing.map(({ name }) => name))}. Reconnect the drive or move the folder back.</p>
+          <Link to={dashboardPath("repo", missing[0]?.id) + search}>Open repo settings</Link>
+        </article>}
+      </div> : <p className={styles.muted} role={pending ? "status" : undefined}>
+        {pending ? "Checking what needs you…" : queue.isError ? "Couldn’t check Review. Open Review to try again." : "Nothing needs you right now."}
+      </p>}
     </HomeCard>
-  );
+  </div>;
 }
 
-function sumKnowledge(repos: readonly KnowledgeSummary[]) {
-  return repos.reduce((summary, repo) => ({
-    ...emptyKnowledge,
-    total: summary.total + repo.total,
-    upToDate: summary.upToDate + repo.upToDate,
-    codeChanged: summary.codeChanged + repo.codeChanged,
-    outOfDate: summary.outOfDate + repo.outOfDate,
-    notChecked: summary.notChecked + repo.notChecked,
-    onlyYou: summary.onlyYou + repo.onlyYou,
-    team: summary.team + repo.team,
-    updatingSince: summary.updatingSince ?? repo.updatingSince,
-  }), emptyKnowledge);
-}
-
-function Knowledge({ summary, repos, scoped, legendId, href, pending }: {
-  summary: KnowledgeSummary;
-  repos: readonly { label: string; counts: KnowledgeSummary; total: number }[];
-  scoped: boolean;
-  legendId: string;
-  href: string;
-  pending: boolean;
-}) {
-  const rows = scoped ? kinds.flatMap((kind) => {
-    const counts = summary.byKind[kind];
-    if (!counts) return [];
-    const total = counts.upToDate + counts.codeChanged + counts.outOfDate + counts.notChecked;
-    return [{ label: kind[0].toUpperCase() + kind.slice(1), counts, total }];
-  }) : repos;
-
-  return (
-    <HomeCard
-      extra={<Link className={shared.textLink} to={href}>Open Knowledge <ArrowRight aria-hidden="true" /></Link>}
-      id="knowledge"
-      layout={styles.knowledgeCard}
-      title="What MEX knows"
-    >
-      {pending ? <p className={styles.quietState}>—</p> : (
-        <>
-          {summary.total > 0 && <KnowledgeLegend counts={summary} id={legendId} />}
-          <KnowledgeChart caption={scoped ? "Knowledge by kind" : "Knowledge by repo"} href={href} legendId={legendId} rows={rows} summary={summary} />
-          {summary.total > 0 && (
-            <p className={styles.ownership}>{number.format(summary.onlyYou)} only you · {number.format(summary.team)} your team</p>
-          )}
-        </>
-      )}
-    </HomeCard>
-  );
-}
-
-function WeekUsage({ week, scoped }: { week: HomeOverview["week"]; scoped: boolean }) {
-  const [showInfo, setShowInfo] = useState(false);
-  const description = `The last 7 days, counted in whole UTC days. MEX's own AI work stays under ${number.format(week.capPercent)}% of your usage. Estimated from your agent's usage logs.`;
-
-  return (
-    <StatTile
-      action={(
-        <TooltipProvider>
-          <Tooltip open={showInfo} onOpenChange={setShowInfo}>
-            <TooltipTrigger
-              aria-description={description}
-              aria-label="About this week’s AI use"
-              className={`${styles.tileAction} ${styles.weekInfo}`}
-              closeOnClick={false}
-              onClick={() => setShowInfo(true)}
-              render={<Button size="icon-xs" type="button" variant="ghost" />}
-            >
-              <Info aria-hidden="true" />
-            </TooltipTrigger>
-            <TooltipContent role="tooltip">{description}</TooltipContent>
-          </Tooltip>
-        </TooltipProvider>
-      )}
-      label="MEX's AI use"
-      note={week.percent === null ? "share of your usage unknown"
-        : scoped ? "of your usage this week, all repos (estimate)" : "of your usage this week (estimate)"}
-      value={week.percent === null ? "—" : `${number.format(week.percent)}%`}
-    >
-      <UsageMeter week={week} />
-    </StatTile>
-  );
-}
-
-function Jobs({ jobs, repoNames, href, load }: { jobs?: readonly HubJob[]; repoNames: RepoNames; href: string; load?: PageLoad }) {
-  const ready = jobs !== undefined;
-  jobs ??= [];
-  const running = jobs.filter(({ state }) => state.phase === "running");
-  const waiting = jobs.filter(({ state }) => state.phase === "waiting");
-  const active = [...running, ...waiting].slice(0, 3);
-  const queued = jobs.filter(({ state }) => state.phase === "queued").length;
-  const gaps = jobs.filter(({ state }) => state.phase === "doneWithGaps").length;
-
-  return (
-    <HomeCard layout={styles.jobsCard} title="Jobs">
-      <PageRequestState name="jobs" {...load} />
-      {active.length ? (
-        <ul className={styles.rows} role="list">
-          {active.map((job) => {
-            const percent = jobProgressPercent(job);
-            const repo = repoNames.get(job.repoId);
-            return (
-              <li className={styles.homeJob} key={job.id}>
-                <div className={styles.jobTitle}>{jobLabel(job)}{repo && <span> · {repo}</span>}</div>
-                <div className={styles.jobDetails}>
-                  <div className={styles.jobActivity}>
-                    <JobProgress job={job} />
-                    {percent === undefined ? job.activity : `${number.format(percent)}%`}
-                  </div>
-                  <JobStatus job={job} />
-                </div>
-              </li>
-            );
-          })}
-        </ul>
-      ) : ready && <p className={styles.quietState}>No jobs running</p>}
-      <div className={styles.cardActions}>
-        {(queued > 0 || gaps > 0) && <span>{number.format(queued)} queued · {number.format(gaps)} finished with gaps this week</span>}
-        <Link className={shared.textLink} to={href}>Open Jobs <ArrowRight aria-hidden="true" /></Link>
+function Activity({ days, updating, unavailable }: { days?: HomeOverview["activity"]; updating?: boolean; unavailable?: boolean }) {
+  const [table, setTable] = useState(false);
+  const totals = days?.reduce((sum, day) => ({
+    sessions: sum.sessions + day.sessions, gave: sum.gave + day.gave, heldBack: sum.heldBack + day.heldBack,
+  }), { sessions: 0, gave: 0, heldBack: 0 });
+  return <HomeCard title="What MEX gave your agents, last 7 days" className={styles.panel}
+    action={days && <Button size="sm" onClick={() => setTable(!table)} type="button" variant="outline">
+      {table ? "Show chart" : "Show as table"}
+    </Button>}>
+    {updating && <p className={styles.muted} role="status">Activity updating…</p>}
+    {unavailable && !updating && <p className={styles.muted} role="status">Couldn’t read activity. Checking again when connected.</p>}
+    {days && totals && <>
+      <div className={styles.totals}>
+        <span><strong>{number.format(totals.sessions)}</strong> sessions</span>
+        <span><strong>{number.format(totals.gave)}</strong> items given</span>
+        <span><strong>{number.format(totals.heldBack)}</strong> held back as out of date</span>
       </div>
-    </HomeCard>
-  );
+      {table ? <ChartData visible caption="Daily agent activity" headers={["Day", "Given", "Held back"]}
+        rows={days.map(day => [day.day, day.gave, day.heldBack])} /> : <><ActivityLegend /><ActivityChart days={days} /></>}
+    </>}
+  </HomeCard>;
+}
+
+function sumKnowledge(repos: readonly Knowledge[]): Knowledge {
+  const totals: Knowledge = { total: 0, upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0, onlyYou: 0, team: 0, onTrial: 0, byKind: {} };
+  for (const repo of repos) {
+    for (const key of ["total", "upToDate", "codeChanged", "outOfDate", "notChecked", "onlyYou", "team"] as const) totals[key] += repo[key];
+    totals.onTrial! += repo.onTrial ?? 0;
+    if (repo.updatingSince && !totals.updatingSince) totals.updatingSince = repo.updatingSince;
+  }
+  return totals;
+}
+
+function KnowledgePanel({ summary, updating, href }: { summary?: Knowledge; updating: boolean; href: string }) {
+  const id = useId();
+  return <HomeCard title="What MEX knows" className={styles.panel}>
+    {(updating || summary?.updatingSince) && <p className={styles.muted} role="status">Knowledge updating…</p>}
+    {summary && <>
+      <p className={styles.knowledgeTotal}><strong>{number.format(summary.total)}</strong> {summary.total === 1 ? "item" : "items"}</p>
+      <KnowledgeChart caption="Knowledge status" rows={[{ label: "All items", counts: summary, total: summary.total }]}
+        summary={summary} legendId={id} href={href} compact />
+      <KnowledgeLegend id={id} counts={summary} />
+      <p className={styles.muted}>{number.format(summary.onlyYou)} personal · {number.format(summary.team)} team · {number.format(summary.onTrial ?? 0)} on trial</p>
+    </>}
+    <Link to={href}>Open Knowledge <ArrowRight aria-hidden="true" /></Link>
+  </HomeCard>;
+}
+
+function SessionRows({ sessions, href, setUpAt }: { sessions?: readonly MachineAgentSession[]; href: string; setUpAt?: string }) {
+  const now = new Date();
+  return sessions?.length ? <table className={styles.sessions}>
+    <thead><tr>{["When", "Agent", "Branch", "Given", "Held back"].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+    <tbody>{sessions.slice(0, limit).map(session => <tr key={session.id}>
+      <td data-label="When"><time dateTime={session.lastSeenAt}>{session.running ? "Now" : relativeTime(new Date(session.lastSeenAt), now)}</time></td>
+      <td data-label="Agent">{session.agent.name}</td>
+      <td data-label="Branch">{session.branch ? <code>{session.branch}</code> : <span className={styles.muted}>Unknown</span>}</td>
+      <td data-label="Given">{number.format(session.gave)}</td>
+      <td data-label="Held back">{number.format(session.heldBack)}</td>
+    </tr>)}</tbody>
+  </table> : sessions && <p className={styles.muted}>
+    No sessions since setup{setUpAt ? " on " + localShortDate.format(new Date(setUpAt)) : ""}. Start a session in a connected agent to see it <Link to={href}>in Activity</Link>.
+  </p>;
+}
+
+function FinishedRun({ run, href, onOpen }: { run: MachineDeepRun; href: string; onOpen: () => void }) {
+  const count = run.outcome?.learned ?? 0;
+  return <HomeCard className={styles.deep} title={`Deep analysis finished: ${number.format(count)} ${count === 1 ? "rule" : "rules"}`}>
+    {!!run.wouldFire?.length && <><h3>These would have fired on your last commits</h3><ul>
+      {run.wouldFire.map(({ entryId, commit, path, line }) => <li key={entryId}><code>{commit} · {path}{line ? ":" + line : ""}</code></li>)}
+    </ul></>}
+    {!!run.questions.length && <><h3>Questions for you</h3><ul>{run.questions.map(question => <li key={question.id}>{question.text}</li>)}</ul></>}
+    <Link to={href} onClick={onOpen}>See the rules <ArrowRight aria-hidden="true" /></Link>
+  </HomeCard>;
+}
+
+function JobsStrip({ jobs, names, href }: { jobs: readonly HubJob[]; names: ReadonlyMap<string, string>; href: string }) {
+  const items = jobs.filter(job => job.kind !== "learn-deeper" && (job.state.phase === "running" || job.state.phase === "failed")).slice(0, limit);
+  if (!items.length) return null;
+  return <div className={styles.jobsStrip} aria-label="Other jobs" role="region">
+    {items.map(job => <Link key={job.id} to={href + jobHash(job.id)}>
+      <strong>{jobLabel(job)}{names.has(job.repoId) ? " · " + names.get(job.repoId) : ""}</strong>
+      <JobStatus job={job} />
+      {job.state.phase === "running" && job.progress && <span>{jobProgressPercent(job)}%</span>}
+    </Link>)}
+  </div>;
 }
 
 interface HomePageProps {
-  projects: MachineProject[];
+  projects: readonly MachineProject[];
   project?: MachineProject;
   overview?: HomeOverview;
   jobs?: readonly HubJob[];
   jobsHref: string;
   load?: PageLoad;
   jobsLoad?: PageLoad;
+  live?: ControlConnection;
+  fixtureReview?: ReviewPreview;
+  fixtureAgents?: readonly MachineAgent[];
+  setup?: MachineRepoSetup | null;
+  changeJob?: (job: HubJob, action: JobAction) => void | Promise<void>;
 }
 
-export function HomePage({ projects, project, overview, jobs, jobsHref, load, jobsLoad }: HomePageProps) {
-  const legendId = useId();
-  const location = useLocation();
-  const knowledgeHref = `${project ? `/repos/${encodeURIComponent(project.id)}` : ""}/knowledge${location.search}`;
-  const checkouts = useRef<HTMLDivElement>(null);
-  useEffect(() => {
-    if (location.hash === "#checkouts") {
-      const disclosure = checkouts.current?.querySelector("details");
-      if (disclosure) {
-        disclosure.open = true;
-        disclosure.scrollIntoView?.({ block: "nearest" });
-      }
-    }
-  }, [location]);
-
-  const now = new Date();
-  const repoNames = new Map(projects.map(({ id, name }) => [id, name]));
-  const inScope = ({ repoId }: { repoId: string }) => !project || repoId === project.id;
-  const scopedProjects = project ? [project] : projects;
-  const scopedJobs = jobs?.filter(inScope);
-  const running = (scopedJobs ?? []).filter(({ state }) => state.phase === "running").length;
-  const scope = project?.name ?? "All repos";
-  const metrics = project ? overview?.byRepo[project.id] : overview;
-  const days = metrics?.activity ?? [];
-  const sessionCount = days.reduce((total, day) => total + day.sessions, 0);
-  const scopedNeeds = overview?.needs.filter(inScope) ?? [];
-  const rules = scopedNeeds.filter(({ kind }) => kind !== "missingFolder");
-  const counts = Object.entries(overview?.needsCount ?? {}).filter(([id]) => !project || project.id === id);
-  const waiting = counts.reduce((total, [, entry]) => total + entry.count, 0);
-  const oldest = counts.reduce<string | undefined>((earliest, [, entry]) => (
-    !earliest || entry.oldest < earliest ? entry.oldest : earliest
-  ), undefined);
-  const pending = overview?.pending === true;
-  const folders: FolderIssue[] = scopedProjects.flatMap(({ id, name, checkouts }) => (
-    checkouts.filter(({ exists }) => !exists).map(({ path }) => ({
-      key: `folder:${id}:${path}`, repoId: id, text: `Folder not found: ${name}`, path,
-    }))
-  ));
-  for (const item of scopedNeeds) {
-    if (item.kind === "missingFolder" && !folders.some(({ repoId }) => repoId === item.repoId)) {
-      folders.push({ key: item.id, repoId: item.repoId, text: item.rule });
-    }
-  }
-  const repos = scopedProjects.map(({ id, name }) => {
-    const counts = overview?.knowledge[id] ?? emptyKnowledge;
-    return { label: name, counts, total: counts.total };
+export function HomePage({ projects, project, overview, jobs = [], jobsHref, load, live, fixtureReview, fixtureAgents, setup, changeJob }: HomePageProps) {
+  const { search } = useLocation();
+  const repoId = project?.id;
+  const activity = useQuery({
+    ...queryOptions(live?.events ?? "connecting"), placeholderData: undefined, enabled: !!live,
+    queryKey: ["sessions", "home", repoId],
+    queryFn: ({ signal }) => {
+      const params = new URLSearchParams({ limit: "3" });
+      if (repoId) params.set("repo", repoId);
+      return requestJson("/sessions?" + params, MachineAgentSessionsSchema, { signal });
+    },
   });
-  const knowledge = project ? repos[0].counts : sumKnowledge(repos.map(({ counts }) => counts));
-  const needsLook = knowledge.codeChanged + knowledge.outOfDate + knowledge.notChecked;
-  const unavailable = Boolean(overview && scopedProjects.length && scopedProjects.every(({ id }) => !Object.hasOwn(overview.knowledge, id)));
-  const waitingForSnapshot = pending || unavailable;
-  const updated = overview && !pending && new Date(overview.generatedAt);
-  const showSetup = projects.length === 0;
+  const usage = useQuery({
+    ...queryOptions(live?.events ?? "connecting"), placeholderData: undefined, enabled: !!live,
+    queryKey: ["usage", "home"], queryFn: ({ signal }) => requestJson("/usage", MachineUsageSchema, { signal }),
+  });
+  const agents = useAgents(live?.events ?? "connecting", !!live);
+  const scope = project ? [project] : projects;
+  const names = new Map(projects.map(({ id, name }) => [id, name]));
+  const scopedJobs = jobs.filter(job => !project || job.repoId === repoId);
+  const deepJobs = scopedJobs.filter(job => job.kind === "learn-deeper" && names.has(job.repoId));
+  const active = deepJobs.find(job => job.state.phase === "running") ??
+    deepJobs.find(job => jobIsActive(job) || job.state.phase === "queued" || job.state.phase === "failed");
+  const finished = deepJobs.find(job => job.completionOpened !== true && (job.state.phase === "done" || job.state.phase === "doneWithGaps"));
+  const deepProject = active ? scope.find(repo => repo.id === active.repoId) : project;
+  const deep = useDeepRun(deepProject?.id, live);
+  const completion = useDeepRun(finished?.repoId, live, finished?.id);
+  const [opened, setOpened] = useState<string>();
+  const [openError, setOpenError] = useState(false);
+  const agentList = agents.data?.agents ?? fixtureAgents;
+  const selected = repoId ? overview?.byRepo[repoId] : overview;
+  const summaries = scope.flatMap(({ id }) => overview?.knowledge[id] ?? []);
+  const summary = summaries.length ? sumKnowledge(summaries) : undefined;
+  const checkedAt = summaries.map(item => item.checkedAt ?? "").filter(Boolean).sort()[0];
+  const connected = agentList?.filter(agent => agent.state === "working").map(agent => agent.name) ?? selected?.agents ?? [];
+  const sessionsHref = repoPrefix(repoId) + "/activity/sessions" + search;
+  const knowledgeHref = dashboardPath("items", repoId) + search;
 
-  return (
-    <div className={styles.page}>
-      <header className={styles.header}>
-        <div className={styles.headerRow}>
-          <div className={styles.title}>
-            <h1 className={shared.pageTitle}>Home</h1>
-            <span title={scope}>· {scope}</span>
-          </div>
-          <div className={styles.headerMeta}>
-            {updated && <span>Updated <time dateTime={overview.generatedAt} title={fullDateTime.format(updated)}>{relativeTime(updated, now)}</time></span>}
-            {(pending || knowledge.updatingSince) && <span className={styles.updating} role="status">Updating…</span>}
-            {running > 0 && (
-              <Link className={styles.jobsPill} to={jobsHref}>
-                <span aria-hidden="true" />
-                {number.format(running)} {running === 1 ? "job" : "jobs"} running
-              </Link>
-            )}
-          </div>
-        </div>
-        {project && (
-          <div id="checkouts" ref={checkouts}><RepoCheckouts key={project.id} checkouts={project.checkouts} /></div>
-        )}
-      </header>
-      <PageRequestState name="Home" {...load} />
-      <div className={styles.grid}>
-        {overview && (
-          <>
-            <StatTile
-              href={reviewHref(project?.id, undefined, location.search)}
-              label="Needs you"
-              note={waitingForSnapshot ? undefined : oldest ? `oldest waiting ${waitingAge(oldest, now.getTime())}` : "Nothing waiting"}
-              value={waitingForSnapshot ? "—" : waiting}
-            >
-              <WaitingBreakdown counts={counts} repoNames={repoNames} scoped={Boolean(project)} now={now} />
-            </StatTile>
-            <StatTile href="#activity" label="Agent sessions" note={metrics?.agents.join(", ")} value={sessionCount}>
-              <SessionsSparkline days={days} total={sessionCount} />
-            </StatTile>
-            <StatTile
-              href={knowledgeHref}
-              label="What MEX knows"
-              note={waitingForSnapshot ? undefined : `${number.format(knowledge.upToDate)} up to date · ${number.format(needsLook)} need a look`}
-              value={waitingForSnapshot ? "—" : knowledge.total}
-            >
-              {!waitingForSnapshot && <KnowledgeChart caption="Knowledge status totals" compact href={knowledgeHref} legendId={legendId} rows={[{ label: scope, counts: knowledge, total: knowledge.total }]} summary={knowledge} />}
-            </StatTile>
-            <WeekUsage scoped={Boolean(project)} week={overview.week} />
-          </>
-        )}
-        {(overview || showSetup) && (
-          <Activity days={days} sessions={overview?.sessions.filter(inScope) ?? []} repoNames={repoNames} now={now} showSetup={showSetup} />
-        )}
-        {(overview || folders.length > 0 || showSetup) && (
-          <NeedsYou count={waiting} pending={waitingForSnapshot || !overview} rules={rules} folders={folders} repoNames={repoNames} now={now} search={location.search} scopeId={project?.id} />
-        )}
-        {overview && (
-          <>
-            <Knowledge summary={knowledge} repos={repos} scoped={Boolean(project)} legendId={legendId} href={knowledgeHref} pending={waitingForSnapshot} />
-            <Jobs jobs={scopedJobs} load={jobsLoad} repoNames={repoNames} href={jobsHref} />
-          </>
-        )}
+  useEffect(() => {
+    for (const error of [activity.error, usage.error, agents.error, deep.error, completion.error]) {
+      if (error) live?.reportDataError(error);
+    }
+  }, [activity.error, usage.error, agents.error, deep.error, completion.error, live?.reportDataError]);
+
+  function openCompletion(job: HubJob) {
+    setOpened(job.id);
+    setOpenError(false);
+    void Promise.resolve(changeJob?.(job, "openCompletion")).catch(() => { setOpened(undefined); setOpenError(true); });
+  }
+
+  return <div className={styles.page}>
+    <header className={styles.header}>
+      <div><h1>{project?.name ?? "All repos"}</h1>
+        {(selected?.setUpAt || connected.length > 0) && <p>
+          {selected?.setUpAt && <>Set up <time dateTime={selected.setUpAt}>{localShortDate.format(new Date(selected.setUpAt))}</time></>}
+          {selected?.setUpAt && connected.length > 0 && " · "}
+          {connected.length > 0 && <>{list.format(connected)} connected</>}
+        </p>}
       </div>
+      {checkedAt && <p className={styles.checkStamp}>Checked against the code <time dateTime={checkedAt}>{relativeTime(new Date(checkedAt), new Date())}</time></p>}
+    </header>
+
+    {active && live && deepProject && deep.data?.run?.id === active.id &&
+      <div className={styles.deep}><LiveRun project={deepProject} run={deep.data.run} live={live} compact
+        rulesFound={active.result?.count} rulesHref={runHref(active.repoId, search)} /></div>}
+    {active && deep.isError && !deep.data && <p role="status">Couldn’t load Deep analysis. <Link to={jobsHref + jobHash(active.id)}>Open Jobs</Link></p>}
+    {finished && opened !== finished.id && completion.data?.run?.outcome &&
+      <FinishedRun run={completion.data.run} href={runHref(finished.repoId, search, finished.id)} onOpen={() => openCompletion(finished)} />}
+    {openError && <p role="status">Couldn’t mark the finished run as opened. Open it again to retry.</p>}
+    {project && setup && !setup.missingCheckout && !active && deep.data?.run === null &&
+      <HomeCard title="Quick setup findings" className={styles.panel}>
+        {setup.summary.findings.length ? <ul>{setup.summary.findings.map(({ label, text }) => <li key={label}><strong>{label}.</strong> {text}</li>)}</ul>
+          : <p>MEX has read this repo and is ready to give its findings to your agents.</p>}
+        <Link to={deepOfferHref(project.id, search)}>Run Deep analysis <ArrowRight aria-hidden="true" /></Link>
+      </HomeCard>}
+
+    <PageRequestState name="Home" error={load?.error} retry={load?.retry} />
+    <NeedsYou key={repoId ?? "all"} overview={overview} project={project} projects={projects} agents={agentList}
+      live={live} fixture={fixtureReview} checking={!!live && agents.isFetching} checkAgents={() => void agents.refetch()} />
+    <div className={styles.columns}>
+      <Activity days={overview?.activityReady === false ? undefined : selected?.activity} updating={!selected || overview?.activityUpdating || load?.error} unavailable={load?.error} />
+      <KnowledgePanel summary={summary} updating={!overview || !!overview.pending || !!load?.error || !!overview.activityUpdating && !summary} href={knowledgeHref} />
     </div>
-  );
+    <HomeCard title="Latest sessions" action={<Link to={sessionsHref}>All sessions</Link>}>
+      {live && <PageRequestState name="sessions" loading={activity.isPending} error={activity.isError} retry={() => void activity.refetch()} />}
+      <SessionRows sessions={activity.data?.sessions} href={sessionsHref} setUpAt={activity.data?.setUpAt ?? selected?.setUpAt} />
+    </HomeCard>
+    {(usage.data || usage.isError) && <div className={styles.secondaryColumns}>
+      <HomeCard title="MEX’s own AI use, last 4 weeks" className={styles.panel}
+        action={<Link to={repoPrefix(repoId) + "/activity/usage" + search}>Usage</Link>}>
+        {usage.data ? <UsageMeter percent={usage.data.percent} limitPercent={usage.data.limitPercent} /> :
+          <PageRequestState name="usage" error retry={() => void usage.refetch()} />}
+      </HomeCard>
+      {usage.data?.speed && <HomeCard title="Speed" className={styles.panel}>
+        <p>MEX adds about <strong>{number.format(usage.data.speed.usualMs)} ms</strong> each time your agent opens or edits a file.</p>
+      </HomeCard>}
+    </div>}
+    <JobsStrip jobs={scopedJobs} href={jobsHref} names={names} />
+  </div>;
 }
 
 export default HomePage;
