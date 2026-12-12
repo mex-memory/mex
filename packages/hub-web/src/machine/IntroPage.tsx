@@ -30,8 +30,8 @@ function AgentExample() {
           <div className={styles.exampleRules}>
             <p className={styles.ruleCount}><strong>MEX</strong> 2 rules for this file</p>
             <div>
-              <p>Run <code>pnpm test:unit</code> here. The full test suite needs Docker.</p>
-              <p className={styles.ruleSource}><span>✓ still true</span> · from review #1832</p>
+              <p>Run <code>pnpm test:unit</code> here, not <code>pnpm test</code>. The full suite needs Docker.</p>
+              <p className={styles.ruleSource}><span>✓ still true</span> · from a review on #1832</p>
             </div>
             <div>
               <p>Validate request bodies with the schemas in <code>src/schemas/</code>.</p>
@@ -40,12 +40,12 @@ function AgentExample() {
           </div>
           <div className={styles.withheld}>
             <EyeOff aria-hidden="true" />
-            <div>Held back: “The API listens on port 3000.”<br /><small>The code now says 4000, so MEX held back this note.</small></div>
+            <div>Held back: “The API listens on port 3000.”<br /><small>The code now says 4000, so this note was not sent.</small></div>
           </div>
         </div>
         <div className={styles.terminalBar}>2 given · 1 held back · 4 ms</div>
       </div>
-      <figcaption>Example of what your agent sees when it opens a file</figcaption>
+      <figcaption>What your agent sees when it opens a file</figcaption>
     </figure>
   );
 }
