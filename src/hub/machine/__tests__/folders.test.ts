@@ -6,7 +6,11 @@ import { join, relative, win32 } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { pathToFileURL } from "node:url";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { openRecord } from "../../../record/index.js";
+import { openRecord, projectIdentity } from "../../../record/index.js";
+import { enqueueJob } from "../../../record/jobs.js";
+import { writeFactFile } from "../../../repo-start/facts.js";
+import { REPO_SETUP } from "../../../repo-start/setup-job-state.js";
+import "../../../repo-start/setup-job.js";
 import { classifyPlace, type Place } from "../../../repo-start/place.js";
 import { createMachineHubApp } from "../app.js";
 import { SetupFolders } from "../folders.js";
@@ -235,6 +239,23 @@ describe("Choose repos folder service", () => {
     accessSync(link); // The folder browser did not unlink it.
   });
 
+  it("gives the start route's answer for queued, finished, failed and merely known repos", async () => {
+    const [queued, done, failed, known] = ["queued", "done", "failed", "known"].map(name => repo(work, name)) as [string, string, string, string];
+    const writer = openRecord({ home, cache: root, isNetwork: () => false });
+    try {
+      for (const [path, state] of [[queued, "queued"], [done, "done"], [failed, "failed"]]) {
+        const { job } = enqueueJob(writer, { kind: REPO_SETUP, manual: true, params: { path } });
+        writer.db.prepare("UPDATE jobs SET state=?,reason='test' WHERE id=?").run(state!, job.id);
+      }
+      writer.register(projectIdentity(known));
+    } finally { writer.close(); }
+    const folder = async (path: string) => (await service.check(path)).folder;
+    expect(await folder(queued)).toMatchObject({ canAdd: false, status: "settingUp" });
+    expect(await folder(done)).toMatchObject({ canAdd: false, status: "setUp" });
+    expect(await folder(failed)).toMatchObject({ canAdd: false, status: "settingUp" });
+    expect(await folder(known)).toMatchObject({ canAdd: true, status: "new" });
+  });
+
   it("R10 returns a retryable timeout and keeps stuck work capped until the OS answers", async () => {
     let release!: (path: string) => void;
     const stuck = new Promise<string>(resolve => { release = resolve; });
@@ -283,6 +304,7 @@ describe("Choose repos folder service", () => {
     try {
       writer.db.prepare("INSERT INTO projects (id,root_path,kind,created_at) VALUES (?,?,'git','now')").run(id, target);
       writer.db.prepare("INSERT INTO checkouts (project_id,path) VALUES (?,?)").run(id, target.toLowerCase());
+      writeFactFile(writer.location, id, "setup.json", { version: 1 });
     } finally { writer.close(); }
     service = make({ io, paths: win32, userHome: windowsHome, drives: async () => ["C:\\", drive, "Z:\\"], classify });
     await expect(service.list(null)).resolves.toMatchObject({ folders: [
