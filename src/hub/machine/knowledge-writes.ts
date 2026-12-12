@@ -1,33 +1,42 @@
 import { createHash } from "node:crypto";
+import { existsSync } from "node:fs";
+import { nativeBinary, runNative } from "../../knowledge/check.js";
+import { parseWrongReason } from "../../knowledge/agent-report.js";
+import { teamEditRevision, teamRetireRevision } from "../../knowledge/edit-revision.js";
+import { assertNoSecrets, hasSecret, stripHidden } from "../../knowledge/gates.js";
 import {
-  MachineKnowledgeEditRequestSchema, MachineKnowledgeForgetRequestSchema, MachineKnowledgeCreateRequestSchema,
+  MachineKnowledgeEditRequestSchema, MachineKnowledgeForgetRequestSchema, MachineKnowledgeCreateRequestSchema, MachineKnowledgeWrongRequestSchema, MachineKnowledgeItemRequestSchema,
 } from "@mex/hub-contracts/machine";
 import type { z } from "zod";
 import { KNOWLEDGE_LIMITS, KnowledgeError } from "../../knowledge/entry.js";
 import { confirmHint, forgetHint } from "../../knowledge/hints.js";
-import { edit, editedEntry, forget } from "../../knowledge/mutations.js";
+import { edit, forget, wrong, recordWrong, tickLearned } from "../../knowledge/mutations.js";
 import { rebuildNative } from "../../knowledge/native.js";
 import { queueNativeRebuild } from "../../knowledge/native-queue.js";
 import { note, type KnowledgeOptions } from "../../knowledge/store.js";
-import { applyTeamWrite, prepareTeamWrite, type TeamPreview } from "../../knowledge/team.js";
+import { applyTeamWrite, type TeamPreview } from "../../knowledge/team.js";
+import { knowledgeProject } from "../../knowledge/context.js";
 import { openRecordReadOnly, projectIdentity } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 import { revisionOf } from "../../team/artifacts/revision.js";
 import { knowledgeTarget, readKnowledgeEntry, readKnowledgeItem, type ItemIdentity, type KnowledgeDetail } from "./knowledge-detail.js";
 import { badKnowledgeRequest, knowledgeMissing, parseKnowledgeKey } from "./knowledge-list.js";
-import { knowledgeKey, midnight, PROJECT_ID } from "./knowledge-snapshot.js";
-import { readStore } from "./read.js";
+import { knowledgeKey, midnight, itemTrial, retirementDetails, PROJECT_ID } from "./knowledge-snapshot.js";
+import { knowledgeStatus, readStore } from "./read.js";
 import { HubRequestError } from "./security.js";
 
 type EditBody = z.infer<typeof MachineKnowledgeEditRequestSchema>;
 type ForgetBody = z.infer<typeof MachineKnowledgeForgetRequestSchema>;
+type WrongBody = z.infer<typeof MachineKnowledgeWrongRequestSchema>;
+type ItemBody = z.infer<typeof MachineKnowledgeItemRequestSchema>;
+type Attempt = EditBody | ForgetBody | WrongBody | ItemBody;
 const KEYS = 200;
 const TTL = 10 * 60_000;
 const MAX_REPLY_BYTES = 8 << 20;
 const DEFAULT_REASON = "Removed with mex forget";
 
 export class KnowledgeConflict extends HubRequestError {
-  constructor(code: "REVISION_CONFLICT" | "STALE_PREVIEW", readonly current: KnowledgeDetail | undefined, readonly attempted: EditBody | ForgetBody) {
+  constructor(code: "REVISION_CONFLICT" | "STALE_PREVIEW", readonly current: KnowledgeDetail | undefined, readonly attempted: Attempt) {
     super(409, code, "This item changed", "Open the current item and review your change again.");
   }
 }
@@ -45,7 +54,7 @@ export function knowledgeWriteProblem(error: unknown): unknown {
       return new HubRequestError(409, "REVISION_CONFLICT", "This item can’t be changed", "It has already been forgotten or is a proposed decision.");
     }
     if (error.code === "CONTRADICTION" || error.code === "DUPLICATE_ENTRY" || error.code === "DUPLICATE_RULE_LINE" || error.code === "SECRET_FOUND") {
-      return new HubRequestError(400, "INVALID_REQUEST", "The note couldn’t be saved", error.message);
+      return new HubRequestError(400, "INVALID_REQUEST", "The note couldn’t be saved", hasSecret(stripHidden(error.message)) ? "The note contains a possible secret." : error.message);
     }
     return badKnowledgeRequest("Check the note text, scope, and the repo’s files.");
   }
@@ -122,15 +131,34 @@ function input<T>(schema: { safeParse(value: unknown): { success: true; data: T 
   return result.data;
 }
 
-function writePreview({ diff, path, revision }: TeamPreview, checkout: string) {
-  return { preview: { diff, path, checkout, revision } };
+function writePreview({ diff, path }: TeamPreview, checkout: string, revision: string) {
+  const clean = stripHidden(diff);
+  return { preview: { diff: hasSecret(clean) ? "The change contains a possible secret and can’t be displayed." : clean, path, checkout, revision } };
 }
 
 export class KnowledgeWrites {
   constructor(
     private readonly location: LocationOptions, private readonly now: () => number, private readonly env: NodeJS.ProcessEnv | undefined,
     private readonly changed: (repoId: string) => Promise<void>,
+    private readonly local = false,
   ) {}
+
+  #inFlight = 0;
+  #stop = new AbortController();
+
+  close() { this.#stop.abort(); }
+
+  async #offThread<T>(action: "create" | "edit" | "forget" | "wrong" | "permanent" | "check", key: string, body: unknown, inline: () => Promise<T>): Promise<T> {
+    // Source tests exercise the same services directly. The packaged server
+    // runs SQLite waits, git, scans and evaluator calls off its request thread.
+    if (this.local || import.meta.url.endsWith(".ts")) return inline();
+    if (this.#inFlight >= 2) throw new HubRequestError(503, "MEX_BUSY", "MEX is busy", "Try again in a moment.");
+    this.#inFlight++;
+    try {
+      const { runKnowledgeWrite } = await import("./knowledge-write-worker.js");
+      return await runKnowledgeWrite<T>({ action, key, body, location: { home: this.location.home, cache: this.location.cache }, now: this.now(), env: this.env }, this.#stop.signal, this.changed);
+    } finally { this.#inFlight--; }
+  }
 
   #options(repoId: string, checkout?: string): KnowledgeOptions {
     return readStore(openRecordReadOnly, this.location, (reader) => {
@@ -165,7 +193,11 @@ export class KnowledgeWrites {
     return published;
   }
 
-  async create(body: unknown) {
+  create(body: unknown) {
+    return this.#offThread("create", "", body, () => this.#create(body));
+  }
+
+  async #create(body: unknown) {
     const { repoId, ...fields } = input(MachineKnowledgeCreateRequestSchema, body);
     if (!PROJECT_ID.test(repoId)) throw badKnowledgeRequest("Choose a registered repo.");
     const options = this.#options(repoId);
@@ -175,20 +207,25 @@ export class KnowledgeWrites {
     return this.#detail(knowledgeKey(published, "onlyYou", saved.entry.mex.id));
   }
 
-  async edit(key: string, body: unknown) {
+  edit(key: string, body: unknown) {
+    return this.#offThread("edit", key, body, () => this.#edit(key, body));
+  }
+
+  async #edit(key: string, body: unknown) {
     const identity = parseKnowledgeKey(key);
     const { repoId, audience, id } = identity;
     const request = input(MachineKnowledgeEditRequestSchema, body);
+    assertNoSecrets([request.text, request.oneLine ?? "", request.checkout ?? "", ...(request.scope ?? [])].map(stripHidden));
     const options = this.#actionOptions(identity, request);
     const { expectedRevision, apply, previewRevision, checkout: _checkout, ...fields } = request;
     const at = new Date(this.now());
     return this.#resolveConflict(key, request, async () => {
       if (audience === "team") {
         const current = this.#teamEntry(identity, options, Boolean(apply));
-        const preview = prepareTeamWrite(editedEntry(current, fields, at), options, fields.text);
+        const { preview, token } = teamEditRevision(current, fields, options, previewRevision, at);
         this.#expect(preview, expectedRevision, Boolean(apply));
-        if (!apply) return writePreview(preview, options.projectPath);
-        applyTeamWrite(preview, previewRevision!, options, fields.text);
+        if (!apply) return writePreview(preview, options.projectPath, token);
+        applyTeamWrite(preview, preview.revision, options, fields.text);
       } else if (audience === "hint") {
         confirmHint(id, fields, options, at, expectedRevision);
       } else {
@@ -199,34 +236,117 @@ export class KnowledgeWrites {
     });
   }
 
-  async forget(key: string, body: unknown) {
+  forget(key: string, body: unknown) {
+    return this.#offThread("forget", key, body, () => this.#forget(key, body));
+  }
+
+  async #forget(key: string, body: unknown) {
+    return this.#retire(key, input(MachineKnowledgeForgetRequestSchema, body), "forget");
+  }
+
+  wrong(key: string, body: unknown) {
+    return this.#offThread("wrong", key, body, () => this.#retire(key, input(MachineKnowledgeWrongRequestSchema, body), "wrong"));
+  }
+
+  async #retire(key: string, request: ForgetBody | WrongBody, action: "forget" | "wrong") {
     const identity = parseKnowledgeKey(key);
     const { repoId, audience, id } = identity;
-    const request = input(MachineKnowledgeForgetRequestSchema, body);
     const options = this.#actionOptions(identity, request);
-    const { expectedRevision, apply, previewRevision, reason = DEFAULT_REASON } = request;
+    const { expectedRevision, apply, previewRevision } = request;
+    const reason = stripHidden(request.reason ?? DEFAULT_REASON).trim();
+    if (hasSecret(reason)) throw new KnowledgeError("SECRET_FOUND", "The reason contains a possible secret.");
+    if (action === "wrong") parseWrongReason(reason, options.projectPath, false);
     const now = new Date(this.now());
     return this.#resolveConflict(key, request, async () => {
-      const at = now.toISOString().slice(0, 10);
+      let retired;
       if (audience === "team") {
         const current = this.#teamEntry(identity, options, Boolean(apply));
-        const retired = { reason, by: "mex forget", at };
-        const preview = prepareTeamWrite({ ...current, mex: { ...current.mex, status: "retired", retired } }, options);
+        const { preview, token } = teamRetireRevision(current, reason, action, options, previewRevision, now);
         this.#expect(preview, expectedRevision, Boolean(apply));
-        if (!apply) return writePreview(preview, options.projectPath);
-        applyTeamWrite(preview, previewRevision!, options);
+        if (!apply) return writePreview(preview, options.projectPath, token);
+        retired = applyTeamWrite(preview, preview.revision, options).entry.mex.retired!;
       } else if (audience === "hint") {
-        forgetHint(id, reason, options, now, "forget", expectedRevision);
+        retired = forgetHint(id, reason, options, now, action, expectedRevision).retired;
       } else {
-        forget(id, reason, options, now, "forget", expectedRevision);
+        retired = (action === "wrong"
+          ? wrong(id, reason, options, now, expectedRevision)
+          : forget(id, reason, options, now, "forget", expectedRevision)).retired;
+      }
+      if (action === "wrong") {
+        try { await recordWrong(id, "allAlong" in request && request.allAlong, options, audience === "hint"); }
+        catch {
+          await this.#finish(repoId, options, audience === "team");
+          throw new HubRequestError(500, "RECORD_UNAVAILABLE", "The item was marked wrong", "MEX couldn’t flag its earlier uses.");
+        }
       }
       const published = await this.#finish(repoId, options, audience === "team");
-      return { id, repoId: published, audience, at: midnight(at) };
+      return { id, repoId: published, audience, at: midnight(retired.at), ...retirementDetails(retired) };
     });
   }
 
-  #actionOptions(identity: ItemIdentity, request: EditBody | ForgetBody) {
-    if (identity.audience !== "team" && (request.checkout || request.apply)) {
+  permanent(key: string, body: unknown) {
+    return this.#offThread("permanent", key, body, async () => {
+      const identity = parseKnowledgeKey(key);
+      const request = input(MachineKnowledgeItemRequestSchema, body);
+      if (identity.audience !== "onlyYou") throw badKnowledgeRequest("Only a personal trial can be made permanent.");
+      const options = this.#actionOptions(identity, request);
+      return this.#resolveConflict(key, request, async () => {
+        const trial = readStore(openRecordReadOnly, this.location, reader => {
+          const target = knowledgeTarget(reader, this.location, identity.repoId, this.now(), this.env, options.projectPath);
+          const current = readKnowledgeEntry(reader!, target, identity, this.now());
+          if (current.revision !== request.expectedRevision) throw new KnowledgeError("STALE_ENTRY", "The item changed.");
+          return itemTrial(current.entry);
+        });
+        if (!trial) throw badKnowledgeRequest("This item is no longer on trial. Open it again.");
+        tickLearned(identity.id, options, new Date(this.now()), request.expectedRevision);
+        const repoId = await this.#finish(identity.repoId, options, false);
+        return this.#detail(knowledgeKey(repoId, identity.audience, identity.id));
+      });
+    });
+  }
+
+  check(key: string, body: unknown) {
+    return this.#offThread("check", key, body, async () => {
+      const identity = parseKnowledgeKey(key);
+      const request = input(MachineKnowledgeItemRequestSchema, body);
+      const options = this.#actionOptions(identity, request);
+      return this.#resolveConflict(key, request, async () => {
+        const current = await this.#detail(key, request.checkout);
+        if (current.revision !== request.expectedRevision) throw new KnowledgeError("STALE_ENTRY", "The item changed.");
+        if (!current.checks.length) throw badKnowledgeRequest("This item has no recorded checks.");
+        const binary = nativeBinary(options.env);
+        if (!binary) throw new HubRequestError(503, "CHECKS_UNAVAILABLE", "Checks are unavailable", "Reinstall MEX to restore the check tool.");
+        const project = knowledgeProject(options);
+        // Same native evaluation and persistence boundary as mex check.
+        const started = this.now();
+        const report = runNative(binary, { action: "evaluate", checkout: project.root, project_id: project.projectId,
+          mex_home: project.location.home, record_directory: project.location.directory, store: existsSync(project.location.hooks) });
+        const detail = await this.#detail(key, request.checkout);
+        const level = identity.audience === "onlyYou" ? "personal" : identity.audience;
+        const checked = report.items?.filter(item => item.id === identity.id) ?? [];
+        const item = checked.find(item => item.level === level && item.entry_hash === "sha256:" + request.expectedRevision);
+        if (detail.revision !== request.expectedRevision) throw new KnowledgeError("STALE_ENTRY", "The item changed.");
+        if (!item) throw badKnowledgeRequest("This item couldn’t be checked. Open the current item and try again.");
+        const status = knowledgeStatus(item.verdict);
+        const persisted = detail.checkSummary?.checkedAt;
+        const saved = report.stored && checked.length === 1 && detail.checkSummary?.status === status
+          && Boolean(persisted && Date.parse(persisted) >= Math.floor(started / 1_000) * 1_000);
+        const checkedAt = saved ? persisted! : new Date(this.now()).toISOString();
+        const results = checked.length === 1 ? report.results?.find(result => result.entry_id === identity.id)?.checks : undefined;
+        const checks = detail.checks.map((check, index) => {
+          const found = results?.find(result => result.index === index);
+          return { ...check, checkedAt: found ? checkedAt : null,
+            result: found?.status === "pass" ? "held" as const : found?.status === "fail" || found?.status === "gone" ? "broken" as const : null };
+        });
+        if (report.stored) await this.changed(identity.repoId);
+        return { ...detail, status, checks, checkSummary: { status, checkedAt },
+          checkNotSaved: !saved };
+      });
+    });
+  }
+
+  #actionOptions(identity: ItemIdentity, request: Attempt) {
+    if (identity.audience !== "team" && (request.checkout || "apply" in request && request.apply)) {
       throw badKnowledgeRequest("Choose a team item to apply a preview in a checkout.");
     }
     return this.#options(identity.repoId, request.checkout);
@@ -259,7 +379,7 @@ export class KnowledgeWrites {
     return readKnowledgeItem(this.location, key, this.now(), this.env, checkout);
   }
 
-  async #resolveConflict<T>(key: string, attempted: EditBody | ForgetBody, action: () => Promise<T>): Promise<T> {
+  async #resolveConflict<T>(key: string, attempted: Attempt, action: () => Promise<T>): Promise<T> {
     try { return await action(); }
     catch (error) {
       if (error instanceof KnowledgeError && ["REVISION_CONFLICT", "STALE_ENTRY", "STALE_PREVIEW"].includes(error.code)) {

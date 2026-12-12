@@ -148,6 +148,9 @@ async function capture(page: Page, name: string) {
 }
 
 async function axe(page: Page) {
+  // Colours measured halfway through a fade would be reported as low contrast.
+  await page.waitForFunction(() => document.getAnimations().every(animation =>
+    animation.playState !== "running" || animation.effect?.getTiming().iterations === Infinity));
   const accessibility = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
   expect(accessibility.violations).toEqual([]);
 }

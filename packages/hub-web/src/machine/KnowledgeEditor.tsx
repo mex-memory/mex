@@ -1,4 +1,4 @@
-import { useRef, type Ref } from "react";
+import { useId, useRef, type Ref } from "react";
 import { Button } from "../components/primitives/button";
 import {
   Dialog, DialogContent, DialogDescription, DialogFooter, DialogHeader, DialogTitle,
@@ -21,14 +21,15 @@ export function KnowledgeEditor({ draft, onChange, onSave, onCancel, error, pend
   status?: string;
   saveRef: Ref<HTMLButtonElement>;
 }) {
+  const saving = useId();
   return (
     <form className={`${styles.form} ${styles.editor}`} onSubmit={(event) => { event.preventDefault(); onSave(); }}>
       <KnowledgeEditFields draft={draft} onChange={onChange} />
-      {status && <p role="status">{status}</p>}
+      {pending && <p id={saving} role="status">{status ?? "Saving…"}</p>}
       {error && <p className={styles.error} role="alert">{error}</p>}
       <div className={styles.formActions}>
-        <Button disabled={pending} onClick={onCancel} type="button" variant="outline">Cancel</Button>
-        <Button disabled={pending} ref={saveRef} type="submit">Save</Button>
+        <Button aria-describedby={pending ? saving : undefined} disabled={pending} onClick={onCancel} type="button" variant="outline">Cancel</Button>
+        <Button aria-describedby={pending ? saving : undefined} disabled={pending} ref={saveRef} type="submit">Save</Button>
       </div>
     </form>
   );
@@ -44,9 +45,10 @@ export function KnowledgeConflictDialog({ conflict, finalFocus, pending, status,
   onEditAgain: () => void;
 }) {
   const editAgain = useRef<HTMLButtonElement>(null);
+  const saving = useId();
   const versions = conflict ? [
-    { label: "Current (theirs)", item: conflict.current },
-    { label: "Your edit (mine)", item: conflict.attempted },
+    { label: "Current item", item: conflict.current },
+    { label: "Your edit", item: conflict.attempted },
   ] : [];
   return (
     <Dialog open={conflict !== null} onOpenChange={(open) => { if (!open && !pending) onEditAgain(); }}>
@@ -65,11 +67,11 @@ export function KnowledgeConflictDialog({ conflict, finalFocus, pending, status,
             </div>
           ))}
         </div>
-        {status && <p role="status">{status}</p>}
+        {pending && <p id={saving} role="status">{status ?? "Saving…"}</p>}
         <DialogFooter className={styles.dialogFooter}>
-          <Button disabled={pending} onClick={onCurrent} type="button" variant="outline">Use current</Button>
-          <Button disabled={pending} onClick={onEditAgain} ref={editAgain} type="button" variant="outline">Edit again</Button>
-          <Button disabled={pending} onClick={onKeep} type="button">Keep my edit</Button>
+          <Button aria-describedby={pending ? saving : undefined} disabled={pending} onClick={onCurrent} type="button" variant="outline">Reload</Button>
+          <Button aria-describedby={pending ? saving : undefined} disabled={pending} onClick={onEditAgain} ref={editAgain} type="button" variant="outline">Edit again</Button>
+          <Button aria-describedby={pending ? saving : undefined} disabled={pending} onClick={onKeep} type="button">Keep mine</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>

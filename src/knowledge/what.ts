@@ -1,3 +1,4 @@
+import { basename, dirname } from "node:path";
 import { execFile, spawnSync } from "node:child_process";
 import { existsSync } from "node:fs";
 import { recordLocation } from "../record/index.js";
@@ -161,11 +162,10 @@ export function setSessionPause(paused: boolean, options: KnowledgeOptions, sess
 export function noteProbe(id: string, kind: "opened" | "wrong", options: KnowledgeOptions,
   detail?: { invocation: string }): boolean {
   try {
-    const binary = rankBinary();
-    if (!binary) {
-      return false;
-    }
     const p = knowledgeProject(options);
+    if (basename(p.location.home) !== ".mex") return false;
+    const binary = rankBinary(p.location.home, options.env);
+    if (!binary) return false;
     const result = spawnSync(binary, ["--probe"], {
       input: JSON.stringify({
         entry: id,
@@ -182,6 +182,8 @@ export function noteProbe(id: string, kind: "opened" | "wrong", options: Knowled
       maxBuffer: 16384,
       env: {
         ...process.env,
+        ...options.env,
+        MEX_HOME: dirname(p.location.home),
         MEX_BACKGROUND: "1"
       }
     });

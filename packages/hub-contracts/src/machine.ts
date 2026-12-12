@@ -86,6 +86,8 @@ const knowledgeContentSchema = z.object({
   scope: z.array(z.string().trim().min(1).max(512)).min(1).max(32),
 });
 
+export const MachineKnowledgeSourceSchema = z.enum(["notes", "reviews", "code", "ruleFiles", "memory"]);
+
 export const MachineKnowledgeItemSchema = knowledgeContentSchema.pick({ oneLine: true, kind: true, scope: true }).extend({
   id: z.string().min(1),
   key: knowledgeKeySchema,
@@ -96,6 +98,9 @@ export const MachineKnowledgeItemSchema = knowledgeContentSchema.pick({ oneLine:
   revision: knowledgeRevisionSchema,
   checkout: z.string().min(1).optional(),
   useCount30Days: countSchema.optional(),
+  givenIn7Days: countSchema.optional(),
+  origin: MachineKnowledgeSourceSchema.optional(),
+  trial: z.boolean().optional(),
 });
 
 const knowledgeReadState = {
@@ -119,10 +124,8 @@ export const MachineKnowledgeLandingSchema = z.object({
       repoId: z.string().min(1).optional(),
     })),
   }),
-  needsLook: z.object({
-    total: countSchema,
-    items: z.array(MachineKnowledgeItemSchema.extend({ why: z.string().min(1) })).max(3),
-  }),
+  breakdown: z.object({ personal: countSchema, team: countSchema, trial: countSchema }).optional(),
+  forgottenCount: countSchema.optional(),
 });
 
 const knowledgeSourceSchema = z.discriminatedUnion("type", [
@@ -146,6 +149,10 @@ export const MachineKnowledgeDetailSchema = MachineKnowledgeItemSchema.merge(kno
   revision: knowledgeRevisionSchema,
   source: knowledgeSourceSchema,
   evidence: z.string().max(8192).optional(),
+  sourceUrl: z.string().url().startsWith("https://").optional(),
+  trialWrong: z.boolean().optional(),
+  shareBlocked: z.string().optional(),
+  checkNotSaved: z.boolean().optional(),
   checks: z.array(z.object({
     kind: z.enum(["key", "command", "section", "source", "value", "symbol", "legacy-grounding", "pattern", "relation", "scope", "until", "quote", "fixture"]),
     target: z.string().min(1).max(2048),
@@ -172,7 +179,7 @@ export const MachineKnowledgePageSchema = z.object({
 });
 
 export const MachineForgottenItemSchema = MachineKnowledgeItemSchema.pick({ id: true, repoId: true, audience: true })
-  .extend({ at: isoTimeSchema }).strict();
+  .extend({ at: isoTimeSchema, reason: z.string().optional(), disposition: z.enum(["forgotten", "dropped"]).optional() }).strict();
 
 export const MachineForgottenPageSchema = z.object({
   ...knowledgeReadState,
@@ -184,7 +191,7 @@ const fileRevision = z.string().regex(/^[a-f0-9]{64}$/u);
 const teamApply = {
   checkout: z.string().min(1).max(4_096).optional(),
   apply: z.literal(true).optional(),
-  previewRevision: fileRevision.optional(),
+  previewRevision: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z~[a-f0-9]{64}$/u).optional(),
 };
 export const MachineKnowledgeCreateRequestSchema = knowledgeContentSchema.partial({ oneLine: true, scope: true })
   .extend({ repoId: z.string().min(1).max(64) }).strict();
@@ -192,22 +199,29 @@ export const MachineKnowledgeEditRequestSchema = knowledgeContentSchema.partial(
   .extend({ expectedRevision: fileRevision, ...teamApply }).strict()
   .refine(({ apply, previewRevision }) => Boolean(apply) === Boolean(previewRevision));
 export const MachineKnowledgeForgetRequestSchema = z.object({
-  reason: z.string().trim().min(1).max(512).optional(), expectedRevision: fileRevision.optional(), ...teamApply,
+  reason: z.string().trim().min(1).max(512).optional(), expectedRevision: fileRevision, ...teamApply,
 }).strict()
   .refine(({ apply, previewRevision }) => Boolean(apply) === Boolean(previewRevision));
 export const MachineKnowledgeWritePreviewSchema = z.object({
   diff: z.string(),
   path: z.string(),
   checkout: z.string(),
-  revision: fileRevision,
+  revision: z.string().min(1).max(256),
 });
 export const MachineKnowledgePreviewReplySchema = z.object({ preview: MachineKnowledgeWritePreviewSchema });
 export const MachineKnowledgeCreateResponseSchema = MachineKnowledgeDetailSchema;
 export const MachineKnowledgeEditResponseSchema = z.union([MachineKnowledgeDetailSchema, MachineKnowledgePreviewReplySchema]);
 export const MachineKnowledgeForgetResponseSchema = z.union([MachineForgottenItemSchema, MachineKnowledgePreviewReplySchema]);
+export const MachineKnowledgeWrongRequestSchema = z.object({
+  reason: z.string().trim().min(1).max(512), allAlong: z.boolean(), expectedRevision: fileRevision, ...teamApply,
+}).strict().refine(({ apply, previewRevision }) => Boolean(apply) === Boolean(previewRevision));
+export const MachineKnowledgeItemRequestSchema = z.object({
+  expectedRevision: fileRevision, checkout: teamApply.checkout,
+}).strict();
+
 export const MachineKnowledgeConflictSchema = MachineProblemSchema.extend({
   current: MachineKnowledgeDetailSchema,
-  attempted: z.union([MachineKnowledgeEditRequestSchema, MachineKnowledgeForgetRequestSchema]),
+  attempted: z.union([MachineKnowledgeEditRequestSchema, MachineKnowledgeForgetRequestSchema, MachineKnowledgeWrongRequestSchema, MachineKnowledgeItemRequestSchema]),
 });
 
 const knowledgePathSchema = z.string().min(1).max(4096);

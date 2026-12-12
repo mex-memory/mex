@@ -4,16 +4,31 @@ import { useFixtureKnowledgeTools } from "./fixture-knowledge-tools";
 import type { FixtureVariant, KnowledgeFixture } from "./fixtures";
 import type {
   ForgottenItem, KnowledgeCreate, KnowledgeDetail, KnowledgeEdit, KnowledgeEditResult, KnowledgeFilters,
-  KnowledgeForget, KnowledgeForgetResult, KnowledgeItem, KnowledgeKind, KnowledgeLandingData,
-  KnowledgePageData, KnowledgePreview, KnowledgeStatus,
+  KnowledgeForget, KnowledgeForgetResult, KnowledgeItem, KnowledgeItemRequest, KnowledgeKind, KnowledgeLandingData,
+  KnowledgePageData, KnowledgePreview,
 } from "./types";
 
 const fixturePageSize = 20;
 const kindOrder: readonly KnowledgeKind[] = ["rule", "decision", "recipe", "pitfall", "procedure", "fact", "hint"];
-const reviewOrder: readonly KnowledgeStatus[] = ["outOfDate", "codeChanged"];
 
-function listItem({ id, key, repoId, oneLine, kind, audience, status, lastUsedAt, scope, revision }: KnowledgeDetail): KnowledgeItem {
-  return { id, key, repoId, oneLine, kind, audience, status, lastUsedAt, scope, revision };
+function listItem({ id, key, repoId, oneLine, kind, audience, status, lastUsedAt, scope, revision, origin, trial, givenIn7Days }: KnowledgeDetail): KnowledgeItem {
+  return { id, key, repoId, oneLine, kind, audience, status, lastUsedAt, scope, revision, origin, trial, givenIn7Days };
+}
+
+function fixtureItems(fixture: KnowledgeFixture): KnowledgeFixture {
+  return {
+    ...fixture,
+    items: fixture.items.map(item => ({
+      ...item,
+      trial: item.trial ?? item.id === "mx_checkout",
+      trialWrong: item.trialWrong ?? false,
+      givenIn7Days: item.givenIn7Days ?? (item.lastUsedAt ? Math.min(item.useCount30Days, 6) : 0),
+      origin: item.origin ?? (item.audience === "hint" ? "memory"
+        : item.source.type === "note" ? "notes" : item.source.type === "team" ? "reviews" : "code"),
+    })),
+    forgotten: fixture.forgotten.map(item => ({ ...item, disposition: item.audience === "team" ? "dropped" : "forgotten",
+      reason: item.audience === "team" ? "Dropped during review." : "Removed from what MEX gives your agents." })),
+  };
 }
 
 function summarizeGroup(items: readonly KnowledgeDetail[]) {
@@ -22,8 +37,6 @@ function summarizeGroup(items: readonly KnowledgeDetail[]) {
   const topItems = items.slice(0, 3).map(listItem);
   return { count: items.length, statusCounts, topItems };
 }
-
-const observedAt = ({ checkedAt }: KnowledgeDetail["checks"][number]) => checkedAt ? Date.parse(checkedAt) : Infinity;
 
 function landingOf(fixture: KnowledgeFixture, scopeId?: string): KnowledgeLandingData {
   const items = fixture.items.filter(({ repoId }) => !scopeId || repoId === scopeId);
@@ -47,18 +60,14 @@ function landingOf(fixture: KnowledgeFixture, scopeId?: string): KnowledgeLandin
     .map(({ pattern, repoId, items }) => ({ pattern, repoId, ...summarizeGroup(items) }))
     .sort((a, b) => Number(b.pattern === "**") - Number(a.pattern === "**") || b.count - a.count || a.pattern.localeCompare(b.pattern));
 
-  const attention = items.flatMap((item) => {
-    const priority = reviewOrder.indexOf(item.status);
-    if (priority < 0) return [];
-    const outOfDate = item.status === "outOfDate";
-    const check = item.checks.filter(({ result }) => result === (outOfDate ? "broken" : "changed"))
-      .sort((a, b) => observedAt(a) - observedAt(b))[0];
-    const file = check?.kind === "symbol" ? check.target.split(" in ").at(-1) : check?.target;
-    const why = outOfDate ? "A check no longer holds" : file ? `Code changed in ${file}` : "Linked code changed";
-    return [{ priority, at: check ? observedAt(check) : Infinity, row: { ...listItem(item), why } }];
-  }).sort((a, b) => a.priority - b.priority || a.at - b.at);
-
-  return { generatedAt: fixture.generatedAt, groups: { byKind, byArea }, needsLook: { total: attention.length, items: attention.slice(0, 3).map(({ row }) => row) } };
+  const breakdown = { personal: 0, team: 0, trial: 0 };
+  for (const item of items) {
+    if (item.audience === "team") breakdown.team++;
+    else breakdown.personal++;
+    if (item.trial) breakdown.trial++;
+  }
+  return { generatedAt: fixture.generatedAt, groups: { byKind, byArea }, breakdown,
+    forgottenCount: fixture.forgotten.filter(({ repoId }) => !scopeId || repoId === scopeId).length };
 }
 
 function pageOf(fixture: KnowledgeFixture, filters: KnowledgeFilters, cursor?: string): KnowledgePageData {
@@ -66,8 +75,7 @@ function pageOf(fixture: KnowledgeFixture, filters: KnowledgeFilters, cursor?: s
   const statusCounts = { upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0 };
   const kindCounts: KnowledgePageData["counts"]["kind"] = {};
   const audienceCounts: KnowledgePageData["counts"]["audience"] = {};
-  const words = filters.query.trim().toLocaleLowerCase().split(/\s+/u).filter(Boolean);
-  const statuses = filters.status === "needs-look" ? reviewOrder : filters.status ? [filters.status] : undefined;
+  const words = filters.query.trim().toLocaleLowerCase().normalize("NFKC").match(/[\p{L}\p{N}_]+/gu) ?? [];
   const matches: KnowledgeItem[] = [];
 
   for (const item of scoped) {
@@ -76,11 +84,11 @@ function pageOf(fixture: KnowledgeFixture, filters: KnowledgeFilters, cursor?: s
     audienceCounts[item.audience] = (audienceCounts[item.audience] ?? 0) + 1;
     if (filters.repoId && item.repoId !== filters.repoId) continue;
     if (filters.kind && item.kind !== filters.kind) continue;
-    if (filters.audience && item.audience !== filters.audience) continue;
-    if (statuses && !statuses.includes(item.status)) continue;
+    if (filters.audience && (item.audience === "hint" ? "onlyYou" : item.audience) !== filters.audience) continue;
+    if (filters.status && item.status !== filters.status || filters.source && item.origin !== filters.source || filters.trial && !item.trial) continue;
     if (filters.area && !item.scope.includes(filters.area)) continue;
-    const searchable = `${item.oneLine} ${item.text} ${item.scope.join(" ")}`.toLocaleLowerCase();
-    if (words.every((word) => searchable.includes(word))) matches.push(listItem(item));
+    const searchable = new Set(`${item.oneLine} ${item.text} ${item.kind} ${item.scope.join(" ")}`.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}_]+/gu));
+    if (!filters.query || item.id === filters.query || words.length && words.every((word) => searchable.has(word))) matches.push(listItem(item));
   }
 
   const start = cursor === undefined ? 0 : Number(cursor);
@@ -141,8 +149,8 @@ export interface FixtureKnowledge extends KnowledgePreview {
 
 export function useFixtureKnowledge(initial: KnowledgeFixture, projects: readonly MachineProject[], variant: FixtureVariant): FixtureKnowledge {
   const tools = useFixtureKnowledgeTools(variant);
-  const [fixture, setFixture] = useState(initial);
-  const current = useRef(initial);
+  const [fixture, setFixture] = useState(() => fixtureItems(initial));
+  const current = useRef(fixture);
   const sequence = useRef(1);
   const conflictShown = useRef(false);
   const pending = useRef<{ revision: string; signature: string } | null>(null);
@@ -176,7 +184,7 @@ export function useFixtureKnowledge(initial: KnowledgeFixture, projects: readonl
       id, key: `${repoId}:onlyYou:${id}`, repoId, audience: "onlyYou", kind, scope, text,
       oneLine: text.split("\n")[0].trim().slice(0, 1024),
       revision: noteRevision, status: "notChecked", checks: [],
-      source: { type: "note", via: "hub", at }, lastUsedAt: null, useCount30Days: 0, history: [{ type: "added", at }],
+      source: { type: "note", via: "hub", at }, origin: "notes", givenIn7Days: 0, lastUsedAt: null, useCount30Days: 0, history: [{ type: "added", at }],
     };
     publish({ ...current.current, generatedAt: at, items: [item, ...current.current.items] });
     return { type: "ok" as const, item };
@@ -231,9 +239,21 @@ export function useFixtureKnowledge(initial: KnowledgeFixture, projects: readonl
     const at = new Date().toISOString();
     const preview = teamPreview(item, request, teamFile(item, at, request.reason));
     if (preview) return preview;
-    const forgotten: ForgottenItem = { id: item.id, repoId: item.repoId, audience: item.audience, at };
-    applyReview(at, undefined, [item.key]);
+    const forgotten: ForgottenItem = { id: item.id, repoId: item.repoId, audience: item.audience, at, reason: request.reason, disposition: "forgotten" };
+    publish({ ...current.current, generatedAt: at,
+      items: current.current.items.filter(other => other.key !== item.key), forgotten: [forgotten, ...current.current.forgotten] });
     return { type: "ok", item: forgotten };
+  }
+
+  function changeItem(request: KnowledgeItemRequest, action: "permanent" | "check"): KnowledgeEditResult {
+    const item = getCurrent(request.key);
+    if (item.revision !== request.expectedRevision) throw new Error("This item changed. Open it again.");
+    const at = new Date().toISOString();
+    const updated: KnowledgeDetail = action === "permanent"
+      ? { ...item, trial: false, revision: revision() }
+      : { ...item, checkSummary: { status: item.status, checkedAt: at }, checks: item.checks.map(check => ({ ...check, checkedAt: at })) };
+    replace(updated, at);
+    return { type: "ok", item: updated };
   }
 
   function applyReview(at: string, note?: KnowledgeDetail, retireKeys: readonly string[] = []) {
@@ -259,6 +279,9 @@ export function useFixtureKnowledge(initial: KnowledgeFixture, projects: readonl
     createNote,
     editNote,
     forgetItem,
+    markWrong: forgetItem,
+    makePermanent: request => changeItem(request, "permanent"),
+    checkItem: request => changeItem(request, "check"),
     applyReview,
   };
 }

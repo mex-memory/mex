@@ -6,7 +6,7 @@ import { openRecordReadOnly, type RecordReader } from "../../record/index.js";
 import { registeredProjectIds } from "./home-metrics.js";
 import type { KnowledgeData } from "./knowledge.js";
 import { badKnowledgeRequest, ensureRepo, knowledgeChanged, partialNotes } from "./knowledge-list.js";
-import { midnight, PROJECT_ID, RETIRED_PREFIX, type RetiredRow } from "./knowledge-snapshot.js";
+import { midnight, PROJECT_ID, RETIRED_PREFIX, retirementDetails, type KnowledgeSnapshot, type RetiredRow } from "./knowledge-snapshot.js";
 import { readStore } from "./read.js";
 
 const PAGE_SIZE = 50;
@@ -20,7 +20,7 @@ const cursorSchema = z.object({
 }).strict();
 
 type Position = Pick<RetiredRow, "repoId" | "id" | "audience">;
-type Candidate = Position & { at?: string };
+type Candidate = Omit<RetiredRow, "at"> & { at?: string };
 
 function compare(a: Position, b: Position) {
   return a.repoId.localeCompare(b.repoId) || a.id.localeCompare(b.id) || a.audience.localeCompare(b.audience);
@@ -36,12 +36,31 @@ function markers(reader: RecordReader, repoId: string, after: string, limit: num
     const id = key.slice(RETIRED_PREFIX.length);
     const audience = isObservedHint(reader, repoId, id) ? "hint" : "onlyYou";
     let at: string | undefined;
+    let details: ReturnType<typeof retirementDetails> | undefined;
     try {
       const marker = value ? JSON.parse(value) : undefined;
       const parsed = day.safeParse(marker?.retired?.at);
-      if (marker?.id === id && EntryIdSchema.safeParse(id).success && parsed.success) at = midnight(parsed.data);
+      if (marker?.id === id && EntryIdSchema.safeParse(id).success && parsed.success) {
+        at = midnight(parsed.data);
+        details = retirementDetails(marker.retired);
+      }
     } catch { /* Keep corrupt retirement markers hidden. */ }
-    return { id, repoId, audience, at };
+    return { id, repoId, audience, at, ...details };
+  });
+}
+
+export function countForgotten(data: KnowledgeData, snapshot: KnowledgeSnapshot | undefined, repo?: string) {
+  return readStore(openRecordReadOnly, data.location, (reader) => {
+    if (!reader) return 0;
+    let total = 0;
+    for (const id of repo ? [repo] : registeredProjectIds(reader)) {
+      total += snapshot?.projects.get(id)?.retired.length ?? 0;
+      total += reader.get<{ count: number }>(
+        "SELECT count(*) AS count FROM settings WHERE scope=? AND key>=? AND key<?",
+        id, RETIRED_PREFIX, "knowledge.retired/",
+      )?.count ?? 0;
+    }
+    return total;
   });
 }
 
@@ -80,7 +99,7 @@ export function readForgotten(data: KnowledgeData, repo?: string, cursor?: strin
     repo, generation, repoId: last.repoId, id: last.id, audience: last.audience,
   })).toString("base64url") : null;
   return {
-    items: page.flatMap(({ id, repoId, audience, at }) => at ? [{ id, repoId, audience, at }] : []),
+    items: page.flatMap(({ at, ...row }) => at ? [{ ...row, at }] : []),
     nextCursor, generatedAt, updatingSince, partial: partialNotes(snapshot, repo, ""),
   };
 }

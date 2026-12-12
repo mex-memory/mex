@@ -1,12 +1,9 @@
 import type { MachineKnowledgeLandingSchema } from "@mex/hub-contracts/machine";
 import type { z } from "zod";
-import { RULE_CHANGE_LIMITS, ruleChangeKey, type RuleSnapshot } from "../../judge/rule-change.js";
-import { hasSecret, stripHidden } from "../../knowledge/gates.js";
-import { openRecordReadOnly, type RecordReader } from "../../record/index.js";
 import type { KnowledgeData } from "./knowledge.js";
-import { compareRows, emptyStatusCounts, ensureRepo, itemSummary, needsLook, partialNotes, scopedRows } from "./knowledge-list.js";
+import { compareRows, emptyStatusCounts, ensureRepo, itemSummary, partialNotes, scopedRows } from "./knowledge-list.js";
+import { countForgotten } from "./knowledge-forgotten.js";
 import type { KnowledgeRow } from "./knowledge-snapshot.js";
-import { boundedSetting, readStore } from "./read.js";
 
 type Landing = z.infer<typeof MachineKnowledgeLandingSchema>;
 type Kind = KnowledgeRow["kind"];
@@ -36,36 +33,17 @@ function summarize({ topItems, ...counts }: Group) {
   return { ...counts, topItems: topItems.map(itemSummary) };
 }
 
-function compareAttention(a: KnowledgeRow, b: KnowledgeRow) {
-  return Number(b.status === "outOfDate") - Number(a.status === "outOfDate")
-    || (a.checkedAt ?? "\uffff").localeCompare(b.checkedAt ?? "\uffff") || compareRows(a, b);
-}
-
-function why(reader: RecordReader | undefined, row: KnowledgeRow): string {
-  if (reader && row.checkout) {
-    const saved = boundedSetting(reader, row.repoId, ruleChangeKey(row.checkout), RULE_CHANGE_LIMITS.snapshot);
-    if (saved) {
-      try {
-        const signal = JSON.parse(saved) as RuleSnapshot;
-        if (signal.version === 1 && signal.checkout === row.checkout && Array.isArray(signal.entries)) {
-          const reason = signal.entries.find((item) => item?.id === row.id && item.entry_hash === "sha256:" + row.revision)?.reasons?.[0];
-          if (typeof reason === "string" && reason.length <= 512 && !hasSecret(reason) && stripHidden(reason).trim()) return stripHidden(reason);
-        }
-      } catch { /* Invalid cached evidence falls back to the saved status. */ }
-    }
-  }
-  return row.status === "outOfDate" ? "A check no longer holds" : "The code it checks has changed";
-}
-
 export function readKnowledgeLanding(data: KnowledgeData, repo?: string): Landing {
   ensureRepo(data.location, repo);
   const { snapshot, generatedAt, updatingSince } = data.get();
   const areas = new Map<string, { pattern: string; repoId?: string; group: Group }>();
   const byKind = new Map<Kind, Group>();
-  const attention: KnowledgeRow[] = [];
-  let needsAttention = 0;
+  const breakdown = { personal: 0, team: 0, trial: 0 };
   let omittedAreas = false;
   for (const row of scopedRows(snapshot, repo)) {
+    if (row.audience === "team") breakdown.team++;
+    else breakdown.personal++;
+    if (row.trial) breakdown.trial++;
     let kind = byKind.get(row.kind);
     if (!kind) byKind.set(row.kind, kind = emptyGroup());
     addToGroup(kind, row);
@@ -81,24 +59,13 @@ export function readKnowledgeLanding(data: KnowledgeData, repo?: string): Landin
       addToGroup(area.group, row);
     }
 
-    if (needsLook(row)) {
-      needsAttention++;
-      insertTop(attention, row, compareAttention);
-    }
-  }
-  let items: Landing["needsLook"]["items"];
-  try {
-    items = attention.length ? readStore(openRecordReadOnly, data.location, (reader) =>
-      attention.map((row) => ({ ...itemSummary(row), why: why(reader, row) }))) : [];
-  } catch {
-    items = attention.map((row) => ({ ...itemSummary(row), why: why(undefined, row) }));
   }
 
   const partial = partialNotes(snapshot, repo) ?? [];
   if (omittedAreas || areas.size > MAX_SHOWN_AREAS) partial.push({ note: "Some areas aren’t shown. Browse all items to see their full scope." });
   return {
     generatedAt, updatingSince, partial: partial.length ? partial : undefined,
-    needsLook: { total: needsAttention, items },
+    breakdown, forgottenCount: countForgotten(data, snapshot, repo),
     groups: {
       byKind: kinds.flatMap((kind) => byKind.has(kind) ? [{ kind, ...summarize(byKind.get(kind)!) }] : []),
       byArea: [...areas.values()]

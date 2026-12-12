@@ -33,7 +33,7 @@ const queue = () => within(screen.getByRole("region", { name: "Review queue" }))
 const row = (claim: string) => queue().getByRole("link", { name: new RegExp("^" + claim) });
 const heading = (claim: string) => screen.getByRole("heading", { name: claim, level: 2 });
 const action = (name: string) => within(screen.getByRole("group", { name: "Review actions" })).getByRole("button", { name });
-const reviewTab = () => within(screen.getByRole("navigation", { name: "Knowledge" })).getByRole("link", { name: "Review" });
+const reviewTab = () => within(screen.getByRole("navigation", { name: "Knowledge" })).getByRole("link", { name: /^Review( \d+)?$/u });
 
 async function movedTo(claim: string) {
   await waitFor(() => expect(heading(claim)).toHaveFocus());
@@ -118,7 +118,7 @@ describe("Review fixtures", () => {
     expect(toast).toHaveAttribute("aria-live", "polite");
     expect(within(toast).getByText("Commit it to share with your team")).toBeVisible();
     await user.click(within(toast).getByRole("link", { name: "Open in Knowledge" }));
-    expect(await screen.findByRole("region", { name: normal })).toHaveTextContent("Your team");
+    expect(await screen.findByRole("region", { name: normal })).toHaveTextContent("Team");
   });
 
   it("shows the public-repo approval requirement and can confirm", async () => {
@@ -153,7 +153,7 @@ describe("Review fixtures", () => {
     expect(screen.getByText("Kept for you", { exact: true })).toBeVisible();
     await user.click(screen.getByRole("link", { name: "Open in Knowledge" }));
     const note = await screen.findByRole("region", { name: normal });
-    expect(note).toHaveTextContent("Only you");
+    expect(note).toHaveTextContent("Personal");
     expect(window.location.pathname).toBe("/knowledge/items/storefront%3AonlyYou%3Amx_typecheck");
   });
 
@@ -176,7 +176,7 @@ describe("Review fixtures", () => {
     const note = await screen.findByRole("region", { name: claim });
     expect(note).toHaveTextContent(text);
     expect(note).toHaveTextContent("Procedure");
-    expect(note).toHaveTextContent("Applies to apps/api");
+    expect(note).toHaveTextContent("Applies toapps/api");
   });
 
   it("keeps an edited rule for you first and says why it can't be shared yet", async () => {
@@ -203,9 +203,10 @@ describe("Review fixtures", () => {
     await movedTo(migration);
     expect(screen.getByText("Proposal used; 2 notes retired")).toBeVisible();
     await user.click(screen.getByRole("link", { name: "Open in Knowledge" }));
-    expect(await screen.findByRole("region", { name: conflict })).toHaveTextContent("Only you");
-    await user.click(screen.getByRole("link", { name: /Forgotten/ }));
-    const table = await screen.findByRole("table", { name: "Forgotten items" });
+    expect(await screen.findByRole("region", { name: conflict })).toHaveTextContent("Personal");
+    await user.click(within(screen.getByRole("navigation", { name: "Knowledge" })).getByRole("link", { name: "Items" }));
+    await user.click(await screen.findByRole("link", { name: /Forgotten/ }));
+    const table = await screen.findByRole("table", { name: "Forgotten or dropped items" });
     expect(table).toHaveTextContent("mx_snapshot");
     expect(table).toHaveTextContent("mx_guestcart");
   });
@@ -226,7 +227,7 @@ describe("Review fixtures", () => {
     expect(screen.getByText("Checked by model.")).toBeVisible();
     await user.click(action("Retire"));
     const dialog = await screen.findByRole("alertdialog", { name: "Forget this note?" });
-    expect(dialog).toHaveTextContent("MEX stops using it. The file stays on disk, and it moves to Forgotten.");
+    expect(dialog).toHaveTextContent("MEX stops using it. The file stays on disk, and it moves to Forgotten or dropped.");
     expect(dialog).toHaveTextContent("Cost: free");
     await user.click(within(dialog).getByRole("button", { name: "Forget" }));
     await movedTo(unknownRule);
@@ -312,15 +313,14 @@ describe("Review fixtures", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
   });
 
-  it("keeps the Review tab unnumbered as the queue and repo change", async () => {
+  it("updates the Review tab's count as the queue and repo change", async () => {
     const user = await openReview();
-    expect(reviewTab()).toHaveTextContent(/^Review$/u);
-    expect(reviewTab()).toHaveTextContent(/^Review$/u);
+    expect(reviewTab()).toHaveTextContent(/^Review 8$/u);
     await user.click(action("Keep current"));
     await movedTo(migration);
-    expect(reviewTab()).toHaveTextContent(/^Review$/u);
+    expect(reviewTab()).toHaveTextContent(/^Review 7$/u);
     await chooseRepo(user, "Storefront");
-    expect(reviewTab()).toHaveTextContent(/^Review$/u);
+    expect(reviewTab()).toHaveTextContent(/^Review 3$/u);
   });
 });
 
@@ -399,7 +399,7 @@ describe("Live Review", () => {
     expect(await screen.findByText("Couldn’t load Review.")).toBeVisible();
     await app.user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("heading", { name: normal, level: 2 })).toBeVisible();
-    expect(reviewTab()).toHaveTextContent(/^Review$/u);
+    expect(reviewTab()).toHaveTextContent(/^Review 4$/u);
   });
 
   it("explains a partial empty page without declaring the queue empty", async () => {

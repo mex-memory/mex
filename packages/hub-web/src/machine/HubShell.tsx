@@ -135,6 +135,20 @@ function LiveHubShell({ checkSession, reportDataError, scope, ...props }: ShellP
   }} />;
 }
 
+function KnowledgeHeader({ project, title, action }: {
+  project?: MachineProject;
+  title?: React.Ref<HTMLHeadingElement>;
+  action?: ReactNode;
+}) {
+  return <header className={styles.knowledgeHeader}>
+    <div>
+      <h1 className={styles.pageTitle} ref={title} tabIndex={-1}>Knowledge</h1>
+      <p className={styles.muted}>Everything MEX gives your agents{project ? <> in <code>{project.name}</code></> : " across your repos"}.</p>
+    </div>
+    {action}
+  </header>;
+}
+
 function setupUnfinished(repo?: MachineRepoSetup | null) {
   if (repo === null) return true;
   return !!repo && !repo.missingCheckout && (
@@ -246,13 +260,14 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
 
   const available = projects ?? [];
   const tabs = section in sectionTitle ? <DashboardTabs section={section} page={page}
-    href={tab => dashboardPath(tab, scope.selected?.id) + fixtureSearch} /> : undefined;
+    href={tab => dashboardPath(tab, scope.selected?.id) + fixtureSearch} reviewCount={section === "knowledge" ? waiting : undefined} /> : undefined;
   const itemsPage = page === "knowledge" || page === "items";
   const knowledgeProps = data.knowledge ? { knowledge: data.knowledge } : { live: data.knowledgeLive! };
   const reviewProps = data.review ? { review: data.review } : { live: data.reviewLive! };
   const allJobsHref = dashboardPath("jobs") + fixtureSearch;
   const scopeKey = projectId ?? "all";
-  const items = () => <KnowledgePage {...knowledgeProps} key={scopeKey} project={project} projects={available} tabs={tabs} />;
+  const items = () => <KnowledgePage {...knowledgeProps} key={scopeKey} project={project} projects={available} tabs={tabs}
+    renderHeader={(title, action) => <KnowledgeHeader project={project} title={title} action={action} />} />;
   const pages: Record<DashboardPage, () => ReactNode> = {
     home: () => <HomePage jobs={data.jobs} jobsHref={dashboardPath("jobs", projectId) + fixtureSearch}
       load={data.homeLoad} overview={data.overview} project={project} projects={available} live={data.controlsLive}
@@ -294,10 +309,10 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
         <>
           {!itemsPage && tabs && !missingRepo && <div className={styles.sectionHeader}
             data-activity-page={section === "activity" ? page : undefined}>
-            <div>
+            {section === "knowledge" ? <KnowledgeHeader project={project} /> : <div>
               <h1 className={styles.pageTitle}>{sectionTitle[section as keyof typeof sectionTitle]}</h1>
               {section === "activity" && <p className={styles.muted}>What MEX did in your sessions, and the work it runs in the background.</p>}
-            </div>
+            </div>}
             {tabs}
           </div>}
           <Suspense fallback={loading}>

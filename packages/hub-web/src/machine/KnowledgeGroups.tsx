@@ -11,14 +11,14 @@ const number = new Intl.NumberFormat();
 type AreaGroup = KnowledgeLandingData["groups"]["byArea"][number];
 type Grouping = "kind" | "area";
 
-const kindCopy = {
+export const kindCopy = {
   rule: { title: "Rules", description: "What to do and what to avoid" },
   decision: { title: "Decisions", description: "Choices made and why" },
   recipe: { title: "Recipes", description: "How to do common tasks" },
   pitfall: { title: "Pitfalls", description: "Mistakes to avoid" },
   procedure: { title: "Procedures", description: "Step-by-step processes" },
   fact: { title: "Facts", description: "How things work here" },
-  hint: { title: "Hints from your agent", description: "Seen in your agent’s memory" },
+  hint: { title: "Hints from your agent", description: "From your agents’ own memory, kept for six months" },
 } satisfies Record<KnowledgeKind, { title: string; description: string }>;
 
 function GroupStatus({ counts }: { counts: KnowledgeStatusCounts }) {
@@ -31,7 +31,7 @@ function GroupStatus({ counts }: { counts: KnowledgeStatusCounts }) {
       </div>
       <div aria-hidden="true" className={styles.statusCounts}>
         {present.map(({ key, Icon }) => (
-          <span key={key}><Icon aria-hidden="true" /> {number.format(counts[key])}</span>
+          <span key={key} data-status={key}><Icon aria-hidden="true" /> {number.format(counts[key])}</span>
         ))}
       </div>
     </div>

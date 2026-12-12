@@ -11,10 +11,18 @@ export const kindLabels = {
 } satisfies Record<KnowledgeKind, string>;
 
 export const audienceLabels = {
-  onlyYou: "Only you",
-  team: "Your team",
-  hint: "Hint from your agent",
+  onlyYou: "Personal",
+  team: "Team",
+  hint: "Personal",
 } satisfies Record<KnowledgeAudience, string>;
+
+export const knowledgeSourceLabels = {
+  notes: "Your notes",
+  reviews: "From reviews",
+  code: "From the code",
+  ruleFiles: "Rule files",
+  memory: "Agent memory",
+} as const;
 
 export const ruleAgentLabels = {
   "claude-code": "Claude Code",

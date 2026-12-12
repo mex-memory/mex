@@ -3,16 +3,14 @@ import {
   AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent,
   AlertDialogDescription, AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "../components/primitives/alert-dialog";
-import { Dialog, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../components/primitives/dialog";
 import { Input } from "../components/primitives/input";
 import type { KnowledgeAudience } from "./types";
-import { CopyButton } from "./ui";
 import styles from "./knowledge-forms.module.css";
 
 const forgetCopy = {
   onlyYou: {
     title: "Forget this note?",
-    text: "MEX stops using it. The file stays on disk, and it moves to Forgotten.",
+    text: "MEX stops using it. The file stays on disk, and it moves to Forgotten or dropped.",
   },
   team: {
     title: "Forget this team note?",
@@ -24,7 +22,7 @@ const forgetCopy = {
   },
 };
 
-export function KnowledgeForgetDialog({ open, audience, reason, error, pending, status, showCost, finalFocus, onReason, onCancel, onConfirm }: {
+export function KnowledgeForgetDialog({ open, audience, reason, error, pending, status, showCost, wrong, finalFocus, onReason, onCancel, onConfirm }: {
   open: boolean;
   audience: KnowledgeAudience;
   reason: string;
@@ -32,6 +30,7 @@ export function KnowledgeForgetDialog({ open, audience, reason, error, pending, 
   pending?: boolean;
   status?: string;
   showCost?: boolean;
+  wrong?: { allAlong?: boolean; onChange: (allAlong: boolean) => void };
   finalFocus: () => HTMLElement | false;
   onReason: (reason: string) => void;
   onCancel: () => void;
@@ -40,7 +39,12 @@ export function KnowledgeForgetDialog({ open, audience, reason, error, pending, 
   const cancel = useRef<HTMLButtonElement>(null);
   const reasonId = useId();
   const statusId = useId();
-  const { title, text } = forgetCopy[audience];
+  const { title, text } = wrong ? {
+    title: "Mark this item wrong?",
+    text: "MEX will stop giving this item to your agents.",
+  } : forgetCopy[audience];
+  const blocked = Boolean(wrong && (wrong.allAlong === undefined || !reason.trim()));
+  const needInput = useId();
   return (
     <AlertDialog open={open} onOpenChange={(next) => { if (!next && !pending) onCancel(); }}>
       <AlertDialogContent className={styles.dialog} finalFocus={finalFocus} initialFocus={cancel}>
@@ -48,41 +52,34 @@ export function KnowledgeForgetDialog({ open, audience, reason, error, pending, 
           <AlertDialogTitle>{title}</AlertDialogTitle>
           <AlertDialogDescription>{text}</AlertDialogDescription>
         </AlertDialogHeader>
-        <form className={styles.form} onSubmit={(event) => { event.preventDefault(); if (!pending) onConfirm(); }}>
+        <form className={styles.form} onSubmit={(event) => { event.preventDefault(); if (!pending && !blocked) onConfirm(); }}>
+          {wrong && (
+            <fieldset className={styles.wrongChoices}>
+              <legend>Was it always wrong, or did it become wrong?</legend>
+              <label><input type="radio" name={reasonId} checked={wrong.allAlong === true} onChange={() => wrong.onChange(true)} />
+                <span><strong>Always wrong</strong><small>MEX flags earlier uses as possibly wrong.</small></span>
+              </label>
+              <label><input type="radio" name={reasonId} checked={wrong.allAlong === false} onChange={() => wrong.onChange(false)} />
+                <span><strong>Became wrong</strong><small>MEX stops using it from now on.</small></span>
+              </label>
+            </fieldset>
+          )}
           <div className={styles.field}>
-            <label htmlFor={reasonId}>Reason <span>(optional)</span></label>
-            <Input id={reasonId} maxLength={512} onChange={(event) => onReason(event.target.value)} value={reason} />
+            <label htmlFor={reasonId}>Reason {!wrong && <span>(optional)</span>}</label>
+            <Input id={reasonId} maxLength={512} required={Boolean(wrong)} onChange={(event) => onReason(event.target.value)} value={reason} />
           </div>
           {showCost && <p className={styles.help}>Cost: free</p>}
           {(status || pending) && <p className={styles.help} id={statusId} role="status">{status ?? "Saving…"}</p>}
           {error && <p className={styles.error} role="alert">{error}</p>}
+          {blocked && !pending && <p id={needInput} className={styles.help}>Choose one and enter a short reason.</p>}
           <AlertDialogFooter className={styles.dialogFooter}>
             <AlertDialogCancel aria-describedby={pending ? statusId : undefined} disabled={pending} ref={cancel}>Cancel</AlertDialogCancel>
-            <AlertDialogAction aria-describedby={pending ? statusId : undefined} disabled={pending} className={audience === "team" ? undefined : styles.destructive} type="submit" variant={audience === "team" ? "default" : "destructive"}>
-              {audience === "team" ? "Review changes" : "Forget"}
+            <AlertDialogAction aria-describedby={pending ? statusId : blocked ? needInput : undefined} disabled={pending || blocked} className={audience === "team" ? undefined : styles.destructive} type="submit" variant={audience === "team" ? "default" : "destructive"}>
+              {audience === "team" ? "Review changes" : wrong ? "Mark wrong" : "Forget"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </form>
       </AlertDialogContent>
     </AlertDialog>
-  );
-}
-
-export function KnowledgeShareDialog({ open, finalFocus, onClose }: {
-  open: boolean;
-  finalFocus: () => HTMLElement | false;
-  onClose: () => void;
-}) {
-  return (
-    <Dialog open={open} onOpenChange={(next) => { if (!next) onClose(); }}>
-      <DialogContent className={styles.dialog} finalFocus={finalFocus}>
-        <DialogHeader className={styles.shareHeader}>
-          <DialogTitle>Share with your team</DialogTitle>
-          <DialogDescription>Share your notes with your team: run this in the repo, review the preview, then confirm.</DialogDescription>
-        </DialogHeader>
-        <div className={styles.command}><code>mex share</code><CopyButton text="mex share" /></div>
-        <p className={styles.help}>Sharing from MEX comes with the Share page.</p>
-      </DialogContent>
-    </Dialog>
   );
 }

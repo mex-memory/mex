@@ -1,14 +1,16 @@
 import { useCallback, useId, useLayoutEffect, useRef, useState, type MouseEvent, type ReactNode, type Ref } from "react";
-import { ArrowLeft, Check, ChevronDown, Pencil, Share2, Trash2, X } from "lucide-react";
+import { ArrowLeft, Check, ChevronDown, Pencil, Trash2, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
 import { Button, buttonVariants } from "../components/primitives/button";
+import { cn } from "../lib/utils";
 import { KnowledgeConflictDialog, KnowledgeEditor, type EditConflict, type EditDraft } from "./KnowledgeEditor";
-import { KnowledgeForgetDialog, KnowledgeShareDialog } from "./KnowledgeItemDialogs";
+import { KnowledgeForgetDialog } from "./KnowledgeItemDialogs";
 import { KnowledgeReviewDialog } from "./KnowledgeReviewDialog";
 import { knowledgeSaveError, useKnowledgeWrite } from "./knowledge-write-state";
-import { audienceLabels, kindLabels, scopeLabel, scopePatterns } from "./knowledge-labels";
+import { audienceLabels, kindLabels, knowledgeSourceLabels, scopeLabel, scopePatterns } from "./knowledge-labels";
 import { KnowledgeStatusLabel } from "./KnowledgeStatus";
+import { repoPrefix } from "./routes";
 import { fullDateTime, relativeTime } from "./local-time";
 import type { KnowledgeDetail as Detail, KnowledgeEdit, KnowledgeForget, KnowledgeActions, KnowledgeWritePreview } from "./types";
 import styles from "./knowledge.module.css";
@@ -60,7 +62,7 @@ function Checks({ checks, summary, now }: { checks: Detail["checks"]; summary: D
         {checks.map(({ kind, target, result, checkedAt }, index) => (
           <li key={index}>
             <p className={styles.checkTarget}><span>{checkKindLabels[kind]}</span> <span aria-hidden="true">·</span> <code>{target}</code></p>
-            {!summary && <div className={styles.checkMeta}>
+            {result && <div className={styles.checkMeta}>
               <KnowledgeStatusLabel className={styles.status} status={result ? checkStatuses[result] : "notChecked"} />
               {checkedAt && <span>Last checked <KnowledgeDate at={checkedAt} relativeTo={now} /></span>}
             </div>}
@@ -112,47 +114,52 @@ function History({ events }: { events: Detail["history"] }) {
   );
 }
 
-function DetailSection({ title, narrow, inline, children }: { title: string; narrow: boolean; inline?: boolean; children: ReactNode }) {
+function DetailSection({ title, narrow, children }: { title: string; narrow: boolean; children: ReactNode }) {
   const Heading = narrow ? "h2" : "h3";
-  return <div className={styles.detailSection} data-inline={inline}><Heading>{title}</Heading>{children}</div>;
+  return <div className={styles.detailSection}><Heading>{title}</Heading>{children}</div>;
 }
 
-function DetailActions({ audience, canEditHint, editBlocked, onEdit, onForget, onShare, editRef, forgetRef, children }: {
-  audience: Detail["audience"];
+function DetailActions({ item, canEditHint, pending, onEdit, onForget, onWrong, editRef, forgetRef, children }: {
+  item: Detail;
   canEditHint?: boolean;
-  editBlocked?: string;
+  pending?: boolean;
   onEdit: () => void;
   onForget: (event: MouseEvent<HTMLButtonElement>) => void;
-  onShare: (event: MouseEvent<HTMLButtonElement>) => void;
+  onWrong: (event: MouseEvent<HTMLButtonElement>) => void;
   editRef: Ref<HTMLButtonElement>;
   forgetRef?: Ref<HTMLButtonElement>;
   children?: ReactNode;
 }) {
   const reason = useId();
-  const hint = audience === "hint";
-  const editDisabled = Boolean(editBlocked || (hint && !canEditHint));
+  const sharing = useId();
+  const waiting = useId();
+  const hint = item.audience === "hint";
+  const editBlocked = item.editBlocked ?? (hint && !canEditHint ? "Edit this hint in your agent’s memory." : undefined);
+  const shareBlocked = item.shareBlocked ?? (item.audience === "team" ? "Already shared with the team."
+    : hint ? "Confirm this hint as a personal note before sharing."
+    : item.checks.length && item.status !== "upToDate" ? "The checks haven’t held. Check the item before sharing." : undefined);
   return (
     <>
       <div className={styles.actionLine}>
-        <Button aria-describedby={hint || editBlocked ? reason : undefined} disabled={editDisabled} onClick={onEdit} ref={editRef} size="sm" type="button" variant="outline">
+        <Button aria-describedby={pending ? waiting : hint || editBlocked ? reason : undefined} disabled={pending || Boolean(editBlocked)} onClick={onEdit} ref={editRef} size="sm" type="button" variant="outline">
           <Pencil aria-hidden="true" /> Edit
         </Button>
-        {audience === "onlyYou" && (
-          <Button aria-haspopup="dialog" onClick={onShare} size="sm" type="button" variant="ghost"><Share2 aria-hidden="true" /> Share…</Button>
-        )}
-        {children}
-        <Button aria-haspopup="dialog" className={styles.forgetAction} onClick={onForget} ref={forgetRef} size="sm" type="button" variant="ghost"><Trash2 aria-hidden="true" /> Forget</Button>
+        {shareBlocked
+          ? <Button aria-describedby={sharing} disabled size="sm" type="button" variant="outline">Share with team</Button>
+          : <Link className={cn(buttonVariants({ size: "sm", variant: "outline" }))} to={repoPrefix(item.repoId) + "/knowledge/share?" + new URLSearchParams({ item: item.id })}>Share with team</Link>}
+        <Button aria-describedby={pending ? waiting : undefined} aria-haspopup="dialog" disabled={pending} onClick={onWrong} size="sm" type="button" variant="outline">Mark wrong</Button>
+        <Button aria-describedby={pending ? waiting : undefined} aria-haspopup="dialog" className={styles.forgetAction} disabled={pending} onClick={onForget} ref={forgetRef} size="sm" type="button" variant="outline"><Trash2 aria-hidden="true" /> Forget</Button>
       </div>
-      {(hint || editBlocked) && <p className={styles.actionReason} id={reason}>{editBlocked ?? (
-        canEditHint ? "Saving an edit turns this hint into a personal note." : "Edit this hint in your agent’s memory."
-      )}</p>}
+      {pending && <p className={styles.actionReason} id={waiting}>Change in progress…</p>}
+      {(hint || editBlocked) && <p className={styles.actionReason} id={reason}>{editBlocked ?? "Saving an edit turns this hint into a personal note."}</p>}
+      {shareBlocked && <p className={styles.actionReason} id={sharing}>{shareBlocked}</p>}
+      {children}
     </>
   );
 }
 
 type EditReview = { type: "preview"; preview: KnowledgeWritePreview; request: KnowledgeEdit } | EditConflict;
-type ForgetDraft = { request: KnowledgeForget; reason: string; preview?: KnowledgeWritePreview; error?: string };
-export type KnowledgeItemAction = "edit" | "forget";
+type ForgetDraft = { request: KnowledgeForget; reason: string; wrong?: { allAlong?: boolean }; preview?: KnowledgeWritePreview; error?: string };
 
 function editDraft({ key, revision, oneLine, text, kind, scope, checkout, audience }: Detail): EditDraft {
   return { key, expectedRevision: revision, oneLine, text, kind: audience === "hint" ? "rule" : kind, scope, checkout };
@@ -162,7 +169,7 @@ function forgetDraft({ key, revision, checkout }: Detail): ForgetDraft {
   return { request: { key, expectedRevision: revision, checkout }, reason: "" };
 }
 
-export function KnowledgeDetailPanel({ item, backHref, titleRef, knowledge, narrow, now, onForgotten, onUpdated, initialAction, canEditHint }: {
+export function KnowledgeDetailPanel({ item, backHref, titleRef, knowledge, narrow, now, onForgotten, onUpdated, canEditHint }: {
   item?: Detail;
   backHref: string;
   titleRef: Ref<HTMLHeadingElement>;
@@ -172,21 +179,20 @@ export function KnowledgeDetailPanel({ item, backHref, titleRef, knowledge, narr
   narrow: boolean;
   now: Date;
   onForgotten: () => void;
-  initialAction?: KnowledgeItemAction;
 }) {
   const Heading = narrow ? "h1" : "h2";
   const titleId = useId();
-  const [draft, setDraft] = useState(() => item && !item.editBlocked && initialAction === "edit" && (item.audience !== "hint" || canEditHint) ? editDraft(item) : null);
+  const [draft, setDraft] = useState<EditDraft | null>(null);
   const [review, setReview] = useState<EditReview | null>(null);
-  const [forget, setForget] = useState(() => item && initialAction === "forget" ? forgetDraft(item) : null);
-  const [sharing, setSharing] = useState(false);
+  const [forget, setForget] = useState<ForgetDraft | null>(null);
+  const [checkRun, setCheckRun] = useState<Detail>();
+  const actionReason = useId();
   const [notice, setNotice] = useState("");
   const [actionError, setActionError] = useState("");
   const [error, setError] = useState("");
   const write = useKnowledgeWrite();
-  const editAtTop = useRef(narrow);
+
   const restoreEdit = useRef(false);
-  const topEdit = useRef<HTMLButtonElement>(null);
   const bottomEdit = useRef<HTMLButtonElement>(null);
   const save = useRef<HTMLButtonElement>(null);
   const dialogTrigger = useRef<HTMLButtonElement | null>(null);
@@ -228,12 +234,11 @@ export function KnowledgeDetailPanel({ item, backHref, titleRef, knowledge, narr
   useLayoutEffect(() => {
     if (draft || !restoreEdit.current) return;
     restoreEdit.current = false;
-    (editAtTop.current && topEdit.current ? topEdit.current : bottomEdit.current)?.focus();
+    bottomEdit.current?.focus();
   }, [draft]);
 
-  function beginEdit(atTop: boolean) {
+  function beginEdit() {
     if (!item) return;
-    editAtTop.current = atTop;
     setDraft(editDraft(item));
     setError("");
     setNotice("");
@@ -279,35 +284,53 @@ export function KnowledgeDetailPanel({ item, backHref, titleRef, knowledge, narr
     setReview(null);
   }
 
-  function beginForget(event: MouseEvent<HTMLButtonElement>) {
+  function beginForget(event: MouseEvent<HTMLButtonElement>, wrong = false) {
     if (!item) return;
     dialogTrigger.current = event.currentTarget;
     setActionError("");
-    setForget(forgetDraft(item));
+    setForget({ ...forgetDraft(item), wrong: wrong ? {} : undefined });
   }
 
   function submitForget(confirmRevision?: string) {
     if (!forget) return;
     const request = { ...forget.request, reason: forget.reason.trim() || undefined, confirmRevision };
-    void write.run((retry) => knowledge.forgetItem(request, retry), (result) => {
+    const wrong = forget.wrong;
+    const markWrong = knowledge.markWrong;
+    if (wrong && (!markWrong || wrong.allAlong === undefined || !request.reason || !request.expectedRevision)) return;
+    void write.run((retry) => wrong && markWrong
+      ? markWrong({ ...request, reason: request.reason!, expectedRevision: request.expectedRevision!, allAlong: wrong.allAlong! }, retry)
+      : knowledge.forgetItem(request, retry), (result) => {
       if (result.type === "preview") setForget({ ...forget, preview: result });
       else if (result.type === "conflict") {
         setForget(null);
-        setActionError("This item changed. Review it before forgetting.");
+        setActionError("This item changed. Review it before continuing.");
       } else {
         dialogTrigger.current = null;
         setForget(null);
         onForgotten();
       }
     }, (error) => {
-      setForget({ ...forget, preview: undefined, error: knowledgeSaveError(error, "Couldn’t forget this item. Try again.") });
+      setForget({ ...forget, preview: undefined, error: knowledgeSaveError(error, "Couldn’t save. Try again.") });
     });
   }
 
-  const startShare = (event: MouseEvent<HTMLButtonElement>) => {
-    dialogTrigger.current = event.currentTarget;
-    setSharing(true);
-  };
+  function runItemAction(action: "check" | "permanent") {
+    const saveItem = action === "check" ? knowledge.checkItem : knowledge.makePermanent;
+    if (!item || !saveItem) return;
+    setActionError("");
+    setNotice("");
+    void write.run(retry => saveItem({ key: item.key, expectedRevision: item.revision, checkout: item.checkout }, retry), (result) => {
+      if (result.type === "ok") {
+        if (action === "check") setCheckRun(result.item);
+        setNotice(action === "check" ? "Check finished" : "Made permanent");
+        onUpdated(result.item);
+      }
+    }, (error) => setActionError(knowledgeSaveError(error, "Couldn’t finish. Reload the item and try again.")));
+  }
+
+  const checked = checkRun?.revision === item?.revision && checkRun &&
+    (!item?.checkSummary?.checkedAt || Date.parse(checkRun.checkSummary?.checkedAt ?? "") >= Date.parse(item.checkSummary.checkedAt))
+    ? checkRun : item;
   const editPreview = review?.type === "preview" ? review : null;
   const retirement = forget?.preview;
 
@@ -332,30 +355,40 @@ export function KnowledgeDetailPanel({ item, backHref, titleRef, knowledge, narr
                     <li><Badge variant="outline">{kindLabels[item.kind]}</Badge></li>
                     <li><Badge variant="outline">{audienceLabels[item.audience]}</Badge></li>
                     <li><Badge variant="outline"><KnowledgeStatusLabel className={styles.status} status={item.status} /></Badge></li>
-                    <li><Badge variant="outline"><span>Applies to</span> {scopeLabel(item.scope)}</Badge></li>
+                    {item.origin && <li>{knowledgeSourceLabels[item.origin]}</li>}
                   </ul>
                 )}
               </header>
-              {narrow && item && !draft && (
-                <div className={styles.mobileActions}>
-                  <DetailActions audience={item.audience} canEditHint={canEditHint} editBlocked={item.editBlocked} editRef={topEdit} forgetRef={forgetTrigger} onEdit={() => beginEdit(true)} onForget={beginForget} onShare={startShare} />
-                </div>
-              )}
               {draft ? (
-                <KnowledgeEditor draft={draft} error={error} pending={write.pending} status={review ? undefined : write.status} onCancel={() => closeEditor()} onChange={setDraft} onSave={saveDraft} saveRef={save} />
+                <div>
+                  {item && draft.expectedRevision !== item.revision && !review && <p role="status" className={styles.actionReason}>This item changed while you were editing. Save to compare both versions.</p>}
+                  <KnowledgeEditor draft={draft} error={error} pending={write.pending} status={review ? undefined : write.status} onCancel={() => closeEditor()} onChange={setDraft} onSave={saveDraft} saveRef={save} />
+                </div>
               ) : item ? (
                 <>
                   <div className={styles.detailText}>
                     {item.text.split(/\r?\n[\t ]*\r?\n/u).map((paragraph, index) => <p key={index}>{paragraph}</p>)}
                   </div>
+                  {item.trial && <div className={styles.trialBox}>
+                    <p><strong>On trial.</strong> Given {number.format(item.useCount30Days)} {item.useCount30Days === 1 ? "time" : "times"} in the last 30 days{item.trialWrong === false ? ", never marked wrong" : item.trialWrong ? ", marked wrong before" : ""}.</p>
+                    {item.audience === "onlyYou" && <Button aria-describedby={write.pending ? actionReason : undefined} disabled={write.pending} onClick={() => runItemAction("permanent")} size="sm" type="button">Make permanent</Button>}
+                  </div>}
                   <div className={styles.detailSections}>
-                    <DetailSection narrow={narrow} title="Why MEX knows this">
+                    <DetailSection narrow={narrow} title="Applies to"><p>{scopeLabel(item.scope)}</p></DetailSection>
+                    <DetailSection narrow={narrow} title="Where it came from">
                       <p><SourceDescription source={item.source} /></p>
                       {item.evidence && <blockquote>{item.evidence}</blockquote>}
+                      {item.sourceUrl && <a className={shared.textLink} href={item.sourceUrl} rel="noreferrer" target="_blank">Open source</a>}
                     </DetailSection>
-                    <DetailSection narrow={narrow} title="Checks"><Checks checks={item.checks} now={now} summary={item.checkSummary} /></DetailSection>
-                    <DetailSection inline narrow={narrow} title="Use"><UseSummary item={item} now={now} /></DetailSection>
-                    <DetailSection narrow={narrow} title="History"><History events={item.history} /></DetailSection>
+                    <DetailSection narrow={narrow} title="Check">
+                      <Checks checks={checked?.checks ?? item.checks} now={now} summary={checked?.checkSummary} />
+                      {item.checks.length > 0 && <Button aria-describedby={write.pending ? actionReason : undefined} disabled={write.pending} onClick={() => runItemAction("check")} size="sm" type="button" variant="outline">Check now</Button>}
+                      {checked?.checkNotSaved && <p>This result is shown here. MEX couldn’t save it to the repo’s check history.</p>}
+                    </DetailSection>
+                    <DetailSection narrow={narrow} title="History">
+                      <UseSummary item={item} now={now} />
+                      <History events={item.history} />
+                    </DetailSection>
                   </div>
                 </>
               ) : (
@@ -366,9 +399,11 @@ export function KnowledgeDetailPanel({ item, backHref, titleRef, knowledge, narr
         </div>
         {item && !draft && (
           <div className={styles.detailFooter}>
-            <DetailActions audience={item.audience} canEditHint={canEditHint} editBlocked={item.editBlocked} editRef={bottomEdit} forgetRef={narrow ? undefined : forgetTrigger} onEdit={() => beginEdit(false)} onForget={beginForget} onShare={startShare}>
+            <DetailActions item={item} canEditHint={canEditHint} editRef={bottomEdit} forgetRef={forgetTrigger} pending={write.pending} onEdit={beginEdit}
+              onForget={event => beginForget(event)} onWrong={event => beginForget(event, true)}>
               <span className={styles.saved} role="status">{notice && <><Check aria-hidden="true" />{notice}</>}</span>
             </DetailActions>
+            {write.pending && <span className={shared.srOnly} id={actionReason} role="status">{write.status ?? "Change in progress…"}</span>}
             {actionError && <p className={styles.actionError} role="alert">{actionError}</p>}
           </div>
         )}
@@ -410,9 +445,12 @@ export function KnowledgeDetailPanel({ item, backHref, titleRef, knowledge, narr
           onReason={(reason) => { if (forget) setForget({ ...forget, reason }); }}
           open={forget !== null && !retirement}
           reason={forget?.reason ?? ""}
+          wrong={forget?.wrong && {
+            allAlong: forget.wrong.allAlong,
+            onChange: allAlong => setForget({ ...forget, wrong: { allAlong } }),
+          }}
         />
       )}
-      <KnowledgeShareDialog finalFocus={returnToTrigger} onClose={() => setSharing(false)} open={sharing} />
     </div>
   );
 }

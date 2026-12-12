@@ -342,3 +342,27 @@
     grid-template-columns: minmax(0, 1fr);
   }
 }
+
+.wrongChoices {
+  display: grid;
+  gap: 9px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.wrongChoices legend {
+  margin-bottom: 8px;
+  font-weight: 600;
+}
+
+.wrongChoices label {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+}
+
+.wrongChoices small {
+  display: block;
+  color: var(--muted-foreground);
+}

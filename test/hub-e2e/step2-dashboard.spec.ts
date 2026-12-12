@@ -152,7 +152,7 @@ test.describe("MEX dashboard", () => {
     await toggle.press("Enter");
     const knowledge = primary(page).getByRole("link", { name: "Knowledge" });
     await knowledge.press("Enter");
-    const review = page.getByRole("navigation", { name: "Knowledge", exact: true }).getByRole("link", { name: "Review", exact: true });
+    const review = page.getByRole("navigation", { name: "Knowledge", exact: true }).getByRole("link", { name: /^Review( \d+)?$/ });
     await review.press("Enter");
     await expect(page).toHaveURL(/\/repos\/storefront\/knowledge\/review\?fixture=setup$/u);
     await expect(review).toHaveAttribute("aria-current", "page");
