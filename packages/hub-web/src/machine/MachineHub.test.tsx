@@ -234,6 +234,16 @@ describe("MEX dashboard", () => {
     expect(document.title).toBe("MEX");
   });
 
+  it("leaves the recovery page when a new sign-in link opens in the same tab", async () => {
+    const api = mockHub();
+    api.readSession.mockResolvedValueOnce(problem(410, "MEX_REMOVED"));
+    renderHub();
+    await screen.findByRole("heading", { name: "MEX was removed" });
+    act(() => { window.location.hash = "token=fresh"; });
+    expect(await screen.findByRole("heading", { level: 1, name: "Home" })).toBeVisible();
+    expect(api.bootstrap).toHaveBeenCalledOnce();
+  });
+
   it("surfaces missing folders from the live project list in Needs you", async () => {
     mockHub();
     renderHub();

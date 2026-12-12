@@ -93,6 +93,8 @@ export function useMachineConnection() {
         throw error;
       });
       setConnectionLost(false);
+      // A new link in this tab can follow a reinstall or an update.
+      setProblem(undefined);
       if (!current || rejectedLink.current) {
         rememberFolder(null);
         queryClient.removeQueries({ queryKey: PROJECTS_KEY });
