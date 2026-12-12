@@ -33,7 +33,7 @@
       "sessions": { "jsBytes": 19863, "cssBytes": 5345, "fontBytes": 0 },
       "jobs": { "jsBytes": 91725, "cssBytes": 8533, "fontBytes": 0 },
       "usage": { "jsBytes": 13360, "cssBytes": 12951, "fontBytes": 0 },
-      "knowledge": { "jsBytes": 142597, "cssBytes": 31843, "fontBytes": 0 },
+      "knowledge": { "jsBytes": 171038, "cssBytes": 43764, "fontBytes": 0 },
       "review": { "jsBytes": 116102, "cssBytes": 18525, "fontBytes": 0 },
       "agents": { "jsBytes": 139466, "cssBytes": 13794, "fontBytes": 0 },
       "settings": { "jsBytes": 119238, "cssBytes": 33982, "fontBytes": 0 },

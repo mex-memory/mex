@@ -92,7 +92,7 @@ describe("release benchmark contract", () => {
     const sessions = { jsBytes: 18917, cssBytes: 5090, fontBytes: 0 };
     const jobs = { jsBytes: 87357, cssBytes: 8126, fontBytes: 0 };
     const usage = { jsBytes: 12723, cssBytes: 12334, fontBytes: 0 };
-    const knowledgeBudget = { jsBytes: 142597, cssBytes: 31843, fontBytes: 0 };
+    const knowledge = { jsBytes: 162893, cssBytes: 41680, fontBytes: 0 };
     const review = { jsBytes: 110573, cssBytes: 17642, fontBytes: 0 };
     const agents = { jsBytes: 132824, cssBytes: 13137, fontBytes: 0 };
     const settings = { jsBytes: 113560, cssBytes: 32363, fontBytes: 0 };
@@ -106,7 +106,7 @@ describe("release benchmark contract", () => {
       initial: assetGroup(measuredInitial),
       routes: {
         home: assetGroup(home), repo: assetGroup(home), sessions: assetGroup(sessions), jobs: assetGroup(jobs),
-        usage: assetGroup(usage), knowledge: knowledgeBudget,
+        usage: assetGroup(usage), knowledge: assetGroup(knowledge),
         review: assetGroup(review), agents: assetGroup(agents), settings: assetGroup(settings), setup: assetGroup(setup),
         intro: assetGroup(intro), setupSteps: assetGroup(setupSteps), deepOffer: assetGroup(deepOffer), deep: assetGroup(deep),
       },
@@ -130,7 +130,7 @@ describe("release benchmark contract", () => {
     expect(main).toContain("<MachineHub />");
     // Every page needs a size budget above, so a new one has to show up here.
     expect(Object.keys(dashboardRoutes).map((page) => routePattern(page))).toEqual([
-      "/", "/knowledge", "/knowledge/items/:entryKey?", "/knowledge/review/:cardKey?", "/knowledge/rule-files",
+      "/", "/knowledge", "/knowledge/items/:entryKey?", "/knowledge/review/:cardKey?", "/knowledge/share", "/knowledge/rule-files",
       "/knowledge/brief", "/activity/sessions/:sessionId?", "/activity/jobs", "/activity/usage",
       "/settings/repo", "/settings/general", "/settings/agents/:agent?", "/setup",
       "/setup/quick", "/setup/questions", "/setup/deep-analysis", "/setup/done", "/activity/deep-analysis",
