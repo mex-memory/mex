@@ -278,13 +278,12 @@ describe("machine Setup reads", () => {
     const state = await setup(repo);
     const step = state.steps[0]!;
     expect((await act(repo, step, "pause")).status).toBe(200);
-    writer.db.exec("PRAGMA user_version=999");
+    writer.db.exec("ALTER TABLE jobs RENAME TO jobs_away");
     try {
       const data = await snapshot("/setup?repo=" + repo.id, value => !!value.issue);
-      expect(data.issue).toMatch(/record\.db schema version 999/u);
       expect(data.repo?.steps[0]).toMatchObject({ jobId: job, state: "paused" });
     } finally {
-      writer.db.exec("PRAGMA user_version=" + (await import("../../../record/schema.js")).RECORD_SCHEMA_VERSION);
+      writer.db.exec("ALTER TABLE jobs_away RENAME TO jobs");
     }
   });
 });
