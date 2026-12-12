@@ -13,6 +13,7 @@ export const dashboardRoutes = {
   review: route("knowledge", "/knowledge/review", "Review"),
   rules: route("knowledge", "/knowledge/rule-files", "Rule files"),
   brief: route("knowledge", "/knowledge/brief", "Brief preview"),
+  sessions: route("activity", "/activity/sessions", "Sessions"),
   jobs: route("activity", "/activity/jobs", "Jobs"),
   repo: route("settings", "/settings/repo", "This repo"),
   general: route("settings", "/settings/general", "General", true),
@@ -27,7 +28,7 @@ export const dashboardRoutes = {
 
 export type DashboardPage = keyof typeof dashboardRoutes;
 
-const detailParam: Partial<Record<DashboardPage, string>> = { items: "entryKey", review: "cardKey", agents: "agent" };
+const detailParam: Partial<Record<DashboardPage, string>> = { items: "entryKey", review: "cardKey", sessions: "sessionId", agents: "agent" };
 
 export function routePattern(page: DashboardPage, scoped = false) {
   const { path } = dashboardRoutes[page];
@@ -46,7 +47,7 @@ export function dashboardPath(page: DashboardPage, repoId?: string) {
 }
 
 export function sectionPath(section: DashboardSection, repoId?: string) {
-  return dashboardPath(section === "activity" ? "jobs" : section === "settings" ? repoId ? "repo" : "general" : section, repoId);
+  return dashboardPath(section === "activity" ? "sessions" : section === "settings" ? repoId ? "repo" : "general" : section, repoId);
 }
 
 const pages = Object.keys(dashboardRoutes) as DashboardPage[];
@@ -79,7 +80,8 @@ export function dashboardLocation(pathname: string, search: string) {
     if (matchPath("/review/:cardKey?", path)) redirect = "/knowledge" + path;
     else if (matchPath("/knowledge/:entryKey", path)) redirect = "/knowledge/items" + path.slice("/knowledge".length);
     else if (matchPath("/agents/:agent?", path)) redirect = "/settings" + path;
-    else if (matchPath("/jobs", path) || matchPath("/activity", path)) redirect = dashboardRoutes.jobs.path;
+    else if (matchPath("/jobs", path)) redirect = dashboardRoutes.jobs.path;
+    else if (matchPath("/activity", path)) redirect = dashboardRoutes.sessions.path;
     else if (matchPath("/settings", path)) redirect = dashboardRoutes.general.path;
   }
   const target = redirect && (!redirect.startsWith("/settings/") ? repoPrefix(repoId) + redirect : redirect);
