@@ -146,7 +146,7 @@ async function scan(page: Page) {
 
 async function screenshot(page: Page, name: string) {
   if (process.env.MEX_STEP3_SCREENSHOTS !== "1") return;
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.evaluate(() => document.fonts.load("600 16px \"IBM Plex Mono\"").then(() => document.fonts.ready).then(() => undefined));
   await page.screenshot({ path: join(screenshots, "choose-" + name + ".png"), fullPage: true, animations: "disabled", caret: "hide" });
 }
 
