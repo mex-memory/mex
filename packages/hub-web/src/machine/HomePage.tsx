@@ -4,7 +4,7 @@ import {
   type MachineProject, type MachineRepoSetup, type MachineReviewRow,
 } from "@mex/hub-contracts/machine";
 import { ArrowRight, FolderX } from "lucide-react";
-import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button } from "../components/primitives/button";
 import { postJobAction, requestJson } from "./api";
@@ -68,10 +68,14 @@ function NeedsYou({ overview, project, projects, agents, live, fixture, checkAge
   const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState("");
   const heading = useRef<HTMLDivElement>(null);
+  const focused = useRef<HTMLElement | null>(null);
   const checkId = useId();
   const codex = agents?.find(agent => agent.id === "codex" && agent.state === "needsApproval");
   const scope = project ? [project] : projects;
-  const missing = scope.filter(({ checkouts }) => checkouts.length && checkouts.every(({ exists }) => !exists));
+  const missing = scope.filter(({ checkouts }) => checkouts.some(({ exists }) => !exists));
+  useLayoutEffect(() => {
+    if (focused.current && !focused.current.isConnected && document.activeElement === document.body) heading.current?.focus();
+  });
   const count = (project ? first?.byRepo[project.id] : first?.total) ??
     Object.entries(overview?.needsCount ?? {}).reduce((total, [id, entry]) => total + (!project || id === project.id ? entry.count : 0), 0);
   const room = limit - Number(!!codex) - Math.min(1, missing.length);
@@ -84,7 +88,9 @@ function NeedsYou({ overview, project, projects, agents, live, fixture, checkAge
     setNotice("Review updated.");
     heading.current?.focus();
   };
-  return <div ref={heading} tabIndex={-1} aria-label="Needs you">
+  return <div ref={heading} tabIndex={-1} aria-label="Needs you"
+    onFocusCapture={event => { focused.current = event.target; }}
+    onBlurCapture={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = null; }}>
     <HomeCard title="Needs you" action={count > 0 && <Link to={href}>See all {number.format(count)} in Review</Link>}>
       {notice && <p role="status" className={shared.srOnly}>{notice}</p>}
       {(rows.length > 0 || legacy.length > 0 || codex || missing.length > 0) ? <div className={styles.needs}>
@@ -105,7 +111,7 @@ function NeedsYou({ overview, project, projects, agents, live, fixture, checkAge
         </article>}
         {!!missing.length && <article>
           <h3><FolderX aria-hidden="true" /> Repo folder missing</h3>
-          <p>MEX can’t find {list.format(missing.map(({ name }) => name))}. Reconnect the drive or move the folder back.</p>
+          <p>MEX can’t find a folder for {list.format(missing.map(({ name }) => name))}. Reconnect the drive or move the folder back.</p>
           <Link to={dashboardPath("repo", missing[0]?.id) + search}>Open repo settings</Link>
         </article>}
       </div> : <p className={styles.muted} role={pending ? "status" : undefined}>
