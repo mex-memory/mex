@@ -1,4 +1,4 @@
-import { MachineJobsSchema, MachineSetupAnswerResultSchema, MachineSetupLearningSchema,
+import { MachineDeepOfferSchema, MachineDeepRunSchema, MachineJobsSchema, MachineSetupAnswerResultSchema, MachineSetupLearningSchema,
   MachineSetupSnapshotSchema, MachineSetupStepSchema, type MachineSetupQuestion, type MachineSetupStep } from "@mex/hub-contracts/machine";
 import * as children from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -18,9 +18,15 @@ import { DEFAULT_HARVEST_BUDGET } from "../../../learn-deeper/harvest/index.js";
 import type { ReviewRun } from "../../../learn-deeper/review-read.js";
 import * as learningQuote from "../../../learn-deeper/quote.js";
 import { LEARNING_DISMISSED } from "../../../learn-deeper/queue.js";
+import { activityKey, deepRulesKey } from "../../../learn-deeper/activity.js";
+import { learningRunPrefix } from "../../../record/learning-rows.js";
+import { initialState } from "../../../learn-deeper/pipeline.js";
+import { createLearnKind } from "../../../learn-deeper/job.js";
+import { ModelRunError } from "../../../model-runner/errors.js";
+import { SourceError } from "../../../learn-deeper/forge.js";
 import * as model from "../../../model-runner/index.js";
 import { openRecord, openRecordReadOnly, projectIdentity, type RecordWriter } from "../../../record/index.js";
-import { blockedReason, enqueueJob, jobKind, registerJobKind, requestJob, runOneBatch, type JobRow } from "../../../record/jobs.js";
+import { blockedReason, enqueueJob, jobKind, recoverInterruptedJobs, registerJobKind, requeueReadyJobs, requestJob, runOneBatch, type JobRow } from "../../../record/jobs.js";
 import { writeFactFile, type SetupRun } from "../../../repo-start/facts.js";
 import { skippedFacts } from "../../../repo-start/history/job.js";
 import { readAnswers } from "../../../repo-start/questions/answers.js";
@@ -101,7 +107,7 @@ function post(path: string, body: unknown, key: string | null = randomUUID(), ov
 
 function git(cwd: string, ...args: string[]) {
   return children.execFileSync("git", ["-C", cwd, "-c", "user.email=t@example.test", "-c", "user.name=Tester",
-    "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", stdio: "pipe", timeout: 5_000 }).trim();
+    "-c", "commit.gpgsign=false", ...args], { encoding: "utf8", stdio: "pipe", timeout: 5_000, windowsHide: true }).trim();
 }
 
 type Repo = { id: string; path: string };
@@ -187,12 +193,20 @@ function offerAccess() {
   const detect = agents.detectAgents;
   vi.spyOn(agents, "detectAgents").mockImplementation(options => detect({ ...options, userHome: base, env: { PATH: bin } }));
   vi.stubEnv("MEX_HOOK_BINARY", process.execPath);
+  vi.spyOn(learningQuote, "deepAgentStatus").mockResolvedValue([
+    { id: "codex", name: "Codex" }, { id: "claude-code", name: "Claude Code" },
+  ]);
   return vi.spyOn(hosts["github.com"], "access").mockResolvedValue({ source, visibility: "private" });
 }
 
-async function quote(repo: Repo) {
-  const { offerRevision } = await setup(repo);
-  const response = await post(setupPath(repo, "quote"), { expectedRevision: offerRevision });
+async function offer(repo: Repo) {
+  const response = await post(setupPath(repo, "analysis-offer"), {});
+  return MachineDeepOfferSchema.parse(await response.json());
+}
+
+async function quote(repo: Repo, agent: "claude-code" | "codex" = "codex") {
+  const { revision } = await offer(repo);
+  const response = await post(setupPath(repo, "quote"), { expectedRevision: revision, agent });
   expect(response.status).toBe(200);
   const data = MachineSetupLearningSchema.parse(await response.json());
   if (data.state !== "offered" || !data.quote.revision) throw new Error("Expected a bound quote: " + JSON.stringify(data));
@@ -392,18 +406,24 @@ describe("learning approval", () => {
     const access = offerAccess();
     const shown = await quote(repo);
     const expected = DEFAULT_HARVEST_BUDGET;
-    expect(shown).toMatchObject({ agent: "Codex", tokens: expected, ceilingTokens: quoteCeiling(expected), weekly: true, privateRepo: true });
+    expect(shown).toMatchObject({ agent: "Codex", seconds: expect.any(Number), privateRepo: true, sources: [
+      { kind: "reviews" }, { kind: "docs", count: 1 }, { kind: "fixes", count: 0 }, { kind: "history" },
+    ] });
+    expect(JSON.stringify(shown)).not.toMatch(/tokens|ceiling|recentUse/iu);
     expect(consent(repo)).toEqual([]);
     const body = { quoteRevision: shown.revision };
-    const response = await post(setupPath(repo, "learn"), body, "learn");
+    const [response, duplicate] = await Promise.all([post(setupPath(repo, "learn"), body, "learn"), post(setupPath(repo, "learn"), body, "learn")]);
     expect(response.status).toBe(200);
-    const step = MachineSetupStepSchema.parse(await response.json());
+    const raw = await response.text();
+    const step = MachineSetupStepSchema.parse(JSON.parse(raw));
+    expect(raw).not.toMatch(/tokens|ceiling|recentUse|cost/iu);
+    expect(await duplicate.json()).toEqual(step);
     expect(step).toMatchObject({ state: "queued", kind: "learn-deeper", scope: repo.path });
     expect(await (await post(setupPath(repo, "learn"), body, "learn")).json()).toEqual(step);
     expect(access).toHaveBeenCalledTimes(2);
     expect(writer.db.prepare("SELECT count(*) AS n FROM jobs WHERE kind='learn-deeper'").get()?.n).toBe(1);
-    expect(consent(repo)).toEqual([expect.objectContaining({ version: 1, source: "from the Hub", at: iso(), checkout: repo.path, jobId: step.jobId,
-      agent: "codex", tokensEstimate: shown.tokens, ceilingTokens: shown.ceilingTokens, revision: shown.revision, weekly: true })]);
+    expect(consent(repo)).toEqual([expect.objectContaining({ version: 1, source: "from the dashboard", at: iso(), checkout: repo.path, jobId: step.jobId,
+      agent: "codex", tokensEstimate: expected, ceilingTokens: quoteCeiling(expected), revision: shown.revision, weekly: true })]);
     const job = readJob(step.jobId)!;
     expect(Plan.parse(JSON.parse(job.params))).toMatchObject({ agent: "codex", refresh: true, waitForSetup: true, reviewRead: true, harvest: { budget: expected, source }, head: git(repo.path, "rev-parse", "HEAD") });
     const only = new Set([job.id]);
@@ -415,6 +435,35 @@ describe("learning approval", () => {
     requestJob(writer, graph, "cancel");
     const reader = openRecordReadOnly(location())!;
     try { expect(blockedReason(reader, job)).toBeUndefined(); } finally { reader.close(); }
+  });
+
+  it("keeps the approved runner after a preference change and rejects an expired quote", async () => {
+    const repo = project();
+    offerAccess();
+    const expired = await quote(repo);
+    clock += 5 * 60_000;
+    expect((await post(setupPath(repo, "learn"), { quoteRevision: expired.revision })).status).toBe(409);
+    const approved = await quote(repo, "claude-code");
+    expect(approved.agent).toBe("Claude Code");
+    const started = await post(setupPath(repo, "learn"), { quoteRevision: approved.revision });
+    expect(started.status).toBe(200);
+    const { jobId } = await started.json();
+    expect(writer.setting(repo.id, "learning.agent")).toBe("claude-code");
+    writer.db.prepare("UPDATE settings SET value='codex' WHERE scope=? AND key='learning.agent'").run(repo.id);
+    const run = MachineDeepRunSchema.parse(await (await request("/repos/" + repo.id + "/deep-analysis")).json()).run;
+    expect(run).toMatchObject({ id: jobId, agent: "Claude Code" });
+  });
+
+  it("rechecks offline offers and tells a signed-out user how to continue", async () => {
+    const repo = project();
+    const access = offerAccess();
+    access.mockRejectedValueOnce(new SourceError("offline")).mockRejectedValueOnce(new SourceError("login"));
+    const { revision } = await offer(repo);
+    const check = async () => (await post(setupPath(repo, "quote"), { expectedRevision: revision, agent: "codex" })).json();
+    expect(await check()).toMatchObject({ state: "unavailable", retry: true, reason: expect.stringContaining("needs internet to start") });
+    expect(await check()).toMatchObject({ state: "unavailable", retry: true, reason: expect.stringContaining("Sign in") });
+    expect(await check()).toMatchObject({ state: "offered" });
+    expect(consent(repo)).toEqual([]);
   });
 
   it("rolls consent back if writing the paid job fails", async () => {
@@ -439,17 +488,17 @@ describe("learning approval", () => {
     expect(await stale.json()).toMatchObject({ code: "REVISION_CONFLICT" });
     expect(consent(repo)).toEqual([]);
     const next = await quote(repo);
-    expect(next.tokens).toBe(shown.tokens);
+    expect(next.seconds).toBe(shown.seconds);
     expect(next.privateRepo).toBe(false);
     expect(next.revision).not.toBe(shown.revision);
   });
 
-  it("keeps unsupported remotes free and refuses non-person and turned-off setups", async () => {
+  it("gives plain reasons for unsupported remotes and turned-off repos", async () => {
     const noRemote = project("no-remote");
     git(noRemote.path, "remote", "remove", "origin");
     const revision = (await setup(noRemote)).offerRevision;
     const access = offerAccess();
-    const rejected = await post(setupPath(noRemote, "quote"), { expectedRevision: revision });
+    const rejected = await post(setupPath(noRemote, "quote"), { expectedRevision: revision, agent: "codex" });
     expect(await rejected.json()).toEqual({ state: "no-review-remote" });
     expect(access).not.toHaveBeenCalled();
     expect((await post(setupPath(noRemote, "learn"), { quoteRevision: "a".repeat(64) })).status).toBe(409);
@@ -457,7 +506,7 @@ describe("learning approval", () => {
     const script = project("script");
     setRun(script, { caller: "script" });
     expect((await setup(script)).offerRevision).toBeUndefined();
-    expect((await post(setupPath(script, "quote"), { expectedRevision: "a".repeat(64) })).status).toBe(409);
+    expect((await post(setupPath(script, "quote"), { expectedRevision: "a".repeat(64), agent: "codex" })).status).toBe(409);
 
     const off = project("off");
     const quoted = await quote(off);
@@ -471,10 +520,11 @@ describe("learning approval", () => {
     const access = offerAccess();
     const shown = await quote(repo);
     const body = { quoteRevision: shown.revision };
-    const skip = () => post(setupPath(repo, "skip-learning"), body, "skip");
+    const { revision } = await offer(repo);
+    const skip = () => post(setupPath(repo, "skip-learning"), { expectedRevision: revision }, "skip");
     expect(await (await skip()).json()).toEqual({ saved: true });
     expect(await (await skip()).json()).toEqual({ saved: true });
-    expect(writer.setting(repo.id, LEARNING_DISMISSED)).toBe("true");
+    expect(writer.setting(repo.id, LEARNING_DISMISSED)).toBe(iso());
     expect(consent(repo)).toEqual([]);
     expect((await post(setupPath(repo, "learn"), body)).status).toBe(409);
 
@@ -486,8 +536,8 @@ describe("learning approval", () => {
     vi.stubEnv("MEX_SETUP_BACKGROUND_AGENTS", undefined);
     await offerLearning({ root: repo.path, projectId: repo.id, interactive: false, write: line => messages.push(line) });
     expect(access).not.toHaveBeenCalled();
-    expect(messages).toContain("To approve learning from reviews and docs, run `mex learn` in a terminal.");
-    expect(writer.setting(repo.id, LEARNING_DISMISSED)).toBe("true");
+    expect(messages).toContain("Deep analysis: skipped · `mex learn` starts it any time");
+    expect(writer.setting(repo.id, LEARNING_DISMISSED)).toBe(iso());
     writeFileSync(join(repo.path, "CONTRIBUTING.md"), "# Development\n\nYou must run tests before releasing.\n");
     git(repo.path, "add", "CONTRIBUTING.md");
     git(repo.path, "commit", "-qm", "Add contributor guide");
@@ -560,5 +610,114 @@ describe("machine Setup question decisions", () => {
     app = connect();
     expect((await setup(repo)).questions.map(({ id }) => id)).toEqual([other!.id]);
     expect(readAnswers(writer.location, repo.id).answers).toMatchObject({ [one!.id]: { choice: "skip" } });
+  });
+});
+
+const runPath = (repo: Repo) => "/repos/" + repo.id + "/deep-analysis";
+const liveAnalysis = async (repo: Repo) => MachineDeepRunSchema.parse(await (await request(runPath(repo))).json()).run;
+async function startAnalysis(repo: Repo) {
+  const shown = await quote(repo);
+  const response = await post(setupPath(repo, "learn"), { quoteRevision: shown.revision });
+  expect(response.status).toBe(200);
+  return MachineSetupStepSchema.parse(await response.json()).jobId;
+}
+
+describe("Deep analysis live read", () => {
+  it("shows an empty run, masks private text and returns bounded rules and counted progress", async () => {
+    const repo = project();
+    expect(await liveAnalysis(repo)).toBeNull();
+    offerAccess();
+    const id = await startAnalysis(repo);
+    writer.db.prepare("UPDATE jobs SET state='running', owner=?, tokens_used=94832 WHERE id=?").run("foreground:" + process.pid + ":fixture", id);
+    const save = writer.db.prepare("INSERT INTO settings VALUES(?,?,?)");
+    save.run(repo.id, activityKey(id), JSON.stringify({
+      stage: 0, done: 2, total: 5, unit: "pull requests", tokens: 94832, current: { subject: "PR #21", title: "<img src=x> @reviewer" },
+    }));
+    save.run(repo.id, deepRulesKey(id), JSON.stringify(Array.from({ length: 70 }, (_, index) => ({
+      id: "rule-" + index, text: index === 0 ? "Example password=not-a-real-secret" : "Rule " + index,
+      status: index > 7 ? "trial" : "question", entryId: "mx_example" + index,
+    }))));
+    const body = await (await request(runPath(repo))).text();
+    expect(body).not.toMatch(/94832|tokens|not-a-real-secret|@reviewer/iu);
+    const { run } = MachineDeepRunSchema.parse(JSON.parse(body));
+    expect(run).toMatchObject({ current: { subject: "PR #21", title: "<img src=x> [name hidden]" }, progress: { done: 2, total: 5 }, stage: "Read sources" });
+    expect(run?.questions).toHaveLength(5);
+    expect(run?.rules).toHaveLength(60);
+    expect(run?.rules[0]?.text).toBe("[Private text hidden]");
+    const jobs = await (await request("/jobs")).text();
+    expect(jobs).not.toMatch(/94832|estimatedTokens|usedTokens/iu);
+    expect(MachineJobsSchema.parse(JSON.parse(jobs))[0]?.progress).toEqual({ completed: 2, total: 5 });
+  });
+
+  it("finishes the first repo before the second and keeps their order across worker restart", async () => {
+    const first = project("first"), second = project("second");
+    expect(first.id).not.toBe(second.id);
+    offerAccess();
+    const a = await startAnalysis(first), b = await startAnalysis(second);
+    const kind = jobKind("learn-deeper")!;
+    const order: string[] = [];
+    registerJobKind({ ...kind, async runBatch({ job }) {
+      order.push(job.id);
+      return { checkpoint: { gaps: [] }, done: job.batch >= 1, results: 1 };
+    } });
+    try {
+      expect((await liveAnalysis(second))?.wait).toMatchObject({ position: 2, ahead: { name: source.slug, seconds: expect.any(Number) } });
+      const only = new Set([a, b]);
+      await runOneBatch(writer, "foreground:" + process.pid + ":before", { only });
+      writer.db.prepare("UPDATE jobs SET state='running', owner='background:999999:dead', progress='Reading reviews' WHERE id=?").run(a);
+      writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(first.id, learningRunPrefix(a) + "stream.1",
+        JSON.stringify({ state: initialState(), gaps: [] }));
+      writer.close();
+      writer = openRecord(location());
+      expect(recoverInterruptedJobs(writer, "foreground:" + process.pid + ":after", () => false, true)).toBe(1);
+      expect((await liveAnalysis(first))?.resumed).toBe(true);
+      expect((await liveAnalysis(second))?.wait?.position).toBe(2);
+      for (let batch = 0; batch < 3; batch++) await runOneBatch(writer, "foreground:" + process.pid + ":after", { only });
+      expect(order).toEqual([a, a, b, b]);
+    } finally { registerJobKind(kind); }
+  });
+
+  it.each([
+    ["offline", new SourceError("offline"), "Offline."],
+    ["source sign-in", new SourceError("login"), "Sign in to GitHub"],
+    ["agent sign-in", new ModelRunError("authentication", "codex"), "Sign in to the selected agent"],
+    ["limit reset", new ModelRunError("usage_limit", "codex", "2026-11-25T12:05:00Z"), "Limit reached."],
+  ])("reports %s as a single wait and requeues when it clears", async (_label, error, expected) => {
+    const repo = project();
+    offerAccess();
+    const id = await startAnalysis(repo);
+    const kind = jobKind("learn-deeper")!;
+    registerJobKind(createLearnKind({ now: () => clock, client: async () => { throw error; } }));
+    try {
+      expect(await runOneBatch(writer, "fixture", { only: new Set([id]) })).toBe("ran");
+      const run = await liveAnalysis(repo);
+      expect(run?.wait?.reason).toContain(expected);
+      expect(run?.state).toBe("waiting");
+      expect(readJob(id)?.wait_hold).toBe("soon");
+      if (error instanceof ModelRunError && error.category === "usage_limit") expect(run?.wait?.until).toBe(iso(5 * 60_000));
+      clock += 10 * 60_000;
+      expect(requeueReadyJobs(writer, id)).toBe(1);
+    } finally { registerJobKind(kind); }
+  });
+
+  it("offers Try again after three identical failures and keeps results", async () => {
+    const repo = project();
+    offerAccess();
+    const id = await startAnalysis(repo);
+    const kind = jobKind("learn-deeper")!;
+    let fail = false;
+    registerJobKind({ ...kind, async runBatch() {
+      if (fail) throw new ModelRunError("timeout");
+      return { checkpoint: { gaps: [] }, results: 1 };
+    } });
+    try {
+      await runOneBatch(writer, "fixture");
+      fail = true;
+      for (let attempt = 0; attempt < 3; attempt++) await runOneBatch(writer, "fixture");
+      expect(await liveAnalysis(repo)).toMatchObject({ state: "failed", canRetry: true, error: "The selected agent took too long to answer." });
+      const response = await post("/jobs/" + id + "/actions", { action: "reset", expectedState: "failed" });
+      expect(response.status).toBe(200);
+      expect(readJob(id)).toMatchObject({ state: "queued", failures: 0, results: 1 });
+    } finally { registerJobKind(kind); }
   });
 });

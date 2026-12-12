@@ -445,27 +445,39 @@ export const MachineSetupStepSchema = z.object({
     message: z.string(),
   }).optional(),
   summary: z.string().optional(),
-  cost: z.object({ uncachedInput: countSchema, cacheWrite: countSchema, cacheRead: countSchema, output: countSchema }),
+  cost: z.object({ uncachedInput: countSchema, cacheWrite: countSchema, cacheRead: countSchema, output: countSchema }).optional(),
   startedAt: isoTimeSchema,
   finishedAt: isoTimeSchema.nullable(),
   error: z.string().optional(),
 });
 
+export const MachineDeepAgentIdSchema = z.enum(["claude-code", "codex"]);
+const deepAgentName = z.enum(["Claude Code", "Codex"]);
+export const MachineDeepOfferSchema = z.object({
+  revision: setupRevision,
+  preferred: MachineDeepAgentIdSchema.optional(),
+  agents: z.array(z.object({
+    id: MachineDeepAgentIdSchema, name: deepAgentName, reason: z.string().optional(),
+  })).max(2),
+  blocked: z.string().optional(),
+  run: z.string().optional(),
+});
+
 export const MachineSetupQuoteSchema = z.object({
-  agent: z.enum(["Claude Code", "Codex"]),
+  agent: deepAgentName,
   revision: setupRevision.optional(),
-  tokens: z.number().int().positive(),
   seconds: z.number().int().positive(),
-  ceilingTokens: z.number().int().positive(),
-  recentUse: z.string().optional(),
-  weekly: z.boolean(),
   privateRepo: z.boolean(),
+  sources: z.array(z.object({
+    kind: z.enum(["reviews", "docs", "fixes", "issues", "history"]),
+    count: countSchema.optional(),
+  })).max(5).optional(),
 });
 
 export const MachineSetupLearningSchema = z.discriminatedUnion("state", [
   z.object({ state: z.literal("offered"), quote: MachineSetupQuoteSchema }),
   z.object({ state: z.literal("no-review-remote") }),
-  z.object({ state: z.literal("unavailable"), reason: z.string().min(1) }),
+  z.object({ state: z.literal("unavailable"), reason: z.string().min(1), retry: z.boolean().optional() }),
   z.object({ state: z.literal("skipped") }),
 ]);
 
@@ -510,6 +522,8 @@ export const MachineSetupSchema = z.object({ repos: z.array(MachineRepoSetupSche
 export type MachineSetup = z.infer<typeof MachineSetupSchema>;
 export type MachineRepoSetup = z.infer<typeof MachineRepoSetupSchema>;
 export type MachineSetupStep = z.infer<typeof MachineSetupStepSchema>;
+export type MachineDeepAgentId = z.infer<typeof MachineDeepAgentIdSchema>;
+export type MachineDeepOffer = z.infer<typeof MachineDeepOfferSchema>;
 export type MachineSetupQuote = z.infer<typeof MachineSetupQuoteSchema>;
 export type MachineSetupQuestion = z.infer<typeof MachineSetupQuestionSchema>;
 
@@ -531,7 +545,10 @@ export const MachineSetupStepActionSchema = z.object({
   expectedRevision: setupRevision,
 }).strict();
 
-export const MachineSetupQuoteRequestSchema = z.object({ expectedRevision: setupRevision }).strict();
+export const MachineSetupQuoteRequestSchema = z.object({
+  expectedRevision: setupRevision, agent: MachineDeepAgentIdSchema,
+}).strict();
+export const MachineSetupSkipRequestSchema = z.object({ expectedRevision: setupRevision }).strict();
 export const MachineSetupLearningDecisionSchema = z.object({ quoteRevision: setupRevision }).strict();
 export const MachineSetupSavedSchema = z.object({ saved: z.literal(true) });
 
@@ -883,3 +900,29 @@ export const MachineUninstallSnapshotSchema = z.object({
   ...machineSnapshot,
   preview: MachineUninstallPreviewSchema.optional(),
 });
+
+const deepCount = z.object({
+  done: countSchema, total: countSchema.optional(), unit: z.enum(["pull requests", "sources", "batches"]),
+});
+const deepRule = z.object({
+  id: z.string(), text: z.string(), status: z.enum(["checking", "trial", "question", "dropped"]),
+  entryId: z.string().optional(), reason: z.string().optional(),
+});
+export const MachineDeepRunSchema = z.object({
+  run: z.object({
+    id: z.string(), state: setupJobState, pending: z.enum(["pause", "cancel"]).optional(),
+    agent: z.string().optional(), stage: z.string().optional(),
+    current: z.object({ subject: z.string(), title: z.string().optional() }).optional(),
+    progress: deepCount.optional(), seconds: countSchema.optional(), resumed: z.boolean().optional(),
+    wait: z.object({
+      reason: z.string(), until: isoTimeSchema.optional(), position: countSchema.optional(),
+      ahead: z.object({ name: z.string(), seconds: countSchema.optional() }).optional(),
+    }).optional(),
+    error: z.string().optional(), canRetry: z.boolean(),
+    rules: z.array(deepRule).max(60),
+    questions: z.array(deepRule).max(5),
+    outcome: z.object({ sources: countSchema, learned: countSchema, dropped: countSchema, trials: countSchema }).optional(),
+    wouldFire: z.array(z.object({ entryId: z.string(), commit: z.string(), path: z.string(), line: countSchema.optional() })).max(3).optional(),
+  }).nullable(),
+});
+export type MachineDeepRun = NonNullable<z.infer<typeof MachineDeepRunSchema>["run"]>;

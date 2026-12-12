@@ -4,7 +4,7 @@ import { lstatSync } from "node:fs";
 import { checkoutOn } from "../../controls/index.js";
 import { containedDirectory } from "../../knowledge/files.js";
 import { hasSecret, stripHidden } from "../../knowledge/gates.js";
-import { LEARNING_DISMISSED } from "../../learn-deeper/queue.js";
+import { learningDismissed } from "../../learn-deeper/queue.js";
 import type { CheckoutRow, ProjectRow, RecordReader } from "../../record/index.js";
 import { TERMINAL_STATES, type JobRow } from "../../record/jobs.js";
 import type { RecordLocation } from "../../record/location.js";
@@ -33,6 +33,11 @@ function safeLine(value: string) {
 }
 
 export function hubSetupStep(step: SetupStep, row: StepGuard): MachineSetupStep {
+  if (step.kind === "learn-deeper") {
+    const { cost: _cost, estimate, error: _error, summary: _summary, progress: _progress, usageLimit: _limit, ...safe } = step;
+    return { ...safe, estimate: estimate?.seconds ? { seconds: estimate.seconds } : undefined,
+      scope: step.scope && machinePath(step.scope) ? step.scope : null, revision: stepRevision(row, step.pending) };
+  }
   const progress = step.progress && safeLine(step.progress.message);
   return {
     ...step,
@@ -174,7 +179,7 @@ export function readRepoSetup(
     }
   }
   if (steps.some(({ kind }) => kind === "learn-deeper")) return repo;
-  if (reader.setting(repoId, LEARNING_DISMISSED) === "true") repo.learnDeeper = { state: "skipped" };
+  if (learningDismissed(reader, repoId)) repo.learnDeeper = { state: "skipped" };
   else if (target.run && target.run.caller !== "script") {
     if (!target.enabled || env.MEX_OFF === "1") {
       repo.learnDeeper = { state: "unavailable", reason: "MEX is off here. Run `mex on` in the terminal." };
