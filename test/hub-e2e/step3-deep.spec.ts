@@ -35,6 +35,8 @@ const running: MachineDeepRun = {
   progress: { done: 4, total: 10, unit: "pull requests" }, canRetry: false, rules, questions: [],
 };
 
+test.use({ viewport: { width: 1440, height: 1000 } });
+
 let server: ViteDevServer;
 let cache: string;
 let origin: string;
@@ -314,5 +316,10 @@ for (const [name, width, colorScheme] of [["dark", 1440, "dark"], ["360", 360, "
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
     await capture(page, "deep-live-" + name);
     await axe(page);
+    if (name === "360") {
+      // A 1440 px window at 200% zoom gets a 720 CSS pixel layout viewport.
+      await page.setViewportSize({ width: 720, height: 1000 });
+      expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(720);
+    }
   });
 }

@@ -108,6 +108,7 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading }: Of
   const single = rows.length === 1;
   const activeRows = rows.filter(row => row.active);
   const including = activeRows.length > 0;
+  const allStarted = rows.length > 0 && activeRows.length === rows.length;
   const reason = saving ? "Saving your choice…" : offline ? browserOffline
     : !agents.some(item => !item.reason) ? "An available agent is needed to start."
       : !picked.length ? "Choose a repo with an available estimate."
@@ -187,7 +188,7 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading }: Of
     {notices}
     {loading && <p role="status">Loading repos…</p>}
     {!loading && !rows.length && <p>No repo is ready for Deep analysis. <Link to={dashboardPath("quick")}>Open Quick setup</Link></p>}
-    {!!rows.length && !complete && <>
+    {!!rows.length && !complete && !allStarted && <>
       <section aria-label="Repos for Deep analysis">
         <h2>{single ? "Repo" : "Choose repos"}</h2>
         <ul className={styles.repoList} role="list">
@@ -246,12 +247,12 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading }: Of
       {complete || including && !ready.length && !picked.length ? <Link ref={next} className={styles.primary} to={nextHref}>Go to MEX</Link> :
         <button className={styles.primary} type="button" disabled={!!reason} aria-describedby={reason ? reasonId : undefined}
           onClick={() => void choose(true)}>Start deep analysis</button>}
-      {!complete && <>
+      {!complete && !allStarted && <>
         <button className={styles.secondary} type="button" disabled={saving || metadata.some(row => row.isPending)}
           onClick={() => void choose(false)}>Not now</button>
         <span className={styles.muted}>You can start it later from Settings › This repo.</span>
       </>}
-      {reason && !complete && <p id={reasonId} className={styles.actionNote}>{reason} {!saving && <button className={styles.textButton} type="button" onClick={recheck}>Check again</button>}</p>}
+      {reason && !complete && !allStarted && <p id={reasonId} className={styles.actionNote}>{reason} {!saving && <button className={styles.textButton} type="button" onClick={recheck}>Check again</button>}</p>}
     </div>}
     {feedback && <p ref={message} tabIndex={-1} role="status">{feedback}</p>}
     {including && <section aria-label="Live Deep analysis">

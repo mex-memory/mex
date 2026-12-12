@@ -700,6 +700,7 @@ describe("Deep analysis live read", () => {
   it.each([
     ["offline", new SourceError("offline"), "Offline."],
     ["source sign-in", new SourceError("login"), "Sign in to GitHub"],
+    ["source rate limit", new SourceError("rate-limit", NOW + 60_000), "Limit reached."],
     ["agent sign-in", new ModelRunError("authentication", "codex"), "Sign in to the selected agent"],
     ["limit reset", new ModelRunError("usage_limit", "codex", "2026-11-25T12:05:00Z"), "Limit reached."],
   ])("reports %s as a single wait and requeues when it clears", async (_label, error, expected) => {
