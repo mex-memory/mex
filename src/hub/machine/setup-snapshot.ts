@@ -27,20 +27,20 @@ export function stepRevision({ id, project_id, kind, state, params }: StepGuard,
   return setupRevision([id, project_id, kind, state, params, request ?? null]);
 }
 
-function safeLine(value: string) {
+export function safeSetupLine(value: string) {
   const text = stripHidden(value);
   return text && !hasSecret(text) ? text.slice(0, 1_000) : undefined;
 }
 
 export function hubSetupStep(step: SetupStep, row: StepGuard): MachineSetupStep {
-  const progress = step.progress && safeLine(step.progress.message);
+  const progress = step.progress && safeSetupLine(step.progress.message);
   return {
     ...step,
     scope: step.scope && machinePath(step.scope) ? step.scope : null,
     startedAt: machineTime(step.startedAt) ?? step.startedAt,
     finishedAt: machineTime(step.finishedAt),
-    summary: step.summary && safeLine(step.summary) || undefined,
-    error: step.error && safeLine(step.error) || undefined,
+    summary: step.summary && safeSetupLine(step.summary) || undefined,
+    error: step.error && safeSetupLine(step.error) || undefined,
     progress: progress ? { ...step.progress, message: progress } : undefined,
     revision: stepRevision(row, step.pending),
   };

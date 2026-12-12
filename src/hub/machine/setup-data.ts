@@ -1,12 +1,14 @@
 import { MachineSetupRepoIdSchema, type MachineRepoSetup, type MachineSetupSnapshot } from "@mex/hub-contracts/machine";
 import { openHooksReadOnly, openRecordReadOnly } from "../../record/index.js";
+import { SETUP_LIMIT } from "../../repo-start/setup-job-state.js";
 import { recordLocation, type LocationOptions } from "../../record/location.js";
 import { ControlSnapshot } from "./control-snapshot.js";
 import { readStore } from "./read.js";
 import { HubRequestError } from "./security.js";
 import { readRepoSetup, readSetupIndex } from "./setup-snapshot.js";
 
-const DETAIL_LIMIT = 8;
+// The journey can show the question and analysis status of every visible run.
+const DETAIL_LIMIT = SETUP_LIMIT;
 const unavailable = "Setup couldn’t be read. Try again or run mex doctor.";
 
 export function setupRepoId(value: string): string {

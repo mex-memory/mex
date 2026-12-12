@@ -18,7 +18,7 @@ import {
 } from "../../repo-start/setup-job-state.js";
 import { setupPlace } from "../../repo-start/setup-path.js";
 import { HubRequestError } from "./security.js";
-import { setupRevision } from "./setup-snapshot.js";
+import { safeSetupLine, setupRevision } from "./setup-snapshot.js";
 
 type Read = Pick<RecordReader, "all" | "get">;
 type RunStep = MachineSetupRun["steps"][number];
@@ -47,10 +47,13 @@ function stepState(row: JobRow | undefined, missing: RunStep["state"] = "pending
 }
 
 function safeFailure(row: JobRow): string {
-  if (row.kind === REPO_SETUP || row.reason === DISK_FULL || row.reason === BUSY_RETRYING || row.reason === BUSY_FAILED) {
-    return row.reason ?? "MEX couldn't finish setup. Try again.";
+  if (row.reason === DISK_FULL || row.reason === BUSY_RETRYING || row.reason === BUSY_FAILED) return row.reason;
+  if (row.state === "paused") return "Setup is paused. Try again to continue.";
+  if (row.kind === REPO_SETUP) return row.reason && safeSetupLine(row.reason) || "MEX couldn't finish setup. Try again.";
+  if (row.kind === "file-index" && skippedFolderFromError(row.reason ?? "")) {
+    const message = safeSetupLine(row.reason!);
+    if (message) return message;
   }
-  if (row.kind === "file-index" && skippedFolderFromError(row.reason ?? "")) return row.reason!;
   switch (row.kind) {
     case "file-index": return "MEX couldn't read the repo’s files. Check that you can open the folder, then try again.";
     case "code-facts": return "MEX couldn't read the repo’s Git history. Check that Git can open the repo, then try again.";
@@ -71,6 +74,12 @@ function repoFileProgress(text?: string | null) {
   if (match) return { done: Number(match[1]!.replaceAll(",", "")), total: Number(match[2]!.replaceAll(",", "")) };
 }
 
+function gapDetails(read: Read, row: JobRow | undefined, fallback: string) {
+  if (row?.state !== "done with gaps") return {};
+  const result = read.get<{ summary: string }>("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1", row.id);
+  return { details: [result?.summary && safeSetupLine(result.summary) || fallback] };
+}
+
 function projectRun(read: Read, row: JobRow) {
   const params = setupParams(row);
   const checkpoint = setupCheckpoint(row);
@@ -78,33 +87,43 @@ function projectRun(read: Read, row: JobRow) {
   const index = children.find(job => job.kind === "file-index");
   const facts = children.find(job => job.kind === "code-facts");
   const graph = children.find(job => job.kind === "graph-build");
-  const problem = (row.state === "failed" || row.reason && row.state === "waiting" && [DISK_FULL, BUSY_RETRYING].includes(row.reason))
+  const problem = (row.state === "failed" || row.state === "paused" || row.reason && row.state === "waiting" && [DISK_FULL, BUSY_RETRYING].includes(row.reason))
     ? row : children.find(child => child.state === "failed" || child.state === "waiting" && child.reason === DISK_FULL);
   const folder = problem?.kind === "file-index" ? skippedFolderFromError(problem.reason ?? "") : undefined;
+  const visibleFolder = folder && safeSetupLine(folder);
   const skipped = index && (JSON.parse(index.params) as IndexJobParams).setup?.skip.length;
-  const canSkip = folder && (skipped ?? 0) < 32;
+  const canSkip = visibleFolder && visibleFolder === folder && (skipped ?? 0) < 32;
   const localState = stepState(row);
   const progress = repoFileProgress(index?.progress);
   const mapProgress = repoFileProgress(graph?.progress);
+  const hookNames = checkpoint.hooks?.names;
+  const readFiles = index?.state === "done" || index?.state === "done with gaps";
+  const readFacts = facts?.state === "done" || facts?.state === "done with gaps";
   const steps: RunStep[] = [
     { kind: "agents", state: checkpoint.hooks ? checkpoint.hooks.off || checkpoint.hooks.slow ? "gaps" : checkpoint.hooks.names?.length ? "done" : "skipped"
-      : checkpoint.next === "hooks" ? localState : "pending",
+      : checkpoint.next === "hooks" ? localState : checkpoint.next === "children" ? "skipped" : "pending",
       text: checkpoint.hooks?.off ? "MEX couldn't connect your agents" : checkpoint.hooks?.slow ? "The agent connection is still starting"
-        : checkpoint.hooks?.names?.length ? `Connected ${checkpoint.hooks.names.join(" and ")}`
-        : checkpoint.hooks?.absent ? "No supported agents found" : checkpoint.hooks ? "Agent check complete" : "Checking your agents" },
+        : hookNames?.length ? `Added MEX hooks for ${hookNames.join(" and ")}`
+        : checkpoint.hooks?.absent ? "No supported agents found" : checkpoint.hooks || params.source === "terminal" && checkpoint.next === "children" ? "Agent connection wasn’t verified for this run" : "Checking your agents" },
     { kind: "files", state: skipped && index?.state === "done" ? "gaps" : stepState(index),
-      text: index && ["done", "done with gaps"].includes(index.state) ? `Read ${norm(index.results)} files` : "Reading repo files",
+      text: readFiles ? `Read ${norm(index.results)} files` : "Reading repo files",
+      ...gapDetails(read, index, "Some files couldn’t be read."),
+      ...(skipped && index.state === "done" ? { details: ["Skipped the folders you chose to leave out."] } : {}),
       ...(progress ? { progress } : {}) },
     { kind: "rules", state: checkpoint.next === "children" || row.state === "done" && checkpoint.found ? checkpoint.gaps ? "gaps" : "done"
       : ["read", "finish"].includes(checkpoint.next) ? localState : "pending",
       text: checkpoint.found
-        ? `Found ${norm(checkpoint.found.recipes)} ${checkpoint.found.recipes === 1 ? "command" : "commands"} and ${norm(checkpoint.found.rule_files)} rule ${checkpoint.found.rule_files === 1 ? "file" : "files"}${checkpoint.gaps ? ". " + checkpoint.gaps : ""}`
+        ? `Found ${norm(checkpoint.found.recipes)} ${checkpoint.found.recipes === 1 ? "command" : "commands"} and ${norm(checkpoint.found.rule_files)} rule ${checkpoint.found.rule_files === 1 ? "file" : "files"}${checkpoint.gaps ? ". " + (safeSetupLine(checkpoint.gaps) ?? "Some findings are missing.") : ""}`
         : "Reading commands and rule files" },
     { kind: "facts", state: stepState(facts, !params.git || index && !facts ? "skipped" : "pending"),
-      text: !facts && (!params.git || index) ? "Git history skipped" : facts && ["done", "done with gaps"].includes(facts.state)
-        ? `Learned ${norm(facts.results)} code facts` : "Reading Git history for code facts" },
+      text: !facts && !params.git ? "Git history skipped. Needs a Git repo."
+        : !facts && index ? "Git history wasn’t read for this setup."
+        : readFacts ? `Learned ${norm(facts.results)} code facts` : "Reading Git history for code facts",
+      ...(readFacts ? { count: facts.results } : {}), ...gapDetails(read, facts, "Some code facts couldn’t be read.") },
     { kind: "codeMap", state: stepState(graph, index && !graph ? "skipped" : "pending"),
-      text: graph && ["done", "done with gaps"].includes(graph.state) ? "Drew the code map" : "Drawing the code map, so agents know what calls what",
+      text: graph && ["done", "done with gaps"].includes(graph.state) ? "Drew the code map"
+        : !graph && index ? "The code map wasn’t built for this setup." : "Drawing the code map, so agents know what calls what",
+      ...gapDetails(read, graph, "Some files couldn’t be added to the code map."),
       ...(mapProgress ? { progress: mapProgress } : {}) },
   ];
   const activeChildren = children.some(jobActive);
@@ -117,8 +136,9 @@ function projectRun(read: Read, row: JobRow) {
   const run: MachineSetupRun = {
     runId: row.id, groupId: params.group ?? null, path: params.path, displayPath: displayPath(params.path), name: basename(params.path), git: params.git,
     repoId: checkpoint.repoId ?? null, state, steps,
+    ...(checkpoint.found ? { findings: { commands: checkpoint.found.recipes, ruleFiles: checkpoint.found.rule_files } } : {}),
     ...(state === "queued" ? { ahead: ahead(read, row) } : {}),
-    ...(problem ? { problem: { message: safeFailure(problem), ...(folder ? { folder } : {}),
+    ...(problem ? { problem: { message: safeFailure(problem), ...(visibleFolder ? { folder: visibleFolder } : {}),
       actions: problem.reason === BUSY_RETRYING ? [] : canSkip ? ["retry", "skipFolder"] : ["retry"] } } : {}),
     ...(checkpoint.changed ? { note: "The repo changed during setup. MEX read the changed files again." } : {}),
     revision: setupRevision([row.id, row.state, row.batch, row.reason, row.failures, row.params, row.checkpoint,
@@ -185,7 +205,7 @@ export function readSetupRuns(location: LocationOptions) {
           OR EXISTS (SELECT 1 FROM json_each(jobs.checkpoint,'$.jobs') AS child JOIN jobs AS dependency
             ON dependency.id=json_extract(child.value,'$.id') WHERE dependency.state IN ('queued','running','waiting','paused'))
         ) AS in_progress FROM jobs WHERE kind=? AND state!='cancelled'
-      ) SELECT * FROM candidates WHERE in_progress OR json_extract(params,'$.source')='browser'
+      ) SELECT * FROM candidates
       ORDER BY in_progress DESC, created_at DESC, sequence DESC LIMIT ?`, REPO_SETUP, SETUP_LIMIT) ?? [];
     const runs = reader ? [...terminalRunsBeforeSetupJobs(reader, recordLocation({ ...location, create: false })), ...rows]
       .map(row => projectRun(reader, row).run)

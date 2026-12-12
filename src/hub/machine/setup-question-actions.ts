@@ -19,8 +19,9 @@ export async function answerHubSetup(
   const parsed = MachineSetupAnswerRequestSchema.safeParse(body);
   if (!parsed.success) throw new HubRequestError(400, "INVALID_REQUEST", "Invalid answer", "Choose a current question and one of its answers.");
   const request = parsed.data;
-  const refs = request.action === "answer" ? [request.question] : request.questions;
-  if (new Set(refs.map(({ id }) => id)).size !== refs.length) throw stale();
+  const answers = request.action === "answer" ? [request] : request.action === "answerMany" ? request.answers
+    : request.questions.map(question => ({ question, choice: "skip" }));
+  if (new Set(answers.map(({ question }) => question.id)).size !== answers.length) throw stale();
   const writer = await waitForRecordWriter(location);
   try {
     const data = readStore(openRecordReadOnly, location, reader => readStore(openHooksReadOnly, location, hooks => {
@@ -30,9 +31,8 @@ export async function answerHubSetup(
       const facts = readSetupFacts(writer.location, target, row && setupStepCheckout(row));
       return readSetupQuestions(writer.location, repoId, target.checkout.path, setupOfferRevision(target), facts);
     }));
-    if (request.action === "skipAll" && data.questions.length !== refs.length) throw stale();
-    const reply = request.action === "answer" ? request.choice : "skip";
-    const outcomes = await applySetupAnswers({ ...data.input, env, now: new Date(now()) }, refs.map(({ id, revision }) => {
+    if (request.action === "skipAll" && data.questions.length !== answers.length) throw stale();
+    const outcomes = await applySetupAnswers({ ...data.input, env, now: new Date(now()) }, answers.map(({ question: { id, revision }, choice: reply }) => {
       const question = data.questions.find(({ gap, view }) => gap.id === id && view.revision === revision);
       if (!question) throw stale();
       if (reply !== "skip" && !question.gap.choices.some(({ key }) => key === reply)) {

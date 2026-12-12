@@ -475,7 +475,7 @@ export const MachineSetupQuestionSchema = z.object({
   type: z.enum(["rule-conflict", "test-command", "layer-exception", "hand-edited"]),
   question: z.string().min(1),
   details: z.array(z.string()),
-  choices: z.array(z.object({ key: z.string().min(1), label: z.string().min(1) })).min(2).max(3),
+  choices: z.array(z.object({ key: z.string().min(1), label: z.string().min(1), evidence: z.string().optional() })).min(2).max(3),
   suggested: z.string().optional(),
   outcome: z.discriminatedUnion("status", [
     z.object({ status: z.literal("skipped") }),
@@ -595,6 +595,7 @@ export const MachineSetupRunSchema = z.object({
   /** Known once the repo is registered. */
   repoId: MachineSetupRepoIdSchema.nullable(),
   state: z.enum(["queued", "running", "waiting", "needsYou", "done", "doneWithGaps", "failed"]),
+  findings: z.object({ commands: countSchema, ruleFiles: countSchema }).optional(),
   /** Repos ahead of it, while queued. */
   ahead: countSchema.optional(),
   steps: z.array(z.object({
@@ -602,6 +603,7 @@ export const MachineSetupRunSchema = z.object({
     state: z.enum(["pending", "running", "done", "gaps", "failed", "skipped"]),
     text: z.string().min(1),
     details: z.array(z.string()).max(8).optional(),
+    count: countSchema.optional(),
     progress: z.object({ done: countSchema, total: countSchema }).optional(),
   })).min(1).max(5),
   problem: z.object({
@@ -628,8 +630,10 @@ export type MachineSetupStart = z.infer<typeof MachineSetupStartSchema>;
 export type MachineSetupRun = z.infer<typeof MachineSetupRunSchema>;
 
 const setupQuestionRef = z.object({ id: z.string().regex(/^[a-f0-9]{24}$/u), revision: setupRevision }).strict();
+const setupAnswer = z.object({ question: setupQuestionRef, choice: z.enum(["1", "2", "3", "skip"]) }).strict();
 export const MachineSetupAnswerRequestSchema = z.discriminatedUnion("action", [
-  z.object({ action: z.literal("answer"), question: setupQuestionRef, choice: z.enum(["1", "2", "3", "skip"]) }).strict(),
+  setupAnswer.extend({ action: z.literal("answer") }),
+  z.object({ action: z.literal("answerMany"), answers: z.array(setupAnswer).min(1).max(5) }).strict(),
   z.object({ action: z.literal("skipAll"), questions: z.array(setupQuestionRef).min(1).max(5) }).strict(),
 ]);
 export const MachineSetupAnswerResultSchema = z.object({ questions: z.array(MachineSetupQuestionSchema).max(5) });

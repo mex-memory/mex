@@ -44,7 +44,10 @@ export function readSetupQuestions(
     const { id, type, question, details, choices, suggested } = gap;
     const view: MachineSetupQuestion = {
       id, type, question: stripHidden(question), details: details.map(stripHidden),
-      choices: choices.map(({ key, label }) => ({ key, label: stripHidden(label) })), suggested,
+      choices: choices.map(({ key, label }, index) => ({
+        key, label: stripHidden(label),
+        evidence: (type === "rule-conflict" || type === "test-command") && details[index] ? stripHidden(details[index]!) : undefined,
+      })), suggested,
     };
     const visible = JSON.stringify(view);
     if (hasSecret(visible) || /<\/?private>/iu.test(visible)) return [];
