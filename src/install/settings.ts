@@ -1,4 +1,5 @@
 import { isAbsolute, join } from "node:path";
+import { editSettingsDocument, settingsDocument, SettingsSyntaxError } from "./settings-document.js";
 
 export type Agent = "claude-code" | "codex" | "copilot";
 type ObjectValue = Record<string, unknown>;
@@ -43,10 +44,9 @@ export function agentSettings(user: string, env: NodeJS.ProcessEnv): Record<Agen
 }
 
 export function parseSettings(bytes: Buffer | null): ObjectValue {
-  const text = bytes?.toString("utf8").replace(/^\uFEFF/, "") ?? "{}";
-  const result: unknown = JSON.parse(text);
-  if (!object(result) || (result.hooks !== undefined && !object(result.hooks))) throw new Error("Expected a settings object with a hooks object.");
-  if (result.hooks && Object.values(result.hooks).some(groups => !Array.isArray(groups))) throw new Error("Expected hook event arrays.");
+  const result = bytes === null ? {} : settingsDocument(bytes).value;
+  if (!object(result) || (result.hooks !== undefined && !object(result.hooks))) throw new SettingsSyntaxError(1, "Expected a settings object with a hooks object.");
+  if (result.hooks && Object.values(result.hooks).some(groups => !Array.isArray(groups))) throw new SettingsSyntaxError(1, "Expected hook event arrays.");
   return result;
 }
 
@@ -81,7 +81,7 @@ const quotePowerShell = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 /** The same keys first, in their old order; new ones after. */
 function inOrder(value: ObjectValue, keys: readonly string[]): ObjectValue {
-  const out: ObjectValue = {};
+  const out: ObjectValue = Object.create(null) as ObjectValue;
   for (const key of keys) if (Object.hasOwn(value, key)) out[key] = value[key];
   for (const [key, item] of Object.entries(value)) if (!Object.hasOwn(out, key)) out[key] = item;
   return out;
@@ -101,7 +101,7 @@ function sameSettings(a: ObjectValue, b: ObjectValue): boolean {
   return canonical(aRest) === canonical(bRest) && events(aHooks) === events(bHooks);
 }
 
-function ownedHandler(ownedCommands: readonly HookCommand[]): (handler: unknown) => boolean {
+export function ownedHandler(ownedCommands: readonly HookCommand[]): (handler: unknown) => boolean {
   return handler => isLegacyHandler(handler) || (object(handler) && ownedCommands.some(owned => {
     const args = handler.args;
     const shellPrefix = [owned.path, ...owned.args].map(quoteSh).join(" ");
@@ -149,8 +149,25 @@ export function registeredHookEvents(settings: ObjectValue, agent: Agent, comman
 export function withoutSettings(bytes: Buffer | null, ownedCommands: readonly HookCommand[]): Buffer | null {
   if (bytes === null) return null;
   const settings = parseSettings(bytes);
-  return removeHandlers(settings, ownedHandler(ownedCommands)) ? Buffer.from(`${JSON.stringify(settings, null, 2)}\n`) : bytes;
+  return removeHandlers(settings, ownedHandler(ownedCommands)) ? editSettingsDocument(bytes, settings) : bytes;
 }
+
+export function hookGroup(agent: Agent, event: string, command: HookCommand, platform: NodeJS.Platform) {
+  const args = [...command.args, agent, event];
+  const shell = [command.path, ...args].map(quoteSh).join(" ");
+  const powershell = `& ${[command.path, ...args].map(quotePowerShell).join(" ")}`;
+  if (agent === "copilot") {
+    return { type: "command", bash: shell, powershell, timeoutSec: event === "sessionEnd" ? 5 : 10 };
+  }
+  const handler = agent === "claude-code"
+    ? { type: "command", command: command.path, args, timeout: event === "SessionEnd" ? 1 : 10, onFailure: "continue" }
+    : { type: "command", command: shell,
+      ...(platform === "win32" ? { commandWindows: powershell } : {}),
+      timeout: event === "SessionEnd" ? 3 : 10 };
+  return { hooks: [handler] };
+}
+
+export function sameHookDefinition(a: unknown, b: unknown): boolean { return canonical(a) === canonical(b); }
 
 export function installSettings(bytes: Buffer | null, agent: Agent, command: HookCommand, platform: NodeJS.Platform, ownedCommands: readonly HookCommand[] = [command]): Buffer {
   const original = parseSettings(bytes);
@@ -165,28 +182,14 @@ export function installSettings(bytes: Buffer | null, agent: Agent, command: Hoo
   const hooks = object(settings.hooks) ? settings.hooks : {};
   settings.hooks = hooks;
   for (const event of EVENTS[agent]) {
-    const args = [...command.args, agent, event];
-    const shell = [command.path, ...args].map(quoteSh).join(" ");
-    const powershell = `& ${[command.path, ...args].map(quotePowerShell).join(" ")}`;
-    if (agent === "copilot") {
-      // Flat handlers; bash and powershell are both given so one file works on every OS.
-      hooks[event] = [...(hooks[event] as unknown[] | undefined ?? []),
-        { type: "command", bash: shell, powershell, timeoutSec: event === "sessionEnd" ? 5 : 10 }];
-      continue;
-    }
-    const handler = agent === "claude-code"
-      ? { type: "command", command: command.path, args, timeout: event === "SessionEnd" ? 1 : 10, onFailure: "continue" }
-      : { type: "command", command: shell,
-        ...(platform === "win32" ? { commandWindows: powershell } : {}),
-        timeout: event === "SessionEnd" ? 3 : 10 };
-    hooks[event] = [...(hooks[event] as unknown[] | undefined ?? []), { hooks: [handler] }];
+    hooks[event] = [...(hooks[event] as unknown[] | undefined ?? []), hookGroup(agent, event, command, platform)];
   }
   // A repeated install doesn't touch the file, whitespace, BOM and CRLF
   // included; a real change keeps the person's key and event order.
   if (bytes !== null && sameSettings(settings, original)) return bytes;
   settings = inOrder(settings, keys);
   settings.hooks = inOrder(hooks, events);
-  return Buffer.from(`${JSON.stringify(settings, null, 2)}\n`);
+  return editSettingsDocument(bytes, settings);
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -220,5 +223,5 @@ export function undoSettings(current: Buffer, before: Buffer | null, after: Buff
     throw new Error("An installed setting was edited; review it before uninstalling.");
   };
   const result = undo(parseSettings(current), before === null ? {} : parseSettings(before), parseSettings(after));
-  return Buffer.from(`${JSON.stringify(result ?? {}, null, 2)}\n`);
+  return editSettingsDocument(current, object(result) ? result : {});
 }

@@ -287,7 +287,14 @@ program.command("on")
   .option("--lever <name>", "Turn a ledger-paused lever back on for a fresh trial")
   .option("--json", "Print the saved switch state")
   .action(async (options: { all?: boolean; lever?: string; json?: boolean }) => {
-    try { const { runCheckoutSwitch } = await import("./controls/cli.js"); runCheckoutSwitch(true, options); }
+    try {
+      const { runCheckoutSwitch } = await import("./controls/cli.js");
+      runCheckoutSwitch(true, options);
+      if (options.all) {
+        const { checkCommandHooks } = await import("./install/hook-command-check.js");
+        await checkCommandHooks(["on", "--all"]);
+      }
+    }
     catch (error) { console.error((error as Error).message); process.exitCode = 1; }
   });
 
@@ -323,6 +330,7 @@ program
     const opts = command.optsWithGlobals();
     try {
       showFirstRunNotice();
+      // The background process checks hooks when the dashboard opens, so the launch never waits on it.
       if (!opts.foreground) {
         const { findSetupProjectRoot } = await import("./setup/entry.js");
         if (existsSync(join(findSetupProjectRoot(), ".mex", "ROUTER.md"))) {

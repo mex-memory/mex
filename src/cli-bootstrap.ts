@@ -4,6 +4,7 @@ import { pathToFileURL } from "node:url";
 import { unsupportedNodeMessage } from "./node-version.js";
 import { VERSION } from "./version.js";
 import { runRemovedCommand } from "./removed-commands.js";
+import { checkCommandHooks } from "./install/hook-command-check.js";
 
 let isMainModule = false;
 if (process.argv[1]) {
@@ -72,7 +73,10 @@ if (isMainModule) {
       const { drawEarlyHeader } = await import("./repo-start/early-header.js");
       drawEarlyHeader();
     } catch { /* the screen still draws the header once the command is loaded */ }
+    await checkCommandHooks(process.argv.slice(2));
     const { runCli } = await import("./cli.js");
     runCli();
+  } else {
+    await checkCommandHooks(process.argv.slice(2));
   }
 }

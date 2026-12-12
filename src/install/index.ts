@@ -17,6 +17,8 @@ import { binaryFileName, findNativeBinary, selfTestBinary, type SelfTestResult }
 import { cliEntryPath, launcherFile } from "../hooks/shim/launcher.js";
 import { assertUntracked, clearUntrackedCache, digest, equalSnapshot, installationTracking, installPath, isDigest, matchesRecorded, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, prepareUntracked, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
 import { agentSettings, agentSettingsPath, AGENT_COMMANDS, CODEX_TRUST_NOTICE, FAILURE_BLOCKS, installSettings, withoutSettings, isLegacyHandler, ownedHookGroups, parseSettings, removeHandlers, undoSettings, type Agent, type HookCommand } from "./settings.js";
+import { editSettingsDocument } from "./settings-document.js";
+import { replaceHookSettings } from "./settings-write.js";
 import { decodeRecorded, restoreSettings } from "./recovery.js";
 import { opencodePlugin, OPENCODE_PLUGIN_MARKER } from "./opencode-plugin.js";
 import { journaledExcludeFiles, restoreExcludeBlocks } from "../repo-start/exclude.js";
@@ -102,7 +104,8 @@ function recordChange(writer: RecordWriter, change: InstallChange, options: Inst
   options.beforeWrite?.(change);
   try {
     if (change.after.data !== null) recordCreatedParent(writer, change.path);
-    replaceFile(change.path, change.before, change.after);
+    if (runtime) replaceFile(change.path, change.before, change.after);
+    else replaceHookSettings(writer.location.home, change.path, change.before, change.after);
   } catch (error) {
     // A checked replacement that failed did not apply this delta. Retain its
     // audit bytes, but don't let a later undo treat a concurrent user edit as
@@ -418,7 +421,10 @@ function retireEarlyHooks(copilot: string, plugin: string | undefined, home: str
         }
         if (!equalSnapshot(before, after)) {
           assertUntracked(target);
-          if (writer) replaceFile(target, before, after);
+          if (writer) {
+            if (kind === "settings") replaceHookSettings(home, target, before, after);
+            else replaceFile(target, before, after);
+          }
           result.changes.push({ path: target, agent, kind, before, after });
         }
         // The retired settings must not be restored by a later uninstall.
@@ -607,7 +613,7 @@ function cleanLegacyProjectSettings(cwd: string, result: InstallResult, writer: 
       }
       throw error;
     }
-    const change: InstallChange = { path, agent: "legacy", kind: "settings", before, after: { data: Buffer.from(`${JSON.stringify(settings, null, 2)}\n`).toString("base64"), mode: before.mode } };
+    const change: InstallChange = { path, agent: "legacy", kind: "settings", before, after: { data: editSettingsDocument(snapshotBytes(before), settings).toString("base64"), mode: before.mode } };
     if (writer) recordChange(writer, change, options); result.changes.push(change);
   }
 }
@@ -668,8 +674,8 @@ function installationRunner(options: LocationOptions): string | undefined {
 
 export interface UninstallResult { restored: string[]; conflicts: string[]; notes: string[]; purged: boolean; }
 
-export function restoreChange(row: InstallRow): void {
-  if (row.key === `${PREFIX}settings`) { assertUntracked(row.path); restoreSettings(row); return; }
+export function restoreChange(row: InstallRow, home: string): void {
+  if (row.key === `${PREFIX}settings`) { assertUntracked(row.path); restoreSettings(home, row); return; }
   restoreRuntime([row]);
 }
 
@@ -720,7 +726,7 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
       for (const row of settings) {
         if (blockedPaths.has(row.path)) continue;
         try {
-          restoreChange(row);
+          restoreChange(row, location.home);
           writer.db.prepare("UPDATE installs SET key=? WHERE id=?").run(`restored:${row.key}`, row.id);
           result.restored.push(row.path);
         } catch { blockedPaths.add(row.path); result.conflicts.push(row.path); }
