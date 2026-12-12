@@ -90,7 +90,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     const brief = main.getByRole("region", { name: "What the agent gets" });
     await expect(brief).toContainText("Not yet accepted:");
     expect({ header: (await header.boundingBox())!.y, tabs: (await nav.boundingBox())!.y }).toEqual(top);
-    await expect(main.getByText("In the brief").locator("..")).toContainText("4 items");
+    await expect(main.getByRole("region", { name: "What the agent gets" })).toContainText("4 items");
     await verify("files-brief");
     await button(page, "Copy").click();
     const exact = await brief.locator("pre").textContent();
@@ -131,7 +131,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     await expect(main.getByRole("link", { name: "Storefront" })).toBeVisible();
     await verify("files-brief-all-repos");
     await open(page, "/repos/design-kit/knowledge/brief");
-    await expect(main.getByText("In the brief").locator("..")).toContainText("0 items");
+    await expect(main.getByRole("region", { name: "What the agent gets" })).toContainText("0 items");
     await verify("files-brief-empty");
     await open(page, storefront + "/brief", "brief-failed");
     await expect(main.getByRole("alert")).toContainText("A brief needs MEX's native check evaluator");

@@ -49,7 +49,7 @@ test("fixture tool routes handle missing and empty checkout results without API 
   await expect(page.getByText("No rule files found.")).toBeVisible();
   await scan(page);
   await page.getByRole("link", { name: "Brief preview" }).click();
-  await expect(page.getByText("In the brief").locator("..")).toContainText("0 items");
+  await expect(page.getByRole("region", { name: "What the agent gets" })).toContainText("0 items");
   await expect(page.getByRole("region", { name: "What the agent gets" })).toContainText("[mex start-preview]");
   await scan(page);
   await page.goto(`${origin}${storefront}/brief?fixture=brief-failed`);

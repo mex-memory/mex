@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { MachineRuleWriteSchema, type MachineKnowledgeCheckout, type MachineKnowledgeRules, type MachineRuleUpdate } from "@mex/hub-contracts/machine";
+import { liveSessions } from "../../knowledge/agents-in-use.js";
 import { recordLocation, type LocationOptions } from "../../record/location.js";
 import { ControlSnapshot } from "./control-snapshot.js";
 import { parseKnowledgeCheckout, registeredKnowledgeCheckout } from "./knowledge-checkout.js";
@@ -151,6 +152,14 @@ export class RuleFilesData {
     this.#clearWait(key);
     if (this.#closed) return;
     work.timer = setTimeout(() => {
+      // A session can last for hours. Start a process only once it has ended.
+      const { home, checkout } = this.#scope(work.scope);
+      const agents = liveSessions(checkout, home);
+      if (agents.length) {
+        this.#publish(key, { ...work.approval.view, state: "waiting", agents });
+        this.#schedule(key, work);
+        return;
+      }
       void this.#apply(work.scope, work.approval, false, true).catch(error => {
         if (this.#closed || this.#waiting.get(key) !== work) return;
         if (error instanceof HubRequestError && error.code === "MEX_BUSY" && performance.now() - (work.busySince ??= performance.now()) < 5_000) {

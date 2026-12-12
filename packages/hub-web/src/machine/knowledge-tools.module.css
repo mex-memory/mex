@@ -13,7 +13,7 @@
 .checkout [data-slot="native-select-wrapper"] { flex: 1 1 180px; }
 .small { font-size: 13px; color: var(--muted-foreground); }
 
-.table, .card, .updateCard, .brief, .count { border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
+.table, .card, .updateCard, .brief { border: 1px solid var(--border); border-radius: 10px; min-width: 0; }
 .table table { width: 100%; table-layout: fixed; border-collapse: separate; border-spacing: 0; text-align: left; }
 .table tr > :is(th, td) { padding: 11px 14px; border-bottom: 1px solid var(--border); vertical-align: middle; }
 .table thead th { background: var(--muted); font-size: 12px; color: var(--muted-foreground); font-weight: 550; }
@@ -34,6 +34,7 @@
 .card { display: grid; padding: 16px 18px; gap: 9px; }
 .actions, .updateStatus, .controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px 12px; }
 .answerForm, .answerForm fieldset { display: grid; gap: 8px; }
+.answerForm fieldset { margin: 0; padding: 0; border: 0; }
 .answerForm label { display: flex; align-items: baseline; gap: 8px; }
 .answerForm input { accent-color: var(--primary); }
 .generated li { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 14px; }
@@ -62,10 +63,7 @@
 .briefHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 16px; background: var(--muted); border-bottom: 1px solid var(--border); font-size: 13px; }
 .briefHeader button { border: 0; box-shadow: none; background: transparent; color: var(--link); min-height: 28px; height: auto; padding: 2px 0; }
 .briefHeader button svg { display: none; }
-.count { justify-self: start; min-width: min(100%, 260px); padding: 14px 16px; font-size: 15px; }
-.count span { display: block; color: var(--muted-foreground); font-size: 13px; }
 @media (max-width: 520px) {
   .table tr > :is(th, td) { padding: 9px 8px; }
   .table .status { gap: 3px; }
-  .count { justify-self: stretch; }
 }

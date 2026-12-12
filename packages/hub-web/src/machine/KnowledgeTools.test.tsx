@@ -38,7 +38,7 @@ it("requires a choice before saving a revised setup answer", async () => {
   await user.click(save);
   expect(await screen.findByText("Answer saved.")).toBeVisible();
   expect(screen.getByRole("button", { name: "Change answer" })).toHaveFocus();
-  expect(screen.getByRole("region", { name: "Your files disagreed" })).toHaveTextContent("MEX gives Run pnpm test.");
+  expect(screen.getByRole("region", { name: "Your files disagreed" })).toHaveTextContent("MEX gives: Run pnpm test.");
 });
 
 it("reviews the diff, queues the update, and can override the wait", async () => {
@@ -56,7 +56,7 @@ it("uses repo links and previews a different agent and starting folder", async (
   expect(await screen.findByText("Which repo do you want to preview a brief for?")).toBeVisible();
   await user.click(screen.getByRole("link", { name: "Storefront" }));
   expect(await screen.findByRole("region", { name: "What the agent gets" })).toHaveTextContent("Not yet accepted:");
-  expect(screen.getByText("In the brief").parentElement).toHaveTextContent("4 items");
+  expect(screen.getByRole("region", { name: "What the agent gets" })).toHaveTextContent("4 items");
   await user.selectOptions(screen.getByRole("combobox", { name: "Agent" }), "codex");
   expect(await screen.findByText("Codex · whole repo")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Starting in Whole repo" }));
@@ -64,7 +64,7 @@ it("uses repo links and previews a different agent and starting folder", async (
   await user.click(await screen.findByRole("button", { name: "Use api" }));
   expect(await screen.findByText("Codex · packages/api")).toBeVisible();
   expect(screen.getByRole("button", { name: "Starting in packages/api" })).toHaveFocus();
-  expect(screen.getByText("In the brief").parentElement).toHaveTextContent("1 item");
+  expect(screen.getByRole("region", { name: "What the agent gets" })).toHaveTextContent("1 item");
 });
 
 it("shows a retryable evaluator error", async () => {

@@ -54,12 +54,11 @@ function BriefCheckout({ scope, preview, browse }: {
       <Button variant="outline" type="button" size="sm" onClick={() => void result.refetch()}>Try again</Button>
     </div> : result.data ? <>
       <section className={styles.brief} aria-label="What the agent gets">
-        <div className={styles.briefHeader}><span>{ruleAgentLabels[agent]} · {path ?? "whole repo"}</span>
+        <div className={styles.briefHeader}><span>{ruleAgentLabels[agent]} · {path ?? "whole repo"} · {number.format(result.data.included)} {result.data.included === 1 ? "item" : "items"}</span>
           <CopyButton key={agent + (path ?? "") + result.data.text} label="Copy" text={result.data.text} />
         </div>
         <pre><code>{result.data.text}</code></pre>
       </section>
-      <div className={styles.count}><span>In the brief</span><strong>{number.format(result.data.included)}</strong> {result.data.included === 1 ? "item" : "items"}</div>
     </> : <p role="status">Preparing the brief…</p>}
     <p className={styles.small}>“Not yet accepted” marks knowledge nobody has accepted yet, such as rules still on trial. Previewing here doesn’t count as giving it to an agent.</p>
   </>;

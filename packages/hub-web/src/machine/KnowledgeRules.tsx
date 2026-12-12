@@ -65,7 +65,7 @@ function ConflictCard({ conflict, busy, save }: {
     <h2 id={heading}>Your files disagreed</h2>
     <p>{conflict.details.map((detail, index) => <Fragment key={index}>{index > 0 && " "}<CodeText text={detail} /></Fragment>)}
       {conflict.chosen && <> At setup you chose <strong><CodeText text={conflict.chosen} /></strong>.</>}
-      {conflict.gives ? <> MEX gives <CodeText text={conflict.gives} /></>
+      {conflict.gives ? <> MEX gives: <CodeText text={conflict.gives} /></>
         : conflict.chosen && <> MEX isn’t giving a rule from this answer right now.</>}
     </p>
     <div className={styles.actions}>
