@@ -287,7 +287,7 @@ it("shares Given and Held back semantics with mex what and Home", async () => {
   delivery("s", at(-500), "held-back");
   const terminal = runNative("--what", "s");
   const browser = (await list()).sessions[0];
-  const homeWeek = readHomeMetrics(location(), "UTC", clock).activity.at(-1)!;
+  const homeWeek = (await readHomeMetrics(location(), "UTC", clock, new AbortController().signal)).activity.at(-1)!;
   expect([terminal.gave, terminal.withheld]).toEqual([2, 1]);
   expect([browser.gave, browser.heldBack]).toEqual([terminal.gave, terminal.withheld]);
   expect([homeWeek.gave, homeWeek.heldBack]).toEqual([terminal.gave, terminal.withheld]);

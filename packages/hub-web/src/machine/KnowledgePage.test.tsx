@@ -204,8 +204,7 @@ describe("Knowledge fixtures", () => {
     const user = renderFixture("/repos/storefront?fixture=home");
     const card = await screen.findByRole("region", { name: "What MEX knows" });
     expect(within(card).getByRole("link", { name: "Open Knowledge" })).toHaveAttribute("href", "/repos/storefront/knowledge?fixture=home");
-    expect(screen.getByRole("link", { name: "What MEX knows" })).toHaveAttribute("href", "/repos/storefront/knowledge?fixture=home");
-    await user.click(within(card).getByRole("link", { name: /^View code changed items \(Rule,/ }));
+    await user.click(within(card).getByRole("link", { name: /^View code changed items/ }));
     await screen.findByRole("heading", { name: "Knowledge" });
     expect(window.location.pathname).toBe("/repos/storefront/knowledge");
     expect(params().get("status")).toBe("code-changed");

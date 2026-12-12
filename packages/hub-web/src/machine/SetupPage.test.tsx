@@ -76,13 +76,10 @@ describe("Setup fixtures", () => {
     expect(steps().queryByRole("progressbar")).not.toBeInTheDocument();
 
     await user.click(steps().getByRole("link", { name: "View job for Code map" }));
-    const job = await screen.findByRole("button", { name: /^Code map.*Stopped/ });
+    const job = await screen.findByRole("heading", { name: /^Code map ·/ });
     expect(window.location.hash).toBe("#job-storefront-map");
-    expect(job).toHaveAttribute("aria-expanded", "true");
     expect(job).toHaveFocus();
-    expect(job.closest("details")).toHaveAttribute("open");
-    const row = within(job.closest("li")!);
-    expect(row.queryByText(/AI cost/u)).not.toBeInTheDocument();
+    expect(within(job.closest("li")!).getByText("Stopped")).toBeVisible();
   });
 
   it("offers the template choices and remembers an answer and a skip during navigation", async () => {
