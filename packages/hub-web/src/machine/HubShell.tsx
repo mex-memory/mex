@@ -18,6 +18,7 @@ import { dashboardTitle } from "./title";
 import type { AgentsPreview, HomeOverview, HubJob, HubPreview, JobAction, KnowledgePreview, MachineAgent, ReviewPreview, SettingsPreview, SetupPreview } from "./types";
 import { HubBanners, type PageLoad } from "./ui";
 import styles from "./machine.module.css";
+import "./activity-header.css";
 
 const AgentsPage = lazy(() => import("./AgentsPage"));
 const ChooseRepos = lazy(() => import("./ChooseRepos"));
@@ -292,7 +293,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
       {(projects || machine) ? (
         <>
           {!itemsPage && tabs && !missingRepo && <div className={styles.sectionHeader}
-            data-activity-page={page === "sessions" || page === "usage" ? page : undefined}>
+            data-activity-page={section === "activity" ? page : undefined}>
             <div>
               <h1 className={styles.pageTitle}>{sectionTitle[section as keyof typeof sectionTitle]}</h1>
               {section === "activity" && <p className={styles.muted}>What MEX did in your sessions, and the work it runs in the background.</p>}
