@@ -1,7 +1,10 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it, vi } from "vitest";
+import { planNative } from "../../knowledge/native-plan.js";
+import { writeNative } from "../../knowledge/native-write.js";
 import { parseEntry, serializeEntry } from "../../knowledge/entry.js";
 import { publishNotes, snapshotNotes } from "../../knowledge/personal-store.js";
 import { claimModelBatch, enqueueModelBatch } from "../../model-runner/budget-queue.js";
@@ -117,4 +120,32 @@ it("reads the durable outcome and shows only actionable gaps in the job summary"
     expect(kind.display?.(done, reader)?.summary).toBe("read 9 sources · 3 rules learned · 1 to confirm · Sign in to GitHub to read private reviews.");
     expect(kind.details?.(done, reader)).toContain(checkpoint.gaps[0]);
   } finally { reader.close(); f.dispose(); }
+});
+
+it.each(["queued", "waiting", "paused"] as const)("removes the run’s notes and local agent rules when stopped from %s", state => {
+  const root = mkdtempSync(join(tmpdir(), "mex-deep-stop-"));
+  const location = { home: join(root, ".mex-home"), isNetwork: () => false };
+  execFileSync("git", ["init", "-q", root], { windowsHide: true });
+  mkdirSync(join(root, ".claude"));
+  mkdirSync(join(root, "src"));
+  const writer = openRecord(location);
+  const project = writer.register(projectIdentity(root)).id;
+  try {
+    const { job } = enqueueJob(writer, { kind: LEARN_KIND, projectId: project });
+    writer.db.prepare("UPDATE jobs SET state=?,reason=? WHERE id=?").run(state, state === "waiting" ? "Offline" : null, job.id);
+    writer.db.prepare("INSERT INTO settings VALUES(?, 'learning.alwaysOn', 'true')").run(project);
+    const before = snapshotNotes(writer, project);
+    const raw = rawRule(1, "active");
+    publishNotes(writer, project, before, new Map([[idFor(1), raw]]), () => rememberNote(writer, job, idFor(1), undefined, raw));
+    const plan = planNative(root, ["claude-code"], [{ entry: parseEntry(raw), level: "personal" }]);
+    const written = writeNative(plan, { root, writer, projectDirectory: join(writer.location.home, "projects", project) });
+    const seen = (written.written ?? []).map(file => join(root, file));
+    expect(seen.some(file => readFileSync(file, "utf8").includes("stable adapter"))).toBe(true);
+    expect(requestJob(writer, job.id, "cancel").state).toBe("cancelled");
+    expect(snapshotNotes(writer, project).files.has(idFor(1))).toBe(false);
+    expect(seen.every(file => !existsSync(file) || !readFileSync(file, "utf8").includes("stable adapter"))).toBe(true);
+  } finally {
+    writer.close();
+    rmSync(root, { recursive: true, force: true });
+  }
 });

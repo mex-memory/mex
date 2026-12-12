@@ -1,11 +1,11 @@
 import { useEffect, useState } from "react";
-import { useQuery, useQueryClient } from "@tanstack/react-query";
-import type { MachineRepoSetup, MachineSetupQuestion, MachineSetupSnapshot, MachineSetupStep } from "@mex/hub-contracts/machine";
+import { useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
+import type { MachineDeepAgentId, MachineDeepOffer, MachineSetupLearning, MachineRepoSetup, MachineSetupQuestion, MachineSetupSnapshot, MachineSetupStep } from "@mex/hub-contracts/machine";
 import { HubProblemError } from "./api";
 import { queryOptions, type ControlConnection } from "./data";
 import { knowledgeSaveError, retryKnowledgeBusy, useKnowledgeWrite } from "./knowledge-write-state";
 import { getSetup, setupActions } from "./setup-api";
-import type { SetupControls } from "./types";
+import type { SetupControls, SetupPreview } from "./types";
 
 export function useLiveSetup({ events, csrfToken, reportDataError }: ControlConnection, repoId?: string) {
   const client = useQueryClient();
@@ -16,30 +16,14 @@ export function useLiveSetup({ events, csrfToken, reportDataError }: ControlConn
   });
   const raw = query.data?.repo;
   const api = setupActions(repoId ?? "", csrfToken);
-  const offerRevision = raw?.offerRevision;
-  const quoteKey = ["setup-quote", repoId, offerRevision] as const;
-  const quote = useQuery({
-    queryKey: quoteKey, enabled: !!repoId && !!offerRevision,
-    queryFn: ({ signal }) => {
-      const request = crypto.randomUUID();
-      return retryKnowledgeBusy(() => api.quote(offerRevision!, request, signal));
-    },
-    staleTime: 4 * 60_000, networkMode: "always", retry: false,
-  });
-  useEffect(() => {
-    if (query.error) reportDataError(query.error);
-    if (quote.error) reportDataError(quote.error);
-  }, [query.error, quote.error, reportDataError]);
+  useEffect(() => { if (query.error) reportDataError(query.error); }, [query.error, reportDataError]);
 
   const write = useKnowledgeWrite();
   const [feedback, setFeedback] = useState<string>();
   const [answered, setAnswered] = useState<{ checkout: string; questions: MachineSetupQuestion[] }>();
-  const offer = raw?.learnDeeper ?? (offerRevision
-    ? quote.data ?? (quote.isError ? { state: "unavailable" as const, reason: "The learning estimate couldn’t be prepared." } : undefined)
-    : undefined);
   const waiting = raw?.questions ?? [];
   const outcomes = raw && answered?.checkout === raw.checkout ? answered.questions : [];
-  const repo = raw && { ...raw, learnDeeper: offer, questions: [
+  const repo = raw && { ...raw, questions: [
     ...waiting.filter(({ id }) => !outcomes.some(question => question.id === id)), ...outcomes,
   ] };
 
@@ -57,7 +41,6 @@ export function useLiveSetup({ events, csrfToken, reportDataError }: ControlConn
       setFeedback(knowledgeSaveError(error, "Couldn’t save. Try again."));
       if (error instanceof HubProblemError && error.status === 409) {
         void client.invalidateQueries({ queryKey: key });
-        void client.invalidateQueries({ queryKey: quoteKey });
       }
     });
   }
@@ -79,14 +62,6 @@ export function useLiveSetup({ events, csrfToken, reportDataError }: ControlConn
       const revision = raw?.steps.find(({ jobId }) => jobId === id)?.revision;
       if (revision) apply(key => api.step(id, action, revision, key), stepSaved);
     },
-    startLearning(_repo, accepted) {
-      const revision = accepted.revision;
-      if (revision) apply(key => api.learn(revision, key), stepSaved);
-    },
-    skipLearning() {
-      const revision = offer?.state === "offered" ? offer.quote.revision : undefined;
-      if (revision) apply(key => api.skip(revision, key), () => updateRepo(value => ({ ...value, offerRevision: undefined, learnDeeper: { state: "skipped" } })));
-    },
     replyToQuestion(_repo, id, choice) {
       const revision = waiting.find(q => q.id === id)?.revision;
       if (revision && (choice === "1" || choice === "2" || choice === "3" || choice === "skip")) {
@@ -99,4 +74,48 @@ export function useLiveSetup({ events, csrfToken, reportDataError }: ControlConn
     },
   };
   return { query, repo, controls, pending: write.pending, feedback: write.status ?? feedback };
+}
+
+export function useDeepOffers(repoIds: string[], agent: MachineDeepAgentId | undefined, live?: ControlConnection, preview?: SetupPreview) {
+  const csrf = live?.csrfToken ?? "";
+  const metadata = useQueries({ queries: repoIds.map(repoId => ({
+    queryKey: ["deep-offer", repoId],
+    queryFn: ({ signal }: { signal: AbortSignal }): Promise<MachineDeepOffer> => {
+      if (!preview) return setupActions(repoId, csrf).offer(signal);
+      const repo = preview.data.repos.find(row => row.repoId === repoId);
+      return Promise.resolve({
+        revision: "0".repeat(64), preferred: "claude-code",
+        agents: [{ id: "claude-code", name: "Claude Code" }, { id: "codex", name: "Codex" }],
+        run: repo?.steps.find(step => step.kind === "learn-deeper" && step.state !== "cancelled")?.jobId,
+        blocked: repo?.learnDeeper?.state === "unavailable" ? repo.learnDeeper.reason : undefined,
+      });
+    },
+    staleTime: 10_000, retry: false, networkMode: "always" as const,
+  })) });
+  const agents = metadata.find(row => row.data)?.data?.agents ?? [];
+  const preferred = metadata[0]?.data?.preferred;
+  const selected = agent ?? agents.find(row => !row.reason && row.id === preferred)?.id ?? agents.find(row => !row.reason)?.id;
+  const canUse = agents.some(row => row.id === selected && !row.reason);
+  const quotes = useQueries({ queries: repoIds.map((repoId, index) => {
+    const current = metadata[index]?.data;
+    return {
+      queryKey: ["setup-quote", repoId, current?.revision, selected],
+      enabled: !!selected && canUse && !!current && !current.blocked && !current.run,
+      queryFn: ({ signal }: { signal: AbortSignal }): Promise<MachineSetupLearning> => {
+        if (preview) {
+          const offer = preview.data.repos.find(row => row.repoId === repoId)?.learnDeeper;
+          if (offer?.state === "offered") return Promise.resolve({ state: "offered", quote: {
+            ...offer.quote, revision: "1".repeat(64), agent: selected === "codex" ? "Codex" : "Claude Code",
+          } });
+          return Promise.resolve(offer ?? { state: "unavailable", reason: "No estimate for this repo." });
+        }
+        const key = crypto.randomUUID();
+        return retryKnowledgeBusy(() => setupActions(repoId, csrf).quote(current!.revision, selected!, key, signal));
+      },
+      refetchInterval: (query: { state: { data?: MachineSetupLearning; status: string } }) =>
+        query.state.data?.state === "unavailable" && query.state.data.retry || query.state.status === "error" ? 10_000 : false as const,
+      staleTime: 4 * 60_000, retry: false, networkMode: "always" as const,
+    };
+  }) });
+  return { agents, selected, metadata, quotes };
 }

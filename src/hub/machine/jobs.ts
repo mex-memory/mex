@@ -5,6 +5,7 @@ import { openRecordReadOnly, type RecordReader, type RecordWriter } from "../../
 import { jobListItem, listJobs, MAX_SAME_FAILURES, requestJob, type JobListItem, type JobRow } from "../../record/jobs.js";
 import type { LocationOptions } from "../../record/location.js";
 import "../../record/job-kinds.js";
+import { deepActivity, deepFailure, deepProgress } from "./deep-analysis.js";
 import { readStore } from "./read.js";
 
 const JOB_LIMIT = 100;
@@ -57,15 +58,21 @@ function resultFor(kind: string, count: number): MachineJob["result"] {
   }
 }
 
-function toHubJob(job: JobProjection, details: JobDetails | undefined): MachineJob {
+function toHubJob(job: JobProjection, details: JobDetails | undefined, reader?: Pick<RecordReader, "setting">): MachineJob {
+  const deep = job.kind === "learn-deeper" || job.kind === "learn-deeper-weekly";
+  const count = deep && reader && details?.project_id ? deepProgress(deepActivity(reader, details.project_id, job.id)) : undefined;
+  const progress = count?.total ? { completed: count.done, total: count.total } : deep ? undefined : progressFor(job.doing);
+  const state = stateFor(job, details?.failures ?? 0);
+  if (deep && state.phase === "failed") state.cause = deepFailure(job.reason ?? null);
+  if (deep && state.phase === "waiting") state.reason = "Open Deep analysis to see why it’s waiting.";
   const { used, estimate } = job.tokens;
   return {
     id: job.id, repoId: details?.project_id ?? "", label: job.label, kind: job.kind,
-    state: stateFor(job, details?.failures ?? 0),
-    activity: job.doing ?? undefined,
-    progress: progressFor(job.doing),
+    state,
+    activity: deep ? undefined : job.doing ?? undefined,
+    progress,
     result: resultFor(job.kind, job.results),
-    cost: used || estimate !== null ? {
+    cost: !deep && (used || estimate !== null) ? {
       estimatedTokens: estimate ?? 0, ...(used ? { usedTokens: used } : {}),
       ...(job.kind === "learn-deeper-weekly" && (job.state === "queued" || job.state === "waiting") ? { startsWhenIdle: true } : {}),
     } : null,
@@ -81,7 +88,7 @@ export function readHubJobs(location: LocationOptions, focusedId?: string): Mach
     const details = reader.all<JobDetails>(`SELECT id,project_id,failures,params FROM jobs
       WHERE id IN (SELECT value FROM json_each(?)) LIMIT ?`, JSON.stringify(jobs.map(({ id }) => id)), JOB_LIMIT);
     const byId = new Map(details.map((row) => [row.id, row]));
-    const list = jobs.map((job) => toHubJob(job, byId.get(job.id)));
+    const list = jobs.map((job) => toHubJob(job, byId.get(job.id), reader));
     if (focusedId && !byId.has(focusedId)) {
       const focused = reader.get<JobWithProject>(jobById, focusedId);
       if (focused) return [...list.slice(0, JOB_LIMIT - 1), projectCurrent(reader, focused)];
@@ -156,6 +163,6 @@ export function changeHubJob(
     const changed = changes.get()?.count !== priorChanges && (updated.state !== current.state || updated.request !== current.request);
     return { status: changed ? 200 : 409, job };
   });
-  if (result.status === 200 && byAction[action] === "resume") ensureBackground({ ...location, force: true, env });
+  if (result.status === 200 && (byAction[action] === "resume" || byAction[action] === "cancel" && result.job.state.phase !== "stopped")) ensureBackground({ ...location, force: true, env });
   return result;
 }

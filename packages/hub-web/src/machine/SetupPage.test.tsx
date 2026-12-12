@@ -26,9 +26,9 @@ describe("Setup fixtures", () => {
     const offer = repo.learnDeeper;
     expect(offer?.state).toBe("offered");
     if (offer?.state !== "offered") throw new Error("The fixture needs a quote.");
-    expect(startFixtureLearning(repo, { ...offer.quote, tokens: 1 }, "2026-11-25T00:00:00Z")).toBe(repo);
+    expect(startFixtureLearning(repo, { ...offer.quote, seconds: 1 }, "2026-11-25T00:00:00Z")).toBe(repo);
     const queued = startFixtureLearning(repo, offer.quote, "2026-11-25T00:00:00Z");
-    expect(queued.steps.at(-1)).toMatchObject({ kind: "learn-deeper", state: "queued", estimate: { tokens: 48_000 } });
+    expect(queued.steps.at(-1)).toMatchObject({ kind: "learn-deeper", state: "queued", estimate: { seconds: 240 } });
     expect(startFixtureLearning(queued, offer.quote, "2026-11-25T00:00:00Z")).toBe(queued);
   });
 
@@ -45,7 +45,7 @@ describe("Setup fixtures", () => {
     ]);
     expect(screen.getByRole("region", { name: "Free setup" })).toHaveTextContent("Test and build commands for 3 packages.");
     expect(steps().getByRole("progressbar", { name: "Code map progress" })).toHaveAttribute("value", "1504");
-    expect(steps().getByText("About 4 minutes")).toBeVisible();
+    expect(steps().getByRole("link", { name: "Run Deep analysis" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "Setup questions" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "Summary" })).toBeVisible();
   });
@@ -85,51 +85,6 @@ describe("Setup fixtures", () => {
     expect(row.queryByText(/AI cost/u)).not.toBeInTheDocument();
   });
 
-  it("shows the estimate before consent and queues one job after keyboard confirmation", async () => {
-    const user = await openHub();
-    expect(steps().getByText("Give your agents what your team already knows.")).toBeVisible();
-    expect(within(steps().getByRole("list", { name: "What it learns" })).getAllByRole("listitem").map((item) => item.textContent))
-      .toEqual(["Review conventions", "Past decisions", "Known pitfalls"]);
-    const start = steps().getByRole("button", { name: "Deep analysis" });
-    start.focus();
-    await user.keyboard("{Enter}");
-    const dialog = within(await screen.findByRole("alertdialog", { name: "Learn from your team’s reviews?" }));
-    expect(dialog.getByText("About 4 minutes")).toBeVisible();
-    expect(dialog.queryByText(/tokens/u)).not.toBeInTheDocument();
-    expect(dialog.getByText(/Starts after the code map\./)).toBeVisible();
-    expect(dialog.getByText(/Claude Code plan/)).toBeVisible();
-    expect(dialog.getByText(/Lessons stay personal until you share them/)).toBeVisible();
-    expect(dialog.getByText(/every 7–14 days/)).toBeVisible();
-    await waitFor(() => expect(dialog.getByRole("button", { name: "Back" })).toHaveFocus());
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(start).toHaveFocus());
-    expect(steps().queryByRole("link", { name: "View job for Deep analysis" })).not.toBeInTheDocument();
-
-    await user.keyboard("{Enter}");
-    const reopened = within(await screen.findByRole("alertdialog", { name: "Learn from your team’s reviews?" }));
-    await waitFor(() => expect(reopened.getByRole("button", { name: "Back" })).toHaveFocus());
-    await user.tab();
-    expect(reopened.getByRole("button", { name: "Start learning" })).toHaveFocus();
-    await user.keyboard("{Enter}");
-    expect(steps().getByText("Starts after the code map and other setup work.")).toBeVisible();
-    expect(steps().getByText("Estimated time is about 4 minutes")).toBeVisible();
-    expect(steps().queryByRole("button", { name: "Deep analysis" })).not.toBeInTheDocument();
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Setup steps" })).toHaveFocus());
-
-    await user.click(steps().getByRole("link", { name: "View job for Deep analysis" }));
-    expect(await screen.findByRole("button", { name: /^Deep analysis.*Queued/ })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getAllByRole("button", { name: /^Deep analysis.*Queued/ })).toHaveLength(1);
-  });
-
-  it("skips learning without a job or charge and keeps the questions available", async () => {
-    const user = await openHub();
-    await user.click(steps().getByRole("button", { name: "Not now" }));
-    expect(steps().getByText(/Not started · run/)).toBeVisible();
-    expect(steps().getByText("mex learn", { exact: true })).toBeVisible();
-    expect(steps().queryByRole("link", { name: "View job for Deep analysis" })).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "Setup questions" })).toBeVisible();
-  });
-
   it("offers the template choices and remembers an answer and a skip during navigation", async () => {
     const user = await openHub();
     const conflict = screen.getByRole("group", { name: /Which is right\?/ });
@@ -158,14 +113,12 @@ describe("Setup fixtures", () => {
     expect(questions.queryByRole("button")).not.toBeInTheDocument();
   });
 
-  it("shows completed steps, gaps and the repo's Review link", async () => {
-    const user = await openHub("/repos/design-kit/setup?fixture=setup");
+  it("shows completed steps, gaps and the repo's Deep analysis link", async () => {
+    await openHub("/repos/design-kit/setup?fixture=setup");
     expect(steps().getByText("Done with gaps")).toBeVisible();
     expect(steps().getByText(/Four files couldn’t be read/)).toBeVisible();
     expect(steps().queryByText(/tokens/u)).not.toBeInTheDocument();
-    await user.click(steps().getByRole("link", { name: "Open Review" }));
-    expect(await screen.findByRole("heading", { level: 1, name: "Review" })).toBeVisible();
-    expect(window.location.pathname).toBe("/repos/design-kit/knowledge/review");
+    expect(steps().getByRole("link", { name: "View Deep analysis" })).toHaveAttribute("href", "/repos/design-kit/activity/deep-analysis?fixture=setup");
     expect(window.location.search).toBe("?fixture=setup");
   });
 
@@ -177,7 +130,7 @@ describe("Setup fixtures", () => {
     expect(screen.queryByRole("button", { name: "Copy command" })).not.toBeInTheDocument();
     expect(steps().queryByRole("button", { name: "Deep analysis" })).not.toBeInTheDocument();
     await chooseRepo(user, "Field notes");
-    expect(steps().getByText(/no GitHub or GitLab remote.*Nothing started/)).toBeVisible();
+    expect(steps().getByRole("link", { name: "Run Deep analysis" })).toBeVisible();
     expect(steps().queryByRole("link", { name: "View job for Deep analysis" })).not.toBeInTheDocument();
   });
 });

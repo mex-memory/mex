@@ -66,8 +66,7 @@ export function fixtureSetup(now: number): MachineSetup {
         learnDeeper: {
           state: "offered",
           quote: {
-            agent: "Claude Code", tokens: 48_000, seconds: 240, ceilingTokens: 72_000,
-            recentUse: "About 1.8% of your recorded use in the past week.", weekly: true, privateRepo: false,
+            agent: "Claude Code", seconds: 240, privateRepo: false,
           },
         },
         questions: [
@@ -189,13 +188,12 @@ export function updateFixtureRepo(setup: MachineSetup, repoId: string, update: (
 }
 
 export function startFixtureLearning(repo: MachineRepoSetup, quote: MachineSetupQuote, at: string): MachineRepoSetup {
-  if (repo.learnDeeper?.state !== "offered" || repo.learnDeeper.quote !== quote) return repo;
+  if (repo.learnDeeper?.state !== "offered" || repo.learnDeeper.quote.seconds !== quote.seconds) return repo;
   return {
     ...repo, learnDeeper: undefined,
     steps: [...repo.steps, {
       kind: "learn-deeper", jobId: repo.repoId + "-learn", label: "Deep analysis", state: "queued",
-      scope: repo.checkout, estimate: { tokens: quote.tokens, seconds: quote.seconds },
-      cost: noCost, startedAt: at, finishedAt: null,
+      scope: repo.checkout, estimate: { seconds: quote.seconds }, startedAt: at, finishedAt: null,
     }],
   };
 }

@@ -35,6 +35,7 @@ import type { ReviewDependencies } from "../../review/actions.js";
 import { checkHost, checkPageOrigin, checkWrite, HubRequestError, isBootstrapToken, type HubSession, type HubSessions, type RequestAddress } from "./security.js";
 import { rotateHubSecret } from "./secret.js";
 import { answerHubSetup } from "./setup-question-actions.js";
+import { readDeepAnalysis } from "./deep-analysis.js";
 import { SetupLearning } from "./setup-learning.js";
 import { changeSetupStep } from "./setup-step-actions.js";
 import { SetupData, setupRepoId } from "./setup-data.js";
@@ -447,20 +448,32 @@ export function createMachineHubApp(options: MachineHubOptions) {
     return context.json(MachineSetupPathSchema.parse(await folders.check(parsed.data.path)));
   });
 
+  app.get("/api/v1/repos/:repo/deep-analysis", context => {
+    readStrictQuery(context.req.raw, []);
+    return context.json(readDeepAnalysis(location, setupRepoId(context.req.param("repo"))));
+  });
+
+  app.post("/api/v1/setup/:repo/analysis-offer", (context) => machinePost(context, body => {
+    if (typeof body !== "object" || body === null || Object.keys(body).length !== 0) {
+      throw new HubRequestError(400, "INVALID_REQUEST", "Invalid Deep analysis request", "Open the current Deep analysis offer.");
+    }
+    return setupLearning.offer(setupRepoId(context.req.param("repo")));
+  }));
+
   app.post("/api/v1/setup/:repo/quote", (context) => machinePost(context, body =>
     setupLearning.quote(setupRepoId(context.req.param("repo")), context.get("session").id, body)));
 
   app.post("/api/v1/setup/:repo/learn", (context) => machinePost(context, async (body) => {
     const repoId = setupRepoId(context.req.param("repo"));
     const step = await setupLearning.start(repoId, context.get("session").id, body);
-    setup.change(repoId, repo => ({ ...repo, steps: [...repo.steps, step], offerRevision: undefined, learnDeeper: undefined }));
+    setup.change(repoId, repo => ({ ...repo, steps: [...repo.steps.filter(current => current.kind !== step.kind), step], offerRevision: undefined, learnDeeper: undefined }));
     events.controlsChanged("setup", "jobs");
     return step;
   }));
 
   app.post("/api/v1/setup/:repo/skip-learning", (context) => machinePost(context, async (body) => {
     const repoId = setupRepoId(context.req.param("repo"));
-    const saved = await setupLearning.skip(repoId, context.get("session").id, body);
+    const saved = await setupLearning.skip(repoId, body);
     setup.change(repoId, repo => ({ ...repo, offerRevision: undefined, learnDeeper: { state: "skipped" } }));
     events.controlsChanged("setup");
     return saved;

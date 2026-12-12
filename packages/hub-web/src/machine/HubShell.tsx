@@ -27,6 +27,8 @@ const JobsPage = lazy(() => import("./JobsPage"));
 const KnowledgePage = lazy(() => import("./KnowledgePage"));
 const ReviewPage = lazy(() => import("./ReviewPage"));
 const SettingsPage = lazy(() => import("./SettingsPage"));
+const SetupLearning = lazy(() => import("./SetupLearning"));
+const DeepAnalysis = lazy(() => import("./DeepAnalysis"));
 const SetupPage = lazy(() => import("./SetupPage"));
 const SetupJourneyPage = lazy(() => import("./SetupJourneyPage"));
 
@@ -225,6 +227,11 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     return <Navigate replace to={"/setup/choose" + (params.size ? "?" + params : "")} />;
   }
 
+  if (page === "deepOffer") return <Suspense fallback={loading}>
+    <SetupLearning live={data.controlsLive} preview={data.setup} projects={projects ?? []}
+      scopedRepo={projectId ?? params.get("repo") ?? undefined} homeHref={dashboardPath("home") + fixtureSearch} main={main} notices={notices} />
+  </Suspense>;
+
   if (showIntro) return <Suspense fallback={loading}>
     <IntroPage agents={data.detectedAgents} notices={notices} session={session} setupHref={addRepoHref} />
   </Suspense>;
@@ -254,9 +261,9 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     setup: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
     quick: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
     questions: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
-    deepOffer: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
+    deepOffer: () => null,
     ready: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
-    deep: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
+    deep: () => <DeepAnalysis live={data.controlsLive} project={project} />,
   };
   const missingRepo = projects && projectId && !project && !machine;
   const content = missingRepo ? <UnknownRepoPage homeHref={dashboardPath("home") + fixtureSearch} /> : pages[page]();

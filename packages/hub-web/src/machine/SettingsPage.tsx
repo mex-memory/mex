@@ -5,6 +5,7 @@ import { BrowserSettings, PowerSettings, SharingSettings, type SettingsEdits } f
 import { AboutSettings, AISettings, HintsSettings, PrivacySettings, StorageSettings } from "./SettingsReadouts";
 import { useSettings, useSettingChange, useSignOut, useUninstallPreview, type ControlConnection } from "./data";
 import { knowledgeSaveError, useKnowledgeWrite } from "./knowledge-write-state";
+import { deepOfferHref } from "./deep-analysis-links";
 import { dashboardPath } from "./routes";
 import type { MachineSettings, SettingsPreview, SettingsWrite } from "./types";
 import { UninstallSettings } from "./UninstallPreviewDialog";
@@ -142,6 +143,7 @@ function SettingsWorkspace({ preview, live, readOnly, uninstallLoad, uninstallIs
         <div className={styles.sections}>
           <PowerSettings edits={edits} repoOnly settings={{ ...settings, repos }} />
           <SharingSettings edits={edits} repos={repos} />
+          {scope !== "all" && <Link className={shared.textLink} to={deepOfferHref(scope.id, search)}>Run Deep analysis</Link>}
           <Link className={shared.textLink} to={dashboardPath("setup", scope === "all" ? undefined : scope.id) + search}>Open setup</Link>
         </div>
       ) : <div className={styles.layout}>

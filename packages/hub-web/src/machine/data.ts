@@ -151,6 +151,7 @@ export function useHubEvents(checkSession: () => void): HubEventState {
       if (parsed.success) {
         const topics = new Set(parsed.data.topics);
         if (topics.has("home") || topics.has("knowledge")) topics.add("review");
+        if (topics.has("jobs")) void refresh("deep-run");
         for (const topic of topics) void refresh(topic);
       }
     };
@@ -187,7 +188,7 @@ export function useHubEvents(checkSession: () => void): HubEventState {
         if (live) return;
         live = true;
         // Re-read before clearing the reconnect notice. The stream carries only change signals.
-        await Promise.all(["home", "jobs", "knowledge", "review", "agents", "settings", "setup"]
+        await Promise.all(["home", "jobs", "knowledge", "review", "agents", "settings", "setup", "deep-run"]
           .map(refresh).concat(refresh("machine")));
         if (source !== stream || !live) return;
         stopFallback();
