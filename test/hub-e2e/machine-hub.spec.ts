@@ -266,7 +266,7 @@ test("polls a reachable dashboard when only the event stream is blocked", async 
     hub = await startHub(root, streamEnvironment(root), await freePort());
     await page.route("**/api/v1/events", route => route.abort("blockedbyclient"));
     await page.goto(hub.link);
-    await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Teach your coding agents how your team works." })).toBeVisible();
     await expect(page.getByText(/Live updates are off/iu)).toBeVisible({ timeout: 15_000 });
     const poll = await page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/home" && response.ok());
     expect(poll.status()).toBe(200);
