@@ -1,6 +1,9 @@
 import { registerJobKind } from "../record/jobs.js";
+import { waitClearsAt } from "../record/wait-hold.js";
+import { DISK_FULL, setupPrerequisite } from "../repo-start/setup-job-state.js";
+import { setupDiskFull } from "../repo-start/setup-errors.js";
 
-export interface IndexJobParams { checkout: string; full?: boolean }
+export interface IndexJobParams { checkout: string; full?: boolean; clearSkips?: boolean; setup?: { runId: string; skip: string[] } }
 
 const number = (value: number) => value.toLocaleString("en-US");
 
@@ -14,8 +17,10 @@ registerJobKind<IndexJobParams, { builds: number }>({
   scope: "project",
   // A build writes new snapshot files and swaps a pointer; running it twice is harmless.
   sideEffects: "idempotent",
+  blockedBy: setupPrerequisite,
   joins(open, params) {
     const current = JSON.parse(open.params) as IndexJobParams;
+    if (params.setup) return current.checkout === params.checkout && JSON.stringify(current.setup) === JSON.stringify(params.setup);
     return !params.full || (current.full === true && current.checkout === params.checkout);
   },
   display(job, reader) {
@@ -23,13 +28,20 @@ registerJobKind<IndexJobParams, { builds: number }>({
     const result = reader.all<{ summary: string }>("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1", job.id)[0];
     return { summary: result?.summary || undefined };
   },
+  ready(job) { return Date.now() >= (waitClearsAt(job.checkpoint) ?? 0); },
   async runBatch({ job, params, checkpoint, writer, progress }) {
     // Loaded here so listing jobs doesn't load the parsers.
     const { buildIndex } = await import("./build.js");
-    const result = await buildIndex({
-      root: params.checkout, projectId: job.project_id!, recordDirectory: writer.location.directory, full: params.full,
-      onProgress: progress ? (done, total) => progress(`${number(done)} of ${number(total)} files`) : undefined,
-    });
+    let result;
+    try {
+      result = await buildIndex({
+        root: params.checkout, projectId: job.project_id!, recordDirectory: writer.location.directory, full: params.full, setup: params.setup, clearSkips: params.clearSkips,
+        onProgress: progress ? (done, total) => progress(`${number(done)} of ${number(total)} files`) : undefined,
+      });
+    } catch (error) {
+      if (params.setup && setupDiskFull(error)) return { checkpoint: checkpoint ?? { builds: 0 }, wait: DISK_FULL, hold: "soon", until: Date.now() + 5_000 };
+      throw error;
+    }
     const gaps = Object.values(result.notIndexed).reduce((sum, count) => sum + (count ?? 0), 0);
     const reasons = Object.entries(result.notIndexed).map(([reason, count]) =>
       `${number(count)} ${reason === "test data" ? `test data ${count === 1 ? "file" : "files"}` : reason}`).join(", ");

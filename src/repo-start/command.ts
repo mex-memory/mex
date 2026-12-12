@@ -29,7 +29,7 @@ import { readBoundedTextFile } from "../knowledge/files.js";
 import type { RuleScan } from "../knowledge/rule-files.js";
 import {
   countRuleConflicts, installHooks, killAt, legacySetupPending, list, message, protectSetup, queueDeferredSetupRules,
-  queueSetupWork, readAgentMemory, readRecipes, rebuildSetupRules, recordSetupRefresh, registerSetup,
+  prepareSetupQueue, readAgentMemory, readRecipes, rebuildSetupRules, recordSetupRefresh, registerSetup,
   saveSetupCommands, saveSetupFacts, saveSkippedCodeFacts, scanSetupRules, type HookSummary,
 } from "./free-setup.js";
 export { agentHookLines, agentInstallNote, KILL_AT_VARIABLE, KILL_POINTS, readAgentMemory, readRecipes, type KillPoint } from "./free-setup.js";
@@ -443,7 +443,7 @@ async function runSetup(options: RepoStartOptions,
       // it runs while recipes are read.
       const { listRepositoryFilesAsync } = await import("../knowledge/rule-files.js");
       const listing = listRepositoryFilesAsync(checkout.path);
-      finishJobs.push(...await queueSetupWork(writer, place, target));
+      finishJobs.push(...(await prepareSetupQueue())(writer, place, target));
       killAt("queued", env);
       writer.close(); writer = undefined;
       if (rich) showNew();

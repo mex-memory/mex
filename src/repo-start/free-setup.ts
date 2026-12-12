@@ -144,18 +144,21 @@ export async function protectSetup(writer: RecordWriter, place: SetupPlace, targ
   return true;
 }
 
-export async function queueSetupWork(writer: RecordWriter, place: SetupPlace, { projectId, root }: SetupTarget): Promise<FinishJob[]> {
-  const { queueIndexBuild } = await import("../file-index/command.js");
-  const jobs: FinishJob[] = [{ id: queueIndexBuild(writer, projectId, root), kind: "file-index" }];
-  // Layer rules can read the imports once the file index is ready.
-  if (place.kind === "git" && !place.shallow) {
-    const { queueJob } = await import("../record/background.js");
-    jobs.push({ id: queueJob(writer, { kind: "code-facts", projectId, manual: true, params: { checkout: root } }).job.id, kind: "code-facts" });
-  }
+export async function prepareSetupQueue() {
   await import("../record/job-kinds.js");
-  const [{ jobKind }, { queueGraphBuild }] = await Promise.all([import("../record/jobs.js"), import("../graph/queue.js")]);
-  if (jobKind("graph-build")) jobs.push({ id: queueGraphBuild(writer, projectId, root), kind: "graph-build", smallOnly: true });
-  return jobs;
+  const [{ queueIndexBuild }, { queueGraphBuild }, { jobKind }, { queueJob }] = await Promise.all([
+    import("../file-index/command.js"), import("../graph/queue.js"), import("../record/jobs.js"), import("../record/background.js"),
+  ]);
+  return (writer: RecordWriter, place: SetupPlace, { projectId, root }: SetupTarget, queue = queueJob,
+    setup?: import("../file-index/job.js").IndexJobParams["setup"]): FinishJob[] => {
+    const jobs: FinishJob[] = [{ id: queueIndexBuild(writer, projectId, root, false, queue, setup, !setup), kind: "file-index" }];
+    // Layer rules can read the imports once the file index is ready.
+    if (place.kind === "git" && !place.shallow) {
+      jobs.push({ id: queue(writer, { kind: "code-facts", projectId, manual: true, params: { checkout: root, ...(setup ? { setupRun: setup.runId } : {}) } }).job.id, kind: "code-facts" });
+    }
+    if (jobKind("graph-build")) jobs.push({ id: queueGraphBuild(writer, projectId, root, queue, setup?.runId), kind: "graph-build", smallOnly: true });
+    return jobs;
+  };
 }
 
 export async function saveSetupCommands(recipes: RecipesFile, root: string, env: NodeJS.ProcessEnv, home?: string) {
