@@ -535,6 +535,96 @@ export const MachineSetupQuoteRequestSchema = z.object({ expectedRevision: setup
 export const MachineSetupLearningDecisionSchema = z.object({ quoteRevision: setupRevision }).strict();
 export const MachineSetupSavedSchema = z.object({ saved: z.literal(true) });
 
+const setupPath = z.string().min(1).max(32_767);
+
+/** One folder in Choose repos. A folder can be opened without being a repo MEX may set up, such as the home folder. */
+export const MachineSetupFolderSchema = z.object({
+  path: setupPath,
+  displayPath: z.string().min(1),
+  name: z.string().min(1),
+  git: z.boolean(),
+  canOpen: z.boolean(),
+  canAdd: z.boolean(),
+  status: z.enum(["new", "settingUp", "setUp"]),
+  repoId: MachineSetupRepoIdSchema.optional(),
+  /** Why it can't be opened or added, or what is off for a folder without Git. */
+  reason: z.string().min(1).optional(),
+});
+export const MachineSetupCandidateSchema = MachineSetupFolderSchema.extend({
+  agents: z.array(z.object({ agent: z.enum(["claude-code", "codex"]), lastAt: isoTimeSchema })).max(2),
+});
+export const MachineSetupCandidatesSchema = z.object({ candidates: z.array(MachineSetupCandidateSchema).max(50).readonly() });
+
+/** `path: null` lists the starting places: drives on Windows, and the home folder and the root elsewhere. */
+export const MachineSetupFoldersRequestSchema = z.object({ path: setupPath.nullable(), after: z.string().min(1).max(1_024).optional() }).strict();
+export const MachineSetupFoldersSchema = z.object({
+  current: MachineSetupFolderSchema.nullable(),
+  crumbs: z.array(z.object({ name: z.string().min(1), path: setupPath })),
+  folders: z.array(MachineSetupFolderSchema).max(200).readonly(),
+  /** Pass back as `after` for the next page. */
+  next: z.string().min(1).nullable(),
+  /** The folder itself couldn't be listed. `retry` is set when trying again can help, as with a slow drive. */
+  problem: z.object({ message: z.string().min(1), retry: z.boolean() }).optional(),
+});
+export const MachineSetupPathRequestSchema = z.object({ path: setupPath }).strict();
+export const MachineSetupPathSchema = z.object({ folder: MachineSetupFolderSchema.optional(), problem: z.string().min(1).optional() });
+
+export const MachineSetupStartRequestSchema = z.object({
+  requestId: z.string().uuid(),
+  repos: z.array(z.object({ path: setupPath, withoutGit: z.boolean().optional() }).strict()).min(1).max(32),
+}).strict();
+export const MachineSetupStartSchema = z.object({
+  repos: z.array(z.object({
+    path: setupPath,
+    outcome: z.enum(["queued", "alreadySettingUp", "alreadySetUp", "refused"]),
+    runId: z.string().min(1).optional(),
+    repoId: MachineSetupRepoIdSchema.optional(),
+    reason: z.string().min(1).optional(),
+  })),
+});
+
+/** One repo's quick setup, from the click until its free steps are done. */
+export const MachineSetupRunSchema = z.object({
+  runId: z.string().min(1),
+  path: setupPath,
+  displayPath: z.string().min(1),
+  name: z.string().min(1),
+  git: z.boolean(),
+  /** Known once the repo is registered. */
+  repoId: MachineSetupRepoIdSchema.nullable(),
+  state: z.enum(["queued", "running", "waiting", "needsYou", "done", "doneWithGaps", "failed"]),
+  /** Repos ahead of it, while queued. */
+  ahead: countSchema.optional(),
+  steps: z.array(z.object({
+    kind: z.enum(["agents", "files", "rules", "facts", "codeMap"]),
+    state: z.enum(["pending", "running", "done", "gaps", "failed", "skipped"]),
+    text: z.string().min(1),
+    details: z.array(z.string()).max(8).optional(),
+    progress: z.object({ done: countSchema, total: countSchema }).optional(),
+  })).min(1).max(5),
+  problem: z.object({
+    message: z.string().min(1),
+    folder: z.string().min(1).optional(),
+    actions: z.array(z.enum(["retry", "skipFolder"])).max(2),
+    /** Text for Copy details. */
+    details: z.string().min(1).optional(),
+  }).optional(),
+  note: z.string().min(1).optional(),
+  revision: setupRevision,
+  startedAt: isoTimeSchema,
+  updatedAt: isoTimeSchema,
+});
+export const MachineSetupRunsSchema = z.object({ runs: z.array(MachineSetupRunSchema).max(64).readonly() });
+export const MachineSetupRunActionSchema = z.object({ action: z.enum(["retry", "skipFolder"]), expectedRevision: setupRevision }).strict();
+
+export type MachineSetupFolder = z.infer<typeof MachineSetupFolderSchema>;
+export type MachineSetupCandidate = z.infer<typeof MachineSetupCandidateSchema>;
+export type MachineSetupFolders = z.infer<typeof MachineSetupFoldersSchema>;
+export type MachineSetupPath = z.infer<typeof MachineSetupPathSchema>;
+export type MachineSetupStartRequest = z.infer<typeof MachineSetupStartRequestSchema>;
+export type MachineSetupStart = z.infer<typeof MachineSetupStartSchema>;
+export type MachineSetupRun = z.infer<typeof MachineSetupRunSchema>;
+
 const setupQuestionRef = z.object({ id: z.string().regex(/^[a-f0-9]{24}$/u), revision: setupRevision }).strict();
 export const MachineSetupAnswerRequestSchema = z.discriminatedUnion("action", [
   z.object({ action: z.literal("answer"), question: setupQuestionRef, choice: z.enum(["1", "2", "3", "skip"]) }).strict(),
