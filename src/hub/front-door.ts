@@ -142,7 +142,6 @@ export function frontDoorLines(
       "  Then open this link there:",
       `    ${link}`,
       "  Using VS Code Remote? It forwards the link for you; just click it.",
-      `  ${TERMINAL_PREFERENCE}`,
     );
   } else {
     if (options.browser === "failed") lines.push("MEX couldn’t open a browser here.", outsideSandboxLine());
