@@ -113,7 +113,9 @@ export function useDeepOffers(repoIds: string[], agent: MachineDeepAgentId | und
         return retryKnowledgeBusy(() => setupActions(repoId, csrf).quote(current!.revision, selected!, key, signal));
       },
       refetchInterval: (query: { state: { data?: MachineSetupLearning; status: string } }) =>
-        query.state.data?.state === "unavailable" && query.state.data.retry || query.state.status === "error" ? 10_000 : false as const,
+        query.state.data?.state === "unavailable" && query.state.data.retry || query.state.status === "error" ? 10_000
+          // MEX keeps an estimate for five minutes. Renew it while the page is open so Start still works.
+          : query.state.data?.state === "offered" && !preview ? 4 * 60_000 : false as const,
       staleTime: 4 * 60_000, retry: false, networkMode: "always" as const,
     };
   }) });
