@@ -73,16 +73,16 @@ export function KnowledgeAddDialog({ open, project, projects, preferredRepo, fin
             )}
           </div>
           <div className={styles.visibility}>
-            <p>Who sees it <Badge variant="secondary">Only you</Badge></p>
-            <p className={styles.help}>Share it later with <code>mex share</code>.</p>
+            <p>Who sees it <Badge variant="secondary">Personal</Badge></p>
+            <p className={styles.help}>You can share this note with your team later.</p>
           </div>
           <ScopeInputs onChange={setPatterns} patterns={patterns} />
           {noRepo && <p className={styles.help} id={disabledReason}>Register a repo before saving a note.</p>}
-          {write.status && <p role="status">{write.status}</p>}
+          {write.pending && <p id={disabledReason + "-saving"} role="status">{write.status ?? "Saving…"}</p>}
           {error && <p className={styles.error} role="alert">{error}</p>}
           <DialogFooter className={styles.dialogFooter}>
-            <DialogClose disabled={write.pending} render={<Button variant="outline" />}>Cancel</DialogClose>
-            <Button aria-describedby={noRepo ? disabledReason : undefined} disabled={noRepo || write.pending} type="submit">Save note</Button>
+            <DialogClose aria-describedby={write.pending ? disabledReason + "-saving" : undefined} disabled={write.pending} render={<Button variant="outline" />}>Cancel</DialogClose>
+            <Button aria-describedby={write.pending ? disabledReason + "-saving" : noRepo ? disabledReason : undefined} disabled={noRepo || write.pending} type="submit">Save note</Button>
           </DialogFooter>
         </form>
       </DialogContent>

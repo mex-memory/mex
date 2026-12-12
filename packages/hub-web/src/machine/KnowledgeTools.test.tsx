@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BrowserRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
@@ -15,11 +15,11 @@ function renderFixture(path: string) {
 }
 
 async function openBrief(user: ReturnType<typeof userEvent.setup>) {
-  const trigger = await screen.findByRole("button", { name: "Preview brief" });
+  const trigger = await screen.findByRole("link", { name: "Brief preview" });
   trigger.focus();
   await user.keyboard("{Enter}");
-  const dialog = within(await screen.findByRole("dialog", { name: "Preview brief" }));
-  return { trigger, dialog, preview: dialog.getByRole("button", { name: "Preview" }) };
+  const dialog = within(await screen.findByRole("region", { name: "Preview brief" }));
+  return { dialog, preview: dialog.getByRole("button", { name: "Preview" }) };
 }
 
 describe("Knowledge rules", () => {
@@ -87,15 +87,12 @@ describe("Knowledge rules", () => {
 });
 
 describe("Knowledge brief", () => {
-  it("waits for Preview, shows the whole-repo brief and returns focus on Escape", async () => {
+  it("waits for Preview and shows the whole-repo brief in its tab", async () => {
     const user = renderFixture(`${storefront}?fixture=home`);
-    const { dialog, trigger, preview } = await openBrief(user);
-    await waitFor(() => expect(dialog.getByRole("combobox", { name: "Agent" })).toHaveFocus());
+    const { dialog, preview } = await openBrief(user);
     expect(dialog.getByRole("combobox", { name: "Agent" })).toHaveValue("claude-code");
     expect(dialog.queryByRole("heading", { name: "What the agent gets" })).toBeNull();
-    await user.tab();
-    expect(dialog.getByRole("textbox", { name: "Path (optional)" })).toHaveFocus();
-    await user.tab();
+    preview.focus();
     expect(preview).toHaveFocus();
     await user.keyboard("{Enter}");
 
@@ -104,15 +101,13 @@ describe("Knowledge brief", () => {
     expect(dialog.getByText(/\[mex start-preview\]/u)).toHaveTextContent("(mx_checkout)");
     const items = within(dialog.getByRole("list", { name: "Included items (3)" }));
     expect(items.getAllByRole("listitem")).toHaveLength(3);
-    expect(items.getByText("mx_checkout").closest("li")).toHaveTextContent("Only you · Up to date · mx_checkout");
+    expect(items.getByText("mx_checkout").closest("li")).toHaveTextContent("Personal · Up to date · mx_checkout");
     expect(items.getByText("mx_checkout").closest("li")).not.toHaveTextContent("22 tokens");
     expect(items.getByText("Changelog: Add a changelog entry for visible checkout changes.")).toBeVisible();
     await user.click(dialog.getByText("Rule file coverage (6)"));
     expect(dialog.getByRole("list", { name: "Rule files" })).toHaveTextContent("AGENTS.md");
 
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(trigger).toHaveFocus());
-    expect(screen.queryByRole("dialog", { name: "Preview brief" })).toBeNull();
+    expect(screen.getByRole("link", { name: "Brief preview" })).toHaveAttribute("aria-current", "page");
   });
 
   it("requires a repo in All repos and previews Codex for apps/web", async () => {

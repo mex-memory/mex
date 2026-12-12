@@ -12,8 +12,6 @@ import type { KnowledgeDetail } from "./types";
 const personal = "Validate checkout inputs at the API boundary";
 const team = "Keep the checkout total in integer cents";
 const hint = "Try the compact menu story when checking keyboard focus";
-const outdated = "Avoid reusing checkout fixtures after a schema change";
-const changedMenu = "Keep the keyboard focus ring on menu items";
 const changedCart = "Use the checkout seed when testing the guest cart";
 const landingPath = "/knowledge?fixture=home";
 
@@ -24,13 +22,13 @@ function renderFixture(path = landingPath + "&view=list") {
 }
 
 const params = () => new URLSearchParams(window.location.search);
-const list = () => within(screen.getByRole("list", { name: "Items" }));
+const list = () => within(screen.getByRole("table", { name: "Items" }));
 const row = (claim: string) => list().getByRole("link", { name: new RegExp(`^${claim}`) });
 const detail = (claim: string) => within(screen.getByRole("region", { name: claim }));
 const card = (name: string) => within(screen.getByRole("region", { name }));
 
 async function openItem(user: ReturnType<typeof userEvent.setup>, claim: string) {
-  await screen.findByRole("list", { name: "Items" });
+  await screen.findByRole("table", { name: "Items" });
   await user.click(row(claim));
   return await screen.findByRole("heading", { level: 2, name: claim });
 }
@@ -40,7 +38,7 @@ describe("Knowledge landing", () => {
     renderFixture(landingPath);
     expect(await screen.findByRole("radio", { name: "By kind" })).toBeChecked();
     expect(screen.getAllByRole("heading", { level: 2 }).map(({ textContent }) => textContent)).toEqual([
-      "Needs a look (4)", "Rules", "Decisions", "Recipes", "Pitfalls", "Procedures", "Facts", "Hints from your agent",
+      "Rules", "Decisions", "Recipes", "Pitfalls", "Procedures", "Facts", "Hints from your agent",
     ]);
     expect(card("Knowledge status totals").getByText("40")).toBeVisible();
     expect(card("Rules").getByRole("img", { name: "12 up to date, 2 code changed, 0 out of date, 2 not checked" })).toBeVisible();
@@ -48,7 +46,7 @@ describe("Knowledge landing", () => {
     expect(within(card("Rules").getByRole("list")).getAllByRole("link").map(({ textContent }) => textContent)).toEqual([
       personal, "Use the shared spacing scale in new components", "Check links when moving a page",
     ]);
-    expect(screen.queryByRole("list", { name: "Items" })).toBeNull();
+    expect(screen.queryByRole("table", { name: "Items" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Kind" })).toBeNull();
   });
 
@@ -59,11 +57,10 @@ describe("Knowledge landing", () => {
     expect(params().get("kind")).toBe("rule");
     expect(list().getAllByRole("link")).toHaveLength(16);
     expect(row(personal)).toBeVisible();
-    expect(card("Knowledge status totals").getByText("40")).toBeVisible();
-    expect(screen.getByRole("combobox", { name: "Kind" })).toHaveValue("rule");
+    expect(screen.getByRole("heading", { name: "Rules", level: 2 })).toBeVisible();
 
-    await user.selectOptions(screen.getByRole("combobox", { name: "Who sees it" }), "team");
-    await user.click(screen.getByRole("link", { name: "All knowledge" }));
+    await user.selectOptions(screen.getByRole("combobox", { name: "Who" }), "team");
+    await user.click(screen.getByRole("link", { name: "All kinds and areas" }));
     expect(window.location.pathname + window.location.search).toBe(landingPath);
     expect(screen.getByRole("radio", { name: "By kind" })).toBeChecked();
   });
@@ -73,7 +70,7 @@ describe("Knowledge landing", () => {
     await user.click(await screen.findByRole("link", { name: "View all items" }));
     expect(params().get("view")).toBe("list");
     expect(screen.getByText("Showing 20 of 40")).toBeVisible();
-    await user.click(screen.getByRole("link", { name: "All knowledge" }));
+    await user.click(screen.getByRole("link", { name: "All kinds and areas" }));
 
     await user.click(card("Rules").getByRole("link", { name: personal }));
     expect(await screen.findByRole("heading", { level: 2, name: personal })).toHaveFocus();
@@ -89,7 +86,7 @@ describe("Knowledge landing", () => {
     await user.click(group.getByText("By area"));
     expect(params().get("view")).toBe("area");
     expect(group.getByRole("radio", { name: "By area" })).toBeChecked();
-    expect(screen.getAllByRole("heading", { level: 2 }).slice(1, 5).map(({ textContent }) => textContent)).toEqual([
+    expect(screen.getAllByRole("heading", { level: 2 }).slice(0, 4).map(({ textContent }) => textContent)).toEqual([
       "Whole repo", "Storefront · apps/api", "Design kit · packages/ui", "Storefront · apps/web",
     ]);
     expect(card("Storefront · apps/api").getByRole("link", { name: team + " Rule" })).toBeVisible();
@@ -120,84 +117,39 @@ describe("Knowledge landing", () => {
     expect(list().getAllByRole("link")).toHaveLength(1);
     expect(row(changedCart)).toHaveAttribute("aria-current", "page");
     expect(await screen.findByRole("heading", { name: changedCart })).toHaveFocus();
-    await user.click(screen.getByRole("link", { name: "All knowledge" }));
+    await user.click(screen.getByRole("link", { name: "All kinds and areas" }));
     expect(window.location.pathname).toBe("/repos/storefront/knowledge");
     expect(window.location.search).toBe("?fixture=home");
     expect(screen.getByRole("radio", { name: "By kind" })).toBeChecked();
   });
 
-  it("shows three review items with out of date first and older changes ahead of newer ones", async () => {
-    const user = renderFixture(landingPath);
-    await screen.findByRole("heading", { name: "Needs a look (4)" });
-    const review = card("Needs a look (4)");
-    const items = review.getAllByRole("listitem");
-    expect(items).toHaveLength(3);
-    expect(items[0]).toHaveTextContent(outdated);
-    expect(items[0]).toHaveTextContent("A check no longer holds");
-    expect(items[1]).toHaveTextContent(team);
-    expect(items[1]).toHaveTextContent("Code changed in packages/money/src/totals.ts");
-    expect(items[2]).toHaveTextContent(changedMenu);
-    expect(items[2]).toHaveTextContent("Rule · Design kit · Your team");
-
-    await user.click(review.getByRole("link", { name: "Show all 4" }));
-    expect(params().get("status")).toBe("needs-look");
-    expect(screen.getByRole("combobox", { name: "Status" })).toHaveValue("needs-look");
-    expect(list().getAllByRole("link")).toHaveLength(4);
-    expect(row(outdated)).toBeVisible();
-    expect(row(changedCart)).toBeVisible();
-  });
-
-  it("keeps a compact calm state when every checked note holds", async () => {
-    renderFixture("/knowledge?fixture=calm");
-    const review = await screen.findByRole("region", { name: "Needs a look" });
-    expect(review).toHaveTextContent("Nothing needs a look. Every checked item still holds.");
-    expect(within(review).queryByRole("link")).toBeNull();
-    expect(screen.getByRole("heading", { name: "Rules" })).toBeVisible();
-  });
-
-  it("starts the editor from a review row and uses the team diff flow", async () => {
-    const user = renderFixture(landingPath);
-    await user.click(await screen.findByRole("button", { name: `Edit ${team}` }));
-    expect(params().get("status")).toBe("needs-look");
-    const summary = await screen.findByRole("textbox", { name: "One-line summary" });
-    expect(summary).toHaveValue(team);
-    expect(summary).toHaveFocus();
-    fireEvent.change(screen.getByRole("textbox", { name: "Note text" }), { target: { value: "Send the total as whole cents." } });
-    await user.click(screen.getByRole("button", { name: "Save" }));
-    expect(await screen.findByRole("alertdialog", { name: "Review changes to team note" })).toBeVisible();
-  });
-
-  it("starts the forget flow from a review row and updates the landing after confirmation", async () => {
-    const user = renderFixture(landingPath);
-    await user.click(await screen.findByRole("button", { name: `Forget ${outdated}` }));
-    const dialog = within(await screen.findByRole("alertdialog", { name: "Forget this note?" }));
-    await user.click(dialog.getByRole("button", { name: "Forget" }));
-    expect(screen.getByText("Showing 3 of 3")).toBeVisible();
-    await user.click(screen.getByRole("link", { name: "All knowledge" }));
-    expect(screen.getByRole("heading", { name: "Needs a look (3)" })).toBeVisible();
-    expect(screen.getByRole("link", { name: "Forgotten (4)" })).toBeVisible();
-    expect(card("Needs a look (3)").getByText(changedCart)).toBeVisible();
+  it("keeps review items in the Review tab and shows the breakdown on Items", async () => {
+    renderFixture(landingPath);
+    const totals = within(await screen.findByRole("region", { name: "Knowledge status totals" }));
+    expect(totals.getByText(/personal · .*team · [0-9]+ on trial/)).toBeVisible();
+    expect(totals.getByText(/holds back out of date items/)).toBeVisible();
+    expect(screen.queryByRole("region", { name: /Needs a look/ })).toBeNull();
+    expect(screen.getByRole("link", { name: /^Review/ })).toBeVisible();
   });
 });
 
 describe("Knowledge fixtures", () => {
   it("reads every filter from the URL and writes selection changes back", async () => {
     const user = renderFixture("/knowledge?fixture=home&kind=rule&audience=team&status=code-changed&repo=design-kit&q=focus");
-    await screen.findByRole("list", { name: "Items" });
+    await screen.findByRole("table", { name: "Items" });
     expect(list().getAllByRole("link")).toHaveLength(1);
     expect(row("Keep the keyboard focus ring on menu items")).toBeVisible();
     expect(screen.getByRole("searchbox", { name: "Search knowledge" })).toHaveValue("focus");
-    expect(screen.getByRole("combobox", { name: "Who sees it" })).toHaveValue("team");
+    expect(screen.getByRole("combobox", { name: "Who" })).toHaveValue("team");
     expect(screen.getByRole("combobox", { name: "Status" })).toHaveValue("code-changed");
     expect(screen.getByRole("combobox", { name: "Repo" })).toHaveValue("design-kit");
 
-    const kind = screen.getByRole("combobox", { name: "Kind" });
-    expect(kind).toHaveValue("rule");
-    await user.selectOptions(kind, "");
-    expect(params().has("kind")).toBe(false);
+    const source = screen.getByRole("combobox", { name: "Source" });
+    await user.selectOptions(source, "reviews");
+    expect(params().get("source")).toBe("reviews");
     expect(params().get("audience")).toBe("team");
     expect(params().get("q")).toBe("focus");
-    expect(kind).toHaveFocus();
+    expect(source).toHaveFocus();
   });
 
   it("opens the Knowledge page from Home with a shared status filter", async () => {
@@ -212,22 +164,15 @@ describe("Knowledge fixtures", () => {
     expect(screen.queryByRole("combobox", { name: "Repo" })).toBeNull();
   });
 
-  it("toggles status filtering from the bar and legend and clears it", async () => {
-    const user = renderFixture("/knowledge?fixture=home");
-    const segment = await screen.findByRole("button", { name: "Filter by code changed (3 items)" });
-    expect(segment).toHaveAttribute("aria-pressed", "false");
-    await user.click(segment);
-    expect(segment).toHaveAttribute("aria-pressed", "true");
+  it("opens a status-filtered list from the bar and changes it in the list", async () => {
+    const user = renderFixture(landingPath);
+    await user.click(await screen.findByRole("button", { name: "Filter by code changed (3 items)" }));
     expect(params().get("status")).toBe("code-changed");
     expect(list().getAllByRole("link")).toHaveLength(3);
-    const legend = within(screen.getByRole("list", { name: "Status legend" }));
-    const changed = legend.getByRole("button", { name: /Code changed\s*3/i });
-    expect(changed).toHaveAttribute("aria-pressed", "true");
-    await user.click(changed);
-    expect(params().has("status")).toBe(false);
-    await user.click(legend.getByRole("button", { name: /Not checked\s*9/i }));
+    const status = screen.getByRole("combobox", { name: "Status" });
+    await user.selectOptions(status, "not-checked");
     expect(list().getAllByRole("link")).toHaveLength(9);
-    await user.click(screen.getByRole("button", { name: "Clear status filter" }));
+    await user.selectOptions(status, "");
     expect(list().getAllByRole("link")).toHaveLength(20);
     expect(params().get("fixture")).toBe("home");
   });
@@ -235,11 +180,11 @@ describe("Knowledge fixtures", () => {
   it("debounces search, matches note text, and preserves the fixture in the URL", async () => {
     const user = renderFixture(landingPath);
     const search = await screen.findByRole("searchbox", { name: "Search knowledge" });
-    expect(screen.queryByRole("list", { name: "Items" })).toBeNull();
+    expect(screen.queryByRole("table", { name: "Items" })).toBeNull();
     await user.type(search, "declined-card");
     expect(params().has("q")).toBe(false);
     await waitFor(() => expect(params().get("q")).toBe("declined-card"));
-    expect(within(await screen.findByRole("list", { name: "Items" })).getAllByRole("link")).toHaveLength(1);
+    expect(within(await screen.findByRole("table", { name: "Items" })).getAllByRole("link")).toHaveLength(1);
     expect(row("Reproduce a checkout failure with the payment sandbox")).toBeVisible();
     expect(search).toHaveFocus();
     expect(params().get("fixture")).toBe("home");
@@ -268,7 +213,7 @@ describe("Knowledge fixtures", () => {
     const panel = detail(personal);
     expect(heading).toHaveFocus();
     expect(decodeURIComponent(window.location.pathname)).toBe("/repos/storefront/knowledge/items/storefront:onlyYou:mx_checkout");
-    expect(panel.getByText("Applies to").parentElement).toHaveTextContent("Applies to apps/api");
+    expect(panel.getByText("Applies to").parentElement).toHaveTextContent(/Applies to\s*apps\/api/);
     expect(panel.getByText(/The provider got an invalid address from guest checkout/).tagName).toBe("BLOCKQUOTE");
     expect(panel.getAllByText("Last checked", { exact: false })).toHaveLength(2);
     expect(panel.getByText(/Given to agents 14 times/)).toBeVisible();
@@ -318,7 +263,7 @@ describe("Knowledge fixtures", () => {
     expect(row(personal)).toBeVisible();
   });
 
-  it.each(["Use current", "Keep my edit", "Edit again"] as const)("resolves a stale edit with %s", async (action) => {
+  it.each(["Reload", "Keep mine", "Edit again"] as const)("resolves a stale edit with %s", async (action) => {
     const user = renderFixture("/knowledge?fixture=conflict&view=list");
     await openItem(user, personal);
     await user.click(detail(personal).getByRole("button", { name: "Edit" }));
@@ -326,8 +271,8 @@ describe("Knowledge fixtures", () => {
     fireEvent.change(screen.getByRole("textbox", { name: "Note text" }), { target: { value: attempt } });
     await user.click(screen.getByRole("button", { name: "Save" }));
     const dialog = within(await screen.findByRole("dialog", { name: "This item changed since you opened it" }));
-    expect(dialog.getByRole("heading", { name: "Current (theirs)" })).toBeVisible();
-    expect(dialog.getByRole("heading", { name: "Your edit (mine)" })).toBeVisible();
+    expect(dialog.getByRole("heading", { name: "Current item" })).toBeVisible();
+    expect(dialog.getByRole("heading", { name: "Your edit" })).toBeVisible();
     expect(dialog.getByText(/against the saved cart/)).toBeVisible();
     expect(dialog.getByText(attempt)).toBeVisible();
     await user.click(dialog.getByRole("button", { name: action }));
@@ -335,7 +280,7 @@ describe("Knowledge fixtures", () => {
       expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue(attempt);
       await user.click(screen.getByRole("button", { name: "Save" }));
     }
-    if (action === "Use current") expect(detail(personal).getByText(/against the saved cart/)).toBeVisible();
+    if (action === "Reload") expect(detail(personal).getByText(/against the saved cart/)).toBeVisible();
     else expect(detail(personal).getByText(attempt)).toBeVisible();
   });
 
@@ -343,14 +288,14 @@ describe("Knowledge fixtures", () => {
     { claim: personal, title: "Forget this note?", copy: /file stays on disk/, id: "mx_checkout", audience: "Only you" },
     { claim: team, title: "Forget this team note?", copy: /marks this note as retired/, id: "mx_checkout", audience: "Your team" },
     { claim: hint, title: "Forget this hint?", copy: /own memory is untouched/, id: "mx_hintmenu", audience: "Hint from your agent" },
-  ])("forgets $audience items after the correct confirmation", async ({ claim, title, copy, id, audience }) => {
+  ])("forgets $audience items after the correct confirmation", async ({ claim, title, copy, id }) => {
     const user = renderFixture();
     await openItem(user, claim);
     const panel = detail(claim);
     if (claim === hint) {
       expect(panel.getByRole("button", { name: "Edit" })).toBeDisabled();
       expect(panel.getByRole("button", { name: "Edit" })).toHaveAccessibleDescription(/Edit this hint/);
-      expect(panel.queryByRole("button", { name: "Share…" })).toBeNull();
+      expect(panel.getByRole("button", { name: "Share with team" })).toHaveAccessibleDescription(/Confirm this hint/);
     }
     await user.click(panel.getByRole("button", { name: "Forget" }));
     const dialog = within(await screen.findByRole("alertdialog", { name: title }));
@@ -365,21 +310,22 @@ describe("Knowledge fixtures", () => {
     } else {
       await user.click(dialog.getByRole("button", { name: "Forget" }));
     }
-    const link = await screen.findByRole("link", { name: "Forgotten (4)" });
+    const back = await screen.findByRole("link", { name: "All kinds and areas" });
     expect(list().queryByRole("link", { name: new RegExp(`^${claim}`) })).toBeNull();
-    await user.click(link);
-    const table = await screen.findByRole("table", { name: "Forgotten items" });
+    await user.click(back);
+    await user.click(await screen.findByRole("link", { name: "Forgotten or dropped (4)" }));
+    const table = await screen.findByRole("table", { name: "Forgotten or dropped items" });
     const retired = within(table).getByRole("rowheader", { name: id }).closest("tr");
-    expect(retired).toHaveTextContent(audience);
+    expect(retired).toHaveTextContent("Forgotten");
     expect(table).not.toHaveTextContent(claim);
-    expect(table).not.toHaveTextContent("Retired after checking");
+    expect(table).toHaveTextContent("Retired after checking");
   });
 
   it("shows only metadata in the Forgotten view and preserves its repo scope", async () => {
     renderFixture("/repos/storefront/knowledge/forgotten?fixture=home");
-    const table = await screen.findByRole("table", { name: "Forgotten items" });
+    const table = await screen.findByRole("table", { name: "Forgotten or dropped items" });
     expect(within(table).getAllByRole("columnheader").map(({ textContent }) => textContent)).toEqual([
-      "ID", "Date forgotten", "Repo", "Who sees it",
+      "ID", "When", "Repo", "What happened",
     ]);
     expect(within(table).getAllByRole("row")).toHaveLength(2);
     expect(table).toHaveTextContent("mx_legacycart");
@@ -390,17 +336,16 @@ describe("Knowledge fixtures", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
-  it("shows and copies the Share command for a personal note", async () => {
+  it("checks and makes a trial permanent before linking to its Share selection", async () => {
     const user = renderFixture();
     await openItem(user, personal);
-    const share = detail(personal).getByRole("button", { name: "Share…" });
-    await user.click(share);
-    const dialog = within(await screen.findByRole("dialog", { name: "Share with your team" }));
-    expect(dialog.getByText("mex share")).toBeVisible();
-    await user.click(dialog.getByRole("button", { name: "Copy command" }));
-    expect(await navigator.clipboard.readText()).toBe("mex share");
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(share).toHaveFocus());
+    const panel = detail(personal);
+    expect(panel.getByRole("button", { name: "Share with team" })).toHaveAccessibleDescription(/Make this trial permanent/);
+    await user.click(panel.getByRole("button", { name: "Check now" }));
+    expect(await panel.findByText("Check finished")).toBeVisible();
+    await user.click(panel.getByRole("button", { name: "Make permanent" }));
+    expect(panel.queryByText("On trial.")).toBeNull();
+    expect(panel.getByRole("link", { name: "Share with team" })).toHaveAttribute("href", "/repos/storefront/knowledge/share?item=mx_checkout");
   });
 
   it("adds a personal note and selects it with its original text and scope", async () => {
@@ -411,7 +356,7 @@ describe("Knowledge fixtures", () => {
     await waitFor(() => expect(note).toHaveFocus());
     expect(dialog.getByRole("combobox", { name: "Kind" })).toHaveValue("rule");
     expect(dialog.getByPlaceholderText("Whole repo")).toBeVisible();
-    expect(dialog.getByText("Only you")).toBeVisible();
+    expect(dialog.getByText("Personal")).toBeVisible();
     await user.selectOptions(dialog.getByRole("combobox", { name: "Repo" }), "design-kit");
     await user.selectOptions(dialog.getByRole("combobox", { name: "Kind" }), "procedure");
     await user.click(dialog.getByRole("button", { name: "Add pattern" }));
@@ -564,7 +509,7 @@ describe("Live Knowledge", () => {
     const dialog = await screen.findByRole("dialog", { name: "This item changed since you opened it" });
     expect(within(dialog).getByText(latest.text)).toBeVisible();
     expect(within(dialog).getByText("My browser edit.")).toBeVisible();
-    await user.click(within(dialog).getByRole("button", { name: "Use current" }));
+    await user.click(within(dialog).getByRole("button", { name: "Reload" }));
     expect(await screen.findByText(latest.text)).toBeVisible();
   });
 
@@ -572,13 +517,14 @@ describe("Live Knowledge", () => {
     const original = item("mx_shared123", "A team rule", "team");
     const diff = "-Original text\n+Reviewed text";
     const revision = "c".repeat(64);
+    const token = "2026-12-12T12:00:00.000Z~" + revision;
     let saved = original;
     const writes: Array<{ body: Record<string, unknown>; headers: Headers }> = [];
     const { user } = renderLive((url, init) => {
       if (init?.method === "POST") {
         const body = JSON.parse(String(init.body));
         writes.push({ body, headers: new Headers(init.headers) });
-        if (!body.apply) return Response.json({ preview: { diff, checkout, path: ".mex/learned/mx_shared123.md", revision } });
+        if (!body.apply) return Response.json({ preview: { diff, checkout, path: ".mex/learned/mx_shared123.md", revision: token } });
         saved = { ...original, text: body.text, revision };
         return Response.json(saved);
       }
@@ -595,7 +541,7 @@ describe("Live Knowledge", () => {
     expect(writes[0].body).not.toHaveProperty("apply");
     await user.click(within(preview).getByRole("button", { name: "Confirm" }));
     expect(await screen.findByText("Saved")).toBeVisible();
-    expect(writes[1].body).toMatchObject({ apply: true, previewRevision: revision, checkout });
+    expect(writes[1].body).toMatchObject({ apply: true, previewRevision: token, checkout });
     expect(writes[0].headers.get("x-mex-csrf")).toBe("signed");
     expect(writes[0].headers.get("idempotency-key")).not.toBe(writes[1].headers.get("idempotency-key"));
   });

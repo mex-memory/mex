@@ -2,11 +2,11 @@ import {
   MachineKnowledgeBriefRequestSchema, MachineKnowledgeBriefSchema, MachineKnowledgeCheckoutSchema, MachineKnowledgeRulesSchema,
   MachineForgottenPageSchema, MachineKnowledgeConflictSchema, MachineKnowledgeDetailSchema,
   MachineKnowledgeCreateRequestSchema, MachineKnowledgeCreateResponseSchema, MachineKnowledgeEditRequestSchema, MachineKnowledgeEditResponseSchema,
-  MachineKnowledgeForgetRequestSchema, MachineKnowledgeForgetResponseSchema, MachineKnowledgeLandingSchema, MachineKnowledgePageSchema,
+  MachineKnowledgeForgetRequestSchema, MachineKnowledgeForgetResponseSchema, MachineKnowledgeWrongRequestSchema, MachineKnowledgeItemRequestSchema, MachineKnowledgeLandingSchema, MachineKnowledgePageSchema,
   type MachineKnowledgeBriefRequest, type MachineKnowledgeCheckout,
 } from "@mex/hub-contracts/machine";
 import { HubProblemError, requestJson } from "./api";
-import type { KnowledgeCreate, KnowledgeEdit, KnowledgeEditResult, KnowledgeFilters, KnowledgeForget, KnowledgeForgetResult } from "./types";
+import type { KnowledgeCreate, KnowledgeEdit, KnowledgeEditResult, KnowledgeFilters, KnowledgeForget, KnowledgeForgetResult, KnowledgeItemRequest, KnowledgeWrong } from "./types";
 
 function query(path: string, fields: Record<string, string | undefined>) {
   const params = new URLSearchParams();
@@ -17,7 +17,7 @@ function query(path: string, fields: Record<string, string | undefined>) {
 export function getKnowledgePage(filters: KnowledgeFilters, cursor?: string, signal?: AbortSignal) {
   return requestJson(query("/knowledge", {
     repo: filters.scopeId ?? filters.repoId, q: filters.query, kind: filters.kind, audience: filters.audience,
-    status: filters.status, area: filters.area, cursor,
+    status: filters.status, area: filters.area, source: filters.source, trial: filters.trial ? "true" : undefined, cursor,
   }), MachineKnowledgePageSchema, { signal });
 }
 
@@ -92,4 +92,21 @@ export async function postKnowledgeForget(input: KnowledgeForget, headers: Write
     if (current) return { type: "conflict", current, attempted: input };
     throw error;
   }
+}
+
+export async function postKnowledgeWrong(input: KnowledgeWrong, headers: WriteHeaders): Promise<KnowledgeForgetResult> {
+  const { key, confirmRevision, ...fields } = input;
+  try {
+    const reply = await write(itemPath(key) + "/wrong", MachineKnowledgeForgetResponseSchema, MachineKnowledgeWrongRequestSchema.parse({ ...fields, ...applyFields(confirmRevision) }), headers);
+    return "preview" in reply ? { type: "preview", ...reply.preview } : { type: "ok", item: reply };
+  } catch (error) {
+    const current = conflict(error);
+    if (current) return { type: "conflict", current, attempted: input };
+    throw error;
+  }
+}
+
+export async function postKnowledgeItemAction(action: "permanent" | "check", { key, ...fields }: KnowledgeItemRequest, headers: WriteHeaders) {
+  const item = await write(itemPath(key) + "/" + action, MachineKnowledgeDetailSchema, MachineKnowledgeItemRequestSchema.parse(fields), headers);
+  return { type: "ok" as const, item };
 }

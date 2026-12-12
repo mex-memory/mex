@@ -176,3 +176,13 @@
 @media (max-height: 430px) {
   .sidebar { position: relative; top: auto; }
 }
+
+.tabCount {
+  display: inline-block;
+  margin-inline-start: 3px;
+  padding-inline: 6px;
+  color: var(--foreground);
+  background: var(--surface-subtle);
+  border-radius: 999px;
+  font-size: 12px;
+}

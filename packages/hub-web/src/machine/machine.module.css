@@ -454,3 +454,19 @@
 @media (max-width: 800px) {
   .folderNotice button { width: 44px; height: 44px; }
 }
+
+.knowledgeHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+}
+
+.knowledgeHeader p {
+  margin: 4px 0 0;
+}
+
+.knowledgeHeader h1:focus {
+  outline: none;
+}

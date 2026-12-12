@@ -179,15 +179,15 @@ export function DashboardFrame({ active, children, main, project, projects, setu
   );
 }
 
-export function DashboardTabs({ section, page, href }: {
-  section: DashboardSection; page: DashboardPage; href: (page: DashboardPage) => string;
+export function DashboardTabs({ section, page, href, reviewCount }: {
+  section: DashboardSection; page: DashboardPage; href: (page: DashboardPage) => string; reviewCount?: number;
 }) {
   const active = page === "knowledge" ? "items" : page;
   const label = sections.find(entry => entry.section === section)?.label;
   return (
     <nav aria-label={label} className={styles.tabs}>
       {sectionTabs(section).map(({ page, label }) => (
-        <Link aria-current={page === active ? "page" : undefined} key={page} to={href(page)}>{label}</Link>
+        <Link aria-current={page === active ? "page" : undefined} key={page} to={href(page)}>{label}{page === "review" && reviewCount !== undefined && <> <span className={styles.tabCount}>{reviewCount}</span></>}</Link>
       ))}
     </nav>
   );

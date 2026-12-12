@@ -20,6 +20,7 @@ import type {
   MachineKnowledgeForgetRequestSchema,
   MachineKnowledgeItemSchema,
   MachineKnowledgeKindSchema,
+  MachineKnowledgeSourceSchema,
   MachineKnowledgeLandingSchema,
   MachineKnowledgePageSchema,
   MachineKnowledgeRules,
@@ -88,18 +89,26 @@ export interface KnowledgeFilters {
   repoId?: string;
   kind?: KnowledgeKind;
   audience?: KnowledgeAudience;
-  status?: KnowledgeStatus | "needs-look";
+  status?: KnowledgeStatus;
+  source?: z.infer<typeof MachineKnowledgeSourceSchema>;
+  trial?: boolean;
   area?: string;
   query: string;
 }
 
+export type KnowledgeItemRequest = { key: string; expectedRevision: string; checkout?: string };
+export type KnowledgeWrong = KnowledgeForget & { reason: string; allAlong: boolean; expectedRevision: string };
+
 export interface KnowledgeActions {
+  markWrong?: (request: KnowledgeWrong, onRetry?: () => void) => KnowledgeForgetResult | Promise<KnowledgeForgetResult>;
+  makePermanent?: (request: KnowledgeItemRequest, onRetry?: () => void) => KnowledgeEditResult | Promise<KnowledgeEditResult>;
+  checkItem?: (request: KnowledgeItemRequest, onRetry?: () => void) => KnowledgeEditResult | Promise<KnowledgeEditResult>;
   createNote: (request: KnowledgeCreate, onRetry?: () => void) => KnowledgeCreateResult | Promise<KnowledgeCreateResult>;
   editNote: (request: KnowledgeEdit, onRetry?: () => void) => KnowledgeEditResult | Promise<KnowledgeEditResult>;
   forgetItem: (request: KnowledgeForget, onRetry?: () => void) => KnowledgeForgetResult | Promise<KnowledgeForgetResult>;
 }
 
-export interface KnowledgePreview {
+export interface KnowledgePreview extends KnowledgeActions {
   tools: KnowledgeToolsPreview;
   getLanding: (scopeId?: string) => KnowledgeLandingData;
   getPage: (filters: KnowledgeFilters, cursor?: string) => KnowledgePageData;

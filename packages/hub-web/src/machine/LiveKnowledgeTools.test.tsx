@@ -44,7 +44,7 @@ function app(route: string, own: (url: string, init: RequestInit | undefined) =>
     if (url === "/api/v1/review?limit=1") return Response.json({ total: 0, byRepo: {} });
     if (url === "/api/v1/agents") return Response.json({ agents: [] });
     if (url.startsWith("/api/v1/knowledge/landing")) return Response.json({
-      generatedAt: "2026-11-25T12:00:00.000Z", groups: { byKind: [], byArea: [] }, needsLook: { total: 0, items: [] },
+      generatedAt: "2026-11-25T12:00:00.000Z", groups: { byKind: [], byArea: [] },
     });
     throw new Error("Unexpected request " + url);
   });
@@ -124,8 +124,8 @@ it("posts the chosen brief scope, displays the evaluator message, and renders a 
       title: "Brief unavailable", code: "CHECKS_UNAVAILABLE", status: 424, detail: missingEvaluator, requestId: "test",
     }, { status: 424 }) : Response.json(reply);
   });
-  await user.click(await screen.findByRole("button", { name: "Preview brief" }));
-  const dialog = within(await screen.findByRole("dialog", { name: "Preview brief" }));
+  await user.click(await screen.findByRole("link", { name: "Brief preview" }));
+  const dialog = within(await screen.findByRole("region", { name: "Preview brief" }));
   const preview = dialog.getByRole("button", { name: "Preview" });
   expect(preview).toHaveAttribute("aria-disabled", "true");
   expect(fetch.mock.calls.some(([url]) => url === previewApi)).toBe(false);

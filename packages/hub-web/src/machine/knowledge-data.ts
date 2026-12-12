@@ -3,9 +3,9 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteD
 import type { MachineKnowledgeCheckout } from "@mex/hub-contracts/machine";
 import { HubProblemError } from "./api";
 import { queryOptions, type ControlConnection, type HubEventState } from "./data";
-import { getForgotten, getKnowledgeItem, getKnowledgeLanding, getKnowledgePage, getRuleFiles, postBriefPreview, postKnowledgeEdit, postKnowledgeForget, postNote, postRuleRefresh } from "./knowledge-api";
+import { getForgotten, getKnowledgeItem, getKnowledgeLanding, getKnowledgePage, getRuleFiles, postBriefPreview, postKnowledgeEdit, postKnowledgeForget, postKnowledgeItemAction, postKnowledgeWrong, postNote, postRuleRefresh } from "./knowledge-api";
 import { retryKnowledgeBusy } from "./knowledge-write-state";
-import type { KnowledgeActions, KnowledgeCreateResult, KnowledgeEditResult, KnowledgeFilters, KnowledgeForgetResult, KnowledgeToolsPreview } from "./types";
+import type { KnowledgeActions, KnowledgeCreateResult, KnowledgeEditResult, KnowledgeFilters, KnowledgeForgetResult, KnowledgeItemRequest, KnowledgeToolsPreview } from "./types";
 
 const key = ["knowledge"];
 const detailKey = (key: string | undefined) => ["knowledge", "item", key] as const;
@@ -61,6 +61,7 @@ export function useKnowledgePage(params: KnowledgeFilters, events: HubEventState
   const queryKey = [...key, "list", params];
   const query = useInfiniteQuery({
     ...queryOptions(events), placeholderData: undefined, enabled, queryKey,
+    refetchOnWindowFocus: "always",
     queryFn: ({ pageParam, signal }) => getKnowledgePage(params, pageParam, signal),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (last) => last.nextCursor ?? undefined,
@@ -72,6 +73,7 @@ export function useKnowledgePage(params: KnowledgeFilters, events: HubEventState
 export function useKnowledgeLanding(repo: string | undefined, events: HubEventState, enabled = true) {
   return useQuery({
     ...queryOptions(events), placeholderData: undefined, enabled, queryKey: [...key, "landing", repo],
+    refetchOnWindowFocus: "always",
     queryFn: ({ signal }) => getKnowledgeLanding(repo, signal),
   });
 }
@@ -79,6 +81,7 @@ export function useKnowledgeLanding(repo: string | undefined, events: HubEventSt
 export function useKnowledgeItem(key: string | undefined, events: HubEventState) {
   return useQuery({
     ...queryOptions(events), placeholderData: undefined, enabled: key !== undefined, queryKey: detailKey(key),
+    refetchOnWindowFocus: "always",
     queryFn: ({ signal }) => getKnowledgeItem(key!, signal),
   });
 }
@@ -113,7 +116,8 @@ function useKnowledgeMutation<T, R extends WriteResult>(
       if (reply.type === "preview") return;
       const current = reply.type === "conflict" ? reply.current : "text" in reply.item ? reply.item : undefined;
       if (current) client.setQueryData(detailKey(current.key), current);
-      void client.invalidateQueries({ queryKey: key });
+      // Keep an unsaved check result in the panel until the next read.
+      void client.invalidateQueries({ queryKey: key, predicate: (query) => !current?.checkNotSaved || query.queryKey[2] !== current.key });
     },
     onError: reportDataError,
   });
@@ -125,5 +129,8 @@ export function useKnowledgeActions(csrfToken: string, reportDataError: (error: 
     createNote: useKnowledgeMutation(postNote, csrfToken, reportDataError),
     editNote: useKnowledgeMutation(postKnowledgeEdit, csrfToken, reportDataError),
     forgetItem: useKnowledgeMutation(postKnowledgeForget, csrfToken, reportDataError),
+    markWrong: useKnowledgeMutation(postKnowledgeWrong, csrfToken, reportDataError),
+    makePermanent: useKnowledgeMutation((input: KnowledgeItemRequest, headers) => postKnowledgeItemAction("permanent", input, headers), csrfToken, reportDataError),
+    checkItem: useKnowledgeMutation((input: KnowledgeItemRequest, headers) => postKnowledgeItemAction("check", input, headers), csrfToken, reportDataError),
   };
 }
