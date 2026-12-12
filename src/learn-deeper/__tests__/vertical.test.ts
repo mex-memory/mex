@@ -23,6 +23,7 @@ import { CEILING_WAIT, recordedModelSpend } from "../../model-runner/consent.js"
 import { cancelModelBatch, claimModelBatch, enqueueModelBatch, recoverModelBatches, withModelJob } from "../../model-runner/budget-queue.js";
 import { ModelRunError, ModelWaitError } from "../../model-runner/index.js";
 import { openRecord } from "../../record/index.js";
+import { setSetting } from "../../settings/index.js";
 import { enqueueJob, listJobs, ownerId, recoverInterruptedJobs, registerJobKind, requestJob, requeueReadyJobs, runOneBatch, type JobRow } from "../../record/jobs.js";
 import { ZERO } from "../../record/usage.js";
 import { runRepoStart } from "../../repo-start/command.js";
@@ -41,7 +42,7 @@ import { LEARN_KIND, Plan } from "../plan.js";
 import { CURSOR_KEY, initialState, reviewRows } from "../pipeline.js";
 import { CHECKOUT_CHANGED } from "../screen-read.js";
 import { sourceDigest } from "../source.js";
-import { DAY_MS, nextWeeklyAt, queueDueWeekly, saveWeeklySchedule, SESSION_IDLE_MS, sessionStamp, sessionsActive, WEEKLY_KIND, weeklySchedule, weeklyWakeDue } from "../weekly-schedule.js";
+import { DAY_MS, nextWeeklyAt, queueDueWeekly, saveWeeklySchedule, SESSION_IDLE_MS, sessionStamp, sessionsActive, WEEKLY_KIND, WEEKLY_OFF, weeklySchedule, weeklyWakeDue } from "../weekly-schedule.js";
 
 import {
   accept, advance, claim, commit, doc, docReply, due, fakeCli, fixture, fixtureModel, git, hook,
@@ -486,6 +487,29 @@ it("uses shared full receipts before triage and respects a deleted legacy rule",
     expect(state(done).v2.counts).toMatchObject({ "covered-sources": 1, "producer-dropped.forgotten": 1 });
   } finally { writer.close(); }
 }, 75_000);
+
+it("parks queued weekly work and preserves its schedule while refresh is off", async () => {
+  const now = Date.now();
+  const client = vi.fn(async () => new ForgeClient(original));
+  registerJobKind(createLearnKind({ client, now: () => now }, true));
+  const writer = openWeekly();
+  try {
+    const options = { home: writer.location.home, projectPath: repo };
+    const job = due(writer, git("rev-parse", "HEAD"), now);
+    const schedule = weeklySchedule(writer, job.project_id!);
+    setSetting("learning.weekly", "off", options);
+    expect(weeklyWakeDue(options.home, now + DAY_MS)).toBe(false);
+    expect(await advance(writer, job)).toMatchObject({ state: "waiting", reason: WEEKLY_OFF });
+    expect(requeueReadyJobs(writer)).toBe(0);
+    expect(client).not.toHaveBeenCalled();
+    expect(weeklySchedule(writer, job.project_id!)).toBe(schedule);
+
+    setSetting("learning.weekly", "on", options);
+    expect(weeklyWakeDue(options.home, now + 1000)).toBe(true);
+    expect(requeueReadyJobs(writer)).toBe(1);
+    expect(jobRow(writer, WEEKLY_KIND).state).toBe("queued");
+  } finally { writer.close(); }
+});
 
 it("waits for an active agent and requires a forge login before any weekly fetch", async () => {
   // Captured before the hook. The hook stamps the session with the wall clock, which is later.

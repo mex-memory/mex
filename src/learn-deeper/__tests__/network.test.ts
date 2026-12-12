@@ -8,11 +8,13 @@ import { entry } from "../../knowledge/__tests__/fixtures.js";
 import { serializeEntry, type EntryCheck } from "../../knowledge/entry.js";
 import { queueJob } from "../../record/background.js";
 import { openRecord } from "../../record/index.js";
-import { ownerId, registerJobKind, runOneBatch } from "../../record/jobs.js";
+import { ownerId, registerJobKind, requeueReadyJobs, runOneBatch } from "../../record/jobs.js";
+import { setSetting } from "../../settings/index.js";
 import { ForgeClient, SourceError } from "../forge.js";
 import { evidenceDigest } from "../harvest/index.js";
 import { networkGroups, networkProofKey, networkRowKey, NETWORK_KIND, type NetworkGroup } from "../network-proof.js";
 import { networkKind, networkObservations } from "../network.js";
+import { WEEKLY_OFF } from "../weekly-schedule.js";
 import type { Candidate } from "../harvest/types.js";
 
 const fixture = JSON.parse(readFileSync(new URL("./fixtures/network.json", import.meta.url), "utf8")) as {
@@ -52,12 +54,17 @@ it("writes captured-hash rows from recorded nodes and the native evaluator holds
   const registered = writer.checkout(checkout)!;
   const project = registered.project_id;
   const requests: string[][] = [];
+  let pauseOnFetch = true;
   const client = new ForgeClient(repo, "fixture", async (_input, options) => {
     if (options?.method !== "POST") return Response.json({ full_name: repo.slug });
     const request = JSON.parse(String(options.body));
     expect(request.query).toContain("nodes(ids: $ids)");
     const ids: string[] = request.variables.ids;
     requests.push(ids);
+    if (pauseOnFetch) {
+      pauseOnFetch = false;
+      setSetting("learning.weekly", "off", { home, projectPath: checkout });
+    }
     return Response.json({ data: { nodes: ids.map(id => fixture.bodies[id] === null ? null : { id, body: fixture.bodies[id] }) } });
   });
   try {
@@ -74,6 +81,15 @@ it("writes captured-hash rows from recorded nodes and the native evaluator holds
       head: "a".repeat(40), since: new Date(at).toISOString(), due: at,
     } }).job;
     const owner = ownerId("background");
+    expect(await runOneBatch(writer, owner)).toBe("ran");
+    expect(writer.db.prepare("SELECT state,reason FROM jobs WHERE id=?").get(job.id)).toMatchObject({ state: "waiting", reason: WEEKLY_OFF });
+    expect(requeueReadyJobs(writer)).toBe(0);
+    for (const { url, hash } of cases) expect(writer.setting(project, networkRowKey(url, hash))).toBeUndefined();
+    expect(requests).toHaveLength(1);
+    requests.length = 0;
+
+    setSetting("learning.weekly", "on", { home, projectPath: checkout });
+    expect(requeueReadyJobs(writer)).toBe(1);
     expect(await runOneBatch(writer, owner)).toBe("ran");
     expect(await runOneBatch(writer, owner)).toBe("ran");
     expect(writer.db.prepare("SELECT state FROM jobs WHERE id=?").get(job.id)?.state).toBe("done");

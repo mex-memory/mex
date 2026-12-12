@@ -1,4 +1,5 @@
 import { isLearningTrial, learningTrials, setLearningTrial } from "./learn-deeper/trial-settings.js";
+import { isSettingsKey, modelCapPercent, settings, settingsHelp } from "./settings/values.js";
 import chalk from "chalk";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { existsSync, realpathSync } from "node:fs";
@@ -165,6 +166,7 @@ const cliTelemetry = createCliTelemetry(captureEvent, flush, undefined, (command
   return getProjectTelemetryContext(root, discovery);
 });
 program.hook("preAction", async (_thisCommand, actionCommand) => {
+  if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
   // A personal rule that moved is hidden again before the command, including a
   // dry run. The check reads files only; Git runs when a recorded file is gone.
   try {
@@ -181,6 +183,7 @@ program.hook("preAction", async (_thisCommand, actionCommand) => {
   cliTelemetry.start(actionCommand);
 });
 program.hook("postAction", async (_thisCommand, actionCommand) => {
+  if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
   await cliTelemetry.finish(process.exitCode);
   let family = actionCommand;
   while (family.parent && family.parent !== program) family = family.parent;
@@ -199,7 +202,9 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
   try {
     // Default sync decides whether its own accepted work may continue. A held
     // or paused invocation must not wake an unrelated host's queued judge.
-    if (!(family.name() === "sync" && !family.opts().deep) && existsSync(join(mexHomeDir(), "jobs-pending"))) {
+    // A settings change can also make a weekly schedule due before it has queued a job.
+    const savedSetting = family.name() === "config" && actionCommand.name() === "set" && Number(process.exitCode ?? 0) === 0;
+    if (!(family.name() === "sync" && !family.opts().deep) && (savedSetting || existsSync(join(mexHomeDir(), "jobs-pending")))) {
       const { restartIfPending } = await import("./record/background.js");
       restartIfPending();
     }
@@ -214,7 +219,9 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
   }
 });
 
-async function runRepoStartCommand(options: { folder?: boolean; wait?: boolean } = {}): Promise<void> {
+type RepoStartOptions = { folder?: boolean; wait?: boolean };
+
+async function runRepoStartCommand(options: RepoStartOptions = {}): Promise<void> {
   try {
     const { runRepoStart } = await import("./repo-start/command.js");
     const result = await runRepoStart({ ...(options.folder ? { folder: true } : {}), ...(options.wait === false ? { wait: false } : {}) });
@@ -237,7 +244,8 @@ program
   .addOption(new Option("--no-open", "Print the Hub link without opening a browser (with `mex hub`)").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
-  .action(async (options: { folder?: boolean; wait?: boolean }) => {
+  .option("--terminal", "Run setup in the terminal for this invocation")
+  .action(async (options: RepoStartOptions & { terminal?: boolean }) => {
     const word = program.args[0];
     if (word === "help") { program.outputHelp(); return; }
     if (word) {
@@ -402,19 +410,25 @@ const setupCommand = program
   .addOption(new Option("--force", "0.8 setup: run the full flow").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
+  .option("--terminal", "Run setup in the terminal for this invocation")
   .addHelpText(
     "after",
     "\n`mex setup` does what `mex` does: it turns MEX on for this repo and shows what it\n"
       + "found. Next: mex note \"<fact>\" adds a note. Undo: mex off.\n",
   )
   .action(async (_opts, command: Command) => {
-    const options = command.optsWithGlobals<Parameters<typeof runSetupCommand>[0] & { legacy?: boolean; cli?: boolean }>();
+    const options = command.optsWithGlobals<Parameters<typeof runSetupCommand>[0] & RepoStartOptions & { terminal?: boolean }>();
     if (options.browser || LEGACY_SETUP_FLAGS.some(flag => (options as Record<string, unknown>)[flag] !== undefined)) {
+      if (options.terminal) {
+        console.error("Use --terminal without the older setup options.");
+        process.exitCode = 1;
+        return;
+      }
       await runSetupCommand(options);
       return;
     }
     showFirstRunNotice();
-    await runRepoStartCommand({ folder: (options as { folder?: boolean }).folder, wait: (options as { wait?: boolean }).wait });
+    await runRepoStartCommand(options);
   });
 
 setupCommand
@@ -1174,8 +1188,8 @@ program
     "the rest stay off. mex learn --review lists every learned rule.",
     "",
     "Weekly refresh checks for new reviews and docs every 7–14 days when idle,",
-    "signed in, and within the 3% automatic allowance. Use --no-weekly for a",
-    "one-time run. To pause an existing refresh, mex off turns MEX off here.",
+    "signed in, and within the automatic allowance (3% by default). Use --no-weekly for a",
+    "one-time run. To pause refreshes, run mex config set learning.weekly off --project.",
     "",
     "Project trials",
     "  learning.stopCheck     Check scoped prose rules after an agent session.",
@@ -1459,11 +1473,34 @@ const configCmd = program
   .description("Manage mex configuration");
 
 configCmd
+  .command("get <key>")
+  .description("Show a setting's current value")
+  .option("--project", "Read the setting for this repository")
+  .addHelpText("after", `\nSettings:\n${settingsHelp()}`)
+  .action(async (key: string, options: { project?: boolean }) => {
+    try {
+      if (!isSettingsKey(key)) throw new Error(`Unknown setting "${key}". See mex config get --help.`);
+      const { getSetting } = await import("./settings/index.js");
+      console.log(getSetting(key, { projectPath: options.project ? process.cwd() : undefined }));
+    } catch (err) {
+      console.error((err as Error).message);
+      process.exitCode = 1;
+    }
+  });
+
+configCmd
   .command("set <key> <value>")
   .description("Set a config value (e.g. agent.defaults on|off, telemetry on|off)")
   .option("--project", `Set agent.defaults, delivery.scorer, delivery.surface.<id>, learning.agent, learning.sharing or ${learningTrials.join(", ")} for the registered project`)
+  .addHelpText("after", `\nSettings:\n${settingsHelp()}`)
   .action(async (key: string, value: string, options: { project?: boolean }) => {
     try {
+      if (isSettingsKey(key)) {
+        const { setSetting } = await import("./settings/index.js");
+        const saved = setSetting(key, value, { projectPath: options.project ? process.cwd() : undefined });
+        console.log(`Saved ${key} as ${saved}.`);
+        return;
+      }
       if (options.project && !isLearningTrial(key) && !["agent.defaults", "delivery.scorer", "learning.agent", "learning.sharing"].includes(key) && !key.startsWith("delivery.surface.")) {
         throw new Error(`--project is supported for agent.defaults, delivery.scorer, delivery.surface.<id>, learning.agent, learning.sharing and ${learningTrials.join(", ")}.`);
       }
@@ -1508,11 +1545,13 @@ configCmd
         if (value !== "on" && value !== "off") throw new Error("Use on or off for learning.statements.");
         const { openRecord } = await import("./record/index.js");
         const writer = openRecord({ create: true });
+        let cap: number;
         try {
           writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('global','learning.statements',?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value").run(value);
+          cap = modelCapPercent(writer);
         } finally { writer.close(); }
         console.log(value === "on"
-          ? "MEX now learns lasting statements from what you type, in the background with your agent's smallest model, at most 3% of your usage. Turn off: mex config set learning.statements off"
+          ? `MEX now learns lasting statements from what you type, in the background with your agent's smallest model, at most ${cap}% of your usage. Turn off: mex config set learning.statements off`
           : "MEX no longer learns from what you type. Notes you save with mex note still get their checks.");
       } else if (key === "learning.sessions") {
         const { sessionLearningRefusal, setSessionLearning } = await import("./knowledge/session-learning.js");
@@ -1562,7 +1601,7 @@ configCmd
         else enableInvite();
         console.log(`Feedback invite ${value === "off" ? "hidden" : "re-enabled"}.`);
       } else {
-        console.error(`Unknown config key "${key}". Supported keys: telemetry, feedback, learning.agent, learning.statements, learning.sessions, delivery.scorer, delivery.surface.<id>, learning.sharing, delivery.aliases, levers.output, agent.defaults, ${learningTrials.join(", ")}`);
+        console.error(`Unknown config key "${key}". Supported keys: telemetry, feedback, learning.agent, learning.statements, learning.sessions, delivery.scorer, delivery.surface.<id>, learning.sharing, delivery.aliases, levers.output, agent.defaults, ${learningTrials.join(", ")}, ${Object.keys(settings).join(", ")}`);
         process.exitCode = 1;
         return;
       }

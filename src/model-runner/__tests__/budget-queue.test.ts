@@ -14,6 +14,7 @@ import { acquireModelAdmission, cancelModelBatch, claimModelBatch, enqueueModelB
 import { modelWeights, REFERENCE_BATCH, REFERENCE_BATCH_UNITS } from "../budget-prices.js";
 import { weightedTokens } from "../budget-policy.js";
 import { recordedModelSpend } from "../consent.js";
+import { setSetting } from "../../settings/index.js";
 
 let root: string, writer: RecordWriter, projectId: string;
 const NOW = Date.parse("2026-11-14T12:00:00.000Z");
@@ -63,6 +64,20 @@ describe("durable model admissions", () => {
     settleModelBatch(writer, admitted, measured);
     expect(modelBudgetSnapshot(reader(), NOW).spentUnits).toBe(weightedTokens(measured, modelWeights("opus", measured)));
     expect(claimModelBatch(writer, enqueueModelBatch(writer, automatic(51), NOW), NOW)).toBe("cap");
+  });
+
+  it("uses the saved cap for a batch that was queued before the setting changed", () => {
+    setting("own-usage", "status.claude", JSON.stringify({ agent: "claude", status: "readable" }));
+    writer.db.prepare("INSERT INTO own_usage VALUES(?,?,?,?,?,?,0)").run("2026-11-14", "claude", 10_000, 0, 0, 0);
+    const batch = enqueueModelBatch(writer, request({ automatic: {
+      estimate: { input: 400, output: 0, cache_read: 0, cache_write: 0 }, measuredUsageOnly: true,
+    } }), NOW);
+    expect(claimModelBatch(writer, batch, NOW)).toBe("cap");
+    setSetting("model.capPercent", 1);
+    expect(claimModelBatch(writer, batch, NOW)).toBe("cap");
+    setSetting("model.capPercent", 5);
+    expect(modelBudgetSnapshot(reader(), NOW).capPercent).toBe(5);
+    expect(claimModelBatch(writer, batch, NOW)).toBeUndefined();
   });
 
   it("adds migration four without losing existing calls or partially applying failed SQL", () => {

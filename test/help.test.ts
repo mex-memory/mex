@@ -25,7 +25,13 @@ it("keeps compatibility commands runnable but out of top-level help", () => {
 
 it("lists the project learning trials in config set help", () => {
   const config = program.commands.find(command => command.name() === "config")!;
-  expect(config.commands.find(command => command.name() === "set")!.helpInformation()).toMatchSnapshot();
+  const set = config.commands.find(command => command.name() === "set")!;
+  let help = "";
+  const output = { ...set.configureOutput() };
+  try {
+    set.configureOutput({ getOutHelpWidth: () => 80, writeOut: text => { help += text; } }).outputHelp();
+  } finally { set.configureOutput(output); }
+  expect(help).toMatchSnapshot();
 });
 
 it("explains the learning review list, refresh, preview and project trials", () => {

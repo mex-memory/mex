@@ -708,6 +708,54 @@ func TestHintNeedsMirror(t *testing.T) {
 	mustHave(t, f.send(f.event(contract.PostToolFailure, shell("pnpm e2e", "upload timed out after 30s", false))), "retry the flaky upload")
 }
 
+func TestHintRetentionChangesWithoutRefreshingTheMirror(t *testing.T) {
+	f := newFixture(t)
+	const id = "mx_hint01"
+	seen := time.Date(2026, time.January, 31, 12, 0, 0, 0, time.UTC)
+	mirror := HintMirrorPath(f.dir, f.project)
+	if err := os.MkdirAll(filepath.Dir(mirror), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(mirror, []byte(`{"version":1,"agents":{"codex":[{"id":"mx_hint01","expires":"2026-07-31T12:00:00Z"}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(f.dir, "record.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec("CREATE TABLE settings(scope,key,value,PRIMARY KEY(scope,key))"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("INSERT INTO settings VALUES(?,?,?)", f.project, "knowledge.hint."+id,
+		fmt.Sprintf(`{"id":%q,"lastSeen":%d,"confirmed":false}`, id, seen.UnixMilli())); err != nil {
+		t.Fatal(err)
+	}
+	allowed := func(at time.Time) bool {
+		policy := hintPolicy{directory: f.dir}
+		defer policy.close()
+		return hintGate(&policy, f.project, "codex", at)(&entries.Item{Entry: &entries.Entry{ID: id}})
+	}
+	setMonths := func(months string) {
+		t.Helper()
+		if _, err := db.Exec("INSERT OR REPLACE INTO settings VALUES('global',?,?)", hintExpiryKey, months); err != nil {
+			t.Fatal(err)
+		}
+	}
+	monthEnd := time.Date(2026, time.February, 28, 12, 0, 0, 0, time.UTC)
+	if !allowed(monthEnd) {
+		t.Fatal("the default lifetime comes from the mirror")
+	}
+	setMonths("1")
+	if !allowed(monthEnd.Add(-time.Millisecond)) || allowed(monthEnd) {
+		t.Fatal("a shorter lifetime clamps to the end of February")
+	}
+	setMonths("12")
+	if !allowed(time.Date(2026, time.August, 1, 0, 0, 0, 0, time.UTC)) {
+		t.Fatal("a longer lifetime extends beyond the mirror's old expiry")
+	}
+}
+
 func TestNoWarningsOrClockTimesInText(t *testing.T) {
 	f := newFixture(t)
 	f.setIntent("working")

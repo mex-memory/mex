@@ -1,6 +1,7 @@
 import type { RecordReader } from "../record/index.js";
 import { mexSpendTotals, type Tokens } from "../record/usage.js";
-import { DEFAULT_CAP_BASIS_POINTS, weightedTokens } from "./budget-policy.js";
+import { modelCapPercent } from "../settings/values.js";
+import { weightedTokens } from "./budget-policy.js";
 import { modelWeights } from "./budget-prices.js";
 import { modelBudgetSnapshot } from "./budget-queue.js";
 
@@ -8,8 +9,7 @@ const DAY_MS = 86_400_000;
 
 /** The same seven UTC calendar days and estimated share used by `mex status`. */
 export function readModelUse(reader: Pick<RecordReader, "all" | "setting"> | undefined, now: number) {
-  const capPercent = DEFAULT_CAP_BASIS_POINTS / 100;
-  if (!reader) return { runs: 0, percent: null, capPercent, estimated: true as const };
+  if (!reader) return { runs: 0, percent: null, capPercent: modelCapPercent(), estimated: true as const };
 
   const budget = modelBudgetSnapshot(reader, now);
   const start = new Date(now - 6 * DAY_MS).toISOString();
@@ -23,7 +23,7 @@ export function readModelUse(reader: Pick<RecordReader, "all" | "setting"> | und
   return {
     runs: spend.spend.reduce((sum, row) => sum + row.calls, 0),
     percent: budget.ownUsageReadable && budget.lastSevenUnits > 0 ? 100 * used / budget.lastSevenUnits : null,
-    capPercent,
+    capPercent: budget.capPercent,
     estimated: true as const,
   };
 }

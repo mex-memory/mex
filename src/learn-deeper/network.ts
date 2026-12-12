@@ -8,7 +8,8 @@ import { ForgeClient, hostToken, object, SourceError } from "./forge.js";
 import { evidenceDigest } from "./harvest/index.js";
 import { NETWORK_KIND, networkProofKey, networkProofPrefix, networkRowKey, readNetworkGroups, type NetworkGroup } from "./network-proof.js";
 import { SOON_RETRY_MS } from "../record/wait-hold.js";
-import { sessionsActive, WeeklySchedule } from "./weekly-schedule.js";
+import { sessionsActive, WEEKLY_OFF, WeeklySchedule } from "./weekly-schedule.js";
+import { weeklyRefreshPreference } from "../settings/values.js";
 
 const PAGE = 4;
 const IDLE = "Waiting for agent sessions to finish";
@@ -73,6 +74,7 @@ export function networkKind(now = Date.now, connect = async (schedule: WeeklySch
     name: NETWORK_KIND, label: "Check learned sources", scope: "project", sideEffects: "idempotent",
     async runBatch({ writer, params, job, checkpoint = { after: "", gaps: false } }) {
       const schedule = WeeklySchedule.parse(params), project = job.project_id!;
+      if (weeklyRefreshPreference(writer, project) === "off") return { checkpoint, wait: WEEKLY_OFF, hold: "blocked" };
       const allowed = () => {
         const checkout = writer.checkout(schedule.checkout);
         return checkout?.project_id === project && checkoutOn(checkout, now()) && automaticWorkEnabled(writer, project, now());
@@ -110,9 +112,11 @@ export function networkKind(now = Date.now, connect = async (schedule: WeeklySch
       let judge = checkpoint.judge ?? false;
       writer.db.exec("BEGIN IMMEDIATE");
       try {
+        const paused = weeklyRefreshPreference(writer, project) === "off";
         const live = writer.db.prepare("SELECT state,owner,request FROM jobs WHERE id=?").get(job.id);
-        if (!allowed() || live?.state !== "running" || live.owner !== job.owner || live.request !== null) {
+        if (paused || !allowed() || live?.state !== "running" || live.owner !== job.owner || live.request !== null) {
           writer.db.exec("COMMIT");
+          if (paused) return { checkpoint, wait: WEEKLY_OFF, hold: "blocked" };
           return { checkpoint, wait: "Waiting to save learned source checks", hold: "soon", until: now() + SOON_RETRY_MS };
         }
         const set = writer.db.prepare("INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value");
@@ -129,7 +133,10 @@ export function networkKind(now = Date.now, connect = async (schedule: WeeklySch
       return { checkpoint: { after: String(rows.at(-1)!.key), gaps, judge }, results: observed.length, done, gaps,
         summary: `${observed.length} learned source checks observed.` };
     },
-    ready(job, writer) { return job.reason !== IDLE || !sessionsActive(writer, now()); },
+    ready(job, writer) {
+      return weeklyRefreshPreference(writer, job.project_id!) === "on"
+        && (job.reason !== IDLE || !sessionsActive(writer, now()));
+    },
   };
 }
 

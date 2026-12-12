@@ -6,7 +6,8 @@ import { setCheckoutEnabled } from "../../controls/index.js";
 import { USAGE_WINDOW_WAIT } from "../../model-runner/budget-queue.js";
 import { BackgroundAgentsDisabledError, launchRetryPending, nextLaunchRetry } from "../../model-runner/errors.js";
 import { formatStatus, readStatus } from "../../status.js";
-import { backgroundStatus, backgroundWorkWaiting, describeBackground, queueJob, runBackground } from "../background.js";
+import { backgroundStatus, backgroundWorkWaiting, describeBackground, ensureBackground, queueJob, runBackground } from "../background.js";
+import { setSetting } from "../../settings/index.js";
 import { runJobsList } from "../jobs-command.js";
 import { registerJobKind, type JobRow } from "../jobs.js";
 import { openRecord, type RecordWriter } from "../index.js";
@@ -112,6 +113,21 @@ afterEach(() => {
 function row(id: string): JobRow {
   return writer!.db.prepare("SELECT * FROM jobs WHERE id=?").get(id) as unknown as JobRow;
 }
+
+it("leaves background work queued while switched off and runs it once switched on", async () => {
+  const writer = open("repo");
+  vi.stubEnv("MEX_BACKGROUND", undefined);
+  const home = writer.location.home;
+  const projectId = writer.checkout(join(root, "repo"))!.project_id;
+  const { job } = queueJob(writer, { kind: "helper-off-probe", projectId });
+  setSetting("background.enabled", "off", { home });
+  expect(ensureBackground({ home })).toEqual({ started: false, reason: "disabled" });
+  expect(await runBackground({ home })).toBe("disabled");
+  expect(row(job.id).state).toBe("queued");
+  setSetting("background.enabled", "on", { home });
+  expect(await runBackground({ home, settings: { pollMs: 5, idleMs: 10 }, memory: () => 0 })).toBe("idle");
+  expect(row(job.id).state).toBe("done");
+});
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
