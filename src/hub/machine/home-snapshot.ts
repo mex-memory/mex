@@ -12,7 +12,7 @@ import { activeCheckouts, checkoutCollation, knowledgeStatus, mostRecentCheckout
 import { compareReview, emptyReview, projectReview, REVIEW_BYTES, REVIEW_PROJECT_BYTES, REVIEW_READ_NOTE, type ProjectReview, type ReviewPoint } from "./review-snapshot.js";
 
 export const NEEDS_LIMIT = 20;
-export const HOME_SNAPSHOT_BUDGET_MS = 750;
+export const HOME_SNAPSHOT_BUDGET_MS = 5_000;
 
 
 type NeedsCount = MachineHome["needsCount"][string];

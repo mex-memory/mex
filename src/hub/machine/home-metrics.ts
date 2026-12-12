@@ -8,7 +8,8 @@ const DAY_MS = 86_400_000;
 const PROJECT_LIMIT = 1_000;
 const ACTIVITY_SCAN_LIMIT = 500_000;
 const ACTIVITY_PAGE = 2_048;
-export const HOME_METRICS_BUDGET_MS = 180;
+// The read yields between pages, so the cap only ends a read that is stuck.
+export const HOME_METRICS_BUDGET_MS = 5_000;
 
 type Activity = MachineHome["activity"][number];
 type Counts = Pick<Activity, "gave" | "heldBack">;
