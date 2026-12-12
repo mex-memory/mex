@@ -1,5 +1,6 @@
 import {
   MachineAgentIdSchema, MachineAgentRepairRequestSchema, MachineJobActionRequestSchema, MachineSettingsApplyRequestSchema,
+  type MachineSession,
 } from "@mex/hub-contracts/machine";
 import { Hono, type Context } from "hono";
 import { generateCookie, getCookie } from "hono/cookie";
@@ -216,14 +217,14 @@ export function createMachineHubApp(options: MachineHubOptions) {
       session = renewed.session;
       context.header("set-cookie", sessionCookie(options.sessions, renewed.session, renewed.cookie, context.get("address")));
     }
-    return context.json({
+    const response = {
       csrfToken: session.csrfToken,
       expiresAt: new Date(session.expiresAt).toISOString(),
       version: options.version,
       mode: options.mode,
       home: homeInfo,
-      homePath: hubHome,
-    });
+    } satisfies Required<MachineSession>;
+    return context.json({ ...response, homePath: hubHome });
   });
 
   app.post("/api/v1/session/heartbeat", (context) => {

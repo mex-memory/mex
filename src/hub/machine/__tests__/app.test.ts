@@ -143,6 +143,11 @@ describe("the machine Hub HTTP app", () => {
     });
   });
 
+  it("can read the version from a session served before home details were added", () => {
+    const legacy = { version: "older", mode: "background", csrfToken: "token", expiresAt: new Date(NOW).toISOString() };
+    expect(MachineSessionSchema.parse(legacy)).toEqual(legacy);
+  });
+
   it("returns the upgrade problem on reads from a newer record without changing its version", async () => {
     const { cookie } = await signIn();
     const version = RECORD_SCHEMA_VERSION + 1;

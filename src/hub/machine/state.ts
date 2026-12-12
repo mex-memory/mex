@@ -1,7 +1,7 @@
 import { MachineHelloSchema } from "@mex/hub-contracts/machine";
 import { createHash, randomBytes } from "node:crypto";
 import { homedir } from "node:os";
-import { join, resolve } from "node:path";
+import { resolve } from "node:path";
 import type { RecordReader, RecordWriter } from "../../record/index.js";
 import { realPath } from "../../record/project.js";
 import { loadHubSecret, readHubSecret } from "./secret.js";
@@ -196,7 +196,10 @@ export function keepHubOpen(writer: RecordWriter, untilMs: number): void {
 
 export function isDefaultHome(home: string, env = process.env): boolean {
   if (env.MEX_HOME?.trim()) return false;
-  return samePath(resolve(home), realPath(join(homedir(), ".mex")));
+  const defaultHome = resolve(homedir(), ".mex");
+  let canonical = defaultHome;
+  try { canonical = realPath(defaultHome); } catch { /* The default home may not exist. */ }
+  return samePath(resolve(home), canonical);
 }
 
 function samePath(left: string, right: string): boolean {
