@@ -3,7 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { setGlobalEnabled } from "../../../controls/index.js";
 import { openRecord, type RecordWriter } from "../../../record/index.js";
 import { VERSION } from "../../../version.js";
 import { startMachineHub, type RunningMachineHub } from "../serve.js";
@@ -24,6 +25,7 @@ describe("startMachineHub", () => {
   });
 
   afterEach(async () => {
+    vi.useRealTimers();
     try {
       const closing = hubs.splice(0).map((hub) => hub.close());
       const server = occupant;
@@ -65,11 +67,29 @@ describe("startMachineHub", () => {
       homeId: hub.homeId,
       mode: "background",
       at: new Date(NOW).toISOString(),
+      portMove: { from: address.port, reason: "other-program" },
     });
 
     await hub.close();
     expect(readBound(writer)).toBeUndefined();
     expect(occupant.listening).toBe(true);
+  });
+
+  it("publishes just one same-home listener when terminal fallback races a background start", async () => {
+    const pending = await Promise.allSettled([start(0, "terminal"), start(0, "background")]);
+    const winner = pending.find(result => result.status === "fulfilled");
+    expect(pending.filter(result => result.status === "fulfilled")).toHaveLength(1);
+    expect(winner?.value.origin).toBe(`http://127.0.0.1:${readBound(writer)?.port}`);
+    expect(pending.find(result => result.status === "rejected")?.reason.constructor.name).toBe("MachineHubAlreadyRunning");
+  });
+
+  it("stops a terminal listener if MEX is turned off everywhere", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const hub = await start(0);
+    setGlobalEnabled(writer, false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(hub.stopped.aborted).toBe(true);
+    expect(readBound(writer)).toBeUndefined();
   });
 
   it("keeps bookmarks signed in after restarting the Hub at the same home", async () => {
