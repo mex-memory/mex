@@ -83,7 +83,7 @@ export class BackgroundHubHost {
       this.#failures += 1;
       // Back off so a Hub that cannot start never turns the job loop into a spin.
       this.#retryAt = now + Math.min(60_000, 2_000 * 2 ** this.#failures);
-      this.options.log?.(`hub: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+      this.options.log?.(`dashboard: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
     }
   }
 
@@ -96,9 +96,9 @@ export class BackgroundHubHost {
       worker.unref();
       const onMessage = (message: { type?: string; message?: string }) => {
         if (message?.type === "ready") { cleanup(); resolve(worker); }
-        else if (message?.type === "error") { cleanup(); reject(new Error(message.message ?? "The Hub could not start.")); }
+        else if (message?.type === "error") { cleanup(); reject(new Error(message.message ?? "The MEX dashboard could not start.")); }
       };
-      const onExit = (code: number) => { cleanup(); reject(new Error(`The Hub thread stopped (code ${code}).`)); };
+      const onExit = (code: number) => { cleanup(); reject(new Error(`The MEX dashboard stopped (code ${code}).`)); };
       const cleanup = () => { worker.off("message", onMessage); worker.off("exit", onExit); };
       worker.on("message", onMessage);
       worker.once("exit", onExit);

@@ -224,7 +224,7 @@ export function describeBackground(status: BackgroundStatus | undefined, now = D
   switch (status.activity) {
     case "job": return count === 1 ? "Background: running a job." : `Background: running ${count} jobs.`;
     case "waiting": return "Background: up, with work waiting.";
-    case "hub": return "Background: up while the Hub is open.";
+    case "hub": return "Background: running while the MEX dashboard is open.";
     case "graph": return "Background: working on the code map.";
     default: {
       const base = status.stopsAt === undefined ? "Background: idle. It stops after 15 minutes with nothing to do."
