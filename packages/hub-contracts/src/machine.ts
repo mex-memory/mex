@@ -661,7 +661,7 @@ export type MachineSetupLearning = z.infer<typeof MachineSetupLearningSchema>;
 export type MachineSetupStepAction = z.infer<typeof MachineSetupStepActionSchema>;
 export type MachineSetupAnswerRequest = z.infer<typeof MachineSetupAnswerRequestSchema>;
 
-export const MachineChangeEventSchema = z.object({ topics: z.array(z.enum(["jobs", "home", "knowledge", "review", "agents", "settings", "setup"])).min(1).max(7) });
+export const MachineChangeEventSchema = z.object({ topics: z.array(z.enum(["jobs", "home", "knowledge", "review", "agents", "settings", "setup", "sessions", "usage"])).min(1).max(9) });
 
 export type MachineHome = z.infer<typeof MachineHomeSchema>;
 export type MachineJob = z.infer<typeof MachineJobSchema>;
@@ -930,3 +930,87 @@ export const MachineDeepRunSchema = z.object({
   }).nullable(),
 });
 export type MachineDeepRun = NonNullable<z.infer<typeof MachineDeepRunSchema>["run"]>;
+
+// Activity: what MEX did in each agent session, and how much AI and time MEX itself uses.
+const activityAgentSchema = z.object({ id: z.string().min(1).max(64), name: machineLabelSchema });
+const sessionItemSchema = z.object({
+  id: z.string().min(1).max(128), title: z.string().min(1).max(400), reason: z.string().max(400).optional(),
+});
+/** A problem in one step: the code `mex doctor` uses, what it means, and what to do. */
+const sessionProblemSchema = z.object({ code: z.string().min(1).max(64), meaning: machineLabelSchema, action: machineLabelSchema.optional() });
+
+export const MachineAgentSessionSchema = z.object({
+  id: z.string().min(1).max(512),
+  repoId: z.string(),
+  agent: activityAgentSchema,
+  /** The agent's settings folder, only when this computer uses more than one for this agent. */
+  agentHome: machinePathSchema.optional(),
+  checkout: machinePathSchema,
+  /** Unknown for sessions recorded before MEX kept it. */
+  branch: z.string().min(1).max(255).optional(),
+  startedAt: isoTimeSchema,
+  lastSeenAt: isoTimeSchema,
+  running: z.boolean(),
+  paused: z.boolean(),
+  gave: countSchema,
+  heldBack: countSchema,
+  problems: countSchema,
+});
+export const MachineAgentSessionsSchema = z.object({
+  sessions: z.array(MachineAgentSessionSchema).max(100).readonly(),
+  next: z.string().min(1).max(512).optional(),
+  /** When the scoped repos were set up, for "No sessions since setup on …". */
+  setUpAt: isoTimeSchema.optional(),
+  partial: z.boolean().optional(),
+});
+
+/** One hook call that did something. Steps appear only once their record is saved, never half of one. */
+export const MachineAgentSessionStepSchema = z.object({
+  id: z.string().min(1).max(128),
+  at: isoTimeSchema,
+  moment: z.enum(["start", "message", "read", "edit", "search", "command", "compact", "finish", "other"]),
+  subagent: z.boolean().optional(),
+  files: z.array(z.string().min(1).max(4096)).max(16).optional(),
+  given: z.array(sessionItemSchema).max(50),
+  heldBack: z.array(sessionItemSchema).max(50),
+  /** A long output or file MEX shortened. The size only. */
+  shortened: z.object({ bytes: countSchema.optional(), path: z.string().max(4096).optional() }).optional(),
+  /** An edit MEX stopped, or a rule the agent went ahead against. */
+  stopped: z.array(sessionItemSchema.extend({ outcome: z.enum(["followed", "skipped", "deliberate"]).optional() })).max(20).optional(),
+  /** What MEX asked the agent to do before finishing. */
+  sentBack: z.array(sessionItemSchema.extend({ outcome: z.enum(["followed", "skipped", "deliberate"]).optional() })).max(20).optional(),
+  problem: sessionProblemSchema.optional(),
+});
+export const MachineAgentSessionDetailSchema = z.object({
+  session: MachineAgentSessionSchema,
+  steps: z.array(MachineAgentSessionStepSchema).max(100).readonly(),
+  next: z.string().min(1).max(512).optional(),
+  partial: z.boolean().optional(),
+  /** Why Pause can't be used now, in plain words. */
+  pauseBlocked: machineLabelSchema.optional(),
+});
+export const MachineAgentSessionPauseRequestSchema = z.object({ paused: z.boolean() }).strict();
+
+const sharePercent = z.number().finite().nonnegative().nullable();
+/** Shares only. Never token counts, prices or savings. */
+export const MachineUsageSchema = z.object({
+  asOf: isoTimeSchema,
+  limitPercent: z.number().positive(),
+  /** The last four weeks together, and each of them, oldest first. Null when the agents' own use can't be read. */
+  percent: sharePercent,
+  weeks: z.array(z.object({ from: z.string().date(), percent: sharePercent })).length(4).readonly(),
+  jobs: z.array(z.object({
+    id: z.string().min(1).max(128), label: machineLabelSchema, repoId: z.string().optional(), jobId: z.string().optional(),
+    running: z.boolean().optional(), agents: z.array(activityAgentSchema).max(8), percent: sharePercent,
+  })).max(50).readonly(),
+  /** True when some of MEX's runs didn't report exact use. */
+  estimated: z.boolean(),
+  /** Time MEX adds when an agent opens or edits a file. Absent until enough calls were timed. */
+  speed: z.object({ usualMs: z.number().nonnegative(), slowMs: z.number().nonnegative() }).optional(),
+});
+
+export type MachineAgentSession = z.infer<typeof MachineAgentSessionSchema>;
+export type MachineAgentSessions = z.infer<typeof MachineAgentSessionsSchema>;
+export type MachineAgentSessionStep = z.infer<typeof MachineAgentSessionStepSchema>;
+export type MachineAgentSessionDetail = z.infer<typeof MachineAgentSessionDetailSchema>;
+export type MachineUsage = z.infer<typeof MachineUsageSchema>;
