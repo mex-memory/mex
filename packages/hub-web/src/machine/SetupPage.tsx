@@ -1,17 +1,21 @@
 import { Fragment, useId } from "react";
 import { useQueryClient } from "@tanstack/react-query";
-import type { MachineProject, MachineRepoSetup, MachineSetup, MachineSetupRepoStatus } from "@mex/hub-contracts/machine";
+import type { MachineProject, MachineRepoSetup, MachineSetup, MachineSetupRepoStatus, MachineSetupRun } from "@mex/hub-contracts/machine";
 import { ArrowRight } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
 import type { ControlConnection } from "./data";
 import { JobStateBadge } from "./JobStatus";
 import { repoPrefix } from "./review-model";
 import { SetupQuestions } from "./SetupQuestions";
+import { SetupRunCard } from "./SetupRunCard";
+import { currentSetup, useSetupRuns } from "./setup-runs";
+import { setupInProgress, setupNeedsHelp } from "./setup-journey";
 import { useLiveSetup } from "./setup-data";
 import { SetupSteps } from "./SetupSteps";
 import type { SetupControls, SetupPreview } from "./types";
-import { CommandCard, HubPageHeader, PageRequestState } from "./ui";
+import { HubPageHeader, PageRequestState } from "./ui";
 import shared from "./machine.module.css";
+import frame from "./choose-repos.module.css";
 import styles from "./setup.module.css";
 
 type SetupPhase = Parameters<typeof JobStateBadge>[0]["phase"];
@@ -39,16 +43,26 @@ const repoStatuses: Record<MachineSetupRepoStatus["status"], [SetupPhase, string
   done: ["done", "Done"],
 };
 
-function SetupCommand({ project, missing }: { project?: MachineProject; missing?: boolean }) {
+function chooseHref(search: string, path?: string) {
+  const params = new URLSearchParams(search);
+  if (path) params.set("folder", path);
+  return "/setup/choose" + (params.size ? "?" + params : "");
+}
+
+function SetupCommand({ project, missing, checkout, search }: {
+  project?: MachineProject; missing?: boolean; checkout?: string; search: string;
+}) {
   return (
     <section className={styles.empty}>
-      {missing ? <p>The repo folder is missing. Restore it and run <code>mex</code> in the repo to try again.</p> : (
-        <>
-          <h2>{project ? "Setup hasn't run for this repo" : "Set up your first repo"}</h2>
-          <p>{project ? `Open ${project.name} in a terminal to set it up.` : "Open a repo in a terminal, then run this command."}</p>
-        </>
-      )}
-      <CommandCard command="mex" compact />
+      {missing ? <>
+        <p>The repo folder is missing. Restore it{checkout && <> at <code>{checkout}</code></>} or choose its new location.</p>
+        <Link className={frame.secondary} to={chooseHref(search)}>Choose a folder</Link>
+      </> : <>
+        <h2>{project ? "Setup hasn't run for this repo" : "Set up your first repo"}</h2>
+        <Link className={frame.primary} to={chooseHref(search, checkout ?? project?.checkouts[0]?.path)}>
+          {project ? "Set up now" : "Choose repos"}
+        </Link>
+      </>}
     </section>
   );
 }
@@ -56,7 +70,7 @@ function SetupCommand({ project, missing }: { project?: MachineProject; missing?
 function SetupRepos({ projects, setup, repos, search }: {
   projects: MachineProject[]; setup?: MachineSetup; repos?: readonly MachineSetupRepoStatus[]; search: string;
 }) {
-  if (!projects.length) return <SetupCommand />;
+  if (!projects.length) return <SetupCommand search={search} />;
   const fixture = new Map(setup?.repos.map(repo => [repo.repoId, repo]));
   const live = new Map(repos?.map(repo => [repo.repoId, repo]));
 
@@ -81,13 +95,6 @@ function SetupRepos({ projects, setup, repos, search }: {
           );
         })}
       </ul>
-      <section className={styles.summary}>
-        <div>
-          <h2>Set up another repo</h2>
-          <p>Run this command in that repo's terminal.</p>
-        </div>
-        <CommandCard command="mex" compact />
-      </section>
     </>
   );
 }
@@ -112,36 +119,30 @@ function FreeFindings({ repo }: { repo: MachineRepoSetup }) {
 }
 
 function SetupSummary({ project, repo }: { project: MachineProject; repo: MachineRepoSetup }) {
-  const saved = repo.questions.filter(({ outcome }) => outcome?.status === "saved").length;
   const { elapsedMs } = repo.summary;
+  if (elapsedMs === undefined) return null;
   return (
     <section className={styles.summary}>
       <div>
         <h2>Summary</h2>
-        {elapsedMs !== undefined && <p>Read {project.name} in {(elapsedMs / 1_000).toLocaleString("en-US", { maximumFractionDigits: 1 })} s.</p>}
-        {repo.summary.commandsSaved && <p>Your agents now get its commands.</p>}
-        {saved > 0 && <p>Your {saved === 1 ? "answer reaches" : `${saved} answers reach`} your agents as “you said”.</p>}
-      </div>
-      <div className={styles.rerun}>
-        <p>To run setup again, open this repo in a terminal.</p>
-        <CommandCard command="mex" compact />
+        <p>Read {project.name} in {(elapsedMs / 1_000).toLocaleString("en-US", { maximumFractionDigits: 1 })} s.</p>
       </div>
     </section>
   );
 }
 
-function RepoSetup({ project, repo, search, controls, disabled, live, refresh }: {
-  project: MachineProject; repo: MachineRepoSetup; search: string; controls: SetupControls; disabled?: boolean;
+function RepoSetup({ project, repo, run, search, controls, disabled, live, refresh }: {
+  project: MachineProject; repo: MachineRepoSetup; run?: MachineSetupRun; search: string; controls: SetupControls; disabled?: boolean;
   live?: ControlConnection; refresh?: () => Promise<void>;
 }) {
-  if (repo.missingCheckout) return <SetupCommand missing project={project} />;
+  if (repo.missingCheckout) return <SetupCommand missing project={project} checkout={repo.checkout} search={search} />;
   return (
     <Fragment key={repo.checkout}>
-      <FreeFindings repo={repo} />
-      <SetupSteps disabled={disabled} repo={repo} search={search} setup={controls} />
-      {repo.questions.length > 0 && <SetupQuestions disabled={disabled} live={live} refresh={refresh} preview={controls}
-        groups={[{ id: repo.repoId, name: project.name, questions: repo.questions }]} />}
-      <SetupSummary project={project} repo={repo} />
+      {!run && <FreeFindings repo={repo} />}
+      <SetupSteps deepOnly={!!run} disabled={disabled} repo={repo} search={search} setup={controls} />
+      <SetupQuestions disabled={disabled} live={live} refresh={refresh} preview={controls}
+        groups={[{ id: repo.repoId, name: project.name, questions: repo.questions, waiting: run && setupInProgress(run) }]} />
+      {!run && <SetupSummary project={project} repo={repo} />}
     </Fragment>
   );
 }
@@ -152,17 +153,24 @@ function ConnectedSetup({ project, projects, search, live }: Scope & { live: Con
   const client = useQueryClient();
   const { query, repo, controls, pending, feedback } = useLiveSetup(live, project?.id);
   const { repos, issue, updatingSince } = query.data ?? {};
+  const runs = useSetupRuns(live);
+  const rows = runs.data?.runs ?? [];
+  const path = repo?.checkout ?? project?.checkouts[0]?.path;
+  const run = project && rows.find(run => run.path === path && (run.repoId === null || run.repoId === project.id));
+  const active = !project && currentSetup(rows).filter(run => setupInProgress(run) || setupNeedsHelp(run));
   const loaded = (project ? repo : repos) !== undefined;
   return (
     <>
       {(feedback || issue || loaded && updatingSince) && (
         <p className={shared.muted} role="status">{feedback || issue || "Updating setup…"}</p>
       )}
+      {run && !repo?.missingCheckout && <SetupRunCard key={run.runId} run={run} live={live} />}
+      {active && active.length > 0 && <Link className={shared.textLink} to={"/setup/quick" + search}>Open Quick setup <ArrowRight aria-hidden="true" /></Link>}
       {!loaded ? <PageRequestState name="Setup" error={query.isError} loading={!query.isError && !issue} retry={() => void query.refetch()} />
         : !project ? <SetupRepos projects={projects} repos={repos} search={search} />
-        : repo ? <RepoSetup controls={controls} disabled={pending || !!issue} project={project} repo={repo} search={search} live={live}
+        : repo ? <RepoSetup controls={controls} disabled={pending || !!issue} project={project} repo={repo} run={run || undefined} search={search} live={live}
           refresh={() => client.invalidateQueries({ queryKey: ["setup"] })} />
-        : <SetupCommand project={project} />}
+        : !run && <SetupCommand project={project} missing={project.checkouts[0]?.exists === false} search={search} />}
     </>
   );
 }
@@ -175,14 +183,16 @@ export default function SetupPage({ project, projects, setup, live }: {
   return (
     <div className={styles.page}>
       <HubPageHeader
-        action={project && <Link className={shared.textLink} to={"/setup" + search}>Show every repo <ArrowRight aria-hidden="true" /></Link>}
+        action={project
+          ? <Link className={shared.textLink} to={"/setup" + search}>Show every repo <ArrowRight aria-hidden="true" /></Link>
+          : <Link className={frame.secondary} to={chooseHref(search)}>Add repo</Link>}
         subtitle={project?.name ?? "All repos"}
         title="Setup"
       />
       {live ? <ConnectedSetup key={project?.id ?? "all"} live={live} project={project} projects={projects} search={search} />
         : !project ? <SetupRepos projects={projects} search={search} setup={setup?.data} />
         : repo && setup ? <RepoSetup controls={setup} project={project} repo={repo} search={search} />
-        : <SetupCommand project={project} />}
+        : <SetupCommand project={project} missing={project.checkouts[0]?.exists === false} search={search} />}
     </div>
   );
 }

@@ -5,6 +5,7 @@ import { recordLocation, type LocationOptions } from "../record/location.js";
 import { absolutePath, realPath } from "../record/project.js";
 import { detectCaller, type Caller, type CallerInput } from "../repo-start/caller.js";
 import { refusedReason } from "../repo-start/place.js";
+import { REPO_SETUP } from "../repo-start/setup-job-state.js";
 import type { BrowserLaunch } from "./browser.js";
 import type { MachineHubLaunch } from "./machine/command.js";
 import { readStore } from "./machine/read.js";
@@ -72,6 +73,11 @@ export function readLanding(location: LocationOptions, cwd: string, env: NodeJS.
   if (!canSetUpHere(canonical, env)) return { path: "/", firstSetup: true };
   return readStore(openRecordReadOnly, location, reader => {
     const checkout = reader?.checkout(canonical);
+    // A browser run enters the queue before it registers a checkout.
+    if (!checkout && reader?.get(`SELECT 1 FROM jobs WHERE kind=? AND json_extract(params,'$.path')=?
+      AND state IN ('queued','running','waiting','paused','failed') LIMIT 1`, REPO_SETUP, canonical)) {
+      return { path: "/setup/quick", firstSetup: false };
+    }
     const hasRepos = !!checkout || !!reader?.get("SELECT 1 FROM projects LIMIT 1");
     const setup = checkout && checkout.project_id !== firstAgentRepo ? readStore(openHooksReadOnly, location, hooks => readRepoSetup(
       reader, hooks, recordLocation({ ...location, create: false }), checkout.project_id, Date.now(), env,

@@ -124,8 +124,9 @@ function StepRow({ step, repo, search, changeStep, disabled }: {
   );
 }
 
-export function SetupSteps({ repo, search, setup, disabled }: {
+export function SetupSteps({ repo, search, setup, disabled, deepOnly }: {
   disabled?: boolean;
+  deepOnly?: boolean;
   repo: MachineRepoSetup;
   search: string;
   setup: SetupControls;
@@ -135,12 +136,14 @@ export function SetupSteps({ repo, search, setup, disabled }: {
   const start = useRef<HTMLButtonElement>(null);
   const starting = useRef(false);
   const [quote, setQuote] = useState<MachineSetupQuote | null>(null);
-  if (!repo.steps.length && !repo.learnDeeper && !repo.unavailableSteps?.length) return null;
+  const visibleKinds = deepOnly ? kinds.slice(-1) : kinds;
+  if (!repo.steps.some(step => visibleKinds.includes(step.kind)) && !repo.learnDeeper
+    && !repo.unavailableSteps?.some(step => visibleKinds.includes(step.kind))) return null;
   return (
     <section aria-labelledby={titleId} className={styles.section}>
       <h2 id={titleId} ref={title} tabIndex={-1}>Setup steps</h2>
       <ol className={styles.steps} role="list">
-        {kinds.map((kind) => {
+        {visibleKinds.map((kind) => {
           const step = repo.steps.find((step) => step.kind === kind);
           if (step) return <StepRow changeStep={setup.changeStep} disabled={disabled} key={step.jobId} repo={repo} search={search} step={step} />;
           if (kind === "learn-deeper") return repo.learnDeeper && (

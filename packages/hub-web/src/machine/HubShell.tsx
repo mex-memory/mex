@@ -220,7 +220,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   if ((page === "quick" || page === "questions" || page === "ready") && data.controlsLive) return <Suspense fallback={loading}>
     <SetupJourneyPage live={data.controlsLive} notices={notices} page={page} search={fixtureSearch} />
   </Suspense>;
-  if (page === "setup" && (params.get("add") === "repo" || !projectId && (projects?.length === 0 || params.has("folder")))) {
+  if (page === "setup" && (params.get("add") === "repo" || !projectId && params.has("folder"))) {
     params.delete("add");
     return <Navigate replace to={"/setup/choose" + (params.size ? "?" + params : "")} />;
   }
