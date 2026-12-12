@@ -1,9 +1,9 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQuery } from "@tanstack/react-query";
 import {
-  MachineAgentSessionsSchema, MachineAgentsSnapshotSchema, type MachineAgentSession, type MachineDeepRun,
-  type MachineProject, type MachineRepoSetup, type MachineReviewRow,
+  MachineAgentSessionsSchema, type MachineAgentSession, type MachineDeepRun,
+  type MachineProject, type MachineRepoSetup,
 } from "@mex/hub-contracts/machine";
-import { ArrowRight, FolderX } from "lucide-react";
+import { ArrowRight } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button } from "../components/primitives/button";
@@ -17,7 +17,10 @@ import { jobHash, runHref } from "./job-links";
 import { jobIsActive, jobLabel, jobProgressPercent, JobStatus } from "./JobStatus";
 import { localShortDate, relativeTime } from "./local-time";
 import { ReviewFocus } from "./ReviewFocus";
-import { useReviewActions, useReviewCard, useReviewQueue, useReviewRefresh } from "./review-data";
+import { ReviewAttention } from "./ReviewAttention";
+import { combineReviewRows, type AttentionCard } from "./review-attention";
+import { getReviewCard } from "./review-api";
+import { useReviewActions, useReviewQueue, useReviewRefresh } from "./review-data";
 import { reviewHref } from "./review-model";
 import { dashboardPath } from "./routes";
 import type { HomeOverview, HubJob, MachineAgent, ReviewPreview } from "./types";
@@ -41,80 +44,53 @@ function HomeCard({ title, action, children, className = "", href }: {
   </section>;
 }
 
-function HomeReviewCard({ row, repo, showRepo, live, fixture, onDone }: {
-  row: MachineReviewRow; repo: string; showRepo: boolean; live?: ControlConnection; fixture?: ReviewPreview; onDone: (key: string) => void;
-}) {
-  const item = useReviewCard(live ? row.key : undefined, live?.events ?? "connecting");
-  const act = useReviewActions(live?.csrfToken ?? "", live?.reportDataError ?? (() => {}));
-  const refresh = useReviewRefresh();
-  const title = useRef<HTMLHeadingElement>(null);
-  const { search } = useLocation();
-  const card = item.data ?? fixture?.queue?.cards.find(({ key }) => key === row.key);
-  if (!card) return <article>
-    <h3>{row.claim}</h3><p>{row.reason}</p>
-    <Link to={reviewHref(row.repoId, row.key, search)}>Open in Review</Link>
-  </article>;
-  const done = () => { onDone(row.key); refresh(); };
-  return <ReviewFocus card={card} compact showRepo={showRepo} now={Date.now()} repo={repo} review={fixture ?? { act, removeCompleted: refresh }}
-    titleRef={title} leaving={false} live={!!live} onApplied={done} onHandled={done} />;
-}
-
-function NeedsYou({ overview, project, projects, agents, live, fixture, checkAgents, checking, agentCheckError }: {
-  overview?: HomeOverview; project?: MachineProject; projects: readonly MachineProject[]; agents?: readonly MachineAgent[];
-  live?: ControlConnection; fixture?: ReviewPreview; checkAgents: () => void; checking: boolean; agentCheckError: boolean;
+function NeedsYou({ overview, project, projects, live, fixture, attention = [] }: {
+  overview?: HomeOverview; project?: MachineProject; projects: readonly MachineProject[];
+  live?: ControlConnection; fixture?: ReviewPreview; attention?: readonly AttentionCard[];
 }) {
   const { search } = useLocation();
   const queue = useReviewQueue(project?.id, live?.events ?? "connecting", !!live);
+  const act = useReviewActions(live?.csrfToken ?? "", live?.reportDataError ?? (() => {}));
+  const refresh = useReviewRefresh();
   const first = queue.data?.pages[0] ?? fixture?.queue;
   const [removed, setRemoved] = useState<ReadonlySet<string>>(new Set());
   const [notice, setNotice] = useState("");
   const heading = useRef<HTMLDivElement>(null);
   const focused = useRef<HTMLElement | null>(null);
-  const checkId = useId();
-  const codex = agents?.find(agent => agent.id === "codex" && agent.state === "needsApproval");
-  const scope = project ? [project] : projects;
-  const missing = scope.filter(({ checkouts }) => checkouts.some(({ exists }) => !exists));
   useLayoutEffect(() => {
     if (focused.current && !focused.current.isConnected && document.activeElement === document.body) heading.current?.focus();
   });
-  const count = (project ? first?.byRepo[project.id] : first?.total) ??
+  const queued = (project ? first?.byRepo[project.id] : first?.total) ??
     Object.entries(overview?.needsCount ?? {}).reduce((total, [id, entry]) => total + (!project || id === project.id ? entry.count : 0), 0);
-  const room = limit - Number(!!codex) - Math.min(1, missing.length);
-  const rows = first?.cards.filter(row => (!project || row.repoId === project.id) && !removed.has(row.key)).slice(0, room) ?? [];
-  const legacy = first ? [] : overview?.needs.filter(row => !project || row.repoId === project.id).slice(0, room) ?? [];
+  const count = queued + attention.length;
+  const normal = first?.cards.filter(row => (!project || row.repoId === project.id) && !removed.has(row.key)) ?? [];
+  const rows = combineReviewRows(normal, attention, Boolean(project)).slice(0, limit);
+  const legacy = first ? [] : overview?.needs.filter(row => !project || row.repoId === project.id).slice(0, limit - rows.length) ?? [];
   const pending = overview?.pending || first?.updatingSince || !!live && queue.isPending;
   const href = reviewHref(project?.id, undefined, search);
   const done = (key: string) => {
     setRemoved(previous => new Set(previous).add(key));
     setNotice("Review updated.");
-    heading.current?.focus();
+    fixture?.removeCompleted(key);
+    refresh();
   };
   return <div ref={heading} tabIndex={-1} aria-label="Needs you"
     onFocusCapture={event => { focused.current = event.target; }}
     onBlurCapture={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = null; }}>
     <HomeCard title="Needs you" action={count > 0 && <Link to={href}>See all {number.format(count)} in Review</Link>}>
       {notice && <p role="status" className={shared.srOnly}>{notice}</p>}
-      {(rows.length > 0 || legacy.length > 0 || codex || missing.length > 0) ? <div className={styles.needs}>
-        {rows.map(row => <HomeReviewCard key={row.key} row={row} showRepo={!project} repo={projects.find(repo => repo.id === row.repoId)?.name ?? "Repo"}
-          live={live} fixture={fixture} onDone={done} />)}
+      {(rows.length > 0 || legacy.length > 0) ? <div className={styles.needs}>
+        {rows.map(row => {
+          if ("type" in row) return <ReviewAttention key={row.key} card={row} live={live} home />;
+          const card = fixture?.queue?.cards.find(({ key }) => key === row.key);
+          const detail = reviewHref(project?.id, row.key, search);
+          return <ReviewFocus key={row.key} card={card ?? { ...row, text: row.claim }} home href={detail} detailHref={detail}
+            repo={!project ? projects.find(repo => repo.id === row.repoId)?.name : undefined}
+            review={fixture ?? { act, removeCompleted: refresh }} leaving={false} live={!!live}
+            loadCard={live && !card ? () => getReviewCard(row.key) : undefined} onApplied={() => done(row.key)} onHandled={() => done(row.key)} />;
+        })}
         {legacy.map(row => <article key={row.repoId + ":" + row.id}><h3>{row.rule}</h3>
           <Link to={reviewHref(project?.id, row.repoId + ":" + row.id, search)}>Open in Review</Link></article>)}
-        {codex && <article className={styles.attention}>
-          <h3>Codex</h3><p>Codex hasn’t approved MEX’s hooks yet, so it skips them.</p>
-          <p>Type <code>/hooks</code> in Codex, or use Review hooks in the Codex app.</p>
-          <div className={styles.actions}>
-            <Link className={styles.solidLink} to={dashboardPath("agents") + "/codex" + search}>Show me how</Link>
-            <Button size="sm" variant="outline" type="button" onClick={checkAgents} disabled={checking}
-              aria-describedby={checking ? checkId : undefined}>Check again</Button>
-          </div>
-          {checking && <p id={checkId} role="status">Checking Codex’s hooks…</p>}
-          {agentCheckError && <p role="status">Couldn’t check Codex’s hooks. Try again.</p>}
-        </article>}
-        {!!missing.length && <article>
-          <h3><FolderX aria-hidden="true" /> Repo folder missing</h3>
-          <p>MEX can’t find a folder for {list.format(missing.map(({ name }) => name))}. Reconnect the drive or move the folder back.</p>
-          <Link to={dashboardPath("repo", missing[0]?.id) + search}>Open repo settings</Link>
-        </article>}
       </div> : <p className={styles.muted} role={pending ? "status" : undefined}>
         {pending ? "Checking what needs you…" : queue.isError ? "Couldn’t check Review. Open Review to try again." : "Nothing needs you right now."}
       </p>}
@@ -223,10 +199,11 @@ interface HomePageProps {
   live?: ControlConnection;
   fixtureReview?: ReviewPreview;
   fixtureAgents?: readonly MachineAgent[];
+  attention?: readonly AttentionCard[];
   setup?: MachineRepoSetup | null;
 }
 
-export function HomePage({ projects, project, overview, jobs = [], jobsHref, load, live, fixtureReview, fixtureAgents, setup }: HomePageProps) {
+export function HomePage({ projects, project, overview, jobs = [], jobsHref, load, live, fixtureReview, fixtureAgents, attention, setup }: HomePageProps) {
   const { search } = useLocation();
   const repoId = project?.id;
   const activity = useQuery({
@@ -243,21 +220,6 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
     queryKey: ["usage", repoId], queryFn: ({ signal }) => getUsage(repoId, signal),
   });
   const agents = useAgents(live?.events ?? "connecting", !!live);
-  const client = useQueryClient();
-  const [checkingAgents, setCheckingAgents] = useState(false);
-  const [agentCheckError, setAgentCheckError] = useState(false);
-  async function checkAgents() {
-    if (!live || checkingAgents) return;
-    setCheckingAgents(true);
-    setAgentCheckError(false);
-    try {
-      const snapshot = await requestJson("/agents?refresh=1", MachineAgentsSnapshotSchema);
-      client.setQueryData(["agents"], snapshot);
-    } catch (error) {
-      setAgentCheckError(true);
-      live.reportDataError(error);
-    } finally { setCheckingAgents(false); }
-  }
   const scope = project ? [project] : projects;
   const names = new Map(projects.map(({ id, name }) => [id, name]));
   const scopedJobs = jobs.filter(job => !project || job.repoId === repoId);
@@ -312,8 +274,8 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
       </HomeCard>}
 
     <PageRequestState name="Home" loading={load?.loading} error={load?.error} retry={load?.retry} />
-    <NeedsYou key={repoId ?? "all"} overview={overview} project={project} projects={projects} agents={agentList}
-      live={live} fixture={fixtureReview} checking={checkingAgents || !!agents.data?.updatingSince} agentCheckError={agentCheckError} checkAgents={() => void checkAgents()} />
+    <NeedsYou key={repoId ?? "all"} overview={overview} project={project} projects={projects} attention={attention}
+      live={live} fixture={fixtureReview} />
     <div className={styles.columns}>
       <Activity days={overview?.activityReady === false ? undefined : selected?.activity} updating={!selected || overview?.activityUpdating || load?.error} />
       <KnowledgePanel summary={summary} updating={building || !overview || !!overview.pending || !!load?.error || !!overview.activityUpdating && !summary} href={knowledgeHref} />

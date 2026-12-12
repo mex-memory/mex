@@ -160,6 +160,7 @@ export function SetupQuestions({ groups, live, preview, disabled, onContinue, on
         {hasQuestions && <Button disabled={locked} focusableWhenDisabled variant="outline" type="button" onClick={() => submit(true)}>
           Skip for now
         </Button>}
+        {hasQuestions && <span className={styles.empty}>Skipped questions wait in Review.</span>}
         {stale && onRetry && <Button variant="outline" type="button" onClick={onRetry}>Try again</Button>}
         <p role="status">{write.status ?? (write.pending ? "Saving…" : "")}</p>
       </div>}

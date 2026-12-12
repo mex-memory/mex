@@ -29,6 +29,7 @@ interface AnswerInput extends GapInput {
   /** Tests: stand-ins for the native evaluator. */
   observeChecks?: import("../../knowledge/gate.js").GateContext["observeChecks"];
   now?: Date;
+  answeringSkipped?: boolean;
 }
 export interface QuestionsInput extends AnswerInput {
   ask: AskQuestion;
@@ -53,7 +54,11 @@ const DROPPED: Partial<Record<string, string>> = {
 };
 
 /** The gaps worth asking about now, for counting without asking (agents and scripts). */
-export function pendingGaps(input: GapInput & { projectId: string; location: RecordLocation }): Gap[] {
+export function pendingGaps(input: GapInput & { projectId: string; location: RecordLocation }, skipped = false): Gap[] {
+  if (skipped) {
+    const answers = readAnswers(input.location, input.projectId).answers;
+    return findGaps(input, new Set(Object.keys(answers).filter(id => answers[id]?.choice === "skip")));
+  }
   let answered = new Set<string>();
   try { answered = new Set(Object.keys(readAnswers(input.location, input.projectId).answers)); } catch { /* ask again */ }
   return findGaps({ ...input, answered });
@@ -78,14 +83,16 @@ export async function applySetupAnswers(
   const at = now.toISOString(), date = at.slice(0, 10);
   const prepared = replies.map(({ gap, reply }) => {
     const resolution = gap.choices.some(choice => choice.key === reply) ? gap.resolve(reply, date) : undefined;
-    const answer: StoredAnswer = { type: gap.type, choice: resolution ? reply : "skip", subject: resolution?.subject ?? gap.subject, at };
+    const answer: StoredAnswer = { type: gap.type, choice: resolution ? reply : "skip", subject: resolution?.subject ?? gap.subject, at,
+      ...(input.answeringSkipped && resolution ? { label: gap.choices.find(choice => choice.key === reply)?.label, question: gap.question } : {}),
+    };
     return { gap, resolution, answer };
   });
   const options = recordOptions(input);
   const writer = useWriter ?? openRecord(options);
   try {
     // Remember before checking. Setup recipes and code facts read this to step aside.
-    if (!saveAnswers(writer, input.projectId, prepared.map(({ gap, answer }) => [gap.id, answer]), true)) return;
+    if (!saveAnswers(writer, input.projectId, prepared.map(({ gap, answer }) => [gap.id, answer]), input.answeringSkipped ? "skipped" : true)) return;
     const outcomes: QuestionOutcome[] = [];
     for (const { gap, resolution, answer } of prepared) {
       if (!resolution) { outcomes.push({ gap, status: "skipped" }); continue; }

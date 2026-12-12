@@ -25,35 +25,38 @@ function renderAt(path: string) {
 
 async function openReview(path = "/knowledge/review?fixture=home") {
   const user = renderAt(path);
-  await screen.findByRole("heading", { name: "Review", level: 1 });
+  await screen.findByRole("heading", { name: "Review", level: 2 });
   return user;
 }
 
 const queue = () => within(screen.getByRole("region", { name: "Review queue" }));
 const row = (claim: string) => queue().getByRole("link", { name: new RegExp("^" + claim) });
 const heading = (claim: string) => screen.getByRole("heading", { name: claim, level: 2 });
-const action = (name: string) => within(screen.getByRole("group", { name: "Review actions" })).getByRole("button", { name });
+const action = (name: string, claim?: string) => {
+  const focused = document.activeElement?.closest<HTMLElement>("[data-review-card]");
+  const card = claim ? screen.getByRole("article", { name: claim }) : focused
+    ?? queue().getAllByRole("article").find(item => within(item).queryByRole("link", { current: "page" })) ?? queue().getAllByRole("article")[0];
+  return within(card).getByRole("button", { name });
+};
 const reviewTab = () => within(screen.getByRole("navigation", { name: "Knowledge" })).getByRole("link", { name: /^Review( \d+)?$/u });
 
 async function movedTo(claim: string) {
   await waitFor(() => expect(heading(claim)).toHaveFocus());
-  expect(row(claim)).toHaveAttribute("aria-current", "page");
+  expect(row(claim)).toBeVisible();
 }
 
 describe("Review fixtures", () => {
-  it("orders contradictions then older cards inside each repo, with counts and provenance", async () => {
+  it("shows a single list of actionable cards and opens the evidence on demand", async () => {
     expect(MachineReviewQueueSchema.parse(getFixture("home").review).total).toBe(8);
-    await openReview();
-
-    expect(queue().getAllByRole("heading").map((heading) => heading.textContent)).toEqual(["Storefront4", "Design kit2", "Docs site2"]);
-    const storefront = within(queue().getByRole("list", { name: "Storefront" }));
-    expect(storefront.getAllByRole("link")).toEqual([row(conflict), row(migration), row(normal), row(judged)]);
-    expect(row(conflict)).toHaveTextContent("Contradiction");
-    expect(row(normal)).toHaveTextContent("Rule · 6 days");
-    expect(row(judged)).toHaveTextContent("Checked by model");
-    expect(within(queue().getByRole("list", { name: "Design kit" })).getAllByRole("link")[0]).toBe(row(publicRule));
-    expect(screen.getByText(/8 waiting/)).toHaveTextContent("8 waiting · oldest 6 days");
-    expect(heading(conflict)).toBeVisible();
+    const user = await openReview();
+    expect(queue().getAllByRole("article").map(card => within(card).getByRole("heading").textContent)).toEqual([
+      conflict, migration, normal, publicRule, unknownRule, "Add a keyboard example for new controls", judged, personal,
+    ]);
+    expect(screen.getAllByText(/^Two notes disagree/u)).toHaveLength(2);
+    expect(screen.queryByText("Start checkout from a saved cart snapshot")).toBeNull();
+    await user.click(within(queue().getByRole("article", { name: conflict })).getByRole("link", { name: "See both" }));
+    expect(screen.getByText("Start checkout from a saved cart snapshot")).toBeVisible();
+    expect(heading(conflict)).toHaveFocus();
   });
 
   it("opens a shareable card URL and keeps Review when changing repo scope", async () => {
@@ -66,7 +69,6 @@ describe("Review fixtures", () => {
 
     await chooseRepo(user, "Design kit");
     expect(window.location.pathname).toBe("/repos/design-kit/knowledge/review");
-    expect(queue().queryByRole("heading")).toBeNull();
     expect(queue().getAllByRole("link")).toHaveLength(2);
     await user.click(row(publicRule));
     expect(window.location.pathname).toBe("/repos/design-kit/knowledge/review/design-kit%3Aspacing");
@@ -85,7 +87,7 @@ describe("Review fixtures", () => {
     await waitFor(() => expect(within(preview).getByRole("button", { name: "Cancel" })).toHaveFocus());
     await user.keyboard("{Escape}");
     await waitFor(() => expect(preview).not.toBeInTheDocument());
-    expect(heading(normal)).toHaveFocus();
+    expect(row(normal)).toHaveFocus();
 
     await user.keyboard("e");
     const input = await screen.findByRole("textbox", { name: "Claim" });
@@ -98,12 +100,12 @@ describe("Review fixtures", () => {
     expect(action("Edit")).toHaveFocus();
     await user.keyboard("k");
     expect(await screen.findByText("Kept for you", { exact: true })).toBeVisible();
-    await movedTo(judged);
+    await movedTo(publicRule);
   });
 
   it("previews a private team file, confirms, selects the next card and opens the shared note", async () => {
     const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=home");
-    await user.click(action("Share with team"));
+    await user.click(action("Share"));
     const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
     expect(within(dialog).getByRole("list", { name: "Sharing checks" })).toHaveTextContent("No secrets or private data found");
     expect(within(dialog).getByText("Repository is private")).toBeVisible();
@@ -111,9 +113,9 @@ describe("Review fixtures", () => {
     expect(within(dialog).getByRole("region", { name: "File diff" })).toHaveTextContent(".mex/learned/mx_typecheck.md");
     await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
 
-    await movedTo(judged);
+    await movedTo(publicRule);
     expect(queue().queryByRole("link", { name: new RegExp("^" + normal) })).toBeNull();
-    expect(window.location.pathname).toBe("/knowledge/review/storefront%3Afixtures");
+    expect(window.location.pathname).toBe("/knowledge/review");
     const toast = screen.getByText("Shared to .mex/learned/mx_typecheck.md").closest<HTMLElement>("[role=status]")!;
     expect(toast).toHaveAttribute("aria-live", "polite");
     expect(within(toast).getByText("Commit it to share with your team")).toBeVisible();
@@ -123,25 +125,25 @@ describe("Review fixtures", () => {
 
   it("shows the public-repo approval requirement and can confirm", async () => {
     const user = await openReview("/repos/design-kit/knowledge/review/design-kit%3Aspacing?fixture=home");
-    await user.click(action("Share with team"));
+    await user.click(action("Share"));
     const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
     expect(within(dialog).getByText("Repository is public: sessions-based rules need your approval")).toBeVisible();
     await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
     await movedTo("Add a keyboard example for new controls");
-    expect(action("Share with team")).toBeDisabled();
-    expect(action("Share with team")).toHaveAccessibleDescription("Record the checks before sharing this rule.");
+    expect(action("Share")).toBeDisabled();
+    expect(action("Share")).toHaveAccessibleDescription("Record the checks before sharing this rule.");
   });
 
   it("disables confirmation with a reason when repo visibility can't be checked", async () => {
     const user = await openReview();
     await user.click(row(unknownRule));
-    await user.click(action("Share with team"));
+    await user.click(action("Share"));
     const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
     const confirm = within(dialog).getByRole("button", { name: "Confirm" });
     expect(confirm).toBeDisabled();
     expect(confirm).toHaveAccessibleDescription("Couldn't check the repository. Sharing needs GitHub access (gh)");
     await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(action("Share with team")).toHaveFocus());
+    await waitFor(() => expect(action("Share")).toHaveFocus());
     expect(row(unknownRule)).toHaveAttribute("aria-current", "page");
   });
 
@@ -149,7 +151,7 @@ describe("Review fixtures", () => {
     const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=home");
     await user.click(action("Keep for me"));
     expect(screen.queryByRole("alertdialog")).toBeNull();
-    await movedTo(judged);
+    await movedTo(publicRule);
     expect(screen.getByText("Kept for you", { exact: true })).toBeVisible();
     await user.click(screen.getByRole("link", { name: "Open in Knowledge" }));
     const note = await screen.findByRole("region", { name: normal });
@@ -171,7 +173,7 @@ describe("Review fixtures", () => {
     await user.selectOptions(screen.getByRole("combobox", { name: "Kind" }), "procedure");
     await user.type(screen.getByRole("textbox", { name: "Scope pattern 1" }), "apps/api/**");
     await user.click(action("Keep for me"));
-    await movedTo(judged);
+    await movedTo(publicRule);
     await user.click(screen.getByRole("link", { name: "Open in Knowledge" }));
     const note = await screen.findByRole("region", { name: claim });
     expect(note).toHaveTextContent(text);
@@ -185,20 +187,19 @@ describe("Review fixtures", () => {
     const text = await screen.findByRole("textbox", { name: "Note text" });
     await user.clear(text);
     await user.type(text, "Check all workspace imports before opening the pull request.");
-    expect(action("Share with team")).toBeDisabled();
-    expect(action("Share with team")).toHaveAccessibleDescription("Keep this correction for you first. Sharing needs its checks recorded.");
+    expect(action("Share")).toBeDisabled();
+    expect(action("Share")).toHaveAccessibleDescription("Keep this correction for you first. Sharing needs its checks recorded.");
     await user.click(action("Keep for me"));
-    await movedTo(judged);
+    await movedTo(publicRule);
   });
 
   it("lists every retirement before using a proposal and moves both notes to Forgotten", async () => {
     const user = await openReview();
-    await user.click(action("Use proposal"));
+    await user.click(action("Use the new one"));
     const dialog = await screen.findByRole("alertdialog", { name: "Use this proposal?" });
     expect(within(dialog).getByText("Saves the proposal as your note.")).toBeVisible();
     expect(dialog).toHaveTextContent("Retires: Start checkout from a saved cart snapshot, Use the checkout seed when testing the guest cart (they move to Forgotten).");
-    expect(within(dialog).getByText("Cost: free")).toBeVisible();
-    await user.click(within(dialog).getByRole("button", { name: "Use proposal" }));
+    await user.click(within(dialog).getByRole("button", { name: "Use the new one" }));
 
     await movedTo(migration);
     expect(screen.getByText("Proposal used; 2 notes retired")).toBeVisible();
@@ -213,7 +214,7 @@ describe("Review fixtures", () => {
 
   it("keeps current notes and dismisses a proposal without a dialog", async () => {
     const user = await openReview();
-    await user.click(action("Keep current"));
+    await user.click(action("Keep the old one"));
     await movedTo(migration);
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(screen.getByText("Kept your current notes. The proposal was dismissed.")).toBeVisible();
@@ -228,7 +229,6 @@ describe("Review fixtures", () => {
     await user.click(action("Retire"));
     const dialog = await screen.findByRole("alertdialog", { name: "Forget this note?" });
     expect(dialog).toHaveTextContent("MEX stops using it. The file stays on disk, and it moves to Forgotten or dropped.");
-    expect(dialog).toHaveTextContent("Cost: free");
     await user.click(within(dialog).getByRole("button", { name: "Forget" }));
     await movedTo(unknownRule);
     await user.click(screen.getByRole("link", { name: "View in Forgotten" }));
@@ -248,8 +248,8 @@ describe("Review fixtures", () => {
   });
 
   it.each([
-    ["review-handled", "Already handled elsewhere (Kept)"],
-    ["review-handled-unknown", "Already handled elsewhere"],
+    ["review-handled", "Already handled in the terminal (Kept)"],
+    ["review-handled-unknown", "Already handled in the terminal"],
   ])("shows the handled result inline in %s and lets the user move on", async (variant, message) => {
     const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=" + variant);
     await user.click(action("Keep for me"));
@@ -257,7 +257,7 @@ describe("Review fixtures", () => {
     expect(action("Next")).toHaveFocus();
     expect(row(normal)).toHaveAttribute("aria-current", "page");
     await user.click(action("Next"));
-    await movedTo(judged);
+    await movedTo(publicRule);
     expect(screen.queryByText(message, { exact: true })).toBeNull();
   });
 
@@ -270,7 +270,7 @@ describe("Review fixtures", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("Couldn't save. Try again.");
     expect(heading(normal)).toBeVisible();
     await user.click(action("Keep for me"));
-    await movedTo(judged);
+    await movedTo(publicRule);
   });
 
   it("shows an illustration-free empty state with a working Knowledge link", async () => {
@@ -294,14 +294,14 @@ describe("Review fixtures", () => {
   it("keeps the last queue visible while updating", async () => {
     await openReview("/knowledge/review?fixture=updating");
     expect(screen.getByText("Updating…")).toHaveAttribute("role", "status");
-    expect(queue().getAllByRole("link")).toHaveLength(8);
+    expect(queue().getAllByRole("article")).toHaveLength(8);
   });
 
   it("links Home's Review count to the matching repo scope", async () => {
     const user = renderAt("/?fixture=home");
     const all = await screen.findByRole("link", { name: /See all \d+ in Review/ });
     await user.click(all);
-    expect(await screen.findByRole("heading", { name: "Review", level: 1 })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Review", level: 2 })).toBeVisible();
     expect(window.location.pathname).toBe("/knowledge/review");
 
     await chooseRepo(user, "Storefront");
@@ -316,7 +316,7 @@ describe("Review fixtures", () => {
   it("updates the Review tab's count as the queue and repo change", async () => {
     const user = await openReview();
     expect(reviewTab()).toHaveTextContent(/^Review 8$/u);
-    await user.click(action("Keep current"));
+    await user.click(action("Keep the old one"));
     await movedTo(migration);
     expect(reviewTab()).toHaveTextContent(/^Review 7$/u);
     await chooseRepo(user, "Storefront");
@@ -366,7 +366,7 @@ function liveHub(selected?: MachineReviewCard) {
       return item ? Response.json(item) : problem(404, "INVALID_REQUEST");
     }
     if (pathname === "/api/v1/session") return Response.json(fixture.session);
-    if (pathname === "/api/v1/projects") return Response.json({ projects: fixture.projects });
+    if (pathname === "/api/v1/projects") return Response.json({ projects: fixture.projects.map(project => ({ ...project, checkouts: project.checkouts.map(checkout => ({ ...checkout, exists: true })) })) });
     if (pathname === "/api/v1/home") return Response.json(getFixture("empty").overview);
     if (pathname === "/api/v1/agents") return Response.json({ agents: [] });
     if (pathname === "/api/v1/jobs") return Response.json([]);
@@ -409,7 +409,6 @@ describe("Live Review", () => {
       partial: [{ note: "Some cards are missing because Review reached its reading limit." }],
     }));
     expect(await screen.findByText("Some cards are missing because Review reached its reading limit.")).toBeVisible();
-    expect(screen.getByText("0 shown")).toBeVisible();
     expect(screen.queryByText("Nothing to review.")).toBeNull();
   });
 
@@ -420,7 +419,7 @@ describe("Live Review", () => {
       return applied();
     });
     await screen.findByRole("heading", { name: normal });
-    await app.user.click(action("Share with team"));
+    await app.user.click(action("Share"));
     const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
     expect(within(dialog).getByText("Repository is private")).toBeVisible();
     const [firstAction, first] = app.write.mock.calls[0];
@@ -444,7 +443,7 @@ describe("Live Review", () => {
       ...teamPreview.preview, diff: "", checks: [{ id: "repository", status: "fail", label: "Couldn't check the repository." }],
     } }));
     await screen.findByRole("heading", { name: normal });
-    await app.user.click(action("Share with team"));
+    await app.user.click(action("Share"));
     const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
     const confirm = within(dialog).getByRole("button", { name: "Confirm" });
     expect(confirm).toBeDisabled();
@@ -466,14 +465,13 @@ describe("Live Review", () => {
       return applied("used");
     });
     await screen.findByRole("heading", { name: conflict });
-    await app.user.click(action("Use proposal"));
+    await app.user.click(action("Use the new one"));
     const dialog = await screen.findByRole("alertdialog", { name: "Use this proposal?" });
     expect(dialog).toHaveTextContent(liveConflict.claim);
     expect(dialog).toHaveTextContent(retired.claim);
     expect(dialog).not.toHaveTextContent(kept.claim);
-    expect(within(dialog).getByText("Cost: free")).toBeVisible();
     expect(payload(app.write.mock.calls[0][1])).not.toHaveProperty("apply");
-    await app.user.click(within(dialog).getByRole("button", { name: "Use proposal" }));
+    await app.user.click(within(dialog).getByRole("button", { name: "Use the new one" }));
     expect(await screen.findByText("Saved this decision")).toBeVisible();
     expect(payload(app.write.mock.calls[1][1])).toMatchObject({ apply: true, previewRevision: "use-token" });
   });
@@ -486,7 +484,7 @@ describe("Live Review", () => {
     });
     await screen.findByRole("heading", { name: normal });
     await app.user.click(action("Keep for me"));
-    expect(await screen.findByText("Already handled elsewhere (Kept)")).toBeVisible();
+    expect(await screen.findByText("Already handled in the terminal (Kept)")).toBeVisible();
     expect(action("Next")).toHaveFocus();
     await app.user.click(action("Next"));
     await waitFor(() => expect(queue().queryByRole("link", { name: new RegExp("^" + normal) })).toBeNull());
@@ -517,7 +515,7 @@ describe("Live Review", () => {
       return problem(409, "STALE_PREVIEW", { current });
     });
     await screen.findByRole("heading", { name: normal });
-    await app.user.click(action("Share with team"));
+    await app.user.click(action("Share"));
     const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
     await app.user.click(within(dialog).getByRole("button", { name: "Confirm" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Review the current card and open the preview again.");
@@ -531,7 +529,7 @@ describe("Live Review", () => {
     app.load.mockResolvedValueOnce(Response.json({ ...first, cards: [liveConflict], nextCursor: "next-page" }))
       .mockResolvedValueOnce(Response.json({ ...first, cards: [liveNormal], nextCursor: null }));
     await app.user.click(await screen.findByRole("button", { name: "Show more" }));
-    await waitFor(() => expect(row(normal)).toHaveFocus());
+    await waitFor(() => expect(heading(normal)).toHaveFocus());
     expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
   });
 

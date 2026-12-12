@@ -6,6 +6,7 @@ import { openHooksReadOnly, openRecord, type RecordWriter } from "../record/inde
 import { shortHash } from "../record/project.js";
 import { isAgentCaller } from "../repo-start/caller.js";
 import { expand } from "./store.js";
+import { recordReviewAnswer } from "../review/answers.js";
 
 const DAY = 86_400_000;
 export const UNANCHORED_MAX_MS = 90 * DAY;
@@ -49,14 +50,16 @@ export function stageAgeReview(writer: RecordWriter, project: string, target: Om
   stageUpkeep(writer, project, { ...target, kind: "age" }, "This rule has gone 90 days without verification.", `${target.entryHash}\n${verified}`, at);
 }
 
-export function upkeepAction(action: "restore" | "verify", id: string, options: KnowledgeOptions, at = Date.now()): void {
+export function upkeepAction(action: "restore" | "verify", id: string, options: KnowledgeOptions, at = Date.now(), validate?: (writer: RecordWriter) => void): string {
   if (isAgentCaller(options.env)) throw new KnowledgeError("INVALID_OPTION", "A person must make this Review decision.");
   const project = knowledgeProject(options);
-  const { entry } = expand(id, options);
+  const { entry, level } = expand(id, options);
   if (!isLearnedEntry(entry.mex)) throw new KnowledgeError("INVALID_OPTION", "This is not a learned rule.");
+  const key = `${project.projectId}:${level === "team" ? "team" : "onlyYou"}:${id}`;
   const writer = openRecord(options);
   try {
     writer.db.exec("BEGIN IMMEDIATE");
+    validate?.(writer);
     if (action === "restore") {
       if (writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(project.projectId, noiseKey(id)).changes === 0) {
         throw new KnowledgeError("NOT_FOUND", "This rule's speed bump is already on.");
@@ -67,7 +70,10 @@ export function upkeepAction(action: "restore" | "verify", id: string, options: 
       recordVerified(writer, project.projectId, id, "person", new Date(at));
       dismiss(writer, project.projectId, "age", id);
     }
+    recordReviewAnswer(writer, project.projectId, `upkeep.${action}.${id}`, at,
+      action === "restore" ? "Restored" : "Verified", entry.mex.one_line, key);
     writer.db.exec("COMMIT");
+    return key;
   } catch (error) { writer.db.exec("ROLLBACK"); throw error; }
   finally { writer.close(); }
 }

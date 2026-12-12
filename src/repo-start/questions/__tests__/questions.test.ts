@@ -23,7 +23,7 @@ import { applySetupAnswers, pendingGaps, runSetupQuestions, type AskQuestion } f
 
 let base: string, root: string, home: string, location: RecordLocation, projectId: string;
 const write = (path: string, text: string) => { const file = join(root, path); mkdirSync(dirname(file), { recursive: true }); writeFileSync(file, text); };
-const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { encoding: "utf8" });
+const git = (...args: string[]) => execFileSync("git", ["-C", root, "-c", "user.email=t@example.com", "-c", "user.name=t", ...args], { encoding: "utf8", windowsHide: true, timeout: 5_000 });
 /** The evaluator's stand-in: every check passes today with a fixed observation. */
 const observeChecks: ObserveChecks = checks => checks.map(request => ({ check: {
   ...request, files: {},
@@ -142,6 +142,20 @@ describe("answers", () => {
     expect(skipped.outcomes.map(outcome => outcome.status)).toEqual(["skipped", "skipped"]);
     expect(Object.values(readAnswers(location, projectId).answers).map(answer => answer.choice)).toEqual(["skip", "skip"]);
     expect(pendingGaps({ root, projectId, location, ...both })).toEqual([]);
+  });
+
+  it("lets Review replace one recorded skip without asking again during setup", async () => {
+    const generated = facts({ generated: [{ path: "src/gen.ts", signal: "marker" }], hand_edited: [{ path: "src/gen.ts", commits: 3 }] });
+    const options = input({ facts: generated, ask: always("skip") });
+    await runSetupQuestions(options);
+    expect(pendingGaps(options)).toEqual([]);
+    const [gap] = pendingGaps(options, true);
+    expect(gap?.type).toBe("hand-edited");
+    const apply = () => applySetupAnswers({ ...options, answeringSkipped: true }, [{ gap: gap!, reply: "2" }]);
+    expect((await apply())?.map(outcome => outcome.status)).toEqual(["noted"]);
+    expect(readAnswers(location, projectId).answers[gap!.id]).toMatchObject({ choice: "2", label: gap!.choices[1].label });
+    expect(await apply()).toBeUndefined();
+    expect(pendingGaps(options, true)).toEqual([]);
   });
 
   it("lets code facts and setup recipes step aside for an answer", async () => {

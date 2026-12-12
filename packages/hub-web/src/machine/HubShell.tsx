@@ -12,6 +12,7 @@ import type { ShareFixture } from "./KnowledgeShare";
 import type { KnowledgeConnection } from "./KnowledgePage";
 import { FolderNotice, UnknownRepoPage } from "./pages";
 import type { ReviewConnection } from "./ReviewPage";
+import { reviewAttention } from "./review-attention";
 import { reviewCount } from "./review-model";
 import { dashboardLocation, dashboardPath, dashboardRoutes, repoPrefix, routePattern, sectionPath, type DashboardPage } from "./routes";
 import { getSetup, type ChooseRepoActions } from "./setup-api";
@@ -113,7 +114,7 @@ function LiveHubShell({ checkSession, reportDataError, scope, ...props }: ShellP
   const { pathname, hash } = useLocation();
   const jobs = useJobs(events, pathname.endsWith("/jobs") ? jobIdFromHash(hash) : undefined);
   const waiting = useReviewCount(events);
-  const agents = useAgents(events, props.projects?.length === 0 && pathname === "/");
+  const agents = useAgents(events);
   const repoId = scope.selected?.id;
   const setup = useQuery({
     ...queryOptions(events), queryKey: ["setup", repoId], queryFn: ({ signal }) => getSetup(repoId, signal),
@@ -179,8 +180,9 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   const projectId = scope.scopedId;
   const project = machine ? undefined : scope.selected;
   const showSetup = !!scope.selected && setupUnfinished(data.repoSetup);
-  const waiting = fixture ? reviewCount(data.overview, projectId)
-    : (projectId ? data.reviewCount?.byRepo[projectId] : data.reviewCount?.total) ?? 0;
+  const attention = fixture ? [] : reviewAttention(project ? [project] : projects ?? [], data.detectedAgents);
+  const waiting = (fixture ? reviewCount(data.overview, projectId)
+    : (projectId ? data.reviewCount?.byRepo[projectId] : data.reviewCount?.total) ?? 0) + attention.length;
   const running = data.jobs?.filter(job => job.state.phase === "running" && job.progress);
   const progress = (running?.find(job => job.kind === "learn-deeper" || job.kind === "learn-deeper-weekly") ?? running?.[0])?.progress;
   const title = connectionLost || events === "reconnecting" ? "MEX"
@@ -275,10 +277,10 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   const pages: Record<DashboardPage, () => ReactNode> = {
     home: () => <HomePage jobs={data.jobs} jobsHref={dashboardPath("jobs", projectId) + fixtureSearch}
       load={data.homeLoad} overview={data.overview} project={project} projects={available} live={data.controlsLive}
-      setup={data.repoSetup} fixtureReview={fixture ? data.review : undefined} fixtureAgents={fixture ? data.detectedAgents : undefined} />,
+      setup={data.repoSetup} attention={attention} fixtureReview={fixture ? data.review : undefined} fixtureAgents={fixture ? data.detectedAgents : undefined} />,
     knowledge: items,
     items,
-    review: () => <ReviewPage {...reviewProps} key={scopeKey} project={project} projects={available} />,
+    review: () => <ReviewPage {...reviewProps} attention={attention} key={scopeKey} project={project} projects={available} />,
     share: () => <KnowledgeShare key={scopeKey} project={project} projects={available} live={data.controlsLive} fixture={data.share} />,
     rules: () => <KnowledgePage {...knowledgeProps} key={scopeKey + ":rules"} project={project} projects={available} tool="rules" />,
     brief: () => <KnowledgePage {...knowledgeProps} key={scopeKey + ":brief"} project={project} projects={available} tool="brief" />,

@@ -22,7 +22,7 @@ function fileRevision(root: string, path: string): string | null {
 }
 
 export function readSetupQuestions(
-  location: RecordLocation, projectId: string, root: string, facts?: CodeFactsFile,
+  location: RecordLocation, projectId: string, root: string, facts?: CodeFactsFile, skipped = false,
 ) {
   const input = { location, projectId, root, ruleHistory: false };
   if (!containedDirectory(location.home, ["projects", projectId])) return { input, questions: [] };
@@ -40,7 +40,7 @@ export function readSetupQuestions(
     && item.paths.every(path => hashes.has(path) && revisionOf(path) === hashes.get(path))) };
   const current = { ...input, recipes: recipes?.root === root ? recipes : undefined, scan, facts };
 
-  const questions = pendingGaps(current).flatMap(gap => {
+  const questions = pendingGaps(current, skipped).flatMap(gap => {
     const { id, type, question, details, choices, suggested } = gap;
     const view: MachineSetupQuestion = {
       id, type, question: stripHidden(question), details: details.map(stripHidden),

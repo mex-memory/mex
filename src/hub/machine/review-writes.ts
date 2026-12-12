@@ -1,12 +1,12 @@
 import { MachineReviewActionRequestSchema, type MachineReviewActionRequest, type MachineReviewActionResponse, type MachineReviewCard, type MachineReviewPreviewReply } from "@mex/hub-contracts/machine";
-import { repositoryPolicy, type RepositoryPolicy } from "../../filter/repository.js";
+import type { RepositoryPolicy } from "../../filter/repository.js";
 import { hash } from "../../judge/evidence.js";
-import { recordChecks } from "../../judge/native.js";
 import { KnowledgeError } from "../../knowledge/entry.js";
-import { queueNativeRebuild } from "../../knowledge/native-queue.js";
-import { openRecord, openRecordReadOnly, recordLocation } from "../../record/index.js";
+import { openRecordReadOnly, recordLocation } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
-import { reviewAction, type ReviewAction, type ReviewDependencies } from "../../review/actions.js";
+import { waitForRecordWriter } from "../../record/writer-wait.js";
+import { recordReviewAnswer } from "../../review/answers.js";
+import type { ReviewAction, ReviewDependencies } from "../../review/actions.js";
 import { groupRevision } from "../../review/queue.js";
 import type { HomeData } from "./home.js";
 import { KnowledgeConflict, knowledgeWriteProblem, type KnowledgeWrites } from "./knowledge-writes.js";
@@ -16,8 +16,13 @@ import { activeCheckouts, knowledgeKey, readStore } from "./read.js";
 import { invalidReview, parseReviewKey, readReviewCard, reviewMissing, type ReviewDetail } from "./review.js";
 import { ReviewPreviews, type Confirmation, type ReviewTarget } from "./review-previews.js";
 import { reviewOutcome } from "./review-outcome.js";
-import { judgeMember, reviewLimits } from "./review-snapshot.js";
+import { judgeMember } from "./review-snapshot.js";
 import { HubRequestError } from "./security.js";
+import { decideExtraReview } from "./review-extra.js";
+import { callReviewService, decideUpkeep } from "./review-services.js";
+
+const runReviewWorker: typeof import("./review-worker.js").runReviewWorker = async (input, signal) =>
+  (await import("./review-worker.js")).runReviewWorker(input, signal);
 
 type Preview = MachineReviewPreviewReply["preview"];
 type Check = Preview["checks"][number];
@@ -68,8 +73,8 @@ function parseRequest(action: string, body: unknown): Request {
   if (!parsed.success || parsed.data.action !== action || !/^sha256:[a-f0-9]{64}$/u.test(parsed.data.expectedRevision)) {
     throw invalidReview("Provide a valid Review action and the revision you opened.");
   }
-  const { edited, then, apply, previewRevision, reason } = parsed.data;
-  if ((action === "edit" ? !edited || !then : edited || then) || (action !== "retire" && reason)
+  const { edited, then, apply, previewRevision, reason, choice } = parsed.data;
+  if ((action === "edit" ? !edited || !then : edited || then) || (action !== "retire" && reason) || (action === "answer" ? !choice : choice !== undefined)
       || (previewRevision && !apply) || ((action === "keep" || action === "keepCurrent" || then === "keep") && apply)) {
     throw invalidReview("Provide only the fields for this action.");
   }
@@ -98,6 +103,15 @@ export class ReviewWrites {
     }
     this.#active.add(repoId);
     try {
+      if (cardId.startsWith("rv_extra_")) {
+        if (request.apply || request.previewRevision) throw invalidReview("Choose an answer for this card.");
+        const input = { type: "decide" as const, location: this.location, repoId, cardId, now: this.now(), env: this.env, request };
+        const { choice, key: knowledgeKey } = import.meta.url.endsWith(".ts")
+          ? await decideExtraReview(this.location, repoId, cardId, input.now, this.env, request)
+          : await runReviewWorker(input);
+        await this.changed(repoId, request.action === "answer");
+        return { type: "applied", outcome: "answered", toast: choice, knowledgeKey };
+      }
       const confirmation = this.#previews.get(session, key, request);
       let detail: ReviewDetail;
       try { detail = await readReviewCard(this.data, this.location, key, this.now(), this.env); }
@@ -111,6 +125,14 @@ export class ReviewWrites {
       if (request.expectedRevision !== detail.card.revision) throw stale(detail.card);
       if (!detail.card.actions.includes(request.action)) throw invalidReview("This action isn’t available for the card.");
       if (request.apply && !confirmation) throw stale(detail.card);
+      if (request.action === "restore" || request.action === "verify") {
+        const target = targetFor(detail);
+        const input = { type: "upkeep" as const, location: this.location, now: this.now(), env: this.env, checkout: target.checkout,
+          repoId, cardId, id: target.entryId, upkeep: request.action, revision: target.groupRevision };
+        const targetKey = import.meta.url.endsWith(".ts") ? decideUpkeep(input) : await runReviewWorker(input);
+        await this.changed(repoId, true);
+        return { type: "applied", outcome: "answered", toast: request.action === "restore" ? "Restored" : "Verified", knowledgeKey: targetKey };
+      }
       if (request.action === "retire") return await this.#retire(detail, request, session, key, confirmation);
       if (request.action === "use") return await this.#use(detail, request, session, key, confirmation);
       if (request.action === "share") return await this.#share(request, session, key, targetFor(detail), confirmation);
@@ -119,7 +141,8 @@ export class ReviewWrites {
     } catch (error) {
       const unavailable = error instanceof HubRequestError && error.status === 404;
       if (unavailable || error instanceof KnowledgeConflict || error instanceof KnowledgeError && ["NOT_FOUND", "STALE_ENTRY", "STALE_PREVIEW"].includes(error.code)) {
-        const outcome = reviewOutcome(this.location, repoId, cardId);
+        const outcome = import.meta.url.endsWith(".ts") ? reviewOutcome(this.location, repoId, cardId)
+          : await runReviewWorker({ type: "outcome", location: this.location, repoId, cardId, now: this.now() });
         if (outcome !== undefined) {
           await this.changed(repoId, true);
           throw new ReviewProblem("ALREADY_HANDLED", { outcome });
@@ -137,13 +160,15 @@ export class ReviewWrites {
       && activeCheckouts(reader, repoId, this.now()).includes(checkout));
   }
 
-  #call(target: ReviewTarget, action: ReviewAction, request: Request, expect?: string, overrides?: Partial<ReviewDependencies>) {
-    const { checkout } = target;
-    const edited = action === "edit" ? request.edited : undefined;
-    const fields = edited && { oneLine: edited.claim, kind: edited.kind, scope: edited.scope };
-    return reviewAction(target.cardId, action, { ...this.location, projectPath: checkout, env: this.env },
-      { text: edited?.text, fields, apply: Boolean(expect), expect }, { ...this.dependencies, ...overrides, clock: this.now },
-      { allCards: true, expectedGroupRevision: target.groupRevision, limits: reviewLimits });
+  async #call(target: ReviewTarget, action: ReviewAction, request: Request, expect?: string, observePolicy?: (policy: RepositoryPolicy | undefined) => void) {
+    const input = { type: "action" as const, location: this.location, env: this.env, now: this.now(),
+      checkout: target.checkout, cardId: target.cardId, action, revision: target.groupRevision,
+      edited: action === "edit" ? request.edited : undefined, expect };
+    const reply = this.dependencies || import.meta.url.endsWith(".ts")
+      ? await callReviewService(input, this.dependencies) : await runReviewWorker(input);
+    observePolicy?.(reply.policy);
+    if (!reply.result) throw new KnowledgeError(reply.code, reply.message);
+    return reply.result;
   }
 
   #sharePath(target: ReviewTarget, diff: string) {
@@ -163,22 +188,8 @@ export class ReviewWrites {
 
   async #share(request: Request, session: string, key: string, target: ReviewTarget, confirmation?: Confirmation): Promise<Applied | MachineReviewPreviewReply> {
     let policy: RepositoryPolicy | undefined;
-    const checkRepository = this.dependencies?.repository ?? repositoryPolicy;
-    const checkCode = this.dependencies?.recordChecks ?? recordChecks;
-    const overrides: Partial<ReviewDependencies> = {
-      repository: async (checkout) => {
-        try { policy = await checkRepository(checkout); } catch { policy = undefined; }
-        // Unknown visibility needs a fresh successful lookup in the Hub, even
-        // when the CLI could establish write authority through a merged PR.
-        return policy?.authorized && policy.visibility !== "unknown" ? policy : { visibility: "unknown", authorized: false };
-      },
-      recordChecks: async (...args) => {
-        try { return await checkCode(...args); }
-        catch { throw new KnowledgeError("CHECKS_CHANGED", "The checks couldn’t run. Try again from this checkout."); }
-      },
-    };
-    let result: Awaited<ReturnType<typeof reviewAction>>;
-    try { result = await this.#call(target, "share", request, confirmation?.expect, overrides); }
+    let result: { applied: boolean; preview: import("../../review/actions.js").ReviewPreview };
+    try { result = await this.#call(target, "share", request, confirmation?.expect, value => { policy = value; }); }
     catch (error) {
       const repo = repositoryCheck(policy);
       if (error instanceof KnowledgeError && (error.code === "TEAM_AUTHORITY" || policy && repo.status === "fail")) {
@@ -214,8 +225,8 @@ export class ReviewWrites {
         { id: "checks", status: "fail", label: "Keep this correction for you and record its checks before sharing." }] } };
   }
 
-  #recordConsent(target: ReviewTarget, action: "use" | "retire", revision: string) {
-    const writer = openRecord(this.location);
+  async #recordConsent(target: ReviewTarget, action: "use" | "retire", revision: string) {
+    const writer = await waitForRecordWriter(this.location);
     try {
       writer.db.prepare("INSERT OR IGNORE INTO settings(scope,key,value) VALUES(?,?,?)").run(
         target.repoId, "hub.review.consent." + hash(JSON.stringify([target.cardId, action, revision])).slice(7),
@@ -243,9 +254,8 @@ export class ReviewWrites {
         effects: { save: { key: knowledge, claim: detail.card.claim, audience: "onlyYou" }, retire: detail.retires, cost: 0 },
       } };
     }
-    this.#recordConsent(target, "use", confirmation.expect);
+    await this.#recordConsent(target, "use", confirmation.expect);
     await this.#call(target, "use", request, confirmation.expect);
-    queueNativeRebuild(target.checkout, {}, this.location);
     await this.changed(target.repoId, true);
     const count = detail.retires.length;
     return {
@@ -272,7 +282,7 @@ export class ReviewWrites {
       ...(confirmation ? { apply: true, previewRevision: confirmation.expect } : {}),
     };
     if (!team || confirmation) {
-      this.#recordConsent(target, "retire", confirmation?.expect ?? hash(JSON.stringify([expectedRevision, request.reason])));
+      await this.#recordConsent(target, "retire", confirmation?.expect ?? hash(JSON.stringify([expectedRevision, request.reason])));
     }
     // The same adapter handles the exact team retirement bytes and its
     // native rebuild, or a personal tombstone and queued rebuild.
@@ -282,9 +292,18 @@ export class ReviewWrites {
       return { preview: { ...result.preview, checks: [],
         revision: this.#previews.remember(session, key, request, { target, expect, path }) } };
     }
+    const keyOfNote = knowledgeKey(result.repoId, result.audience, result.id);
+    // The retirement has already committed through the Knowledge service.
+    // A history write may fail independently without turning that success into a retry.
+    try {
+      const writer = await waitForRecordWriter(this.location);
+      try { recordReviewAnswer(writer, target.repoId, target.cardId, this.now(), "Retired", detail.card.claim, keyOfNote); }
+      finally { writer.close(); }
+      await this.changed(target.repoId, false);
+    } catch { /* The Knowledge retirement still stands. */ }
     return {
       type: "applied", outcome: "retired", toast: "Moved to Forgotten",
-      knowledgeKey: knowledgeKey(result.repoId, result.audience, result.id),
+      knowledgeKey: keyOfNote,
     };
   }
 
@@ -298,7 +317,6 @@ export class ReviewWrites {
     const { preview } = await this.#call(target, service, request);
     await this.#call(target, service, request, preview.revision);
     const { repoId, contradiction } = detail.card;
-    queueNativeRebuild(detail.checkout, {}, this.location);
     await this.changed(repoId, action !== "keepCurrent");
     return {
       type: "applied", outcome: action === "keepCurrent" ? "keptCurrent" : "kept",

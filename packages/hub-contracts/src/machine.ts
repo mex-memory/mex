@@ -244,7 +244,7 @@ export type MachineKnowledgeCheckout = z.infer<typeof MachineKnowledgeCheckoutSc
 export type MachineKnowledgeBriefRequest = z.infer<typeof MachineKnowledgeBriefRequestSchema>;
 export type MachineKnowledgeBrief = z.infer<typeof MachineKnowledgeBriefSchema>;
 
-const reviewAction = z.enum(["share", "keep", "edit", "use", "keepCurrent", "retire"]);
+const reviewAction = z.enum(["share", "keep", "edit", "use", "keepCurrent", "retire", "restore", "verify", "approvePreview", "answer", "keepBoth", "mergeLater"]);
 const reviewContent = knowledgeContentSchema.omit({ oneLine: true }).extend({ claim: knowledgeContentSchema.shape.oneLine });
 const reviewNote = z.object({ key: knowledgeKeySchema, audience: MachineKnowledgeAudienceSchema });
 
@@ -259,15 +259,29 @@ const reviewRowSchema = reviewContent.omit({ text: true }).extend({
   sources: z.object({ count: countSchema, producer: z.string().min(1), checkouts: z.array(z.string().min(1)) }),
   createdAt: isoTimeSchema,
   expiresAt: isoTimeSchema,
-  contradiction: z.object({ current: z.array(reviewNote.extend({ claim: reviewContent.shape.claim })).min(1) }).optional(),
+  contradiction: z.object({ current: z.array(reviewNote.extend({
+    claim: reviewContent.shape.claim, text: reviewContent.shape.text.optional(),
+  })).min(1) }).optional(),
+  category: z.enum(["share", "changed", "doubtful", "noise", "age", "report", "rulePreview", "question", "dataConflict"]).optional(),
+  choices: z.array(z.object({ key: z.string().max(64), label: z.string().max(1000), evidence: z.string().max(4096).optional() })).max(10).optional(),
   retireTarget: reviewNote.optional(),
   actions: z.array(reviewAction),
   disabled: z.record(reviewAction, z.string().min(1)).optional(),
 });
 const reviewKeyMatches = ({ key, repoId, cardId }: z.infer<typeof reviewRowSchema>) => key === `${repoId}:${cardId}`;
 export const MachineReviewRowSchema = reviewRowSchema.refine(reviewKeyMatches);
-export const MachineReviewCardSchema = reviewRowSchema.extend({ text: reviewContent.shape.text }).refine(reviewKeyMatches);
+export const MachineReviewCardSchema = reviewRowSchema.extend({
+  text: reviewContent.shape.text,
+  checks: z.array(z.string().max(4096)).max(64).optional(),
+  evidence: z.array(z.object({ label: z.string().max(256), text: z.string().max(32768) })).max(8).optional(),
+  diff: z.string().max(131072).optional(),
+}).refine(reviewKeyMatches);
 
+export const MachineReviewAnswerSchema = z.object({
+  id: z.string().max(512), repoId: z.string().min(1), at: isoTimeSchema,
+  choice: z.string().min(1).max(1000), claim: z.string().max(500).optional(), knowledgeKey: knowledgeKeySchema.optional(),
+});
+export type MachineReviewAnswer = z.infer<typeof MachineReviewAnswerSchema>;
 export const MachineReviewCountsSchema = z.object({ total: countSchema, byRepo: z.record(countSchema) });
 export const MachineReviewQueueSchema = MachineReviewCountsSchema.extend({
   cards: z.array(MachineReviewRowSchema).max(100).readonly(),
@@ -275,6 +289,7 @@ export const MachineReviewQueueSchema = MachineReviewCountsSchema.extend({
   oldest: isoTimeSchema.nullable(),
   updatingSince: isoTimeSchema.optional(),
   partial: knowledgeReadState.partial,
+  answered: z.object({ total: countSchema, items: z.array(MachineReviewAnswerSchema).max(100) }).optional(),
 });
 
 export const MachineReviewActionRequestSchema = z.object({
@@ -285,6 +300,7 @@ export const MachineReviewActionRequestSchema = z.object({
   apply: z.literal(true).optional(),
   previewRevision: knowledgeRevisionSchema.optional(),
   reason: z.string().trim().min(1).max(512).optional(),
+  choice: z.string().min(1).max(64).optional(),
 }).strict();
 
 const reviewEffectsSchema = z.object({
@@ -318,9 +334,9 @@ export const MachineReviewPreviewSchema = MachineKnowledgeWritePreviewSchema.ext
 });
 const reviewApplied = z.object({
   type: z.literal("applied"),
-  outcome: z.enum(["kept", "shared", "used", "keptCurrent", "retired"]),
+  outcome: z.enum(["kept", "shared", "used", "keptCurrent", "retired", "answered"]),
   toast: z.string().min(1),
-  knowledgeKey: knowledgeKeySchema,
+  knowledgeKey: knowledgeKeySchema.optional(),
 });
 const reviewHandled = z.object({
   type: z.literal("alreadyHandled"),

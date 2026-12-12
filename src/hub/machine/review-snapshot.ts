@@ -1,16 +1,19 @@
-import type { MachineReviewRow } from "@mex/hub-contracts/machine";
+import type { MachineReviewQueue, MachineReviewRow } from "@mex/hub-contracts/machine";
 import { setImmediate } from "node:timers/promises";
 import { sharingEnabled } from "../../filter/repository.js";
 import { hash } from "../../judge/evidence.js";
 import { KNOWLEDGE_LIMITS, KnowledgeError } from "../../knowledge/entry.js";
 import { entryProducer, listProducers } from "../../knowledge/producers.js";
 import type { RecordReader } from "../../record/index.js";
+import type { RecordLocation } from "../../record/location.js";
 import { groupRevision, hasRetiredReviewSource, snapshotReview, type ReviewGroup } from "../../review/queue.js";
 import { reviewReason } from "../../review/reasons.js";
 import { checkoutCollation, knowledgeKey } from "./read.js";
 import { conflictNote } from "./review-notes.js";
 import { assertNoSecrets, stripHidden } from "../../knowledge/gates.js";
 import { realPath } from "../../record/project.js";
+import { readExtraReview, readReviewAnswers } from "./review-extra.js";
+import { conflictIdentity } from "../../review/conflicts.js";
 
 export const REVIEW_BYTES = 8 << 20;
 export const REVIEW_PROJECT_BYTES = 4 << 20;
@@ -34,6 +37,7 @@ export interface ProjectReview {
   bytes: number;
   oldest?: string;
   partial?: string;
+  answered?: MachineReviewQueue["answered"];
 }
 
 export function compareReview(a: ReviewPoint, b: ReviewPoint): number {
@@ -58,7 +62,8 @@ export function reviewPoint(
   const producer = group.members[0]?.item.source.producer === "judge" ? "judge" : entryProducer(mex);
   const source = producers.get(producer === "unknown" ? "session-ongoing" : producer);
   const shareBlocked = !mex.checks.length || mex.checks.some(({ kind }) => kind === "legacy-grounding");
-  let reason = conflict ? "contradiction" : reviewReason(group.reason);
+  const category = group.upkeep ?? (producer === "learn-deeper" ? "doubtful" : conflict ? undefined : producer === "judge" ? "changed" : "share");
+  let reason = conflict ? "These notes describe the same thing differently." : reviewReason(group.reason).replace(/ \(checked by model\)\.?$/iu, "");
   try { assertNoSecrets(reason); } catch { reason = "this rule needs your decision"; }
   const row: ReviewRow = {
     key: repoId + ":" + id, repoId, cardId: id, checkout, claim: stripHidden(mex.one_line).trim() || "Rule for Review",
@@ -67,10 +72,11 @@ export function reviewPoint(
     reason: stripHidden(reason).trim() || "this rule needs your decision",
     createdAt: new Date(group.createdAt).toISOString(), expiresAt: group.expiresAt, checkedByModel: group.checkedByModel,
     sources: { count: group.sources, producer: source ?? "MEX", checkouts: sources },
-    contradiction,
+    contradiction, category,
     retireTarget,
-    actions: conflict ? ["use", "keepCurrent"] : target ? ["share", "keep", "edit", "retire"] : ["share", "keep", "edit"],
-    disabled: conflict ? undefined : {
+    actions: group.upkeep === "noise" ? ["restore"] : group.upkeep === "age" ? ["verify"] : group.upkeep === "report" ? []
+      : conflict ? ["use", "keepCurrent"] : target ? ["edit", "keep", "retire", "share"] : ["share", "keep", "edit"],
+    disabled: conflict || group.upkeep ? undefined : {
       ...(shareBlocked ? { share: CHECKS_REQUIRED } : {}),
       ...(target?.level === "team" && !active.has(target.checkout) ? { retire: "Turn on MEX in the checkout with this note before retiring it." } : {}),
     },
@@ -94,9 +100,10 @@ function recentOrder(hooks: RecordReader | undefined, repoId: string, paths: str
 }
 
 export async function projectReview(
-  reader: RecordReader, hooks: RecordReader | undefined, repoId: string, home: string, paths: string[], now: number,
-  budget: number, signal: AbortSignal, prior?: ProjectReview,
+  reader: RecordReader, hooks: RecordReader | undefined, repoId: string, location: RecordLocation, paths: string[], now: number,
+  budget: number, signal: AbortSignal, prior?: ProjectReview, env?: NodeJS.ProcessEnv,
 ): Promise<ProjectReview> {
+  const { home } = location;
   paths = paths.filter((path) => path === realPath(path));
   const active = new Set(paths);
   const shared = new Set(paths.filter((path) => sharingEnabled(reader, repoId, path)));
@@ -104,6 +111,25 @@ export async function projectReview(
   try { recent = recentOrder(hooks, repoId, paths); } catch { /* Checkout order is a fallback while hooks are unavailable. */ }
   const recentShared = recent.filter((path) => shared.has(path));
   const result = emptyReview();
+  const seen = new Set<string>();
+  function add(point: ReviewPoint) {
+    if (result.bytes + point.bytes > budget || result.cards.size >= KNOWLEDGE_LIMITS.entries) {
+      result.partial = REVIEW_SCAN_NOTE;
+      return false;
+    }
+    result.cards.set(point.row.cardId, point);
+    result.bytes += point.bytes;
+    const at = point.row.createdAt;
+    if (!result.oldest || at < result.oldest) result.oldest = at;
+    return true;
+  }
+  try {
+    const answers = readReviewAnswers(reader, location, repoId, now).sort((a, b) => b.at.localeCompare(a.at));
+    if (answers.length) result.answered = { total: answers.length, items: answers.slice(0, 100) };
+    for (const { card: { text: _text, evidence: _evidence, diff: _diff, ...row } } of readExtraReview(reader, hooks, location, repoId, recent, now, env)) {
+      if (!add({ row, bytes: JSON.stringify(row).length * 2 + 512 })) return result;
+    }
+  } catch { result.partial = REVIEW_READ_NOTE; }
   let failed = false;
   // The list needs only a few claims. Full effects are read with the selected card.
   let reads = 0;
@@ -112,10 +138,11 @@ export async function projectReview(
     await setImmediate(undefined, { signal });
     try {
       for (const group of snapshotReview(reader, repoId, home, path, now, reviewLimits)) {
-        if (result.cards.has(group.id) || hasRetiredReviewSource(reader, repoId, group)) continue;
+        const identity = group.conflict ? conflictIdentity(group.conflict) : group.upkeep ? group.upkeep + ":" + group.entry.mex.id : group.id;
+        if (seen.has(identity) || hasRetiredReviewSource(reader, repoId, group)) continue;
         const sourcePaths = new Set(group.members.map(({ item }) => item.source.checkout));
         const sources = group.conflict ? [path] : recent.filter((source) => sourcePaths.has(source));
-        const checkout = group.conflict ? path : sources.find((source) => shared.has(source)) ?? recentShared[0] ?? path;
+        const checkout = group.conflict || group.upkeep ? path : sources.find((source) => shared.has(source)) ?? recentShared[0] ?? path;
         if (group.conflict) {
           try { assertNoSecrets(group.entry); } catch { result.partial = REVIEW_READ_NOTE; continue; }
         }
@@ -134,15 +161,8 @@ export async function projectReview(
           return note;
         });
         const point = reviewPoint(repoId, group, checkout, sources.length ? sources : [checkout], active, current && { current });
-        const bytes = point.bytes;
-        if (result.bytes + bytes > budget || result.cards.size >= KNOWLEDGE_LIMITS.entries) {
-          result.partial = REVIEW_SCAN_NOTE;
-          return result;
-        }
-        result.cards.set(group.id, point);
-        result.bytes += bytes;
-        const at = point.row.createdAt;
-        if (!result.oldest || at < result.oldest) result.oldest = at;
+        if (!add(point)) return result;
+        seen.add(identity);
       }
     } catch (error) {
       failed = true;

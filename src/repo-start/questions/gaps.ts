@@ -237,9 +237,9 @@ function handEdited(input: GapInput): Gap[] {
 }
 
 /** The questions worth asking, at most five, none already answered. */
-export function findGaps(input: GapInput): Gap[] {
+export function findGaps(input: GapInput, only?: ReadonlySet<string>): Gap[] {
   const answered = input.answered ?? new Set<string>();
   const all = [...ruleConflicts(input), ...testCommands(input), ...layerExceptions(input), ...handEdited(input)]
-    .filter(gap => !answered.has(gap.id));
+    .filter(gap => !answered.has(gap.id) && (!only || only.has(gap.id)));
   return all.sort((a, b) => ORDER.indexOf(a.type) - ORDER.indexOf(b.type)).slice(0, MAX_QUESTIONS);
 }
