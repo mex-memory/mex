@@ -33,53 +33,6 @@
   font: 500 14px/1 var(--font-mono, "IBM Plex Mono", monospace);
 }
 
-.switcher {
-  position: relative;
-  width: min(100%, 224px);
-  min-width: 0;
-}
-
-.switcher select {
-  display: block;
-  width: 100%;
-  height: 32px;
-  padding: 0 30px 0 10px;
-  overflow: hidden;
-  appearance: none;
-  color: var(--foreground);
-  background: var(--card);
-  border: 1px solid var(--border);
-  border-radius: var(--radius-md);
-  font: inherit;
-  font-size: 12px;
-  font-weight: 500;
-  text-overflow: ellipsis;
-}
-
-.switcher select:not(:disabled) {
-  cursor: pointer;
-}
-
-.switcher select:not(:disabled):hover {
-  background: var(--accent);
-  border-color: var(--border-strong);
-}
-
-.switcher select:focus-visible {
-  outline: 2px solid var(--focus);
-  outline-offset: 2px;
-}
-
-.switcher svg {
-  position: absolute;
-  inset-block-start: 9px;
-  inset-inline-end: 9px;
-  width: 14px;
-  height: 14px;
-  color: var(--muted-foreground);
-  pointer-events: none;
-}
-
 .banners {
   display: grid;
   min-width: 0;
