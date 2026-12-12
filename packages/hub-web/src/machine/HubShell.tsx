@@ -290,7 +290,8 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
       )}
       {(projects || machine) ? (
         <>
-          {!itemsPage && tabs && !missingRepo && <div className={styles.sectionHeader} data-usage={page === "usage" || undefined}>
+          {!itemsPage && tabs && !missingRepo && <div className={styles.sectionHeader}
+            data-activity={section === "activity" || undefined} data-usage={page === "usage" || undefined}>
             <div>
               <h1 className={styles.pageTitle}>{sectionTitle[section as keyof typeof sectionTitle]}</h1>
               {section === "activity" && <p className={styles.muted}>What MEX did in your sessions, and the work it runs in the background.</p>}

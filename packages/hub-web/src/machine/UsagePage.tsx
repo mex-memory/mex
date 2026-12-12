@@ -19,7 +19,7 @@ const weekHeaders = ["Week of", "Share of your agents’ use"] as const;
 function WeeklyChart({ weeks, limitPercent }: Pick<MachineUsage, "weeks" | "limitPercent">) {
   const top = 18;
   const bottom = 138;
-  const height = 170;
+  const height = 186;
   const peak = Math.max(limitPercent, ...weeks.map(({ percent }) => percent ?? 0));
   const half = Math.max(0.01, peak * 0.625);
   const power = 10 ** Math.floor(Math.log10(half));

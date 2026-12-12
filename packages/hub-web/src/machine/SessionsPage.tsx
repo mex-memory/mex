@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useId, useMemo, useRef, useState } from "react";
 import type { MachineAgentSession, MachineProject } from "@mex/hub-contracts/machine";
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { Button } from "../components/primitives/button";
@@ -6,11 +6,12 @@ import { useSessions } from "./activity-data";
 import type { ControlConnection } from "./data";
 import { formatLocalClock, fullDateTime } from "./local-time";
 import { dashboardPath } from "./routes";
-import { SessionsDetail, sessionDate } from "./SessionsDetail";
+import { SessionsDetail } from "./SessionsDetail";
 import shared from "./machine.module.css";
 import styles from "./sessions.module.css";
 
 const number = new Intl.NumberFormat();
+const sessionDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 const defaultAgents = new Map([["claude-code", "Claude Code"], ["codex", "Codex"]]);
 
 function sessionTime(session: MachineAgentSession) {
@@ -39,7 +40,7 @@ function SessionsList({ live, repoId, projects }: {
   projects: readonly MachineProject[];
 }) {
   const [params, setParams] = useSearchParams();
-  const { pathname, search } = useLocation();
+  const { pathname, search, state } = useLocation();
   const base = dashboardPath("sessions", repoId);
   const encodedId = pathname.slice(base.length + 1);
   const id = encodedId ? decodeSessionId(encodedId) : undefined;
@@ -47,12 +48,16 @@ function SessionsList({ live, repoId, projects }: {
   const agent = /^[a-z0-9_-]{1,64}$/u.test(rawAgent) ? rawAgent : "";
   const days = params.get("days") === "30" ? 30 : 7;
   const query = useSessions({ repo: repoId, agent: agent || undefined, days }, live);
+  const head = query.data?.pages[0];
+  const checkOlder = !agent && days === 7 && !!head && !head.next && head.sessions.length === 0;
+  const older = useSessions({ repo: repoId, days: 30 }, live, checkOlder);
   const [agentNames, setAgentNames] = useState(defaultAgents);
   const [paged, setPaged] = useState("");
+  const agentLabel = useId();
+  const daysLabel = useId();
   const filterKey = JSON.stringify([agent, days]);
   const previousId = useRef(id);
   const list = useRef<HTMLTableElement>(null);
-  const head = query.data?.pages[0];
   const sessions = useMemo(() => {
     const rows = new Map<string, MachineAgentSession>();
     for (const page of query.data?.pages ?? []) {
@@ -90,15 +95,17 @@ function SessionsList({ live, repoId, projects }: {
   }
 
   const more = query.hasNextPage || (paged === filterKey && !!head);
+  const olderHead = older.data?.pages[0];
+  const filteredEmpty = agent || days === 30 || checkOlder && (olderHead?.sessions.length || olderHead?.next);
   return (
     <div className={styles.page}>
       <div className={styles.filters}>
-        <label>Agent<select value={agent} onChange={event => changeFilter("agent", event.target.value)}>
+        <label><span id={agentLabel}>Agent</span><select aria-labelledby={agentLabel} value={agent} onChange={event => changeFilter("agent", event.target.value)}>
           <option value="">Both</option>
           {[...agentNames].map(([id, name]) => <option value={id} key={id}>{name}</option>)}
           {agent && !agentNames.has(agent) && <option value={agent}>Other agent</option>}
         </select></label>
-        <label>When<select value={days} onChange={event => changeFilter("days", event.target.value === "7" ? "" : "30")}>
+        <label><span id={daysLabel}>When</span><select aria-labelledby={daysLabel} value={days} onChange={event => changeFilter("days", event.target.value === "7" ? "" : "30")}>
           <option value="7">Last 7 days</option>
           <option value="30">Last 30 days</option>
         </select></label>
@@ -111,10 +118,12 @@ function SessionsList({ live, repoId, projects }: {
             <Button size="sm" type="button" variant="outline" onClick={() => void query.refetch()}>Try again</Button>
           </div>}
           {head && sessions.length === 0 && <div className={styles.notice}>
-            {agent || days === 30
-              ? <p>No sessions match these filters. Try another agent or time range.</p>
+            {query.hasNextPage ? <p>No sessions on this page. Load more to keep looking.</p>
+              : filteredEmpty ? <p>No sessions match these filters. Try another agent or time range.</p>
+              : checkOlder && older.isPending ? <p role="status">Loading sessions…</p>
+              : checkOlder && older.isError ? <p>No sessions in the last 7 days. Try a longer time range.</p>
               : <p>No sessions since setup{head.setUpAt ? " on " + sessionDate.format(new Date(head.setUpAt)) : ""}.
-                {" "}Open Claude Code or Codex {repoId ? "in this repo" : "in a repo"} and work as usual.</p>}
+                  {" "}Open Claude Code or Codex {repoId ? "in this repo" : "in a repo"} and work as usual.</p>}
           </div>}
           {sessions.length > 0 && (
             <div className={styles.tableFrame}>
@@ -131,7 +140,7 @@ function SessionsList({ live, repoId, projects }: {
                     return <tr key={session.id} role="row" data-selected={session.id === id}>
                       <td role="cell"><Link aria-current={session.id === id ? "true" : undefined}
                         aria-label={`${session.agent.name} session · ${when}${session.branch ? " · " + session.branch : ""}${!repoId && repoName ? " · " + repoName : ""}`}
-                        data-session={session.id} to={base + "/" + encodeURIComponent(session.id) + search}>
+                        data-session={session.id} state={{ focusSession: true }} to={base + "/" + encodeURIComponent(session.id) + search}>
                         {session.running && <span aria-hidden="true" className={styles.runningDot} />}
                         <time dateTime={session.lastSeenAt} title={fullDateTime.format(new Date(session.lastSeenAt))}>{when}</time>
                       </Link></td>
@@ -151,6 +160,7 @@ function SessionsList({ live, repoId, projects }: {
               </table>
             </div>
           )}
+          {head && query.isRefetching && <p className={styles.footnote}>Updating sessions…</p>}
           {query.data?.pages.some(page => page.partial) && <p className={styles.footnote}>Some older activity may be missing from these counts.</p>}
           {more && <div className={styles.actions}>
             <Button aria-disabled={!query.hasNextPage || query.isFetchingNextPage} size="sm" type="button" variant="outline" onClick={() => {
@@ -163,7 +173,8 @@ function SessionsList({ live, repoId, projects }: {
             </Button>
           </div>}
         </section>
-        {id && <SessionsDetail key={id} id={id} live={live} repoId={repoId} backHref={base + search} />}
+        {id && <SessionsDetail key={id} id={id} live={live} repoId={repoId}
+          backHref={base + search} focusOnOpen={state?.focusSession === true} />}
       </div>
     </div>
   );

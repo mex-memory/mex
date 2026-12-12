@@ -11,7 +11,6 @@ import { dashboardPath } from "./routes";
 import shared from "./machine.module.css";
 import styles from "./sessions.module.css";
 
-export const sessionDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 const number = new Intl.NumberFormat();
 const ruleCount = (count: number) => number.format(count) + (count === 1 ? " rule" : " rules");
 const moments = {
@@ -57,7 +56,7 @@ function Step({ step, repoId }: { step: MachineAgentSessionStep; repoId: string 
   return (
     <li className={styles.step} data-mark={mark}>
       <div className={styles.stepBody}>
-        {(!problem || moment !== "other" || given.length > 0 || heldBack.length > 0) && (
+        {(given.length > 0 || heldBack.length > 0 || !(problem && moment === "other" || sentBack?.length && moment === "finish")) && (
           <p>{moment === "start" ? <strong>Start.</strong> : <>{description}.</>}
             {given.length > 0 && (moment === "start" ? ` Gave the brief with ${ruleCount(given.length)}.` : ` Gave ${ruleCount(given.length)}.`)}
             {heldBack.length > 0 && ` Held back ${ruleCount(heldBack.length)}.`}
@@ -98,11 +97,12 @@ function Step({ step, repoId }: { step: MachineAgentSessionStep; repoId: string 
   );
 }
 
-export function SessionsDetail({ id, live, repoId, backHref }: {
+export function SessionsDetail({ id, live, repoId, backHref, focusOnOpen }: {
   id: string;
   live: ControlConnection;
   repoId?: string;
   backHref: string;
+  focusOnOpen: boolean;
 }) {
   const query = useSessionDetail(id, live);
   const pause = useSessionPause(id, live);
@@ -113,6 +113,7 @@ export function SessionsDetail({ id, live, repoId, backHref }: {
   const head = query.data?.pages[0];
   const detail = head && (!repoId || head.session.repoId === repoId) ? head : undefined;
   const session = detail?.session;
+  const canShowPause = detail && (detail.session.running || detail.session.paused && !detail.pauseBlocked);
   const steps = useMemo(() => {
     const rows = new Map<string, MachineAgentSessionStep>();
     for (const page of [...query.data?.pages ?? []].reverse()) {
@@ -121,12 +122,14 @@ export function SessionsDetail({ id, live, repoId, backHref }: {
     return [...rows.values()];
   }, [query.data]);
 
-  useEffect(() => { heading.current?.focus(); }, []);
+  useEffect(() => {
+    if (focusOnOpen) heading.current?.focus();
+  }, [focusOnOpen]);
 
   async function changePause() {
-    if (!session?.running || detail?.pauseBlocked || updating.current) return;
+    if (!canShowPause || !detail || detail.pauseBlocked || updating.current) return;
     updating.current = true;
-    try { await pause.mutateAsync(!session.paused); }
+    try { await pause.mutateAsync(!detail.session.paused); }
     catch { /* The action shows the request error beside the button. */ }
     finally { updating.current = false; }
   }
@@ -148,7 +151,7 @@ export function SessionsDetail({ id, live, repoId, backHref }: {
             {session.agentHome && <p>Agent settings <code>{session.agentHome}</code></p>}
           </>}
         </div>
-        {session?.running && <div className={styles.pause}>
+        {canShowPause && session && <div className={styles.pause}>
           <Button aria-describedby={pauseReason ? reasonId : undefined} aria-disabled={!!pauseReason}
             onClick={() => void changePause()} size="sm" type="button" variant="outline">
             {session.paused ? "Resume MEX for this session" : "Pause MEX for this session"}

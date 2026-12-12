@@ -15,7 +15,7 @@
   border-radius: 10px;
 }
 
-.weekly, .speed { display: grid; gap: 10px; padding: 16px 20px; }
+.weekly, .speed { display: grid; gap: 12px; padding: 16px 20px; }
 .jobs { overflow: clip; }
 .jobs h2 { padding: 14px 16px 6px; }
 .page h2 { margin: 0; font-size: 16px; font-weight: 600; }
@@ -35,7 +35,7 @@
 
 .table { width: 100%; table-layout: fixed; border-collapse: collapse; }
 .table thead th { color: var(--muted-foreground); background: var(--surface-subtle); font-size: 12px; font-weight: 500; }
-.table th, .table td { padding: 9px 14px; border-bottom: 1px solid var(--border); text-align: start; }
+.table th, .table td { padding: 11px 14px; border-bottom: 1px solid var(--border); text-align: start; }
 .table tbody th { font-weight: 400; }
 .table tr > :last-child { text-align: end; font-variant-numeric: tabular-nums; }
 .table tbody tr:last-child > *, .table tfoot tr > * { border-bottom: 0; }

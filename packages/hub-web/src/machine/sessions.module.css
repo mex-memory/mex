@@ -54,15 +54,17 @@
 }
 
 .tableFrame { overflow: clip; }
-.table { width: 100%; table-layout: fixed; border-collapse: collapse; }
+.table, .table thead, .table tbody { display: block; width: 100%; }
+.table tr {
+  display: grid;
+  grid-template-columns: 22% 17% 25% 10% 13% 13%;
+}
+.table tbody tr {
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto 52px;
+}
 .table th, .table td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: start; }
 .table th { background: var(--surface-subtle); color: var(--muted-foreground); font-size: 12px; font-weight: 500; }
-.table th:nth-child(1) { width: 22%; }
-.table th:nth-child(2) { width: 18%; }
-.table th:nth-child(3) { width: 23%; }
-.table th:nth-child(4) { width: 10%; }
-.table th:nth-child(5) { width: 13%; }
-.table th:nth-child(6) { width: 14%; }
 .table :is(th, td):is(:nth-child(4), :nth-child(5)) { text-align: end; font-variant-numeric: tabular-nums; }
 .table td:nth-child(6) { color: var(--text-secondary); font-size: 13px; }
 .table tbody tr:last-child td { border-bottom: 0; }
@@ -70,6 +72,7 @@
 .table td a { display: inline-block; min-height: 24px; color: var(--foreground); text-decoration: underline; text-underline-offset: 3px; }
 .table small, .footnote, .muted { color: var(--muted-foreground); font-size: 12px; }
 .table small { display: block; }
+.table code { font-size: 0.9em; }
 .mobileLabel { display: none; }
 .runningDot {
   display: inline-block;
@@ -82,7 +85,7 @@
 
 .detail {
   display: flex;
-  flex: 1 1 360px;
+  flex: 1 1 402px;
   min-width: 0;
   flex-direction: column;
   gap: 14px;
@@ -131,6 +134,7 @@
 .step[data-mark="problem"]::before { background: var(--warning); }
 .stepBody { display: grid; min-width: 0; gap: 3px; }
 .stepItems { display: flex; flex-wrap: wrap; gap: 2px 14px; margin: 0; padding-inline-start: 18px; font-size: 13px; }
+.stepItems a { display: inline-block; min-height: 24px; padding-block: 2px; }
 .stepNote, .disclosure { color: var(--text-secondary); font-size: 13px; }
 .disclosure summary { width: fit-content; min-height: 24px; color: var(--link); cursor: pointer; }
 .disclosure p { padding-block: 3px; }
@@ -141,7 +145,6 @@
 .list > .footnote { margin: 8px 0 0; }
 
 @container (max-width: 455px) {
-  .table, .table tbody { display: block; }
   .table thead {
     position: absolute;
     width: 1px;
@@ -150,13 +153,12 @@
     clip-path: inset(50%);
     white-space: nowrap;
   }
-  .table tr {
+  .table tbody tr {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
     gap: 4px 8px;
     padding: 10px 12px;
     border-bottom: 1px solid var(--border);
-    content-visibility: auto;
     contain-intrinsic-block-size: auto 99px;
   }
   .table tbody tr:last-child { border: 0; }

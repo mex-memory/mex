@@ -14,15 +14,15 @@ export function useActivityError(error: unknown, reportDataError: ControlConnect
   }, [error, reportDataError]);
 }
 
-export function useSessions(filters: SessionFilters, live: ControlConnection) {
+export function useSessions(filters: SessionFilters, live: ControlConnection, enabled = true) {
   const query = useInfiniteQuery({
     ...queryOptions(live.events), placeholderData: undefined,
-    queryKey: [...sessionListKey, filters],
+    queryKey: [...sessionListKey, filters], enabled,
     initialPageParam: undefined as string | undefined,
     queryFn: ({ pageParam, signal }) => getSessions(filters, pageParam, signal),
     getNextPageParam: (last, _pages, _previous, cursors) => cursors.includes(last.next) ? undefined : last.next,
   });
-  useActivityError(query.error, live.reportDataError);
+  useActivityError(enabled && query.error, live.reportDataError);
   return query;
 }
 
