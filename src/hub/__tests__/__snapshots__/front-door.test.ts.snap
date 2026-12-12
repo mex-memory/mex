@@ -10,8 +10,8 @@ exports[`plain terminal output > prints SSH without colour 1`] = `
 "● MEX is ready, but this is a remote machine, so it can't open your browser.
   On your own computer, run:
     ssh -L 41917:127.0.0.1:41917 you@devbox
-  then open http://127.0.0.1:41917/
-  http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
+  Then open this link there:
+    http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
   Using VS Code Remote? It forwards the link for you; just click it.
   Prefer the terminal? mex setup --terminal"
 `;
