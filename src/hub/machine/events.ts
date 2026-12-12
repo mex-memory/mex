@@ -11,10 +11,11 @@ const KEEPALIVE_MS = 25_000;
 const KEEP_OPEN_MS = 60_000;
 // An SSE response owns its HTTP/1.1 connection until it ends. Closing the
 // socket then also lets server shutdown drain without waiting for idle HTTP.
-const headers = { "content-type": "text/event-stream", "cache-control": "no-store", connection: "close" };
+const headers = { "content-type": "text/event-stream", "cache-control": "no-store, no-transform", "x-accel-buffering": "no", connection: "close" };
 const encoder = new TextEncoder();
 const connected = encoder.encode(": connected\n\n");
 const keepalive = encoder.encode(": keepalive\n\n");
+const updated = encoder.encode('event: lifecycle\ndata: {"state":"updated"}\n\n');
 
 type SnapshotSignal = { version: number; touch(): void };
 
@@ -88,8 +89,9 @@ export class HubEvents {
     return new Response(body, { headers });
   }
 
-  close() {
+  close(reason?: "updated") {
     this.#closed = true;
+    if (reason === "updated") this.#send(updated);
     for (const client of this.#clients) client.close();
     this.#stopTimers();
   }

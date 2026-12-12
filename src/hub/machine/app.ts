@@ -6,6 +6,7 @@ import { generateCookie, getCookie } from "hono/cookie";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
+import { backgroundUninstalled } from "../../record/background-stop.js";
 import { openRecord, openRecordReadOnly, type RecordWriter } from "../../record/index.js";
 import { recordLocation, type LocationOptions } from "../../record/location.js";
 import { readBoundedJson, readStrictQuery } from "../http/request.js";
@@ -28,7 +29,7 @@ import { KnowledgeConflict, KnowledgeReplays, KnowledgeWrites, knowledgeReadProb
 import { invalidReview, readReviewCard, readReviewPage, reviewUnavailable } from "./review.js";
 import { ReviewProblem, ReviewWrites, reviewWriteProblem } from "./review-writes.js";
 import type { ReviewDependencies } from "../../review/actions.js";
-import { checkHost, checkWrite, HubRequestError, isBootstrapToken, type HubSession, type HubSessions, type RequestAddress } from "./security.js";
+import { checkHost, checkPageOrigin, checkWrite, HubRequestError, isBootstrapToken, type HubSession, type HubSessions, type RequestAddress } from "./security.js";
 import { rotateHubSecret } from "./secret.js";
 import { answerHubSetup } from "./setup-question-actions.js";
 import { SetupLearning } from "./setup-learning.js";
@@ -37,7 +38,7 @@ import { SetupData, setupRepoId } from "./setup-data.js";
 import { takeSettingsSnapshot } from "./settings-snapshot.js";
 import { applyRecordSetting, applyTelemetrySetting, refreshCheckoutRules } from "./settings-writes.js";
 import { takeUninstallSnapshot } from "./uninstall-snapshot.js";
-import { consumeBootstrap, keepHubOpen, TAB_KEEPALIVE_MS, type HubMode } from "./state.js";
+import { consumeBootstrap, isDefaultHome, keepHubOpen, TAB_KEEPALIVE_MS, type HubMode } from "./state.js";
 
 /**
  * The machine Hub's HTTP surface. Every request passes the Host check; every API request
@@ -56,6 +57,8 @@ export interface MachineHubOptions extends LocationOptions {
   readonly assets?: HubAssetManifest;
   readonly env?: NodeJS.ProcessEnv;
   readonly now?: () => number;
+  /** The uninstall flow can retain this status after purging the on-disk marker. */
+  readonly isRemoved?: () => boolean;
   readonly agentEntry?: string;
   readonly agentUserHome?: string;
   readonly reviewDependencies?: Partial<ReviewDependencies>;
@@ -72,12 +75,23 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const now = options.now ?? Date.now;
   const location: LocationOptions = { home: options.home, cache: options.cache, isNetwork: options.isNetwork };
   const hubHome = recordLocation({ ...location, create: false }).home;
+  const homeInfo = { path: hubHome, isDefault: isDefaultHome(hubHome, options.env) };
+  const removed = () => new HubRequestError(410, "MEX_REMOVED", "MEX was removed", "Type `mex` in a terminal to start again.");
   const requireHome = () => {
-    if (!existsSync(hubHome)) throw new HubRequestError(410, "MISSING_HOME", "MEX’s home was removed", "Run mex hub from the terminal to start again.");
+    if (options.isRemoved?.()) throw removed();
+    if (!existsSync(hubHome)) throw new HubRequestError(410, "MISSING_HOME", "MEX’s home folder is missing", "Type `mex` in a terminal to start again.");
+  };
+  const checkRecord = () => {
+    requireHome();
+    const reader = openRecordReadOnly(location);
+    try {
+      if (reader?.diagnostic) throw new HubRequestError(409, "NEEDS_NEWER_MEX", "MEX needs an upgrade", reader.diagnostic);
+      if (reader && backgroundUninstalled(reader)) throw removed();
+    } finally { reader?.close(); }
   };
   const withWriter = <T>(use: (writer: RecordWriter) => T): T => {
     requireHome();
-    const writer = openRecord(location);
+    const writer = openRecord({ ...location, existingOnly: true });
     try { return use(writer); } finally { writer.close(); }
   };
 
@@ -126,7 +140,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
       try { return context.json(await action(body)); }
       catch (error) {
         if (error instanceof Error && /^record\.db schema version \d+ is newer/u.test(error.message)) {
-          return problem(context, new HubRequestError(409, "REVISION_CONFLICT", "MEX needs an upgrade", error.message));
+          return problem(context, new HubRequestError(409, "NEEDS_NEWER_MEX", "MEX needs an upgrade", error.message));
         }
         return problem(context, machineBusy(error) ?? error);
       }
@@ -161,25 +175,30 @@ export function createMachineHubApp(options: MachineHubOptions) {
   });
 
   // Unauthenticated: lets `mex hub` confirm that a port holds this home's Hub, of this version.
-  app.get("/api/v1/hello", (context) => context.json({ app: "mex-hub", version: options.version, homeId: options.homeId, mode: options.mode }));
+  app.get("/api/v1/hello", (context) => {
+    requireHome();
+    return context.json({ app: "mex-hub", version: options.version, homeId: options.homeId, mode: options.mode });
+  });
 
   app.post("/api/v1/session/bootstrap", async (context) => {
     checkWrite(context.req.raw.headers, context.get("address"), undefined);
+    checkRecord();
     const body = await readBoundedJson(context.req.raw, 1_024) as { token?: unknown };
     const token = body?.token;
     if (!isBootstrapToken(token) || !withWriter((writer) => consumeBootstrap(writer, token, now()))) {
       throw new HubRequestError(401, "UNAUTHORIZED", "Sign-in link used or expired",
-        "Each link works once, for 5 minutes. Run `mex hub` for a new one.");
+        "Each link works once, for 5 minutes. Type `mex` in a terminal for a new one.");
     }
     const { session, cookie } = options.sessions.create();
-    context.header("set-cookie", sessionCookie(options.sessions, session, cookie));
+    context.header("set-cookie", sessionCookie(options.sessions, session, cookie, context.get("address")));
     return context.json({ csrfToken: session.csrfToken, expiresAt: new Date(session.expiresAt).toISOString() }, 201);
   });
 
   app.use("/api/*", async (context, next) => {
+    checkRecord();
     const session = options.sessions.verify(getCookie(context, options.sessions.cookieName));
     if (session === undefined) {
-      throw new HubRequestError(401, "UNAUTHORIZED", "Sign in from the terminal", "Open the Hub with `mex hub` to sign in on this browser.");
+      throw new HubRequestError(401, "UNAUTHORIZED", "Open MEX from the terminal", "Type `mex` in a terminal to sign in on this browser.");
     }
     if (context.req.method !== "GET" && context.req.method !== "HEAD") {
       checkWrite(context.req.raw.headers, context.get("address"), session);
@@ -200,14 +219,15 @@ export function createMachineHubApp(options: MachineHubOptions) {
     const renewed = options.sessions.renew(session);
     if (renewed) {
       session = renewed.session;
-      context.header("set-cookie", sessionCookie(options.sessions, renewed.session, renewed.cookie));
+      context.header("set-cookie", sessionCookie(options.sessions, renewed.session, renewed.cookie, context.get("address")));
     }
     return context.json({
       csrfToken: session.csrfToken,
       expiresAt: new Date(session.expiresAt).toISOString(),
       version: options.version,
       mode: options.mode,
-      homePath: recordLocation({ ...location, create: false }).home,
+      home: homeInfo,
+      homePath: hubHome,
     });
   });
 
@@ -219,7 +239,9 @@ export function createMachineHubApp(options: MachineHubOptions) {
   // Cookies are signed, not stored, so this browser forgets its cookie, and
   // signing out everywhere replaces the secret every cookie and link is signed with.
   const signedOut = (context: Context<{ Variables: Variables }>, cookieName: string) => {
-    context.header("set-cookie", generateCookie(cookieName, "", { httpOnly: true, sameSite: "Strict", path: "/api/v1", maxAge: 0 }));
+    context.header("set-cookie", generateCookie(cookieName, "", {
+      httpOnly: true, sameSite: "Strict", path: "/api/v1", secure: secureCookie(context.get("address")), maxAge: 0,
+    }));
     return context.body(null, 204);
   };
 
@@ -434,6 +456,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   });
 
   app.get("/api/v1/events", (context) => {
+    checkPageOrigin(context.req.raw.headers, context.get("address"), false);
     const cookie = getCookie(context, options.sessions.cookieName);
     return events.open(context.req.raw.signal, () => options.sessions.verify(cookie) !== undefined, context.req.method === "HEAD");
   });
@@ -455,8 +478,8 @@ export function createMachineHubApp(options: MachineHubOptions) {
     return new Response(asset.bytes as BodyInit, { headers: { "content-type": asset.contentType, "cache-control": asset.cacheControl } });
   });
 
-  return Object.assign(app, { close() {
-    events.close();
+  return Object.assign(app, { close(reason?: "updated") {
+    events.close(reason);
     home.close();
     knowledge.close();
     briefs.close();
@@ -503,17 +526,26 @@ export function listProjects(location: LocationOptions): ProjectSummary[] {
   }
 }
 
-function sessionCookie(sessions: HubSessions, session: HubSession, value: string): string {
-  return generateCookie(sessions.cookieName, value, { httpOnly: true, sameSite: "Strict", path: "/api/v1", maxAge: sessions.maxAgeSeconds(session) });
+function secureCookie(address: RequestAddress): boolean {
+  return address.origin.startsWith("https:");
+}
+
+function sessionCookie(sessions: HubSessions, session: HubSession, value: string, address: RequestAddress): string {
+  return generateCookie(sessions.cookieName, value, {
+    httpOnly: true, sameSite: "Strict", path: "/api/v1", secure: secureCookie(address), maxAge: sessions.maxAgeSeconds(session),
+  });
 }
 
 function problem(context: Context, error: unknown, extensions?: Record<string, unknown>): Response {
+  if (error instanceof Error && /^record\.db schema version \d+ is newer/u.test(error.message)) {
+    error = new HubRequestError(409, "NEEDS_NEWER_MEX", "MEX needs an upgrade", error.message);
+  }
   const known = error instanceof HubRequestError
     || (typeof (error as { status?: unknown })?.status === "number" && typeof (error as { code?: unknown })?.code === "string");
   const status = known ? (error as { status: number }).status : 500;
   const body = {
     type: "about:blank",
-    title: known ? ((error as { title?: string }).title ?? "Request failed") : "The Hub hit an error",
+    title: known ? ((error as { title?: string }).title ?? "Request failed") : "MEX hit an error",
     status,
     code: known ? (error as { code: string }).code : "INTERNAL_ERROR",
     detail: known ? (error as Error).message : "Try again. If it keeps happening, run `mex doctor`.",
@@ -546,10 +578,10 @@ function isPageNavigation(context: Context): boolean {
 function wrongAddressPage(): Response {
   const body = [
     "<!doctype html>",
-    '<html lang="en"><head><meta charset="UTF-8" /><title>Open the MEX Hub from the terminal</title></head><body>',
-    "<h1>Open the MEX Hub from the terminal</h1>",
-    "<p>The MEX Hub only answers at <code>127.0.0.1</code> on this machine.</p>",
-    "<p>Run <code>mex hub</code> and open the link it prints.</p>",
+    '<html lang="en"><head><meta charset="UTF-8" /><title>Open MEX from the terminal</title></head><body>',
+    "<h1>Open MEX from the terminal</h1>",
+    "<p>MEX answers at <code>127.0.0.1</code> on this machine.</p>",
+    "<p>Type <code>mex</code> in a terminal and open the link it prints.</p>",
     "</body></html>",
   ].join("\n");
   return new Response(body, { status: 400, headers: { "content-type": "text/html; charset=UTF-8", "cache-control": "no-store" } });

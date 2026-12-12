@@ -1,8 +1,10 @@
+import { MachineProblemSchema, MachineSessionSchema } from "@mex/hub-contracts/machine";
 import { mkdirSync, mkdtempSync, rmSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openRecord, projectIdentity, type RecordWriter } from "../../../record/index.js";
+import { RECORD_SCHEMA_VERSION } from "../../../record/schema.js";
 import { createMachineHubApp } from "../app.js";
 import { rotateHubSecret } from "../secret.js";
 import { HubSessions } from "../security.js";
@@ -32,6 +34,7 @@ describe("the machine Hub HTTP app", () => {
   });
 
   afterEach(() => {
+    app?.close();
     writer?.close();
     rmSync(home, { recursive: true, force: true });
   });
@@ -85,7 +88,7 @@ describe("the machine Hub HTTP app", () => {
     expect(response.status).toBe(400);
     expect(response.headers.get("content-type")).toContain("text/html");
     const body = await response.text();
-    expect(body).toMatch(/mex hub/i);
+    expect(body).toContain("Open MEX from the terminal");
     expect(body).not.toMatch(/<script/i);
   });
 
@@ -131,12 +134,71 @@ describe("the machine Hub HTTP app", () => {
     expect(await response.json()).toMatchObject({ csrfToken, expiresAt, version: VERSION, mode: "terminal" });
   });
 
-  // Regression: GET /api/v1/session omits the homePath promised by the API design.
-  it("includes the MEX home path in the authenticated session response", async () => {
+  it("identifies a custom MEX home in the authenticated session response", async () => {
     const { cookie } = await signIn();
     const response = await request("/api/v1/session", { headers: { cookie } });
-    const body = await response.json() as { homePath?: string };
-    expect(body.homePath).toBe(writer.location.home);
+    expect(MachineSessionSchema.parse(await response.json()).home).toEqual({
+      path: writer.location.home, isDefault: false,
+    });
+  });
+
+  it("returns the upgrade problem on reads from a newer record without changing its version", async () => {
+    const { cookie } = await signIn();
+    const version = RECORD_SCHEMA_VERSION + 1;
+    writer.db.exec(`PRAGMA user_version=${version}`);
+
+    for (const path of ["/session", "/projects", "/home", "/events"]) {
+      const response = await request("/api/v1" + path, { headers: { cookie } });
+      expect(response.status).toBe(409);
+      expect(MachineProblemSchema.parse(await response.json())).toMatchObject({
+        code: "NEEDS_NEWER_MEX",
+        detail: `record.db schema version ${version} is newer than supported version ${RECORD_SCHEMA_VERSION}; refusing to write. Upgrade MEX.`,
+      });
+    }
+    expect(writer.db.prepare("PRAGMA user_version").get()?.user_version).toBe(version);
+  });
+
+  it("distinguishes MEX removal from a deleted home on live session requests", async () => {
+    const { cookie } = await signIn();
+    writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('background','uninstalled','true')").run();
+    let response = await request("/api/v1/session", { headers: { cookie } });
+    expect(response.status).toBe(410);
+    expect(MachineProblemSchema.parse(await response.json())).toMatchObject({ code: "MEX_REMOVED" });
+
+    writer.close();
+    rmSync(home, { recursive: true });
+    response = await request("/api/v1/session", { headers: { cookie } });
+    expect(response.status).toBe(410);
+    expect(MachineProblemSchema.parse(await response.json())).toMatchObject({ code: "MISSING_HOME" });
+  });
+
+  it.each([
+    ["127.0.0.1:52031", "http", {}],
+    ["private-41917.app.github.dev", "https", { CODESPACES: "true" }],
+  ] as const)("signs in and guards writes and the event stream at forwarded Host %s", async (host, protocol, env) => {
+    app.close();
+    app = createMachineHubApp({ home, cache: home, sessions, homeId, version: VERSION, mode: "terminal", env, now: () => NOW });
+    const origin = `${protocol}://${host}`;
+    const forwarded = protocol === "https" ? { "x-forwarded-proto": "https", "x-forwarded-host": "ignored.example" } : {};
+    const address = { ...forwarded, host };
+    const signed = await bootstrap(mintBootstrap(writer, NOW), { ...address, origin });
+    expect(signed.status).toBe(201);
+    const cookieHeader = signed.headers.get("set-cookie")!;
+    expect(cookieHeader.includes("; Secure")).toBe(protocol === "https");
+    const cookie = cookieHeader.split(";", 1)[0]!;
+    const { csrfToken } = await signed.json();
+    const headers = { ...address, cookie, "x-mex-csrf": csrfToken };
+    const heartbeat = (origin: string) => request("/api/v1/session/heartbeat", { method: "POST", headers: { ...headers, origin } });
+
+    expect((await heartbeat("https://ignored.example")).status).toBe(403);
+    expect((await heartbeat(origin)).status).toBe(204);
+    expect((await request("/api/v1/events", { headers: { ...headers, origin: "https://ignored.example" } })).status).toBe(403);
+    expect((await request("/api/v1/events", { headers: { ...headers, host: "evil.example", origin } })).status).toBe(400);
+    expect((await request("/api/v1/events", { headers: { ...address, origin } })).status).toBe(401);
+    const stream = await request("/api/v1/events", { headers: { ...headers, origin } });
+    expect(stream.status).toBe(200);
+    expect(stream.headers.get("content-type")).toBe("text/event-stream");
+    await stream.body!.cancel();
   });
 
   // Regression: Rotating the Hub secret leaves existing unredeemed bootstrap links usable.

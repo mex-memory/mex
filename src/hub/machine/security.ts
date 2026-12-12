@@ -1,5 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
-import { hubSecretVersion, loadHubSecret, type HubSecret } from "./secret.js";
+import { hubSecretVersion, loadHubSecret, readHubSecret, type HubSecret } from "./secret.js";
 
 /**
  * Browser security for the machine Hub. The posture is the 0.8 Hub's (loopback only, Host
@@ -18,7 +18,7 @@ const FORWARDED_HEADERS = ["forwarded", "x-forwarded-for", "x-forwarded-host", "
 
 export type HubProblem = "INVALID_REQUEST" | "UNAUTHORIZED" | "ORIGIN_REJECTED" | "JOB_CONFLICT" | "KNOWLEDGE_CHANGED" | "REVISION_CONFLICT" | "STALE_PREVIEW"
   | "REVIEW_CHANGED" | "REVIEW_UNAVAILABLE" | "ALREADY_HANDLED" | "MEX_BUSY" | "REQUEST_KEY_USED" | "RULE_FILES_UNAVAILABLE"
-  | "CHECKS_UNAVAILABLE" | "BRIEF_UNAVAILABLE" | "STREAM_UNAVAILABLE" | "MISSING_HOME";
+  | "CHECKS_UNAVAILABLE" | "BRIEF_UNAVAILABLE" | "STREAM_UNAVAILABLE" | "MISSING_HOME" | "MEX_REMOVED" | "NEEDS_NEWER_MEX";
 
 export class HubRequestError extends Error {
   constructor(readonly status: number, readonly code: HubProblem, readonly title: string, detail: string) {
@@ -56,27 +56,30 @@ export function checkHost(headers: Headers, options: HostPolicyOptions = {}): Re
   if (!codespace) {
     for (const name of FORWARDED_HEADERS) {
       if (headers.has(name)) {
-        throw new HubRequestError(400, "INVALID_REQUEST", "Proxy headers rejected", "The Hub answers only direct requests from this machine.");
+        throw new HubRequestError(400, "INVALID_REQUEST", "Proxy headers rejected", "MEX answers only direct requests from this machine.");
       }
     }
-    if (!LOOPBACK_HOSTNAMES.has(parsed.hostname)) throw wrongAddress("The Hub answers only at 127.0.0.1.");
+    if (!LOOPBACK_HOSTNAMES.has(parsed.hostname)) throw wrongAddress("MEX answers only at 127.0.0.1.");
   }
-  return { host, origin: `${codespace ? "https" : "http"}://${host}` };
+  return { host, origin: new URL(`${codespace ? "https" : "http"}://${host}`).origin };
 }
 
-/** Writes must come from a page this Hub served: same Origin, same-origin fetch, and the CSRF header. */
-export function checkWrite(headers: Headers, address: RequestAddress, session: HubSession | undefined): void {
-  if (headers.get("origin") !== address.origin) {
-    throw new HubRequestError(403, "ORIGIN_REJECTED", "Origin rejected", "Changes must come from a Hub page on this machine.");
-  }
+/** Same-origin EventSource may omit Origin. Writes always have to send it. */
+export function checkPageOrigin(headers: Headers, address: RequestAddress, required: boolean): void {
+  const origin = headers.get("origin");
   const site = headers.get("sec-fetch-site");
-  if (site !== null && site !== "same-origin") {
-    throw new HubRequestError(403, "ORIGIN_REJECTED", "Origin rejected", "Changes must come from a Hub page on this machine.");
+  if ((origin !== null || required) && origin !== address.origin || site !== null && site !== "same-origin") {
+    throw new HubRequestError(403, "ORIGIN_REJECTED", "Origin rejected", "The request must come from the same MEX page.");
   }
+}
+
+/** Writes must come from a page MEX served and prove knowledge of its session's CSRF token. */
+export function checkWrite(headers: Headers, address: RequestAddress, session: HubSession | undefined): void {
+  checkPageOrigin(headers, address, true);
   if (session === undefined) return;
   const supplied = headers.get(CSRF_HEADER);
   if (supplied === null || !equalText(supplied, session.csrfToken)) {
-    throw new HubRequestError(403, "ORIGIN_REJECTED", "Reload the Hub", "This page is out of date. Reload it and try again.");
+    throw new HubRequestError(403, "ORIGIN_REJECTED", "Reload MEX", "This page is out of date. Reload it and try again.");
   }
 }
 
@@ -103,8 +106,7 @@ export class HubSessions {
 
   /** Verify a cookie value. Undefined means sign in again; it never says why, to anyone. */
   verify(value: string | undefined): HubSession | undefined {
-    this.refresh();
-    if (value === undefined) return undefined;
+    if (value === undefined || !this.refresh()) return undefined;
     const parts = value.split(".");
     if (parts.length !== 3) return undefined;
     const [id, expiry, mac] = parts as [string, string, string];
@@ -128,9 +130,14 @@ export class HubSessions {
   }
 
   /** Pick up a replaced secret file (sign out everywhere) without a restart. */
-  refresh(): void {
+  refresh(): boolean {
     const version = hubSecretVersion(this.home);
-    if (version !== undefined && version !== this.#secret.version) this.#secret = loadHubSecret(this.home);
+    if (version === undefined) return false;
+    if (version === this.#secret.version) return true;
+    const secret = readHubSecret(this.home);
+    if (!secret) return false;
+    this.#secret = secret;
+    return true;
   }
 
   #session(id: string, expiresAt: number): HubSession {

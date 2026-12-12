@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from "node:crypto";
-import { resolve } from "node:path";
+import { homedir } from "node:os";
+import { join, resolve } from "node:path";
 import type { RecordReader, RecordWriter } from "../../record/index.js";
-import { mexHomeDir } from "../../global-config.js";
 import { loadHubSecret } from "./secret.js";
 import { BOOTSTRAP_TTL_MS, bootstrapKey, newBootstrapToken } from "./security.js";
 
@@ -134,9 +134,9 @@ export function keepHubOpen(writer: RecordWriter, untilMs: number): void {
     .run(new Date(untilMs).toISOString(), new Date(untilMs).toISOString());
 }
 
-function isDefaultHome(home: string): boolean {
-  if (process.env.MEX_HOME?.trim()) return false;
-  return samePath(resolve(home), resolve(mexHomeDir()));
+export function isDefaultHome(home: string, env = process.env): boolean {
+  if (env.MEX_HOME?.trim()) return false;
+  return samePath(resolve(home), resolve(join(homedir(), ".mex")));
 }
 
 function samePath(left: string, right: string): boolean {

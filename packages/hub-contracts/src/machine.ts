@@ -18,6 +18,7 @@ export const MachineBootstrapSchema = z.object({
 export const MachineSessionSchema = MachineBootstrapSchema.extend({
   version: versionSchema,
   mode: hubModeSchema,
+  home: z.object({ path: z.string().min(1), isDefault: z.boolean() }),
 });
 
 const checkoutSchema = z.object({
