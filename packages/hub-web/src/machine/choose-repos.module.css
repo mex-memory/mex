@@ -138,6 +138,7 @@
 .primary { min-height: 46px; padding: 0 22px; }
 .primary:disabled { background: var(--muted); border-color: var(--border); color: var(--muted-foreground); }
 .smallAction { min-height: 30px; padding: 0 10px; font-size: 13px; border-radius: 6px; }
+.footer a { color: var(--link); }
 .footer { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; border-top: 1px solid var(--border); padding-top: 8px; }
 
 .browserHeader {
@@ -186,12 +187,13 @@ span.openFolder { color: var(--muted-foreground); }
 @media (max-width: 760px) {
   .header, .layout { padding-inline: 16px; }
   .layout { grid-template-columns: minmax(0, 1fr); gap: 20px; padding-top: 12px; }
-  .steps { gap: 4px 8px; grid-template-columns: repeat(3, minmax(0, 1fr)); }
+  .steps { display: flex; flex-wrap: wrap; gap: 4px 10px; }
   .steps li { margin: 0; padding: 5px 4px; gap: 5px; font-size: 12px; line-height: 1.2; }
   .marker { flex-basis: 14px; height: 14px; }
   .marker svg { width: 10px; height: 10px; }
   .steps li[aria-current] .marker::after { width: 5px; height: 5px; }
   .heading h1 { font-size: 30px; }
   .pathLabel { flex-basis: 180px; }
+  .pathLabel input { font-size: 13px; }
   .repoLabel { padding-inline-start: 12px; gap: 10px; }
 }

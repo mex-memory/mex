@@ -2,6 +2,7 @@ import type { MachineSetupCandidate, MachineSetupFolder, MachineSetupStartReques
 import { Check, Folder } from "lucide-react";
 import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type ReactNode, type Ref } from "react";
 import { Link, useNavigate } from "react-router-dom";
+import { HubProblemError } from "./api";
 import { FolderBrowser, folderKey, folderStatus } from "./FolderBrowser";
 import { SetupFrame } from "./SetupFrame";
 import { chooseRepoActions, type ChooseRepoActions } from "./setup-api";
@@ -180,7 +181,7 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
       }
     } catch (error) {
       if (!controller.signal.aborted) {
-        reportDataError?.(error);
+        if (error instanceof HubProblemError) reportDataError?.(error);
         onProblem("Couldn't check this path. Try again.");
       }
     } finally {
@@ -241,7 +242,7 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
       intent.current = null;
       setStartError(started.size ? "Some repos couldn't be set up. See their rows above." : "Couldn't start setup. See the reasons above.");
     } catch (error) {
-      reportDataError?.(error);
+      if (error instanceof HubProblemError) reportDataError?.(error);
       setStartError("Couldn't confirm that setup started. Try again.");
     } finally {
       inFlight.current = false;
