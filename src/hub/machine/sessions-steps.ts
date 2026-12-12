@@ -77,8 +77,6 @@ function deliveries(hooks: RecordReader, row: Context, before: string): Source {
         CASE WHEN moment='lever-observation' THEN json_extract(${detailJson},'$.lever') END lever
       FROM ${source}
       WHERE ${modern ? "session_id=? AND project_id=? AND checkout=? AND" : ""} ${tick}<?
-        AND ((moment<>'correction' AND substr(entry_id,1,4)<>'mex:' AND action IN ('given','replaced','withheld'))
-          OR moment='lever-observation' OR moment='start-brief')
       ORDER BY ${tick} DESC LIMIT ?`,
     ...scope, before, ROW_LIMIT + 1);
   const oldTruncated = !modern && !!hooks.get("SELECT 1 FROM deliveries INDEXED BY deliveries_presence WHERE session_id=? AND project_id=? AND checkout=? LIMIT 1 OFFSET 1600", ...scope);
@@ -90,6 +88,8 @@ function deliveries(hooks: RecordReader, row: Context, before: string): Source {
       }
       return;
     }
+    if (entry.moment !== "start-brief" && (entry.moment === "correction" || entry.entry_id.startsWith("mex:") ||
+      !(entry.action === "given" || entry.action === "replaced" || entry.action === "withheld" && entry.held))) return;
     name(step, entry.moment, !!entry.agent_id);
     if (entry.entry_id.startsWith("mex:")) return;
     if (entry.action === "given" || entry.action === "replaced") {
@@ -104,12 +104,15 @@ function events(hooks: RecordReader, row: Context, before: string): Source {
   if (hooks.version < 17) return { hits: [], partial: false };
   const modern = hooks.version >= 19;
   const scope = [row.session_id, row.project_id, row.checkout, row.agent];
-  const source = modern ? "session_events INDEXED BY session_events_activity" :
-    "(SELECT * FROM session_events WHERE session_id=? AND project_id=? AND checkout=? AND agent=? ORDER BY id DESC LIMIT 1601)";
+  const source = modern ? "session_events AS event INDEXED BY session_events_activity" :
+    "(SELECT * FROM session_events INDEXED BY sqlite_autoindex_session_events_1 WHERE session_id=? AND project_id=? AND checkout=? AND agent=? LIMIT 1601) AS event";
   const rows = hooks.all<Raw & { kind: string; rule_id: string; title: string; files: string; agent_id: string; outcome: string | null }>(`
     SELECT created at,rtrim(created,'Z') tick,kind,substr(rule_id,1,512) rule_id,substr(title,1,1024) title,
       CASE WHEN length(files)<=16384 THEN files ELSE '[]' END files,agent_id,outcome FROM ${source}
     WHERE ${modern ? "session_id=? AND project_id=? AND checkout=? AND agent=? AND" : ""} rtrim(created,'Z')<?
+      AND (kind<>'followup_asked' OR NOT EXISTS(SELECT 1 FROM session_events stop
+        WHERE stop.agent=event.agent AND stop.session_id=event.session_id AND stop.agent_id=event.agent_id
+          AND stop.checkout=event.checkout AND stop.epoch=event.epoch AND stop.kind='stop_send_back' AND stop.rule_id=event.rule_id))
     ORDER BY rtrim(created,'Z') DESC LIMIT ?`, ...scope, before, ROW_LIMIT + 1);
   return page(rows, (event, step) => {
     const stopped = event.kind === "edit_stop" || event.kind === "crossing";
@@ -121,6 +124,20 @@ function events(hooks: RecordReader, row: Context, before: string): Source {
     if (stopped) (step.stopped ??= []).push(entry);
     else (step.sentBack ??= []).push(entry);
   }, !modern && rows.length > ROW_LIMIT);
+}
+
+function compact(hooks: RecordReader, row: Context, before: string): Source {
+  if (hooks.version < 2) return { hits: [], partial: false };
+  const modern = hooks.version >= 19;
+  const tick = "rtrim(started_at,'Z')";
+  const source = modern ? "epochs INDEXED BY epochs_activity" :
+    "(SELECT * FROM epochs WHERE session_id=? AND agent_id='' ORDER BY epoch DESC LIMIT 1601)";
+  const rows = hooks.all<Raw>(`
+    SELECT started_at at,${tick} tick FROM ${source}
+    WHERE ${modern ? "session_id=? AND agent_id='' AND" : ""} reason='compact' AND ${tick}<?
+    ORDER BY ${tick} DESC LIMIT ?`, row.session_id, before, ROW_LIMIT + 1);
+  return page(rows, (_, step) => { if (step.moment === "other" || step.moment === "start") step.moment = "compact"; },
+    !modern && rows.length > ROW_LIMIT);
 }
 
 function journal(hooks: RecordReader, row: Context, before: string): Source {
@@ -140,7 +157,7 @@ function journal(hooks: RecordReader, row: Context, before: string): Source {
 export function readSessionSteps(hooks: RecordReader, row: Context, errors: HookErrors["recent"], before?: string, endedAt?: string) {
   if (before !== undefined && (!nativeTime.test(before) || !Number.isFinite(Date.parse(before)))) throw invalidActivity();
   const boundary = before ? tickOf(before) : "~";
-  const sources = [deliveries(hooks, row, boundary), events(hooks, row, boundary), journal(hooks, row, boundary)];
+  const sources = [deliveries(hooks, row, boundary), events(hooks, row, boundary), journal(hooks, row, boundary), compact(hooks, row, boundary)];
   const hits = sources.flatMap(source => source.hits);
   for (const [at, raw] of [[row.started_at, "start"], [endedAt, "finish"]]) {
     if (at && nativeTime.test(at) && tickOf(at) < boundary) hits.push({ tick: tickOf(at), apply: step => name(step, raw!) });
