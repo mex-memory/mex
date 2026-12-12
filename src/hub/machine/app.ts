@@ -34,6 +34,8 @@ import { ReviewProblem, ReviewWrites, reviewWriteProblem } from "./review-writes
 import type { ReviewDependencies } from "../../review/actions.js";
 import { checkHost, checkPageOrigin, checkWrite, HubRequestError, isBootstrapToken, type HubSession, type HubSessions, type RequestAddress } from "./security.js";
 import { rotateHubSecret } from "./secret.js";
+import { agentSession, readAgentSessions } from "./sessions.js";
+import { pauseAgentSession } from "./sessions-pause.js";
 import { answerHubSetup } from "./setup-question-actions.js";
 import { readDeepAnalysis } from "./deep-analysis.js";
 import { SetupLearning } from "./setup-learning.js";
@@ -43,6 +45,7 @@ import { changeSetupRun, kickSetup, readSetupRuns, setupWriteError, startSetupRu
 import { takeSettingsSnapshot } from "./settings-snapshot.js";
 import { applyRecordSetting, applyTelemetrySetting, refreshCheckoutRules } from "./settings-writes.js";
 import { takeUninstallSnapshot } from "./uninstall-snapshot.js";
+import { readActivityUsage } from "./usage.js";
 import { consumeBootstrap, isDefaultHome, keepHubOpen, TAB_KEEPALIVE_MS, type HubMode } from "./state.js";
 
 /**
@@ -516,6 +519,26 @@ export function createMachineHubApp(options: MachineHubOptions) {
     if (result.status === 409) return problem(context,
       new HubRequestError(409, "JOB_CONFLICT", "The job changed", "Refresh Jobs to see its current state."), { job: result.job });
     return context.json(result.job);
+  });
+
+  app.get("/api/v1/sessions", context => context.json(readAgentSessions(location,
+    readStrictQuery(context.req.raw, ["repo", "agent", "days", "limit", "before"]), now())));
+
+  app.get("/api/v1/sessions/:id", context => {
+    const { before } = readStrictQuery(context.req.raw, ["before"]);
+    return context.json(agentSession(location, context.req.param("id"), now(), before, options.env).detail);
+  });
+
+  app.post("/api/v1/sessions/:id/pause", async context => {
+    readStrictQuery(context.req.raw, []);
+    const session = await pauseAgentSession(location, context.req.param("id"), await readBoundedJson(context.req.raw, 1024), now, options.env);
+    events.activityChanged();
+    return context.json(session);
+  });
+
+  app.get("/api/v1/usage", context => {
+    const { repo } = readStrictQuery(context.req.raw, ["repo"]);
+    return context.json(readActivityUsage(location, repo, now()));
   });
 
   app.get("/api/v1/events", (context) => {
