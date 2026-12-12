@@ -214,10 +214,13 @@ test("K1 R5 R6 R7 R9 R10 uses the keyboard to browse, retry, page, add and start
   await keyboardTabTo(page, browse(page));
   await page.keyboard.press("Enter");
   await expect(browse(page)).toHaveAttribute("aria-expanded", "true");
+  const openDrive = browser(page).getByRole("button", { name: "Open D:\\" });
+  await expect(openDrive).toBeVisible();
+  await expect(browse(page)).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(pathBox(page)).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(browser(page).getByRole("button", { name: "Open D:\\" })).toBeFocused();
+  await expect(openDrive).toBeFocused();
   await page.keyboard.press("Enter");
   const slow = browser(page).getByText("This drive is slow to answer");
   await expect(slow).toBeFocused();
