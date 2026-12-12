@@ -4,6 +4,7 @@
  * the agents that already load the file, so delivery can give each agent only
  * what it doesn't load itself. Disagreements and stale mentions go to Review.
  */
+import { nestedRepoMatcher } from "../repo-start/nested-repos.js";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { classifyGitError, gitMissSentence, runGit } from "../git-run.js";
@@ -186,6 +187,7 @@ function listWithoutGit(root: string): string[] | undefined {
     let children;
     try { children = readdirSync(join(root, dir), { withFileTypes: true }); }
     catch { return; }
+    if (dir && children.some(child => child.name === ".git")) return;
     const folder = dir ? join(root, dir) : root;
     let pushed = false;
     if (dir) {
@@ -247,7 +249,8 @@ export function listRuleSources(root: string, listed?: readonly string[]): strin
   if (earlyAgentsEnabled()) {
     for (const dir of EARLY_RULE_DIRECTORIES) walk(dir, 8);
   }
-  return [...files];
+  const nested = nestedRepoMatcher(root);
+  return [...files].filter(file => !nested(file));
 }
 
 export function ruleBody(text: string): string {
