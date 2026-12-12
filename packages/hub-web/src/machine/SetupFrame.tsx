@@ -1,21 +1,23 @@
 import type { ReactNode, Ref } from "react";
 import { Link } from "react-router-dom";
 import { Check } from "lucide-react";
+import { setupJourney, setupStages, type SetupJourney, type SetupStage } from "./setup-journey";
 import { HubBrand, ThemeToggle } from "./ui";
 import styles from "./choose-repos.module.css";
 
-const steps = ["Choose repos", "Quick setup", "Questions", "Deep analysis", "Done"] as const;
-export type SetupStage = typeof steps[number];
+export type { SetupStage } from "./setup-journey";
 
-export function SetupFrame({ stage, title, description, homeHref, children, main }: {
+export function SetupFrame({ stage, title, description, homeHref, children, main, journey = setupJourney(), heading }: {
   stage: SetupStage;
   title: string;
   description?: string;
   homeHref: string;
   children: ReactNode;
   main?: Ref<HTMLElement>;
+  journey?: SetupJourney;
+  heading?: ReactNode;
 }) {
-  const current = steps.indexOf(stage);
+  const current = setupStages.indexOf(stage);
   return (
     <div className={styles.frame}>
       <a className={styles.skipLink} href="#main-content">Skip to main content</a>
@@ -28,20 +30,23 @@ export function SetupFrame({ stage, title, description, homeHref, children, main
       <div className={styles.layout}>
         <nav aria-label="Setup steps">
           <ol className={styles.steps} role="list">
-            {steps.map((step, index) => (
-              <li aria-current={index === current ? "step" : undefined} key={step}>
+            {journey.map(({ stage: step, href, detail }, index) => (
+              <li aria-current={index === current ? "step" : undefined} data-complete={index < current || undefined} key={step}>
                 <span className={styles.marker} aria-hidden="true">{index < current && <Check />}</span>
-                {step}
+                <div>
+                  {index < current ? <Link to={href}>{step}</Link> : step}
+                  {detail && <small>{detail}</small>}
+                </div>
               </li>
             ))}
           </ol>
         </nav>
         <main id="main-content" className={styles.main} ref={main} tabIndex={-1}>
-          <div className={styles.heading}>
-            <p>Step {current + 1} of {steps.length}</p>
+          {heading ?? <div className={styles.heading}>
+            <p>Step {current + 1} of {setupStages.length}</p>
             <h1>{title}</h1>
             {description && <p>{description}</p>}
-          </div>
+          </div>}
           {children}
         </main>
       </div>

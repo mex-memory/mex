@@ -45,7 +45,7 @@
 .steps { display: grid; gap: 4px; list-style: none; margin: 0; padding: 0; }
 .steps li {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: 12px;
   padding: 8px 12px;
   margin-inline: -12px;
@@ -68,7 +68,10 @@
   border: 2px solid var(--border-strong);
   border-radius: 50%;
 }
-.marker svg { width: 14px; height: 14px; color: var(--success); }
+.marker svg { width: 14px; height: 14px; }
+.steps li[data-complete] .marker { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
+.steps a { color: var(--foreground); font-weight: 500; }
+.steps small { display: block; color: var(--muted-foreground); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
 .steps li[aria-current] .marker { border-color: var(--brand); }
 .steps li[aria-current] .marker::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--brand); }
 
@@ -189,6 +192,7 @@ span.openFolder { color: var(--muted-foreground); }
   .layout { grid-template-columns: minmax(0, 1fr); gap: 20px; padding-top: 12px; }
   .steps { display: flex; flex-wrap: wrap; gap: 4px 10px; }
   .steps li { margin: 0; padding: 5px 4px; gap: 5px; font-size: 12px; line-height: 1.2; }
+  .steps small { font-size: 11px; }
   .marker { flex-basis: 14px; height: 14px; }
   .marker svg { width: 10px; height: 10px; }
   .steps li[aria-current] .marker::after { width: 5px; height: 5px; }
