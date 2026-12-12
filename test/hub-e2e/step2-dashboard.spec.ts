@@ -13,7 +13,7 @@ const intro = "Teach your coding agents how your team works.";
 const primary = (page: Page) => page.getByRole("navigation", { name: "Primary", exact: true });
 const switcher = (page: Page) => page.getByRole("button", { name: /^Repo switcher:/u });
 const screens = [
-  ["home", "/repos/storefront?fixture=home", "Home"],
+  ["home", "/repos/storefront?fixture=home", "Storefront"],
   ["knowledge", "/repos/storefront/knowledge?fixture=home", "Knowledge"],
   ["activity", "/repos/storefront/activity/sessions?fixture=home", "Activity"],
   ["settings", "/repos/storefront/settings/repo?fixture=home", "Settings"],
@@ -128,7 +128,7 @@ test.describe("MEX dashboard", () => {
   test("K1 uses the keyboard for the menu, Setup, deep analysis and Review", async ({ page }) => {
     await page.setViewportSize({ width: 360, height: 800 });
     await page.emulateMedia({ reducedMotion: "reduce" });
-    await open(page, "/repos/storefront?fixture=setup", "Home");
+    await open(page, "/repos/storefront?fixture=setup", "Storefront");
     const toggle = page.getByRole("button", { name: "Open menu" });
     await toggle.focus();
     await page.keyboard.press("Enter");
