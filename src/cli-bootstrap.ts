@@ -5,6 +5,7 @@ import { unsupportedNodeMessage } from "./node-version.js";
 import { VERSION } from "./version.js";
 import { runRemovedCommand } from "./removed-commands.js";
 import { checkCommandHooks } from "./install/hook-command-check.js";
+import { detectCaller } from "./repo-start/caller.js";
 
 let isMainModule = false;
 if (process.argv[1]) {
@@ -70,8 +71,13 @@ if (isMainModule) {
     modules.enableCompileCache?.();
     // The header is one small import. The command bundle is the slow part, so the name is on screen first.
     try {
-      const { drawEarlyHeader } = await import("./repo-start/early-header.js");
-      drawEarlyHeader();
+      const { drawEarlyHeader, isBareSetup } = await import("./repo-start/early-header.js");
+      const args = process.argv.slice(2);
+      if (isBareSetup(args)) {
+        const terminal = args.includes("--terminal") || detectCaller() === "script"
+          || (await import("./settings/index.js")).getUi() === "terminal";
+        if (terminal) drawEarlyHeader();
+      }
     } catch { /* the screen still draws the header once the command is loaded */ }
     await checkCommandHooks(process.argv.slice(2));
     const { runCli } = await import("./cli.js");

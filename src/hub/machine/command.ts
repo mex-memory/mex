@@ -5,7 +5,8 @@ import { backgroundUninstalled } from "../../record/background-stop.js";
 import { backgroundAllowed, backgroundSettings, ensureBackground, readBackgroundLease, type EnsureOptions, type EnsureResult } from "../../record/background.js";
 import { identifyBackgroundHelper } from "../../record/process-identity.js";
 import { VERSION } from "../../version.js";
-import { openHubBrowser } from "../browser.js";
+import { openDashboardBrowser, type BrowserLaunch } from "../browser.js";
+import { frontDoor, frontDoorLines, launchPermissionMessage, outsideSandboxLine, readLanding, type FrontDoor } from "../front-door.js";
 import { MachineHubAlreadyRunning, startMachineHub, type RunningMachineHub } from "./serve.js";
 import {
   clearBoundForPid, ensureHomeId, isDefaultHome, keepHubOpen, LAUNCH_KEEPALIVE_MS, mintBootstrap,
@@ -36,8 +37,12 @@ export interface MachineHubLaunchOptions extends LocationOptions {
 
 export interface MachineHubCommandOptions extends MachineHubLaunchOptions {
   readonly openBrowser: boolean;
+  readonly door?: FrontDoor;
+  readonly cwd?: string;
+  readonly firstAgentRepo?: string;
+  readonly terminalSetup?: boolean;
   readonly out?: (line: string) => void;
-  readonly open?: (url: string) => void;
+  readonly open?: (url: string) => BrowserLaunch | Promise<BrowserLaunch>;
   readonly signal?: AbortSignal;
 }
 
@@ -124,36 +129,44 @@ export async function launchMachineHub(options: MachineHubLaunchOptions = {}): P
   };
 }
 
-export async function runMachineHub(options: MachineHubCommandOptions): Promise<void> {
+export async function runMachineHub(options: MachineHubCommandOptions): Promise<number> {
   const env = options.env ?? process.env;
   const out = options.out ?? ((line: string) => console.log(line));
-  const launch = await launchMachineHub(options);
-  const { origin, port, portMove, replacement, home, terminal } = launch;
-  const link = launch.buildSignInLink();
-  const ssh = Boolean(env.SSH_CONNECTION || env.SSH_TTY || env.SSH_CLIENT);
+  const door = options.door ?? frontDoor({ env });
+  let backgroundFailed = false;
+  let launch: MachineHubLaunch;
   try {
-    if (portMove) {
-      const reason = {
-        "other-program": "is in use by another program",
-        "other-home": "belongs to another MEX home",
-        "previous-version": "is still serving an older version of MEX",
-        "unavailable": "cannot be opened on this machine",
-      }[portMove.reason];
-      out(`MEX moved to :${port} because :${portMove.from} ${reason}.`);
-    }
-    if (replacement === "stopped" && launch.mode === "background") {
-      out("Restarted the MEX background process (the old one stopped responding)");
-    }
-    out(`MEX: ${origin}/`);
-    out("Sign in on this browser with this link (it works once, for 5 minutes):");
-    out(link);
-    if (ssh) out(`Over SSH, forward the port first, from your own machine: ssh -L ${port}:127.0.0.1:${port} <this host>`);
-    if (!home.isDefault) out(`MEX home: ${home.path}`);
-    if (options.openBrowser && !ssh) (options.open ?? openHubBrowser)(link);
+    launch = await launchMachineHub({
+      ...options,
+      ensure: settings => {
+        const result = (options.ensure ?? ensureBackground)(settings);
+        backgroundFailed = result?.started === false && result.reason === "failed";
+        return result;
+      },
+    });
+  } catch (error) {
+    const message = launchPermissionMessage(error);
+    if (!message) throw error;
+    out(message);
+    out(outsideSandboxLine());
+    return 1;
+  }
+
+  const { terminal } = launch;
+  try {
+    let path = "/";
+    // An unavailable repo view can still be reached from the dashboard's Home.
+    try { path = readLanding({ ...options, home: launch.home.path }, options.cwd ?? process.cwd(), env, options.firstAgentRepo).path; }
+    catch { /* Keep Home available for diagnosis. */ }
+    const link = launch.buildSignInLink(path);
+    const open = options.open ?? ((url: string) => openDashboardBrowser(url, { env, wsl: door.wsl }));
+    const browser = options.openBrowser && door.caller !== "script" && door.connection === "local" && !options.signal?.aborted
+      ? await open(link) : undefined;
+    for (const line of frontDoorLines(launch, door, link, { browser, terminalSetup: options.terminalSetup, backgroundFailed })) out(line);
     if (terminal) {
-      out("Running from this terminal. Closing it stops MEX’s page. Press Ctrl+C to stop.");
       await untilStopped(options.signal ? AbortSignal.any([terminal.stopped, options.signal]) : terminal.stopped);
     }
+    return 0;
   } finally {
     await terminal?.close();
   }

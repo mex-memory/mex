@@ -21,6 +21,9 @@ export { isTelemetryExemptCommand } from "./cli-telemetry.js";
 import { runFeedback, maybeShowInvite, dismissInvite, enableInvite } from "./feedback/index.js";
 import type { MexConfig } from "./types.js";
 import type { RunHubCommandOptions } from "./hub/command.js";
+import type { FrontDoor } from "./hub/front-door.js";
+import { detectCaller } from "./repo-start/caller.js";
+import type { RepoStartOptions as SetupIO, RepoStartResult } from "./repo-start/command.js";
 import { capabilitiesInvalidRequestEnvelope, readWikiExclude } from "./capabilities.js";
 import { WIKI_APPLY_HELP } from "./wiki/cli/apply-help.js";
 import {
@@ -100,6 +103,7 @@ export function createHubRunOptions(
 
 export const program = new Command();
 let cliStarted = false;
+let dashboardEntry = false;
 registerRemovedCommands(program);
 
 /** Commands whose machine/read-only contract must precede any global notice. */
@@ -166,6 +170,7 @@ const cliTelemetry = createCliTelemetry(captureEvent, flush, undefined, (command
   return getProjectTelemetryContext(root, discovery);
 });
 program.hook("preAction", async (_thisCommand, actionCommand) => {
+  dashboardEntry = false;
   if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
   // A personal rule that moved is hidden again before the command, including a
   // dry run. The check reads files only; Git runs when a recorded file is gone.
@@ -209,7 +214,7 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
       restartIfPending();
     }
   } catch { /* never affects the command */ }
-  if (process.stderr.isTTY && Number(process.exitCode ?? 0) === 0 && !actionCommand.optsWithGlobals().json
+  if (!dashboardEntry && process.stderr.isTTY && Number(process.exitCode ?? 0) === 0 && !actionCommand.optsWithGlobals().json
     && !["review", "completion", "__background", "__hook-note"].includes(family.name()) && !process.argv.includes("--json")) {
     try {
       const { dailyReviewLine } = await import("./review/daily.js");
@@ -219,19 +224,90 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
   }
 });
 
-type RepoStartOptions = { folder?: boolean; wait?: boolean };
+type RepoStartOptions = { folder?: boolean; wait?: boolean; terminal?: boolean; port?: number; open?: boolean; foreground?: boolean };
 
-async function runRepoStartCommand(options: RepoStartOptions = {}): Promise<void> {
+async function startRepo(options: RepoStartOptions, io?: Pick<SetupIO, "interactive" | "write" | "freeOnly">): Promise<RepoStartResult> {
+  const { runRepoStart } = await import("./repo-start/command.js");
+  return runRepoStart({ ...(options.folder ? { folder: true } : {}), ...(options.wait === false ? { wait: false } : {}), ...io });
+}
+
+async function runRepoStartCommand(options: RepoStartOptions, close?: (result: RepoStartResult) => Promise<number>): Promise<void> {
   try {
-    const { runRepoStart } = await import("./repo-start/command.js");
-    const result = await runRepoStart({ ...(options.folder ? { folder: true } : {}), ...(options.wait === false ? { wait: false } : {}) });
-    process.exitCode = result.exitCode;
+    const result = await startRepo(options);
+    process.exitCode = result.exitCode || (close ? await close(result) : 0);
     // Stopped waiting with work still running here: the background process has taken it over.
     if (result.exitNow) process.exit(result.exitCode);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   }
+}
+
+async function openDashboard(options: RepoStartOptions, door: FrontDoor, display: {
+  openBrowser: boolean;
+  terminalSetup?: boolean;
+  firstAgentRepo?: string;
+}): Promise<number> {
+  const { runMachineHub } = await import("./hub/machine/command.js");
+  return runMachineHub({
+    ...display, port: options.port, foreground: options.foreground,
+    openBrowser: display.openBrowser && options.open !== false, door,
+  });
+}
+
+async function runDashboardEntry(options: RepoStartOptions): Promise<void> {
+  dashboardEntry = true;
+  const { frontDoor, launchPermissionMessage, outsideSandboxLine, readLanding, remoteConnection } = await import("./hub/front-door.js");
+  const door = frontDoor();
+  try {
+    if (door.caller === "person" && door.connection !== "local") {
+      showFirstRunNotice();
+      await runRepoStartCommand(options, () => openDashboard(options, door, { openBrowser: false }));
+      return;
+    }
+    let firstSetup = true;
+    let firstAgentRepo: string | undefined;
+    if (door.caller === "agent" && !remoteConnection(door)) {
+      firstSetup = readLanding({}, process.cwd(), process.env).firstSetup;
+      const setupOutput: string[] = [];
+      const result = await startRepo(options, { interactive: false, freeOnly: true, write: line => setupOutput.push(line) });
+      if (result.exitCode) {
+        for (const line of setupOutput) console.log(line);
+        process.exitCode = result.exitCode;
+        return;
+      }
+      if (firstSetup && result.turnedOn) firstAgentRepo = result.projectId;
+    }
+    process.exitCode = await openDashboard(options, door, { openBrowser: firstSetup, firstAgentRepo });
+  } catch (error) {
+    const permission = launchPermissionMessage(error);
+    console.error(permission ?? (error instanceof Error ? error.message : String(error)));
+    if (permission) console.error(outsideSandboxLine());
+    process.exitCode = 1;
+  }
+}
+
+async function runDefaultSetup(options: RepoStartOptions, bare: boolean): Promise<void> {
+  const caller = detectCaller();
+  let browser = false;
+  if (caller !== "script") {
+    try { browser = (await import("./settings/index.js")).getUi() === "browser"; }
+    catch { /* Let terminal setup handle a record it cannot read. */ }
+  }
+  if (browser && !options.terminal) {
+    await runDashboardEntry(options);
+    return;
+  }
+  showFirstRunNotice();
+  if (bare) {
+    const { showUpdateNotice } = await import("./telemetry/updates.js");
+    await showUpdateNotice();
+  }
+  await runRepoStartCommand(options, browser ? async result => {
+    if (!result.turnedOn) return 0;
+    const { frontDoor } = await import("./hub/front-door.js");
+    return openDashboard(options, frontDoor(), { openBrowser: false, terminalSetup: true });
+  } : undefined);
 }
 
 program
@@ -241,7 +317,7 @@ program
   .showHelpAfterError()
   // Kept for `mex hub`, which reads them as global options.
   .addOption(new Option("--port <n>", "Bind a specific loopback port (with `mex hub`)").argParser(parsePortArg).hideHelp())
-  .addOption(new Option("--no-open", "Print the Hub link without opening a browser (with `mex hub`)").hideHelp())
+  .addOption(new Option("--no-open", "Print the MEX link without opening a browser (with `mex hub`)").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
   .option("--terminal", "Run setup in the terminal for this invocation")
@@ -254,10 +330,7 @@ program
       process.exitCode = 1;
       return;
     }
-    showFirstRunNotice();
-    const { showUpdateNotice } = await import("./telemetry/updates.js");
-    await showUpdateNotice();
-    await runRepoStartCommand(options);
+    await runDefaultSetup(options, true);
   });
 
 program.command("install")
@@ -330,25 +403,24 @@ program.command("capture <state>")
 
 program
   .command("hub", { hidden: true })
-  .description("Open the MEX Hub")
+  .description("Open the MEX dashboard")
   .option("--port <n>", "Bind a specific loopback port", parsePortArg)
   .option("--no-open", "Do not open the browser automatically")
   .option("--foreground", "Serve from this terminal instead of the background process")
   .action(async (_opts: { port?: number; open: boolean; foreground?: boolean }, command: Command) => {
     const opts = command.optsWithGlobals();
     try {
-      showFirstRunNotice();
       // The background process checks hooks when the dashboard opens, so the launch never waits on it.
       if (!opts.foreground) {
         const { findSetupProjectRoot } = await import("./setup/entry.js");
         if (existsSync(join(findSetupProjectRoot(), ".mex", "ROUTER.md"))) {
+          showFirstRunNotice();
           const { launchHub } = await import("./hub/command.js");
           await launchHub({ port: opts.port, openBrowser: opts.open });
           return;
         }
       }
-      const { runMachineHub } = await import("./hub/machine/command.js");
-      await runMachineHub({ port: opts.port, openBrowser: opts.open, foreground: opts.foreground });
+      await runDashboardEntry(opts);
     } catch (err) {
       console.error((err as Error).message);
       process.exitCode = 1;
@@ -400,7 +472,7 @@ const setupCommand = program
   .description("Turn MEX on for this repo (the same as `mex`)")
   .addOption(new Option("--legacy", "Run the 0.8 terminal setup").hideHelp())
   .addOption(new Option("--cli", "0.8 terminal setup").hideHelp())
-  .addOption(new Option("--browser", "Run the 0.8 setup in the local browser Hub").conflicts(["cli", "dryRun", "tool", "yes", "force", "legacy"]).hideHelp())
+  .addOption(new Option("--browser", "Run the 0.8 setup in the local browser").conflicts(["cli", "dryRun", "tool", "yes", "force", "legacy"]).hideHelp())
   .addOption(new Option("--mode <mode>", "0.8 setup: template mode, code-repo or agent-memory").hideHelp())
   .addOption(new Option("--dry-run", "0.8 setup: show what would happen without making changes").hideHelp())
   .addOption(new Option("--port <n>", "Legacy setup port flag").argParser(parsePortArg).hideHelp())
@@ -427,8 +499,7 @@ const setupCommand = program
       await runSetupCommand(options);
       return;
     }
-    showFirstRunNotice();
-    await runRepoStartCommand(options);
+    await runDefaultSetup(options, false);
   });
 
 setupCommand

@@ -58,6 +58,8 @@ export interface RepoStartOptions {
   folder?: boolean;
   /** Whether questions may be asked; defaults to true only for a person at a terminal. */
   interactive?: boolean;
+  /** An agent opening the dashboard may run free setup without starting or resuming deep analysis. */
+  freeOnly?: boolean;
   ask?: (lines: readonly string[], details?: readonly string[]) => Promise<AnalysisAnswer>;
   /** Tests: one key at a time for the deep analysis offer, instead of the terminal. */
   read?: () => Promise<string>;
@@ -484,7 +486,7 @@ async function runSetup(options: RepoStartOptions,
     killAt("hidden", env);
 
     const atTerminal = interactive && process.stdin.isTTY;
-    const usageWait = git && automatic ? writer.db.prepare(`SELECT id FROM jobs
+    const usageWait = git && automatic && !options.freeOnly ? writer.db.prepare(`SELECT id FROM jobs
       WHERE project_id=? AND kind='learn-deeper' AND state='waiting' AND reason IN (?,?) LIMIT 1`)
       .get(projectId, USAGE_LIMIT_WAIT, USAGE_WINDOW_WAIT) as { id: string } | undefined : undefined;
     if (git && automatic && (atTerminal || usageWait)) {
@@ -721,7 +723,7 @@ async function runSetup(options: RepoStartOptions,
   // A test offer in the registry takes the place of deep analysis.
   const { dueOffer } = await import("./offers.js");
   const context = { projectId, root: checkout.path };
-  const offer = exitCode ? undefined : dueOffer(context);
+  const offer = exitCode || options.freeOnly ? undefined : dueOffer(context);
   const proceed = !exitCode && !exitNow && git && rebuildRules;
   let learnJob: SetupStep | undefined, answers = 0, shownQuestions = 0, resolvedConflicts: string[] = [];
   if (proceed) {
@@ -729,7 +731,7 @@ async function runSetup(options: RepoStartOptions,
       import("./deeper-steps.js"), import("../record/location.js"), import("./facts.js")]);
     const location = recordLocation();
     const deeper = { root: checkout.path, projectId, location, write, rich, mode, interactive, env, read: options.read, reviewRun, remote: remoteRead, columns: widthNow, agentsUnavailable: hooks.absent };
-    if (!offer) {
+    if (!offer && !options.freeOnly) {
       try { learnJob = await offerLearnDeeper(deeper, options.ask); }
       catch (error) {
         const reason = message(error).replace(/[. ]+$/u, "") || "something went wrong";
