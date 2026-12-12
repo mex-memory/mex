@@ -449,8 +449,11 @@ export function createMachineHubApp(options: MachineHubOptions) {
   });
 
   app.get("/api/v1/repos/:repo/deep-analysis", context => {
-    readStrictQuery(context.req.raw, []);
-    return context.json(readDeepAnalysis(location, setupRepoId(context.req.param("repo"))));
+    const { job } = readStrictQuery(context.req.raw, ["job"]);
+    if (job !== undefined && !/^[A-Za-z0-9._-]{1,128}$/u.test(job)) {
+      throw new HubRequestError(400, "INVALID_REQUEST", "Invalid job", "Open a run from the dashboard.");
+    }
+    return context.json(readDeepAnalysis(location, setupRepoId(context.req.param("repo")), job));
   });
 
   app.post("/api/v1/setup/:repo/analysis-offer", (context) => machinePost(context, body => {
@@ -511,11 +514,17 @@ export function createMachineHubApp(options: MachineHubOptions) {
   app.post("/api/v1/jobs/:id/actions", async (context) => {
     const parsed = MachineJobActionRequestSchema.safeParse(await readBoundedJson(context.req.raw, 1_024));
     if (!parsed.success) throw new HubRequestError(400, "INVALID_REQUEST", "Invalid job action", "Choose a job action and provide its current state.");
-    const result = changeHubJob(location, withWriter, options.env, context.req.param("id"), parsed.data);
-    if (result.status === 404) throw new HubRequestError(404, "INVALID_REQUEST", "Job not found", "That job no longer exists.");
-    if (result.status === 409) return problem(context,
-      new HubRequestError(409, "JOB_CONFLICT", "The job changed", "Refresh Jobs to see its current state."), { job: result.job });
-    return context.json(result.job);
+    const apply = () => {
+      const result = changeHubJob(location, withWriter, options.env, context.req.param("id"), parsed.data);
+      if (result.status === 404) throw new HubRequestError(404, "INVALID_REQUEST", "Job not found", "That job no longer exists.");
+      if (result.status === 409) return problem(context,
+        new HubRequestError(409, "JOB_CONFLICT", "The job changed", "Refresh Jobs to see its current state."), { job: result.job });
+      events.controlsChanged("jobs");
+      return context.json(result.job);
+    };
+    const key = context.req.header("Idempotency-Key");
+    // Older clients still get the state comparison. Current clients can safely replay a lost reply.
+    return key ? knowledgeReplays.run(context.get("session").id, key, context.req.path, parsed.data, async () => apply()) : apply();
   });
 
   app.get("/api/v1/events", (context) => {

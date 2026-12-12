@@ -23,6 +23,8 @@ function updateJob(job: HubJob, action: JobAction): HubJob {
       return job.state.phase === "paused" ? { ...job, state: { phase: "running" } } : job;
     case "stop":
       return { ...job, state: { phase: "stopped" }, activity: undefined };
+    case "openCompletion":
+      return { ...job, completionOpened: true };
     case "reset":
       return { ...job, state: { phase: "queued" }, activity: undefined, progress: undefined };
   }
@@ -71,7 +73,7 @@ export default function FixtureHub({ variant }: { variant: FixtureVariant }) {
   }
 
   function changeJob(id: string, action: JobAction) {
-    if (setup) {
+    if (setup && action !== "openCompletion") {
       changeSetupStep(id, action === "stop" ? "cancel" : action === "reset" ? "resume" : action);
       return;
     }

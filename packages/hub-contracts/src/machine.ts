@@ -410,15 +410,25 @@ export const MachineJobSchema = z.object({
   kind: z.string(),
   state: hubJobStateSchema,
   activity: z.string().optional(),
+  pending: z.enum(["pause", "cancel"]).optional(),
   progress: z.object({ completed: countSchema, total: countSchema.positive() }).optional(),
-  result: z.object({ count: countSchema, unit: z.enum(["rule", "file"]), verb: z.enum(["Learned", "Mapped", "Checked"]) }).optional(),
-  cost: z.object({ estimatedTokens: countSchema, usedTokens: countSchema.optional(), startsWhenIdle: z.boolean().optional() }).nullable(),
+  result: z.object({ count: countSchema, unit: z.enum(["rule", "file", "fact"]), verb: z.enum(["Learned", "Mapped", "Checked"]) }).optional(),
   started: isoTimeSchema.optional(),
+  finished: isoTimeSchema.optional(),
+  agent: z.enum(["Claude Code", "Codex"]).optional(),
+  startedByYou: z.boolean().optional(),
+  seconds: countSchema.optional(),
+  progressUnit: z.enum(["pull requests", "sources", "batches"]).optional(),
+  wait: z.object({ reason: z.string(), until: isoTimeSchema.optional(), position: countSchema.optional() }).optional(),
+  resumed: z.boolean().optional(),
+  schedule: z.object({ since: isoTimeSchema, due: isoTimeSchema, waitsForIdle: z.boolean(), scheduledOnly: z.boolean().optional() }).optional(),
+  completionOpened: z.boolean().optional(),
+  failure: z.object({ code: z.string(), meaning: z.string() }).optional(),
 });
 
 export const MachineJobsSchema = z.array(MachineJobSchema).max(100).readonly();
 export const MachineJobActionRequestSchema = z.object({
-  action: z.enum(["pause", "resume", "stop", "reset"]),
+  action: z.enum(["pause", "resume", "stop", "reset", "openCompletion"]),
   expectedState: z.enum(["queued", "running", "paused", "waiting", "done", "done with gaps", "failed", "cancelled"]),
 }).strict();
 export const MachineJobActionResponseSchema = MachineJobSchema;
