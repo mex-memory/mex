@@ -7,7 +7,7 @@ import type { IndexJobParams } from "../../file-index/job.js";
 import { ensureBackground, markPending } from "../../record/background.js";
 import { openRecordReadOnly, WRITER_TIMEOUT_MS, type RecordReader, type RecordWriter } from "../../record/index.js";
 import { enqueueJobIn, inJobTransaction, requestJob, type JobRow } from "../../record/jobs.js";
-import type { LocationOptions } from "../../record/location.js";
+import { recordLocation, type LocationOptions, type RecordLocation } from "../../record/location.js";
 import { recordBusy, waitForRecordWriter } from "../../record/writer-wait.js";
 import { displayPath } from "../../repo-start/place.js";
 import { readFactFile, type SetupRun } from "../../repo-start/facts.js";
@@ -133,6 +133,45 @@ function readWriter(writer: RecordWriter): Read {
   };
 }
 
+type EarlierCheckout = { path: string; repoId: string; git: number; createdAt: string };
+
+function terminalRunsBeforeSetupJobs(read: Read, location: RecordLocation, path?: string): JobRow[] {
+  // A helper upgrading from the old terminal setup may inherit its queued
+  // project jobs before there has ever been a repo-setup row for the checkout.
+  const rows = read.all<EarlierCheckout>(`SELECT checkouts.path, projects.id AS repoId, projects.kind='git' AS git,
+      min(jobs.created_at) AS createdAt
+    FROM jobs JOIN checkouts ON checkouts.project_id=jobs.project_id AND checkouts.path=json_extract(jobs.params,'$.checkout')
+      JOIN projects ON projects.id=jobs.project_id JOIN settings ON scope='manual-job' AND key=jobs.id
+    WHERE jobs.kind IN ('file-index','code-facts','graph-build') AND jobs.state IN ('queued','running','waiting','paused')
+      AND (? IS NULL OR checkouts.path=?) AND NOT EXISTS (
+        SELECT 1 FROM jobs AS setup WHERE setup.kind=? AND setup.state!='cancelled'
+          AND json_extract(setup.params,'$.path')=checkouts.path)
+    GROUP BY checkouts.path,projects.id ORDER BY createdAt DESC, checkouts.path LIMIT ?`, path ?? null, path ?? null, REPO_SETUP, SETUP_LIMIT);
+  return rows.flatMap(checkout => {
+    const facts = readFactFile<SetupRun>(location, checkout.repoId, "setup.json");
+    if (!facts || facts.checkout && facts.checkout !== checkout.path) return [];
+    const siblings = read.all<JobRow>(`SELECT * FROM jobs WHERE project_id=? AND json_extract(params,'$.checkout')=?
+      AND kind IN ('file-index','code-facts','graph-build') AND state NOT IN ('failed','cancelled')
+      ORDER BY created_at DESC, rowid DESC LIMIT 12`, checkout.repoId, checkout.path);
+    const anchor = siblings.find(jobActive);
+    if (!anchor) return [];
+    const params: SetupJobParams = { path: checkout.path, source: "terminal", git: Boolean(checkout.git), caller: facts.caller, install: false };
+    const childIds = (["file-index", "code-facts", "graph-build"] as const).flatMap(kind => {
+      const child = siblings.find(job => job.kind === kind && jobActive(job)) ?? siblings.find(job => job.kind === kind);
+      return child ? [{ kind, id: child.id }] : [];
+    });
+    return [{
+      ...anchor, id: "terminal-" + setupRevision([checkout.repoId, checkout.path]), kind: REPO_SETUP, state: "done",
+      reason: null, created_at: facts.last_run, params: JSON.stringify(params),
+      checkpoint: JSON.stringify({ next: "children", repoId: checkout.repoId, found: facts.found, jobs: childIds }),
+    }];
+  });
+}
+
+function recentOnly(run: MachineSetupRun): boolean {
+  return run.state === "done" || run.state === "doneWithGaps" || run.state === "failed";
+}
+
 export function readSetupRuns(location: LocationOptions) {
   const reader = openRecordReadOnly(location);
   try {
@@ -146,7 +185,10 @@ export function readSetupRuns(location: LocationOptions) {
         ) AS in_progress FROM jobs WHERE kind=? AND state!='cancelled'
       ) SELECT * FROM candidates WHERE in_progress OR json_extract(params,'$.source')='browser'
       ORDER BY in_progress DESC, created_at DESC, sequence DESC LIMIT ?`, REPO_SETUP, SETUP_LIMIT) ?? [];
-    const runs = reader ? rows.map(row => projectRun(reader, row).run).sort((a, b) => b.startedAt.localeCompare(a.startedAt)) : [];
+    const runs = reader ? [...terminalRunsBeforeSetupJobs(reader, recordLocation({ ...location, create: false })), ...rows]
+      .map(row => projectRun(reader, row).run)
+      .sort((a, b) => Number(recentOnly(a)) - Number(recentOnly(b)) || b.startedAt.localeCompare(a.startedAt))
+      .slice(0, SETUP_LIMIT).sort((a, b) => b.startedAt.localeCompare(a.startedAt)) : [];
     return MachineSetupRunsSchema.parse({ runs });
   } finally { reader?.close(); }
 }
@@ -167,6 +209,11 @@ export function startSetupRuns(writer: RecordWriter, body: unknown, env: NodeJS.
       const place = places[i]!;
       if (typeof place === "string") return { path, outcome: "refused", reason: place };
       const previous = setupForPath(writer, place.root);
+      if (!previous) {
+        const [earlier] = terminalRunsBeforeSetupJobs(readWriter(writer), writer.location, place.root);
+        if (earlier) return { path, outcome: "alreadySettingUp", reason: SETTING_UP,
+          runId: earlier.id, repoId: setupCheckpoint(earlier).repoId };
+      }
       if (previous && setupStillGoing(writer, previous)) {
         const reason = setupParams(previous).source === "terminal" ? SETTING_UP : "Already in the queue";
         return { path, outcome: "alreadySettingUp", reason, runId: previous.id, repoId: setupCheckpoint(previous).repoId };

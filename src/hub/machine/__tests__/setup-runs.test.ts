@@ -12,11 +12,11 @@ import { openIndex } from "../../../file-index/read.js";
 import { discoverGraphReadPaths } from "../../../graph/read-discovery.js";
 import { GRAPH_CORPUS_IGNORE_GLOBS, GRAPH_SUPPORTED_SOURCE_GLOB } from "../../../graph/corpus-policy.js";
 import { readRuleFiles } from "../../../knowledge/rule-cache.js";
-import { openRecord, type RecordWriter } from "../../../record/index.js";
-import { ownerId, requeueReadyJobs, runOneBatch, type JobRow } from "../../../record/jobs.js";
+import { openRecord, projectIdentity, type RecordWriter } from "../../../record/index.js";
+import { enqueueJob, ownerId, requeueReadyJobs, runOneBatch, type JobRow } from "../../../record/jobs.js";
 import { AGENT_VARIABLES } from "../../../repo-start/caller.js";
 import { runRepoStart } from "../../../repo-start/command.js";
-import { readFactFile, type SetupRun } from "../../../repo-start/facts.js";
+import { readFactFile, writeFactFile, type SetupRun } from "../../../repo-start/facts.js";
 import * as engine from "../../../repo-start/free-setup.js";
 import { REPO_SETUP, setupCheckpoint } from "../../../repo-start/setup-job-state.js";
 import type { CodeFactsFile } from "../../../repo-start/history/job.js";
@@ -521,3 +521,19 @@ it("publishes setup changes as the background job advances and a new page catche
   connect();
   expect((await list())[0]?.state).toMatch(/^done/u);
 }, 10_000);
+
+it("shows an earlier terminal setup's pending project jobs after an upgrade", async () => {
+  const path = repo("earlier");
+  const { id: repoId } = writer.register(projectIdentity(path));
+  const child = enqueueJob(writer, { kind: "file-index", projectId: repoId, manual: true, params: { checkout: path } }).job;
+  writeFactFile(writer.location, repoId, "setup.json", {
+    version: 1, caller: "person", checkout: path, last_run: child.created_at, ms: 20,
+    found: { packages: 0, recipes: 0, rule_files: 0, rule_conflicts: 0, hints: 0 }, exclude: { file: null, block: true },
+  } satisfies SetupRun);
+  const [run] = await list();
+  expect(run).toMatchObject({ path, repoId, git: true, state: "running" });
+  expect(setupCount()).toBe(0);
+  expect(await start([{ path }])).toMatchObject([{ outcome: "alreadySettingUp", reason: "Already setting up · see it here", runId: run!.runId }]);
+  await drain();
+  expect(await list()).toEqual([]);
+});
