@@ -20,6 +20,7 @@ export interface DeepActivity {
   unit?: string;
   finished: string[];
   current?: Subject & { startedAt: string };
+  source?: Subject;
   recent: Array<Subject & { result: string }>;
   tokens: number;
   /** The runner may estimate usage when its CLI cannot provide it. */
@@ -72,10 +73,10 @@ function readCount(state: PipelineState, plan?: ReadPlan): ReadCount {
 
 export function sourceSubject(candidate: Candidate | undefined, fallback: string): Subject {
   if (!candidate) return { subject: fallback };
-  const clean = (text: string) => text.replace(/[\p{Cc}\p{Cf}]/gu, " ").trim().slice(0, 160);
   const subject = candidate.pull ? `PR #${candidate.pull}`
-    : candidate.kind === "revert" ? "Revert" : clean(candidate.path ?? fallback);
-  return { subject, ...(candidate.title ? { title: clean(candidate.title) } : {}) };
+    : candidate.kind === "revert" ? "Revert" : displayDeepText(candidate.path, 160) ?? fallback;
+  const title = displayDeepText(candidate.title, 160);
+  return { subject, ...(title && { title }) };
 }
 
 /** The live-view stage of one model call, from its checkpoint name. The early rules run inside sorting. */

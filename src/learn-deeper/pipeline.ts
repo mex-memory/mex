@@ -191,8 +191,9 @@ function updateActivity(input: PipelineInput, item?: Subject, result?: string): 
       recordedModelSpend(context.writer, context.job.id), recent, first?.stage, plan.harvest);
     if (first) {
       const { stage, startedAt, subject, title } = first;
-      activity.current = active.length === 1 || /^PR #/u.test(subject) || title
-        ? { startedAt, subject, title } : { startedAt, subject: `${active.length} ${stage === 1 ? "source" : "rule"} batches` };
+      activity.current = active.length === 1 ? { startedAt, subject, title }
+        : { startedAt, subject: `${active.length} ${stage === 1 ? "source" : "rule"} batches` };
+      if (active.length > 1) activity.source = { subject, title };
     }
     saveActivity(context, activity);
   } catch { /* Observing a job cannot hold up the job. */ }

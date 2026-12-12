@@ -108,7 +108,8 @@ export function readDeepAnalysis(location: LocationOptions, repoId: string) {
     if (!row) return { run: null };
     const activity = deepActivity(reader, repoId, row.id);
     const checkpoint = decode<{ recovered: number; outcome: DeepOutcome; wouldFire: WouldFireLine[] }>(row.checkpoint);
-    const current = row.state === "running" && displayDeepText(activity.current?.subject, 160);
+    const source = activity.source ?? activity.current;
+    const current = row.state === "running" && displayDeepText(source?.subject, 160);
     const outcome = checkpoint.outcome;
     const rules = row.state === "cancelled" ? [] : recentRules(reader, repoId, row.id);
     const agent = decode<{ agent: string }>(row.params).agent;
@@ -118,7 +119,7 @@ export function readDeepAnalysis(location: LocationOptions, repoId: string) {
       id: row.id, state: row.state, pending: row.request ?? undefined,
       agent: agent === "codex" ? "Codex" : agent === "claude" || agent === "claude-code" ? "Claude Code" : undefined,
       stage: activity.stage === undefined ? undefined : DEEP_STAGES[activity.stage],
-      current: current ? { subject: current, title: displayDeepText(activity.current?.title, 160) } : undefined,
+      current: current ? { subject: current, title: displayDeepText(source?.title, 160) } : undefined,
       progress: deepProgress(activity), seconds: timeLeft(row, activity), wait: waiting(reader, row, activity),
       resumed: checkpoint.recovered === 1,
       error: row.state === "failed" ? deepFailure(row.reason) : undefined,
