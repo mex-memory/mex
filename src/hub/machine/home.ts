@@ -20,14 +20,13 @@ function refreshSignal(location: LocationOptions): string {
       AND state IN ('done','done with gaps','failed','cancelled')
       AND (kind='file-index' OR kind GLOB 'graph-*' OR kind GLOB 'learn*')
     ORDER BY finished_at DESC,id DESC LIMIT 16`));
-  const verdict = readStore(openHooksReadOnly, location, (hooks) => hooks?.get("SELECT max(checked_at) AS at FROM verdicts"));
-  // Review decisions in the terminal are visible on the same cheap refresh interval.
-  const { record } = recordLocation({ ...location, create: false });
-  const review = [record, record + "-wal"].map((path) => {
+  // WAL changes cover new checks and terminal Review decisions without scanning verdicts.
+  const { record, hooks } = recordLocation({ ...location, create: false });
+  const stores = [record, record + "-wal", hooks, hooks + "-wal"].map((path) => {
     const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
-    return stat && `${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+    return stat && stat.size > 0n ? `${stat.ino}:${stat.size}:${stat.mtimeNs}` : undefined;
   });
-  return JSON.stringify([jobs, verdict, review]);
+  return JSON.stringify([jobs, stores]);
 }
 
 export function homeActivityFingerprint(location: LocationOptions): string {

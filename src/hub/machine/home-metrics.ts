@@ -7,7 +7,7 @@ import { readStore } from "./read.js";
 const DAY_MS = 86_400_000;
 const PROJECT_LIMIT = 1_000;
 const ACTIVITY_SCAN_LIMIT = 500_000;
-const ACTIVITY_BUCKET_LIMIT = 40_000;
+const ACTIVITY_PAGE = 2_048;
 export const HOME_METRICS_BUDGET_MS = 180;
 
 type Activity = MachineHome["activity"][number];
@@ -63,7 +63,7 @@ function blankActivity(days: readonly string[]): Activity[] {
   return days.map((day) => ({ day, sessions: 0, gave: 0, heldBack: 0 }));
 }
 
-function bucketSql(column: "ts" | "last_seen_at", splitBucket: boolean): string {
+function bucketSql(column: "recent.ts" | "last_seen_at", splitBucket: boolean): string {
   // Go writes UTC RFC3339Nano. The prefix ends before the minute's units digit.
   const minute = splitBucket ? `CASE WHEN substr(${column},16,1)<'5' THEN '0' ELSE '5' END` : "'0'";
   return `substr(${column},1,15) || ${minute}`;
@@ -75,16 +75,31 @@ const receiptCounts = `
   count(CASE WHEN action='withheld' AND detail='' AND moment<>'correction'
              AND substr(entry_id,1,4)<>'mex:' THEN 1 END) AS heldBack`;
 
-function checkedBuckets<T extends { scanned: number }>(rows: T[]): T[] {
-  if (rows.length > ACTIVITY_BUCKET_LIMIT || rows.reduce((total, row) => total + row.scanned, 0) > ACTIVITY_SCAN_LIMIT) {
-    throw new Error("Home activity scan limit exceeded");
+async function readActivityPages<C extends string | number, T extends { scanned: number; lastTime: string; lastId: C }>(
+  checkpoint: () => Promise<void>, start: string, first: C,
+  read: (cursor: string, id: C) => T[], consume: (row: T) => void,
+) {
+  let time = start;
+  let id = first;
+  let scanned = 0;
+  for (;;) {
+    await checkpoint();
+    const rows = read(time, id);
+    let size = 0;
+    for (const row of rows) {
+      size += row.scanned;
+      consume(row);
+    }
+    scanned += size;
+    if (scanned > ACTIVITY_SCAN_LIMIT) throw new Error("Home activity scan limit exceeded");
+    if (size < ACTIVITY_PAGE) return;
+    time = rows[0]!.lastTime;
+    id = rows[0]!.lastId;
   }
-  return rows;
 }
 
 async function readHookMetrics(hooks: RecordReader, projects: Map<string, { activity: Activity[]; agents: Set<string> }>, window: ReturnType<typeof activityWindow>, checkpoint: () => Promise<void>) {
   const { from, through, splitBucket, days, localDay } = window;
-  const registered = JSON.stringify([...projects.keys()]);
   const dayIndices = new Map(days.map((day, index) => [day, index]));
   const bucketIndices = new Map<string, number | undefined>();
   function activityAt(project: string, bucket: string) {
@@ -93,39 +108,48 @@ async function readHookMetrics(hooks: RecordReader, projects: Map<string, { acti
     return index === undefined ? undefined : projects.get(project)?.activity[index];
   }
   // The transaction is local to this read-only connection and holds one WAL
-  // snapshot across the counts and latest list. Closing the reader releases it.
+  // snapshot across the activity pages. Closing the reader releases it.
   hooks.get("BEGIN");
-  await checkpoint();
-  const sessions = checkedBuckets(hooks.all<{ project_id: string; agent: string; bucket: string; scanned: number }>(`
-    WITH recent AS (
-      SELECT project_id, agent, ${bucketSql("last_seen_at", splitBucket)} AS bucket FROM sessions
-      WHERE last_seen_at>=? AND last_seen_at<? AND project_id IN (SELECT value FROM json_each(?)) LIMIT ?
+  // Walk the indexed time range in small pages and aggregate each in SQL.
+  // This gives the deadline a checkpoint even in a very busy time bucket.
+  await readActivityPages(checkpoint, from, "", (time, id) => hooks.all<{
+    project_id: string; agent: string; bucket: string; scanned: number; lastTime: string; lastId: string;
+  }>(`
+    WITH recent AS MATERIALIZED (
+      SELECT project_id,agent,last_seen_at,session_id FROM sessions
+      WHERE (last_seen_at,session_id)>(?,?) AND last_seen_at<?
+      ORDER BY last_seen_at,session_id LIMIT ?
+    ), edge AS (
+      SELECT last_seen_at,session_id FROM recent ORDER BY last_seen_at DESC,session_id DESC LIMIT 1
     )
-    SELECT project_id,agent,bucket,count(*) AS scanned FROM recent GROUP BY project_id,agent,bucket LIMIT ?`,
-    from, through, registered, ACTIVITY_SCAN_LIMIT + 1, ACTIVITY_BUCKET_LIMIT + 1));
-  for (const row of sessions) {
+    SELECT project_id,agent,${bucketSql("last_seen_at", splitBucket)} AS bucket,count(*) AS scanned,
+      (SELECT last_seen_at FROM edge) AS lastTime,(SELECT session_id FROM edge) AS lastId FROM recent
+    GROUP BY project_id,agent,bucket`, time, id, through, ACTIVITY_PAGE), row => {
     const day = activityAt(row.project_id, row.bucket);
-    if (!day) continue;
+    if (!day) return;
     day.sessions += row.scanned;
     projects.get(row.project_id)?.agents.add(agentName(row.agent));
-  }
+  });
 
   if (hooks.version < 2) return;
-  await checkpoint();
-  const detail = hooks.version >= 5 ? "d.detail" : "''";
-  const deliveries = checkedBuckets(hooks.all<Counts & { project_id: string; bucket: string; scanned: number }>(`
-    WITH recent AS (
-      SELECT project_id,${bucketSql("ts", splitBucket)} AS bucket,action,moment,entry_id,agent_id,${detail} AS detail
-      FROM deliveries AS d WHERE ts>=? AND ts<? AND project_id IN (SELECT value FROM json_each(?)) LIMIT ?
+  const detail = hooks.version >= 5 ? "detail" : "''";
+  await readActivityPages(checkpoint, from, 0, (time, id) => hooks.all<Counts & {
+    project_id: string; bucket: string; scanned: number; lastTime: string; lastId: number;
+  }>(`
+    WITH recent AS MATERIALIZED (
+      SELECT project_id,ts,rowid,action,moment,entry_id,${detail} AS detail
+      FROM deliveries WHERE (ts,rowid)>(?,?) AND ts<? ORDER BY ts,rowid LIMIT ?
+    ), edge AS (
+      SELECT ts,rowid FROM recent ORDER BY ts DESC,rowid DESC LIMIT 1
     )
-    SELECT project_id,bucket,${receiptCounts},count(*) AS scanned FROM recent GROUP BY project_id,bucket LIMIT ?`,
-    from, through, registered, ACTIVITY_SCAN_LIMIT + 1, ACTIVITY_BUCKET_LIMIT + 1));
-  for (const row of deliveries) {
+    SELECT project_id,${bucketSql("recent.ts", splitBucket)} AS bucket,${receiptCounts},count(*) AS scanned,
+      (SELECT ts FROM edge) AS lastTime,(SELECT rowid FROM edge) AS lastId FROM recent
+    GROUP BY project_id,bucket`, time, id, through, ACTIVITY_PAGE), row => {
     const day = activityAt(row.project_id, row.bucket);
-    if (!day) continue;
+    if (!day) return;
     day.gave += row.gave;
     day.heldBack += row.heldBack;
-  }
+  });
 }
 
 export function emptyHomeMetrics(zone: string, now: number): HomeMetrics {

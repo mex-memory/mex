@@ -36,10 +36,9 @@ function emptyCounts(): StatusCounts {
 }
 
 function readKnowledge(reader: RecordReader, hooks: RecordReader | undefined, project: string, home: string, checkout: string | undefined, checkTime: () => void): Knowledge {
-  const scan = entryInventory(retiredIds(reader, project));
+  const scan = entryInventory(retiredIds(reader, project), checkTime);
   const entries: ScopedEntry[] = [];
   const collect = (level: ScopedEntry["level"]) => ({ mex: { id, kind } }: KnowledgeEntry) => {
-    checkTime();
     entries.push({ id, kind, level });
   };
   scan(containedDirectory(home, ["projects", project, "notes"]), 0, collect("onlyYou"));
@@ -112,10 +111,11 @@ export async function takeHomeSnapshot(
       reader = openRecordReadOnly(location);
       if (!reader || reader.diagnostic) throw new Error("Home record unavailable");
       const paths = activeCheckouts(reader, id, start);
-      try { hooks = openHooksReadOnly(location); } catch { /* Keep Review available when hooks cannot be read. */ }
+      let hooksUnavailable = false;
+      try { hooks = openHooksReadOnly(location); } catch { hooksUnavailable = true; }
       const usableHooks = hooks?.diagnostic ? undefined : hooks;
       try {
-        if (hooks?.diagnostic) throw new Error("Home could not read checks");
+        if (hooksUnavailable || hooks?.diagnostic) throw new Error("Home could not read checks");
         knowledge = readKnowledge(reader, usableHooks, id, home, mostRecentCheckout(usableHooks, id, paths), checkTime);
         knowledgeIncomplete = false;
       }
