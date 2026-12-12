@@ -3,12 +3,11 @@ import { MachineUsageSchema, type MachineUsage } from "@mex/hub-contracts/machin
 import { weightedTokens } from "../../model-runner/budget-policy.js";
 import { modelWeights } from "../../model-runner/budget-prices.js";
 import { modelBudgetSnapshot } from "../../model-runner/budget-queue.js";
-import { openRecordReadOnly, type RecordReader } from "../../record/index.js";
+import { readRecordSnapshot, type RecordReader } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 import type { Tokens } from "../../record/usage.js";
 import { modelCapPercent } from "../../settings/values.js";
 import { shortHash } from "../../record/project.js";
-import { readStore } from "./read.js";
 import { ACTIVITY_DAY_MS, activityAgent, activityRepo, activityText, activityUnavailable, readActivityHooks } from "./sessions.js";
 
 const WEEK = 7 * ACTIVITY_DAY_MS;
@@ -105,7 +104,7 @@ function spend(reader: RecordReader, now: number, repo: string | undefined) {
 
 export function readActivityUsage(location: LocationOptions, repoFilter: string | undefined, now: number): MachineUsage {
   const repo = activityRepo(repoFilter), from = date(now - 27 * ACTIVITY_DAY_MS);
-  const data = readStore(openRecordReadOnly, location, reader => {
+  const data = readRecordSnapshot(location, "record", reader => {
     if (reader && reader.version >= 4) {
       reader.get("BEGIN");
       return spend(reader, now, repo);

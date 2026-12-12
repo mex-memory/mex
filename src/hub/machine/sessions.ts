@@ -6,11 +6,11 @@ import { checkoutOn } from "../../controls/index.js";
 import { containedDirectory, readBoundedTextFile } from "../../knowledge/files.js";
 import { assertNoSecrets, stripHidden } from "../../knowledge/gates.js";
 import { readHookErrors } from "../../record/hook-errors.js";
-import { openHooksReadOnly, openRecordReadOnly, type RecordReader, type SessionRow } from "../../record/index.js";
+import { readRecordSnapshot, type RecordReader, type SessionRow } from "../../record/index.js";
 import { recordLocation, type LocationOptions } from "../../record/location.js";
 import { shortHash } from "../../record/project.js";
 import { machineBusy } from "./agent-repair.js";
-import { checkoutCollation, readStore } from "./read.js";
+import { checkoutCollation } from "./read.js";
 import { readSessionSteps } from "./sessions-steps.js";
 import { HubRequestError } from "./security.js";
 
@@ -27,25 +27,22 @@ export const activityUnavailable = () => new HubRequestError(503, "RECORD_UNAVAI
   "Try again. If it keeps happening, run mex doctor.");
 
 export function readActivityHooks<T>(location: LocationOptions, use: (hooks: RecordReader | undefined) => T): T {
-  const record = recordLocation({ ...location, create: false });
   try {
-    for (const path of [record.hooks, record.hooks + "-wal", record.hooks + "-shm"]) {
-      const stat = lstatSync(path, { throwIfNoEntry: false });
-      if (stat && !stat.isFile()) throw activityUnavailable();
-    }
-    return readStore(openHooksReadOnly, location, use);
+    return readRecordSnapshot(location, "hooks", hooks => {
+      if (hooks?.diagnostic) throw new HubRequestError(409, "NEEDS_NEWER_MEX", "MEX needs an upgrade",
+        "Update MEX to read the activity saved by a newer version.");
+      return use(hooks);
+    });
   } catch (error) {
     if (error instanceof HubRequestError) throw error;
-    if (error instanceof Error && error.message.startsWith("hooks.db schema version ")) {
-      throw new HubRequestError(409, "NEEDS_NEWER_MEX", "MEX needs an upgrade", "Update MEX to read the activity saved by a newer version.");
-    }
     throw machineBusy(error) ?? activityUnavailable();
   }
 }
 
 export function activityText(value: string, max: number): string | undefined {
-  try { assertNoSecrets(value); } catch { return undefined; }
-  return stripHidden(value).replace(/[\s\p{Cc}]+/gu, " ").trim().slice(0, max) || undefined;
+  const text = stripHidden(value).replace(/[\s\p{Cc}]+/gu, " ").trim();
+  try { assertNoSecrets(text); } catch { return undefined; }
+  return text.slice(0, max) || undefined;
 }
 
 export function activityPath(value: string): string | undefined {
@@ -169,7 +166,7 @@ export function readAgentSessions(location: LocationOptions, query: Record<strin
   if (!/^([1-9]|[1-9][0-9]|100)$/u.test(limit) || days !== "7" && days !== "30" ||
     agent && !/^[a-z0-9_-]{1,64}$/u.test(agent)) throw invalidActivity();
   const before = recentCursor(query.before);
-  const projects = readStore(openRecordReadOnly, location, record => record?.all<{ id: string; created_at: string }>(
+  const projects = readRecordSnapshot(location, "record", record => record?.all<{ id: string; created_at: string }>(
     `SELECT id,created_at FROM projects ${repo ? "WHERE id=?" : ""} ORDER BY created_at,id LIMIT ${PROJECT_SCAN_LIMIT + 1}`, ...(repo ? [repo] : [])) ?? []);
   const setUpAt = projects.length ? new Date(projects[0].created_at).toISOString() : undefined;
   const store = recordLocation({ ...location, create: false });
@@ -216,7 +213,7 @@ export function readAgentSessions(location: LocationOptions, query: Record<strin
 export function agentSession(location: LocationOptions, id: string, now: number, before?: string, env = process.env, includeSteps = true) {
   sessionId(id);
   const store = recordLocation({ ...location, create: false });
-  return readStore(openRecordReadOnly, location, record => readActivityHooks(location, hooks => {
+  return readRecordSnapshot(location, "record", record => readActivityHooks(location, hooks => {
     hooks?.get("BEGIN");
     const row = hooks?.get<StoredSession>(`SELECT s.rowid row,s.*,${profileColumns(hooks)}
       FROM sessions s ${profileJoin(hooks)} WHERE s.session_id=?`, id);

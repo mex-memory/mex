@@ -1,5 +1,5 @@
 import type { DatabaseSync, SQLInputValue } from "node:sqlite";
-import { existsSync } from "node:fs";
+import { closeSync, existsSync, lstatSync, openSync, readSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { recordLocation, moveProjectData, type LocationOptions, type RecordLocation } from "./location.js";
@@ -235,4 +235,54 @@ export function openRecordReadOnly(options: LocationOptions = {}): RecordReader 
 /** There is deliberately no writable hooks opener in Node. */
 export function openHooksReadOnly(options: LocationOptions = {}): RecordReader | undefined {
   return readOnly(recordLocation({ ...options, create: false }).hooks, "hooks.db");
+}
+
+/** Observe a closed WAL database without provisioning WAL or shared-memory
+ * sidecars. A live WAL still uses SQLite's normal transactional reader.
+ * Recheck a closed snapshot before returning anything to the caller. */
+export function readRecordSnapshot<T>(
+  options: LocationOptions, kind: "record" | "hooks", use: (reader: RecordReader | undefined) => T,
+): T {
+  const file = recordLocation({ ...options, create: false })[kind];
+  const name = kind + ".db";
+  const stat = (path: string) => {
+    const info = lstatSync(path, { bigint: true, throwIfNoEntry: false });
+    if (info && !info.isFile()) throw new Error("Unsafe database path.");
+    return info;
+  };
+  const busy = () => Object.assign(new Error("Database changed while reading."), { code: "SQLITE_BUSY" });
+  const hasWalHeader = () => {
+    const fd = openSync(file, "r");
+    try {
+      const header = Buffer.alloc(2);
+      return readSync(fd, header, 0, 2, 18) === 2 && header[0] === 2 && header[1] === 2;
+    } finally { closeSync(fd); }
+  };
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const before = stat(file);
+    if (!before) return use(undefined);
+    const wal = stat(file + "-wal"), shm = stat(file + "-shm");
+    const walMode = !wal || !shm ? hasWalHeader() : true;
+    if (walMode && !!wal !== !!shm) continue;
+    if (wal || !walMode) {
+      const reader = readOnly(file, name);
+      try { return use(reader); } finally { reader?.close(); }
+    }
+
+    const unlock = kind === "record" ? lockRecordAccess(file, "shared", READER_TIMEOUT_MS) : undefined;
+    let db: DatabaseSync | undefined;
+    const unchanged = () => {
+      const after = stat(file);
+      return after?.dev === before.dev && after.ino === before.ino && after.size === before.size &&
+        after.mtimeNs === before.mtimeNs && after.ctimeNs === before.ctimeNs && !stat(file + "-wal") && !stat(file + "-shm");
+    };
+    try {
+      if (!unchanged()) continue;
+      db = openSqlite(pathToFileURL(file).href + "?immutable=1", true);
+      const data = use(new RecordReader(db, name));
+      if (unchanged()) return data;
+    } catch (error) { if (unchanged()) throw error; }
+    finally { db?.close(); unlock?.(); }
+  }
+  throw busy();
 }
