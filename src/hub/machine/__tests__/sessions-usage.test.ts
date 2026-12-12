@@ -157,6 +157,10 @@ it("pages long timelines and projects saved output size, checks, edits and plain
   hooks.prepare(`INSERT INTO session_events(session_id,agent,agent_id,project_id,checkout,epoch,created,kind,rule_id,
     check_kind,title,files,reason,proof,outcome) VALUES('long','claude-code','',?,?,0,?,?,?,?,?,?,?,?,'missed')`)
     .run(repo.id, repo.root, saved, "stop_send_back", "mx_check", "command", "Run the checks", '["src/atlas.ts"]', "PRIVATE_REASON", '["PRIVATE_PROOF"]');
+  hooks.prepare(`INSERT INTO session_events(session_id,agent,agent_id,project_id,checkout,epoch,created,kind,rule_id,
+    check_kind,title,files,reason,proof,outcome) VALUES('long','claude-code','sub',?,?,0,?,?,?,?,?,?,?,?,'deliberate')`)
+    .run(repo.id, repo.root, at(-250), "edit_stop", "mx_generated", "edit", "Keep generated files intact", '["src/generated.ts"]', "", "[]");
+  hooks.prepare("INSERT INTO epochs(session_id,epoch,started_at,reason) VALUES('long',1,?,'compact')").run(at(-450));
   writeFileSync(join(home, "hook-errors.json"), JSON.stringify({ version: 1, first: saved, counts: { delivery: 1 }, recent: [{
     at: saved, agent: "claude-code", event: "Stop", kind: "delivery", code: "stop-check", detail: "PRIVATE_DIAGNOSTIC",
     activity: { session: "long", project: repo.id, step_at: saved },
@@ -165,7 +169,11 @@ it("pages long timelines and projects saved output size, checks, edits and plain
   expect(newest.steps).toHaveLength(50);
   expect(newest.steps.at(-1)).toMatchObject({ moment: "finish", sentBack: [{ outcome: "skipped" }], problem: { code: "stop-check" } });
   expect(newest.steps.find(step => step.at === shortened)?.shortened).toEqual({ bytes: 24176 });
-  expect(newest.steps.find(step => step.moment === "edit")?.files).toEqual(["src\\atlas.ts"]);
+  expect(newest.steps.find(step => step.at === at(-300))?.files).toEqual(["src\\atlas.ts"]);
+  expect(newest.steps.find(step => step.stopped)).toMatchObject({
+    subagent: true, stopped: [{ id: "mx_generated", outcome: "deliberate" }], files: ["src/generated.ts"],
+  });
+  expect(newest.steps.find(step => step.at === at(-450))).toMatchObject({ moment: "compact" });
   expect(newest.session.problems).toBe(1);
   expect(JSON.stringify(newest)).not.toMatch(/PRIVATE_/u);
   const middle = await detail("long", newest.next);
