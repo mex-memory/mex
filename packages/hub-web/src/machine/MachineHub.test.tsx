@@ -68,6 +68,12 @@ function mockHub({ anonymous = false, projectList = projects, session = liveSess
       case "/api/v1/session": return readSession();
       case "/api/v1/projects": return readProjects();
       case "/api/v1/jobs": return jobs();
+      case "/api/v1/setup/candidates": return Response.json({ candidates: [] });
+      case "/api/v1/setup/folders": return Response.json({ current: null, crumbs: [], folders: [], next: null });
+      case "/api/v1/setup/check-path": {
+        const { path } = JSON.parse(String(_init?.body));
+        return Response.json({ folder: { path, displayPath: path, name: "Launch repo", git: true, canOpen: true, canAdd: true, status: "new" } });
+      }
       case "/api/v1/agents": return Response.json({ agents });
       case "/api/v1/session/heartbeat": return heartbeat();
       default: throw new Error(`Unexpected request: ${url}`);
@@ -174,7 +180,7 @@ describe("MEX dashboard", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
   });
 
-  it("M1 opens the intro and lists only detected agents before offering terminal setup", async () => {
+  it("M1 opens the intro and lists only detected agents before choosing repos", async () => {
     const [claude, codex] = getFixture("empty").agents.agents;
     mockHub({ projectList: [], agents: [{ ...claude!, detected: true }, { ...codex!, detected: false }] });
     const user = userEvent.setup();
@@ -184,9 +190,9 @@ describe("MEX dashboard", () => {
     expect(detected).toHaveTextContent("Claude Code");
     expect(detected).not.toHaveTextContent("Codex");
     await user.click(screen.getByRole("link", { name: "Start setup" }));
-    expect(window.location.pathname).toBe("/setup");
-    expect(await screen.findByRole("heading", { name: "Set up a repo" })).toBeVisible();
-    expect(screen.getByText("mex setup --terminal", { exact: true })).toBeVisible();
+    expect(window.location.pathname).toBe("/setup/choose");
+    expect(await screen.findByRole("heading", { name: "Choose your repos" })).toBeVisible();
+    expect(await screen.findByRole("region", { name: "Folder browser" })).toBeVisible();
   });
 
   it("keeps a launch folder as text in this tab and lets the user dismiss it", async () => {
@@ -201,9 +207,10 @@ describe("MEX dashboard", () => {
     expect(window.location.pathname + window.location.search).toBe("/activity/jobs?from=terminal");
     expect(api.fetch.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ token: "fresh" }));
     await user.click(within(notice).getByRole("link", { name: "Set it up" }));
-    expect(await screen.findByRole("heading", { name: "Set up a repo" })).toBeVisible();
-    expect(screen.getByText(path)).toBeVisible();
-    await user.click(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("link", { name: "Home" }));
+    expect(await screen.findByRole("heading", { name: "Choose your repos" })).toBeVisible();
+    expect((await screen.findByText(path))).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: /Launch repo/ })).toBeChecked();
+    await user.click(screen.getByRole("link", { name: "MEX home" }));
     await user.click(screen.getByRole("button", { name: "Dismiss folder notice" }));
     expect(screen.queryByText(path)).not.toBeInTheDocument();
     expect(window.sessionStorage.getItem("mex-launch-folder")).toBeNull();

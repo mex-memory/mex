@@ -1,4 +1,6 @@
 import {
+  MachineSetupCandidatesSchema,
+  MachineSetupFoldersSchema,
   MachineSetupSchema,
   type MachineProject,
   type MachineRepoSetup,
@@ -6,6 +8,7 @@ import {
   type MachineSetupQuote,
   type MachineSetupStep,
 } from "@mex/hub-contracts/machine";
+import type { ChooseRepoActions } from "./setup-api";
 import { setupJobTokens, type SetupStepAction } from "./setup-model";
 import type { HubJob } from "./types";
 
@@ -211,3 +214,11 @@ export function replyFixtureQuestions(repo: MachineRepoSetup, reply?: { question
     }),
   };
 }
+
+
+export const emptyChooseRepos: ChooseRepoActions = {
+  candidates: async () => MachineSetupCandidatesSchema.parse({ candidates: [] }),
+  folders: async () => MachineSetupFoldersSchema.parse({ current: null, crumbs: [], folders: [], next: null }),
+  check: async () => ({ problem: "No folders are available in this preview." }),
+  start: async () => ({ repos: [] }),
+};

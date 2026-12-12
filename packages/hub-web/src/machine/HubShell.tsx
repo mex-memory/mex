@@ -9,17 +9,18 @@ import { DashboardFrame, DashboardTabs } from "./DashboardFrame";
 import { queryOptions, useAgents, useHome, useHubEvents, useJobActions, useJobs, useReviewCount, type ControlConnection, type HubEventState } from "./data";
 import { jobIdFromHash } from "./job-links";
 import type { KnowledgeConnection } from "./KnowledgePage";
-import { FolderNotice, TerminalSetupPage, UnknownRepoPage } from "./pages";
+import { FolderNotice, UnknownRepoPage } from "./pages";
 import type { ReviewConnection } from "./ReviewPage";
 import { reviewCount } from "./review-model";
 import { dashboardLocation, dashboardPath, dashboardRoutes, repoPrefix, routePattern, sectionPath, type DashboardPage } from "./routes";
-import { getSetup } from "./setup-api";
+import { getSetup, type ChooseRepoActions } from "./setup-api";
 import { dashboardTitle } from "./title";
 import type { AgentsPreview, HomeOverview, HubJob, HubPreview, JobAction, KnowledgePreview, MachineAgent, ReviewPreview, SettingsPreview, SetupPreview } from "./types";
 import { HubBanners, type PageLoad } from "./ui";
 import styles from "./machine.module.css";
 
 const AgentsPage = lazy(() => import("./AgentsPage"));
+const ChooseRepos = lazy(() => import("./ChooseRepos"));
 const HomePage = lazy(() => import("./HomePage"));
 const IntroPage = lazy(() => import("./IntroPage"));
 const JobsPage = lazy(() => import("./JobsPage"));
@@ -48,6 +49,7 @@ interface HubData {
   detectedAgents?: readonly MachineAgent[];
   settings?: SettingsPreview;
   setup?: SetupPreview;
+  chooseRepos?: ChooseRepoActions;
   repoSetup?: MachineRepoSetup | null;
   controlsLive?: ControlConnection;
   overview?: HomeOverview;
@@ -82,9 +84,9 @@ export function HubShell(props: HubShellProps) {
   }, [machinePage, repoId]);
 
   if (props.preview) {
-    const { agents, settings, setup, jobs, overview, knowledge, review, changeJob } = props.preview;
+    const { agents, settings, setup, jobs, overview, knowledge, review, changeJob, chooseRepos } = props.preview;
     return <HubLayout {...props} scope={scope} data={{
-      agents, detectedAgents: agents?.agents, settings, setup, jobs, overview, knowledge, review,
+      agents, detectedAgents: agents?.agents, settings, setup, jobs, overview, knowledge, review, chooseRepos,
       repoSetup: setup?.data.repos.find(({ repoId }) => repoId === selected?.id),
       changeJob: (job, action) => changeJob(job.id, action),
     }} fixture />;
@@ -164,10 +166,8 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   const params = new URLSearchParams(search);
   const variant = fixture && params.get("fixture");
   const fixtureSearch = variant ? "?" + new URLSearchParams({ fixture: variant }) : "";
-  const addParams = new URLSearchParams(fixtureSearch);
-  addParams.set("add", "repo");
-  const addRepoHref = "/setup?" + addParams;
-  const adding = page === "setup" && params.get("add") === "repo";
+  const addRepoHref = "/setup/choose" + fixtureSearch;
+  const choosing = path === "/setup/choose";
   const safeHash = pageHash(hash);
   const showIntro = path === "/" && !projectId && projects?.length === 0;
 
@@ -181,7 +181,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   }, [page, pathname, safeHash]);
 
   if (redirect) return <Navigate replace to={redirect + location.search + safeHash} />;
-  if (!location.page) return <Navigate replace to={dashboardPath("home") + fixtureSearch} />;
+  if (!location.page && !choosing) return <Navigate replace to={dashboardPath("home") + fixtureSearch} />;
 
   function switchRepo(id?: string) {
     if (id === scope.selected?.id) return;
@@ -200,7 +200,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     navigate(nextPath + (next.size ? "?" + next : "") + safeHash);
   }
 
-  const folderNotice = folder && !adding && <FolderNotice path={folder} setupHref={addRepoHref} dismiss={() => {
+  const folderNotice = folder && !choosing && path !== "/setup/quick" && <FolderNotice path={folder} setupHref={addRepoHref} dismiss={() => {
     dismissFolder?.();
     (main.current ?? document.getElementById("main-content"))?.focus({ preventScroll: true });
   }} />;
@@ -211,8 +211,18 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   </>;
   const loading = <p className={styles.pageState} role="status">Loading…</p>;
 
+  if (choosing) return <Suspense fallback={loading}>
+    <ChooseRepos csrfToken={session.csrfToken} initialFolder={params.get("folder") ?? folder}
+      homeHref={dashboardPath("home") + fixtureSearch} quickHref={dashboardPath("quick") + fixtureSearch}
+      main={main} notices={notices} onStarted={dismissFolder} preview={data.chooseRepos} reportDataError={data.controlsLive?.reportDataError} />
+  </Suspense>;
+  if (page === "setup" && (params.get("add") === "repo" || !projectId && (projects?.length === 0 || params.has("folder")))) {
+    params.delete("add");
+    return <Navigate replace to={"/setup/choose" + (params.size ? "?" + params : "")} />;
+  }
+
   if (showIntro) return <Suspense fallback={loading}>
-    <IntroPage agents={data.detectedAgents} notices={notices} session={session} setupHref={dashboardPath("setup") + fixtureSearch} />
+    <IntroPage agents={data.detectedAgents} notices={notices} session={session} setupHref={addRepoHref} />
   </Suspense>;
 
   const available = projects ?? [];
@@ -237,8 +247,8 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     repo: () => <SettingsPage embedded key={scopeKey} live={data.controlsLive} preview={data.settings} scope={project ?? "all"} />,
     general: () => <SettingsPage embedded live={data.controlsLive} preview={data.settings} />,
     agents: () => <AgentsPage live={data.controlsLive} preview={data.agents} />,
-    setup: () => adding || !available.length ? <TerminalSetupPage folder={adding ? folder : undefined} />
-      : <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
+    setup: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
+    quick: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
   };
   const missingRepo = projects && projectId && !project && !machine;
   const content = missingRepo ? <UnknownRepoPage homeHref={dashboardPath("home") + fixtureSearch} /> : pages[page]();

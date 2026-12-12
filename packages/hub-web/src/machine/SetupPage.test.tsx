@@ -180,12 +180,4 @@ describe("Setup fixtures", () => {
     expect(steps().getByText(/no GitHub or GitLab remote.*Nothing started/)).toBeVisible();
     expect(steps().queryByRole("link", { name: "View job for Deep analysis" })).not.toBeInTheDocument();
   });
-
-  it("copies the terminal command when there are no repos", async () => {
-    const user = await openHub("/setup?fixture=empty", "Set up a repo");
-    expect(screen.getByRole("heading", { name: "Set up a repo" })).toBeVisible();
-    expect(screen.getByText("mex setup --terminal", { exact: true })).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Copy command" }));
-    expect(await navigator.clipboard.readText()).toBe("mex setup --terminal");
-  });
 });

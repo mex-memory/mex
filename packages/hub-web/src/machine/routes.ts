@@ -18,6 +18,7 @@ export const dashboardRoutes = {
   general: route("settings", "/settings/general", "General", true),
   agents: route("settings", "/settings/agents", "Agents", true),
   setup: route("setup", "/setup"),
+  quick: route("setup", "/setup/quick"),
 } as const;
 
 export type DashboardPage = keyof typeof dashboardRoutes;
