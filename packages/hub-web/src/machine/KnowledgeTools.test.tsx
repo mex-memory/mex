@@ -58,11 +58,11 @@ it("uses repo links and previews a different agent and starting folder", async (
   expect(await screen.findByRole("region", { name: "What the agent gets" })).toHaveTextContent("Not yet accepted:");
   expect(screen.getByRole("region", { name: "What the agent gets" })).toHaveTextContent("4 items");
   await user.selectOptions(screen.getByRole("combobox", { name: "Agent" }), "codex");
-  expect(await screen.findByText("Codex · whole repo")).toBeVisible();
+  expect(await screen.findByText(/^Codex · whole repo/u)).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Starting in Whole repo" }));
   await user.click(await screen.findByRole("button", { name: "Open packages" }));
   await user.click(await screen.findByRole("button", { name: "Use api" }));
-  expect(await screen.findByText("Codex · packages/api")).toBeVisible();
+  expect(await screen.findByText(/^Codex · packages\/api/u)).toBeVisible();
   expect(screen.getByRole("button", { name: "Starting in packages/api" })).toHaveFocus();
   expect(screen.getByRole("region", { name: "What the agent gets" })).toHaveTextContent("1 item");
 });
