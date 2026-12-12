@@ -103,13 +103,16 @@ function projectRun(read: Read, row: JobRow) {
   const progress = repoFileProgress(index?.progress);
   const mapProgress = repoFileProgress(graph?.progress);
   const hookNames = checkpoint.hooks?.names;
+  const ruleFiles = (checkpoint.ruleFiles ?? []).filter(path => safeSetupLine(path) === path);
+  const moreRules = (checkpoint.found?.rule_files ?? 0) - ruleFiles.length;
+  if (ruleFiles.length && moreRules > 0) ruleFiles.push(`${norm(moreRules)} more`);
   const readFiles = index?.state === "done" || index?.state === "done with gaps";
   const readFacts = facts?.state === "done" || facts?.state === "done with gaps";
   const steps: RunStep[] = [
     { kind: "agents", state: checkpoint.hooks ? checkpoint.hooks.off || checkpoint.hooks.slow ? "gaps" : checkpoint.hooks.names?.length ? "done" : "skipped"
       : checkpoint.next === "hooks" ? localState : checkpoint.next === "children" ? "skipped" : "pending",
       text: checkpoint.hooks?.off ? "MEX couldn't connect your agents" : checkpoint.hooks?.slow ? "The agent connection is still starting"
-        : hookNames?.length ? `MEX hooks are installed for ${hookNames.join(" and ")}`
+        : hookNames?.length ? `Connected ${hookNames.join(" and ")}`
         : checkpoint.hooks?.absent ? "No supported agents found" : checkpoint.hooks || params.source === "terminal" && checkpoint.next === "children" ? "Agent connection wasn’t verified for this run" : "Checking your agents" },
     { kind: "files", state: skipped && index?.state === "done" ? "gaps" : stepState(index),
       text: readFiles ? `Read ${norm(index.results)} files` : "Reading repo files",
@@ -119,7 +122,8 @@ function projectRun(read: Read, row: JobRow) {
       : ["read", "finish"].includes(checkpoint.next) ? localState : "pending",
       text: checkpoint.found
         ? `Found ${norm(checkpoint.found.recipes)} ${checkpoint.found.recipes === 1 ? "command" : "commands"} and ${norm(checkpoint.found.rule_files)} rule ${checkpoint.found.rule_files === 1 ? "file" : "files"}${checkpoint.gaps ? ". " + (safeSetupLine(checkpoint.gaps) ?? "Some findings are missing.") : ""}`
-        : "Reading commands and rule files" },
+        : "Reading commands and rule files",
+      ...(ruleFiles.length ? { details: ruleFiles } : {}) },
     { kind: "facts", state: stepState(facts, !params.git || index && !facts ? "skipped" : "pending"),
       text: !facts && !params.git ? "Git history skipped. Needs a Git repo."
         : !facts && index ? "Git history wasn’t read for this setup."

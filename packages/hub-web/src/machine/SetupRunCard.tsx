@@ -76,7 +76,7 @@ export function SetupRunCard({ run, live }: { run: MachineSetupRun; live?: Contr
           const state = run.state === "waiting" && step.state === "running" ? "waiting" : step.state;
           const [Icon, label] = markers[state];
           const progress = state === "running" && step.progress?.total ? step.progress : undefined;
-          const files = step.kind === "rules" && state === "done" && step.details?.length ? step.details : undefined;
+          const files = step.kind === "rules" && (state === "done" || state === "gaps") && step.details?.length ? step.details : undefined;
           return <li key={step.kind} data-state={state}>
             <Icon aria-hidden="true" />
             <div>

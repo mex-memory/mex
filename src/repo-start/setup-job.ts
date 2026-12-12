@@ -113,7 +113,7 @@ async function batch(context: Context, current: SetupCheckpoint): Promise<Result
       const found = setupFound(recipes, { files: rules.files.length, conflicts }, memory);
       const commandsSaved = setupCommandsSaved(commands);
       killAt("free-step", env);
-      return { checkpoint: { ...current, next: "finish", commandsSaved, found, finishedAt: new Date().toISOString(), gaps: commands?.incomplete ? "Some commands couldn't be saved." : rules.note }, summary: "Read commands and rules" };
+      return { checkpoint: { ...current, next: "finish", commandsSaved, found, ruleFiles: rules.files.slice(0, 3).map(file => file.path), finishedAt: new Date().toISOString(), gaps: commands?.incomplete ? "Some commands couldn't be saved." : rules.note }, summary: "Read commands and rules" };
     }
     case "finish": {
       const { listRepositoryFilesAsync } = await import("../knowledge/rule-files.js");

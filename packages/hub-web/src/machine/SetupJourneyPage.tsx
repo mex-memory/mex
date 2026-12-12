@@ -86,7 +86,7 @@ export default function SetupJourneyPage({ page, live, notices, search }: {
   const stillPreparing = runs.some(run => setupInProgress(run) && !run.steps.some(step => step.kind === "rules" && (step.state === "done" || step.state === "gaps")));
   const ready = !!runs.length && !needsHelp && !stillPreparing;
   const needsApproval = agents.data?.agents?.some(agent => agent.id === "codex" && agent.detected === true && agent.trust === "needsApproval");
-  const hooksReady = agents.data?.agents?.some(agent => (agent.id === "codex" || agent.id === "claude-code") && agent.state === "working");
+  const hooksReady = agents.data?.agents?.some(agent => (agent.id === "codex" || agent.id === "claude-code") && (agent.state === "working" || agent.state === "needsApproval"));
   const quickTitle = runs.length ? `Setting up ${quantity(runs.length, "repo")}` : names.quick;
   const questionsTitle = asking.length === 1 ? `${quantity(totalQuestions, "quick question")} about ${asking[0]!.name}`
     : asking.length ? quantity(totalQuestions, "quick question") : "Setup questions";
@@ -101,7 +101,7 @@ export default function SetupJourneyPage({ page, live, notices, search }: {
         <header className={styles.readyHeading}>
           <span className={styles.readyIcon} data-pending={!ready || undefined}>{ready ? <Check aria-hidden="true" /> : <CircleAlert aria-hidden="true" />}</span>
           <h1>{ready ? "You’re set up" : needsHelp ? "Some setup needs your attention" : stillPreparing ? "Setup is still running" : names.ready}</h1>
-          {ready && <p>{hooksReady ? "Your connected agents get MEX from their next session. Open one and work as usual."
+          {ready && <p>{hooksReady ? "Your agents get MEX from their next session. Open one and work as usual."
             : "You can open MEX now and check your agent connections in Settings."}</p>}
           {needsHelp && <p>Open Quick setup to see what happened and try again.</p>}
         </header>

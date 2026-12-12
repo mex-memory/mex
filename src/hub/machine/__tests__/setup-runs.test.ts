@@ -495,7 +495,7 @@ it("checks machine hooks once for a group and checks again when a later repo is 
   await drain();
   expect(install).toHaveBeenCalledTimes(1);
   expect((await list()).map(run => run.steps[0]?.text)).toEqual([
-    "MEX hooks are installed for Claude Code and Codex", "MEX hooks are installed for Claude Code and Codex",
+    "Connected Claude Code and Codex", "Connected Claude Code and Codex",
   ]);
   await start([{ path: repo("hook-later") }]);
   await drain();
@@ -531,6 +531,7 @@ it("Parity stores the same checkouts, commands, rule scan, hints, excludes, agen
   expect(b.found).toMatchObject({ hints: 1, rule_files: 1, recipes: 1 });
   expect(b.caller).toBe("person");
   expect(a.commands_saved).toBe(b.commands_saved);
+  expect((await list()).find(run => run.path === browserPath)?.steps.find(step => step.kind === "rules")).toMatchObject({ details: ["CLAUDE.md"] });
   const recipes = (id: string) => readFactFile<RecipesFile>(writer.location, id, "recipes.json")?.recipes
     .map(recipe => [recipe.package, recipe.purpose, recipe.command, recipe.origin]);
   expect(recipes(aId)).toEqual(recipes(bId));

@@ -32,6 +32,8 @@ export interface SetupCheckpoint {
   hidden?: boolean;
   jobs?: FinishJob[];
   found?: SetupRun["found"];
+  /** The first few rule files found, for the setup card. */
+  ruleFiles?: string[];
   commandsSaved?: boolean;
   changed?: boolean;
   busyRetry?: boolean;
