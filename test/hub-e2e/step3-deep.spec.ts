@@ -290,7 +290,11 @@ for (const [name, run, label] of scenes) {
     await expect(page.getByText(label, { exact: true })).toBeVisible();
     if (name === "waiting") await expect(page.getByText(/acme\/web finishes in about 18 minutes.*Place 2/)).toBeVisible();
     if (name === "failed") await expect(page.getByRole("button", { name: "Try again" })).toBeEnabled();
-    if (name === "finished") await expect(page.getByRole("heading", { name: "These would have fired on your last commits" })).toBeVisible();
+    if (name === "finished") {
+      const example = page.getByRole("region", { name: "These would have fired on your last commits" });
+      await expect(example.getByText("Leave migrations reversible.")).toBeVisible();
+      await expect(example.locator("code")).toHaveCSS("font-family", /^"IBM Plex Mono"/u);
+    }
     await capture(page, "deep-live-" + name);
   });
 }

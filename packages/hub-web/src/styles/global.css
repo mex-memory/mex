@@ -22,6 +22,11 @@
   --font-mono: "IBM Plex Mono", ui-monospace, "SF Mono", Menlo, Consolas, monospace;
 }
 
+/* Browsers draw code in Courier unless told otherwise. */
+@layer base {
+  code, kbd, pre, samp { font-family: var(--font-mono); }
+}
+
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
