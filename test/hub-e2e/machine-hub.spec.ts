@@ -2,7 +2,7 @@ import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { once } from "node:events";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -155,13 +155,13 @@ test("reads every main page from a real empty MEX home with no accessibility vio
     await expect(page.getByText("Found on this computer:")).toHaveCount(0);
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     await page.getByRole("link", { name: "Start setup" }).click();
-    await expect(page).toHaveURL(`${origin}/setup`);
-    await expect(page.getByRole("heading", { name: "Set up a repo" })).toBeVisible();
-    await expect(page.getByText("mex setup --terminal", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Copy command" })).toBeVisible();
+    await expect(page).toHaveURL(`${origin}/setup/choose`);
+    await expect(page.getByRole("heading", { name: "Choose your repos" })).toBeVisible();
+    await expect(page.getByText(/No repos from recent sessions yet/)).toBeVisible();
+    await expect(page.getByRole("region", { name: "Folder browser" })).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
-    await page.getByRole("link", { name: "Activity", exact: true }).click();
+    await page.goto(`${origin}/activity/jobs`);
     await expect(page.getByRole("heading", { name: "Jobs", exact: true, level: 1 })).toBeVisible();
     await expect(page.getByText("No jobs to show.")).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
@@ -225,6 +225,55 @@ test("reads every main page from a real empty MEX home with no accessibility vio
     expect(outbound).toEqual([]);
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     expect(fonts.some(url => /\/assets\/[^/]+-[A-Za-z0-9_-]+\.woff2$/u.test(url))).toBe(true);
+  } finally {
+    try { if (hub) await stopHub(hub.child); }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test("R1 R5 R9 finds first-install session repos through the production routes and opens a real junction or link", async ({ page }) => {
+  // Keep the disposable repo outside the OS temp directories, which the
+  // suggestions intentionally omit. Windows uses a real directory junction.
+  const results = fileURLToPath(new URL("../../test-results/", import.meta.url));
+  mkdirSync(results, { recursive: true });
+  const root = realpathSync(mkdtempSync(join(results, "mex-first-session-")));
+  const env = {
+    ...streamEnvironment(root), GIT_CEILING_DIRECTORIES: root,
+    TMPDIR: join(root, "os-temp"), TEMP: join(root, "os-temp"), TMP: join(root, "os-temp"),
+  };
+  const repo = join(root, "session-repo");
+  const nested = join(repo, "src");
+  const alias = join(root, "link-to-repo");
+  const transcripts = join(root, "claude", "projects", "opaque-folder");
+  const canary = "MEX_FIXTURE_TRANSCRIPT_CONTENT_MUST_STAY_PRIVATE";
+  let hub: Awaited<ReturnType<typeof startHub>> | undefined;
+  const logs: string[] = [];
+  page.on("console", message => logs.push(message.text()));
+  try {
+    mkdirSync(nested, { recursive: true });
+    mkdirSync(env.TMPDIR);
+    execFileSync("git", ["-C", repo, "init", "-q"], { env, timeout: 5000, windowsHide: true });
+    symlinkSync(repo, alias, process.platform === "win32" ? "junction" : "dir");
+    mkdirSync(transcripts, { recursive: true });
+    writeFileSync(join(transcripts, "made-up.jsonl"), JSON.stringify({
+      type: "user", cwd: nested, entrypoint: "cli", message: { content: canary },
+    }) + "\n");
+    hub = await startHub(root, env, await freePort());
+    for (const stream of [hub.child.stdout, hub.child.stderr]) stream?.on("data", chunk => logs.push(String(chunk)));
+    await page.goto(hub.link);
+    const suggestions = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/setup/candidates");
+    await page.getByRole("link", { name: "Start setup" }).click();
+    const response = await suggestions;
+    expect(response.status()).toBe(200);
+    expect(await response.text()).not.toContain(canary);
+    expect(await response.json()).toMatchObject({ candidates: [{ path: repo, agents: [{ agent: "claude-code" }] }] });
+    const row = page.getByRole("checkbox", { name: /session-repo.*Claude Code/ });
+    await expect(row).toBeVisible();
+    await expect(row).not.toBeChecked();
+    await page.getByRole("textbox", { name: "Folder path" }).fill(alias);
+    await page.getByRole("button", { name: "Add path" }).click();
+    await expect(row).toBeChecked();
+    expect(logs.join("\n")).not.toContain(canary);
   } finally {
     try { if (hub) await stopHub(hub.child); }
     finally { rmSync(root, { recursive: true, force: true }); }

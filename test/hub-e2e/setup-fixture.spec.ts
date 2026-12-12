@@ -25,7 +25,7 @@ test("Setup has a keyboard consent path and passes axe across its fixture states
     const scan = async () => expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     const open = async (path: string) => {
       await page.goto(origin + path);
-      await expect(page.getByRole("heading", { level: 1, name: path === "/setup?fixture=empty" ? "Set up a repo" : "Setup", exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1, name: "Setup", exact: true })).toBeVisible();
     };
 
     await page.emulateMedia({ reducedMotion: "reduce" });
@@ -60,7 +60,6 @@ test("Setup has a keyboard consent path and passes axe across its fixture states
       ["/repos/design-kit/setup?fixture=setup", "Done with gaps"],
       ["/repos/docs-site/setup?fixture=setup", "Failed"],
       ["/repos/field-notes/setup?fixture=setup", "No reviews to learn from (no GitHub or GitLab remote). Nothing started."],
-      ["/setup?fixture=empty", "Set up a repo"],
     ]) {
       await open(path);
       await expect(page.getByText(text, { exact: true })).toBeVisible();

@@ -86,7 +86,7 @@ test.describe("MEX dashboard", () => {
         ["/settings/agents?fixture=home", "Settings"],
         ["/settings/agents/codex?fixture=home", "Settings"],
         ["/repos/storefront/setup?fixture=setup", "Setup"],
-        ["/setup?fixture=empty", "Set up a repo"],
+        ["/setup/choose?fixture=empty", "Choose your repos"],
       ]) {
         await open(page, path, heading);
         await scan(page);
@@ -212,7 +212,7 @@ test.describe("MEX dashboard", () => {
     await expect(page).toHaveURL(/\/repos\/storefront\/settings\/repo\?fixture=home$/u);
     await switcher(page).click();
     await page.getByRole("menuitem", { name: "Add repo" }).click();
-    await expect(page.getByRole("heading", { name: "Set up a repo" })).toBeVisible();
-    await expect(page).toHaveURL(/\/setup\?fixture=home&add=repo$/u);
+    await expect(page.getByRole("heading", { name: "Choose your repos" })).toBeVisible();
+    await expect(page).toHaveURL(/\/setup\/choose\?fixture=home$/u);
   });
 });
