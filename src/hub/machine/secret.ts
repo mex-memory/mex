@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { closeSync, fsyncSync, linkSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
+import { closeSync, fstatSync, fsyncSync, linkSync, openSync, readFileSync, renameSync, statSync, unlinkSync, writeSync } from "node:fs";
 import { join } from "node:path";
 
 /**
@@ -23,7 +23,7 @@ export function hubSecretPath(home: string): string {
 /** Read the secret, creating it on first use. Two racing creators agree on one file. */
 export function loadHubSecret(home: string): HubSecret {
   const path = hubSecretPath(home);
-  const existing = readSecret(path);
+  const existing = readHubSecret(home);
   if (existing) return existing;
   const temporary = `${path}.${process.pid}.${randomBytes(6).toString("hex")}`;
   writeSecretFile(temporary, randomBytes(SECRET_BYTES));
@@ -35,8 +35,8 @@ export function loadHubSecret(home: string): HubSecret {
   } finally {
     try { unlinkSync(temporary); } catch { /* already gone */ }
   }
-  const created = readSecret(path);
-  if (!created) throw new Error("The Hub secret could not be created.");
+  const created = readHubSecret(home);
+  if (!created) throw new Error("MEX could not create its sign-in secret.");
   return created;
 }
 
@@ -45,9 +45,10 @@ export function rotateHubSecret(home: string): HubSecret {
   const path = hubSecretPath(home);
   const temporary = `${path}.${process.pid}.${randomBytes(6).toString("hex")}`;
   writeSecretFile(temporary, randomBytes(SECRET_BYTES));
-  renameSync(temporary, path);
-  const rotated = readSecret(path);
-  if (!rotated) throw new Error("The Hub secret could not be replaced.");
+  try { renameSync(temporary, path); }
+  finally { try { unlinkSync(temporary); } catch { /* already renamed */ } }
+  const rotated = readHubSecret(home);
+  if (!rotated) throw new Error("MEX could not replace its sign-in secret.");
   return rotated;
 }
 
@@ -61,19 +62,24 @@ export function hubSecretVersion(home: string): string | undefined {
   }
 }
 
-function readSecret(path: string): HubSecret | undefined {
-  let bytes: Buffer;
+/** Read bytes and identity from one handle, including when sign-out races a request. */
+export function readHubSecret(home: string): HubSecret | undefined {
+  const path = hubSecretPath(home);
+  let fd: number;
   try {
-    bytes = readFileSync(path);
+    fd = openSync(path, "r");
   } catch (error) {
     if ((error as NodeJS.ErrnoException).code === "ENOENT") return undefined;
     throw error;
   }
-  if (bytes.byteLength !== SECRET_BYTES) {
-    throw new Error(`The Hub secret at ${path} is damaged. Delete it to sign every browser out and start again.`);
-  }
-  const stat = statSync(path, { bigint: true });
-  return { bytes, version: `${stat.ino}:${stat.mtimeNs}:${stat.size}` };
+  try {
+    const stat = fstatSync(fd, { bigint: true });
+    if (stat.isFile() && stat.size === BigInt(SECRET_BYTES)) {
+      const bytes = readFileSync(fd);
+      if (bytes.byteLength === SECRET_BYTES) return { bytes, version: `${stat.ino}:${stat.mtimeNs}:${stat.size}` };
+    }
+    throw new Error(`The MEX sign-in secret at ${path} is damaged. Delete it to sign every browser out and start again.`);
+  } finally { closeSync(fd); }
 }
 
 function writeSecretFile(path: string, bytes: Buffer): void {

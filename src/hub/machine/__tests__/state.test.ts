@@ -1,7 +1,7 @@
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openRecord, openRecordReadOnly, type RecordWriter } from "../../../record/index.js";
 import {
   candidatePorts,
@@ -147,6 +147,17 @@ describe("machine Hub state in record.db", () => {
     expect(readBound(writer)).toEqual(bound);
     clearBoundForPid(writer, bound.pid);
     expect(readBound(writer)).toBeUndefined();
+  });
+
+  it("preserves a replacement published while the previous listener is closing", () => {
+    writeBound(writer, BOUND);
+    const replacement: BoundHub = { ...BOUND, pid: BOUND.pid + 1, port: BOUND.port + 1, mode: "terminal" };
+    vi.spyOn(writer, "setting").mockImplementationOnce(() => {
+      writeBound(writer, replacement);
+      return JSON.stringify(BOUND);
+    });
+    clearBound(writer, BOUND.pid, BOUND.port);
+    expect(readBound(writer)).toEqual(replacement);
   });
 
   it("assigns a home ID once and persists it across record opens", () => {

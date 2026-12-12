@@ -1,8 +1,10 @@
+import { MachineHelloSchema } from "@mex/hub-contracts/machine";
 import { createHash, randomBytes } from "node:crypto";
+import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { RecordReader, RecordWriter } from "../../record/index.js";
-import { mexHomeDir } from "../../global-config.js";
-import { loadHubSecret } from "./secret.js";
+import { realPath } from "../../record/project.js";
+import { loadHubSecret, readHubSecret } from "./secret.js";
 import { BOOTSTRAP_TTL_MS, bootstrapKey, newBootstrapToken } from "./security.js";
 
 /**
@@ -23,6 +25,11 @@ export const LAUNCH_KEEPALIVE_MS = 5 * 60_000;
 
 export type HubMode = "background" | "terminal";
 
+export interface PortMove {
+  readonly from: number;
+  readonly reason: "other-program" | "other-home" | "previous-version" | "unavailable";
+}
+
 export interface BoundHub {
   readonly port: number;
   readonly pid: number;
@@ -30,6 +37,7 @@ export interface BoundHub {
   readonly homeId: string;
   readonly mode: HubMode;
   readonly at: string;
+  readonly portMove?: PortMove;
 }
 
 type Reader = Pick<RecordReader, "setting"> | Pick<RecordWriter, "setting">;
@@ -71,11 +79,15 @@ export function candidatePorts(preferred: number): number[] {
 }
 
 export function readBound(reader: Reader): BoundHub | undefined {
-  const raw = reader.setting(SCOPE, "bound");
+  return parseBound(reader.setting(SCOPE, "bound"));
+}
+
+function parseBound(raw: string | undefined): BoundHub | undefined {
   if (!raw) return undefined;
   try {
     const value = JSON.parse(raw) as Partial<BoundHub>;
-    if (typeof value.port !== "number" || typeof value.pid !== "number" || typeof value.version !== "string"
+    if (typeof value.port !== "number" || !Number.isInteger(value.port) || value.port < 1 || value.port > 65_535
+      || typeof value.pid !== "number" || typeof value.version !== "string"
       || typeof value.homeId !== "string" || (value.mode !== "background" && value.mode !== "terminal")
       || typeof value.at !== "string") return undefined;
     return value as BoundHub;
@@ -88,18 +100,69 @@ export function writeBound(writer: RecordWriter, bound: BoundHub): void {
   put(writer, "bound", JSON.stringify(bound));
 }
 
-/** Clear the row only if it is still ours, so a newer Hub's address is never erased. */
-export function clearBound(writer: RecordWriter, pid: number, port: number): void {
-  const current = readBound(writer);
-  if (current && current.pid === pid && current.port === port) {
-    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key='bound'").run(SCOPE);
+/** Publish only if another listener hasn't won since we started binding. */
+export function publishBound(writer: RecordWriter, bound: BoundHub, previous: BoundHub | undefined): boolean {
+  writer.db.exec("BEGIN IMMEDIATE");
+  try {
+    const current = readBound(writer);
+    const changed = current && JSON.stringify(current) !== JSON.stringify(previous);
+    if (!changed) writeBound(writer, bound);
+    writer.db.exec("COMMIT");
+    return !changed;
+  } catch (error) {
+    writer.db.exec("ROLLBACK");
+    throw error;
   }
 }
 
+/** Probe the loopback listener without following redirects to a different address. */
+export async function probeHello(port: number, timeoutMs = 300) {
+  try {
+    const response = await fetch(`http://127.0.0.1:${port}/api/v1/hello`, {
+      redirect: "error", signal: AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs))),
+    });
+    if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("application/json")) {
+      await response.body?.cancel();
+      return undefined;
+    }
+    const reader = response.body.getReader();
+    const buffer = Buffer.alloc(1_024);
+    let size = 0;
+    try {
+      for (;;) {
+        const chunk = await reader.read();
+        if (chunk.done) break;
+        if (size + chunk.value.length > buffer.length) {
+          await reader.cancel();
+          return undefined;
+        }
+        buffer.set(chunk.value, size);
+        size += chunk.value.length;
+      }
+    } finally { reader.releaseLock(); }
+    const parsed = MachineHelloSchema.safeParse(JSON.parse(buffer.toString("utf8", 0, size)));
+    return parsed.success ? parsed.data : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Clear the row only if it is still ours, so a newer Hub's address is never erased. */
+export function clearBound(writer: RecordWriter, pid: number, port: number): void {
+  clearMatchingBound(writer, bound => bound.pid === pid && bound.port === port);
+}
+
 /** A process that stops clears the address its Hub published, whichever port that was. */
-export function clearBoundForPid(writer: RecordWriter, pid: number): void {
-  const current = readBound(writer);
-  if (current && current.pid === pid) writer.db.prepare("DELETE FROM settings WHERE scope=? AND key='bound'").run(SCOPE);
+export function clearBoundForPid(writer: RecordWriter, pid: number, mode?: HubMode): void {
+  clearMatchingBound(writer, bound => bound.pid === pid && (mode === undefined || bound.mode === mode));
+}
+
+function clearMatchingBound(writer: RecordWriter, matches: (bound: BoundHub) => boolean): void {
+  const raw = writer.setting(SCOPE, "bound");
+  const current = parseBound(raw);
+  if (raw && current && matches(current)) {
+    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key='bound' AND value=?").run(SCOPE, raw);
+  }
 }
 
 /** Mint the one-time sign-in token for a printed link; sweeps expired ones. */
@@ -112,7 +175,9 @@ export function mintBootstrap(writer: RecordWriter, now = Date.now()): string {
 
 /** Use a sign-in token. True exactly once per token, and only before it expires. */
 export function consumeBootstrap(writer: RecordWriter, token: string, now = Date.now()): boolean {
-  const key = `bootstrap.${bootstrapKey(loadHubSecret(writer.location.home).bytes, token)}`;
+  const secret = readHubSecret(writer.location.home);
+  if (!secret) return false;
+  const key = `bootstrap.${bootstrapKey(secret.bytes, token)}`;
   const row = writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=? RETURNING value").get(SCOPE, key) as { value?: string } | undefined;
   if (!row?.value) return false;
   const expires = Date.parse(row.value);
@@ -134,9 +199,12 @@ export function keepHubOpen(writer: RecordWriter, untilMs: number): void {
     .run(new Date(untilMs).toISOString(), new Date(untilMs).toISOString());
 }
 
-function isDefaultHome(home: string): boolean {
-  if (process.env.MEX_HOME?.trim()) return false;
-  return samePath(resolve(home), resolve(mexHomeDir()));
+export function isDefaultHome(home: string, env = process.env): boolean {
+  if (env.MEX_HOME?.trim()) return false;
+  const defaultHome = resolve(homedir(), ".mex");
+  let canonical = defaultHome;
+  try { canonical = realPath(defaultHome); } catch { /* The default home may not exist. */ }
+  return samePath(resolve(home), canonical);
 }
 
 function samePath(left: string, right: string): boolean {

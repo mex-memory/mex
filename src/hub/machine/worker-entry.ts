@@ -12,7 +12,8 @@ let hub: RunningMachineHub | undefined;
 const data = (workerData ?? {}) as HubWorkerData;
 
 parentPort?.on("message", (message: unknown) => {
-  if (message === "stop") void stop();
+  const request = message as { type?: string; reason?: "updated" } | null;
+  if (request?.type === "stop") void stop(request.reason);
 });
 
 void (async () => {
@@ -25,6 +26,6 @@ void (async () => {
   }
 })();
 
-async function stop(): Promise<void> {
-  try { await hub?.close(); } finally { process.exit(0); }
+async function stop(reason?: "updated"): Promise<void> {
+  try { await hub?.close(reason); } finally { process.exit(0); }
 }

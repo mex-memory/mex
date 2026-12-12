@@ -1,11 +1,11 @@
 import { getEventListeners, once } from "node:events";
-import { mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
 import { createServer, type Server } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openRecord } from "../../../record/index.js";
-import { runMachineHub, type MachineHubCommandOptions } from "../command.js";
+import { BACKGROUND_WAIT_MS, findLiveHub, launchMachineHub, runMachineHub, waitForHub, type MachineHubCommandOptions } from "../command.js";
 import { startMachineHub, type RunningMachineHub } from "../serve.js";
 
 const TERMINAL_MESSAGE = "Running from this terminal";
@@ -124,7 +124,7 @@ describe("runMachineHub", () => {
     await run.finished;
 
     const lines = run.lines();
-    expect(lines).toContain("MEX Hub: " + existingHub.origin + "/");
+    expect(lines).toContain("MEX: " + existingHub.origin + "/");
     expect(lines.join("\n")).not.toContain(TERMINAL_MESSAGE);
     expect(run.ensure).not.toHaveBeenCalled();
     expect(controller.signal.aborted).toBe(false);
@@ -144,9 +144,51 @@ describe("runMachineHub", () => {
     const lines = run.lines();
     const { port } = printedLink(lines);
     expect(Number(port)).not.toBe(address.port);
-    expect(lines.join("\n")).toContain("The Hub moved to :" + port + " because :" + address.port + " is in use");
+    expect(lines.join("\n")).toContain("MEX moved to :" + port + " because :" + address.port + " is in use by another program.");
     expect(occupant.listening).toBe(true);
     expect(occupant.address()).toEqual(address);
+  });
+
+  it("identifies another home on an explicit port and keeps both sign-in links isolated", async () => {
+    const other = join(home, "other-home");
+    existingHub = await startMachineHub({ home: other, cache: home, port: 0, assetRoot: null, mode: "background" });
+    const launch = await launchMachineHub({ home, cache: home, port: existingHub.port, env: {} });
+    try {
+      expect(launch).toMatchObject({
+        home: { path: realpathSync(home), isDefault: false }, mode: "terminal",
+        portMove: { from: existingHub.port, reason: "other-home" },
+      });
+      expect(launch.port).not.toBe(existingHub.port);
+      expect(launch.terminal?.homeId).not.toBe(existingHub.homeId);
+      expect(launch.origin).toBe(`http://127.0.0.1:${launch.port}`);
+      const link = new URL(launch.buildSignInLink("/setup?repo=test#folder=%2Ftmp%2Fexample&token=ignored"));
+      expect(link.pathname + link.search).toBe("/setup?repo=test");
+      expect(() => launch.buildSignInLink("//elsewhere.example/")).toThrow();
+      const fragment = new URLSearchParams(link.hash.slice(1));
+      expect(fragment.getAll("token")).toEqual([expect.stringMatching(/^[A-Za-z0-9_-]{43}$/u)]);
+      expect(fragment.get("folder")).toBe("/tmp/example");
+      const token = fragment.get("token");
+      const exchange = (origin: string) => fetch(origin + "/api/v1/session/bootstrap", {
+        method: "POST",
+        headers: { origin, "content-type": "application/json", connection: "close" },
+        body: JSON.stringify({ token }),
+        signal: AbortSignal.timeout(5_000),
+      });
+      expect((await exchange(existingHub.origin)).status).toBe(401);
+      expect((await exchange(launch.origin)).status).toBe(201);
+    } finally { await launch.terminal?.close(); }
+  });
+
+  it.each([{ MEX_OFF: "1" }, { MEX_BACKGROUND: "0" }])("keeps a fully disabled dashboard off for %j", async (env) => {
+    const ensure = vi.fn();
+    await expect(launchMachineHub({ home, cache: home, env, ensure })).rejects.toThrow("MEX is off");
+    expect(ensure).not.toHaveBeenCalled();
+  });
+
+  it("observes a missing dashboard address without initializing the home", async () => {
+    const absent = join(home, "absent");
+    await expect(findLiveHub({ home: absent, cache: home }, "unknown")).resolves.toBeUndefined();
+    expect(existsSync(absent)).toBe(false);
   });
 
   it("prints a sign-in link that can be exchanged exactly once at the running Hub", async () => {
@@ -182,4 +224,18 @@ describe("runMachineHub", () => {
     expect(getEventListeners(controller.signal, "abort")).toHaveLength(0);
     await run.finished;
   });
+});
+
+it("bounds the entire background wait including probes and polling pauses", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "performance"] });
+  try {
+    const failedProbe = vi.fn((timeout: number) =>
+      new Promise<undefined>((resolve) => setTimeout(resolve, timeout, undefined)));
+    const start = performance.now();
+    const result = waitForHub(BACKGROUND_WAIT_MS, failedProbe);
+    await vi.runAllTimersAsync();
+    expect(await result).toBeUndefined();
+    expect(performance.now() - start).toBe(BACKGROUND_WAIT_MS);
+    expect(failedProbe.mock.calls.map(([timeout]) => timeout)).toEqual([300, 300, 300, 150]);
+  } finally { vi.useRealTimers(); }
 });

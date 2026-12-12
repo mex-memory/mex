@@ -15,7 +15,7 @@ test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a use
   const env = {
     ...process.env,
     ...isolatedHome(root),
-    MEX_BACKGROUND: "0",
+    MEX_BACKGROUND: "",
     MEX_TELEMETRY: "0",
     MEX_OFF: "0",
     DO_NOT_TRACK: "1",
@@ -131,7 +131,7 @@ test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a use
 test("reads every main page from a real empty MEX home with no accessibility violations", async ({ page }) => {
   const root = mkdtempSync(join(tmpdir(), "mex-empty-hub-e2e-"));
   const env = {
-    ...process.env, ...isolatedHome(root), MEX_BACKGROUND: "0", MEX_TELEMETRY: "0", MEX_OFF: "0", DO_NOT_TRACK: "1",
+    ...process.env, ...isolatedHome(root), MEX_BACKGROUND: "", MEX_TELEMETRY: "0", MEX_OFF: "0", DO_NOT_TRACK: "1",
     PATH: join(root, "empty-bin"),
     COPILOT_HOME: join(root, "copilot"), XDG_CONFIG_HOME: join(root, "config"),
   };
@@ -139,8 +139,17 @@ test("reads every main page from a real empty MEX home with no accessibility vio
   try {
     hub = await startHub(root, env, await freePort());
     const outbound: string[] = [];
+    const fonts: string[] = [];
     const origin = new URL(hub.link).origin;
-    page.on("request", (request) => { if (new URL(request.url()).origin !== origin) outbound.push(request.url()); });
+    await page.route("**/*", (route) => {
+      const request = route.request();
+      if (new URL(request.url()).origin !== origin) {
+        outbound.push(request.url());
+        return route.abort("internetdisconnected");
+      }
+      if (request.resourceType() === "font") fonts.push(request.url());
+      return route.continue();
+    });
     await page.goto(hub.link);
     await expect(page.getByRole("heading", { name: "Teach your coding agents how your team works." })).toBeVisible();
     await expect(page.getByText("Found on this computer:")).toHaveCount(0);
@@ -214,11 +223,65 @@ test("reads every main page from a real empty MEX home with no accessibility vio
     await expect(uninstall).toHaveCSS("opacity", "1");
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     expect(outbound).toEqual([]);
+    await page.evaluate(() => document.fonts.ready.then(() => undefined));
+    expect(fonts.some(url => /\/assets\/[^/]+-[A-Za-z0-9_-]+\.woff2$/u.test(url))).toBe(true);
   } finally {
     try { if (hub) await stopHub(hub.child); }
     finally { rmSync(root, { recursive: true, force: true }); }
   }
 });
+
+test("recovers after an interrupted stream and recognizes when the listener stops", async ({ page }) => {
+  const root = mkdtempSync(join(tmpdir(), "mex-stream-reconnect-"));
+  const env = streamEnvironment(root);
+  let hub: Awaited<ReturnType<typeof startHub>> | undefined;
+  try {
+    hub = await startHub(root, env, await freePort());
+    let restored = false;
+    let refreshed = 0;
+    page.on("request", (request) => {
+      if (restored && new URL(request.url()).pathname === "/api/v1/home") refreshed++;
+    });
+    await page.route("**/api/v1/events", route => restored ? route.continue() : route.fulfill({
+      status: 200, contentType: "text/event-stream", body: "retry: 200\n\n",
+    }));
+    await page.goto(hub.link);
+    await expect(page.getByText(/^Reconnecting to MEX…/u)).toBeVisible();
+
+    restored = true;
+    await expect.poll(() => refreshed).toBeGreaterThan(0);
+    await expect(page.getByText(/^Reconnecting to MEX…/u)).toBeHidden();
+    await stopHub(hub.child);
+    await expect(page.getByText(/MEX stopped running/u)).toBeVisible({ timeout: 10_000 });
+  } finally {
+    try { if (hub) await stopHub(hub.child); }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+test("polls a reachable dashboard when only the event stream is blocked", async ({ page }) => {
+  const root = mkdtempSync(join(tmpdir(), "mex-stream-blocked-"));
+  let hub: Awaited<ReturnType<typeof startHub>> | undefined;
+  try {
+    hub = await startHub(root, streamEnvironment(root), await freePort());
+    await page.route("**/api/v1/events", route => route.abort("blockedbyclient"));
+    await page.goto(hub.link);
+    await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
+    await expect(page.getByText(/Live updates are off/iu)).toBeVisible({ timeout: 15_000 });
+    const poll = await page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/home" && response.ok());
+    expect(poll.status()).toBe(200);
+    await expect(page.getByText(/MEX stopped running/u)).toBeHidden();
+  } finally {
+    try { if (hub) await stopHub(hub.child); }
+    finally { rmSync(root, { recursive: true, force: true }); }
+  }
+});
+
+function streamEnvironment(root: string): NodeJS.ProcessEnv {
+  return {
+    ...process.env, ...isolatedHome(root), MEX_BACKGROUND: "", MEX_TELEMETRY: "0", MEX_OFF: "0", MEX_OFFLINE: "1", DO_NOT_TRACK: "1",
+  };
+}
 
 
 function isolatedHome(root: string): NodeJS.ProcessEnv {

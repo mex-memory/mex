@@ -180,7 +180,7 @@ describe("background status", () => {
     const now = Date.parse("2026-12-07T02:22:35.000Z");
     lease(now, { hubUntil: now + 60_000 });
     activity(now - 12 * 60_000);
-    expect(describeBackground(backgroundStatus(writer, now), now)).toBe("Background: up while the Hub is open.");
+    expect(describeBackground(backgroundStatus(writer, now), now)).toBe("Background: running while the MEX dashboard is open.");
     writer.db.prepare("UPDATE background SET hub_until=NULL WHERE id=1").run();
     writer.db.prepare("UPDATE settings SET value=? WHERE scope='background' AND key='activity'")
       .run(JSON.stringify({ at: new Date(now).toISOString(), busy: "graph" }));
