@@ -64,7 +64,7 @@ function toHubJob(job: JobProjection, details: JobDetails | undefined, reader?: 
   const progress = count?.total ? { completed: count.done, total: count.total } : deep ? undefined : progressFor(job.doing);
   const state = stateFor(job, details?.failures ?? 0);
   if (deep && state.phase === "failed") state.cause = deepFailure(job.reason ?? null);
-  if (deep && state.phase === "waiting") state.reason = "Open Deep analysis to see why it’s waiting.";
+  if (job.kind === "learn-deeper" && state.phase === "waiting") state.reason = "Open Deep analysis to see why it’s waiting.";
   const { used, estimate } = job.tokens;
   return {
     id: job.id, repoId: details?.project_id ?? "", label: job.label, kind: job.kind,

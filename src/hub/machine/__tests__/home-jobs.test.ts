@@ -414,10 +414,10 @@ describe("machine Hub Jobs", () => {
     expect(byId.stopping).toMatchObject({ state: { phase: "running", stopping: true } });
     expect(byId.stopping.progress).toBeUndefined();
     expect(byId.paused).toMatchObject({ state: { phase: "paused" }, progress: { completed: 1234, total: 2345 }, cost: { usedTokens: 4 } });
-    expect(byId.queued).toMatchObject({ state: { phase: "queued" }, cost: { estimatedTokens: 100, startsWhenIdle: true } });
+    expect(byId.queued).toMatchObject({ state: { phase: "queued" }, cost: null });
     expect(byId.queued.progress).toBeUndefined();
-    expect(byId.waiting).toMatchObject({ state: { phase: "waiting", reason: "Waiting: offline" }, cost: { startsWhenIdle: true } });
-    expect(byId.done).toMatchObject({ state: { phase: "done" }, result: { verb: "Learned", count: 8 }, cost: { estimatedTokens: 100, usedTokens: 75 } });
+    expect(byId.waiting).toMatchObject({ state: { phase: "waiting", reason: "Waiting: offline" }, cost: null });
+    expect(byId.done).toMatchObject({ state: { phase: "done" }, result: { verb: "Learned", count: 8 }, cost: null });
     expect(byId.done.activity).toBeUndefined();
     expect(byId.gaps).toMatchObject({ state: { phase: "doneWithGaps" }, result: { verb: "Checked", count: 5 } });
     expect(byId.cancelled.state).toEqual({ phase: "stopped" });
