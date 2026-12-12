@@ -139,8 +139,8 @@ export function frontDoorLines(
       "● MEX is ready, but this is a remote machine, so it can't open your browser.",
       "  On your own computer, run:",
       `    ${tunnel}`,
-      `  then open ${address}`,
-      `  ${link}`,
+      "  Then open this link there:",
+      `    ${link}`,
       "  Using VS Code Remote? It forwards the link for you; just click it.",
       `  ${TERMINAL_PREFERENCE}`,
     );
