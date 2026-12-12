@@ -263,8 +263,10 @@ export function readRecordSnapshot<T>(
     if (!before) return use(undefined);
     const wal = stat(file + "-wal"), shm = stat(file + "-shm");
     const walMode = !wal || !shm ? hasWalHeader() : true;
-    if (walMode && !!wal !== !!shm) continue;
-    if (wal || !walMode) {
+    // One sidecar alone is usually another process mid-open or mid-close. If it
+    // is still alone on the second look, a crash or a copy left it: let SQLite recover it.
+    if (walMode && !!wal !== !!shm && attempt === 0) continue;
+    if (wal || shm || !walMode) {
       const reader = readOnly(file, name);
       try { return use(reader); } finally { reader?.close(); }
     }
