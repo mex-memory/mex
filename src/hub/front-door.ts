@@ -1,5 +1,5 @@
 import { OPEN_MEX_COMMAND, type MachineRepoSetup } from "@mex/hub-contracts/machine";
-import { homedir } from "node:os";
+import { homedir, hostname } from "node:os";
 import { openHooksReadOnly, openRecordReadOnly } from "../record/index.js";
 import { recordLocation, type LocationOptions } from "../record/location.js";
 import { absolutePath, realPath } from "../record/project.js";
@@ -26,7 +26,7 @@ export function frontDoor(input: CallerInput & { platform?: NodeJS.Platform } = 
     || (ssh && env.TERM_PROGRAM === "vscode");
   const wsl = platform === "linux" && Boolean(env.WSL_DISTRO_NAME || env.WSL_INTEROP);
   const display = platform !== "linux" || wsl || Boolean(env.DISPLAY || env.WAYLAND_DISPLAY);
-  const host = env.HOSTNAME || env.COMPUTERNAME;
+  const host = env.HOSTNAME || env.COMPUTERNAME || (ssh && input.env === undefined ? hostname() : undefined);
   const user = env.USER || env.LOGNAME || env.USERNAME;
   const validHost = host && /^[a-z\d][a-z\d.-]*$/iu.test(host);
   const validUser = user && /^[a-z\d_][\w.-]*$/iu.test(user);
@@ -60,12 +60,16 @@ export function landingPath(input: {
   return `/repos/${encodeURIComponent(id)}${unfinished ? "/setup" : ""}`;
 }
 
-export function readLanding(location: LocationOptions, cwd: string, env: NodeJS.ProcessEnv, firstAgentRepo?: string): { path: string; firstSetup: boolean } {
-  const canonical = realPath(cwd);
+export function canSetUpHere(canonical: string, env: NodeJS.ProcessEnv): boolean {
   const home = env[process.platform === "win32" ? "USERPROFILE" : "HOME"] || homedir();
   let canonicalHome: string;
   try { canonicalHome = realPath(home); } catch { canonicalHome = absolutePath(home); }
-  if (refusedReason(canonical, canonicalHome)) return { path: "/", firstSetup: true };
+  return !refusedReason(absolutePath(canonical), canonicalHome);
+}
+
+export function readLanding(location: LocationOptions, cwd: string, env: NodeJS.ProcessEnv, firstAgentRepo?: string): { path: string; firstSetup: boolean } {
+  const canonical = realPath(cwd);
+  if (!canSetUpHere(canonical, env)) return { path: "/", firstSetup: true };
   return readStore(openRecordReadOnly, location, reader => {
     const checkout = reader?.checkout(canonical);
     const hasRepos = !!checkout || !!reader?.get("SELECT 1 FROM projects LIMIT 1");

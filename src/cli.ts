@@ -257,17 +257,18 @@ async function openDashboard(options: RepoStartOptions, door: FrontDoor, display
 
 async function runDashboardEntry(options: RepoStartOptions): Promise<void> {
   dashboardEntry = true;
-  const { frontDoor, launchPermissionMessage, outsideSandboxLine, readLanding, remoteConnection } = await import("./hub/front-door.js");
+  const { canSetUpHere, frontDoor, launchPermissionMessage, outsideSandboxLine, readLanding, remoteConnection } = await import("./hub/front-door.js");
   const door = frontDoor();
   try {
-    if (door.caller === "person" && door.connection !== "local") {
+    const setupHere = () => canSetUpHere(realpathSync(process.cwd()), process.env);
+    if (door.caller === "person" && door.connection !== "local" && setupHere()) {
       showFirstRunNotice();
       await runRepoStartCommand(options, () => openDashboard(options, door, { openBrowser: false }));
       return;
     }
     let firstSetup = true;
     let firstAgentRepo: string | undefined;
-    if (door.caller === "agent" && !remoteConnection(door)) {
+    if (door.caller === "agent" && !remoteConnection(door) && setupHere()) {
       firstSetup = readLanding({}, process.cwd(), process.env).firstSetup;
       const setupOutput: string[] = [];
       const result = await startRepo(options, { interactive: false, freeOnly: true, write: line => setupOutput.push(line) });
