@@ -4,7 +4,8 @@ import { randomUUID } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { behaviorHookBinary } from "../../../hooks/__tests__/fixtures/behavior-hook.js";
 import * as ruleCache from "../../../knowledge/rule-cache.js";
 import { MAX_RULE_FILE_BYTES } from "../../../knowledge/rule-files.js";
 import { serializeEntry } from "../../../knowledge/entry.js";
@@ -27,6 +28,12 @@ const host = new URL(ORIGIN).host;
 const now = () => Date.parse("2026-11-25T12:00:00.000Z");
 const RULE = "# Testing\n\nRun `npm run test:legacy` before committing.\n";
 const MISSING_EVALUATOR = "A brief needs MEX's native check evaluator; reinstall MEX or set MEX_HOOK_BINARY.";
+const realHook = process.env.MEX_TEST_REAL_HOOK_BINARY === "1" && children.spawnSync("go", ["version"], { encoding: "utf8", windowsHide: true }).status === 0;
+let hookFolder: string | undefined, builtHook: Promise<string> | undefined;
+// The first test to need it pays for the Go build.
+const REAL_HOOK_TIMEOUT_MS = 300_000;
+const realBinary = () => builtHook ??= behaviorHookBinary(hookFolder = mkdtempSync(join(tmpdir(), "mex-knowledge-hook-")));
+afterAll(() => { if (hookFolder) rmSync(hookFolder, { recursive: true, force: true, maxRetries: 5 }); });
 let base: string, home: string, binary: string, writer: RecordWriter, cookie: string, csrf: string;
 let app: ReturnType<typeof createMachineHubApp>;
 let useBinary: (path: string) => void;
@@ -244,8 +251,8 @@ describe("Rule files", () => {
     expect((await update(scope, "apply", preview.revision, "retry")).state).toBe("updated");
   });
 
-  it.skipIf(process.env.MEX_TEST_REAL_HOOK_BINARY !== "1")("changes a saved setup answer through the gate and retires its old decision", async () => {
-    useBinary(process.env.MEX_HOOK_BINARY!);
+  it.skipIf(!realHook)("changes a saved setup answer through the gate and retires its old decision", async () => {
+    useBinary(await realBinary());
     const scope = repo();
     const first = "# Testing\n\nRun `npm run test:ui`.\n";
     const second = "# Testing\n\nRun `npm run test:unit`.\n";
@@ -269,7 +276,7 @@ describe("Rule files", () => {
     expect((await rules(scope)).conflicts[0]).toMatchObject({ chosen: expect.stringContaining("test:ui"), gives: expect.stringContaining("test:unit") });
     expect(readFileSync(join(scope.checkout, "AGENTS.md"), "utf8")).toBe(first);
     expect(readFileSync(join(scope.checkout, "CLAUDE.md"), "utf8")).toBe(second);
-  }, 12_000);
+  }, REAL_HOOK_TIMEOUT_MS);
 });
 
 const nativeReply = {
@@ -344,8 +351,8 @@ describe("Brief preview", () => {
     }
   });
 
-  it.skipIf(process.env.MEX_TEST_REAL_HOOK_BINARY !== "1")("a real preview leaves out a broken note and writes no delivery or check", async () => {
-    useBinary(process.env.MEX_HOOK_BINARY!);
+  it.skipIf(!realHook)("a real preview leaves out a broken note and writes no delivery or check", async () => {
+    useBinary(await realBinary());
     const scope = repo();
     put(join(scope.checkout, "package.json"), '{ "scripts": { "test": "new" } }');
     const notes = join(dirname(cachePath(scope)), "notes");
@@ -368,7 +375,7 @@ describe("Brief preview", () => {
     expect(snapshot()).toEqual(before);
     expect(existsSync(writer.location.hooks)).toBe(false);
     expect(existsSync(cachePath(scope))).toBe(false);
-  });
+  }, REAL_HOOK_TIMEOUT_MS);
 
   it("returns the evaluator's unavailable message", async () => {
     const response = await post("/brief", { ...repo(), agent: "claude-code" });
