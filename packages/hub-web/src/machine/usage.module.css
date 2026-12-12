@@ -1,7 +1,7 @@
 .page {
   display: grid;
   width: 100%;
-  max-width: 920px;
+  max-width: 1120px;
   min-width: 0;
   gap: 16px;
   margin-inline: auto;

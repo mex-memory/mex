@@ -2,12 +2,12 @@
   display: grid;
   gap: 22px;
   width: 100%;
-  max-width: 920px;
+  max-width: 1120px;
   margin-inline: auto;
   min-width: 0;
   overflow-wrap: anywhere;
 }
-:global(#main-content) > :has(> .page) { max-width: 920px; }
+:global(#main-content) > :has(> .page) { max-width: 1120px; }
 .page > header:has(h2:not(:focus)):not(:has(a)) {
   position: absolute;
   width: 1px;
