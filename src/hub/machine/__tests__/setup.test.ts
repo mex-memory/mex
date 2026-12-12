@@ -681,22 +681,26 @@ describe("Deep analysis live read", () => {
     writer.db.prepare("UPDATE jobs SET state='running', owner=?, tokens_used=94832 WHERE id=?").run("foreground:" + process.pid + ":fixture", id);
     const save = writer.db.prepare("INSERT INTO settings VALUES(?,?,?)");
     save.run(repo.id, activityKey(id), JSON.stringify({
-      stage: 0, done: 2, total: 5, unit: "pull requests", tokens: 94832, current: { subject: "PR #21", title: "<img src=x> @reviewer" },
+      stage: 0, done: 2, total: 5, unit: "pull requests", tokens: 94832, current: { subject: "PR #21", title: "<img src=x> @reviewer bumps @types/node" },
     }));
     save.run(repo.id, deepRulesKey(id), JSON.stringify(Array.from({ length: 70 }, (_, index) => ({
-      id: "rule-" + index, text: index === 0 ? "Example password=not-a-real-secret" : "Rule " + index,
-      status: index > 7 ? "trial" : "question", entryId: "mx_example" + index,
+      id: "rule-" + index, text: index === 0 ? "Example password=not-a-real-secret" : index === 1 ? "Mark services with @Injectable" : "Rule " + index,
+      status: index === 9 ? "checking" : index > 7 ? "trial" : "question", entryId: "mx_example" + index,
     }))));
     const body = await (await request(runPath(repo))).text();
     expect(body).not.toMatch(/94832|tokens|not-a-real-secret|@reviewer/iu);
     const { run } = MachineDeepRunSchema.parse(JSON.parse(body));
-    expect(run).toMatchObject({ current: { subject: "PR #21", title: "<img src=x> [name hidden]" }, progress: { done: 2, total: 5 }, stage: "Read sources" });
+    expect(run).toMatchObject({ current: { subject: "PR #21", title: "<img src=x> [name hidden] bumps @types/node" }, progress: { done: 2, total: 5 }, stage: "Read sources" });
     expect(run?.questions).toHaveLength(5);
     expect(run?.rules).toHaveLength(60);
     expect(run?.rules[0]?.text).toBe("[Private text hidden]");
+    expect(run?.rules[1]?.text).toBe("Mark services with @Injectable");
+    expect(run?.rules.filter(rule => rule.status === "checking")).toHaveLength(1);
     const jobs = await (await request("/jobs")).text();
     expect(jobs).not.toMatch(/94832|estimatedTokens|usedTokens/iu);
     expect(MachineJobsSchema.parse(JSON.parse(jobs))[0]?.progress).toEqual({ completed: 2, total: 5 });
+    writer.db.prepare("UPDATE jobs SET state='done', owner=NULL WHERE id=?").run(id);
+    expect((await liveAnalysis(repo))?.rules.filter(rule => rule.status === "checking")).toEqual([]);
   });
 
   it("finishes the first repo before the second and keeps their order across worker restart", async () => {

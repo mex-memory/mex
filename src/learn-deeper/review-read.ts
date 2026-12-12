@@ -1,4 +1,4 @@
-import { displayDeepText, type Subject } from "./activity.js";
+import { displayDeepTitle, type Subject } from "./activity.js";
 import { randomUUID } from "node:crypto";
 import { join } from "node:path";
 import type { DatabaseSync } from "node:sqlite";
@@ -475,7 +475,7 @@ async function snapshot(forge: ForgeClient, checkpoint: Checkpoint, state: RunSt
         try {
           const first = group[0];
           if (first && showCounts) {
-            progress.current = { subject: `PR #${first.id}`, title: displayDeepText(first.title, 160) };
+            progress.current = { subject: `PR #${first.id}`, title: displayDeepTitle(first.title) };
             report?.();
           }
           const read = await captureChanges(client, group.map(({ source, id, at }) => ({ source, point: { id, at } }) satisfies ForgeItem));

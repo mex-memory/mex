@@ -75,7 +75,7 @@ export function sourceSubject(candidate: Candidate | undefined, fallback: string
   if (!candidate) return { subject: fallback };
   const subject = candidate.pull ? `PR #${candidate.pull}`
     : candidate.kind === "revert" ? "Revert" : displayDeepText(candidate.path, 160) ?? fallback;
-  const title = displayDeepText(candidate.title, 160);
+  const title = displayDeepTitle(candidate.title);
   return { subject, ...(title && { title }) };
 }
 
@@ -161,7 +161,19 @@ export function displayDeepText(value: unknown, limit = 400): string | undefined
   if (!clean) return;
   try { assertNoSecrets(clean); }
   catch { return "[Private text hidden]"; }
-  return clean.replace(/@[\w-]+/gu, "[name hidden]").slice(0, limit);
+  return clean.slice(0, limit);
+}
+
+/** A pull request title is the author's own words, so hide people it names. A scoped package stays readable. */
+export function displayDeepTitle(value: unknown): string | undefined {
+  return displayDeepText(value, 1_000)
+    ?.replace(/[^\s@]+@[^\s@]+\.[A-Za-z]{2,}/gu, "[name hidden]")
+    .replace(/(?<![\w@/])@[\w-]+(?![\w/-])/gu, "[name hidden]").slice(0, 160);
+}
+
+/** The same feed, written outside a publication. Watching a job cannot hold up the job. */
+export function noteDeepRules(context: Pick<BatchContext<unknown, unknown>, "writer" | "job">, changes: DeepRule[]): void {
+  try { saveDeepRules(context, changes); } catch { /* the live page misses one update */ }
 }
 
 /** A small feed of normalized claims and outcomes, separate from source text and model replies. */

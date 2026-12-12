@@ -22,7 +22,7 @@ import type { RecordWriter } from "../record/index.js";
 import type { BatchContext } from "../record/jobs.js";
 import { learningRunPrefix } from "../record/learning-rows.js";
 import { shortHash } from "../record/project.js";
-import { activityFor, saveActivity, saveDeepRules, sourceSubject, stageOfCall, type DeepActivity, type DeepRule, type Subject } from "./activity.js";
+import { activityFor, noteDeepRules, saveActivity, saveDeepRules, sourceSubject, stageOfCall, type DeepActivity, type DeepRule, type Subject } from "./activity.js";
 import { rememberNote, rememberObservationLinks, rememberObservations, rememberSetting } from "./cancel.js";
 import { coverageKey, learningProof, makeNoteProof, noteKey, readTeamCoverage, saveSourceReads, sourceRead, type SourceRef } from "./coverage.js";
 import { dispositionKey, mergeDispositions, readDispositions, type CandidateDisposition } from "./dispositions.js";
@@ -452,7 +452,7 @@ async function writeProcedure(input: PipelineInput, project: string, index: numb
   const proposal = procedureProposal(sample, reply.text, reply.model, plan);
   if (!proposal) return 0;
   const text = proposal.oneLine ?? proposal.text;
-  saveDeepRules(context, [{ id, text, status: "checking" }]);
+  noteDeepRules(context, [{ id, text, status: "checking" }]);
   let count = 0;
   await withPublicationChecks(input, [proposal], sample.paths, async checked => propose([proposal], {
     projectPath: plan.checkout, home: context.writer.location.home, ...checked,
@@ -899,26 +899,26 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
   const legacy = state.version === 22;
   const drafts = await writeDrafts(input, name, counts, selected, candidates, earlier, legacy);
   const unique = [...new Map(drafts.map(draft => [draft.support.key, draft])).values()];
-  saveDeepRules(input.context, unique.map(draft => ruleUpdate(draft, "checking")));
+  noteDeepRules(input.context, unique.map(draft => ruleUpdate(draft, "checking")));
   const proved = await proveDrafts(input, name, counts, unique, legacy);
   const provedKeys = new Set(proved.map(({ draft }) => draft.support.key));
-  saveDeepRules(input.context, unique.filter(draft => !provedKeys.has(draft.support.key))
+  noteDeepRules(input.context, unique.filter(draft => !provedKeys.has(draft.support.key))
     .map(draft => ruleUpdate(draft, "dropped", "Couldn’t check it against the available evidence.")));
   const queue = proved.flatMap(({ draft, proof }) => {
     const old = savedNorms.find(item => item.id === draft.support.earlier || claimHash(item.claim) === claimHash(draft.entry.claim));
     if (old?.refused) {
-      saveDeepRules(input.context, [ruleUpdate(draft, "dropped", "You previously removed this rule.")]);
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "You previously removed this rule.")]);
       add(counts, "producer-dropped.forgotten");
       return [];
     }
     if (old && !draft.support.observations.some(observation => !stored.find(item => item.id === observation.id)?.normId)) {
-      saveDeepRules(input.context, [ruleUpdate(draft, "dropped", "An existing rule already covers it.")]);
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", "An existing rule already covers it.")]);
       return [];
     }
     if (old && input.context.writer.setting(project, learnedWaitingKey(old.id))) draft.support.refused = true;
     const routed = routeEntry(proof, input.plan.origin, draft.model);
     if ("dropped" in routed) {
-      saveDeepRules(input.context, [ruleUpdate(draft, "dropped", routed.dropped)]);
+      noteDeepRules(input.context, [ruleUpdate(draft, "dropped", routed.dropped)]);
       add(counts, "proof-dropped");
       return [];
     }
@@ -932,7 +932,7 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
   const publish = queue.flatMap(item => {
     const verdict = item.old ? "keep" : verdicts.get(item.rule.id);
     if (verdict && verdict !== "keep") {
-      saveDeepRules(input.context, [ruleUpdate(item.draft, "dropped", gateDropReason[verdict])]);
+      noteDeepRules(input.context, [ruleUpdate(item.draft, "dropped", gateDropReason[verdict])]);
       noteDispositions(input.context, item.draft.support.observations.map(({ source }) => ({
         id: source.id, disposition: verdict === "drop-duplicate" ? "duplicate" as const : "dropped" as const, detail: verdict,
       })));
@@ -940,10 +940,10 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
     }
     const routed = routeEntry(item.proof, input.plan.origin, item.draft.model, verdict === "keep");
     if ("dropped" in routed) {
-      saveDeepRules(input.context, [ruleUpdate(item.draft, "dropped", routed.dropped)]);
+      noteDeepRules(input.context, [ruleUpdate(item.draft, "dropped", routed.dropped)]);
       return [];
     }
-    if (item.old) saveDeepRules(input.context, [ruleUpdate(item.draft, "dropped", "An existing rule already covers it.")]);
+    if (item.old) noteDeepRules(input.context, [ruleUpdate(item.draft, "dropped", "An existing rule already covers it.")]);
     return [{ draft: { ...item.draft, support: item.proof.cluster }, routed, earlier: item.old }];
   });
   const number = await publishDrafts(input, name, publish, counts);

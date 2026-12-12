@@ -1,5 +1,5 @@
 import { MachineDeepRunSchema, type MachineDeepRun } from "@mex/hub-contracts/machine";
-import { DEEP_STAGES, activityKey, displayDeepText, readDeepRules, type DeepActivity, type DeepOutcome, type DeepRule } from "../../learn-deeper/activity.js";
+import { DEEP_STAGES, activityKey, displayDeepText, displayDeepTitle, readDeepRules, type DeepActivity, type DeepOutcome, type DeepRule } from "../../learn-deeper/activity.js";
 import { deepQueueAhead } from "../../learn-deeper/job.js";
 import { reviewRowsKey, type ReviewRow } from "../../learn-deeper/pipeline.js";
 import { ASK_LIMIT, estimateMinutes, LEARN_KIND } from "../../learn-deeper/plan.js";
@@ -111,15 +111,16 @@ export function readDeepAnalysis(location: LocationOptions, repoId: string) {
     const source = activity.source ?? activity.current;
     const current = row.state === "running" && displayDeepText(source?.subject, 160);
     const outcome = checkpoint.outcome;
-    const rules = row.state === "cancelled" ? [] : recentRules(reader, repoId, row.id);
     const agent = decode<{ agent: string }>(row.params).agent;
     const finished = row.state === "done" || row.state === "done with gaps";
+    // Nothing is still being checked once the run is over.
+    const rules = row.state === "cancelled" ? [] : recentRules(reader, repoId, row.id).filter(rule => !finished || rule.status !== "checking");
     const found = Math.max(0, outcome?.learned ?? row.results);
     return MachineDeepRunSchema.parse({ run: {
       id: row.id, state: row.state, pending: row.request ?? undefined,
       agent: agent === "codex" ? "Codex" : agent === "claude" || agent === "claude-code" ? "Claude Code" : undefined,
       stage: activity.stage === undefined ? undefined : DEEP_STAGES[activity.stage],
-      current: current ? { subject: current, title: displayDeepText(source?.title, 160) } : undefined,
+      current: current ? { subject: current, title: displayDeepTitle(source?.title) } : undefined,
       progress: deepProgress(activity), seconds: timeLeft(row, activity), wait: waiting(reader, row, activity),
       resumed: checkpoint.recovered === 1,
       error: row.state === "failed" ? deepFailure(row.reason) : undefined,
