@@ -121,7 +121,7 @@ function JobRow({ job, repo, linked, action, submit, confirm }: {
       <ActionButtons job={job} state={action} submit={submit} stop={button => confirm(job, button)} />
       {deep(job) && <Link to={runHref(job.repoId, search, job.id)}>See its rules <ArrowRight aria-hidden="true" /></Link>}
     </div>
-    {deep(job) && phase !== "failed" && <p className={styles.muted}>Stop removes the rules this run added{running(job) ? " after the current batch" : ""}.</p>}
+    {deep(job) && phase !== "failed" && <p className={styles.muted}>{running(job) ? "Stop takes effect after the current batch and removes" : "Stop removes"} the rules this run added.</p>}
   </li>;
 }
 

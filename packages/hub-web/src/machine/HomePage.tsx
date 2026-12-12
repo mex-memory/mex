@@ -40,8 +40,8 @@ function HomeCard({ title, action, children, className = "", href }: {
   </section>;
 }
 
-function HomeReviewCard({ row, repo, live, fixture, onDone }: {
-  row: MachineReviewRow; repo: string; live?: ControlConnection; fixture?: ReviewPreview; onDone: (key: string) => void;
+function HomeReviewCard({ row, repo, showRepo, live, fixture, onDone }: {
+  row: MachineReviewRow; repo: string; showRepo: boolean; live?: ControlConnection; fixture?: ReviewPreview; onDone: (key: string) => void;
 }) {
   const item = useReviewCard(live ? row.key : undefined, live?.events ?? "connecting");
   const act = useReviewActions(live?.csrfToken ?? "", live?.reportDataError ?? (() => {}));
@@ -54,7 +54,7 @@ function HomeReviewCard({ row, repo, live, fixture, onDone }: {
     <Link to={reviewHref(row.repoId, row.key, search)}>Open in Review</Link>
   </article>;
   const done = () => { onDone(row.key); refresh(); };
-  return <ReviewFocus card={card} compact now={Date.now()} repo={repo} review={fixture ?? { act, removeCompleted: refresh }}
+  return <ReviewFocus card={card} compact showRepo={showRepo} now={Date.now()} repo={repo} review={fixture ?? { act, removeCompleted: refresh }}
     titleRef={title} leaving={false} live={!!live} onApplied={done} onHandled={done} />;
 }
 
@@ -94,7 +94,7 @@ function NeedsYou({ overview, project, projects, agents, live, fixture, checkAge
     <HomeCard title="Needs you" action={count > 0 && <Link to={href}>See all {number.format(count)} in Review</Link>}>
       {notice && <p role="status" className={shared.srOnly}>{notice}</p>}
       {(rows.length > 0 || legacy.length > 0 || codex || missing.length > 0) ? <div className={styles.needs}>
-        {rows.map(row => <HomeReviewCard key={row.key} row={row} repo={projects.find(repo => repo.id === row.repoId)?.name ?? "Repo"}
+        {rows.map(row => <HomeReviewCard key={row.key} row={row} showRepo={!project} repo={projects.find(repo => repo.id === row.repoId)?.name ?? "Repo"}
           live={live} fixture={fixture} onDone={done} />)}
         {legacy.map(row => <article key={row.repoId + ":" + row.id}><h3>{row.rule}</h3>
           <Link to={reviewHref(project?.id, row.repoId + ":" + row.id, search)}>Open in Review</Link></article>)}
@@ -168,13 +168,16 @@ function KnowledgePanel({ summary, updating, href }: { summary?: Knowledge; upda
   </HomeCard>;
 }
 
-function SessionRows({ sessions, href, setUpAt }: { sessions?: readonly MachineAgentSession[]; href: string; setUpAt?: string }) {
+function SessionRows({ sessions, repos, href, setUpAt }: {
+  sessions?: readonly MachineAgentSession[]; repos?: ReadonlyMap<string, string>; href: string; setUpAt?: string;
+}) {
   const now = new Date();
   return sessions?.length ? <table className={styles.sessions}>
-    <thead><tr>{["When", "Agent", "Branch", "Given", "Held back"].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
+    <thead><tr>{["When", "Agent", ...(repos ? ["Repo"] : []), "Branch", "Given", "Held back"].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
     <tbody>{sessions.slice(0, limit).map(session => <tr key={session.id}>
       <td data-label="When"><time className={session.running ? styles.sessionNow : undefined} dateTime={session.lastSeenAt}>{session.running ? "Now" : relativeTime(new Date(session.lastSeenAt), now)}</time></td>
       <td data-label="Agent">{session.agent.name}</td>
+      {repos && <td data-label="Repo"><code>{repos.get(session.repoId) ?? "Unknown"}</code></td>}
       <td data-label="Branch">{session.branch ? <code>{session.branch}</code> : <span className={styles.muted}>Unknown</span>}</td>
       <td data-label="Given">{number.format(session.gave)}</td>
       <td data-label="Held back">{number.format(session.heldBack)}</td>
@@ -184,9 +187,10 @@ function SessionRows({ sessions, href, setUpAt }: { sessions?: readonly MachineA
   </p>;
 }
 
-function FinishedRun({ run, href }: { run: MachineDeepRun; href: string }) {
+function FinishedRun({ run, repo, href }: { run: MachineDeepRun; repo?: string; href: string }) {
   const count = run.outcome?.learned ?? 0;
   return <HomeCard className={styles.deep} title={`Deep analysis finished: ${number.format(count)} ${count === 1 ? "rule" : "rules"}`}>
+    {repo && <p className={styles.muted}><code>{repo}</code></p>}
     {!!run.wouldFire?.length && <><h3>These would have fired on your last commits</h3><ul>
       {run.wouldFire.map(({ entryId, commit, path, line }) => <li key={entryId}>
         {run.rules.find(rule => rule.entryId === entryId)?.text} <code>{commit} · {path}{line ? ":" + line : ""}</code></li>)}
@@ -294,11 +298,11 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
     </header>
 
     {live && deepProject && deep.data?.run && ["queued", "running", "waiting", "paused", "failed"].includes(deep.data.run.state) &&
-      <div className={styles.deep}><LiveRun project={deepProject} run={deep.data.run} live={live} compact
+      <div className={styles.deep}><LiveRun project={deepProject} run={deep.data.run} live={live} compact showRepo={!project}
         rulesFound={active?.id === deep.data.run.id ? active.result?.count : undefined} rulesHref={runHref(deepProject.id, search)} /></div>}
     {active && deep.isError && !deep.data && <p role="status">Couldn’t load Deep analysis. <Link to={jobsHref + jobHash(active.id)}>Open Jobs</Link></p>}
     {finishedRepo && finishedRun?.outcome &&
-      <FinishedRun run={finishedRun} href={runHref(finishedRepo, search, finishedRun.id)} />}
+      <FinishedRun run={finishedRun} repo={project ? undefined : names.get(finishedRepo)} href={runHref(finishedRepo, search, finishedRun.id)} />}
     {project && setup && !setup.missingCheckout && !active && deep.data?.run === null &&
       <HomeCard title="Quick setup findings" className={styles.panel}>
         {setup.summary.findings.length ? <ul>{setup.summary.findings.map(({ label, text }) => <li key={label}><strong>{label}.</strong> {text}</li>)}</ul>
@@ -315,7 +319,7 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
     </div>
     <HomeCard title="Latest sessions" action={<Link to={sessionsHref}>All sessions</Link>}>
       {live && <PageRequestState name="sessions" loading={activity.isPending} error={activity.isError} retry={() => void activity.refetch()} />}
-      <SessionRows sessions={activity.data?.sessions} href={sessionsHref} setUpAt={activity.data?.setUpAt ?? selected?.setUpAt} />
+      <SessionRows sessions={activity.data?.sessions} repos={project ? undefined : names} href={sessionsHref} setUpAt={activity.data?.setUpAt ?? selected?.setUpAt} />
     </HomeCard>
     {(usage.data || usage.isError) && <div className={styles.secondaryColumns}>
       <HomeCard title="MEX’s own AI use, last 4 weeks" className={`${styles.panel} ${styles.smallPanel}`}

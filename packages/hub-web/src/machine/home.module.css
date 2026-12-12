@@ -49,6 +49,8 @@
 .needs article > p:last-of-type { color: var(--muted-foreground); }
 .needs article > [role="group"] { padding: 0; border: 0; background: none; }
 .needs article > [role="group"] button { min-height: 32px; height: auto; white-space: normal; }
+/* The global button reset inherits the page size; cards use the smaller one. */
+.page :is(.panel, .needs, .deep) :is(button, article a) { font-size: .875rem; }
 .needs article p[data-category] { font-weight: 650; color: var(--foreground); }
 .needs article[data-compact] h3 { font-weight: 500; }
 .needs > .attention { background: var(--warning-soft); border-color: var(--warning-border); }
@@ -117,7 +119,7 @@
   border-bottom: 1px solid var(--border);
 }
 .sessions th, .table th { font-size: .78rem; color: var(--muted-foreground); font-weight: 550; }
-.sessions th:nth-child(3) { width: 33%; }
+.sessions th:nth-last-child(3) { width: 33%; }
 .sessions td:last-child, .sessions th:last-child { text-align: right; }
 .sessions tr:last-child td, .table tbody tr:last-child > * { border-bottom: 0; }
 .table caption { text-align: left; margin-bottom: 4px; color: var(--muted-foreground); font-size: .82rem; }
@@ -258,5 +260,5 @@ meter.usageMeter::-moz-meter-bar { background: var(--foreground); }
   .sessions tr + tr { border-top: 1px solid var(--border); }
   .sessions td, .sessions td:last-child { padding: 3px 5px; border: 0; text-align: left; }
   .sessions td::before { content: attr(data-label); display: block; color: var(--muted-foreground); font-size: .75rem; }
-  .sessions td:nth-child(3) { grid-column: 1 / -1; }
+  .sessions td:nth-last-child(3) { grid-column: 1 / -1; }
 }

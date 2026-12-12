@@ -58,7 +58,7 @@ function ReviewContent({ card }: { card: MachineReviewCard }) {
   );
 }
 
-export function ReviewCard({ row, card, repo, now, titleRef, children, notice, footer, leaving, compact }: {
+export function ReviewCard({ row, card, repo, now, titleRef, children, notice, footer, leaving, compact, showRepo }: {
   row: ReviewRow;
   card?: MachineReviewCard;
   repo: string;
@@ -69,12 +69,13 @@ export function ReviewCard({ row, card, repo, now, titleRef, children, notice, f
   footer?: ReactNode;
   leaving?: boolean;
   compact?: boolean;
+  showRepo?: boolean;
 }) {
   const title = useId();
   if (compact) {
     const category = row.contradiction ? "Two notes disagree" : "Ready to review";
     return <article aria-labelledby={title} data-review-card data-compact>
-      <p data-category>{category}</p>
+      <p data-category>{category}{showRepo && <> · <code>{repo}</code></>}</p>
       <h3 id={title} ref={titleRef} tabIndex={-1}>{row.claim}</h3>
       <p>{card?.reason}</p>
       {notice}

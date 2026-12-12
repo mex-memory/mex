@@ -29,7 +29,7 @@ const editedActions: readonly ReviewAction[] = ["share", "keep"];
 // edited rule is kept for you first. The server enforces the same rule.
 const EDITED_SHARE_REASON = "Keep this correction for you first. Sharing needs its checks recorded.";
 
-export function ReviewFocus({ card, now, repo, review, titleRef, leaving, live, onApplied, onHandled, compact }: {
+export function ReviewFocus({ card, now, repo, review, titleRef, leaving, live, onApplied, onHandled, compact, showRepo }: {
   card: MachineReviewCard;
   now: number;
   repo: string;
@@ -38,6 +38,7 @@ export function ReviewFocus({ card, now, repo, review, titleRef, leaving, live, 
   titleRef: RefObject<HTMLHeadingElement | null>;
   leaving: boolean;
   compact?: boolean;
+  showRepo?: boolean;
   onApplied: (result: ReviewApplied) => void;
   onHandled: () => void;
 }) {
@@ -194,7 +195,7 @@ export function ReviewFocus({ card, now, repo, review, titleRef, leaving, live, 
   );
 
   return (
-    <ReviewCard card={card} compact={compact && !draft} footer={footer} leaving={leaving} now={now} repo={repo} row={card} titleRef={titleRef}
+    <ReviewCard card={card} compact={compact && !draft} showRepo={showRepo} footer={footer} leaving={leaving} now={now} repo={repo} row={card} titleRef={titleRef}
       notice={handled && (
         <div className={styles.handled} role="status">
           <Info aria-hidden="true" /> Already handled elsewhere{handled.outcome ? " (" + handled.outcome + ")" : ""}

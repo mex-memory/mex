@@ -95,9 +95,9 @@ export function DeepStopDialog({ open, afterBatch, onOpenChange, onConfirm, init
   </AlertDialog>;
 }
 
-export function LiveRun({ project, run, live, compact, rulesFound, rulesHref }: {
+export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rulesHref }: {
   project: MachineProject; run: MachineDeepRun; live: ControlConnection;
-  compact?: boolean; rulesFound?: number; rulesHref?: string;
+  compact?: boolean; showRepo?: boolean; rulesFound?: number; rulesHref?: string;
 }) {
   const { search } = useLocation();
   const client = useQueryClient();
@@ -155,7 +155,7 @@ export function LiveRun({ project, run, live, compact, rulesFound, rulesHref }: 
   const example = run.rules.find(rule => rule.status === "trial");
   const total = rulesFound ?? run.rules.filter(rule => rule.status === "trial").length;
   return <article className={styles.livePage} aria-label="Deep analysis">
-    <HubPageHeader level={2} title={heading} titleRef={title} subtitle={compact && run.state === "running" && !run.wait ? "" : project.name}
+    <HubPageHeader level={2} title={heading} titleRef={title} subtitle={compact && !showRepo ? "" : project.name}
       action={compact
         ? run.state === "running" && !run.wait && run.seconds !== undefined &&
           <span className={styles.muted}>about {Math.max(1, Math.ceil(run.seconds / 60))} min left (estimate)</span>
