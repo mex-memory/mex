@@ -228,7 +228,7 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading }: Of
           </label>)}
           {!agents.length && <p className={styles.muted}>Checking which agents can run Deep analysis…</p>}
         </div>
-        <p className={styles.muted}>It counts toward your plan’s normal limits. If it reaches a limit, it waits and carries on by itself.</p>
+        <p className={styles.muted}>MEX sends excerpts from these sources to the selected account. If the account reaches a plan limit, MEX waits and carries on by itself.</p>
       </fieldset>
       <div className={styles.details}>
         {single && shown && <div><Clock aria-hidden="true" /><div><strong>{minutesText(shown.seconds)}</strong> <span className={styles.estimate}>estimate</span><p>The first rules can arrive before the run finishes.</p></div></div>}

@@ -89,7 +89,9 @@ function LiveRun({ project, run, live }: { project: MachineProject; run: Machine
   const failed = run.state === "failed";
   const phase = done ? "done" : isStopped ? "stopped" : run.wait?.ahead ? "waiting" : run.state as "running" | "waiting" | "queued" | "paused" | "failed";
   const controlsLocked = !!busy || !!run.pending;
+  const quietStatus = !message && !run.pending && !busy && (run.wait?.ahead || (run.state === "running" && !run.wait));
   const stableStatus = run.wait?.ahead ? run.wait.reason : statusOf(run);
+  const shownRules = done ? run.rules.filter(rule => !run.questions.some(question => question.id === rule.id)) : run.rules;
 
   async function action(kind: MachineJobActionRequest["action"]) {
     if (inFlight.current || controlsLocked) return;
@@ -109,7 +111,8 @@ function LiveRun({ project, run, live }: { project: MachineProject; run: Machine
       void client.invalidateQueries({ queryKey: ["jobs"] });
       void client.invalidateQueries({ queryKey: ["setup"] });
       void client.invalidateQueries({ queryKey: ["knowledge"] });
-      if (kind !== "stop") status.current?.focus({ preventScroll: true });
+      if (kind === "resume" || kind === "reset") title.current?.focus({ preventScroll: true });
+      else if (kind === "pause") status.current?.focus({ preventScroll: true });
       setBusy(undefined);
       inFlight.current = false;
     }
@@ -130,7 +133,7 @@ function LiveRun({ project, run, live }: { project: MachineProject; run: Machine
         {run.agent && <span className={styles.muted}>With {run.agent}</span>}
       </div>
       {run.resumed && <p className={styles.recovered}>Resumed after sleep · 1 batch redone</p>}
-      <p className={styles.statusLine} role="status" ref={status} tabIndex={-1}>{message || note || stableStatus ||
+      <p className={quietStatus ? styles.visuallyHidden : undefined} role="status" ref={status} tabIndex={-1}>{message || note || stableStatus ||
         (isStopped ? "Stopped. The rules added by this run were removed." : done ? "Finished." : "")}</p>
       {run.wait?.ahead && <p>{statusOf(run)} {run.wait.position ? `Place ${run.wait.position} in line.` : ""}</p>}
       {run.wait?.until && <p className={styles.muted}>Carries on at <time dateTime={run.wait.until}>
@@ -148,9 +151,9 @@ function LiveRun({ project, run, live }: { project: MachineProject; run: Machine
           onClick={() => { confirmed.current = false; setDialog(true); }}>Stop</button>
       </div>}
     </section>
-    {!!run.rules.length && <section aria-label="Rules from this run">
+    {!!shownRules.length && <section aria-label="Rules from this run">
       <h3>{done ? "Rules from this run" : "Rules as MEX finds them"}</h3>
-      <RuleRows rows={run.rules} repoId={project.id} search={search} />
+      <RuleRows rows={shownRules} repoId={project.id} search={search} />
     </section>}
     {done && !!run.questions.length && <section aria-label="Questions for you">
       <h3>Questions for you</h3>
@@ -171,7 +174,7 @@ function LiveRun({ project, run, live }: { project: MachineProject; run: Machine
         </AlertDialogHeader>
         <AlertDialogFooter>
           <AlertDialogCancel ref={keep}>Keep running</AlertDialogCancel>
-          <AlertDialogAction variant="destructive" type="button" onClick={() => {
+          <AlertDialogAction className={styles.stopAction} variant="outline" type="button" onClick={() => {
             confirmed.current = true;
             setDialog(false);
             void action("stop");

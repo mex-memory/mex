@@ -70,3 +70,7 @@
 .ruleState[data-state="trial"] svg { color: var(--success); }
 .ruleState[data-state="question"] svg { color: var(--warning); }
 .ruleState[data-state="dropped"] svg { color: var(--destructive); }
+.stopAction { color: var(--foreground); background: var(--danger-soft); border-color: var(--destructive); }
+.stopAction:hover { color: var(--foreground); background: var(--muted); }
+
+.visuallyHidden:not(:focus) { position: absolute; width: 1px; height: 1px; padding: 0; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
