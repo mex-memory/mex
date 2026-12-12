@@ -191,8 +191,8 @@ function updateActivity(input: PipelineInput, item?: Subject, result?: string): 
       recordedModelSpend(context.writer, context.job.id), recent, first?.stage, plan.harvest);
     if (first) {
       const { stage, startedAt, subject, title } = first;
-      activity.current = active.length === 1 ? { startedAt, subject, title }
-        : { startedAt, subject: `${active.length} ${stage === 1 ? "source" : "rule"} batches` };
+      activity.current = active.length === 1 || /^PR #/u.test(subject) || title
+        ? { startedAt, subject, title } : { startedAt, subject: `${active.length} ${stage === 1 ? "source" : "rule"} batches` };
     }
     saveActivity(context, activity);
   } catch { /* Observing a job cannot hold up the job. */ }
@@ -616,7 +616,7 @@ async function writeDrafts(input: PipelineInput, name: string, counts: PipelineS
   const documents = name === "early" ? [] : candidates.filter(candidate => candidate.kind === "doc" && !candidate.document?.consumerUsage);
   const docs = await runStageCalls(packDocumentSources(documents).map((batch, i) => async stageControl => {
     const parts = docsParts(batch);
-    const reply = await call({ ...input, stageControl }, "docs." + i, promptText(parts), "best", Math.min(48, batch.length), fixedOf(parts));
+    const reply = await call({ ...input, stageControl, subject: sourceSubject(batch[0], "Contributor docs") }, "docs." + i, promptText(parts), "best", Math.min(48, batch.length), fixedOf(parts));
     return { reply, parsed: parseDocs(reply.text, batch, paths) };
   }), modelParallelism(input));
   for (const { reply, parsed } of docs) {

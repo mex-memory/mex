@@ -1,7 +1,9 @@
+import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
-import { KnowledgeError } from "../knowledge/entry.js";
+import { EntryIdSchema, KnowledgeError } from "../knowledge/entry.js";
+import { containedDirectory, readEntryFile } from "../knowledge/files.js";
 import { recoverNotes } from "../knowledge/personal-store.js";
 import { ModelRunError, ModelWaitError, runModel, type ModelResult } from "../model-runner/index.js";
 import { isModelLaunchError, nextLaunchRetry } from "../model-runner/errors.js";
@@ -27,6 +29,7 @@ import { modelCapPercent, weeklyRefreshPreference } from "../settings/values.js"
 import { cancelLearning, clearRunEffects } from "./cancel.js";
 import { activityKey, reviewActivity, saveActivity, sourcesRead, type DeepActivity, type DeepOutcome } from "./activity.js";
 import type { WriterModel } from "./entries.js";
+import { pastEdits, wouldFire, type WouldFireLine } from "./would-fire.js";
 import { USAGE_LIMIT_WAIT, usageLimitPause } from "./usage-limit.js";
 
 const modelName = z.string().regex(/^[A-Za-z\d][A-Za-z\d./_:@+-]{0,127}$/u);
@@ -39,7 +42,7 @@ const checkpointSchema = z.object({
   weeklyPlan: Plan.optional(), prepared: Plan.optional(), v2: z.unknown().optional(),
   finish: z.boolean().optional(), home: z.string().optional(), weeklyDue: z.number().optional(), rawPurged: z.literal(true).optional(),
 }).passthrough();
-type Checkpoint = z.infer<typeof checkpointSchema> & { outcome?: DeepOutcome };
+type Checkpoint = z.infer<typeof checkpointSchema> & { outcome?: DeepOutcome; wouldFire?: WouldFireLine[] };
 type Context = BatchContext<unknown, Checkpoint>;
 
 interface Dependencies {
@@ -113,6 +116,20 @@ function waitOn(error: unknown, state: Checkpoint, now: number): BatchResult<Che
     return { checkpoint: { ...state, retryAt: now + 60_000 }, ...modelWaitFields(error), hold: "soon" };
   }
   return undefined;
+}
+
+/** Capture examples once at completion using only published rules and local commits. */
+async function replayPastCommits(writer: RecordWriter, job: JobRow, checkout: string): Promise<WouldFireLine[] | undefined> {
+  try {
+    const directory = containedDirectory(writer.location.home, ["projects", job.project_id!, "notes"]);
+    if (!directory) return;
+    const entries = reviewRows(writer, job.project_id!, job.id).slice(-60).flatMap(row => {
+      if (row.status !== "active" || !EntryIdSchema.safeParse(row.entryId).success) return [];
+      const text = readEntryFile(join(directory, row.entryId + ".md"));
+      return text ? [text] : [];
+    });
+    if (entries.length) return wouldFire(entries, await pastEdits(checkout));
+  } catch { /* A missing replay does not change the learned rules. */ }
 }
 
 /** The model that did most of the work; never the alias that was requested. */
@@ -393,7 +410,10 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         }
         const next: Checkpoint = { ...state, retryAt: undefined, launchRetry: undefined, v2: out.state, gaps: [...gaps].slice(0, 24), finish: out.done,
           home: out.done ? writer.location.home : undefined };
-        if (out.done) next.outcome = outcomeFor(out.state);
+        if (out.done) {
+          next.outcome = outcomeFor(out.state);
+          if (!weekly && next.outcome.keptAutomatically) next.wouldFire = await replayPastCommits(writer, job, plan.checkout);
+        }
         return { checkpoint: next, results: out.results, tokens: spent(), done: out.done,
           gaps: out.done && next.gaps.length > 0, summary: pipelineSummary(out.state, next.gaps), progress: out.progress };
       } catch (error) {
