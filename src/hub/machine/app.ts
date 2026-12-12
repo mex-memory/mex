@@ -1,5 +1,6 @@
 import {
   MachineAgentIdSchema, MachineAgentRepairRequestSchema, MachineJobActionRequestSchema, MachineSettingsApplyRequestSchema, OPEN_MEX_COMMAND,
+  MachineSetupCandidatesSchema, MachineSetupFoldersRequestSchema, MachineSetupFoldersSchema, MachineSetupPathRequestSchema, MachineSetupPathSchema,
   type MachineSession,
 } from "@mex/hub-contracts/machine";
 import { Hono, type Context } from "hono";
@@ -16,6 +17,7 @@ import { AgentRepair, machineBusy } from "./agent-repair.js";
 import { refreshedAgent, takeAgentsSnapshot, type MachineAgentOptions } from "./agents-snapshot.js";
 import { ControlSnapshot } from "./control-snapshot.js";
 import { HubEvents } from "./events.js";
+import { SetupFolders } from "./folders.js";
 import { HomeData } from "./home.js";
 import { changeHubJob, readHubJobs } from "./jobs.js";
 import { KnowledgeData } from "./knowledge.js";
@@ -75,7 +77,8 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const app = new Hono<{ Variables: Variables }>();
   const now = options.now ?? Date.now;
   const location: LocationOptions = { home: options.home, cache: options.cache, isNetwork: options.isNetwork };
-  const hubHome = recordLocation({ ...location, create: false }).home;
+  const record = recordLocation({ ...location, create: false });
+  const hubHome = record.home;
   const homeInfo = { path: hubHome, isDefault: isDefaultHome(hubHome, options.env) };
   const removed = () => new HubRequestError(410, "MEX_REMOVED", "MEX was removed", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to start again.`);
   const requireHome = () => {
@@ -108,6 +111,9 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const uninstallRead = new ControlSnapshot(now, async signal => ({ ...await takeUninstallSnapshot(location, signal), issue: undefined }),
     "The install record couldn’t be read. Run mex uninstall --dry-run in your terminal.");
   const setup = new SetupData(location, now, options.env ?? process.env);
+  const folders = new SetupFolders({
+    ...location, home: hubHome, recordDirectory: record.directory, now, userHome: options.agentUserHome, env: options.env,
+  });
   const setupLearning = new SetupLearning(location, now, options.env ?? process.env, options.agentEntry);
   const repair = new AgentRepair(agentOptions, now);
   const followUps = new Set<NodeJS.Immediate>();
@@ -200,7 +206,8 @@ export function createMachineHubApp(options: MachineHubOptions) {
       checkWrite(context.req.raw.headers, context.get("address"), session);
     }
     context.set("session", session);
-    if (context.req.path !== "/api/v1/setup" && context.req.path !== "/api/v1/knowledge/rules"
+    if (!["/api/v1/setup", "/api/v1/setup/candidates", "/api/v1/setup/folders", "/api/v1/setup/check-path"].includes(context.req.path)
+      && context.req.path !== "/api/v1/knowledge/rules"
       && !(context.req.path === "/api/v1/jobs" && context.req.query("job") !== undefined)) {
       home.touch();
       agentRead.touch();
@@ -391,6 +398,27 @@ export function createMachineHubApp(options: MachineHubOptions) {
   app.get("/api/v1/setup", (context) => {
     const { repo } = readStrictQuery(context.req.raw, ["repo"]);
     return context.json(setup.get(repo));
+  });
+
+  app.get("/api/v1/setup/candidates", async (context) => {
+    const address = context.get("address");
+    const headers = new Headers(context.req.raw.headers);
+    // Browsers omit Origin on a same-origin GET. In that case require the
+    // browser's same-origin Fetch Metadata signal as well as the CSRF token.
+    if (!headers.has("origin") && headers.get("sec-fetch-site") === "same-origin") headers.set("origin", address.origin);
+    checkWrite(headers, address, context.get("session"));
+    readStrictQuery(context.req.raw, []);
+    return context.json(MachineSetupCandidatesSchema.parse({ candidates: await folders.candidates() }));
+  });
+  app.post("/api/v1/setup/folders", async (context) => {
+    const parsed = MachineSetupFoldersRequestSchema.safeParse(await readBoundedJson(context.req.raw, 256 << 10));
+    if (!parsed.success) throw new HubRequestError(400, "INVALID_REQUEST", "Invalid folder request", "Choose a folder or enter a full path.");
+    return context.json(MachineSetupFoldersSchema.parse(await folders.list(parsed.data.path, parsed.data.after)));
+  });
+  app.post("/api/v1/setup/check-path", async (context) => {
+    const parsed = MachineSetupPathRequestSchema.safeParse(await readBoundedJson(context.req.raw, 256 << 10));
+    if (!parsed.success) throw new HubRequestError(400, "INVALID_REQUEST", "Invalid folder path", "Enter a full folder path.");
+    return context.json(MachineSetupPathSchema.parse(await folders.check(parsed.data.path)));
   });
 
   app.post("/api/v1/setup/:repo/quote", (context) => machinePost(context, body =>
