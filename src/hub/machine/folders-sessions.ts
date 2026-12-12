@@ -12,7 +12,9 @@ const PREFIX_BYTES = 32 << 10;
 const CHUNK_BYTES = 4 << 10;
 const SCAN_MS = 600;
 const CODEX_SOURCES = new Set<unknown>([undefined, "cli", "vscode", "mcp", "appServer", "app-server"]);
-type SessionFs = Pick<typeof fs, "realpath" | "lstat" | "opendir" | "open">;
+type SessionFs = Pick<typeof fs, "lstat" | "opendir" | "open"> & {
+  realpath(path: string): Promise<string>;
+};
 type File = { path: string; at: number };
 
 async function recentFiles(agent: CandidateAgent, base: string, io: SessionFs, signal: AbortSignal): Promise<File[]> {

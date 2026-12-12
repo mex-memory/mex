@@ -43,7 +43,9 @@ async function windowsDrives(signal: AbortSignal): Promise<string[]> {
   }
 }
 
-type FolderFs = Pick<typeof fs, "access" | "lstat" | "stat" | "opendir" | "open" | "realpath">;
+type FolderFs = Pick<typeof fs, "access" | "lstat" | "stat" | "opendir" | "open"> & {
+  realpath(path: string): Promise<string>;
+};
 interface FolderOptions extends LocationOptions {
   home: string;
   recordDirectory: string;
