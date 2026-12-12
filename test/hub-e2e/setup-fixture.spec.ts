@@ -69,7 +69,7 @@ test("Setup has a keyboard consent path and passes axe across its fixture states
     await page.setViewportSize({ width: 360, height: 780 });
     await open(storefront);
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
-    await expect(page.getByRole("heading", { name: "2 quick questions" })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Setup questions" })).toBeVisible();
     await scan();
     await start.click();
     await expect(confirm.getByRole("button", { name: "Back" })).toBeFocused();
