@@ -32,7 +32,7 @@ export function FolderBrowser({ id, list, selected, add, busy }: {
   const target = useRef<{ path: string | null; after?: string }>({ path: null });
 
   useEffect(() => {
-    if (pending) return;
+    if (pending || focus === undefined) return;
     const element = focus === "heading" ? heading.current : focus === "problem" ? problem.current : firstNew.current ?? heading.current;
     element?.focus();
   }, [pending, focus, result, addError]);
