@@ -117,7 +117,7 @@ export function HubBanners({ stopped, updatedTo, terminal = false, events }: {
       {!stopped && (events === "reconnecting" || events === "polling") && (
         <Alert className={styles.banner} role={undefined}>
           <WifiOff aria-hidden="true" />
-          <AlertTitle>{events === "reconnecting" ? "Reconnecting to MEX… This page catches up by itself." : "Live updates are off (your network blocks streaming); refreshing every 10 s."}</AlertTitle>
+          <AlertTitle>{events === "reconnecting" ? "Reconnecting to MEX… This page catches up by itself." : "Live updates are off (your network blocks streaming). Refreshing every 10 s."}</AlertTitle>
         </Alert>
       )}
       {!stopped && updatedTo && (
@@ -130,7 +130,7 @@ export function HubBanners({ stopped, updatedTo, terminal = false, events }: {
       {!stopped && terminal && (
         <Alert className={styles.banner} role={undefined}>
           <Terminal aria-hidden="true" />
-          <AlertTitle>Running from this terminal; closing it stops MEX’s page.</AlertTitle>
+          <AlertTitle>Running from this terminal. Closing it stops MEX’s page.</AlertTitle>
         </Alert>
       )}
     </div>

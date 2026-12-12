@@ -17,6 +17,12 @@ const statusIcons = {
 
 const number = new Intl.NumberFormat("en");
 
+export function jobLabel(job: HubJob): string {
+  if (job.kind === "learn-deeper") return "Deep analysis";
+  if (job.kind === "learn-deeper-weekly") return "Weekly deep analysis";
+  return job.label;
+}
+
 export function jobResultAmount({ result }: HubJob): string | undefined {
   if (!result) return undefined;
   return `${number.format(result.count)} ${result.unit}${result.count === 1 ? "" : "s"}`;

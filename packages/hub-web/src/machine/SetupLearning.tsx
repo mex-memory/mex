@@ -23,22 +23,19 @@ function Estimate({ quote }: { quote: MachineSetupQuote }) {
     <div className={styles.estimate}>
       <dl>
         <div><dt>Estimated time</dt><dd>{minutesText(quote.seconds)}</dd></div>
-        <div><dt>Estimated use</dt><dd>{number.format(quote.tokens)} tokens</dd></div>
-        <div><dt>Token ceiling</dt><dd>{number.format(quote.ceilingTokens)} tokens</dd></div>
       </dl>
-      {quote.recentUse && <p>{quote.recentUse}</p>}
     </div>
   );
 }
 
-/** What learn deeper adds, in the words of its entry kinds: rules, decisions and pitfalls. */
+/** What deep analysis adds, in the words of its entry kinds: rules, decisions and pitfalls. */
 const gains = [
   { icon: MessagesSquare, text: "Review conventions" },
   { icon: Scale, text: "Past decisions" },
   { icon: ShieldCheck, text: "Known pitfalls" },
 ] as const;
 
-function minutesText(seconds: number) {
+export function minutesText(seconds: number) {
   const minutes = Math.ceil(seconds / 60);
   return "About " + number.format(minutes) + " " + (minutes === 1 ? "minute" : "minutes");
 }
@@ -56,7 +53,7 @@ export function SetupLearningOffer({ offer, trigger, onQuote, onSkip, disabled }
     <li className={styles.step} data-offer={offered || undefined}>
       <div className={styles.stepMain}>
         <div className={styles.stepTitle}>
-          <h3 ref={title} tabIndex={-1}>Learn deeper</h3>
+          <h3 ref={title} tabIndex={-1}>Deep analysis</h3>
           {offered && <Badge className={styles.recommended} variant="outline"><Sparkles aria-hidden="true" />Recommended</Badge>}
         </div>
         {offered ? (
@@ -66,13 +63,13 @@ export function SetupLearningOffer({ offer, trigger, onQuote, onSkip, disabled }
               {gains.map(({ icon: Icon, text }) => <li key={text}><Icon aria-hidden="true" />{text}</li>)}
             </ul>
             <p className={styles.offerCost}>
-              {minutesText(offer.quote.seconds)} · about {number.format(offer.quote.tokens)} tokens
+              {minutesText(offer.quote.seconds)}
             </p>
           </>
         ) : (
           <p role="status">
             {offer.state === "skipped" ? <>Not started · run <code>mex learn</code> whenever you’re ready</>
-              : offer.state === "no-review-remote" ? "No reviews to learn from (no GitHub or GitLab remote) · $0, nothing started"
+              : offer.state === "no-review-remote" ? "No reviews to learn from (no GitHub or GitLab remote). Nothing started."
               : <SetupText text={offer.reason} />}
           </p>
         )}
@@ -81,7 +78,7 @@ export function SetupLearningOffer({ offer, trigger, onQuote, onSkip, disabled }
         <div className={styles.stepAside}>
           <div className={styles.actions}>
             <Button disabled={disabled} focusableWhenDisabled aria-haspopup="dialog" onClick={() => onQuote(offer.quote)} ref={trigger} size="sm" type="button">
-              Learn deeper
+              Deep analysis
             </Button>
             <Button disabled={disabled} focusableWhenDisabled onClick={() => { title.current?.focus({ preventScroll: true }); onSkip(); }} size="sm" type="button" variant="ghost">Not now</Button>
           </div>

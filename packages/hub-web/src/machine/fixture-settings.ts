@@ -134,7 +134,7 @@ export function fixtureSettings(now: number, variant: FixtureVariant, projects: 
       })),
       modelCalls: [
         { id: "model-1", at: relative(-0.1), purpose: "Check a learned rule", tokens: 2_940, estimated: false, agent: "Claude Code" },
-        { id: "model-2", at: relative(-0.6), purpose: "Learn deeper", tokens: 16_420, estimated: true, agent: "Codex" },
+        { id: "model-2", at: relative(-0.6), purpose: "Deep analysis", tokens: 16_420, estimated: true, agent: "Codex" },
         { id: "model-3", at: relative(-1.3), purpose: "Learn from a review", tokens: 8_760, estimated: false, agent: "Claude Code" },
         { id: "model-4", at: relative(-2.5), purpose: "Check a learned rule", tokens: 2_150, estimated: false, agent: "Codex" },
       ],

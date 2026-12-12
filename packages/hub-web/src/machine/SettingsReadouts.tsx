@@ -7,7 +7,6 @@ import type { MachineOutbound, MachineSettings, MachineStorage } from "./types";
 import { CommandCard, CopyButton } from "./ui";
 import { UsageMeter } from "./UsageMeter";
 import { OPEN_MEX_COMMAND } from "./ui";
-import shared from "./machine.module.css";
 import styles from "./settings.module.css";
 
 const number = new Intl.NumberFormat();
@@ -39,7 +38,7 @@ export function AISettings({ ai, repos }: Pick<MachineSettings, "ai" | "repos">)
         <UsageMeter week={ai} />
         <p>Automatic AI work uses a budget target of {decimal.format(ai.capPercent)}% of your usage. The cap isn’t editable in this version.</p>
       </div>
-      <h3 className={styles.rowGroup}>Learn deeper weekly schedule</h3>
+      <h3 className={styles.rowGroup}>Weekly deep analysis</h3>
       {repos.length === 0 && <p className={styles.sectionNote}>No registered repos.</p>}
       {repos.map(({ id, name, weekly, weeklyUnavailable }) => (
         <SettingRow description={weekly ? "Runs when this machine is idle." : weeklyUnavailable ? "The saved schedule couldn’t be read." : "No weekly run is scheduled."} key={id} title={name}>
@@ -93,17 +92,16 @@ function OutboundHistory({ outbound, live }: { outbound: MachineOutbound; live?:
         </table>
         <table className={styles.modelTable}>
           <caption>Recent model calls</caption>
-          <thead><tr><th scope="col">Date</th><th scope="col">Purpose</th><th scope="col">Tokens</th><th scope="col">Agent</th></tr></thead>
+          <thead><tr><th scope="col">Date</th><th scope="col">Purpose</th><th scope="col">Agent</th></tr></thead>
           <tbody>
-            {modelCalls.map(({ id, at, purpose, tokens, agent, estimated }) => (
+            {modelCalls.map(({ id, at, purpose, agent }) => (
               <tr key={id}>
                 <td><ShortDate at={at} /></td>
                 <td>{purpose}</td>
-                <td>{estimated && <><span aria-hidden="true">≈</span><span className={shared.srOnly}>Estimated </span></>}{number.format(tokens)}</td>
                 <td>{agent}</td>
               </tr>
             ))}
-            {modelCalls.length === 0 && <tr><td colSpan={4}>No model calls recorded.</td></tr>}
+            {modelCalls.length === 0 && <tr><td colSpan={3}>No model calls recorded.</td></tr>}
           </tbody>
         </table>
       </div>

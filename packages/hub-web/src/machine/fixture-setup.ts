@@ -93,7 +93,7 @@ export function fixtureSetup(now: number): MachineSetup {
           summary: "Code map built: 420 files, 1,286 definitions. Four files couldn’t be read.",
         },
         {
-          kind: "learn-deeper", jobId: "design-kit-learn", label: "Learn deeper", state: "done",
+          kind: "learn-deeper", jobId: "design-kit-learn", label: "Deep analysis", state: "done",
           estimate: { tokens: 36_000, seconds: 180 },
           cost: { uncachedInput: 8_400, cacheWrite: 2_400, cacheRead: 16_800, output: 3_600 },
           summary: "Learned 7 rules from past reviews and docs.",
@@ -190,7 +190,7 @@ export function startFixtureLearning(repo: MachineRepoSetup, quote: MachineSetup
   return {
     ...repo, learnDeeper: undefined,
     steps: [...repo.steps, {
-      kind: "learn-deeper", jobId: repo.repoId + "-learn", label: "Learn deeper", state: "queued",
+      kind: "learn-deeper", jobId: repo.repoId + "-learn", label: "Deep analysis", state: "queued",
       scope: repo.checkout, estimate: { tokens: quote.tokens, seconds: quote.seconds },
       cost: noCost, startedAt: at, finishedAt: null,
     }],

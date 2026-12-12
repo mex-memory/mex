@@ -57,7 +57,7 @@ export function SetupQuestions({ disabled, questions, learning, reply, skipAll }
           <h2 id={id} ref={heading} tabIndex={-1}>
             {waiting > 0 ? `${waiting} quick ${waiting === 1 ? "question" : "questions"}` : "Setup questions"}
           </h2>
-          {waiting > 0 && <p>{learning ? "You can answer these while learn deeper runs." : "Only you can answer these."}</p>}
+          {waiting > 0 && <p>{learning ? "You can answer these while deep analysis runs." : "Only you can answer these."}</p>}
         </div>
         {waiting > 1 && (
           <Button disabled={disabled} focusableWhenDisabled onClick={() => { heading.current?.focus({ preventScroll: true }); skipAll(); }} size="sm" type="button" variant="outline">

@@ -21,30 +21,23 @@ const verdictLabels = { held: "Up to date", changed: "Code changed", broken: "Ou
 function BriefResult({ preview, titleRef }: { preview: MachineKnowledgeBrief; titleRef: Ref<HTMLHeadingElement> }) {
   const titleId = useId();
   const itemsId = useId();
-  const { text, tokenBound, tokenLimit, items, coverage } = preview;
+  const { text, items, coverage } = preview;
   return (
     <div className={styles.result}>
       <section aria-labelledby={titleId}>
-        <div className={styles.resultHeader}>
-          <h3 id={titleId} ref={titleRef} tabIndex={-1}>What the agent gets</h3>
-          <p className={styles.tokens}>Estimated tokens <strong>{number.format(tokenBound)} / {number.format(tokenLimit)}</strong></p>
-        </div>
-        <div aria-hidden="true" className={styles.tokenTrack}>
-          <span style={{ width: `${Math.min(100, tokenBound / tokenLimit * 100)}%` }} />
-        </div>
+        <h3 id={titleId} ref={titleRef} tabIndex={-1}>What the agent gets</h3>
         <pre className={styles.text}><code>{text}</code></pre>
       </section>
       <section aria-labelledby={itemsId}>
         <h3 id={itemsId}>Included items ({number.format(items.length)})</h3>
         {items.length === 0 ? <p className={shared.muted}>No entries in this brief.</p> : (
           <ul aria-labelledby={itemsId} className={styles.items} role="list">
-            {items.map(({ id, line, level, verdict, tokens }) => (
+            {items.map(({ id, line, level, verdict }) => (
               <li key={`${level}:${id}`}>
                 <div>
                   <p>{line.replace(/^\[[^\]\n]+\] /u, "")}</p>
                   <p className={styles.itemMeta}>{levelLabels[level]} · {verdictLabels[verdict]} · <code>{id}</code></p>
                 </div>
-                <span className={styles.itemMeta}>{number.format(tokens)} tokens</span>
               </li>
             ))}
           </ul>

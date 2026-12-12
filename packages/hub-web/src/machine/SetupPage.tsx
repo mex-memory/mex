@@ -22,7 +22,7 @@ function setupStatus(repo: MachineRepoSetup | undefined): [SetupPhase, string] {
   const questions = repo.questions.filter(({ outcome }) => !outcome).length;
   if (questions) return ["waiting", questions === 1 ? "1 question waiting" : `${questions} questions waiting`];
   if (repo.steps.some(({ state }) => ["queued", "running", "paused", "waiting"].includes(state))) return ["running", "In progress"];
-  if (repo.learnDeeper?.state === "offered") return ["queued", "Learn deeper available"];
+  if (repo.learnDeeper?.state === "offered") return ["queued", "Deep analysis available"];
   if (repo.steps.some(({ state }) => state === "cancelled")) return ["stopped", "Stopped"];
   if (repo.steps.some(({ state }) => state === "done with gaps")) return ["doneWithGaps", "Done with gaps"];
   return ["done", "Done"];
@@ -117,7 +117,7 @@ function SetupSummary({ project, repo }: { project: MachineProject; repo: Machin
     <section className={styles.summary}>
       <div>
         <h2>Summary</h2>
-        {elapsedMs !== undefined && <p>Read {project.name} in {(elapsedMs / 1_000).toLocaleString("en-US", { maximumFractionDigits: 1 })} s, for $0.</p>}
+        {elapsedMs !== undefined && <p>Read {project.name} in {(elapsedMs / 1_000).toLocaleString("en-US", { maximumFractionDigits: 1 })} s.</p>}
         {repo.summary.commandsSaved && <p>Your agents now get its commands.</p>}
         {saved > 0 && <p>Your {saved === 1 ? "answer reaches" : `${saved} answers reach`} your agents as “you said”.</p>}
       </div>
