@@ -74,11 +74,11 @@ export function readHubSecret(home: string): HubSecret | undefined {
   }
   try {
     const stat = fstatSync(fd, { bigint: true });
-    const bytes = readFileSync(fd);
-    if (bytes.byteLength !== SECRET_BYTES) {
-      throw new Error(`The MEX sign-in secret at ${path} is damaged. Delete it to sign every browser out and start again.`);
+    if (stat.isFile() && stat.size === BigInt(SECRET_BYTES)) {
+      const bytes = readFileSync(fd);
+      if (bytes.byteLength === SECRET_BYTES) return { bytes, version: `${stat.ino}:${stat.mtimeNs}:${stat.size}` };
     }
-    return { bytes, version: `${stat.ino}:${stat.mtimeNs}:${stat.size}` };
+    throw new Error(`The MEX sign-in secret at ${path} is damaged. Delete it to sign every browser out and start again.`);
   } finally { closeSync(fd); }
 }
 

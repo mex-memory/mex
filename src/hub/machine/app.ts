@@ -138,12 +138,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
     const body = await readBoundedJson(context.req.raw, 64 << 10);
     return knowledgeReplays.run(context.get("session").id, key, context.req.path, body, async () => {
       try { return context.json(await action(body)); }
-      catch (error) {
-        if (error instanceof Error && /^record\.db schema version \d+ is newer/u.test(error.message)) {
-          return problem(context, new HubRequestError(409, "NEEDS_NEWER_MEX", "MEX needs an upgrade", error.message));
-        }
-        return problem(context, machineBusy(error) ?? error);
-      }
+      catch (error) { return problem(context, machineBusy(error) ?? error); }
     });
   };
   const readAgentId = (id: string) => {
@@ -462,12 +457,12 @@ export function createMachineHubApp(options: MachineHubOptions) {
   });
 
   app.all("/api/*", () => {
-    throw new HubRequestError(404, "INVALID_REQUEST", "Not found", "The Hub has no such resource.");
+    throw new HubRequestError(404, "INVALID_REQUEST", "Not found", "MEX has no such resource.");
   });
 
   app.get("*", (context) => {
     if (options.assets === undefined) {
-      throw new HubRequestError(404, "INVALID_REQUEST", "Not found", "The Hub's pages are not built.");
+      throw new HubRequestError(404, "INVALID_REQUEST", "Not found", "The MEX pages are unavailable.");
     }
     const path = validateHubRequestPath(context.req.raw.url);
     const requested = path === "/" ? "/index.html" : path;

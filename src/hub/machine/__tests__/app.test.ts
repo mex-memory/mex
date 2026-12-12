@@ -2,7 +2,7 @@ import { MachineProblemSchema, MachineSessionSchema } from "@mex/hub-contracts/m
 import { mkdirSync, mkdtempSync, rmSync, rmdirSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openRecord, projectIdentity, type RecordWriter } from "../../../record/index.js";
 import { RECORD_SCHEMA_VERSION } from "../../../record/schema.js";
 import { createMachineHubApp } from "../app.js";
@@ -35,6 +35,7 @@ describe("the machine Hub HTTP app", () => {
 
   afterEach(() => {
     app?.close();
+    vi.useRealTimers();
     writer?.close();
     rmSync(home, { recursive: true, force: true });
   });
@@ -172,6 +173,19 @@ describe("the machine Hub HTTP app", () => {
     expect(MachineProblemSchema.parse(await response.json())).toMatchObject({ code: "MISSING_HOME" });
   });
 
+  it("can report removal to a loaded tab after the home has been purged", async () => {
+    const { cookie } = await signIn();
+    app.close();
+    app = createMachineHubApp({ home, cache: home, sessions, homeId, version: VERSION, mode: "terminal",
+      env: {}, now: () => NOW, isRemoved: () => true });
+    writer.close();
+    rmSync(home, { recursive: true });
+
+    const response = await request("/api/v1/session", { headers: { cookie } });
+    expect(response.status).toBe(410);
+    expect(MachineProblemSchema.parse(await response.json())).toMatchObject({ code: "MEX_REMOVED" });
+  });
+
   it.each([
     ["127.0.0.1:52031", "http", {}],
     ["private-41917.app.github.dev", "https", { CODESPACES: "true" }],
@@ -179,14 +193,14 @@ describe("the machine Hub HTTP app", () => {
     app.close();
     app = createMachineHubApp({ home, cache: home, sessions, homeId, version: VERSION, mode: "terminal", env, now: () => NOW });
     const origin = `${protocol}://${host}`;
-    const forwarded = protocol === "https" ? { "x-forwarded-proto": "https", "x-forwarded-host": "ignored.example" } : {};
-    const address = { ...forwarded, host };
+    const address: Record<string, string> = { host };
+    if (protocol === "https") Object.assign(address, { "x-forwarded-proto": "https", "x-forwarded-host": "ignored.example" });
     const signed = await bootstrap(mintBootstrap(writer, NOW), { ...address, origin });
     expect(signed.status).toBe(201);
     const cookieHeader = signed.headers.get("set-cookie")!;
     expect(cookieHeader.includes("; Secure")).toBe(protocol === "https");
     const cookie = cookieHeader.split(";", 1)[0]!;
-    const { csrfToken } = await signed.json();
+    const { csrfToken } = await signed.json() as { csrfToken: string };
     const headers = { ...address, cookie, "x-mex-csrf": csrfToken };
     const heartbeat = (origin: string) => request("/api/v1/session/heartbeat", { method: "POST", headers: { ...headers, origin } });
 
@@ -199,6 +213,27 @@ describe("the machine Hub HTTP app", () => {
     expect(stream.status).toBe(200);
     expect(stream.headers.get("content-type")).toBe("text/event-stream");
     await stream.body!.cancel();
+  });
+
+  it("signs out both browsers and closes their open event streams when the secret rotates", async () => {
+    vi.useFakeTimers();
+    const browsers = [await signIn(), await signIn()] as const;
+    const readers = await Promise.all(browsers.map(async ({ cookie }) => {
+      const response = await request("/api/v1/events", { headers: { cookie } });
+      const reader = response.body!.getReader();
+      expect((await reader.read()).done).toBe(false);
+      return reader;
+    }));
+    const [{ cookie, csrfToken }] = browsers;
+    const signedOut = await request("/api/v1/session/sign-out-everywhere", {
+      method: "POST", headers: { cookie, origin: ORIGIN, "x-mex-csrf": csrfToken },
+    });
+    expect(signedOut.status).toBe(204);
+    await vi.advanceTimersByTimeAsync(2_000);
+    for (const reader of readers) expect((await reader.read()).done).toBe(true);
+    for (const browser of browsers) {
+      expect((await request("/api/v1/session", { headers: { cookie: browser.cookie } })).status).toBe(401);
+    }
   });
 
   // Regression: Rotating the Hub secret leaves existing unredeemed bootstrap links usable.
@@ -289,6 +324,6 @@ describe("the machine Hub HTTP app", () => {
     const response = await request("/", { headers: { accept: "text/html" } });
     expect(response.status).toBe(404);
     expect(response.headers.get("content-type")).toContain("application/problem+json");
-    expect(await response.json()).toMatchObject({ status: 404, detail: "The Hub's pages are not built." });
+    expect(await response.json()).toMatchObject({ status: 404, detail: "The MEX pages are unavailable." });
   });
 });
