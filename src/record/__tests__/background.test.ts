@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from "vitest";
 import { spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { build } from "tsup";
@@ -8,6 +8,8 @@ import type { RecordWriter } from "../index.js";
 import { setGlobalEnabled } from "../../controls/index.js";
 import { MEMORY_HOLD_REASON, MEMORY_RESTART_LIMIT } from "../memory-restart.js";
 import { waitForExit } from "../../__tests__/process-exit.js";
+import { keepHubOpen, mintBootstrap, readBound } from "../../hub/machine/state.js";
+import { VERSION } from "../../version.js";
 
 /**
  * Real background processes, killed for real. The entry is bundled once into a temp
@@ -16,9 +18,12 @@ import { waitForExit } from "../../__tests__/process-exit.js";
  */
 let bundle: string;
 let ensureBundle: string;
+let oldBundle: string;
+let bundleRoot: string;
 let mod: typeof import("../background.js");
 let records: typeof import("../index.js");
 let jobs: typeof import("../jobs.js");
+let dashboard: typeof import("../../hub/machine/command.js");
 const pids: number[] = [];
 let home: string, writer: RecordWriter;
 
@@ -32,6 +37,7 @@ beforeAll(async () => {
   // file-index job kind brings parser packages in).
   mkdirSync(resolve("node_modules", ".cache"), { recursive: true });
   const root = mkdtempSync(resolve("node_modules", ".cache", "mex-bg-bundle-"));
+  bundleRoot = root;
   writeFileSync(join(root, "package.json"), readFileSync(resolve("package.json")));
   const ensureSource = join(root, "ensure-main.ts");
   writeFileSync(ensureSource, [
@@ -44,12 +50,18 @@ beforeAll(async () => {
     platform: "node", target: "node22", splitting: false, sourcemap: false, dts: false, clean: false, silent: true, config: false,
   });
   bundle = join(root, "dist", "entry.js");
+  const oldRoot = join(root, "old");
+  mkdirSync(join(oldRoot, "dist"), { recursive: true });
+  writeFileSync(join(oldRoot, "package.json"), JSON.stringify({ type: "module", version: "0.0.1-old" }));
+  oldBundle = join(oldRoot, "dist", "entry.js");
+  copyFileSync(bundle, oldBundle);
   ensureBundle = join(root, "dist", "ensure.js");
   for (const [key, value] of Object.entries(env)) vi.stubEnv(key, value);
   // Registration of the demo kind reads MEX_JOBS_DEMO when the module loads.
   mod = await import("../background.js");
   records = await import("../index.js");
   jobs = await import("../jobs.js");
+  dashboard = await import("../../hub/machine/command.js");
 }, 120_000);
 beforeEach(() => {
   home = mkdtempSync(join(tmpdir(), "mex-bg-"));
@@ -68,7 +80,10 @@ afterEach(async () => {
   await waitForExit(tracked, { kill: true });
   if (home) rmSync(home, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
 });
-afterAll(() => vi.unstubAllEnvs());
+afterAll(() => {
+  vi.unstubAllEnvs();
+  if (bundleRoot) rmSync(bundleRoot, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 });
+});
 
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 async function until<T>(read: () => T, ok: (value: T) => boolean, ms = 20_000): Promise<T> {
@@ -292,6 +307,59 @@ describe("the background process, for real", () => {
     await until(() => job(queued.id).state, (state) => state === "done");
     expect(resultRows(queued.id)).toEqual([...Array(12).keys()]);
   }, 60_000);
+
+  it("publishes a new dashboard link and tells a connected tab when an older helper hands over", async () => {
+    const location = { home: writer.location.home, entry: bundle, waitMs: 10_000 };
+    const queued = queueDemo({ batches: 8, delayMs: 250 });
+    const old = mod.ensureBackground({ ...location, entry: oldBundle, args: [], force: true });
+    if (!old.started) throw new Error("Could not start the older fixture helper.");
+    pids.push(old.pid);
+    keepHubOpen(writer, Date.now() + 120_000);
+    const bound = await until(() => readBound(writer), current => current?.version === "0.0.1-old");
+    const oldOrigin = `http://127.0.0.1:${bound!.port}`;
+    const token = mintBootstrap(writer);
+    const signed = await fetch(oldOrigin + "/api/v1/session/bootstrap", {
+      method: "POST", headers: { origin: oldOrigin, "content-type": "application/json" },
+      body: JSON.stringify({ token }), signal: AbortSignal.timeout(10_000),
+    });
+    expect(signed.status).toBe(201);
+    await signed.body?.cancel();
+    const stream = await fetch(oldOrigin + "/api/v1/events", {
+      headers: { cookie: signed.headers.get("set-cookie")!.split(";", 1)[0]! }, signal: AbortSignal.timeout(15_000),
+    });
+    expect(stream.status).toBe(200);
+    const messages = stream.text();
+    const launch = await dashboard.launchMachineHub({ ...location, ensure: () => start() });
+    try {
+      expect(launch).toMatchObject({ origin: oldOrigin, mode: "background", replacement: "older-version" });
+      expect(await messages).toContain('event: lifecycle\ndata: {"state":"updated"}');
+      const hello = await fetch(new URL("/api/v1/hello", launch.buildSignInLink()), { signal: AbortSignal.timeout(5_000) });
+      expect(await hello.json()).toMatchObject({ version: VERSION });
+      await until(() => alive(old.pid), running => !running);
+      await until(() => job(queued.id).state, state => state === "done");
+      expect(resultRows(queued.id)).toEqual([...Array(8).keys()]);
+    } finally { await launch.terminal?.close(); }
+  }, 30_000);
+
+  it("restarts a stopped dashboard from its old heartbeat and prints the new sign-in link", async () => {
+    keepHubOpen(writer, Date.now() + 120_000);
+    const old = start();
+    if (!old.started) throw new Error("Could not start the fixture helper.");
+    const bound = await until(() => readBound(writer), current => current?.pid === old.pid);
+    await waitForExit([old.pid], { kill: true });
+    writer.db.prepare("UPDATE background SET heartbeat_at=? WHERE id=1").run(new Date(Date.now() - 60_000).toISOString());
+    expect(await fetch(`http://127.0.0.1:${bound!.port}/api/v1/hello`, { signal: AbortSignal.timeout(2_000) }).catch(() => undefined)).toBeUndefined();
+
+    const lines: string[] = [];
+    await dashboard.runMachineHub({
+      home: writer.location.home, entry: bundle, waitMs: 10_000, ensure: () => start(),
+      openBrowser: false, out: line => lines.push(line), signal: AbortSignal.abort(),
+    });
+    expect(lines).toContain("Restarted the MEX background process (the old one stopped responding)");
+    expect(lines).toContainEqual(expect.stringMatching(/^http:\/\/127\.0\.0\.1:\d+\/#token=/u));
+    expect(readBound(writer)).toMatchObject({ port: bound!.port, version: VERSION });
+    expect(readBound(writer)?.pid).not.toBe(old.pid);
+  }, 30_000);
 
   it("takes over a stale lease from a dead process and leaves a live one alone", async () => {
     writer.db.prepare("UPDATE background SET owner='background:999999:gone',pid=999999,version='x',heartbeat_at=? WHERE id=1").run(new Date().toISOString());

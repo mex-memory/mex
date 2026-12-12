@@ -1,116 +1,222 @@
-import { openRecord } from "../../record/index.js";
+import { cliEntryPath } from "../../hooks/shim/launcher.js";
+import { openRecord, openRecordReadOnly } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
-import { backgroundEnabled, ensureBackground, type EnsureOptions } from "../../record/background.js";
+import { backgroundAllowed, backgroundSettings, ensureBackground, readBackgroundLease, type EnsureOptions, type EnsureResult } from "../../record/background.js";
+import { identifyBackgroundHelper } from "../../record/process-identity.js";
 import { VERSION } from "../../version.js";
 import { openHubBrowser } from "../browser.js";
-import { startMachineHub, type RunningMachineHub } from "./serve.js";
-import { ensureHomeId, keepHubOpen, LAUNCH_KEEPALIVE_MS, mintBootstrap, preferredPort, readBound, type HubMode } from "./state.js";
+import { MachineHubAlreadyRunning, startMachineHub, type RunningMachineHub } from "./serve.js";
+import {
+  clearBoundForPid, ensureHomeId, isDefaultHome, keepHubOpen, LAUNCH_KEEPALIVE_MS, mintBootstrap,
+  preferredPort, probeHello, readBound, type BoundHub, type HubMode, type PortMove,
+} from "./state.js";
 
 /**
  * `mex hub`: find this home's Hub (or ask the background process to start it), mint a
  * one-time sign-in link, print it, and open the browser when that makes sense. Falls back
- * to serving from this terminal when the background process is off or doesn't answer.
+ * to serving from this terminal if the background process cannot answer in time.
  */
 
-export const BACKGROUND_WAIT_MS = 10_000;
-const POLL_MS = 200;
+export const BACKGROUND_WAIT_MS = 1_200;
+const POLL_MS = 50;
+const IDENTITY_WAIT_MS = 900;
 
-export interface MachineHubCommandOptions extends LocationOptions {
+export interface MachineHubLaunchOptions extends LocationOptions {
   readonly port?: number;
-  readonly openBrowser: boolean;
   /** Serve from this terminal without asking the background process. */
   readonly foreground?: boolean;
   readonly env?: NodeJS.ProcessEnv;
-  readonly out?: (line: string) => void;
+  readonly entry?: string;
   /** Test seams. */
-  readonly ensure?: (options: EnsureOptions) => unknown;
-  readonly open?: (url: string) => void;
+  readonly ensure?: (options: EnsureOptions) => EnsureResult | void;
   readonly waitMs?: number;
+}
+
+export interface MachineHubCommandOptions extends MachineHubLaunchOptions {
+  readonly openBrowser: boolean;
+  readonly out?: (line: string) => void;
+  readonly open?: (url: string) => void;
   readonly signal?: AbortSignal;
 }
 
 export interface FoundHub {
   readonly port: number;
   readonly mode: HubMode;
+  readonly portMove?: PortMove;
 }
 
-export async function runMachineHub(options: MachineHubCommandOptions): Promise<void> {
-  const env = options.env ?? process.env;
-  const out = options.out ?? ((line: string) => console.log(line));
-  const location: LocationOptions = { home: options.home, cache: options.cache, isNetwork: options.isNetwork };
+export interface MachineHubLaunch extends FoundHub {
+  readonly origin: string;
+  readonly home: { readonly path: string; readonly isDefault: boolean };
+  readonly replacement?: "stopped" | "older-version";
+  readonly terminal?: RunningMachineHub;
+  /** Build a URL for a dashboard path using this launch's single-use token. */
+  buildSignInLink(path?: string): string;
+}
 
+export async function launchMachineHub(options: MachineHubLaunchOptions = {}): Promise<MachineHubLaunch> {
+  const env = options.env ?? process.env;
+  if (!backgroundAllowed(undefined, env)) throw new Error("MEX is off in this terminal.");
+  const location: LocationOptions = { home: options.home, cache: options.cache, isNetwork: options.isNetwork };
   const writer = openRecord(location);
-  let home: string, homeId: string, preferred: number, token: string, enabled: boolean;
+  let home: string, homeId: string, preferred: number, token: string, bound: BoundHub | undefined;
   try {
+    if (!backgroundAllowed(writer, env)) throw new Error("MEX is off. Run `mex on --all` to turn it on again.");
     home = writer.location.home;
     homeId = ensureHomeId(writer);
     preferred = options.port ?? preferredPort(writer);
     keepHubOpen(writer, Date.now() + LAUNCH_KEEPALIVE_MS);
     token = mintBootstrap(writer);
-    enabled = backgroundEnabled(writer);
+    bound = readBound(writer);
   } finally {
     writer.close();
   }
 
-  let found = await findLiveHub(location, homeId);
+  const start = performance.now();
+  const hello = bound?.homeId === homeId ? await probeHello(bound.port) : undefined;
+  let found = matchingHub(bound, hello, homeId);
   let terminal: RunningMachineHub | undefined;
-  if (found === undefined && !options.foreground && enabled && options.port === undefined) {
-    (options.ensure ?? ensureBackground)({ ...location, force: true });
-    found = await waitForHub(location, homeId, options.waitMs ?? BACKGROUND_WAIT_MS);
+  let replacement: MachineHubLaunch["replacement"];
+  if (!found && !options.foreground && options.port === undefined) {
+    const stale = await recoverStoppedHelper(location, home, homeId, bound, hello, options.entry);
+    if (stale === "recovered") replacement = "stopped";
+    if (stale !== "unknown") {
+      const handover = bound?.mode === "background" && hello?.homeId === homeId && hello.version === bound.version
+        && bound.version !== VERSION ? { pid: bound.pid, version: bound.version } : undefined;
+      const result = (options.ensure ?? ensureBackground)({
+        ...location, force: true, env: options.env, entry: options.entry, handover,
+      });
+      if (result === undefined || result.started || result.reason === "starting" || result.reason === "running") {
+        const remaining = (options.waitMs ?? BACKGROUND_WAIT_MS) - (performance.now() - start);
+        found = await waitForHub(remaining, timeout => findLiveHub(location, homeId, timeout));
+      }
+      if (found?.mode === "background" && !replacement && (handover || (result?.started && result.replacing))) {
+        replacement = "older-version";
+      }
+    }
   }
-  if (found === undefined) {
-    terminal = await startMachineHub({ ...location, mode: "terminal", port: preferred, env });
-    found = { port: terminal.port, mode: "terminal" };
+  if (!found) {
+    try {
+      terminal = await startMachineHub({ ...location, mode: "terminal", port: preferred, env });
+      found = { port: terminal.port, mode: "terminal", ...(terminal.portMove ? { portMove: terminal.portMove } : {}) };
+    } catch (error) {
+      if (!(error instanceof MachineHubAlreadyRunning)) throw error;
+      found = await findLiveHub(location, homeId);
+      if (!found) throw error;
+    }
   }
 
   const origin = `http://127.0.0.1:${found.port}`;
-  const link = `${origin}/#token=${encodeURIComponent(token)}`;
-  const ssh = Boolean(env.SSH_CONNECTION || env.SSH_TTY || env.SSH_CLIENT);
-  if (found.port !== preferred) out(`The Hub moved to :${found.port} because :${preferred} is in use by another program.`);
-  out(`MEX Hub: ${origin}/`);
-  out("Sign in on this browser with this link (it works once, for 5 minutes):");
-  out(link);
-  if (ssh) out(`Over SSH, forward the port first, from your own machine: ssh -L ${found.port}:127.0.0.1:${found.port} <this host>`);
-  if (env.MEX_HOME?.trim()) out(`MEX home: ${home}`);
-  if (options.openBrowser && !ssh) (options.open ?? openHubBrowser)(link);
-  if (!terminal) return;
+  return {
+    ...found, origin, home: { path: home, isDefault: isDefaultHome(home, env) },
+    ...(replacement ? { replacement } : {}), ...(terminal ? { terminal } : {}),
+    buildSignInLink(path = "/") {
+      const url = new URL(path, origin);
+      if (url.origin !== origin) throw new Error("A MEX sign-in link must stay on the dashboard.");
+      url.hash = `token=${encodeURIComponent(token)}`;
+      return url.href;
+    },
+  };
+}
 
-  out("Running from this terminal; closing it stops the Hub. Press Ctrl+C to stop.");
-  await untilStopped(options.signal);
-  await terminal.close();
+export async function runMachineHub(options: MachineHubCommandOptions): Promise<void> {
+  const env = options.env ?? process.env;
+  const out = options.out ?? ((line: string) => console.log(line));
+  const launch = await launchMachineHub(options);
+  const { origin, port, portMove, replacement, home, terminal } = launch;
+  const link = launch.buildSignInLink();
+  const ssh = Boolean(env.SSH_CONNECTION || env.SSH_TTY || env.SSH_CLIENT);
+  try {
+    if (portMove) {
+      const reason = {
+        "other-program": "is in use by another program",
+        "other-home": "belongs to another MEX home",
+        "previous-version": "is still serving an older version of MEX",
+        "unavailable": "cannot be opened on this machine",
+      }[portMove.reason];
+      out(`MEX moved to :${port} because :${portMove.from} ${reason}.`);
+    }
+    if (replacement === "stopped" && launch.mode === "background") {
+      out("Restarted the MEX background process (the old one stopped responding)");
+    }
+    out(`MEX: ${origin}/`);
+    out("Sign in on this browser with this link (it works once, for 5 minutes):");
+    out(link);
+    if (ssh) out(`Over SSH, forward the port first, from your own machine: ssh -L ${port}:127.0.0.1:${port} <this host>`);
+    if (!home.isDefault) out(`MEX home: ${home.path}`);
+    if (options.openBrowser && !ssh) (options.open ?? openHubBrowser)(link);
+    if (terminal) {
+      out("Running from this terminal. Closing it stops MEX’s page. Press Ctrl+C to stop.");
+      await untilStopped(options.signal ? AbortSignal.any([terminal.stopped, options.signal]) : terminal.stopped);
+    }
+  } finally {
+    await terminal?.close();
+  }
 }
 
 /** A Hub this home published that answers the handshake with the same home and version. */
-export async function findLiveHub(location: LocationOptions, homeId: string): Promise<FoundHub | undefined> {
-  const reader = openRecord(location);
+export async function findLiveHub(location: LocationOptions, homeId: string, timeoutMs = 300): Promise<FoundHub | undefined> {
+  const reader = openRecordReadOnly(location);
   let bound;
-  try { bound = readBound(reader); } finally { reader.close(); }
+  try { bound = reader && readBound(reader); } finally { reader?.close(); }
   if (!bound || bound.homeId !== homeId || bound.version !== VERSION) return undefined;
-  const hello = await probeHello(bound.port);
-  if (!hello || hello.homeId !== homeId || hello.version !== VERSION) return undefined;
-  return { port: bound.port, mode: hello.mode };
+  return matchingHub(bound, await probeHello(bound.port, timeoutMs), homeId);
 }
 
-async function waitForHub(location: LocationOptions, homeId: string, waitMs: number): Promise<FoundHub | undefined> {
-  const deadline = Date.now() + waitMs;
-  while (Date.now() < deadline) {
-    const found = await findLiveHub(location, homeId);
+function matchingHub(bound: BoundHub | undefined, hello: Awaited<ReturnType<typeof probeHello>>, homeId: string): FoundHub | undefined {
+  if (!bound || bound.version !== VERSION || bound.homeId !== homeId || hello?.homeId !== homeId
+    || hello.version !== VERSION || hello.mode !== bound.mode) return undefined;
+  return { port: bound.port, mode: hello.mode, ...(bound.portMove ? { portMove: bound.portMove } : {}) };
+}
+
+/** Every probe and pause shares the same startup deadline. */
+export async function waitForHub(waitMs: number, find: (timeoutMs: number) => Promise<FoundHub | undefined>): Promise<FoundHub | undefined> {
+  const deadline = performance.now() + waitMs;
+  for (let left = waitMs; left > 0; left = deadline - performance.now()) {
+    const found = await find(Math.min(300, left));
     if (found) return found;
-    await new Promise((resolve) => setTimeout(resolve, POLL_MS));
+    const pause = Math.min(POLL_MS, deadline - performance.now());
+    if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
   }
   return undefined;
 }
 
-export async function probeHello(port: number): Promise<{ homeId: string; version: string; mode: HubMode } | undefined> {
+async function recoverStoppedHelper(location: LocationOptions, home: string, homeId: string, bound: BoundHub | undefined,
+  hello: Awaited<ReturnType<typeof probeHello>>, entry?: string,
+): Promise<"recovered" | "unknown" | undefined> {
+  const reader = openRecordReadOnly(location);
+  if (!reader) return;
+  let held;
   try {
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1/hello`, { signal: AbortSignal.timeout(1_000) });
-    if (!response.ok) return undefined;
-    const body = await response.json() as { app?: unknown; homeId?: unknown; version?: unknown; mode?: unknown };
-    if (body.app !== "mex-hub" || typeof body.homeId !== "string" || typeof body.version !== "string") return undefined;
-    return { homeId: body.homeId, version: body.version, mode: body.mode === "terminal" ? "terminal" : "background" };
-  } catch {
-    return undefined;
+    const row = readBackgroundLease(reader);
+    if (!row?.owner || !row.pid || (row.heartbeat_at && Date.now() - Date.parse(row.heartbeat_at) < backgroundSettings(reader).leaseMs)) return;
+    if (hello?.homeId === homeId && hello.version === bound?.version) return;
+    held = row;
+  } finally {
+    reader.close();
   }
+  const pid = held.pid!;
+  const identity = await identifyBackgroundHelper(pid, home, cliEntryPath(entry) ?? "", IDENTITY_WAIT_MS);
+  if (identity === "unknown" || (identity === "mex" && (bound?.mode !== "background" || bound.pid !== pid || bound.homeId !== homeId))) return "unknown";
+
+  const writer = openRecord({ ...location, existingOnly: true });
+  try {
+    writer.db.exec("BEGIN IMMEDIATE");
+    const result = writer.db.prepare(`UPDATE background SET owner=NULL,pid=NULL,heartbeat_at=NULL,request=NULL,spawned_at=NULL
+      WHERE id=1 AND owner=? AND pid=? AND heartbeat_at IS ?`).run(held.owner, pid, held.heartbeat_at);
+    if (result.changes) {
+      if (identity === "mex") {
+        try { process.kill(pid, "SIGKILL"); }
+        catch (error) { if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error; }
+      }
+      clearBoundForPid(writer, pid, "background");
+    }
+    writer.db.exec("COMMIT");
+    return result.changes ? "recovered" : undefined;
+  } catch {
+    try { writer.db.exec("ROLLBACK"); } catch { /* the row was already released */ }
+    return "unknown";
+  } finally { writer.close(); }
 }
 
 function untilStopped(signal?: AbortSignal): Promise<void> {
