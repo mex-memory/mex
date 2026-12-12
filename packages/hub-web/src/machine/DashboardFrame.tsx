@@ -1,9 +1,8 @@
-import { useRef, useState, type ReactNode, type RefObject } from "react";
+import { useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent, type ReactNode, type RefObject } from "react";
 import type { MachineProject } from "@mex/hub-contracts/machine";
 import { Activity, BookOpen, Check, ChevronsUpDown, Folder, House, ListChecks, Menu, Plus, Settings, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Button } from "../components/primitives/button";
-import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from "../components/primitives/dropdown-menu";
 import shell from "../styles/shell.module.css";
 import type { DashboardSession } from "./api";
 import { sectionTabs, type DashboardPage, type DashboardSection } from "./routes";
@@ -25,31 +24,95 @@ function RepoSwitcher({ project, projects, setup, switchRepo, addRepo }: {
   switchRepo: (id?: string) => void;
   addRepo: () => void;
 }) {
+  const [open, setOpen] = useState(false);
+  const wrapper = useRef<HTMLDivElement>(null);
+  const trigger = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+  const firstFocus = useRef(0);
+  const items = () => Array.from(wrapper.current?.querySelectorAll<HTMLButtonElement>('[role="menuitem"]') ?? []);
+
+  useLayoutEffect(() => {
+    if (open) items().at(firstFocus.current)?.focus({ preventScroll: true });
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    function closeOutside(event: PointerEvent) {
+      if (event.target instanceof Node && !wrapper.current?.contains(event.target)) setOpen(false);
+    }
+    document.addEventListener("pointerdown", closeOutside);
+    return () => document.removeEventListener("pointerdown", closeOutside);
+  }, [open]);
+
+  function close() {
+    setOpen(false);
+    trigger.current?.focus();
+  }
+
+  function openMenu(index = 0) {
+    firstFocus.current = index;
+    setOpen(true);
+  }
+
+  function moveFocus(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.key === "Escape") {
+      event.stopPropagation();
+      close();
+      return;
+    }
+    const list = items();
+    const index = list.indexOf(document.activeElement as HTMLButtonElement);
+    const nextIndex: Record<string, number> = {
+      ArrowDown: (index + 1) % list.length,
+      ArrowUp: (index - 1 + list.length) % list.length,
+      Home: 0,
+      End: list.length - 1,
+    };
+    const next = nextIndex[event.key];
+    if (next === undefined) return;
+    event.preventDefault();
+    list[next]?.focus();
+  }
+
   return (
-    <DropdownMenu modal={false}>
-      <DropdownMenuTrigger aria-label={`Repo switcher: ${project?.name ?? "All repos"}`} className={styles.switcher}>
+    <div className={styles.repoSwitcher} ref={wrapper}
+      onBlur={event => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
+      <button aria-controls={open ? menuId : undefined} aria-expanded={open} aria-haspopup="menu"
+        aria-label={`Repo switcher: ${project?.name ?? "All repos"}`} className={styles.switcher}
+        onClick={() => open ? close() : openMenu()} onKeyDown={event => {
+          if (event.key !== "ArrowDown" && event.key !== "ArrowUp") return;
+          if (open) return;
+          event.preventDefault();
+          openMenu(event.key === "ArrowDown" ? 0 : -1);
+        }} ref={trigger} type="button">
         <Folder aria-hidden="true" />
         <span><small>Repo</small><strong>{project?.name ?? "All repos"}</strong></span>
         <ChevronsUpDown aria-hidden="true" />
-      </DropdownMenuTrigger>
-      <DropdownMenuContent aria-label="Repos" className={styles.repoMenu} sideOffset={6}>
-        <DropdownMenuItem aria-current={!project ? "true" : undefined} onClick={() => switchRepo()}>
-          <span>All repos</span>
-          <span className={styles.repoMeta}>{projects?.length}</span>
-          {!project && <Check aria-hidden="true" />}
-        </DropdownMenuItem>
-        {projects && projects.length > 0 && <hr />}
-        {projects?.map(({ id, name }) => (
-          <DropdownMenuItem aria-current={project?.id === id ? "true" : undefined} key={id} onClick={() => switchRepo(id)}>
-            <code>{name}</code>
-            {project?.id === id && setup && <span className={styles.repoMeta}>Setting up</span>}
-            {project?.id === id && <Check aria-hidden="true" />}
-          </DropdownMenuItem>
-        ))}
-        <hr />
-        <DropdownMenuItem onClick={addRepo}><Plus aria-hidden="true" /> Add repo</DropdownMenuItem>
-      </DropdownMenuContent>
-    </DropdownMenu>
+      </button>
+      {open && (
+        <div aria-label="Repos" className={styles.repoMenu} id={menuId} onKeyDown={moveFocus} role="menu">
+          <button aria-current={!project ? "true" : undefined} onClick={() => { close(); switchRepo(); }}
+            role="menuitem" tabIndex={-1} type="button">
+            <span>All repos</span>
+            <span className={styles.repoMeta}>{projects?.length}</span>
+            {!project && <Check aria-hidden="true" />}
+          </button>
+          {projects && projects.length > 0 && <div role="separator" />}
+          {projects?.map(({ id, name }) => (
+            <button aria-current={project?.id === id ? "true" : undefined} key={id} onClick={() => { close(); switchRepo(id); }}
+              role="menuitem" tabIndex={-1} type="button">
+              <code>{name}</code>
+              {project?.id === id && setup && <span className={styles.repoMeta}>Setting up</span>}
+              {project?.id === id && <Check aria-hidden="true" />}
+            </button>
+          ))}
+          <div role="separator" />
+          <button onClick={() => { close(); addRepo(); }} role="menuitem" tabIndex={-1} type="button">
+            <Plus aria-hidden="true" /> Add repo
+          </button>
+        </div>
+      )}
+    </div>
   );
 }
 
@@ -61,7 +124,7 @@ export function DashboardFrame({ active, children, main, project, projects, setu
   projects?: MachineProject[];
   setup: boolean;
   session: DashboardSession;
-  status: "Running" | "Reconnecting" | "Stopped" | "Updates paused";
+  status: "Running" | "Reconnecting" | "Stopped" | "Refreshing";
   sectionHref: (section: DashboardSection) => string;
   switchRepo: (id?: string) => void;
   addRepo: () => void;
@@ -77,13 +140,13 @@ export function DashboardFrame({ active, children, main, project, projects, setu
   return (
     <div className={styles.frame} onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented) closeMenu(); }}>
       <a className={shell.skipLink} href="#main-content">Skip to main content</a>
-      <div className={styles.mobileBar}>
+      <header className={styles.mobileBar}>
         <HubBrand />
         <Button aria-controls="mex-sidebar" aria-expanded={open} aria-label={open ? "Close menu" : "Open menu"}
           onClick={() => setOpen(!open)} ref={menuButton} size="icon" type="button" variant="ghost">
           {open ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
         </Button>
-      </div>
+      </header>
       <aside aria-label="MEX" className={styles.sidebar} data-open={open} id="mex-sidebar">
         <div className={styles.desktopBrand}><HubBrand /></div>
         <RepoSwitcher addRepo={() => { closeMenu(); addRepo(); }} project={project} projects={projects} setup={setup}

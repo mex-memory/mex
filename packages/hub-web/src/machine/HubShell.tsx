@@ -160,7 +160,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   const progress = (running?.find(job => job.kind === "learn-deeper" || job.kind === "learn-deeper-weekly") ?? running?.[0])?.progress;
   const title = connectionLost || events === "reconnecting" ? "MEX"
     : dashboardTitle(waiting, progress ? progress.completed / progress.total * 100 : undefined);
-  const status = connectionLost ? "Stopped" : events === "reconnecting" ? "Reconnecting" : events === "polling" ? "Updates paused" : "Running";
+  const status = connectionLost ? "Stopped" : events === "reconnecting" ? "Reconnecting" : events === "polling" ? "Refreshing" : "Running";
   const params = new URLSearchParams(search);
   const variant = fixture && params.get("fixture");
   const fixtureSearch = variant ? "?" + new URLSearchParams({ fixture: variant }) : "";
@@ -189,7 +189,12 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     }
     const next = new URLSearchParams(search);
     if (id && section === "knowledge") next.delete("repo");
-    const nextPath = path === "/" ? dashboardPath("home", id) : repoPrefix(id) + path;
+    const tabPath = dashboardRoutes[page].path;
+    const detail = (page === "items" || page === "review") && path.slice(tabPath.length + 1);
+    // Item and review keys identify a repo. Stay on the tab if the new repo cannot show the detail.
+    const keepDetail = !id || !detail || detail === "forgotten" || detail.startsWith(encodeURIComponent(id) + "%3A")
+      || detail.startsWith(id + ":");
+    const nextPath = !keepDetail || path === "/" ? dashboardPath(page, id) : repoPrefix(id) + path;
     navigate(nextPath + (next.size ? "?" + next : "") + safeHash);
   }
 
