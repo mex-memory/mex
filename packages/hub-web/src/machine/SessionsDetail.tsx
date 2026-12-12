@@ -66,7 +66,7 @@ function Step({ step, repoId }: { step: MachineAgentSessionStep; repoId: string 
           {given.map((item, index) => <li key={item.id + ":" + index}><KnowledgeItem item={item} repoId={repoId} /></li>)}
         </ul>}
         {heldBack.map((item, index) => <p className={styles.stepNote} key={item.id + ":" + index}>
-          Held back <KnowledgeItem item={item} repoId={repoId} />. {item.reason || "MEX couldn’t confirm it still fit this step."}
+          Held back <KnowledgeItem item={item} repoId={repoId} />. {item.reason || "It’s out of date, so your agent didn’t get it."}
         </p>)}
         {stopped?.map((item, index) => <div className={styles.stepNote} key={item.id + ":" + index}>
           <p>{!item.outcome ? "MEX stopped the edit to check this rule." : "MEX flagged this rule during the edit."}

@@ -68,7 +68,7 @@
 .table :is(th, td):is(:nth-child(4), :nth-child(5)) { text-align: end; font-variant-numeric: tabular-nums; }
 .table td:nth-child(6) { color: var(--text-secondary); font-size: 13px; }
 .table tbody tr:last-child td { border-bottom: 0; }
-.table tr[data-selected="true"] { background: color-mix(in oklch, var(--link) 7%, var(--card)); }
+.table tr[data-selected="true"] { background: color-mix(in srgb, var(--warning-soft) 45%, var(--card)); }
 .table td a { display: inline-block; min-height: 24px; color: var(--foreground); text-decoration: underline; text-underline-offset: 3px; }
 .table small, .footnote, .muted { color: var(--muted-foreground); font-size: 12px; }
 .table small { display: block; }
@@ -143,6 +143,11 @@
 .notice, .actions { padding: 12px; }
 .notice button { margin-top: 8px; }
 .list > .footnote { margin: 8px 0 0; }
+
+/* One column: an open session takes the place of the list. Back brings it back. */
+@media (max-width: 720px) {
+  .split[data-open="true"] > .list { display: none; }
+}
 
 @container (max-width: 455px) {
   .table thead {

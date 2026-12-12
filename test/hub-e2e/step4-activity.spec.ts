@@ -346,7 +346,7 @@ test("G5 G6 pauses once on double activation and keeps two tabs in agreement", a
 test("M3 M7 distinguishes empty and filtered lists and explains disabled pause", async ({ page }) => {
   data.sessions = [];
   await open(page, scoped(web, sessionsPath));
-  await expect(page.getByText("No sessions since setup on 3 Dec. Open Claude Code or Codex in this repo and work as usual.")).toBeVisible();
+  await expect(page.getByText("No sessions since setup on Dec 3. Open Claude Code or Codex in this repo and work as usual.")).toBeVisible();
   await page.getByRole("combobox", { name: "Agent", exact: true }).selectOption("codex");
   await expect(page.getByText("No sessions match these filters. Try another agent or time range.")).toBeVisible();
   data.sessions = sample().sessions;
@@ -376,13 +376,11 @@ test("M5 K1 keeps the last good activity and keyboard focus during a quiet live 
   data.sessions[0].gave = 14;
   data.steps.get(activeId)!.push(step("new-step", stamp(now + 1000), "read", { files: ["src/new.ts"] }));
   notify("sessions");
-  await expect(page.getByText("Updating sessions…")).toBeVisible();
   await expect(table(page).getByRole("cell", { name: "12", exact: true })).toBeVisible();
   await expect(page.getByText("src/new.ts")).toBeVisible();
   await expect(pause(page)).toBeFocused();
   waiting.release();
   await expect(table(page).getByRole("cell", { name: "14", exact: true })).toBeVisible();
-  await expect(page.getByText("Updating sessions…")).toBeHidden();
   await expect(pause(page)).toBeFocused();
   expect(await page.locator('[role="status"], [aria-live]').allTextContents()).toEqual(before);
 });
@@ -486,9 +484,8 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     await open(page, activePath);
     await expect(pause(page)).toBeVisible();
     if (width === 360) {
-      const listBox = await table(page).boundingBox();
-      const detailBox = await selected(page).boundingBox();
-      expect(detailBox!.y).toBeGreaterThanOrEqual(listBox!.y + listBox!.height);
+      // On a phone an open session takes the place of the list until Back.
+      await expect(table(page)).toBeHidden();
     }
     await scan(page);
     await capture("sessions-open");
@@ -499,7 +496,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     await capture("sessions-paused");
     data.sessions = [];
     await open(page, scoped(web, sessionsPath));
-    await expect(page.getByText(/No sessions since setup on 3 Dec/u)).toBeVisible();
+    await expect(page.getByText(/No sessions since setup on Dec 3/u)).toBeVisible();
     await capture("sessions-empty");
 
     await open(page, usagePath);

@@ -4,7 +4,7 @@ import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { Button } from "../components/primitives/button";
 import { useSessions } from "./activity-data";
 import type { ControlConnection } from "./data";
-import { formatLocalClock, fullDateTime } from "./local-time";
+import { formatLocalClock, fullDateTime, localShortDate } from "./local-time";
 import { dashboardPath } from "./routes";
 import { SessionsDetail } from "./SessionsDetail";
 import "./activity-header.css";
@@ -12,7 +12,6 @@ import shared from "./machine.module.css";
 import styles from "./sessions.module.css";
 
 const number = new Intl.NumberFormat();
-const sessionDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" });
 const defaultAgents = new Map([["claude-code", "Claude Code"], ["codex", "Codex"]]);
 
 function sessionTime(session: MachineAgentSession) {
@@ -22,7 +21,7 @@ function sessionTime(session: MachineAgentSession) {
   const yesterday = new Date(today);
   yesterday.setDate(today.getDate() - 1);
   const day = at.toDateString() === today.toDateString() ? "Today"
-    : at.toDateString() === yesterday.toDateString() ? "Yesterday" : sessionDate.format(at);
+    : at.toDateString() === yesterday.toDateString() ? "Yesterday" : localShortDate.format(at);
   return day + " " + formatLocalClock(at);
 }
 
@@ -111,7 +110,7 @@ function SessionsList({ live, repoId, projects }: {
           <option value="30">Last 30 days</option>
         </select></label>
       </div>
-      <div className={styles.split}>
+      <div className={styles.split} data-open={!!id}>
         <section className={styles.list} aria-label="Agent sessions">
           {query.isPending && <p className={styles.notice} role="status">Loading sessions…</p>}
           {query.isError && !head && <div className={styles.notice}>
@@ -123,7 +122,7 @@ function SessionsList({ live, repoId, projects }: {
               : filteredEmpty ? <p>No sessions match these filters. Try another agent or time range.</p>
               : checkOlder && older.isPending ? <p role="status">Loading sessions…</p>
               : checkOlder && older.isError ? <p>No sessions in the last 7 days. Try a longer time range.</p>
-              : <p>No sessions since setup{head.setUpAt ? " on " + sessionDate.format(new Date(head.setUpAt)) : ""}.
+              : <p>No sessions since setup{head.setUpAt ? " on " + localShortDate.format(new Date(head.setUpAt)) : ""}.
                   {" "}Open Claude Code or Codex {repoId ? "in this repo" : "in a repo"} and work as usual.</p>}
           </div>}
           {sessions.length > 0 && (
@@ -161,7 +160,6 @@ function SessionsList({ live, repoId, projects }: {
               </table>
             </div>
           )}
-          {head && query.isRefetching && <p className={styles.footnote}>Updating sessions…</p>}
           {query.data?.pages.some(page => page.partial) && <p className={styles.footnote}>Some older activity may be missing from these counts.</p>}
           {more && <div className={styles.actions}>
             <Button aria-disabled={!query.hasNextPage || query.isFetchingNextPage} size="sm" type="button" variant="outline" onClick={() => {
