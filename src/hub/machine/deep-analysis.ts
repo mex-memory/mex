@@ -12,6 +12,8 @@ import { waitClearsAt } from "../../record/wait-hold.js";
 import { readStore } from "./read.js";
 import type { WouldFireLine } from "../../learn-deeper/would-fire.js";
 
+export const OPENED_DEEP_COMPLETION = "learning.deep.home.opened.";
+
 function decode<T>(raw: string | null | undefined): Partial<T> {
   try { return JSON.parse(raw ?? "{}") ?? {}; } catch { return {}; }
 }
@@ -103,11 +105,15 @@ function recentRules(reader: RecordReader, repoId: string, id: string): DeepRule
   });
 }
 
-export function readDeepAnalysis(location: LocationOptions, repoId: string, jobId?: string) {
+export function readDeepAnalysis(location: LocationOptions, repoId: string, jobId?: string, unopened = false) {
   return readStore(openRecordReadOnly, location, reader => {
     if (!reader) return { run: null };
     const row = jobId
       ? reader.get<JobRow>("SELECT * FROM jobs WHERE id=? AND project_id=? AND kind=?", jobId, repoId, LEARN_KIND)
+      : unopened ? reader.get<JobRow>(`SELECT * FROM jobs WHERE project_id=? AND kind=?
+          AND state IN ('done','done with gaps') AND NOT EXISTS (
+            SELECT 1 FROM settings WHERE scope=jobs.project_id AND key=?||jobs.id
+          ) ORDER BY created_at DESC,rowid DESC LIMIT 1`, repoId, LEARN_KIND, OPENED_DEEP_COMPLETION)
       : reader.get<JobRow>(`SELECT * FROM jobs WHERE project_id=? AND kind=?
         ORDER BY (state IN ('done','done with gaps','cancelled')), created_at DESC,rowid DESC LIMIT 1`, repoId, LEARN_KIND);
     if (!row) return { run: null };

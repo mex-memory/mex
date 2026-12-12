@@ -449,11 +449,11 @@ export function createMachineHubApp(options: MachineHubOptions) {
   });
 
   app.get("/api/v1/repos/:repo/deep-analysis", context => {
-    const { job } = readStrictQuery(context.req.raw, ["job"]);
-    if (job !== undefined && !/^[A-Za-z0-9._-]{1,128}$/u.test(job)) {
+    const { job, unopened } = readStrictQuery(context.req.raw, ["job", "unopened"]);
+    if (job !== undefined && !/^[A-Za-z0-9._-]{1,128}$/u.test(job) || unopened !== undefined && (unopened !== "1" || job)) {
       throw new HubRequestError(400, "INVALID_REQUEST", "Invalid job", "Open a run from the dashboard.");
     }
-    return context.json(readDeepAnalysis(location, setupRepoId(context.req.param("repo")), job));
+    return context.json(readDeepAnalysis(location, setupRepoId(context.req.param("repo")), job, unopened === "1"));
   });
 
   app.post("/api/v1/setup/:repo/analysis-offer", (context) => machinePost(context, body => {

@@ -7,7 +7,7 @@ import { ArrowRight, FolderX } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button } from "../components/primitives/button";
-import { requestJson } from "./api";
+import { postJobAction, requestJson } from "./api";
 import { queryOptions, useAgents, type ControlConnection } from "./data";
 import { LiveRun, useDeepRun } from "./DeepAnalysis";
 import { deepOfferHref } from "./deep-analysis-links";
@@ -19,7 +19,7 @@ import { ReviewFocus } from "./ReviewFocus";
 import { useReviewActions, useReviewCard, useReviewQueue, useReviewRefresh } from "./review-data";
 import { reviewHref } from "./review-model";
 import { dashboardPath, repoPrefix } from "./routes";
-import type { HomeOverview, HubJob, JobAction, MachineAgent, ReviewPreview } from "./types";
+import type { HomeOverview, HubJob, MachineAgent, ReviewPreview } from "./types";
 import { PageRequestState, type PageLoad } from "./ui";
 import { ChartData, UsageMeter } from "./UsageMeter";
 import styles from "./home.module.css";
@@ -211,10 +211,9 @@ interface HomePageProps {
   fixtureReview?: ReviewPreview;
   fixtureAgents?: readonly MachineAgent[];
   setup?: MachineRepoSetup | null;
-  changeJob?: (job: HubJob, action: JobAction) => void | Promise<void>;
 }
 
-export function HomePage({ projects, project, overview, jobs = [], jobsHref, load, live, fixtureReview, fixtureAgents, setup, changeJob }: HomePageProps) {
+export function HomePage({ projects, project, overview, jobs = [], jobsHref, load, live, fixtureReview, fixtureAgents, setup }: HomePageProps) {
   const { search } = useLocation();
   const repoId = project?.id;
   const activity = useQuery({
@@ -240,7 +239,10 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
   const finished = deepJobs.find(job => job.completionOpened !== true && (job.state.phase === "done" || job.state.phase === "doneWithGaps"));
   const deepProject = active ? scope.find(repo => repo.id === active.repoId) : project;
   const deep = useDeepRun(deepProject?.id, live);
-  const completion = useDeepRun(finished?.repoId, live, finished?.id);
+  const finishedRepo = finished?.repoId ?? repoId;
+  const completion = useDeepRun(finishedRepo, live, finished?.id, !finished);
+  const finishedRun = completion.data?.run;
+  const viewed = useRef(new Set<string>());
   const [opened, setOpened] = useState<string>();
   const [openError, setOpenError] = useState(false);
   const agentList = agents.data?.agents ?? fixtureAgents;
@@ -258,10 +260,18 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
     }
   }, [activity.error, usage.error, agents.error, deep.error, completion.error, live?.reportDataError]);
 
-  function openCompletion(job: HubJob) {
-    setOpened(job.id);
+  function openCompletion(run: MachineDeepRun) {
+    if (!live || viewed.current.has(run.id)) return;
+    viewed.current.add(run.id);
     setOpenError(false);
-    void Promise.resolve(changeJob?.(job, "openCompletion")).catch(() => { setOpened(undefined); setOpenError(true); });
+    void postJobAction(run.id, "openCompletion", run.state, live.csrfToken).then(() => {
+      setOpened(run.id);
+      void completion.refetch();
+    }, error => {
+      viewed.current.delete(run.id);
+      live.reportDataError(error);
+      setOpenError(true);
+    });
   }
 
   return <div className={styles.page}>
@@ -280,8 +290,8 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
       <div className={styles.deep}><LiveRun project={deepProject} run={deep.data.run} live={live} compact
         rulesFound={active?.id === deep.data.run.id ? active.result?.count : undefined} rulesHref={runHref(deepProject.id, search)} /></div>}
     {active && deep.isError && !deep.data && <p role="status">Couldn’t load Deep analysis. <Link to={jobsHref + jobHash(active.id)}>Open Jobs</Link></p>}
-    {finished && opened !== finished.id && completion.data?.run?.outcome &&
-      <FinishedRun run={completion.data.run} href={runHref(finished.repoId, search, finished.id)} onOpen={() => openCompletion(finished)} />}
+    {finishedRepo && finishedRun?.outcome && opened !== finishedRun.id &&
+      <FinishedRun run={finishedRun} href={runHref(finishedRepo, search, finishedRun.id)} onOpen={() => openCompletion(finishedRun)} />}
     {openError && <p role="status">Couldn’t mark the finished run as opened. Open it again to retry.</p>}
     {project && setup && !setup.missingCheckout && !active && deep.data?.run === null &&
       <HomeCard title="Quick setup findings" className={styles.panel}>

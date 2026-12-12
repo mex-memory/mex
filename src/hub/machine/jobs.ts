@@ -9,7 +9,7 @@ import { displayDeepText } from "../../learn-deeper/activity.js";
 import { WEEKLY_KIND, WEEKLY_SCHEDULE_KEY, WeeklySchedule } from "../../learn-deeper/weekly-schedule.js";
 import { waitClearsAt } from "../../record/wait-hold.js";
 import { weeklyRefreshPreference } from "../../settings/values.js";
-import { deepActivity, deepFailure, deepProgress, deepTimeLeft, deepWaiting } from "./deep-analysis.js";
+import { deepActivity, deepFailure, deepProgress, deepTimeLeft, deepWaiting, OPENED_DEEP_COMPLETION } from "./deep-analysis.js";
 import { readStore } from "./read.js";
 
 const JOB_LIMIT = 100;
@@ -18,7 +18,7 @@ const progressPattern = new RegExp(`(?<![\\w.,+-])(${groupedCount})\\s+of\\s+(${
 type WithWriter = <T>(use: (writer: RecordWriter) => T) => T;
 type JobRead = Pick<RecordReader, "all" | "get" | "setting">;
 const deepKind = "learn-deeper";
-const completionKey = (id: string) => "learning.deep.home.opened." + id;
+const completionKey = (id: string) => OPENED_DEEP_COMPLETION + id;
 const isFinished = (state: JobRow["state"]) => state === "done" || state === "done with gaps";
 
 function stateFor(job: JobRow, wait?: MachineJob["wait"], failure?: MachineJob["failure"]): MachineJob["state"] {
@@ -158,7 +158,7 @@ function toHubJob(reader: JobRead, job: JobRow): MachineJob {
     resumed: details?.recovered === 1,
     schedule: job.kind === WEEKLY_KIND && !finished ? readSchedule(reader, repoId) : undefined,
     failure,
-    completionOpened: job.kind === deepKind && finished ? reader.setting(repoId, completionKey(job.id)) === "yes" : undefined,
+    completionOpened: job.kind === deepKind && finished ? reader.setting(repoId, completionKey(job.id)) !== undefined : undefined,
   };
 }
 
@@ -166,7 +166,14 @@ export function readHubJobs(location: LocationOptions, focusedId?: string): Mach
   return readStore(openRecordReadOnly, location, (reader) => {
     if (!reader) return [];
     const jobs = reader.all<JobRow>(`SELECT * FROM jobs
-      ORDER BY CASE WHEN state IN ('running','queued','waiting','paused','failed') THEN 0 ELSE 1 END, created_at DESC,id DESC LIMIT ?`, JOB_LIMIT);
+      ORDER BY CASE
+        WHEN state IN ('running','queued','waiting','paused') THEN 0
+        WHEN kind=? AND state IN ('done','done with gaps') AND NOT EXISTS (
+          SELECT 1 FROM settings WHERE scope=jobs.project_id AND key=?||jobs.id
+        ) THEN 1
+        WHEN state='failed' THEN 2
+        ELSE 3
+      END, created_at DESC,id DESC LIMIT ?`, deepKind, OPENED_DEEP_COMPLETION, JOB_LIMIT);
     const list = jobs.map((job) => toHubJob(reader, job));
     if (focusedId && !jobs.some(({ id }) => id === focusedId)) {
       const focused = reader.get<JobRow>(jobById, focusedId);
@@ -184,7 +191,7 @@ export function readHubJobs(location: LocationOptions, focusedId?: string): Mach
       }] : [];
     }).sort((a, b) => a.schedule!.due.localeCompare(b.schedule!.due));
     const firstDone = list.findIndex(job => ["done", "doneWithGaps", "stopped"].includes(job.state.phase));
-    if (firstDone !== -1) list.splice(firstDone, 0, ...upcoming);
+    if (firstDone !== -1) list.splice(firstDone, 0, ...upcoming.slice(0, JOB_LIMIT - firstDone));
     else list.push(...upcoming);
     return list.slice(0, JOB_LIMIT);
   });

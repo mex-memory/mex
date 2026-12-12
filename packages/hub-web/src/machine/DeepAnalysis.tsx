@@ -228,9 +228,9 @@ function Empty({ project }: { project?: MachineProject }) {
   </article>;
 }
 
-export function useDeepRun(repoId: string | undefined, live: ControlConnection | undefined, jobId?: string) {
+export function useDeepRun(repoId: string | undefined, live: ControlConnection | undefined, jobId?: string, unopened?: boolean) {
   return useQuery({
-    queryKey: ["deep-run", repoId, jobId], queryFn: ({ signal }) => getDeepRun(repoId!, signal, jobId),
+    queryKey: ["deep-run", repoId, jobId, unopened], queryFn: ({ signal }) => getDeepRun(repoId!, signal, jobId, unopened),
     ...queryOptions(live?.events ?? "connecting"), placeholderData: undefined, enabled: !!repoId && !!live,
     refetchInterval: current => {
       const state = current.state.data?.run?.state;
