@@ -29,6 +29,9 @@ export interface BuildOptions {
   workers?: number;
   /** Ignore the previous snapshot and read every file. */
   full?: boolean;
+  /** Explicit setup resets the skipped list; ordinary refreshes retain it. */
+  setup?: { skip: readonly string[] };
+  clearSkips?: boolean;
   onProgress?: (done: number, total: number) => void;
 }
 
@@ -60,14 +63,16 @@ export async function buildIndex(options: BuildOptions): Promise<BuildResult> {
   const key = checkoutKey(root);
   const directory = indexDirectory(options.recordDirectory, options.projectId);
   const patterns = readPatterns(directory);
-  const pointer = options.full ? undefined : readPointer(directory, key);
+  const stored = readPointer(directory, key);
+  const pointer = options.full ? undefined : stored;
+  const skippedFolders = options.setup?.skip ?? (options.clearSkips ? [] : stored?.skippedFolders);
   const previous = pointer ? loadPrevious(directory, pointer) : undefined;
   const base = currentBase(directory, patterns);
   const reuse = !options.full && (previous === undefined || (previous.patterns === patternsVersion(patterns) && previous.extractor === String(EXTRACTOR_VERSION)));
 
   // HEAD before the listing: a commit landing during the build leaves the older HEAD, so readers refresh again.
   const head = await gitHead(root);
-  const discovered = await discoverFiles(root);
+  const discovered = await discoverFiles(root, { skipped: skippedFolders, reportUnreadable: !!options.setup });
   const afterDiscover = performance.now();
 
   // Records can come from the base, this checkout's last snapshot, or another checkout's (a worktree on another branch).
@@ -123,7 +128,7 @@ export async function buildIndex(options: BuildOptions): Promise<BuildResult> {
     }
     const extrasKeys = baseOutcome === "kept" ? missing : [];
     const paths: PathRow[] = rows.map(({ record: _record, ...row }) => row);
-    const written = writeCheckout(directory, key, { root, via: discovered.via, paths, extras: collect(extrasKeys, record), base: baseName, patterns, head });
+    const written = writeCheckout(directory, key, { root, via: discovered.via, paths, extras: collect(extrasKeys, record), base: baseName, patterns, head, skippedFolders });
     writeLocator(options.recordDirectory, key, options.projectId, root);
     removeStaleShifts(directory, key, new Map(paths.filter((row) => row.hash).map((row) => [row.path, row.mtime_ns])), startedAt);
     collectGarbage(directory);

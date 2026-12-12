@@ -3,6 +3,8 @@ import type { LocationOptions } from "../../record/location.js";
 import { homeActivityFingerprint, type HomeData } from "./home.js";
 import type { KnowledgeData } from "./knowledge.js";
 import { jobsFingerprint } from "./jobs.js";
+import { setupRevision } from "./setup-snapshot.js";
+import { readSetupRuns } from "./setup-runs.js";
 import { HubRequestError } from "./security.js";
 
 const MAX_STREAMS = 8;
@@ -34,6 +36,7 @@ export class HubEvents {
   #ping: NodeJS.Timeout | undefined;
   #lastKeepOpen: number | undefined;
   #jobs: string | undefined;
+  #setupRuns: string | undefined;
   #activity: string | undefined;
   #generation: number | undefined;
   #knowledge: string | undefined;
@@ -113,7 +116,7 @@ export class HubEvents {
     clearInterval(this.#poll);
     clearInterval(this.#ping);
     this.#poll = this.#ping = undefined;
-    this.#jobs = this.#activity = this.#generation = this.#knowledge = undefined;
+    this.#jobs = this.#setupRuns = this.#activity = this.#generation = this.#knowledge = undefined;
     this.#controlsVersion = undefined;
   }
 
@@ -143,6 +146,11 @@ export class HubEvents {
       if (this.#jobs !== undefined && jobs !== this.#jobs) topics.push("jobs");
       this.#jobs = jobs;
     } catch { /* Keep the previous baseline while the record is busy. */ }
+    try {
+      const runs = setupRevision(readSetupRuns(this.location));
+      if (this.#setupRuns !== undefined && this.#setupRuns !== runs) topics.push("setup");
+      this.#setupRuns = runs;
+    } catch { /* Keep the previous baseline while the record is busy. */ }
     const snapshotChanged = this.#generation !== undefined && this.#generation !== this.home.generation;
     let homeChanged = snapshotChanged;
     this.#generation = this.home.generation;
@@ -164,7 +172,7 @@ export class HubEvents {
       const previous = this.#controlsVersion;
       if (previous && previous[0] !== agents.version) topics.push("agents");
       if (previous && (previous[1] !== settings.version || previous[2] !== uninstall.version)) topics.push("settings");
-      if (previous && previous[3] !== setup.version) topics.push("setup");
+      if (previous && previous[3] !== setup.version && !topics.includes("setup")) topics.push("setup");
       if (previous && previous[4] !== ruleFiles.version && !topics.includes("knowledge")) topics.push("knowledge");
       this.#controlsVersion = [agents.version, settings.version, uninstall.version, setup.version, ruleFiles.version];
     }

@@ -12,8 +12,8 @@ function locate(path: string): { writer: RecordWriter; projectId: string; checko
 }
 
 /** Queue a requested index build or refresh, or return the one already open for the project. */
-export function queueIndexBuild(writer: RecordWriter, projectId: string, checkout: string, full = false): string {
-  return queueJob(writer, { kind: "file-index", projectId, manual: true, params: { checkout, ...(full ? { full } : {}) } satisfies IndexJobParams }).job.id;
+export function queueIndexBuild(writer: RecordWriter, projectId: string, checkout: string, full = false, queue = queueJob, setup?: IndexJobParams["setup"], clearSkips = false): string {
+  return queue(writer, { kind: "file-index", projectId, manual: true, params: { checkout, ...(full ? { full } : {}), ...(setup ? { setup } : {}), ...(clearSkips ? { clearSkips } : {}) } satisfies IndexJobParams }).job.id;
 }
 
 /** `mex index`: build or refresh now, in this terminal. */

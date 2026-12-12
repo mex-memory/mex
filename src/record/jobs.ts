@@ -140,7 +140,7 @@ export function jobKind(name: string): JobKind | undefined { return kinds.get(na
 export function registeredJobKinds(): string[] { return [...kinds.keys()]; }
 
 function now(): string { return new Date().toISOString(); }
-function inTransaction<T>(db: DatabaseSync, work: () => T): T {
+export function inJobTransaction<T>(db: DatabaseSync, work: () => T): T {
   db.exec("BEGIN IMMEDIATE");
   try {
     const value = work();
@@ -182,44 +182,56 @@ export interface EnqueueOptions {
   kind: string;
   projectId?: string | null;
   params?: unknown;
+  /** Reserve this job for a foreground caller before the insert is visible. */
+  owner?: string;
   tokensEstimate?: number;
   /** This work was requested by a person and can run with automatic background work off. */
   manual?: boolean;
   /** Runs inside the insert transaction, before any other process can claim the new job. Not called when one is already open. */
-  seed?: (db: DatabaseSync, job: JobRow) => void;
+  seed?: (db: DatabaseSync, jobId: string, createdAt: string) => void;
 }
 export type EnqueueResult = { job: JobRow; existing: boolean };
-/** Store approval for a new job in the same transaction as its row. */
-export type BeforeJobInsert = (jobId: string) => void;
 /**
  * Queue a job. A project job whose kind already has an unfinished job for that project
  * returns that job instead of a second one ("Already running in another window"),
  * unless the kind's `joins` says that job does not serve this request.
  */
-export function enqueueJob(writer: RecordWriter, options: EnqueueOptions, beforeInsert?: BeforeJobInsert): EnqueueResult {
+export function enqueueJob(writer: RecordWriter, options: EnqueueOptions): EnqueueResult {
+  return inJobTransaction(writer.db, () => enqueueJobIn(writer, options));
+}
+
+/** Compose several inserts with the state that authorizes them in one write transaction. */
+export function enqueueJobIn(writer: RecordWriter, options: EnqueueOptions): EnqueueResult {
   const kind = kinds.get(options.kind);
   if (!kind) throw new Error(`Unknown job kind: ${options.kind}`);
   if (kind.reserved) throw new Error(kind.reserved);
   const projectId = kind.scope === "project" ? options.projectId ?? null : null;
   if (kind.scope === "project" && !projectId) throw new Error(`${kind.label} needs a project.`);
-  return inTransaction(writer.db, () => {
-    const unfinished = writer.db.prepare(`SELECT * FROM jobs WHERE kind=? AND project_id IS ? AND state NOT IN ('done','done with gaps','failed','cancelled')
-      ORDER BY created_at LIMIT 64`).all(kind.name, projectId) as unknown as JobRow[];
-    const open = unfinished.find(row => { try { return kind.joins ? kind.joins(row, options.params) : true; } catch { return true; } });
-    if (open) {
-      if (options.manual) markManualJob(writer, open.id);
-      return { job: open, existing: true };
+  const unfinished = writer.db.prepare(`SELECT * FROM jobs WHERE kind=? AND project_id IS ? AND state NOT IN ('done','done with gaps','failed','cancelled')
+    ORDER BY created_at, rowid LIMIT 64`).all(kind.name, projectId) as unknown as JobRow[];
+  const open = unfinished.find(row => { try { return kind.joins ? kind.joins(row, options.params) : true; } catch { return true; } });
+  if (open) {
+    if (options.manual) markManualJob(writer, open.id);
+    return { job: open, existing: true };
+  }
+  const ts = now();
+  const id = randomUUID();
+  options.seed?.(writer.db, id, ts);
+  writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,progress,checkpoint,tokens_used,tokens_estimate,created_at,updated_at,params,owner)
+    VALUES(?,?,?,?,NULL,NULL,0,?,?,?,?,?)`).run(id, projectId, kind.name, options.owner ? "running" : "queued", options.tokensEstimate ?? null, ts, ts,
+    JSON.stringify(options.params ?? {}), options.owner ?? null);
+  const job = getJob(writer.db, id)!;
+  if (options.manual) markManualJob(writer, id);
+  return { job, existing: false };
+}
+
+/** Publish a foreground step without releasing ownership until the caller has finished. */
+export function updateForegroundJob(writer: RecordWriter, id: string, owner: string, checkpoint: unknown, state: "running" | "done" | "cancelled"): void {
+  inJobTransaction(writer.db, () => {
+    const job = getJob(writer.db, id);
+    if (job?.state === "running" && job.owner === owner) {
+      setState(writer.db, job, state, { checkpoint: JSON.stringify(checkpoint), progress: null });
     }
-    const ts = now();
-    const id = randomUUID();
-    beforeInsert?.(id);
-    writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,progress,checkpoint,tokens_used,tokens_estimate,created_at,updated_at,params)
-      VALUES(?,?,?,'queued',NULL,NULL,0,?,?,?,?)`).run(id, projectId, kind.name, options.tokensEstimate ?? null, ts, ts,
-      JSON.stringify(options.params ?? {}));
-    const job = getJob(writer.db, id)!;
-    if (options.manual) markManualJob(writer, id);
-    options.seed?.(writer.db, job);
-    return { job, existing: false };
   });
 }
 
@@ -231,7 +243,7 @@ function markManualJob(writer: RecordWriter, id: string): void {
 
 /** Pause, cancel or resume. A view can also check its revision under the write lock. */
 export function requestJob(writer: RecordWriter, id: string, action: "pause" | "cancel" | "resume", expected?: JobExpectation | ((job: JobRow) => void), approvedParams?: string): JobRow {
-  const requested = inTransaction(writer.db, () => {
+  const requested = inJobTransaction(writer.db, () => {
     const job = getJob(writer.db, id);
     if (!job) throw new Error("That job no longer exists.");
     if (typeof expected === "function") expected(job);
@@ -286,7 +298,7 @@ export function processAlive(pid: number): boolean {
  * checkpoint is where it resumes, so at most the batch in flight is redone.
  */
 export function recoverInterruptedJobs(writer: RecordWriter, self: string, alive = processAlive, backgroundStartup = false): number {
-  return inTransaction(writer.db, () => {
+  return inJobTransaction(writer.db, () => {
     const running = writer.db.prepare("SELECT * FROM jobs WHERE state='running'").all() as unknown as JobRow[];
     let recovered = 0;
     for (const job of running) {
@@ -332,7 +344,7 @@ export function requeueReadyJobs(writer: RecordWriter, jobId?: string, options?:
       catch { ready = false; }
     } else try { ready = kind ? modelJobReady(writer, job.id, job.batch, job.reason, job.project_id) && (kind.ready ? kind.ready(job, writer) : true) : false; } catch { ready = false; }
     if (!ready) continue;
-    inTransaction(writer.db, () => {
+    inJobTransaction(writer.db, () => {
       const current = getJob(writer.db, job.id);
       if (current?.state === "waiting" && current.updated_at === job.updated_at && current.request === job.request
         && current.reason === job.reason && current.checkpoint === job.checkpoint && current.params === job.params
@@ -350,8 +362,8 @@ export function requeueReadyJobs(writer: RecordWriter, jobId?: string, options?:
  * job per project, and one running job per machine for machine-exclusive kinds.
  */
 function claim(writer: RecordWriter, self: string, only?: ReadonlySet<string>): JobRow | undefined {
-  return inTransaction(writer.db, () => {
-    const queued = writer.db.prepare("SELECT * FROM jobs WHERE state='queued' ORDER BY updated_at,created_at").all() as unknown as JobRow[];
+  return inJobTransaction(writer.db, () => {
+    const queued = writer.db.prepare("SELECT * FROM jobs WHERE state='queued' ORDER BY updated_at,created_at,rowid").all() as unknown as JobRow[];
     const urgent = (job: JobRow) => { try { return kinds.get(job.kind)?.urgent?.(job) === true; } catch { return false; } };
     // Urgent work first; each group keeps queue order (the sort is stable).
     queued.sort((a, b) => Number(urgent(b)) - Number(urgent(a)));
@@ -408,7 +420,7 @@ const PROGRESS_WRITE_MS = 1_000;
 
 /** Put a running job back in the queue; for a runner that stops early and hands its jobs on. */
 export function releaseJobs(writer: RecordWriter, self: string): number {
-  return inTransaction(writer.db, () => {
+  return inJobTransaction(writer.db, () => {
     const mine = writer.db.prepare("SELECT * FROM jobs WHERE state='running' AND owner=?").all(self) as unknown as JobRow[];
     for (const job of mine) setState(writer.db, job, "queued", { owner: null, progress: null });
     return mine.length;
@@ -420,7 +432,7 @@ function finishCancellation(writer: RecordWriter, job: JobRow, kind: JobKind): J
   let reason: string | undefined;
   try { tokens = Math.max(tokens, kind.cancel!(job, writer)); }
   catch { reason = "Waiting to remove the rules saved by this run"; }
-  return inTransaction(writer.db, () => {
+  return inJobTransaction(writer.db, () => {
     const current = getJob(writer.db, job.id)!;
     if (current.state !== "running" || current.owner !== job.owner || current.request !== "cancel") return current;
     return reason
@@ -464,7 +476,7 @@ export async function runOneBatch(writer: RecordWriter, self: string, options: R
     if (error instanceof ModelWaitError) modelHold = error;
     else failure = { reason: plainCause(error), permanent: error instanceof JobPermanentError };
   }
-  const cleanup = inTransaction(writer.db, () => {
+  const cleanup = inJobTransaction(writer.db, () => {
     const current = getJob(writer.db, job.id);
     // Taken over while this batch ran (this runner was presumed dead): discard the batch.
     if (!current || current.owner !== self || current.state !== "running") return;
