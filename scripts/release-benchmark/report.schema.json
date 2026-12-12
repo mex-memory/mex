@@ -119,7 +119,11 @@
                 "review": { "$ref": "#/$defs/assetGroup" },
                 "agents": { "$ref": "#/$defs/assetGroup" },
                 "settings": { "$ref": "#/$defs/assetGroup" },
-                "setup": { "$ref": "#/$defs/assetGroup" }
+                "setup": { "$ref": "#/$defs/assetGroup" },
+                "intro": { "$ref": "#/$defs/assetGroup" },
+                "setupSteps": { "$ref": "#/$defs/assetGroup" },
+                "deepOffer": { "$ref": "#/$defs/assetGroup" },
+                "deep": { "$ref": "#/$defs/assetGroup" }
               }
             }
           ]

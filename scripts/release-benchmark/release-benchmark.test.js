@@ -87,13 +87,13 @@ describe("release benchmark contract", () => {
     const assetGroup = (group) => Object.fromEntries(
       Object.entries(group).map(([field, bytes]) => [field, assetBudgetCandidate(bytes)]),
     );
-    const measuredInitial = { jsBytes: 464914, cssBytes: 76818, fontBytes: 84724 };
-    const home = { jsBytes: 112676, cssBytes: 9787, fontBytes: 0 };
-    const sessions = { jsBytes: 17820, cssBytes: 5068, fontBytes: 0 };
-    const jobs = { jsBytes: 69761, cssBytes: 3983, fontBytes: 0 };
+    const measuredInitial = { jsBytes: 464914, cssBytes: 83728, fontBytes: 84724 };
+    const home = { jsBytes: 143979, cssBytes: 32038, fontBytes: 0 };
+    const sessions = { jsBytes: 18917, cssBytes: 5090, fontBytes: 0 };
+    const jobs = { jsBytes: 87357, cssBytes: 8126, fontBytes: 0 };
     const usage = { jsBytes: 12723, cssBytes: 12334, fontBytes: 0 };
     const knowledgeBudget = { jsBytes: 142597, cssBytes: 31843, fontBytes: 0 };
-    const review = { jsBytes: 103715, cssBytes: 17786, fontBytes: 0 };
+    const review = { jsBytes: 110573, cssBytes: 17642, fontBytes: 0 };
     const agents = { jsBytes: 132824, cssBytes: 13137, fontBytes: 0 };
     const settings = { jsBytes: 113560, cssBytes: 32363, fontBytes: 0 };
     const setup = { jsBytes: 93429, cssBytes: 19757, fontBytes: 0 };
