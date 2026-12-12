@@ -55,7 +55,7 @@ it("uses a live agent preview, sends the reviewed revision and updates the warni
     }
   });
   const card = within(await screen.findByRole("article", { name: "Claude Code" }));
-  const nav = within(screen.getByRole("navigation", { name: "Settings", exact: true })).getByRole("link", { name: "Agents", exact: true });
+  const nav = within(screen.getByRole("navigation", { name: "Settings" })).getByRole("link", { name: "Agents" });
   expect(nav).toHaveAttribute("aria-current", "page");
   await user.click(card.getByRole("button", { name: "Repair" }));
   const dialog = within(await screen.findByRole("alertdialog", { name: "Repair Claude Code" }));

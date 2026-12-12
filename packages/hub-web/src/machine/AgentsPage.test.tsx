@@ -33,7 +33,7 @@ describe("Agents fixtures", () => {
     expect(card("Claude Code").getByRole("button", { name: "48 min ago" })).toHaveAccessibleDescription(/\d/);
     expect(card("OpenCode").queryByRole("button", { name: "Repair" })).not.toBeInTheDocument();
     expect(card("OpenCode").queryByText(/Missing/)).not.toBeInTheDocument();
-    expect(screen.getByRole("link", { name: "Agents", exact: true })).toHaveAttribute("aria-current", "page");
+    expect(screen.getByRole("link", { name: "Agents" })).toHaveAttribute("aria-current", "page");
   });
 
   it("reviews the missing entries, repairs them, and updates the card and detail", async () => {

@@ -38,7 +38,7 @@ describe("Settings fixtures", () => {
     saved();
 
     const primary = within(screen.getByRole("navigation", { name: "Primary" }));
-    await user.click(screen.getByRole("link", { name: "Agents", exact: true }));
+    await user.click(screen.getByRole("link", { name: "Agents" }));
     await screen.findByRole("heading", { level: 1, name: "Agents" });
     await user.click(primary.getByRole("link", { name: "Settings" }));
     expect(await screen.findByRole("switch", { name: "MEX everywhere" })).not.toBeChecked();

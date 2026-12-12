@@ -33,7 +33,7 @@ const queue = () => within(screen.getByRole("region", { name: "Review queue" }))
 const row = (claim: string) => queue().getByRole("link", { name: new RegExp("^" + claim) });
 const heading = (claim: string) => screen.getByRole("heading", { name: claim, level: 2 });
 const action = (name: string) => within(screen.getByRole("group", { name: "Review actions" })).getByRole("button", { name });
-const reviewTab = () => within(screen.getByRole("navigation", { name: "Knowledge", exact: true })).getByRole("link", { name: "Review", exact: true });
+const reviewTab = () => within(screen.getByRole("navigation", { name: "Knowledge" })).getByRole("link", { name: "Review" });
 
 async function movedTo(claim: string) {
   await waitFor(() => expect(heading(claim)).toHaveFocus());
