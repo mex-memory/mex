@@ -1,7 +1,3 @@
-main:has(.page) {
-  background: var(--canvas-raised);
-}
-
 .page {
   display: grid;
   min-width: 0;
