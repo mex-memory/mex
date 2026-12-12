@@ -309,8 +309,15 @@ for (const [name, width, colorScheme] of [["dark", 1440, "dark"], ["360", 360, "
     await open(page, offerPath);
     await expect(start(page)).toBeEnabled();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
     await capture(page, "deep-offer-" + name);
     await axe(page);
+    if (name === "dark") {
+      await page.getByRole("button", { name: /Switch to Light/iu }).click();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", "light");
+      await page.getByRole("button", { name: /Switch to Dark/iu }).click();
+      await expect(page.locator("html")).toHaveAttribute("data-theme", "dark");
+    }
     await open(page, livePath);
     await expect(page.getByText(/PR #124/)).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
