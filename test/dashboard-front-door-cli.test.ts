@@ -246,7 +246,7 @@ it("Q2 opens the registered repo from a subfolder and its Setup page when unfini
   mkdirSync(subfolder);
   await f.ui();
   await f.serve();
-  const id = f.seed("agent");
+  const id = f.seed("script");
   const complete = await f.run([], { cwd: subfolder });
   expect(complete.code, complete.stderr).toBe(0);
   expect(link(complete.stdout).pathname).toBe(`/repos/${id}`);
@@ -255,7 +255,11 @@ it("Q2 opens the registered repo from a subfolder and its Setup page when unfini
   const unfinished = await f.run(["setup"], { cwd: subfolder });
   expect(unfinished.code, unfinished.stderr).toBe(0);
   expect(link(unfinished.stdout).pathname).toBe(`/repos/${id}/setup`);
-  expect(f.browserLinks().map(url => url.pathname)).toEqual([`/repos/${id}`, `/repos/${id}/setup`]);
+  f.seed("agent");
+  const agentSetup = await f.run([], { cwd: subfolder });
+  expect(agentSetup.code, agentSetup.stderr).toBe(0);
+  expect(link(agentSetup.stdout).pathname).toBe(`/repos/${id}/setup`);
+  expect(f.browserLinks().map(url => url.pathname)).toEqual([`/repos/${id}`, `/repos/${id}/setup`, `/repos/${id}/setup`]);
 });
 
 it("Q3 encodes an unregistered folder in the fragment and omits home and drive roots", async () => {
