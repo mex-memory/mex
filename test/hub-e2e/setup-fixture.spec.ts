@@ -31,24 +31,17 @@ test("Setup has a keyboard consent path and passes axe across its fixture states
     await page.emulateMedia({ reducedMotion: "reduce" });
     await open(storefront);
     await scan();
-    const start = page.getByRole("button", { name: "Deep analysis", exact: true });
+    const offer = page.getByRole("link", { name: "Run Deep analysis" });
+    const start = page.getByRole("button", { name: "Start deep analysis" });
+    await offer.focus();
+    await page.keyboard.press("Enter");
+    await expect(page.getByRole("heading", { level: 1, name: "Learn your team’s rules from past reviews" })).toBeVisible();
+    await expect(page.getByText("About 4 minutes", { exact: true })).toBeVisible();
+    await expect(start).toBeEnabled();
+    await scan();
     await start.focus();
     await page.keyboard.press("Enter");
-    const confirm = page.getByRole("alertdialog", { name: "Learn from your team’s reviews?" });
-    await expect(confirm.getByRole("button", { name: "Back" })).toBeFocused();
-    await expect(confirm.getByText("About 4 minutes", { exact: true })).toBeVisible();
-    await expect(confirm).toHaveCSS("opacity", "1");
-    await scan();
-    await page.keyboard.press("Escape");
-    await expect(start).toBeFocused();
-    await expect(page.getByRole("link", { name: "View job for Deep analysis" })).toHaveCount(0);
-    await page.keyboard.press("Enter");
-    await expect(confirm.getByRole("button", { name: "Back" })).toBeFocused();
-    await page.keyboard.press("Tab");
-    await expect(confirm.getByRole("button", { name: "Start learning" })).toBeFocused();
-    await page.keyboard.press("Enter");
-    await expect(page.getByRole("heading", { name: "Setup steps" })).toBeFocused();
-    await expect(page.getByText("Starts after the code map and other setup work.")).toBeVisible();
+    await expect(page.getByRole("link", { name: "Go to MEX" })).toBeFocused();
 
     await page.emulateMedia({ colorScheme: "dark" });
     await open(storefront);
@@ -59,7 +52,7 @@ test("Setup has a keyboard consent path and passes axe across its fixture states
     for (const [path, text] of [
       ["/repos/design-kit/setup?fixture=setup", "Done with gaps"],
       ["/repos/docs-site/setup?fixture=setup", "Failed"],
-      ["/repos/field-notes/setup?fixture=setup", "No reviews to learn from (no GitHub or GitLab remote). Nothing started."],
+      ["/repos/field-notes/setup?fixture=setup", "Add a GitHub or GitLab remote to run Deep analysis."],
     ]) {
       await open(path);
       await expect(page.getByText(text, { exact: true })).toBeVisible();
@@ -71,9 +64,8 @@ test("Setup has a keyboard consent path and passes axe across its fixture states
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
     await expect(page.getByRole("heading", { name: "Setup questions" })).toBeVisible();
     await scan();
-    await start.click();
-    await expect(confirm.getByRole("button", { name: "Back" })).toBeFocused();
-    await expect(confirm).toHaveCSS("opacity", "1");
+    await offer.click();
+    await expect(start).toBeEnabled();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
     await scan();
     expect(requests).toEqual([]);
