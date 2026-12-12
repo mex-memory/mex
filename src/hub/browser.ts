@@ -1,5 +1,7 @@
 import { spawn, type ChildProcess } from "node:child_process";
+import { accessSync, constants, statSync } from "node:fs";
 import { platform } from "node:os";
+import { join } from "node:path";
 
 export interface BrowserLauncherDependencies {
   platform?: NodeJS.Platform;
@@ -19,16 +21,8 @@ export function openHubBrowser(
   assertHubUrl(url);
 
   const currentPlatform = dependencies.platform ?? platform();
-  const spawnProcess = dependencies.spawn ?? spawn;
-  const [command, args] = browserCommand(currentPlatform, url);
-
   try {
-    const child = spawnProcess(command, args, {
-      detached: true,
-      shell: false,
-      stdio: "ignore",
-      windowsHide: true,
-    });
+    const child = spawnBrowser(browserCommand(currentPlatform, url), dependencies.spawn ?? spawn);
     ignoreLaunchFailure(child);
     child.unref();
   } catch {
@@ -37,7 +31,58 @@ export function openHubBrowser(
   }
 }
 
-function browserCommand(currentPlatform: NodeJS.Platform, url: string): [string, string[]] {
+type BrowserCommand = [command: string, args: string[]];
+export type BrowserLaunch = "opened" | "unavailable" | "failed";
+const LAUNCH_GRACE_MS = 150;
+
+/** Observe immediate failures without waiting for a browser process to finish. */
+export async function openDashboardBrowser(url: string, options: BrowserLauncherDependencies & {
+  wsl?: boolean;
+  env?: NodeJS.ProcessEnv;
+} = {}): Promise<BrowserLaunch> {
+  assertHubUrl(url);
+  const env = options.env ?? process.env;
+  const command = options.wsl ? windowsBrowserFromWsl(url, env) : browserCommand(options.platform ?? platform(), url);
+  if (!command) return "unavailable";
+  try {
+    const child = spawnBrowser(command, options.spawn ?? spawn, env);
+    return await new Promise<BrowserLaunch>(resolve => {
+      const finish = (result: BrowserLaunch) => {
+        clearTimeout(timer);
+        resolve(result);
+      };
+      const timer = setTimeout(() => finish("opened"), LAUNCH_GRACE_MS);
+      child.once("error", () => finish("failed"));
+      child.once("exit", code => finish(code === 0 ? "opened" : "failed"));
+      child.unref();
+    });
+  } catch { return "failed"; }
+}
+
+function spawnBrowser([command, args]: BrowserCommand, spawnProcess: typeof spawn, env?: NodeJS.ProcessEnv): ChildProcess {
+  return spawnProcess(command, args, {
+    detached: true,
+    shell: false,
+    stdio: "ignore",
+    windowsHide: true,
+    env,
+  });
+}
+
+function windowsBrowserFromWsl(url: string, env: NodeJS.ProcessEnv): BrowserCommand | undefined {
+  for (const name of ["wslview", "rundll32.exe"]) {
+    for (const directory of (env.PATH ?? "").split(":").filter(Boolean)) {
+      const file = join(directory, name);
+      try {
+        if (!statSync(file).isFile()) continue;
+        accessSync(file, constants.X_OK);
+        return name === "wslview" ? [file, [url]] : [file, ["url.dll,FileProtocolHandler", url]];
+      } catch { /* This directory does not provide the launcher. */ }
+    }
+  }
+}
+
+function browserCommand(currentPlatform: NodeJS.Platform, url: string): BrowserCommand {
   if (currentPlatform === "darwin") return ["open", [url]];
   if (currentPlatform === "win32") {
     return ["rundll32.exe", ["url.dll,FileProtocolHandler", url]];
@@ -50,7 +95,7 @@ function assertHubUrl(rawUrl: string): void {
   try {
     parsed = new URL(rawUrl);
   } catch {
-    throw new Error("Hub browser URL is invalid.");
+    throw new Error("MEX browser URL is invalid.");
   }
 
   if (
@@ -60,7 +105,7 @@ function assertHubUrl(rawUrl: string): void {
     || parsed.password !== ""
     || parsed.port === ""
   ) {
-    throw new Error("Hub browser URL must use the bound 127.0.0.1 origin.");
+    throw new Error("MEX browser URL must use the bound 127.0.0.1 origin.");
   }
 }
 
