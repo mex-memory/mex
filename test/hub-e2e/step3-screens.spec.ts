@@ -353,6 +353,12 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"]] a
   });
 }
 
+test("shows repo names in the bundled code font", async ({ page }) => {
+  await fixture(page, [run(api, "running")]);
+  await open(page, quick);
+  await expect(card(page, api.name).getByRole("heading")).toHaveCSS("font-family", /^"IBM Plex Mono"/u);
+});
+
 test("captures the quick setup states and the completion and repo recovery screens", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const data = await fixture(page);
