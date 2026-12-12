@@ -11,6 +11,7 @@ export const dashboardRoutes = {
   knowledge: route("knowledge", "/knowledge"),
   items: route("knowledge", "/knowledge/items", "Items"),
   review: route("knowledge", "/knowledge/review", "Review"),
+  share: route("knowledge", "/knowledge/share", "Share"),
   rules: route("knowledge", "/knowledge/rule-files", "Rule files"),
   brief: route("knowledge", "/knowledge/brief", "Brief preview"),
   sessions: route("activity", "/activity/sessions", "Sessions"),

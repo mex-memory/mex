@@ -132,9 +132,12 @@ export function editedEntry(entry: KnowledgeEntry, input: NoteInput, now: Date):
   return changed;
 }
 
-export function edit(id: string, input: NoteInput, options: KnowledgeOptions, now = new Date(), expectedRevision?: string): PersonalEntry {
+export function edit(id: string, input: NoteInput, options: KnowledgeOptions, now = new Date(), expectedRevision?: string,
+  { replaceMasked = false }: { replaceMasked?: boolean } = {}): PersonalEntry {
   assertId(id);
-  const before = personalSnapshot(id, options);
+  // A replacement of a withheld note never returns the old text. Require
+  // the exact byte revision and run the same gates on the new claim.
+  const before = personalSnapshot(id, options, undefined, undefined, !(replaceMasked && expectedRevision));
   const context = references(knowledgeProject(options).root);
   const changed = gateEntry(editedEntry(before.entry, input, now), context);
   assertPersonQuote(changed, sanitizeText(input.text, context));

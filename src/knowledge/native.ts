@@ -7,7 +7,7 @@ import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
 import { agentsInUse, liveSessions, type NativeAgent } from "./agents-in-use.js";
 import { currentVerdicts } from "./check.js";
-import { knowledgeProject, type KnowledgeOptions } from "./context.js";
+import { knowledgeProject, type KnowledgeOptions, type KnowledgeProject } from "./context.js";
 import { parseEntry } from "./entry.js";
 import { containedDirectory, readEntryFile, personalReadGuard, scopePathExists } from "./files.js";
 import { gateStoredEntry } from "./gates.js";
@@ -41,6 +41,8 @@ export interface RebuildOptions {
   localOnly?: boolean;
   /** A throwaway scratch checkout: no record, no journal, so uninstall never sees it. */
   scratch?: boolean;
+  /** Use a disposable index for evaluating a share preview of the same tree. */
+  evaluation?: { options: KnowledgeOptions; project: KnowledgeProject };
   now?: number;
   /** Setup enables the default pack for this checkout. Later rebuilds keep it in sync. */
   setupDefaults?: { installedAgents?: readonly AgentId[]; listed?: readonly string[] };
@@ -104,9 +106,11 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
   // While MEX is off here, its personal rule files are removed: off means the
   // agent stops hearing from MEX. Shared files live in git and stay.
   if (home && !rebuild.sharedOnly && settings.on) candidates.push(...personalNotes(home, project.projectId, project.retired, project.root));
-  const verdicts = candidates.some(c => c.entry.mex.checks.length) ? currentVerdicts(options, project) ?? new Map() : new Map();
+  const evaluation = rebuild.evaluation ?? { options, project };
+  const verdicts = candidates.some(c => c.entry.mex.checks.length)
+    ? currentVerdicts(evaluation.options, evaluation.project) ?? new Map() : new Map();
   // A person's choice, so it never reaches shared files, and nothing while MEX is off here.
-  const broadScope = learnedScopeClassifier({ checkout: project.root, recordDirectory: project.location.directory, projectId: project.projectId });
+  const broadScope = learnedScopeClassifier({ checkout: project.root, recordDirectory: evaluation.project.location.directory, projectId: evaluation.project.projectId });
   const scopes = new Map<string, boolean>();
   const anchored = candidates.filter(({ entry }) => entry.mex.scope.every(scope => {
     if (!scopes.has(scope)) scopes.set(scope, scopePathExists(project.root, scope));

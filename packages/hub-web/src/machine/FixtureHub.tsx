@@ -3,6 +3,7 @@ import { useEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
 import { useFixtureKnowledge } from "./fixture-knowledge";
 import { useFixtureReview } from "./fixture-review";
+import { fixtureShare } from "./fixture-share";
 import { fixtureHomeReview } from "./fixture-review-data";
 import {
   emptyChooseRepos, fixtureSetupJobs, replyFixtureQuestions, requestFixtureStep, settleFixtureStep, skipFixtureLearning, startFixtureLearning, updateFixtureRepo, updateFixtureStep,
@@ -130,6 +131,7 @@ export default function FixtureHub({ variant }: { variant: FixtureVariant }) {
         connectionLost={false}
         preview={{
           jobs: setup ? fixtureSetupJobs(setup) : jobs, overview, knowledge, review, changeJob, chooseRepos: emptyChooseRepos,
+          share: fixtureShare(variant),
           setup: setup && {
             data: setup, changeStep: changeSetupStep,
             startLearning: (repoId, quote) => {
