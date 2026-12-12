@@ -28,6 +28,7 @@ const KnowledgePage = lazy(() => import("./KnowledgePage"));
 const ReviewPage = lazy(() => import("./ReviewPage"));
 const SettingsPage = lazy(() => import("./SettingsPage"));
 const SetupPage = lazy(() => import("./SetupPage"));
+const SetupJourneyPage = lazy(() => import("./SetupJourneyPage"));
 
 interface ShellProps {
   session: DashboardSession;
@@ -215,6 +216,9 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     <ChooseRepos csrfToken={session.csrfToken} initialFolder={params.get("folder") ?? folder}
       homeHref={dashboardPath("home") + fixtureSearch} quickHref={dashboardPath("quick") + fixtureSearch}
       main={main} notices={notices} onStarted={dismissFolder} preview={data.chooseRepos} reportDataError={data.controlsLive?.reportDataError} />
+  </Suspense>;
+  if ((page === "quick" || page === "questions" || page === "ready") && data.controlsLive) return <Suspense fallback={loading}>
+    <SetupJourneyPage live={data.controlsLive} notices={notices} page={page} search={fixtureSearch} />
   </Suspense>;
   if (page === "setup" && (params.get("add") === "repo" || !projectId && (projects?.length === 0 || params.has("folder")))) {
     params.delete("add");

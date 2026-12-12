@@ -9,8 +9,8 @@ export type { SetupStage } from "./setup-journey";
 
 export function SetupFrame({ stage, title, description, homeHref, children, main, journey = setupJourney(), heading }: {
   stage: SetupStage;
-  title: string;
-  description?: string;
+  title?: string;
+  description?: ReactNode;
   homeHref: string;
   children: ReactNode;
   main?: Ref<HTMLElement>;
