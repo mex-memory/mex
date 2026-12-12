@@ -33,7 +33,8 @@ export interface SetupCheckpoint {
   commandsSaved?: boolean;
   changed?: boolean;
   busyRetry?: boolean;
-  gaps?: boolean;
+  /** Why the commands and rules step is incomplete, in words for the person. */
+  gaps?: string;
   finishedAt?: string;
 }
 

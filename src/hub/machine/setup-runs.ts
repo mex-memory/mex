@@ -95,10 +95,10 @@ function projectRun(read: Read, row: JobRow) {
     { kind: "files", state: skipped && index?.state === "done" ? "gaps" : stepState(index),
       text: index && ["done", "done with gaps"].includes(index.state) ? `Read ${norm(index.results)} files` : "Reading repo files",
       ...(progress ? { progress } : {}) },
-    { kind: "rules", state: checkpoint.next === "children" || row.state === "done" && checkpoint.found ? "done"
+    { kind: "rules", state: checkpoint.next === "children" || row.state === "done" && checkpoint.found ? checkpoint.gaps ? "gaps" : "done"
       : ["read", "finish"].includes(checkpoint.next) ? localState : "pending",
       text: checkpoint.found
-        ? `Found ${norm(checkpoint.found.recipes)} ${checkpoint.found.recipes === 1 ? "command" : "commands"} and ${norm(checkpoint.found.rule_files)} rule ${checkpoint.found.rule_files === 1 ? "file" : "files"}`
+        ? `Found ${norm(checkpoint.found.recipes)} ${checkpoint.found.recipes === 1 ? "command" : "commands"} and ${norm(checkpoint.found.rule_files)} rule ${checkpoint.found.rule_files === 1 ? "file" : "files"}${checkpoint.gaps ? ". " + checkpoint.gaps : ""}`
         : "Reading commands and rule files" },
     { kind: "facts", state: stepState(facts, !params.git || index && !facts ? "skipped" : "pending"),
       text: !facts && (!params.git || index) ? "Git history skipped" : facts && ["done", "done with gaps"].includes(facts.state)

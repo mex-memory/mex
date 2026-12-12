@@ -113,7 +113,7 @@ async function batch(context: Context, current: SetupCheckpoint): Promise<Result
       const found = setupFound(recipes, { files: rules.files.length, conflicts }, memory);
       const commandsSaved = setupCommandsSaved(commands);
       killAt("free-step", env);
-      return { checkpoint: { ...current, next: "finish", commandsSaved, found, finishedAt: new Date().toISOString(), gaps: commands?.incomplete || !!rules.note }, summary: "Read commands and rules" };
+      return { checkpoint: { ...current, next: "finish", commandsSaved, found, finishedAt: new Date().toISOString(), gaps: commands?.incomplete ? "Some commands couldn't be saved." : rules.note }, summary: "Read commands and rules" };
     }
     case "finish": {
       const { listRepositoryFilesAsync } = await import("../knowledge/rule-files.js");
@@ -137,7 +137,7 @@ async function batch(context: Context, current: SetupCheckpoint): Promise<Result
         const wait = { checkpoint: current, wait: "Finishing the repo’s free setup", hold: "soon" as const, until: Date.now() + 500 };
         return wait;
       }
-      const gaps = current.gaps || current.hooks?.off || current.hooks?.slow || (params.skip?.length ?? 0) > 0 || children.some(child => child.state !== "done");
+      const gaps = !!current.gaps || current.hooks?.off || current.hooks?.slow || (params.skip?.length ?? 0) > 0 || children.some(child => child.state !== "done");
       return { checkpoint: current, done: true, gaps, summary: "Finished free setup" };
     }
   }

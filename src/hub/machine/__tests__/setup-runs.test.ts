@@ -295,6 +295,17 @@ it("S5 reads a repo that keeps changing again only once, so setup still finishes
   expect((await list())[0]?.note).toContain("changed during setup");
 }, 30_000);
 
+it("says why a finished setup has gaps when its commands couldn't be saved", async () => {
+  const path = repo("unsaved");
+  fs.writeFileSync(join(path, "package.json"), JSON.stringify({ name: "unsaved", scripts: { test: "node --test" } }));
+  vi.spyOn(engine, "saveSetupCommands").mockResolvedValue({ saved: 0, selected: 1, incomplete: true, capped: false });
+  await start([{ path }]);
+  await drain();
+  const [run] = await list();
+  expect(run?.state).toBe("doneWithGaps");
+  expect(run?.steps.find(step => step.kind === "rules")).toMatchObject({ state: "gaps", text: "Found 1 command and 0 rule files. Some commands couldn't be saved." });
+});
+
 it("S7 finishes the old helper's batch at handover and the new helper continues it", async () => {
   vi.stubEnv("MEX_INSTALL_AUTO", "1");
   const path = repo("handover");
