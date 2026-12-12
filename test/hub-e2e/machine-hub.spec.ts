@@ -40,9 +40,9 @@ test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a use
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.goto(usedLink);
     const switcher = page.getByRole("button", { name: /^Repo switcher:/u });
-    await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
-    await expect(page.getByText("· All repos", { exact: true })).toBeVisible();
-    await expect(page.getByText("Nothing learned yet.")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "All repos", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByText("Nothing needs you right now.")).toBeVisible();
+    await expect(page.getByText("No agent sessions in the last 7 days.")).toBeVisible();
     await expect(page).toHaveURL(`${origin}/`);
     await switcher.click();
     const repos = page.getByRole("menu");
@@ -66,15 +66,11 @@ test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a use
     await switcher.click();
     await repos.getByRole("menuitem", { name: "birch" }).click();
     await expect(page).toHaveURL(/\/repos\/g-[a-f0-9]{24}$/);
-    await expect(page.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
-    await expect(page.getByText("· birch", { exact: true })).toBeVisible();
-    await page.getByText("1 checkout", { exact: true }).click();
-    await expect(page.getByText("MEX is on")).toBeVisible();
-    const pathFont = await page.getByRole("list", { name: "Checkouts" }).locator("code")
-      .evaluate((code) => getComputedStyle(code).fontFamily);
-    expect(pathFont).toContain("IBM Plex Mono");
+    const repoName = page.getByRole("heading", { level: 1, name: "birch", exact: true });
+    await expect(repoName).toBeVisible();
+    expect(await repoName.locator("code").evaluate((code) => getComputedStyle(code).fontFamily)).toContain("IBM Plex Mono");
     await page.reload();
-    await expect(page.getByText("· birch", { exact: true })).toBeVisible();
+    await expect(repoName).toBeVisible();
 
     writeFileSync(join(root, "birch", "AGENTS.md"), "# Testing\n\nKeep fixtures local to the feature.\n");
     await page.setViewportSize({ width: 1280, height: 800 });
@@ -105,9 +101,9 @@ test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a use
     hub = await startHub(root, env, port);
     expect(new URL(hub.link).origin).toBe(origin);
     await page.goto(`${origin}/`);
-    await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
-    await expect(page.getByText("· All repos", { exact: true })).toBeVisible();
-    await expect(page.getByText("Nothing learned yet.")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "All repos", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByText("Nothing needs you right now.")).toBeVisible();
+    await expect(page.getByText("No agent sessions in the last 7 days.")).toBeVisible();
     await expect(switcher).toHaveAccessibleName("Repo switcher: All repos");
     expect(pageErrors).toEqual([]);
 
@@ -162,7 +158,7 @@ test("reads every main page from a real empty MEX home with no accessibility vio
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
     await page.goto(`${origin}/activity/jobs`);
-    await expect(page.getByRole("heading", { name: "Jobs", exact: true, level: 1 })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Activity", exact: true, level: 1 })).toBeVisible();
     await expect(page.getByText("No jobs to show.")).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     await page.getByRole("link", { name: "Knowledge", exact: true }).click();
