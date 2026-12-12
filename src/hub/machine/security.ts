@@ -18,7 +18,7 @@ const FORWARDED_HEADERS = ["forwarded", "x-forwarded-for", "x-forwarded-host", "
 
 export type HubProblem = "INVALID_REQUEST" | "UNAUTHORIZED" | "ORIGIN_REJECTED" | "JOB_CONFLICT" | "KNOWLEDGE_CHANGED" | "REVISION_CONFLICT" | "STALE_PREVIEW"
   | "REVIEW_CHANGED" | "REVIEW_UNAVAILABLE" | "ALREADY_HANDLED" | "MEX_BUSY" | "REQUEST_KEY_USED" | "RULE_FILES_UNAVAILABLE"
-  | "CHECKS_UNAVAILABLE" | "BRIEF_UNAVAILABLE" | "STREAM_UNAVAILABLE" | "MISSING_HOME" | "MEX_REMOVED" | "NEEDS_NEWER_MEX";
+  | "CHECKS_UNAVAILABLE" | "BRIEF_UNAVAILABLE" | "STREAM_UNAVAILABLE" | "MISSING_HOME" | "MEX_REMOVED" | "NEEDS_NEWER_MEX" | "RECORD_UNAVAILABLE";
 
 export class HubRequestError extends Error {
   constructor(readonly status: number, readonly code: HubProblem, readonly title: string, detail: string) {

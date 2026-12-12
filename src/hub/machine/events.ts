@@ -1,5 +1,7 @@
 import type { MachineChangeEvent } from "@mex/hub-contracts/machine";
-import type { LocationOptions } from "../../record/location.js";
+import { lstatSync } from "node:fs";
+import { join } from "node:path";
+import { recordLocation, type LocationOptions } from "../../record/location.js";
 import { homeActivityFingerprint, type HomeData } from "./home.js";
 import type { KnowledgeData } from "./knowledge.js";
 import { jobsFingerprint } from "./jobs.js";
@@ -9,6 +11,7 @@ import { HubRequestError } from "./security.js";
 
 const MAX_STREAMS = 8;
 const POLL_MS = 2_000;
+const ACTIVITY_POLL_MS = 10_000;
 const KEEPALIVE_MS = 25_000;
 const KEEP_OPEN_MS = 60_000;
 // An SSE response owns its HTTP/1.1 connection until it ends. Closing the
@@ -40,6 +43,8 @@ export class HubEvents {
   #activity: string | undefined;
   #generation: number | undefined;
   #knowledge: string | undefined;
+  #activityFiles: [string, string] | undefined;
+  #activityPolledAt = Number.NEGATIVE_INFINITY;
   #controlsVersion: [number, number, number, number, number] | undefined;
   #closed = false;
 
@@ -118,6 +123,8 @@ export class HubEvents {
     this.#poll = this.#ping = undefined;
     this.#jobs = this.#setupRuns = this.#activity = this.#generation = this.#knowledge = undefined;
     this.#controlsVersion = undefined;
+    this.#activityFiles = undefined;
+    this.#activityPolledAt = Number.NEGATIVE_INFINITY;
   }
 
   #tick() {
@@ -176,6 +183,36 @@ export class HubEvents {
       if (previous && previous[4] !== ruleFiles.version && !topics.includes("knowledge")) topics.push("knowledge");
       this.#controlsVersion = [agents.version, settings.version, uninstall.version, setup.version, ruleFiles.version];
     }
+    this.#pollActivity(topics);
+    this.#sendChange(topics);
+  }
+
+  #pollActivity(topics: MachineChangeEvent["topics"]) {
+    const now = this.now();
+    if (now >= this.#activityPolledAt && now - this.#activityPolledAt < ACTIVITY_POLL_MS) return;
+    this.#activityPolledAt = now;
+    try {
+      const { hooks, record, directory } = recordLocation({ ...this.location, create: false });
+      const stamp = (file: string) => {
+        const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+        return stat?.isFile() ? `${stat.ino}:${stat.mtimeNs}:${stat.size}` : "";
+      };
+      const hooksVersion = [stamp(hooks), stamp(hooks + "-wal")].join("/");
+      const recordVersion = [stamp(record), stamp(record + "-wal")].join("/");
+      const sessionVersion = [hooksVersion, stamp(join(directory, "hook-errors.json")), this.controls?.settings.version].join("/");
+      const usageVersion = hooksVersion + "/" + recordVersion;
+      if (this.#activityFiles && this.#activityFiles[0] !== sessionVersion) topics.push("sessions");
+      if (this.#activityFiles && this.#activityFiles[1] !== usageVersion) topics.push("usage");
+      this.#activityFiles = [sessionVersion, usageVersion];
+    } catch { /* Keep the previous baseline if the store cannot be inspected. */ }
+  }
+
+  activityChanged() {
+    // Coalesce a browser change with terminal changes and normal hook writes.
+    if (!this.#clients.size) return;
+    const topics: MachineChangeEvent["topics"] = [];
+    this.#activityPolledAt = Number.NEGATIVE_INFINITY;
+    this.#pollActivity(topics);
     this.#sendChange(topics);
   }
 

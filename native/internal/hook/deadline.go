@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"encoding/json"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -101,7 +102,7 @@ func (h *home) ranOut(recordDirectory, agent, event string, now time.Time) bool 
 	}
 	h.gaveUp = true
 	if h.guard.claimDeadline() {
-		noteHookErrorCode(recordDirectory, agent, event, errBusy, codeDeadline, "the hook gave up so the host would not stop it", now)
+		noteHookErrorCode(recordDirectory, agent, event, errBusy, codeDeadline, "the hook gave up so the host would not stop it", now, h.guard.activityLocation())
 	}
 	return true
 }
@@ -128,12 +129,12 @@ func noteKilledHooks(recordDirectory string, now time.Time) {
 		n++
 		path := filepath.Join(dir, entry.Name())
 		data, err := os.ReadFile(path)
-		if err != nil || len(data) > 512 {
+		if err != nil || len(data) > 8192 {
 			continue
 		}
 		// agent, event, start, and the step it was in (older hooks wrote no step).
 		parts := strings.Split(strings.TrimSpace(string(data)), "\t")
-		if len(parts) != 3 && len(parts) != 4 {
+		if len(parts) < 3 || len(parts) > 5 {
 			_ = os.Remove(path)
 			continue
 		}
@@ -149,10 +150,14 @@ func noteKilledHooks(recordDirectory string, now time.Time) {
 			continue
 		}
 		detail := "the host stopped the hook before it finished"
-		if len(parts) == 4 && parts[3] != "" {
+		if len(parts) >= 4 && parts[3] != "" {
 			detail = "the host stopped the hook in " + clipText(parts[3], 32) + " before it finished"
 		}
-		noteHookErrorCode(recordDirectory, parts[0], parts[1], errBusy, codeKilled, detail, started)
+		var activity *activityLocation
+		if len(parts) == 5 && json.Unmarshal([]byte(parts[4]), &activity) != nil {
+			activity = nil
+		}
+		noteHookErrorCode(recordDirectory, parts[0], parts[1], errBusy, codeKilled, detail, started, activity)
 		_ = os.Remove(path)
 	}
 }

@@ -9,7 +9,7 @@ import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { basename } from "node:path";
 import { backgroundUninstalled } from "../../record/background-stop.js";
-import { openRecord, openRecordReadOnly, type RecordWriter } from "../../record/index.js";
+import { openRecord, openRecordReadOnly, readRecordSnapshot, type RecordReader, type RecordWriter } from "../../record/index.js";
 import { recordLocation, type LocationOptions } from "../../record/location.js";
 import { readBoundedJson, readStrictQuery } from "../http/request.js";
 import { validateHubRequestPath, type HubAssetManifest } from "../static/assets.js";
@@ -34,6 +34,8 @@ import { ReviewProblem, ReviewWrites, reviewWriteProblem } from "./review-writes
 import type { ReviewDependencies } from "../../review/actions.js";
 import { checkHost, checkPageOrigin, checkWrite, HubRequestError, isBootstrapToken, type HubSession, type HubSessions, type RequestAddress } from "./security.js";
 import { rotateHubSecret } from "./secret.js";
+import { agentSession, readAgentSessions } from "./sessions.js";
+import { pauseAgentSession } from "./sessions-pause.js";
 import { answerHubSetup } from "./setup-question-actions.js";
 import { readDeepAnalysis } from "./deep-analysis.js";
 import { SetupLearning } from "./setup-learning.js";
@@ -43,6 +45,7 @@ import { changeSetupRun, kickSetup, readSetupRuns, setupWriteError, startSetupRu
 import { takeSettingsSnapshot } from "./settings-snapshot.js";
 import { applyRecordSetting, applyTelemetrySetting, refreshCheckoutRules } from "./settings-writes.js";
 import { takeUninstallSnapshot } from "./uninstall-snapshot.js";
+import { readActivityUsage } from "./usage.js";
 import { consumeBootstrap, isDefaultHome, keepHubOpen, TAB_KEEPALIVE_MS, type HubMode } from "./state.js";
 
 /**
@@ -87,13 +90,15 @@ export function createMachineHubApp(options: MachineHubOptions) {
     if (options.isRemoved?.()) throw removed();
     if (!existsSync(hubHome)) throw new HubRequestError(410, "MISSING_HOME", "MEX’s home folder is missing", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to start again.`);
   };
-  const checkRecord = () => {
+  const checkRecord = (activity = false) => {
     requireHome();
-    const reader = openRecordReadOnly(location);
-    try {
+    const check = (reader: RecordReader | undefined) => {
       if (reader?.diagnostic) throw new HubRequestError(409, "NEEDS_NEWER_MEX", "MEX needs an upgrade", reader.diagnostic);
       if (reader && backgroundUninstalled(reader)) throw removed();
-    } finally { reader?.close(); }
+    };
+    if (activity) return readRecordSnapshot(location, "record", check);
+    const reader = openRecordReadOnly(location);
+    try { check(reader); } finally { reader?.close(); }
   };
   const withWriter = <T>(use: (writer: RecordWriter) => T): T => {
     requireHome();
@@ -199,7 +204,8 @@ export function createMachineHubApp(options: MachineHubOptions) {
   });
 
   app.use("/api/*", async (context, next) => {
-    checkRecord();
+    const activity = context.req.path === "/api/v1/usage" || /^\/api\/v1\/sessions(?:\/|$)/u.test(context.req.path);
+    checkRecord(activity);
     const session = options.sessions.verify(getCookie(context, options.sessions.cookieName));
     if (session === undefined) {
       throw new HubRequestError(401, "UNAUTHORIZED", "Open MEX from the terminal", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to sign in on this browser.`);
@@ -208,7 +214,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
       checkWrite(context.req.raw.headers, context.get("address"), session);
     }
     context.set("session", session);
-    if (!["/api/v1/setup", "/api/v1/setup/candidates", "/api/v1/setup/folders", "/api/v1/setup/check-path"].includes(context.req.path)
+    if (!activity && !["/api/v1/setup", "/api/v1/setup/candidates", "/api/v1/setup/folders", "/api/v1/setup/check-path"].includes(context.req.path)
       && context.req.path !== "/api/v1/knowledge/rules"
       && !(context.req.path === "/api/v1/jobs" && context.req.query("job") !== undefined)) {
       home.touch();
@@ -516,6 +522,26 @@ export function createMachineHubApp(options: MachineHubOptions) {
     if (result.status === 409) return problem(context,
       new HubRequestError(409, "JOB_CONFLICT", "The job changed", "Refresh Jobs to see its current state."), { job: result.job });
     return context.json(result.job);
+  });
+
+  app.get("/api/v1/sessions", context => context.json(readAgentSessions(location,
+    readStrictQuery(context.req.raw, ["repo", "agent", "days", "limit", "before"]), now())));
+
+  app.get("/api/v1/sessions/:id", context => {
+    const { before } = readStrictQuery(context.req.raw, ["before"]);
+    return context.json(agentSession(location, context.req.param("id"), now(), before, options.env).detail);
+  });
+
+  app.post("/api/v1/sessions/:id/pause", async context => {
+    readStrictQuery(context.req.raw, []);
+    const session = await pauseAgentSession(location, context.req.param("id"), await readBoundedJson(context.req.raw, 1024), now, options.env);
+    events.activityChanged();
+    return context.json(session);
+  });
+
+  app.get("/api/v1/usage", context => {
+    const { repo } = readStrictQuery(context.req.raw, ["repo"]);
+    return context.json(readActivityUsage(location, repo, now()));
   });
 
   app.get("/api/v1/events", (context) => {

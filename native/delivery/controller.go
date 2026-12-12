@@ -34,6 +34,8 @@ type Environment struct {
 	policy                *policyCache
 	Home, RecordDirectory string
 	Now                   time.Time
+	AgentHome             string
+	MeasureActivity       func() time.Duration
 	Scorer                string // environment override, resolved without I/O
 	Surfaces              string // all-surface state or JSON map, test override
 	Offline               bool
@@ -587,8 +589,8 @@ func noteCompactionEdits(h *record.Hooks, ev contract.Event, g *group) error {
 }
 
 func baseRequest(ev contract.Event, env Environment, project, checkout string) record.DeliveryRequest {
-	at, _ := gitstate.Read(checkout)
-	return record.DeliveryRequest{
+	at, ref, _ := gitstate.ReadWithRef(checkout)
+	req := record.DeliveryRequest{
 		Lanes:   true,
 		Session: record.Session{SessionID: ev.SessionID, Agent: ev.Agent, ProjectID: project, Checkout: checkout},
 		AgentID: ev.AgentID,
@@ -598,6 +600,13 @@ func baseRequest(ev contract.Event, env Environment, project, checkout string) r
 		SurfaceMode: func(surface string) string { return surfaceSetting(env, project, surface) },
 		Offline:     env.Offline,
 	}
+	if project == ev.ProjectID && checkout == ev.Checkout {
+		if ev.Kind == contract.SessionStart && ev.AgentID == "" && env.AgentHome != "" {
+			req.Profile = &record.SessionProfile{Branch: strings.TrimPrefix(ref, "refs/heads/"), AgentHome: env.AgentHome}
+		}
+		req.MeasureActivity = env.MeasureActivity
+	}
+	return req
 }
 
 // collect finds candidates per checkout. Snapshots load once per checkout per
