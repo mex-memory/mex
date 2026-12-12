@@ -11,7 +11,7 @@ export function learningDismissed(reader: Pick<RecordWriter, "setting">, project
 }
 
 export function dismissLearning(writer: RecordWriter, projectId: string, at = new Date().toISOString()): void {
-  writer.db.prepare("INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO NOTHING").run(projectId, LEARNING_DISMISSED, at);
+  writer.db.prepare("INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value").run(projectId, LEARNING_DISMISSED, at);
 }
 
 export function saveLearningAgent(db: RecordWriter["db"], scope: string, agent: string): void {
