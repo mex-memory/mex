@@ -1,6 +1,6 @@
 import {
   MachineAgentRepairPreviewSchema, MachineAgentRepairResultSchema, MachineAgentsSnapshotSchema, MachineAgentSnapshotSchema,
-  MachineSettingsSnapshotSchema, MachineUninstallSnapshotSchema,
+  MachineProblemSchema, MachineSettingsSnapshotSchema, MachineUninstallSnapshotSchema,
 } from "@mex/hub-contracts/machine";
 import { execFileSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
@@ -408,9 +408,11 @@ describe("machine Agents and Settings", () => {
   it("reports a newer schema and leaves the record byte-identical", async () => {
     writer.db.exec("PRAGMA user_version=999; PRAGMA wal_checkpoint(TRUNCATE)");
     const before = readFileSync(writer.location.record);
-    const response = await snapshot("/settings", MachineSettingsSnapshotSchema, data => !!data.issue);
-    expect(response.settings).toBeUndefined();
-    expect(response.issue).toMatch(/record\.db schema version 999.*Upgrade MEX/);
+    const response = await request("/settings");
+    expect(response.status).toBe(409);
+    expect(MachineProblemSchema.parse(await response.json())).toMatchObject({
+      code: "NEEDS_NEWER_MEX", detail: expect.stringMatching(/record\.db schema version 999.*Upgrade MEX/u),
+    });
     expect(readFileSync(writer.location.record)).toEqual(before);
   });
 });

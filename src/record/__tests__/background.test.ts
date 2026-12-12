@@ -361,6 +361,21 @@ describe("the background process, for real", () => {
     expect(readBound(writer)?.pid).not.toBe(old.pid);
   }, 30_000);
 
+  it("opens a detached dashboard with automatic work off and leaves automatic jobs queued", async () => {
+    const queued = queueDemo({ batches: 1, delayMs: 10 });
+    writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('background','enabled','false')").run();
+    expect(start()).toEqual({ started: false, reason: "disabled" });
+
+    const launch = await dashboard.launchMachineHub({
+      home: writer.location.home, entry: bundle, waitMs: 10_000, ensure: () => start(),
+    });
+    try {
+      expect(launch.mode).toBe("background");
+      expect(lease().pid).toEqual(expect.any(Number));
+      expect(job(queued.id).state).toBe("queued");
+    } finally { await launch.terminal?.close(); }
+  }, 30_000);
+
   it("takes over a stale lease from a dead process and leaves a live one alone", async () => {
     writer.db.prepare("UPDATE background SET owner='background:999999:gone',pid=999999,version='x',heartbeat_at=? WHERE id=1").run(new Date().toISOString());
     const queued = queueDemo({ batches: 2, delayMs: 50 });
