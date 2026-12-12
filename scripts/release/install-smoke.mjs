@@ -42,7 +42,10 @@ export async function installUninstallSmoke({ cli, project, work, env }) {
     const installed = await invoke('install');
     assert.deepEqual([...installed.agents].sort(), ['claude-code', 'codex']);
     assert.deepEqual(installed.changes.map(change => resolve(change.path)).sort(), [...paths].sort(), 'unexpected or missing installed file');
-    const handler = JSON.parse(readFileSync(claude, 'utf8')).hooks.SessionStart[0].hooks[0];
+    // Install keeps the person's byte-order mark, which JSON.parse refuses.
+    const settings = readFileSync(claude, 'utf8');
+    assert.equal(settings.startsWith('\uFEFF'), populated, 'install changed the byte-order mark');
+    const handler = JSON.parse(settings.replace(/^\uFEFF/u, '')).hooks.SessionStart[0].hooks[0];
     assert.equal(handler.command, native, 'installed hooks did not select the packaged native runner');
     const once = paths.map(snapshot);
     assert.deepEqual((await invoke('install')).changes, [], 'repeated install rewrote files');
