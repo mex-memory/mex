@@ -1,3 +1,4 @@
+import { dashboardRoutes, routePattern } from "../../packages/hub-web/src/machine/routes.ts";
 import {
   chmodSync,
   existsSync,
@@ -118,15 +119,11 @@ describe("release benchmark contract", () => {
     expect(() => releaseWorkbenchPaths({ projectId: "../outside" })).toThrow(/machine project ID/u);
     const main = readFileSync(new URL("../../packages/hub-web/src/main.tsx", import.meta.url), "utf8");
     expect(main).toContain("<MachineHub />");
-    const routes = readFileSync(new URL("../../packages/hub-web/src/machine/HubShell.tsx", import.meta.url), "utf8");
-    const patterns = [...routes.matchAll(/<Route\s+[\s\S]*?\bpath="([^"]+)"/gu)].map(([, path]) => path);
-    expect(patterns).toEqual([
-      "/agents/:agent?", "/settings", "*",
-      "/", "/review/:cardKey?", "/repos/:projectId/review/:cardKey?", "/knowledge/:entryKey?",
-      "/repos/:projectId/knowledge/:entryKey?", "/repos/:projectId", "/setup", "/repos/:projectId/setup",
-      "/jobs", "/repos/:projectId/jobs", "*",
+    // Every page needs a size budget above, so a new one has to show up here.
+    expect(Object.keys(dashboardRoutes).map((page) => routePattern(page))).toEqual([
+      "/", "/knowledge", "/knowledge/items/:entryKey?", "/knowledge/review/:cardKey?", "/knowledge/rule-files",
+      "/knowledge/brief", "/activity/jobs", "/settings/repo", "/settings/general", "/settings/agents/:agent?", "/setup",
     ]);
-    expect(routes).toContain('<Route element={<Navigate replace to={homeHref} />} path="*" />');
     expect(RELEASE_COMMON_READ_PATHS).toEqual({
       session: "/api/v1/session", projects: "/api/v1/projects", home: "/api/v1/home", jobs: "/api/v1/jobs",
       knowledge: "/api/v1/knowledge", knowledgeLanding: "/api/v1/knowledge/landing",
@@ -161,9 +158,8 @@ describe("release benchmark contract", () => {
       if (!populated) throw new Error("The fixture checkout is not visible.");
     });
     const checkouts = { getByText: vi.fn(() => ({ waitFor: waitForContent })) };
-    const switcher = { getByRole: vi.fn(() => ({ waitFor: waitForContent })) };
     const page = {
-      getByRole: vi.fn((role) => role === "combobox" ? switcher : { waitFor }),
+      getByRole: vi.fn((role) => ({ waitFor: role === "button" ? waitForContent : waitFor })),
       locator: vi.fn(() => checkouts),
     };
     const project = { name: "release fixture", checkouts: [{ path: "/test/fixture" }] };
@@ -174,9 +170,14 @@ describe("release benchmark contract", () => {
       name: "Home", exact: true, level: 1,
     });
     expect(page.getByRole).toHaveBeenCalledWith("region", { name: "What MEX knows", exact: true });
-    if (route === "home") expect(switcher.getByRole).toHaveBeenCalledWith("option", { name: project.name, exact: true });
-    else expect(checkouts.getByText).toHaveBeenCalledWith(project.checkouts[0].path, { exact: true });
-    expect(waitForContent).toHaveBeenCalledWith({ state: "attached", timeout: 30_000 });
+    expect(page.getByRole).toHaveBeenCalledWith("button", {
+      name: route === "home" ? "Repo switcher: All repos" : "Repo switcher: release fixture", exact: true,
+    });
+    expect(waitForContent).toHaveBeenCalledWith({ state: "visible", timeout: 30_000 });
+    if (route === "repo" && populated) {
+      expect(checkouts.getByText).toHaveBeenCalledWith(project.checkouts[0].path, { exact: true });
+      expect(waitForContent).toHaveBeenCalledWith({ state: "attached", timeout: 30_000 });
+    }
   });
 
   it("fails closed if a Repo heap budget is missing", () => {
