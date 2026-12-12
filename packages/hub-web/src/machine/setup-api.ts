@@ -1,5 +1,6 @@
 import {
   MachineSetupCandidatesSchema, MachineSetupFoldersSchema, MachineSetupPathSchema, MachineSetupRunsSchema, MachineSetupStartSchema, type MachineSetupStartRequest,
+  MachineSetupRunSchema, type MachineSetupRun, type MachineSetupAnswerRequest,
   MachineSetupAnswerResultSchema, MachineSetupLearningSchema, MachineSetupSavedSchema, MachineSetupSnapshotSchema, MachineSetupStepSchema,
 } from "@mex/hub-contracts/machine";
 import { requestJson } from "./api";
@@ -10,6 +11,13 @@ export function getSetup(repo: string | undefined, signal: AbortSignal) {
 
 export function getSetupRuns(signal?: AbortSignal) {
   return requestJson("/setup/runs", MachineSetupRunsSchema, { signal });
+}
+
+export function changeSetupRun(run: MachineSetupRun, action: "retry" | "skipFolder", csrfToken: string) {
+  return requestJson("/setup/runs/" + encodeURIComponent(run.runId), MachineSetupRunSchema, {
+    method: "POST", headers: { "content-type": "application/json", "x-mex-csrf": csrfToken },
+    body: JSON.stringify({ action, expectedRevision: run.revision }), timeoutMs: 14_000,
+  });
 }
 
 export function setupActions(repo: string, csrfToken: string) {
@@ -25,7 +33,7 @@ export function setupActions(repo: string, csrfToken: string) {
     skip: (quoteRevision: string, key: string) => post("skip-learning", MachineSetupSavedSchema, { quoteRevision }, key),
     step: (id: string, action: string, expectedRevision: string, key: string) =>
       post("steps/" + encodeURIComponent(id), MachineSetupStepSchema, { action, expectedRevision }, key),
-    answer: (request: unknown, key: string) => post("questions", MachineSetupAnswerResultSchema, request, key),
+    answer: (request: MachineSetupAnswerRequest, key: string) => post("questions", MachineSetupAnswerResultSchema, request, key),
   };
 }
 

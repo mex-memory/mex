@@ -20,10 +20,11 @@ export function HubBrand() {
   );
 }
 
-export function CopyButton({ text, path = false, iconOnly = path }: {
+export function CopyButton({ text, path = false, iconOnly = path, label = "Copy command" }: {
   text: string;
   path?: boolean;
   iconOnly?: boolean;
+  label?: string;
 }) {
   const [result, setResult] = useState<"Copied" | "Copy failed" | "">("");
   const Icon = result === "Copied" ? Check : result === "Copy failed" ? X : Copy;
@@ -40,15 +41,15 @@ export function CopyButton({ text, path = false, iconOnly = path }: {
   return (
     <>
       <Button
-        aria-label={path ? `Copy path ${text}` : iconOnly ? "Copy command" : undefined}
+        aria-label={path ? `Copy path ${text}` : iconOnly ? label : undefined}
         onClick={copy}
         size={iconOnly ? "icon-sm" : "default"}
-        title={iconOnly ? result || (path ? "Copy path" : "Copy command") : undefined}
+        title={iconOnly ? result || (path ? "Copy path" : label) : undefined}
         type="button"
         variant={iconOnly ? "ghost" : "outline"}
       >
         <Icon aria-hidden="true" />
-        {iconOnly ? null : result || "Copy command"}
+        {iconOnly ? null : result || label}
       </Button>
       <span className={styles.srOnly} role="status">{result}</span>
     </>
