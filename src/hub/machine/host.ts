@@ -1,7 +1,10 @@
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
+import { openRecordReadOnly } from "../../record/index.js";
+import { VERSION } from "../../version.js";
 import type { RunningMachineHub } from "./serve.js";
+import { probeHello, readBound } from "./state.js";
 
 /**
  * Runs the Hub for the background process: started when `mex hub` or an open tab asks
@@ -40,7 +43,7 @@ export class BackgroundHubHost {
   }
 
   /** Stops the Hub, waiting for one that is still starting so it never outlives this call. */
-  async stop(): Promise<void> {
+  async stop(reason?: "updated"): Promise<void> {
     if (this.#starting) await this.#starting;
     const worker = this.#worker;
     const inProcess = this.#inProcess;
@@ -48,16 +51,26 @@ export class BackgroundHubHost {
     this.#inProcess = undefined;
     if (worker) {
       const exited = new Promise<void>((resolve) => worker.once("exit", () => resolve()));
-      worker.postMessage("stop");
+      worker.postMessage({ type: "stop", reason });
       const timer = setTimeout(() => void worker.terminate(), 3_000);
       await exited;
       clearTimeout(timer);
     }
-    await inProcess?.close();
+    await inProcess?.close(reason);
   }
 
   async #start(now: number): Promise<void> {
     try {
+      const reader = openRecordReadOnly(this.options);
+      let bound;
+      try { bound = reader && readBound(reader); } finally { reader?.close(); }
+      if (bound?.mode === "terminal" && bound.version === VERSION) {
+        const hello = await probeHello(bound.port);
+        if (hello?.homeId === bound.homeId && hello.version === VERSION) {
+          this.#retryAt = now + 1_000;
+          return;
+        }
+      }
       const script = workerScript();
       if (script) this.#worker = await this.#startWorker(script);
       else {
@@ -89,6 +102,11 @@ export class BackgroundHubHost {
       const cleanup = () => { worker.off("message", onMessage); worker.off("exit", onExit); };
       worker.on("message", onMessage);
       worker.once("exit", onExit);
+      worker.on("error", (error) => {
+        cleanup();
+        reject(error);
+        this.options.log?.(`dashboard: ${error.message}`);
+      });
       worker.once("exit", () => { if (this.#worker === worker) this.#worker = undefined; });
     });
   }
