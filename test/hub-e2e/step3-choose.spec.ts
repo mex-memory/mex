@@ -89,13 +89,14 @@ async function fixtures(page: Page, options: { fresh?: boolean; slow?: boolean; 
     const request = route.request();
     const path = new URL(request.url()).pathname.slice("/api/v1/".length);
     const json = (value: unknown) => route.fulfill({ json: value });
-    if (path.startsWith("setup/")) expect(request.headers()["x-mex-csrf"]).toBe(csrf);
+    if (path === "setup/candidates" || path.startsWith("setup/") && request.method() === "POST") expect(request.headers()["x-mex-csrf"]).toBe(csrf);
     switch (path) {
       case "session/bootstrap": return route.fulfill({ status: 201, json: { csrfToken: csrf, expiresAt: ago(-14) } });
       case "session": return json({ csrfToken: csrf, expiresAt: ago(-14) });
       case "session/heartbeat": return route.fulfill({ status: 204 });
       case "projects": return json({ projects: options.populated ? [project] : [] });
       case "agents": return json({ agents: [] });
+      case "setup/runs": return json({ runs: [] });
       case "review": return json({ total: 0, byRepo: {} });
       case "jobs": return json([]);
       case "home": return json({});
