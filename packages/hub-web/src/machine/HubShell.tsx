@@ -179,7 +179,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     if (previousPath.current === pathname) return;
     previousPath.current = pathname;
     // The old page stays usable while the next one loads. Leave a menu opened meanwhile alone.
-    if (document.activeElement?.closest('[role="menu"]')) return;
+    if (document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') || document.activeElement?.closest('[role="menu"]')) return;
     if (!safeHash && !["items", "knowledge", "review", "rules"].includes(page)) main.current?.focus({ preventScroll: true });
   }, [page, pathname, safeHash]);
 
