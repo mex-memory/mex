@@ -1,6 +1,6 @@
-import { useQuery } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  MachineAgentSessionsSchema, MachineUsageSchema, type MachineAgentSession, type MachineDeepRun,
+  MachineAgentSessionsSchema, MachineAgentsSnapshotSchema, MachineUsageSchema, type MachineAgentSession, type MachineDeepRun,
   type MachineProject, type MachineRepoSetup, type MachineReviewRow,
 } from "@mex/hub-contracts/machine";
 import { ArrowRight, FolderX } from "lucide-react";
@@ -58,9 +58,9 @@ function HomeReviewCard({ row, repo, live, fixture, onDone }: {
     titleRef={title} leaving={false} live={!!live} onApplied={done} onHandled={done} />;
 }
 
-function NeedsYou({ overview, project, projects, agents, live, fixture, checkAgents, checking }: {
+function NeedsYou({ overview, project, projects, agents, live, fixture, checkAgents, checking, agentCheckError }: {
   overview?: HomeOverview; project?: MachineProject; projects: readonly MachineProject[]; agents?: readonly MachineAgent[];
-  live?: ControlConnection; fixture?: ReviewPreview; checkAgents: () => void; checking: boolean;
+  live?: ControlConnection; fixture?: ReviewPreview; checkAgents: () => void; checking: boolean; agentCheckError: boolean;
 }) {
   const { search } = useLocation();
   const queue = useReviewQueue(project?.id, live?.events ?? "connecting", !!live);
@@ -101,6 +101,7 @@ function NeedsYou({ overview, project, projects, agents, live, fixture, checkAge
               aria-describedby={checking ? checkId : undefined}>Check again</Button>
           </div>
           {checking && <p id={checkId} role="status">Checking Codex’s hooks…</p>}
+          {agentCheckError && <p role="status">Couldn’t check Codex’s hooks. Try again.</p>}
         </article>}
         {!!missing.length && <article>
           <h3><FolderX aria-hidden="true" /> Repo folder missing</h3>
@@ -230,6 +231,21 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
     queryKey: ["usage", "home"], queryFn: ({ signal }) => requestJson("/usage", MachineUsageSchema, { signal }),
   });
   const agents = useAgents(live?.events ?? "connecting", !!live);
+  const client = useQueryClient();
+  const [checkingAgents, setCheckingAgents] = useState(false);
+  const [agentCheckError, setAgentCheckError] = useState(false);
+  async function checkAgents() {
+    if (!live || checkingAgents) return;
+    setCheckingAgents(true);
+    setAgentCheckError(false);
+    try {
+      const snapshot = await requestJson("/agents?refresh=1", MachineAgentsSnapshotSchema);
+      client.setQueryData(["agents"], snapshot);
+    } catch (error) {
+      setAgentCheckError(true);
+      live.reportDataError(error);
+    } finally { setCheckingAgents(false); }
+  }
   const scope = project ? [project] : projects;
   const names = new Map(projects.map(({ id, name }) => [id, name]));
   const scopedJobs = jobs.filter(job => !project || job.repoId === repoId);
@@ -249,6 +265,7 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
   const selected = repoId ? overview?.byRepo[repoId] : overview;
   const summaries = scope.flatMap(({ id }) => overview?.knowledge[id] ?? []);
   const summary = summaries.length ? sumKnowledge(summaries) : undefined;
+  const building = scopedJobs.some(job => job.state.phase === "running" && (job.kind === "graph-build" || job.kind === "graph-refresh"));
   const checkedAt = summaries.map(item => item.checkedAt ?? "").filter(Boolean).sort()[0];
   const connected = agentList?.filter(agent => agent.state === "working").map(agent => agent.name) ?? selected?.agents ?? [];
   const sessionsHref = repoPrefix(repoId) + "/activity/sessions" + search;
@@ -302,10 +319,10 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
 
     <PageRequestState name="Home" loading={load?.loading} error={load?.error} retry={load?.retry} />
     <NeedsYou key={repoId ?? "all"} overview={overview} project={project} projects={projects} agents={agentList}
-      live={live} fixture={fixtureReview} checking={!!live && agents.isFetching} checkAgents={() => void agents.refetch()} />
+      live={live} fixture={fixtureReview} checking={checkingAgents || !!agents.data?.updatingSince} agentCheckError={agentCheckError} checkAgents={() => void checkAgents()} />
     <div className={styles.columns}>
       <Activity days={overview?.activityReady === false ? undefined : selected?.activity} updating={!selected || overview?.activityUpdating || load?.error} />
-      <KnowledgePanel summary={summary} updating={!overview || !!overview.pending || !!load?.error || !!overview.activityUpdating && !summary} href={knowledgeHref} />
+      <KnowledgePanel summary={summary} updating={building || !overview || !!overview.pending || !!load?.error || !!overview.activityUpdating && !summary} href={knowledgeHref} />
     </div>
     <HomeCard title="Latest sessions" action={<Link to={sessionsHref}>All sessions</Link>}>
       {live && <PageRequestState name="sessions" loading={activity.isPending} error={activity.isError} retry={() => void activity.refetch()} />}

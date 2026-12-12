@@ -325,7 +325,14 @@ export function createMachineHubApp(options: MachineHubOptions) {
   app.post("/api/v1/knowledge/items/:key/forget", (context) => knowledgePost(context, (body) => knowledgeWrites.forget(context.req.param("key"), body)));
 
   app.get("/api/v1/agents", (context) => {
-    readStrictQuery(context.req.raw, []);
+    const { refresh } = readStrictQuery(context.req.raw, ["refresh"]);
+    if (refresh !== undefined && refresh !== "1") {
+      throw new HubRequestError(400, "INVALID_REQUEST", "Invalid agent check", "Open Agents to check your hooks.");
+    }
+    if (refresh) {
+      agentRead.get();
+      agentRead.refresh();
+    }
     return context.json(agentRead.get());
   });
 
