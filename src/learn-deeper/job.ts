@@ -371,7 +371,11 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
                 return { checkpoint: { ...state, retryAt: deps.now() + 3000 }, wait: reviewReadNotice(read) ?? "Waiting for the review read", hold: holdForReviewRead(read.kind) };
               }
               const { access, items } = read.snapshot;
-              if (!isDeepStrictEqual(access.source, active.source) || access.visibility !== active.visibility) {
+              // The quote names a fork's upstream. The read keeps the fork when the team's reviews are there.
+              const fork = !isDeepStrictEqual(access.source, active.source) && isDeepStrictEqual(access.source, active.origin)
+                && (access.visibility === "public" || active.visibility === "private");
+              if (fork) active = { ...active, source: access.source };
+              else if (!isDeepStrictEqual(access.source, active.source) || access.visibility !== active.visibility) {
                 return finishGap("Source access changed. Run mex learn to start it again.");
               }
               if (screen && screen.checkedAt === read.snapshot.checkedAt) state.prepared = active;
