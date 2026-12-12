@@ -106,10 +106,10 @@ export class SetupLearning {
         let step;
         try {
           const reader = readWriter(writer);
-          const { job, existing } = queueLearning(writer, repoId, { ...plan, waitForSetup: true }, jobId => {
+          const { job, existing } = queueLearning(writer, repoId, { ...plan, waitForSetup: true }, (db, jobId) => {
             const root = this.#requireOffer(reader, repoId, offerRevision);
             if (root !== plan.checkout || approval.expires <= this.now()) throw staleQuote();
-            writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(
+            db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(
               repoId, "hub.setup.consent." + setupRevision([repoId, LEARN_KIND, quote.revision]),
               JSON.stringify({ version: 1, source: "from the Hub", action: LEARN_KIND, revision: quote.revision, at: new Date(this.now()).toISOString(),
                 jobId, checkout: root, agent: plan.agent, tokensEstimate: quote.tokens, ceilingTokens: quote.ceilingTokens, weekly: quote.weekly }),

@@ -6,7 +6,7 @@ import { cliEntryPath } from "../hooks/shim/launcher.js";
 import { VERSION } from "../version.js";
 import { openRecord, openRecordReadOnly, type RecordReader, type RecordWriter } from "./index.js";
 import { recordLocation, type LocationOptions } from "./location.js";
-import { enqueueJob, hasPendingWork, helperWork, ownerId, processAlive, recoverInterruptedJobs, releaseJobs, requeueReadyJobs, runOneBatch, type BeforeJobInsert, type EnqueueOptions, type EnqueueResult, type StuckJob } from "./jobs.js";
+import { enqueueJob, hasPendingWork, helperWork, ownerId, processAlive, recoverInterruptedJobs, releaseJobs, requeueReadyJobs, runOneBatch, type EnqueueOptions, type EnqueueResult, type StuckJob } from "./jobs.js";
 import { decodeMemoryRestart, encodeMemoryRestart, MEMORY_HOLD_REASON, MEMORY_RESTART_KEY, nextMemoryRestart } from "./memory-restart.js";
 import { checkpointLearningRows } from "./learning-rows.js";
 import "./job-kinds.js";
@@ -288,8 +288,8 @@ function batchParked(writer: RecordWriter): boolean {
 }
 
 /** Queue a job and leave the marker, so the next `mex` command or session start runs it. */
-export function queueJob(writer: RecordWriter, options: EnqueueOptions, beforeInsert?: BeforeJobInsert): EnqueueResult {
-  const result = enqueueJob(writer, options, beforeInsert);
+export function queueJob(writer: RecordWriter, options: EnqueueOptions): EnqueueResult {
+  const result = enqueueJob(writer, options);
   markPending(writer);
   return result;
 }

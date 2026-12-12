@@ -742,13 +742,13 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     }
     const queued = queueJob(writer, {
       kind: LEARN_KIND, projectId, manual: true, params: plan, tokensEstimate: plan.estimate,
-      seed(db, job) {
+      seed(db, id, createdAt) {
         if (pendingReview) {
           db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)")
-            .run(projectId, activityKey(job.id), JSON.stringify(reviewActivity(plan.agent, job.created_at, pendingReview)));
+            .run(projectId, activityKey(id), JSON.stringify(reviewActivity(plan.agent, createdAt, pendingReview)));
         }
         if (!kept?.at) return;
-        saveScreenRead(db, projectId, job.id, {
+        saveScreenRead(db, projectId, id, {
           version: 1, at: kept.at, head: plan.head, origin: plan.origin, since: plan.since, until: plan.until,
           done: kept.done, gaps: kept.gaps, descriptions: kept.descriptions, cursor: kept.cursor,
           ...(keptReviewAt !== undefined ? { review: { checkedAt: keptReviewAt, groups: kept.reviewFill?.length ?? 0 } } : {}),

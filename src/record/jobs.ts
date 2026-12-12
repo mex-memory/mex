@@ -186,17 +186,15 @@ export interface EnqueueOptions {
   /** This work was requested by a person and can run with automatic background work off. */
   manual?: boolean;
   /** Runs inside the insert transaction, before any other process can claim the new job. Not called when one is already open. */
-  seed?: (db: DatabaseSync, job: JobRow) => void;
+  seed?: (db: DatabaseSync, jobId: string, createdAt: string) => void;
 }
 export type EnqueueResult = { job: JobRow; existing: boolean };
-/** Store approval for a new job in the same transaction as its row. */
-export type BeforeJobInsert = (jobId: string) => void;
 /**
  * Queue a job. A project job whose kind already has an unfinished job for that project
  * returns that job instead of a second one ("Already running in another window"),
  * unless the kind's `joins` says that job does not serve this request.
  */
-export function enqueueJob(writer: RecordWriter, options: EnqueueOptions, beforeInsert?: BeforeJobInsert): EnqueueResult {
+export function enqueueJob(writer: RecordWriter, options: EnqueueOptions): EnqueueResult {
   const kind = kinds.get(options.kind);
   if (!kind) throw new Error(`Unknown job kind: ${options.kind}`);
   if (kind.reserved) throw new Error(kind.reserved);
@@ -212,13 +210,12 @@ export function enqueueJob(writer: RecordWriter, options: EnqueueOptions, before
     }
     const ts = now();
     const id = randomUUID();
-    beforeInsert?.(id);
+    options.seed?.(writer.db, id, ts);
     writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,progress,checkpoint,tokens_used,tokens_estimate,created_at,updated_at,params)
       VALUES(?,?,?,'queued',NULL,NULL,0,?,?,?,?)`).run(id, projectId, kind.name, options.tokensEstimate ?? null, ts, ts,
       JSON.stringify(options.params ?? {}));
     const job = getJob(writer.db, id)!;
     if (options.manual) markManualJob(writer, id);
-    options.seed?.(writer.db, job);
     return { job, existing: false };
   });
 }
