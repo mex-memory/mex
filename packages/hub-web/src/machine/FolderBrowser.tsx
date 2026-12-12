@@ -1,7 +1,7 @@
 import type { MachineSetupFolder, MachineSetupFolders } from "@mex/hub-contracts/machine";
 import { ChevronRight } from "lucide-react";
 import { Fragment, useEffect, useRef, useState } from "react";
-import type { chooseRepoActions } from "./setup-api";
+import type { ChooseRepoActions } from "./setup-api";
 import styles from "./choose-repos.module.css";
 
 export function folderKey(path: string) {
@@ -16,7 +16,7 @@ export function folderStatus(folder: MachineSetupFolder) {
 
 export function FolderBrowser({ id, list, selected, add, busy }: {
   id: string;
-  list: ReturnType<typeof chooseRepoActions>["folders"];
+  list: ChooseRepoActions["folders"];
   selected: ReadonlySet<string>;
   add: (path: string, onProblem: (message: string) => void) => Promise<void>;
   busy: boolean;
@@ -33,7 +33,7 @@ export function FolderBrowser({ id, list, selected, add, busy }: {
 
   useEffect(() => {
     if (pending) return;
-    const element = focus === "heading" ? heading.current : focus === "problem" ? problem.current : firstNew.current;
+    const element = focus === "heading" ? heading.current : focus === "problem" ? problem.current : firstNew.current ?? heading.current;
     element?.focus();
   }, [pending, focus, result, addError]);
 

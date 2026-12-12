@@ -13,7 +13,7 @@ import { FolderNotice, UnknownRepoPage } from "./pages";
 import type { ReviewConnection } from "./ReviewPage";
 import { reviewCount } from "./review-model";
 import { dashboardLocation, dashboardPath, dashboardRoutes, repoPrefix, routePattern, sectionPath, type DashboardPage } from "./routes";
-import { getSetup } from "./setup-api";
+import { getSetup, type ChooseRepoActions } from "./setup-api";
 import { dashboardTitle } from "./title";
 import type { AgentsPreview, HomeOverview, HubJob, HubPreview, JobAction, KnowledgePreview, MachineAgent, ReviewPreview, SettingsPreview, SetupPreview } from "./types";
 import { HubBanners, type PageLoad } from "./ui";
@@ -49,6 +49,7 @@ interface HubData {
   detectedAgents?: readonly MachineAgent[];
   settings?: SettingsPreview;
   setup?: SetupPreview;
+  chooseRepos?: ChooseRepoActions;
   repoSetup?: MachineRepoSetup | null;
   controlsLive?: ControlConnection;
   overview?: HomeOverview;
@@ -83,9 +84,9 @@ export function HubShell(props: HubShellProps) {
   }, [machinePage, repoId]);
 
   if (props.preview) {
-    const { agents, settings, setup, jobs, overview, knowledge, review, changeJob } = props.preview;
+    const { agents, settings, setup, jobs, overview, knowledge, review, changeJob, chooseRepos } = props.preview;
     return <HubLayout {...props} scope={scope} data={{
-      agents, detectedAgents: agents?.agents, settings, setup, jobs, overview, knowledge, review,
+      agents, detectedAgents: agents?.agents, settings, setup, jobs, overview, knowledge, review, chooseRepos,
       repoSetup: setup?.data.repos.find(({ repoId }) => repoId === selected?.id),
       changeJob: (job, action) => changeJob(job.id, action),
     }} fixture />;
@@ -211,7 +212,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   if (choosing) return <Suspense fallback={loading}>
     <ChooseRepos csrfToken={session.csrfToken} initialFolder={params.get("folder") ?? folder}
       homeHref={dashboardPath("home") + fixtureSearch} quickHref={dashboardPath("quick") + fixtureSearch}
-      main={main} notices={notices} onStarted={dismissFolder} reportDataError={data.controlsLive?.reportDataError} />
+      main={main} notices={notices} onStarted={dismissFolder} preview={data.chooseRepos} reportDataError={data.controlsLive?.reportDataError} />
   </Suspense>;
   if (page === "setup" && (params.get("add") === "repo" || !projectId && (projects?.length === 0 || params.has("folder")))) {
     params.delete("add");

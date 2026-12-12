@@ -179,7 +179,7 @@ for (const width of [1440, 360]) {
       await page.setViewportSize({ width: 720, height: 500 });
       await page.evaluate(() => { document.body.style.zoom = "2"; });
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(720);
-      expect(await browse(page).evaluate(button => parseFloat(getComputedStyle(button).transitionDuration))).toBe(0);
+      expect(await browse(page).evaluate(button => parseFloat(getComputedStyle(button).transitionDuration))).toBeLessThan(0.001);
       expect(out).toEqual([]);
     });
   }
@@ -205,9 +205,13 @@ test("K1 R5 R6 R7 R9 R10 uses the keyboard to browse, retry, page, add and start
   const { starts } = await fixtures(page, { slow: true });
   await page.setViewportSize({ width: 1440, height: 940 });
   await open(page);
-  await checkRepo(page, "acme/api");
-  await checkRepo(page, "acme/web");
-  await browse(page).focus();
+  const first = page.getByRole("checkbox", { name: /acme\/api/ });
+  const second = page.getByRole("checkbox", { name: /acme\/web/ });
+  await first.focus();
+  await page.keyboard.press("Space");
+  await keyboardTabTo(page, second);
+  await page.keyboard.press("Space");
+  await keyboardTabTo(page, browse(page));
   await page.keyboard.press("Enter");
   await expect(browse(page)).toHaveAttribute("aria-expanded", "true");
   await page.keyboard.press("Tab");

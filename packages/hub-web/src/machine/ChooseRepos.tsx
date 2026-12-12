@@ -4,7 +4,7 @@ import { useEffect, useId, useMemo, useRef, useState, type FormEvent, type React
 import { Link, useNavigate } from "react-router-dom";
 import { FolderBrowser, folderKey, folderStatus } from "./FolderBrowser";
 import { SetupFrame } from "./SetupFrame";
-import { chooseRepoActions } from "./setup-api";
+import { chooseRepoActions, type ChooseRepoActions } from "./setup-api";
 import { CopyButton } from "./ui";
 import styles from "./choose-repos.module.css";
 
@@ -51,7 +51,7 @@ function RepoRow({ row, picked, locked, refused, toggle }: {
   );
 }
 
-export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickHref, notices, main, onStarted, reportDataError }: {
+export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickHref, notices, main, onStarted, reportDataError, preview }: {
   csrfToken: string;
   initialFolder?: string | null;
   homeHref: string;
@@ -60,8 +60,9 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
   main?: Ref<HTMLElement>;
   onStarted?: () => void;
   reportDataError?: (error: unknown) => void;
+  preview?: ChooseRepoActions;
 }) {
-  const actions = useMemo(() => chooseRepoActions(csrfToken), [csrfToken]);
+  const actions = useMemo(() => preview ?? chooseRepoActions(csrfToken), [csrfToken, preview]);
   const navigate = useNavigate();
   const [candidates, setCandidates] = useState<readonly MachineSetupCandidate[]>();
   const [suggestionError, setSuggestionError] = useState(false);

@@ -1,3 +1,4 @@
+import type { ChooseRepoActions } from "./setup-api";
 import type { z } from "zod";
 import type {
   MachineAgentRepairPreviewSchema,
@@ -123,6 +124,7 @@ export interface HubPreview {
   agents: AgentsPreview;
   settings: SettingsPreview;
   setup?: SetupPreview;
+  chooseRepos?: ChooseRepoActions;
   changeJob: (id: string, action: JobAction) => void;
 }
 

@@ -37,3 +37,5 @@ export function chooseRepoActions(csrfToken: string) {
     start: (request: MachineSetupStartRequest) => post("start", MachineSetupStartSchema, request),
   };
 }
+
+export type ChooseRepoActions = ReturnType<typeof chooseRepoActions>;

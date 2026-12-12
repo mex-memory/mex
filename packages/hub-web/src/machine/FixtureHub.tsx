@@ -4,7 +4,7 @@ import { useFixtureKnowledge } from "./fixture-knowledge";
 import { useFixtureReview } from "./fixture-review";
 import { fixtureHomeReview } from "./fixture-review-data";
 import {
-  fixtureSetupJobs, replyFixtureQuestions, requestFixtureStep, settleFixtureStep, skipFixtureLearning, startFixtureLearning, updateFixtureRepo, updateFixtureStep,
+  emptyChooseRepos, fixtureSetupJobs, replyFixtureQuestions, requestFixtureStep, settleFixtureStep, skipFixtureLearning, startFixtureLearning, updateFixtureRepo, updateFixtureStep,
 } from "./fixture-setup";
 import { updateFixtureSettings } from "./fixture-settings";
 import { getFixture, type FixtureVariant } from "./fixtures";
@@ -124,7 +124,7 @@ export default function FixtureHub({ variant }: { variant: FixtureVariant }) {
     <HubShell
       connectionLost={false}
       preview={{
-        jobs: setup ? fixtureSetupJobs(setup) : jobs, overview, knowledge, review, changeJob,
+        jobs: setup ? fixtureSetupJobs(setup) : jobs, overview, knowledge, review, changeJob, chooseRepos: emptyChooseRepos,
         setup: setup && {
           data: setup, changeStep: changeSetupStep,
           startLearning: (repoId, quote) => {
