@@ -1943,7 +1943,7 @@ async function verifyForegroundHub({ cli, project, home, assets, version }) {
     assert(
       Array.isArray(rows) && rows.length === 1 && rows[0].name === basename(project)
         && rows[0].kind === "git" && rows[0].checkouts?.length === 1
-        && rows[0].checkouts[0].exists === true && realpathSync(rows[0].checkouts[0].path) === realpathSync(project),
+        && rows[0].checkouts[0].exists === true && realpathSync.native(rows[0].checkouts[0].path) === realpathSync.native(project),
       "The packed Hub did not return exactly the registered checkout from its own home.",
     );
 
