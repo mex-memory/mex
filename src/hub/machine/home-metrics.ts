@@ -112,7 +112,7 @@ async function readHookMetrics(hooks: RecordReader, projects: Map<string, { acti
   hooks.get("BEGIN");
   // Walk the indexed time range in small pages and aggregate each in SQL.
   // This gives the deadline a checkpoint even in a very busy time bucket.
-  await readActivityPages(checkpoint, from, "", (time, id) => hooks.all<{
+  await readActivityPages(checkpoint, from, "" as string, (time, id) => hooks.all<{
     project_id: string; agent: string; bucket: string; scanned: number; lastTime: string; lastId: string;
   }>(`
     WITH recent AS MATERIALIZED (
@@ -133,7 +133,7 @@ async function readHookMetrics(hooks: RecordReader, projects: Map<string, { acti
 
   if (hooks.version < 2) return;
   const detail = hooks.version >= 5 ? "detail" : "''";
-  await readActivityPages(checkpoint, from, 0, (time, id) => hooks.all<Counts & {
+  await readActivityPages(checkpoint, from, 0 as number, (time, id) => hooks.all<Counts & {
     project_id: string; bucket: string; scanned: number; lastTime: string; lastId: number;
   }>(`
     WITH recent AS MATERIALIZED (
