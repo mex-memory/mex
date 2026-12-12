@@ -586,6 +586,8 @@ export const MachineSetupStartSchema = z.object({
 /** One repo's quick setup, from the click until its free steps are done. */
 export const MachineSetupRunSchema = z.object({
   runId: z.string().min(1),
+  /** The same for every repo one click started. Null for a setup started in a terminal. */
+  groupId: z.string().min(1).nullable(),
   path: setupPath,
   displayPath: z.string().min(1),
   name: z.string().min(1),

@@ -175,6 +175,8 @@ it("R3 gives a nested Git repo its own index, code map and rule and command inpu
   await start([{ path: outer }, { path: inner }]);
   await drain();
   const runs = await list();
+  expect(runs[0]!.groupId).toBeTruthy();
+  expect(runs[1]!.groupId).toBe(runs[0]!.groupId);
   const outerId = runs.find(run => run.path === outer)!.repoId!;
   const innerId = runs.find(run => run.path === inner)!.repoId!;
   expect(outerId).not.toBe(innerId);

@@ -115,7 +115,7 @@ function projectRun(read: Read, row: JobRow) {
     : activeChildren || jobActive(row) ? "running"
     : row.state === "done with gaps" || skipped || children.some(child => child.state !== "done") ? "doneWithGaps" : "done";
   const run: MachineSetupRun = {
-    runId: row.id, path: params.path, displayPath: displayPath(params.path), name: basename(params.path), git: params.git,
+    runId: row.id, groupId: params.group ?? null, path: params.path, displayPath: displayPath(params.path), name: basename(params.path), git: params.git,
     repoId: checkpoint.repoId ?? null, state, steps,
     ...(state === "queued" ? { ahead: ahead(read, row) } : {}),
     ...(problem ? { problem: { message: safeFailure(problem), ...(folder ? { folder } : {}),
@@ -236,7 +236,7 @@ export function startSetupRuns(writer: RecordWriter, body: unknown, env: NodeJS.
       }
       if (active >= SETUP_LIMIT) return { path, outcome: "refused", reason: "The setup queue is full. Try again when a repo finishes." };
       const params: SetupJobParams = {
-        path: place.root, git: place.kind === "git", caller: "person", source: "browser", install: env.MEX_INSTALL_AUTO !== "0",
+        path: place.root, git: place.kind === "git", caller: "person", source: "browser", install: env.MEX_INSTALL_AUTO !== "0", group: requestId,
       };
       const { job } = enqueueJobIn(writer, { kind: REPO_SETUP, manual: true, params });
       active++;

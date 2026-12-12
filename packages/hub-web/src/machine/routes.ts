@@ -19,6 +19,10 @@ export const dashboardRoutes = {
   agents: route("settings", "/settings/agents", "Agents", true),
   setup: route("setup", "/setup"),
   quick: route("setup", "/setup/quick"),
+  questions: route("setup", "/setup/questions"),
+  deepOffer: route("setup", "/setup/deep-analysis"),
+  ready: route("setup", "/setup/done"),
+  deep: route("activity", "/activity/deep-analysis"),
 } as const;
 
 export type DashboardPage = keyof typeof dashboardRoutes;

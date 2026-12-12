@@ -249,6 +249,10 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     agents: () => <AgentsPage live={data.controlsLive} preview={data.agents} />,
     setup: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
     quick: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
+    questions: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
+    deepOffer: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
+    ready: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
+    deep: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
   };
   const missingRepo = projects && projectId && !project && !machine;
   const content = missingRepo ? <UnknownRepoPage homeHref={dashboardPath("home") + fixtureSearch} /> : pages[page]();

@@ -18,6 +18,8 @@ export interface SetupJobParams {
   caller: Caller;
   source: "browser" | "terminal";
   install: boolean;
+  /** The browser click that started it, shared by every repo picked together. */
+  group?: string;
   skip?: string[];
 }
 

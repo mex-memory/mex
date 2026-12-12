@@ -1,11 +1,15 @@
 import {
-  MachineSetupCandidatesSchema, MachineSetupFoldersSchema, MachineSetupPathSchema, MachineSetupStartSchema, type MachineSetupStartRequest,
+  MachineSetupCandidatesSchema, MachineSetupFoldersSchema, MachineSetupPathSchema, MachineSetupRunsSchema, MachineSetupStartSchema, type MachineSetupStartRequest,
   MachineSetupAnswerResultSchema, MachineSetupLearningSchema, MachineSetupSavedSchema, MachineSetupSnapshotSchema, MachineSetupStepSchema,
 } from "@mex/hub-contracts/machine";
 import { requestJson } from "./api";
 
 export function getSetup(repo: string | undefined, signal: AbortSignal) {
   return requestJson(repo ? `/setup?${new URLSearchParams({ repo })}` : "/setup", MachineSetupSnapshotSchema, { signal });
+}
+
+export function getSetupRuns(signal?: AbortSignal) {
+  return requestJson("/setup/runs", MachineSetupRunsSchema, { signal });
 }
 
 export function setupActions(repo: string, csrfToken: string) {
