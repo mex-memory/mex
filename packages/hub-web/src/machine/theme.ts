@@ -1,4 +1,5 @@
 import { useEffect, useState } from "react";
+import "./fonts/geist.css";
 
 /**
  * Light or dark follows the system unless this browser chose one. The choice is a per-browser

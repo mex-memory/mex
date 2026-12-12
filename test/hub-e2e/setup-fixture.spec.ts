@@ -25,23 +25,23 @@ test("Setup has a keyboard consent path and passes axe across its fixture states
     const scan = async () => expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     const open = async (path: string) => {
       await page.goto(origin + path);
-      await expect(page.getByRole("heading", { level: 1, name: "Setup", exact: true })).toBeVisible();
+      await expect(page.getByRole("heading", { level: 1, name: path === "/setup?fixture=empty" ? "Set up a repo" : "Setup", exact: true })).toBeVisible();
     };
 
     await page.emulateMedia({ reducedMotion: "reduce" });
     await open(storefront);
     await scan();
-    const start = page.getByRole("button", { name: "Learn deeper", exact: true });
+    const start = page.getByRole("button", { name: "Deep analysis", exact: true });
     await start.focus();
     await page.keyboard.press("Enter");
     const confirm = page.getByRole("alertdialog", { name: "Learn from your team’s reviews?" });
     await expect(confirm.getByRole("button", { name: "Back" })).toBeFocused();
-    await expect(confirm.getByText("72,000 tokens")).toBeVisible();
+    await expect(confirm.getByText("About 4 minutes", { exact: true })).toBeVisible();
     await expect(confirm).toHaveCSS("opacity", "1");
     await scan();
     await page.keyboard.press("Escape");
     await expect(start).toBeFocused();
-    await expect(page.getByRole("link", { name: "View job for Learn deeper" })).toHaveCount(0);
+    await expect(page.getByRole("link", { name: "View job for Deep analysis" })).toHaveCount(0);
     await page.keyboard.press("Enter");
     await expect(confirm.getByRole("button", { name: "Back" })).toBeFocused();
     await page.keyboard.press("Tab");
@@ -59,8 +59,8 @@ test("Setup has a keyboard consent path and passes axe across its fixture states
     for (const [path, text] of [
       ["/repos/design-kit/setup?fixture=setup", "Done with gaps"],
       ["/repos/docs-site/setup?fixture=setup", "Failed"],
-      ["/repos/field-notes/setup?fixture=setup", "No reviews to learn from (no GitHub or GitLab remote) · $0, nothing started"],
-      ["/setup?fixture=empty", "Set up your first repo"],
+      ["/repos/field-notes/setup?fixture=setup", "No reviews to learn from (no GitHub or GitLab remote). Nothing started."],
+      ["/setup?fixture=empty", "Set up a repo"],
     ]) {
       await open(path);
       await expect(page.getByText(text, { exact: true })).toBeVisible();

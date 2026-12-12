@@ -81,7 +81,7 @@ export function KnowledgeShareDialog({ open, finalFocus, onClose }: {
           <DialogDescription>Share your notes with your team: run this in the repo, review the preview, then confirm.</DialogDescription>
         </DialogHeader>
         <div className={styles.command}><code>mex share</code><CopyButton text="mex share" /></div>
-        <p className={styles.help}>Sharing from the Hub comes with the Share page.</p>
+        <p className={styles.help}>Sharing from MEX comes with the Share page.</p>
       </DialogContent>
     </Dialog>
   );

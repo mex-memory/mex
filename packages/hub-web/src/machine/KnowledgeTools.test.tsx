@@ -2,6 +2,7 @@ import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BrowserRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
+import { chooseRepo } from "./frame.test-helper";
 import { MachineHub } from "./MachineHub";
 
 const storefront = "/repos/storefront/knowledge";
@@ -28,7 +29,7 @@ describe("Knowledge rules", () => {
     entry.focus();
     await user.keyboard("{Enter}");
     expect(await screen.findByRole("heading", { level: 1, name: "Rule files" })).toHaveFocus();
-    expect(window.location.search).toBe("?fixture=home&view=rules");
+    expect(window.location.search).toBe("?fixture=home");
     const files = screen.getByRole("list", { name: "Rule files" });
     const rows = within(files).getAllByRole("listitem").filter(({ parentElement }) => parentElement === files);
     expect(rows).toHaveLength(4);
@@ -71,12 +72,11 @@ describe("Knowledge rules", () => {
   it("lets All repos choose a repo and distinguishes empty and unscanned checkouts", async () => {
     const user = renderFixture("/knowledge?fixture=home&view=rules");
     await user.click(await screen.findByRole("link", { name: "Design kit" }));
-    expect(window.location.pathname).toBe(designKit);
+    expect(window.location.pathname).toBe(designKit + "/rule-files");
     expect(screen.getByText("No rule files found.")).toBeVisible();
-    const repo = screen.getByRole("combobox", { name: "Repo switcher" });
-    await user.selectOptions(repo, "storefront");
-    expect(window.location.pathname).toBe(storefront);
-    expect(window.location.search).toBe("?fixture=home&view=rules");
+    await chooseRepo(user, "Storefront");
+    expect(window.location.pathname).toBe(storefront + "/rule-files");
+    expect(window.location.search).toBe("?fixture=home");
     const checkout = screen.getByRole("combobox", { name: "Checkout" });
     checkout.focus();
     await user.selectOptions(checkout, "/work/storefront-checkout");
@@ -100,12 +100,12 @@ describe("Knowledge brief", () => {
     await user.keyboard("{Enter}");
 
     expect(await dialog.findByRole("heading", { name: "What the agent gets" })).toHaveFocus();
-    expect(dialog.getByText("115 / 550")).toBeVisible();
+    expect(dialog.queryByText(/estimated tokens/iu)).not.toBeInTheDocument();
     expect(dialog.getByText(/\[mex start-preview\]/u)).toHaveTextContent("(mx_checkout)");
     const items = within(dialog.getByRole("list", { name: "Included items (3)" }));
     expect(items.getAllByRole("listitem")).toHaveLength(3);
     expect(items.getByText("mx_checkout").closest("li")).toHaveTextContent("Only you · Up to date · mx_checkout");
-    expect(items.getByText("mx_checkout").closest("li")).toHaveTextContent("22 tokens");
+    expect(items.getByText("mx_checkout").closest("li")).not.toHaveTextContent("22 tokens");
     expect(items.getByText("Changelog: Add a changelog entry for visible checkout changes.")).toBeVisible();
     await user.click(dialog.getByText("Rule file coverage (6)"));
     expect(dialog.getByRole("list", { name: "Rule files" })).toHaveTextContent("AGENTS.md");
@@ -126,7 +126,7 @@ describe("Knowledge brief", () => {
     const path = dialog.getByRole("textbox", { name: "Path (optional)" });
     await user.type(path, "apps/web");
     await user.click(preview);
-    expect(await dialog.findByText("91 / 550")).toBeVisible();
+    expect(await dialog.findByRole("heading", { name: "What the agent gets" })).toBeVisible();
     expect(dialog.getByRole("list", { name: "Included items (2)" })).toHaveTextContent("Reproduce a checkout failure with the payment sandbox");
     expect(dialog.queryByText("Keep cart and payment changes in separate transactions", { exact: true })).toBeNull();
     await user.clear(path);
@@ -138,7 +138,7 @@ describe("Knowledge brief", () => {
     const { dialog, preview } = await openBrief(user);
     await user.click(preview);
     expect(await dialog.findByText("No entries in this brief.")).toBeVisible();
-    expect(dialog.getByText("48 / 550")).toBeVisible();
+    expect(dialog.queryByText(/estimated tokens/iu)).not.toBeInTheDocument();
     expect(dialog.getByText(/\[mex start-preview\]/u)).toBeVisible();
   });
 

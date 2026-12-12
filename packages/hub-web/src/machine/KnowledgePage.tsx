@@ -9,7 +9,7 @@ import { HubProblemError } from "./api";
 import type { HubEventState } from "./data";
 import { liveBriefPreview, useForgotten, useKnowledgeActions, useKnowledgeItem, useKnowledgeLanding, useKnowledgePage } from "./knowledge-data";
 import { KnowledgeAddDialog } from "./KnowledgeAddDialog";
-import { KnowledgeBrief } from "./KnowledgeBrief";
+import { KnowledgeBrief, KnowledgeBriefPage } from "./KnowledgeBrief";
 import { KnowledgeDate, KnowledgeDetailPanel, type KnowledgeItemAction } from "./KnowledgeDetail";
 import { KnowledgeAreaGrid, KnowledgeGrouping, KnowledgeKindGrid } from "./KnowledgeGroups";
 import { KnowledgeNeedsLook } from "./KnowledgeNeedsLook";
@@ -17,6 +17,7 @@ import { KnowledgeRules } from "./KnowledgeRules";
 import { audienceLabels, kindLabels, scopeLabel } from "./knowledge-labels";
 import { KnowledgeStatusLabel, knowledgeStatuses } from "./KnowledgeStatus";
 import { fullDateTime, relativeTime } from "./local-time";
+import { dashboardPath } from "./routes";
 import type { ForgottenItem, KnowledgeActions, KnowledgeDetail, KnowledgeFilters, KnowledgeItem, KnowledgeLandingData, KnowledgePreview, KnowledgeStatusCounts, KnowledgeToolsPreview } from "./types";
 import type { PageLoad } from "./ui";
 import styles from "./knowledge.module.css";
@@ -37,6 +38,7 @@ const isNarrow = () => window.matchMedia(narrowLayout).matches;
 interface KnowledgeScope {
   project?: MachineProject;
   projects: readonly MachineProject[];
+  tabs?: ReactNode;
 }
 
 export interface KnowledgeConnection {
@@ -318,7 +320,7 @@ function useKnowledgeRoute({ project, projects }: KnowledgeScope) {
 
 type KnowledgeRoute = ReturnType<typeof useKnowledgeRoute>;
 
-function KnowledgeBrowser({ project, projects, route, view, knowledge, live, previewBrief }: KnowledgeScope & {
+function KnowledgeBrowser({ project, projects, tabs, route, view, knowledge, live, previewBrief }: KnowledgeScope & {
   route: KnowledgeRoute;
   view: KnowledgeView;
   knowledge: KnowledgeActions | KnowledgePreview;
@@ -329,18 +331,17 @@ function KnowledgeBrowser({ project, projects, route, view, knowledge, live, pre
   const { items, landing, detail, forgotten, load, detailLoad } = view;
   const narrow = useSyncExternalStore(subscribeToLayout, isNarrow);
   const navigate = useNavigate();
-  const basePath = project ? `/repos/${encodeURIComponent(project.id)}/knowledge` : "/knowledge";
+  const basePath = dashboardPath("knowledge", project?.id);
+  const itemsPath = dashboardPath("items", project?.id);
   const linkTo = (path: string, query = params) => `${path}${query.size ? `?${query}` : ""}`;
   const listHref = linkTo(basePath);
   const landingParams = new URLSearchParams(params);
   filterNames.forEach((name) => landingParams.delete(name));
   landingParams.delete("view");
   const allKnowledgeHref = linkTo(basePath, landingParams);
-  const rulesParams = new URLSearchParams(landingParams);
-  rulesParams.set("view", "rules");
   const browseParams = new URLSearchParams(landingParams);
   browseParams.set("view", "list");
-  const browseHref = linkTo(basePath, browseParams);
+  const browseHref = linkTo(itemsPath, browseParams);
   const grouping = params.get("view") === "area" ? "area" : "kind";
   const [query, setQuery] = useState(q);
   const writtenQuery = useRef<string | null>(null);
@@ -425,7 +426,7 @@ function KnowledgeBrowser({ project, projects, route, view, knowledge, live, pre
   }
 
   function itemHref(item: KnowledgeItem, query = params) {
-    return linkTo(`${basePath}/${encodeURIComponent(item.key)}`, query);
+    return linkTo(`${itemsPath}/${encodeURIComponent(item.key)}`, query);
   }
 
   const needsLookParams = new URLSearchParams(params);
@@ -437,8 +438,11 @@ function KnowledgeBrowser({ project, projects, route, view, knowledge, live, pre
     setAddOpen(true);
   }
 
-  if (isForgotten) return <ForgottenView backHref={listHref} fetching={view.fetching} items={forgotten} load={load} loadMore={view.loadMore}
-    partial={view.partial} repoNames={repoNames} titleRef={detailTitle} />;
+  if (isForgotten) return <>
+    <ForgottenView backHref={listHref} fetching={view.fetching} items={forgotten} load={load} loadMore={view.loadMore}
+      partial={view.partial} repoNames={repoNames} titleRef={detailTitle} />
+    {tabs}
+  </>;
 
   return (
     <div className={styles.page} data-detail={Boolean(entryKey)} ref={browser}>
@@ -454,6 +458,7 @@ function KnowledgeBrowser({ project, projects, route, view, knowledge, live, pre
           titleRef={title}
           updating={view.updating}
         />
+        {tabs}
         <KnowledgeSummary
           active={statusFilter}
           browseHref={showList ? undefined : browseHref}
@@ -496,8 +501,8 @@ function KnowledgeBrowser({ project, projects, route, view, knowledge, live, pre
             navigate(linkTo(basePath, next));
           }} value={grouping} />}
           <div className={styles.relatedLinks}>
-            <Link className={shared.textLink} to={linkTo(basePath, rulesParams)}>Rule files</Link>
-            <Link className={shared.textLink} to={linkTo(`${basePath}/forgotten`)}>
+            {!tabs && <Link className={shared.textLink} to={linkTo(dashboardPath("rules", project?.id), landingParams)}>Rule files</Link>}
+            <Link className={shared.textLink} to={linkTo(`${itemsPath}/forgotten`)}>
               Forgotten{view.forgottenCount !== undefined && ` (${number.format(view.forgottenCount)})`}
             </Link>
           </div>
@@ -685,9 +690,11 @@ function LiveKnowledgePage({ live, ...scope }: KnowledgeScope & { live: Knowledg
   return <KnowledgeBrowser {...scope} knowledge={actions} live previewBrief={liveBriefPreview(live)} route={route} view={view} />;
 }
 
-export default function KnowledgePage({ knowledge, live, ...scope }: KnowledgePageProps) {
+export default function KnowledgePage({ knowledge, live, tool, ...scope }: KnowledgePageProps & { tool?: "rules" | "brief" }) {
   const [params] = useSearchParams();
-  if (params.get("view") === "rules") return knowledge
+  if (tool === "brief") return <KnowledgeBriefPage {...scope} preferredRepo={params.get("repo") ?? undefined}
+    previewBrief={knowledge ? knowledge.tools.previewBrief : liveBriefPreview(live)} />;
+  if (tool === "rules" || params.get("view") === "rules") return knowledge
     ? <KnowledgeRules {...scope} tools={knowledge.tools} />
     : <KnowledgeRules {...scope} live={live} />;
   return knowledge ? <FixtureKnowledgePage {...scope} knowledge={knowledge} /> : <LiveKnowledgePage {...scope} live={live} />;

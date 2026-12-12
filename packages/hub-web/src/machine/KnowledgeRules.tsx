@@ -1,7 +1,7 @@
 import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { MachineKnowledgeCheckout, MachineKnowledgeRules, MachineProject } from "@mex/hub-contracts/machine";
 import { ArrowLeft, ChevronRight, RefreshCw } from "lucide-react";
-import { Link, useLocation, useSearchParams } from "react-router-dom";
+import { Link, useSearchParams } from "react-router-dom";
 import { Button } from "../components/primitives/button";
 import { HubProblemError } from "./api";
 import type { ControlConnection } from "./data";
@@ -9,6 +9,7 @@ import { useRuleFiles } from "./knowledge-data";
 import { CheckoutField } from "./knowledge-fields";
 import { ruleAgentLabels, scopeLabel } from "./knowledge-labels";
 import type { KnowledgeToolsPreview } from "./types";
+import { dashboardPath } from "./routes";
 import { HubPageHeader } from "./ui";
 import page from "./knowledge.module.css";
 import styles from "./knowledge-rules.module.css";
@@ -128,7 +129,6 @@ export function KnowledgeRules({ project, projects, tools, live }: {
   project?: MachineProject;
   projects: readonly MachineProject[];
 } & ({ tools: KnowledgeToolsPreview; live?: undefined } | { tools?: undefined; live: ControlConnection })) {
-  const { pathname } = useLocation();
   const [params] = useSearchParams();
   const back = new URLSearchParams(params);
   back.delete("view");
@@ -144,7 +144,7 @@ export function KnowledgeRules({ project, projects, tools, live }: {
 
   return (
     <div className={`${page.page} ${styles.page}`}>
-      <Link className={`${shared.textLink} ${page.back}`} to={`${pathname}${back.size ? `?${back}` : ""}`}><ArrowLeft aria-hidden="true" /> Knowledge</Link>
+      <Link className={`${shared.textLink} ${page.back}`} to={`${dashboardPath("knowledge", project?.id)}${back.size ? `?${back}` : ""}`}><ArrowLeft aria-hidden="true" /> Knowledge</Link>
       <HubPageHeader subtitle={project?.name ?? "All repos"} title="Rule files" titleRef={title} />
       {scope ? live ? (
         <LiveRulesCheckout scope={scope} live={live}>{field}</LiveRulesCheckout>
@@ -154,7 +154,7 @@ export function KnowledgeRules({ project, projects, tools, live }: {
           <p className={shared.muted}>Choose a repo to see its rule files.</p>
           <ul aria-label="Repos" className={styles.files} role="list">
             {projects.map(({ id, name }) => (
-              <li key={id}><Link className={`${styles.file} ${styles.repoLink}`} to={`/repos/${encodeURIComponent(id)}/knowledge?${params}`}>
+              <li key={id}><Link className={`${styles.file} ${styles.repoLink}`} to={`${dashboardPath("rules", id)}${back.size ? `?${back}` : ""}`}>
                 {name} <ChevronRight aria-hidden="true" />
               </Link></li>
             ))}

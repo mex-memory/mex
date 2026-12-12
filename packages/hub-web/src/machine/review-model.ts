@@ -1,14 +1,15 @@
 import type { MachineReviewCard } from "@mex/hub-contracts/machine";
+import { repoPrefix } from "./routes";
 import type { HomeOverview } from "./types";
 
 export type ReviewRow = Pick<MachineReviewCard, "key" | "repoId" | "claim" | "createdAt" | "kind" | "checkedByModel" | "contradiction">;
 
 const day = 86_400_000;
 const number = new Intl.NumberFormat();
-export const repoPrefix = (repoId?: string) => repoId ? "/repos/" + encodeURIComponent(repoId) : "";
+export { repoPrefix } from "./routes";
 
 export function reviewHref(repoId?: string, cardKey?: string, search = "") {
-  return repoPrefix(repoId) + "/review" + (cardKey ? "/" + encodeURIComponent(cardKey) : "") + search;
+  return repoPrefix(repoId) + "/knowledge/review" + (cardKey ? "/" + encodeURIComponent(cardKey) : "") + search;
 }
 
 export function waitingAge(at: string, now: number) {

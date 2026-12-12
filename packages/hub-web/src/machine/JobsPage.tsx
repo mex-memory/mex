@@ -13,7 +13,7 @@ import {
   AlertDialogTitle,
 } from "../components/primitives/alert-dialog";
 import { Button } from "../components/primitives/button";
-import { JobProgress, JobStatus, jobIsActive, jobResultAmount } from "./JobStatus";
+import { JobProgress, JobStatus, jobIsActive, jobLabel, jobResultAmount } from "./JobStatus";
 import { jobHash } from "./job-links";
 import { localDateTime } from "./local-time";
 import type { HubJob, JobAction } from "./types";
@@ -23,23 +23,8 @@ import shared from "./machine.module.css";
 
 const order = new Intl.PluralRules("en", { type: "ordinal" });
 const suffix: Partial<Record<Intl.LDMLPluralRule, string>> = { one: "st", two: "nd", few: "rd" };
-const compactNumber = new Intl.NumberFormat("en", { notation: "compact", maximumFractionDigits: 1 });
-
-function tokenCount(count: number) {
-  return compactNumber.format(count).toLowerCase();
-}
-
-function jobCost({ cost, kind, state }: HubJob): string {
-  const idle = (state.phase === "queued" || state.phase === "waiting") && (cost?.startsWhenIdle || kind === "learn-deeper-weekly");
-  if (!cost) return idle ? "Starts when you're not coding" : "No AI cost";
-  const estimate = tokenCount(cost.estimatedTokens);
-  const suffix = idle ? " · starts when you're not coding" : "";
-  if (cost.usedTokens !== undefined) {
-    const used = tokenCount(cost.usedTokens);
-    const amount = cost.estimatedTokens ? `${used} of about ${estimate} tokens (estimated)` : `${used} tokens`;
-    return amount + suffix;
-  }
-  return `About ${estimate} tokens (estimated)${suffix}`;
+function startsWhenIdle({ cost, kind, state }: HubJob) {
+  return (state.phase === "queued" || state.phase === "waiting") && (cost?.startsWhenIdle || kind === "learn-deeper-weekly");
 }
 
 type ActionState = { action: JobAction; pending: boolean };
@@ -127,7 +112,8 @@ function JobRow({ job, repoName, position, controls, linked }: {
   const canStop = jobIsActive(job) || job.state.phase === "queued";
   const stopStatus = stopping ? actionProgress("stop")
     : actionState?.action === "stop" ? (actionState.pending ? actionProgress("stop") : "Couldn’t stop this job. Try again.") : undefined;
-  const identity = repoName ? `${job.label} · ${repoName}` : job.label;
+  const label = jobLabel(job);
+  const identity = repoName ? `${label} · ${repoName}` : label;
 
   return (
     <li className={styles.job}>
@@ -142,7 +128,7 @@ function JobRow({ job, repoName, position, controls, linked }: {
         >
           <ChevronRight aria-hidden="true" className={styles.chevron} />
           <span className={styles.identity} title={identity}>
-            <strong>{job.label}</strong>{repoName && <> · {repoName}</>}
+            <strong>{label}</strong>{repoName && <> · {repoName}</>}
           </span>
           <JobStatus job={job} />
           <span className={styles.work}>
@@ -154,9 +140,8 @@ function JobRow({ job, repoName, position, controls, linked }: {
       </div>
       <div className={styles.details} hidden={!expanded} id={detailsId}>
         <ul aria-label="Job details" className={styles.facts} role="list">
-          <li>{job.kind}</li>
           {job.result && <li>{job.result.verb} {jobResultAmount(job)}</li>}
-          <li>{jobCost(job)}</li>
+          {startsWhenIdle(job) && <li>Starts when you’re not coding</li>}
           {job.started && <li>Added <time dateTime={job.started}>{localDateTime.format(new Date(job.started))}</time></li>}
           {position !== undefined && <li>{position}{suffix[order.select(position)] ?? "th"} in line</li>}
         </ul>
@@ -343,7 +328,7 @@ export default function JobsPage({ project, projects, jobs, load, changeJob, all
               initialFocus={keepRunning}
             >
               <AlertDialogHeader>
-                <AlertDialogTitle>Stop {stopTarget?.label}?</AlertDialogTitle>
+                <AlertDialogTitle>Stop {stopTarget && jobLabel(stopTarget)}?</AlertDialogTitle>
                 <AlertDialogDescription>Finished work is kept{retained ? ` (${retained} so far)` : ""}.</AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>

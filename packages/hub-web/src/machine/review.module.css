@@ -2,10 +2,6 @@ div:has(> .page) {
   max-width: 1200px;
 }
 
-main:has(.page) {
-  background: var(--canvas-raised);
-}
-
 .page {
   display: grid;
   min-width: 0;
@@ -486,12 +482,6 @@ main:has(.page) {
 
 .mobileBack {
   display: none;
-}
-
-@media (min-width: 721px) {
-  div:has(> main .page) {
-    background: var(--sidebar-token);
-  }
 }
 
 @media (min-width: 1024px) {

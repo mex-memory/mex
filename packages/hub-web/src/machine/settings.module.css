@@ -1,11 +1,3 @@
-main:has(.page) {
-  background: var(--canvas-raised);
-}
-
-@media (min-width: 721px) {
-  div:has(> main .page) { background: var(--sidebar-token); }
-}
-
 .page {
   display: grid;
   min-width: 0;

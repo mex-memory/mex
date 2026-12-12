@@ -16,14 +16,14 @@ import {
 
 export class HubNetworkError extends Error {
   constructor(cause: unknown) {
-    super("The Hub connection failed.", { cause });
+    super("The MEX connection failed.", { cause });
     this.name = "HubNetworkError";
   }
 }
 
 export class HubProblemError extends Error {
   constructor(readonly status: number, readonly problem?: MachineProblem, readonly body?: unknown) {
-    super(problem?.title ?? `The Hub returned HTTP ${status}.`);
+    super(problem?.title ?? `MEX returned HTTP ${status}.`);
     this.name = "HubProblemError";
   }
 }
@@ -84,8 +84,24 @@ export function bootstrapSession(token: string) {
   });
 }
 
+const sessionSchema = MachineSessionSchema.partial({ version: true, mode: true });
+export type DashboardSession = ReturnType<typeof sessionSchema.parse> & {
+  home?: { path: string; isDefault: boolean };
+};
+
 export function getSession() {
-  return requestJson("/session", MachineSessionSchema);
+  return requestJson<DashboardSession>("/session", {
+    parse(value) {
+      const session = sessionSchema.parse(value);
+      // Older servers omit home. Accept it even before the shared schema projects it.
+      const home = (value as { home?: { path?: unknown; isDefault?: unknown } }).home;
+      return {
+        ...session,
+        home: typeof home?.path === "string" && typeof home.isDefault === "boolean"
+          ? { path: home.path, isDefault: home.isDefault } : undefined,
+      };
+    },
+  });
 }
 
 export async function signOut(scope: "thisBrowser" | "everywhere", csrfToken: string): Promise<void> {

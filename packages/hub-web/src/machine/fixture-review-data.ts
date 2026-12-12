@@ -25,7 +25,7 @@ export function fixtureReviewQueue(now: number, notes: readonly KnowledgeDetail[
       kind: "rule", claim, text, scope: ["**"], reason: reviewReason(reason), checkedByModel,
       sources: {
         count: details.contradiction || checkedByModel ? 1 : 2,
-        producer: checkedByModel ? "A check by the model" : details.contradiction ? "Learn deeper" : "Learning from your sessions",
+        producer: checkedByModel ? "A check by the model" : details.contradiction ? "Deep analysis" : "Learning from your sessions",
         checkouts: ["/work/" + repoId],
       },
       createdAt: fromNow(-age), expiresAt: fromNow(expires), actions: [...actions], ...details,
@@ -52,7 +52,7 @@ export function fixtureReviewQueue(now: number, notes: readonly KnowledgeDetail[
       "Use the spacing tokens for padding and gaps. Start with the smallest token that gives each control enough room, and keep the same spacing at each density.",
       "public-session", {
         scope: ["packages/ui/**"],
-        ...(variant === "setup" && { sources: { count: 2, producer: "Learn deeper", checkouts: ["/work/design-kit"] } }),
+        ...(variant === "setup" && { sources: { count: 2, producer: "Deep analysis", checkouts: ["/work/design-kit"] } }),
       }),
     card("docs-site", "links", 4, "Check links when moving a page",
       "Run the link checker after moving a page. If a published guide points to its old address, add a redirect and check that it lands on the new page.",

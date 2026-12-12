@@ -29,7 +29,7 @@ export function KnowledgeDate({ at, relativeTo }: { at: string; relativeTo?: Dat
 function SourceDescription({ source }: { source: Detail["source"] }) {
   switch (source.type) {
     case "note":
-      return <>You {source.edited ? "edited" : "wrote"} this{source.via === "cli" ? <> with <code>mex note</code></> : source.via === "hub" ? " in the Hub" : null} on <KnowledgeDate at={source.at} /></>;
+      return <>You {source.edited ? "edited" : "wrote"} this{source.via === "cli" ? <> with <code>mex note</code></> : source.via === "hub" ? " in MEX" : null} on <KnowledgeDate at={source.at} /></>;
     case "session":
       return <>Learned from your session on <KnowledgeDate at={source.at} />{source.checkedByModel && " (checked by model)"}</>;
     case "recorded":

@@ -6,7 +6,7 @@ import { SettingRow, SettingsSection, ToggleSetting, type SettingsEdits } from "
 import type { MachineOutbound, MachineSettings, MachineStorage } from "./types";
 import { CommandCard, CopyButton } from "./ui";
 import { UsageMeter } from "./UsageMeter";
-import shared from "./machine.module.css";
+import { OPEN_MEX_COMMAND } from "./ui";
 import styles from "./settings.module.css";
 
 const number = new Intl.NumberFormat();
@@ -38,7 +38,7 @@ export function AISettings({ ai, repos }: Pick<MachineSettings, "ai" | "repos">)
         <UsageMeter week={ai} />
         <p>Automatic AI work uses a budget target of {decimal.format(ai.capPercent)}% of your usage. The cap isn’t editable in this version.</p>
       </div>
-      <h3 className={styles.rowGroup}>Learn deeper weekly schedule</h3>
+      <h3 className={styles.rowGroup}>Weekly deep analysis</h3>
       {repos.length === 0 && <p className={styles.sectionNote}>No registered repos.</p>}
       {repos.map(({ id, name, weekly, weeklyUnavailable }) => (
         <SettingRow description={weekly ? "Runs when this machine is idle." : weeklyUnavailable ? "The saved schedule couldn’t be read." : "No weekly run is scheduled."} key={id} title={name}>
@@ -73,7 +73,7 @@ function OutboundHistory({ outbound, live }: { outbound: MachineOutbound; live?:
     <div className={styles.outbound}>
       <header>
         <h3>What MEX sent</h3>
-        <p>The Hub itself sends nothing.</p>
+        <p>This page sends nothing.</p>
         {live && <p>GitHub fetch history is unavailable. Run <code>mex telemetry inspect</code> to see the values sent in telemetry reports.</p>}
       </header>
       <div className={styles.historyTables} id="outbound-history">
@@ -92,17 +92,16 @@ function OutboundHistory({ outbound, live }: { outbound: MachineOutbound; live?:
         </table>
         <table className={styles.modelTable}>
           <caption>Recent model calls</caption>
-          <thead><tr><th scope="col">Date</th><th scope="col">Purpose</th><th scope="col">Tokens</th><th scope="col">Agent</th></tr></thead>
+          <thead><tr><th scope="col">Date</th><th scope="col">Purpose</th><th scope="col">Agent</th></tr></thead>
           <tbody>
-            {modelCalls.map(({ id, at, purpose, tokens, agent, estimated }) => (
+            {modelCalls.map(({ id, at, purpose, agent }) => (
               <tr key={id}>
                 <td><ShortDate at={at} /></td>
                 <td>{purpose}</td>
-                <td>{estimated && <><span aria-hidden="true">≈</span><span className={shared.srOnly}>Estimated </span></>}{number.format(tokens)}</td>
                 <td>{agent}</td>
               </tr>
             ))}
-            {modelCalls.length === 0 && <tr><td colSpan={4}>No model calls recorded.</td></tr>}
+            {modelCalls.length === 0 && <tr><td colSpan={3}>No model calls recorded.</td></tr>}
           </tbody>
         </table>
       </div>
@@ -199,7 +198,7 @@ export function AboutSettings({ about }: Pick<MachineSettings, "about">) {
   return (
     <SettingsSection icon={Info} id="about" title="About">
       <SettingRow description="Installed on this machine." title="MEX version"><code className={styles.path}>{version}</code></SettingRow>
-      <SettingRow description={hubMode === "background" ? "Hub running from the background process" : "Hub running from your terminal"} stack title="Background process">
+      <SettingRow description={hubMode === "background" ? "MEX is running in the background" : "MEX is running from your terminal"} stack title="Background process">
         {background ? (
           <span className={styles.inlineValue} data-running="true">
             <CircleCheck aria-hidden="true" />
@@ -207,7 +206,7 @@ export function AboutSettings({ about }: Pick<MachineSettings, "about">) {
           </span>
         ) : <span className={styles.inlineValue}><CircleMinus aria-hidden="true" />{backgroundUnavailable ? "Unavailable" : "Stopped"}</span>}
       </SettingRow>
-      {background && background.version !== version && <p className={styles.sectionNote}>Restart MEX with <code>mex hub</code> to use the same version in the terminal and background.</p>}
+      {background && background.version !== version && <p className={styles.sectionNote}>Restart MEX with <code>{OPEN_MEX_COMMAND}</code> to use the same version in the terminal and background.</p>}
       <SettingRow description="Local files, notes and indexes." stack title="MEX home">
         <code className={styles.path}>{homePath}</code><CopyButton path text={homePath} />
       </SettingRow>

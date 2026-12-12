@@ -102,7 +102,7 @@ export function teamFile(item: KnowledgeDetail, retiredAt?: string, reason?: str
     `  id: ${item.id}`,
     `  kind: ${item.kind}`,
     `  status: ${retiredAt ? "retired" : "active"}`,
-    ...(retiredAt ? ["  retired:", `    at: ${retiredAt.slice(0, 10)}`, `    reason: ${JSON.stringify(reason ?? "Forgotten in the Hub")}`] : []),
+    ...(retiredAt ? ["  retired:", `    at: ${retiredAt.slice(0, 10)}`, `    reason: ${JSON.stringify(reason ?? "Forgotten in MEX")}`] : []),
     `  one_line: ${JSON.stringify(item.oneLine)}`,
     "  scope:",
     ...item.scope.map((pattern) => `    - ${JSON.stringify(pattern)}`),

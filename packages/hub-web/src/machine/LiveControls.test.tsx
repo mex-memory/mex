@@ -55,8 +55,8 @@ it("uses a live agent preview, sends the reviewed revision and updates the warni
     }
   });
   const card = within(await screen.findByRole("article", { name: "Claude Code" }));
-  const nav = within(screen.getByRole("navigation", { name: "Primary" })).getByRole("link", { name: "Agents" });
-  expect(nav).toHaveAccessibleDescription("Some agents need attention");
+  const nav = within(screen.getByRole("navigation", { name: "Settings" })).getByRole("link", { name: "Agents" });
+  expect(nav).toHaveAttribute("aria-current", "page");
   await user.click(card.getByRole("button", { name: "Repair" }));
   const dialog = within(await screen.findByRole("alertdialog", { name: "Repair Claude Code" }));
   expect(dialog.getByRole("region")).toHaveTextContent("PreToolUse");
@@ -121,7 +121,7 @@ it("signs every browser out after confirmation and returns to the sign-in screen
   });
   await user.click(await screen.findByRole("button", { name: "Sign out everywhere" }));
   await user.click(within(await screen.findByRole("alertdialog", { name: "Sign out everywhere?" })).getByRole("button", { name: "Sign out everywhere" }));
-  expect(await screen.findByRole("heading", { name: "Open the Hub from the terminal" })).toBeVisible();
+  expect(await screen.findByRole("heading", { name: "Open MEX from the terminal" })).toBeVisible();
   const init = fetch.mock.calls.find(([url]) => url === "/api/v1/session/sign-out-everywhere")?.[1];
   expect(new Headers(init?.headers).get("x-mex-csrf")).toBe(csrf);
 });

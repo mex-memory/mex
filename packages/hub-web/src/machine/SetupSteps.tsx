@@ -17,8 +17,7 @@ import { Button } from "../components/primitives/button";
 import { jobHash } from "./job-links";
 import { JobStateBadge } from "./JobStatus";
 import { repoPrefix, reviewHref } from "./review-model";
-import { setupJobTokens } from "./setup-model";
-import { SetupLearningDialog, SetupLearningOffer } from "./SetupLearning";
+import { SetupLearningDialog, SetupLearningOffer, minutesText } from "./SetupLearning";
 import type { HubJob, SetupControls } from "./types";
 import shared from "./machine.module.css";
 import styles from "./setup.module.css";
@@ -28,7 +27,7 @@ const labels = {
   "file-index": "File index",
   "code-facts": "Code facts",
   "graph-build": "Code map",
-  "learn-deeper": "Learn deeper",
+  "learn-deeper": "Deep analysis",
 } as const;
 
 const status: Record<MachineSetupStep["state"], [HubJob["state"]["phase"], string]> = {
@@ -42,7 +41,6 @@ const status: Record<MachineSetupStep["state"], [HubJob["state"]["phase"], strin
   cancelled: ["stopped", "Cancelled"],
 };
 
-const count = new Intl.NumberFormat("en-US");
 const setupUnfinished = (state: MachineSetupStep["state"]) => ["queued", "running", "paused", "waiting"].includes(state);
 
 function StepRow({ step, repo, search, changeStep, disabled }: {
@@ -58,12 +56,10 @@ function StepRow({ step, repo, search, changeStep, disabled }: {
   const keep = useRef<HTMLButtonElement>(null);
   const cancelled = useRef(false);
   const statusId = useId();
-  const { kind, jobId, state, pending, progress, estimate, summary, error, scope, finishedAt } = step;
+  const { kind, jobId, state, pending, progress, estimate, summary, error, scope } = step;
   const label = labels[kind];
   const [phase, text] = status[state];
   const paid = kind === "learn-deeper";
-  const usedTokens = paid ? setupJobTokens(step) : 0;
-  const showCost = paid && (finishedAt !== null || usedTokens > 0);
   const active = phase === "running" || phase === "queued" || phase === "paused" || phase === "waiting";
   const resume = phase === "paused";
   const requestText = pending === "pause" ? "Pausing after this batch. You can resume or cancel when it pauses."
@@ -71,7 +67,7 @@ function StepRow({ step, repo, search, changeStep, disabled }: {
   const earlierUnfinished = repo.steps.some(({ kind, state }) => kind !== "learn-deeper" && setupUnfinished(state));
   const progressText = progress?.message ?? (paid && phase === "queued" && earlierUnfinished
     ? "Starts after the code map and other setup work." : undefined);
-  const jobHref = repoPrefix(repo.repoId) + "/jobs" + search + jobHash(jobId);
+  const jobHref = repoPrefix(repo.repoId) + "/activity/jobs" + search + jobHash(jobId);
 
   return (
     <li className={styles.step}>
@@ -90,12 +86,7 @@ function StepRow({ step, repo, search, changeStep, disabled }: {
         {progress?.done !== undefined && progress.total ? (
           <progress aria-label={`${label} progress`} aria-valuetext={progress.message} max={progress.total} value={Math.min(progress.done, progress.total)} />
         ) : null}
-        {(showCost || estimate?.tokens !== undefined) && (
-          <p>
-            {showCost && <>{count.format(usedTokens)} tokens used{estimate?.tokens !== undefined && " · "}</>}
-            {estimate?.tokens !== undefined && <>{count.format(estimate.tokens)} tokens estimated</>}
-          </p>
-        )}
+        {estimate?.seconds !== undefined && <p>Estimated time is {minutesText(estimate.seconds).toLowerCase()}</p>}
       </div>
       <div className={styles.stepAside}>
         {active && (

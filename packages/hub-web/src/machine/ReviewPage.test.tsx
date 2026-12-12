@@ -5,6 +5,7 @@ import { BrowserRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { MachineReviewQueueSchema, type MachineReviewCard } from "@mex/hub-contracts/machine";
 import { getFixture } from "./fixtures";
+import { chooseRepo } from "./frame.test-helper";
 import { MachineHub } from "./MachineHub";
 
 const normal = "Run the type checker before opening a pull request";
@@ -22,7 +23,7 @@ function renderAt(path: string) {
   return user;
 }
 
-async function openReview(path = "/review?fixture=home") {
+async function openReview(path = "/knowledge/review?fixture=home") {
   const user = renderAt(path);
   await screen.findByRole("heading", { name: "Review", level: 1 });
   return user;
@@ -32,7 +33,7 @@ const queue = () => within(screen.getByRole("region", { name: "Review queue" }))
 const row = (claim: string) => queue().getByRole("link", { name: new RegExp("^" + claim) });
 const heading = (claim: string) => screen.getByRole("heading", { name: claim, level: 2 });
 const action = (name: string) => within(screen.getByRole("group", { name: "Review actions" })).getByRole("button", { name });
-const badge = () => within(screen.getByRole("navigation", { name: "Primary" })).getByRole("link", { name: "Review" });
+const reviewTab = () => within(screen.getByRole("navigation", { name: "Knowledge" })).getByRole("link", { name: "Review" });
 
 async function movedTo(claim: string) {
   await waitFor(() => expect(heading(claim)).toHaveFocus());
@@ -58,17 +59,17 @@ describe("Review fixtures", () => {
   it("opens a shareable card URL and keeps Review when changing repo scope", async () => {
     const user = await openReview();
     await user.click(row(normal));
-    expect(window.location.pathname).toBe("/review/storefront%3Atype-check");
+    expect(window.location.pathname).toBe("/knowledge/review/storefront%3Atype-check");
     expect(window.location.search).toBe("?fixture=home");
     expect(heading(normal)).toHaveFocus();
-    expect(badge()).toHaveAttribute("aria-current", "page");
+    expect(reviewTab()).toHaveAttribute("aria-current", "page");
 
-    await user.selectOptions(screen.getByRole("combobox", { name: "Repo switcher" }), "design-kit");
-    expect(window.location.pathname).toBe("/repos/design-kit/review");
+    await chooseRepo(user, "Design kit");
+    expect(window.location.pathname).toBe("/repos/design-kit/knowledge/review");
     expect(queue().queryByRole("heading")).toBeNull();
     expect(queue().getAllByRole("link")).toHaveLength(2);
     await user.click(row(publicRule));
-    expect(window.location.pathname).toBe("/repos/design-kit/review/design-kit%3Aspacing");
+    expect(window.location.pathname).toBe("/repos/design-kit/knowledge/review/design-kit%3Aspacing");
     expect(heading(publicRule)).toHaveFocus();
   });
 
@@ -101,7 +102,7 @@ describe("Review fixtures", () => {
   });
 
   it("previews a private team file, confirms, selects the next card and opens the shared note", async () => {
-    const user = await openReview("/review/storefront%3Atype-check?fixture=home");
+    const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=home");
     await user.click(action("Share with team"));
     const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
     expect(within(dialog).getByRole("list", { name: "Sharing checks" })).toHaveTextContent("No secrets or private data found");
@@ -112,7 +113,7 @@ describe("Review fixtures", () => {
 
     await movedTo(judged);
     expect(queue().queryByRole("link", { name: new RegExp("^" + normal) })).toBeNull();
-    expect(window.location.pathname).toBe("/review/storefront%3Afixtures");
+    expect(window.location.pathname).toBe("/knowledge/review/storefront%3Afixtures");
     const toast = screen.getByText("Shared to .mex/learned/mx_typecheck.md").closest<HTMLElement>("[role=status]")!;
     expect(toast).toHaveAttribute("aria-live", "polite");
     expect(within(toast).getByText("Commit it to share with your team")).toBeVisible();
@@ -121,7 +122,7 @@ describe("Review fixtures", () => {
   });
 
   it("shows the public-repo approval requirement and can confirm", async () => {
-    const user = await openReview("/repos/design-kit/review/design-kit%3Aspacing?fixture=home");
+    const user = await openReview("/repos/design-kit/knowledge/review/design-kit%3Aspacing?fixture=home");
     await user.click(action("Share with team"));
     const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
     expect(within(dialog).getByText("Repository is public: sessions-based rules need your approval")).toBeVisible();
@@ -145,7 +146,7 @@ describe("Review fixtures", () => {
   });
 
   it("keeps a note immediately and links to the personal copy", async () => {
-    const user = await openReview("/review/storefront%3Atype-check?fixture=home");
+    const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=home");
     await user.click(action("Keep for me"));
     expect(screen.queryByRole("alertdialog")).toBeNull();
     await movedTo(judged);
@@ -153,11 +154,11 @@ describe("Review fixtures", () => {
     await user.click(screen.getByRole("link", { name: "Open in Knowledge" }));
     const note = await screen.findByRole("region", { name: normal });
     expect(note).toHaveTextContent("Only you");
-    expect(window.location.pathname).toBe("/knowledge/storefront%3AonlyYou%3Amx_typecheck");
+    expect(window.location.pathname).toBe("/knowledge/items/storefront%3AonlyYou%3Amx_typecheck");
   });
 
   it("keeps the edited claim, text, kind and scope", async () => {
-    const user = await openReview("/review/storefront%3Atype-check?fixture=home");
+    const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=home");
     await user.click(action("Edit"));
     const claim = "Run workspace checks locally";
     const text = "Run the type check at the root before pushing a change.";
@@ -179,7 +180,7 @@ describe("Review fixtures", () => {
   });
 
   it("keeps an edited rule for you first and says why it can't be shared yet", async () => {
-    const user = await openReview("/review/storefront%3Atype-check?fixture=home");
+    const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=home");
     await user.click(action("Edit"));
     const text = await screen.findByRole("textbox", { name: "Note text" });
     await user.clear(text);
@@ -220,7 +221,7 @@ describe("Review fixtures", () => {
   });
 
   it("retires a personal judged note using Knowledge's wording and focuses it in Forgotten", async () => {
-    const user = await openReview("/repos/docs-site/review/docs-site%3Aalt-text?fixture=home");
+    const user = await openReview("/repos/docs-site/knowledge/review/docs-site%3Aalt-text?fixture=home");
     expect(heading(personal)).toBeVisible();
     expect(screen.getByText("Checked by model.")).toBeVisible();
     await user.click(action("Retire"));
@@ -234,7 +235,7 @@ describe("Review fixtures", () => {
   });
 
   it("shows a file diff before retiring a judged team note", async () => {
-    const user = await openReview("/repos/storefront/review/storefront%3Afixtures?fixture=home");
+    const user = await openReview("/repos/storefront/knowledge/review/storefront%3Afixtures?fixture=home");
     await user.click(action("Retire"));
     const dialog = await screen.findByRole("alertdialog", { name: "Forget this team note?" });
     await user.click(within(dialog).getByRole("button", { name: "Review changes" }));
@@ -249,7 +250,7 @@ describe("Review fixtures", () => {
     ["review-handled", "Already handled elsewhere (Kept)"],
     ["review-handled-unknown", "Already handled elsewhere"],
   ])("shows the handled result inline in %s and lets the user move on", async (variant, message) => {
-    const user = await openReview("/review/storefront%3Atype-check?fixture=" + variant);
+    const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=" + variant);
     await user.click(action("Keep for me"));
     expect(await screen.findByText(message, { exact: true })).toBeVisible();
     expect(action("Next")).toHaveFocus();
@@ -260,7 +261,7 @@ describe("Review fixtures", () => {
   });
 
   it("retries a busy write once, surfaces the failure, and permits another attempt", async () => {
-    const user = await openReview("/review/storefront%3Atype-check?fixture=review-busy");
+    const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=review-busy");
     await user.click(action("Keep for me"));
     expect(await screen.findByText("MEX is busy, retrying…")).toHaveAttribute("role", "status");
     expect(action("Keep for me")).toBeDisabled();
@@ -272,25 +273,25 @@ describe("Review fixtures", () => {
   });
 
   it("shows an illustration-free empty state with a working Knowledge link", async () => {
-    const user = await openReview("/review?fixture=review-empty");
+    const user = await openReview("/knowledge/review?fixture=review-empty");
     expect(screen.getByRole("heading", { name: "Nothing to review." })).toBeVisible();
     expect(screen.getByText("MEX will ask when it learns something worth sharing.")).toBeVisible();
     expect(screen.queryByRole("region", { name: "Review queue" })).toBeNull();
-    expect(badge()).toHaveTextContent(/^Review$/);
+    expect(reviewTab()).toHaveTextContent(/^Review$/);
     await user.click(screen.getByRole("link", { name: "Open Knowledge" }));
     expect(await screen.findByRole("heading", { name: "Knowledge", level: 1 })).toBeVisible();
   });
 
   it("shows loading while waiting for the first queue", async () => {
-    const user = await openReview("/review?fixture=review-loading");
+    const user = await openReview("/knowledge/review?fixture=review-loading");
     expect(screen.getByText("Loading Review…")).toHaveAttribute("role", "status");
     expect(screen.queryByText("Nothing to review.")).toBeNull();
-    await user.click(badge());
+    await user.click(reviewTab());
     expect(window.location.search).toBe("?fixture=review-loading");
   });
 
   it("keeps the last queue visible while updating", async () => {
-    await openReview("/review?fixture=updating");
+    await openReview("/knowledge/review?fixture=updating");
     expect(screen.getByText("Updating…")).toHaveAttribute("role", "status");
     expect(queue().getAllByRole("link")).toHaveLength(8);
   });
@@ -300,33 +301,33 @@ describe("Review fixtures", () => {
     const tile = await screen.findByRole("link", { name: "Needs you" });
     await user.click(tile);
     expect(await screen.findByRole("heading", { name: "Review", level: 1 })).toBeVisible();
-    expect(window.location.pathname).toBe("/review");
+    expect(window.location.pathname).toBe("/knowledge/review");
 
     await user.click(screen.getByRole("link", { name: "Home" }));
     const card = within(await screen.findByRole("region", { name: "Needs you" }));
     await user.click(card.getByRole("link", { name: "Open Review" }));
-    expect(window.location.pathname).toBe("/review");
+    expect(window.location.pathname).toBe("/knowledge/review");
     expect(screen.queryByRole("dialog")).toBeNull();
 
-    await user.selectOptions(screen.getByRole("combobox", { name: "Repo switcher" }), "storefront");
+    await chooseRepo(user, "Storefront");
     await user.click(screen.getByRole("link", { name: "Home" }));
-    expect(screen.getByRole("link", { name: "Needs you" })).toHaveAttribute("href", "/repos/storefront/review?fixture=home");
+    expect(screen.getByRole("link", { name: "Needs you" })).toHaveAttribute("href", "/repos/storefront/knowledge/review?fixture=home");
     const scoped = within(screen.getByRole("region", { name: "Needs you" }));
-    expect(scoped.getByRole("link", { name: "Open Review" })).toHaveAttribute("href", "/repos/storefront/review?fixture=home");
+    expect(scoped.getByRole("link", { name: "Open Review" })).toHaveAttribute("href", "/repos/storefront/knowledge/review?fixture=home");
     await user.click(scoped.getByRole("link", { name: new RegExp("^" + normal) }));
-    expect(window.location.pathname).toBe("/repos/storefront/review/storefront%3Atype-check");
+    expect(window.location.pathname).toBe("/repos/storefront/knowledge/review/storefront%3Atype-check");
     expect(heading(normal)).toHaveFocus();
   });
 
-  it("updates the nav badge as the queue changes and switches to the repo count", async () => {
+  it("keeps the Review tab unnumbered as the queue and repo change", async () => {
     const user = await openReview();
-    expect(badge()).toHaveTextContent("8");
-    expect(badge()).toHaveAccessibleDescription("8 waiting");
+    expect(reviewTab()).toHaveTextContent(/^Review$/u);
+    expect(reviewTab()).toHaveTextContent(/^Review$/u);
     await user.click(action("Keep current"));
     await movedTo(migration);
-    expect(badge()).toHaveAccessibleDescription("7 waiting");
-    await user.selectOptions(screen.getByRole("combobox", { name: "Repo switcher" }), "storefront");
-    expect(badge()).toHaveAccessibleDescription("3 waiting");
+    expect(reviewTab()).toHaveTextContent(/^Review$/u);
+    await chooseRepo(user, "Storefront");
+    expect(reviewTab()).toHaveTextContent(/^Review$/u);
   });
 });
 
@@ -379,7 +380,7 @@ function liveHub(selected?: MachineReviewCard) {
     throw new Error("Unexpected request " + input);
   });
   vi.stubGlobal("fetch", fetch);
-  const path = "/review" + (selected ? "/" + encodeURIComponent(selected.key) : "");
+  const path = "/knowledge/review" + (selected ? "/" + encodeURIComponent(selected.key) : "");
   window.history.replaceState(null, "", path);
   const user = userEvent.setup();
   const client = new QueryClient({ defaultOptions: { queries: { gcTime: Infinity } } });
@@ -405,7 +406,7 @@ describe("Live Review", () => {
     expect(await screen.findByText("Couldn’t load Review.")).toBeVisible();
     await app.user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("heading", { name: normal, level: 2 })).toBeVisible();
-    expect(badge()).toHaveAttribute("aria-description", "4 waiting");
+    expect(reviewTab()).toHaveTextContent(/^Review$/u);
   });
 
   it("explains a partial empty page without declaring the queue empty", async () => {
@@ -441,7 +442,7 @@ describe("Live Review", () => {
     expect(secondAction).toBe("share");
     expect(payload(second)).toEqual({ action: "share", expectedRevision: liveNormal.revision, apply: true, previewRevision: "share-token" });
     expect(new Headers(second.headers).get("idempotency-key")).not.toBe(headers.get("idempotency-key"));
-    await waitFor(() => expect(badge()).toHaveAttribute("aria-description", "3 waiting"));
+    await waitFor(() => expect(document.title).toBe("(3) MEX"));
   });
 
   it("blocks Confirm when the repository check fails", async () => {
@@ -577,7 +578,7 @@ it("refreshes live Review on the stream and after ten seconds without it", async
     const disconnected = app.load.mock.calls.length;
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     act(() => { Stream.stream.close(); Stream.stream.onerror?.(); });
-    expect(screen.getByText("Live updates are off. Refreshing every 10 s.")).toBeVisible();
+    expect(screen.getByText("Live updates are off (your network blocks streaming). Refreshing every 10 s.")).toBeVisible();
     await act(() => vi.advanceTimersByTimeAsync(9_999));
     expect(app.load).toHaveBeenCalledTimes(disconnected);
     await act(() => vi.advanceTimersByTimeAsync(1));

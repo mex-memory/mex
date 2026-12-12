@@ -1,9 +1,9 @@
-import { lazy, Suspense } from "react";
+import { lazy, Suspense, useEffect } from "react";
 import { Button } from "../components/primitives/button";
 import { useMachineConnection } from "./connection";
 import { HubShell } from "./HubShell";
 import type { FixtureVariant } from "./fixtures";
-import { RelinkPage } from "./pages";
+import { ConnectionProblemPage, RelinkPage } from "./pages";
 import { HubBanners, HubBrand } from "./ui";
 import styles from "./machine.module.css";
 
@@ -31,12 +31,16 @@ export function MachineHub() {
 }
 
 function ConnectedHub() {
-  const { session, projects, connectionLost, checkSession, reportDataError } = useMachineConnection();
-  if (session.data?.current) {
+  const { session, projects, connectionLost, problem, folder, dismissFolder, checkSession, reportDataError } = useMachineConnection();
+  const ready = !problem && Boolean(session.data?.current);
+  useEffect(() => { if (!ready) document.title = "MEX"; }, [ready]);
+  if (!problem && session.data?.current) {
     return (
       <HubShell
         checkSession={checkSession}
         connectionLost={connectionLost}
+        dismissFolder={dismissFolder}
+        folder={folder}
         reportDataError={reportDataError}
         projects={projects.data?.projects}
         projectsError={projects.isError}
@@ -51,11 +55,11 @@ function ConnectedHub() {
       <div className={styles.signIn}>
         <HubBrand />
         <HubBanners stopped={connectionLost} />
-        {session.data ? (
+        {problem ? <ConnectionProblemPage problem={problem} /> : session.data ? (
           <RelinkPage rejectedLink={session.data.rejectedLink} />
         ) : !connectionLost && (
           <div className={styles.pageState}>
-            <p role="status">{session.isError ? "Couldn’t connect to the Hub." : "Connecting to the Hub…"}</p>
+            <p role="status">{session.isError ? "Couldn’t connect to MEX." : "Connecting to MEX…"}</p>
             {session.isError && <Button onClick={() => void session.refetch()} type="button" variant="outline">Retry</Button>}
           </div>
         )}

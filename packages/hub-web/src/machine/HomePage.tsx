@@ -6,7 +6,7 @@ import { Button, buttonVariants } from "../components/primitives/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../components/primitives/tooltip";
 import { ActivityChart, ActivityLegend, KnowledgeChart, KnowledgeLegend, SessionsSparkline } from "./HomeCharts";
 import { UsageMeter } from "./UsageMeter";
-import { JobProgress, jobProgressPercent, JobStatus } from "./JobStatus";
+import { JobProgress, jobLabel, jobProgressPercent, JobStatus } from "./JobStatus";
 import { fullDateTime, relativeTime } from "./local-time";
 import { RepoCheckouts } from "./pages";
 import { repoPrefix, reviewHref, waitingAge } from "./review-model";
@@ -307,7 +307,7 @@ function Jobs({ jobs, repoNames, href, load }: { jobs?: readonly HubJob[]; repoN
             const repo = repoNames.get(job.repoId);
             return (
               <li className={styles.homeJob} key={job.id}>
-                <div className={styles.jobTitle}>{job.label}{repo && <span> · {repo}</span>}</div>
+                <div className={styles.jobTitle}>{jobLabel(job)}{repo && <span> · {repo}</span>}</div>
                 <div className={styles.jobDetails}>
                   <div className={styles.jobActivity}>
                     <JobProgress job={job} />

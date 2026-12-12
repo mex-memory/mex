@@ -5,6 +5,7 @@ import { BrowserSettings, PowerSettings, SharingSettings, type SettingsEdits } f
 import { AboutSettings, AISettings, HintsSettings, PrivacySettings, StorageSettings } from "./SettingsReadouts";
 import { useSettings, useSettingChange, useSignOut, useUninstallPreview, type ControlConnection } from "./data";
 import { knowledgeSaveError, useKnowledgeWrite } from "./knowledge-write-state";
+import { dashboardPath } from "./routes";
 import type { MachineSettings, SettingsPreview, SettingsWrite } from "./types";
 import { UninstallSettings } from "./UninstallPreviewDialog";
 import { ControlToast, HubPageHeader, PageRequestState, type PageLoad } from "./ui";
@@ -110,10 +111,14 @@ function SectionNavigation() {
   );
 }
 
-function SettingsWorkspace({ preview, live, readOnly, uninstallLoad, uninstallIssue }: {
+type RepoScope = { id: string; name: string } | "all";
+
+function SettingsWorkspace({ preview, live, readOnly, uninstallLoad, uninstallIssue, scope }: {
   preview: SettingsPreview; live?: boolean; readOnly?: boolean; uninstallLoad?: PageLoad; uninstallIssue?: string;
+  scope?: RepoScope;
 }) {
   const { settings } = preview;
+  const { search } = useLocation();
   const [feedback, setFeedback] = useState<{ target: string; count: number } | null>(null);
   const [error, setError] = useState("");
   const [toast, setToast] = useState("");
@@ -130,9 +135,16 @@ function SettingsWorkspace({ preview, live, readOnly, uninstallLoad, uninstallIs
     },
     savedFor: (target) => feedback?.target === target ? feedback.count : undefined,
   };
+  const repos = scope && scope !== "all" ? settings.repos.filter(({ id }) => id === scope.id) : settings.repos;
   return (
     <>
-      <div className={styles.layout}>
+      {scope ? (
+        <div className={styles.sections}>
+          <PowerSettings edits={edits} repoOnly settings={{ ...settings, repos }} />
+          <SharingSettings edits={edits} repos={repos} />
+          <Link className={shared.textLink} to={dashboardPath("setup", scope === "all" ? undefined : scope.id) + search}>Open setup</Link>
+        </div>
+      ) : <div className={styles.layout}>
         <SectionNavigation />
         <div className={styles.sections}>
           <BrowserSettings settings={settings.browser} write={preview.write} />
@@ -145,7 +157,7 @@ function SettingsWorkspace({ preview, live, readOnly, uninstallLoad, uninstallIs
           <UninstallSettings issue={uninstallIssue} load={uninstallLoad} preview={preview.uninstall} />
           <AboutSettings about={settings.about} />
         </div>
-      </div>
+      </div>}
       {saving.pending && <p className={shared.muted} role="status">{saving.status ?? "Saving setting…"}</p>}
       {error && <p role="alert">{error}</p>}
       {live && <ControlToast dismissLabel="Dismiss settings message" message={toast} onDismiss={() => setToast("")} />}
@@ -163,7 +175,7 @@ function expectedRevision(settings: MachineSettings, write: Exclude<SettingsWrit
   }
 }
 
-function ConnectedSettings({ live }: { live: ControlConnection }) {
+function ConnectedSettings({ live, scope }: { live: ControlConnection; scope?: RepoScope }) {
   const query = useSettings(live.events);
   const uninstall = useUninstallPreview(live.events);
   const change = useSettingChange(live);
@@ -182,6 +194,7 @@ function ConnectedSettings({ live }: { live: ControlConnection }) {
         <>
           {query.data?.updatingSince && <p className={shared.muted} role="status">Updating machine settings…</p>}
           <SettingsWorkspace
+            scope={scope}
             live readOnly={issue?.startsWith("record.db schema version ")}
             uninstallIssue={uninstall.data?.issue}
             uninstallLoad={{ loading: !uninstall.data?.preview && !uninstall.isError && !uninstall.data?.issue,
@@ -199,11 +212,14 @@ function ConnectedSettings({ live }: { live: ControlConnection }) {
   );
 }
 
-export default function SettingsPage({ preview, live }: { preview?: SettingsPreview; live?: ControlConnection }) {
+export default function SettingsPage({ preview, live, scope, embedded }: {
+  preview?: SettingsPreview; live?: ControlConnection; scope?: RepoScope; embedded?: boolean;
+}) {
   return (
     <div className={styles.page}>
-      <HubPageHeader title="Settings" subtitle="Manage how MEX runs on this machine." />
-      {live ? <ConnectedSettings live={live} /> : preview && <SettingsWorkspace preview={preview} />}
+      <HubPageHeader level={embedded ? 2 : 1} title={scope ? scope === "all" ? "All repos" : scope.name : embedded ? "General" : "Settings"}
+        subtitle={scope ? "Manage what MEX does in each checkout." : "Manage how MEX runs on this machine."} />
+      {live ? <ConnectedSettings live={live} scope={scope} /> : preview && <SettingsWorkspace preview={preview} scope={scope} />}
     </div>
   );
 }
