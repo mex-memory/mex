@@ -11,7 +11,7 @@ import { realPath } from "../../record/project.js";
 import { planNative } from "../native-plan.js";
 import type { Candidate } from "../native-select.js";
 import { GENERATED_MARK } from "../rule-files.js";
-import { excludeFile, restoreLegacyNativeFiles, writeNative } from "../native-write.js";
+import { excludeFile, NativeWritePreview, restoreLegacyNativeFiles, writeNative } from "../native-write.js";
 import { changeNativeFile, EXCLUDE_END, EXCLUDE_START } from "../native-journal.js";
 import { entry } from "./fixtures.js";
 import { fileHash } from "../sections.js";
@@ -44,6 +44,35 @@ const status = (root: string) => execFileSync("git", ["-C", root, "status", "--p
 describe("writing native files", () => {
   beforeEach(() => vi.stubEnv("MEX_EARLY_AGENTS", "1"));
   afterEach(() => vi.unstubAllEnvs());
+  it("previews native file and Git protection edits without writes and refuses a changed destination", () => {
+    const { root, project } = setup();
+    const writer = openRecord({ home: join(root, "..", "home") });
+    const path = "src/original/AGENTS.md";
+    const owner = join(root, path);
+    const gitExclude = excludeFile(root)!;
+    const before = readFileSync(gitExclude);
+    const plan = planNative(root, ["codex", "claude-code"], [scoped()]);
+    const preview = () => {
+      const changes = new NativeWritePreview();
+      expect(writeNative(plan, { root, projectDirectory: project, preview: changes, writer }).written).toContain(path);
+      return changes;
+    };
+    try {
+      const reviewed = preview();
+      expect(existsSync(join(root, "src"))).toBe(false);
+      expect(readFileSync(gitExclude)).toEqual(before);
+      mkdirSync(dirname(owner), { recursive: true });
+      writeFileSync(owner, "Written by the person.");
+      expect(() => reviewed.apply(writer)).toThrow(/changed after it was checked/u);
+      expect(readFileSync(owner, "utf8")).toBe("Written by the person.");
+      expect(readFileSync(gitExclude)).toEqual(before);
+      unlinkSync(owner);
+      preview().apply(writer);
+      expect(readFileSync(owner, "utf8")).toContain("Keep generated models consistent");
+      expect(status(root)).not.toContain(path);
+    } finally { writer.close(); }
+  });
+
   it("writes Copilot's path-scoped instructions alongside Claude Code's rules", () => {
     const { root, project } = setup();
     const result = writeNative(planNative(root, ["claude-code", "copilot"], [team("mx_root01"), team("mx_api001", "apps/api/**"), mine("mx_note01")]), { root, projectDirectory: project });

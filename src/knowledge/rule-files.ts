@@ -321,7 +321,7 @@ function agentsFor(root: string, path: string, format: RuleFile["format"]): Agen
 }
 
 /** `listed` is the repository's file list when the caller already has it (see listRepositoryFilesAsync). */
-export function discoverRuleFiles(root: string, listed?: readonly string[], env = process.env): Array<RuleFile & { text: string; data: Record<string, unknown> }> {
+export function discoverRuleFiles(root: string, listed?: readonly string[], env = process.env, unreadable?: (path: string) => void): Array<RuleFile & { text: string; data: Record<string, unknown> }> {
   root = realPath(root);
   const all = listed ? [...listed] : listFiles(root).files;
   const nested = nestedRepoMatcher(root);
@@ -340,7 +340,7 @@ export function discoverRuleFiles(root: string, listed?: readonly string[], env 
       const read = readBoundedTextFile(full, MAX_RULE_FILE_BYTES);
       if (read === undefined) continue;
       text = read;
-    } catch { continue; }
+    } catch { unreadable?.(path); continue; }
     if (text.includes(GENERATED_MARK)) continue; // MEX wrote it; the entries are the source.
     const { data } = frontmatter(text);
     out.push({ path, format, agents: agentsFor(root, path, format), scope: scopeOf(path, format, data), hash: fileHash(Buffer.from(text)), text, data });
@@ -438,8 +438,9 @@ function sectionFull(text: string, heading: string): string {
 const normalize = (text: string) => text.toLowerCase().replace(/[`*_>#-]/gu, " ").replace(/\s+/gu, " ").trim();
 
 /** Same topic, different words in two files: a person decides. A command or path is stale only when an agent would look for it and not find it. */
-export function reviewItems(entries: RuleEntry[], root: string, listed?: readonly string[]): ReviewItem[] {
+export function reviewItems(entries: RuleEntry[], root: string, listed?: readonly string[], staleLine?: (item: ReviewItem, line: string) => void): ReviewItem[] {
   const review: ReviewItem[] = [];
+  const stale = (item: ReviewItem, line: string) => { review.push(item); staleLine?.(item, line); };
   const scripts = definedScripts(root, listed);
   const tracked = listed ?? [];
   const modules = submodulePaths(root);
@@ -459,13 +460,14 @@ export function reviewItems(entries: RuleEntry[], root: string, listed?: readonl
       review.push({ kind: "conflict", paths: [...files].sort(), heading, message: `${[...files].sort().join(" and ")} say different things under "${heading}".` });
     }
   }
-  const pending: Array<{ path: string; heading: string; ref: string; candidates: string[] }> = [];
+  const pending: Array<{ path: string; heading: string; ref: string; line: string; candidates: string[] }> = [];
   for (const e of entries) {
     // A vendored tree describes that library, not this checkout.
     if (vendoredRule(e.path)) continue;
     const heading = /^([^:]+):/u.exec(e.entry.mex.one_line)?.[1] ?? "";
     for (const command of missingScripts(e.entry.text, scripts)) {
-      review.push({ kind: "stale", paths: [e.path], heading, message: `Names the command "${command}", which the repo doesn't define.` });
+      stale({ kind: "stale", paths: [e.path], heading, message: `Names the command "${command}", which the repo doesn't define.` },
+        e.entry.text.split("\n").find(line => line.includes(command)) ?? command);
     }
     for (const match of e.entry.text.matchAll(/`([\w.-]+(?:\/[\w.-]+)+\.[a-z0-9]{1,5})`/giu)) {
       const ref = match[1].replace(/^\.\//u, "");
@@ -480,13 +482,13 @@ export function reviewItems(entries: RuleEntry[], root: string, listed?: readonl
       const bases = new Set(["", dirname(e.path), ...scopeBases(e.entry.mex.scope)]);
       // A path that exists under that name somewhere in the repo is ambiguous, not missing.
       if ([...bases].some(base => exists(join(root, base, ref))) || tracked.some(file => file.endsWith(`/${ref}`))) continue;
-      pending.push({ path: e.path, heading, ref, candidates: [...new Set([ref, relative])] });
+      pending.push({ path: e.path, heading, ref, line, candidates: [...new Set([ref, relative])] });
     }
   }
   const ignored = ignoredPaths(root, pending.flatMap(item => item.candidates));
   for (const item of pending) {
     if (item.candidates.some(candidate => ignored(candidate))) continue;
-    review.push({ kind: "stale", paths: [item.path], heading: item.heading, message: `Mentions ${item.ref}, which doesn't exist.` });
+    stale({ kind: "stale", paths: [item.path], heading: item.heading, message: `Mentions ${item.ref}, which doesn't exist.` }, item.line);
   }
   return review;
 }
@@ -727,13 +729,13 @@ function missingScripts(text: string, scripts: Scripts): string[] {
 }
 
 /** Read every rule file in a checkout. Pure: writes nothing. `note` is kept when `listed` is already a finished list, including a miss. */
-export function scanRuleFiles(root: string, created = new Date().toISOString().slice(0, 10), listed?: readonly string[], readLines?: (body: string) => void, env = process.env, note?: string): RuleScan {
+export function scanRuleFiles(root: string, created = new Date().toISOString().slice(0, 10), listed?: readonly string[], readLines?: (body: string) => void, env = process.env, note?: string, diagnostic?: { unreadable: (path: string) => void; staleLine: (item: ReviewItem, line: string) => void }): RuleScan {
   if (listed === undefined) {
     const result = listFiles(root);
     listed = result.files;
     note = result.note;
   }
-  const found = discoverRuleFiles(root, listed, env);
+  const found = discoverRuleFiles(root, listed, env, diagnostic?.unreadable);
   const entries: RuleEntry[] = [], review: ReviewItem[] = [];
   for (const file of found) {
     readLines?.(frontmatter(file.text).body.replace(MANAGED_BLOCK, ""));
@@ -741,7 +743,7 @@ export function scanRuleFiles(root: string, created = new Date().toISOString().s
     entries.push(...result.entries);
     review.push(...result.review);
   }
-  review.push(...reviewItems(entries, root, listed));
+  review.push(...reviewItems(entries, root, listed, diagnostic?.staleLine));
   return { files: found.map(({ text: _text, data: _data, ...file }) => file), entries, review, ...(note ? { note } : {}) };
 }
 

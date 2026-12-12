@@ -14,7 +14,7 @@ import { gateStoredEntry } from "./gates.js";
 import { CODEX_FALLBACK, ownedByPerson, planNative } from "./native-plan.js";
 import { learnedScopeClassifier } from "./learned-scope.js";
 import { LEARNED_ALWAYS_ON_SETTING, nativeRuleText, selectNative, type Candidate } from "./native-select.js";
-import { writeNative, type NativeWrite } from "./native-write.js";
+import { NativeWritePreview, writeNative, type NativeWrite } from "./native-write.js";
 import { references } from "./references.js";
 import { teamEntries } from "./team.js";
 import { openRecord, openRecordReadOnly } from "../record/index.js";
@@ -44,6 +44,8 @@ export interface RebuildOptions {
   /** Use a disposable index for evaluating a share preview of the same tree. */
   evaluation?: { options: KnowledgeOptions; project: KnowledgeProject };
   now?: number;
+  /** Review exact native-file operations before the normal journal publishes them. */
+  review?: { approve: (preview: NativeWritePreview) => boolean; beforeWrite?: () => void };
   /** Setup enables the default pack for this checkout. Later rebuilds keep it in sync. */
   setupDefaults?: { installedAgents?: readonly AgentId[]; listed?: readonly string[] };
 }
@@ -134,17 +136,34 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
   if (unchecked) plan.notes.push(`${unchecked} checked entries withheld until their current checks hold.`);
   if (rebuild.sharedOnly) plan.files = plan.files.filter(f => f.sharing === "shared");
   if (rebuild.localOnly) plan.files = plan.files.filter(f => f.sharing === "local");
-  const projectDirectory = home && !rebuild.sharedOnly ? containedDirectory(home, ["projects", project.projectId], true) : undefined;
-  if (!plan.files.length && !projectDirectory && !existsSync(join(project.root, ".mex/native.json"))) {
+  const projectDirectory = home && !rebuild.sharedOnly
+    ? containedDirectory(home, ["projects", project.projectId], !rebuild.review) : undefined;
+  const directory = projectDirectory ?? (home && !rebuild.sharedOnly && rebuild.review ? join(home, "projects", project.projectId) : undefined);
+  if (!plan.files.length && !directory && !existsSync(join(project.root, ".mex/native.json"))) {
+    rebuild.review?.approve(new NativeWritePreview());
     return { agents, selected: selected.length, notes: plan.notes };
   }
   if (rebuild.scratch) return { ...writeNative(plan, { root: project.root, projectDirectory: undefined, writer: undefined }), agents, selected: selected.length };
-  const writer = openRecord({ ...options, home: project.location.home, projectPath: undefined });
+  const siblingSql = "SELECT path FROM checkouts WHERE project_id=? AND path<>? ORDER BY path LIMIT 256";
+  const writeOptions = { root: project.root, projectDirectory: directory, ...(rebuild.localOnly ? { only: "local" as const } : {}) };
+  let reviewed: { changes: NativeWritePreview; result: NativeWrite } | undefined;
+  if (rebuild.review) {
+    const reader = openRecordReadOnly({ ...options, home: project.location.home });
+    const changes = new NativeWritePreview();
+    let result: NativeWrite;
+    try {
+      const siblings = !directory ? [] : reader?.all<{ path: string }>(siblingSql, project.projectId, project.root).map(row => row.path) ?? [];
+      result = writeNative(plan, { ...writeOptions, siblingCheckouts: siblings, preview: changes, reader });
+    } finally { reader?.close(); }
+    if (!rebuild.review.approve(changes)) return { ...result, agents, selected: selected.length };
+    reviewed = { changes, result };
+  }
+  const writer = openRecord({ ...options, home: project.location.home, projectPath: undefined, ...(reviewed && { create: false, existingOnly: true, busyTimeoutMs: 0 }) });
   try {
-    const siblings = !projectDirectory ? [] : writer.db.prepare("SELECT path FROM checkouts WHERE project_id=? AND path<>? ORDER BY path LIMIT 256")
-      .all(project.projectId, project.root).map(row => String(row.path));
-    const result = writeNative(plan, { root: project.root, projectDirectory, writer,
-      siblingCheckouts: siblings, ...(rebuild.localOnly ? { only: "local" as const } : {}) });
+    rebuild.review?.beforeWrite?.();
+    const siblings = directory && !reviewed ? writer.db.prepare(siblingSql).all(project.projectId, project.root).map(row => String(row.path)) : [];
+    reviewed?.changes.apply(writer);
+    const result = reviewed?.result ?? writeNative(plan, { ...writeOptions, writer, siblingCheckouts: siblings });
     let wroteDefaults = plan.files.some(file => file.defaultCount > 0);
     if (settings.registered && !rebuild.sharedOnly) {
       const fallbackSaved = saveNativeSetting(writer, scope, CODEX_FALLBACK, plan.fallback);

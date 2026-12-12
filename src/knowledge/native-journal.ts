@@ -1,7 +1,7 @@
 import { dirname, isAbsolute, join } from "node:path";
 import { z } from "zod";
 import { assertUntracked, equalSnapshot, readSnapshot, replaceFile, snapshotBytes, type Snapshot } from "../install/files.js";
-import type { RecordReader, RecordWriter } from "../record/index.js";
+import { RecordReader, type RecordWriter } from "../record/index.js";
 import { recordCreatedParent } from "../install/directories.js";
 
 const PREFIX = "native-v1:";
@@ -19,9 +19,10 @@ export function nativeExcludeBlock(text: string): RegExpExecArray | null {
   return excludePattern.exec(text);
 }
 
-export function excludeBeforeBlock(writer: RecordWriter | undefined, file: string): Snapshot | undefined {
-  const rows = writer?.db.prepare("SELECT old_value FROM installs WHERE path=? AND key=? ORDER BY id DESC LIMIT ?")
-    .iterate(file, PREFIX + "exclude", MAX_ROWS);
+export function excludeBeforeBlock(reader: RecordReader | RecordWriter | undefined, file: string): Snapshot | undefined {
+  const sql = "SELECT old_value FROM installs WHERE path=? AND key=? ORDER BY id DESC LIMIT ?";
+  const rows = reader instanceof RecordReader ? reader.iterate<{ old_value: string }>(sql, file, PREFIX + "exclude", MAX_ROWS)
+    : reader?.db.prepare(sql).iterate(file, PREFIX + "exclude", MAX_ROWS);
   for (const row of rows ?? []) {
     const previous = snapshot.parse(JSON.parse(String(row.old_value)));
     if (!nativeExcludeBlock(snapshotBytes(previous)?.toString("latin1") ?? "")) return previous;
@@ -29,9 +30,10 @@ export function excludeBeforeBlock(writer: RecordWriter | undefined, file: strin
   return undefined;
 }
 
-export function journalOwnsNativeFile(writer: RecordWriter | undefined, file: string, text: string): boolean {
-  const row = writer?.db.prepare("SELECT new_value FROM installs WHERE path=? AND key=? ORDER BY id DESC LIMIT 1")
-    .get(file, PREFIX + "file");
+export function journalOwnsNativeFile(reader: RecordReader | RecordWriter | undefined, file: string, text: string): boolean {
+  const sql = "SELECT new_value FROM installs WHERE path=? AND key=? ORDER BY id DESC LIMIT 1";
+  const row = reader instanceof RecordReader ? reader.get<{ new_value: string }>(sql, file, PREFIX + "file")
+    : reader?.db.prepare(sql).get(file, PREFIX + "file");
   if (typeof row?.new_value !== "string") return false;
   try {
     const written = snapshot.parse(JSON.parse(row.new_value));

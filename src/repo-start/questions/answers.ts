@@ -20,6 +20,8 @@ export interface StoredAnswer {
   at: string;
   /** Entries the answer made. */
   entries?: string[];
+  /** The original choice, retained when a rule conflict is answered again. */
+  firstChoice?: string;
 }
 export interface AnswersFile { version: 1; answers: Record<string, StoredAnswer>; }
 
@@ -36,14 +38,14 @@ export function readAnswers(location: RecordLocation, projectId: string): Answer
 
 /** Serialize terminal and Hub decisions without holding a lock during checks or prompts. */
 export function saveAnswers(
-  writer: RecordWriter, projectId: string, answers: ReadonlyArray<readonly [string, StoredAnswer]>, onlyNew: boolean,
+  writer: RecordWriter, projectId: string, answers: ReadonlyArray<readonly [string, StoredAnswer]>, onlyNew: boolean, check?: (current: AnswersFile) => boolean,
 ): boolean {
   const { location, db } = writer;
   db.exec("BEGIN IMMEDIATE");
   try {
     containedDirectory(location.home, ["projects", projectId], true);
     const file = readAnswers(location, projectId);
-    const changed = !onlyNew || !answers.some(([id]) => Object.hasOwn(file.answers, id));
+    const changed = (check?.(file) ?? true) && (!onlyNew || !answers.some(([id]) => Object.hasOwn(file.answers, id)));
     if (changed) {
       for (const [id, answer] of answers) file.answers[id] = answer;
       const ids = Object.keys(file.answers);

@@ -30,12 +30,19 @@ export function refreshRuleFiles(
   const root = registered ? options.projectPath : knowledgeProject(options).root;
   const date = now.toISOString().slice(0, 10);
   const scan = scanRuleFiles(root, date, listed?.files, undefined, options.env, listed?.note);
+  return saveRuleScan(options, root, scan, registered);
+}
+
+/** Publish a scan the caller has already checked against the checkout. */
+export function saveRuleScan(options: KnowledgeOptions, root: string, scan: RuleScan, registered?: { writer: RecordWriter; projectId: string }): RuleCache {
   const cache: RuleCache = { version: VERSION, root, ...scan };
   // Leave the last good scan in place when the listing did not complete.
   if (scan.note && scan.files.length === 0) return cache;
   const writer = registered?.writer ?? openRecord({ ...options, create: true });
   try {
-    const projectId = (known ?? writer.checkout(options.projectPath))?.project_id;
+    const checkout = writer.checkout(root);
+    const projectId = checkout?.path === root ? checkout.project_id : undefined;
+    if (registered && projectId !== registered.projectId) throw new KnowledgeError("RECORD_UNAVAILABLE", "That checkout is no longer registered.");
     if (!projectId || !/^[gf]-[a-f0-9]{24}$/u.test(projectId)) throw new KnowledgeError("RECORD_UNAVAILABLE", "The project could not be registered.");
     const directory = containedDirectory(writer.location.home, ["projects", projectId], true)!;
     const target = join(directory, RULE_CACHE);

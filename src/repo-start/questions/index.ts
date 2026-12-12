@@ -7,6 +7,7 @@
 import { dirname } from "node:path";
 import { openRecord, type RecordWriter } from "../../record/index.js";
 import type { RecordLocation } from "../../record/location.js";
+import { KnowledgeError } from "../../knowledge/contract.js";
 import type { GateResult } from "../../knowledge/gate.js";
 import { HAND_EDITS_FINE, readAnswers, saveAnswers, type GapType, type StoredAnswer } from "./answers.js";
 import { findGaps, type Gap, type GapInput } from "./gaps.js";
@@ -128,6 +129,29 @@ export async function runSetupQuestions(input: QuestionsInput): Promise<Question
     }
   }
   return { asked: gaps.length, outcomes };
+}
+
+/** Re-answer a settled rule conflict through the same proposal and gate as
+ * setup. The gate retires the previous decision only when its successor saves. */
+export async function changeRuleAnswer(input: AnswerInput, gap: Gap, reply: string, previous: StoredAnswer, writer: RecordWriter) {
+  if (gap.type !== "rule-conflict" || !gap.choices.some(choice => choice.key === reply)) return;
+  if (previous.choice === reply && previous.entries?.length) return { saved: true };
+  const at = (input.now ?? new Date()).toISOString();
+  const resolution = gap.resolve(reply, at.slice(0, 10));
+  const matches = (file: ReturnType<typeof readAnswers>) => JSON.stringify(file.answers[gap.id]) === JSON.stringify(previous);
+  const { propose } = await import("../../knowledge/gate.js");
+  const results = await propose(resolution.proposals.map(proposal => ({
+    ...proposal, key: `${proposal.key}\nchanged after ${previous.entries?.[0] ?? previous.at}`, replaces: previous.entries?.[0],
+  })), { ...recordOptions(input), projectPath: input.root, env: input.env, now: input.now, observeChecks: input.observeChecks,
+    validate: () => {
+      if (!matches(readAnswers(input.location, input.projectId))) throw new KnowledgeError("STALE_ENTRY", "The answer changed.");
+    },
+  });
+  const { saved, why } = line(results);
+  if (!saved.length) return { saved: false, why };
+  const answer: StoredAnswer = { type: gap.type, choice: reply, subject: resolution.subject, at, entries: saved, firstChoice: previous.firstChoice ?? previous.choice };
+  const current = saveAnswers(writer, input.projectId, [[gap.id, answer]], false, matches);
+  return { saved: current, why: current ? undefined : "the answer changed; open the current question and try again" };
 }
 
 /** A chosen test command replaces the setup recipe that picked one for the package. */

@@ -70,6 +70,7 @@ export class RecordReader {
     this.diagnostic = this.version > supported ? newer(file, this.version, supported).message : undefined;
   }
   get<T>(sql: string, ...values: SQLInputValue[]): T | undefined { return this.db.prepare(sql).get(...values) as T | undefined; }
+  iterate<T>(sql: string, ...values: SQLInputValue[]): Iterable<T> { return this.db.prepare(sql).iterate(...values) as Iterable<T>; }
   all<T>(sql: string, ...values: SQLInputValue[]): T[] { return this.db.prepare(sql).all(...values) as T[]; }
   project(id: string): ProjectRow | undefined { return this.get<ProjectRow>("SELECT * FROM projects WHERE id=?", id); }
   checkout(directory: string): CheckoutRow | undefined {

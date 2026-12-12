@@ -84,7 +84,7 @@ function spans(text: string): string[] {
   return [...new Set([...text.matchAll(/`([^`\n]{3,200})`/gu)].map(m => m[1]!.trim()).filter(Boolean))];
 }
 
-function ruleConflicts(input: GapInput): Gap[] {
+export function ruleConflicts(input: GapInput): Gap[] {
   const { scan } = input;
   if (!scan) return [];
   const out: Gap[] = [];
