@@ -1,5 +1,5 @@
 import {
-  MachineAgentIdSchema, MachineAgentRepairRequestSchema, MachineJobActionRequestSchema, MachineSettingsApplyRequestSchema,
+  MachineAgentIdSchema, MachineAgentRepairRequestSchema, MachineJobActionRequestSchema, MachineSettingsApplyRequestSchema, OPEN_MEX_COMMAND,
   type MachineSession,
 } from "@mex/hub-contracts/machine";
 import { Hono, type Context } from "hono";
@@ -77,10 +77,10 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const location: LocationOptions = { home: options.home, cache: options.cache, isNetwork: options.isNetwork };
   const hubHome = recordLocation({ ...location, create: false }).home;
   const homeInfo = { path: hubHome, isDefault: isDefaultHome(hubHome, options.env) };
-  const removed = () => new HubRequestError(410, "MEX_REMOVED", "MEX was removed", "Type `mex` in a terminal to start again.");
+  const removed = () => new HubRequestError(410, "MEX_REMOVED", "MEX was removed", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to start again.`);
   const requireHome = () => {
     if (options.isRemoved?.()) throw removed();
-    if (!existsSync(hubHome)) throw new HubRequestError(410, "MISSING_HOME", "MEX’s home folder is missing", "Type `mex` in a terminal to start again.");
+    if (!existsSync(hubHome)) throw new HubRequestError(410, "MISSING_HOME", "MEX’s home folder is missing", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to start again.`);
   };
   const checkRecord = () => {
     requireHome();
@@ -183,7 +183,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
     const token = body?.token;
     if (!isBootstrapToken(token) || !withWriter((writer) => consumeBootstrap(writer, token, now()))) {
       throw new HubRequestError(401, "UNAUTHORIZED", "Sign-in link used or expired",
-        "Each link works once, for 5 minutes. Type `mex` in a terminal for a new one.");
+        `Each link works once, for 5 minutes. Type \`${OPEN_MEX_COMMAND}\` in a terminal for a new one.`);
     }
     const { session, cookie } = options.sessions.create();
     context.header("set-cookie", sessionCookie(options.sessions, session, cookie, context.get("address")));
@@ -194,7 +194,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
     checkRecord();
     const session = options.sessions.verify(getCookie(context, options.sessions.cookieName));
     if (session === undefined) {
-      throw new HubRequestError(401, "UNAUTHORIZED", "Open MEX from the terminal", "Type `mex` in a terminal to sign in on this browser.");
+      throw new HubRequestError(401, "UNAUTHORIZED", "Open MEX from the terminal", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to sign in on this browser.`);
     }
     if (context.req.method !== "GET" && context.req.method !== "HEAD") {
       checkWrite(context.req.raw.headers, context.get("address"), session);
@@ -577,7 +577,7 @@ function wrongAddressPage(): Response {
     '<html lang="en"><head><meta charset="UTF-8" /><title>Open MEX from the terminal</title></head><body>',
     "<h1>Open MEX from the terminal</h1>",
     "<p>MEX answers at <code>127.0.0.1</code> on this machine.</p>",
-    "<p>Type <code>mex</code> in a terminal and open the link it prints.</p>",
+    `<p>Type <code>${OPEN_MEX_COMMAND}</code> in a terminal and open the link it prints.</p>`,
     "</body></html>",
   ].join("\n");
   return new Response(body, { status: 400, headers: { "content-type": "text/html; charset=UTF-8", "cache-control": "no-store" } });

@@ -1,3 +1,4 @@
+import { OPEN_MEX_COMMAND } from "@mex/hub-contracts/machine";
 import { useState, type ReactNode, type Ref } from "react";
 import { Check, CircleCheck, Copy, Monitor, Moon, RefreshCw, Sun, Terminal, WifiOff, X } from "lucide-react";
 import type { HubEventState } from "./data";
@@ -7,7 +8,7 @@ import { Button } from "../components/primitives/button";
 import { Card, CardContent, CardHeader } from "../components/primitives/card";
 import styles from "./machine.module.css";
 
-export const OPEN_MEX_COMMAND = "mex hub";
+export { OPEN_MEX_COMMAND };
 export const TERMINAL_SETUP_COMMAND = "mex setup --terminal";
 
 export function HubBrand() {
