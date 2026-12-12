@@ -72,7 +72,9 @@ async function batch(context: Context, current: SetupCheckpoint): Promise<Result
   if (!current.repoId) throw new Error("MEX couldn't find the setup's repo.");
   const target = { root: params.path, projectId: current.repoId };
   const head = gitPosition(place);
-  if (current.head !== undefined && head !== undefined && current.head !== head) {
+  // Read a moving repo again only once. The normal refresh picks up later commits,
+  // so someone committing all the time can't keep setup from finishing.
+  if (!current.changed && current.head !== undefined && head !== undefined && current.head !== head) {
     if (current.next === "children" && setupChildren(writer, current).some(jobActive)) {
       return { checkpoint: current, wait: "Finishing the earlier file reads", hold: "soon", until: Date.now() + 500 };
     }
