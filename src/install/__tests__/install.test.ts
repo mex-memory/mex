@@ -8,6 +8,7 @@ import { withContainedArtifactLock } from "../../team/artifacts/filesystem.js";
 import { fromNpxCache, installAgents, installationChanges, recoveryFile, uninstallAgents, type InstallOptions } from "../index.js";
 import { applyOrphanRecovery } from "../recovery.js";
 import { readSnapshot } from "../files.js";
+import { hookSettingsBackupPath } from "../settings-write.js";
 import { EVENTS, installSettings, parseSettings } from "../settings.js";
 import { readObservations, saveObservations } from "../../learn-deeper/observations.js";
 import { fixtureAt, observation } from "../../learn-deeper/__tests__/fixtures/observations.js";
@@ -128,7 +129,8 @@ describe("machine-wide hook installation", () => {
     const installed = readFileSync(f.claude);
     const broken = JSON.parse(installed.toString("utf8"));
     delete broken.hooks.PreToolUse;
-    write(f.claude, JSON.stringify(broken));
+    const brokenBytes = JSON.stringify(broken);
+    write(f.claude, brokenBytes);
     const target = { agent: "claude-code" as const };
     const reviewed = await installAgents({ ...f.options, dryRun: true, repair: target });
     const history = installationChanges({ home: f.home });
@@ -136,6 +138,8 @@ describe("machine-wide hook installation", () => {
     await installAgents({ ...f.options, repair: { ...target, expected: reviewed.repair! } });
     expect(readFileSync(f.claude)).toEqual(installed);
     expect(installationChanges({ home: f.home })).toEqual(history);
+    const backup = JSON.parse(readFileSync(hookSettingsBackupPath(f.home, f.claude), "utf8"));
+    expect(Buffer.from(backup.data, "base64").toString("utf8")).toBe(brokenBytes);
     expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
     expect(readFileSync(f.claude, "utf8")).toBe(original);
   });

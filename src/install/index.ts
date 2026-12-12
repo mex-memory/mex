@@ -575,7 +575,10 @@ async function repairAgent(options: InstallOptions, repair: NonNullable<InstallO
     if (different) {
       if (!journaled) await checkRepairRecovery(home, location, change);
       try {
-        if (writer && journaled) replaceFile(path, before, change.after);
+        if (writer && journaled) {
+          if (change.kind === "settings") replaceHookSettings(home, path, before, change.after);
+          else replaceFile(path, before, change.after);
+        }
         else if (writer) recordChange(writer, change, options, true);
       }
       catch (error) {
