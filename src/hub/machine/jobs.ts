@@ -125,9 +125,11 @@ function waitFor(reader: JobRead, job: JobRow, deep: boolean, activity: ReturnTy
   }
   if (job.state === "queued") return { reason: safeProgress(plainQueue(blockedReason(reader, job)) ?? null) ?? "Next in line. Starts when the current work is done." };
   if (job.state !== "waiting") return;
+  const reason = job.reason ?? "";
   return {
-    reason: waitingReason(job.reason ?? "", agentName(job)),
-    until: dateTime(waitClearsAt(job.checkpoint)),
+    reason: waitingReason(reason, agentName(job)),
+    // Work that was switched off doesn't come back at the next retry.
+    until: /agent commands are off/iu.test(reason) ? undefined : dateTime(waitClearsAt(job.checkpoint)),
   };
 }
 
