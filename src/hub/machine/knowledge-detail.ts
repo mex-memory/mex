@@ -234,7 +234,6 @@ export async function readKnowledgeItem(
   }
   const shareBlocked = alreadyShared ? "Already shared with the team."
     : audience === "hint" ? "Confirm this hint as a personal note before sharing."
-    : trial ? "Make this trial permanent before sharing."
     : mex.status === "proposed" ? "Review this proposed item before sharing."
     : mex.checks.length && status !== "upToDate" ? "The checks haven’t held. Check the item before sharing."
     : shareProblems(point.entry).length ? "Review the note and its sources before sharing."

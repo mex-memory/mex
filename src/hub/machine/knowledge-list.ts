@@ -126,7 +126,8 @@ export function readKnowledgePage(data: KnowledgeData, query: Record<string, str
     counts.audience[row.audience] = (counts.audience[row.audience] ?? 0) + 1;
     if (kind && row.kind !== kind || audience && row.audience !== audience && !(audience === "onlyYou" && row.audience === "hint") || area && !row.scope.includes(area)) continue;
     if (status && row.status !== status || source && row.origin !== source || trial && !row.trial) continue;
-    if (q && row.id !== q && (!words.length || !words.every((word) => row.search.includes(" " + word + " ")))) continue;
+    // Recall's words, but a word may still be half typed: "check" also finds "checkout".
+    if (q && row.id !== q && (!words.length || !words.every((word) => row.search.includes(" " + word)))) continue;
     total++;
     if (matches.length <= limit && (!after || compareRows(row, after) > 0)) matches.push(row);
   }

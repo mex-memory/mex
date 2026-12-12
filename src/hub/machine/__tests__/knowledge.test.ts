@@ -206,6 +206,8 @@ describe("Knowledge list", () => {
     expect((await page("?status=codeChanged")).total).toBe(1);
     expect((await page("?area=apps%2Fapi%2F**")).total).toBe(1);
     expect((await page("?q=unrelated")).total).toBe(0);
+    expect((await page("?q=normal")).total).toBeGreaterThan(0);
+    expect((await page("?q=ormalize")).total).toBe(0);
   });
 
   it("sorts the full list by last use before paging and rejects a stale cursor", async () => {

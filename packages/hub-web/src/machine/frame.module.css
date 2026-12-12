@@ -181,8 +181,8 @@
   display: inline-block;
   margin-inline-start: 3px;
   padding-inline: 6px;
-  color: var(--foreground);
-  background: var(--surface-subtle);
+  color: var(--brand-foreground);
+  background: color-mix(in srgb, var(--brand) 84%, black);
   border-radius: 999px;
   font-size: 12px;
 }

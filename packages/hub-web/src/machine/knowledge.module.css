@@ -502,8 +502,8 @@ div:has(> .page) {
 .trialTag,
 .trialBox {
   color: var(--text-secondary);
-  background: color-mix(in oklch, var(--card), var(--warning) 11%);
-  border: 1px solid color-mix(in oklch, var(--border), var(--warning) 28%);
+  background: var(--warning-soft);
+  border: 1px solid var(--warning-border);
   border-radius: var(--radius-md);
 }
 
@@ -640,6 +640,9 @@ div:has(> .page) {
 
 .chips li {
   min-width: 0;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  line-height: 21px;
 }
 
 .chips [data-slot="badge"] {
@@ -774,7 +777,14 @@ div:has(> .page) {
   font-size: 12px;
 }
 
-.detailFooter,
+.detailFooter {
+  display: grid;
+  min-width: 0;
+  gap: 6px;
+  padding: 10px 18px 12px;
+  background: var(--card);
+  border-top: 1px solid var(--border);
+}
 
 .actionLine {
   display: flex;

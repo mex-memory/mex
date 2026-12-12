@@ -3,6 +3,7 @@ import { ArrowLeft, Check, ChevronDown, Pencil, Trash2, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
 import { Button, buttonVariants } from "../components/primitives/button";
+import { cn } from "../lib/utils";
 import { KnowledgeConflictDialog, KnowledgeEditor, type EditConflict, type EditDraft } from "./KnowledgeEditor";
 import { KnowledgeForgetDialog } from "./KnowledgeItemDialogs";
 import { KnowledgeReviewDialog } from "./KnowledgeReviewDialog";
@@ -136,7 +137,6 @@ function DetailActions({ item, canEditHint, pending, onEdit, onForget, onWrong, 
   const editBlocked = item.editBlocked ?? (hint && !canEditHint ? "Edit this hint in your agent’s memory." : undefined);
   const shareBlocked = item.shareBlocked ?? (item.audience === "team" ? "Already shared with the team."
     : hint ? "Confirm this hint as a personal note before sharing."
-    : item.trial ? "Make this trial permanent before sharing."
     : item.checks.length && item.status !== "upToDate" ? "The checks haven’t held. Check the item before sharing." : undefined);
   return (
     <>
@@ -146,7 +146,7 @@ function DetailActions({ item, canEditHint, pending, onEdit, onForget, onWrong, 
         </Button>
         {shareBlocked
           ? <Button aria-describedby={sharing} disabled size="sm" type="button" variant="outline">Share with team</Button>
-          : <Link className={buttonVariants({ size: "sm", variant: "outline" })} to={repoPrefix(item.repoId) + "/knowledge/share?" + new URLSearchParams({ item: item.id })}>Share with team</Link>}
+          : <Link className={cn(buttonVariants({ size: "sm", variant: "outline" }))} to={repoPrefix(item.repoId) + "/knowledge/share?" + new URLSearchParams({ item: item.id })}>Share with team</Link>}
         <Button aria-describedby={pending ? waiting : undefined} aria-haspopup="dialog" disabled={pending} onClick={onWrong} size="sm" type="button" variant="outline">Mark wrong</Button>
         <Button aria-describedby={pending ? waiting : undefined} aria-haspopup="dialog" className={styles.forgetAction} disabled={pending} onClick={onForget} ref={forgetRef} size="sm" type="button" variant="outline"><Trash2 aria-hidden="true" /> Forget</Button>
       </div>
@@ -371,7 +371,7 @@ export function KnowledgeDetailPanel({ item, backHref, titleRef, knowledge, narr
                   </div>
                   {item.trial && <div className={styles.trialBox}>
                     <p><strong>On trial.</strong> Given {number.format(item.useCount30Days)} {item.useCount30Days === 1 ? "time" : "times"} in the last 30 days{item.trialWrong === false ? ", never marked wrong" : item.trialWrong ? ", marked wrong before" : ""}.</p>
-                    <Button aria-describedby={write.pending ? actionReason : undefined} disabled={write.pending} onClick={() => runItemAction("permanent")} size="sm" type="button" variant="outline">Make permanent</Button>
+                    {item.audience === "onlyYou" && <Button aria-describedby={write.pending ? actionReason : undefined} disabled={write.pending} onClick={() => runItemAction("permanent")} size="sm" type="button">Make permanent</Button>}
                   </div>}
                   <div className={styles.detailSections}>
                     <DetailSection narrow={narrow} title="Applies to"><p>{scopeLabel(item.scope)}</p></DetailSection>

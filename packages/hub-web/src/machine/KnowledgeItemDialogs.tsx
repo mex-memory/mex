@@ -71,7 +71,7 @@ export function KnowledgeForgetDialog({ open, audience, reason, error, pending, 
           {showCost && <p className={styles.help}>Cost: free</p>}
           {(status || pending) && <p className={styles.help} id={statusId} role="status">{status ?? "Saving…"}</p>}
           {error && <p className={styles.error} role="alert">{error}</p>}
-          {blocked && !pending && <p id={needInput} className={styles.help}>Choose when it became wrong and enter a short reason.</p>}
+          {blocked && !pending && <p id={needInput} className={styles.help}>Choose one and enter a short reason.</p>}
           <AlertDialogFooter className={styles.dialogFooter}>
             <AlertDialogCancel aria-describedby={pending ? statusId : undefined} disabled={pending} ref={cancel}>Cancel</AlertDialogCancel>
             <AlertDialogAction aria-describedby={pending ? statusId : blocked ? needInput : undefined} disabled={pending || blocked} className={audience === "team" ? undefined : styles.destructive} type="submit" variant={audience === "team" ? "default" : "destructive"}>

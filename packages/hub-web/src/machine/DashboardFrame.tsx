@@ -187,7 +187,7 @@ export function DashboardTabs({ section, page, href, reviewCount }: {
   return (
     <nav aria-label={label} className={styles.tabs}>
       {sectionTabs(section).map(({ page, label }) => (
-        <Link aria-current={page === active ? "page" : undefined} key={page} to={href(page)}>{label}{page === "review" && reviewCount !== undefined && <> <span className={styles.tabCount}>{reviewCount}</span></>}</Link>
+        <Link aria-current={page === active ? "page" : undefined} key={page} to={href(page)}>{label}{page === "review" && !!reviewCount && <> <span className={styles.tabCount}>{reviewCount}</span></>}</Link>
       ))}
     </nav>
   );

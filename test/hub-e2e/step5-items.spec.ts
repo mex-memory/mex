@@ -56,7 +56,7 @@ test.describe("Items layout", () => {
     await first.focus();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("heading", { name: claim, exact: true })).toBeFocused();
-    await expect(panel(page, claim).getByRole("button", { name: "Share with team" })).toHaveAccessibleDescription("Make this trial permanent before sharing.");
+    await expect(panel(page, claim).getByRole("link", { name: "Share with team" })).toHaveAttribute("href", /\/knowledge\/share\?item=/u);
     const status = list.getByRole("row", { name: new RegExp(claim) }).getByText("Up to date", { exact: true });
     await expect(status.locator("svg")).toHaveCount(1);
     await expect(page.getByRole("main")).not.toContainText(/\b(?:lease|verdict|receipt|daemon)\b/i);
@@ -358,7 +358,7 @@ test("G1 previews team edits and wrong reports, then saves the same bytes as the
 
     await panel(page, edited).getByRole("button", { name: "Mark wrong" }).click();
     const wrong = page.getByRole("alertdialog", { name: "Mark this item wrong?" });
-    await expect(wrong.getByRole("button", { name: "Review changes" })).toHaveAccessibleDescription(/Choose when/);
+    await expect(wrong.getByRole("button", { name: "Review changes" })).toHaveAccessibleDescription(/Choose one/);
     await wrong.getByRole("radio", { name: /Always wrong/ }).check();
     const reason = "The adapter accepts already-decoded requests.";
     await wrong.getByRole("textbox", { name: "Reason" }).fill(reason);
@@ -392,7 +392,7 @@ test("G1 makes a trial permanent through the same mutation as the terminal revie
     const base = await f.start(page, browserRepo);
     await page.goto(base + "/items/" + encodeURIComponent(browserRepo.id + ":onlyYou:" + id));
     await expect(panel(page, text).getByRole("link", { name: "Open source" })).toHaveAttribute("href", mex.source!.ref);
-    await expect(panel(page, text).getByRole("button", { name: "Share with team" })).toBeDisabled();
+    await expect(panel(page, text).getByRole("link", { name: "Share with team" })).toHaveAttribute("href", "/repos/" + browserRepo.id + "/knowledge/share?item=" + id);
     await panel(page, text).getByRole("button", { name: "Make permanent" }).click();
     await expect(panel(page, text).getByText("Made permanent")).toBeVisible();
     finishLearnedReview("test-run", terminalRepo.id, [{ id, raw: readFileSync(terminalFile, "utf8"), decision: "keep", support: 1 }],
@@ -402,7 +402,6 @@ test("G1 makes a trial permanent through the same mutation as the terminal revie
     expect(values).toEqual(["permanent", "permanent"]);
     const preview = f.command(browserRepo, "share");
     expect(preview.share.map((item: { id: string }) => item.id)).toContain(id);
-    await expect(panel(page, text).getByRole("link", { name: "Share with team" })).toHaveAttribute("href", "/repos/" + browserRepo.id + "/knowledge/share?item=" + id);
   } finally { await f.close(); }
 });
 

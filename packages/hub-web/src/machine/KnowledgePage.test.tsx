@@ -336,11 +336,11 @@ describe("Knowledge fixtures", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
-  it("checks and makes a trial permanent before linking to its Share selection", async () => {
+  it("checks a trial, makes it permanent and links to its Share selection", async () => {
     const user = renderFixture();
     await openItem(user, personal);
     const panel = detail(personal);
-    expect(panel.getByRole("button", { name: "Share with team" })).toHaveAccessibleDescription(/Make this trial permanent/);
+    expect(panel.getByRole("link", { name: "Share with team" })).toBeVisible();
     await user.click(panel.getByRole("button", { name: "Check now" }));
     expect(await panel.findByText("Check finished")).toBeVisible();
     await user.click(panel.getByRole("button", { name: "Make permanent" }));

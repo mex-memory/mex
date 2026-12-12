@@ -86,16 +86,13 @@ test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a use
     await expect(page.getByRole("list", { name: "Rule files" })).toContainText("AGENTS.md");
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
-    await page.getByRole("main").getByRole("link", { name: "Knowledge", exact: true }).click();
-    await page.getByRole("button", { name: "Preview brief" }).click();
-    const brief = page.getByRole("dialog", { name: "Preview brief" });
+    await page.getByRole("navigation", { name: "Knowledge" }).getByRole("link", { name: "Brief preview" }).click();
+    const brief = page.getByRole("main");
     const briefResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/knowledge/brief");
     await brief.getByRole("button", { name: "Preview", exact: true }).click();
     expect((await briefResponse).status()).toBe(424);
     await expect(brief.getByRole("alert")).toHaveText("A brief needs MEX's native check evaluator; reinstall MEX or set MEX_HOOK_BINARY.");
-    await expect(brief).toHaveCSS("opacity", "1");
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-    await page.keyboard.press("Escape");
 
     await stopHub(hub.child);
     hub = await startHub(root, env, port);
@@ -176,16 +173,10 @@ test("reads every main page from a real empty MEX home with no accessibility vio
     await expect(page.getByRole("heading", { name: "Rule files", exact: true, level: 1 })).toBeFocused();
     await expect(page.getByText("Register a repo to see its rule files.")).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-    await page.getByRole("main").getByRole("link", { name: "Knowledge", exact: true }).click();
-    const briefTrigger = page.getByRole("button", { name: "Preview brief" });
-    await briefTrigger.click();
-    const brief = page.getByRole("dialog", { name: "Preview brief" });
-    await expect(brief.getByRole("combobox", { name: "Agent" })).toBeFocused();
+    await page.getByRole("navigation", { name: "Knowledge" }).getByRole("link", { name: "Brief preview" }).click();
+    const brief = page.getByRole("main");
     await expect(brief.getByRole("button", { name: "Preview", exact: true })).toHaveAccessibleDescription("Register a repo to preview a brief.");
-    await expect(brief).toHaveCSS("opacity", "1");
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-    await page.keyboard.press("Escape");
-    await expect(briefTrigger).toBeFocused();
 
     await page.getByRole("link", { name: "Settings", exact: true }).click();
     await page.getByRole("link", { name: "Agents", exact: true }).click();
