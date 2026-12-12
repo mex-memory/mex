@@ -3,6 +3,7 @@ import { setImmediate } from "node:timers/promises";
 import { KNOWLEDGE_LIMITS, type KnowledgeEntry } from "../../knowledge/entry.js";
 import { containedDirectory } from "../../knowledge/files.js";
 import { entryInventory } from "../../knowledge/inventory.js";
+import { learnedTrialKey } from "../../learn-deeper/pipeline.js";
 import { retiredIds } from "../../knowledge/state.js";
 import { openHooksReadOnly, openRecordReadOnly, recordLocation, type RecordReader } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
@@ -11,11 +12,12 @@ import { activeCheckouts, checkoutCollation, knowledgeStatus, mostRecentCheckout
 import { compareReview, emptyReview, projectReview, REVIEW_BYTES, REVIEW_PROJECT_BYTES, REVIEW_READ_NOTE, type ProjectReview, type ReviewPoint } from "./review-snapshot.js";
 
 export const NEEDS_LIMIT = 20;
+export const HOME_SNAPSHOT_BUDGET_MS = 750;
 
 
 type NeedsCount = MachineHome["needsCount"][string];
 type Knowledge = MachineHome["knowledge"][string];
-type StatusCounts = Omit<Knowledge, "total" | "onlyYou" | "team" | "updatingSince" | "byKind">;
+type StatusCounts = Omit<Knowledge, "total" | "onlyYou" | "team" | "updatingSince" | "byKind" | "checkedAt" | "onTrial">;
 type Kind = keyof Knowledge["byKind"];
 type ScopedEntry = { id: string; kind: Kind; level: "onlyYou" | "team" };
 interface ProjectSnapshot {
@@ -33,24 +35,32 @@ function emptyCounts(): StatusCounts {
   return { upToDate: 0, codeChanged: 0, outOfDate: 0, notChecked: 0 };
 }
 
-function readKnowledge(reader: RecordReader, hooks: RecordReader | undefined, project: string, home: string, checkout: string | undefined): Knowledge {
-  const scan = entryInventory(retiredIds(reader, project));
+function readKnowledge(reader: RecordReader, hooks: RecordReader | undefined, project: string, home: string, checkout: string | undefined, checkTime: () => void): Knowledge {
+  const scan = entryInventory(retiredIds(reader, project), checkTime);
   const entries: ScopedEntry[] = [];
   const collect = (level: ScopedEntry["level"]) => ({ mex: { id, kind } }: KnowledgeEntry) => {
-    if (kind !== "hint") entries.push({ id, kind, level });
+    entries.push({ id, kind, level });
   };
   scan(containedDirectory(home, ["projects", project, "notes"]), 0, collect("onlyYou"));
   if (checkout) scan(containedDirectory(checkout, [".mex", "learned"]), 1, collect("team"));
 
   const ids = new Set(entries.map(({ id }) => id));
-  const verdictRows = hooks && checkout && ids.size ? hooks.all<{ entry_id: string; verdict: string }>(`SELECT entry_id,verdict FROM verdicts
+  const verdictRows = hooks && checkout && ids.size ? hooks.all<{ entry_id: string; verdict: string; checked_at: string }>(`SELECT entry_id,verdict,checked_at FROM verdicts
     WHERE project_id=? AND checkout=? ${checkoutCollation} AND entry_id IN (SELECT value FROM json_each(?)) LIMIT ?`,
     project, checkout, JSON.stringify([...ids]), KNOWLEDGE_LIMITS.entries + 1) : [];
   if (verdictRows.length > KNOWLEDGE_LIMITS.entries) throw new Error("Home verdict scan limit exceeded");
   const verdicts = new Map(verdictRows.map(({ entry_id, verdict }) => [entry_id, verdict]));
-  const knowledge: Knowledge = { ...emptyCounts(), total: entries.length, onlyYou: 0, team: 0, byKind: {} };
+  const prefix = learnedTrialKey("");
+  const trialIds = new Set(reader.all<{ id: string }>(`SELECT substr(key,?) AS id FROM settings
+    WHERE scope=? AND key GLOB ? AND value='trial' LIMIT ?`,
+  prefix.length + 1, project, prefix + "*", KNOWLEDGE_LIMITS.entries + 1).map(({ id }) => id));
+  const latest = verdictRows.reduce((last, row) => row.checked_at > last ? row.checked_at : last, "");
+  const checkedAt = latest && Number.isFinite(Date.parse(latest)) ? new Date(latest).toISOString() : undefined;
+  const knowledge: Knowledge = { ...emptyCounts(), total: entries.length, onlyYou: 0, team: 0, byKind: {}, onTrial: 0, checkedAt };
   for (const { id, kind, level } of entries) {
     const field = knowledgeStatus(verdicts.get(id));
+    checkTime();
+    if (level === "onlyYou" && trialIds.has(id)) knowledge.onTrial!++;
     knowledge[level]++;
     knowledge[field]++;
     (knowledge.byKind[kind] ??= emptyCounts())[field]++;
@@ -62,6 +72,13 @@ function readKnowledge(reader: RecordReader, hooks: RecordReader | undefined, pr
 export async function takeHomeSnapshot(
   location: LocationOptions, previous: HomeSnapshot | undefined, now: () => number, signal: AbortSignal, only?: string,
 ): Promise<HomeSnapshot> {
+  const budgetSignal = AbortSignal.timeout(HOME_SNAPSHOT_BUDGET_MS);
+  const remaining = AbortSignal.any([signal, budgetSignal]);
+  const deadline = performance.now() + HOME_SNAPSHOT_BUDGET_MS;
+  const checkTime = () => {
+    if (performance.now() >= deadline) throw new Error("Home snapshot read timed out");
+    remaining.throwIfAborted();
+  };
   await setImmediate(undefined, { signal });
   const start = now();
   const { home } = recordLocation({ ...location, create: false });
@@ -88,36 +105,46 @@ export async function takeHomeSnapshot(
     let hooks: RecordReader | undefined;
     let review: ProjectReview;
     let knowledge = prior?.knowledge;
+    let knowledgeIncomplete = true;
     try {
+      checkTime();
       reader = openRecordReadOnly(location);
       if (!reader || reader.diagnostic) throw new Error("Home record unavailable");
       const paths = activeCheckouts(reader, id, start);
-      try { hooks = openHooksReadOnly(location); } catch { /* Keep Review available when hooks cannot be read. */ }
+      let hooksUnavailable = false;
+      try { hooks = openHooksReadOnly(location); } catch { hooksUnavailable = true; }
       const usableHooks = hooks?.diagnostic ? undefined : hooks;
-      try { knowledge = readKnowledge(reader, usableHooks, id, home, mostRecentCheckout(usableHooks, id, paths)); }
+      try {
+        if (hooksUnavailable || hooks?.diagnostic) throw new Error("Home could not read checks");
+        knowledge = readKnowledge(reader, usableHooks, id, home, mostRecentCheckout(usableHooks, id, paths), checkTime);
+        knowledgeIncomplete = false;
+      }
       catch { /* Keep the last good Knowledge counts. */ }
-      review = await projectReview(reader, usableHooks, id, home, paths, start, budget, signal, prior?.review);
+      review = await projectReview(reader, usableHooks, id, home, paths, start, budget, remaining, prior?.review);
     } catch {
       if (signal.aborted) throw signal.reason;
       review = prior && prior.review.bytes <= budget ? { ...prior.review, partial: REVIEW_READ_NOTE } : emptyReview(REVIEW_READ_NOTE);
     } finally { hooks?.close(); reader?.close(); }
     available -= review.bytes;
+    if (knowledgeIncomplete) {
+      partial ??= REVIEW_READ_NOTE;
+      if (knowledge) knowledge = { ...knowledge, updatingSince: knowledge.updatingSince ?? new Date(start).toISOString() };
+    }
     projects.set(id, { review, knowledge });
   }
-  if (only) partial = previous?.review.partial;
+  if (only) partial ??= previous?.review.partial;
   const cards = [...projects.values()].flatMap(({ review }) => [...review.cards.values()]).sort(compareReview);
   return { generatedAt: new Date(now()).toISOString(), review: { cards, partial }, projects };
 }
 
-export function snapshotFields(snapshot: HomeSnapshot | undefined, updatingSince: string | undefined, byRepo: MachineHome["byRepo"]) {
+export function snapshotFields(snapshot: HomeSnapshot | undefined, updatingSince: string | undefined) {
   const needsCount: Record<string, NeedsCount> = Object.create(null);
   const knowledge: Record<string, Knowledge> = Object.create(null);
   for (const [id, project] of snapshot?.projects ?? []) {
-    if (!Object.hasOwn(byRepo, id)) continue;
     if (project.review.oldest) needsCount[id] = { count: project.review.cards.size, oldest: project.review.oldest };
     if (project.knowledge) knowledge[id] = updatingSince ? { ...project.knowledge, updatingSince } : project.knowledge;
   }
-  const needs = (snapshot?.review.cards ?? []).filter(({ row }) => Object.hasOwn(byRepo, row.repoId)).slice(0, NEEDS_LIMIT)
+  const needs = (snapshot?.review.cards ?? []).slice(0, NEEDS_LIMIT)
     .map(({ row }) => ({ id: row.cardId, repoId: row.repoId, rule: row.claim, waitingSince: row.createdAt }));
   return { needs, needsCount, knowledge };
 }

@@ -363,18 +363,19 @@ export const MachineDailyActivitySchema = z.object({
   sessions: countSchema,
   gave: countSchema,
   heldBack: countSchema,
-  replaced: countSchema,
 });
 
 const homeMetricsSchema = z.object({
   activity: z.array(MachineDailyActivitySchema).length(7).readonly(),
   agents: z.array(z.string()).readonly(),
-  week: z.object({ percent: z.number().finite().nonnegative().nullable(), capPercent: z.number().positive() }),
+  setUpAt: isoTimeSchema.optional(),
 });
 
 export const MachineHomeSchema = homeMetricsSchema.extend({
   generatedAt: isoTimeSchema,
   pending: z.boolean().optional(),
+  activityUpdating: z.boolean().optional(),
+  activityReady: z.boolean().optional(),
   byRepo: z.record(homeMetricsSchema).readonly(),
   needs: z.array(z.object({
     id: z.string(),
@@ -384,16 +385,10 @@ export const MachineHomeSchema = homeMetricsSchema.extend({
     kind: z.enum(["rule", "missingFolder"]).optional(),
   })).max(20).readonly(),
   needsCount: z.record(z.object({ count: countSchema, oldest: isoTimeSchema })).readonly(),
-  knowledge: z.record(MachineKnowledgeSummarySchema).readonly(),
-  sessions: z.array(z.object({
-    id: z.string(),
-    repoId: z.string(),
-    agent: z.string(),
-    at: isoTimeSchema,
-    gave: countSchema,
-    heldBack: countSchema,
-    replaced: countSchema,
-  })).max(20).readonly(),
+  knowledge: z.record(MachineKnowledgeSummarySchema.extend({
+    onTrial: countSchema.optional(),
+    checkedAt: isoTimeSchema.optional(),
+  })).readonly(),
 });
 
 const hubJobStateSchema = z.discriminatedUnion("phase", [
@@ -410,15 +405,25 @@ export const MachineJobSchema = z.object({
   kind: z.string(),
   state: hubJobStateSchema,
   activity: z.string().optional(),
+  pending: z.enum(["pause", "cancel"]).optional(),
   progress: z.object({ completed: countSchema, total: countSchema.positive() }).optional(),
-  result: z.object({ count: countSchema, unit: z.enum(["rule", "file"]), verb: z.enum(["Learned", "Mapped", "Checked"]) }).optional(),
-  cost: z.object({ estimatedTokens: countSchema, usedTokens: countSchema.optional(), startsWhenIdle: z.boolean().optional() }).nullable(),
+  result: z.object({ count: countSchema, unit: z.enum(["rule", "file", "fact"]), verb: z.enum(["Learned", "Mapped", "Checked"]) }).optional(),
   started: isoTimeSchema.optional(),
+  finished: isoTimeSchema.optional(),
+  agent: z.enum(["Claude Code", "Codex"]).optional(),
+  startedByYou: z.boolean().optional(),
+  seconds: countSchema.optional(),
+  progressUnit: z.enum(["pull requests", "sources", "batches"]).optional(),
+  wait: z.object({ reason: z.string(), until: isoTimeSchema.optional(), position: countSchema.optional() }).optional(),
+  resumed: z.boolean().optional(),
+  schedule: z.object({ since: isoTimeSchema, due: isoTimeSchema, waitsForIdle: z.boolean(), scheduledOnly: z.boolean().optional() }).optional(),
+  completionOpened: z.boolean().optional(),
+  failure: z.object({ code: z.string(), meaning: z.string() }).optional(),
 });
 
 export const MachineJobsSchema = z.array(MachineJobSchema).max(100).readonly();
 export const MachineJobActionRequestSchema = z.object({
-  action: z.enum(["pause", "resume", "stop", "reset"]),
+  action: z.enum(["pause", "resume", "stop", "reset", "openCompletion"]),
   expectedState: z.enum(["queued", "running", "paused", "waiting", "done", "done with gaps", "failed", "cancelled"]),
 }).strict();
 export const MachineJobActionResponseSchema = MachineJobSchema;
@@ -809,7 +814,7 @@ export const MachineSettingsSchema = z.object({
     weekly: z.object({ nextRunAt: isoTimeSchema }).nullable(),
     weeklyUnavailable: z.boolean().optional(),
   })).max(128),
-  ai: homeMetricsSchema.shape.week,
+  ai: z.object({ percent: z.number().finite().nonnegative().nullable(), capPercent: z.number().positive() }),
   telemetry: machineToggleSchema.extend({ explanation: machineLabelSchema.optional() }),
   outbound: MachineOutboundSchema,
   hints: z.object({

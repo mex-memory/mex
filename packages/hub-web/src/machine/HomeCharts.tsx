@@ -10,10 +10,8 @@ const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 const dateWithWeekday = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric" });
 
 const activityFields = [
-  { key: "sessions", label: "Sessions" },
-  { key: "gave", label: "Items given", legend: "given", color: "var(--chart-given)" },
-  { key: "heldBack", label: "Items held back", legend: "held back", color: "var(--chart-held-back)" },
-  { key: "replaced", label: "Long outputs replaced" },
+  { key: "gave", label: "Given", color: "var(--chart-given)" },
+  { key: "heldBack", label: "Held back", color: "var(--chart-held-back)" },
 ] as const;
 
 function chartDate(day: string) {
@@ -27,45 +25,18 @@ function columnPath(x: number, bottom: number, width: number, height: number, ro
   return `M${x} ${bottom}V${top + radius}Q${x} ${top} ${x + radius} ${top}H${right - radius}Q${right} ${top} ${right} ${top + radius}V${bottom}Z`;
 }
 
-export function SessionsSparkline({ days, total }: { days: readonly DailyActivity[]; total: number }) {
-  if (!total) return null;
-  const height = 22;
-  const width = 4;
-  const gap = 5;
-  const peak = Math.max(...days.map(({ sessions }) => sessions));
-
-  return (
-    <>
-      <svg
-        aria-label={`${number.format(total)} agent sessions over the last 7 days, with up to ${number.format(peak)} in one day`}
-        className={styles.sparkline}
-        height={height}
-        role="img"
-        width={days.length * (width + gap) - gap}
-      >
-        {days.map(({ day, sessions }, index) => (
-          sessions > 0
-            ? <path key={day} d={columnPath(index * (width + gap), height, width, Math.max(2, sessions / peak * height))} />
-            : <rect className={styles.sparklineZero} key={day} x={index * (width + gap)} y={height - 1} width={width} height={1} />
-        ))}
-      </svg>
-      <ChartData caption="Agent sessions by day" headers={["Day", "Sessions"]} rows={days.map(({ day, sessions }) => [day, sessions])} />
-    </>
-  );
-}
-
 export function ActivityLegend() {
   return (
     <ul aria-label="Activity legend" className={styles.legend} role="list">
-      {activityFields.map((field) => "legend" in field && (
-        <li key={field.key}><span aria-hidden="true" style={{ background: field.color }} />{field.legend}</li>
+      {activityFields.map((field) => (
+        <li key={field.key}><span aria-hidden="true" style={{ background: field.color }} />{field.label}</li>
       ))}
     </ul>
   );
 }
 
 const plotTop = 16;
-const plotHeight = 118;
+const plotHeight = 138;
 const plotBottom = plotTop + plotHeight;
 const chartHeight = plotBottom + 30;
 
@@ -75,6 +46,7 @@ function activitySummary(day: DailyActivity) {
 }
 
 export function ActivityChart({ days }: { days: readonly DailyActivity[] }) {
+  const tooltipId = useId();
   const [hovered, setHovered] = useState<number>();
   const [focused, setFocused] = useState<number>();
   const active = hovered ?? focused;
@@ -95,7 +67,7 @@ export function ActivityChart({ days }: { days: readonly DailyActivity[] }) {
   const totals = days.map(({ gave, heldBack }) => gave + heldBack);
   const peak = Math.max(0, ...totals);
   const sessions = days.reduce((total, day) => total + day.sessions, 0);
-  if (!sessions && !peak && !days.some(({ replaced }) => replaced > 0)) {
+  if (!sessions && !peak) {
     return <p className={styles.emptyPlot}>No agent sessions in the last 7 days.</p>;
   }
 
@@ -128,12 +100,11 @@ export function ActivityChart({ days }: { days: readonly DailyActivity[] }) {
             ))}
             {days.map(({ day, gave, heldBack }, index) => {
               const givenHeight = toHeight(gave);
-              const heldHeight = toHeight(heldBack);
+              const heldHeight = heldBack ? Math.max(3, toHeight(heldBack)) : 0;
               const gap = gave && heldBack ? Math.min(2, givenHeight / 2) : 0;
               const date = chartDate(day);
               const x = `${center(index)}%`;
               const dayName = weekday.format(date);
-              const dayNumber = number.format(date.getDate());
               return (
                 <g key={day}>
                   <svg x={`${index * columnWidth}%`} width={`${columnWidth}%`} height={plotBottom} overflow="visible">
@@ -142,13 +113,7 @@ export function ActivityChart({ days }: { days: readonly DailyActivity[] }) {
                       {heldBack > 0 && <path d={columnPath(-12, plotBottom - givenHeight, 24, heldHeight)} fill="var(--chart-held-back)" />}
                     </g>
                   </svg>
-                  {peak > 0 && totals.indexOf(peak) === index && (
-                    <text x={x} y={plotBottom - toHeight(peak) - 6} textAnchor="middle">{number.format(peak)}</text>
-                  )}
-                  <text className={styles.dayLabel} x={x} y={plotBottom + 19} textAnchor="middle">{dayName} {dayNumber}</text>
-                  <text className={styles.compactDayLabel} x={x} y={plotBottom + 13} textAnchor="middle">
-                    {dayName}<tspan x={x} dy="13">{dayNumber}</tspan>
-                  </text>
+                  <text x={x} y={plotBottom + 19} textAnchor="middle">{dayName}</text>
                 </g>
               );
             })}
@@ -157,6 +122,7 @@ export function ActivityChart({ days }: { days: readonly DailyActivity[] }) {
             {days.map((day, index) => (
               <button
                 aria-label={activitySummary(day)}
+                aria-describedby={active === index ? tooltipId : undefined}
                 className={styles.hitTarget}
                 key={day.day}
                 onBlur={() => setFocused(undefined)}
@@ -174,7 +140,7 @@ export function ActivityChart({ days }: { days: readonly DailyActivity[] }) {
             <div
               className={styles.chartTooltip}
               data-flip={active >= days.length / 2}
-              role="tooltip"
+              role="tooltip" id={tooltipId}
               style={{ "--anchor": `${center(active)}%` } as CSSProperties}
             >
               <strong>{dateWithWeekday.format(chartDate(activeDay.day))}</strong>
@@ -202,12 +168,12 @@ export function KnowledgeLegend({ id, counts }: { id: string; counts: KnowledgeS
     <ul aria-label="Knowledge status totals" className={styles.statusTotals} id={id} role="list">
       {statusSeries.map(({ key, label, color, Icon }) => (
         <li key={key}>
-          <strong>{number.format(counts[key])}</strong>
           <span className={styles.statusLabel}>
             <span aria-hidden="true" className={styles.swatch} style={{ background: color }} />
-            <Icon aria-hidden="true" />
-            {label.toLowerCase()}
+            <Icon aria-hidden="true" style={{ color }} />
+            {key === "outOfDate" ? "Out of date, held back" : label}
           </span>
+          <strong>{number.format(counts[key])}</strong>
         </li>
       ))}
     </ul>

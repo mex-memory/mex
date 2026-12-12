@@ -1,16 +1,16 @@
-import type { HomeOverview } from "./types";
 import styles from "./home.module.css";
 import shared from "./machine.module.css";
 
 const number = new Intl.NumberFormat();
 
-export function ChartData({ caption, headers, rows }: {
+export function ChartData({ caption, headers, rows, visible }: {
   caption: string;
+  visible?: boolean;
   headers: readonly string[];
   rows: readonly (readonly (string | number)[])[];
 }) {
   return (
-    <div className={shared.srOnly}>
+    <div className={visible ? styles.table : shared.srOnly}>
       <table>
         <caption>{caption}</caption>
         <thead><tr>{headers.map((header) => <th key={header} scope="col">{header}</th>)}</tr></thead>
@@ -27,7 +27,18 @@ export function ChartData({ caption, headers, rows }: {
   );
 }
 
-export function UsageMeter({ week }: { week: HomeOverview["week"] }) {
+export function UsageMeter(props: { percent: number | null; limitPercent: number } | { week: { percent: number | null; capPercent: number } }) {
+  if ("week" in props) return <WeeklyUsageMeter week={props.week} />;
+  const { percent, limitPercent } = props;
+  return <>
+    <p>{percent === null ? "Share of your agents’ use unavailable" : <><strong>{number.format(percent)}%</strong> of your agents’ use</>}
+      <span className={styles.muted}> · limit {number.format(limitPercent)}%</span></p>
+    {percent !== null && <meter className={styles.usageMeter} aria-label="MEX’s share against the limit"
+      min={0} max={limitPercent} value={Math.min(percent, limitPercent)} />}
+  </>;
+}
+
+function WeeklyUsageMeter({ week }: { week: { percent: number | null; capPercent: number } }) {
   const { percent, capPercent } = week;
   if (percent === null) return null;
 

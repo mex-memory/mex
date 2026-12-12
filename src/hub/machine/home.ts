@@ -4,7 +4,7 @@ import { setImmediate } from "node:timers/promises";
 import type { MachineHome } from "@mex/hub-contracts/machine";
 import { openHooksReadOnly, openRecordReadOnly, recordLocation } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
-import { homeTimeZone, readHomeMetrics } from "./home-metrics.js";
+import { emptyHomeMetrics, homeTimeZone, readHomeMetrics } from "./home-metrics.js";
 import { snapshotFields, takeHomeSnapshot, type HomeSnapshot } from "./home-snapshot.js";
 import { readStore } from "./read.js";
 
@@ -20,14 +20,13 @@ function refreshSignal(location: LocationOptions): string {
       AND state IN ('done','done with gaps','failed','cancelled')
       AND (kind='file-index' OR kind GLOB 'graph-*' OR kind GLOB 'learn*')
     ORDER BY finished_at DESC,id DESC LIMIT 16`));
-  const verdict = readStore(openHooksReadOnly, location, (hooks) => hooks?.get("SELECT max(checked_at) AS at FROM verdicts"));
-  // Review decisions in the terminal are visible on the same cheap refresh interval.
-  const { record } = recordLocation({ ...location, create: false });
-  const review = [record, record + "-wal"].map((path) => {
+  // WAL changes cover new checks and terminal Review decisions without scanning verdicts.
+  const { record, hooks } = recordLocation({ ...location, create: false });
+  const stores = [record, record + "-wal", hooks, hooks + "-wal"].map((path) => {
     const stat = statSync(path, { bigint: true, throwIfNoEntry: false });
-    return stat && `${stat.ino}:${stat.size}:${stat.mtimeNs}`;
+    return stat && stat.size > 0n ? `${stat.ino}:${stat.size}:${stat.mtimeNs}` : undefined;
   });
-  return JSON.stringify([jobs, verdict, review]);
+  return JSON.stringify([jobs, stores]);
 }
 
 export function homeActivityFingerprint(location: LocationOptions): string {
@@ -37,7 +36,9 @@ export function homeActivityFingerprint(location: LocationOptions): string {
 
 /** In-memory cache scoped to one Hub app and its selected home. */
 export class HomeData {
-  #metrics = new Map<string, { at: number; value: ReturnType<typeof readHomeMetrics> }>();
+  #metrics = new Map<string, {
+    requestedAt?: number; value?: Awaited<ReturnType<typeof readHomeMetrics>>; refreshing?: boolean; incomplete?: boolean;
+  }>();
   #stop = new AbortController();
   #snapshot: HomeSnapshot | undefined;
   #updatingSince: string | undefined;
@@ -55,7 +56,7 @@ export class HomeData {
 
   get generation(): number { return this.#generation; }
 
-  clearMetrics() { this.#metrics.clear(); }
+  clearMetrics() { for (const sample of this.#metrics.values()) sample.requestedAt = undefined; }
 
   touch() {
     if (this.#stop.signal.aborted) return;
@@ -83,24 +84,38 @@ export class HomeData {
     this.getReview();
     const tz = homeTimeZone(zone);
     let cached = this.#metrics.get(tz);
-    if (!cached || now < cached.at || now - cached.at >= METRICS_CACHE_MS) {
-      cached = { at: now, value: readHomeMetrics(this.location, tz, now) };
-      this.#metrics.delete(tz);
+    if (!cached) {
+      cached = {};
       if (this.#metrics.size >= ZONE_CACHE_LIMIT) this.#metrics.delete(this.#metrics.keys().next().value!);
       this.#metrics.set(tz, cached);
     }
+    if (!cached.refreshing && (cached.requestedAt === undefined || now < cached.requestedAt || now - cached.requestedAt >= METRICS_CACHE_MS)) {
+      const sample = cached;
+      sample.requestedAt = now;
+      sample.refreshing = true;
+      void readHomeMetrics(this.location, tz, now, this.#stop.signal).then(value => {
+        sample.value = value;
+        sample.incomplete = false;
+      }, () => { sample.incomplete = true; }).finally(() => {
+        sample.refreshing = false;
+        this.#generation++;
+      });
+    }
+    const metrics = cached.value ?? emptyHomeMetrics(tz, now);
     return {
-      ...cached.value,
+      ...metrics,
       generatedAt: this.#snapshot?.generatedAt ?? new Date(now).toISOString(),
       ...(!this.#snapshot ? { pending: true } : {}),
-      ...snapshotFields(this.#snapshot, this.#updatingSince, cached.value.byRepo),
+      activityReady: !!cached.value,
+      ...(cached.refreshing || cached.incomplete ? { activityUpdating: true } : {}),
+      ...snapshotFields(this.#snapshot, this.#updatingSince),
     };
   }
 
   close() {
     this.#stop.abort();
     clearTimeout(this.#timer);
-    this.clearMetrics();
+    this.#metrics.clear();
   }
 
   #schedule() {
@@ -140,7 +155,6 @@ export class HomeData {
         if (!only) this.#lastSignal = signal ?? this.#lastSignal;
         this.#snapshot = await takeHomeSnapshot(this.location, this.#snapshot, this.now, this.#stop.signal, only);
         this.#snapshotGeneration++;
-        this.clearMetrics();
       } catch { /* Keep the last good in-memory snapshot. */ }
       finally {
         this.#updatingSince = undefined;

@@ -12,6 +12,8 @@ import { waitClearsAt } from "../../record/wait-hold.js";
 import { readStore } from "./read.js";
 import type { WouldFireLine } from "../../learn-deeper/would-fire.js";
 
+export const OPENED_DEEP_COMPLETION = "learning.deep.home.opened.";
+
 function decode<T>(raw: string | null | undefined): Partial<T> {
   try { return JSON.parse(raw ?? "{}") ?? {}; } catch { return {}; }
 }
@@ -39,7 +41,7 @@ export function deepFailure(reason: string | null): string {
   return "MEX couldn’t finish checking or saving the last batch.";
 }
 
-function timeLeft(row: JobRow, activity: Partial<DeepActivity>): number | undefined {
+export function deepTimeLeft(row: JobRow, activity: Partial<DeepActivity>): number | undefined {
   if (!row.tokens_estimate) return;
   const progress = deepProgress(activity);
   const stage = activity.stage ?? 0;
@@ -48,13 +50,13 @@ function timeLeft(row: JobRow, activity: Partial<DeepActivity>): number | undefi
   return Math.max(1, Math.ceil(estimateMinutes(row.tokens_estimate) * (1 - share))) * 60;
 }
 
-function waiting(reader: RecordReader, row: JobRow, activity: Partial<DeepActivity>): MachineDeepRun["wait"] {
+export function deepWaiting(reader: Pick<RecordReader, "get" | "all" | "setting">, row: JobRow, activity: Partial<DeepActivity>): MachineDeepRun["wait"] {
   if (row.state === "queued" && !row.request) {
     const first = deepQueueAhead(reader, row);
     if (first) {
       const plan = decode<{ origin: { slug: string } }>(first.params);
       const name = displayDeepText(plan.origin?.slug, 180) ?? displayDeepText(projectName(first.root_path)) ?? "the earlier repo";
-      const seconds = timeLeft(first, deepActivity(reader, first.project_id!, first.id));
+      const seconds = deepTimeLeft(first, deepActivity(reader, first.project_id!, first.id));
       const position = reader.get<{ n: number }>(`SELECT count(*) AS n FROM jobs
         WHERE kind=? AND state IN ('running','queued') AND (state='running' OR rowid<=(SELECT rowid FROM jobs WHERE id=?))`, LEARN_KIND, row.id)?.n;
       return { reason: "Another repo is first in line.", ahead: { name, seconds }, position };
@@ -78,6 +80,9 @@ function waiting(reader: RecordReader, row: JobRow, activity: Partial<DeepActivi
   if (/sign in.*github|sign in.*source/iu.test(why)) return { reason: "Sign in to GitHub so MEX can finish reading reviews." };
   if (/sign in/iu.test(why)) return { reason: "Sign in to the selected agent to continue." };
   if (/could not be reached|offline/iu.test(why)) return { reason: "Offline. Deep analysis continues when the connection returns." };
+  if (/sessions to go idle/iu.test(why)) return { reason: "Waiting while you’re coding. Starts once you haven’t had a session for 10 minutes." };
+  if (/weekly refresh is off/iu.test(why)) return { reason: "Weekly refresh is off for this repo. Turn it on to continue." };
+  if (/installed check evaluator/iu.test(why)) return { reason: "Update MEX to finish checking rules." };
   if (/off here/iu.test(why)) return { reason: "MEX is off here. Turn it on to continue." };
   if (row.request === "cancel") return { reason: "Couldn’t finish removing the rules. MEX will try again." };
   return { reason: "MEX is waiting to continue.", until: iso };
@@ -100,11 +105,17 @@ function recentRules(reader: RecordReader, repoId: string, id: string): DeepRule
   });
 }
 
-export function readDeepAnalysis(location: LocationOptions, repoId: string) {
+export function readDeepAnalysis(location: LocationOptions, repoId: string, jobId?: string, unopened = false) {
   return readStore(openRecordReadOnly, location, reader => {
     if (!reader) return { run: null };
-    const row = reader.get<JobRow>(`SELECT * FROM jobs WHERE project_id=? AND kind=?
-      ORDER BY (state IN ('done','done with gaps','cancelled')), created_at DESC,rowid DESC LIMIT 1`, repoId, LEARN_KIND);
+    const row = jobId
+      ? reader.get<JobRow>("SELECT * FROM jobs WHERE id=? AND project_id=? AND kind=?", jobId, repoId, LEARN_KIND)
+      : unopened ? reader.get<JobRow>(`SELECT * FROM jobs WHERE project_id=? AND kind=?
+          AND state IN ('done','done with gaps') AND NOT EXISTS (
+            SELECT 1 FROM settings WHERE scope=jobs.project_id AND key=?||jobs.id
+          ) ORDER BY created_at DESC,rowid DESC LIMIT 1`, repoId, LEARN_KIND, OPENED_DEEP_COMPLETION)
+      : reader.get<JobRow>(`SELECT * FROM jobs WHERE project_id=? AND kind=?
+        ORDER BY (state IN ('done','done with gaps','cancelled')), created_at DESC,rowid DESC LIMIT 1`, repoId, LEARN_KIND);
     if (!row) return { run: null };
     const activity = deepActivity(reader, repoId, row.id);
     const checkpoint = decode<{ recovered: number; outcome: DeepOutcome; wouldFire: WouldFireLine[] }>(row.checkpoint);
@@ -121,7 +132,7 @@ export function readDeepAnalysis(location: LocationOptions, repoId: string) {
       agent: agent === "codex" ? "Codex" : agent === "claude" || agent === "claude-code" ? "Claude Code" : undefined,
       stage: activity.stage === undefined ? undefined : DEEP_STAGES[activity.stage],
       current: current ? { subject: current, title: displayDeepTitle(source?.title) } : undefined,
-      progress: deepProgress(activity), seconds: timeLeft(row, activity), wait: waiting(reader, row, activity),
+      progress: deepProgress(activity), seconds: deepTimeLeft(row, activity), wait: deepWaiting(reader, row, activity),
       resumed: checkpoint.recovered === 1,
       error: row.state === "failed" ? deepFailure(row.reason) : undefined,
       canRetry: row.state === "failed" && row.failures >= MAX_SAME_FAILURES,

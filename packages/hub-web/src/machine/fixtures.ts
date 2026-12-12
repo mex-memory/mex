@@ -107,7 +107,7 @@ function dayKey(date: Date) {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
-function recentSessions(now: number): HomeOverview["sessions"] {
+function recentSessions(now: number): Array<{ id: string; repoId: string; agent: string; at: string; gave: number; heldBack: number; replaced: number }> {
   const minutesAgo = (minutes: number) => new Date(now - minutes * 60_000).toISOString();
   const daysAgo = (days: number, hour: number) => {
     const date = localDay(now, days);
@@ -134,9 +134,9 @@ function recentSessions(now: number): HomeOverview["sessions"] {
   ];
 }
 
-function homeMetrics(now: number, sessions: HomeOverview["sessions"]) {
+function homeMetrics(now: number, sessions: Array<{ id: string; repoId: string; agent: string; at: string; gave: number; heldBack: number; replaced: number }>) {
   const activity = Array.from({ length: 7 }, (_, index) => ({
-    day: dayKey(localDay(now, 6 - index)), sessions: 0, gave: 0, heldBack: 0, replaced: 0,
+    day: dayKey(localDay(now, 6 - index)), sessions: 0, gave: 0, heldBack: 0,
   }));
   const byDay = new Map(activity.map((day) => [day.day, day]));
   const agents = new Set<string>();
@@ -147,9 +147,8 @@ function homeMetrics(now: number, sessions: HomeOverview["sessions"]) {
     day.sessions += 1;
     day.gave += session.gave;
     day.heldBack += session.heldBack;
-    day.replaced += session.replaced;
   }
-  return { activity, agents: [...agents], week };
+  return { activity, agents: [...agents] };
 }
 
 function fixtureTime(hour: number, minute: number, daysAgo = 0) {
@@ -162,56 +161,56 @@ const jobs: readonly HubJob[] = [
   {
     id: "storefront-map", repoId: "storefront", label: "Building the code map", kind: "Code map",
     state: { phase: "running" }, activity: "Reading 412 of 1,180 files", progress: { completed: 412, total: 1_180 },
-    result: { verb: "Mapped", count: 412, unit: "file" }, cost: null, started: fixtureTime(15, 16),
+    result: { verb: "Mapped", count: 412, unit: "file" }, started: fixtureTime(15, 16),
   },
   {
     id: "storefront-learn", repoId: "storefront", label: "Learning from your code", kind: "Deeper learning",
     state: { phase: "running" }, activity: "Reading recent pull requests",
     result: { verb: "Learned", count: 9, unit: "rule" },
-    cost: { usedTokens: 12_400, estimatedTokens: 40_000 }, started: fixtureTime(15, 8),
+    started: fixtureTime(15, 8),
   },
   {
     id: "design-kit-check", repoId: "design-kit", label: "Checking what MEX knows", kind: "Knowledge check",
     state: { phase: "paused" }, activity: "Read button styles",
-    result: { verb: "Checked", count: 5, unit: "rule" }, cost: null, started: fixtureTime(14, 54),
+    result: { verb: "Checked", count: 5, unit: "rule" }, started: fixtureTime(14, 54),
   },
   {
     id: "design-kit-learn", repoId: "design-kit", label: "Learning from code changes", kind: "Deeper learning",
     state: { phase: "waiting", reason: "you're coding — resumes when idle" },
-    activity: "Waiting to read recent changes", cost: { estimatedTokens: 24_000 }, started: fixtureTime(14, 41),
+    activity: "Waiting to read recent changes", started: fixtureTime(14, 41),
   },
   {
     id: "storefront-check", repoId: "storefront", label: "Checking shared rules", kind: "Knowledge check",
     state: { phase: "waiting", reason: "offline" }, activity: "Waiting to read shared rules",
-    result: { verb: "Checked", count: 4, unit: "rule" }, cost: null, started: fixtureTime(14, 28),
+    result: { verb: "Checked", count: 4, unit: "rule" }, started: fixtureTime(14, 28),
   },
   {
     id: "design-kit-map", repoId: "design-kit", label: "Updating the code map", kind: "Code map",
-    state: { phase: "queued" }, cost: null, started: fixtureTime(14, 12),
+    state: { phase: "queued" }, started: fixtureTime(14, 12),
   },
   {
     id: "storefront-tests", repoId: "storefront", label: "Learning from your tests", kind: "Deeper learning",
-    state: { phase: "queued" }, cost: { estimatedTokens: 38_000, startsWhenIdle: true }, started: fixtureTime(14, 4),
+    state: { phase: "queued" }, started: fixtureTime(14, 4),
   },
   {
     id: "storefront-rules", repoId: "storefront", label: "Checking checkout rules", kind: "Knowledge check",
     state: { phase: "done" }, activity: "Finished checking checkout rules",
-    result: { verb: "Checked", count: 12, unit: "rule" }, cost: null, started: fixtureTime(11, 22),
+    result: { verb: "Checked", count: 12, unit: "rule" }, started: fixtureTime(11, 22),
   },
   {
     id: "design-kit-examples", repoId: "design-kit", label: "Mapping component examples", kind: "Code map",
     state: { phase: "doneWithGaps" }, activity: "Skipped 4 files that couldn’t be opened",
-    result: { verb: "Mapped", count: 72, unit: "file" }, cost: null, started: fixtureTime(10, 42),
+    result: { verb: "Mapped", count: 72, unit: "file" }, started: fixtureTime(10, 42),
   },
   {
     id: "docs-site-map", repoId: "docs-site", label: "Building the code map", kind: "Code map",
     state: { phase: "failed", cause: "couldn’t read the repo folder", identicalFailures: 3 },
-    activity: "The same problem happened 3 times", cost: null, started: fixtureTime(16, 18, 1),
+    activity: "The same problem happened 3 times", started: fixtureTime(16, 18, 1),
   },
   {
     id: "design-kit-rules", repoId: "design-kit", label: "Learning component rules", kind: "Deeper learning",
     state: { phase: "stopped" }, result: { verb: "Learned", count: 9, unit: "rule" },
-    cost: { usedTokens: 10_600, estimatedTokens: 28_000 }, started: fixtureTime(15, 14, 1),
+    started: fixtureTime(15, 14, 1),
   },
 ];
 
@@ -401,7 +400,7 @@ export function getFixture(variant: FixtureVariant): HubFixture {
     return {
       session,
       projects: [],
-      overview: { ...homeMetrics(now, []), week: { ...week, percent: 0 }, generatedAt, byRepo: {}, needs: [], needsCount: {}, knowledge: {}, sessions: [] },
+      overview: { ...homeMetrics(now, []), generatedAt, byRepo: {}, needs: [], needsCount: {}, knowledge: {} },
       jobs: [],
       knowledge: notes,
       review, agents, settings, setup: { repos: [] },
@@ -420,6 +419,6 @@ export function getFixture(variant: FixtureVariant): HubFixture {
   return {
     session, projects: listedProjects, jobs: setup ? fixtureSetupJobs(setup) : jobs,
     knowledge: notes, review, agents, settings, setup,
-    overview: { ...homeMetrics(now, sessions), generatedAt, byRepo, ...waiting, knowledge: scopedKnowledge, sessions },
+    overview: { ...homeMetrics(now, sessions), generatedAt, byRepo, ...waiting, knowledge: scopedKnowledge },
   };
 }

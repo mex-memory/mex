@@ -1,3 +1,4 @@
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Check } from "lucide-react";
 import { useFixtureKnowledge } from "./fixture-knowledge";
@@ -23,12 +24,15 @@ function updateJob(job: HubJob, action: JobAction): HubJob {
       return job.state.phase === "paused" ? { ...job, state: { phase: "running" } } : job;
     case "stop":
       return { ...job, state: { phase: "stopped" }, activity: undefined };
+    case "openCompletion":
+      return { ...job, completionOpened: true };
     case "reset":
       return { ...job, state: { phase: "queued" }, activity: undefined, progress: undefined };
   }
 }
 
 export default function FixtureHub({ variant }: { variant: FixtureVariant }) {
+  const [queryClient] = useState(() => new QueryClient());
   const [fixture] = useState(() => getFixture(variant));
   const [jobs, setJobs] = useState(fixture.jobs);
   const [setup, setSetup] = useState(fixture.setup);
@@ -71,7 +75,7 @@ export default function FixtureHub({ variant }: { variant: FixtureVariant }) {
   }
 
   function changeJob(id: string, action: JobAction) {
-    if (setup) {
+    if (setup && action !== "openCompletion") {
       changeSetupStep(id, action === "stop" ? "cancel" : action === "reset" ? "resume" : action);
       return;
     }
@@ -121,29 +125,31 @@ export default function FixtureHub({ variant }: { variant: FixtureVariant }) {
   }
 
   return (
-    <HubShell
-      connectionLost={false}
-      preview={{
-        jobs: setup ? fixtureSetupJobs(setup) : jobs, overview, knowledge, review, changeJob, chooseRepos: emptyChooseRepos,
-        setup: setup && {
-          data: setup, changeStep: changeSetupStep,
-          startLearning: (repoId, quote) => {
-            const at = new Date().toISOString();
-            setSetup((current) => current && updateFixtureRepo(current, repoId, (repo) => startFixtureLearning(repo, quote, at)));
+    <QueryClientProvider client={queryClient}>
+      <HubShell
+        connectionLost={false}
+        preview={{
+          jobs: setup ? fixtureSetupJobs(setup) : jobs, overview, knowledge, review, changeJob, chooseRepos: emptyChooseRepos,
+          setup: setup && {
+            data: setup, changeStep: changeSetupStep,
+            startLearning: (repoId, quote) => {
+              const at = new Date().toISOString();
+              setSetup((current) => current && updateFixtureRepo(current, repoId, (repo) => startFixtureLearning(repo, quote, at)));
+            },
+            skipLearning: (repoId) => setSetup((current) => current && updateFixtureRepo(current, repoId, skipFixtureLearning)),
+            replyToQuestion: (repoId, questionId, choice) => {
+              setSetup((current) => current && updateFixtureRepo(current, repoId, (repo) => replyFixtureQuestions(repo, { questionId, choice })));
+            },
+            skipQuestions: (repoId) => setSetup((current) => current && updateFixtureRepo(current, repoId, replyFixtureQuestions)),
           },
-          skipLearning: (repoId) => setSetup((current) => current && updateFixtureRepo(current, repoId, skipFixtureLearning)),
-          replyToQuestion: (repoId, questionId, choice) => {
-            setSetup((current) => current && updateFixtureRepo(current, repoId, (repo) => replyFixtureQuestions(repo, { questionId, choice })));
-          },
-          skipQuestions: (repoId) => setSetup((current) => current && updateFixtureRepo(current, repoId, replyFixtureQuestions)),
-        },
-        agents: { agents, getRepairPreview: (id) => fixture.agents.repairPreviews[id], repair },
-        settings: { settings, uninstall: fixture.settings.uninstall, write },
-      }}
-      projects={fixture.projects}
-      projectsError={false}
-      retryProjects={() => {}}
-      session={fixture.session}
-    />
+          agents: { agents, getRepairPreview: (id) => fixture.agents.repairPreviews[id], repair },
+          settings: { settings, uninstall: fixture.settings.uninstall, write },
+        }}
+        projects={fixture.projects}
+        projectsError={false}
+        retryProjects={() => {}}
+        session={fixture.session}
+      />
+    </QueryClientProvider>
   );
 }

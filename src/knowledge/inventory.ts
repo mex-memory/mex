@@ -4,7 +4,7 @@ import { KNOWLEDGE_LIMITS, parseEntry, type KnowledgeEntry } from "./entry.js";
 import { readEntryFile } from "./files.js";
 
 /** Share one scan budget across a project's stores and visit each entry without retaining its body. */
-export function entryInventory(retired: ReadonlySet<string>) {
+export function entryInventory(retired: ReadonlySet<string>, checkTime?: () => void) {
   let bytes = 0, seen = 0;
   function scan(directory: string | undefined, depth: number, visit: (entry: KnowledgeEntry) => void): number {
     if (!directory || !existsSync(directory)) return 0;
@@ -14,6 +14,7 @@ export function entryInventory(retired: ReadonlySet<string>) {
     try {
       let child;
       while ((child = handle.readSync())) {
+        checkTime?.();
         if (++seen > KNOWLEDGE_LIMITS.entries) throw new Error("Store limit");
         const file = join(directory, child.name);
         if (child.isSymbolicLink()) throw new Error("Redirected entry");

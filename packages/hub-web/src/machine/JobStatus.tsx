@@ -19,7 +19,7 @@ const number = new Intl.NumberFormat("en");
 
 export function jobLabel(job: HubJob): string {
   if (job.kind === "learn-deeper") return "Deep analysis";
-  if (job.kind === "learn-deeper-weekly") return "Weekly deep analysis";
+  if (job.kind === "learn-deeper-weekly") return "Weekly refresh";
   return job.label;
 }
 
@@ -40,13 +40,13 @@ export function jobProgressPercent({ progress }: HubJob) {
 
 function statusLabel(job: HubJob): string {
   switch (job.state.phase) {
-    case "running": return job.state.stopping ? "Stopping" : "Running";
+    case "running": return job.state.stopping ? "Stopping" : job.state.pausing ? "Pausing" : job.wait ? "Waiting" : "Running";
     case "paused": return "Paused";
-    case "waiting": return `Waiting: ${job.state.reason.replace(/^waiting:\s*/iu, "")}`;
+    case "waiting": return "Waiting";
     case "queued": return "Queued";
     case "done": return "Done";
     case "doneWithGaps": return "Done with gaps";
-    case "failed": return `Failed: ${job.state.cause}`;
+    case "failed": return "Failed";
     case "stopped": {
       const amount = jobResultAmount(job);
       return amount ? `Stopped — kept ${amount}` : "Stopped";

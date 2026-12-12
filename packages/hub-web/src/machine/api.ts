@@ -138,11 +138,12 @@ export function getJobs(job?: string) {
 
 export function postJobAction(
   id: string, action: MachineJobActionRequest["action"], expectedState: MachineJobActionRequest["expectedState"], csrfToken: string,
+  idempotencyKey = crypto.randomUUID(),
 ) {
   const body = MachineJobActionRequestSchema.parse({ action, expectedState });
   return requestJson(`/jobs/${encodeURIComponent(id)}/actions`, MachineJobActionResponseSchema, {
     method: "POST",
-    headers: { "x-mex-csrf": csrfToken, "content-type": "application/json" },
+    headers: { "x-mex-csrf": csrfToken, "content-type": "application/json", "idempotency-key": idempotencyKey },
     body: JSON.stringify(body),
   });
 }

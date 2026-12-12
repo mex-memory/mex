@@ -55,6 +55,7 @@ export function chooseRepoActions(csrfToken: string) {
 
 export type ChooseRepoActions = ReturnType<typeof chooseRepoActions>;
 
-export function getDeepRun(repoId: string, signal?: AbortSignal) {
-  return requestJson("/repos/" + encodeURIComponent(repoId) + "/deep-analysis", MachineDeepRunSchema, { signal });
+export function getDeepRun(repoId: string, signal?: AbortSignal, jobId?: string, unopened?: boolean) {
+  const query = jobId ? "?" + new URLSearchParams({ job: jobId }) : unopened ? "?unopened=1" : "";
+  return requestJson("/repos/" + encodeURIComponent(repoId) + "/deep-analysis" + query, MachineDeepRunSchema, { signal });
 }

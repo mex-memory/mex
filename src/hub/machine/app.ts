@@ -331,7 +331,14 @@ export function createMachineHubApp(options: MachineHubOptions) {
   app.post("/api/v1/knowledge/items/:key/forget", (context) => knowledgePost(context, (body) => knowledgeWrites.forget(context.req.param("key"), body)));
 
   app.get("/api/v1/agents", (context) => {
-    readStrictQuery(context.req.raw, []);
+    const { refresh } = readStrictQuery(context.req.raw, ["refresh"]);
+    if (refresh !== undefined && refresh !== "1") {
+      throw new HubRequestError(400, "INVALID_REQUEST", "Invalid agent check", "Open Agents to check your hooks.");
+    }
+    if (refresh) {
+      agentRead.get();
+      agentRead.refresh();
+    }
     return context.json(agentRead.get());
   });
 
@@ -455,8 +462,11 @@ export function createMachineHubApp(options: MachineHubOptions) {
   });
 
   app.get("/api/v1/repos/:repo/deep-analysis", context => {
-    readStrictQuery(context.req.raw, []);
-    return context.json(readDeepAnalysis(location, setupRepoId(context.req.param("repo"))));
+    const { job, unopened } = readStrictQuery(context.req.raw, ["job", "unopened"]);
+    if (job !== undefined && !/^[A-Za-z0-9._-]{1,128}$/u.test(job) || unopened !== undefined && (unopened !== "1" || job)) {
+      throw new HubRequestError(400, "INVALID_REQUEST", "Invalid job", "Open a run from the dashboard.");
+    }
+    return context.json(readDeepAnalysis(location, setupRepoId(context.req.param("repo")), job, unopened === "1"));
   });
 
   app.post("/api/v1/setup/:repo/analysis-offer", (context) => machinePost(context, body => {
@@ -517,11 +527,17 @@ export function createMachineHubApp(options: MachineHubOptions) {
   app.post("/api/v1/jobs/:id/actions", async (context) => {
     const parsed = MachineJobActionRequestSchema.safeParse(await readBoundedJson(context.req.raw, 1_024));
     if (!parsed.success) throw new HubRequestError(400, "INVALID_REQUEST", "Invalid job action", "Choose a job action and provide its current state.");
-    const result = changeHubJob(location, withWriter, options.env, context.req.param("id"), parsed.data);
-    if (result.status === 404) throw new HubRequestError(404, "INVALID_REQUEST", "Job not found", "That job no longer exists.");
-    if (result.status === 409) return problem(context,
-      new HubRequestError(409, "JOB_CONFLICT", "The job changed", "Refresh Jobs to see its current state."), { job: result.job });
-    return context.json(result.job);
+    const apply = () => {
+      const result = changeHubJob(location, withWriter, options.env, context.req.param("id"), parsed.data);
+      if (result.status === 404) throw new HubRequestError(404, "INVALID_REQUEST", "Job not found", "That job no longer exists.");
+      if (result.status === 409) return problem(context,
+        new HubRequestError(409, "JOB_CONFLICT", "The job changed", "Refresh Jobs to see its current state."), { job: result.job });
+      events.controlsChanged("jobs");
+      return context.json(result.job);
+    };
+    const key = context.req.header("Idempotency-Key");
+    // Older clients still get the state comparison. Current clients can safely replay a lost reply.
+    return key ? knowledgeReplays.run(context.get("session").id, key, context.req.path, parsed.data, async () => apply()) : apply();
   });
 
   app.get("/api/v1/sessions", context => context.json(readAgentSessions(location,

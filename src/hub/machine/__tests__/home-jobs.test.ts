@@ -13,7 +13,10 @@ import * as background from "../../../record/background.js";
 import * as recordJobs from "../../../record/jobs.js";
 import { stageConflict } from "../../../review/conflicts.js";
 import { stageReview, learningReviewId } from "../../../review/state.js";
-import { readStatus } from "../../../status.js";
+import { activityKey } from "../../../learn-deeper/activity.js";
+import { saveWeeklySchedule } from "../../../learn-deeper/weekly-schedule.js";
+import { learnedTrialKey } from "../../../learn-deeper/pipeline.js";
+import { readHomeMetrics } from "../home-metrics.js";
 import { createMachineHubApp } from "../app.js";
 import { HubSessions } from "../security.js";
 import { startMachineHub } from "../serve.js";
@@ -105,6 +108,15 @@ async function getHome(zone = "UTC") {
   return MachineHomeSchema.parse(await response.json());
 }
 
+async function waitForActivity(zone = "UTC") {
+  for (let attempt = 0; attempt < 30; attempt++) {
+    await setImmediate();
+    const data = await getHome(zone);
+    if (data.activityReady && !data.activityUpdating) return data;
+  }
+  throw new Error("Home activity did not settle");
+}
+
 async function waitForSnapshot() {
   for (let attempt = 0; attempt < 30; attempt++) {
     await setImmediate();
@@ -172,6 +184,34 @@ function action(id: string, body: unknown, withHeaders?: (headers: Headers) => v
 }
 
 describe("machine Hub Home", () => {
+  it("F1 cuts off an expired activity read before opening a store", async () => {
+    await expect(readHomeMetrics(location(), "UTC", NOW, new AbortController().signal, 0)).rejects.toThrow("timed out");
+  });
+
+  it("F1 counts across indexed pages when thousands of deliveries have the same stamp", async () => {
+    const repo = project("busy-repo");
+    session("latest", repo, "codex", at(-1000));
+    hooks.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<4500)
+      INSERT INTO deliveries(id,session_id,agent_id,epoch,ts,moment,entry_id,form,tokens,action,project_id,checkout,detail)
+      SELECT printf('busy-%d',i),'latest','',0,?,'read','mx_fixture','one-line',0,'given',?,?,''
+      FROM n`).run(at(-100), repo.id, repo.path);
+    expect((await waitForActivity()).activity.at(-1)?.gave).toBe(4500);
+  });
+
+  it("F4 M5 keeps the previous activity while the hook counts cannot be refreshed", async () => {
+    const repo = project("repo");
+    session("latest", repo, "codex", at(-1000));
+    receipt("latest", at(-1000), "given");
+    const sample = await waitForActivity();
+    hooks.exec("ALTER TABLE deliveries RENAME TO unavailable_deliveries");
+    clock += 10_001;
+    const next = await getHome();
+    expect(next.activityUpdating).toBe(true);
+    expect(next.activity).toEqual(sample.activity);
+    await setImmediate();
+    await setImmediate();
+    expect((await getHome()).activity).toEqual(sample.activity);
+  });
   it.each([
     ["UTC", [1, 2]],
     ["Asia/Kolkata", [0, 3]],
@@ -191,7 +231,7 @@ describe("machine Hub Home", () => {
     receipt("unregistered", at(), "given");
     receipt("earlier", "2026-11-16T20:00:00Z", "given");
 
-    const data = await getHome(zone);
+    const data = await waitForActivity(zone);
     expect(data.activity.map((day) => day.day)).toEqual(
       ["2026-11-18", "2026-11-19", "2026-11-20", "2026-11-21", "2026-11-22", "2026-11-23", "2026-11-24"],
     );
@@ -201,7 +241,7 @@ describe("machine Hub Home", () => {
     expect(data.agents).toEqual(["Claude Code", "Codex", "Other Agent"]);
     expect(data.byRepo[alder.id].agents).toEqual(["Claude Code", "Other Agent"]);
     expect(data.byRepo[birch.id].activity.reduce((total, day) => total + day.sessions, 0)).toBe(1);
-    expect(data.byRepo[alder.id].week).toEqual(data.week);
+    expect(data.byRepo[alder.id].setUpAt).toBeTruthy();
   });
 
   it("splits the bucket when midnight falls at a quarter-hour offset", async () => {
@@ -210,14 +250,14 @@ describe("machine Hub Home", () => {
       session(id, repo, "codex", time);
       receipt(id, time, "given");
     }
-    const { activity } = await getHome("Asia/Kathmandu");
+    const { activity } = await waitForActivity("Asia/Kathmandu");
     expect(activity.slice(-2)).toEqual([
-      { day: "2026-11-23", sessions: 1, gave: 1, heldBack: 0, replaced: 0 },
-      { day: "2026-11-24", sessions: 1, gave: 1, heldBack: 0, replaced: 0 },
+      { day: "2026-11-23", sessions: 1, gave: 1, heldBack: 0 },
+      { day: "2026-11-24", sessions: 1, gave: 1, heldBack: 0 },
     ]);
   });
 
-  it("counts the receipt rules in activity and the 20 latest registered sessions", async () => {
+  it("counts Given and Held back without a replacement series or a session list", async () => {
     const repo = project("repo");
     for (let index = 0; index < 24; index++) session(`history-${index}`, repo, "codex", at(-10_000 - index * 1_000));
     session("latest", repo, "claude-code", at(-1_000));
@@ -233,12 +273,10 @@ describe("machine Hub Home", () => {
     receipt("latest", at(-100), "control", { ...lever, detail: '{"kind":"saving"}', agent: "child" });
     receipt("latest", at(-100), "control", { ...lever, detail: '{"kind":"refetch"}' });
     receipt("latest", at(-100), "control", { ...lever, detail: "invalid JSON" });
-    const data = await getHome();
-    expect(data.sessions).toHaveLength(20);
-    expect(data.sessions[0]).toEqual({ id: "latest", repoId: repo.id, agent: "Claude Code", at: at(-1_000), gave: 2, heldBack: 1, replaced: 1 });
-    expect(data.sessions.at(-1)?.id).toBe("history-18");
-    expect(data.activity.at(-1)).toEqual({ day: "2026-11-24", sessions: 25, gave: 2, heldBack: 1, replaced: 1 });
-    expect(JSON.stringify(data)).not.toMatch(/tokens_removed|saving/u);
+    const data = await waitForActivity();
+    expect(data).not.toHaveProperty("sessions");
+    expect(data.activity.at(-1)).toEqual({ day: "2026-11-24", sessions: 25, gave: 2, heldBack: 1 });
+    expect(JSON.stringify(data)).not.toMatch(/replaced|tokens_removed|saving/u);
   });
 
   it("counts active notes and the most recent on checkout's team entries by kind and cached status", async () => {
@@ -261,6 +299,7 @@ describe("machine Hub Home", () => {
     }
     saveEntry(join(repo.path, ".mex", "learned"), entry("skipped1", "recipe"));
     saveEntry(join(offline, ".mex", "learned"), entry("skipped2", "rule"));
+    writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(repo.id, learnedTrialKey(rule.mex.id), "trial");
     verdict(repo.id, newer, rule, "held");
     verdict(repo.id, newer, decision, "changed");
     verdict(repo.id, newer, recipe, "broken");
@@ -272,13 +311,13 @@ describe("machine Hub Home", () => {
     const data = await waitForSnapshot();
     expect(data.pending).toBeUndefined();
     expect(data.knowledge[repo.id]).toMatchObject({
-      total: 6, onlyYou: 2, team: 4, upToDate: 1, codeChanged: 1, outOfDate: 1, notChecked: 3,
+      total: 7, onlyYou: 3, team: 4, upToDate: 1, codeChanged: 1, outOfDate: 1, notChecked: 4, onTrial: 1, checkedAt: at(),
       byKind: {
         rule: { upToDate: 1 }, decision: { codeChanged: 1 }, recipe: { outOfDate: 1 },
         pitfall: { notChecked: 1 }, fact: { notChecked: 1 }, procedure: { notChecked: 1 },
       },
     });
-    expect(data.knowledge[repo.id].byKind).not.toHaveProperty("hint");
+    expect(data.knowledge[repo.id].byKind.hint).toMatchObject({ notChecked: 1 });
   });
 
   it("deduplicates cross-checkout review cards, ranks contradictions first, and counts beyond the preview", async () => {
@@ -331,7 +370,11 @@ describe("machine Hub Home", () => {
     clock += 15_000;
     vi.advanceTimersByTime(15_000);
     expect((await getHome()).knowledge[repo.id]).toMatchObject({ total: 1, upToDate: 1, updatingSince: at(30_000) });
-    expect((await waitForSnapshot()).knowledge[repo.id]).toMatchObject({ total: 1, upToDate: 1 });
+    await vi.waitFor(async () => {
+      const data = await getHome();
+      expect(data.generatedAt).toBe(at(30_000));
+      expect(data.knowledge[repo.id]).toMatchObject({ total: 1, upToDate: 1, updatingSince: at(30_000) });
+    });
   });
 
   it("waits two minutes for ordinary refreshes and stops scheduling when a tab goes idle", async () => {
@@ -353,27 +396,19 @@ describe("machine Hub Home", () => {
     expect(vi.getTimerCount()).toBe(0);
   });
 
-  it("uses the CLI's cached usage estimate and leaves both databases and WALs untouched on GET", async () => {
+  it("leaves both databases and WALs untouched on GET", async () => {
     const repo = project("repo");
     session("latest", repo, "codex", at(-1000));
     receipt("latest", at(-1000), "given");
-    writer.db.prepare("INSERT INTO own_usage(day,agent,input,cache_write,cache_read,output,estimated) VALUES(?, 'codex', 10000, 0, 0, 0, 1)")
-      .run(at().slice(0, 10));
-    writer.db.prepare("INSERT INTO settings VALUES('own-usage','status.codex',?)")
-      .run(JSON.stringify({ agent: "codex", status: "readable", files: 1, bytes: 100, pending: false }));
-    writer.db.prepare(`INSERT INTO model_calls(ts,agent,model,purpose,kind,input,cache_write,cache_read,output,estimated)
-      VALUES(?, 'codex', 'gpt-5', 'fixture', 'headless', 100, 0, 0, 0, 0)`).run(at(-1000));
-    const expected = readStatus({ ...location(), cwd: repo.path, now: NOW }).modelUse!;
     const files = [writer.location.record, writer.location.hooks].flatMap((path) => [path, path + "-wal"]);
     const fileStats = () => files.map((path) => {
       const { size, mtimeNs } = statSync(path, { bigint: true });
       return { size, mtimeNs };
     });
     const before = fileStats();
-    const data = await getHome();
-    expect(expected.percent).toBeGreaterThan(0);
-    expect(data.week).toEqual({ percent: expected.percent, capPercent: expected.capPercent });
-    expect(data.byRepo[repo.id].week).toEqual(data.week);
+    const data = await waitForActivity();
+    expect(data).not.toHaveProperty("week");
+    expect(data.byRepo[repo.id].activity.at(-1)?.gave).toBe(1);
     await waitForSnapshot();
     expect((await request("/jobs")).status).toBe(200);
     const stream = await request("/events");
@@ -383,6 +418,64 @@ describe("machine Hub Home", () => {
 });
 
 describe("machine Hub Jobs", () => {
+  it("L1–L4 projects real queue, idle, resume and wait reasons from deep analysis", async () => {
+    const web = project("web"), api = project("api");
+    seedJob("running", "running", { projectId: web.id, kind: "learn-deeper", estimate: 250_000, results: 14 });
+    seedJob("queued", "queued", { projectId: api.id, kind: "learn-deeper" });
+    for (const [id, repo] of [["running", web], ["queued", api]] as const) {
+      writer.db.prepare("UPDATE jobs SET params=? WHERE id=?").run(JSON.stringify({ checkout: repo.path, agent: "claude", origin: { slug: "acme/" + (repo === web ? "web" : "api") } }), id);
+    }
+    writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id='running'").run('{"recovered":1}');
+    writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(web.id, activityKey("running"), '{"stage":1,"reading":{"done":128,"total":212,"unit":"pull requests"}}');
+    const jobs = async () => Object.fromEntries(MachineJobsSchema.parse(await (await request("/jobs")).json()).map(job => [job.id, job]));
+    const first = await jobs();
+    expect(first.running).toMatchObject({ agent: "Claude Code", startedByYou: true, resumed: true, progress: { completed: 128, total: 212 }, progressUnit: "pull requests", result: { count: 14 } });
+    expect(first.queued.wait).toMatchObject({ reason: expect.stringMatching(/acme\/web finishes in about \d+ min \(estimate\)/u), position: 2 });
+    seedJob("weekly", "waiting", { kind: "learn-deeper-weekly", projectId: web.id, reason: "Waiting for agent sessions to go idle" });
+    for (const [reason, visible] of [
+      ["Sign in to the selected agent", /Sign in to the selected agent/u],
+      ["Could not be reached", /Offline/u],
+      ["Usage limit resets later", /Limit reached/u],
+    ] as const) {
+      writer.db.prepare("UPDATE jobs SET state='waiting', reason=? WHERE id='running'").run(reason);
+      const current = await jobs();
+      expect(current.running.wait?.reason).toMatch(visible);
+      expect(current.weekly.wait?.reason).toContain("10 minutes");
+    }
+  });
+
+  it("L2 lists the existing weekly due date and idle preference before a job is queued", async () => {
+    const repo = project("repo");
+    const origin = { host: "github.com", slug: "example/repo" } as const;
+    saveWeeklySchedule(writer, repo.id, { origin, source: origin, checkout: repo.path, visibility: "private", agent: "codex",
+      setup: "best-only", preferred: [], head: "a".repeat(40), since: at(-86400_000), due: NOW + 86400_000 });
+    const read = async () => MachineJobsSchema.parse(await (await request("/jobs")).json());
+    expect(await read()).toMatchObject([{ repoId: repo.id, kind: "learn-deeper-weekly", state: { phase: "queued" },
+      schedule: { since: at(-86400_000), due: at(86400_000), waitsForIdle: true, scheduledOnly: true } }]);
+    writer.db.prepare("INSERT INTO settings VALUES('global','learning.weekly.waitForIdle','false')").run();
+    expect((await read())[0]?.schedule?.waitsForIdle).toBe(false);
+  });
+
+  it("G6 persists finished-run opening across server restarts and replays concurrent clicks", async () => {
+    const repo = project("repo");
+    seedJob("finished", "done", { projectId: repo.id, kind: "learn-deeper", results: 7, finished: at() });
+    const read = async () => MachineJobsSchema.parse(await (await request("/jobs")).json()).find(job => job.id === "finished");
+    expect((await read())?.completionOpened).toBe(false);
+    const unopened = async () => (await request("/repos/" + repo.id + "/deep-analysis?unopened=1")).json();
+    expect(await unopened()).toMatchObject({ run: { id: "finished", outcome: { learned: 7 } } });
+    expect(writer.setting(repo.id, "learning.deep.home.opened.finished")).toBeUndefined();
+    const body = { action: "openCompletion", expectedState: "done" };
+    const [first, second] = await Promise.all([
+      action("finished", body, headers => headers.set("Idempotency-Key", "open-finished-first-123")),
+      action("finished", body, headers => headers.set("Idempotency-Key", "open-finished-other-123")),
+    ]);
+    expect([first.status, second.status]).toEqual([200, 200]);
+    expect(await first.json()).toMatchObject({ completionOpened: true });
+    app.close();
+    app = createMachineHubApp({ ...location(), sessions: new HubSessions(home, now), homeId: ensureHomeId(writer), version: "test", mode: "background", env: { MEX_OFF: "1" }, now });
+    expect((await read())?.completionOpened).toBe(true);
+    expect(await unopened()).toEqual({ run: null });
+  });
   it("requires the signed cookie on every new endpoint", async () => {
     for (const path of ["/home", "/jobs", "/events", "/jobs/unknown/actions"]) {
       const response = await request(path, path.endsWith("/actions") ? { method: "POST" } : {}, false);
@@ -390,7 +483,7 @@ describe("machine Hub Jobs", () => {
     }
   });
 
-  it("maps every job state, registry labels, progress, committed results and costs", async () => {
+  it("maps states and progress without returning token figures or raw errors", async () => {
     const repo = project("repo");
     seedJob("running", "running", { projectId: repo.id, progress: "Reading 412 of 1,180 files", results: 412 });
     seedJob("pausing", "running", { request: "pause", progress: "1.2 of 8 files" });
@@ -402,27 +495,29 @@ describe("machine Hub Jobs", () => {
     seedJob("gaps", "done with gaps", { kind: "graph-verify", results: 5 });
     seedJob("cancelled", "cancelled", { kind: "future-kind", results: 2, used: 1 });
     seedJob("failed", "failed", { reason: "Could not read the checkout", failures: 3 });
-    const jobs = MachineJobsSchema.parse(await (await request("/jobs")).json());
+    const raw = await (await request("/jobs")).text();
+    expect(raw).not.toMatch(/cost|tokens|could not read the checkout/i);
+    const jobs = MachineJobsSchema.parse(JSON.parse(raw));
     const byId = Object.fromEntries(jobs.map((job) => [job.id, job]));
     expect(byId.running).toMatchObject({
       repoId: repo.id, label: "File index", kind: "file-index", state: { phase: "running" },
       activity: "Reading 412 of 1,180 files", progress: { completed: 412, total: 1180 },
-      result: { verb: "Mapped", unit: "file", count: 412 }, cost: null, started: at(-4000),
+      result: { verb: "Mapped", unit: "file", count: 412 }, started: at(-4000),
     });
     expect(byId.pausing).toMatchObject({ state: { phase: "running", pausing: true } });
     expect(byId.pausing.progress).toBeUndefined();
     expect(byId.stopping).toMatchObject({ state: { phase: "running", stopping: true } });
     expect(byId.stopping.progress).toBeUndefined();
-    expect(byId.paused).toMatchObject({ state: { phase: "paused" }, progress: { completed: 1234, total: 2345 }, cost: { usedTokens: 4 } });
-    expect(byId.queued).toMatchObject({ state: { phase: "queued" }, cost: null });
+    expect(byId.paused).toMatchObject({ state: { phase: "paused" }, progress: { completed: 1234, total: 2345 } });
+    expect(byId.queued).toMatchObject({ state: { phase: "queued" } });
     expect(byId.queued.progress).toBeUndefined();
-    expect(byId.waiting).toMatchObject({ state: { phase: "waiting", reason: "Waiting: offline" }, cost: null });
-    expect(byId.done).toMatchObject({ state: { phase: "done" }, result: { verb: "Learned", count: 8 }, cost: null });
+    expect(byId.waiting).toMatchObject({ state: { phase: "waiting", reason: "Offline. Deep analysis continues when the connection returns." } });
+    expect(byId.done).toMatchObject({ state: { phase: "done" }, result: { verb: "Learned", count: 8 } });
     expect(byId.done.activity).toBeUndefined();
     expect(byId.gaps).toMatchObject({ state: { phase: "doneWithGaps" }, result: { verb: "Checked", count: 5 } });
     expect(byId.cancelled.state).toEqual({ phase: "stopped" });
     expect(byId.cancelled.result).toBeUndefined();
-    expect(byId.failed.state).toEqual({ phase: "failed", cause: "Could not read the checkout", identicalFailures: 3 });
+    expect(byId.failed.state).toEqual({ phase: "failed", cause: "MEX couldn’t finish the last step.", identicalFailures: 3 });
   });
 
   it("rejects cross-origin writes, missing CSRF, bad bodies, and unknown IDs", async () => {
@@ -455,9 +550,10 @@ describe("machine Hub Jobs", () => {
     expect(repeated.status).toBe(409);
     expect(MachineJobConflictSchema.parse(await repeated.json()).job.state).toEqual({ phase: "running", pausing: true });
     expect(sql.get()).toEqual(before);
-    const stopped = await action("job", { action: "stop", expectedState: "running" });
-    expect(MachineJobActionResponseSchema.parse(await stopped.json()).state).toEqual({ phase: "running", stopping: true });
-    expect(sql.get()?.request).toBe("cancel");
+    expect((await action("job", { action: "stop", expectedState: "running" })).status).toBe(409);
+    writer.db.prepare("UPDATE jobs SET request=NULL,state='paused' WHERE id='job'").run();
+    const stopped = await action("job", { action: "stop", expectedState: "paused" });
+    expect(MachineJobActionResponseSchema.parse(await stopped.json()).state.phase).toBe("stopped");
   });
 
   it("rejects changes to parameters between validation and the request transaction", async () => {
@@ -524,8 +620,8 @@ describe("machine Hub events", () => {
     writer.db.prepare("UPDATE jobs SET tokens_used=10 WHERE id='job'").run();
     receipt("first", at(-100), "given");
     vi.advanceTimersByTime(2000);
-    expect(change(await chunk(reader))).toEqual({ topics: ["jobs", "home"] });
-    expect(change(await chunk(second))).toEqual({ topics: ["jobs", "home"] });
+    expect(change(await chunk(reader))).toEqual({ topics: ["home"] });
+    expect(change(await chunk(second))).toEqual({ topics: ["home"] });
 
     vi.advanceTimersByTime(21_000);
     expect(await chunk(reader)).toBe(": keepalive\n\n" + pulse);

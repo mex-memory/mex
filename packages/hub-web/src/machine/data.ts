@@ -24,7 +24,12 @@ export function queryOptions(events: HubEventState) {
 
 export function useHome(events: HubEventState) {
   const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
-  return useQuery({ queryKey: ["home", tz], queryFn: () => getHome(tz), ...queryOptions(events) });
+  const options = queryOptions(events);
+  return useQuery({
+    queryKey: ["home", tz], queryFn: () => getHome(tz), ...options,
+    refetchInterval: query => query.state.data?.activityUpdating || query.state.data?.pending
+      ? POLL_MS : options.refetchInterval,
+  });
 }
 
 export function useReviewCount(events: HubEventState) {

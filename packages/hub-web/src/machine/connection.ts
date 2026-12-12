@@ -100,6 +100,8 @@ export function useMachineConnection() {
         queryClient.removeQueries({ queryKey: PROJECTS_KEY });
         queryClient.removeQueries({ queryKey: ["home"] });
         queryClient.removeQueries({ queryKey: ["jobs"] });
+        queryClient.removeQueries({ queryKey: ["sessions"] });
+        queryClient.removeQueries({ queryKey: ["usage"] });
         queryClient.removeQueries({ queryKey: ["knowledge"] });
         queryClient.removeQueries({ queryKey: ["review"] });
         queryClient.removeQueries({ queryKey: ["agents"] });

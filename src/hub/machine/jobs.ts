@@ -2,32 +2,91 @@ import type { MachineJob, MachineJobActionRequest } from "@mex/hub-contracts/mac
 import { createHash } from "node:crypto";
 import { ensureBackground } from "../../record/background.js";
 import { openRecordReadOnly, type RecordReader, type RecordWriter } from "../../record/index.js";
-import { jobListItem, listJobs, MAX_SAME_FAILURES, requestJob, type JobListItem, type JobRow } from "../../record/jobs.js";
+import { blockedReason, jobKind, MAX_SAME_FAILURES, requestJob, type JobRow } from "../../record/jobs.js";
 import type { LocationOptions } from "../../record/location.js";
 import "../../record/job-kinds.js";
-import { deepActivity, deepFailure, deepProgress } from "./deep-analysis.js";
+import { displayDeepText } from "../../learn-deeper/activity.js";
+import { WEEKLY_KIND, WEEKLY_SCHEDULE_KEY, WeeklySchedule } from "../../learn-deeper/weekly-schedule.js";
+import { waitClearsAt } from "../../record/wait-hold.js";
+import { weeklyRefreshPreference } from "../../settings/values.js";
+import { deepActivity, deepFailure, deepProgress, deepTimeLeft, deepWaiting, OPENED_DEEP_COMPLETION } from "./deep-analysis.js";
 import { readStore } from "./read.js";
 
 const JOB_LIMIT = 100;
 const groupedCount = "(?:\\d{1,3}(?:,\\d{3})+|\\d+)";
 const progressPattern = new RegExp(`(?<![\\w.,+-])(${groupedCount})\\s+of\\s+(${groupedCount})(?![\\w]|[.,]\\d)`, "giu");
 type WithWriter = <T>(use: (writer: RecordWriter) => T) => T;
-type JobProjection = JobListItem & { id: string };
-type JobDetails = Pick<JobRow, "id" | "project_id" | "failures" | "params">;
+type JobRead = Pick<RecordReader, "all" | "get" | "setting">;
+const deepKind = "learn-deeper";
+const completionKey = (id: string) => OPENED_DEEP_COMPLETION + id;
+const isFinished = (state: JobRow["state"]) => state === "done" || state === "done with gaps";
 
-function stateFor(job: JobProjection, failures: number): MachineJob["state"] {
+function stateFor(job: JobRow, wait?: MachineJob["wait"], failure?: MachineJob["failure"]): MachineJob["state"] {
   switch (job.state) {
     case "running": return {
       phase: "running",
-      ...(job.pending === "pause" ? { pausing: true } : {}),
-      ...(job.pending === "cancel" ? { stopping: true } : {}),
+      ...(job.request === "pause" ? { pausing: true } : {}),
+      ...(job.request === "cancel" ? { stopping: true } : {}),
     };
-    case "waiting": return { phase: "waiting", reason: job.reason ?? "ready when work can continue" };
-    case "failed": return { phase: "failed", cause: job.reason || "The job could not finish", identicalFailures: failures };
+    case "waiting": return { phase: "waiting", reason: wait?.reason ?? "MEX will try again when work can continue." };
+    case "failed": return { phase: "failed", cause: failure!.meaning, identicalFailures: job.failures };
     case "done with gaps": return { phase: "doneWithGaps" };
     case "cancelled": return { phase: "stopped" };
     default: return { phase: job.state };
   }
+}
+
+function dateTime(value: string | number | null | undefined): string | undefined {
+  if (value === null || value === undefined) return;
+  const date = new Date(value);
+  return Number.isFinite(date.getTime()) ? date.toISOString() : undefined;
+}
+
+function parseJson(raw: string | null | undefined): unknown {
+  try { return raw && raw.length <= 65_536 ? JSON.parse(raw) : undefined; } catch { return undefined; }
+}
+
+function runner(params: unknown) {
+  const agent = (params as { agent?: unknown } | null)?.agent;
+  return agent === "codex" ? "Codex" : agent === "claude" || agent === "claude-code" ? "Claude Code" : undefined;
+}
+
+function failureFor(job: JobRow, deep: boolean): MachineJob["failure"] {
+  if (job.state !== "failed") return;
+  const reason = job.reason ?? "";
+  if (/SQLITE_BUSY|database.*(?:busy|locked)/iu.test(reason)) {
+    return { code: "RECORD_DB_BUSY", meaning: "The MEX database was busy. Try again shortly." };
+  }
+  const meaning = /permission denied|EACCES|EPERM/iu.test(reason)
+    ? "MEX couldn’t open a folder or file because access was denied."
+    : /space left|disk full|SQLITE_FULL/iu.test(reason) ? "There isn’t enough disk space to finish."
+    : deep ? deepFailure(job.reason) : "MEX couldn’t finish the last step.";
+  return { code: "JOB_FAILED", meaning };
+}
+
+function safeProgress(raw: string | null): string | undefined {
+  return raw && !/\b(?:tokens?|cost|ceiling|lease|verdict|receipt|daemon|lane)\b|[$€£]\s*\d/iu.test(raw)
+    ? displayDeepText(raw) : undefined;
+}
+
+function waitFor(reader: JobRead, job: JobRow, deep: boolean, activity: ReturnType<typeof deepActivity>): MachineJob["wait"] {
+  const wait = deep ? deepWaiting(reader, job, activity) : undefined;
+  if (wait) {
+    const { ahead, ...details } = wait;
+    if (!ahead) return details;
+    const minutes = ahead.seconds === undefined ? undefined : Math.max(1, Math.ceil(ahead.seconds / 60));
+    return { ...details, reason: `Waiting: ${ahead.name} ${minutes ? `finishes in about ${minutes} min (estimate)` : "runs first"}.` };
+  }
+  if (job.state === "queued") return { reason: safeProgress(blockedReason(reader, job) ?? null) ?? "Next in line. Starts when the current work is done." };
+  if (job.state !== "waiting") return;
+  const reason = job.reason ?? "";
+  return {
+    reason: /off here/iu.test(reason) ? "MEX is off here. Turn it on to continue."
+      : /offline|could not be reached/iu.test(reason) ? "Offline. MEX will continue when the connection returns."
+      : /space left|disk full|not enough disk space/iu.test(reason) ? "Free up disk space so MEX can continue."
+      : "MEX will try again when work can continue.",
+    until: dateTime(waitClearsAt(job.checkpoint)),
+  };
 }
 
 function progressFor(activity: string | null): MachineJob["progress"] {
@@ -49,7 +108,10 @@ function resultFor(kind: string, count: number): MachineJob["result"] {
     case "learn-deeper":
     case "learn-deeper-weekly":
     case "session-learn": return { verb: "Learned", count, unit: "rule" };
-    case "file-index": return { verb: "Mapped", count, unit: "file" };
+    case "file-index":
+    case "graph-build":
+    case "graph-refresh": return { verb: "Mapped", count, unit: "file" };
+    case "code-facts": return { verb: "Learned", count, unit: "fact" };
     case "check":
     case "knowledge-check":
     case "judge": return { verb: "Checked", count, unit: "rule" };
@@ -58,47 +120,85 @@ function resultFor(kind: string, count: number): MachineJob["result"] {
   }
 }
 
-function toHubJob(job: JobProjection, details: JobDetails | undefined, reader?: Pick<RecordReader, "setting">): MachineJob {
-  const deep = job.kind === "learn-deeper" || job.kind === "learn-deeper-weekly";
-  const count = deep && reader && details?.project_id ? deepProgress(deepActivity(reader, details.project_id, job.id)) : undefined;
-  const progress = count?.total ? { completed: count.done, total: count.total } : deep ? undefined : progressFor(job.doing);
-  const state = stateFor(job, details?.failures ?? 0);
-  if (deep && state.phase === "failed") state.cause = deepFailure(job.reason ?? null);
-  if (job.kind === "learn-deeper" && state.phase === "waiting") state.reason = "Open Deep analysis to see why it’s waiting.";
-  const { used, estimate } = job.tokens;
+function readSchedule(reader: JobRead, repoId: string): MachineJob["schedule"] {
+  if (weeklyRefreshPreference(reader, repoId) === "off") return;
+  const schedule = WeeklySchedule.safeParse(parseJson(reader.setting(repoId, WEEKLY_SCHEDULE_KEY)));
+  if (!schedule.success) return;
   return {
-    id: job.id, repoId: details?.project_id ?? "", label: job.label, kind: job.kind,
-    state,
-    activity: deep ? undefined : job.doing ?? undefined,
-    progress,
-    result: resultFor(job.kind, job.results),
-    cost: !deep && (used || estimate !== null) ? {
-      estimatedTokens: estimate ?? 0, ...(used ? { usedTokens: used } : {}),
-      ...(job.kind === "learn-deeper-weekly" && (job.state === "queued" || job.state === "waiting") ? { startsWhenIdle: true } : {}),
-    } : null,
-    started: new Date(job.createdAt).toISOString(),
+    since: schedule.data.since, due: new Date(schedule.data.due).toISOString(),
+    waitsForIdle: reader.setting("global", "learning.weekly.waitForIdle") !== "false",
+  };
+}
+
+function toHubJob(reader: JobRead, job: JobRow): MachineJob {
+  const deep = job.kind === deepKind || job.kind === WEEKLY_KIND;
+  const finished = isFinished(job.state);
+  const repoId = job.project_id ?? "";
+  const activity = deep && repoId ? deepActivity(reader, repoId, job.id) : {};
+  const count = deepProgress(activity);
+  const wait = waitFor(reader, job, deep, activity);
+  const failure = failureFor(job, deep);
+  const details = parseJson(job.checkpoint) as { recovered?: number } | undefined;
+  const doing = !finished && job.state !== "cancelled" && job.state !== "failed"
+    ? (deep ? undefined : safeProgress(job.progress)) : undefined;
+  return {
+    id: job.id, repoId, kind: job.kind,
+    label: job.kind === deepKind ? "Deep analysis" : job.kind === WEEKLY_KIND ? "Weekly refresh" : jobKind(job.kind)?.label ?? "Unknown job",
+    state: stateFor(job, wait, failure),
+    pending: job.request ?? undefined,
+    activity: doing,
+    progress: count?.total ? { completed: count.done, total: count.total } : progressFor(doing ?? null),
+    progressUnit: count?.unit,
+    result: job.state === "cancelled" && deep ? undefined : resultFor(job.kind, job.results),
+    started: dateTime(job.created_at), finished: dateTime(job.finished_at),
+    agent: deep ? runner(parseJson(job.params)) : undefined,
+    startedByYou: job.kind === deepKind,
+    seconds: deep && !finished && !wait && job.state === "running" ? deepTimeLeft(job, activity) : undefined,
+    wait,
+    resumed: details?.recovered === 1,
+    schedule: job.kind === WEEKLY_KIND && !finished ? readSchedule(reader, repoId) : undefined,
+    failure,
+    completionOpened: job.kind === deepKind && finished ? reader.setting(repoId, completionKey(job.id)) !== undefined : undefined,
   };
 }
 
 export function readHubJobs(location: LocationOptions, focusedId?: string): MachineJob[] {
   return readStore(openRecordReadOnly, location, (reader) => {
     if (!reader) return [];
-    const jobs = listJobs(reader, JOB_LIMIT);
-    if (!jobs.length) return [];
-    const details = reader.all<JobDetails>(`SELECT id,project_id,failures,params FROM jobs
-      WHERE id IN (SELECT value FROM json_each(?)) LIMIT ?`, JSON.stringify(jobs.map(({ id }) => id)), JOB_LIMIT);
-    const byId = new Map(details.map((row) => [row.id, row]));
-    const list = jobs.map((job) => toHubJob(job, byId.get(job.id), reader));
-    if (focusedId && !byId.has(focusedId)) {
-      const focused = reader.get<JobWithProject>(jobById, focusedId);
-      if (focused) return [...list.slice(0, JOB_LIMIT - 1), projectCurrent(reader, focused)];
+    const jobs = reader.all<JobRow>(`SELECT * FROM jobs
+      ORDER BY CASE
+        WHEN state IN ('running','queued','waiting','paused') THEN 0
+        WHEN kind=? AND state IN ('done','done with gaps') AND NOT EXISTS (
+          SELECT 1 FROM settings WHERE scope=jobs.project_id AND key=?||jobs.id
+        ) THEN 1
+        WHEN state='failed' THEN 2
+        ELSE 3
+      END, created_at DESC,id DESC LIMIT ?`, deepKind, OPENED_DEEP_COMPLETION, JOB_LIMIT);
+    const list = jobs.map((job) => toHubJob(reader, job));
+    if (focusedId && !jobs.some(({ id }) => id === focusedId)) {
+      const focused = reader.get<JobRow>(jobById, focusedId);
+      if (focused) return [...list.slice(0, JOB_LIMIT - 1), toHubJob(reader, focused)];
     }
-    return list;
+    const weekly = new Set(jobs.filter(row => row.kind === WEEKLY_KIND && !isFinished(row.state) && row.state !== "cancelled")
+      .map(row => row.project_id));
+    const projects = reader.all<{ scope: string }>(`SELECT s.scope FROM settings s JOIN projects p ON p.id=s.scope
+      WHERE s.key=? ORDER BY s.scope LIMIT ?`, WEEKLY_SCHEDULE_KEY, JOB_LIMIT);
+    const upcoming = projects.flatMap(({ scope }): MachineJob[] => {
+      const schedule = !weekly.has(scope) && readSchedule(reader, scope);
+      return schedule ? [{
+        id: "weekly:" + scope, repoId: scope, kind: WEEKLY_KIND, label: "Weekly refresh",
+        state: { phase: "queued" }, schedule: { ...schedule, scheduledOnly: true },
+      }] : [];
+    }).sort((a, b) => a.schedule!.due.localeCompare(b.schedule!.due));
+    const firstDone = list.findIndex(job => ["done", "doneWithGaps", "stopped"].includes(job.state.phase));
+    if (firstDone !== -1) list.splice(firstDone, 0, ...upcoming.slice(0, JOB_LIMIT - firstDone));
+    else list.push(...upcoming);
+    return list.slice(0, JOB_LIMIT);
   });
 }
 
 export function jobsFingerprint(location: LocationOptions): string {
-  // Includes live progress and token use, which can change without updated_at.
+  // Includes live progress and opened completions, which can change without updated_at.
   return createHash("sha256").update(JSON.stringify(readHubJobs(location))).digest("base64url");
 }
 
@@ -108,46 +208,50 @@ function canRequest(job: JobRow, action: MachineJobActionRequest["action"]): boo
   const { state, request } = job;
   switch (action) {
     case "pause": return (state === "running" && request === null) || state === "queued" || state === "waiting";
-    case "stop": return (state === "running" && request !== "cancel") || ["queued", "waiting", "paused", "failed"].includes(state);
-    case "resume": return (state === "running" && request === "pause") || state === "paused" || state === "waiting";
+    case "stop": return (state === "running" && request === null) || ["queued", "waiting", "paused", "failed"].includes(state);
+    case "resume": return state === "paused" || state === "waiting";
     case "reset": return state === "failed" && job.failures >= MAX_SAME_FAILURES;
+    case "openCompletion": return job.kind === deepKind && !!job.project_id && isFinished(state);
   }
 }
 
 type ActionResult = { status: 404 } | { status: 200 | 409; job: MachineJob };
-type JobWithProject = JobRow & { root_path: string | null };
-const jobById = `SELECT jobs.*, projects.root_path FROM jobs
-  LEFT JOIN projects ON projects.id=jobs.project_id WHERE jobs.id=? LIMIT 1`;
-
-function projectCurrent(reader: Pick<RecordReader, "all">, row: JobWithProject): MachineJob {
-  return toHubJob(jobListItem(reader, row, 1), row);
-}
+const jobById = "SELECT * FROM jobs WHERE id=? LIMIT 1";
 
 export function changeHubJob(
   location: LocationOptions, withWriter: WithWriter, env: NodeJS.ProcessEnv | undefined,
   id: string, { action, expectedState }: MachineJobActionRequest,
 ): ActionResult {
-  const before = readStore(openRecordReadOnly, location, (reader): { row: JobWithProject } | { conflict: MachineJob } | undefined => {
-    const row = reader?.get<JobWithProject>(jobById, id);
+  const before = readStore(openRecordReadOnly, location, (reader): { row: JobRow } | { conflict: MachineJob } | undefined => {
+    const row = reader?.get<JobRow>(jobById, id);
     if (!reader || !row) return undefined;
-    if (row.state !== expectedState || !canRequest(row, action)) return { conflict: projectCurrent(reader, row) };
+    if (row.state !== expectedState || !canRequest(row, action)) return { conflict: toHubJob(reader, row) };
     return { row };
   });
   if (!before) return { status: 404 };
   if ("conflict" in before) return { status: 409, job: before.conflict };
 
   const result = withWriter<ActionResult>((writer) => {
-    const read: Pick<RecordReader, "all"> = {
+    const read: JobRead = {
       all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never,
+      get: (sql, ...args) => writer.db.prepare(sql).get(...args) as never,
+      setting: (scope, key) => writer.setting(scope, key),
     };
-    const current = writer.db.prepare(jobById).get(id) as JobWithProject | undefined;
+    const current = writer.db.prepare(jobById).get(id) as JobRow | undefined;
     if (!current) return { status: 404 };
     // A second request can arrive before the runner applies a pause or stop.
     // Compare those request flags in addition to the client's state.
     const initial = before.row;
     if (current.state !== initial.state || current.params !== initial.params || current.request !== initial.request
       || !canRequest(current, action)) {
-      return { status: 409, job: projectCurrent(read, current) };
+      return { status: 409, job: toHubJob(read, current) };
+    }
+
+    if (action === "openCompletion") {
+      // The key is private to this run. Reopening it from another tab is harmless.
+      writer.db.prepare("INSERT OR IGNORE INTO settings(scope,key,value) VALUES(?,?,?)")
+        .run(current.project_id!, completionKey(id), "yes");
+      return { status: 200, job: toHubJob(read, current) };
     }
 
     const changes = writer.db.prepare("SELECT total_changes() AS count");
@@ -159,10 +263,10 @@ export function changeHubJob(
       if (!writer.db.prepare("SELECT 1 FROM jobs WHERE id=? LIMIT 1").get(id)) return { status: 404 };
       throw error;
     }
-    const job = projectCurrent(read, { ...updated, root_path: current.root_path });
+    const job = toHubJob(read, updated);
     const changed = changes.get()?.count !== priorChanges && (updated.state !== current.state || updated.request !== current.request);
     return { status: changed ? 200 : 409, job };
   });
-  if (result.status === 200 && (byAction[action] === "resume" || byAction[action] === "cancel" && result.job.state.phase !== "stopped")) ensureBackground({ ...location, force: true, env });
+  if (result.status === 200 && action !== "openCompletion" && (byAction[action] === "resume" || byAction[action] === "cancel" && result.job.state.phase !== "stopped")) ensureBackground({ ...location, force: true, env });
   return result;
 }

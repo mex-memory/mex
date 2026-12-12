@@ -1,222 +1,129 @@
-import { useCallback, useId, useLayoutEffect, useRef, useState } from "react";
 import type { MachineProject } from "@mex/hub-contracts/machine";
-import { ArrowRight, ChevronRight } from "lucide-react";
+import { ArrowRight } from "lucide-react";
+import { useId, useLayoutEffect, useRef, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
 } from "../components/primitives/alert-dialog";
 import { Button } from "../components/primitives/button";
-import { JobProgress, JobStatus, jobIsActive, jobLabel, jobResultAmount } from "./JobStatus";
-import { jobHash } from "./job-links";
-import { localDateTime } from "./local-time";
+import { DeepStopDialog } from "./DeepAnalysis";
+import { jobHash, runHref } from "./job-links";
+import { jobIsActive, jobLabel, jobProgressPercent, JobStatus, jobResultAmount } from "./JobStatus";
+import { formatLocalClock, localShortDate, relativeTime } from "./local-time";
 import type { HubJob, JobAction } from "./types";
-import { HubPageHeader, PageRequestState, type PageLoad } from "./ui";
+import { CopyButton, HubPageHeader, PageRequestState, type PageLoad } from "./ui";
 import styles from "./jobs.module.css";
-import shared from "./machine.module.css";
 
-const order = new Intl.PluralRules("en", { type: "ordinal" });
-const suffix: Partial<Record<Intl.LDMLPluralRule, string>> = { one: "st", two: "nd", few: "rd" };
-function startsWhenIdle({ cost, kind, state }: HubJob) {
-  return (state.phase === "queued" || state.phase === "waiting") && (cost?.startsWhenIdle || kind === "learn-deeper-weekly");
-}
-
-type ActionState = { action: JobAction; pending: boolean };
 type ChangeJob = (job: HubJob, action: JobAction) => void | Promise<void>;
+type ActionState = { action: JobAction; error?: boolean };
+const running = (job: HubJob) => job.state.phase === "running";
+const deep = (job: HubJob) => job.kind === "learn-deeper";
+const number = new Intl.NumberFormat();
+const stoppedByRequest = (job: HubJob) => job.state.phase === "running" && job.state.stopping;
 
-interface JobControls {
-  changeJob: ChangeJob;
-  confirmStop: (job: HubJob, trigger: HTMLButtonElement) => void;
-  states: ReadonlyMap<string, ActionState>;
-  focusLinkedJob: (toggle: HTMLButtonElement) => void;
+function progressText(job: HubJob) {
+  if (job.wait || !running(job)) return;
+  const { activity, progress, progressUnit, seconds, result } = job;
+  const reading = progress && progressUnit && `${progressUnit === "pull requests" ? "Reading reviews" : "Reading data"}: ${number.format(progress.completed)} of ${number.format(progress.total)} ${progressUnit}`;
+  const estimate = seconds === undefined ? undefined : `about ${Math.max(1, Math.ceil(seconds / 60))} min left (estimate)`;
+  const count = result ? jobResultAmount(job) + " so far" : undefined;
+  return [reading ?? activity, estimate, count].filter(Boolean).join(" · ");
 }
 
-function actionProgress(action: JobAction) {
-  if (action === "pause") return "Pausing after this batch…";
-  if (action === "stop") return "Stopping after this batch…";
-  return "Resuming…";
-}
-
-function JobNextAction({ job, actionState, changeJob }: { job: HubJob; actionState?: ActionState; changeJob: ChangeJob }) {
-  const reasonId = useId();
-  let action: JobAction;
-  let label: string;
-  let reason: string | undefined;
-
-  switch (job.state.phase) {
-    case "running":
-      action = "pause";
-      label = "Pause";
-      if (job.state.stopping) reason = actionProgress("stop");
-      else if (job.state.pausing) reason = actionProgress("pause");
-      break;
-    case "paused":
-      action = "resume";
-      label = "Resume";
-      break;
-    case "failed":
-      action = "reset";
-      label = "Reset this job";
-      if (job.state.identicalFailures < 3) reason = "Available after 3 identical failures.";
-      break;
-    default:
-      return null;
-  }
-
-  if (actionState?.pending) reason = actionProgress(actionState.action);
-  const error = actionState && !actionState.pending && actionState.action !== "stop";
-  return (
-    <div className={styles.nextAction}>
-      <Button
-        aria-describedby={reason || error ? reasonId : undefined}
-        disabled={reason !== undefined}
-        onClick={() => void changeJob(job, action)}
-        size="sm"
-        type="button"
-        variant="outline"
-      >
-        {label}
-      </Button>
-      {(reason || error) && (
-        <p className={styles.disabledReason} id={reasonId} role="status">{reason ?? "Couldn’t update this job. Try again."}</p>
-      )}
-    </div>
-  );
-}
-
-function JobRow({ job, repoName, position, controls, linked }: {
-  job: HubJob;
-  repoName?: string;
-  position?: number;
-  controls: JobControls;
-  linked: boolean;
+function ActionButtons({ job, state, submit, stop }: {
+  job: HubJob; state?: ActionState; submit: ChangeJob; stop: (button: HTMLButtonElement) => void;
 }) {
-  const [expanded, setExpanded] = useState(linked);
-  const toggle = useRef<HTMLButtonElement>(null);
-  const { focusLinkedJob } = controls;
+  const id = useId();
+  if (job.schedule?.scheduledOnly) return null;
+  const phase = job.state.phase;
+  const failed = phase === "failed";
+  const isPausing = job.pending === "pause" || (job.state.phase === "running" && job.state.pausing) || state?.action === "pause" && !state.error;
+  const isStopping = job.pending === "cancel" || stoppedByRequest(job) || state?.action === "stop" && !state.error;
+  const pending = isPausing ? "Pausing after this batch." : isStopping ? "Stopping after this batch." : state && !state.error ? "Asking MEX to continue…" : undefined;
+  const unavailable = job.state.phase === "failed" && job.state.identicalFailures < 3
+    ? "This job needs its cause fixed before it can run again. Check the details." : undefined;
+  const waitReason = job.wait?.reason ?? (job.state.phase === "waiting" ? job.state.reason : "");
+  const signIn = phase === "waiting" && /sign in/iu.test(waitReason);
+  const action = failed ? "reset" : phase === "paused" || signIn ? "resume" : "pause";
+  const label = failed ? "Try again" : action === "resume" ? "Resume" : "Pause";
+  const blocked = pending ?? unavailable;
+  return <div>
+    <div className={styles.actions}>
+      {(failed || phase !== "queued") && <Button size="sm" type="button" variant={failed ? "default" : "outline"}
+        disabled={!!blocked} aria-describedby={blocked ? id : undefined} onClick={() => void submit(job, action)}>{label}</Button>}
+      {!failed && <Button size="sm" type="button" variant="outline" aria-haspopup="dialog"
+        disabled={!!pending} aria-describedby={pending ? id : undefined} onClick={event => stop(event.currentTarget)}>Stop</Button>}
+      {failed && job.failure && <CopyButton text={job.failure.code + ": " + job.failure.meaning} label="Copy details" />}
+    </div>
+    {(blocked || state?.error) && <p className={styles.muted} id={id} role="status">{blocked ?? "Couldn’t update this job. Try again."}</p>}
+  </div>;
+}
+
+function JobRow({ job, repo, linked, action, submit, confirm }: {
+  job: HubJob; repo?: string; linked: boolean; action?: ActionState; submit: ChangeJob;
+  confirm: (job: HubJob, button: HTMLButtonElement) => void;
+}) {
+  const title = useRef<HTMLHeadingElement>(null);
+  const { search, key: locationKey } = useLocation();
   useLayoutEffect(() => {
     if (!linked) return;
-    setExpanded(true);
-    if (toggle.current) focusLinkedJob(toggle.current);
-  }, [focusLinkedJob, linked]);
-  const detailsId = useId();
-  const stopStatusId = useId();
-  const actionState = controls.states.get(job.id);
-  const stopping = job.state.phase === "running" && job.state.stopping;
-  const canStop = jobIsActive(job) || job.state.phase === "queued";
-  const stopStatus = stopping ? actionProgress("stop")
-    : actionState?.action === "stop" ? (actionState.pending ? actionProgress("stop") : "Couldn’t stop this job. Try again.") : undefined;
-  const label = jobLabel(job);
-  const identity = repoName ? `${label} · ${repoName}` : label;
-
-  return (
-    <li className={styles.job}>
-      <div className={styles.jobTop}>
-        <button
-          aria-controls={detailsId}
-          aria-expanded={expanded}
-          className={styles.jobToggle}
-          onClick={() => setExpanded(!expanded)}
-          ref={toggle}
-          type="button"
-        >
-          <ChevronRight aria-hidden="true" className={styles.chevron} />
-          <span className={styles.identity} title={identity}>
-            <strong>{label}</strong>{repoName && <> · {repoName}</>}
-          </span>
-          <JobStatus job={job} />
-          <span className={styles.work}>
-            {job.activity && <span className={styles.activity} title={job.activity}>{job.activity}</span>}
-            <JobProgress job={job} />
-          </span>
-        </button>
-        <JobNextAction actionState={actionState} changeJob={controls.changeJob} job={job} />
+    title.current?.focus({ preventScroll: true });
+    title.current?.scrollIntoView?.({ block: "nearest" });
+  }, [linked, locationKey]);
+  const waiting = job.wait?.reason ?? (job.state.phase === "waiting" ? job.state.reason : undefined);
+  const phase = job.state.phase;
+  const finished = phase === "done" || phase === "doneWithGaps" || phase === "stopped";
+  const titleText = <>{jobLabel(job)}{repo && <> · <code>{repo}</code></>}</>;
+  if (finished) {
+    const duration = job.started && job.finished ? Date.parse(job.finished) - Date.parse(job.started) : undefined;
+    const detail = [jobResultAmount(job),
+      duration === undefined || duration < 0 ? undefined : duration < 60_000 ? `${Math.floor(duration / 1000)} s` : `${Math.floor(duration / 60_000)} min`,
+      job.finished && localShortDate.format(new Date(job.finished)),
+    ].filter(Boolean).join(" · ");
+    return <li className={styles.doneRow} id={jobHash(job.id).slice(1)}>
+      <h3 ref={title} tabIndex={-1}>{deep(job) ? <Link to={runHref(job.repoId, search, job.id)}
+        onClick={() => { if (phase !== "stopped") void Promise.resolve(submit(job, "openCompletion")).catch(() => {}); }}>{titleText}</Link> : titleText}</h3>
+      <p>{phase !== "done" && <JobStatus job={job} />} {detail}</p>
+    </li>;
+  }
+  const progress = jobProgressPercent(job);
+  const timing = job.started ? relativeTime(new Date(job.started), new Date(), true) : undefined;
+  const schedule = job.schedule;
+  return <li className={styles.job} data-phase={phase} aria-label={jobLabel(job) + (repo ? " · " + repo : "")} id={jobHash(job.id).slice(1)}>
+    <div className={styles.jobTop}>
+      <div>
+        <h3 ref={title} tabIndex={-1}>{titleText}</h3>
+        {timing && phase !== "failed" && <p className={styles.muted}>
+          {job.startedByYou ? "Started by you " : "Added "}<time dateTime={job.started}>{timing}</time>{job.agent && " · runs with " + job.agent}
+        </p>}
       </div>
-      <div className={styles.details} hidden={!expanded} id={detailsId}>
-        <ul aria-label="Job details" className={styles.facts} role="list">
-          {job.result && <li>{job.result.verb} {jobResultAmount(job)}</li>}
-          {startsWhenIdle(job) && <li>Starts when you’re not coding</li>}
-          {job.started && <li>Added <time dateTime={job.started}>{localDateTime.format(new Date(job.started))}</time></li>}
-          {position !== undefined && <li>{position}{suffix[order.select(position)] ?? "th"} in line</li>}
-        </ul>
-        {canStop && (
-          <div className={styles.nextAction}>
-            <Button
-              aria-describedby={stopStatus ? stopStatusId : undefined}
-              aria-haspopup="dialog"
-              disabled={Boolean(stopping || actionState?.pending)}
-              onClick={(event) => controls.confirmStop(job, event.currentTarget)}
-              size="sm"
-              type="button"
-              variant="ghost"
-            >
-              Cancel
-            </Button>
-            {stopStatus && <p className={styles.disabledReason} id={stopStatusId} role="status">{stopStatus}</p>}
-          </div>
-        )}
-      </div>
-    </li>
-  );
-}
-
-interface JobListProps {
-  jobs: readonly HubJob[];
-  repoNames?: ReadonlyMap<string, string>;
-  positions?: ReadonlyMap<string, number>;
-  linkedJob?: string;
-  controls: JobControls;
-}
-
-function JobList({ jobs, repoNames, positions, controls, linkedJob }: JobListProps) {
-  return (
-    <ul className={styles.jobs} role="list">
-      {jobs.map((job) => (
-        <JobRow
-          controls={controls}
-          job={job}
-          key={job.id}
-          linked={job.id === linkedJob}
-          position={positions?.get(job.id)}
-          repoName={repoNames && job.repoId ? repoNames.get(job.repoId) ?? "Unknown repo" : undefined}
-        />
-      ))}
-    </ul>
-  );
-}
-
-function JobSection({ title, ...list }: { title: string } & JobListProps) {
-  const titleId = useId();
-  if (list.jobs.length === 0) return null;
-
-  return (
-    <section aria-labelledby={titleId} className={styles.section}>
-      <h2 id={titleId}>{title}</h2>
-      <JobList {...list} />
-    </section>
-  );
-}
-
-function FinishedJobs(list: JobListProps) {
-  if (list.jobs.length === 0) return null;
-
-  return (
-    <details className={styles.finished} open={list.jobs.some(({ id }) => id === list.linkedJob) || undefined}>
-      <summary className={styles.finishedToggle}>
-        <h2>
-          <ChevronRight aria-hidden="true" className={styles.chevron} />
-          Finished in the last 7 days ({list.jobs.length})
-        </h2>
-      </summary>
-      <JobList {...list} />
-    </details>
-  );
+      {phase !== "queued" && <JobStatus job={job} />}
+    </div>
+    {job.resumed && <p>Resumed after sleep · 1 batch redone</p>}
+    {progress !== undefined && jobIsActive(job) && <progress className={styles.progress} aria-label={jobLabel(job) + " progress"} max={100} value={progress} />}
+    {phase === "failed" ? <>
+      <p>{job.state.phase === "failed" && job.state.identicalFailures >= 3 && <strong>Stopped after 3 tries. </strong>}
+        {job.state.phase === "failed" && job.state.cause}</p>
+      <p className={styles.muted}>Everything else in this repo works.</p>
+    </> : <>
+      {schedule && <p>Reads pull requests merged since <time dateTime={schedule.since}>{localShortDate.format(new Date(schedule.since))}</time>.
+        {" "}Due by <time dateTime={schedule.due}>{localShortDate.format(new Date(schedule.due))}</time>.
+        {schedule.waitsForIdle && !waiting?.includes("10 minutes") && " Starts once you haven’t had a session for 10 minutes."}</p>}
+      {waiting && <p>{waiting}
+        {job.wait?.position && <> Place {number.format(job.wait.position)} in line.</>}
+        {job.wait?.until && <> Continues at <time dateTime={job.wait.until}>{formatLocalClock(new Date(job.wait.until))}</time>.</>}
+      </p>}
+      {phase === "queued" && !waiting && !schedule && <p>Next in line. Starts when the current work is done.</p>}
+      {phase === "paused" && !waiting && <p>Paused. Finished work is kept. Press Resume to continue.</p>}
+      {progressText(job) && <p>{progressText(job)}</p>}
+    </>}
+    <div className={styles.controls}>
+      <ActionButtons job={job} state={action} submit={submit} stop={button => confirm(job, button)} />
+      {deep(job) && <Link to={runHref(job.repoId, search, job.id)}>See its rules <ArrowRight aria-hidden="true" /></Link>}
+    </div>
+    {deep(job) && phase !== "failed" && <p className={styles.muted}>Stop removes the rules this run added{running(job) ? " after the current batch" : ""}.</p>}
+  </li>;
 }
 
 interface JobsPageProps {
@@ -229,118 +136,77 @@ interface JobsPageProps {
 }
 
 export default function JobsPage({ project, projects, jobs, load, changeJob, allJobsHref }: JobsPageProps) {
-  const { hash, key: locationKey } = useLocation();
+  const { hash } = useLocation();
   const [stopTarget, setStopTarget] = useState<HubJob | null>(null);
-  const [actionStates, setActionStates] = useState(new Map<string, ActionState>());
+  const [actions, setActions] = useState(new Map<string, ActionState>());
   const inFlight = useRef(new Set<string>());
   const pageTitle = useRef<HTMLHeadingElement>(null);
-  const keepRunning = useRef<HTMLButtonElement>(null);
+  const keep = useRef<HTMLButtonElement>(null);
   const returnFocus = useRef<HTMLButtonElement | null>(null);
-  const focusedControl = useRef<HTMLElement | null>(null);
-  const lastJobLink = useRef<string | undefined>(undefined);
-  const focusLinkedJob = useCallback((toggle: HTMLButtonElement) => {
-    if (lastJobLink.current === locationKey) return;
-    lastJobLink.current = locationKey;
-    toggle.focus({ preventScroll: true });
-    toggle.scrollIntoView?.({ block: "nearest" });
-  }, [locationKey]);
+  const focused = useRef<HTMLElement | null>(null);
 
   useLayoutEffect(() => {
-    if (focusedControl.current && !focusedControl.current.isConnected && document.activeElement === document.body) {
-      pageTitle.current?.focus();
-    }
+    if (focused.current && !focused.current.isConnected && document.activeElement === document.body) pageTitle.current?.focus();
   }, [jobs]);
-
-  const repoNames = project ? undefined : new Map(projects.map(({ id, name }) => [id, name]));
-  const scopedJobs = jobs?.filter(({ repoId }) => !project || repoId === project.id) ?? [];
-  const positions = new Map(jobs?.filter(({ state }) => state.phase === "queued").map((job, index) => [job.id, index + 1]));
-  const retained = stopTarget && jobResultAmount(stopTarget);
-  const listProps = {
-    repoNames,
-    linkedJob: scopedJobs.find(({ id }) => jobHash(id) === hash)?.id,
-    controls: {
-      changeJob: submit,
-      focusLinkedJob,
-      states: actionStates,
-      confirmStop: (job: HubJob, trigger: HTMLButtonElement) => {
-        returnFocus.current = trigger;
-        setStopTarget(job);
-      },
-    },
-  };
-
-  function setActionState(id: string, state?: ActionState) {
-    setActionStates((current) => {
-      const next = new Map(current);
-      if (state) next.set(id, state);
-      else next.delete(id);
-      return next;
-    });
-  }
 
   async function submit(job: HubJob, action: JobAction) {
     if (inFlight.current.has(job.id)) return;
     inFlight.current.add(job.id);
-    setActionState(job.id, { action, pending: true });
+    setActions(previous => new Map(previous).set(job.id, { action }));
     try {
       await changeJob(job, action);
-      setActionState(job.id);
+      setActions(previous => { const next = new Map(previous); next.delete(job.id); return next; });
     } catch {
-      setActionState(job.id, { action, pending: false });
-    } finally {
-      inFlight.current.delete(job.id);
-    }
+      setActions(previous => new Map(previous).set(job.id, { action, error: true }));
+    } finally { inFlight.current.delete(job.id); }
   }
 
-  function stopJob() {
+  function stop() {
     if (!stopTarget) return;
     returnFocus.current = null;
     void submit(stopTarget, "stop");
     setStopTarget(null);
   }
 
-  return (
-    <div
-      className={styles.page}
-      onFocusCapture={(event) => { focusedControl.current = event.target; }}
-      onBlurCapture={(event) => {
-        if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focusedControl.current = null;
-      }}
-    >
-      <HubPageHeader
-        action={project && <Link className={shared.textLink} to={allJobsHref}>Show every repo <ArrowRight aria-hidden="true" /></Link>}
-        subtitle={project ? `Jobs for ${project.name}` : "Every job on this machine"}
-        title="Jobs"
-        titleRef={pageTitle}
-      />
-      <PageRequestState name="jobs" {...load} />
-      {jobs && (scopedJobs.length === 0 ? (
-        <p className={shared.muted}>No jobs to show.</p>
-      ) : (
-        <>
-          <JobSection {...listProps} jobs={scopedJobs.filter(jobIsActive)} title="Running and waiting" />
-          <JobSection {...listProps} jobs={scopedJobs.filter(({ state }) => state.phase === "queued")} positions={positions} title="Queued" />
-          <FinishedJobs {...listProps} jobs={scopedJobs.filter((job) => !jobIsActive(job) && job.state.phase !== "queued")} />
-          <AlertDialog open={stopTarget !== null} onOpenChange={(open) => { if (!open) setStopTarget(null); }}>
-            <AlertDialogContent
-              className={styles.confirmation}
-              finalFocus={() => returnFocus.current?.isConnected ? returnFocus.current : pageTitle.current}
-              initialFocus={keepRunning}
-            >
-              <AlertDialogHeader>
-                <AlertDialogTitle>Stop {stopTarget && jobLabel(stopTarget)}?</AlertDialogTitle>
-                <AlertDialogDescription>{stopTarget?.kind === "learn-deeper"
-                  ? "Stopping removes the rules this run added from Knowledge and your agents’ rule files."
-                  : `Finished work is kept${retained ? ` (${retained} so far)` : ""}.`}</AlertDialogDescription>
-              </AlertDialogHeader>
-              <AlertDialogFooter>
-                <AlertDialogCancel ref={keepRunning}>Keep running</AlertDialogCancel>
-                <AlertDialogAction onClick={stopJob} type="button">Stop job</AlertDialogAction>
-              </AlertDialogFooter>
-            </AlertDialogContent>
-          </AlertDialog>
-        </>
-      ))}
-    </div>
-  );
+  const scoped = jobs?.filter(({ repoId }) => !project || repoId === project.id) ?? [];
+  const names = new Map(projects.map(({ id, name }) => [id, name]));
+  const groups = [
+    { title: "Now", kind: "now", items: scoped.filter(job => jobIsActive(job) || job.state.phase === "failed") },
+    { title: "Coming up", kind: "soon", items: scoped.filter(job => job.state.phase === "queued") },
+    { title: "Done", kind: "done", items: scoped.filter(job => ["done", "doneWithGaps", "stopped"].includes(job.state.phase)) },
+  ];
+  const close = (open: boolean) => { if (!open) setStopTarget(null); };
+  const finalFocus = () => returnFocus.current?.isConnected ? returnFocus.current : pageTitle.current;
+
+  return <div className={styles.page} onFocusCapture={event => { focused.current = event.target; }}
+    onBlurCapture={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = null; }}>
+    <HubPageHeader title="Jobs" level={2} titleRef={pageTitle} subtitle=""
+      action={project && <Link to={allJobsHref}>Show every repo <ArrowRight aria-hidden="true" /></Link>} />
+    <PageRequestState name="jobs" {...load} />
+    {jobs && (scoped.length === 0 ? <p className={styles.muted}>No jobs to show.</p> : groups.map(group => (
+      <section key={group.kind} aria-labelledby={"jobs-" + group.kind} className={styles.section}>
+        <h2 id={"jobs-" + group.kind}>{group.title}</h2>
+        {group.items.length > 0 ? <ul className={group.kind === "done" ? styles.done : styles.jobs} role="list">
+          {group.items.map(job => <JobRow key={job.id} job={job} repo={names.get(job.repoId)} action={actions.get(job.id)}
+            linked={jobHash(job.id) === hash} submit={submit} confirm={(target, button) => {
+              returnFocus.current = button; setStopTarget(target);
+            }} />)}
+        </ul> : <p className={styles.muted}>{group.kind === "now" ? "Nothing running." : group.kind === "soon" ? "Nothing in line." : "No finished jobs yet."}</p>}
+      </section>
+    )))}
+    {stopTarget && deep(stopTarget) ? <DeepStopDialog open afterBatch={running(stopTarget)} initialFocus={keep}
+      finalFocus={finalFocus} onOpenChange={close} onConfirm={stop} /> :
+      <AlertDialog open={!!stopTarget} onOpenChange={close}>
+        <AlertDialogContent finalFocus={finalFocus} initialFocus={keep}>
+          <AlertDialogHeader>
+            <AlertDialogTitle>Stop {stopTarget && jobLabel(stopTarget)}?</AlertDialogTitle>
+            <AlertDialogDescription>Finished work is kept.{stopTarget && running(stopTarget) && " MEX will stop after the current batch."}</AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel ref={keep}>Keep running</AlertDialogCancel>
+            <AlertDialogAction onClick={stop} type="button">Stop job</AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>}
+  </div>;
 }
