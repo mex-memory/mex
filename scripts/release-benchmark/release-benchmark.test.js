@@ -94,13 +94,18 @@ describe("release benchmark contract", () => {
     const review = { jsBytes: 103715, cssBytes: 17786, fontBytes: 0 };
     const agents = { jsBytes: 132824, cssBytes: 13137, fontBytes: 0 };
     const settings = { jsBytes: 113560, cssBytes: 32363, fontBytes: 0 };
-    const setup = { jsBytes: 84069, cssBytes: 7299, fontBytes: 0 };
+    const setup = { jsBytes: 93429, cssBytes: 19757, fontBytes: 0 };
+    const intro = { jsBytes: 7651, cssBytes: 6594, fontBytes: 0 };
+    const setupSteps = { jsBytes: 37422, cssBytes: 13741, fontBytes: 0 };
+    const deepOffer = { jsBytes: 26171, cssBytes: 14144, fontBytes: 0 };
+    const deep = { jsBytes: 74990, cssBytes: 5764, fontBytes: 0 };
     expect(budgets.assets).toEqual({
       maxJsChunkBytes: assetBudgetCandidate(measuredInitial.jsBytes),
       initial: assetGroup(measuredInitial),
       routes: {
         home: assetGroup(home), repo: assetGroup(home), jobs: assetGroup(jobs), knowledge: knowledgeBudget,
         review: assetGroup(review), agents: assetGroup(agents), settings: assetGroup(settings), setup: assetGroup(setup),
+        intro: assetGroup(intro), setupSteps: assetGroup(setupSteps), deepOffer: assetGroup(deepOffer), deep: assetGroup(deep),
       },
     });
   });
@@ -113,7 +118,8 @@ describe("release benchmark contract", () => {
       medium: { sourceFiles: 16, wikiEntities: 16, workstreams: 1, inboxDrafts: 1, inboxProposals: 1, members: 2, relayDrafts: 1, relays: 1, activityEvents: 16 },
       large: { sourceFiles: 48, wikiEntities: 48, workstreams: 1, inboxDrafts: 1, inboxProposals: 1, members: 2, relayDrafts: 1, relays: 1, activityEvents: 48 },
     });
-    expect(Object.keys(budgets.assets.routes)).toEqual([...RELEASE_ROUTE_KEYS, "jobs", "knowledge", "review", "agents", "settings", "setup"]);
+    expect(Object.keys(budgets.assets.routes)).toEqual([...RELEASE_ROUTE_KEYS, "jobs", "knowledge", "review", "agents", "settings", "setup",
+      "intro", "setupSteps", "deepOffer", "deep"]);
     const projectId = "g-0123456789abcdef01234567";
     expect(releaseWorkbenchPaths({ projectId })).toEqual({ home: "/", repo: "/repos/" + projectId });
     expect(() => releaseWorkbenchPaths({ projectId: "../outside" })).toThrow(/machine project ID/u);
@@ -123,6 +129,7 @@ describe("release benchmark contract", () => {
     expect(Object.keys(dashboardRoutes).map((page) => routePattern(page))).toEqual([
       "/", "/knowledge", "/knowledge/items/:entryKey?", "/knowledge/review/:cardKey?", "/knowledge/rule-files",
       "/knowledge/brief", "/activity/jobs", "/settings/repo", "/settings/general", "/settings/agents/:agent?", "/setup",
+      "/setup/quick", "/setup/questions", "/setup/deep-analysis", "/setup/done", "/activity/deep-analysis",
     ]);
     expect(RELEASE_COMMON_READ_PATHS).toEqual({
       session: "/api/v1/session", projects: "/api/v1/projects", home: "/api/v1/home", jobs: "/api/v1/jobs",

@@ -15,6 +15,10 @@ export const RELEASE_ROUTE_MANIFEST_HINTS = Object.freeze({
   agents: Object.freeze(["AgentsPage", "src/machine/AgentsPage.tsx"]),
   settings: Object.freeze(["SettingsPage", "src/machine/SettingsPage.tsx"]),
   setup: Object.freeze(["SetupPage", "src/machine/SetupPage.tsx"]),
+  intro: Object.freeze(["IntroPage", "src/machine/IntroPage.tsx"]),
+  setupSteps: Object.freeze(["SetupJourneyPage", "src/machine/SetupJourneyPage.tsx", "ChooseRepos", "src/machine/ChooseRepos.tsx"]),
+  deepOffer: Object.freeze(["SetupLearning", "src/machine/SetupLearning.tsx"]),
+  deep: Object.freeze(["DeepAnalysis", "src/machine/DeepAnalysis.tsx"]),
 });
 
 export function releaseWorkbenchPaths({ projectId }) {
