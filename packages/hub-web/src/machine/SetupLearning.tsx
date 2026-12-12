@@ -33,7 +33,7 @@ function SourceCards({ sources }: { sources: NonNullable<MachineSetupQuote["sour
       return <div className={styles.source} key={kind}>
         <Icon aria-hidden="true" />
         {kind === "history" || count !== undefined ? <strong>{kind === "history" ? "18 months" : count?.toLocaleString()}</strong> : null}
-        <span>{text}</span>
+        <span>{kind !== "history" && count === undefined ? text[0]!.toUpperCase() + text.slice(1) : text}</span>
       </div>;
     })}
   </div>;

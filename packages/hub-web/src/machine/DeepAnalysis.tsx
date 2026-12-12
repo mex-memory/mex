@@ -89,7 +89,7 @@ function LiveRun({ project, run, live }: { project: MachineProject; run: Machine
   const failed = run.state === "failed";
   const phase = done ? "done" : isStopped ? "stopped" : run.wait?.ahead ? "waiting" : run.state as "running" | "waiting" | "queued" | "paused" | "failed";
   const controlsLocked = !!busy || !!run.pending;
-  const quietStatus = !message && !run.pending && !busy && (run.wait?.ahead || (run.state === "running" && !run.wait));
+  const quietStatus = !message && !run.pending && !busy && (done || run.wait?.ahead || (run.state === "running" && !run.wait));
   const stableStatus = run.wait?.ahead ? run.wait.reason : statusOf(run);
   const shownRules = done ? run.rules.filter(rule => !run.questions.some(question => question.id === rule.id)) : run.rules;
 
@@ -161,9 +161,13 @@ function LiveRun({ project, run, live }: { project: MachineProject; run: Machine
     </section>}
     {!!run.wouldFire?.length && <section aria-label="These would have fired on your last commits">
       <h3>These would have fired on your last commits</h3>
-      <ul className={styles.ruleList} role="list">{run.wouldFire.map(({ entryId, path, commit, line }) => <li key={entryId}>
-        <code>{commit} · {path}{line ? `:${line}` : ""}</code>
-      </li>)}</ul>
+      <ul className={styles.ruleList} role="list">{run.wouldFire.map(({ entryId, path, commit, line }) => {
+        const rule = run.rules.find(item => item.entryId === entryId)?.text;
+        return <li key={entryId}><div className={styles.ruleText}>
+          {rule && <strong>{rule}</strong>}
+          <p><code>{commit} · {path}{line ? `:${line}` : ""}</code></p>
+        </div></li>;
+      })}</ul>
     </section>}
     <AlertDialog open={dialog} onOpenChange={setDialog}>
       <AlertDialogContent initialFocus={keep} finalFocus={() => confirmed.current ? title.current : stop.current}>
