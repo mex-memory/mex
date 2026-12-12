@@ -161,10 +161,13 @@ describe("runMachineHub", () => {
       expect(launch.port).not.toBe(existingHub.port);
       expect(launch.terminal?.homeId).not.toBe(existingHub.homeId);
       expect(launch.origin).toBe(`http://127.0.0.1:${launch.port}`);
-      const link = new URL(launch.buildSignInLink("/setup?repo=test"));
+      const link = new URL(launch.buildSignInLink("/setup?repo=test#folder=%2Ftmp%2Fexample&token=ignored"));
       expect(link.pathname + link.search).toBe("/setup?repo=test");
       expect(() => launch.buildSignInLink("//elsewhere.example/")).toThrow();
-      const token = new URLSearchParams(link.hash.slice(1)).get("token");
+      const fragment = new URLSearchParams(link.hash.slice(1));
+      expect(fragment.getAll("token")).toEqual([expect.stringMatching(/^[A-Za-z0-9_-]{43}$/u)]);
+      expect(fragment.get("folder")).toBe("/tmp/example");
+      const token = fragment.get("token");
       const exchange = (origin: string) => fetch(origin + "/api/v1/session/bootstrap", {
         method: "POST",
         headers: { origin, "content-type": "application/json", connection: "close" },

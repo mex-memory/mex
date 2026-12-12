@@ -113,7 +113,9 @@ export async function launchMachineHub(options: MachineHubLaunchOptions = {}): P
     buildSignInLink(path = "/") {
       const url = new URL(path, origin);
       if (url.origin !== origin) throw new Error("A MEX sign-in link must stay on the dashboard.");
-      url.hash = `token=${encodeURIComponent(token)}`;
+      const fragment = new URLSearchParams(url.hash.slice(1));
+      fragment.delete("token");
+      url.hash = new URLSearchParams([["token", token], ...fragment]).toString();
       return url.href;
     },
   };
