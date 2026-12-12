@@ -1,12 +1,13 @@
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
-  MachineAgentSessionsSchema, MachineAgentsSnapshotSchema, MachineUsageSchema, type MachineAgentSession, type MachineDeepRun,
+  MachineAgentSessionsSchema, MachineAgentsSnapshotSchema, type MachineAgentSession, type MachineDeepRun,
   type MachineProject, type MachineRepoSetup, type MachineReviewRow,
 } from "@mex/hub-contracts/machine";
 import { ArrowRight, FolderX } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button } from "../components/primitives/button";
+import { getUsage } from "./activity-api";
 import { requestJson } from "./api";
 import { queryOptions, useAgents, type ControlConnection } from "./data";
 import { LiveRun, useDeepRun } from "./DeepAnalysis";
@@ -18,7 +19,7 @@ import { localShortDate, relativeTime } from "./local-time";
 import { ReviewFocus } from "./ReviewFocus";
 import { useReviewActions, useReviewCard, useReviewQueue, useReviewRefresh } from "./review-data";
 import { reviewHref } from "./review-model";
-import { dashboardPath, repoPrefix } from "./routes";
+import { dashboardPath } from "./routes";
 import type { HomeOverview, HubJob, MachineAgent, ReviewPreview } from "./types";
 import { PageRequestState, type PageLoad } from "./ui";
 import { ChartData, UsageMeter } from "./UsageMeter";
@@ -239,7 +240,7 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
   });
   const usage = useQuery({
     ...queryOptions(live?.events ?? "connecting"), placeholderData: undefined, enabled: !!live,
-    queryKey: ["usage", "home"], queryFn: ({ signal }) => requestJson("/usage", MachineUsageSchema, { signal }),
+    queryKey: ["usage", repoId], queryFn: ({ signal }) => getUsage(repoId, signal),
   });
   const agents = useAgents(live?.events ?? "connecting", !!live);
   const client = useQueryClient();
@@ -276,7 +277,7 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
   const building = scopedJobs.some(job => job.state.phase === "running" && (job.kind === "graph-build" || job.kind === "graph-refresh"));
   const checkedAt = summaries.map(item => item.checkedAt ?? "").filter(Boolean).sort()[0];
   const connected = agentList?.filter(agent => agent.state === "working").map(agent => agent.name) ?? selected?.agents ?? [];
-  const sessionsHref = repoPrefix(repoId) + "/activity/sessions" + search;
+  const sessionsHref = dashboardPath("sessions", repoId) + search;
   const knowledgeHref = dashboardPath("knowledge", repoId) + search;
 
   useEffect(() => {
@@ -323,12 +324,12 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
     </HomeCard>
     {(usage.data || usage.isError) && <div className={styles.secondaryColumns}>
       <HomeCard title="MEX’s own AI use, last 4 weeks" className={`${styles.panel} ${styles.smallPanel}`}
-        href={repoPrefix(repoId) + "/activity/usage" + search}>
-        {usage.data ? <UsageMeter percent={usage.data.percent} limitPercent={usage.data.limitPercent} /> :
+        href={dashboardPath("usage", repoId) + search}>
+        {usage.data ? <UsageMeter percent={usage.data.percent} limitPercent={usage.data.limitPercent} scoped={!!project} /> :
           <PageRequestState name="usage" error retry={() => void usage.refetch()} />}
       </HomeCard>
       {usage.data?.speed && <HomeCard title="Speed" className={`${styles.panel} ${styles.smallPanel}`}>
-        <p>MEX adds about <strong>{number.format(usage.data.speed.usualMs)} ms</strong> each time your agent opens or edits a file.</p>
+        <p>MEX adds about <strong>{number.format(usage.data.speed.usualMs)} ms</strong> when your agent opens or edits a file it knows something about.</p>
       </HomeCard>}
     </div>}
     <JobsStrip jobs={scopedJobs} href={jobsHref} names={names} />

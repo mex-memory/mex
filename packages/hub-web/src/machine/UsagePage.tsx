@@ -12,7 +12,7 @@ import shared from "./machine.module.css";
 import styles from "./usage.module.css";
 
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
-const weekDate = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short", timeZone: "UTC" });
+const weekDate = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
 const weekLabel = (from: string) => weekDate.format(new Date(from + "T00:00:00Z"));
 const share = (value: number | null) => value === null ? "Unknown" : value > 0 && value < 0.01 ? "<0.01%" : number.format(value) + "%";
 const weekHeaders = ["Week of", "Share of your agents’ use"] as const;
@@ -70,7 +70,7 @@ function WeeklyTable({ weeks }: Pick<MachineUsage, "weeks">) {
   );
 }
 
-function UsageContent({ usage }: { usage: MachineUsage }) {
+function UsageContent({ usage, scoped }: { usage: MachineUsage; scoped: boolean }) {
   const [table, showTable] = useState(false);
   const haveWeeks = usage.weeks.some(({ percent }) => percent !== null);
   const { percent, limitPercent, weeks, jobs, estimated, speed } = usage;
@@ -84,8 +84,8 @@ function UsageContent({ usage }: { usage: MachineUsage }) {
           </Button>}
         </div>
         <p>{percent === null ? "MEX couldn’t read your agents’ own usage for the last 4 weeks."
-          : <>Last 4 weeks: <strong>{share(percent)}</strong>.</>}{" "}
-          Your limit is <strong>{share(limitPercent)}</strong>. Past it, MEX’s background work waits.{" "}
+          : <>Last 4 weeks{scoped && " in this repo"}: <strong>{share(percent)}</strong>.</>}{" "}
+          Your limit is <strong>{share(limitPercent)}</strong>{scoped && " across all repos"}. Past it, MEX’s background work waits.{" "}
           <Link to={dashboardPath("general") + "#ai-use"}>Change the limit</Link>
         </p>
         {haveWeeks && (table ? <WeeklyTable weeks={weeks} /> : <WeeklyChart weeks={weeks} limitPercent={limitPercent} />)}
@@ -113,7 +113,7 @@ function UsageContent({ usage }: { usage: MachineUsage }) {
       </section>}
       {speed && <section className={styles.speed} aria-labelledby="speed-title">
         <h2 id="speed-title">Speed</h2>
-        <p>When your agent opens or edits a file, MEX usually adds <strong>{number.format(speed.usualMs)} ms</strong>.
+        <p>When your agent opens or edits a file MEX knows something about, MEX usually adds <strong>{number.format(speed.usualMs)} ms</strong>.
           {" "}99 times in 100 it takes at most <strong>{number.format(speed.slowMs)} ms</strong>.
           {" "}If MEX runs out of time, it skips that step and your agent keeps going.</p>
       </section>}
@@ -123,7 +123,7 @@ function UsageContent({ usage }: { usage: MachineUsage }) {
 
 function LiveUsage({ repoId, live }: { repoId?: string; live: ControlConnection }) {
   const query = useUsage(repoId, live);
-  if (query.data) return <UsageContent usage={query.data} />;
+  if (query.data) return <UsageContent usage={query.data} scoped={!!repoId} />;
   if (query.isError) return <div className={shared.pageState}>
     <p>Couldn’t load usage.</p>
     <Button onClick={() => void query.refetch()} size="sm" type="button" variant="outline">Try again</Button>
