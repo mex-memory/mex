@@ -41,7 +41,7 @@ function readLaunchLink() {
   const { pathname, search } = window.location;
   window.history.replaceState(window.history.state, "", `${pathname}${search}`);
   const folder = params.get("folder");
-  return { token: params.get("token"), folder: folder && folder.length <= 4096 ? folder : null };
+  return { token: params.get("token"), folder: folder && folder.length <= 32_767 ? folder : null };
 }
 
 function savedFolder() {
@@ -106,6 +106,8 @@ export function useMachineConnection() {
         queryClient.removeQueries({ queryKey: ["settings"] });
         queryClient.removeQueries({ queryKey: ["setup"] });
         queryClient.removeQueries({ queryKey: ["setup-quote"] });
+      } else if (link?.token == null && link?.folder) {
+        rememberFolder(link.folder);
       }
       return { current: rejectedLink.current ? null : current, rejectedLink: rejectedLink.current };
     },

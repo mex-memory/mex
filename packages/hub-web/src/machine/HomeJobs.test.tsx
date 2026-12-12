@@ -27,10 +27,7 @@ function finishedToggle(count: number) {
 
 describe("Home and Jobs fixtures", () => {
   it("shows the empty Home and Jobs states", async () => {
-    const user = userEvent.setup();
-    renderFixture("/?fixture=empty");
-    await user.click(await screen.findByRole("link", { name: "Start setup" }));
-    await user.click(screen.getByRole("link", { name: "Activity" }));
+    renderFixture("/activity/jobs?fixture=empty");
     expect(await screen.findByRole("heading", { level: 1, name: "Jobs" })).toBeVisible();
     expect(screen.getByText("No jobs to show.")).toBeVisible();
     expect(screen.queryByRole("heading", { name: "Running and waiting" })).toBeNull();

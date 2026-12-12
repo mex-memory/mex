@@ -6,7 +6,7 @@ import { Button } from "../components/primitives/button";
 import { Card, CardContent, CardHeader } from "../components/primitives/card";
 import { localDateTime } from "./local-time";
 import type { ConnectionProblem } from "./connection";
-import { CommandCard, CopyButton, OPEN_MEX_COMMAND, TERMINAL_SETUP_COMMAND } from "./ui";
+import { CommandCard, CopyButton, OPEN_MEX_COMMAND } from "./ui";
 import styles from "./machine.module.css";
 
 export function RelinkPage({ rejectedLink }: { rejectedLink: boolean }) {
@@ -45,15 +45,6 @@ export function FolderNotice({ path, setupHref, dismiss }: { path: string; setup
       </div>
       <Button aria-label="Dismiss folder notice" onClick={dismiss} size="icon-sm" type="button" variant="ghost"><X aria-hidden="true" /></Button>
     </aside>
-  );
-}
-
-export function TerminalSetupPage({ folder }: { folder?: string | null }) {
-  return (
-    <CommandCard command={TERMINAL_SETUP_COMMAND} title="Set up a repo">
-      {folder && <p><code className={styles.folderPath}>{folder}</code></p>}
-      <p>Open the repo in a terminal and run <code>{TERMINAL_SETUP_COMMAND}</code>.</p>
-    </CommandCard>
   );
 }
 
