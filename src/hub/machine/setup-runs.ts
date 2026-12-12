@@ -24,6 +24,8 @@ type Read = Pick<RecordReader, "all" | "get">;
 type RunStep = MachineSetupRun["steps"][number];
 type Selection = MachineSetupStart["repos"][number];
 const REQUESTS = "repo-setup-request";
+const OFF_EVERYWHERE = "MEX is off everywhere. Run `mex on --all` in a terminal, then try again.";
+const OFF_BY_ENV = "MEX_OFF=1 is turning MEX off. Remove it, open MEX again, then try again.";
 const JOBS = "SELECT * FROM jobs WHERE kind='repo-setup' AND state!='cancelled'";
 const norm = (value: number) => value.toLocaleString("en-US");
 
@@ -200,6 +202,9 @@ export function startSetupRuns(writer: RecordWriter, body: unknown, env: NodeJS.
   const replay = () => writer.setting(REQUESTS, requestId);
   const cached = replay();
   if (cached) return MachineSetupStartSchema.parse(JSON.parse(cached));
+  // Nothing runs while MEX is off everywhere, so a queued setup would wait without saying why.
+  const off = env.MEX_OFF === "1" ? OFF_BY_ENV : writer.setting("global", "enabled") === "false" ? OFF_EVERYWHERE : undefined;
+  if (off) return { repos: repos.map(({ path }) => ({ path, outcome: "refused", reason: off })) };
   const places = repos.map(({ path, withoutGit }) => setupPlace(path, withoutGit === true));
   const result = inJobTransaction(writer.db, () => {
     const existing = replay();

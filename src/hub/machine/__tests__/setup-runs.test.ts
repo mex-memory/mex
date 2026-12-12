@@ -278,6 +278,23 @@ it("S5 rereads a changed branch and adds a note to the run", async () => {
   expect(readFactFile<CodeFactsFile>(writer.location, run!.repoId!, "code-facts.json")?.head).toBe(git(path, "rev-parse", "HEAD"));
 });
 
+it("S5 reads a repo that keeps changing again only once, so setup still finishes", async () => {
+  const path = repo("busy-repo");
+  const [queued] = await start([{ path }]);
+  const id = queued!.runId!;
+  let commits = 0;
+  for (let i = 0; i < 80 && !["done", "done with gaps"].includes(row(id).state); i++) {
+    if (["finish", "children"].includes(setupCheckpoint(row(id)).next)) {
+      fs.writeFileSync(join(path, `change-${commits++}.ts`), "export {};\n");
+      commit(path);
+    }
+    if (await step() === "idle") await new Promise(done => setTimeout(done, 20));
+  }
+  expect(commits).toBeGreaterThan(2);
+  expect(row(id).state).toMatch(/^done/u);
+  expect((await list())[0]?.note).toContain("changed during setup");
+}, 30_000);
+
 it("S7 finishes the old helper's batch at handover and the new helper continues it", async () => {
   vi.stubEnv("MEX_INSTALL_AUTO", "1");
   const path = repo("handover");
@@ -408,6 +425,16 @@ it("runs all browser work as manual while background work is off", async () => {
   await stopped;
   expect(writer.db.prepare("SELECT 1 FROM jobs WHERE kind='learn-deeper'").get()).toBeUndefined();
 }, 20_000);
+
+it("refuses a start while MEX is off everywhere, and the same click works once it is back on", async () => {
+  const path = repo("off");
+  const requestId = randomUUID();
+  writer.db.exec("INSERT INTO settings(scope,key,value) VALUES('global','enabled','false')");
+  expect(await start([{ path }], requestId)).toMatchObject([{ outcome: "refused", reason: expect.stringContaining("mex on --all") }]);
+  expect(setupCount()).toBe(0);
+  writer.db.exec("DELETE FROM settings WHERE scope='global'");
+  expect(await start([{ path }], requestId)).toMatchObject([{ outcome: "queued" }]);
+});
 
 it("protects setup writes with the existing Host, sign-in, Origin and CSRF checks", async () => {
   const path = repo("secure");
