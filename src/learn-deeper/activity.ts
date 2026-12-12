@@ -1,3 +1,4 @@
+import { assertNoSecrets, stripHidden } from "../knowledge/gates.js";
 import { agentName, type AgentId } from "../model-runner/agents.js";
 import { openRecordReadOnly, type RecordReader } from "../record/index.js";
 import type { BatchContext } from "../record/jobs.js";
@@ -49,7 +50,8 @@ export function saveActivity({ writer, job }: BatchContext<unknown, unknown>, ac
 
 export function reviewActivity(agent: AgentId | "claude", startedAt: string, review: ReviewProgress): DeepActivity {
   return { agent: agentName(agent), startedAt, stage: 0, finished: [], recent: [], tokens: 0, review,
-    done: review.done, total: review.total, unit: "pull requests" };
+    done: review.done, total: review.total, unit: "pull requests",
+    ...(review.current && { current: { ...review.current, startedAt } }) };
 }
 
 export const sourcesRead = (state: PipelineState) => Object.entries(state.counts)
@@ -130,4 +132,50 @@ export function readOutcome(location: LocationOptions, jobId: string): DeepOutco
       "SELECT checkpoint FROM jobs WHERE id=? AND state IN ('done','done with gaps')", jobId)[0];
     return job?.checkpoint ? (JSON.parse(job.checkpoint) as { outcome?: DeepOutcome }).outcome : undefined;
   });
+}
+
+const RULE_FEED_LIMIT = 60;
+export type DeepRule = {
+  id: string;
+  text: string;
+  status: "checking" | "trial" | "question" | "dropped";
+  reason?: string;
+  entryId?: string;
+};
+export const deepRulesKey = (jobId: string) => "learning.deep.visible-rules." + jobId;
+
+export function readDeepRules(reader: Pick<RecordReader, "setting">, project: string, jobId: string): DeepRule[] {
+  const value = reader.setting(project, deepRulesKey(jobId));
+  if (!value || value.length > 128_000) return [];
+  try {
+    const rows: unknown = JSON.parse(value);
+    return Array.isArray(rows) ? rows.slice(0, RULE_FEED_LIMIT) : [];
+  } catch { return []; }
+}
+
+export function displayDeepText(value: unknown, limit = 400): string | undefined {
+  if (typeof value !== "string") return;
+  // Match Review's secret gate, before truncating any text.
+  const clean = stripHidden(value).replace(/\s+/gu, " ").trim();
+  if (!clean) return;
+  try { assertNoSecrets(clean); }
+  catch { return "[Private text hidden]"; }
+  return clean.replace(/@[\w-]+/gu, "[name hidden]").slice(0, limit);
+}
+
+/** A small feed of normalized claims and outcomes, separate from source text and model replies. */
+export function saveDeepRules(context: Pick<BatchContext<unknown, unknown>, "writer" | "job">, changes: DeepRule[]): void {
+  const { writer, job } = context;
+  if (!job.project_id || job.kind !== "learn-deeper" || !changes.length) return;
+  const rows = new Map(readDeepRules(writer, job.project_id, job.id).reverse().map(row => [row.id, row]));
+  for (const row of changes) {
+    const text = displayDeepText(row.text);
+    if (!text || rows.has(row.id) && row.status === "checking") continue;
+    rows.set(row.id, { ...rows.get(row.id), ...row, text });
+  }
+  writer.db.prepare(`INSERT INTO settings(scope,key,value)
+    SELECT ?,?,? FROM jobs WHERE id=? AND owner=? AND state='running'
+    ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`).run(
+    job.project_id, deepRulesKey(job.id), JSON.stringify([...rows.values()].slice(-RULE_FEED_LIMIT).reverse()), job.id, job.owner,
+  );
 }

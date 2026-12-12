@@ -6,7 +6,7 @@ import { recoverNotes } from "../knowledge/personal-store.js";
 import { ModelRunError, ModelWaitError, runModel, type ModelResult } from "../model-runner/index.js";
 import { isModelLaunchError, nextLaunchRetry } from "../model-runner/errors.js";
 import { CEILING_WAIT, recordedModelSpend, tokenCount } from "../model-runner/consent.js";
-import { registerJobKind, type BatchContext, type BatchResult, type JobKind } from "../record/jobs.js";
+import { registerJobKind, type BatchContext, type BatchResult, type JobKind, type JobRow } from "../record/jobs.js";
 import { holdForModelRun, holdForReviewRead, holdForSourceProblem, modelWaitFields, SOON_RETRY_MS } from "../record/wait-hold.js";
 import type { RecordWriter } from "../record/index.js";
 import { clearLearningRows, clearReviewRead, learningRunPrefix } from "../record/learning-rows.js";
@@ -98,7 +98,7 @@ function waitOn(error: unknown, state: Checkpoint, now: number): BatchResult<Che
     return { checkpoint: { ...state, launchRetry, retryAt: launchRetry.retryAt }, ...modelWaitFields(error) };
   }
   if (error instanceof SourceError && error.problem !== "unavailable") {
-    return { checkpoint: { ...state, retryAt: error.retryAt ?? now + (error.problem === "login" ? 60_000 : 30_000) }, wait: error.message, hold: holdForSourceProblem(error.problem) };
+    return { checkpoint: { ...state, retryAt: error.retryAt ?? now + (error.problem === "login" ? 60_000 : 30_000) }, wait: error.message, hold: error.problem === "login" ? "soon" : holdForSourceProblem(error.problem) };
   }
   if (error instanceof ModelRunError && error.category === "usage_limit") {
     const reset = error.resetTime?.includes("T") ? Date.parse(error.resetTime) : NaN;
@@ -110,7 +110,7 @@ function waitOn(error: unknown, state: Checkpoint, now: number): BatchResult<Che
     return { checkpoint: { ...state, usageLimit, retryAt: reset > now ? reset : now + 60_000 }, wait: USAGE_LIMIT_WAIT, hold: holdForModelRun(error) };
   }
   if (error instanceof ModelRunError && error.category === "authentication") {
-    return { checkpoint: { ...state, retryAt: now + 60_000 }, ...modelWaitFields(error) };
+    return { checkpoint: { ...state, retryAt: now + 60_000 }, ...modelWaitFields(error), hold: "soon" };
   }
   return undefined;
 }
@@ -130,6 +130,32 @@ export function writerModel(response: Pick<ModelResult, "selectedModel" | "usage
   return { id, version: top?.model ?? named(response.usage.model) ?? "unknown" };
 }
 
+type JobReader = Parameters<NonNullable<JobKind<unknown, Checkpoint>["blockedBy"]>>[1];
+
+function waitForSetup(job: JobRow, reader: JobReader): boolean {
+  let waitsForSetup: boolean;
+  try { waitsForSetup = JSON.parse(job.params)?.waitForSetup === true; } catch { return false; }
+  return waitsForSetup && reader.all(`SELECT 1 FROM jobs WHERE project_id=? AND created_at<=?
+    AND kind IN ('file-index','code-facts','graph-build')
+    AND state IN ('queued','running','paused','waiting') LIMIT 1`, job.project_id, job.created_at).length > 0;
+}
+
+/** Keep the original insertion order between batches and when a worker restarts. */
+export function deepQueueAhead(reader: JobReader, job: JobRow): (JobRow & { root_path: string }) | undefined {
+  return reader.all<JobRow & { root_path: string }>(`SELECT j.*, p.root_path FROM jobs j
+    JOIN projects p ON p.id=j.project_id
+    JOIN checkouts c ON c.project_id=j.project_id AND c.path=json_extract(j.params,'$.checkout')
+    WHERE j.kind=? AND j.id<>? AND j.request IS NULL
+      AND (j.state='running' OR (j.state='queued'
+        AND j.rowid<(SELECT rowid FROM jobs WHERE id=?)
+        AND (c.state='on' OR (c.state='off until' AND c.off_until<=?))
+        AND NOT (coalesce(json_extract(j.params,'$.waitForSetup'),0)=1 AND EXISTS (
+          SELECT 1 FROM jobs f WHERE f.project_id=j.project_id AND f.created_at<=j.created_at
+            AND f.kind IN ('file-index','code-facts','graph-build') AND f.state IN ('queued','running','paused','waiting')
+        ))))
+    ORDER BY (j.state='running') DESC,j.rowid LIMIT 1`, LEARN_KIND, job.id, job.id, new Date().toISOString())[0];
+}
+
 export function createLearnKind(dependencies: Partial<Dependencies> = {}, weeklyMode = false) {
   const deps = { ...defaults, ...dependencies };
   const kind: JobKind<unknown, Checkpoint> = {
@@ -140,6 +166,12 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       const project = job.project_id;
       if (!project) return;
       clearLearningRows(db, project, job.id);
+      if (job.state === "failed" && !weeklyMode) {
+        const state = checkpoint(job);
+        db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({
+          gaps: state.gaps, recovered: state.recovered,
+        }), job.id);
+      }
       if (!["done", "done with gaps"].includes(job.state)) return;
       if (!weeklyMode) clearRunEffects(db, job);
       const state = checkpoint(job);
@@ -174,12 +206,14 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       return { used: Math.max(job.tokens_used, recordedModelSpend(reader, job.id)), ceiling: plan?.data?.ceiling, summary };
     },
     interrupted(job, writer, backgroundStartup) {
+      const resume = (state: Checkpoint) => publishedBatch(writer, job) || !job.progress
+        ? {} : { checkpoint: JSON.stringify({ ...state, recovered: 1 }) };
       if (backgroundStartup) {
         const project = job.project_id!;
         const state = checkpoint(job);
         if (!state.rawPurged && (streamedRead(writer, job)
           || writer.db.prepare("SELECT 1 FROM model_batches WHERE job_id=? AND admitted_at IS NOT NULL AND json_extract(pricing,'$.parallel')=1").get(job.id))) {
-          return { progress: "Resuming from the last finished batch" };
+          return { ...resume(checkpoint(job)), progress: "Resuming from the last finished batch" };
         }
         // Sources can be read again for free. A paid batch may already have
         // run, so keep only durable results after clearing temporary data.
@@ -196,24 +230,17 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         clearLearningRows(writer.db, project, job.id);
         return state.rawPurged || admitted || saved
           ? { checkpoint: JSON.stringify({ ...state, finish: false, rawPurged: true }), progress: "Finishing after interrupted learning was cleared" }
-          : { checkpoint: JSON.stringify({ ...state, prepared: undefined, v2: undefined }),
+          : { checkpoint: JSON.stringify({ ...state, prepared: undefined, v2: undefined, ...(job.progress ? { recovered: 1 } : {}) }),
             // A GitHub job continues the saved review read; anything else reads its sources again.
             progress: params.reviewRead ? "Continuing the saved source read" : "Reading sources again after interruption" };
       }
       if (publishedBatch(writer, job)) return { progress: "Finishing the saved batch after interruption" };
-      return { progress: "Resuming from the last finished batch" };
+      return { ...resume(checkpoint(job)), progress: "Resuming from the last finished batch" };
     },
     blockedBy(job, reader) {
-      // A Hub approval can arrive while free setup is still running. Keep its
-      // place even if an earlier step is paused and later requeued.
-      if (weeklyMode) return;
-      let waitsForSetup: boolean;
-      try { waitsForSetup = JSON.parse(job.params)?.waitForSetup === true; } catch { return; }
-      if (waitsForSetup && reader.all(`SELECT 1 FROM jobs WHERE project_id=? AND created_at<=?
-          AND kind IN ('file-index','code-facts','graph-build')
-          AND state IN ('queued','running','paused','waiting') LIMIT 1`, job.project_id, job.created_at).length) {
-        return "Starts after the code map.";
-      }
+      if (weeklyMode || job.request === "cancel") return;
+      if (waitForSetup(job, reader)) return "Starts after the code map.";
+      return deepQueueAhead(reader, job) ? "Waiting for an earlier Deep analysis run." : undefined;
     },
     ready(job, writer) {
       if (job.reason === CEILING_WAIT) return false;
@@ -260,9 +287,9 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         const summary = "Learning stopped after an interruption. Temporary sources and model replies were cleared. Run mex learn to start a new run.";
         return { ...finishGap(summary), results: Math.max(0, saved - job.results) };
       }
+      let client: ForgeClient | undefined;
       try {
         if (!isDeepStrictEqual(await origin(params.checkout), params.origin)) return finishGap("The checkout's source repository changed.");
-        let client: ForgeClient | undefined;
         const plan = state.prepared && quoted ? { ...state.prepared, ceiling: quoted.ceiling } : quoted ?? state.weeklyPlan;
         if (weekly && !plan?.harvest) {
           progress?.("Checking sources on the default branch");
@@ -393,7 +420,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         const wait = waitOn(error, state, deps.now());
         if (wait) return wait;
         throw error;
-      }
+      } finally { await client?.close(); }
     },
   };
   return kind;
