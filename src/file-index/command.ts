@@ -11,10 +11,9 @@ function locate(path: string): { writer: RecordWriter; projectId: string; checko
   return { writer, projectId: row.project_id, checkout: row.path };
 }
 
-/** Queue a build or refresh of this checkout's index for the background process. */
-/** Queue a build or refresh; returns the job, or the one already open for the project. */
+/** Queue a requested index build or refresh, or return the one already open for the project. */
 export function queueIndexBuild(writer: RecordWriter, projectId: string, checkout: string, full = false): string {
-  return queueJob(writer, { kind: "file-index", projectId, params: { checkout, ...(full ? { full } : {}) } satisfies IndexJobParams }).job.id;
+  return queueJob(writer, { kind: "file-index", projectId, manual: true, params: { checkout, ...(full ? { full } : {}) } satisfies IndexJobParams }).job.id;
 }
 
 /** `mex index`: build or refresh now, in this terminal. */

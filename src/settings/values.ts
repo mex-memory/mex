@@ -10,14 +10,17 @@ export const WEEKLY_REFRESH_KEY = "learning.weekly";
 export const HINT_EXPIRY_KEY = "knowledge.hint_expiry_months";
 export const DEFAULT_HINT_EXPIRY_MONTHS = 6;
 export type Ui = "browser" | "terminal";
+// Flip this to "browser" when the dashboard is ready to be the default.
+const DEFAULT_UI: Ui = "terminal";
 
 export function parseUi(value: unknown): Ui {
   if (value === "browser" || value === "terminal") return value;
   throw new Error("Choose browser or terminal.");
 }
 
-export function uiPreference(record?: Pick<RecordReader, "setting">): Ui {
-  return record?.setting("global", UI_KEY) === "terminal" ? "terminal" : "browser";
+export function uiPreference(record?: Reader): Ui {
+  const value = record?.setting("global", UI_KEY);
+  return value === "browser" || value === "terminal" ? value : DEFAULT_UI;
 }
 
 const CAP_OPTIONS = [1, 3, 5, 10] as const;

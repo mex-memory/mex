@@ -1,0 +1,96 @@
+// Vitest Snapshot v1, https://vitest.dev/guide/snapshot.html
+
+exports[`plain terminal output > prints Linux without a display without colour 1`] = `
+"MEX is ready at http://127.0.0.1:41917/
+http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
+Prefer the terminal? mex setup --terminal"
+`;
+
+exports[`plain terminal output > prints SSH without colour 1`] = `
+"● MEX is ready, but this is a remote machine, so it can't open your browser.
+  On your own computer, run:
+    ssh -L 41917:127.0.0.1:41917 you@devbox
+  then open http://127.0.0.1:41917/
+  http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
+  Using VS Code Remote? It forwards the link for you; just click it.
+  Prefer the terminal? mex setup --terminal"
+`;
+
+exports[`plain terminal output > prints WSL without Windows launcher without colour 1`] = `
+"MEX is ready at http://127.0.0.1:41917/
+http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
+Prefer the terminal? mex setup --terminal"
+`;
+
+exports[`plain terminal output > prints agent browser opened without colour 1`] = `
+"● Opened MEX setup in the person's browser: http://127.0.0.1:41917/
+  They choose repos and confirm anything paid there themselves.
+  Tell them the page is open. Nothing else to do; don't click for them."
+`;
+
+exports[`plain terminal output > prints agent browser refused without colour 1`] = `
+"MEX couldn’t open a browser here.
+Run \`mex hub\` in a terminal outside the sandbox.
+MEX is ready at http://127.0.0.1:41917/
+http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
+Prefer the terminal? mex setup --terminal"
+`;
+
+exports[`plain terminal output > prints background restart and custom home without colour 1`] = `
+"Restarted the MEX background process (the old one stopped responding)
+● MEX opened in your browser
+  http://127.0.0.1:41917/
+  Didn't open? http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
+  Prefer the terminal? mex setup --terminal
+MEX home: /work/mex-data"
+`;
+
+exports[`plain terminal output > prints background start failed, port moved and terminal fallback without colour 1`] = `
+"MEX moved to :41917 because :41916 is in use by another program.
+MEX couldn’t start its background process here.
+Run \`mex hub\` in a terminal outside the sandbox.
+MEX is ready at http://127.0.0.1:41917/
+http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
+Prefer the terminal? mex setup --terminal
+Running from this terminal. Closing it stops MEX’s page. Press Ctrl+C to stop."
+`;
+
+exports[`plain terminal output > prints editor forwarding and Codespaces without colour 1`] = `
+"MEX is ready at http://127.0.0.1:41917/
+http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
+Prefer the terminal? mex setup --terminal"
+`;
+
+exports[`plain terminal output > prints end of terminal setup without colour 1`] = `
+"See everything in your dashboard  http://127.0.0.1:41917/
+http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
+or just type mex"
+`;
+
+exports[`plain terminal output > prints explicit hub run from a script without colour 1`] = `
+"MEX: http://127.0.0.1:41917/
+Sign in on this browser with this link (it works once, for 5 minutes):
+http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN"
+`;
+
+exports[`plain terminal output > prints home write refused without colour 1`] = `
+"MEX couldn’t write to its home folder here.
+Run \`mex hub\` in a terminal outside the sandbox."
+`;
+
+exports[`plain terminal output > prints listen refused without colour 1`] = `
+"MEX couldn’t start the dashboard here.
+Run \`mex hub\` in a terminal outside the sandbox."
+`;
+
+exports[`plain terminal output > prints local browser without colour 1`] = `
+"● MEX opened in your browser
+  http://127.0.0.1:41917/
+  Didn't open? http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
+  Prefer the terminal? mex setup --terminal"
+`;
+
+exports[`plain terminal output > prints remote agent without colour 1`] = `
+"ssh -L 41917:127.0.0.1:41917 you@devbox
+http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN"
+`;

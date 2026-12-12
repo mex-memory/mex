@@ -5,6 +5,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { openRecord } from "../../../record/index.js";
+import type { BrowserLaunch } from "../../browser.js";
+import { frontDoor } from "../../front-door.js";
 import { BACKGROUND_WAIT_MS, findLiveHub, launchMachineHub, runMachineHub, waitForHub, type MachineHubCommandOptions } from "../command.js";
 import { startMachineHub, type RunningMachineHub } from "../serve.js";
 
@@ -72,11 +74,12 @@ describe("runMachineHub", () => {
     const out = vi.fn((line: string) => {
       if (line.startsWith(TERMINAL_MESSAGE)) announceTerminal("terminal");
     });
-    const open = vi.fn<(url: string) => void>();
+    const open = vi.fn<(_url: string) => BrowserLaunch>(() => "opened");
     const ensure = vi.fn(() => {});
     const finished = runMachineHub({
       home, cache: home, openBrowser: true, ensure, waitMs: 300, signal: controller.signal,
       env: {}, out, open, ...overrides,
+      door: frontDoor({ env: overrides.env ?? {}, platform: "darwin", stdinTTY: true, stdoutTTY: true }),
     });
     const ready = Promise.race([terminalReady, finished.then(() => "returned" as const)]);
     const run = { ready, finished, open, ensure, lines: () => out.mock.calls.map(([line]) => line) };
@@ -85,7 +88,7 @@ describe("runMachineHub", () => {
   }
 
   function printedLink(lines: readonly string[]): URL {
-    const link = lines.find((line) => line.startsWith("http://127.0.0.1:") && line.includes("/#token="));
+    const link = lines.join("\n").match(/http:\/\/127\.0\.0\.1:\d+\/[^\s]*#token=[^\s]+/u)?.[0];
     if (!link) throw new Error("The command did not print a loopback sign-in link.");
     return new URL(link);
   }
@@ -111,7 +114,7 @@ describe("runMachineHub", () => {
 
     const lines = run.lines();
     const { port } = printedLink(lines);
-    expect(lines.join("\n")).toContain("ssh -L " + port + ":127.0.0.1:" + port + " <this host>");
+    expect(lines.join("\n")).toContain("ssh -L " + port + ":127.0.0.1:" + port + " <server>");
     expect(run.open).not.toHaveBeenCalled();
   });
 
@@ -124,7 +127,7 @@ describe("runMachineHub", () => {
     await run.finished;
 
     const lines = run.lines();
-    expect(lines).toContain("MEX: " + existingHub.origin + "/");
+    expect(lines).toContain("  " + existingHub.origin + "/");
     expect(lines.join("\n")).not.toContain(TERMINAL_MESSAGE);
     expect(run.ensure).not.toHaveBeenCalled();
     expect(controller.signal.aborted).toBe(false);

@@ -436,7 +436,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   app.get("/api/v1/jobs", (context) => {
     const { job } = readStrictQuery(context.req.raw, ["job"]);
     if (job !== undefined && !/^[A-Za-z0-9._-]{1,128}$/u.test(job)) {
-      throw new HubRequestError(400, "INVALID_REQUEST", "Invalid job", "Open a job from the Hub.");
+      throw new HubRequestError(400, "INVALID_REQUEST", "Invalid job", "Open a job from the dashboard.");
     }
     return context.json(readHubJobs(location, job));
   });

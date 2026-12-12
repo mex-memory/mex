@@ -741,7 +741,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       write("Deep analysis later: MEX is off here or the checkout registration changed."); return;
     }
     const queued = queueJob(writer, {
-      kind: LEARN_KIND, projectId, params: plan, tokensEstimate: plan.estimate,
+      kind: LEARN_KIND, projectId, manual: true, params: plan, tokensEstimate: plan.estimate,
       seed(db, job) {
         if (pendingReview) {
           db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)")

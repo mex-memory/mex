@@ -503,7 +503,7 @@ async function sharedRuleFiles(options: { projectPath: string }): Promise<string
 /** Personal note changes reach the hidden local rule files at once, even with a session open. */
 async function queueRuleFiles(): Promise<void> {
   const { queueNativeRebuild } = await import("./native-queue.js");
-  queueNativeRebuild(process.cwd(), { local: true });
+  queueNativeRebuild(process.cwd(), { local: true, manual: true });
 }
 
 function printPreview(preview: { revision: string; diff: string }, json: boolean | undefined): void {
