@@ -181,7 +181,7 @@ export class SetupLearning {
   #requireOffer(reader: OfferReader, repoId: string, revision: string) {
     const location = recordLocation({ ...this.location, create: false });
     const target = readStore(openHooksReadOnly, this.location, hooks => readSetupTarget(reader, hooks, location, repoId, this.now()));
-    if (!target?.enabled || target.missing || target.run?.caller !== "person" || this.env.MEX_OFF === "1"
+    if (!target?.enabled || target.missing || !target.run || target.run.caller === "script" || this.env.MEX_OFF === "1"
       || setupOfferRevision(target) !== revision
       || reader.setting(repoId, LEARNING_DISMISSED) === "true"
       || reader.get("SELECT 1 FROM jobs WHERE project_id=? AND kind=? LIMIT 1", repoId, LEARN_KIND)) throw staleQuote();
