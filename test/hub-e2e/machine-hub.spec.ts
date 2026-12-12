@@ -10,11 +10,11 @@ import { fileURLToPath } from "node:url";
 
 const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 
-test("opens the machine Hub, keeps bookmarks signed in across restarts, and rejects a used link", async ({ page, browser }) => {
+test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a used link", async ({ page, browser }) => {
   const root = mkdtempSync(join(tmpdir(), "mex-machine-hub-e2e-"));
   const env = {
     ...process.env,
-    MEX_HOME: join(root, "home"),
+    ...isolatedHome(root),
     MEX_BACKGROUND: "0",
     MEX_TELEMETRY: "0",
     MEX_OFF: "0",
@@ -39,13 +39,16 @@ test("opens the machine Hub, keeps bookmarks signed in across restarts, and reje
     const pageErrors: string[] = [];
     page.on("pageerror", (error) => pageErrors.push(error.message));
     await page.goto(usedLink);
-    const switcher = page.getByRole("combobox", { name: "Repo switcher" });
+    const switcher = page.getByRole("button", { name: /^Repo switcher:/u });
     await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
     await expect(page.getByText("· All repos", { exact: true })).toBeVisible();
     await expect(page.getByText("Nothing learned yet.")).toBeVisible();
     await expect(page).toHaveURL(`${origin}/`);
-    await expect(switcher.getByRole("option")).toHaveText(["All repos", "alder", "birch"]);
-    await expect(page.getByText("Running from this terminal; closing it stops the Hub.")).toBeVisible();
+    await switcher.click();
+    const repos = page.getByRole("menu");
+    await expect(repos.getByRole("menuitem")).toHaveText([/All repos/, "alder", "birch", /Add repo/]);
+    await page.keyboard.press("Escape");
+    await expect(page.getByText("Running from this terminal. Closing it stops MEX’s page.")).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
     await page.setViewportSize({ width: 360, height: 780 });
@@ -54,12 +57,14 @@ test("opens the machine Hub, keeps bookmarks signed in across restarts, and reje
     await menu.focus();
     await page.keyboard.press("Enter");
     await page.keyboard.press("Tab");
-    await expect(page.getByRole("link", { name: "Home" })).toBeFocused();
+    await expect(switcher).toBeFocused();
     await page.keyboard.press("Escape");
     await expect(menu).toBeFocused();
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
 
-    await switcher.selectOption({ label: "birch" });
+    await menu.click();
+    await switcher.click();
+    await repos.getByRole("menuitem", { name: "birch" }).click();
     await expect(page).toHaveURL(/\/repos\/g-[a-f0-9]{24}$/);
     await expect(page.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
     await expect(page.getByText("· birch", { exact: true })).toBeVisible();
@@ -103,14 +108,14 @@ test("opens the machine Hub, keeps bookmarks signed in across restarts, and reje
     await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
     await expect(page.getByText("· All repos", { exact: true })).toBeVisible();
     await expect(page.getByText("Nothing learned yet.")).toBeVisible();
-    await expect(switcher.getByRole("option")).toHaveText(["All repos", "alder", "birch"]);
+    await expect(switcher).toHaveAccessibleName("Repo switcher: All repos");
     expect(pageErrors).toEqual([]);
 
     const freshContext = await browser.newContext();
     try {
       const freshPage = await freshContext.newPage();
       await freshPage.goto(usedLink);
-      await expect(freshPage.getByRole("heading", { name: "Open the Hub from the terminal" })).toBeVisible();
+      await expect(freshPage.getByRole("heading", { name: "Open MEX from the terminal" })).toBeVisible();
       await expect(freshPage.getByText("That sign-in link was already used or has expired.")).toBeVisible();
       await expect(freshPage).toHaveURL(`${origin}/`);
       expect((await new AxeBuilder({ page: freshPage }).analyze()).violations).toEqual([]);
@@ -126,8 +131,8 @@ test("opens the machine Hub, keeps bookmarks signed in across restarts, and reje
 test("reads every main page from a real empty MEX home with no accessibility violations", async ({ page }) => {
   const root = mkdtempSync(join(tmpdir(), "mex-empty-hub-e2e-"));
   const env = {
-    ...process.env, MEX_HOME: join(root, "home"), MEX_BACKGROUND: "0", MEX_TELEMETRY: "0", MEX_OFF: "0", DO_NOT_TRACK: "1",
-    PATH: join(root, "empty-bin"), CLAUDE_CONFIG_DIR: join(root, "claude"), CODEX_HOME: join(root, "codex"),
+    ...process.env, ...isolatedHome(root), MEX_BACKGROUND: "0", MEX_TELEMETRY: "0", MEX_OFF: "0", DO_NOT_TRACK: "1",
+    PATH: join(root, "empty-bin"),
     COPILOT_HOME: join(root, "copilot"), XDG_CONFIG_HOME: join(root, "config"),
   };
   let hub: Awaited<ReturnType<typeof startHub>> | undefined;
@@ -137,20 +142,23 @@ test("reads every main page from a real empty MEX home with no accessibility vio
     const origin = new URL(hub.link).origin;
     page.on("request", (request) => { if (new URL(request.url()).origin !== origin) outbound.push(request.url()); });
     await page.goto(hub.link);
-    await expect(page.getByRole("heading", { name: "Home", exact: true })).toBeVisible();
-    await expect(page.getByText("No agent sessions in the last 7 days.")).toBeVisible();
-    await expect(page.getByText("share of your usage unknown")).toBeVisible();
-    await expect(page.getByText("Nothing waiting", { exact: true })).toBeVisible();
-    await expect(page.getByText("Nothing learned yet.")).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Teach your coding agents how your team works." })).toBeVisible();
+    await expect(page.getByText("Found on this computer:")).toHaveCount(0);
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await page.getByRole("link", { name: "Start setup" }).click();
+    await expect(page).toHaveURL(`${origin}/setup`);
+    await expect(page.getByRole("heading", { name: "Set up a repo" })).toBeVisible();
+    await expect(page.getByText("mex setup --terminal", { exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Copy command" })).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
-    await page.getByRole("link", { name: "Jobs", exact: true }).click();
+    await page.getByRole("link", { name: "Activity", exact: true }).click();
     await expect(page.getByRole("heading", { name: "Jobs", exact: true, level: 1 })).toBeVisible();
     await expect(page.getByText("No jobs to show.")).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await page.getByRole("link", { name: "Knowledge", exact: true }).click();
     await page.getByRole("link", { name: "Review", exact: true }).click();
-    await expect(page).toHaveURL(`${origin}/review`);
+    await expect(page).toHaveURL(`${origin}/knowledge/review`);
     await expect(page.getByRole("heading", { name: "Nothing to review.", exact: true })).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     await page.getByRole("link", { name: "Knowledge", exact: true }).click();
@@ -174,17 +182,9 @@ test("reads every main page from a real empty MEX home with no accessibility vio
     await page.keyboard.press("Escape");
     await expect(briefTrigger).toBeFocused();
 
-    const setupResponse = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/setup");
-    await page.getByRole("link", { name: "Setup", exact: true }).click();
-    await expect(page).toHaveURL(`${origin}/setup`);
-    expect((await setupResponse).status()).toBe(200);
-    await expect(page.getByRole("heading", { name: "Set up your first repo" })).toBeVisible();
-    await expect(page.getByText("mex", { exact: true })).toBeVisible();
-    await expect(page.getByRole("button", { name: "Copy command" })).toBeVisible();
-    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-
+    await page.getByRole("link", { name: "Settings", exact: true }).click();
     await page.getByRole("link", { name: "Agents", exact: true }).click();
-    await expect(page).toHaveURL(`${origin}/agents`);
+    await expect(page).toHaveURL(`${origin}/settings/agents`);
     const claude = page.getByRole("article", { name: "Claude Code" });
     await expect(claude.getByText("Not found", { exact: true })).toBeVisible();
     await expect(page.getByRole("article")).toHaveCount(4);
@@ -195,7 +195,7 @@ test("reads every main page from a real empty MEX home with no accessibility vio
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
     await page.getByRole("link", { name: "Settings", exact: true }).click();
-    await expect(page).toHaveURL(`${origin}/settings`);
+    await expect(page).toHaveURL(`${origin}/settings/general`);
     await expect(page.getByText("No registered checkouts.")).toBeVisible();
     await expect(page.getByRole("switch", { name: "Telemetry" })).toHaveAttribute("aria-disabled", "true");
     await expect(page.getByRole("region", { name: "Storage" }).getByText(/record\.db$/)).toBeVisible();
@@ -221,14 +221,21 @@ test("reads every main page from a real empty MEX home with no accessibility vio
 });
 
 
+function isolatedHome(root: string): NodeJS.ProcessEnv {
+  return {
+    HOME: root, USERPROFILE: root, MEX_HOME: join(root, "home"),
+    CLAUDE_CONFIG_DIR: join(root, "claude"), CODEX_HOME: join(root, "codex"),
+  };
+}
+
 function registerRepo(root: string, name: string, env: NodeJS.ProcessEnv) {
   const cwd = join(root, name);
   mkdirSync(cwd);
-  const git = (args: string[]) => execFileSync("git", args, { cwd, env, timeout: 5_000 });
+  const git = (args: string[]) => execFileSync("git", args, { cwd, env, timeout: 5_000, windowsHide: true });
   git(["init", "--quiet"]);
   git(["-c", "user.name=MEX Test", "-c", "user.email=mex@example.test", "-c", "commit.gpgsign=false",
     "commit", "--quiet", "--allow-empty", "-m", `Create ${name}`]);
-  execFileSync(process.execPath, [cli, "index", "status", "--json"], { cwd, env, timeout: 10_000 });
+  execFileSync(process.execPath, [cli, "index", "status", "--json"], { cwd, env, timeout: 10_000, windowsHide: true });
 }
 
 async function freePort(): Promise<number> {
