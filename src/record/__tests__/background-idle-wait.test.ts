@@ -2,13 +2,15 @@ import { afterEach, expect, it, vi } from "vitest";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { setCheckoutEnabled } from "../../controls/index.js";
+import { setCheckoutEnabled, setGlobalEnabled } from "../../controls/index.js";
+import { keepHubOpen, readBound } from "../../hub/machine/state.js";
 import { USAGE_WINDOW_WAIT } from "../../model-runner/budget-queue.js";
 import { BackgroundAgentsDisabledError, launchRetryPending, nextLaunchRetry } from "../../model-runner/errors.js";
 import { formatStatus, readStatus } from "../../status.js";
-import { backgroundStatus, backgroundWorkWaiting, describeBackground, queueJob, runBackground } from "../background.js";
+import { backgroundStatus, backgroundWorkWaiting, describeBackground, ensureBackground, queueJob, runBackground } from "../background.js";
+import { setSetting } from "../../settings/index.js";
 import { runJobsList } from "../jobs-command.js";
-import { registerJobKind, type JobRow } from "../jobs.js";
+import { registerJobKind, requestJob, type JobRow } from "../jobs.js";
 import { openRecord, type RecordWriter } from "../index.js";
 import { modelWaitFields } from "../wait-hold.js";
 
@@ -112,6 +114,55 @@ afterEach(() => {
 function row(id: string): JobRow {
   return writer!.db.prepare("SELECT * FROM jobs WHERE id=?").get(id) as unknown as JobRow;
 }
+
+it("leaves background work queued while switched off and runs it once switched on", async () => {
+  const writer = open("repo");
+  vi.stubEnv("MEX_BACKGROUND", undefined);
+  const home = writer.location.home;
+  const projectId = writer.checkout(join(root, "repo"))!.project_id;
+  const { job } = queueJob(writer, { kind: "helper-off-probe", projectId });
+  setSetting("background.enabled", "off", { home });
+  expect(ensureBackground({ home })).toEqual({ started: false, reason: "disabled" });
+  expect(await runBackground({ home })).toBe("disabled");
+  expect(row(job.id).state).toBe("queued");
+  setSetting("background.enabled", "on", { home });
+  expect(await runBackground({ home, settings: { pollMs: 5, idleMs: 10 }, memory: () => 0 })).toBe("idle");
+  expect(row(job.id).state).toBe("done");
+});
+
+it("keeps the dashboard up with automatic work off and runs only explicitly started or resumed jobs", async () => {
+  const writer = open("repo");
+  const home = writer.location.home;
+  const projectId = writer.checkout(join(root, "repo"))!.project_id;
+  const resumed = queueJob(writer, { kind: "helper-off-probe", projectId }).job;
+  requestJob(writer, resumed.id, "pause");
+  setSetting("background.enabled", "off", { home });
+  keepHubOpen(writer, Date.now() + 60_000);
+  const worker = runBackground({ home, settings: { pollMs: 10, idleMs: 50 }, memory: () => 0 });
+  try {
+    await until(() => readBound(writer)?.mode === "background", 10_000);
+    const port = readBound(writer)!.port;
+    const hello = () => fetch(`http://127.0.0.1:${port}/api/v1/hello`, { signal: AbortSignal.timeout(5_000) });
+    expect((await hello()).status).toBe(200);
+
+    const automatic = queueJob(writer, { kind: "helper-soon-probe" }).job;
+    requestJob(writer, resumed.id, "resume");
+    await until(() => row(resumed.id).state === "done", 10_000);
+    const started = queueJob(writer, { kind: "helper-off-probe", projectId, manual: true }).job;
+    await until(() => row(started.id).state === "done", 10_000);
+    expect(row(automatic.id).state).toBe("queued");
+    expect(soonRuns).toBe(0);
+
+    setSetting("background.enabled", "on", { home });
+    await until(() => row(automatic.id).state === "waiting", 10_000);
+    setSetting("background.enabled", "off", { home });
+    expect((await hello()).status).toBe(200);
+  } finally {
+    setGlobalEnabled(writer, false);
+    expect(await worker).toBe("disabled");
+  }
+  expect(readBound(writer)).toBeUndefined();
+});
 function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }

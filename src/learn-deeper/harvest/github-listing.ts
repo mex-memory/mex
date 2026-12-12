@@ -14,6 +14,7 @@ export interface ListedPull extends HarvestPoint {
   source: PullSource;
   updated: string;
   description: boolean;
+  title?: string;
 }
 
 export function time(value: unknown): string | undefined {
@@ -41,7 +42,8 @@ export function listedPull(row: Row, window: SourceWindow): ListedPull | undefin
   const merged = time(pull.merged_at), at = merged ?? time(row.closed_at), updated = time(row.updated_at);
   if (!positive(row.number) || !at || !updated || !validAt(at, window.since, window.until)) return;
   const body = typeof row.body === "string" ? safeRaw(row.body) : undefined;
-  return { id: String(row.number), at, updated, source: merged ? "merged" : "closed",
+  const title = privateText(row.title)?.slice(0, 160);
+  return { id: String(row.number), at, updated, ...(title && { title }), source: merged ? "merged" : "closed",
     description: !!(merged && body && human(row.user) && !OUTSIDERS.has(String(row.author_association)) && decides(authored(body))) };
 }
 

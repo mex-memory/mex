@@ -6,11 +6,14 @@ import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { containedDirectory } from "../knowledge/files.js";
 import { openHooksReadOnly, type RecordWriter } from "../record/index.js";
 import type { EnqueueOptions, EnqueueResult } from "../record/jobs.js";
+import { WEEKLY_REFRESH_KEY, weeklyRefreshPreference } from "../settings/values.js";
 import { LEARN_KIND, Plan, type LearningPlan } from "./plan.js";
 import { NETWORK_KIND, networkProofPrefix } from "./network-proof.js";
 
 export const WEEKLY_KIND = "learn-deeper-weekly";
 export const SCHEDULE = "learning.deep.weekly";
+export const WEEKLY_SCHEDULE_KEY = SCHEDULE;
+export const WEEKLY_OFF = "Waiting: weekly refresh is off for this repository";
 const WAKE = "learning-refresh-due";
 export const DAY_MS = 86_400_000;
 export const SESSION_IDLE_MS = 10 * 60_000;
@@ -24,13 +27,13 @@ export function nextWeeklyAt(now: number, random = Math.random): number {
 }
 
 export function weeklySchedule(writer: RecordWriter, project: string): string | undefined {
-  return writer.setting(project, SCHEDULE);
+  return writer.setting(project, WEEKLY_SCHEDULE_KEY);
 }
 
 /** Called in the same local transaction as a completed backfill or refresh receipt. */
 export function saveWeeklySchedule(writer: RecordWriter, project: string, schedule: WeeklySchedule): void {
   writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
-    .run(project, SCHEDULE, JSON.stringify(WeeklySchedule.parse(schedule)));
+    .run(project, WEEKLY_SCHEDULE_KEY, JSON.stringify(WeeklySchedule.parse(schedule)));
 }
 
 export function scheduleFromPlan(plan: LearningPlan, due: number): WeeklySchedule {
@@ -107,9 +110,11 @@ export function sessionStamp(home: string): number | undefined {
 }
 
 function dueRows(writer: Pick<RecordWriter, "db">, until: number): Array<{ scope: string; value: string; due: number }> {
-  return writer.db.prepare(`SELECT scope,value,json_extract(value,'$.due') due FROM settings
-    WHERE key=? AND CASE WHEN json_valid(value) THEN json_type(value,'$.due')='integer' AND due BETWEEN 1 AND ? ELSE 0 END ORDER BY due LIMIT 32`)
-    .all(SCHEDULE, until) as unknown as Array<{ scope: string; value: string; due: number }>;
+  return writer.db.prepare(`SELECT scope,value,json_extract(value,'$.due') due FROM settings AS schedule
+    WHERE key=? AND CASE WHEN json_valid(value) THEN json_type(value,'$.due')='integer' AND due BETWEEN 1 AND ? ELSE 0 END
+      AND NOT EXISTS (SELECT 1 FROM settings AS preference WHERE preference.scope=schedule.scope AND preference.key=? AND preference.value='off')
+    ORDER BY due LIMIT 32`)
+    .all(WEEKLY_SCHEDULE_KEY, until, WEEKLY_REFRESH_KEY) as unknown as Array<{ scope: string; value: string; due: number }>;
 }
 
 /** DB is authoritative. This tiny timestamp only lets the on-demand hooks wake an idle daemon. */
@@ -142,7 +147,7 @@ export function queueDueWeekly(writer: RecordWriter, queue: (writer: RecordWrite
     if (!parsed.success) continue;
     const checkout = writer.checkout(parsed.data.checkout);
     if (checkout?.path !== parsed.data.checkout || checkout.project_id !== row.scope || !checkoutOn(checkout, now)
-      || !automaticWorkEnabled(writer, row.scope, now)) continue;
+      || !automaticWorkEnabled(writer, row.scope, now) || weeklyRefreshPreference(writer, row.scope) === "off") continue;
     const networkDue = "learning.deep.network.queued";
     if (parsed.data.origin.host === "github.com" && writer.setting(row.scope, networkDue) !== String(row.due)
       && writer.db.prepare("SELECT 1 FROM settings WHERE scope=? AND key GLOB ? LIMIT 1").get(row.scope, `${networkProofPrefix}*`)

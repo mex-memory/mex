@@ -19,7 +19,7 @@ it("status and doctor share a read-only JSON view without a legacy scaffold", ()
   const status = run("status", "--json"), doctor = run("doctor", "--json");
   expect(status.status, status.stderr).toBe(0);
   expect(doctor.status, doctor.stderr).toBe(1);
-  const { problems, codeMap, ...view } = JSON.parse(doctor.stdout);
+  const { problems, codeMap, database, ...view } = JSON.parse(doctor.stdout);
   expect(view).toEqual(JSON.parse(status.stdout));
   expect(view.hookErrors).toBeNull();
   expect(view.agentsComingLater).toEqual(expect.arrayContaining(["Cursor", "Copilot CLI", "OpenCode"]));
@@ -31,6 +31,10 @@ it("status and doctor share a read-only JSON view without a legacy scaffold", ()
     ]);
   }
   expect(problems).toContain("Hook binary missing: run mex install");
+  // Doctor alone checks the database. Before the first install a missing one is not a problem.
+  expect(database).toMatchObject({ readable: false, code: "RECORD_DB_MISSING", copies: [] });
+  expect(problems.join("\n")).not.toContain("RECORD_DB_MISSING");
+  expect(JSON.parse(status.stdout).database).toBeUndefined();
   // Doctor alone reads the code map, and reading it never builds one.
   expect(codeMap).toEqual({ state: "missing", detail: "missing: run mex graph to build it" });
   expect(JSON.parse(status.stdout).codeMap).toBeUndefined();

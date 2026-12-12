@@ -1,0 +1,456 @@
+.themeToggle {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  padding: 0;
+  color: var(--text-secondary);
+  border: 1px solid var(--border);
+  border-radius: 7px;
+}
+
+@media (max-width: 800px) {
+  .themeToggle { width: 44px; height: 44px; }
+}
+
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--foreground);
+  font-size: 15px;
+}
+
+.brand strong { font-weight: 600; }
+
+.brandMark {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  color: var(--brand-foreground);
+  background: var(--brand);
+  border-radius: 7px;
+  font: 500 14px/1 var(--font-mono, "IBM Plex Mono", monospace);
+}
+
+.banners {
+  display: grid;
+  min-width: 0;
+  gap: 12px;
+}
+
+.banners:empty {
+  position: absolute;
+}
+
+.pageTitle {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 26px;
+  font-weight: 600;
+  line-height: 1.18;
+  letter-spacing: -0.035em;
+  overflow-wrap: anywhere;
+}
+
+.pageHeader {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px 20px;
+  padding-bottom: 4px;
+}
+
+.pageHeader .muted {
+  margin-top: 4px;
+}
+
+.muted {
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+  line-height: 1.45;
+}
+
+.banner.banner {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  padding: 9px 12px;
+  font-size: 13px;
+  line-height: 1.4;
+}
+
+.banner[data-tone="warning"] {
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+}
+
+.banner.banner > svg {
+  flex: none;
+  color: var(--muted-foreground);
+  transform: none;
+}
+
+.banner[data-tone="warning"] > svg {
+  color: var(--warning);
+}
+
+.banner > [data-slot="alert-title"] {
+  flex: 1;
+}
+
+.banner code,
+.commandHeader code,
+.checkoutDetails code {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+}
+
+.banner code,
+.commandHeader code {
+  color: var(--foreground);
+}
+
+.fullPage {
+  display: grid;
+  min-height: 100dvh;
+  padding: 24px;
+  place-items: center;
+}
+
+.signIn {
+  display: grid;
+  width: min(100%, 540px);
+  min-width: 0;
+  gap: 14px;
+}
+
+.commandCard.commandCard {
+  --card-spacing: 22px;
+}
+
+.commandHeader.commandHeader {
+  gap: 8px;
+}
+
+.commandHeader p {
+  max-width: 55ch;
+  margin: 0;
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.55;
+}
+
+.commandHeader .signInNotice {
+  color: var(--warning);
+}
+
+.commandGlyph {
+  display: grid;
+  width: 36px;
+  height: 36px;
+  place-items: center;
+  color: var(--text-secondary);
+  background: var(--secondary);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  margin-bottom: 4px;
+}
+
+.commandGlyph svg {
+  width: 17px;
+  height: 17px;
+  stroke-width: 1.65;
+}
+
+.textLink {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  color: var(--link);
+  font-size: 12px;
+  font-weight: 500;
+  text-decoration: none;
+  text-underline-offset: 3px;
+}
+
+.textLink:hover {
+  text-decoration: underline;
+}
+
+.textLink svg {
+  width: 13px;
+  height: 13px;
+}
+
+.jobStatus.jobStatus {
+  height: auto;
+  min-height: 20px;
+  max-width: 100%;
+  align-items: flex-start;
+  padding-block: 2px;
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+  font-size: 11px;
+  line-height: 1.35;
+  white-space: normal;
+}
+
+.jobStatus svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.jobStatus[data-phase="running"] {
+  color: var(--info);
+  background: var(--info-soft);
+  border-color: var(--info-border);
+}
+
+.jobStatus[data-phase="waiting"],
+.jobStatus[data-phase="doneWithGaps"] {
+  color: var(--text-secondary);
+  background: var(--warning-soft);
+  border-color: var(--warning-border);
+}
+
+.jobStatus[data-phase="done"] {
+  color: var(--success);
+  background: var(--success-soft);
+  border-color: var(--success-border);
+}
+
+.jobStatus[data-phase="failed"] {
+  color: var(--danger);
+  background: var(--danger-soft);
+  border-color: var(--danger-border);
+}
+
+.jobProgress {
+  display: block;
+  height: 3px;
+  max-width: 144px;
+  overflow: hidden;
+  background: var(--muted);
+  border-radius: 999px;
+}
+
+.jobProgress > span {
+  display: block;
+  height: 100%;
+  background: var(--brand);
+  border-radius: inherit;
+}
+
+.checkoutDisclosure summary {
+  width: fit-content;
+  cursor: pointer;
+}
+
+.checkoutDisclosure summary:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.checkouts {
+  display: grid;
+  gap: 4px;
+  margin: 6px 0 0;
+  padding: 0 0 0 14px;
+  list-style: none;
+}
+
+.checkoutRow {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 8px;
+}
+
+.checkoutDetails {
+  display: flex;
+  min-height: 28px;
+  min-width: 0;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px 8px;
+}
+
+.checkoutDetails code {
+  color: var(--text-secondary);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+
+.checkoutDetails [data-slot="badge"] {
+  height: auto;
+  min-height: 20px;
+  max-width: 100%;
+  flex-wrap: wrap;
+  white-space: normal;
+}
+
+.checkoutDetails .onBadge {
+  color: var(--success);
+  background: var(--success-soft);
+  border-color: var(--success-border);
+}
+
+.pageState {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin: 0;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}
+
+.pageState p {
+  margin: 0;
+}
+
+.srOnly {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+@media (max-width: 720px) {
+  .fullPage { padding: 16px; }
+}
+
+.reviewAction::after {
+  position: absolute;
+  inset: 0;
+  border-radius: 12px;
+  content: "";
+}
+
+.reviewAction:active {
+  /* Keep the stretched link anchored to the card during the press. */
+  translate: none;
+}
+
+.reviewAction:focus-visible::after {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
+
+.signOutSaved {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  margin-inline-start: 5px;
+  color: var(--success);
+  font-size: 12px;
+}
+
+.signOutSaved svg {
+  width: 12px;
+  height: 12px;
+}
+
+.commandInline {
+  display: grid;
+  min-width: 0;
+  grid-template-columns: 16px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 9px;
+  padding: 5px 6px 5px 11px;
+  color: var(--text-secondary);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-md);
+}
+
+.commandInline > svg {
+  width: 15px;
+  height: 15px;
+  color: var(--muted-foreground);
+}
+
+.commandInline > code {
+  color: var(--foreground);
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 720px) {
+  .commandInline [data-slot="button"] { width: 44px; height: 44px; }
+}
+
+.toastRegion {
+  position: fixed;
+  z-index: 5;
+  inset: auto 20px 20px auto;
+  max-width: calc(100vw - 32px);
+}
+
+.toast {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 7px 8px 7px 12px;
+  color: var(--foreground);
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--overlay-shadow);
+  font-size: 13px;
+}
+
+.toast > svg {
+  width: 16px;
+  height: 16px;
+  flex: none;
+  color: var(--success);
+}
+
+@media (max-width: 720px) {
+  .toastRegion { inset: auto 16px 16px auto; }
+}
+
+.sectionHeader { display: grid; gap: 12px; }
+
+.subpageTitle {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 20px;
+  font-weight: 600;
+  letter-spacing: -0.02em;
+  overflow-wrap: anywhere;
+}
+
+.folderNotice {
+  display: grid;
+  grid-template-columns: 18px minmax(0, 1fr) auto;
+  align-items: start;
+  gap: 10px;
+  margin-bottom: 12px;
+  padding: 10px 12px;
+  color: var(--foreground);
+  background: var(--surface-subtle);
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  font-size: 14px;
+}
+
+.folderNotice p { margin: 0; }
+.folderNotice a { color: var(--link); text-underline-offset: 2px; }
+.folderNotice > svg { width: 16px; height: 16px; margin-top: 2px; color: var(--muted-foreground); }
+.folderNotice code, .folderPath {
+  color: var(--muted-foreground);
+  font: 400 12px/1.5 var(--font-mono, "IBM Plex Mono", monospace);
+  overflow-wrap: anywhere;
+}
+
+@media (max-width: 800px) {
+  .folderNotice button { width: 44px; height: 44px; }
+}

@@ -4,6 +4,7 @@
  * the agents that already load the file, so delivery can give each agent only
  * what it doesn't load itself. Disagreements and stale mentions go to Review.
  */
+import { nestedRepoMatcher } from "../repo-start/nested-repos.js";
 import { createHash } from "node:crypto";
 import { execFile } from "node:child_process";
 import { classifyGitError, gitMissSentence, runGit } from "../git-run.js";
@@ -26,7 +27,7 @@ export const GENERATED_MARK = "<!-- mex:generated";
 const MANAGED_BLOCK = /<!--\s*mex-agent:[\w-]+:start\s*-->[\s\S]*?<!--\s*mex-agent:[\w-]+:end\s*-->/gu;
 
 const MAX_RULE_FILES = 200;
-const MAX_RULE_FILE_BYTES = 256 * 1024;
+export const MAX_RULE_FILE_BYTES = 256 * 1024;
 const EARLY_RULE_DIRECTORIES = [".github/instructions", ".cursor/rules", ".kiro/steering", ".agent/rules", ".agents/rules"];
 export const earlyRuleDirectory = (path: string): boolean => EARLY_RULE_DIRECTORIES.some(dir => path.startsWith(dir + "/"));
 
@@ -186,6 +187,7 @@ function listWithoutGit(root: string): string[] | undefined {
     let children;
     try { children = readdirSync(join(root, dir), { withFileTypes: true }); }
     catch { return; }
+    if (dir && children.some(child => child.name === ".git")) return;
     const folder = dir ? join(root, dir) : root;
     let pushed = false;
     if (dir) {
@@ -247,7 +249,8 @@ export function listRuleSources(root: string, listed?: readonly string[]): strin
   if (earlyAgentsEnabled()) {
     for (const dir of EARLY_RULE_DIRECTORIES) walk(dir, 8);
   }
-  return [...files];
+  const nested = nestedRepoMatcher(root);
+  return [...files].filter(file => !nested(file));
 }
 
 export function ruleBody(text: string): string {
@@ -321,12 +324,13 @@ function agentsFor(root: string, path: string, format: RuleFile["format"]): Agen
 export function discoverRuleFiles(root: string, listed?: readonly string[], env = process.env): Array<RuleFile & { text: string; data: Record<string, unknown> }> {
   root = realPath(root);
   const all = listed ? [...listed] : listFiles(root).files;
+  const nested = nestedRepoMatcher(root);
   const out: Array<RuleFile & { text: string; data: Record<string, unknown> }> = [];
   for (const path of all.sort()) {
     const format = releaseRuleFormat(path, env);
     // MEX's own folder holds entries, not agent rules. A 0.8 anchor left there
     // (.mex/AGENTS.md) was imported by the upgrade and describes the old workflow.
-    if (!format || path.startsWith(".mex/")) continue;
+    if (!format || path.startsWith(".mex/") || nested(path)) continue;
     if (out.length >= MAX_RULE_FILES) break;
     const full = join(root, path);
     let text: string;

@@ -314,12 +314,11 @@ export function buildKnowledgeCommands(): Command[] {
   const hints = new Command("hints").description("Explicitly refresh or expire read-only agent-memory hints");
   hints.command("refresh")
     .description("Read this project's host memories without changing their files")
-    .option("--expiry-months <n>", "Persist the hint lifetime (1-120 calendar months; default 6)")
+    .option("--expiry-months <n>", "Set the hint lifetime for this computer (1–120 months, default 6)")
     .option("--json", "Print bounded import/source status")
     .action(async opts => run(opts.json, async () => {
-      const months = opts.expiryMonths === undefined ? undefined : Number(opts.expiryMonths);
       const { refreshHints } = await import("./hints.js");
-      const result = refreshHints({ projectPath: process.cwd() }, new Date(), months);
+      const result = refreshHints({ projectPath: process.cwd() }, new Date(), opts.expiryMonths);
       if (opts.json) console.log(JSON.stringify({ ok: true, ...result }));
       else console.log(`Hints: ${result.imported} imported, ${result.expired} expired, ${result.skipped} skipped.${result.partial ? " Source reading is partial." : ""}`);
     }));
@@ -504,7 +503,7 @@ async function sharedRuleFiles(options: { projectPath: string }): Promise<string
 /** Personal note changes reach the hidden local rule files at once, even with a session open. */
 async function queueRuleFiles(): Promise<void> {
   const { queueNativeRebuild } = await import("./native-queue.js");
-  queueNativeRebuild(process.cwd(), { local: true });
+  queueNativeRebuild(process.cwd(), { local: true, manual: true });
 }
 
 function printPreview(preview: { revision: string; diff: string }, json: boolean | undefined): void {

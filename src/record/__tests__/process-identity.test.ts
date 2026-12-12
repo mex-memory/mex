@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, it } from "vitest";
 import { cliEntryPath } from "../../hooks/shim/launcher.js";
-import { commandMatchesHome, commandTokens, endProcessTree, helperForHome, identifyProcess, isMexCommand, listProcessCommands, LOOKUP_MS, PROCESS_LIST_MS, windowsPowerShellArgs } from "../process-identity.js";
+import { commandMatchesHome, commandTokens, endProcessTree, helperForHome, identifyBackgroundHelper, identifyProcess, isMexCommand, listProcessCommands, LOOKUP_MS, PROCESS_LIST_MS, windowsPowerShellArgs } from "../process-identity.js";
 
 const temps: string[] = [];
 const leftovers: Array<{ kill(signal?: NodeJS.Signals): boolean }> = [];
@@ -59,6 +59,22 @@ it("splits a command into arguments and does not treat a longer path as the same
   expect(commandMatchesHome(command, "C:\\other\\dist\\cli.js", "C:\\mex\\home a")).toBe(false);
   expect(commandMatchesHome("C:\\Windows\\notepad.exe", entry, "C:\\mex\\home a")).toBe(false);
   expect(commandMatchesHome("node.exe C:\\mex\\dist\\graph-candidate.js", entry, "C:\\mex\\home a")).toBe(false);
+});
+
+it("requires a live Windows Node image and the exact background command before signaling", async () => {
+  const home = "C:\\mex\\my home";
+  const entry = "C:\\Program Files\\mex\\dist\\cli.js";
+  const command = `"C:\\Program Files\\nodejs\\node.exe" --max-old-space-size=512 "${entry}" __background "${home}"`;
+  const identify = (image: string, args = command, alive = () => true) => identifyBackgroundHelper(40, home, entry, 700, {
+    platform: "win32", alive, read: async () => ({ status: "ok", image, command: args }),
+  });
+
+  expect(await identify("node.exe")).toBe("mex");
+  expect(await identify("notepad.exe")).toBe("other");
+  expect(await identify("node.exe", command.replace("__background", "hub"))).toBe("other");
+  expect(await identify("node.exe", command.replace(home, home + "-other"))).toBe("other");
+  let calls = 0;
+  expect(await identify("node.exe", command, () => ++calls === 1)).toBe("gone");
 });
 
 it("stops this home's helper and leaves another home's helper running", async () => {

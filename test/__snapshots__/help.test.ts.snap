@@ -23,8 +23,8 @@ The next mex in a terminal asks about at most 5 rules it isn't sure of;
 the rest stay off. mex learn --review lists every learned rule.
 
 Weekly refresh checks for new reviews and docs every 7–14 days when idle,
-signed in, and within the 3% automatic allowance. Use --no-weekly for a
-one-time run. To pause an existing refresh, mex off turns MEX off here.
+signed in, and within the automatic allowance (3% by default). Use --no-weekly for a
+one-time run. To pause refreshes, run mex config set learning.weekly off --project.
 
 Project trials
   learning.stopCheck     Check scoped prose rules after an agent session.
@@ -48,6 +48,13 @@ Options:
               learning.procedures, learning.prDecisions, learning.alwaysOn,
               learning.deep.issues for the registered project
   -h, --help  display help for command
+
+Settings:
+  ui browser|terminal
+  model.capPercent 1|3|5|10
+  background.enabled on|off
+  learning.weekly on|off --project
+  knowledge.hint_expiry_months 1–120 months (enter a number)
 "
 `;
 
@@ -62,6 +69,8 @@ Options:
                                         repo, without the question
   --no-wait                             Show the first screen and leave the file
                                         index and git history to the background
+  --terminal                            Run setup in the terminal for this
+                                        invocation
   -h, --help                            display help for command
 
 Commands:

@@ -68,6 +68,15 @@ it("shows missing installations with fixes", () => {
   expect(statusProblems(view)).toContain("Codex hooks missing or incomplete: run mex install");
 });
 
+it("reports a missing database only once MEX has been used", () => {
+  const missing = { readable: false as const, code: "RECORD_DB_MISSING" as const, message: "The MEX database is missing.", copies: [] };
+  const unused = { ...readStatus(fixture().options), database: missing };
+  expect(statusProblems(unused).join("\n")).not.toContain("RECORD_DB_MISSING");
+  expect(statusProblems({ ...unused, database: { ...missing, copies: [{ date: "2026-11-16" }] as never } }).join("\n")).toContain("RECORD_DB_MISSING");
+  const installed = { ...unused, agents: unused.agents.map(agent => ({ ...agent, installed: true })) };
+  expect(statusProblems(installed).join("\n")).toContain("RECORD_DB_MISSING");
+});
+
 it("reads hook errors from the location pointer even when hooks.db is absent", () => {
   const f = fixture(true);
   const first = "2026-11-17T09:57:00Z", counts = { delivery: 1 };

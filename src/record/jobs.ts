@@ -109,6 +109,8 @@ export interface JobKind<P = unknown, C = unknown> {
   runBatch(context: BatchContext<P, C>): Promise<BatchResult<C>> | BatchResult<C>;
   /** For a waiting job: true when it can continue. Default: continue on the next pass. */
   ready?(job: JobRow, writer: RecordWriter): boolean;
+  /** A queued prerequisite that must finish before this job can be claimed. */
+  blockedBy?(job: JobRow, reader: Pick<RecordReader, "all">): string | undefined;
   /** Optional owned recovery metadata for a batch whose runner died. */
   interrupted?(job: JobRow, writer: RecordWriter, backgroundStartup: boolean): Pick<Partial<JobRow>, "checkpoint" | "progress">;
   /**
@@ -138,7 +140,7 @@ export function jobKind(name: string): JobKind | undefined { return kinds.get(na
 export function registeredJobKinds(): string[] { return [...kinds.keys()]; }
 
 function now(): string { return new Date().toISOString(); }
-function inTransaction<T>(db: DatabaseSync, work: () => T): T {
+export function inJobTransaction<T>(db: DatabaseSync, work: () => T): T {
   db.exec("BEGIN IMMEDIATE");
   try {
     const value = work();
@@ -161,6 +163,7 @@ function setState(db: DatabaseSync, job: JobRow, to: JobState, fields: Partial<J
   const next: JobRow = { ...job, ...fields, state: to, updated_at: now() };
   if (TERMINAL_STATES.includes(to)) { next.finished_at = next.updated_at; next.owner = null; next.request = null; }
   if (TERMINAL_STATES.includes(to) && !TERMINAL_STATES.includes(job.state)) {
+    db.prepare("DELETE FROM settings WHERE scope='manual-job' AND key=?").run(job.id);
     try { kinds.get(job.kind)?.ended?.(next, db); } catch { /* cleanup is best effort; the state change stands */ }
   }
   if (to === "queued" || to === "paused" || to === "waiting") next.owner = null;
@@ -179,9 +182,13 @@ export interface EnqueueOptions {
   kind: string;
   projectId?: string | null;
   params?: unknown;
+  /** Reserve this job for a foreground caller before the insert is visible. */
+  owner?: string;
   tokensEstimate?: number;
+  /** This work was requested by a person and can run with automatic background work off. */
+  manual?: boolean;
   /** Runs inside the insert transaction, before any other process can claim the new job. Not called when one is already open. */
-  seed?: (db: DatabaseSync, job: JobRow) => void;
+  seed?: (db: DatabaseSync, jobId: string, createdAt: string) => void;
 }
 export type EnqueueResult = { job: JobRow; existing: boolean };
 /**
@@ -190,33 +197,57 @@ export type EnqueueResult = { job: JobRow; existing: boolean };
  * unless the kind's `joins` says that job does not serve this request.
  */
 export function enqueueJob(writer: RecordWriter, options: EnqueueOptions): EnqueueResult {
+  return inJobTransaction(writer.db, () => enqueueJobIn(writer, options));
+}
+
+/** Compose several inserts with the state that authorizes them in one write transaction. */
+export function enqueueJobIn(writer: RecordWriter, options: EnqueueOptions): EnqueueResult {
   const kind = kinds.get(options.kind);
   if (!kind) throw new Error(`Unknown job kind: ${options.kind}`);
   if (kind.reserved) throw new Error(kind.reserved);
   const projectId = kind.scope === "project" ? options.projectId ?? null : null;
   if (kind.scope === "project" && !projectId) throw new Error(`${kind.label} needs a project.`);
-  return inTransaction(writer.db, () => {
-    const unfinished = writer.db.prepare(`SELECT * FROM jobs WHERE kind=? AND project_id IS ? AND state NOT IN ('done','done with gaps','failed','cancelled')
-      ORDER BY created_at LIMIT 64`).all(kind.name, projectId) as unknown as JobRow[];
-    const open = unfinished.find(row => { try { return kind.joins ? kind.joins(row, options.params) : true; } catch { return true; } });
-    if (open) return { job: open, existing: true };
-    const ts = now();
-    const id = randomUUID();
-    writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,progress,checkpoint,tokens_used,tokens_estimate,created_at,updated_at,params)
-      VALUES(?,?,?,'queued',NULL,NULL,0,?,?,?,?)`).run(id, projectId, kind.name, options.tokensEstimate ?? null, ts, ts,
-      JSON.stringify(options.params ?? {}));
-    const job = getJob(writer.db, id)!;
-    options.seed?.(writer.db, job);
-    return { job, existing: false };
+  const unfinished = writer.db.prepare(`SELECT * FROM jobs WHERE kind=? AND project_id IS ? AND state NOT IN ('done','done with gaps','failed','cancelled')
+    ORDER BY created_at, rowid LIMIT 64`).all(kind.name, projectId) as unknown as JobRow[];
+  const open = unfinished.find(row => { try { return kind.joins ? kind.joins(row, options.params) : true; } catch { return true; } });
+  if (open) {
+    if (options.manual) markManualJob(writer, open.id);
+    return { job: open, existing: true };
+  }
+  const ts = now();
+  const id = randomUUID();
+  options.seed?.(writer.db, id, ts);
+  writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,progress,checkpoint,tokens_used,tokens_estimate,created_at,updated_at,params,owner)
+    VALUES(?,?,?,?,NULL,NULL,0,?,?,?,?,?)`).run(id, projectId, kind.name, options.owner ? "running" : "queued", options.tokensEstimate ?? null, ts, ts,
+    JSON.stringify(options.params ?? {}), options.owner ?? null);
+  const job = getJob(writer.db, id)!;
+  if (options.manual) markManualJob(writer, id);
+  return { job, existing: false };
+}
+
+/** Publish a foreground step without releasing ownership until the caller has finished. */
+export function updateForegroundJob(writer: RecordWriter, id: string, owner: string, checkpoint: unknown, state: "running" | "done" | "cancelled"): void {
+  inJobTransaction(writer.db, () => {
+    const job = getJob(writer.db, id);
+    if (job?.state === "running" && job.owner === owner) {
+      setState(writer.db, job, state, { checkpoint: JSON.stringify(checkpoint), progress: null });
+    }
   });
 }
 
-/** Pause, cancel or resume. Automatic replacements can require an unchanged snapshot. */
-export function requestJob(writer: RecordWriter, id: string, action: "pause" | "cancel" | "resume", expected?: Pick<JobRow, "state" | "params"> & Partial<Pick<JobRow, "reason">>, approvedParams?: string): JobRow {
-  const requested = inTransaction(writer.db, () => {
+type JobExpectation = Pick<JobRow, "state" | "params"> & Partial<Pick<JobRow, "reason">>;
+
+function markManualJob(writer: RecordWriter, id: string): void {
+  writer.db.prepare("INSERT OR IGNORE INTO settings(scope,key,value) VALUES('manual-job',?,'true')").run(id);
+}
+
+/** Pause, cancel or resume. A view can also check its revision under the write lock. */
+export function requestJob(writer: RecordWriter, id: string, action: "pause" | "cancel" | "resume", expected?: JobExpectation | ((job: JobRow) => void), approvedParams?: string): JobRow {
+  const requested = inJobTransaction(writer.db, () => {
     const job = getJob(writer.db, id);
     if (!job) throw new Error("That job no longer exists.");
-    if (expected && (job.state !== expected.state || job.params !== expected.params || "reason" in expected && job.reason !== expected.reason)) return job;
+    if (typeof expected === "function") expected(job);
+    else if (expected && (job.state !== expected.state || job.params !== expected.params || "reason" in expected && job.reason !== expected.reason)) return job;
     if (job.request === "cancel" && kinds.get(job.kind)?.cancel) return job;
     if (action === "resume") {
       if (job.state === "paused" || job.state === "waiting" || job.state === "failed") {
@@ -226,9 +257,13 @@ export function requestJob(writer: RecordWriter, id: string, action: "pause" | "
           writer.db.prepare("UPDATE jobs SET params=? WHERE id=?").run(approvedParams, id);
           job.params = approvedParams;
         }
+        markManualJob(writer, id);
         return setState(writer.db, job, "queued", { failures: 0, reason: null, request: null });
       }
-      if (job.state === "running" && job.request === "pause") return setState(writer.db, job, "running", { request: null });
+      if (job.state === "running" && job.request === "pause") {
+        markManualJob(writer, id);
+        return setState(writer.db, job, "running", { request: null });
+      }
       throw new Error(`A ${job.state} job can't be resumed.`);
     }
     // A failed job can still be cancelled (or resumed); the others are final.
@@ -263,7 +298,7 @@ export function processAlive(pid: number): boolean {
  * checkpoint is where it resumes, so at most the batch in flight is redone.
  */
 export function recoverInterruptedJobs(writer: RecordWriter, self: string, alive = processAlive, backgroundStartup = false): number {
-  return inTransaction(writer.db, () => {
+  return inJobTransaction(writer.db, () => {
     const running = writer.db.prepare("SELECT * FROM jobs WHERE state='running'").all() as unknown as JobRow[];
     let recovered = 0;
     for (const job of running) {
@@ -291,13 +326,14 @@ export function recoverInterruptedJobs(writer: RecordWriter, self: string, alive
  * once even during its backoff, so a setting that changed is picked up. Ceiling
  * and "MEX is off" still stay put. A `soon` wait is never forced early.
  */
-export function requeueReadyJobs(writer: RecordWriter, jobId?: string, options?: { admitBlocked?: boolean }): number {
+export function requeueReadyJobs(writer: RecordWriter, jobId?: string, options?: { admitBlocked?: boolean; only?: ReadonlySet<string> }): number {
   recoverModelBatches(writer);
   const waiting = (jobId === undefined
     ? writer.db.prepare("SELECT * FROM jobs WHERE state='waiting'").all()
     : writer.db.prepare("SELECT * FROM jobs WHERE state='waiting' AND id=?").all(jobId)) as unknown as JobRow[];
   let moved = 0;
   for (const job of waiting) {
+    if (options?.only && !options.only.has(job.id)) continue;
     const kind = kinds.get(job.kind);
     let ready = false;
     const blocked = job.wait_hold === "blocked" || job.wait_hold == null;
@@ -308,7 +344,7 @@ export function requeueReadyJobs(writer: RecordWriter, jobId?: string, options?:
       catch { ready = false; }
     } else try { ready = kind ? modelJobReady(writer, job.id, job.batch, job.reason, job.project_id) && (kind.ready ? kind.ready(job, writer) : true) : false; } catch { ready = false; }
     if (!ready) continue;
-    inTransaction(writer.db, () => {
+    inJobTransaction(writer.db, () => {
       const current = getJob(writer.db, job.id);
       if (current?.state === "waiting" && current.updated_at === job.updated_at && current.request === job.request
         && current.reason === job.reason && current.checkpoint === job.checkpoint && current.params === job.params
@@ -326,11 +362,12 @@ export function requeueReadyJobs(writer: RecordWriter, jobId?: string, options?:
  * job per project, and one running job per machine for machine-exclusive kinds.
  */
 function claim(writer: RecordWriter, self: string, only?: ReadonlySet<string>): JobRow | undefined {
-  return inTransaction(writer.db, () => {
-    const queued = writer.db.prepare("SELECT * FROM jobs WHERE state='queued' ORDER BY updated_at,created_at").all() as unknown as JobRow[];
+  return inJobTransaction(writer.db, () => {
+    const queued = writer.db.prepare("SELECT * FROM jobs WHERE state='queued' ORDER BY updated_at,created_at,rowid").all() as unknown as JobRow[];
     const urgent = (job: JobRow) => { try { return kinds.get(job.kind)?.urgent?.(job) === true; } catch { return false; } };
     // Urgent work first; each group keeps queue order (the sort is stable).
     queued.sort((a, b) => Number(urgent(b)) - Number(urgent(a)));
+    const reader: Pick<RecordReader, "all"> = { all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never };
     for (const job of queued) {
       if (only && !only.has(job.id)) continue;
       const kind = kinds.get(job.kind);
@@ -344,6 +381,7 @@ function claim(writer: RecordWriter, self: string, only?: ReadonlySet<string>): 
         const busy = writer.db.prepare("SELECT 1 FROM jobs WHERE state='running' AND kind=? AND id!=?").get(job.kind, job.id);
         if (busy) continue;
       }
+      if (kind.blockedBy?.(job, reader)) continue;
       return setState(writer.db, job, "running", { owner: self });
     }
     return undefined;
@@ -353,6 +391,8 @@ function claim(writer: RecordWriter, self: string, only?: ReadonlySet<string>): 
 /** Why a queued job isn't running, in plain words, for callers that queue work. */
 export function blockedReason(reader: Pick<RecordReader, "all">, job: JobRow): string | undefined {
   const kind = kinds.get(job.kind);
+  const prerequisite = kind?.blockedBy?.(job, reader);
+  if (prerequisite) return prerequisite;
   if (job.project_id) {
     const other = reader.all<JobRow & { root_path: string | null }>(`SELECT jobs.*,projects.root_path FROM jobs LEFT JOIN projects ON projects.id=jobs.project_id
       WHERE jobs.state='running' AND jobs.project_id=? AND jobs.id!=? LIMIT 1`, job.project_id, job.id)[0];
@@ -380,7 +420,7 @@ const PROGRESS_WRITE_MS = 1_000;
 
 /** Put a running job back in the queue; for a runner that stops early and hands its jobs on. */
 export function releaseJobs(writer: RecordWriter, self: string): number {
-  return inTransaction(writer.db, () => {
+  return inJobTransaction(writer.db, () => {
     const mine = writer.db.prepare("SELECT * FROM jobs WHERE state='running' AND owner=?").all(self) as unknown as JobRow[];
     for (const job of mine) setState(writer.db, job, "queued", { owner: null, progress: null });
     return mine.length;
@@ -392,7 +432,7 @@ function finishCancellation(writer: RecordWriter, job: JobRow, kind: JobKind): J
   let reason: string | undefined;
   try { tokens = Math.max(tokens, kind.cancel!(job, writer)); }
   catch { reason = "Waiting to remove the rules saved by this run"; }
-  return inTransaction(writer.db, () => {
+  return inJobTransaction(writer.db, () => {
     const current = getJob(writer.db, job.id)!;
     if (current.state !== "running" || current.owner !== job.owner || current.request !== "cancel") return current;
     return reason
@@ -436,7 +476,7 @@ export async function runOneBatch(writer: RecordWriter, self: string, options: R
     if (error instanceof ModelWaitError) modelHold = error;
     else failure = { reason: plainCause(error), permanent: error instanceof JobPermanentError };
   }
-  const cleanup = inTransaction(writer.db, () => {
+  const cleanup = inJobTransaction(writer.db, () => {
     const current = getJob(writer.db, job.id);
     // Taken over while this batch ran (this runner was presumed dead): discard the batch.
     if (!current || current.owner !== self || current.state !== "running") return;
@@ -536,7 +576,7 @@ export interface StuckJob { label: string; reason: string }
 export interface HelperWork { running: number; occupied: boolean; stuck: StuckJob[] }
 
 type WorkRow = {
-  state: string; kind: string; reason: string | null; wait_hold: string | null;
+  id: string; state: string; kind: string; reason: string | null; wait_hold: string | null;
   project_id: string | null; request: string | null; checkpoint: string | null;
 };
 type WorkSource = {
@@ -579,9 +619,9 @@ const DEFAULT_IDLE_MS = 15 * 60_000;
  * cannot be read, assume something is in progress so a schema problem cannot
  * stop the helper early.
  */
-export function helperWork(source: WorkSource, now = Date.now(), idleMs = DEFAULT_IDLE_MS): HelperWork {
+export function helperWork(source: WorkSource, now = Date.now(), idleMs = DEFAULT_IDLE_MS, only?: ReadonlySet<string>): HelperWork {
   try {
-    const sql = `SELECT state, kind, reason, wait_hold, project_id, request, checkpoint FROM jobs WHERE state IN ('queued','running','waiting') ORDER BY updated_at DESC`;
+    const sql = `SELECT id, state, kind, reason, wait_hold, project_id, request, checkpoint FROM jobs WHERE state IN ('queued','running','waiting') ORDER BY updated_at DESC`;
     const rows = typeof source.all === "function"
       ? source.all<WorkRow>(sql)
       : source.db
@@ -592,6 +632,7 @@ export function helperWork(source: WorkSource, now = Date.now(), idleMs = DEFAUL
     let occupied = false;
     const stuck: StuckJob[] = [];
     for (const row of rows) {
+      if (only && !only.has(row.id)) continue;
       const label = kinds.get(row.kind)?.label ?? "A job";
       if (row.state === "running") { running++; occupied = true; continue; }
       if (row.state === "queued") {
@@ -652,53 +693,57 @@ export function listJobs(reader: Pick<RecordReader, "all">, limit = 50, options:
       AND (? IS NULL OR position=?) AND (? IS NULL OR project_id=?)
     ORDER BY position LIMIT ?`, Number(!!options.latest), Number(!!options.live), options.position ?? null, options.position ?? null,
       options.projectId ?? null, options.projectId ?? null, limit);
-  return rows.map(row => {
-    const kind = kinds.get(row.kind);
-    const active = !TERMINAL_STATES.includes(row.state);
-    let detail: ReturnType<NonNullable<JobKind["display"]>> | undefined;
-    try { detail = kind?.display?.(row, reader); } catch { /* the base state remains readable */ }
-    let notes: readonly string[] | undefined;
-    if (options.details) {
-      try { notes = kind?.details?.(row, reader)?.split(/\r?\n/u).filter(Boolean); } catch { /* old jobs may have no details */ }
+  return rows.map(row => jobListItem(reader, row, row.position, options));
+}
+
+/** Project one known row using the same labels, activity and costs as the jobs list. */
+export function jobListItem(reader: Pick<RecordReader, "all">, row: JobRow & { root_path: string | null }, position: number,
+  options: { details?: boolean; terminal?: boolean } = {}): JobListItem & { id: string } {
+  const kind = kinds.get(row.kind);
+  const active = !TERMINAL_STATES.includes(row.state);
+  let detail: ReturnType<NonNullable<JobKind["display"]>> | undefined;
+  try { detail = kind?.display?.(row, reader); } catch { /* the base state remains readable */ }
+  let notes: readonly string[] | undefined;
+  if (options.details) {
+    try { notes = kind?.details?.(row, reader)?.split(/\r?\n/u).filter(Boolean); } catch { /* old jobs may have no details */ }
+  }
+  let summary = detail?.summary;
+  if (options.terminal && !summary && (row.state === "done" || row.state === "done with gaps")) {
+    if (row.kind === "file-index") summary = `${count(row.results)} ${row.results === 1 ? "file" : "files"}`;
+    if (row.kind === "code-facts") summary = `${count(row.results)} ${row.results === 1 ? "fact" : "facts"} from git history`;
+    if (row.kind === "graph-build") {
+      const result = reader.all<{ summary: string }>("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1", row.id)[0]?.summary;
+      summary = result?.split(";")[0]?.replace(/^(?:Code map (?:built|refreshed): |The code map was )/u, "");
     }
-    let summary = detail?.summary;
-    if (options.terminal && !summary && (row.state === "done" || row.state === "done with gaps")) {
-      if (row.kind === "file-index") summary = `${count(row.results)} ${row.results === 1 ? "file" : "files"}`;
-      if (row.kind === "code-facts") summary = `${count(row.results)} ${row.results === 1 ? "fact" : "facts"} from git history`;
-      if (row.kind === "graph-build") {
-        const result = reader.all<{ summary: string }>("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1", row.id)[0]?.summary;
-        summary = result?.split(";")[0]?.replace(/^(?:Code map (?:built|refreshed): |The code map was )/u, "");
-      }
-    }
-    const usageLimit = readUsageLimit(row);
-    let reason = row.reason;
-    if (options.terminal && row.state === "waiting" && reason === "Waiting: MEX is off here"
-      && process.env.MEX_OFF !== "1"
-      && reader.all<{ value: string }>("SELECT value FROM settings WHERE scope='global' AND key='enabled'")[0]?.value !== "false"
-      && (!row.project_id || reader.all<{ state: string; off_until: string | null }>(
-        "SELECT state,off_until FROM checkouts WHERE project_id=?", row.project_id).some(checkout => checkoutOn(checkout)))) {
-      reason = "resumes when picked up";
-    }
-    return {
-      id: row.id,
-      position: row.position,
-      kind: row.kind,
-      label: row.kind === "learn-deeper" ? "Deep analysis" : kind?.label ?? "Unknown job (needs a newer MEX)",
-      state: row.state,
-      project: row.project_id ? { name: projectName(row.root_path ? displayPath(row.root_path) : null), path: row.root_path ? displayPath(row.root_path) : "" } : null,
-      reason,
-      ...(usageLimit ? { usageLimit } : {}),
-      doing: !active ? null : row.state === "running" && runnerGone(row.owner)
-        ? "interrupted; resumes from its last batch when the background process starts again"
-        : row.progress ?? (options.terminal && row.state === "queued" ? blockedReason(reader, row) ?? null : null),
-      batches: row.batch, results: row.results,
-      tokens: { used: detail?.used ?? row.tokens_used, estimate: row.tokens_estimate, ...(detail?.ceiling === undefined ? {} : { ceiling: detail.ceiling }) },
-      ...(summary ? { summary } : {}),
-      ...(notes?.length ? { details: notes } : {}),
-      createdAt: row.created_at, updatedAt: row.updated_at, finishedAt: row.finished_at,
-      pending: row.state === "running" || row.state === "queued" && row.request === "cancel" ? row.request : null,
-    };
-  });
+  }
+  const usageLimit = readUsageLimit(row);
+  let reason = row.reason;
+  if (options.terminal && row.state === "waiting" && reason === "Waiting: MEX is off here"
+    && process.env.MEX_OFF !== "1"
+    && reader.all<{ value: string }>("SELECT value FROM settings WHERE scope='global' AND key='enabled'")[0]?.value !== "false"
+    && (!row.project_id || reader.all<{ state: string; off_until: string | null }>(
+      "SELECT state,off_until FROM checkouts WHERE project_id=?", row.project_id).some(checkout => checkoutOn(checkout)))) {
+    reason = "resumes when picked up";
+  }
+  return {
+    id: row.id,
+    position,
+    kind: row.kind,
+    label: row.kind === "learn-deeper" ? "Deep analysis" : kind?.label ?? "Unknown job (needs a newer MEX)",
+    state: row.state,
+    project: row.project_id ? { name: projectName(row.root_path ? displayPath(row.root_path) : null), path: row.root_path ? displayPath(row.root_path) : "" } : null,
+    reason,
+    ...(usageLimit ? { usageLimit } : {}),
+    doing: !active ? null : row.state === "running" && runnerGone(row.owner)
+      ? "interrupted; resumes from its last batch when the background process starts again"
+      : row.progress ?? (options.terminal && row.state === "queued" ? blockedReason(reader, row) ?? null : null),
+    batches: row.batch, results: row.results,
+    tokens: { used: detail?.used ?? row.tokens_used, estimate: row.tokens_estimate, ...(detail?.ceiling === undefined ? {} : { ceiling: detail.ceiling }) },
+    ...(summary ? { summary } : {}),
+    ...(notes?.length ? { details: notes } : {}),
+    createdAt: row.created_at, updatedAt: row.updated_at, finishedAt: row.finished_at,
+    pending: row.state === "running" || row.state === "queued" && row.request === "cancel" ? row.request : null,
+  };
 }
 
 function count(n: number): string { return n.toLocaleString("en-US"); }

@@ -17,6 +17,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"sort"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -115,7 +116,10 @@ type hookErrors struct {
 	Codes   map[string]int `json:"codes,omitempty"`
 	// CodeSince is the first time each code was recorded.
 	CodeSince map[string]string `json:"code_since,omitempty"`
-	First     string            `json:"first"`
+	// LastThree keeps the escalation threshold even when errors of other
+	// kinds displace those three entries from Recent.
+	LastThree map[string]map[string][]string `json:"last_three,omitempty"`
+	First     string                         `json:"first"`
 	// ShownAt is when the error line last named the non-busy errors.
 	ShownAt string `json:"shown_at,omitempty"`
 	// Shown is the kind counts already named by that line. The line's
@@ -294,6 +298,7 @@ func noteHookErrorCode(recordDirectory, agent, event, kind, code, detail string,
 		} else if e.ErrorSince == "" {
 			e.ErrorSince = at
 		}
+		e.rememberEscalation(agent, code, at)
 		e.Recent = append(e.Recent, hookError{
 			At: at, Agent: clipText(agent, 32), Event: clipText(event, 64),
 			Kind: kind, Code: code, Detail: clipText(capture.Redact(detail), hookErrorDetail),
@@ -302,6 +307,45 @@ func noteHookErrorCode(recordDirectory, agent, event, kind, code, detail string,
 			e.Recent = e.Recent[over:]
 		}
 	})
+}
+
+func (e *hookErrors) rememberEscalation(agent, code, at string) {
+	if (agent != "claude-code" && agent != "codex") || code == codeLocked {
+		return
+	}
+	if e.LastThree == nil {
+		e.LastThree = map[string]map[string][]string{}
+	}
+	codes := e.LastThree[agent]
+	if codes == nil {
+		codes = map[string][]string{}
+		e.LastThree[agent] = codes
+	}
+	times, tracked := codes[code]
+	if !tracked {
+		for _, recent := range e.Recent {
+			if recent.Agent != agent {
+				continue
+			}
+			previous := recent.Code
+			if previous == "" {
+				previous = codeFor(recent.Kind, recent.Detail)
+			}
+			if previous == code {
+				times = append(times, recent.At)
+			}
+		}
+	}
+	times = append(times, at)
+	sort.Slice(times, func(i, j int) bool {
+		a, _ := time.Parse(time.RFC3339Nano, times[i])
+		b, _ := time.Parse(time.RFC3339Nano, times[j])
+		return a.Before(b)
+	})
+	if len(times) > 3 {
+		times = times[len(times)-3:]
+	}
+	codes[code] = times
 }
 
 // noteFeatureError records a failure inside a feature that still lets the

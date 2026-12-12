@@ -1,4 +1,5 @@
 import { skippedByRule } from "../file-index/discover.js";
+import { nestedRepoMatcher } from "../repo-start/nested-repos.js";
 import { gitignoreMatcher } from "./gitignore.js";
 import { AsyncLocalStorage } from "node:async_hooks";
 import { execFileSync } from "node:child_process";
@@ -77,7 +78,9 @@ function discoverGraphReadPathsUnfiltered(
       const absolute = join(root, directory);
       const stats = lstatSync(absolute);
       if (!stats.isDirectory() || stats.isSymbolicLink()) return fallback();
-      for (const entry of (walkFs?.readdirSync ?? readdirSync)(absolute, { withFileTypes: true })) {
+      const entries = (walkFs?.readdirSync ?? readdirSync)(absolute, { withFileTypes: true });
+      if (directory && entries.some(entry => entry.name === ".git")) continue;
+      for (const entry of entries) {
         if (entry.name.startsWith(".")) continue;
         const normalized = insensitive ? entry.name.toLowerCase() : entry.name;
         if (entry.isDirectory() && ignoredDirectories.has(normalized)) continue;
@@ -131,10 +134,11 @@ export function discoverGraphReadPaths(
   if (typeof options.cwd !== "string") return paths;
   const root = resolve(options.cwd);
   const ignored = gitignoreMatcher(root);
+  const nested = nestedRepoMatcher(root);
   let trackedConfigs: Set<string> | undefined;
   return paths.filter(path => {
     const posix = path.replaceAll("\\", "/");
-    return !skippedByRule(posix) && (!ignored(posix)
+    return !nested(posix) && !skippedByRule(posix) && (!ignored(posix)
       || (includeTrackedConfigs && (trackedConfigs ??= trackedGraphConfigs(root)).has(posix)));
   });
 }

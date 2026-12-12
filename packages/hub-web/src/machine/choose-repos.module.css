@@ -1,0 +1,204 @@
+.frame {
+  min-height: 100dvh;
+  background: var(--sidebar-token);
+  color: var(--foreground);
+  font-size: 15px;
+  line-height: 1.5;
+}
+.skipLink {
+  position: absolute;
+  z-index: 2;
+  inset: 8px auto auto 16px;
+  padding: 6px 10px;
+  border-radius: 6px;
+  color: var(--link);
+  background: var(--card);
+}
+.skipLink:not(:focus), .visuallyHidden, .hiddenHeading {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+.header, .layout { max-width: 1160px; margin-inline: auto; padding-inline: 32px; }
+.header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 66px;
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+.header a { text-decoration: none; }
+.slash { color: var(--muted-foreground); }
+.theme { margin-inline-start: auto; }
+.layout {
+  display: grid;
+  grid-template-columns: 220px minmax(0, 760px);
+  gap: 48px;
+  align-items: start;
+  padding-block: 24px 56px;
+}
+.steps { display: grid; gap: 4px; list-style: none; margin: 0; padding: 0; }
+.steps li {
+  display: flex;
+  align-items: flex-start;
+  gap: 12px;
+  padding: 8px 12px;
+  margin-inline: -12px;
+  border: 1px solid transparent;
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+.steps li[aria-current] {
+  background: var(--card);
+  border-color: var(--border);
+  border-radius: 8px;
+  color: var(--foreground);
+  font-weight: 600;
+}
+.marker {
+  display: grid;
+  place-items: center;
+  flex: 0 0 22px;
+  height: 22px;
+  border: 2px solid var(--border-strong);
+  border-radius: 50%;
+}
+.marker svg { width: 14px; height: 14px; }
+.steps li[data-complete] .marker { border-color: var(--primary); background: var(--primary); color: var(--primary-foreground); }
+.steps a { color: var(--foreground); font-weight: 500; }
+.steps small { display: block; color: var(--muted-foreground); font-size: 13px; font-weight: 400; overflow-wrap: anywhere; }
+.steps li[aria-current] .marker { border-color: var(--brand); }
+.steps li[aria-current] .marker::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--brand); }
+
+.main { display: grid; gap: 24px; min-width: 0; }
+.main:focus-visible { outline: none; }
+.main > :empty, .addSection > p:empty { display: none; }
+.heading p:first-child { margin: 0; color: var(--muted-foreground); font-size: 13px; }
+.heading h1 { margin: 6px 0 10px; font-size: 34px; letter-spacing: -.02em; font-weight: 600; line-height: 1.15; }
+.heading p:last-child:not(:first-child) { margin: 0; color: var(--text-secondary); font-size: 16px; }
+.main h2 { margin: 0 0 10px; font-size: 15px; font-weight: 600; }
+.suggestionSource { margin: -6px 0 10px; color: var(--muted-foreground); font-size: 13px; }
+.addSection { display: grid; gap: 10px; }
+.addSection h2 { margin: 0; }
+.panel {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--card);
+}
+.repoRow {
+  display: flex;
+  gap: 2px;
+  align-items: center;
+  min-width: 0;
+  padding-inline-end: 8px;
+  border-bottom: 1px solid var(--border);
+}
+.repoRow:last-child { border-bottom: 0; }
+.repoLabel {
+  display: flex;
+  flex: 1;
+  align-items: center;
+  gap: 14px;
+  min-width: 0;
+  padding: 14px 0 14px 16px;
+}
+.repoLabel:has(input:enabled) { cursor: pointer; }
+.repoLabel input, .done { width: 18px; height: 18px; flex: none; }
+.repoLabel input { margin: 0; accent-color: var(--brand); }
+.done { color: var(--success); }
+.rowText, .repoName, .rowDetail { display: block; min-width: 0; overflow-wrap: anywhere; }
+.repoName { font: 600 14px/1.5 var(--font-mono, "IBM Plex Mono", monospace); }
+.rowDetail { margin: 0; color: var(--muted-foreground); font-size: 13px; }
+.rowDetail code { font-family: var(--font-mono, "IBM Plex Mono", monospace); font-size: .9em; }
+.copy { flex: none; }
+.error, .startError { margin: 0; color: var(--destructive); font-size: 13px; }
+.error { display: block; overflow-wrap: anywhere; }
+.startError { flex: 1 0 100%; }
+
+.pathForm { display: flex; align-items: stretch; flex-wrap: wrap; gap: 8px; }
+.pathLabel { flex: 1 1 240px; min-width: 0; display: flex; }
+.pathLabel input, .secondary, .primary, .smallAction {
+  border: 1px solid var(--border-strong);
+  border-radius: 8px;
+  color: var(--foreground);
+  background: var(--card);
+}
+.pathLabel input { width: 100%; min-width: 0; padding: 0 12px; min-height: 42px; font: 400 14px/1.5 var(--font-mono, "IBM Plex Mono", monospace); }
+.pathLabel input::placeholder { color: var(--muted-foreground); }
+.secondary, .primary, .smallAction { display: inline-flex; justify-content: center; align-items: center; gap: 8px; white-space: nowrap; }
+.secondary { min-height: 42px; padding: 0 16px; font-size: 14px; }
+.secondary svg { width: 16px; height: 16px; }
+.secondary:hover:enabled { background: var(--muted); }
+.primary, .smallAction { color: var(--primary-foreground); background: var(--primary); border-color: var(--primary); font-weight: 500; }
+.primary:hover:enabled, .smallAction:hover:enabled { background: var(--primary-hover); }
+.primary { min-height: 46px; padding: 0 22px; }
+.primary:disabled { background: var(--muted); border-color: var(--border); color: var(--muted-foreground); }
+.smallAction { min-height: 30px; padding: 0 10px; font-size: 13px; border-radius: 6px; }
+.footer a { color: var(--link); }
+.footer { display: flex; align-items: center; flex-wrap: wrap; gap: 12px 16px; border-top: 1px solid var(--border); padding-top: 8px; }
+
+.browserHeader {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 12px;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.browserHeader:has(.hiddenHeading:focus-visible) { outline: 2px solid var(--focus); outline-offset: -2px; }
+.browserHeading { flex: 0 0 100%; min-width: 0; margin: 0; font: 500 13px/1.5 var(--font-mono, "IBM Plex Mono", monospace); overflow-wrap: anywhere; }
+.crumbs { display: flex; align-items: center; flex-wrap: wrap; flex: 1; gap: 0 6px; font: 400 13px/1.5 var(--font-mono, "IBM Plex Mono", monospace); overflow-wrap: anywhere; min-width: 0; }
+.crumbs svg { width: 12px; height: 12px; color: var(--muted-foreground); }
+.crumbs button, button.openFolder, .browserMessage button:not(.secondary), .rowDetail button {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--link);
+  text-align: start;
+  overflow-wrap: anywhere;
+}
+.crumbs button, .openFolder { max-width: 100%; min-height: 24px; }
+.crumbs button:disabled { color: var(--muted-foreground); }
+.crumbs button:hover:enabled, button.openFolder:hover:enabled, .browserMessage button:not(.secondary):hover:enabled, .rowDetail button:hover { text-decoration: underline; }
+.folders { padding: 0; margin: 0; list-style: none; }
+.folderRow {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  min-width: 0;
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--border);
+}
+.folderRow:last-child { border-bottom: 0; }
+.folderRow:has(.smallAction):focus-within, .folderRow:has(.smallAction):hover { background: color-mix(in srgb, var(--brand) 7%, var(--card)); }
+.openFolder, button.openFolder { font: 400 14px/1.5 var(--font-mono, "IBM Plex Mono", monospace); color: var(--foreground); }
+span.openFolder { color: var(--muted-foreground); }
+.folderActions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }
+.browserMessage { margin: 0; padding: 10px 14px; color: var(--muted-foreground); font-size: 13px; }
+.browserMessage p { display: inline; margin: 0; }
+.crumbs:empty { display: none; }
+
+@media (max-width: 760px) {
+  .header, .layout { padding-inline: 16px; }
+  .layout { grid-template-columns: minmax(0, 1fr); gap: 20px; padding-top: 12px; }
+  .steps { display: flex; flex-wrap: wrap; gap: 4px 10px; }
+  .steps li { margin: 0; padding: 5px 4px; gap: 5px; font-size: 12px; line-height: 1.2; }
+  .steps small { font-size: 11px; }
+  .marker { flex-basis: 14px; height: 14px; }
+  .marker svg { width: 10px; height: 10px; }
+  .steps li[aria-current] .marker::after { width: 5px; height: 5px; }
+  .heading h1 { font-size: 30px; }
+  .pathLabel { flex-basis: 180px; }
+  .pathLabel input { font-size: 13px; }
+  .repoLabel { padding-inline-start: 12px; gap: 10px; }
+}

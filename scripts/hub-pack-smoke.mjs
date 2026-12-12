@@ -1,6 +1,8 @@
+import assert from "node:assert/strict";
 import { currentGraphPath } from "../dist/graph-storage.js";
 import { spawn, spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
+import { once } from "node:events";
 import {
   chmodSync,
   existsSync,
@@ -15,9 +17,15 @@ import {
   symlinkSync,
   writeFileSync,
 } from "node:fs";
+import { request } from "node:http";
+import { createServer } from "node:net";
+import { DatabaseSync } from "node:sqlite";
+import { setTimeout as delay } from "node:timers/promises";
 import { tmpdir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+
+import { createBenchmarkEnvironment } from "./release-benchmark/environment.mjs";
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const OFFICIAL_SKILLS = ["mex-statechart"];
@@ -26,10 +34,14 @@ if (!npmCli) {
   throw new Error("The packed Hub smoke must run through npm so its CLI entry is known.");
 }
 const work = mkdtempSync(join(tmpdir(), "mex-hub-pack-smoke-"));
+const smokeEnv = createBenchmarkEnvironment(work);
+// In-process graph lookups resolve the record directory used by the smoke CLI.
+const graphLocationOptions = { home: join(smokeEnv.MEX_HOME, ".mex") };
 // Reuse npm's configured cache (setup-node restores it in CI). The consumer
 // projects and node_modules remain fresh; cached registry tarballs do not carry
 // project state. Prefer cached metadata while allowing uncached dependencies.
 const npmCache = runNpm(["config", "get", "cache"], root).trim();
+let retainWorkspace = false;
 let child;
 
 try {
@@ -141,8 +153,8 @@ try {
   }
 
   const installed = join(project, "node_modules", "mex-agent");
-  const manifest = join(installed, "dist", "hub", ".vite", "manifest.json");
-  if (!existsSync(manifest)) throw new Error("The packed package omitted dist/hub assets.");
+  const manifest = join(installed, "dist", "hub-legacy", ".vite", "manifest.json");
+  if (!existsSync(manifest)) throw new Error("The packed package omitted dist/hub-legacy assets.");
   const installedPackageVersion = JSON.parse(
     readFileSync(join(installed, "package.json"), "utf8"),
   ).version;
@@ -314,7 +326,7 @@ try {
   run(process.execPath, [cli, "wiki", "rebuild-index", "--json"], project);
   child = spawn(process.execPath, [cli, "hub", "--no-open"], {
     cwd: project,
-    env: { ...process.env, MEX_TELEMETRY: "0", NO_COLOR: "1" },
+    env: smokeEnv,
     stdio: ["ignore", "pipe", "pipe"],
   });
   const bootstrapUrl = await readBootstrapUrl(child);
@@ -660,7 +672,7 @@ try {
 
   for (const kind of ["graph_refresh", "graph_rebuild"]) {
     if (kind === "graph_rebuild") {
-      writeFileSync(currentGraphPath(project), "intentionally corrupt graph for rebuild coverage\n");
+      writeFileSync(currentGraphPath(project, graphLocationOptions), "intentionally corrupt graph for rebuild coverage\n");
       const corruptHealth = await fetch(`${url.origin}/api/v1/health`, {
         headers: { cookie },
         redirect: "error",
@@ -912,10 +924,22 @@ try {
   ) {
     throw new Error("The packed Relay shortcut lost its draft or changed protected project state.");
   }
-  process.stdout.write("Packed Project Hub and official agent-skills smoke test passed.\n");
+  const assets = verifyPackedHubAssets(installed, packResult);
+  const foregroundHome = join(work, "foreground-home");
+  const backgroundHome = join(work, "background-home");
+  run(process.execPath, [cli, "index", "status", "--json"], project, { ...smokeEnv, MEX_HOME: foregroundHome });
+  const beforeMachineReads = snapshotProtectedProjectState(project);
+  await verifyForegroundHub({ cli, project, home: foregroundHome, assets, version: installedPackageVersion });
+  await verifyBackgroundHub({ cli, project: work, home: backgroundHome, version: installedPackageVersion });
+  assert(
+    JSON.stringify(snapshotProtectedProjectState(project)) === JSON.stringify(beforeMachineReads),
+    "The packaged Hub mutated protected project state.",
+  );
+
+  process.stdout.write("Packed project and machine Hubs and official agent-skills smoke test passed.\n");
 } finally {
   if (child && child.exitCode === null) child.kill("SIGKILL");
-  if (process.env.MEX_KEEP_SMOKE_WORK === "1") {
+  if (retainWorkspace || process.env.MEX_KEEP_SMOKE_WORK === "1") {
     process.stdout.write(`Retained packed smoke workspace: ${work}\n`);
   } else {
     rmSync(work, { recursive: true, force: true });
@@ -1038,7 +1062,9 @@ async function verifyFreshCodeRepoSetup(tarball, workRoot, cache, version) {
       throw new Error(`Manual fixture population left a required placeholder in ${file}.`);
     }
   }
-  if (!existsSync(currentGraphPath(project)) || !existsSync(join(project, ".mex", "wiki.db"))) throw new Error("Fresh packed setup omitted a derived index.");
+  if (!existsSync(currentGraphPath(project, graphLocationOptions)) || !existsSync(join(project, ".mex", "wiki.db"))) {
+    throw new Error("Fresh packed setup omitted a derived index.");
+  }
   verifySetupIgnoreProtection(project);
   const wiki = JSON.parse(run(process.execPath, [cli, "wiki", "list", "--json"], project));
   if (wiki?.ok !== true || !Array.isArray(wiki?.data?.entities) || wiki.data.entities.length === 0) {
@@ -1112,7 +1138,7 @@ function populateSetupFixture(project) {
 }
 
 function runFreshCodeRepoSetup(cli, project, agentBin, agentInvocation) {
-  const env = { ...process.env, MEX_TELEMETRY: "0", NO_COLOR: "1" };
+  const env = { ...smokeEnv };
   // Replace every spelling of PATH, including Path on Windows, so the sentinel
   // agents always win over any developer-machine installation.
   const originalPath = Object.entries(env).find(([key]) => key.toLowerCase() === "path")?.[1] ?? "";
@@ -1150,7 +1176,7 @@ function runNoninteractiveAgentSetup(cli, project, workRoot) {
 
   // Also exercise selected integrations when no corresponding agent CLI is
   // installed. Keep Node absolute and prove the restricted PATH still has Git.
-  const env = { ...process.env, MEX_TELEMETRY: "0", NO_COLOR: "1" };
+  const env = { ...smokeEnv };
   for (const key of Object.keys(env)) {
     if (key.toLowerCase() === "path") delete env[key];
   }
@@ -1312,6 +1338,7 @@ function verifySetupIgnoreProtection(project) {
   for (const path of [".mex/graph.db-wal", ".mex/wiki.db-shm", ".mex/local/team.db"]) {
     const ignored = spawnSync("git", ["check-ignore", "--no-index", "--quiet", "--", path], {
       cwd: project,
+      env: smokeEnv,
     });
     if (ignored.status !== 0) throw new Error(`Packed setup left ${path} trackable.`);
   }
@@ -1720,9 +1747,9 @@ function collectSnapshotFiles(project, path, files) {
   });
 }
 
-function run(command, args, cwd) {
+function run(command, args, cwd, env = smokeEnv) {
   const result = spawnSync(command, args, {
-    cwd,
+    cwd, env,
     encoding: "utf8",
     stdio: ["ignore", "pipe", "pipe"],
   });
@@ -1845,4 +1872,312 @@ async function startJob(origin, cookie, csrfToken, kind, forbiddenValues = []) {
     throw new Error(`The packaged Hub did not replay a safe terminal SSE event for ${kind}.`);
   }
   return terminal;
+}
+
+function verifyPackedHubAssets(installed, packResult) {
+  const hubRoot = join(installed, "dist", "hub");
+  const files = new Map(collectTreeFiles(hubRoot).map(({ path, bytes }) => [path, bytes]));
+  const packedPaths = new Set(packResult.files.map(({ path }) => path));
+  assert(packedPaths.has("dist/hub-worker.js"), "The tarball omitted dist/hub-worker.js.");
+  const worker = lstatSync(join(installed, "dist", "hub-worker.js"));
+  assert(worker.isFile() && worker.size > 0, "The installed Hub worker is not a nonempty regular file.");
+  for (const file of ["index.html", ".vite/manifest.json"]) {
+    assert(files.get(file)?.length > 0 && packedPaths.has(`dist/hub/${file}`), `The packed Hub omitted ${file}.`);
+  }
+  const manifest = JSON.parse(files.get(".vite/manifest.json").toString("utf8"));
+  assert(manifest["index.html"]?.isEntry === true, "The packed Hub has no application entry.");
+  const hashedFiles = new Map();
+  for (const entry of Object.values(manifest)) {
+    for (const file of [entry.file, ...(entry.css ?? []), ...(entry.assets ?? [])]) {
+      assert(files.get(file)?.length > 0 && packedPaths.has(`dist/hub/${file}`), `The packed Hub omitted manifest asset ${file}.`);
+      hashedFiles.set(`/${file}`, files.get(file));
+    }
+  }
+  return { html: files.get("index.html"), hashedFiles };
+}
+
+async function verifyForegroundHub({ cli, project, home, assets, version }) {
+  const port = await freePort();
+  const child = startPackagedHub(cli, project, home, ["--foreground", "--no-open", "--port", String(port)]);
+  try {
+    const link = await readMachineBootstrapUrl(child);
+    assert.equal(link.origin, `http://127.0.0.1:${port}`, "The Hub did not bind the chosen loopback port.");
+    const { origin } = link;
+    const hello = await verifyHello(origin, "terminal", version);
+    assertBound(home, { port, pid: child.pid, version, homeId: hello.homeId, mode: "terminal" });
+
+    const readSession = (headers) => localFetch(origin, "/api/v1/session", { headers });
+    const readProjects = (headers) => localFetch(origin, "/api/v1/projects", { headers });
+    assert.equal((await readSession()).status, 401, "The session read must require a cookie.");
+    assert.equal((await readProjects()).status, 401, "The projects read must require a cookie.");
+    const token = new URLSearchParams(link.hash.slice(1)).get("token");
+    assert(/^[A-Za-z0-9_-]{43}$/u.test(token ?? ""), "The packaged Hub omitted its sign-in token.");
+    const exchange = () => localFetch(origin, "/api/v1/session/bootstrap", {
+      method: "POST",
+      headers: { "content-type": "application/json", origin },
+      body: JSON.stringify({ token }),
+    });
+    const bootstrap = await exchange();
+    assert.equal(bootstrap.status, 201, "The bootstrap exchange failed.");
+    const setCookie = bootstrap.headers.get("set-cookie");
+    assert(setCookie?.startsWith("mex_hub_"), "The bootstrap exchange did not set a Hub cookie.");
+    for (const attribute of ["HttpOnly", "SameSite=Strict", "Path=/api/v1"]) {
+      assert(setCookie.split(/;\s*/u).includes(attribute), `The Hub cookie omitted ${attribute}.`);
+    }
+    const { csrfToken, expiresAt } = await bootstrap.json();
+    const headers = { cookie: setCookie.split(";", 1)[0] };
+    assert.equal((await exchange()).status, 401, "The bootstrap token was accepted twice.");
+    const session = await readSession(headers);
+    assert.equal(session.status, 200, "The packaged Hub session read failed.");
+    const sessionBody = await session.json();
+    assert(typeof csrfToken === "string" && csrfToken.length > 0 && sessionBody.csrfToken === csrfToken,
+      "The packaged Hub session did not return its CSRF token.");
+    assert.equal(sessionBody.expiresAt, expiresAt);
+    assert.equal(sessionBody.version, version);
+    assert.equal(sessionBody.mode, "terminal");
+    assert.equal(realpathSync.native(sessionBody.homePath), realpathSync.native(join(home, ".mex")));
+
+    const projects = await readProjects(headers);
+    assert.equal(projects.status, 200, "The packaged Hub projects read failed.");
+    const { projects: rows } = await projects.json();
+    assert(
+      Array.isArray(rows) && rows.length === 1 && rows[0].name === basename(project)
+        && rows[0].kind === "git" && rows[0].checkouts?.length === 1
+        && rows[0].checkouts[0].exists === true && realpathSync.native(rows[0].checkouts[0].path) === realpathSync.native(project),
+      "The packed Hub did not return exactly the registered checkout from its own home.",
+    );
+
+    const heartbeat = (writeHeaders) => localFetch(origin, "/api/v1/session/heartbeat", {
+      method: "POST", headers: { ...headers, ...writeHeaders },
+    });
+    const hubUntil = () => readRecord(home, (db) => db.prepare("SELECT hub_until FROM background WHERE id=1").get().hub_until);
+    const beforeRejectedWrites = hubUntil();
+    assert.equal((await heartbeat({ "x-mex-csrf": csrfToken })).status, 403, "A write without Origin succeeded.");
+    assert.equal((await heartbeat({ origin })).status, 403, "A write without CSRF succeeded.");
+    assert.equal(hubUntil(), beforeRejectedWrites, "A rejected heartbeat changed the Hub keepalive.");
+    assert.equal(await requestWithBadHost(origin), 400, "The packaged Hub accepted a bad Host.");
+
+    const page = await localFetch(origin, "/", { headers: { accept: "text/html" } });
+    assert.equal(page.status, 200, "The packaged Hub did not serve its application shell.");
+    assert.match(page.headers.get("content-type") ?? "", /^text\/html\b/u);
+    assertLocalCsp(page);
+    const html = await page.text();
+    assert(html.includes('<div id="root"></div>') && Buffer.from(html).equals(assets.html),
+      "The packaged Hub served different bytes from its installed HTML.");
+    const references = [...html.matchAll(/\s(?:src|href)\s*=\s*(["'])(.*?)\1/giu)].map(([, , path]) => path);
+    assert(references.some((file) => file.endsWith(".js")) && references.some((file) => file.endsWith(".css")),
+      "The application shell omitted its built JS or CSS reference.");
+    for (const file of references) {
+      assert(assets.hashedFiles.has(file), `The application shell referenced an asset outside its packed manifest: ${file}`);
+    }
+    for (const [file, bytes] of assets.hashedFiles) {
+      const response = await localFetch(origin, file);
+      assert.equal(response.status, 200, `The packaged Hub did not serve ${file}.`);
+      assert(Buffer.from(await response.arrayBuffer()).equals(bytes), `The packaged Hub changed the bytes of ${file}.`);
+    }
+    assert(child.exitCode === null && child.signalCode === null, "The foreground Hub exited before SIGTERM.");
+  } finally {
+    await stopPackagedHub(child);
+  }
+  assert.equal(readBound(home), undefined, "The foreground Hub left its hub.bound row behind.");
+}
+
+async function verifyBackgroundHub({ cli, project, home, version }) {
+  const child = startPackagedHub(cli, project, home, ["--no-open"], { background: true });
+  try {
+    const link = await readMachineBootstrapUrl(child);
+    assertCleanExit(await waitForMachineExit(child), "The background launcher");
+    const hello = await verifyHello(link.origin, "background", version);
+    const lease = readLease(home);
+    assert(lease.owner && Number.isSafeInteger(lease.pid) && lease.pid > 0 && lease.pid !== child.pid,
+      "The background Hub did not acquire a separate process lease.");
+    assertBound(home, { port: Number(link.port), pid: lease.pid, version, homeId: hello.homeId, mode: "background" });
+  } finally {
+    try {
+      await stopPackagedHub(child);
+    } finally {
+      try {
+        await requestBackgroundExit(home);
+      } catch (error) {
+        retainWorkspace = true;
+        throw error;
+      }
+    }
+  }
+}
+
+function startPackagedHub(cli, project, home, args, { background = false } = {}) {
+  const env = { ...smokeEnv, MEX_HOME: home };
+  if (background) delete env.MEX_BACKGROUND;
+  // Node's Windows ChildProcess.kill("SIGTERM") terminates immediately. Use
+  // a private IPC channel to deliver SIGTERM to the same CLI handler there.
+  const windows = process.platform === "win32";
+  const signalBridge = "process.on('message', message => { if (message === 'SIGTERM') { process.emit('SIGTERM'); process.disconnect(); } }); process.channel?.unref();";
+  const preload = windows ? ["--import", `data:text/javascript,${encodeURIComponent(signalBridge)}`] : [];
+  return spawn(process.execPath, [...preload, cli, "hub", ...args], {
+    cwd: project, env, windowsHide: true,
+    stdio: windows ? ["ignore", "pipe", "pipe", "ipc"] : ["ignore", "pipe", "pipe"],
+  });
+}
+
+async function freePort() {
+  const listener = createServer();
+  listener.listen(0, "127.0.0.1");
+  await once(listener, "listening");
+  const { port } = listener.address();
+  const closed = once(listener, "close");
+  listener.close();
+  await closed;
+  return port;
+}
+
+function localFetch(origin, path, init) {
+  const url = new URL(path, origin);
+  assert.equal(url.origin, origin, "The packed smoke attempted an outbound request.");
+  return fetch(url, { ...init, redirect: "error", signal: AbortSignal.timeout(5_000) });
+}
+
+async function verifyHello(origin, mode, version) {
+  const response = await localFetch(origin, "/api/v1/hello");
+  assert.equal(response.status, 200, "The unauthenticated Hub handshake failed.");
+  assertLocalCsp(response);
+  const body = await response.json();
+  assert.equal(body.app, "mex-hub");
+  assert.equal(body.mode, mode);
+  assert.equal(body.version, version);
+  assert.match(body.homeId, /^[A-Za-z0-9_-]{22}$/u);
+  return body;
+}
+
+function assertLocalCsp(response) {
+  const csp = response.headers.get("content-security-policy");
+  assert(csp, "The packaged Hub did not send a Content Security Policy.");
+  const directives = new Map(csp.split(";").filter((part) => part.trim()).map((part) => {
+    const [name, ...sources] = part.trim().split(/\s+/u);
+    assert(sources.every((source) => ["'self'", "'none'"].includes(source) || (name === "img-src" && source === "data:")),
+      `The packaged Hub CSP permits a nonlocal source in ${name}.`);
+    return [name, sources.join(" ")];
+  }));
+  assert.equal(directives.get("default-src"), "'self'");
+  assert.equal(directives.get("frame-ancestors"), "'none'");
+  assert.equal(directives.get("object-src"), "'none'");
+}
+
+async function requestWithBadHost(origin) {
+  const status = await new Promise((resolveStatus, reject) => {
+    const req = request(`${origin}/api/v1/hello`, {
+      headers: { host: "outside.invalid" }, signal: AbortSignal.timeout(5_000),
+    }, (res) => {
+      res.resume();
+      resolveStatus(res.statusCode);
+    });
+    req.on("error", reject);
+    req.end();
+  });
+  return status;
+}
+
+function readRecord(home, use, { readOnly = true } = {}) {
+  const path = join(home, ".mex", "record.db");
+  assert(
+    lstatSync(path).isFile() && realpathSync(path) === join(realpathSync(home), ".mex", "record.db"),
+    "The smoke record.db must be a regular file inside its temporary home.",
+  );
+  const db = new DatabaseSync(path, { readOnly });
+  try {
+    db.exec("PRAGMA busy_timeout = 1000");
+    return use(db);
+  } finally {
+    db.close();
+  }
+}
+
+function readLease(home) {
+  return readRecord(home, (db) => db.prepare("SELECT owner, pid, request, spawned_at FROM background WHERE id=1").get());
+}
+
+function readBound(home) {
+  return readRecord(home, (db) => db.prepare("SELECT value FROM settings WHERE scope='hub' AND key='bound'").get()?.value);
+}
+
+function assertBound(home, expected) {
+  const value = readBound(home);
+  assert(value, "The packaged Hub did not publish hub.bound.");
+  const { at, ...bound } = JSON.parse(value);
+  assert(Number.isFinite(Date.parse(at)), "The packaged Hub published an invalid bound timestamp.");
+  assert.deepEqual(bound, expected);
+}
+
+async function requestBackgroundExit(home) {
+  if (!existsSync(join(home, ".mex", "record.db"))) return;
+  const deadline = Date.now() + 15_000;
+  let requested = false;
+  do {
+    const lease = readLease(home);
+    if (lease.owner === null && lease.pid === null && lease.request === null
+      && (requested || (lease.spawned_at === null && readBound(home) === undefined))) {
+      assert.equal(readBound(home), undefined, "The background Hub left its hub.bound row behind.");
+      return;
+    }
+    if (lease.owner !== null && !requested) {
+      readRecord(home, (db) => db.prepare("UPDATE background SET request='exit' WHERE id=1").run(), { readOnly: false });
+      requested = true;
+    }
+    await delay(100);
+  } while (Date.now() < deadline);
+  throw new Error("The packaged background Hub did not clear its lease after the exit request.");
+}
+
+function readMachineBootstrapUrl(child) {
+  return new Promise((resolveLink, reject) => {
+    let stdout = "";
+    let stderr = "";
+    const timer = setTimeout(() => finish(new Error(`Timed out waiting for packaged Hub startup.\n${stderr}`)), 30_000);
+    const append = (output, chunk) => (output + chunk.toString("utf8")).slice(-16_384);
+    const onStdout = (chunk) => {
+      stdout = append(stdout, chunk);
+      const match = stdout.match(/^http:\/\/127\.0\.0\.1:\d+\/\S*#token=[A-Za-z0-9_-]+(?:&\S*)?(?=\r?\n)/mu);
+      if (match) finish(new URL(match[0]));
+    };
+    const onStderr = (chunk) => { stderr = append(stderr, chunk); };
+    const onClose = (code, signal) => finish(new Error(`The packaged Hub exited before sign-in (${code ?? signal}).\n${stderr}`));
+
+    function finish(result) {
+      clearTimeout(timer);
+      child.stdout.off("data", onStdout);
+      child.stderr.off("data", onStderr);
+      child.off("close", onClose);
+      child.off("error", finish);
+      child.stdout.resume();
+      child.stderr.resume();
+      if (result instanceof Error) reject(result);
+      else resolveLink(result);
+    }
+
+    child.stdout.on("data", onStdout);
+    child.stderr.on("data", onStderr);
+    child.once("close", onClose);
+    child.once("error", finish);
+  });
+}
+
+async function waitForMachineExit(child) {
+  if (child.exitCode !== null || child.signalCode !== null) return [child.exitCode, child.signalCode];
+  return once(child, "exit", { signal: AbortSignal.timeout(8_000) });
+}
+
+async function stopPackagedHub(child) {
+  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
+  try {
+    if (process.platform === "win32") child.send("SIGTERM");
+    else child.kill("SIGTERM");
+    assertCleanExit(await waitForMachineExit(child), "The packaged Hub");
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) child.kill("SIGKILL");
+  }
+}
+
+function assertCleanExit([code, signal], label) {
+  assert.equal(code, 0, `${label} did not exit cleanly (signal ${signal ?? "none"}).`);
+  assert.equal(signal, null, `${label} stopped before cleanup.`);
 }

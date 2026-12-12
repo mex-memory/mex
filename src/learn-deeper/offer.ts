@@ -1,11 +1,12 @@
 import { createInterface } from "node:readline";
 import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { nativeBinary } from "../knowledge/check.js";
+import { modelCapPercent } from "../settings/values.js";
 import { knowledgeProject } from "../knowledge/context.js";
 import { CEILING_WAIT, recordedModelSpend } from "../model-runner/consent.js";
 import type { ModelSetup } from "../model-runner/index.js";
 import { agentName, detectAgents, modelAgent, runnableAgents, type AgentStatus, type RunnableAgent } from "../model-runner/agents.js";
-import { ensureBackground, markPending, queueJob } from "../record/background.js";
+import { ensureBackground, markPending } from "../record/background.js";
 import { openHooksReadOnly, openRecord, openRecordReadOnly, type CheckoutRow, type RecordReader } from "../record/index.js";
 import { ownerPid, processAlive, requestJob, type JobRow } from "../record/jobs.js";
 import { refreshOwnUsage } from "../record/own-usage.js";
@@ -29,6 +30,7 @@ import { procedureEstimate } from "./procedures.js";
 import { leftOutLines, mergeGapLines } from "./harvest/evidence.js";
 import { previewHarvest, planHarvest, type HarvestCapture } from "./harvest/index.js";
 import { harvestClient, savedCursor } from "./pipeline.js";
+import { dismissLearning, learningDismissed, queueLearning, saveLearningAgent } from "./queue.js";
 import { saveScreenRead } from "./screen-read.js";
 import { reviewReadNotice, startReviewRead, type ReviewProgress, type ReviewResult, type ReviewRun, type ReviewSnapshot } from "./review-read.js";
 
@@ -145,13 +147,11 @@ export function chooseAgent(project: string): "claude" | "codex" | undefined {
 function saveAgent(agent: AgentStatus, scope: string): void {
   const writer = openRecord();
   try {
-    writer.db.prepare(`INSERT INTO settings(scope,key,value) VALUES(?,'learning.agent',?)
-      ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`).run(scope, agent.id);
+    saveLearningAgent(writer.db, scope, agent.id);
   } finally { writer.close(); }
 }
 
 /** Remembered per project so a later bare `mex` does not offer deep analysis again. */
-const SKIP_KEY = "learning.deep.skipped";
 const SKIPPED_LINE = "Deep analysis skipped · nothing spent · `mex learn` starts it any time";
 const SKIPPED_LATER = "Deep analysis: skipped · `mex learn` starts it any time";
 const SKIPPED_FOR_NOW = "Deep analysis skipped for now · `mex learn` starts it any time";
@@ -275,7 +275,7 @@ function analysisChoice(answer: AnalysisAnswer): AnalysisChoice {
 
 /** A missing or unreadable setting is not a skip, so the offer shows. */
 function savedSkip(reader: RecordReader, project: string): boolean {
-  try { return reader.setting(project, SKIP_KEY) !== undefined; }
+  try { return learningDismissed(reader, project); }
   catch { return false; }
 }
 
@@ -284,8 +284,7 @@ function saveSkip(project: string): boolean {
   try {
     const writer = openRecord();
     try {
-      writer.db.prepare(`INSERT INTO settings(scope,key,value) VALUES(?,?,?)
-        ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value`).run(project, SKIP_KEY, new Date().toISOString());
+      dismissLearning(writer, project);
       return true;
     } finally { writer.close(); }
   } catch { return false; }
@@ -614,7 +613,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     // The same counts on the dry run, the offer and the no-sources note.
     const readLine = snapshot && `Read ${counted(seenPulls, "pull request", "pull requests")}${upstream ? ` in the parent repo, ${upstream},` : ""} with comments or descriptions from people${omitted ? `; ${count(omitted)} more had only bot comments or nothing to read` : ""}.`;
     if (options.dryRun) {
-      if (procedures) quote.push("Includes an estimate for up to five cheap procedure calls within the 3% automatic allowance.");
+      if (procedures) quote.push(`Includes an estimate for up to five cheap procedure calls within the ${modelCapPercent(reader)}% automatic allowance.`);
       write(snapshot || current.inventory.bands.length
         ? "Deep analysis dry run. Read review history and local Git history. Spent no tokens."
         : "Deep analysis dry run. Read local Git history. Spent no tokens.");
@@ -712,7 +711,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     if (deferred && reviewRun) pendingReview = { ...reviewRun.progress };
     reviewRun?.stop();
     plan = Plan.parse({ checkout: root, head, origin: repo, source: access.source, visibility: access.visibility, agent,
-      setup, ...window, preferred: preferredFolders(projectId, root), pulls: [], docs: [], sessions: [], refresh: options.weekly !== false,
+      setup, ...window, preferred: preferredFolders(projectId, root), pulls: [], docs: [], sessions: [], refresh: weekly,
       gaps, estimate, ceiling, harvest: current,
       ...(github ? { reviewRead: true } : {}),
       ...(procedures ? { procedures: true } : {}) });
@@ -738,23 +737,18 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     if (current?.path !== root || current.project_id !== projectId || !checkoutOn(current) || !automaticWorkEnabled(writer, projectId)) {
       write("Deep analysis later: MEX is off here or the checkout registration changed."); return;
     }
-    const queued = queueJob(writer, {
-      kind: LEARN_KIND, projectId, params: plan, tokensEstimate: plan.estimate,
-      seed(db, job) {
+    const queued = queueLearning(writer, projectId, plan, (db, id, createdAt) => {
         if (pendingReview) {
           db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)")
-            .run(projectId, activityKey(job.id), JSON.stringify(reviewActivity(plan.agent, job.created_at, pendingReview)));
+            .run(projectId, activityKey(id), JSON.stringify(reviewActivity(plan.agent, createdAt, pendingReview)));
         }
         if (!kept?.at) return;
-        saveScreenRead(db, projectId, job.id, {
+        saveScreenRead(db, projectId, id, {
           version: 1, at: kept.at, head: plan.head, origin: plan.origin, since: plan.since, until: plan.until,
           done: kept.done, gaps: kept.gaps, descriptions: kept.descriptions, cursor: kept.cursor,
           ...(keptReviewAt !== undefined ? { review: { checkedAt: keptReviewAt, groups: kept.reviewFill?.length ?? 0 } } : {}),
         }, kept.candidates, kept.reviewFill);
-      },
     });
-    // Starting is the decision, so a saved skip must not hide the job on the next mex.
-    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(projectId, SKIP_KEY);
     const started = ensureBackground({ home: writer.location.home });
     write(queued.existing ? "Deep analysis is already queued or running. See `mex jobs`."
       : `Deep analysis: ${!started.started && started.reason === "disabled" ? "queued · run `mex jobs run` to continue" : `started with ${agentName(plan.agent)} · in the background`}`);

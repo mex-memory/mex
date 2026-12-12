@@ -6,10 +6,10 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { randomBytes } from "node:crypto";
-import { openRecord } from "../record/index.js";
+import { openRecord, type RecordWriter } from "../record/index.js";
 import { knowledgeProject, type KnowledgeOptions } from "./context.js";
-import { KnowledgeError } from "./contract.js";
-import { containedDirectory } from "./files.js";
+import { KNOWLEDGE_LIMITS, KnowledgeError } from "./contract.js";
+import { containedDirectory, readBoundedTextFile } from "./files.js";
 import { releaseRuleFormat, scanRuleFiles, type RepositoryFileList, type RuleScan } from "./rule-files.js";
 import { earlyAgentsEnabled } from "../model-runner/agents.js";
 
@@ -18,30 +18,48 @@ const VERSION = 1;
 
 export interface RuleCache extends RuleScan { version: number; root: string; }
 
-/** Scan the checkout's rule files and save the result for the project. A list already started is not started again. */
-export function refreshRuleFiles(options: KnowledgeOptions, now = new Date(), listed?: RepositoryFileList): RuleCache {
-  const project = knowledgeProject(options);
-  const scan = listed
-    ? scanRuleFiles(project.root, now.toISOString().slice(0, 10), listed.files, undefined, options.env, listed.note)
-    : scanRuleFiles(project.root, now.toISOString().slice(0, 10), undefined, undefined, options.env);
-  const cache: RuleCache = { version: VERSION, root: project.root, ...scan };
-  // A missed list is not "this repo has no rule files". Leave the last good scan in place.
+/** Scan the checkout's rule files and save the result for the project. */
+export function refreshRuleFiles(
+  options: KnowledgeOptions, now = new Date(), listed?: RepositoryFileList,
+  registered?: { writer: RecordWriter; projectId: string },
+): RuleCache {
+  const known = registered?.writer.checkout(options.projectPath);
+  if (registered && (known?.path !== options.projectPath || known.project_id !== registered.projectId)) {
+    throw new KnowledgeError("RECORD_UNAVAILABLE", "That checkout is no longer registered or its folder is missing.");
+  }
+  const root = registered ? options.projectPath : knowledgeProject(options).root;
+  const date = now.toISOString().slice(0, 10);
+  const scan = scanRuleFiles(root, date, listed?.files, undefined, options.env, listed?.note);
+  const cache: RuleCache = { version: VERSION, root, ...scan };
+  // Leave the last good scan in place when the listing did not complete.
   if (scan.note && scan.files.length === 0) return cache;
-  const writer = openRecord({ ...options, create: true });
+  const writer = registered?.writer ?? openRecord({ ...options, create: true });
   try {
-    const projectId = writer.checkout(options.projectPath)?.project_id;
+    const projectId = (known ?? writer.checkout(options.projectPath))?.project_id;
     if (!projectId || !/^[gf]-[a-f0-9]{24}$/u.test(projectId)) throw new KnowledgeError("RECORD_UNAVAILABLE", "The project could not be registered.");
     const directory = containedDirectory(writer.location.home, ["projects", projectId], true)!;
     const target = join(directory, RULE_CACHE);
     const temporary = join(directory, `.${RULE_CACHE}.${randomBytes(6).toString("hex")}.tmp`);
     writeFileSync(temporary, `${JSON.stringify(cache)}\n`, { mode: 0o600 });
     renameSync(temporary, target);
-  } finally { writer.close(); }
+  } finally { if (!registered) writer.close(); }
   return cache;
 }
 
-/** The last saved scan, if any. Never scans. */
-export function readRuleFiles(options: KnowledgeOptions): RuleCache | undefined {
+/** The last saved scan, if any. A registered reader needs no Git or identity fallback. */
+export function readRuleFiles(options: KnowledgeOptions | { home: string; projectId: string }): RuleCache | undefined {
+  if ("projectId" in options) {
+    if (!/^[gf]-[a-f0-9]{24}$/u.test(options.projectId)) throw new KnowledgeError("UNSAFE_STORE", "Invalid registered project identity.");
+    const directory = containedDirectory(options.home, ["projects", options.projectId]);
+    const text = directory && readBoundedTextFile(join(directory, RULE_CACHE), KNOWLEDGE_LIMITS.scanBytes);
+    if (text === undefined) return undefined;
+    const cache = JSON.parse(text) as RuleCache;
+    if (cache?.version !== VERSION || typeof cache.root !== "string"
+      || !Array.isArray(cache.files) || !Array.isArray(cache.entries) || !Array.isArray(cache.review)) {
+      throw new KnowledgeError("UNSAFE_STORE", "The saved rule file scan is invalid.");
+    }
+    return cache;
+  }
   const project = knowledgeProject(options);
   const file = join(project.location.home, "projects", project.projectId, RULE_CACHE);
   if (!existsSync(file)) return undefined;

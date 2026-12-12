@@ -5,6 +5,8 @@ import { join, resolve } from "node:path";
 import { tmpdir } from "node:os";
 import { promisify } from "node:util";
 import { openHooksReadOnly, openRecord, projectIdentity, recordLocation } from "../index.js";
+import { runRecordBackup } from "../backups.js";
+import { restoreRecordBackup } from "../restore.js";
 import { HOOKS_SCHEMA_VERSION } from "../schema.js";
 import { fixtureRepos, git } from "./fixtures/repos.js";
 
@@ -90,11 +92,18 @@ describe.skipIf(!goAvailable)("real Node/Go interoperability", () => {
 
   it("Node writes record.db while Go reads projects and live settings without writing it", async () => {
     const home = temp(); const cache = temp(); const project = temp();
-    const writer = openRecord({ home, cache, isNetwork: () => true, projectPath: project });
+    const options = { home, cache, isNetwork: () => true, projectPath: project };
+    let writer = openRecord(options);
     writer.db.prepare("INSERT INTO settings VALUES('interop','progress','starting')").run();
     const run = peer("record-read", home, cache, { MEX_RECORD_TEST_PROJECT: projectIdentity(project).id });
     try {
       expect(await readyFile(run.ready, run.child)).toEqual(writer.location);
+      const date = "2026-12-11";
+      expect(await runRecordBackup({ ...options, now: new Date(date) })).toBe("created");
+      writer.close();
+      // Only the native process has the record open here.
+      expect(await restoreRecordBackup({ date }, { ...options, waitMs: 0 })).toMatchObject({ status: "busy" });
+      writer = openRecord(options);
       const update = writer.db.prepare("UPDATE settings SET value=? WHERE scope='interop' AND key='progress'");
       for (let index = 0; index < 150; index++) { update.run(String(index)); await sleep(2); }
       update.run("done"); await run.done;

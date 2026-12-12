@@ -1,3 +1,7 @@
+import { statSync } from "node:fs";
+import { rebuildNative } from "../knowledge/native.js";
+import { realPath } from "../record/project.js";
+import { deepRulesKey } from "./activity.js";
 import type { DatabaseSync } from "node:sqlite";
 import { publishNotes, recoverNotes, snapshotNotes } from "../knowledge/personal-store.js";
 import { recoverModelBatches } from "../model-runner/budget-queue.js";
@@ -88,9 +92,8 @@ export function cancelLearning(job: JobRow, writer: RecordWriter): number {
       if (effect.before === undefined) del.run(project, effect.name);
       else set.run(project, effect.name, effect.before);
     }
-    for (const name of [reviewRowsKey(job.id), reviewRowsKey(job.id) + ".overflow", trialReceiptKey(job.id), learnedQuestionsKey(job.id)]) del.run(project, name);
+    for (const name of [reviewRowsKey(job.id), reviewRowsKey(job.id) + ".overflow", trialReceiptKey(job.id), learnedQuestionsKey(job.id), deepRulesKey(job.id)]) del.run(project, name);
     writer.db.prepare("DELETE FROM job_results WHERE job_id=?").run(job.id);
-    clearRunEffects(writer.db, job);
   };
   const notes = effects.filter(row => String(row.key).startsWith(start + "note."));
   if (notes.length) {
@@ -111,5 +114,24 @@ export function cancelLearning(job: JobRow, writer: RecordWriter): number {
     try { validate(); restore(); writer.db.exec("COMMIT"); }
     catch (error) { writer.db.exec("ROLLBACK"); throw error; }
   }
+  if (notes.length) {
+    // The notes were committed first. Keep the effect rows until the same rules have
+    // been removed from MEX-owned local files in every checkout. A retry can repeat both.
+    const checkouts = writer.db.prepare("SELECT path FROM checkouts WHERE project_id=? ORDER BY path").all(project);
+    for (const { path } of checkouts) {
+      if (typeof path !== "string") continue;
+      try { if (!statSync(path).isDirectory() || realPath(path) !== path) continue; }
+      catch (error) {
+        if ((error as NodeJS.ErrnoException).code === "ENOENT") continue;
+        throw error;
+      }
+      const current = writer.checkout(path);
+      if (current?.project_id !== project || current.path !== path) continue;
+      rebuildNative({ projectPath: path, home: writer.location.home }, { force: true, localOnly: true });
+    }
+  }
+  writer.db.exec("BEGIN IMMEDIATE");
+  try { validate(); clearRunEffects(writer.db, job); writer.db.exec("COMMIT"); }
+  catch (error) { writer.db.exec("ROLLBACK"); throw error; }
   return tokens;
 }

@@ -613,6 +613,34 @@ it("hands a long read to the analysis: the agent list shows at once and the job 
   } finally { reader.close(); }
 }, 30_000);
 
+it("reads a fork's own reviews when the quote named its upstream", async () => {
+  addRemote();
+  const stop = new AbortController();
+  const reviewRun: ReviewRun = {
+    window: reviewWindow(), signal: stop.signal, stop: () => stop.abort(),
+    progress: { access: { source: { host: "github.com", slug: "upstream/memory" }, visibility: "public" }, listed: 9000, total: 5000, done: 0 },
+    result: new Promise<never>(() => {}),
+  };
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true, confirm: async () => true, reviewRun });
+  const writer = openRecord();
+  const saved = () => writer.db.prepare("SELECT * FROM jobs WHERE kind=?").get(LEARN_KIND) as unknown as JobRow;
+  const job = saved();
+  expect(JSON.parse(job.params).source.slug).toBe("upstream/memory");
+  vi.stubGlobal("fetch", vi.fn(async (input: RequestInfo | URL, init?: RequestInit) =>
+    githubReadFixture(String(input), init) ?? Response.json({ data: {} })));
+  registerJobKind(createLearnKind({ model: vi.fn(async () => { throw new Error("Unexpected model call"); }) }));
+  try {
+    for (let step = 0; step < 50 && !JSON.parse(saved().checkpoint ?? "{}").prepared; step++) {
+      expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+      expect(saved().state).not.toBe("done with gaps");
+    }
+    expect(JSON.parse(saved().checkpoint!).prepared.source.slug).toBe("example/memory");
+  } finally {
+    registerJobKind(createLearnKind());
+    writer.close();
+  }
+}, 30_000);
+
 it("renders saved review counts while the worker is still reading", async () => {
   addRemote();
   const stop = new AbortController();
@@ -638,7 +666,7 @@ it("renders saved review counts while the worker is still reading", async () => 
   try {
     // Where one batch ends depends on machine speed now that sorting starts while reading continues.
     // Step the job until it reads comment text, as the background worker would.
-    for (let step = 0; step < 5 && !duringRead.mock.calls.length; step++) {
+    for (let step = 0; step < 50 && !duringRead.mock.calls.length; step++) {
       expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
     }
     expect(duringRead).toHaveBeenCalledWith(5);

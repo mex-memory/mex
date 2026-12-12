@@ -193,6 +193,6 @@ export async function settleLearned(context: SettleContext): Promise<SettleResul
     write("");
   }
   result.live += result.kept;
-  if (result.kept || result.dropped) queueNativeRebuild(context.root, { local: true });
+  if (result.kept || result.dropped) queueNativeRebuild(context.root, { local: true, manual: true });
   return result;
 }

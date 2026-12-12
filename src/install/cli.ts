@@ -8,6 +8,10 @@ function summary(result: InstallResult) {
 
 export async function runInstall(options: { dryRun?: boolean; json?: boolean } = {}): Promise<void> {
   const result = await installAgents(options);
+  if (!options.dryRun && result.agents.some(agent => agent === "claude-code" || agent === "codex")) {
+    const { checkCommandHooks } = await import("./hook-command-check.js");
+    await checkCommandHooks(["install"], "command", true);
+  }
   const view = summary(result);
   if (options.json) { console.log(JSON.stringify({ dryRun: !!options.dryRun, ...view })); return; }
   if (!result.agents.length) console.log("No supported agent found. Open Claude Code or Codex once, then run mex install.");

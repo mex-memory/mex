@@ -1,4 +1,5 @@
 import { isAbsolute, join } from "node:path";
+import { editSettingsDocument, settingsDocument, SettingsSyntaxError } from "./settings-document.js";
 
 export type Agent = "claude-code" | "codex" | "copilot";
 type ObjectValue = Record<string, unknown>;
@@ -21,22 +22,31 @@ export const AGENT_COMMANDS: Record<Agent, string> = { "claude-code": "claude", 
 export const FAILURE_BLOCKS: ReadonlySet<Agent> = new Set(["copilot"]);
 export const CODEX_TRUST_NOTICE = "In Codex, review and trust MEX's hooks once: /hooks in the CLI, or Review hooks beside the message box in the app. Until then Codex skips them.";
 
+const SETTINGS: Record<Agent, { variable: string; directory: string; file: string }> = {
+  "claude-code": { variable: "CLAUDE_CONFIG_DIR", directory: ".claude", file: "settings.json" },
+  codex: { variable: "CODEX_HOME", directory: ".codex", file: "hooks.json" },
+  copilot: { variable: "COPILOT_HOME", directory: ".copilot", file: "hooks.json" },
+};
+
+export function agentSettingsPath(agent: Agent, user: string, env: NodeJS.ProcessEnv): string {
+  const { variable, directory, file } = SETTINGS[agent];
+  const override = env[variable]?.trim();
+  if (override && !isAbsolute(override)) throw new Error(variable + " must name an absolute user configuration directory.");
+  return join(override || join(user, directory), file);
+}
+
 export function agentSettings(user: string, env: NodeJS.ProcessEnv): Record<Agent, string> {
-  for (const key of ["CLAUDE_CONFIG_DIR", "CODEX_HOME", "COPILOT_HOME"]) {
-    if (env[key]?.trim() && !isAbsolute(env[key]!.trim())) throw new Error(`${key} must name an absolute user configuration directory.`);
-  }
   return {
-    "claude-code": join(env.CLAUDE_CONFIG_DIR?.trim() || join(user, ".claude"), "settings.json"),
-    codex: join(env.CODEX_HOME?.trim() || join(user, ".codex"), "hooks.json"),
-    copilot: join(env.COPILOT_HOME?.trim() || join(user, ".copilot"), "hooks.json"),
+    "claude-code": agentSettingsPath("claude-code", user, env),
+    codex: agentSettingsPath("codex", user, env),
+    copilot: agentSettingsPath("copilot", user, env),
   };
 }
 
 export function parseSettings(bytes: Buffer | null): ObjectValue {
-  const text = bytes?.toString("utf8").replace(/^\uFEFF/, "") ?? "{}";
-  const result: unknown = JSON.parse(text);
-  if (!object(result) || (result.hooks !== undefined && !object(result.hooks))) throw new Error("Expected a settings object with a hooks object.");
-  if (result.hooks && Object.values(result.hooks).some(groups => !Array.isArray(groups))) throw new Error("Expected hook event arrays.");
+  const result = bytes === null ? {} : settingsDocument(bytes).value;
+  if (!object(result) || (result.hooks !== undefined && !object(result.hooks))) throw new SettingsSyntaxError(1, "Expected a settings object with a hooks object.");
+  if (result.hooks && Object.values(result.hooks).some(groups => !Array.isArray(groups))) throw new SettingsSyntaxError(1, "Expected hook event arrays.");
   return result;
 }
 
@@ -71,7 +81,7 @@ const quotePowerShell = (value: string) => `'${value.replace(/'/g, "''")}'`;
 
 /** The same keys first, in their old order; new ones after. */
 function inOrder(value: ObjectValue, keys: readonly string[]): ObjectValue {
-  const out: ObjectValue = {};
+  const out: ObjectValue = Object.create(null) as ObjectValue;
   for (const key of keys) if (Object.hasOwn(value, key)) out[key] = value[key];
   for (const [key, item] of Object.entries(value)) if (!Object.hasOwn(out, key)) out[key] = item;
   return out;
@@ -91,7 +101,7 @@ function sameSettings(a: ObjectValue, b: ObjectValue): boolean {
   return canonical(aRest) === canonical(bRest) && events(aHooks) === events(bHooks);
 }
 
-function ownedHandler(ownedCommands: readonly HookCommand[]): (handler: unknown) => boolean {
+export function ownedHandler(ownedCommands: readonly HookCommand[]): (handler: unknown) => boolean {
   return handler => isLegacyHandler(handler) || (object(handler) && ownedCommands.some(owned => {
     const args = handler.args;
     const shellPrefix = [owned.path, ...owned.args].map(quoteSh).join(" ");
@@ -104,12 +114,60 @@ function ownedHandler(ownedCommands: readonly HookCommand[]): (handler: unknown)
   }));
 }
 
+/** Inspect only MEX's definitions, including flat Copilot events and nested matcher groups. */
+export function ownedHookGroups(settings: ObjectValue, commands: readonly HookCommand[]): Record<string, unknown[]> {
+  const owns = ownedHandler(commands);
+  const groups: Record<string, unknown[]> = Object.create(null);
+  if (!object(settings.hooks)) return groups;
+  for (const [event, entries] of Object.entries(settings.hooks)) {
+    const matches = (entries as unknown[]).flatMap(entry => {
+      if (!object(entry)) return [];
+      if (!Array.isArray(entry.hooks)) return owns(entry) ? [entry] : [];
+      const hooks = entry.hooks.filter(owns);
+      return hooks.length ? [{ ...entry, hooks }] : [];
+    });
+    if (matches.length) groups[event] = matches;
+  }
+  return groups;
+}
+
+/** Compare hook definitions without depending on JSON property order or unrelated handlers. */
+export function registeredHookEvents(settings: ObjectValue, agent: Agent, command: HookCommand, platform: NodeJS.Platform): Set<string> {
+  const expected = ownedHookGroups(parseSettings(installSettings(null, agent, command, platform)), [command]);
+  const actual = ownedHookGroups(settings, [command]);
+  return new Set(EVENTS[agent].filter(event => {
+    const desired = expected[event][0];
+    return (actual[event] ?? []).some(group => {
+      if (agent === "copilot") return settings.version === 1 && canonical(group) === canonical(desired);
+      if (!object(group) || !Array.isArray(group.hooks) || (group.matcher !== undefined && group.matcher !== "")) return false;
+      return group.hooks.some(handler => canonical(handler) === canonical((desired as { hooks: unknown[] }).hooks[0]));
+    });
+  }));
+}
+
 /** Removes MEX's handlers only, e.g. when a Copilot self-test fails after an earlier install. */
 export function withoutSettings(bytes: Buffer | null, ownedCommands: readonly HookCommand[]): Buffer | null {
   if (bytes === null) return null;
   const settings = parseSettings(bytes);
-  return removeHandlers(settings, ownedHandler(ownedCommands)) ? Buffer.from(`${JSON.stringify(settings, null, 2)}\n`) : bytes;
+  return removeHandlers(settings, ownedHandler(ownedCommands)) ? editSettingsDocument(bytes, settings) : bytes;
 }
+
+export function hookGroup(agent: Agent, event: string, command: HookCommand, platform: NodeJS.Platform) {
+  const args = [...command.args, agent, event];
+  const shell = [command.path, ...args].map(quoteSh).join(" ");
+  const powershell = `& ${[command.path, ...args].map(quotePowerShell).join(" ")}`;
+  if (agent === "copilot") {
+    return { type: "command", bash: shell, powershell, timeoutSec: event === "sessionEnd" ? 5 : 10 };
+  }
+  const handler = agent === "claude-code"
+    ? { type: "command", command: command.path, args, timeout: event === "SessionEnd" ? 1 : 10, onFailure: "continue" }
+    : { type: "command", command: shell,
+      ...(platform === "win32" ? { commandWindows: powershell } : {}),
+      timeout: event === "SessionEnd" ? 3 : 10 };
+  return { hooks: [handler] };
+}
+
+export function sameHookDefinition(a: unknown, b: unknown): boolean { return canonical(a) === canonical(b); }
 
 export function installSettings(bytes: Buffer | null, agent: Agent, command: HookCommand, platform: NodeJS.Platform, ownedCommands: readonly HookCommand[] = [command]): Buffer {
   const original = parseSettings(bytes);
@@ -124,28 +182,14 @@ export function installSettings(bytes: Buffer | null, agent: Agent, command: Hoo
   const hooks = object(settings.hooks) ? settings.hooks : {};
   settings.hooks = hooks;
   for (const event of EVENTS[agent]) {
-    const args = [...command.args, agent, event];
-    const shell = [command.path, ...args].map(quoteSh).join(" ");
-    const powershell = `& ${[command.path, ...args].map(quotePowerShell).join(" ")}`;
-    if (agent === "copilot") {
-      // Flat handlers; bash and powershell are both given so one file works on every OS.
-      hooks[event] = [...(hooks[event] as unknown[] | undefined ?? []),
-        { type: "command", bash: shell, powershell, timeoutSec: event === "sessionEnd" ? 5 : 10 }];
-      continue;
-    }
-    const handler = agent === "claude-code"
-      ? { type: "command", command: command.path, args, timeout: event === "SessionEnd" ? 1 : 10, onFailure: "continue" }
-      : { type: "command", command: shell,
-        ...(platform === "win32" ? { commandWindows: powershell } : {}),
-        timeout: event === "SessionEnd" ? 3 : 10 };
-    hooks[event] = [...(hooks[event] as unknown[] | undefined ?? []), { hooks: [handler] }];
+    hooks[event] = [...(hooks[event] as unknown[] | undefined ?? []), hookGroup(agent, event, command, platform)];
   }
   // A repeated install doesn't touch the file, whitespace, BOM and CRLF
   // included; a real change keeps the person's key and event order.
   if (bytes !== null && sameSettings(settings, original)) return bytes;
   settings = inOrder(settings, keys);
   settings.hooks = inOrder(hooks, events);
-  return Buffer.from(`${JSON.stringify(settings, null, 2)}\n`);
+  return editSettingsDocument(bytes, settings);
 }
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b);
@@ -179,5 +223,5 @@ export function undoSettings(current: Buffer, before: Buffer | null, after: Buff
     throw new Error("An installed setting was edited; review it before uninstalling.");
   };
   const result = undo(parseSettings(current), before === null ? {} : parseSettings(before), parseSettings(after));
-  return Buffer.from(`${JSON.stringify(result ?? {}, null, 2)}\n`);
+  return editSettingsDocument(current, object(result) ? result : {});
 }

@@ -13,16 +13,13 @@ import { realPath } from "./record/project.js";
 import type { LocationOptions } from "./record/location.js";
 import { listJobs, ownerPid, processAlive, type JobRow } from "./record/jobs.js";
 import { backgroundStatus, describeBackground } from "./record/background.js";
-import { modelBudgetSnapshot } from "./model-runner/budget-queue.js";
 import { AGENT_SUPPORT_LATER, detectAgents, releaseAgent } from "./model-runner/agents.js";
-import { DEFAULT_CAP_BASIS_POINTS } from "./model-runner/budget-policy.js";
-import { weightedTokens } from "./model-runner/budget-policy.js";
-import { modelWeights } from "./model-runner/budget-prices.js";
-import { mexSpendTotals, type Tokens } from "./record/usage.js";
+import { readModelUse } from "./model-runner/model-use.js";
 import { cachedVerdicts, type Verdict } from "./knowledge/check.js";
 import { knowledgeProject, type KnowledgeOptions } from "./knowledge/context.js";
-import { KNOWLEDGE_LIMITS, parseEntry } from "./knowledge/entry.js";
-import { containedDirectory, readEntryFile } from "./knowledge/files.js";
+import { entryInventory } from "./knowledge/inventory.js";
+import type { KnowledgeEntry } from "./knowledge/entry.js";
+import { containedDirectory } from "./knowledge/files.js";
 import { hintStatus } from "./knowledge/hints.js";
 import { DEFAULTS_REPORT, DEFAULTS_SETTING, NO_NATIVE_DEFAULTS, defaultsScope, defaultsSummary, parseDefaultsReport, type DefaultsReport } from "./knowledge/agent-defaults.js";
 import { relativeTime } from "./shared/relative-time.js";
@@ -32,12 +29,14 @@ import type { CodeMapLine } from "./graph/doctor-line.js";
 import { BACKGROUND_RESUME, readUsageLimit, usageLimitMessage } from "./learn-deeper/usage-limit.js";
 import { Rich } from "./repo-start/rich.js";
 import { renderFindings, screenMode, type ScreenMode } from "./repo-start/screen.js";
+import type { RecordDatabaseHealth } from "./record/health.js";
 
 type Switch = "on" | "off" | "unknown";
 export interface AgentStatus { agent: Agent; installed: boolean | null; events: number | null; lastCall?: string; }
 export interface KnowledgeStatus { personal: number; team: number; hints: number; checks: Record<Verdict, number> | null; }
 export interface StatusView {
   version: string;
+  database?: RecordDatabaseHealth;
   outputLevers?: "on" | "off";
   agentDefaults?: "on" | "off";
   defaultsReport?: DefaultsReport;
@@ -110,34 +109,14 @@ function knowledge(options: KnowledgeOptions): KnowledgeStatus {
   const project = knowledgeProject(options);
   const verdicts = cachedVerdicts(options, project.projectId, project.root);
   const counts: Record<Verdict, number> = { held: 0, changed: 0, broken: 0, unknown: 0 };
-  let bytes = 0, seen = 0;
-  function entries(directory: string, depth = 0): number {
-    if (!existsSync(directory)) return 0;
-    if (lstatSync(directory).isSymbolicLink()) throw new Error("Redirected store");
-    let count = 0;
-    for (const child of readdirSync(directory, { withFileTypes: true })) {
-      if (++seen > KNOWLEDGE_LIMITS.entries) throw new Error("Store limit");
-      const file = join(directory, child.name);
-      if (child.isSymbolicLink()) throw new Error("Redirected entry");
-      if (child.isDirectory() && depth) { count += entries(file, depth - 1); continue; }
-      if (!child.isFile() || !child.name.endsWith(".md") || child.name.startsWith(".")) continue;
-      const text = readEntryFile(file);
-      if (text === undefined) continue;
-      bytes += Buffer.byteLength(text);
-      if (bytes > KNOWLEDGE_LIMITS.scanBytes) throw new Error("Store limit");
-      const entry = parseEntry(text);
-      if (entry.mex.status !== "active" || project.retired.has(entry.mex.id)) continue;
-      counts[verdicts?.get(entry.mex.id) ?? "unknown"]++;
-      count++;
-    }
-    return count;
-  }
+  const entries = entryInventory(project.retired);
+  const count = (entry: KnowledgeEntry) => { counts[verdicts?.get(entry.mex.id) ?? "unknown"]++; };
   const personalDir = existsSync(project.location.home) ? containedDirectory(project.location.home, ["projects", project.projectId, "notes"]) : undefined;
   const hintsDir = existsSync(project.location.home) ? containedDirectory(project.location.home, ["projects", project.projectId, "hints"]) : undefined;
-  const personal = personalDir ? entries(personalDir) : 0;
+  const personal = entries(personalDir, 0, count);
   if (existsSync(join(project.root, ".mex")) && lstatSync(join(project.root, ".mex")).isSymbolicLink()) throw new Error("Redirected team store");
-  const team = entries(join(project.root, ".mex", "learned"), 1);
-  if (hintsDir) entries(hintsDir);
+  const team = entries(join(project.root, ".mex", "learned"), 1, count);
+  entries(hintsDir, 0, count);
   return { personal, team, hints: hintStatus(options).active, checks: existsSync(project.location.hooks) && !verdicts ? null : counts };
 }
 
@@ -220,19 +199,10 @@ export function readStatus(options: StatusOptions = {}): StatusView {
         const helper = process.running ? describeBackground(process, now) : undefined;
         return { ...pending, ...(last ? { lastRun: { name: label?.startsWith("Unknown job") ? last.kind : label ?? last.kind, at: last.at } } : {}), ...(helper ? { helper } : {}) };
       });
-      view.modelUse = attempt(() => {
-        const budget = modelBudgetSnapshot(reader, now);
-        const spend = mexSpendTotals(reader, new Date(now - 6 * 86_400_000).toISOString(), new Date(now).toISOString());
-        const from = new Date(now - 6 * 86_400_000).toISOString().slice(0, 10);
-        const through = new Date(now + 86_400_000).toISOString().slice(0, 10);
-        const used = reader.all<Tokens & { model: string }>("SELECT model,sum(input) input,sum(cache_write) cache_write,sum(cache_read) cache_read,sum(output) output FROM model_calls WHERE kind='headless' AND ts>=? AND ts<? GROUP BY model", from, through)
-          .reduce((sum, row) => sum + weightedTokens(row, modelWeights(row.model, row)), 0);
-        return { runs: spend.spend.reduce((sum, row) => sum + row.calls, 0), percent: budget.ownUsageReadable && budget.lastSevenUnits > 0 ? 100 * used / budget.lastSevenUnits : null,
-          capPercent: DEFAULT_CAP_BASIS_POINTS / 100, estimated: true as const };
-      });
+      view.modelUse = attempt(() => readModelUse(reader, now));
     } else if (location && !existsSync(location.record)) {
       view.background = { waiting: 0, running: 0 };
-      view.modelUse = { runs: 0, percent: null, capPercent: DEFAULT_CAP_BASIS_POINTS / 100, estimated: true };
+      view.modelUse = readModelUse(undefined, now);
     }
     return view;
   } finally { reader?.close(); }
@@ -279,6 +249,16 @@ function gitPathBlocked(directory: string): CodeMapLine | undefined {
 
 export function statusProblems(view: StatusView, now = Date.now()): string[] {
   const problems: string[] = [];
+  // Before the first install there is no database yet, and that is not a fault.
+  const neverUsed = view.database?.readable === false && view.database.code === "RECORD_DB_MISSING"
+    && !view.database.copies.length && !view.database.copiesUnavailable && view.agents.every(agent => agent.installed === false);
+  if (view.database && !view.database.readable && !neverUsed) {
+    const health = view.database;
+    const next = health.pendingRestore ? " Run mex doctor backups to get the resume command."
+      : health.copies.length && (health.code === "RECORD_DB_UNREADABLE" || health.code === "RECORD_DB_MISSING")
+        ? " Run mex doctor backups to choose a copy." : "";
+    problems.push(`${health.code}: ${health.message}${next}`);
+  }
   for (const agent of view.agents) {
     if (agent.installed === false) problems.push(`${NAMES[agent.agent]} hooks missing or incomplete: run mex install`);
     if (agent.installed === null) problems.push(`${NAMES[agent.agent]} hooks unknown: run mex install --dry-run`);
@@ -287,7 +267,9 @@ export function statusProblems(view: StatusView, now = Date.now()): string[] {
   if (view.repository?.state === "unknown") problems.push("Repo controls unknown: run mex on to turn MEX on here");
   if (view.repository && !view.knowledge) problems.push("Knowledge unknown: run mex check for details");
   if (view.knowledge && !view.knowledge.checks) problems.push("Cached checks unknown: run mex check for details");
-  if (!view.background || !view.modelUse) problems.push("Background records unknown: run mex jobs --json for details");
+  if ((!view.database || view.database.readable) && (!view.background || !view.modelUse)) {
+    problems.push("Background records unknown: run mex jobs --json for details");
+  }
   const late = lateHookErrors(view.hookErrors, now, view.hooksSetAside);
   if (late.length > 0) {
     problems.push(`${late.length} hook error${late.length === 1 ? "" : "s"} in the last 7 days, since ${hookErrorDate(late[0]!.at)}: see the list above; if they repeat, run mex install and report the details`);
@@ -421,7 +403,12 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
   return options.ascii ? text.replace(/·/gu, "-").replace(/✓/gu, "ok").replace(/✗/gu, "!") : text;
 }
 export async function runStatus(options: { json?: boolean; doctor?: boolean } = {}): Promise<void> {
-  const view = readStatus(), problems = options.doctor ? statusProblems(view) : undefined;
+  const view = readStatus();
+  if (options.doctor) {
+    const { recordDatabaseHealth } = await import("./record/health.js");
+    view.database = recordDatabaseHealth();
+  }
+  const problems = options.doctor ? statusProblems(view) : undefined;
   if (view.deepAnalysis && view.deepAnalysisPaused && view.repository?.state === "on") {
     const { backgroundStatus } = await import("./record/background.js");
     const status = attempt(() => {

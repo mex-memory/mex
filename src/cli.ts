@@ -1,4 +1,5 @@
 import { isLearningTrial, learningTrials, setLearningTrial } from "./learn-deeper/trial-settings.js";
+import { isSettingsKey, modelCapPercent, settings, settingsHelp } from "./settings/values.js";
 import chalk from "chalk";
 import { Command, InvalidArgumentError, Option } from "commander";
 import { existsSync, realpathSync } from "node:fs";
@@ -12,13 +13,17 @@ import { PUBLIC_COMMAND_ORDER } from "./cli-tools.js";
 import { buildKnowledgeCommands } from "./knowledge/cli.js";
 import { buildUpgradeCommand } from "./upgrade/cli.js";
 import { unsupportedNodeMessage } from "./node-version.js";
-import { captureEvent, flush, isEnabled, getProjectTelemetryContext, getTelemetryInspection, disableTelemetry, enableTelemetry, showFirstRunNotice, reportingHeldUntil } from "./telemetry/index.js";
+import { captureEvent, flush, isEnabled, getProjectTelemetryContext, getTelemetryInspection, showFirstRunNotice, reportingHeldUntil } from "./telemetry/index.js";
+import { changeTelemetryPreference } from "./telemetry/preference.js";
 import { mexHomeDir, setGlobalConfigKey } from "./global-config.js";
 import { createCliTelemetry, telemetryProjectLocation } from "./cli-telemetry.js";
 export { isTelemetryExemptCommand } from "./cli-telemetry.js";
 import { runFeedback, maybeShowInvite, dismissInvite, enableInvite } from "./feedback/index.js";
 import type { MexConfig } from "./types.js";
 import type { RunHubCommandOptions } from "./hub/command.js";
+import type { FrontDoor } from "./hub/front-door.js";
+import { detectCaller } from "./repo-start/caller.js";
+import type { RepoStartOptions as SetupIO, RepoStartResult } from "./repo-start/command.js";
 import { capabilitiesInvalidRequestEnvelope, readWikiExclude } from "./capabilities.js";
 import { WIKI_APPLY_HELP } from "./wiki/cli/apply-help.js";
 import {
@@ -98,6 +103,7 @@ export function createHubRunOptions(
 
 export const program = new Command();
 let cliStarted = false;
+let dashboardEntry = false;
 registerRemovedCommands(program);
 
 /** Commands whose machine/read-only contract must precede any global notice. */
@@ -123,11 +129,6 @@ export function isFirstRunNoticeExemptCommand(commandName?: string): boolean {
     || commandName === "status" || commandName === "doctor";
 }
 
-async function runBrowserCommand(options: { port?: number; open: boolean; mode?: string; setup?: boolean }): Promise<void> {
-  const { launchHub } = await import("./hub/command.js");
-  await launchHub({ port: options.port, openBrowser: options.open, mode: options.mode, setup: options.setup });
-}
-
 async function reportSetupCommandError(error: unknown): Promise<void> {
   const { SetupError } = await import("./setup/errors.js");
   console.error(error instanceof SetupError ? error.userMessage : error instanceof Error ? error.message : String(error));
@@ -142,7 +143,8 @@ async function runSetupCommand(options: {
   try {
     if (!options.dryRun) showFirstRunNotice();
     if (options.browser) {
-      await runBrowserCommand({ ...options, setup: true });
+      const { launchHub } = await import("./hub/command.js");
+      await launchHub({ port: options.port, openBrowser: options.open, mode: options.mode, setup: true });
       return;
     }
     const setup = await import("./setup/index.js");
@@ -168,6 +170,8 @@ const cliTelemetry = createCliTelemetry(captureEvent, flush, undefined, (command
   return getProjectTelemetryContext(root, discovery);
 });
 program.hook("preAction", async (_thisCommand, actionCommand) => {
+  dashboardEntry = false;
+  if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
   // A personal rule that moved is hidden again before the command, including a
   // dry run. The check reads files only; Git runs when a recorded file is gone.
   try {
@@ -184,6 +188,7 @@ program.hook("preAction", async (_thisCommand, actionCommand) => {
   cliTelemetry.start(actionCommand);
 });
 program.hook("postAction", async (_thisCommand, actionCommand) => {
+  if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
   await cliTelemetry.finish(process.exitCode);
   let family = actionCommand;
   while (family.parent && family.parent !== program) family = family.parent;
@@ -202,12 +207,14 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
   try {
     // Default sync decides whether its own accepted work may continue. A held
     // or paused invocation must not wake an unrelated host's queued judge.
-    if (!(family.name() === "sync" && !family.opts().deep) && existsSync(join(mexHomeDir(), "jobs-pending"))) {
+    // A settings change can also make a weekly schedule due before it has queued a job.
+    const savedSetting = family.name() === "config" && actionCommand.name() === "set" && Number(process.exitCode ?? 0) === 0;
+    if (!(family.name() === "sync" && !family.opts().deep) && (savedSetting || existsSync(join(mexHomeDir(), "jobs-pending")))) {
       const { restartIfPending } = await import("./record/background.js");
       restartIfPending();
     }
   } catch { /* never affects the command */ }
-  if (process.stderr.isTTY && Number(process.exitCode ?? 0) === 0 && !actionCommand.optsWithGlobals().json
+  if (!dashboardEntry && process.stderr.isTTY && Number(process.exitCode ?? 0) === 0 && !actionCommand.optsWithGlobals().json
     && !["review", "completion", "__background", "__hook-note"].includes(family.name()) && !process.argv.includes("--json")) {
     try {
       const { dailyReviewLine } = await import("./review/daily.js");
@@ -217,17 +224,91 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
   }
 });
 
-async function runRepoStartCommand(options: { folder?: boolean; wait?: boolean } = {}): Promise<void> {
+type RepoStartOptions = { folder?: boolean; wait?: boolean; terminal?: boolean; port?: number; open?: boolean; foreground?: boolean };
+
+async function startRepo(options: RepoStartOptions, io?: Pick<SetupIO, "interactive" | "write" | "freeOnly">): Promise<RepoStartResult> {
+  const { runRepoStart } = await import("./repo-start/command.js");
+  return runRepoStart({ ...(options.folder ? { folder: true } : {}), ...(options.wait === false ? { wait: false } : {}), ...io });
+}
+
+async function runRepoStartCommand(options: RepoStartOptions, close?: (result: RepoStartResult) => Promise<number>): Promise<void> {
   try {
-    const { runRepoStart } = await import("./repo-start/command.js");
-    const result = await runRepoStart({ ...(options.folder ? { folder: true } : {}), ...(options.wait === false ? { wait: false } : {}) });
-    process.exitCode = result.exitCode;
+    const result = await startRepo(options);
+    process.exitCode = result.exitCode || (close ? await close(result) : 0);
     // Stopped waiting with work still running here: the background process has taken it over.
     if (result.exitNow) process.exit(result.exitCode);
   } catch (error) {
     console.error(error instanceof Error ? error.message : String(error));
     process.exitCode = 1;
   }
+}
+
+async function openDashboard(options: RepoStartOptions, door: FrontDoor, display: {
+  openBrowser: boolean;
+  terminalSetup?: boolean;
+  firstAgentRepo?: string;
+}): Promise<number> {
+  const { runMachineHub } = await import("./hub/machine/command.js");
+  return runMachineHub({
+    ...display, port: options.port, foreground: options.foreground,
+    openBrowser: display.openBrowser && options.open !== false, door,
+  });
+}
+
+async function runDashboardEntry(options: RepoStartOptions): Promise<void> {
+  dashboardEntry = true;
+  const { canSetUpHere, frontDoor, launchPermissionMessage, outsideSandboxLine, readLanding, remoteConnection } = await import("./hub/front-door.js");
+  const door = frontDoor();
+  try {
+    const setupHere = () => canSetUpHere(realpathSync(process.cwd()), process.env);
+    if (door.caller === "person" && door.connection !== "local" && setupHere()) {
+      showFirstRunNotice();
+      await runRepoStartCommand(options, () => openDashboard(options, door, { openBrowser: false }));
+      return;
+    }
+    let firstSetup = true;
+    let firstAgentRepo: string | undefined;
+    if (door.caller === "agent" && !remoteConnection(door) && setupHere()) {
+      firstSetup = readLanding({}, process.cwd(), process.env).firstSetup;
+      const setupOutput: string[] = [];
+      const result = await startRepo(options, { interactive: false, freeOnly: true, write: line => setupOutput.push(line) });
+      if (result.exitCode) {
+        for (const line of setupOutput) console.log(line);
+        process.exitCode = result.exitCode;
+        return;
+      }
+      if (firstSetup && result.turnedOn) firstAgentRepo = result.projectId;
+    }
+    process.exitCode = await openDashboard(options, door, { openBrowser: firstSetup, firstAgentRepo });
+  } catch (error) {
+    const permission = launchPermissionMessage(error);
+    console.error(permission ?? (error instanceof Error ? error.message : String(error)));
+    if (permission) console.error(outsideSandboxLine());
+    process.exitCode = 1;
+  }
+}
+
+async function runDefaultSetup(options: RepoStartOptions, bare: boolean): Promise<void> {
+  const caller = detectCaller();
+  let browser = false;
+  if (caller !== "script") {
+    try { browser = (await import("./settings/index.js")).getUi() === "browser"; }
+    catch { /* Let terminal setup handle a record it cannot read. */ }
+  }
+  if (browser && !options.terminal) {
+    await runDashboardEntry(options);
+    return;
+  }
+  showFirstRunNotice();
+  if (bare) {
+    const { showUpdateNotice } = await import("./telemetry/updates.js");
+    await showUpdateNotice();
+  }
+  await runRepoStartCommand(options, browser ? async result => {
+    if (!result.turnedOn) return 0;
+    const { frontDoor } = await import("./hub/front-door.js");
+    return openDashboard(options, frontDoor(), { openBrowser: false, terminalSetup: true });
+  } : undefined);
 }
 
 program
@@ -237,10 +318,11 @@ program
   .showHelpAfterError()
   // Kept for `mex hub`, which reads them as global options.
   .addOption(new Option("--port <n>", "Bind a specific loopback port (with `mex hub`)").argParser(parsePortArg).hideHelp())
-  .addOption(new Option("--no-open", "Print the Hub link without opening a browser (with `mex hub`)").hideHelp())
+  .addOption(new Option("--no-open", "Print the MEX link without opening a browser (with `mex hub`)").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
-  .action(async (options: { folder?: boolean; wait?: boolean }) => {
+  .option("--terminal", "Run setup in the terminal for this invocation")
+  .action(async (options: RepoStartOptions & { terminal?: boolean }) => {
     const word = program.args[0];
     if (word === "help") { program.outputHelp(); return; }
     if (word) {
@@ -249,10 +331,7 @@ program
       process.exitCode = 1;
       return;
     }
-    showFirstRunNotice();
-    const { showUpdateNotice } = await import("./telemetry/updates.js");
-    await showUpdateNotice();
-    await runRepoStartCommand(options);
+    await runDefaultSetup(options, true);
   });
 
 program.command("install")
@@ -290,7 +369,14 @@ program.command("on")
   .option("--lever <name>", "Turn a ledger-paused lever back on for a fresh trial")
   .option("--json", "Print the saved switch state")
   .action(async (options: { all?: boolean; lever?: string; json?: boolean }) => {
-    try { const { runCheckoutSwitch } = await import("./controls/cli.js"); runCheckoutSwitch(true, options); }
+    try {
+      const { runCheckoutSwitch } = await import("./controls/cli.js");
+      runCheckoutSwitch(true, options);
+      if (options.all) {
+        const { checkCommandHooks } = await import("./install/hook-command-check.js");
+        await checkCommandHooks(["on", "--all"]);
+      }
+    }
     catch (error) { console.error((error as Error).message); process.exitCode = 1; }
   });
 
@@ -318,15 +404,24 @@ program.command("capture <state>")
 
 program
   .command("hub", { hidden: true })
-  .description("Show the 0.9 Hub notice; open the Hub in a 0.8 repo")
+  .description("Open the MEX dashboard")
   .option("--port <n>", "Bind a specific loopback port", parsePortArg)
   .option("--no-open", "Do not open the browser automatically")
-  .action(async (_opts: { port?: number; open: boolean }, command: Command) => {
+  .option("--foreground", "Serve from this terminal instead of the background process")
+  .action(async (_opts: { port?: number; open: boolean; foreground?: boolean }, command: Command) => {
     const opts = command.optsWithGlobals();
     try {
-      showFirstRunNotice();
-      const { launchHub } = await import("./hub/command.js");
-      await launchHub({ port: opts.port, openBrowser: opts.open });
+      // The background process checks hooks when the dashboard opens, so the launch never waits on it.
+      if (!opts.foreground) {
+        const { findSetupProjectRoot } = await import("./setup/entry.js");
+        if (existsSync(join(findSetupProjectRoot(), ".mex", "ROUTER.md"))) {
+          showFirstRunNotice();
+          const { launchHub } = await import("./hub/command.js");
+          await launchHub({ port: opts.port, openBrowser: opts.open });
+          return;
+        }
+      }
+      await runDashboardEntry(opts);
     } catch (err) {
       console.error((err as Error).message);
       process.exitCode = 1;
@@ -378,29 +473,34 @@ const setupCommand = program
   .description("Turn MEX on for this repo (the same as `mex`)")
   .addOption(new Option("--legacy", "Run the 0.8 terminal setup").hideHelp())
   .addOption(new Option("--cli", "0.8 terminal setup").hideHelp())
-  .addOption(new Option("--browser", "Run the 0.8 setup in the local browser Hub").conflicts(["cli", "dryRun", "tool", "yes", "force", "legacy"]).hideHelp())
+  .addOption(new Option("--browser", "Run the 0.8 setup in the local browser").conflicts(["cli", "dryRun", "tool", "yes", "force", "legacy"]).hideHelp())
   .addOption(new Option("--mode <mode>", "0.8 setup: template mode, code-repo or agent-memory").hideHelp())
   .addOption(new Option("--dry-run", "0.8 setup: show what would happen without making changes").hideHelp())
-  .addOption(new Option("--port <n>", "With --browser: bind a specific loopback port").argParser(parsePortArg).hideHelp())
-  .addOption(new Option("--no-open", "With --browser: show the Hub link without opening a browser").hideHelp())
+  .addOption(new Option("--port <n>", "Legacy setup port flag").argParser(parsePortArg).hideHelp())
+  .addOption(new Option("--no-open", "Legacy setup browser flag").hideHelp())
   .addOption(new Option("--tool <tool>", "0.8 setup: preselect an AI tool").argParser((value: string, previous: string[] = []) => [...previous, value]).hideHelp())
   .addOption(new Option("--yes", "0.8 setup: never wait on a question").hideHelp())
   .addOption(new Option("--force", "0.8 setup: run the full flow").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
+  .option("--terminal", "Run setup in the terminal for this invocation")
   .addHelpText(
     "after",
     "\n`mex setup` does what `mex` does: it turns MEX on for this repo and shows what it\n"
       + "found. Next: mex note \"<fact>\" adds a note. Undo: mex off.\n",
   )
   .action(async (_opts, command: Command) => {
-    const options = command.optsWithGlobals<Parameters<typeof runSetupCommand>[0] & { legacy?: boolean; cli?: boolean }>();
+    const options = command.optsWithGlobals<Parameters<typeof runSetupCommand>[0] & RepoStartOptions & { terminal?: boolean }>();
     if (options.browser || LEGACY_SETUP_FLAGS.some(flag => (options as Record<string, unknown>)[flag] !== undefined)) {
+      if (options.terminal) {
+        console.error("Use --terminal without the older setup options.");
+        process.exitCode = 1;
+        return;
+      }
       await runSetupCommand(options);
       return;
     }
-    showFirstRunNotice();
-    await runRepoStartCommand({ folder: (options as { folder?: boolean }).folder, wait: (options as { wait?: boolean }).wait });
+    await runDefaultSetup(options, false);
   });
 
 setupCommand
@@ -1160,8 +1260,8 @@ program
     "the rest stay off. mex learn --review lists every learned rule.",
     "",
     "Weekly refresh checks for new reviews and docs every 7–14 days when idle,",
-    "signed in, and within the 3% automatic allowance. Use --no-weekly for a",
-    "one-time run. To pause an existing refresh, mex off turns MEX off here.",
+    "signed in, and within the automatic allowance (3% by default). Use --no-weekly for a",
+    "one-time run. To pause refreshes, run mex config set learning.weekly off --project.",
     "",
     "Project trials",
     "  learning.stopCheck     Check scoped prose rules after an agent session.",
@@ -1267,7 +1367,7 @@ program.command("status", { hidden: true })
     await runStatus(options);
   });
 
-program
+const doctor = program
   .command("doctor")
   .description("Show MEX status and fixes for recorded problems")
   .option("--json", "Print status and problems as an object")
@@ -1282,6 +1382,24 @@ program
       process.exitCode = 1;
       return;
     }
+  });
+
+doctor.command("backups")
+  .description("List the private daily copies of the MEX database")
+  .option("--json", "Print copy dates and database health as an object")
+  .action(async (_options, command: Command) => {
+    const { runDoctorBackups } = await import("./doctor.js");
+    await runDoctorBackups(!!command.optsWithGlobals().json);
+  });
+
+doctor.command("restore <date>")
+  .description("Restore a dated database copy and set the current database aside")
+  .option("--yes", "Confirm the database will roll back to the copy")
+  .option("--request-id <id>", "Use a new restore request or resume the same request")
+  .option("--json", "Print the restore result as an object")
+  .action(async (date: string, _options, command: Command) => {
+    const { runDoctorRestore } = await import("./doctor.js");
+    await runDoctorRestore(date, command.optsWithGlobals());
   });
 
 // ── Knowledge freshness ──
@@ -1369,15 +1487,14 @@ function describeTelemetryReason(reason: string | undefined): string {
  * anyone looks for it. An alias costs nothing; a user who cannot find the
  * opt-out costs trust.
  */
-function disableTelemetryWithNotice(): void {
-  const result = disableTelemetry();
+async function changeTelemetryWithNotice(enabled: boolean): Promise<void> {
+  const result = await changeTelemetryPreference(enabled);
   if (!result.purged) console.log("Telemetry is off; the local queue could not be cleared because it is busy or unavailable.");
 }
 
-function setTelemetryEnabled(enabled: boolean): void {
+async function setTelemetryEnabled(enabled: boolean): Promise<void> {
   try {
-    if (enabled) enableTelemetry();
-    else disableTelemetryWithNotice();
+    await changeTelemetryWithNotice(enabled);
   } catch (err) {
     console.error((err as Error).message);
     process.exitCode = 1;
@@ -1446,11 +1563,34 @@ const configCmd = program
   .description("Manage mex configuration");
 
 configCmd
+  .command("get <key>")
+  .description("Show a setting's current value")
+  .option("--project", "Read the setting for this repository")
+  .addHelpText("after", `\nSettings:\n${settingsHelp()}`)
+  .action(async (key: string, options: { project?: boolean }) => {
+    try {
+      if (!isSettingsKey(key)) throw new Error(`Unknown setting "${key}". See mex config get --help.`);
+      const { getSetting } = await import("./settings/index.js");
+      console.log(getSetting(key, { projectPath: options.project ? process.cwd() : undefined }));
+    } catch (err) {
+      console.error((err as Error).message);
+      process.exitCode = 1;
+    }
+  });
+
+configCmd
   .command("set <key> <value>")
   .description("Set a config value (e.g. agent.defaults on|off, telemetry on|off)")
   .option("--project", `Set agent.defaults, delivery.scorer, delivery.surface.<id>, learning.agent, learning.sharing or ${learningTrials.join(", ")} for the registered project`)
+  .addHelpText("after", `\nSettings:\n${settingsHelp()}`)
   .action(async (key: string, value: string, options: { project?: boolean }) => {
     try {
+      if (isSettingsKey(key)) {
+        const { setSetting } = await import("./settings/index.js");
+        const saved = setSetting(key, value, { projectPath: options.project ? process.cwd() : undefined });
+        console.log(`Saved ${key} as ${saved}.`);
+        return;
+      }
       if (options.project && !isLearningTrial(key) && !["agent.defaults", "delivery.scorer", "learning.agent", "learning.sharing"].includes(key) && !key.startsWith("delivery.surface.")) {
         throw new Error(`--project is supported for agent.defaults, delivery.scorer, delivery.surface.<id>, learning.agent, learning.sharing and ${learningTrials.join(", ")}.`);
       }
@@ -1463,7 +1603,7 @@ configCmd
           if (key === "learning.prDecisions" || key === "learning.alwaysOn") {
             const { queueJob, ensureBackground } = await import("./record/background.js");
             for (const checkout of writer.db.prepare("SELECT path FROM checkouts WHERE project_id=?").all(project)) {
-              queueJob(writer, { kind: "native-files", projectId: project, params: { checkout: String(checkout.path), local: true } });
+              queueJob(writer, { kind: "native-files", projectId: project, manual: true, params: { checkout: String(checkout.path), local: true } });
             }
             ensureBackground({ home: writer.location.home });
           }
@@ -1495,11 +1635,13 @@ configCmd
         if (value !== "on" && value !== "off") throw new Error("Use on or off for learning.statements.");
         const { openRecord } = await import("./record/index.js");
         const writer = openRecord({ create: true });
+        let cap: number;
         try {
           writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('global','learning.statements',?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value").run(value);
+          cap = modelCapPercent(writer);
         } finally { writer.close(); }
         console.log(value === "on"
-          ? "MEX now learns lasting statements from what you type, in the background with your agent's smallest model, at most 3% of your usage. Turn off: mex config set learning.statements off"
+          ? `MEX now learns lasting statements from what you type, in the background with your agent's smallest model, at most ${cap}% of your usage. Turn off: mex config set learning.statements off`
           : "MEX no longer learns from what you type. Notes you save with mex note still get their checks.");
       } else if (key === "learning.sessions") {
         const { sessionLearningRefusal, setSessionLearning } = await import("./knowledge/session-learning.js");
@@ -1536,8 +1678,7 @@ configCmd
           process.exitCode = 1;
           return;
         }
-        if (value === "off") disableTelemetryWithNotice();
-        else enableTelemetry();
+        await changeTelemetryWithNotice(value === "on");
         console.log(`Telemetry set to "${value}" in ~/.mex/config.json`);
       } else if (key === "feedback") {
         if (value !== "on" && value !== "off") {
@@ -1550,7 +1691,7 @@ configCmd
         else enableInvite();
         console.log(`Feedback invite ${value === "off" ? "hidden" : "re-enabled"}.`);
       } else {
-        console.error(`Unknown config key "${key}". Supported keys: telemetry, feedback, learning.agent, learning.statements, learning.sessions, delivery.scorer, delivery.surface.<id>, learning.sharing, delivery.aliases, levers.output, agent.defaults, ${learningTrials.join(", ")}`);
+        console.error(`Unknown config key "${key}". Supported keys: telemetry, feedback, learning.agent, learning.statements, learning.sessions, delivery.scorer, delivery.surface.<id>, learning.sharing, delivery.aliases, levers.output, agent.defaults, ${learningTrials.join(", ")}, ${Object.keys(settings).join(", ")}`);
         process.exitCode = 1;
         return;
       }

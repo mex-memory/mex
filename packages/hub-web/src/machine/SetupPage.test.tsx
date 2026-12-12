@@ -1,0 +1,136 @@
+import { MachineSetupSchema } from "@mex/hub-contracts/machine";
+import { render, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { BrowserRouter } from "react-router-dom";
+import { describe, expect, it } from "vitest";
+import { fixtureSetup, startFixtureLearning } from "./fixture-setup";
+import { chooseRepo } from "./frame.test-helper";
+import { MachineHub } from "./MachineHub";
+
+const storefront = "/repos/storefront/setup?fixture=setup";
+const steps = () => within(screen.getByRole("region", { name: "Setup steps" }));
+
+async function openHub(path = storefront, page = "Setup") {
+  window.history.replaceState(null, "", path);
+  const user = userEvent.setup();
+  render(<BrowserRouter><MachineHub /></BrowserRouter>);
+  await screen.findByRole("heading", { level: 1, name: page });
+  return user;
+}
+
+describe("Setup fixtures", () => {
+  it("validates the fixtures and only accepts the current learning estimate once", () => {
+    const data = fixtureSetup(Date.now());
+    expect(MachineSetupSchema.parse(data).repos).toHaveLength(4);
+    const repo = data.repos.find(({ repoId }) => repoId === "storefront")!;
+    const offer = repo.learnDeeper;
+    expect(offer?.state).toBe("offered");
+    if (offer?.state !== "offered") throw new Error("The fixture needs a quote.");
+    expect(startFixtureLearning(repo, { ...offer.quote, seconds: 1 }, "2026-11-25T00:00:00Z")).toBe(repo);
+    const queued = startFixtureLearning(repo, offer.quote, "2026-11-25T00:00:00Z");
+    expect(queued.steps.at(-1)).toMatchObject({ kind: "learn-deeper", state: "queued", estimate: { seconds: 240 } });
+    expect(startFixtureLearning(queued, offer.quote, "2026-11-25T00:00:00Z")).toBe(queued);
+  });
+
+  it("opens from the nav and keeps the terminal order when switching repos", async () => {
+    const user = await openHub("/setup?fixture=setup");
+    await screen.findByRole("heading", { level: 1, name: "Setup" });
+    expect(window.location.pathname).toBe("/setup");
+    expect(screen.getByRole("list", { name: "Repos" })).toHaveTextContent("2 questions waiting");
+    await chooseRepo(user, "Storefront");
+    expect(window.location.pathname).toBe("/repos/storefront/setup");
+    expect(window.location.search).toBe("?fixture=setup");
+    expect(steps().getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)).toEqual([
+      "File index", "Code facts", "Code map", "Deep analysis",
+    ]);
+    expect(screen.getByRole("region", { name: "Free setup" })).toHaveTextContent("Test and build commands for 3 packages.");
+    expect(steps().getByRole("progressbar", { name: "Code map progress" })).toHaveAttribute("value", "1504");
+    expect(steps().getByRole("link", { name: "Run Deep analysis" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Setup questions" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Summary" })).toBeVisible();
+  });
+
+  it("pauses, resumes and cancels at the fixture batch boundary and opens the matching job", async () => {
+    const user = await openHub();
+    const pause = steps().getByRole("button", { name: "Pause" });
+    await user.click(pause);
+    expect(pause).toHaveAttribute("aria-disabled", "true");
+    expect(pause).toHaveAccessibleDescription(/Pausing after this batch.*resume or cancel/);
+    const resume = await steps().findByRole("button", { name: "Resume" });
+    expect(steps().getByText("Paused", { exact: true })).toBeVisible();
+    expect(steps().getByText("1,504 of 4,280 files", { exact: true })).toBeVisible();
+    await user.click(resume);
+    expect(steps().getByText("Queued", { exact: true })).toBeVisible();
+    await steps().findByText("Running", { exact: true });
+
+    const cancel = steps().getByRole("button", { name: "Cancel" });
+    await user.click(cancel);
+    const dialog = within(await screen.findByRole("alertdialog", { name: "Cancel code map?" }));
+    await user.click(dialog.getByRole("button", { name: "Keep job" }));
+    await waitFor(() => expect(cancel).toHaveFocus());
+    await user.click(cancel);
+    const reopened = within(await screen.findByRole("alertdialog", { name: "Cancel code map?" }));
+    await user.click(reopened.getByRole("button", { name: "Cancel job" }));
+    expect(await steps().findByText(/Cancelling after this batch/)).toBeVisible();
+    expect(await steps().findByText("Cancelled", { exact: true })).toBeVisible();
+    expect(steps().queryByRole("progressbar")).not.toBeInTheDocument();
+
+    await user.click(steps().getByRole("link", { name: "View job for Code map" }));
+    const job = await screen.findByRole("button", { name: /^Code map.*Stopped/ });
+    expect(window.location.hash).toBe("#job-storefront-map");
+    expect(job).toHaveAttribute("aria-expanded", "true");
+    expect(job).toHaveFocus();
+    expect(job.closest("details")).toHaveAttribute("open");
+    const row = within(job.closest("li")!);
+    expect(row.queryByText(/AI cost/u)).not.toBeInTheDocument();
+  });
+
+  it("offers the template choices and remembers an answer and a skip during navigation", async () => {
+    const user = await openHub();
+    const conflict = screen.getByRole("group", { name: /Which is right\?/ });
+    const testCommand = screen.getByRole("group", { name: /Which is the real one\?/ });
+    expect(within(conflict).getAllByRole("radio")).toHaveLength(2);
+    expect(within(testCommand).getAllByRole("radio")).toHaveLength(3);
+
+    await user.click(within(conflict).getByRole("radio", { name: /AGENTS\.md is right/ }));
+    await user.click(screen.getByRole("button", { name: "Save answers" }));
+    expect(screen.getByRole("region", { name: "Setup questions" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+    expect(screen.getByRole("heading", { name: "Setup questions" })).toBeVisible();
+
+    await chooseRepo(user, "Design kit");
+    expect(screen.getByText("Design kit has none.")).toBeVisible();
+    await chooseRepo(user, "Storefront");
+    expect(screen.getByText('Saved: your agents get it as "you said"')).toBeVisible();
+    expect(screen.getByText("Skipped", { exact: true })).toBeVisible();
+  });
+
+  it("skips all of the waiting questions together", async () => {
+    const user = await openHub();
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
+    const questions = within(screen.getByRole("region", { name: "Setup questions" }));
+    expect(questions.getAllByText("Skipped", { exact: true })).toHaveLength(2);
+    expect(questions.queryByRole("button")).not.toBeInTheDocument();
+  });
+
+  it("shows completed steps, gaps and the repo's Deep analysis link", async () => {
+    await openHub("/repos/design-kit/setup?fixture=setup");
+    expect(steps().getByText("Done with gaps")).toBeVisible();
+    expect(steps().getByText(/Four files couldn’t be read/)).toBeVisible();
+    expect(steps().queryByText(/tokens/u)).not.toBeInTheDocument();
+    expect(steps().getByRole("link", { name: "View Deep analysis" })).toHaveAttribute("href", "/repos/design-kit/activity/deep-analysis?fixture=setup");
+    expect(window.location.search).toBe("?fixture=setup");
+  });
+
+  it("shows a failed or unavailable step and the no-remote case", async () => {
+    const user = await openHub("/repos/docs-site/setup?fixture=setup");
+    expect(steps().getByText("Failed", { exact: true })).toBeVisible();
+    expect(steps().getByText("Couldn’t read the repo folder.")).toBeVisible();
+    expect(steps().getByText(/This is a shallow clone/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Copy command" })).not.toBeInTheDocument();
+    expect(steps().queryByRole("button", { name: "Deep analysis" })).not.toBeInTheDocument();
+    await chooseRepo(user, "Field notes");
+    expect(steps().getByRole("link", { name: "Run Deep analysis" })).toBeVisible();
+    expect(steps().queryByRole("link", { name: "View job for Deep analysis" })).not.toBeInTheDocument();
+  });
+});

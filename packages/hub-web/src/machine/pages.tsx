@@ -1,0 +1,92 @@
+import type { MachineCheckout } from "@mex/hub-contracts/machine";
+import { Check, Clock3, Folder, Power, X } from "lucide-react";
+import { Link } from "react-router-dom";
+import { Badge } from "../components/primitives/badge";
+import { Button } from "../components/primitives/button";
+import { Card, CardContent, CardHeader } from "../components/primitives/card";
+import { localDateTime } from "./local-time";
+import type { ConnectionProblem } from "./connection";
+import { CommandCard, CopyButton, OPEN_MEX_COMMAND } from "./ui";
+import styles from "./machine.module.css";
+
+export function RelinkPage({ rejectedLink }: { rejectedLink: boolean }) {
+  return (
+    <CommandCard command={OPEN_MEX_COMMAND} title="Open MEX from the terminal">
+      <p>Type <code>{OPEN_MEX_COMMAND}</code> and open the link it prints. Your sign-in then lasts 30 days on this browser.</p>
+      {rejectedLink && <p className={styles.signInNotice}>That sign-in link was already used or has expired.</p>}
+    </CommandCard>
+  );
+}
+
+export function ConnectionProblemPage({ problem }: { problem: ConnectionProblem }) {
+  if (problem.kind === "needsNewer") {
+    return (
+      <Card>
+        <CardHeader><h1 className={styles.pageTitle}>This page needs a newer MEX</h1></CardHeader>
+        <CardContent><p className={styles.muted}>{problem.message || "Update MEX and open it again from your terminal."}</p></CardContent>
+      </Card>
+    );
+  }
+  return (
+    <CommandCard command={OPEN_MEX_COMMAND} title={problem.kind === "removed" ? "MEX was removed" : "MEX stopped running"}>
+      {problem.kind === "missingHome" && <p>MEX’s data folder is missing.</p>}
+      <p>Type <code>{OPEN_MEX_COMMAND}</code> in a terminal to open MEX again.</p>
+    </CommandCard>
+  );
+}
+
+export function FolderNotice({ path, setupHref, dismiss }: { path: string; setupHref: string; dismiss: () => void }) {
+  return (
+    <aside aria-label="Folder setup" className={styles.folderNotice}>
+      <Folder aria-hidden="true" />
+      <div>
+        <p>This folder isn’t set up yet · <Link to={setupHref}>Set it up</Link></p>
+        <code>{path}</code>
+      </div>
+      <Button aria-label="Dismiss folder notice" onClick={dismiss} size="icon-sm" type="button" variant="ghost"><X aria-hidden="true" /></Button>
+    </aside>
+  );
+}
+
+function CheckoutStatus({ checkout }: { checkout: MachineCheckout }) {
+  if (checkout.state === "on") {
+    return <Badge variant="outline" className={styles.onBadge}><Check aria-hidden="true" />MEX is on</Badge>;
+  }
+
+  const offUntil = checkout.offUntil;
+  if (checkout.state === "off until" && offUntil && Number.isFinite(Date.parse(offUntil))) {
+    const localTime = localDateTime.format(new Date(offUntil));
+    return <Badge variant="outline"><Clock3 aria-hidden="true" />Off until <time dateTime={offUntil}>{localTime}</time></Badge>;
+  }
+  return <Badge variant="outline"><Power aria-hidden="true" />MEX is off</Badge>;
+}
+
+export function RepoCheckouts({ checkouts }: { checkouts: MachineCheckout[] }) {
+  if (checkouts.length === 0) return null;
+
+  return (
+    <details className={styles.checkoutDisclosure}>
+      <summary className={styles.muted}>{checkouts.length} {checkouts.length === 1 ? "checkout" : "checkouts"}</summary>
+      <ul aria-label="Checkouts" className={styles.checkouts} role="list">
+        {checkouts.map((checkout) => (
+          <li className={styles.checkoutRow} key={checkout.path}>
+            <div className={styles.checkoutDetails}>
+              <code>{checkout.path}</code>
+              <CheckoutStatus checkout={checkout} />
+            </div>
+            <CopyButton path text={checkout.path} />
+          </li>
+        ))}
+      </ul>
+    </details>
+  );
+}
+
+export function UnknownRepoPage({ homeHref }: { homeHref: string }) {
+  return (
+    <Card>
+      <CardHeader><h1 className={styles.pageTitle}>This repo isn't known to MEX on this machine</h1></CardHeader>
+      <CardContent><Link className={styles.textLink} to={homeHref}>All repos</Link></CardContent>
+    </Card>
+  );
+}

@@ -1,0 +1,297 @@
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import type { MachineProject, MachineRepoSetup } from "@mex/hub-contracts/machine";
+import { useQuery } from "@tanstack/react-query";
+import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Button } from "../components/primitives/button";
+import type { DashboardSession } from "./api";
+import { pageHash } from "./connection";
+import { DashboardFrame, DashboardTabs } from "./DashboardFrame";
+import { queryOptions, useAgents, useHome, useHubEvents, useJobActions, useJobs, useReviewCount, type ControlConnection, type HubEventState } from "./data";
+import { jobIdFromHash } from "./job-links";
+import type { KnowledgeConnection } from "./KnowledgePage";
+import { FolderNotice, UnknownRepoPage } from "./pages";
+import type { ReviewConnection } from "./ReviewPage";
+import { reviewCount } from "./review-model";
+import { dashboardLocation, dashboardPath, dashboardRoutes, repoPrefix, routePattern, sectionPath, type DashboardPage } from "./routes";
+import { getSetup, type ChooseRepoActions } from "./setup-api";
+import { dashboardTitle } from "./title";
+import type { AgentsPreview, HomeOverview, HubJob, HubPreview, JobAction, KnowledgePreview, MachineAgent, ReviewPreview, SettingsPreview, SetupPreview } from "./types";
+import { HubBanners, type PageLoad } from "./ui";
+import styles from "./machine.module.css";
+
+const AgentsPage = lazy(() => import("./AgentsPage"));
+const ChooseRepos = lazy(() => import("./ChooseRepos"));
+const HomePage = lazy(() => import("./HomePage"));
+const IntroPage = lazy(() => import("./IntroPage"));
+const JobsPage = lazy(() => import("./JobsPage"));
+const KnowledgePage = lazy(() => import("./KnowledgePage"));
+const ReviewPage = lazy(() => import("./ReviewPage"));
+const SettingsPage = lazy(() => import("./SettingsPage"));
+const SetupLearning = lazy(() => import("./SetupLearning"));
+const DeepAnalysis = lazy(() => import("./DeepAnalysis"));
+const SetupPage = lazy(() => import("./SetupPage"));
+const SetupJourneyPage = lazy(() => import("./SetupJourneyPage"));
+
+interface ShellProps {
+  session: DashboardSession;
+  projects: MachineProject[] | undefined;
+  projectsError: boolean;
+  retryProjects: () => void;
+  connectionLost: boolean;
+  folder?: string | null;
+  dismissFolder?: () => void;
+}
+
+type HubShellProps = ShellProps & (
+  | { preview: HubPreview }
+  | { preview?: undefined; checkSession: () => void; reportDataError: (error: unknown) => void }
+);
+
+interface HubData {
+  agents?: AgentsPreview;
+  detectedAgents?: readonly MachineAgent[];
+  settings?: SettingsPreview;
+  setup?: SetupPreview;
+  chooseRepos?: ChooseRepoActions;
+  repoSetup?: MachineRepoSetup | null;
+  controlsLive?: ControlConnection;
+  overview?: HomeOverview;
+  jobs?: readonly HubJob[];
+  knowledge?: KnowledgePreview;
+  review?: ReviewPreview;
+  reviewCount?: ReturnType<typeof useReviewCount>["data"];
+  reviewLive?: ReviewConnection;
+  knowledgeLive?: KnowledgeConnection;
+  homeLoad?: PageLoad;
+  jobsLoad?: PageLoad;
+  changeJob: (job: HubJob, action: JobAction) => void | Promise<void>;
+}
+
+interface Scope {
+  scopedId?: string;
+  selected?: MachineProject;
+  selectOnMachinePage: (id?: string) => void;
+}
+
+export function HubShell(props: HubShellProps) {
+  const { pathname, search } = useLocation();
+  const { repoId, page } = dashboardLocation(pathname, search);
+  const [machineRepo, selectOnMachinePage] = useState<string>();
+  const machinePage = page !== undefined && dashboardRoutes[page].machine;
+  const selectedId = machinePage ? repoId ?? machineRepo : repoId;
+  const selected = props.projects?.find(({ id }) => id === selectedId);
+  const scope: Scope = { scopedId: repoId, selected, selectOnMachinePage };
+
+  useEffect(() => {
+    if (!machinePage || repoId) selectOnMachinePage(repoId);
+  }, [machinePage, repoId]);
+
+  if (props.preview) {
+    const { agents, settings, setup, jobs, overview, knowledge, review, changeJob, chooseRepos } = props.preview;
+    return <HubLayout {...props} scope={scope} data={{
+      agents, detectedAgents: agents?.agents, settings, setup, jobs, overview, knowledge, review, chooseRepos,
+      repoSetup: setup?.data.repos.find(({ repoId }) => repoId === selected?.id),
+      changeJob: (job, action) => changeJob(job.id, action),
+    }} fixture />;
+  }
+  return <LiveHubShell {...props} scope={scope} />;
+}
+
+function LiveHubShell({ checkSession, reportDataError, scope, ...props }: ShellProps & {
+  scope: Scope;
+  checkSession: () => void;
+  reportDataError: (error: unknown) => void;
+}) {
+  const events = useHubEvents(checkSession);
+  const home = useHome(events);
+  const { pathname, hash } = useLocation();
+  const jobs = useJobs(events, pathname.endsWith("/jobs") ? jobIdFromHash(hash) : undefined);
+  const waiting = useReviewCount(events);
+  const agents = useAgents(events, props.projects?.length === 0 && pathname === "/");
+  const repoId = scope.selected?.id;
+  const setup = useQuery({
+    ...queryOptions(events), queryKey: ["setup", repoId], queryFn: ({ signal }) => getSetup(repoId, signal),
+    enabled: !!repoId, placeholderData: undefined,
+  });
+  const changeJob = useJobActions(props.session.csrfToken, reportDataError);
+
+  useEffect(() => {
+    for (const error of [home.error, jobs.error, waiting.error, agents.error, setup.error]) {
+      if (error) reportDataError(error);
+    }
+  }, [home.error, jobs.error, waiting.error, agents.error, setup.error, reportDataError]);
+
+  return <HubLayout {...props} events={events} scope={scope} data={{
+    overview: home.data, jobs: jobs.data, changeJob, reviewCount: waiting.data,
+    detectedAgents: agents.data?.agents, repoSetup: setup.data?.repo,
+    controlsLive: { events, csrfToken: props.session.csrfToken, reportDataError },
+    reviewLive: { events, csrfToken: props.session.csrfToken, reportDataError },
+    knowledgeLive: { events, csrfToken: props.session.csrfToken, reportDataError },
+    homeLoad: { loading: home.isPending, error: home.isError, retry: () => void home.refetch() },
+    jobsLoad: { loading: jobs.isPending, error: jobs.isError, retry: () => void jobs.refetch() },
+  }} />;
+}
+
+function setupUnfinished(repo?: MachineRepoSetup | null) {
+  if (repo === null) return true;
+  return !!repo && !repo.missingCheckout && (
+    !!repo.offerRevision || repo.learnDeeper?.state === "offered" ||
+    repo.questions.some(({ outcome }) => !outcome) ||
+    repo.steps.some(({ state }) => state !== "done" && state !== "done with gaps")
+  );
+}
+
+const sectionTitle = { knowledge: "Knowledge", activity: "Activity", settings: "Settings" } as const;
+
+function HubLayout({ session, projects, projectsError, retryProjects, connectionLost, folder, dismissFolder, fixture, events, data, scope }: ShellProps & {
+  fixture?: boolean;
+  events?: HubEventState;
+  data: HubData;
+  scope: Scope;
+}) {
+  const main = useRef<HTMLElement>(null);
+  const { pathname, hash, search } = useLocation();
+  const previousPath = useRef(pathname);
+  const navigate = useNavigate();
+  const location = dashboardLocation(pathname, search);
+  const { page = "home", path, redirect } = location;
+  const { section, machine } = dashboardRoutes[page];
+  const projectId = scope.scopedId;
+  const project = machine ? undefined : scope.selected;
+  const showSetup = !!scope.selected && setupUnfinished(data.repoSetup);
+  const waiting = fixture ? reviewCount(data.overview, projectId)
+    : (projectId ? data.reviewCount?.byRepo[projectId] : data.reviewCount?.total) ?? 0;
+  const running = data.jobs?.filter(job => job.state.phase === "running" && job.progress);
+  const progress = (running?.find(job => job.kind === "learn-deeper" || job.kind === "learn-deeper-weekly") ?? running?.[0])?.progress;
+  const title = connectionLost || events === "reconnecting" ? "MEX"
+    : dashboardTitle(waiting, progress ? progress.completed / progress.total * 100 : undefined);
+  const status = connectionLost ? "Stopped" : events === "reconnecting" ? "Reconnecting" : events === "polling" ? "Refreshing" : "Running";
+  const params = new URLSearchParams(search);
+  const variant = fixture && params.get("fixture");
+  const fixtureSearch = variant ? "?" + new URLSearchParams({ fixture: variant }) : "";
+  const addRepoHref = "/setup/choose" + fixtureSearch;
+  const choosing = path === "/setup/choose";
+  const safeHash = pageHash(hash);
+  const showIntro = path === "/" && !projectId && projects?.length === 0;
+
+  useEffect(() => { document.title = title; }, [title]);
+  useEffect(() => {
+    if (previousPath.current === pathname) return;
+    previousPath.current = pathname;
+    // The old page stays usable while the next one loads. Leave a menu opened meanwhile alone.
+    if (document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') || document.activeElement?.closest('[role="menu"]')) return;
+    if (!safeHash && !["items", "knowledge", "review", "rules"].includes(page)) main.current?.focus({ preventScroll: true });
+  }, [page, pathname, safeHash]);
+
+  if (redirect) return <Navigate replace to={redirect + location.search + safeHash} />;
+  if (!location.page && !choosing) return <Navigate replace to={dashboardPath("home") + fixtureSearch} />;
+
+  function switchRepo(id?: string) {
+    if (id === scope.selected?.id) return;
+    if (machine) {
+      scope.selectOnMachinePage(id);
+      return;
+    }
+    const next = new URLSearchParams(search);
+    if (id && section === "knowledge") next.delete("repo");
+    const tabPath = dashboardRoutes[page].path;
+    const detail = (page === "items" || page === "review") && path.slice(tabPath.length + 1);
+    // Item and review keys identify a repo. Stay on the tab if the new repo cannot show the detail.
+    const keepDetail = !id || !detail || detail === "forgotten" || detail.startsWith(encodeURIComponent(id) + "%3A")
+      || detail.startsWith(id + ":");
+    const nextPath = !keepDetail || path === "/" ? dashboardPath(page, id) : repoPrefix(id) + path;
+    navigate(nextPath + (next.size ? "?" + next : "") + safeHash);
+  }
+
+  const folderNotice = folder && !choosing && path !== "/setup/quick" && <FolderNotice path={folder} setupHref={addRepoHref} dismiss={() => {
+    dismissFolder?.();
+    (main.current ?? document.getElementById("main-content"))?.focus({ preventScroll: true });
+  }} />;
+  const notices = <>
+    <HubBanners events={events} stopped={connectionLost} terminal={session.mode === "terminal"}
+      updatedTo={session.version !== __MEX_HUB_VERSION__ ? session.version : undefined} />
+    {folderNotice}
+  </>;
+  const loading = <p className={styles.pageState} role="status">Loading…</p>;
+
+  if (choosing) return <Suspense fallback={loading}>
+    <ChooseRepos csrfToken={session.csrfToken} initialFolder={params.get("folder") ?? folder}
+      homeHref={dashboardPath("home") + fixtureSearch} quickHref={dashboardPath("quick") + fixtureSearch}
+      main={main} notices={notices} onStarted={dismissFolder} preview={data.chooseRepos} reportDataError={data.controlsLive?.reportDataError} />
+  </Suspense>;
+  if ((page === "quick" || page === "questions" || page === "ready") && data.controlsLive) return <Suspense fallback={loading}>
+    <SetupJourneyPage live={data.controlsLive} notices={notices} page={page} search={fixtureSearch} />
+  </Suspense>;
+  if (page === "setup" && (params.get("add") === "repo" || !projectId && params.has("folder"))) {
+    params.delete("add");
+    return <Navigate replace to={"/setup/choose" + (params.size ? "?" + params : "")} />;
+  }
+
+  if (page === "deepOffer") return <Suspense fallback={loading}>
+    <SetupLearning live={data.controlsLive} preview={data.setup} projects={projects ?? []}
+      scopedRepo={projectId ?? params.get("repo") ?? undefined} homeHref={dashboardPath("home") + fixtureSearch} main={main} notices={notices} />
+  </Suspense>;
+
+  if (showIntro) return <Suspense fallback={loading}>
+    <IntroPage agents={data.detectedAgents} notices={notices} session={session} setupHref={addRepoHref} />
+  </Suspense>;
+
+  const available = projects ?? [];
+  const tabs = section in sectionTitle ? <DashboardTabs section={section} page={page}
+    href={tab => dashboardPath(tab, scope.selected?.id) + fixtureSearch} /> : undefined;
+  const itemsPage = page === "knowledge" || page === "items";
+  const knowledgeProps = data.knowledge ? { knowledge: data.knowledge } : { live: data.knowledgeLive! };
+  const reviewProps = data.review ? { review: data.review } : { live: data.reviewLive! };
+  const allJobsHref = dashboardPath("jobs") + fixtureSearch;
+  const scopeKey = projectId ?? "all";
+  const items = () => <KnowledgePage {...knowledgeProps} key={scopeKey} project={project} projects={available} tabs={tabs} />;
+  const pages: Record<DashboardPage, () => ReactNode> = {
+    home: () => <HomePage jobs={data.jobs} jobsLoad={data.jobsLoad} jobsHref={dashboardPath("jobs", projectId) + fixtureSearch}
+      load={data.homeLoad} overview={data.overview} project={project} projects={available} />,
+    knowledge: items,
+    items,
+    review: () => <ReviewPage {...reviewProps} key={scopeKey} project={project} projects={available} />,
+    rules: () => <KnowledgePage {...knowledgeProps} key={scopeKey + ":rules"} project={project} projects={available} tool="rules" />,
+    brief: () => <KnowledgePage {...knowledgeProps} key={scopeKey + ":brief"} project={project} projects={available} tool="brief" />,
+    jobs: () => <JobsPage allJobsHref={allJobsHref} changeJob={data.changeJob} jobs={data.jobs} load={data.jobsLoad}
+      key={scopeKey} project={project} projects={available} />,
+    repo: () => <SettingsPage embedded key={scopeKey} live={data.controlsLive} preview={data.settings} scope={project ?? "all"} />,
+    general: () => <SettingsPage embedded live={data.controlsLive} preview={data.settings} />,
+    agents: () => <AgentsPage live={data.controlsLive} preview={data.agents} />,
+    setup: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
+    quick: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
+    questions: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
+    deepOffer: () => null,
+    ready: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
+    deep: () => <DeepAnalysis live={data.controlsLive} project={project} />,
+  };
+  const missingRepo = projects && projectId && !project && !machine;
+  const content = missingRepo ? <UnknownRepoPage homeHref={dashboardPath("home") + fixtureSearch} /> : pages[page]();
+
+  return (
+    <DashboardFrame active={section} addRepo={() => navigate(addRepoHref)} main={main} project={scope.selected} projects={projects}
+      sectionHref={target => sectionPath(target, scope.selected?.id) + fixtureSearch} session={session}
+      setup={showSetup} status={status} switchRepo={switchRepo}>
+      {notices}
+      {projectsError && !connectionLost && (
+        <div className={styles.pageState}>
+          <p role="status">Couldn’t load repos.</p>
+          <Button onClick={retryProjects} size="sm" type="button" variant="outline">Retry</Button>
+        </div>
+      )}
+      {(projects || machine) ? (
+        <>
+          {!itemsPage && tabs && !missingRepo && <div className={styles.sectionHeader}>
+            <h1 className={styles.pageTitle}>{sectionTitle[section as keyof typeof sectionTitle]}</h1>
+            {tabs}
+          </div>}
+          <Suspense fallback={loading}>
+            <Routes>
+              <Route element={content} key={projectId ?? "all"} path={routePattern(page, !!projectId)} />
+            </Routes>
+          </Suspense>
+        </>
+      ) : !projectsError && !connectionLost && <p className={styles.pageState} role="status">Loading repos…</p>}
+    </DashboardFrame>
+  );
+}
