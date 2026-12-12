@@ -25,6 +25,27 @@
   font-size: 12px;
 }
 
+.brand {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  color: var(--foreground);
+  font-size: 15px;
+}
+
+.brand strong { font-weight: 600; }
+
+.brandMark {
+  display: grid;
+  width: 24px;
+  height: 24px;
+  place-items: center;
+  color: var(--brand-foreground);
+  background: var(--brand);
+  border-radius: 7px;
+  font: 500 14px/1 var(--font-mono, "IBM Plex Mono", monospace);
+}
+
 .switcher {
   position: relative;
   width: min(100%, 224px);

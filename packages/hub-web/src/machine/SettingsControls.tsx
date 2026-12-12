@@ -15,6 +15,7 @@ import { Input } from "../components/primitives/input";
 import { Label } from "../components/primitives/label";
 import { NativeSelect, NativeSelectOption } from "../components/primitives/native-select";
 import { formatLocalClock, localDateTime, localShortDate } from "./local-time";
+import { OPEN_MEX_COMMAND } from "./ui";
 import type { MachineSettings, SettingsPreview, SettingsWrite } from "./types";
 import forms from "./knowledge-forms.module.css";
 import shared from "./machine.module.css";
@@ -74,7 +75,7 @@ export function BrowserSettings({ settings, write }: {
   return (
     <SettingsSection icon={Monitor} id="browser" title="This browser">
       <SettingRow
-        description={settings.signOut.disabledReason ?? "End the Hub session in this browser."}
+        description={settings.signOut.disabledReason ?? "End the MEX session in this browser."}
         descriptionId={currentDescription}
         stack
         title="Current browser"
@@ -85,7 +86,7 @@ export function BrowserSettings({ settings, write }: {
         </Button>
       </SettingRow>
       <SettingRow
-        description={settings.signOutEverywhere.disabledReason ?? "End all sessions for this Hub and expire unused links."}
+        description={settings.signOutEverywhere.disabledReason ?? "End all MEX sessions and expire unused links."}
         descriptionId={everywhereDescription}
         stack
         title="All browsers"
@@ -100,7 +101,7 @@ export function BrowserSettings({ settings, write }: {
           <AlertDialogHeader>
             <AlertDialogTitle>Sign out everywhere?</AlertDialogTitle>
             <AlertDialogDescription>
-              Every browser signed in to this Hub is signed out and unused links stop working. You can sign in again with <code>mex hub</code>.
+              Every browser signed in to MEX is signed out and unused links stop working. You can sign in again with <code>{OPEN_MEX_COMMAND}</code>.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter className={forms.dialogFooter}>

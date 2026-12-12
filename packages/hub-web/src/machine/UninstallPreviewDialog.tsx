@@ -106,7 +106,7 @@ export function UninstallSettings({ preview, load, issue }: { preview?: MachineU
             {preview && <RetainedFiles {...preview} />}
           </div>
           <footer className={uninstall.footer}>
-            <p>Uninstall runs from your terminal, because it stops the Hub.</p>
+            <p>Uninstall runs from your terminal, because it stops MEX.</p>
             <CommandCard command="mex uninstall" compact />
           </footer>
         </DialogContent>

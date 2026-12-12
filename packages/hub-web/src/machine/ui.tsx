@@ -5,20 +5,15 @@ import { nextThemePreference, useThemePreference } from "./theme";
 import { Alert, AlertTitle } from "../components/primitives/alert";
 import { Button } from "../components/primitives/button";
 import { Card, CardContent, CardHeader } from "../components/primitives/card";
-import shell from "../styles/shell.module.css";
-import mexMascot from "../../../../mascot/mex-mascot.svg?no-inline";
 import styles from "./machine.module.css";
+
+export const OPEN_MEX_COMMAND = "mex hub";
 
 export function HubBrand() {
   return (
-    <div className={shell.brand}>
-      <span className={shell.brandMark} aria-hidden="true">
-        <img alt="" height="32" src={mexMascot} width="32" />
-      </span>
-      <span className={shell.brandWordmark}>
-        <strong>MEX</strong>
-        <small>Hub</small>
-      </span>
+    <div className={styles.brand}>
+      <span aria-hidden="true" className={styles.brandMark}>m</span>
+      <strong>MEX</strong>
     </div>
   );
 }
@@ -102,9 +97,9 @@ export function CommandCard({ title, children, command, compact }: {
   );
 }
 
-export function HubBanners({ stopped, updated = false, terminal = false, events }: {
+export function HubBanners({ stopped, updatedTo, terminal = false, events }: {
   stopped: boolean;
-  updated?: boolean;
+  updatedTo?: string;
   terminal?: boolean;
   events?: HubEventState;
 }) {
@@ -113,26 +108,26 @@ export function HubBanners({ stopped, updated = false, terminal = false, events 
       {stopped && (
         <Alert className={styles.banner} data-tone="warning" role={undefined}>
           <WifiOff aria-hidden="true" />
-          <AlertTitle>The Hub stopped. Run <code>mex hub</code> to start it again.</AlertTitle>
+          <AlertTitle>MEX stopped running. Type <code>{OPEN_MEX_COMMAND}</code> in any terminal to start it again. Your agents keep working meanwhile.</AlertTitle>
         </Alert>
       )}
       {!stopped && (events === "reconnecting" || events === "polling") && (
         <Alert className={styles.banner} role={undefined}>
           <WifiOff aria-hidden="true" />
-          <AlertTitle>{events === "reconnecting" ? "Reconnecting…" : "Live updates are off. Refreshing every 10 s."}</AlertTitle>
+          <AlertTitle>{events === "reconnecting" ? "Reconnecting to MEX… This page catches up by itself." : "Live updates are off (your network blocks streaming); refreshing every 10 s."}</AlertTitle>
         </Alert>
       )}
-      {updated && (
+      {!stopped && updatedTo && (
         <Alert className={styles.banner} role={undefined}>
           <RefreshCw aria-hidden="true" />
-          <AlertTitle>MEX was updated. Reload to get the new Hub.</AlertTitle>
+          <AlertTitle>MEX was updated to {updatedTo}.</AlertTitle>
           <Button onClick={() => window.location.reload()} size="sm" type="button" variant="outline">Reload</Button>
         </Alert>
       )}
-      {terminal && (
+      {!stopped && terminal && (
         <Alert className={styles.banner} role={undefined}>
           <Terminal aria-hidden="true" />
-          <AlertTitle>Running from this terminal; closing it stops the Hub.</AlertTitle>
+          <AlertTitle>Running from this terminal; closing it stops MEX’s page.</AlertTitle>
         </Alert>
       )}
     </div>

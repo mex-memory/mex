@@ -4,14 +4,32 @@ import { Link } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
 import { Card, CardContent, CardHeader } from "../components/primitives/card";
 import { localDateTime } from "./local-time";
-import { CommandCard, CopyButton } from "./ui";
+import type { ConnectionProblem } from "./connection";
+import { CommandCard, CopyButton, OPEN_MEX_COMMAND } from "./ui";
 import styles from "./machine.module.css";
 
 export function RelinkPage({ rejectedLink }: { rejectedLink: boolean }) {
   return (
-    <CommandCard command="mex hub" title="Open the Hub from the terminal">
-      <p>Run <code>mex hub</code> and open the link it prints. Your sign-in then lasts 30 days on this browser.</p>
+    <CommandCard command={OPEN_MEX_COMMAND} title="Open MEX from the terminal">
+      <p>Type <code>{OPEN_MEX_COMMAND}</code> and open the link it prints. Your sign-in then lasts 30 days on this browser.</p>
       {rejectedLink && <p className={styles.signInNotice}>That sign-in link was already used or has expired.</p>}
+    </CommandCard>
+  );
+}
+
+export function ConnectionProblemPage({ problem }: { problem: ConnectionProblem }) {
+  if (problem.kind === "needsNewer") {
+    return (
+      <Card>
+        <CardHeader><h1 className={styles.pageTitle}>This page needs a newer MEX</h1></CardHeader>
+        <CardContent><p className={styles.muted}>{problem.message || "Update MEX and open it again from your terminal."}</p></CardContent>
+      </Card>
+    );
+  }
+  return (
+    <CommandCard command={OPEN_MEX_COMMAND} title={problem.kind === "removed" ? "MEX was removed" : "MEX stopped running"}>
+      {problem.kind === "missingHome" && <p>MEX’s data folder is missing.</p>}
+      <p>Type <code>{OPEN_MEX_COMMAND}</code> in a terminal to open MEX again.</p>
     </CommandCard>
   );
 }

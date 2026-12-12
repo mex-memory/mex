@@ -207,7 +207,7 @@ function AgentsView({ preview, load, issue, pathWarning, updating }: {
           <TriangleAlert aria-hidden="true" />
           <div>
             <h2>Another mex is first on PATH</h2>
-            <p>This Hub runs from <code>{pathWarning.hubEntry}</code>. These are the matches on PATH, in order.</p>
+            <p>MEX runs from <code>{pathWarning.hubEntry}</code>. These are the matches on PATH, in order.</p>
             <ol>{pathWarning.paths.map(path => <li key={path}><code>{path}</code></li>)}</ol>
           </div>
         </aside>

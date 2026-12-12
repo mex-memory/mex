@@ -6,6 +6,7 @@ import { SettingRow, SettingsSection, ToggleSetting, type SettingsEdits } from "
 import type { MachineOutbound, MachineSettings, MachineStorage } from "./types";
 import { CommandCard, CopyButton } from "./ui";
 import { UsageMeter } from "./UsageMeter";
+import { OPEN_MEX_COMMAND } from "./ui";
 import shared from "./machine.module.css";
 import styles from "./settings.module.css";
 
@@ -73,7 +74,7 @@ function OutboundHistory({ outbound, live }: { outbound: MachineOutbound; live?:
     <div className={styles.outbound}>
       <header>
         <h3>What MEX sent</h3>
-        <p>The Hub itself sends nothing.</p>
+        <p>This page sends nothing.</p>
         {live && <p>GitHub fetch history is unavailable. Run <code>mex telemetry inspect</code> to see the values sent in telemetry reports.</p>}
       </header>
       <div className={styles.historyTables} id="outbound-history">
@@ -199,7 +200,7 @@ export function AboutSettings({ about }: Pick<MachineSettings, "about">) {
   return (
     <SettingsSection icon={Info} id="about" title="About">
       <SettingRow description="Installed on this machine." title="MEX version"><code className={styles.path}>{version}</code></SettingRow>
-      <SettingRow description={hubMode === "background" ? "Hub running from the background process" : "Hub running from your terminal"} stack title="Background process">
+      <SettingRow description={hubMode === "background" ? "MEX is running in the background" : "MEX is running from your terminal"} stack title="Background process">
         {background ? (
           <span className={styles.inlineValue} data-running="true">
             <CircleCheck aria-hidden="true" />
@@ -207,7 +208,7 @@ export function AboutSettings({ about }: Pick<MachineSettings, "about">) {
           </span>
         ) : <span className={styles.inlineValue}><CircleMinus aria-hidden="true" />{backgroundUnavailable ? "Unavailable" : "Stopped"}</span>}
       </SettingRow>
-      {background && background.version !== version && <p className={styles.sectionNote}>Restart MEX with <code>mex hub</code> to use the same version in the terminal and background.</p>}
+      {background && background.version !== version && <p className={styles.sectionNote}>Restart MEX with <code>{OPEN_MEX_COMMAND}</code> to use the same version in the terminal and background.</p>}
       <SettingRow description="Local files, notes and indexes." stack title="MEX home">
         <code className={styles.path}>{homePath}</code><CopyButton path text={homePath} />
       </SettingRow>

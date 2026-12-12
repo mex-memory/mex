@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { MachineProject, MachineSession } from "@mex/hub-contracts/machine";
+import type { MachineProject } from "@mex/hub-contracts/machine";
 import { BookOpen, Bot, ClipboardCheck, FolderGit2, House, ListChecks, ListTodo, Menu, Monitor, Settings, Terminal, X } from "lucide-react";
 import { Navigate, NavLink, Route, Routes, useLocation, useMatch, useNavigate } from "react-router-dom";
 import { Button } from "../components/primitives/button";
@@ -8,6 +8,7 @@ import { NativeSelect, NativeSelectOption } from "../components/primitives/nativ
 import { Separator } from "../components/primitives/separator";
 import { cn } from "../lib/utils";
 import shell from "../styles/shell.module.css";
+import type { DashboardSession } from "./api";
 import { useAgents, useHome, useHubEvents, useJobActions, useJobs, useReviewCount, type ControlConnection, type HubEventState } from "./data";
 import { jobIdFromHash } from "./job-links";
 import type { ReviewConnection } from "./ReviewPage";
@@ -37,7 +38,9 @@ const navPages = [
 type NavPage = typeof navPages[number]["page"];
 
 interface ShellProps {
-  session: MachineSession;
+  session: DashboardSession;
+  folder?: string | null;
+  dismissFolder?: () => void;
   projects: MachineProject[] | undefined;
   projectsError: boolean;
   retryProjects: () => void;
@@ -192,7 +195,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
       >
         {menuOpen ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
       </Button>
-      <aside aria-label="Hub" className={cn(shell.sidebar, styles.sidebar)} data-open={menuOpen} id="hub-sidebar">
+      <aside aria-label="MEX" className={cn(shell.sidebar, styles.sidebar)} data-open={menuOpen} id="hub-sidebar">
         <div className={shell.sidebarHeader}><HubBrand /></div>
         <Separator className={shell.sidebarSeparator} />
         <div className={shell.navScroller}>
@@ -250,7 +253,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
       </header>
       <main className={cn(shell.main, styles.main)} id="main-content" ref={main} tabIndex={-1}>
         <div className={styles.content}>
-          <HubBanners events={events} stopped={connectionLost} terminal={terminal} updated={session.version !== __MEX_HUB_VERSION__} />
+          <HubBanners events={events} stopped={connectionLost} terminal={terminal} updatedTo={session.version !== __MEX_HUB_VERSION__ ? session.version : undefined} />
           {projectsError && !connectionLost && !machineRoute && (
             <div className={styles.pageState}>
               <p role="status">Couldn’t load repos.</p>
