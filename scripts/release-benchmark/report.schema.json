@@ -112,7 +112,9 @@
               "properties": {
                 "home": { "$ref": "#/$defs/assetGroup" },
                 "repo": { "$ref": "#/$defs/assetGroup" },
+                "sessions": { "$ref": "#/$defs/assetGroup" },
                 "jobs": { "$ref": "#/$defs/assetGroup" },
+                "usage": { "$ref": "#/$defs/assetGroup" },
                 "knowledge": { "$ref": "#/$defs/assetGroup" },
                 "review": { "$ref": "#/$defs/assetGroup" },
                 "agents": { "$ref": "#/$defs/assetGroup" },

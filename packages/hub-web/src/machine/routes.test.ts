@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { dashboardLocation, dashboardPath, routePattern, sectionTabs } from "./routes";
+import { dashboardLocation, dashboardPath, routePattern, sectionPath, sectionTabs } from "./routes";
 import { dashboardTitle } from "./title";
 
 describe("dashboard routes", () => {
@@ -11,6 +11,8 @@ describe("dashboard routes", () => {
     ["/repos/birch/knowledge", "?fixture=home&view=rules", "/repos/birch/knowledge/rule-files?fixture=home"],
     ["/jobs", "", "/activity/jobs"],
     ["/repos/birch/jobs", "", "/repos/birch/activity/jobs"],
+    ["/activity", "", "/activity/sessions"],
+    ["/repos/birch/activity", "?days=30", "/repos/birch/activity/sessions?days=30"],
     ["/agents/codex", "", "/settings/agents/codex"],
     ["/repos/birch/settings/agents/codex", "", "/settings/agents/codex"],
     ["/repos/birch/settings/general", "", "/settings/general"],
@@ -22,13 +24,16 @@ describe("dashboard routes", () => {
 
   it("registers only mounted tabs and keeps machine settings global", () => {
     expect(sectionTabs("knowledge").map(({ label }) => label)).toEqual(["Items", "Review", "Rule files", "Brief preview"]);
-    expect(sectionTabs("activity").map(({ label }) => label)).toEqual(["Jobs"]);
+    expect(sectionTabs("activity").map(({ label }) => label)).toEqual(["Sessions", "Jobs", "Usage"]);
     expect(sectionTabs("settings").map(({ label }) => label)).toEqual(["This repo", "General", "Agents"]);
     expect(dashboardPath("agents", "birch")).toBe("/settings/agents");
     expect(dashboardPath("repo", "birch")).toBe("/repos/birch/settings/repo");
     expect(routePattern("items", true)).toBe("/repos/:projectId/knowledge/items/:entryKey?");
     expect(dashboardLocation("/repos/acme%2Fweb/knowledge/brief", "").repoId).toBe("acme/web");
     expect(dashboardLocation("/repos/acme%2Fweb/knowledge/brief", "").page).toBe("brief");
+    expect(sectionPath("activity", "birch")).toBe("/repos/birch/activity/sessions");
+    expect(routePattern("sessions", true)).toBe("/repos/:projectId/activity/sessions/:sessionId?");
+    expect(dashboardPath("usage", "birch")).toBe("/repos/birch/activity/usage");
   });
 });
 

@@ -26,6 +26,8 @@ const IntroPage = lazy(() => import("./IntroPage"));
 const JobsPage = lazy(() => import("./JobsPage"));
 const KnowledgePage = lazy(() => import("./KnowledgePage"));
 const ReviewPage = lazy(() => import("./ReviewPage"));
+const SessionsPage = lazy(() => import("./SessionsPage"));
+const UsagePage = lazy(() => import("./UsagePage"));
 const SettingsPage = lazy(() => import("./SettingsPage"));
 const SetupLearning = lazy(() => import("./SetupLearning"));
 const DeepAnalysis = lazy(() => import("./DeepAnalysis"));
@@ -177,11 +179,16 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   useEffect(() => { document.title = title; }, [title]);
   useEffect(() => {
     if (previousPath.current === pathname) return;
+    const previous = dashboardLocation(previousPath.current, "");
     previousPath.current = pathname;
     // The old page stays usable while the next one loads. Leave a menu opened meanwhile alone.
     if (document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') || document.activeElement?.closest('[role="menu"]')) return;
-    if (!safeHash && !["items", "knowledge", "review", "rules"].includes(page)) main.current?.focus({ preventScroll: true });
-  }, [page, pathname, safeHash]);
+    const sessionsHandlesFocus = page === "sessions" && (path.length > dashboardRoutes.sessions.path.length
+      || previous.page === "sessions" && previous.repoId === projectId);
+    if (!safeHash && !sessionsHandlesFocus && !["items", "knowledge", "review", "rules"].includes(page)) {
+      main.current?.focus({ preventScroll: true });
+    }
+  }, [page, path, pathname, projectId, safeHash]);
 
   if (redirect) return <Navigate replace to={redirect + location.search + safeHash} />;
   if (!location.page && !choosing) return <Navigate replace to={dashboardPath("home") + fixtureSearch} />;
@@ -197,8 +204,8 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     const tabPath = dashboardRoutes[page].path;
     const detail = (page === "items" || page === "review") && path.slice(tabPath.length + 1);
     // Item and review keys identify a repo. Stay on the tab if the new repo cannot show the detail.
-    const keepDetail = !id || !detail || detail === "forgotten" || detail.startsWith(encodeURIComponent(id) + "%3A")
-      || detail.startsWith(id + ":");
+    const keepDetail = page !== "sessions" && (!id || !detail || detail === "forgotten" || detail.startsWith(encodeURIComponent(id) + "%3A")
+      || detail.startsWith(id + ":"));
     const nextPath = !keepDetail || path === "/" ? dashboardPath(page, id) : repoPrefix(id) + path;
     navigate(nextPath + (next.size ? "?" + next : "") + safeHash);
   }
@@ -254,8 +261,10 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     review: () => <ReviewPage {...reviewProps} key={scopeKey} project={project} projects={available} />,
     rules: () => <KnowledgePage {...knowledgeProps} key={scopeKey + ":rules"} project={project} projects={available} tool="rules" />,
     brief: () => <KnowledgePage {...knowledgeProps} key={scopeKey + ":brief"} project={project} projects={available} tool="brief" />,
+    sessions: () => <SessionsPage key={scopeKey} live={data.controlsLive} repoId={projectId} projects={available} />,
     jobs: () => <JobsPage allJobsHref={allJobsHref} changeJob={data.changeJob} jobs={data.jobs} load={data.jobsLoad}
       key={scopeKey} project={project} projects={available} />,
+    usage: () => <UsagePage key={scopeKey} live={data.controlsLive} repoId={projectId} />,
     repo: () => <SettingsPage embedded key={scopeKey} live={data.controlsLive} preview={data.settings} scope={project ?? "all"} />,
     general: () => <SettingsPage embedded live={data.controlsLive} preview={data.settings} />,
     agents: () => <AgentsPage live={data.controlsLive} preview={data.agents} />,
@@ -282,8 +291,12 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
       )}
       {(projects || machine) ? (
         <>
-          {!itemsPage && tabs && !missingRepo && <div className={styles.sectionHeader}>
-            <h1 className={styles.pageTitle}>{sectionTitle[section as keyof typeof sectionTitle]}</h1>
+          {!itemsPage && tabs && !missingRepo && <div className={styles.sectionHeader}
+            data-activity-page={page === "sessions" || page === "usage" ? page : undefined}>
+            <div>
+              <h1 className={styles.pageTitle}>{sectionTitle[section as keyof typeof sectionTitle]}</h1>
+              {section === "activity" && <p className={styles.muted}>What MEX did in your sessions, and the work it runs in the background.</p>}
+            </div>
             {tabs}
           </div>}
           <Suspense fallback={loading}>

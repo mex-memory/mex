@@ -15,7 +15,7 @@ const switcher = (page: Page) => page.getByRole("button", { name: /^Repo switche
 const screens = [
   ["home", "/repos/storefront?fixture=home", "Home"],
   ["knowledge", "/repos/storefront/knowledge?fixture=home", "Knowledge"],
-  ["activity", "/repos/storefront/activity/jobs?fixture=home", "Activity"],
+  ["activity", "/repos/storefront/activity/sessions?fixture=home", "Activity"],
   ["settings", "/repos/storefront/settings/repo?fixture=home", "Settings"],
   ["intro", "/?fixture=empty", intro],
 ] as const;
