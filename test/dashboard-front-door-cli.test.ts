@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
-import { afterEach, expect, it } from "vitest";
+import { afterEach, expect, it, vi } from "vitest";
 import { openRecord, openRecordReadOnly } from "../src/record/index.js";
 import { realPath } from "../src/record/project.js";
 import { AGENT_VARIABLES, CI_VARIABLES } from "../src/repo-start/caller.js";
@@ -209,7 +209,8 @@ it("D5 uses a detectable Windows launcher in WSL and otherwise prints the link",
   const available = await f.run(["hub"], { env: wsl });
   expect(available.code, available.stderr).toBe(0);
   expect(available.stdout).toContain("MEX opened in your browser");
-  expect(f.browserLinks().map(url => url.href)).toEqual([link(available.stdout).href]);
+  // The launcher writes its link on its own time.
+  await vi.waitFor(() => expect(f.browserLinks().map(url => url.href)).toEqual([link(available.stdout).href]), { timeout: 5_000 });
 });
 
 it("D6 can set up in the terminal and obtain a sign-in link without a display", async () => {

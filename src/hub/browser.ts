@@ -33,8 +33,9 @@ export function openHubBrowser(
 
 type BrowserCommand = [command: string, args: string[]];
 export type BrowserLaunch = "opened" | "unavailable" | "failed";
-// A cold launcher can take a moment to start, even when it exits immediately.
-const LAUNCH_GRACE_MS = 300;
+// Launchers exit as soon as they hand the link over, but a busy computer can make that slow.
+// Only the printed message waits for this, never the browser.
+const LAUNCH_GRACE_MS = 1_000;
 
 /** Observe immediate failures without waiting for a browser process to finish. */
 export async function openDashboardBrowser(url: string, options: BrowserLauncherDependencies & {

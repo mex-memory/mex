@@ -68,7 +68,7 @@ describe("openDashboardBrowser", () => {
     try {
       const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
       const opened = openDashboardBrowser(url, { spawn: vi.fn(() => child) as never });
-      await vi.advanceTimersByTimeAsync(300);
+      await vi.advanceTimersByTimeAsync(1_000);
       await expect(opened).resolves.toBe("opened");
     } finally { vi.useRealTimers(); }
   });
