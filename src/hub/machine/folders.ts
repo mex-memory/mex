@@ -237,13 +237,13 @@ export class SetupFolders {
     return page;
   }
 
-  list(raw: string | null, after?: string): Promise<MachineSetupFolders> {
+  list(raw: string | null, after?: string, checkout?: string): Promise<MachineSetupFolders> {
     return this.limited(slowListing, async signal => {
       const empty = { current: null, crumbs: [], folders: [], next: null };
-      const path = raw === null ? null : this.input(raw);
+      const path = raw === null ? checkout ?? null : this.input(raw);
       if (path === undefined) return { ...empty, problem: { message: "Enter a full folder path.", retry: false } };
-      const home = await this.realOrPath(this.userHome, signal);
-      const known = this.known();
+      const home = checkout ?? await this.realOrPath(this.userHome, signal);
+      const known = checkout ? new Map<string, KnownFolder>() : this.known();
       if (path === null) {
         const starts = this.path === win32 ? await this.drives(signal) : [home, "/"];
         // Drive enumeration must not try opening each potentially disconnected drive.
@@ -252,9 +252,12 @@ export class SetupFolders {
       let current: MachineSetupFolder | null = null;
       let crumbs: MachineSetupFolders["crumbs"] = [];
       try {
+        const outside = () => ({ ...empty, problem: { message: "Choose a folder inside this checkout.", retry: false } });
+        if (checkout && !this.within(checkout, path)) return outside();
         const real = await this.realDirectory(path, signal);
+        if (checkout && (!this.within(checkout, real) || this.path.relative(checkout, real).split(this.path.sep).some(part => part.toLowerCase() === ".git"))) return outside();
         current = this.row(real, false, home, known);
-        crumbs = this.crumbs(real);
+        crumbs = this.crumbs(real).filter(crumb => !checkout || this.within(checkout, crumb.path));
         const names = await this.directoryPage(real, after, signal);
         current = await this.inspect(real, home, known, signal);
         const folders = [];

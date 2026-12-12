@@ -1,12 +1,16 @@
-import { MachineChangeEventSchema, MachineKnowledgeBriefSchema, MachineKnowledgeRulesSchema, type MachineKnowledgeCheckout } from "@mex/hub-contracts/machine";
+import { MachineKnowledgeBriefSchema, MachineKnowledgeRulesSchema, MachineRuleUpdateSchema, type MachineKnowledgeCheckout } from "@mex/hub-contracts/machine";
 import * as children from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as ruleCache from "../../../knowledge/rule-cache.js";
-import * as ruleFiles from "../../../knowledge/rule-files.js";
+import { MAX_RULE_FILE_BYTES } from "../../../knowledge/rule-files.js";
+import { serializeEntry } from "../../../knowledge/entry.js";
+import { entry } from "../../../knowledge/__tests__/fixtures.js";
+import { rebuildNative } from "../../../knowledge/native.js";
+import { readAnswers } from "../../../repo-start/questions/answers.js";
 import { fileHash } from "../../../knowledge/sections.js";
 import { openRecord, projectIdentity, type RecordWriter } from "../../../record/index.js";
 import { createMachineHubApp } from "../app.js";
@@ -23,13 +27,13 @@ const host = new URL(ORIGIN).host;
 const now = () => Date.parse("2026-11-25T12:00:00.000Z");
 const RULE = "# Testing\n\nRun `npm run test:legacy` before committing.\n";
 const MISSING_EVALUATOR = "A brief needs MEX's native check evaluator; reinstall MEX or set MEX_HOOK_BINARY.";
-const childCalls = [children.execFile, children.execFileSync, children.execSync, children.spawn, children.spawnSync];
 let base: string, home: string, binary: string, writer: RecordWriter, cookie: string, csrf: string;
 let app: ReturnType<typeof createMachineHubApp>;
+let useBinary: (path: string) => void;
 
 const location = () => ({ home, isNetwork: () => false });
 const git = (root: string, ...args: string[]) => children.execFileSync("git",
-  ["-C", root, "-c", "user.name=MEX Test", "-c", "user.email=mex@example.test", "-c", "commit.gpgsign=false", ...args], { timeout: 5_000, stdio: "pipe" });
+  ["-C", root, "-c", "user.name=MEX Test", "-c", "user.email=mex@example.test", "-c", "commit.gpgsign=false", ...args], { timeout: 5_000, stdio: "pipe", windowsHide: true });
 
 beforeEach(() => {
   base = realpathSync(mkdtempSync(join(tmpdir(), "mex-hub-knowledge-tools-")));
@@ -40,8 +44,9 @@ beforeEach(() => {
   const signed = sessions.create();
   cookie = `${sessions.cookieName}=${signed.cookie}`;
   csrf = signed.session.csrfToken;
-  app = createMachineHubApp({ ...location(), sessions, now, homeId: "test", version: "test", mode: "terminal",
-    env: { MEX_HOOK_BINARY: binary } });
+  const env = { MEX_HOOK_BINARY: binary };
+  useBinary = path => { env.MEX_HOOK_BINARY = path; };
+  app = createMachineHubApp({ ...location(), sessions, now, homeId: "test", version: "test", mode: "terminal", env });
 });
 
 afterEach(() => {
@@ -66,9 +71,6 @@ function put(path: string, text: string) {
 }
 
 function cachePath({ repoId }: MachineKnowledgeCheckout) { return join(home, "projects", repoId, ruleCache.RULE_CACHE); }
-function scan({ checkout }: MachineKnowledgeCheckout) {
-  return ruleCache.refreshRuleFiles({ ...location(), projectPath: checkout }, new Date(now()));
-}
 
 function generated(scope: MachineKnowledgeCheckout, sharing: "local" | "shared") {
   const file = sharing === "local" ? ".claude/rules/mex-local.md" : ".claude/rules/mex.md";
@@ -77,11 +79,6 @@ function generated(scope: MachineKnowledgeCheckout, sharing: "local" | "shared")
   put(join(scope.checkout, file), body);
   put(manifest, JSON.stringify({ version: 1, files: { [file]: fileHash(body) } }));
   return { file, manifest };
-}
-
-function filesUnder(directory: string) {
-  return readdirSync(directory, { withFileTypes: true, recursive: true })
-    .filter(file => file.isFile()).map(file => join(file.parentPath, file.name)).sort();
 }
 
 function get(path: string, headers: Record<string, string> = {}) {
@@ -110,170 +107,175 @@ async function rules(scope: MachineKnowledgeCheckout) {
   }, { interval: 15, timeout: 2_500 });
 }
 
+const generatedPath = ".claude/rules/mex-local.md";
+function note(scope: MachineKnowledgeCheckout, text: string) {
+  put(join(dirname(cachePath(scope)), "notes", "mx_manual01.md"), serializeEntry(entry("mx_manual01", {}, text)));
+}
+async function update(scope: MachineKnowledgeCheckout, action: "preview" | "apply" | "now", revision?: string, key?: string) {
+  const response = await post("/rules", { ...scope, action, revision }, key);
+  const body = await response.json();
+  expect(response.status, JSON.stringify(body)).toBe(200);
+  return MachineRuleUpdateSchema.parse(body);
+}
+
 describe("Rule files", () => {
-  it("reads the saved rows and manifests without changing bytes or running a process", async () => {
+  it("reads current lines and generated files without writing a scan or recording activity", async () => {
     const scope = repo("repo with spaces");
-    put(join(scope.checkout, "AGENTS.md"), RULE);
+    const secret = "ghp_" + "s".repeat(30);
+    const source = RULE.trimEnd() + " " + secret + "\n";
+    put(join(scope.checkout, "AGENTS.md"), source);
     put(join(scope.checkout, "package.json"), "{}");
     const team = generated(scope, "shared");
     const local = generated(scope, "local");
-    scan(scope);
-    const repoFiles = filesUnder(scope.checkout);
-    const paths = [writer.location.record, cachePath(scope), local.manifest, ...repoFiles];
-    const before = paths.map(path => readFileSync(path));
-    const refresh = vi.spyOn(ruleCache, "refreshRuleFiles");
-    const network = vi.fn(() => { throw new Error("network on GET"); });
-    vi.stubGlobal("fetch", network);
-    for (const child of childCalls) vi.mocked(child).mockClear();
-
-    const start = MachineKnowledgeRulesSchema.parse(await (await get(rulesUrl(scope))).json());
-    expect(start.updatingSince).toBeTruthy();
-    expect(await rules(scope)).toEqual({
-      cache: { state: "current",
-        files: [{ path: "AGENTS.md", agents: ["claude-code", "codex", "cursor", "copilot", "opencode"], scope: ["**"], entryCount: 1 }],
-        findings: [{ kind: "stale", paths: ["AGENTS.md"], heading: "Testing",
-          message: 'Names the command "npm run test:legacy", which the repo doesn\'t define.' }] },
+    const before = readFileSync(writer.location.record);
+    const sample = await rules(scope);
+    expect(sample).toMatchObject({
+      files: [{ path: "AGENTS.md", rules: 1, findings: [{
+        line: "[Hidden because it may contain a secret]", reason: expect.stringContaining("npm run test:legacy"),
+      }] }],
       generated: [{ path: team.file, sharing: "shared" }, { path: local.file, sharing: "local" }],
     });
-    expect(paths.map(path => readFileSync(path))).toEqual(before);
-    expect(filesUnder(scope.checkout)).toEqual(repoFiles);
-    for (const call of [...childCalls, network, refresh]) expect(call).not.toHaveBeenCalled();
-  });
-
-  it("leaves an unscanned checkout missing until a refresh", async () => {
-    const scope = repo();
-    expect(await rules(scope)).toEqual({ cache: { state: "missing" }, generated: [] });
+    expect(JSON.stringify(sample)).not.toContain(secret);
     expect(existsSync(cachePath(scope))).toBe(false);
-    const reply = await post("/rules/refresh", scope);
-    expect(reply.status).toBe(200);
-    expect(await reply.json()).toMatchObject({ cache: { state: "current", files: [], findings: [] } });
-    expect(existsSync(cachePath(scope))).toBe(true);
+    expect(readFileSync(writer.location.record)).toEqual(before);
+    expect(readFileSync(join(scope.checkout, "AGENTS.md"), "utf8")).toBe(source);
   });
 
-  it.each([
-    ["edited without a timestamp or size change", (path: string) => {
-      const { atime, mtime } = statSync(path);
-      writeFileSync(path, RULE.replace("Testing", "Linting"));
-      utimesSync(path, atime, mtime);
-    }],
-    ["removed", (path: string) => rmSync(path)],
-    ["grown beyond the read bound", (path: string) => writeFileSync(path, " ".repeat(ruleFiles.MAX_RULE_FILE_BYTES + 1))],
-  ] as const)("marks a rule file %s as stale without replacing the saved rows", async (_case, change) => {
-    const scope = repo();
-    const path = join(scope.checkout, "AGENTS.md");
-    put(path, RULE);
-    scan(scope);
-    const before = readFileSync(cachePath(scope));
-    change(path);
-    expect((await rules(scope)).cache).toMatchObject({ state: "stale", files: [{ path: "AGENTS.md", entryCount: 1 }] });
-    expect(readFileSync(cachePath(scope))).toEqual(before);
+  it("distinguishes no source files from a rule file that cannot be read", async () => {
+    const empty = repo("empty"), unreadable = repo("unreadable");
+    expect(await rules(empty)).toEqual({ files: [], generated: [], conflicts: [] });
+    put(join(unreadable.checkout, "AGENTS.md"), "x".repeat(MAX_RULE_FILE_BYTES + 1));
+    expect((await rules(unreadable)).files).toEqual([{ path: "AGENTS.md", rules: 0, unreadable: true, findings: [] }]);
+    expect(existsSync(cachePath(empty))).toBe(false);
+    expect(existsSync(cachePath(unreadable))).toBe(false);
   });
 
-  function scannedAMinuteAgo(scope: MachineKnowledgeCheckout) {
-    scan(scope);
-    const scannedAt = new Date(Date.now() - 60_000);
-    utimesSync(cachePath(scope), scannedAt, scannedAt);
-    return scannedAt;
-  }
-
-  it("notices a rule file added after the scan", async () => {
+  it("reads each worktree independently and only applies to the selected one", async () => {
     const scope = repo();
-    scannedAMinuteAgo(scope);
-    put(join(scope.checkout, "CLAUDE.md"), RULE);
-    expect((await rules(scope)).cache).toMatchObject({ state: "stale", files: [] });
-  });
-
-  it("ignores rule files the scan leaves out on purpose", async () => {
-    const scope = repo();
-    const scannedAt = scannedAMinuteAgo(scope);
-    // Written by MEX, or untouched since the scan (for example, git-ignored).
-    put(join(scope.checkout, ".claude", "rules", "mex.md"), "<!-- mex:generated -->\nGenerated");
-    const older = new Date(scannedAt.getTime() - 60_000);
-    put(join(scope.checkout, "GEMINI.md"), RULE);
-    utimesSync(join(scope.checkout, "GEMINI.md"), older, older);
-    expect((await rules(scope)).cache).toMatchObject({ state: "current", files: [] });
-  });
-
-  it("treats a cache from another registered worktree as stale even with identical source bytes", async () => {
-    const scope = repo();
-    const checkout = join(base, "other worktree");
-    git(scope.checkout, "worktree", "add", "-qb", "other", checkout);
+    const checkout = join(base, "second worktree");
+    git(scope.checkout, "worktree", "add", "-qb", "second", checkout);
     expect(writer.register(projectIdentity(checkout)).id).toBe(scope.repoId);
     put(join(scope.checkout, "AGENTS.md"), RULE);
-    put(join(checkout, "AGENTS.md"), RULE);
-    generated(scope, "local");
-    scan(scope);
-    const team = generated({ ...scope, checkout }, "shared");
-    expect(await rules({ ...scope, checkout })).toEqual({
-      cache: { state: "stale", files: [], findings: [] }, generated: [{ path: team.file, sharing: "shared" }],
-    });
-    expect((await rules(scope)).cache.state).toBe("current");
+    put(join(checkout, "CLAUDE.md"), "# Testing\n\nKeep tests near code.\n");
+    note(scope, "Use one request ID per operation.");
+    expect((await rules(scope)).files.map(file => file.path)).toEqual(["AGENTS.md"]);
+    const other = { ...scope, checkout };
+    expect((await rules(other)).files.map(file => file.path)).toEqual(["CLAUDE.md"]);
+    const preview = await update(other, "preview");
+    expect(preview.files).toEqual([expect.objectContaining({ path: generatedPath, patch: expect.stringContaining("request ID") })]);
+    expect(existsSync(cachePath(other))).toBe(false);
+    expect((await post("/rules", { ...scope, action: "apply", revision: preview.revision })).status).toBe(409);
+    expect((await update(other, "apply", preview.revision)).state).toBe("updated");
+    expect(existsSync(join(scope.checkout, generatedPath))).toBe(false);
+    expect(readFileSync(join(checkout, generatedPath), "utf8")).toContain("request ID");
+    expect(readFileSync(join(scope.checkout, "AGENTS.md"), "utf8")).toBe(RULE);
+    expect((JSON.parse(readFileSync(cachePath(other), "utf8")) as ruleCache.RuleCache).root).toBe(checkout);
   });
 
-  it("refreshes just the cache, publishes knowledge, and replays the result once", async () => {
+  it("shows a fresh diff when source or generated bytes change before applying", async () => {
     const scope = repo();
-    put(join(scope.checkout, "AGENTS.md"), RULE);
-    const local = generated(scope, "local");
-    generated(scope, "shared");
-    const repoFiles = filesUnder(scope.checkout);
-    const paths = [local.manifest, ...repoFiles];
-    const before = paths.map(path => readFileSync(path));
-    const refresh = vi.spyOn(ruleCache, "refreshRuleFiles");
-    const stream = (await get("/events")).body!.getReader();
-    try {
-      expect(new TextDecoder().decode((await stream.read()).value)).toContain(": connected");
-      const [first, second] = await Promise.all([post("/rules/refresh", scope, "refresh"), post("/rules/refresh", scope, "refresh")]);
-      expect([first.status, second.status]).toEqual([200, 200]);
-      const result = MachineKnowledgeRulesSchema.parse(await first.json());
-      expect(await second.json()).toEqual(result);
-      expect((await (await post("/rules/refresh", scope, "refresh")).json())).toEqual(result);
-      expect(await rules(scope)).toEqual(result);
-      expect(refresh).toHaveBeenCalledTimes(1);
-      expect(result.cache).toMatchObject({ state: "current", files: [{ path: "AGENTS.md", entryCount: 1 }] });
-      expect(JSON.parse(readFileSync(cachePath(scope), "utf8")).root).toBe(scope.checkout);
-      expect(filesUnder(scope.checkout)).toEqual(repoFiles);
-      expect(paths.map(path => readFileSync(path))).toEqual(before);
-      const change = new TextDecoder().decode((await stream.read()).value);
-      expect(MachineChangeEventSchema.parse(JSON.parse(change.split("\n")[1].slice(6))).topics).toEqual(["knowledge"]);
-    } finally { await stream.cancel(); }
+    const authored = "# Test\n\nRun local checks.\n";
+    const file = join(scope.checkout, "CLAUDE.md");
+    put(file, authored);
+    note(scope, "Use one request ID per operation.");
+    const first = await update(scope, "preview");
+    put(file, authored + "Keep receipts local.\n");
+    const second = await update(scope, "apply", first.revision);
+    expect(second.state).toBe("changed");
+    expect(second.revision).not.toBe(first.revision);
+    expect(existsSync(join(scope.checkout, generatedPath))).toBe(false);
+    const handwritten = "Handwritten rule.\n";
+    put(join(scope.checkout, generatedPath), handwritten);
+    const third = await update(scope, "apply", second.revision);
+    expect(third).toMatchObject({ state: "changed", files: [] });
+    expect(readFileSync(join(scope.checkout, generatedPath), "utf8")).toBe(handwritten);
+    expect(readFileSync(file, "utf8")).toBe(authored + "Keep receipts local.\n");
   });
 
-  it("rejects a second refresh while the first is listing the same checkout", async () => {
+  it("waits when a session starts after preview, then updates once when it ends", async () => {
     const scope = repo();
-    let release!: () => void;
-    const gate = new Promise<void>(done => { release = done; });
-    const list = vi.spyOn(ruleFiles, "listRepositoryFilesAsync").mockImplementationOnce(async () => {
-      await gate;
-      return { files: [] };
-    });
-    const first = post("/rules/refresh", scope);
-    try {
-      await vi.waitFor(() => expect(list).toHaveBeenCalledTimes(1));
-      const busy = await post("/rules/refresh", scope);
-      expect(busy.status).toBe(503);
-      expect(await busy.json()).toMatchObject({ code: "MEX_BUSY", detail: "Rule files are already refreshing for this checkout." });
-    } finally {
-      release();
-      expect((await first).status).toBe(200);
-    }
+    put(join(scope.checkout, "CLAUDE.md"), "Your own instructions.\n");
+    note(scope, "Use one request ID per operation.");
+    const preview = await update(scope, "preview");
+    const beat = join(home, "heartbeats", "claude-code", "session");
+    const active = { cwd: scope.checkout, agent: "claude-code" };
+    put(beat, JSON.stringify(active));
+    const queued = await update(scope, "apply", preview.revision);
+    expect(queued).toMatchObject({ state: "waiting", files: preview.files, agents: ["claude-code"] });
+    expect(existsSync(join(scope.checkout, generatedPath))).toBe(false);
+    put(beat, JSON.stringify({ ...active, ended: new Date().toISOString() }));
+    await vi.waitFor(async () => {
+      expect((await rules(scope)).update?.state).toBe("updated");
+    }, { timeout: 4_500, interval: 110 });
+    expect(readFileSync(join(scope.checkout, generatedPath), "utf8")).toContain("request ID");
+  }, 10_000);
+
+  it("can update now and replays a double click without another write", async () => {
+    const scope = repo();
+    const authored = "Your own instructions.\n";
+    put(join(scope.checkout, "CLAUDE.md"), authored);
+    note(scope, "Use one request ID per operation.");
+    put(join(home, "heartbeats", "claude-code", "session"), JSON.stringify({ cwd: scope.checkout, agent: "claude-code" }));
+    const preview = await update(scope, "preview");
+    expect((await update(scope, "apply", preview.revision)).state).toBe("waiting");
+    const replies = await Promise.all([
+      update(scope, "now", preview.revision, "one-apply"),
+      update(scope, "now", preview.revision, "one-apply"),
+    ]);
+    expect(replies[0].state).toBe("updated");
+    expect(replies[1]).toEqual(replies[0]);
+    expect(writer.db.prepare("SELECT count(*) AS n FROM installs WHERE path=?").get(join(scope.checkout, generatedPath))?.n).toBe(1);
+    const browserBytes = readFileSync(join(scope.checkout, generatedPath), "utf8");
+    expect(rebuildNative({ ...location(), projectPath: scope.checkout }, { force: true }).unchanged).toContain(generatedPath);
+    expect(readFileSync(join(scope.checkout, generatedPath), "utf8")).toBe(browserBytes);
+    expect(readFileSync(join(scope.checkout, "CLAUDE.md"), "utf8")).toBe(authored);
   });
 
-  it("returns a retryable 503 if another process holds the record writer", async () => {
+  it("reports a busy writer in plain words and can retry with the same request key", async () => {
     const scope = repo();
+    const preview = await update(scope, "preview");
     writer.db.exec("BEGIN IMMEDIATE");
     try {
-      const busy = await post("/rules/refresh", scope, "retry");
-      expect(busy.status).toBe(503);
-      expect(await busy.json()).toMatchObject({ code: "MEX_BUSY" });
+      const response = await post("/rules", { ...scope, action: "apply", revision: preview.revision }, "retry");
+      expect(response.status).toBe(503);
+      expect(await response.json()).toMatchObject({ code: "MEX_BUSY", detail: "Couldn't save; try again." });
       expect(existsSync(cachePath(scope))).toBe(false);
     } finally { writer.db.exec("ROLLBACK"); }
-    expect((await post("/rules/refresh", scope, "retry")).status).toBe(200);
+    expect((await update(scope, "apply", preview.revision, "retry")).state).toBe("updated");
   });
+
+  it.skipIf(process.env.MEX_TEST_REAL_HOOK_BINARY !== "1")("changes a saved setup answer through the gate and retires its old decision", async () => {
+    useBinary(process.env.MEX_HOOK_BINARY!);
+    const scope = repo();
+    const first = "# Testing\n\nRun `npm run test:ui`.\n";
+    const second = "# Testing\n\nRun `npm run test:unit`.\n";
+    put(join(scope.checkout, "AGENTS.md"), first);
+    put(join(scope.checkout, "CLAUDE.md"), second);
+    put(join(scope.checkout, "package.json"), '{"scripts":{"test:ui":"echo ui","test:unit":"echo unit"}}');
+    const pick = async (choice: "1" | "2") => {
+      const conflict = (await rules(scope)).conflicts[0]!;
+      const response = await post("/rules", { ...scope, action: "answer", choice, id: conflict.id, revision: conflict.revision });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toEqual({ answer: "Answer saved." });
+      return readAnswers(writer.location, scope.repoId).answers[conflict.id]!;
+    };
+    const old = await pick("1");
+    const current = await pick("2");
+    expect(current.choice).toBe("2");
+    expect(current.entries).toHaveLength(1);
+    expect(current.entries).not.toEqual(old.entries);
+    const oldPath = join(dirname(cachePath(scope)), "notes", old.entries![0] + ".md");
+    expect(readFileSync(oldPath, "utf8")).toContain("status: retired");
+    expect((await rules(scope)).conflicts[0]).toMatchObject({ chosen: expect.stringContaining("test:ui"), gives: expect.stringContaining("test:unit") });
+    expect(readFileSync(join(scope.checkout, "AGENTS.md"), "utf8")).toBe(first);
+    expect(readFileSync(join(scope.checkout, "CLAUDE.md"), "utf8")).toBe(second);
+  }, 12_000);
 });
 
 const nativeReply = {
   ok: true, text: "[mex start-preview]\nKeep the build reproducible.", token_bound: 57,
   items: [{ id: "mx_buildnote", line: "[personal] Keep the build reproducible.", level: "personal", verdict: "held", tokens: 12 }],
+  lane: [{ id: "mx_trialnote", line: "An unaccepted note.", level: "personal", verdict: "held", tokens: 8 }],
   corrections: [{ id: "mx_oldrule", line: "Correction: set the old note aside.", level: "team", verdict: "broken", tokens: 8 }],
   coverage: { files: [{ path: "AGENTS.md", agents: ["codex"], scope: ["**"], ids: ["mx_ruleone"], hash: fileHash(RULE) }] },
 };
@@ -294,13 +296,13 @@ describe("Brief preview", () => {
   it.skipIf(process.platform === "win32")("passes normalized scope to the native binary and records no delivery", async () => {
     const scope = repo();
     const input = stubBrief();
+    mkdirSync(join(scope.checkout, "src"));
     const before = readFileSync(writer.location.record);
     vi.mocked(children.execFile).mockClear();
     const response = await post("/brief", { ...scope, agent: "codex", path: join(scope.checkout, "apps") + "/../src/" });
     expect(response.status).toBe(200);
     expect(MachineKnowledgeBriefSchema.parse(await response.json())).toEqual({
-      text: nativeReply.text, tokenBound: 57, tokenLimit: 550, items: [...nativeReply.corrections, ...nativeReply.items],
-      coverage: { files: [{ path: "AGENTS.md", agents: ["codex"], scope: ["**"], entryCount: 1 }] },
+      text: nativeReply.text, included: 2,
     });
     expect(JSON.parse(readFileSync(input, "utf8"))).toEqual({
       agent: "codex", path: "src", checkout: scope.checkout, mex_home: home, record_directory: writer.location.directory,
@@ -321,6 +323,51 @@ describe("Brief preview", () => {
       expect(invalid.status).toBe(400);
       expect(await invalid.json()).toMatchObject({ detail: "The brief's path must be inside this checkout." });
     }
+  });
+
+  it("browses only directories inside the registered checkout", async () => {
+    const scope = repo();
+    const outside = join(base, "outside");
+    mkdirSync(outside);
+    mkdirSync(join(scope.checkout, "src"));
+    symlinkSync(outside, join(scope.checkout, "external"), process.platform === "win32" ? "junction" : "dir");
+    const first = await post("/brief/folders", { ...scope, path: null });
+    expect(first.status).toBe(200);
+    const result = await first.json();
+    expect(result.crumbs.map(({ path }: { path: string }) => path)).toEqual([scope.checkout]);
+    expect(result.folders.map(({ name }: { name: string }) => name)).toEqual(["src"]);
+    for (const path of [outside, join(scope.checkout, "external"), join(scope.checkout, ".git")]) {
+      const response = await post("/brief/folders", { ...scope, path });
+      expect(response.status).toBe(200);
+      expect(await response.json()).toMatchObject({ folders: [], crumbs: [],
+        problem: { message: "Choose a folder inside this checkout." } });
+    }
+  });
+
+  it.skipIf(process.env.MEX_TEST_REAL_HOOK_BINARY !== "1")("a real preview leaves out a broken note and writes no delivery or check", async () => {
+    useBinary(process.env.MEX_HOOK_BINARY!);
+    const scope = repo();
+    put(join(scope.checkout, "package.json"), '{ "scripts": { "test": "new" } }');
+    const notes = join(dirname(cachePath(scope)), "notes");
+    const claim = "Run the old test command with the old flags.";
+    put(join(notes, "mx_broken01.md"), serializeEntry(entry("mx_broken01", {
+      kind: "recipe", checks: [{ kind: "key", role: "complete", target: { file: "package.json", pointer: "/scripts/test" }, saw: { value: "old" }, files: {} }],
+    }, claim)));
+    put(join(notes, "mx_malformed.md"), "Broken Markdown without entry fields.");
+    put(join(notes, "mx_manual01.md"), serializeEntry(entry("mx_manual01", {}, "Keep commits easy to review.")));
+    const wal = writer.location.record + "-wal";
+    const snapshot = () => [readFileSync(writer.location.record), existsSync(wal) ? readFileSync(wal) : undefined];
+    const before = snapshot();
+    const response = await post("/brief", { ...scope, agent: "claude-code" });
+    expect(response.status).toBe(200);
+    const brief = MachineKnowledgeBriefSchema.parse(await response.json());
+    expect(brief.included).toBe(1);
+    expect(brief.text).toContain("Keep commits easy to review.");
+    expect(brief.text).not.toContain(claim);
+    expect(brief.text).not.toContain("Broken Markdown");
+    expect(snapshot()).toEqual(before);
+    expect(existsSync(writer.location.hooks)).toBe(false);
+    expect(existsSync(cachePath(scope))).toBe(false);
   });
 
   it("returns the evaluator's unavailable message", async () => {
@@ -347,7 +394,7 @@ describe("Brief preview", () => {
     try {
       await vi.waitFor(() => expect(existsSync(input)).toBe(true), { timeout: 2_500 });
       expect((await get("/projects")).status).toBe(200);
-      expect((await rules(scope)).cache.state).toBe("missing");
+      expect((await get(rulesUrl(scope))).status).toBe(200);
       const busy = await post("/brief", payload, "second");
       expect(busy.status).toBe(503);
       expect(await busy.json()).toMatchObject({ code: "MEX_BUSY", detail: "A brief preview is already running for this checkout." });
@@ -367,10 +414,10 @@ it("rejects unauthenticated, malformed, and mismatched rules reads", async () =>
   expect((await get(rulesUrl({ ...scope, checkout: repo("other").checkout }))).status).toBe(404);
 });
 
-it.each(["/rules/refresh", "/brief"])("guards %s with the shared write checks and registered scope", async (path) => {
+it.each(["/rules", "/brief", "/brief/folders"])("guards %s with the shared write checks and registered scope", async (path) => {
   const scope = repo();
   const other = repo("other");
-  const body = path === "/brief" ? { ...scope, agent: "codex" } : scope;
+  const body = path === "/brief" ? { ...scope, agent: "codex" } : path === "/rules" ? { ...scope, action: "preview" } : { ...scope, path: null };
   expect((await post(path, body, "auth", { cookie: "" })).status).toBe(401);
   expect((await post(path, body, "origin", { origin: "https://example.test" })).status).toBe(403);
   expect((await post(path, body, "site", { "sec-fetch-site": "same-site" })).status).toBe(403);

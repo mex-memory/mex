@@ -1,166 +1,179 @@
-import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
-import type { MachineKnowledgeCheckout, MachineKnowledgeRules, MachineProject } from "@mex/hub-contracts/machine";
-import { ArrowLeft, ChevronRight, RefreshCw } from "lucide-react";
-import { Link, useSearchParams } from "react-router-dom";
+import type { MachineKnowledgeCheckout, MachineKnowledgeRules, MachineRuleUpdate, MachineRuleWrite } from "@mex/hub-contracts/machine";
+import { Check, CircleAlert } from "lucide-react";
+import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { Button } from "../components/primitives/button";
 import { HubProblemError } from "./api";
 import type { ControlConnection } from "./data";
 import { useRuleFiles } from "./knowledge-data";
-import { CheckoutField } from "./knowledge-fields";
-import { ruleAgentLabels, scopeLabel } from "./knowledge-labels";
+import { ruleAgentLabels } from "./knowledge-labels";
+import { KnowledgePatch } from "./knowledge-tools-patch";
+import { KnowledgeToolScope, type KnowledgeToolsScope } from "./knowledge-tools-scope";
+import { knowledgeSaveError, useKnowledgeWrite } from "./knowledge-write-state";
 import type { KnowledgeToolsPreview } from "./types";
-import { dashboardPath } from "./routes";
-import { HubPageHeader } from "./ui";
-import page from "./knowledge.module.css";
-import styles from "./knowledge-rules.module.css";
-import shared from "./machine.module.css";
+import styles from "./knowledge-tools.module.css";
 
-type SavedRules = Exclude<MachineKnowledgeRules["cache"], { state: "missing" }>;
-type RefreshPhase = "refreshing" | "done" | { error: string };
 const number = new Intl.NumberFormat();
 
-export function KnowledgeRuleFiles({ files, findings = [] }: {
-  files: SavedRules["files"];
-  findings?: SavedRules["findings"];
-}) {
-  return (
-    <ul aria-label="Rule files" className={styles.files} role="list">
-      {files.map(({ path, agents, scope, entryCount }) => {
-        const review = findings.filter(({ paths }) => paths[0] === path);
-        return (
-          <li className={styles.file} key={path}>
-            <div className={styles.fileRow}>
-              <code>{path}</code>
-              <span className={styles.entryCount}>{number.format(entryCount)} {entryCount === 1 ? "entry" : "entries"}</span>
-              <p className={styles.fileInfo}>
-                <span>{agents.length ? agents.map((agent) => ruleAgentLabels[agent]).join(", ") : "No agents"}</span>
-                <span aria-hidden="true">·</span>
-                <span><span className={shared.srOnly}>Applies to </span>{scopeLabel(scope)}</span>
-              </p>
-            </div>
-            {review.length > 0 && (
-              <ul aria-label={`Review findings for ${path}`} className={styles.findings} role="list">
-                {review.map(({ kind, heading, message }, index) => (
-                  <li key={index}>
-                    <strong>{kind === "conflict" ? "Conflict" : ["Stale", heading].filter(Boolean).join(" · ")}</strong>
-                    <span>{message}</span>
-                  </li>
-                ))}
-              </ul>
-            )}
-          </li>
-        );
-      })}
-    </ul>
-  );
+function RuleTable({ files }: Pick<MachineKnowledgeRules, "files">) {
+  const [expanded, setExpanded] = useState<string>();
+  const id = useId();
+  return <div className={styles.table}>
+    <table aria-label="Rule files">
+      <thead><tr><th scope="col">File</th><th scope="col">Rules read</th><th scope="col">Status</th></tr></thead>
+      <tbody>{files.map(({ path, rules, unreadable, findings }, index) => {
+        const key = path + index;
+        const open = expanded === key;
+        const detailId = id + "-" + index;
+        const count = findings.filter(({ line }) => line !== undefined).length;
+        const status = unreadable ? "Couldn’t read" : count ? count === 1 ? "1 line is out of date" : `${number.format(count)} lines are out of date`
+          : findings.length ? "Needs a look" : "Agrees with MEX";
+        const Icon = unreadable || findings.length ? CircleAlert : Check;
+        return <Fragment key={key}><tr>
+          <th scope="row">{findings.length ? <button type="button" aria-expanded={open} aria-controls={detailId}
+            onClick={() => setExpanded(open ? undefined : key)}><code>{path}</code></button> : <code>{path}</code>}</th>
+          <td>{unreadable ? "—" : number.format(rules)}</td>
+          <td><span className={styles.status} data-attention={Boolean(unreadable || findings.length)}><Icon aria-hidden />{status}</span></td>
+        </tr>
+        {findings.length > 0 && <tr hidden={!open} id={detailId}><td colSpan={3} className={styles.ruleDetail}>
+          <ul>{findings.map(({ line, reason }, index) => <li key={index}>{line && <code>{line}</code>}<span>{reason}</span></li>)}</ul>
+        </td></tr>}</Fragment>;
+      })}</tbody>
+    </table>
+  </div>;
 }
 
-function RulesCheckout({ scope, rules, readIssue, refreshRules, children }: {
+function CodeText({ text }: { text: string }) {
+  return <>{text.split(/(`[^`\n]+`)/u).map((part, index) => index % 2 ? <code key={index}>{part.slice(1, -1)}</code> : part)}</>;
+}
+
+function ConflictCard({ conflict, busy, save }: {
+  conflict: MachineKnowledgeRules["conflicts"][number];
+  busy: boolean;
+  save: (choice: "1" | "2", done: () => void) => void;
+}) {
+  const [editing, setEditing] = useState(false);
+  const toggle = useRef<HTMLButtonElement>(null);
+  const first = useRef<HTMLInputElement>(null);
+  const [choice, choose] = useState<"1" | "2">();
+  const reason = busy ? "Wait for the current action to finish." : !choice ? "Choose an answer first." : undefined;
+  const reasonId = useId();
+  const heading = useId();
+  useEffect(() => { if (editing) first.current?.focus(); }, [editing]);
+  function close() { setEditing(false); toggle.current?.focus(); }
+
+  return <section className={styles.card} aria-labelledby={heading}>
+    <h2 id={heading}>Your files disagreed</h2>
+    <p>{conflict.details.map((detail, index) => <Fragment key={index}>{index > 0 && " "}<CodeText text={detail} /></Fragment>)}
+      {conflict.chosen && <> At setup you chose <strong><CodeText text={conflict.chosen} /></strong>.</>}
+      {conflict.gives ? <> MEX gives <CodeText text={conflict.gives} /></>
+        : conflict.chosen && <> MEX isn’t giving a rule from this answer right now.</>}
+    </p>
+    <div className={styles.actions}>
+      <Button ref={toggle} type="button" size="sm" variant="outline" aria-expanded={editing}
+        onClick={() => { if (editing) close(); else { choose(undefined); setEditing(true); } }}>
+        {conflict.chosen ? "Change answer" : "Answer question"}
+      </Button>
+    </div>
+    {editing && <form className={styles.answerForm} onSubmit={event => { event.preventDefault(); if (choice && !busy) save(choice, close); }}>
+      <fieldset>
+        <legend>{conflict.question}</legend>
+        {conflict.choices.map(({ key, label }, index) => <label key={key}>
+          <input type="radio" name={"answer-" + conflict.id} checked={choice === key} onChange={() => choose(key)} ref={index === 0 ? first : undefined} />
+          <CodeText text={label} />
+        </label>)}
+      </fieldset>
+      <div className={styles.actions}>
+        <Button size="sm" type="submit" disabled={Boolean(reason)} focusableWhenDisabled aria-describedby={reason ? reasonId : undefined}>Save answer</Button>
+        {reason && <span id={reasonId} className={styles.small}>{reason}</span>}
+      </div>
+    </form>}
+  </section>;
+}
+
+function UpdateCard({ update, pending, act }: {
+  update?: MachineRuleUpdate;
+  pending: boolean;
+  act: (action: "preview" | "apply" | "now", revision?: string) => void;
+}) {
+  const heading = useId();
+  const reasonId = useId();
+  const waiting = update?.state === "waiting";
+  const reviewing = update?.state === "preview" || update?.state === "changed";
+  const reason = pending ? "Wait for the current action to finish."
+    : reviewing && update.files.some(({ masked }) => masked) ? "A change is hidden. Review it in your editor first." : undefined;
+  return <section className={styles.updateCard} aria-labelledby={heading}>
+    <div className={styles.updateIntro}>
+      <div>
+        <h2 id={heading}>Update rule files</h2>
+        <p>Review the changes MEX would make to the rule files it generates.</p>
+      </div>
+      {!waiting && <Button type="button" disabled={Boolean(reason)} focusableWhenDisabled aria-describedby={reason ? reasonId : undefined}
+        onClick={() => act(reviewing ? "apply" : "preview", update?.revision)}>{reviewing ? "Apply update" : "Preview changes"}</Button>}
+      {reason && <span className={styles.small} id={reasonId}>{reason}</span>}
+    </div>
+    {update?.message && <p className={styles.updateStatus} role="status">{update.message}</p>}
+    {update && (reviewing || waiting) && (update.files.length ? <div className={styles.diff} aria-label="Changes to rule files">
+      {update.files.map(({ path, patch }, index) => <div key={path + index}><h3><code>{path}</code></h3><KnowledgePatch patch={patch} /></div>)}
+    </div> : <p className={styles.updateStatus}>No changes to generated rule files.</p>)}
+    {waiting && <div className={styles.updateStatus}>
+      <span role="status">MEX will wait for the {update.agents.map(agent => ruleAgentLabels[agent]).join(" and ")} {update.agents.length > 1 ? "sessions" : "session"} in this checkout to end.</span>
+      <Button size="sm" type="button" variant="outline" disabled={Boolean(reason)} focusableWhenDisabled aria-describedby={reason ? reasonId : undefined}
+        onClick={() => act("now", update.revision)}>Update now anyway</Button>
+    </div>}
+  </section>;
+}
+
+function RulesCheckout({ scope, rules, readIssue, writeRules }: {
   scope: MachineKnowledgeCheckout;
   rules?: MachineKnowledgeRules;
   readIssue?: string;
-  refreshRules: (scope: MachineKnowledgeCheckout) => Promise<unknown>;
-  children: ReactNode;
+  writeRules: KnowledgeToolsPreview["writeRules"];
 }) {
-  const { cache, generated = [] } = rules ?? {};
-  const statusId = useId();
-  const generatedId = useId();
-  const [refreshes, setRefreshes] = useState<Record<string, RefreshPhase>>({});
-  const phase = refreshes[scope.checkout];
-  const refreshing = phase === "refreshing";
-  const issue = readIssue ?? rules?.issue;
-  const notice = refreshing ? "Refreshing rule files…" : typeof phase === "object" ? phase.error :
-    phase === "done" && cache?.state === "current" && !issue ? "Rule files refreshed." : undefined;
-  const cacheNote = cache?.state === "stale" ? "Rule files changed since the last refresh." :
-    issue ?? (!rules || cache?.state === "missing" && rules.updatingSince ? "Reading rule files…" :
-      cache?.state === "missing" ? "Rule files haven’t been scanned." : undefined);
+  const write = useKnowledgeWrite();
+  const [preview, setPreview] = useState<MachineRuleUpdate>();
+  const [message, setMessage] = useState("");
+  const update = preview?.state === "preview" || preview?.state === "changed" ? preview : rules?.update ?? preview;
 
-  function setPhase(next: RefreshPhase) {
-    setRefreshes((current) => ({ ...current, [scope.checkout]: next }));
+  function act(action: MachineRuleWrite, done?: () => void) {
+    setMessage("");
+    void write.run(retry => writeRules(action, retry), result => {
+      if ("answer" in result) { setMessage(result.answer); if (result.answer === "Answer saved.") done?.(); }
+      else setPreview(result);
+    }, error => setMessage(error instanceof HubProblemError && error.problem?.code === "MEX_BUSY"
+      ? "Couldn't save; try again." : knowledgeSaveError(error, "Couldn't save; try again.")));
   }
 
-  async function refresh() {
-    if (refreshing) return;
-    setPhase("refreshing");
-    try {
-      await refreshRules(scope);
-      setPhase("done");
-    } catch (error) {
-      setPhase({ error: error instanceof HubProblemError && error.problem?.detail || "Couldn’t refresh rule files. Try again." });
-    }
-  }
-
-  return (
-    <>
-      <div className={styles.checkoutBar}>
-        {children}
-        <Button aria-describedby={refreshing ? statusId : undefined} disabled={refreshing} focusableWhenDisabled onClick={refresh} size="sm" type="button" variant="outline">
-          <RefreshCw aria-hidden="true" /> Refresh
-        </Button>
-      </div>
-      <p className={styles.notice} hidden={!notice && !cacheNote} id={statusId} role="status">{notice ?? cacheNote}</p>
-      {cache && cache.state !== "missing" && (cache.files.length > 0 ? (
-        <KnowledgeRuleFiles files={cache.files} findings={cache.findings} />
-      ) : cache.state === "current" && <p className={styles.empty}>No rule files found.</p>)}
-      {generated.length > 0 && (
-        <section aria-labelledby={generatedId} className={styles.generated}>
-          <h2 id={generatedId}>Generated by MEX</h2>
-          <ul className={styles.files} role="list">
-            {generated.map(({ path, sharing }) => (
-              <li className={`${styles.file} ${styles.fileRow}`} key={`${sharing}:${path}`}>
-                <code>{path}</code>
-                <span className={styles.entryCount}>{sharing === "local" ? "Only you" : "Team"}</span>
-              </li>
-            ))}
-          </ul>
-        </section>
-      )}
-    </>
-  );
+  return <>
+    <p>Your agents read these files by themselves. MEX reads them too and checks that they agree with what it gives your agents.</p>
+    {(rules?.updatingSince || !rules && !readIssue) && <p className={styles.small} role="status">{rules?.files.length ? "Updating rule files…" : "Reading rule files…"}</p>}
+    {(readIssue ?? rules?.issue) && <p role="status">{readIssue ?? rules?.issue}</p>}
+    {rules && (rules.files.length > 0 ? <RuleTable files={rules.files} />
+      : !rules.issue && !rules.updatingSince && <p>No rule files found.</p>)}
+    {rules?.conflicts.map(conflict => <ConflictCard key={conflict.id} conflict={conflict}
+      busy={write.pending || update?.state === "waiting"} save={(choice, done) =>
+        act({ ...scope, action: "answer", id: conflict.id, revision: conflict.revision, choice }, done)} />)}
+    {rules?.generated.length ? <section className={styles.card} aria-label="Generated by MEX">
+      <h2>Generated by MEX</h2>
+      <ul className={styles.generated}>{rules.generated.map(({ path, sharing }) =>
+        <li key={sharing + path}><code>{path}</code><span>{sharing === "local" ? "Personal" : "Team"}</span></li>)}</ul>
+    </section> : null}
+    {rules && !rules.issue && <UpdateCard update={update} pending={write.pending} act={(action, revision) => {
+      if (action === "preview") act({ ...scope, action });
+      else if (revision) act({ ...scope, action, revision });
+    }} />}
+    {(message || write.pending) && <p role="status">{message || write.status || "Working on the rule files…"}</p>}
+  </>;
 }
 
-function LiveRulesCheckout({ scope, live, children }: { scope: MachineKnowledgeCheckout; live: ControlConnection; children: ReactNode }) {
-  const { query, refresh } = useRuleFiles(scope, live);
-  return <RulesCheckout scope={scope} rules={query.data} refreshRules={refresh}
-    readIssue={query.isError ? "Rule files couldn’t be read." : undefined}>{children}</RulesCheckout>;
+function LiveRules({ scope, live }: { scope: MachineKnowledgeCheckout; live: ControlConnection }) {
+  const { query, write } = useRuleFiles(scope, live);
+  return <RulesCheckout scope={scope} rules={query.data} writeRules={write} readIssue={query.isError ? "Rule files couldn’t be read. Try again." : undefined} />;
 }
 
-export function KnowledgeRules({ project, projects, tools, live }: {
-  project?: MachineProject;
-  projects: readonly MachineProject[];
-} & ({ tools: KnowledgeToolsPreview; live?: undefined } | { tools?: undefined; live: ControlConnection })) {
-  const [params] = useSearchParams();
-  const back = new URLSearchParams(params);
-  back.delete("view");
-  const title = useRef<HTMLHeadingElement>(null);
-  useLayoutEffect(() => { title.current?.focus(); }, []);
-  const [selected, setSelected] = useState("");
-  const checkouts = project?.checkouts.filter(({ exists }) => exists).map(({ path }) => path) ?? [];
-  const checkout = checkouts.includes(selected) ? selected : checkouts[0];
-  const scope = project && checkout ? { repoId: project.id, checkout } : undefined;
-  const field = checkouts.length > 1 ? <CheckoutField onChange={setSelected} path={checkout} paths={checkouts} /> : (
-    <p className={shared.muted}><span className={shared.srOnly}>Checkout </span><code>{checkout}</code></p>
-  );
-
-  return (
-    <div className={`${page.page} ${styles.page}`}>
-      <Link className={`${shared.textLink} ${page.back}`} to={`${dashboardPath("knowledge", project?.id)}${back.size ? `?${back}` : ""}`}><ArrowLeft aria-hidden="true" /> Knowledge</Link>
-      <HubPageHeader subtitle={project?.name ?? "All repos"} title="Rule files" titleRef={title} />
-      {scope ? live ? (
-        <LiveRulesCheckout scope={scope} live={live}>{field}</LiveRulesCheckout>
-      ) : <RulesCheckout scope={scope} rules={tools.readRules(scope)} refreshRules={tools.refreshRules}>{field}</RulesCheckout>
-        : project ? <p className={styles.empty}>Checkout folder not found.</p> : projects.length ? (
-        <>
-          <p className={shared.muted}>Choose a repo to see its rule files.</p>
-          <ul aria-label="Repos" className={styles.files} role="list">
-            {projects.map(({ id, name }) => (
-              <li key={id}><Link className={`${styles.file} ${styles.repoLink}`} to={`${dashboardPath("rules", id)}${back.size ? `?${back}` : ""}`}>
-                {name} <ChevronRight aria-hidden="true" />
-              </Link></li>
-            ))}
-          </ul>
-        </>
-      ) : <p className={styles.empty}>Register a repo to see its rule files.</p>}
-    </div>
-  );
+export function KnowledgeRules({ tools, live, ...scope }: KnowledgeToolsScope &
+  ({ tools: KnowledgeToolsPreview; live?: undefined } | { tools?: undefined; live: ControlConnection })) {
+  return <KnowledgeToolScope {...scope} page="rules">{(checkout, repoId) => live
+    ? <LiveRules key={checkout} scope={{ checkout, repoId }} live={live} />
+    : <RulesCheckout key={checkout} scope={{ checkout, repoId }} rules={tools.readRules({ checkout, repoId })} writeRules={tools.writeRules} />}
+  </KnowledgeToolScope>;
 }

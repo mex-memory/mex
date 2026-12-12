@@ -14,6 +14,7 @@ export interface BriefPreview {
   text: string;
   token_bound: number;
   items: BriefItem[];
+  lane?: BriefItem[];
   corrections?: BriefItem[];
   coverage: { files: Array<{ path: string; agents: string[]; scope: string[]; ids: string[]; hash: string }> };
 }
@@ -63,22 +64,20 @@ async function checkedBriefPath(root: string, area?: string) {
   if (!path) return path;
   // The Go runner accepts a normalized checkout-relative path of at most 2 KiB.
   const parts = path.split("/");
-  if (Buffer.byteLength(path) > 2048 || path.includes(":") || parts.some(part => !part || part === "." || part === "..")) {
+  if (Buffer.byteLength(path) > 2048 || path.includes(":") || parts.some(part => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) {
     throw invalidPath();
   }
   let current = root;
   for (const part of parts) {
     current = join(current, part);
     try {
-      if ((await lstat(current)).isSymbolicLink()) {
-        // A dangling or external link cannot prove containment.
-        current = await realpath(current).catch(() => { throw invalidPath(); });
+      const info = await lstat(current);
+      if (info.isSymbolicLink()) {
+        current = await realpath(current);
         relativeBriefPath(root, current);
-      }
-    } catch (error) {
-      if ((error as NodeJS.ErrnoException).code === "ENOENT") break;
-      throw invalidPath();
-    }
+        if (!(await lstat(current)).isDirectory()) throw invalidPath();
+      } else if (!info.isDirectory()) throw invalidPath();
+    } catch { throw invalidPath(); }
   }
   return path;
 }

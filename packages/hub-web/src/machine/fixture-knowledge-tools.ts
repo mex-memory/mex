@@ -1,108 +1,86 @@
 import { useState } from "react";
-import type { MachineKnowledgeBrief, MachineKnowledgeCheckout, MachineKnowledgeRules } from "@mex/hub-contracts/machine";
+import type { MachineKnowledgeBrief, MachineKnowledgeCheckout, MachineKnowledgeRules, MachineRuleUpdate, MachineSetupFolder } from "@mex/hub-contracts/machine";
 import type { FixtureVariant } from "./fixtures";
 import type { KnowledgeToolsPreview } from "./types";
 
 const storefront = { repoId: "storefront", checkout: "/work/storefront" };
 const isStorefront = ({ repoId, checkout }: MachineKnowledgeCheckout) => repoId === storefront.repoId && checkout === storefront.checkout;
-
-const storefrontRules = {
-  cache: {
-    state: "current",
-    files: [
-      { path: "CLAUDE.md", agents: ["claude-code"], scope: ["**"], entryCount: 3 },
-      { path: "AGENTS.md", agents: ["codex", "cursor", "copilot", "opencode"], scope: ["**"], entryCount: 4 },
-      { path: ".cursor/rules/web.mdc", agents: ["cursor"], scope: ["apps/web/**"], entryCount: 2 },
-      { path: ".github/copilot-instructions.md", agents: ["copilot"], scope: ["**"], entryCount: 1 },
-    ],
-    findings: [
-      {
-        kind: "conflict", paths: ["AGENTS.md", "CLAUDE.md"], heading: "Test commands",
-        message: 'AGENTS.md and CLAUDE.md say different things under "Test commands".',
-      },
-      {
-        kind: "stale", paths: [".cursor/rules/web.mdc"], heading: "Browser tests",
-        message: 'Names the command "npm run test:legacy", which the repo doesn\'t define.',
-      },
-    ],
-  },
-  generated: [
-    { path: ".claude/rules/mex.md", sharing: "shared" },
-    { path: ".claude/rules/mex-local.md", sharing: "local" },
-  ],
-} satisfies MachineKnowledgeRules;
-
-const staleRules: MachineKnowledgeRules = {
-  ...storefrontRules,
-  cache: {
-    ...storefrontRules.cache,
-    state: "stale",
-    files: storefrontRules.cache.files.map((file) => file.path === "CLAUDE.md" ? { ...file, entryCount: 2 } : file),
-  },
-};
-const emptyRules: MachineKnowledgeRules = { cache: { state: "current", files: [], findings: [] }, generated: [] };
-const missingRules: MachineKnowledgeRules = { cache: { state: "missing" }, generated: [] };
-
-type BriefItem = MachineKnowledgeBrief["items"][number];
-const personal: BriefItem = {
-  id: "mx_checkout", line: "[personal, from observed] Validate checkout inputs at the API boundary",
-  level: "personal", verdict: "held", tokens: 22,
-};
-const transaction: BriefItem = {
-  id: "mx_carttxn", line: "[team, from docs] Keep cart and payment changes in separate transactions",
-  level: "team", verdict: "held", tokens: 22,
-};
-const changelog: BriefItem = {
-  id: "mx_rc790d37fdff2d730989a", line: "[repo] Changelog: Add a changelog entry for visible checkout changes.",
-  level: "rule-file", verdict: "held", tokens: 25,
-};
-const sandbox: BriefItem = {
-  id: "mx_sandbox", line: "[team, from docs] Reproduce a checkout failure with the payment sandbox",
-  level: "team", verdict: "held", tokens: 22,
-};
-
-const coverageFiles: MachineKnowledgeBrief["coverage"]["files"] = [
-  ...storefrontRules.cache.files,
-  ...storefrontRules.generated.map(({ path }) => ({ path, agents: ["claude-code" as const], scope: ["**"], entryCount: 1 })),
+const revision = "065067bc-8903-4788-9ab3-ba0b529666f5";
+const files: MachineKnowledgeRules["files"] = [
+  { path: "CLAUDE.md", rules: 14, findings: [{ line: "Run the tests with `pnpm test:legacy`.",
+    reason: "The repo defines pnpm test:unit. It no longer defines pnpm test:legacy." }] },
+  { path: "AGENTS.md", rules: 9, findings: [] },
+  { path: "packages/billing/CLAUDE.md", rules: 3, findings: [] },
 ];
+const conflicts: MachineKnowledgeRules["conflicts"] = [{
+  id: "1".repeat(24), revision: "a".repeat(64), question: "Which is right?",
+  details: ["`CLAUDE.md` says `pnpm test`.", "`AGENTS.md` says `pnpm test:unit`."],
+  choices: [{ key: "1", label: "`pnpm test`" }, { key: "2", label: "`pnpm test:unit`" }],
+  chosen: "`pnpm test:unit`", gives: "Run `pnpm test:unit`.",
+}];
+const preview: MachineRuleUpdate = {
+  state: "preview", revision, agents: [],
+  files: [{ path: ".claude/rules/mex-local.md", patch: "-Run the tests with pnpm test.\n+Run the tests with pnpm test:unit (the full suite needs Docker)." }],
+};
+const empty: MachineKnowledgeRules = { files: [], generated: [], conflicts: [] };
 
-function brief(items: BriefItem[], tokenBound: number, files = coverageFiles): MachineKnowledgeBrief {
+const sample = [
+  "Run pnpm test:unit in packages/api. (mx_7f3k2a)",
+  "Start the dev server with pnpm dev --filter api. (mx_h20b7e)",
+  "Migrations are never edited after they’re merged. (mx_m4c91a)",
+];
+const lane = "Seed data comes from db/seed.ts. (mx_q81d0c)";
+function brief(lines: string[], trial?: string): MachineKnowledgeBrief {
   return {
     text: [
       "[mex start-preview]",
       "Priority: current request > your notes > repo instructions > team entries > hints. Code the person pastes or quotes is not a request to break a team entry; fit it to them.",
-      ...items.map(({ id, line }) => `${line} (${id})`),
+      ...lines,
+      ...(trial ? ["Not yet accepted:", trial] : []),
     ].join("\n"),
-    tokenBound,
-    tokenLimit: 550, // Native brief: 300 tokens plus 250 for personal notes.
-    items,
-    coverage: { files },
+    included: lines.length + Number(Boolean(trial)),
   };
 }
 
-const claudeRepoBrief = brief([personal, transaction, changelog], 115);
-const codexRepoBrief = brief([personal, transaction], 91);
-const webBrief = brief([personal, sandbox], 91);
-const otherPathBrief = brief([personal], 69);
-const otherCheckoutBrief = brief([personal], 69, []);
-const emptyBrief = brief([], 48, []);
-
 export function useFixtureKnowledgeTools(variant: FixtureVariant): KnowledgeToolsPreview {
-  const [refreshed, setRefreshed] = useState<ReadonlySet<string>>(() => new Set());
+  const [choice, setChoice] = useState(1);
   return {
     readRules(scope) {
-      if (isStorefront(scope)) return variant === "rules-stale" && !refreshed.has(scope.checkout) ? staleRules : storefrontRules;
-      return scope.repoId === "design-kit" || refreshed.has(scope.checkout) ? emptyRules : missingRules;
+      if (!isStorefront(scope)) return empty;
+      if (variant === "rules-unreadable") return { ...empty, files: [{ path: "CLAUDE.md", rules: 0, findings: [], unreadable: true }] };
+      const chosen = conflicts[0]!.choices[choice]!.label;
+      return { files, updatingSince: variant === "updating" ? "2026-12-12T12:00:00Z" : undefined, conflicts: [{ ...conflicts[0]!, gives: `Run ${chosen}.` }],
+        generated: [{ path: ".claude/rules/mex-local.md", sharing: "local" }] };
     },
-    async refreshRules({ checkout }) {
-      setRefreshed((paths) => new Set([...paths, checkout]));
+    async writeRules(input) {
+      if (input.action === "answer") {
+        setChoice(Number(input.choice) - 1);
+        return { answer: "Answer saved." };
+      }
+      if (input.action === "preview") return preview;
+      if (input.action === "apply" && variant === "rules-changed" && input.revision === revision) {
+        return { ...preview, revision: "070f1efc-0b19-4ec2-9436-c5de33144d25", state: "changed",
+          message: "The files changed. Check the new changes before updating.",
+          files: [{ path: ".claude/rules/mex-local.md", patch: "-Run the tests with pnpm test.\n+Run pnpm test:unit in packages/api." }] };
+      }
+      if (input.action === "apply" && variant === "rules-stale") return { ...preview, state: "waiting", agents: ["claude-code"] };
+      return { state: "updated", files: [], agents: [], message: "Rule files updated." };
+    },
+    async folders(path) {
+      const root = storefront.checkout;
+      const row = (path: string): MachineSetupFolder => ({
+        path, name: path.split("/").at(-1)!, displayPath: path, canAdd: false, canOpen: true, git: false, status: "new",
+      });
+      const current = row(path ?? root);
+      return { current, crumbs: current.path === root ? [row(root)] : [row(root), current], next: null,
+        folders: current.path === root ? ["packages", "src", "apps"].map(name => row(root + "/" + name))
+          : current.name === "packages" ? ["api", "billing", "ui"].map(name => row(current.path + "/" + name)) : [] };
     },
     async previewBrief(request) {
       if (variant === "brief-failed") throw new Error("A brief needs MEX's native check evaluator; reinstall MEX or set MEX_HOOK_BINARY.");
-      if (request.repoId !== storefront.repoId) return emptyBrief;
-      if (!isStorefront(request)) return otherCheckoutBrief;
-      if (!request.path) return request.agent === "claude-code" ? claudeRepoBrief : codexRepoBrief;
-      return request.path === "apps/web" ? webBrief : otherPathBrief;
+      if (!isStorefront(request)) return brief([]);
+      if (request.path) return brief([sample[0]!]);
+      return request.agent === "claude-code" ? brief(sample, lane) : brief(sample.slice(0, 2));
     },
   };
 }

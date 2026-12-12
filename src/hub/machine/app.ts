@@ -1,5 +1,5 @@
 import {
-  MachineAgentIdSchema, MachineAgentRepairRequestSchema, MachineJobActionRequestSchema, MachineSettingsApplyRequestSchema, OPEN_MEX_COMMAND,
+  MachineAgentIdSchema, MachineAgentRepairRequestSchema, MachineBriefFoldersRequestSchema, MachineJobActionRequestSchema, MachineSettingsApplyRequestSchema, OPEN_MEX_COMMAND,
   MachineSetupCandidatesSchema, MachineSetupFoldersRequestSchema, MachineSetupFoldersSchema, MachineSetupPathRequestSchema, MachineSetupPathSchema,
   type MachineSession,
 } from "@mex/hub-contracts/machine";
@@ -23,7 +23,7 @@ import { changeHubJob, readHubJobs } from "./jobs.js";
 import { KnowledgeData } from "./knowledge.js";
 import { KnowledgeShare } from "./knowledge-share.js";
 import { KnowledgeBriefs } from "./knowledge-brief.js";
-import { parseKnowledgeCheckout } from "./knowledge-checkout.js";
+import { parseKnowledgeCheckout, registeredKnowledgeCheckout } from "./knowledge-checkout.js";
 import { readKnowledgeItem } from "./knowledge-detail.js";
 import { readForgotten } from "./knowledge-forgotten.js";
 import { readKnowledgeLanding } from "./knowledge-landing.js";
@@ -110,7 +110,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const home = new HomeData(location, now);
   const knowledge = new KnowledgeData(location, now, options.env);
   const briefs = new KnowledgeBriefs(location, options.env);
-  const ruleFiles = new RuleFilesData(location, now);
+  const ruleFiles = new RuleFilesData(location, now, options.env);
   const agentOptions: MachineAgentOptions = { ...location, env: options.env, entry: options.agentEntry, userHome: options.agentUserHome };
   const agentRead = new ControlSnapshot(now, signal => takeAgentsSnapshot(agentOptions, signal), "Agent settings couldn’t be read. Try again or run mex doctor.");
   const settingsRead = new ControlSnapshot(now,
@@ -328,10 +328,19 @@ export function createMachineHubApp(options: MachineHubOptions) {
     return context.json(ruleFiles.get(parseKnowledgeCheckout({ repoId: repo, checkout })));
   });
 
-  app.post("/api/v1/knowledge/rules/refresh", (context) => machinePost(context, async (body) => {
-    const rules = await ruleFiles.refresh(parseKnowledgeCheckout(body));
+  app.post("/api/v1/knowledge/rules", (context) => machinePost(context, async body => {
+    const result = await ruleFiles.write(body, context.get("session").id);
     events.ruleFilesChanged();
-    return rules;
+    if ("answer" in result) void changed((body as { repoId: string }).repoId, true).catch(() => {});
+    return result;
+  }));
+
+  app.post("/api/v1/knowledge/brief/folders", (context) => machinePost(context, async body => {
+    const parsed = MachineBriefFoldersRequestSchema.safeParse(body);
+    if (!parsed.success) throw new HubRequestError(400, "INVALID_REQUEST", "Invalid folder request", "Choose a folder inside this checkout.");
+    const { path, after, ...scope } = parsed.data;
+    const { root } = registeredKnowledgeCheckout(location, parseKnowledgeCheckout(scope));
+    return MachineSetupFoldersSchema.parse(await folders.list(path, after, root));
   }));
 
   app.post("/api/v1/knowledge/brief", (context) => machinePost(context, (body) => briefs.preview(body)));

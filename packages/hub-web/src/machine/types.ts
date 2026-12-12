@@ -24,6 +24,8 @@ import type {
   MachineKnowledgeLandingSchema,
   MachineKnowledgePageSchema,
   MachineKnowledgeRules,
+  MachineRuleWrite,
+  MachineRuleWriteReply,
   MachineKnowledgeStatusCountsSchema,
   MachineKnowledgeStatusSchema,
   MachineKnowledgeSummarySchema,
@@ -121,7 +123,8 @@ export interface KnowledgePreview extends KnowledgeActions {
 
 export interface KnowledgeToolsPreview {
   readRules: (scope: MachineKnowledgeCheckout) => MachineKnowledgeRules;
-  refreshRules: (scope: MachineKnowledgeCheckout) => Promise<void>;
+  writeRules: (input: MachineRuleWrite, onRetry: () => void) => Promise<MachineRuleWriteReply>;
+  folders: ChooseRepoActions["folders"];
   previewBrief: (request: MachineKnowledgeBriefRequest, signal: AbortSignal) => Promise<MachineKnowledgeBrief>;
 }
 

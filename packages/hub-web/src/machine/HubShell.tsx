@@ -203,7 +203,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     if (document.querySelector('[aria-haspopup="menu"][aria-expanded="true"]') || document.activeElement?.closest('[role="menu"]')) return;
     const sessionsHandlesFocus = page === "sessions" && (path.length > dashboardRoutes.sessions.path.length
       || previous.page === "sessions" && previous.repoId === projectId);
-    if (!safeHash && !sessionsHandlesFocus && !["items", "knowledge", "review", "rules"].includes(page)) {
+    if (!safeHash && !sessionsHandlesFocus && !["items", "knowledge", "review"].includes(page)) {
       main.current?.focus({ preventScroll: true });
     }
   }, [page, path, pathname, projectId, safeHash]);

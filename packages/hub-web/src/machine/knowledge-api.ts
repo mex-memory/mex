@@ -1,9 +1,9 @@
 import {
-  MachineKnowledgeBriefRequestSchema, MachineKnowledgeBriefSchema, MachineKnowledgeCheckoutSchema, MachineKnowledgeRulesSchema,
+  MachineKnowledgeBriefRequestSchema, MachineKnowledgeBriefSchema, MachineKnowledgeRulesSchema, MachineBriefFoldersRequestSchema, MachineSetupFoldersSchema, MachineRuleWriteSchema, MachineRuleWriteReplySchema,
   MachineForgottenPageSchema, MachineKnowledgeConflictSchema, MachineKnowledgeDetailSchema,
   MachineKnowledgeCreateRequestSchema, MachineKnowledgeCreateResponseSchema, MachineKnowledgeEditRequestSchema, MachineKnowledgeEditResponseSchema,
   MachineKnowledgeForgetRequestSchema, MachineKnowledgeForgetResponseSchema, MachineKnowledgeWrongRequestSchema, MachineKnowledgeItemRequestSchema, MachineKnowledgeLandingSchema, MachineKnowledgePageSchema,
-  type MachineKnowledgeBriefRequest, type MachineKnowledgeCheckout,
+  type MachineKnowledgeBriefRequest, type MachineKnowledgeCheckout, type MachineRuleWrite,
 } from "@mex/hub-contracts/machine";
 import { HubProblemError, requestJson } from "./api";
 import type { KnowledgeCreate, KnowledgeEdit, KnowledgeEditResult, KnowledgeFilters, KnowledgeForget, KnowledgeForgetResult, KnowledgeItemRequest, KnowledgeWrong } from "./types";
@@ -40,15 +40,19 @@ export function getRuleFiles({ repoId, checkout }: MachineKnowledgeCheckout, sig
 }
 
 interface WriteHeaders { csrfToken: string; idempotencyKey: string }
-function write<T>(path: string, schema: { parse(value: unknown): T }, body: unknown, { csrfToken, idempotencyKey }: WriteHeaders, signal?: AbortSignal) {
+function write<T>(path: string, schema: { parse(value: unknown): T }, body: unknown, { csrfToken, idempotencyKey }: WriteHeaders, signal?: AbortSignal, timeoutMs?: number) {
   return requestJson(path, schema, {
-    method: "POST", body: JSON.stringify(body), signal,
+    method: "POST", body: JSON.stringify(body), signal, timeoutMs,
     headers: { "x-mex-csrf": csrfToken, "idempotency-key": idempotencyKey, "content-type": "application/json" },
   });
 }
 
-export function postRuleRefresh(scope: MachineKnowledgeCheckout, headers: WriteHeaders) {
-  return write("/knowledge/rules/refresh", MachineKnowledgeRulesSchema, MachineKnowledgeCheckoutSchema.parse(scope), headers);
+export function postRuleWrite(input: MachineRuleWrite, headers: WriteHeaders) {
+  return write("/knowledge/rules", MachineRuleWriteReplySchema, MachineRuleWriteSchema.parse(input), headers, undefined, 45_000);
+}
+
+export function postBriefFolders(scope: MachineKnowledgeCheckout, path: string | null, after: string | undefined, headers: WriteHeaders, signal: AbortSignal) {
+  return write("/knowledge/brief/folders", MachineSetupFoldersSchema, MachineBriefFoldersRequestSchema.parse({ ...scope, path, after }), headers, signal);
 }
 
 export function postBriefPreview(input: MachineKnowledgeBriefRequest, headers: WriteHeaders, signal: AbortSignal) {

@@ -230,33 +230,6 @@ export const MachineKnowledgeCheckoutSchema = z.object({
   checkout: knowledgePathSchema,
 }).strict();
 
-const ruleAgentSchema = z.enum(["claude-code", "codex", "cursor", "copilot", "gemini", "opencode"]);
-const ruleFileSchema = z.object({
-  path: knowledgePathSchema,
-  agents: z.array(ruleAgentSchema),
-  scope: z.array(z.string().min(1)),
-  entryCount: countSchema,
-});
-
-export const MachineKnowledgeRulesSchema = z.object({
-  cache: z.discriminatedUnion("state", [
-    z.object({ state: z.literal("missing") }),
-    z.object({
-      state: z.enum(["current", "stale"]),
-      files: z.array(ruleFileSchema).max(200),
-      findings: z.array(z.object({
-        kind: z.enum(["conflict", "stale"]),
-        paths: z.array(knowledgePathSchema).min(1),
-        heading: z.string(),
-        message: z.string().min(1),
-      })),
-    }),
-  ]),
-  generated: z.array(z.object({ path: knowledgePathSchema, sharing: z.enum(["shared", "local"]) })),
-  updatingSince: isoTimeSchema.optional(),
-  issue: z.string().optional(),
-});
-
 export const MachineKnowledgeBriefRequestSchema = MachineKnowledgeCheckoutSchema.extend({
   agent: z.enum(["claude-code", "codex"]),
   path: knowledgePathSchema.optional(),
@@ -264,21 +237,10 @@ export const MachineKnowledgeBriefRequestSchema = MachineKnowledgeCheckoutSchema
 
 export const MachineKnowledgeBriefSchema = z.object({
   text: z.string().max(512 * 1024),
-  // Map native token_bound to the estimate of the entire text. The limit is supplied separately.
-  tokenBound: countSchema,
-  tokenLimit: z.number().int().positive(),
-  items: z.array(z.object({
-    id: z.string().min(1),
-    line: z.string().min(1),
-    level: z.enum(["personal", "team", "rule-file", "hint"]),
-    verdict: z.enum(["held", "changed", "broken", "unknown"]),
-    tokens: countSchema,
-  })),
-  coverage: z.object({ files: z.array(ruleFileSchema) }),
+  included: countSchema,
 });
 
 export type MachineKnowledgeCheckout = z.infer<typeof MachineKnowledgeCheckoutSchema>;
-export type MachineKnowledgeRules = z.infer<typeof MachineKnowledgeRulesSchema>;
 export type MachineKnowledgeBriefRequest = z.infer<typeof MachineKnowledgeBriefRequestSchema>;
 export type MachineKnowledgeBrief = z.infer<typeof MachineKnowledgeBriefSchema>;
 
@@ -1094,3 +1056,42 @@ export const MachineShareReplySchema = z.discriminatedUnion("type", [
 export type MachineShareSnapshot = z.infer<typeof MachineShareSnapshotSchema>;
 export type MachineShareRequest = z.infer<typeof MachineShareRequestSchema>;
 export type MachineShareReply = z.infer<typeof MachineShareReplySchema>;
+
+const ruleFile = z.object({
+  path: knowledgePathSchema,
+  rules: countSchema,
+  unreadable: z.boolean().optional(),
+  findings: z.array(z.object({ line: z.string().optional(), reason: z.string() })),
+});
+const ruleUpdate = z.object({
+  state: z.enum(["preview", "waiting", "updated", "changed", "failed"]),
+  revision: z.string().uuid().optional(),
+  files: z.array(z.object({ path: knowledgePathSchema, patch: z.string(), masked: z.boolean().optional() })),
+  agents: z.array(z.enum(["claude-code", "codex", "copilot", "cursor", "gemini", "opencode"])),
+  message: z.string().optional(),
+});
+export const MachineRuleWriteSchema = z.discriminatedUnion("action", [
+  MachineKnowledgeCheckoutSchema.extend({ action: z.literal("preview") }),
+  MachineKnowledgeCheckoutSchema.extend({ action: z.enum(["apply", "now"]), revision: z.string().uuid() }),
+  MachineKnowledgeCheckoutSchema.extend({ action: z.literal("answer"), id: z.string().regex(/^[a-f0-9]{24}$/u),
+    revision: z.string().regex(/^[a-f0-9]{64}$/u), choice: z.enum(["1", "2"]) }),
+]);
+export const MachineRuleUpdateSchema = ruleUpdate;
+export const MachineRuleWriteReplySchema = z.union([ruleUpdate, z.object({ answer: z.string() })]);
+export const MachineKnowledgeRulesSchema = z.object({
+  files: z.array(ruleFile).max(200),
+  generated: z.array(z.object({ path: knowledgePathSchema, sharing: z.enum(["shared", "local"]) })),
+  conflicts: z.array(z.object({
+    id: z.string(), revision: z.string(), details: z.array(z.string()), question: z.string(),
+    choices: z.array(z.object({ key: z.enum(["1", "2"]), label: z.string() })),
+    chosen: z.string().optional(), gives: z.string().optional(),
+  })),
+  update: ruleUpdate.optional(),
+  updatingSince: isoTimeSchema.optional(),
+  issue: z.string().optional(),
+});
+export const MachineBriefFoldersRequestSchema = MachineKnowledgeCheckoutSchema.extend(MachineSetupFoldersRequestSchema.shape);
+export type MachineKnowledgeRules = z.infer<typeof MachineKnowledgeRulesSchema>;
+export type MachineRuleWrite = z.infer<typeof MachineRuleWriteSchema>;
+export type MachineRuleUpdate = z.infer<typeof MachineRuleUpdateSchema>;
+export type MachineRuleWriteReply = z.infer<typeof MachineRuleWriteReplySchema>;

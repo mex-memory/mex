@@ -7,7 +7,7 @@ import { Input } from "../components/primitives/input";
 import { NativeSelect, NativeSelectOption } from "../components/primitives/native-select";
 import { HubProblemError } from "./api";
 import type { HubEventState } from "./data";
-import { liveBriefPreview, useForgotten, useKnowledgeActions, useKnowledgeItem, useKnowledgeLanding, useKnowledgePage } from "./knowledge-data";
+import { useForgotten, useKnowledgeActions, useKnowledgeItem, useKnowledgeLanding, useKnowledgePage } from "./knowledge-data";
 import { KnowledgeAddDialog } from "./KnowledgeAddDialog";
 import { KnowledgeBriefPage } from "./KnowledgeBrief";
 import { KnowledgeDate, KnowledgeDetailPanel } from "./KnowledgeDetail";
@@ -639,8 +639,9 @@ function LiveKnowledgePage({ live, ...scope }: KnowledgeScope & { live: Knowledg
 
 export default function KnowledgePage({ knowledge, live, tool, ...scope }: KnowledgePageProps & { tool?: "rules" | "brief" }) {
   const [params] = useSearchParams();
-  if (tool === "brief") return <KnowledgeBriefPage {...scope} preferredRepo={params.get("repo") ?? undefined}
-    previewBrief={knowledge ? knowledge.tools.previewBrief : liveBriefPreview(live)} />;
+  if (tool === "brief") return knowledge
+    ? <KnowledgeBriefPage {...scope} tools={knowledge.tools} />
+    : <KnowledgeBriefPage {...scope} live={live} />;
   if (tool === "rules" || params.get("view") === "rules") return knowledge
     ? <KnowledgeRules {...scope} tools={knowledge.tools} />
     : <KnowledgeRules {...scope} live={live} />;

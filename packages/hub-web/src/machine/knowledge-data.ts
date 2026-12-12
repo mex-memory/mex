@@ -1,9 +1,9 @@
 import { useEffect } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData, type QueryKey } from "@tanstack/react-query";
-import type { MachineKnowledgeCheckout } from "@mex/hub-contracts/machine";
+import type { MachineKnowledgeCheckout, MachineRuleWrite } from "@mex/hub-contracts/machine";
 import { HubProblemError } from "./api";
 import { queryOptions, type ControlConnection, type HubEventState } from "./data";
-import { getForgotten, getKnowledgeItem, getKnowledgeLanding, getKnowledgePage, getRuleFiles, postBriefPreview, postKnowledgeEdit, postKnowledgeForget, postKnowledgeItemAction, postKnowledgeWrong, postNote, postRuleRefresh } from "./knowledge-api";
+import { getForgotten, getKnowledgeItem, getKnowledgeLanding, getKnowledgePage, getRuleFiles, postBriefFolders, postBriefPreview, postKnowledgeEdit, postKnowledgeForget, postKnowledgeItemAction, postKnowledgeWrong, postNote, postRuleWrite } from "./knowledge-api";
 import { retryKnowledgeBusy } from "./knowledge-write-state";
 import type { KnowledgeActions, KnowledgeCreateResult, KnowledgeEditResult, KnowledgeFilters, KnowledgeForgetResult, KnowledgeItemRequest, KnowledgeToolsPreview } from "./types";
 
@@ -22,17 +22,29 @@ export function useRuleFiles(scope: MachineKnowledgeCheckout, { events, csrfToke
   useEffect(() => {
     if (query.error) reportDataError(query.error);
   }, [query.error, reportDataError]);
-  const refresh = useMutation({
-    networkMode: "always", retry: false,
-    mutationFn: (input: MachineKnowledgeCheckout) => postRuleRefresh(input, { csrfToken, idempotencyKey: crypto.randomUUID() }),
-    onSuccess: async (rules, input) => {
-      const queryKey = rulesKey(input);
-      await client.cancelQueries({ queryKey, exact: true });
-      client.setQueryData(queryKey, rules);
-    },
-    onError: reportDataError,
-  });
-  return { query, refresh: refresh.mutateAsync };
+  const write = async (input: MachineRuleWrite, onRetry: () => void) => {
+    const headers = { csrfToken, idempotencyKey: crypto.randomUUID() };
+    const deadline = performance.now() + 5_000;
+    for (;;) {
+      try {
+        const result = await postRuleWrite(input, headers);
+        void client.invalidateQueries({ queryKey: rulesKey(scope), exact: true });
+        return result;
+      } catch (error) {
+        if (!(error instanceof HubProblemError) || error.problem?.code !== "MEX_BUSY" || performance.now() >= deadline) {
+          reportDataError(error);
+          throw error;
+        }
+        onRetry();
+        await new Promise(resolve => setTimeout(resolve, 250));
+      }
+    }
+  };
+  return { query, write };
+}
+
+export function liveBriefFolders(scope: MachineKnowledgeCheckout, csrfToken: string): KnowledgeToolsPreview["folders"] {
+  return (path, after, signal) => postBriefFolders(scope, path, after, { csrfToken, idempotencyKey: crypto.randomUUID() }, signal);
 }
 
 export function liveBriefPreview({ csrfToken, reportDataError }: ControlConnection): KnowledgeToolsPreview["previewBrief"] {

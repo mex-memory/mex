@@ -9,6 +9,7 @@ import { Link, useSearchParams } from "react-router-dom";
 import { Button } from "../components/primitives/button";
 import { HubProblemError, requestJson } from "./api";
 import type { ControlConnection } from "./data";
+import { KnowledgePatch } from "./knowledge-tools-patch";
 import { retryKnowledgeBusy, useKnowledgeWrite } from "./knowledge-write-state";
 import { dashboardPath } from "./routes";
 import { CopyButton } from "./ui";
@@ -209,8 +210,7 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
           <h3>{checked.files.length} {checked.files.length === 1 ? "file" : "files"} changed</h3>
           {checked.files.map(({ path, patch }, index) => <div className={styles.file} key={path + index}>
             <h4><code>{path}</code></h4>
-            <pre><code>{patch.split("\n").map((line, lineIndex) => <span key={lineIndex}
-              data-line={line.startsWith("+") ? "added" : line.startsWith("-") ? "removed" : undefined}>{line}{"\n"}</span>)}</code></pre>
+            <KnowledgePatch patch={patch} />
           </div>)}
         </section>}
         {confirmation}
