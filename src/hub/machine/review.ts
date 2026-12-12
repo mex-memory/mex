@@ -12,6 +12,7 @@ import { activeCheckouts, readStore } from "./read.js";
 import { conflictNote, CONFLICT_CHANGED, MAX_CONFLICT_NOTES, reviewNote } from "./review-notes.js";
 import { reviewLimits, reviewPoint } from "./review-snapshot.js";
 import { HubRequestError } from "./security.js";
+import { findExtraReview } from "./review-extra.js";
 
 const querySchema = z.object({
   repo: z.string().regex(PROJECT_ID).optional(),
@@ -64,8 +65,16 @@ export function readReviewPage(data: HomeData, location: LocationOptions, query:
     cards.push(row);
     next++;
   }
+  const history = !cursor && limit > 1 && snapshot
+    ? [...snapshot.projects].filter(([id]) => !repo || repo === id).flatMap(([, sample]) => sample.review.answered ? [sample.review.answered] : [])
+    : [];
+  const answered = history.length ? {
+    total: history.reduce((sum, sample) => sum + sample.total, 0),
+    items: history.flatMap(sample => sample.items).sort((a, b) => b.at.localeCompare(a.at)).slice(0, 100),
+  } : undefined;
   return {
     cards, total: scoped.length, byRepo, oldest, updatingSince, partial: partial.length ? partial : undefined,
+    answered,
     nextCursor: next < scoped.length
       ? Buffer.from(JSON.stringify({ generation, repo: repo ?? null, offset: next })).toString("base64url") : null,
   };
@@ -73,7 +82,8 @@ export function readReviewPage(data: HomeData, location: LocationOptions, query:
 
 export function parseReviewKey(key: string) {
   const [repoId, cardId, ...extra] = key.split(":");
-  if (extra.length || !PROJECT_ID.test(repoId) || !/^rv_(?:[a-f0-9]{24}|conflict_[a-f0-9]{32})$/u.test(cardId ?? "")) {
+  if (extra.length || !PROJECT_ID.test(repoId)
+    || !/^(?:rv_(?:[a-f0-9]{24}|conflict_[a-f0-9]{32}|extra_[a-f0-9]{24})|learning\.upkeep\.(?:noise|age|report)\.mx_[a-z0-9]{6,64}\.[a-f0-9]{24})$/u.test(cardId ?? "")) {
     throw invalidReview("Choose a valid Review card.");
   }
   return { repoId, cardId };
@@ -99,9 +109,31 @@ export async function readReviewCard(
   }
   const point = snapshot?.projects.get(repoId)?.review.cards.get(cardId);
   if (!point) throw reviewMissing();
+  if (!import.meta.url.endsWith(".ts")) {
+    const { runReviewWorker } = await import("./review-worker.js");
+    return runReviewWorker({ type: "detail", location, repoId, cardId, row: point.row, now, env });
+  }
+  return readReviewDetail(location, repoId, cardId, point.row, now, env);
+}
+
+export async function readReviewResponse(data: HomeData, location: LocationOptions, key: string, now: number, env?: NodeJS.ProcessEnv) {
+  const { repoId, cardId } = parseReviewKey(key);
+  if (!cardId.startsWith("rv_extra_")) return (await readReviewCard(data, location, key, now, env)).card;
+  const { ready } = data.getReview();
+  if (ready) await ready;
+  if (!data.getReview().snapshot?.projects.get(repoId)?.review.cards.has(cardId)) throw reviewMissing();
+  const extra = import.meta.url.endsWith(".ts") ? findExtraReview(location, repoId, cardId, now, env)
+    : await import("./review-worker.js").then(({ runReviewWorker }) => runReviewWorker({ type: "extra", location, repoId, cardId, now, env }));
+  if (!extra) throw reviewMissing();
+  return extra.card;
+}
+
+export async function readReviewDetail(
+  location: LocationOptions, repoId: string, cardId: string, point: MachineReviewQueue["cards"][number], now: number, env?: NodeJS.ProcessEnv,
+): Promise<ReviewDetail> {
   await setImmediate();
   const { home } = recordLocation({ ...location, create: false });
-  const { checkout } = point.row;
+  const { checkout } = point;
   return readStore(openRecordReadOnly, location, (reader) => {
     if (!reader?.project(repoId) || !registeredCheckout(reader, repoId, checkout)) throw reviewMissing();
     const active = new Set(activeCheckouts(reader, repoId, now));
@@ -116,10 +148,10 @@ export async function readReviewCard(
     if (group.conflict) {
       if (group.conflict.conflicts.length > MAX_CONFLICT_NOTES) useBlocked = "This proposal affects more notes than Review can show. Run mex review in this checkout.";
       for (const other of group.conflict.conflicts.slice(0, MAX_CONFLICT_NOTES)) {
-        const { note, matches } = conflictNote(reader, target, other, now);
+        const { note, matches } = conflictNote(reader, target, other, now, true);
         current.set(note.key, note);
         if (note.audience === "onlyYou") {
-          retires.set(note.key, note);
+          retires.set(note.key, { key: note.key, claim: note.claim, audience: note.audience });
           retireProofs.set(note.key, other.revision);
         }
         if (!matches) useBlocked ??= CONFLICT_CHANGED;
@@ -134,12 +166,16 @@ export async function readReviewCard(
     }
     assertNoSecrets(group.entry);
     const sourcePaths = new Set(group.members.map(({ item }) => item.source.checkout).filter((path) => active.has(path)));
-    const paths = [...point.row.sources.checkouts.filter((path) => sourcePaths.delete(path)), ...sourcePaths];
+    const paths = [...point.sources.checkouts.filter((path) => sourcePaths.delete(path)), ...sourcePaths];
     const { row } = reviewPoint(repoId, group, checkout, paths.length ? paths : [checkout], active,
       current.size ? { current: [...current.values()] } : undefined);
     if (useBlocked) row.disabled = { ...row.disabled, use: useBlocked };
+    const evidence = group.entry.mex.source.quote;
+    const checks = group.entry.mex.checks.slice(0, 64).map(check => Object.keys(check.files).join(", ").slice(0, 4096)).filter(Boolean);
     return {
-      card: { ...row, text: stripHidden(group.entry.text).trim() }, group, checkout, retires: [...retires.values()],
+      card: { ...row, text: stripHidden(group.entry.text).trim(), checks,
+        evidence: evidence ? [{ label: "Source excerpt", text: stripHidden(evidence).slice(0, 32768) }] : undefined,
+      }, group, checkout, retires: [...retires.values()],
       effectsRevision: hash(JSON.stringify([...retireProofs])),
     };
   });

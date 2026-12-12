@@ -1,4 +1,4 @@
-import { MachineDeepOfferSchema, MachineDeepRunSchema, MachineJobsSchema, MachineSetupAnswerResultSchema, MachineSetupLearningSchema,
+import { MachineDeepOfferSchema, MachineDeepRunSchema, MachineJobsSchema, MachineReviewQueueSchema, MachineSetupAnswerResultSchema, MachineSetupLearningSchema,
   MachineSetupSnapshotSchema, MachineSetupStepSchema, type MachineSetupQuestion, type MachineSetupStep } from "@mex/hub-contracts/machine";
 import * as children from "node:child_process";
 import { randomUUID } from "node:crypto";
@@ -616,6 +616,32 @@ describe("machine Setup question decisions", () => {
     app = connect();
     expect((await setup(repo)).questions).toEqual([]);
     expect(Object.values(readAnswers(writer.location, repo.id).answers).map(answer => answer.choice)).toEqual(["1", "skip", "skip"]);
+  });
+
+  it("moves skipped setup questions to Review and saves the same answer only once", async () => {
+    const repo = project();
+    moreQuestions(repo);
+    const [first] = (await setup(repo)).questions;
+    expect(first).toBeDefined();
+    const skip = await post(setupPath(repo, "questions"), { action: "answer", question: ref(first!), choice: "skip" });
+    expect(skip.status).toBe(200);
+    const review = async () => MachineReviewQueueSchema.parse(await (await request("/review?repo=" + repo.id)).json());
+    const card = await vi.waitFor(async () => {
+      const current = (await review()).cards.find(card => card.category === "question");
+      expect(current).toBeDefined();
+      return current!;
+    });
+    expect(card.claim).toBe(first!.question);
+    expect(card.choices?.map(choice => choice.label)).toEqual(first!.choices.map(choice => choice.label));
+    const path = "/review/cards/" + encodeURIComponent(card.key) + "/answer";
+    const body = { choice: first!.choices[0].key, expectedRevision: card.revision };
+    const results = await Promise.all([post(path, body, "review-answer"), post(path, body, "review-answer")]);
+    expect(results.map(response => response.status)).toEqual([200, 200]);
+    expect(readAnswers(writer.location, repo.id).answers[first!.id]).toMatchObject({ choice: body.choice, label: first!.choices[0].label });
+    const after = await review();
+    expect(after.cards).toEqual([]);
+    expect(after.answered?.items).toMatchObject([{ choice: first!.choices[0].label }]);
+    expect((await setup(repo)).questions.some(question => question.id === first!.id)).toBe(false);
   });
 
   it("saves different answers to current questions as one repo request and rejects a stale batch without writing", async () => {

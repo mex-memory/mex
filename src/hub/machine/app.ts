@@ -29,7 +29,7 @@ import { readKnowledgeLanding } from "./knowledge-landing.js";
 import { readKnowledgePage } from "./knowledge-list.js";
 import { RuleFilesData } from "./knowledge-rules.js";
 import { KnowledgeConflict, KnowledgeReplays, KnowledgeWrites, knowledgeReadProblem, knowledgeWriteProblem } from "./knowledge-writes.js";
-import { invalidReview, readReviewCard, readReviewPage, reviewUnavailable } from "./review.js";
+import { invalidReview, readReviewResponse, readReviewPage, reviewUnavailable } from "./review.js";
 import { ReviewProblem, ReviewWrites, reviewWriteProblem } from "./review-writes.js";
 import type { ReviewDependencies } from "../../review/actions.js";
 import { checkHost, checkPageOrigin, checkWrite, HubRequestError, isBootstrapToken, type HubSession, type HubSessions, type RequestAddress } from "./security.js";
@@ -106,7 +106,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
     try { return use(writer); } finally { writer.close(); }
   };
 
-  const home = new HomeData(location, now);
+  const home = new HomeData(location, now, options.env);
   const knowledge = new KnowledgeData(location, now, options.env);
   const briefs = new KnowledgeBriefs(location, options.env);
   const ruleFiles = new RuleFilesData(location, now);
@@ -279,7 +279,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   });
 
   app.get("/api/v1/review/cards/:key", async (context) => {
-    try { return context.json((await readReviewCard(home, location, context.req.param("key"), now(), options.env)).card); }
+    try { return context.json(await readReviewResponse(home, location, context.req.param("key"), now(), options.env)); }
     catch (error) { throw error instanceof HubRequestError ? error : reviewUnavailable(); }
   });
 
@@ -509,8 +509,9 @@ export function createMachineHubApp(options: MachineHubOptions) {
     events.controlsChanged("setup");
     if (result.questions.some(({ outcome }) => outcome?.status !== "skipped")) {
       events.controlsChanged("jobs");
-      void changed(repoId, true).catch(() => { /* The next snapshot picks up the durable answer. */ });
     }
+    void changed(repoId, result.questions.some(({ outcome }) => outcome?.status !== "skipped"))
+      .catch(() => { /* The next snapshot picks up the durable answer. */ });
     return result;
   }));
 

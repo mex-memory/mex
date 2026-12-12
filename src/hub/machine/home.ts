@@ -21,7 +21,9 @@ function refreshSignal(location: LocationOptions): string {
       AND (kind='file-index' OR kind GLOB 'graph-*' OR kind GLOB 'learn*')
     ORDER BY finished_at DESC,id DESC LIMIT 16`));
   // hooks.db changes with every hook call, so only a new check counts there.
-  const verdict = readStore(openHooksReadOnly, location, (hooks) => hooks?.get("SELECT max(checked_at) AS at FROM verdicts"));
+  const verdict = readStore(openHooksReadOnly, location, (hooks) => hooks?.get(`SELECT
+    (SELECT max(checked_at) FROM verdicts) AS at,
+    (SELECT max(ts) FROM notices_shown WHERE notice_id GLOB '*.preview') AS preview_seen`));
   // Review decisions in the terminal are visible on the same cheap refresh interval.
   const { record } = recordLocation({ ...location, create: false });
   const review = [record, record + "-wal"].map((path) => {
@@ -54,7 +56,7 @@ export class HomeData {
   #generation = 0;
   #snapshotGeneration = 0;
 
-  constructor(private readonly location: LocationOptions, private readonly now: () => number) {}
+  constructor(private readonly location: LocationOptions, private readonly now: () => number, private readonly env?: NodeJS.ProcessEnv) {}
 
   get generation(): number { return this.#generation; }
 
@@ -155,7 +157,11 @@ export class HomeData {
           signal = this.#signal();
         }
         if (!only) this.#lastSignal = signal ?? this.#lastSignal;
-        this.#snapshot = await takeHomeSnapshot(this.location, this.#snapshot, this.now, this.#stop.signal, only);
+        this.#snapshot = import.meta.url.endsWith(".ts")
+          ? await takeHomeSnapshot(this.location, this.#snapshot, this.now, this.#stop.signal, only, this.env)
+          : await import("./review-worker.js").then(({ runReviewWorker }) => runReviewWorker({
+            type: "snapshot", location: this.location, env: this.env, previous: this.#snapshot, now, only,
+          }, this.#stop.signal));
         this.#snapshotGeneration++;
       } catch { /* Keep the last good in-memory snapshot. */ }
       finally {

@@ -70,7 +70,7 @@ function readKnowledge(reader: RecordReader, hooks: RecordReader | undefined, pr
 
 /** Project failures retain that project's last sample. Only small aggregates survive each iteration. */
 export async function takeHomeSnapshot(
-  location: LocationOptions, previous: HomeSnapshot | undefined, now: () => number, signal: AbortSignal, only?: string,
+  location: LocationOptions, previous: HomeSnapshot | undefined, now: () => number, signal: AbortSignal, only?: string, env?: NodeJS.ProcessEnv,
 ): Promise<HomeSnapshot> {
   const budgetSignal = AbortSignal.timeout(HOME_SNAPSHOT_BUDGET_MS);
   const remaining = AbortSignal.any([signal, budgetSignal]);
@@ -81,7 +81,8 @@ export async function takeHomeSnapshot(
   };
   await setImmediate(undefined, { signal });
   const start = now();
-  const { home } = recordLocation({ ...location, create: false });
+  const resolved = recordLocation({ ...location, create: false });
+  const { home } = resolved;
   const projects = only ? new Map(previous?.projects) : new Map<string, ProjectSnapshot>();
   let ids: string[];
   let partial: string | undefined;
@@ -120,7 +121,7 @@ export async function takeHomeSnapshot(
         knowledgeIncomplete = false;
       }
       catch { /* Keep the last good Knowledge counts. */ }
-      review = await projectReview(reader, usableHooks, id, home, paths, start, budget, remaining, prior?.review);
+      review = await projectReview(reader, usableHooks, id, resolved, paths, start, budget, remaining, prior?.review, env);
     } catch {
       if (signal.aborted) throw signal.reason;
       review = prior && prior.review.bytes <= budget ? { ...prior.review, partial: REVIEW_READ_NOTE } : emptyReview(REVIEW_READ_NOTE);

@@ -59,6 +59,7 @@ export function useFixtureReview(
   function remove(key: string) {
     if (!current.current) return;
     const next = reviewSnapshot(current.current.cards.filter((card) => card.key !== key), current.current.updatingSince);
+    next.answered = current.current.answered;
     previews.current.delete(key);
     current.current = next;
     setQueue(next);
@@ -117,6 +118,11 @@ export function useFixtureReview(
     const finish = (outcome: "kept" | "shared" | "used" | "keptCurrent" | "retired", toast: string, knowledgeKey = note.key) => {
       const word = outcome === "shared" ? "Shared" : outcome === "used" ? "Used" : outcome === "kept" ? "Kept" : undefined;
       completed.current.set(key, { type: "alreadyHandled", outcome: word });
+      if (current.current) {
+        const choice = outcome === "keptCurrent" ? "Kept the old one" : outcome === "retired" ? "Retired" : word ?? toast;
+        const items = [{ id: card.cardId, repoId: card.repoId, at, choice, knowledgeKey }, ...(current.current.answered?.items ?? [])];
+        current.current = { ...current.current, answered: { total: items.length, items } };
+      }
       return { type: "applied" as const, outcome, toast, knowledgeKey };
     };
 
@@ -139,6 +145,7 @@ export function useFixtureReview(
         if (!retired) throw stale;
         knowledge.applyReview(at, undefined, [retired.key]);
         return finish("retired", "Moved to Forgotten", retired.key);
+      default: throw new Error("This action isn’t available on the sample card.");
     }
   }
 

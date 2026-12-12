@@ -3,6 +3,8 @@ import type { LocationOptions } from "../../record/location.js";
 import { claimHash } from "../../knowledge/state.js";
 import { groupId, storedItems } from "../../review/state.js";
 import { boundedSetting, readStore } from "./read.js";
+import { conflictDecision, readConflict } from "../../review/conflicts.js";
+import { reviewAnswerPrefix } from "../../review/answers.js";
 
 export type ReviewOutcome = "Kept" | "Shared" | "Used" | null;
 
@@ -11,10 +13,18 @@ export function reviewOutcome(location: LocationOptions, repoId: string, cardId:
   return readStore(openRecordReadOnly, location, (reader) => {
     if (!reader?.project(repoId)) return undefined;
     if (cardId.startsWith("rv_conflict_")) {
+      const conflict = readConflict(reader, repoId, cardId);
+      const decision = conflict && JSON.parse(boundedSetting(reader, repoId, conflictDecision(conflict), 16) ?? "null");
+      if (decision === "Kept" || decision === "Used") return decision;
       const row = reader.get<{ state: string }>(
         "SELECT state FROM review WHERE project_id=? AND id=? AND reason='contradiction'", repoId, cardId,
       );
       return row?.state === "accepted" ? "Used" : row?.state === "dismissed" ? null : undefined;
+    }
+    const answer = boundedSetting(reader, repoId, reviewAnswerPrefix + cardId, 4096);
+    if (answer) {
+      const { choice } = JSON.parse(answer);
+      return choice === "Kept" || choice === "Shared" ? choice : null;
     }
     // Normal card IDs are derived from grouped claims, not primary keys.
     const ids: string[] = [];

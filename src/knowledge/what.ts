@@ -70,14 +70,14 @@ function checkSession(session: string): void {
 }
 
 /** Asks the hook binary, the only writer of session records, so the wording is the one hooks use. */
-export function askHook(mode: "--what" | "--session-pause" | "--judge-preview", request: Record<string, unknown>): unknown {
-  const binary = rankBinary();
+export function askHook(mode: "--what" | "--session-pause" | "--judge-preview", request: Record<string, unknown>, env = process.env, home?: string): unknown {
+  const binary = rankBinary(home, env);
   if (!binary) return undefined;
   const result = spawnSync(binary, [mode], {
     input: JSON.stringify(request), encoding: "utf8", windowsHide: true,
     // Leaves room for a first start on Windows, which scans a new executable.
     timeout: 10_000, maxBuffer: 4 * 1024 * 1024,
-    env: { ...process.env, MEX_BACKGROUND: "1" },
+    env: { ...env, MEX_BACKGROUND: "1" },
   });
   if (result.error || (result.status !== 0 && result.status !== 1)) throw new KnowledgeError("RECORD_UNAVAILABLE", "MEX couldn't read its session record. Try again.");
   try { return JSON.parse(result.stdout); }

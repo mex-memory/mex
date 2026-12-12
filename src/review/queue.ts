@@ -1,6 +1,6 @@
 import { join, relative, sep } from "node:path";
 import { reviewReason } from "./reasons.js";
-import { readConflict, type StoredConflict } from "./conflicts.js";
+import { conflictDecision, readConflict, type StoredConflict } from "./conflicts.js";
 import { openRecordReadOnly } from "../record/index.js";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
 import { containedDirectory, readEntryFile } from "../knowledge/files.js";
@@ -70,7 +70,8 @@ export function snapshotReview(reader: ReviewReader, project: string, home: stri
     const created = Date.parse(row.created_at), expires = created + REVIEW_DAYS * 86400000;
     if (row.reason !== "contradiction" || !Number.isFinite(created) || created > now || now >= expires) return [];
     const conflict = readConflict(reader, project, row.id);
-    if (!conflict || conflict.checkout !== root || !conflict.entry.mex.source.producer || conflict.entry.mex.id !== row.entry_id) return [];
+    if (!conflict || conflict.checkout !== root || !conflict.entry.mex.source.producer || conflict.entry.mex.id !== row.entry_id
+      || reader.setting(project, conflictDecision(conflict))) return [];
     if (limits) account(JSON.stringify(conflict));
     return [{ id: row.id, entry: conflict.entry, reason: row.reason, sources: 1, createdAt: row.created_at,
       expiresAt: new Date(expires).toISOString(), checkedByModel: !!conflict.entry.mex.source.model,

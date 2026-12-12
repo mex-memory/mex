@@ -374,7 +374,7 @@ describe("MEX dashboard", () => {
     renderHub();
     expect(await screen.findByRole("heading", { name: "All repos", level: 1 })).toBeVisible();
     await act(() => beat(streams.at(-1)));
-    await waitFor(() => expect(document.title).toBe("(2) MEX"));
+    await waitFor(() => expect(document.title).toBe("(3) MEX"));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const initial = streams.length;
     act(() => streams.at(-1)?.onerror?.());
@@ -445,6 +445,6 @@ describe("MEX dashboard", () => {
     const navigation = screen.getByRole("navigation", { name: "Primary" });
     expect(within(navigation).getAllByRole("link").map(link => link.textContent?.trim())).toEqual(["Home", "Knowledge", "Activity", "Settings"]);
     act(() => client.setQueryData(["jobs"], []));
-    await waitFor(() => expect(document.title).toBe("(2) MEX"));
+    await waitFor(() => expect(document.title).toBe("(3) MEX"));
   });
 });

@@ -236,11 +236,11 @@ test("Home scopes Sessions, shares Review actions, and clears resolved causes", 
   await open(page, "/");
   await expect(page.getByRole("heading", { name: "All repos", exact: true })).toBeVisible();
   await expect(page.getByText("Repo folder missing")).toBeVisible();
-  await expect(page.getByRole("link", { name: "See all 5 in Review" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "See all 7 in Review" })).toBeVisible();
   const first = page.getByRole("article", { name: cards[0].claim });
   await first.getByRole("button", { name: "Keep for me" }).click();
   await expect(first).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "See all 4 in Review" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "See all 6 in Review" })).toBeVisible();
   data.codexApproval = false;
   await page.getByRole("button", { name: "Check again" }).click();
   await expect(page.getByText(/hasn’t approved/)).toHaveCount(0);

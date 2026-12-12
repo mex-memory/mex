@@ -2,6 +2,8 @@ import { isDeepStrictEqual } from "node:util";
 import { gitMissingSentence, gitRefusedSentence, gitSlowSentence, runGit } from "../git-run.js";
 import { join } from "node:path";
 import { z } from "zod";
+import { recordReviewAnswer } from "./answers.js";
+import { conflictDecision } from "./conflicts.js";
 import { openRecord, openRecordReadOnly, type RecordWriter } from "../record/index.js";
 import { repositoryRoot, realPath } from "../record/project.js";
 import { knowledgeProject, type KnowledgeOptions } from "../knowledge/context.js";
@@ -120,8 +122,10 @@ async function prepare(selector: string, action: ReviewAction, { text, fields }:
   const message = action === "share" ? "Share this rule in the current working tree." : action === "keep" ? "Keep this rule personal; never ask about this claim again." : "Save this correction personally. Its checks must be recorded before sharing.";
   return { preview: { id: group.id, action, revision, diff, message }, group, entry, team, notes, at, names };
 }
-function finish(writer: RecordWriter, project: string, prepared: Pick<Prepared, "group" | "entry">, action: ReviewAction): void {
+function finish(writer: RecordWriter, project: string, prepared: Pick<Prepared, "group" | "entry">, action: ReviewAction, now: number): void {
   const { group, entry } = prepared;
+  const choice = action === "share" ? "Shared" : action === "edit" ? "Edited" : "Kept";
+  recordReviewAnswer(writer, project, group.id, now, choice, `${project}:${action === "share" ? "team" : "onlyYou"}:${entry.mex.id}`);
   if (action === "keep") put(writer, project, `review.keep.${claimHash(group.entry.text).slice(7)}`, { version: 1 });
   for (const { row, item } of group.members) {
     writer.db.prepare("UPDATE review SET state=? WHERE id=? AND project_id=? AND state='pending'").run(action === "share" ? "accepted" : "dismissed", row.id, project);
@@ -183,7 +187,7 @@ async function recoverShare(selector: string, options: KnowledgeOptions, expecte
         const fresh = prepareTeamWrite(intent.group.entry, { ...options, projectPath: project.root }, intent.group.entry.mex.source.quote);
         if (fresh.before !== team.after || fresh.after !== team.after) throw stale();
         sourceProof(writer, project.projectId, intent.group);
-        finish(writer, project.projectId, { group: intent.group, entry: intent.group.entry }, "share");
+        finish(writer, project.projectId, { group: intent.group, entry: intent.group.entry }, "share", deps.clock());
         writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(project.projectId, intentKey(expected)); writer.db.exec("COMMIT");
       } catch (error) { writer.db.exec("ROLLBACK"); throw error; }
     });
@@ -219,6 +223,7 @@ export async function reviewAction(selector: string, action: ReviewAction, optio
   const prepared = await prepare(selector, action, input, options, deps, selection);
   if (!input.apply) return { applied: false, preview: shownPreview(action, prepared, deps) };
   if (!expected || expected !== prepared.preview.revision) throw stale();
+  const decidedAt = (overrides.clock ?? defaults.clock)();
   const project = knowledgeProject(options);
   const validate = (writer: RecordWriter) => {
     const current = choose(snapshotReview(writer, project.projectId, project.location.home, project.root, deps.clock(), selection?.limits), prepared.group.id, selection);
@@ -240,6 +245,9 @@ export async function reviewAction(selector: string, action: ReviewAction, optio
           validate(writer);
           if (readNotes(project.location.home, project.projectId).digest !== prepared.notes.digest) throw stale();
         },
+      }, (writer) => {
+        put(writer, project.projectId, conflictDecision(conflict), "Used");
+        recordReviewAnswer(writer, project.projectId, id, decidedAt, "Used the new one", `${project.projectId}:onlyYou:${conflict.entry.mex.id}`);
       });
       if (result.status !== "accepted") throw new KnowledgeError("PROPOSAL_WITHHELD", `The proposal could not be saved (${result.reason}).`);
     } else {
@@ -248,6 +256,10 @@ export async function reviewAction(selector: string, action: ReviewAction, optio
         writer.db.exec("BEGIN IMMEDIATE");
         validate(writer);
         writer.db.prepare("UPDATE review SET state='dismissed' WHERE id=? AND project_id=? AND state='pending'").run(id, project.projectId);
+        put(writer, project.projectId, conflictDecision(conflict), "Kept");
+        const current = conflict.conflicts[0];
+        recordReviewAnswer(writer, project.projectId, id, decidedAt, "Kept the old one",
+          current && `${project.projectId}:${current.level === "personal" ? "onlyYou" : current.level}:${current.id}`);
         // Learn deeper stores a source proof for a proposal sent to Review. Keep drops the proposal, so its proof goes too,
         // unless a saved note or another open card still uses that id.
         const proposed = conflict.entry.mex.id;
@@ -274,13 +286,13 @@ export async function reviewAction(selector: string, action: ReviewAction, optio
           put(writer, project.projectId, intentKey(input.expect!), ShareIntent.parse({ version: 1, root: project.root, preview: prepared.preview, group: prepared.group }));
           writer.db.exec("COMMIT"); writer.db.exec("BEGIN IMMEDIATE"); validate(writer);
           applyTeamWrite(prepared.team!, prepared.team!.revision, { ...options, projectPath: project.root }, prepared.entry.mex.source.quote);
-          finish(writer, project.projectId, prepared, action);
+          finish(writer, project.projectId, prepared, action, decidedAt);
           writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(project.projectId, intentKey(input.expect!)); writer.db.exec("COMMIT");
         } catch (error) { writer.db.exec("ROLLBACK"); throw error; }
       });
     } else {
       const files = new Map(prepared.notes.files); files.set(prepared.entry.mex.id, serializeEntry(prepared.entry));
-      publishNotes(writer, project.projectId, prepared.notes, files, () => finish(writer, project.projectId, prepared, action), { validate: () => validate(writer) });
+      publishNotes(writer, project.projectId, prepared.notes, files, () => finish(writer, project.projectId, prepared, action, decidedAt), { validate: () => validate(writer) });
     }
     return { applied: true, preview: prepared.preview };
   } finally { writer.close(); }

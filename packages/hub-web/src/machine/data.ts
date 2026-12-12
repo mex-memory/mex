@@ -155,6 +155,7 @@ export function useHubEvents(checkSession: () => void): HubEventState {
       const parsed = MachineChangeEventSchema.safeParse(data);
       if (parsed.success) {
         const topics = new Set(parsed.data.topics);
+        if (topics.has("review")) void client.invalidateQueries({ queryKey: ["machine", "projects"] }, { cancelRefetch: false });
         if (topics.has("home") || topics.has("knowledge")) topics.add("review");
         if (topics.has("jobs")) void refresh("deep-run");
         for (const topic of topics) void refresh(topic);

@@ -14,7 +14,9 @@ import { openRecord, type RecordWriter } from "../../../record/index.js";
 import { propose, type Proposal } from "../../../knowledge/gate.js";
 import { producerEntryId } from "../../../knowledge/producers.js";
 import { reviewAction } from "../../../review/actions.js";
-import { stageConflict } from "../../../review/conflicts.js";
+import { stageUpkeep, upkeepAction } from "../../../knowledge/upkeep.js";
+import * as previews from "../../../review/preview.js";
+import { readConflict, stageConflict } from "../../../review/conflicts.js";
 import { groupId, learningReviewId, stageReview } from "../../../review/state.js";
 import { createMachineHubApp } from "../app.js";
 import { HubSessions } from "../security.js";
@@ -70,7 +72,7 @@ function request(path: string, init: RequestInit = {}, signed = true) {
   return app.request(ORIGIN + "/api/v1" + path, { ...init, headers });
 }
 
-const git = (path: string, ...args: string[]) => execFileSync("git", ["-C", path, ...args], { stdio: "pipe" });
+const git = (path: string, ...args: string[]) => execFileSync("git", ["-C", path, ...args], { stdio: "pipe", windowsHide: true, timeout: 5_000 });
 function project(name: string) {
   const path = join(base, name);
   mkdirSync(path);
@@ -599,4 +601,113 @@ it("publishes Review and Home changes to both tabs after Review and Knowledge wr
     await expectChange();
     expect((await queue()).total).toBe(0);
   } finally { await Promise.all(readers.map((tab) => tab.cancel())); }
+});
+
+it("V1 V3 G3 clears terminal decisions live and reports the recorded choice to a stale click", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  const repo = project("terminal");
+  const waiting = stage(repo, entry("clikeep", "run the linter."), at(-1000));
+  const card = await detail(waiting.key);
+  const stream = (await request("/events")).body!.getReader();
+  const decode = async () => new TextDecoder().decode((await stream.read()).value);
+  try {
+    expect(await decode()).toContain(": connected");
+    const options = { ...location(), projectPath: repo.path };
+    const deps = { clock: now };
+    const shown = await reviewAction(card.cardId, "keep", options, {}, deps);
+    await reviewAction(card.cardId, "keep", options, { apply: true, expect: shown.preview.revision }, deps);
+    clock += 15_000;
+    vi.advanceTimersByTime(15_000);
+    const after = await settled();
+    expect(after.cards).toEqual([]);
+    expect(after.answered).toEqual({ total: 1, items: [{
+      id: card.cardId, at: at(), repoId: repo.id, choice: "Kept", knowledgeKey: repo.id + ":onlyYou:mx_clikeep",
+    }] });
+    clock += 3_000;
+    vi.advanceTimersByTime(3_000);
+    expect(await decode()).toContain('"review"');
+    const old = await post(card.key, "keep", { expectedRevision: card.revision });
+    expect(old.status).toBe(409);
+    expect(await old.json()).toMatchObject({ code: "ALREADY_HANDLED", outcome: "Kept" });
+  } finally { await stream.cancel(); }
+});
+
+it("V2 merges the same contradiction across producers and checkouts and settles both", async () => {
+  const repo = project("duplicate"), linked = worktree(repo, "other");
+  const { key } = await conflictingNotes(repo);
+  const id = key.split(":")[1];
+  const original = readConflict(writer, repo.id, id)!;
+  stageConflict(writer, repo.id, { ...original, checkout: linked, evidence: ["different source"],
+    entry: { ...original.entry, mex: { ...original.entry.mex, source: { ...original.entry.mex.source, ref: "different source" } } },
+  }, new Date(at(-1_000)));
+  const page = await settled();
+  expect(page.cards.filter(card => card.contradiction)).toHaveLength(1);
+  const card = page.cards[0];
+  expect((await post(card.key, "keepCurrent", { expectedRevision: card.revision })).status).toBe(200);
+  expect((await queue()).cards).toEqual([]);
+});
+
+it.each(["keepBoth", "mergeLater"] as const)("C3 records %s and leaves both moved repo data folders alone", async action => {
+  const repo = project("moved");
+  const oldId = "f-" + "b".repeat(24);
+  const id = "project-data-" + oldId + "-" + repo.id;
+  for (const [scope, content] of [[oldId, "old copy"], [repo.id, "current copy"]]) {
+    mkdirSync(join(home, "projects", scope), { recursive: true });
+    writeFileSync(join(home, "projects", scope, "sentinel"), content);
+  }
+  writer.db.prepare("INSERT INTO notices VALUES(?,?,?,?)").run(id, "project-data-conflict", "Both folders were kept.", at());
+  const card = (await settled()).cards[0];
+  expect(card).toMatchObject({ category: "dataConflict", actions: ["keepBoth", "mergeLater"] });
+  const answer = await post(card.key, action, { expectedRevision: card.revision });
+  expect(answer.status).toBe(200);
+  expect((await queue()).cards).toEqual([]);
+  expect(writer.setting(repo.id, "review.move." + id)).toBe(action);
+  expect(readFileSync(join(home, "projects", oldId, "sentinel"), "utf8")).toBe("old copy");
+  expect(readFileSync(join(home, "projects", repo.id, "sentinel"), "utf8")).toBe("current copy");
+});
+
+it("V1 V5 uses the upkeep commands and leaves ignored rules available", async () => {
+  const repo = project("upkeep");
+  const base = entry("verifyme", "run the linter.");
+  const item = { ...base, mex: { ...base.mex, id: producerEntryId("learn-deeper", "verifyme"),
+    source: { type: "docs" as const, ref: "Repository guide", producer: "learn-deeper" as const },
+  } };
+  const { file, raw } = save(notes(repo.id), item);
+  const root = { checkout: repo.path, id: item.mex.id, path: file, level: "personal" as const, entryHash: hash(raw) };
+  stageUpkeep(writer, repo.id, { ...root, kind: "age" }, "This rule has gone 90 days without verification.", "age", clock - 1000);
+  writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(repo.id, "learning.noise." + item.mex.id, '{"at":"2026-11-24"}');
+  stageUpkeep(writer, repo.id, { ...root, kind: "noise" }, "This rule was often dismissed.", "noise", clock - 500);
+  const page = await settled();
+  expect(page.cards.map(card => card.actions)).toEqual([["verify"], ["restore"]]);
+  expect(readFileSync(file, "utf8")).toBe(raw);
+  const restore = page.cards[1];
+  expect((await post(restore.key, "restore", { expectedRevision: restore.revision })).status).toBe(200);
+  expect(writer.setting(repo.id, "learning.noise." + item.mex.id)).toBeUndefined();
+  expect((await queue()).cards.map(card => card.actions)).toEqual([["verify"]]);
+  upkeepAction("verify", item.mex.id, { ...location(), projectPath: repo.path }, clock);
+  const old = await post(page.cards[0].key, "verify", { expectedRevision: page.cards[0].revision });
+  expect(old.status).toBe(404);
+  expect(readFileSync(file, "utf8")).toBe(raw);
+});
+
+it("reviews the exact native rule preview and masks unsafe diffs", async () => {
+  const repo = project("rule-preview");
+  const first = { id: "judge.fix." + "a".repeat(24) + ".preview", agent: "codex", session: "one", text: "-old\n+new", hash: "a".repeat(64) };
+  const secret = { ...first, id: "judge.fix." + "b".repeat(24) + ".preview", text: "DB_PASSWORD=privatepassword12345" };
+  let pending = [first, secret];
+  vi.spyOn(previews, "rulePreviews").mockImplementation(() => pending);
+  const record = vi.spyOn(previews, "recordPreviewSeen").mockImplementation((_path, item) => {
+    pending = pending.filter(preview => preview !== item);
+    return { recorded: true, message: "Recorded" };
+  });
+  writer.db.prepare("INSERT INTO notices VALUES(?,?,?,?)").run(first.id, "judge-preview.test", "test data", at());
+  const page = await settled();
+  const cards = await Promise.all(page.cards.map(card => detail(card.key)));
+  const blocked = cards.find(card => card.disabled?.approvePreview)!;
+  expect(blocked.diff).toBe("[Hidden private text]");
+  expect((await post(blocked.key, "approvePreview", { expectedRevision: blocked.revision })).status).toBe(409);
+  const card = cards.find(card => card.diff === first.text)!;
+  expect((await post(card.key, "approvePreview", { expectedRevision: card.revision })).status).toBe(200);
+  expect(record).toHaveBeenCalledExactlyOnceWith(repo.path, first, expect.objectContaining({ home }));
+  expect((await queue()).cards).toHaveLength(1);
 });
