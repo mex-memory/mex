@@ -1,6 +1,6 @@
 import { EventEmitter } from "node:events";
 import { describe, expect, it, vi } from "vitest";
-import { openHubBrowser } from "../browser.js";
+import { openDashboardBrowser, openHubBrowser } from "../browser.js";
 
 describe("openHubBrowser", () => {
   it.each([
@@ -48,5 +48,28 @@ describe("openHubBrowser", () => {
       platform: "linux",
       spawn: spawnProcess,
     })).not.toThrow();
+  });
+});
+
+describe("openDashboardBrowser", () => {
+  const url = "http://127.0.0.1:4317/#token";
+  it.each([["exit", 0, "opened"], ["exit", 1, "failed"], ["error", new Error("ENOENT"), "failed"]] as const)(
+    "observes immediate %s (%s)", async (event, value, result) => {
+      const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
+      const opened = openDashboardBrowser(url, { spawn: vi.fn(() => child) as never });
+      child.emit(event, value);
+      await expect(opened).resolves.toBe(result);
+      expect(child.unref).toHaveBeenCalledOnce();
+    },
+  );
+
+  it("stops waiting for a launcher that stays running", async () => {
+    vi.useFakeTimers();
+    try {
+      const child = Object.assign(new EventEmitter(), { unref: vi.fn() });
+      const opened = openDashboardBrowser(url, { spawn: vi.fn(() => child) as never });
+      await vi.advanceTimersByTimeAsync(300);
+      await expect(opened).resolves.toBe("opened");
+    } finally { vi.useRealTimers(); }
   });
 });
