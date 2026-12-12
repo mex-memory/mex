@@ -296,27 +296,20 @@ describe("Review fixtures", () => {
     expect(queue().getAllByRole("link")).toHaveLength(8);
   });
 
-  it("links Home's tile, card action and scoped rule rows directly to Review", async () => {
+  it("links Home's Review count to the matching repo scope", async () => {
     const user = renderAt("/?fixture=home");
-    const tile = await screen.findByRole("link", { name: "Needs you" });
-    await user.click(tile);
+    const all = await screen.findByRole("link", { name: /See all \d+ in Review/ });
+    await user.click(all);
     expect(await screen.findByRole("heading", { name: "Review", level: 1 })).toBeVisible();
     expect(window.location.pathname).toBe("/knowledge/review");
 
-    await user.click(screen.getByRole("link", { name: "Home" }));
-    const card = within(await screen.findByRole("region", { name: "Needs you" }));
-    await user.click(card.getByRole("link", { name: "Open Review" }));
-    expect(window.location.pathname).toBe("/knowledge/review");
-    expect(screen.queryByRole("dialog")).toBeNull();
-
     await chooseRepo(user, "Storefront");
     await user.click(screen.getByRole("link", { name: "Home" }));
-    expect(screen.getByRole("link", { name: "Needs you" })).toHaveAttribute("href", "/repos/storefront/knowledge/review?fixture=home");
-    const scoped = within(screen.getByRole("region", { name: "Needs you" }));
-    expect(scoped.getByRole("link", { name: "Open Review" })).toHaveAttribute("href", "/repos/storefront/knowledge/review?fixture=home");
-    await user.click(scoped.getByRole("link", { name: new RegExp("^" + normal) }));
-    expect(window.location.pathname).toBe("/repos/storefront/knowledge/review/storefront%3Atype-check");
-    expect(heading(normal)).toHaveFocus();
+    const scoped = await screen.findByRole("link", { name: /See all \d+ in Review/ });
+    expect(scoped).toHaveAttribute("href", "/repos/storefront/knowledge/review?fixture=home");
+    await user.click(scoped);
+    expect(window.location.pathname).toBe("/repos/storefront/knowledge/review");
+    expect(screen.queryByRole("dialog")).toBeNull();
   });
 
   it("keeps the Review tab unnumbered as the queue and repo change", async () => {
