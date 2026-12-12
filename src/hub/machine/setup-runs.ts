@@ -10,6 +10,7 @@ import { enqueueJobIn, inJobTransaction, requestJob, type JobRow } from "../../r
 import type { LocationOptions } from "../../record/location.js";
 import { recordBusy, waitForRecordWriter } from "../../record/writer-wait.js";
 import { displayPath } from "../../repo-start/place.js";
+import { readFactFile, type SetupRun } from "../../repo-start/facts.js";
 import { setupDiskFull } from "../../repo-start/setup-errors.js";
 import {
   BUSY_FAILED, BUSY_RETRYING, DISK_FULL, REPO_SETUP, SETTING_UP, SETUP_LIMIT, jobActive, setupCheckpoint, setupForPath,
@@ -74,6 +75,7 @@ function projectRun(read: Read, row: JobRow) {
     ? row : children.find(child => child.state === "failed" || child.state === "waiting" && child.reason === DISK_FULL);
   const folder = problem?.kind === "file-index" ? skippedFolderFromError(problem.reason ?? "") : undefined;
   const skipped = index && (JSON.parse(index.params) as IndexJobParams).setup?.skip.length;
+  const canSkip = folder && (skipped ?? 0) < 32;
   const localState = stepState(row);
   const progressMatch = /^(\d[\d,]*) of (\d[\d,]*) files$/u.exec(index?.progress ?? "");
   const progress = progressMatch ? { done: Number(progressMatch[1]!.replaceAll(",", "")), total: Number(progressMatch[2]!.replaceAll(",", "")) } : undefined;
@@ -108,7 +110,7 @@ function projectRun(read: Read, row: JobRow) {
     repoId: checkpoint.repoId ?? null, state, steps,
     ...(state === "queued" ? { ahead: ahead(read, row) } : {}),
     ...(problem ? { problem: { message: safeFailure(problem), ...(folder ? { folder } : {}),
-      actions: problem.reason === BUSY_RETRYING ? [] : folder ? ["retry", "skipFolder"] : ["retry"] } } : {}),
+      actions: problem.reason === BUSY_RETRYING ? [] : canSkip ? ["retry", "skipFolder"] : ["retry"] } } : {}),
     ...(checkpoint.changed ? { note: "The repo changed during setup. MEX read the changed files again." } : {}),
     revision: setupRevision([row.id, row.state, row.batch, row.reason, row.failures, row.params, row.checkpoint,
       children.map(child => [child.id, child.state, child.batch, child.reason, child.failures, child.params, child.updated_at])]),
@@ -160,8 +162,11 @@ export function startSetupRuns(writer: RecordWriter, body: unknown, env: NodeJS.
         return { path, outcome: "alreadySettingUp", reason, runId: previous.id, repoId: setupCheckpoint(previous).repoId };
       }
       const checkout = writer.db.prepare("SELECT project_id FROM checkouts WHERE path=?").get(place.root);
-      if (checkout && (!previous || previous.state === "done" || previous.state === "done with gaps")) {
-        return { path, outcome: "alreadySetUp", reason: "Already set up", repoId: String(checkout.project_id) };
+      const repoId = checkout && String(checkout.project_id);
+      const recorded = repoId && readFactFile<SetupRun>(writer.location, repoId, "setup.json");
+      if (repoId && (recorded && (recorded.checkout === undefined || recorded.checkout === place.root)
+        || previous && (previous.state === "done" || previous.state === "done with gaps"))) {
+        return { path, outcome: "alreadySetUp", reason: "Already set up", repoId };
       }
       if (previous?.state === "failed") {
         return { path, outcome: "alreadySettingUp", reason: "Setup needs your attention. Open it to try again.",
@@ -204,6 +209,11 @@ export function changeSetupRun(writer: RecordWriter, runId: string, body: unknow
   requestJob(writer, problem.id, "resume", () => {
     const latest = find();
     if (!latest || projectRun(read, latest).run.revision !== expectedRevision) throw conflict();
+    if (action === "skipFolder") {
+      const params = setupParams(latest);
+      const next = { ...params, skip: [...(params.skip ?? []), current.run.problem!.folder!] };
+      writer.db.prepare("UPDATE jobs SET params=? WHERE id=?").run(JSON.stringify(next), runId);
+    }
   }, updatedParams);
   markPending(writer);
   return projectRun(read, find() ?? parent).run;

@@ -30,12 +30,12 @@ import type { RuleScan } from "../knowledge/rule-files.js";
 import {
   countRuleConflicts, installHooks, killAt, legacySetupPending, list, message, protectSetup, queueDeferredSetupRules,
   prepareSetupQueue, readAgentMemory, readRecipes, rebuildSetupRules, recordSetupRefresh, registerSetup,
-  saveSetupCommands, saveSetupFacts, saveSkippedCodeFacts, scanSetupRules, type HookSummary,
+  saveSetupCommands, saveSetupFacts, saveSkippedCodeFacts, scanSetupRules, setupCommandsSaved, setupFound, type HookSummary,
 } from "./free-setup.js";
 export { agentHookLines, agentInstallNote, KILL_AT_VARIABLE, KILL_POINTS, readAgentMemory, readRecipes, type KillPoint } from "./free-setup.js";
 import { clearEarlyHeader, headerAlreadyDrawn } from "./early-header.js";
 import { stillRunningLine, type FinishJob } from "./finish.js";
-import { FIRST_SETUP_STEP, SETTING_UP, type SetupCheckpoint } from "./setup-job-state.js";
+import { FIRST_SETUP_STEP, SETTING_UP, saveSetupCheckpointIn, type SetupCheckpoint } from "./setup-job-state.js";
 import type { SetupStep } from "./steps.js";
 import type { AskQuestion } from "./questions/index.js";
 import type { CodeFactsFile } from "./history/job.js";
@@ -335,10 +335,9 @@ async function runSetup(options: RepoStartOptions,
   };
 
   finishSetup(async () => {
-    const ready = stored || checkpoint.next === "finish";
-    if (ready || checkpoint.next !== "read") publish({}, ready ? "done" : "cancelled");
-    // If interrupted before recording the local reads, leave it for the
-    // next runner instead of marking incomplete setup as finished.
+    if (stored) publish({}, "done");
+    else if (checkpoint.next !== "read" && checkpoint.next !== "finish") publish({}, "cancelled");
+    // Leave unfinished local reads or rule-file updates for the next runner.
     else {
       const { releaseJobs } = await import("../record/jobs.js");
       const writer = openRecord();
@@ -482,8 +481,18 @@ async function runSetup(options: RepoStartOptions,
       // it runs while recipes are read.
       const { listRepositoryFilesAsync } = await import("../knowledge/rule-files.js");
       const listing = listRepositoryFilesAsync(checkout.path);
-      finishJobs.push(...(await prepareSetupQueue())(writer, place, target));
-      publish({ jobs: finishJobs, next: "read" });
+      const [queue, { markPending }, { enqueueJobIn, inJobTransaction }] = await Promise.all([
+        prepareSetupQueue(), import("../record/background.js"), import("../record/jobs.js"),
+      ]);
+      const openWriter = writer;
+      checkpoint = inJobTransaction(openWriter.db, () => {
+        const jobs = queue(openWriter, place, target, enqueueJobIn);
+        const next: SetupCheckpoint = { ...checkpoint, jobs, next: "read" };
+        saveSetupCheckpointIn(openWriter, run.id, run.owner, next);
+        return next;
+      });
+      finishJobs.push(...checkpoint.jobs!);
+      markPending(writer);
       killAt("queued", env);
       writer.close(); writer = undefined;
       if (rich) showNew();
@@ -504,7 +513,7 @@ async function runSetup(options: RepoStartOptions,
         await live(hooks.absent || hooks.off ? "Saving repo commands" : "Saving commands for your agents", async () => {
           try {
             const saved = await saveSetupCommands(recipes, checkout.path, env);
-            if (saved.saved && saved.saved === saved.selected && !saved.incomplete && recipeFinding) {
+            if (setupCommandsSaved(saved) && recipeFinding) {
               commandsSaved = true;
               if (!hooks.absent && !hooks.off) recipeFinding.text += saved.capped ? ` · your agents get the first ${saved.saved} from now on` : " · your agents get these from now on";
             }
@@ -544,10 +553,7 @@ async function runSetup(options: RepoStartOptions,
 
       const { recordLocation } = await import("../record/location.js");
       const location = recordLocation();
-      const found = {
-        packages: new Set(recipes?.recipes.map(recipe => recipe.package) ?? []).size, recipes: recipes?.recipes.length ?? 0,
-        rule_files: rules?.files ?? 0, rule_conflicts: rules?.conflicts ?? 0, hints: memory?.count ?? 0,
-      };
+      const found = setupFound(recipes, rules, memory);
       try {
         await saveSetupFacts(location, place, target, {
           caller, ms: Math.round(elapsed()), when: new Date().toISOString(), commandsSaved, hidden, found,

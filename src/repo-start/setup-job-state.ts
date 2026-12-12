@@ -41,6 +41,13 @@ export const FIRST_SETUP_STEP: SetupCheckpoint = { next: "hooks" };
 export const setupParams = (job: JobRow) => JSON.parse(job.params) as SetupJobParams;
 export const setupCheckpoint = (job: JobRow) => job.checkpoint ? JSON.parse(job.checkpoint) as SetupCheckpoint : FIRST_SETUP_STEP;
 
+/** Store the child identities before releasing the transaction that created them. */
+export function saveSetupCheckpointIn(writer: RecordWriter, id: string, owner: string | null, checkpoint: SetupCheckpoint) {
+  const update = writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=? AND owner=? AND state='running'")
+    .run(JSON.stringify(checkpoint), id, owner);
+  if (update.changes !== 1) throw new Error("This MEX process no longer owns setup.");
+}
+
 export function setupChildren(writer: RecordWriter, checkpoint: SetupCheckpoint): JobRow[] {
   return (checkpoint.jobs ?? []).flatMap(({ id }) => {
     const row = writer.db.prepare("SELECT * FROM jobs WHERE id=?").get(id) as unknown as JobRow | undefined;
@@ -71,7 +78,7 @@ export function setupPrerequisite(job: JobRow, read: Pick<RecordReader, "all">):
   const checkpoint = setupCheckpoint(setup);
   // The parent queues atomically, then finishes recording repo inputs before
   // any child reads them. If setup was explicitly stopped, free the children.
-  if (jobActive(setup) && checkpoint.next !== "children") return "Waiting for MEX to read commands and rules";
+  if ((jobActive(setup) || setup.state === "failed") && checkpoint.next !== "children") return "Waiting for MEX to read commands and rules";
   if (job.kind === "file-index") return;
   const index = checkpoint.jobs?.find(child => child.kind === "file-index");
   const state = index && read.all<{ state: string }>("SELECT state FROM jobs WHERE id=?", index.id)[0]?.state;

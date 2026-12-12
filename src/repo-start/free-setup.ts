@@ -179,6 +179,17 @@ export async function recordSetupRefresh(directory: string, root: string) {
   (await import("./refresh.js")).stampSetupRefresh(directory, root);
 }
 
+export function setupFound(recipes: RecipesFile | undefined, rules: { files: number; conflicts: number } | undefined, memory: NotesFound | undefined): SetupRun["found"] {
+  return {
+    packages: new Set(recipes?.recipes.map(recipe => recipe.package) ?? []).size, recipes: recipes?.recipes.length ?? 0,
+    rule_files: rules?.files ?? 0, rule_conflicts: rules?.conflicts ?? 0, hints: memory?.count ?? 0,
+  };
+}
+
+export function setupCommandsSaved(saved: Awaited<ReturnType<typeof saveSetupCommands>> | undefined): boolean {
+  return !!saved && saved.saved > 0 && saved.saved === saved.selected && !saved.incomplete;
+}
+
 export async function saveSetupFacts(location: RecordLocation, place: SetupPlace, target: SetupTarget,
   run: { caller: Caller; ms: number; when: string; commandsSaved: boolean; hidden: boolean; found: SetupRun["found"] }) {
   const { writeFactFile } = await import("./facts.js");

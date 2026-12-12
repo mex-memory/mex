@@ -48,6 +48,7 @@ registerJobKind<IndexJobParams, { builds: number }>({
     return {
       checkpoint: { builds: (checkpoint?.builds ?? 0) + 1 },
       done: true,
+      gaps: !!params.setup?.skip.length,
       results: result.indexed,
       summary: `${number(result.indexed)} of ${number(result.files)} files indexed in ${(result.ms.total / 1000).toFixed(1)} s (${number(result.parsed)} parsed, ${number(gaps)} not indexed${reasons ? `: ${reasons}` : ""})`,
     };

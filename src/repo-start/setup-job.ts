@@ -6,10 +6,10 @@ import { enqueueJobIn, inJobTransaction, JobPermanentError, registerJobKind, pla
 import {
   countRuleConflicts, installHooks, killAt, legacySetupPending, prepareSetupQueue, protectSetup, queueDeferredSetupRules,
   readAgentMemory, readRecipes, rebuildSetupRules, recordSetupRefresh, registerSetup, saveSetupCommands, saveSetupFacts,
-  saveSkippedCodeFacts, scanSetupRules, type HookSummary, type SetupPlace,
+  saveSkippedCodeFacts, scanSetupRules, setupCommandsSaved, setupFound, type HookSummary, type SetupPlace,
 } from "./free-setup.js";
 import {
-  BUSY_FAILED, BUSY_RETRYING, DISK_FULL, FIRST_SETUP_STEP, REPO_SETUP, jobActive, setupCheckpoint, setupChildren, setupParams,
+  BUSY_FAILED, BUSY_RETRYING, DISK_FULL, FIRST_SETUP_STEP, REPO_SETUP, jobActive, saveSetupCheckpointIn, setupCheckpoint, setupChildren, setupParams,
   type SetupCheckpoint, type SetupJobParams,
 } from "./setup-job-state.js";
 import { setupDiskFull } from "./setup-errors.js";
@@ -92,8 +92,7 @@ async function batch(context: Context, current: SetupCheckpoint): Promise<Result
       const checkpoint = inJobTransaction(writer.db, () => {
         const jobs = queue(writer, place, target, enqueueJobIn, { runId: job.id, skip: params.skip ?? [] });
         const next: SetupCheckpoint = { ...current, head, jobs, next: "read" };
-        writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=? AND owner=? AND state='running'")
-          .run(JSON.stringify(next), job.id, job.owner);
+        saveSetupCheckpointIn(writer, job.id, job.owner, next);
         return next;
       });
       killAt("queued", env);
@@ -108,12 +107,9 @@ async function batch(context: Context, current: SetupCheckpoint): Promise<Result
       const commands = recipes && await saveSetupCommands(recipes, target.root, env, home);
       const rules = await scanSetupRules(target.root, listing, home);
       const memory = current.hooks?.absent ? undefined : await readAgentMemory(target.root, home, true);
-      const found = {
-        packages: new Set(recipes?.recipes.map(recipe => recipe.package) ?? []).size, recipes: recipes?.recipes.length ?? 0,
-        rule_files: rules.files.length, rule_conflicts: countRuleConflicts(rules, settledRuleConflicts(location, target.projectId)),
-        hints: memory?.count ?? 0,
-      };
-      const commandsSaved = !!commands && commands.saved > 0 && commands.saved === commands.selected && !commands.incomplete;
+      const conflicts = countRuleConflicts(rules, settledRuleConflicts(location, target.projectId));
+      const found = setupFound(recipes, { files: rules.files.length, conflicts }, memory);
+      const commandsSaved = setupCommandsSaved(commands);
       killAt("free-step", env);
       return { checkpoint: { ...current, next: "finish", commandsSaved, found, finishedAt: new Date().toISOString(), gaps: commands?.incomplete || !!rules.note }, summary: "Read commands and rules" };
     }
@@ -133,13 +129,13 @@ async function batch(context: Context, current: SetupCheckpoint): Promise<Result
       return { checkpoint: { ...current, finishedAt: when, next: "children" }, summary: "Saved setup and updated your agents' rule files" };
     }
     case "children": {
+      killAt("waiting", env);
       const children = setupChildren(writer, current);
       if (children.some(jobActive)) {
         const wait = { checkpoint: current, wait: "Finishing the repo’s free setup", hold: "soon" as const, until: Date.now() + 500 };
-        killAt("waiting", env);
         return wait;
       }
-      const gaps = current.gaps || (params.skip?.length ?? 0) > 0 || children.some(child => child.state !== "done");
+      const gaps = current.gaps || current.hooks?.off || current.hooks?.slow || (params.skip?.length ?? 0) > 0 || children.some(child => child.state !== "done");
       return { checkpoint: current, done: true, gaps, summary: "Finished free setup" };
     }
   }
