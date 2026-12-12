@@ -15,6 +15,7 @@ export interface StoredAnswer {
   type: GapType;
   /** The choice key, or "skip". */
   choice: string;
+  label?: string;
   /** What the answer was about, for readers that act on it (code facts, setup recipes). */
   subject: string;
   at: string;
@@ -36,14 +37,15 @@ export function readAnswers(location: RecordLocation, projectId: string): Answer
 
 /** Serialize terminal and Hub decisions without holding a lock during checks or prompts. */
 export function saveAnswers(
-  writer: RecordWriter, projectId: string, answers: ReadonlyArray<readonly [string, StoredAnswer]>, onlyNew: boolean,
+  writer: RecordWriter, projectId: string, answers: ReadonlyArray<readonly [string, StoredAnswer]>, onlyNew: boolean | "skipped",
 ): boolean {
   const { location, db } = writer;
   db.exec("BEGIN IMMEDIATE");
   try {
     containedDirectory(location.home, ["projects", projectId], true);
     const file = readAnswers(location, projectId);
-    const changed = !onlyNew || !answers.some(([id]) => Object.hasOwn(file.answers, id));
+    const changed = !onlyNew || answers.every(([id]) => onlyNew === "skipped"
+      ? file.answers[id]?.choice === "skip" : !Object.hasOwn(file.answers, id));
     if (changed) {
       for (const [id, answer] of answers) file.answers[id] = answer;
       const ids = Object.keys(file.answers);
