@@ -7,6 +7,7 @@ import type { ControlConnection } from "./data";
 import { jobHash } from "./job-links";
 import { dashboardPath } from "./routes";
 import { ChartData } from "./UsageMeter";
+import "./activity-header.css";
 import shared from "./machine.module.css";
 import styles from "./usage.module.css";
 

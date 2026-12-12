@@ -418,9 +418,6 @@
 }
 
 .sectionHeader { display: grid; gap: 12px; }
-.sectionHeader[data-activity] { gap: 18px; }
-.sectionHeader[data-activity] p { margin-top: 4px; font-size: 14px; }
-.sectionHeader[data-usage] { width: 100%; max-width: 920px; margin-inline: auto; }
 
 .subpageTitle {
   margin: 0;

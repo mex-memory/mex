@@ -7,6 +7,7 @@ import type { ControlConnection } from "./data";
 import { formatLocalClock, fullDateTime } from "./local-time";
 import { dashboardPath } from "./routes";
 import { SessionsDetail } from "./SessionsDetail";
+import "./activity-header.css";
 import shared from "./machine.module.css";
 import styles from "./sessions.module.css";
 
