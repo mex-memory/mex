@@ -249,7 +249,10 @@ function gitPathBlocked(directory: string): CodeMapLine | undefined {
 
 export function statusProblems(view: StatusView, now = Date.now()): string[] {
   const problems: string[] = [];
-  if (view.database && !view.database.readable) {
+  // Before the first install there is no database yet, and that is not a fault.
+  const neverUsed = view.database?.readable === false && view.database.code === "RECORD_DB_MISSING"
+    && !view.database.copies.length && !view.database.copiesUnavailable && view.agents.every(agent => agent.installed === false);
+  if (view.database && !view.database.readable && !neverUsed) {
     const health = view.database;
     const next = health.pendingRestore ? " Run mex doctor backups to get the resume command."
       : health.copies.length && (health.code === "RECORD_DB_UNREADABLE" || health.code === "RECORD_DB_MISSING")
