@@ -1,4 +1,5 @@
 import { Fragment, useId } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { MachineProject, MachineRepoSetup, MachineSetup, MachineSetupRepoStatus } from "@mex/hub-contracts/machine";
 import { ArrowRight } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
@@ -129,18 +130,17 @@ function SetupSummary({ project, repo }: { project: MachineProject; repo: Machin
   );
 }
 
-function RepoSetup({ project, repo, search, controls, disabled }: {
+function RepoSetup({ project, repo, search, controls, disabled, live, refresh }: {
   project: MachineProject; repo: MachineRepoSetup; search: string; controls: SetupControls; disabled?: boolean;
+  live?: ControlConnection; refresh?: () => Promise<void>;
 }) {
   if (repo.missingCheckout) return <SetupCommand missing project={project} />;
-  const learning = repo.steps.some(({ kind, state }) => kind === "learn-deeper" && state === "running");
   return (
     <Fragment key={repo.checkout}>
       <FreeFindings repo={repo} />
       <SetupSteps disabled={disabled} repo={repo} search={search} setup={controls} />
-      <SetupQuestions disabled={disabled} learning={learning} questions={repo.questions}
-        reply={(id, choice) => controls.replyToQuestion(repo.repoId, id, choice)}
-        skipAll={() => controls.skipQuestions(repo.repoId)} />
+      {repo.questions.length > 0 && <SetupQuestions disabled={disabled} live={live} refresh={refresh} preview={controls}
+        groups={[{ id: repo.repoId, name: project.name, questions: repo.questions }]} />}
       <SetupSummary project={project} repo={repo} />
     </Fragment>
   );
@@ -149,6 +149,7 @@ function RepoSetup({ project, repo, search, controls, disabled }: {
 type Scope = { project?: MachineProject; projects: MachineProject[]; search: string };
 
 function ConnectedSetup({ project, projects, search, live }: Scope & { live: ControlConnection }) {
+  const client = useQueryClient();
   const { query, repo, controls, pending, feedback } = useLiveSetup(live, project?.id);
   const { repos, issue, updatingSince } = query.data ?? {};
   const loaded = (project ? repo : repos) !== undefined;
@@ -159,7 +160,8 @@ function ConnectedSetup({ project, projects, search, live }: Scope & { live: Con
       )}
       {!loaded ? <PageRequestState name="Setup" error={query.isError} loading={!query.isError && !issue} retry={() => void query.refetch()} />
         : !project ? <SetupRepos projects={projects} repos={repos} search={search} />
-        : repo ? <RepoSetup controls={controls} disabled={pending || !!issue} project={project} repo={repo} search={search} />
+        : repo ? <RepoSetup controls={controls} disabled={pending || !!issue} project={project} repo={repo} search={search} live={live}
+          refresh={() => client.invalidateQueries({ queryKey: ["setup"] })} />
         : <SetupCommand project={project} />}
     </>
   );
