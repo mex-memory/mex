@@ -1,3 +1,5 @@
+import { BackgroundAgentsDisabledError, ModelRunError } from "../../../model-runner/errors.js";
+import { ModelWaitError } from "../../../model-runner/budget-queue.js";
 import { MachineChangeEventSchema, MachineHomeSchema, MachineJobActionResponseSchema, MachineJobConflictSchema, MachineJobsSchema } from "@mex/hub-contracts/machine";
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -528,6 +530,36 @@ describe("machine Hub Jobs", () => {
     expect(byId.cancelled.state).toEqual({ phase: "stopped" });
     expect(byId.cancelled.result).toBeUndefined();
     expect(byId.failed.state).toEqual({ phase: "failed", cause: "MEX couldn’t finish the last step.", identicalFailures: 3 });
+  });
+
+  it("names small background jobs plainly and says why one waits or failed", async () => {
+    const repo = project("repo");
+    const reasons: [string, string][] = [
+      [new ModelWaitError("fallback").message, "MEX can’t see how much you use Codex, so it does only a little background work each week. This continues by itself."],
+      [new ModelWaitError("cap").message, "MEX reached the limit for its own AI use. This continues by itself."],
+      [new ModelWaitError("usage-window").message, "Waiting for Codex’s usage limit to reset."],
+      [new ModelWaitError("queue").message, "Waiting for other MEX work to finish."],
+      [new ModelRunError("authentication").message, "Sign in to Codex so MEX can continue."],
+      [new ModelRunError("usage_limit").message, "Waiting for Codex’s usage limit to reset."],
+      [new ModelRunError("launch").message, "MEX couldn’t start Codex. It will try again."],
+      [new BackgroundAgentsDisabledError("codex").message, "Background AI work is off."],
+      ["Waiting: private detail /tmp/secret", "MEX will try again when work can continue."],
+    ];
+    reasons.forEach(([reason], index) => seedJob(`wait${index}`, "waiting", { kind: "filter", reason }));
+    seedJob("failed", "failed", { kind: "judge", reason: new ModelRunError("failed").message, failures: 3 });
+    seedJob("slow", "failed", { kind: "judge", reason: new ModelRunError("timeout").message, failures: 3 });
+    writer.db.prepare("UPDATE jobs SET params=? WHERE id!='slow'").run('{"agent":"codex"}');
+    seedJob("busy", "running", { kind: "filter", projectId: repo.id });
+    seedJob("next", "queued", { kind: "judge", projectId: repo.id });
+    seedJob("recent", "done", { kind: "working-set" });
+    const jobs = MachineJobsSchema.parse(await (await request("/jobs")).json());
+    const byId = Object.fromEntries(jobs.map(job => [job.id, job]));
+    reasons.forEach(([, shown], index) => expect(byId[`wait${index}`].state).toEqual({ phase: "waiting", reason: shown }));
+    expect(byId.failed).toMatchObject({ label: "Knowledge check",
+      state: { cause: "Codex couldn’t finish the request. Check that you’re signed in to it." } });
+    expect(byId.slow.state).toMatchObject({ cause: "Your agent took too long to answer." });
+    expect(byId.next.wait?.reason).toBe("Waiting: Learning from your sessions is running in repo");
+    expect(byId.recent.label).toBe("Files you’re working on");
   });
 
   it("rejects cross-origin writes, missing CSRF, bad bodies, and unknown IDs", async () => {

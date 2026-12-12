@@ -51,6 +51,49 @@ function runner(params: unknown) {
   return agent === "codex" ? "Codex" : agent === "claude" || agent === "claude-code" ? "Claude Code" : undefined;
 }
 
+const agentName = (job: JobRow) => runner(parseJson(job.params)) ?? "your agent";
+
+/** The engine's own job names, said plainly. Every other kind already reads well. */
+const plainNames: Record<string, string> = {
+  [deepKind]: "Deep analysis",
+  [WEEKLY_KIND]: "Weekly refresh",
+  filter: "Learning from your sessions",
+  judge: "Knowledge check",
+  "working-set": "Files you’re working on",
+  "fail-pass": "Learning from fixed commands",
+};
+const jobName = (kind: string) => plainNames[kind] ?? jobKind(kind)?.label ?? "Unknown job";
+
+/** "Waiting: Memory filter is running in shop", with the plain name in it. */
+function plainQueue(reason: string | undefined): string | undefined {
+  if (!reason) return;
+  for (const [kind, name] of Object.entries(plainNames)) {
+    const label = jobKind(kind)?.label;
+    if (!label) continue;
+    for (const said of [label, label.toLowerCase()]) reason = reason.replace(`Waiting: ${said} is running`, `Waiting: ${name} is running`);
+  }
+  return reason;
+}
+
+/** Why a small background job waits. Only fixed sentences: the stored reason is never shown as is. */
+function waitingReason(reason: string, agent: string): string {
+  if (/off here/iu.test(reason)) return "MEX is off here. Turn it on to continue.";
+  if (/offline|could not be reached/iu.test(reason)) return "Offline. MEX will continue when the connection returns.";
+  if (/space left|disk full|not enough disk space/iu.test(reason)) return "Free up disk space so MEX can continue.";
+  if (/sign in/iu.test(reason)) return `Sign in to ${agent} so MEX can continue.`;
+  if (/can't see your agent's usage/iu.test(reason)) {
+    return `MEX can’t see how much you use ${agent}, so it does only a little background work each week. This continues by itself.`;
+  }
+  if (/allowance is used up/iu.test(reason)) return "MEX reached the limit for its own AI use. This continues by itself.";
+  if (/usage limit|usage window/iu.test(reason)) return `Waiting for ${agent}’s usage limit to reset.`;
+  if (/agent commands are off/iu.test(reason)) return "Background AI work is off.";
+  if (/command could not start/iu.test(reason)) return `MEX couldn’t start ${agent}. It will try again.`;
+  if (/installed check evaluator/iu.test(reason)) return "Update MEX so this can continue.";
+  if (/still being edited/iu.test(reason)) return "Waiting until you pause editing.";
+  if (/model batch is running/iu.test(reason)) return "Waiting for other MEX work to finish.";
+  return "MEX will try again when work can continue.";
+}
+
 function failureFor(job: JobRow, deep: boolean): MachineJob["failure"] {
   if (job.state !== "failed") return;
   const reason = job.reason ?? "";
@@ -60,7 +103,10 @@ function failureFor(job: JobRow, deep: boolean): MachineJob["failure"] {
   const meaning = /permission denied|EACCES|EPERM/iu.test(reason)
     ? "MEX couldn’t open a folder or file because access was denied."
     : /space left|disk full|SQLITE_FULL/iu.test(reason) ? "There isn’t enough disk space to finish."
-    : deep ? deepFailure(job.reason) : "MEX couldn’t finish the last step.";
+    : deep ? deepFailure(job.reason)
+    : /model command failed/iu.test(reason) ? `${runner(parseJson(job.params)) ?? "Your agent"} couldn’t finish the request. Check that you’re signed in to it.`
+    : /model command reached its time limit/iu.test(reason) ? `${runner(parseJson(job.params)) ?? "Your agent"} took too long to answer.`
+    : "MEX couldn’t finish the last step.";
   return { code: "JOB_FAILED", meaning };
 }
 
@@ -77,14 +123,10 @@ function waitFor(reader: JobRead, job: JobRow, deep: boolean, activity: ReturnTy
     const minutes = ahead.seconds === undefined ? undefined : Math.max(1, Math.ceil(ahead.seconds / 60));
     return { ...details, reason: `Waiting: ${ahead.name} ${minutes ? `finishes in about ${minutes} min (estimate)` : "runs first"}.` };
   }
-  if (job.state === "queued") return { reason: safeProgress(blockedReason(reader, job) ?? null) ?? "Next in line. Starts when the current work is done." };
+  if (job.state === "queued") return { reason: safeProgress(plainQueue(blockedReason(reader, job)) ?? null) ?? "Next in line. Starts when the current work is done." };
   if (job.state !== "waiting") return;
-  const reason = job.reason ?? "";
   return {
-    reason: /off here/iu.test(reason) ? "MEX is off here. Turn it on to continue."
-      : /offline|could not be reached/iu.test(reason) ? "Offline. MEX will continue when the connection returns."
-      : /space left|disk full|not enough disk space/iu.test(reason) ? "Free up disk space so MEX can continue."
-      : "MEX will try again when work can continue.",
+    reason: waitingReason(job.reason ?? "", agentName(job)),
     until: dateTime(waitClearsAt(job.checkpoint)),
   };
 }
@@ -143,7 +185,7 @@ function toHubJob(reader: JobRead, job: JobRow): MachineJob {
     ? (deep ? undefined : safeProgress(job.progress)) : undefined;
   return {
     id: job.id, repoId, kind: job.kind,
-    label: job.kind === deepKind ? "Deep analysis" : job.kind === WEEKLY_KIND ? "Weekly refresh" : jobKind(job.kind)?.label ?? "Unknown job",
+    label: jobName(job.kind),
     state: stateFor(job, wait, failure),
     pending: job.request ?? undefined,
     activity: doing,
