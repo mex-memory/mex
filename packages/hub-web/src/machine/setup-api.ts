@@ -1,4 +1,5 @@
 import {
+  MachineSetupCandidatesSchema, MachineSetupFoldersSchema, MachineSetupPathSchema, MachineSetupStartSchema, type MachineSetupStartRequest,
   MachineSetupAnswerResultSchema, MachineSetupLearningSchema, MachineSetupSavedSchema, MachineSetupSnapshotSchema, MachineSetupStepSchema,
 } from "@mex/hub-contracts/machine";
 import { requestJson } from "./api";
@@ -21,5 +22,18 @@ export function setupActions(repo: string, csrfToken: string) {
     step: (id: string, action: string, expectedRevision: string, key: string) =>
       post("steps/" + encodeURIComponent(id), MachineSetupStepSchema, { action, expectedRevision }, key),
     answer: (request: unknown, key: string) => post("questions", MachineSetupAnswerResultSchema, request, key),
+  };
+}
+
+export function chooseRepoActions(csrfToken: string) {
+  const headers = { "x-mex-csrf": csrfToken, "content-type": "application/json" };
+  const post = <T,>(path: string, schema: { parse(value: unknown): T }, body: unknown, signal?: AbortSignal) =>
+    requestJson("/setup/" + path, schema, { method: "POST", headers, body: JSON.stringify(body), signal });
+  return {
+    candidates: (signal: AbortSignal) => requestJson("/setup/candidates", MachineSetupCandidatesSchema, { headers, signal }),
+    folders: (path: string | null, after: string | undefined, signal: AbortSignal) =>
+      post("folders", MachineSetupFoldersSchema, { path, after }, signal),
+    check: (path: string, signal: AbortSignal) => post("check-path", MachineSetupPathSchema, { path }, signal),
+    start: (request: MachineSetupStartRequest) => post("start", MachineSetupStartSchema, request),
   };
 }
