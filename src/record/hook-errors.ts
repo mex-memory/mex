@@ -20,10 +20,16 @@ const hookErrorsFile = z.object({
     kind,
     code: code.optional(),
     detail: z.string(),
+    activity: z.object({
+      session: z.string().min(1).max(512),
+      project: z.string().min(1).max(80),
+      step_at: timestamp,
+      subagent: z.boolean().optional(),
+    }).optional().catch(undefined),
   })).max(20),
 });
 
-type HookErrorRecent = { at: string; agent: string; event: string; kind: string; code?: string; detail: string };
+type HookErrorRecent = z.infer<typeof hookErrorsFile>["recent"][number];
 export type HookErrors = {
   total: number;
   announced: number;
@@ -57,9 +63,7 @@ export function readHookErrors(directory: string): HookErrors | null {
     const parsed = hookErrorsFile.parse(JSON.parse(text));
     const total = Object.values(parsed.counts).reduce((sum, n) => sum + n, 0);
     if (!Number.isSafeInteger(total)) return null;
-    const recent: HookErrorRecent[] = parsed.recent.map(error => error.code
-      ? error
-      : { at: error.at, agent: error.agent, event: error.event, kind: error.kind, detail: error.detail });
+    const recent = parsed.recent;
     const errors: HookErrors = { total, announced: total - (parsed.counts.busy ?? 0), counts: parsed.counts, first: parsed.first, recent };
     if (parsed.codes && Object.keys(parsed.codes).length > 0) errors.codes = parsed.codes;
     if (parsed.code_since && Object.keys(parsed.code_since).length > 0) errors.codeSince = parsed.code_since;
