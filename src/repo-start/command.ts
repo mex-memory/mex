@@ -35,6 +35,7 @@ import {
 export { agentHookLines, agentInstallNote, KILL_AT_VARIABLE, KILL_POINTS, readAgentMemory, readRecipes, type KillPoint } from "./free-setup.js";
 import { clearEarlyHeader, headerAlreadyDrawn } from "./early-header.js";
 import { stillRunningLine, type FinishJob } from "./finish.js";
+import { FIRST_SETUP_STEP, SETTING_UP, type SetupCheckpoint } from "./setup-job-state.js";
 import type { SetupStep } from "./steps.js";
 import type { AskQuestion } from "./questions/index.js";
 import type { CodeFactsFile } from "./history/job.js";
@@ -172,6 +173,7 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
   // and a lock left by an ended process is taken over by the next one. A step that handles Ctrl+C itself (the
   // wait for background work) still gets it; only the read stops then.
   const stop = { asked: false };
+  let finishFreeSetup: (() => Promise<void>) | undefined;
   const interrupt = () => {
     stop.asked = true;
     read?.stop();
@@ -182,7 +184,7 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
     return await runSetup(options, run => {
       read = run;
       process.prependOnceListener("SIGINT", interrupt);
-    }, stop);
+    }, stop, finish => { finishFreeSetup = finish; });
   } finally {
     process.removeListener("SIGINT", interrupt);
     // Stop the read, then drop what it still holds, so a finished screen is a finished process.
@@ -191,14 +193,14 @@ export async function runRepoStart(options: RepoStartOptions = {}): Promise<Repo
     finally {
       await read?.closed;
       await read?.client?.close();
-      releaseKeys();
+      try { await finishFreeSetup?.(); } finally { releaseKeys(); }
     }
   }
 }
 
 async function runSetup(options: RepoStartOptions,
   keepRead: (run: import("../learn-deeper/review-read.js").ReviewRun) => void,
-  stop: { asked: boolean } = { asked: false }): Promise<RepoStartResult> {
+  stop: { asked: boolean }, finishSetup: (finish: () => Promise<void>) => void): Promise<RepoStartResult> {
   const env = options.env ?? process.env;
   const write = options.write ?? ((line: string) => process.stdout.write(`${line}\n`));
   const elapsed = options.elapsed ?? (() => performance.now());
@@ -289,29 +291,64 @@ async function runSetup(options: RepoStartOptions,
     }
   }
 
-  // Setup is going ahead. The header lands before the record opens and before hook installation.
   showHeader(basename(displayPath(place.root)));
-  const { openRecord } = await import("../record/index.js");
-
-  // Hooks only after setup is going ahead. A refusal or a "no" must not write them.
-  let hooks: HookSummary = { notices: [] };
-  if (install) {
-    if (step) hooks = await step.run("Checking your agents", () => installHooks(env));
-    else {
-      if (caller === "person") write("Checking your agents…");
-      hooks = await installHooks(env);
-    }
-  }
-  killAt("installed", env);
-
-  // A merged upgrade branch records itself in the repo's config: its checkouts are 0.9 repos.
+  const checkHooks = async (): Promise<HookSummary> => {
+    if (!install) return { notices: [] };
+    if (step) return step.run("Checking your agents", () => installHooks(env));
+    if (caller === "person") write("Checking your agents…");
+    return installHooks(env);
+  };
+  // A legacy checkout's upgrade notice is read-only unless hook installation
+  // itself is requested. Don't create a setup job for a repo we can't set up.
   if (await legacySetupPending(place)) {
+    const hooks = await checkHooks();
+    killAt("installed", env);
     const { upgradeSetupLines } = await import("../upgrade/cleanup-plan.js");
     const notices = [...(hooks.note ? [hooks.note] : []), ...(hooks.details ?? []), ...hooks.notices];
     const lines = [...notices, ...upgradeSetupLines(place.root)];
     for (const line of rich ? rich.notes(lines) : renderNotes(lines, fit())) write(line);
     return { exitCode: 0, place: place.kind, turnedOn: false };
   }
+
+  const { openRecord } = await import("../record/index.js");
+  await import("../record/job-kinds.js");
+  const { reserveTerminalSetup, publishTerminalSetup, runningSetupLink } = await import("./terminal-setup-job.js");
+  const reservationWriter = openRecord();
+  let reservation: ReturnType<typeof reserveTerminalSetup>;
+  try {
+    reservation = reserveTerminalSetup(reservationWriter, place, caller, install);
+    if (reservation.existing) {
+      write(SETTING_UP);
+      write(await runningSetupLink(reservationWriter, reservation.existing, caller === "person"));
+      return { exitCode: 1, place: place.kind, turnedOn: false };
+    }
+  } finally { reservationWriter.close(); }
+
+  const run = reservation;
+  let checkpoint: SetupCheckpoint = FIRST_SETUP_STEP;
+  let stored = false;
+  const publish = (update: Partial<SetupCheckpoint>, state: "running" | "done" | "cancelled" = "running") => {
+    checkpoint = { ...checkpoint, ...update };
+    const record = openRecord();
+    try { publishTerminalSetup(record, run, checkpoint, state); }
+    finally { record.close(); }
+  };
+
+  finishSetup(async () => {
+    const ready = stored || checkpoint.next === "finish";
+    if (ready || checkpoint.next !== "read") publish({}, ready ? "done" : "cancelled");
+    // If interrupted before recording the local reads, leave it for the
+    // next runner instead of marking incomplete setup as finished.
+    else {
+      const { releaseJobs } = await import("../record/jobs.js");
+      const writer = openRecord();
+      try { releaseJobs(writer, run.owner); } finally { writer.close(); }
+    }
+  });
+
+  const hooks = await checkHooks();
+  publish({ hooks, hooksAt: new Date().toISOString(), next: "register" });
+  killAt("installed", env);
 
   const findings: Finding[] = [];
   let shown = 0, commandsSaved = false;
@@ -345,6 +382,7 @@ async function runSetup(options: RepoStartOptions,
     }
     projectId = turnedOn.projectId; checkout = turnedOn.checkout;
     if (turnedOn.note) notes.push(turnedOn.note);
+    publish({ repoId: projectId, next: "protect" });
     killAt("registered", env);
     learning = writer.setting("global", "learning.statements");
     const { checkoutOn } = await import("../controls/index.js");
@@ -360,6 +398,7 @@ async function runSetup(options: RepoStartOptions,
     catch (error) {
       if (git) findings.push({ state: "attention", text: `Couldn't hide .mex/ in git's exclude file: ${message(error)}` });
     }
+    publish({ hidden, next: "queue" });
     killAt("hidden", env);
 
     const atTerminal = interactive && process.stdin.isTTY;
@@ -444,6 +483,7 @@ async function runSetup(options: RepoStartOptions,
       const { listRepositoryFilesAsync } = await import("../knowledge/rule-files.js");
       const listing = listRepositoryFilesAsync(checkout.path);
       finishJobs.push(...(await prepareSetupQueue())(writer, place, target));
+      publish({ jobs: finishJobs, next: "read" });
       killAt("queued", env);
       writer.close(); writer = undefined;
       if (rich) showNew();
@@ -504,17 +544,18 @@ async function runSetup(options: RepoStartOptions,
 
       const { recordLocation } = await import("../record/location.js");
       const location = recordLocation();
+      const found = {
+        packages: new Set(recipes?.recipes.map(recipe => recipe.package) ?? []).size, recipes: recipes?.recipes.length ?? 0,
+        rule_files: rules?.files ?? 0, rule_conflicts: rules?.conflicts ?? 0, hints: memory?.count ?? 0,
+      };
       try {
         await saveSetupFacts(location, place, target, {
-          caller, ms: Math.round(elapsed()), when: new Date().toISOString(), commandsSaved, hidden,
-          found: {
-            packages: new Set(recipes?.recipes.map(recipe => recipe.package) ?? []).size, recipes: recipes?.recipes.length ?? 0,
-            rule_files: rules?.files ?? 0, rule_conflicts: rules?.conflicts ?? 0, hints: memory?.count ?? 0,
-          },
+          caller, ms: Math.round(elapsed()), when: new Date().toISOString(), commandsSaved, hidden, found,
         });
       } catch { /* the screen doesn't depend on its record */ }
       try { await saveSkippedCodeFacts(location, place, projectId); }
       catch { /* readers treat a missing file as nothing found */ }
+      publish({ next: "finish", commandsSaved, found });
       killAt("facts", env);
     }
   } finally { writer?.close(); }
@@ -628,6 +669,7 @@ async function runSetup(options: RepoStartOptions,
       notes.push(`Rule files could not be rebuilt: ${message(error).replace(/\.$/u, "")}. Run mex again to retry.`);
     }
   }
+  stored = rebuildRules;
   let learned: number | undefined;
   if (!exitNow) {
     const { recordLocation } = await import("../record/location.js");
