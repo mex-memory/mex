@@ -29,7 +29,7 @@ const editedActions: readonly ReviewAction[] = ["share", "keep"];
 // edited rule is kept for you first. The server enforces the same rule.
 const EDITED_SHARE_REASON = "Keep this correction for you first. Sharing needs its checks recorded.";
 
-export function ReviewFocus({ card, now, repo, review, titleRef, leaving, live, onApplied, onHandled }: {
+export function ReviewFocus({ card, now, repo, review, titleRef, leaving, live, onApplied, onHandled, compact }: {
   card: MachineReviewCard;
   now: number;
   repo: string;
@@ -37,6 +37,7 @@ export function ReviewFocus({ card, now, repo, review, titleRef, leaving, live, 
   live: boolean;
   titleRef: RefObject<HTMLHeadingElement | null>;
   leaving: boolean;
+  compact?: boolean;
   onApplied: (result: ReviewApplied) => void;
   onHandled: () => void;
 }) {
@@ -152,7 +153,7 @@ export function ReviewFocus({ card, now, repo, review, titleRef, leaving, live, 
             <>
               {available.map((action) => {
                 const control = actions[action];
-                const key = !draft && "key" in control ? control.key : undefined;
+                const key = !compact && !draft && "key" in control ? control.key : undefined;
                 const why = status ? statusId : invalid ? invalidId : card.disabled?.[action] ? id + "-" + action
                   : draft && action === "share" ? id + "-edited-share" : undefined;
                 return (
@@ -167,7 +168,7 @@ export function ReviewFocus({ card, now, repo, review, titleRef, leaving, live, 
             </>
           )}
         </div>
-        {!draft && !handled && (
+        {!compact && !draft && !handled && (
           <span aria-hidden="true" className={styles.queueKeys}>
             <Kbd className={styles.key}>↑</Kbd><Kbd className={styles.key}>↓</Kbd><span>Move</span>
           </span>
@@ -193,7 +194,7 @@ export function ReviewFocus({ card, now, repo, review, titleRef, leaving, live, 
   );
 
   return (
-    <ReviewCard card={card} footer={footer} leaving={leaving} now={now} repo={repo} row={card} titleRef={titleRef}
+    <ReviewCard card={card} compact={compact && !draft} footer={footer} leaving={leaving} now={now} repo={repo} row={card} titleRef={titleRef}
       notice={handled && (
         <div className={styles.handled} role="status">
           <Info aria-hidden="true" /> Already handled elsewhere{handled.outcome ? " (" + handled.outcome + ")" : ""}

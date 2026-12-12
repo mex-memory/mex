@@ -9,11 +9,11 @@ import { currentReviewCard, getReviewCard, getReviewQueue, postReviewAction, rev
 const topic = ["review"];
 const itemKey = (key: string | undefined) => [...topic, "card", key];
 
-export function useReviewQueue(repo: string | undefined, events: HubEventState) {
+export function useReviewQueue(repo: string | undefined, events: HubEventState, enabled = true) {
   const client = useQueryClient();
   const queryKey = useMemo(() => [...topic, "queue", repo], [repo]);
   const query = useInfiniteQuery({
-    ...queryOptions(events), placeholderData: undefined, queryKey,
+    ...queryOptions(events), placeholderData: undefined, queryKey, enabled,
     queryFn: ({ pageParam, signal }) => getReviewQueue(repo, pageParam, signal),
     initialPageParam: undefined as string | undefined,
     getNextPageParam: (page) => page.nextCursor ?? undefined,
