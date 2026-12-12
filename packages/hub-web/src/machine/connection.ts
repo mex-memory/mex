@@ -106,6 +106,8 @@ export function useMachineConnection() {
         queryClient.removeQueries({ queryKey: ["settings"] });
         queryClient.removeQueries({ queryKey: ["setup"] });
         queryClient.removeQueries({ queryKey: ["setup-quote"] });
+        queryClient.removeQueries({ queryKey: ["deep-offer"] });
+        queryClient.removeQueries({ queryKey: ["deep-run"] });
       } else if (link?.token == null && link?.folder) {
         rememberFolder(link.folder);
       }

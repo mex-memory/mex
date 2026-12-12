@@ -153,12 +153,12 @@ export interface SettingsPreview {
 
 export interface SetupPreview extends SetupControls {
   data: MachineSetup;
+  startLearning: (repoId: string, quote: MachineSetupQuote) => void;
+  skipLearning: (repoId: string) => void;
 }
 
 export interface SetupControls {
   changeStep: (jobId: string, action: SetupStepAction) => void;
-  startLearning: (repoId: string, quote: MachineSetupQuote) => void;
-  skipLearning: (repoId: string) => void;
   replyToQuestion: (repoId: string, questionId: string, choice: string) => void;
   skipQuestions: (repoId: string) => void;
 }

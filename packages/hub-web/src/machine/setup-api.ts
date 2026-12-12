@@ -1,5 +1,6 @@
 import {
   MachineSetupCandidatesSchema, MachineSetupFoldersSchema, MachineSetupPathSchema, MachineSetupRunsSchema, MachineSetupStartSchema, type MachineSetupStartRequest,
+  MachineDeepOfferSchema, MachineDeepRunSchema, type MachineDeepAgentId,
   MachineSetupAnswerResultSchema, MachineSetupLearningSchema, MachineSetupSavedSchema, MachineSetupSnapshotSchema, MachineSetupStepSchema,
 } from "@mex/hub-contracts/machine";
 import { requestJson } from "./api";
@@ -20,9 +21,11 @@ export function setupActions(repo: string, csrfToken: string) {
       body: JSON.stringify(body), timeoutMs: action === "quote" || action === "learn" ? 45_000 : 14_000, signal,
     });
   return {
-    quote: (expectedRevision: string, key: string, signal: AbortSignal) => post("quote", MachineSetupLearningSchema, { expectedRevision }, key, signal),
+    offer: (signal: AbortSignal) => post("analysis-offer", MachineDeepOfferSchema, {}, crypto.randomUUID(), signal),
+    quote: (expectedRevision: string, agent: MachineDeepAgentId, key: string, signal: AbortSignal) =>
+      post("quote", MachineSetupLearningSchema, { expectedRevision, agent }, key, signal),
     learn: (quoteRevision: string, key: string) => post("learn", MachineSetupStepSchema, { quoteRevision }, key),
-    skip: (quoteRevision: string, key: string) => post("skip-learning", MachineSetupSavedSchema, { quoteRevision }, key),
+    skip: (expectedRevision: string, key: string) => post("skip-learning", MachineSetupSavedSchema, { expectedRevision }, key),
     step: (id: string, action: string, expectedRevision: string, key: string) =>
       post("steps/" + encodeURIComponent(id), MachineSetupStepSchema, { action, expectedRevision }, key),
     answer: (request: unknown, key: string) => post("questions", MachineSetupAnswerResultSchema, request, key),
@@ -43,3 +46,7 @@ export function chooseRepoActions(csrfToken: string) {
 }
 
 export type ChooseRepoActions = ReturnType<typeof chooseRepoActions>;
+
+export function getDeepRun(repoId: string, signal?: AbortSignal) {
+  return requestJson("/repos/" + encodeURIComponent(repoId) + "/deep-analysis", MachineDeepRunSchema, { signal });
+}

@@ -1,0 +1,72 @@
+.cards { display: flex; flex-wrap: wrap; gap: 12px; }
+.source, .agent, .details, .repoList, .runCard, .ruleList {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.source { flex: 1 1 175px; display: grid; align-content: start; gap: 4px; padding: 15px 18px; }
+.source > svg, .agentPicker svg { width: 18px; height: 18px; color: var(--link); margin-bottom: 4px; }
+.source strong { font-size: 26px; font-weight: 600; letter-spacing: -.025em; line-height: 1.15; }
+.source span, .muted, .agent span span, .repoList li > p, .ruleText p {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.repoList, .ruleList, .liveLinks { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
+.repoList li { padding: 12px 16px; }
+.repoList li + li, .ruleList li + li, .details > div + div { border-top: 1px solid var(--border); }
+.repoList li > p { margin: 4px 0 0; }
+.repoChoice { display: flex; align-items: center; gap: 10px; }
+.repoChoice:has(input:enabled), .agent:has(input:enabled) { cursor: pointer; }
+.repoChoice input, .agent input { width: 18px; height: 18px; flex: none; accent-color: var(--link); }
+.repoChoice code, .liveLinks, .reading { font-family: var(--font-mono); }
+.agentPicker { margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+.agentPicker legend { font-size: 15px; font-weight: 600; margin-block-end: 10px; }
+.agentPicker p { margin: 10px 0 0; }
+.agent { flex: 1 1 240px; display: flex; align-items: center; gap: 12px; padding: 12px 16px; min-height: 64px; }
+.agent > span > * { display: block; }
+.agent:has(input:checked) { border-color: var(--link); background: var(--primary-soft); }
+.agent:has(input:disabled) { color: var(--muted-foreground); }
+.details > div, .warning { display: flex; gap: 14px; padding: 14px 18px; }
+.details p, .warning p { margin: 2px 0 0; font-size: 14px; }
+.details p { color: var(--muted-foreground); }
+.details svg, .warning svg, .phaseHeading svg, .reading svg, .ruleState svg, .textButton svg {
+  width: 18px; height: 18px; flex: none;
+}
+.details svg, .warning svg { margin-top: 3px; }
+.details svg { color: var(--muted-foreground); }
+.warning { background: var(--warning-soft); border: 1px solid var(--warning-border); border-radius: 10px; overflow-wrap: anywhere; }
+.warning svg { color: var(--warning); }
+.estimate { display: inline-block; margin-inline-start: 5px; border-radius: 999px; padding: 1px 8px; background: var(--muted); color: var(--muted-foreground); font-size: 12px; }
+.actions, .runTop, .phaseHeading, .reading { display: flex; align-items: center; gap: 10px 16px; flex-wrap: wrap; }
+.actions a, .primary, .secondary { display: inline-flex; justify-content: center; align-items: center; gap: 8px; min-height: 46px; border-radius: 8px; padding: 0 20px; font-weight: 500; }
+.actions a, .primary { background: var(--primary); color: var(--primary-foreground); border: 1px solid var(--primary); text-decoration: none; }
+.actions a:hover, .primary:hover:enabled { background: var(--primary-hover); color: var(--primary-foreground); }
+.secondary { background: var(--card); color: var(--foreground); border: 1px solid var(--border-strong); }
+.secondary:hover:enabled { background: var(--muted); }
+.primary:disabled, .secondary:disabled { color: var(--muted-foreground); background: var(--muted); border-color: var(--border); }
+.actionNote { width: 100%; margin: 0; font-size: 13px; color: var(--muted-foreground); }
+.textButton { display: inline-flex; align-items: center; gap: 6px; color: var(--link); border: 0; background: none; }
+.textButton:hover { text-decoration: underline; }
+.liveLinks { display: flex; gap: 10px 16px; flex-wrap: wrap; }
+.livePage { display: grid; gap: 20px; max-width: 950px; min-width: 0; overflow-wrap: anywhere; }
+.livePage h3 { margin: 0 0 10px; font-size: 16px; font-weight: 600; }
+.livePage a:not([class]) { color: var(--link); }
+.livePage > p a svg { display: inline; width: 16px; vertical-align: middle; }
+.runCard { padding: 19px 21px; display: grid; gap: 12px; min-width: 0; }
+.runCard p { margin: 0; }
+.runTop { justify-content: space-between; }
+.phaseHeading { justify-content: space-between; }
+.phaseHeading > span { display: inline-flex; align-items: center; gap: 4px; font-size: 13px; color: var(--muted-foreground); }
+.count progress { display: block; width: 100%; height: 9px; accent-color: var(--brand); margin: 3px 0 8px; }
+.count p, .recovered { color: var(--muted-foreground); font-size: 13px; }
+.reading { background: var(--surface-subtle); border-radius: 8px; padding: 10px 12px; font-size: 13px; }
+.reading span { min-width: 0; }
+.reading svg { color: var(--link); }
+.ruleList li { display: flex; justify-content: space-between; align-items: flex-start; gap: 7px 18px; flex-wrap: wrap; padding: 12px 16px; }
+.ruleText { flex: 1 1 280px; min-width: 0; }
+.ruleText p { margin: 3px 0 0; }
+.ruleText strong { font-weight: 500; }
+.ruleState { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--muted-foreground); }
+.ruleState[data-state="trial"] svg { color: var(--success); }
+.ruleState[data-state="question"] svg { color: var(--warning); }
+.ruleState[data-state="dropped"] svg { color: var(--destructive); }

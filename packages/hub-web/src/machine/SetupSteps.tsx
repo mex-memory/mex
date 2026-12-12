@@ -1,5 +1,5 @@
 import { useId, useRef, useState } from "react";
-import type { MachineRepoSetup, MachineSetupQuote, MachineSetupStep } from "@mex/hub-contracts/machine";
+import type { MachineRepoSetup, MachineSetupStep } from "@mex/hub-contracts/machine";
 import { ArrowRight } from "lucide-react";
 import { Link } from "react-router-dom";
 import {
@@ -16,8 +16,9 @@ import { Badge } from "../components/primitives/badge";
 import { Button } from "../components/primitives/button";
 import { jobHash } from "./job-links";
 import { JobStateBadge } from "./JobStatus";
-import { repoPrefix, reviewHref } from "./review-model";
-import { SetupLearningDialog, SetupLearningOffer, minutesText } from "./SetupLearning";
+import { repoPrefix } from "./review-model";
+import { deepOfferHref, minutesText } from "./deep-analysis-links";
+import { dashboardPath } from "./routes";
 import type { HubJob, SetupControls } from "./types";
 import shared from "./machine.module.css";
 import styles from "./setup.module.css";
@@ -41,8 +42,6 @@ const status: Record<MachineSetupStep["state"], [HubJob["state"]["phase"], strin
   cancelled: ["stopped", "Cancelled"],
 };
 
-const setupUnfinished = (state: MachineSetupStep["state"]) => ["queued", "running", "paused", "waiting"].includes(state);
-
 function StepRow({ step, repo, search, changeStep, disabled }: {
   disabled?: boolean;
   step: MachineSetupStep;
@@ -59,14 +58,11 @@ function StepRow({ step, repo, search, changeStep, disabled }: {
   const { kind, jobId, state, pending, progress, estimate, summary, error, scope } = step;
   const label = labels[kind];
   const [phase, text] = status[state];
-  const paid = kind === "learn-deeper";
   const active = phase === "running" || phase === "queued" || phase === "paused" || phase === "waiting";
   const resume = phase === "paused";
   const requestText = pending === "pause" ? "Pausing after this batch. You can resume or cancel when it pauses."
     : pending === "cancel" ? "Cancelling after this batch. Wait for the job to finish stopping." : undefined;
-  const earlierUnfinished = repo.steps.some(({ kind, state }) => kind !== "learn-deeper" && setupUnfinished(state));
-  const progressText = progress?.message ?? (paid && phase === "queued" && earlierUnfinished
-    ? "Starts after the code map and other setup work." : undefined);
+  const progressText = progress?.message;
   const jobHref = repoPrefix(repo.repoId) + "/activity/jobs" + search + jobHash(jobId);
 
   return (
@@ -101,9 +97,6 @@ function StepRow({ step, repo, search, changeStep, disabled }: {
             </Button>
           </div>
         )}
-        {paid && (state === "done" || state === "done with gaps") && (
-          <Link className={shared.textLink} to={reviewHref(repo.repoId, undefined, search)}>Open Review <ArrowRight aria-hidden="true" /></Link>
-        )}
         <Link aria-label={`View job for ${label}`} className={shared.textLink} to={jobHref}>View job <ArrowRight aria-hidden="true" /></Link>
       </div>
       <AlertDialog open={confirm} onOpenChange={setConfirm}>
@@ -131,22 +124,30 @@ export function SetupSteps({ repo, search, setup, disabled }: {
   setup: SetupControls;
 }) {
   const titleId = useId();
-  const title = useRef<HTMLHeadingElement>(null);
-  const start = useRef<HTMLButtonElement>(null);
-  const starting = useRef(false);
-  const [quote, setQuote] = useState<MachineSetupQuote | null>(null);
-  if (!repo.steps.length && !repo.learnDeeper && !repo.unavailableSteps?.length) return null;
+  if (!repo.steps.length && !repo.learnDeeper && !repo.offerRevision && !repo.unavailableSteps?.length) return null;
   return (
     <section aria-labelledby={titleId} className={styles.section}>
-      <h2 id={titleId} ref={title} tabIndex={-1}>Setup steps</h2>
+      <h2 id={titleId}>Setup steps</h2>
       <ol className={styles.steps} role="list">
         {kinds.map((kind) => {
           const step = repo.steps.find((step) => step.kind === kind);
-          if (step) return <StepRow changeStep={setup.changeStep} disabled={disabled} key={step.jobId} repo={repo} search={search} step={step} />;
-          if (kind === "learn-deeper") return repo.learnDeeper && (
-            <SetupLearningOffer disabled={disabled} key={kind} offer={repo.learnDeeper} onQuote={(quote) => { starting.current = false; setQuote(quote); }}
-              onSkip={() => setup.skipLearning(repo.repoId)} trigger={start} />
+          if (kind === "learn-deeper") return (
+            <li className={styles.step} key={kind}>
+              <div className={styles.stepMain}>
+                <div className={styles.stepTitle}>
+                  <h3>Deep analysis</h3>
+                  {step && <JobStateBadge phase={status[step.state][0]}>{step.state === "cancelled" ? "Stopped" : status[step.state][1]}</JobStateBadge>}
+                </div>
+                {!step && <p>{repo.learnDeeper?.state === "skipped" ? "Not started" : "Optional · Learn from your team’s reviews and contributor docs."}</p>}
+              </div>
+              <div className={styles.stepAside}>
+                {step && <Link className={shared.textLink} to={dashboardPath("deep", repo.repoId) + search}>View Deep analysis <ArrowRight aria-hidden="true" /></Link>}
+                {(!step || ["cancelled", "done", "done with gaps"].includes(step.state)) &&
+                  <Link className={shared.textLink} to={deepOfferHref(repo.repoId, search)}>{step ? "Run again" : "Run Deep analysis"}</Link>}
+              </div>
+            </li>
           );
+          if (step) return <StepRow changeStep={setup.changeStep} disabled={disabled} key={step.jobId} repo={repo} search={search} step={step} />;
           const unavailable = repo.unavailableSteps?.find((step) => step.kind === kind);
           return unavailable && (
             <li className={styles.step} key={kind}>
@@ -161,14 +162,6 @@ export function SetupSteps({ repo, search, setup, disabled }: {
           );
         })}
       </ol>
-      <SetupLearningDialog
-        waitsForSetup={repo.steps.some(({ kind, state }) => kind !== "learn-deeper" && setupUnfinished(state))}
-        finalFocus={() => starting.current ? title.current : start.current ?? title.current}
-        onClose={() => setQuote(null)}
-        onStart={(accepted) => { starting.current = true; setup.startLearning(repo.repoId, accepted); setQuote(null); }}
-        quote={quote}
-        disabled={disabled}
-      />
     </section>
   );
 }
