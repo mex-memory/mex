@@ -548,6 +548,24 @@ describe("machine Setup question decisions", () => {
     expect(Object.values(readAnswers(writer.location, repo.id).answers).map(answer => answer.choice)).toEqual(["1", "skip", "skip"]);
   });
 
+  it("saves different answers to current questions as one repo request and rejects a stale batch without writing", async () => {
+    const repo = project();
+    moreQuestions(repo);
+    const [first, second] = (await setup(repo)).questions;
+    const path = setupPath(repo, "questions");
+    const answers = [{ question: ref(first!), choice: "1" }, { question: ref(second!), choice: "2" }];
+    const stale = [{ ...answers[0], question: { ...answers[0]!.question, revision: "0".repeat(64) } }, answers[1]];
+    expect((await post(path, { action: "answerMany", answers: stale })).status).toBe(409);
+    expect(readAnswers(writer.location, repo.id).answers).toEqual({});
+    const body = { action: "answerMany", answers };
+    const response = await post(path, body, "two-answers");
+    expect(response.status).toBe(200);
+    const result = MachineSetupAnswerResultSchema.parse(await response.json());
+    expect(result.questions.map(({ outcome }) => outcome?.status)).toEqual(["noted", "noted"]);
+    expect(await (await post(path, body, "two-answers")).json()).toEqual(result);
+    expect(Object.values(readAnswers(writer.location, repo.id).answers).map(answer => answer.choice)).toEqual(["1", "2"]);
+  });
+
   it("skips one question using the same answer file, and refuses stale evidence", async () => {
     const repo = project();
     ruleQuestion(repo);

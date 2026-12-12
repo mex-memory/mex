@@ -46,7 +46,7 @@ describe("Setup fixtures", () => {
     expect(screen.getByRole("region", { name: "Free setup" })).toHaveTextContent("Test and build commands for 3 packages.");
     expect(steps().getByRole("progressbar", { name: "Code map progress" })).toHaveAttribute("value", "1504");
     expect(steps().getByText("About 4 minutes")).toBeVisible();
-    expect(screen.getByRole("heading", { name: "2 quick questions" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Setup questions" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "Summary" })).toBeVisible();
   });
 
@@ -127,24 +127,24 @@ describe("Setup fixtures", () => {
     expect(steps().getByText(/Not started · run/)).toBeVisible();
     expect(steps().getByText("mex learn", { exact: true })).toBeVisible();
     expect(steps().queryByRole("link", { name: "View job for Deep analysis" })).not.toBeInTheDocument();
-    expect(screen.getByRole("heading", { name: "2 quick questions" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Setup questions" })).toBeVisible();
   });
 
   it("offers the template choices and remembers an answer and a skip during navigation", async () => {
     const user = await openHub();
     const conflict = screen.getByRole("group", { name: /Which is right\?/ });
     const testCommand = screen.getByRole("group", { name: /Which is the real one\?/ });
-    expect(within(conflict).getAllByRole("button")).toHaveLength(3);
-    expect(within(testCommand).getAllByRole("button").map((button) => button.textContent)).toEqual(["npm test", "make test", "both", "Skip"]);
+    expect(within(conflict).getAllByRole("radio")).toHaveLength(2);
+    expect(within(testCommand).getAllByRole("radio")).toHaveLength(3);
 
-    await user.click(within(conflict).getByRole("button", { name: /AGENTS\.md is right/ }));
-    expect(screen.getByRole("heading", { name: /Which is right\?/ })).toHaveFocus();
-    expect(screen.getByRole("heading", { name: "1 quick question" })).toBeVisible();
-    await user.click(within(testCommand).getByRole("button", { name: "Skip" }));
+    await user.click(within(conflict).getByRole("radio", { name: /AGENTS\.md is right/ }));
+    await user.click(screen.getByRole("button", { name: "Save answers" }));
+    expect(screen.getByRole("region", { name: "Setup questions" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
     expect(screen.getByRole("heading", { name: "Setup questions" })).toBeVisible();
 
     await chooseRepo(user, "Design kit");
-    expect(screen.queryByRole("heading", { name: "Setup questions" })).not.toBeInTheDocument();
+    expect(screen.getByText("Design kit has none.")).toBeVisible();
     await chooseRepo(user, "Storefront");
     expect(screen.getByText('Saved: your agents get it as "you said"')).toBeVisible();
     expect(screen.getByText("Skipped", { exact: true })).toBeVisible();
@@ -152,7 +152,7 @@ describe("Setup fixtures", () => {
 
   it("skips all of the waiting questions together", async () => {
     const user = await openHub();
-    await user.click(screen.getByRole("button", { name: "Skip all" }));
+    await user.click(screen.getByRole("button", { name: "Skip for now" }));
     const questions = within(screen.getByRole("region", { name: "Setup questions" }));
     expect(questions.getAllByText("Skipped", { exact: true })).toHaveLength(2);
     expect(questions.queryByRole("button")).not.toBeInTheDocument();
@@ -174,7 +174,7 @@ describe("Setup fixtures", () => {
     expect(steps().getByText("Failed", { exact: true })).toBeVisible();
     expect(steps().getByText("Couldn’t read the repo folder.")).toBeVisible();
     expect(steps().getByText(/This is a shallow clone/)).toBeVisible();
-    expect(steps().getByText(/Restore it and run/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Copy command" })).not.toBeInTheDocument();
     expect(steps().queryByRole("button", { name: "Deep analysis" })).not.toBeInTheDocument();
     await chooseRepo(user, "Field notes");
     expect(steps().getByText(/no GitHub or GitLab remote.*Nothing started/)).toBeVisible();

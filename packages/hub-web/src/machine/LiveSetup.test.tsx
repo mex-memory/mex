@@ -52,6 +52,7 @@ function app(path: string, mock: (url: string, init?: RequestInit) => Response |
     });
     if (url === "/api/v1/projects") return Response.json({ projects: [project, other] });
     if (url.startsWith("/api/v1/jobs")) return Response.json([]);
+    if (url === "/api/v1/setup/runs") return Response.json({ runs: [] });
     if (url.startsWith("/api/v1/home?")) return Response.json(overview);
     if (url === "/api/v1/review?limit=1") return Response.json({ total: 0, byRepo: {} });
     if (url === "/api/v1/agents") return Response.json({ agents: [] });
@@ -106,7 +107,7 @@ it("opens live Setup, switches repos, and sends the quote the person approved", 
   expect(fetch.mock.calls.some(([path]) => path === action("quote"))).toBe(false);
   await chooseRepo(user, other.name);
   expect(await screen.findByText(/The repo folder is missing/)).toBeVisible();
-  expect(screen.getByRole("button", { name: "Copy command" })).toBeVisible();
+  expect(screen.getByRole("link", { name: "Choose a folder" })).toHaveAttribute("href", "/setup/choose");
   expect(screen.queryByRole("button", { name: /Locate/ })).not.toBeInTheDocument();
   await chooseRepo(user, project.name);
   expect(await screen.findByText("/work/shop-checkout")).toBeVisible();
@@ -222,21 +223,22 @@ it("keeps outcomes visible while pending questions refresh", async () => {
     if (path === scoped()) return Response.json({ repo: setup({ questions }) });
     if (path === action("questions")) {
       const body = JSON.parse(String(init?.body));
-      const decided = body.action === "answer" ? questions.filter(question => question.id === body.question.id) : questions;
+      const decided = body.action === "answerMany" ? questions.filter(question => question.id === body.answers[0].question.id) : questions;
       questions = questions.filter(question => !decided.includes(question));
-      return Response.json({ questions: decided.map(question => ({ ...question, outcome: body.action === "answer"
+      return Response.json({ questions: decided.map(question => ({ ...question, outcome: body.action === "answerMany"
         ? { status: "saved", line: 'Saved: your agents get it as "you said"' } : { status: "skipped" } })) });
     }
   });
   const firstQuestion = within(await screen.findByRole("group", { name: first.question }));
-  await user.click(firstQuestion.getByRole("button", { name: "Use make" }));
+  await user.click(firstQuestion.getByRole("radio", { name: "Use make" }));
+  await user.click(screen.getByRole("button", { name: "Save answers" }));
   expect(await screen.findByText('Saved: your agents get it as "you said"')).toBeVisible();
-  expect(screen.getByRole("heading", { name: first.question })).toHaveFocus();
-  await user.click(screen.getByRole("button", { name: "Skip all" }));
+  expect(screen.getByRole("region", { name: "Setup questions" })).toHaveFocus();
+  await user.click(screen.getByRole("button", { name: "Skip for now" }));
   await waitFor(() => expect(screen.getAllByText("Skipped", { exact: true })).toHaveLength(2));
   const writes = fetch.mock.calls.filter(([path]) => path === action("questions"));
   expect(writes.map(([, init]) => JSON.parse(String(init?.body)))).toEqual([
-    { action: "answer", question: { id: first.id, revision: first.revision }, choice: "1" },
+    { action: "answerMany", answers: [{ question: { id: first.id, revision: first.revision }, choice: "1" }] },
     { action: "skipAll", questions: rest.map(({ id, revision }) => ({ id, revision })) },
   ]);
   for (const [, init] of writes) credentials(init);

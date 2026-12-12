@@ -473,6 +473,18 @@ it("offers Deep analysis to a signed-in person after agent setup without queuing
   expect(writer.db.prepare("SELECT 1 FROM jobs WHERE kind='learn-deeper'").get()).toBeUndefined();
 });
 
+it("M4 reports agent setup gaps when the native hooks cannot run", async () => {
+  vi.stubEnv("MEX_INSTALL_AUTO", "1");
+  vi.spyOn(engine, "installHooks").mockResolvedValue({ notices: [], names: ["Codex"], off: true });
+  const path = repo("unverified-hooks");
+  await start([{ path }]);
+  await drain();
+  expect((await list())[0]).toMatchObject({ state: "doneWithGaps", steps: [
+    { kind: "agents", state: "gaps", text: "MEX couldn't connect your agents" },
+    expect.any(Object), expect.any(Object), expect.any(Object), expect.any(Object),
+  ] });
+});
+
 it("checks machine hooks once for a group and checks again when a later repo is added", async () => {
   vi.stubEnv("MEX_INSTALL_AUTO", "1");
   const install = vi.spyOn(engine, "installHooks").mockResolvedValue({
@@ -483,7 +495,7 @@ it("checks machine hooks once for a group and checks again when a later repo is 
   await drain();
   expect(install).toHaveBeenCalledTimes(1);
   expect((await list()).map(run => run.steps[0]?.text)).toEqual([
-    "Connected Claude Code and Codex", "Connected Claude Code and Codex",
+    "Added MEX hooks for Claude Code and Codex", "Added MEX hooks for Claude Code and Codex",
   ]);
   await start([{ path: repo("hook-later") }]);
   await drain();

@@ -6,6 +6,8 @@ import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { afterEach, expect, it, vi } from "vitest";
 import { openRecord, openRecordReadOnly } from "../src/record/index.js";
+import { enqueueJob } from "../src/record/jobs.js";
+import "../src/repo-start/setup-job.js";
 import { realPath } from "../src/record/project.js";
 import { AGENT_VARIABLES, CI_VARIABLES } from "../src/repo-start/caller.js";
 import { writeFactFile } from "../src/repo-start/facts.js";
@@ -260,6 +262,22 @@ it("Q2 opens the registered repo from a subfolder and its Setup page when unfini
   expect(agentSetup.code, agentSetup.stderr).toBe(0);
   expect(link(agentSetup.stdout).pathname).toBe(`/repos/${id}/setup`);
   expect(f.browserLinks().map(url => url.pathname)).toEqual([`/repos/${id}`, `/repos/${id}/setup`, `/repos/${id}/setup`]);
+});
+
+it("Q2 opens live Quick setup before the queued checkout is registered", async () => {
+  const f = newFixture();
+  f.gitRepo();
+  await f.ui();
+  await f.serve();
+  const writer = openRecord({ home: f.home });
+  try {
+    enqueueJob(writer, { kind: "repo-setup", manual: true,
+      params: { path: realPath(f.root), source: "browser", caller: "person", git: true, install: false } });
+  } finally { writer.close(); }
+  const result = await f.run();
+  expect(result.code, result.stderr).toBe(0);
+  expect(link(result.stdout).pathname).toBe("/setup/quick");
+  expect(f.count("projects")).toBe(0);
 });
 
 it("Q3 encodes an unregistered folder in the fragment and omits home and drive roots", async () => {
