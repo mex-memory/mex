@@ -1,0 +1,318 @@
+import { AxeBuilder } from "@axe-core/playwright";
+import { MachineDeepRunSchema, MachineSetupLearningSchema, type MachineDeepRun } from "@mex/hub-contracts/machine";
+import { expect, test, type Page } from "@playwright/test";
+import { mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import type { AddressInfo } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { createServer, type ViteDevServer } from "vite";
+
+const root = fileURLToPath(new URL("../../packages/hub-web/", import.meta.url));
+const screenshots = fileURLToPath(new URL("../../test-results/step3/", import.meta.url));
+const csrf = "deep-fixture-write";
+const revision = "c".repeat(64);
+const at = "2026-12-12T08:00:00.000Z";
+const expiresAt = "2030-01-01T00:00:00.000Z";
+const repos = ["acme/api", "acme/web"].map((name, index) => ({
+  id: "g-" + String(index + 1).repeat(24), name, kind: "git", provisional: null, shared: false,
+  checkouts: [{ path: "/work/" + name, exists: true, state: "on", offUntil: null }],
+}));
+const first = repos[0]!;
+const livePath = "/repos/" + first.id + "/activity/deep-analysis";
+const offerPath = "/setup/deep-analysis";
+const heading = "Learn your team’s rules from past reviews";
+const start = (page: Page) => page.getByRole("button", { name: "Start deep analysis" });
+const rules: MachineDeepRun["rules"] = [
+  { id: "a", text: "Use the error envelope for all public endpoints.", status: "checking" },
+  { id: "b", text: "Leave migrations reversible.", status: "trial", entryId: "mx_trial01" },
+  { id: "c", text: "Keep names short.", status: "dropped", reason: "It doesn’t say what to do or when." },
+  { id: "d", text: "Should queue workers retry a timeout twice?", status: "question", entryId: "mx_trial02" },
+];
+const running: MachineDeepRun = {
+  id: "analysis", state: "running", agent: "Claude Code", stage: "Read sources", seconds: 18 * 60,
+  current: { subject: "PR #124", title: "<img src=x> Keep HTTP errors consistent" },
+  progress: { done: 4, total: 10, unit: "pull requests" }, canRetry: false, rules, questions: [],
+};
+
+let server: ViteDevServer;
+let cache: string;
+let origin: string;
+test.beforeAll(async () => {
+  cache = mkdtempSync(join(tmpdir(), "mex-step3d-vite-"));
+  server = await createServer({ root, cacheDir: cache, server: { host: "127.0.0.1", port: 0, watch: null } });
+  await server.listen();
+  origin = `http://127.0.0.1:${(server.httpServer!.address() as AddressInfo).port}`;
+});
+test.afterAll(async () => {
+  try { await server?.close(); }
+  finally { if (cache) rmSync(cache, { recursive: true, force: true }); }
+});
+
+type Options = { several?: boolean; offline?: boolean; missing?: boolean; stale?: boolean; run?: MachineDeepRun | null; slowSecond?: boolean };
+async function fixtures(page: Page, options: Options = {}) {
+  const projects = options.several ? repos : [first];
+  const requests: Array<{ repo: string; body: { quoteRevision: string } }> = [];
+  const skipped: string[] = [];
+  const actions: string[] = [];
+  let offline = options.offline;
+  let updated = false;
+  let run = options.run ?? null;
+  let releaseSecond!: () => void;
+  const second = new Promise<void>(resolve => { releaseSecond = resolve; });
+  await page.addInitScript(() => {
+    class MockStream extends EventTarget {
+      constructor() { super(); queueMicrotask(() => this.dispatchEvent(new MessageEvent("heartbeat"))); }
+      close() {}
+    }
+    Object.defineProperty(window, "EventSource", { value: MockStream });
+  });
+  await page.route("**/*", async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    expect(url.origin).toBe(origin);
+    const path = url.pathname;
+    if (!path.startsWith("/api/v1/")) return route.continue();
+    const api = path.slice("/api/v1/".length);
+    const json = (value: unknown, status = 200) => route.fulfill({ json: value, status });
+    if (req.method() === "POST" && !api.startsWith("session")) expect(req.headers()["x-mex-csrf"]).toBe(csrf);
+    if (api.startsWith("setup/") && req.method() === "POST") expect(req.headers()["idempotency-key"]).toBeTruthy();
+    if (api === "session" || api === "session/bootstrap") return json({ csrfToken: csrf, expiresAt, version: "0.9.0-beta.2.1", mode: "background" }, api.endsWith("bootstrap") ? 201 : 200);
+    if (api === "session/heartbeat") return route.fulfill({ status: 204 });
+    if (api === "projects") return json({ projects });
+    if (api === "agents") return json({ agents: [] });
+    if (api === "review") return json({ total: 0, byRepo: {} });
+    if (api === "home") return json({});
+    if (api === "jobs") return json(run?.state === "running" ? [
+      { id: "analysis", label: "Deep analysis", kind: "learn-deeper", repoId: first.id, progress: { completed: 4, total: 10 }, state: { phase: "running" }, cost: null },
+    ] : []);
+    if (api === "setup") return json({ repos: [], repo: null });
+    if (api === "setup/runs") return json({ runs: projects.slice().reverse().map(repo => ({
+      runId: "run-" + repo.id, groupId: "group", path: repo.checkouts[0]!.path, displayPath: repo.checkouts[0]!.path, name: repo.name,
+      git: true, repoId: repo.id, state: "done", steps: [{ kind: "agents", state: "done", text: "Ready" }], revision, startedAt: at, updatedAt: at,
+    })) });
+    if (api.endsWith("/analysis-offer")) return json({
+      revision, preferred: "claude-code",
+      agents: [
+        { id: "claude-code", name: "Claude Code", ...(options.missing && { reason: "Install the Claude Code command-line tool." }) },
+        { id: "codex", name: "Codex", ...(options.missing && { reason: "Sign in to Codex, then check again." }) },
+      ],
+    });
+    if (api.endsWith("/quote")) {
+      if (options.slowSecond && api.includes(repos[1]!.id)) await second;
+      const body = req.postDataJSON();
+      expect(body.expectedRevision).toBe(revision);
+      if (offline) return json(MachineSetupLearningSchema.parse({ state: "unavailable", retry: true, reason: "Deep analysis needs internet to start. It will check again when the connection returns." }));
+      const agent = body.agent === "codex" ? "Codex" : "Claude Code";
+      return json(MachineSetupLearningSchema.parse({ state: "offered", quote: {
+        revision: (updated ? "e" : body.agent === "codex" ? "b" : "d").repeat(64), agent, seconds: (updated ? 30 : body.agent === "codex" ? 22 : 25) * 60,
+        privateRepo: api.includes(first.id), sources: [{ kind: "reviews", count: 212 }, { kind: "docs", count: 2 }, { kind: "history" }],
+      } }));
+    }
+    if (api.endsWith("/learn")) {
+      requests.push({ repo: api.split("/")[1]!, body: req.postDataJSON() });
+      if (options.stale && !updated) {
+        updated = true;
+        return json({ status: 409, title: "Estimate changed", detail: "Review the current estimate before starting.", code: "REVISION_CONFLICT", requestId: "fixture" }, 409);
+      }
+      run = running;
+      return json({ kind: "learn-deeper", jobId: "analysis", label: "Deep analysis", state: "queued", scope: null, startedAt: at, finishedAt: null });
+    }
+    if (api.endsWith("/skip-learning")) {
+      skipped.push(req.postDataJSON().expectedRevision);
+      return json({ saved: true });
+    }
+    if (api === "repos/" + first.id + "/deep-analysis") return json(MachineDeepRunSchema.parse({ run }));
+    if (api === "jobs/analysis/actions") {
+      const action = req.postDataJSON().action as string;
+      actions.push(action);
+      run = action === "stop" ? { ...running, state: "cancelled", rules: [] }
+        : action === "pause" ? { ...running, state: "paused", wait: { reason: "Paused. Your rules are still saved." } } : running;
+      return json({ id: "analysis", label: "Deep analysis", kind: "learn-deeper", repoId: first.id, state: { phase: "queued" }, cost: null });
+    }
+    return json({}, 404);
+  });
+  return { requests, skipped, actions, connect: () => { offline = false; }, releaseSecond };
+}
+
+async function open(page: Page, path: string) {
+  await page.goto(origin + path + "#token=fixture");
+}
+
+async function capture(page: Page, name: string) {
+  if (process.env.MEX_STEP3_SCREENSHOTS !== "1") return;
+  mkdirSync(screenshots, { recursive: true });
+  await page.screenshot({ path: join(screenshots, name + ".png"), fullPage: true, animations: "disabled", caret: "hide" });
+}
+
+async function axe(page: Page) {
+  const accessibility = await new AxeBuilder({ page }).withTags(["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"]).analyze();
+  expect(accessibility.violations).toEqual([]);
+}
+
+test("shows the private excerpt warning and time-only estimate, then starts with the keyboard once", async ({ page }) => {
+  const sample = await fixtures(page);
+  await open(page, offerPath);
+  await expect(page.getByRole("heading", { name: heading })).toBeVisible();
+  await expect(start(page)).toBeEnabled();
+  await expect(page.getByText(/excerpts from this repo to your Claude Code account/)).toBeVisible();
+  await expect(page.getByText(/up to five questions/)).toBeVisible();
+  await expect(page.getByText(/tokens|ceiling|usage estimate|\$\d/u)).toHaveCount(0);
+  await capture(page, "deep-offer-one");
+  await axe(page);
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "Skip to main content" })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("radio", { name: /Claude Code/ })).toBeFocused();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByText(/excerpts from this repo to your Codex account/)).toBeVisible();
+  await expect(page.getByText("About 22 minutes")).toBeVisible();
+  await page.keyboard.press("Tab");
+  await expect(start(page)).toBeFocused();
+  await page.keyboard.press("Enter");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("link", { name: "Go to MEX" })).toBeFocused();
+  expect(sample.requests).toEqual([{ repo: first.id, body: { quoteRevision: "b".repeat(64) } }]);
+  await expect(page.getByRole("link", { name: "Go to MEX" })).toHaveAttribute("href", "/setup/done");
+  await page.getByRole("link", { name: first.name, exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Deep analysis" })).toBeVisible();
+});
+
+test("loads several estimates independently and sends one start for each selected repo in order", async ({ page }) => {
+  const sample = await fixtures(page, { several: true, slowSecond: true });
+  await open(page, offerPath);
+  await expect(page.getByText("About 25 minutes")).toBeVisible();
+  await expect(page.getByText("Preparing the estimate…")).toBeVisible();
+  await expect(start(page)).toBeDisabled();
+  sample.releaseSecond();
+  await expect(start(page)).toBeEnabled();
+  await expect(page.getByRole("checkbox", { name: "acme/web" })).toBeChecked();
+  await capture(page, "deep-offer-several");
+  await page.getByRole("checkbox", { name: "acme/web" }).uncheck();
+  await expect(page.getByRole("checkbox", { name: "acme/web" })).not.toBeChecked();
+  await page.getByRole("checkbox", { name: "acme/web" }).check();
+  await start(page).click();
+  await expect(page.getByRole("link", { name: "Go to MEX" })).toBeFocused();
+  expect(sample.requests.map(row => row.repo)).toEqual(repos.map(row => row.id));
+});
+
+test("E4 wakes an offline offer when the connection returns", async ({ page }) => {
+  const sample = await fixtures(page, { offline: true });
+  await open(page, offerPath);
+  await expect(page.getByText(/needs internet to start/)).toBeVisible();
+  await expect(start(page)).toBeDisabled();
+  await capture(page, "deep-offer-offline");
+  sample.connect();
+  await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(start(page)).toBeEnabled();
+  expect(sample.requests).toEqual([]);
+});
+
+test("shows both unavailable agents and skips without an estimate", async ({ page }) => {
+  const sample = await fixtures(page, { missing: true });
+  await open(page, offerPath);
+  await expect(page.getByRole("radio", { name: /Sign in to Codex/ })).toBeDisabled();
+  await expect(page.getByRole("radio", { name: /Install the Claude Code/ })).toBeDisabled();
+  await expect(start(page)).toBeDisabled();
+  await capture(page, "deep-offer-no-agent");
+  await page.getByRole("button", { name: "Not now" }).click();
+  await expect(page).toHaveURL(/\/setup\/done$/u);
+  expect(sample.skipped).toEqual([revision]);
+  expect(sample.requests).toEqual([]);
+});
+
+test("asks for a fresh confirmation after a changed estimate", async ({ page }) => {
+  const sample = await fixtures(page, { stale: true });
+  await open(page, offerPath);
+  await start(page).click();
+  await expect(page.getByRole("status").filter({ hasText: "Review the updated offer" })).toBeFocused();
+  await expect(page.getByText("About 30 minutes")).toBeVisible();
+  expect(sample.requests).toHaveLength(1);
+  await start(page).click();
+  await expect(page.getByRole("link", { name: "Go to MEX" })).toBeFocused();
+  expect(sample.requests.map(row => row.body.quoteRevision)).toEqual(["d".repeat(64), "e".repeat(64)]);
+});
+
+test("K1 follows progress without announcing each count and restores keyboard focus on Pause and Stop", async ({ page }) => {
+  const sample = await fixtures(page, { run: running });
+  await open(page, livePath);
+  await expect(page).toHaveTitle("(40%) MEX");
+  await expect(page.getByText("PR #124 · <img src=x> Keep HTTP errors consistent")).toBeVisible();
+  await expect(page.locator("img[src=x]")).toHaveCount(0);
+  await expect(page.getByRole("progressbar", { name: "pull requests progress" })).toHaveAttribute("value", "4");
+  expect(await page.getByRole("progressbar").evaluate(element => !!element.closest("[aria-live], [role=status]"))).toBe(false);
+  await expect(page.getByRole("link", { name: "Leave migrations reversible." })).toHaveAttribute("href", /onlyYou%3Amx_trial01/u);
+  await capture(page, "deep-live-running");
+  await axe(page);
+  const pause = page.getByRole("button", { name: "Pause", exact: true });
+  await pause.focus();
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("status").filter({ hasText: "Paused. Your rules are still saved." })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Resume", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(pause).toBeEnabled();
+  await expect(page.getByRole("heading", { name: "Deep analysis", exact: true })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("link", { name: "View jobs" })).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(pause).toBeFocused();
+  await page.keyboard.press("Tab");
+  await expect(page.getByRole("button", { name: "Stop", exact: true })).toBeFocused();
+  await page.keyboard.press("Enter");
+  const dialog = page.getByRole("alertdialog", { name: "Stop Deep analysis?" });
+  await expect(dialog.getByText(/removes the rules this run added/)).toBeVisible();
+  await expect(dialog.getByRole("button", { name: "Keep running" })).toBeFocused();
+  await capture(page, "deep-live-stop-dialog");
+  await axe(page);
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Enter");
+  await expect(page.getByRole("heading", { name: "Deep analysis", exact: true })).toBeFocused();
+  await expect(page.getByText("Stopped. The rules added by this run were removed.")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Run Deep analysis again" })).toBeVisible();
+  expect(sample.actions).toEqual(["pause", "resume", "stop"]);
+});
+
+const scenes: Array<[string, MachineDeepRun, string]> = [
+  ["waiting", { ...running, state: "queued", current: undefined, progress: undefined, rules: [], wait: { reason: "Another repo is first in line.", ahead: { name: "acme/web", seconds: 1080 }, position: 2 } }, "Waiting in line"],
+  ["limit", { ...running, state: "waiting", current: undefined, wait: { reason: "Limit reached.", until: at } }, "Limit reached."],
+  ["finished", { ...running, state: "done", current: undefined, progress: undefined, outcome: { sources: 25, learned: 2, trials: 1, dropped: 1 }, rules: rules.slice(1), questions: [rules[3]!],
+    wouldFire: [{ entryId: "mx_trial01", path: "src/api.ts", commit: "aabbccd" }] }, "Deep analysis finished: 2 rules"],
+  ["failed", { ...running, state: "failed", current: undefined, progress: undefined, error: "The selected agent took too long to answer.", canRetry: true }, "The selected agent took too long to answer."],
+];
+for (const [name, run, label] of scenes) {
+  test(`shows the ${name} live state`, async ({ page }) => {
+    await fixtures(page, { run });
+    await open(page, livePath);
+    await expect(page.getByText(label, { exact: true })).toBeVisible();
+    if (name === "waiting") await expect(page.getByText(/acme\/web finishes in about 18 minutes.*Place 2/)).toBeVisible();
+    if (name === "failed") await expect(page.getByRole("button", { name: "Try again" })).toBeEnabled();
+    if (name === "finished") await expect(page.getByRole("heading", { name: "These would have fired on your last commits" })).toBeVisible();
+    await capture(page, "deep-live-" + name);
+  });
+}
+
+test("M2 links an empty live run back to the repo’s offer", async ({ page }) => {
+  await fixtures(page);
+  await open(page, livePath);
+  await expect(page.getByRole("link", { name: /Open the Deep analysis offer/ })).toHaveAttribute("href", offerPath + "?repo=" + first.id);
+});
+
+for (const [name, width, colorScheme] of [["dark", 1440, "dark"], ["360", 360, "light"]] as const) {
+  test(`K3 and D7 keep the offer and run usable at ${name}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 1000 });
+    await page.emulateMedia({ colorScheme, reducedMotion: "reduce" });
+    await fixtures(page, { run: running });
+    await open(page, offerPath);
+    await expect(start(page)).toBeEnabled();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await capture(page, "deep-offer-" + name);
+    await axe(page);
+    await open(page, livePath);
+    await expect(page.getByText(/PR #124/)).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    await capture(page, "deep-live-" + name);
+    await axe(page);
+  });
+}

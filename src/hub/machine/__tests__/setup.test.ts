@@ -65,6 +65,7 @@ beforeEach(() => {
   vi.stubEnv("MEX_OFF", "0");
   vi.stubEnv("MEX_BACKGROUND", "0");
   vi.stubEnv("GH_TOKEN", "fixture-access");
+  vi.stubGlobal("fetch", vi.fn(() => { throw new Error("The setup tests do not use external services."); }));
   vi.stubEnv("CODEX_HOME", join(base, "codex"));
   vi.stubEnv("CLAUDE_CONFIG_DIR", join(base, "claude"));
   writer = openRecord(location());
@@ -491,6 +492,25 @@ describe("learning approval", () => {
     expect(next.seconds).toBe(shown.seconds);
     expect(next.privateRepo).toBe(false);
     expect(next.revision).not.toBe(shown.revision);
+  });
+
+  it("refuses a quote after Git HEAD changes and requires a separate confirmation", async () => {
+    const repo = project();
+    offerAccess();
+    const shown = await quote(repo);
+    git(repo.path, "commit", "--allow-empty", "-qm", "Change the checked-out revision");
+    expect((await post(setupPath(repo, "learn"), { quoteRevision: shown.revision })).status).toBe(409);
+    expect(consent(repo)).toEqual([]);
+    const refreshed = await quote(repo);
+    expect(refreshed.revision).not.toBe(shown.revision);
+    const response = await post(setupPath(repo, "learn"), { quoteRevision: refreshed.revision });
+    expect(response.status).toBe(200);
+    const step = MachineSetupStepSchema.parse(await response.json());
+    app.close();
+    app = connect();
+    const replay = await post(setupPath(repo, "learn"), { quoteRevision: refreshed.revision });
+    expect(await replay.json()).toMatchObject({ jobId: step.jobId });
+    expect(consent(repo)).toHaveLength(1);
   });
 
   it("gives plain reasons for unsupported remotes and turned-off repos", async () => {
