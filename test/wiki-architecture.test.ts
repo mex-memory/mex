@@ -826,7 +826,7 @@ describe("no unscoped scaffold writes", () => {
       "src/review/daily-receipt.ts": "claims one private UTC-day receipt per project in existing local record storage; prunes only bounded, proved regular receipts; never writes repository files or opens a record writer",
       "src/knowledge/native-pending.ts": "removes only the hook's bounded rule-file rebuild requests under the record directory's native-pending folder after queueing them; never a repository file",
       "src/repo-start/refresh.ts": "removes only the hook's bounded refresh requests under the record directory's refresh-pending folder and writes empty per-checkout stamp files under refresh-stamps; never a repository file",
-      "src/knowledge/share.ts": "writes team entries, .mex/config.json, .mex/sources.json and rule files only inside its own temporary share worktree, and on discard deletes only the files it wrote there; never your branch or working tree",
+      "src/knowledge/share.ts": "writes team entries, .mex/config.json, .mex/sources.json and rule files only inside its own temporary share worktree or private preview clone; removes the preview clone after use, and on discard deletes only the files it wrote there; never your branch or working tree",
       "src/knowledge/share-state.ts": "writes and removes only the share.json progress record under the MEX project-data home",
       "src/knowledge/rule-cache.ts": "writes only the derived rule-file scan (rule-files.json) under the MEX project-data home; never a repository file",
       "src/knowledge/enrich.ts": "writes and removes only its own enrich-preview.json under the MEX project-data home; entry changes go through files.ts and the team write path",

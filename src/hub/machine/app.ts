@@ -21,6 +21,7 @@ import { SetupFolders } from "./folders.js";
 import { HomeData } from "./home.js";
 import { changeHubJob, readHubJobs } from "./jobs.js";
 import { KnowledgeData } from "./knowledge.js";
+import { KnowledgeShare } from "./knowledge-share.js";
 import { KnowledgeBriefs } from "./knowledge-brief.js";
 import { parseKnowledgeCheckout } from "./knowledge-checkout.js";
 import { readKnowledgeItem } from "./knowledge-detail.js";
@@ -131,6 +132,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
     if (notesChanged) await knowledge.refreshProject(repoId);
     events.reviewChanged(notesChanged);
   };
+  const share = new KnowledgeShare(hubHome, options.cache, now, options.env);
   const knowledgeWrites = new KnowledgeWrites(location, now, options.env, (repoId) => changed(repoId, true));
   const reviewWrites = new ReviewWrites(home, location, now, options.env, options.reviewDependencies, changed, knowledgeWrites);
   const knowledgeReplays = new KnowledgeReplays(now);
@@ -145,11 +147,11 @@ export function createMachineHubApp(options: MachineHubOptions) {
     });
   };
 
-  const machinePost = async (context: Context<{ Variables: Variables }>, action: (body: unknown) => Promise<unknown>) => {
+  const machinePost = async (context: Context<{ Variables: Variables }>, action: (body: unknown) => Promise<unknown>, limit = 64 << 10) => {
     requireHome();
     const key = context.req.header("Idempotency-Key");
     if (!key) throw new HubRequestError(400, "INVALID_REQUEST", "Request key required", "Provide a request key for this action.");
-    const body = await readBoundedJson(context.req.raw, 64 << 10);
+    const body = await readBoundedJson(context.req.raw, limit);
     return knowledgeReplays.run(context.get("session").id, key, context.req.path, body, async () => {
       try { return context.json(await action(body)); }
       catch (error) { return problem(context, machineBusy(error) ?? error); }
@@ -312,6 +314,12 @@ export function createMachineHubApp(options: MachineHubOptions) {
     const { repo, cursor } = readStrictQuery(context.req.raw, ["repo", "cursor"]);
     return context.json(readForgotten(knowledge, repo, cursor));
   });
+
+  app.get("/api/v1/knowledge/share", async (context) => {
+    const scope = readStrictQuery(context.req.raw, ["repoId", "checkout"]);
+    return context.json(await share.snapshot(scope));
+  });
+  app.post("/api/v1/knowledge/share", (context) => machinePost(context, (body) => share.write(body, context.get("session").id), 1 << 20));
 
   app.get("/api/v1/knowledge/rules", (context) => {
     const { repo, checkout } = readStrictQuery(context.req.raw, ["repo", "checkout"]);
@@ -587,6 +595,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
     events.close(reason);
     home.close();
     knowledge.close();
+    share.close();
     briefs.close();
     ruleFiles.close();
     agentRead.close();
