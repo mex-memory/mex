@@ -571,16 +571,16 @@ async function runSetup(options: RepoStartOptions,
       // Queued after the index, so layer rules can read its imports.
       if (git && !shallow) {
         const { queueJob } = await import("../record/background.js");
-        finishJobs.push({ id: queueJob(writer, { kind: "code-facts", projectId, params: { checkout: checkout.path } }).job.id, kind: "code-facts" });
+        finishJobs.push({ id: queueJob(writer, { kind: "code-facts", projectId, manual: true, params: { checkout: checkout.path } }).job.id, kind: "code-facts" });
       }
       // The code map, last: it finishes here on a small repo and in the background on a big one.
       // Queued only when this build has the kind (graph-03), so a build without it shows no step.
       // A folder without git gets one too: the map reads files, not history.
       {
         await import("../record/job-kinds.js");
-        const [{ jobKind }, { queueJob }] = await Promise.all([import("../record/jobs.js"), import("../record/background.js")]);
+        const [{ jobKind }, { queueGraphBuild }] = await Promise.all([import("../record/jobs.js"), import("../graph/queue.js")]);
         if (jobKind("graph-build")) {
-          finishJobs.push({ id: queueJob(writer, { kind: "graph-build", projectId, params: { checkout: checkout.path } }).job.id, kind: "graph-build", smallOnly: true });
+          finishJobs.push({ id: queueGraphBuild(writer, projectId, checkout.path), kind: "graph-build", smallOnly: true });
         }
       }
       killAt("queued", env);
@@ -775,7 +775,7 @@ async function runSetup(options: RepoStartOptions,
       }
       if (rebuilt.deferred) {
         const { queueNativeRebuild } = await import("../knowledge/native-queue.js");
-        if (!queueNativeRebuild(checkout.path)) throw new Error("rebuild was not queued");
+        if (!queueNativeRebuild(checkout.path, { manual: true })) throw new Error("rebuild was not queued");
         if (!hooks.absent) notes.push("A session is running here. Your agents get the commands after it ends.");
       }
     } catch (error) {

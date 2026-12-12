@@ -1602,7 +1602,7 @@ configCmd
           if (key === "learning.prDecisions" || key === "learning.alwaysOn") {
             const { queueJob, ensureBackground } = await import("./record/background.js");
             for (const checkout of writer.db.prepare("SELECT path FROM checkouts WHERE project_id=?").all(project)) {
-              queueJob(writer, { kind: "native-files", projectId: project, params: { checkout: String(checkout.path), local: true } });
+              queueJob(writer, { kind: "native-files", projectId: project, manual: true, params: { checkout: String(checkout.path), local: true } });
             }
             ensureBackground({ home: writer.location.home });
           }

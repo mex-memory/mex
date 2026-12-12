@@ -144,7 +144,7 @@ async function requeueCodeFacts(input: AnswerInput): Promise<void> {
   try {
     const [{ openRecord }, { queueJob }] = await Promise.all([import("../../record/index.js"), import("../../record/background.js")]);
     const writer = openRecord(recordOptions(input));
-    try { queueJob(writer, { kind: "code-facts", projectId: input.projectId, params: { checkout: input.root } }); }
+    try { queueJob(writer, { kind: "code-facts", projectId: input.projectId, manual: true, params: { checkout: input.root } }); }
     finally { writer.close(); }
   } catch { /* the weekly re-count applies it */ }
 }

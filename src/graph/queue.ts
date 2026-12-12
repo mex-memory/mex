@@ -7,5 +7,5 @@ import type { GraphJobParams } from "./jobs.js";
  * the file index. Returns the job, or the one already open for the project.
  */
 export function queueGraphBuild(writer: RecordWriter, projectId: string, checkout: string): string {
-  return queueJob(writer, { kind: "graph-build", projectId, params: { checkout } satisfies GraphJobParams }).job.id;
+  return queueJob(writer, { kind: "graph-build", projectId, manual: true, params: { checkout } satisfies GraphJobParams }).job.id;
 }

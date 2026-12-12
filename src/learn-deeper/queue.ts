@@ -8,7 +8,7 @@ export const LEARNING_DISMISSED = "hub.setup.learn-deeper.skipped";
 
 /** Enqueue the approved plan through the same record job service in both surfaces. */
 export function queueLearning(writer: RecordWriter, projectId: string, plan: LearningPlan, beforeInsert?: BeforeJobInsert) {
-  return queueJob(writer, { kind: LEARN_KIND, projectId, params: plan, tokensEstimate: plan.estimate }, (jobId) => {
+  return queueJob(writer, { kind: LEARN_KIND, projectId, manual: true, params: plan, tokensEstimate: plan.estimate }, (jobId) => {
     beforeInsert?.(jobId);
     writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(projectId, LEARNING_DISMISSED);
   });

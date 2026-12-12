@@ -229,7 +229,7 @@ export async function reviewLearned(context: ReviewListContext): Promise<{ kept:
     return undefined;
   }
   const { kept, trials: stillOnTrial, waiting: waits, dropped } = result;
-  if (kept || dropped) queueNativeRebuild(context.root, { local: true });
+  if (kept || dropped) queueNativeRebuild(context.root, { local: true, manual: true });
   const saved = `${kept} kept permanently`;
   const delivery = [stillOnTrial ? `${stillOnTrial} still on trial` : "", waits ? `${waits} waiting` : "",
     dropped ? `${dropped} dropped` : ""].filter(Boolean).map(part => " · " + part).join("");
