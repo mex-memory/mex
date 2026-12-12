@@ -8,7 +8,7 @@ import { MachineHub } from "./MachineHub";
 import type { HomeOverview, HubJob } from "./types";
 
 function jobRow(label: string) {
-  const heading = screen.getByRole("heading", { name: label, exact: true });
+  const heading = screen.getByRole("heading", { name: label });
   const element = heading.closest("li")!;
   return { heading, row: within(element) };
 }
@@ -99,7 +99,7 @@ describe("live Home and Jobs", () => {
     expect(api.getHome).toHaveBeenCalledWith(`/api/v1/home?${new URLSearchParams({ tz: Intl.DateTimeFormat().resolvedOptions().timeZone })}`);
     act(() => finish(problem(500)));
     expect(await screen.findByText("Couldn’t load Home.")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Retry", exact: true }));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByText("Up to date", { exact: true })).toBeVisible();
     expect(screen.queryByText("Couldn’t load Home.")).toBeNull();
 
@@ -159,7 +159,7 @@ describe("live Home and Jobs", () => {
     const api = liveHub("/jobs");
     api.getJobs.mockResolvedValueOnce(problem(500));
     expect(await screen.findByText("Couldn’t load jobs.")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "Retry", exact: true }));
+    await user.click(screen.getByRole("button", { name: "Retry" }));
     expect(await screen.findByRole("heading", { name: "Now" })).toBeVisible();
     api.getJobs.mockResolvedValueOnce(problem(500));
     act(() => MockEventSource.instances[0].change("jobs"));
