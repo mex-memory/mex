@@ -500,7 +500,7 @@ describe("machine Hub events", () => {
     return MachineChangeEventSchema.parse(JSON.parse(frame.split("\n")[1].slice(6)));
   }
 
-  it("broadcasts progress, token and activity changes and a keepalive from one poller", async () => {
+  it("broadcasts progress, activity changes, and a browser-visible heartbeat from one poller", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const repo = project("repo");
     session("first", repo, "codex", at(-1000));
@@ -508,10 +508,12 @@ describe("machine Hub events", () => {
     const response = await request("/events");
     const another = await request("/events");
     expect(response.headers.get("content-type")).toBe("text/event-stream");
-    expect(response.headers.get("cache-control")).toBe("no-store");
+    expect(response.headers.get("cache-control")).toBe("no-store, no-transform");
+    expect(response.headers.get("x-accel-buffering")).toBe("no");
     const reader = response.body!.getReader(), second = another.body!.getReader();
-    expect(await chunk(reader)).toContain(": connected");
-    expect(await chunk(second)).toContain(": connected");
+    const pulse = "event: heartbeat\ndata: {}\n\n";
+    expect(await chunk(reader)).toBe(": connected\n\n" + pulse);
+    expect(await chunk(second)).toBe(": connected\n\n" + pulse);
     expect(vi.getTimerCount()).toBe(2);
 
     writer.db.prepare("UPDATE jobs SET progress='2 of 3' WHERE id='job'").run();
@@ -526,7 +528,7 @@ describe("machine Hub events", () => {
     expect(change(await chunk(second))).toEqual({ topics: ["jobs", "home"] });
 
     vi.advanceTimersByTime(21_000);
-    expect(await chunk(reader)).toBe(": keepalive\n\n");
+    expect(await chunk(reader)).toBe(": keepalive\n\n" + pulse);
     await reader.cancel();
     expect(vi.getTimerCount()).toBe(2);
     await second.cancel();
@@ -581,7 +583,7 @@ describe("machine Hub events", () => {
       const result = await fetch(`${running.origin}/api/v1/events`, { headers: { cookie }, signal: AbortSignal.timeout(3_000) });
       expect(result.status).toBe(200);
       const reader = result.body!.getReader();
-      expect(await chunk(reader)).toBe(": connected\n\n");
+      expect(await chunk(reader)).toBe(": connected\n\nevent: heartbeat\ndata: {}\n\n");
       const started = performance.now();
       await running.close();
       expect(performance.now() - started).toBeLessThan(1_500);
