@@ -8,6 +8,7 @@ import { pageHash } from "./connection";
 import { DashboardFrame, DashboardTabs } from "./DashboardFrame";
 import { queryOptions, useAgents, useHome, useHubEvents, useJobActions, useJobs, useReviewCount, type ControlConnection, type HubEventState } from "./data";
 import { jobIdFromHash } from "./job-links";
+import type { ShareFixture } from "./KnowledgeShare";
 import type { KnowledgeConnection } from "./KnowledgePage";
 import { FolderNotice, UnknownRepoPage } from "./pages";
 import type { ReviewConnection } from "./ReviewPage";
@@ -26,6 +27,7 @@ const HomePage = lazy(() => import("./HomePage"));
 const IntroPage = lazy(() => import("./IntroPage"));
 const JobsPage = lazy(() => import("./JobsPage"));
 const KnowledgePage = lazy(() => import("./KnowledgePage"));
+const KnowledgeShare = lazy(() => import("./KnowledgeShare"));
 const ReviewPage = lazy(() => import("./ReviewPage"));
 const SessionsPage = lazy(() => import("./SessionsPage"));
 const UsagePage = lazy(() => import("./UsagePage"));
@@ -61,6 +63,7 @@ interface HubData {
   overview?: HomeOverview;
   jobs?: readonly HubJob[];
   knowledge?: KnowledgePreview;
+  share?: ShareFixture;
   review?: ReviewPreview;
   reviewCount?: ReturnType<typeof useReviewCount>["data"];
   reviewLive?: ReviewConnection;
@@ -90,9 +93,9 @@ export function HubShell(props: HubShellProps) {
   }, [machinePage, repoId]);
 
   if (props.preview) {
-    const { agents, settings, setup, jobs, overview, knowledge, review, changeJob, chooseRepos } = props.preview;
+    const { agents, settings, setup, jobs, overview, knowledge, review, share, changeJob, chooseRepos } = props.preview;
     return <HubLayout {...props} scope={scope} data={{
-      agents, detectedAgents: agents?.agents, settings, setup, jobs, overview, knowledge, review, chooseRepos,
+      agents, detectedAgents: agents?.agents, settings, setup, jobs, overview, knowledge, review, share, chooseRepos,
       repoSetup: setup?.data.repos.find(({ repoId }) => repoId === selected?.id),
       changeJob: (job, action) => changeJob(job.id, action),
     }} fixture />;
@@ -202,6 +205,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     }
     const next = new URLSearchParams(search);
     if (id && section === "knowledge") next.delete("repo");
+    if (page === "share") next.delete("item");
     const tabPath = dashboardRoutes[page].path;
     const detail = (page === "items" || page === "review") && path.slice(tabPath.length + 1);
     // Item and review keys identify a repo. Stay on the tab if the new repo cannot show the detail.
@@ -245,7 +249,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   </Suspense>;
 
   const available = projects ?? [];
-  const tabs = section in sectionTitle ? <DashboardTabs section={section} page={page}
+  const tabs = section in sectionTitle ? <DashboardTabs section={section} page={page} reviewCount={page === "share" ? waiting : undefined}
     href={tab => dashboardPath(tab, scope.selected?.id) + fixtureSearch} /> : undefined;
   const itemsPage = page === "knowledge" || page === "items";
   const knowledgeProps = data.knowledge ? { knowledge: data.knowledge } : { live: data.knowledgeLive! };
@@ -260,6 +264,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     knowledge: items,
     items,
     review: () => <ReviewPage {...reviewProps} key={scopeKey} project={project} projects={available} />,
+    share: () => <KnowledgeShare key={scopeKey} project={project} projects={available} live={data.controlsLive} fixture={data.share} />,
     rules: () => <KnowledgePage {...knowledgeProps} key={scopeKey + ":rules"} project={project} projects={available} tool="rules" />,
     brief: () => <KnowledgePage {...knowledgeProps} key={scopeKey + ":brief"} project={project} projects={available} tool="brief" />,
     sessions: () => <SessionsPage key={scopeKey} live={data.controlsLive} repoId={projectId} projects={available} />,
@@ -293,9 +298,10 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
       {(projects || machine) ? (
         <>
           {!itemsPage && tabs && !missingRepo && <div className={styles.sectionHeader}
-            data-activity-page={section === "activity" ? page : undefined}>
+            data-activity-page={section === "activity" ? page : undefined} data-share-header={page === "share" ? "" : undefined}>
             <div>
               <h1 className={styles.pageTitle}>{sectionTitle[section as keyof typeof sectionTitle]}</h1>
+              {page === "share" && <p className={styles.muted}>Everything MEX gives your agents in {project ? <code>{project.name}</code> : "your repos"}.</p>}
               {section === "activity" && <p className={styles.muted}>What MEX did in your sessions, and the work it runs in the background.</p>}
             </div>
             {tabs}

@@ -15,6 +15,7 @@ export function MachineHub() {
       "home", "populated", "empty", "stale", "updating", "conflict", "calm",
       "review-empty", "review-handled", "review-handled-unknown", "review-busy", "review-loading",
       "rules-stale", "brief-failed",
+      "share-public", "share-stopped", "share-empty", "share-no-remote",
       "agents-broken", "agents-terminal", "settings-forced-off", "setup",
     ];
     const requested = new URLSearchParams(window.location.search).get("fixture");

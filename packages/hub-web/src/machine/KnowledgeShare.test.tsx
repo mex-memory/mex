@@ -1,0 +1,85 @@
+import type { MachineProject, MachineShareReply } from "@mex/hub-contracts/machine";
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
+import { render, screen } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { MemoryRouter } from "react-router-dom";
+import { describe, expect, it, vi } from "vitest";
+import { fixtureShare } from "./fixture-share";
+import KnowledgeShare from "./KnowledgeShare";
+
+const project = {
+  id: "acme-api", name: "acme/api", kind: "git", provisional: null, shared: false,
+  checkouts: [{ path: "/work/acme/api", exists: true, state: "on", offUntil: null }],
+} satisfies MachineProject;
+
+function open(variant: string, scope?: MachineProject) {
+  const user = userEvent.setup();
+  const fixture = fixtureShare(variant);
+  const write = vi.spyOn(fixture, "write");
+  render(<QueryClientProvider client={new QueryClient()}>
+    <MemoryRouter initialEntries={["/knowledge/share?item=mx_seeddata"]}>
+      <KnowledgeShare fixture={fixture} project={scope} projects={[project]} />
+    </MemoryRouter>
+  </QueryClientProvider>);
+  return { user, write, fixture };
+}
+
+describe("Knowledge Share page", () => {
+  it("links to a repo when the dashboard is scoped to All repos", () => {
+    open("share-empty");
+    expect(screen.getByRole("link", { name: "acme/api" })).toHaveAttribute("href", "/repos/acme-api/knowledge/share");
+  });
+
+  it("ticks the linked note and only sends selected IDs to Check", async () => {
+    const { user, write } = open("populated", project);
+    expect(screen.getByRole("checkbox", { name: /Seed data/ })).toBeChecked();
+    await user.click(screen.getByRole("checkbox", { name: /Run.*pnpm/ }));
+    await user.click(screen.getByRole("button", { name: "Check 1 note" }));
+    expect(write).toHaveBeenCalledWith({ action: "check", selected: ["mx_seeddata"] });
+    expect(await screen.findByText("Nothing is pushed yet.")).toBeVisible();
+    expect(screen.getByText("[Masked]", { exact: false })).toBeVisible();
+    expect(screen.getByRole("link", { name: "Edit note mx_staging" })).toHaveAttribute("href",
+      "/repos/acme-api/knowledge/items/acme-api%3AonlyYou%3Amx_staging");
+    expect(screen.getByText(".mex/sources.json")).toBeVisible();
+  });
+
+  it("keeps the public warning on every step and asks for confirmation before Create", async () => {
+    const { user, write } = open("share-public", project);
+    expect(screen.getByText("acme/api is public.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Check 2 notes" }));
+    const create = await screen.findByRole("button", { name: "Create share branch" });
+    expect(create).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByText("Confirm that anyone could read the notes first.")).toBeVisible();
+    await user.click(create);
+    expect(write).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("checkbox", { name: /I understand anyone could read/ }));
+    await user.click(create);
+    expect(await screen.findByText(/created with 1 commit/)).toBeVisible();
+    expect(screen.getByText("acme/api is public.")).toBeVisible();
+    expect(write).toHaveBeenCalledTimes(2);
+    await user.click(screen.getByRole("button", { name: "Open pull request" }));
+    expect(await screen.findByRole("link", { name: "View pull request" })).toBeVisible();
+    expect(write.mock.calls[2][0].action).toBe("open");
+  });
+
+  it("describes what Discard keeps when a stopped branch already has a commit", async () => {
+    const { user } = open("share-stopped", project);
+    expect(screen.getByText("A share stopped partway on 10 Dec")).toBeVisible();
+    expect(screen.getByText("Discard keeps the branch and its commit.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Discard" }));
+    expect(await screen.findByText("The unfinished share was discarded. Its branch and commit were kept.")).toBeVisible();
+  });
+
+  it("shows a different preview after an exact share changes", async () => {
+    const { user, write, fixture } = open("populated", project);
+    await user.click(screen.getByRole("button", { name: "Check 2 notes" }));
+    const create = await screen.findByRole("button", { name: "Create share branch" });
+    write.mockResolvedValueOnce({
+      type: "preview", revision: "a930bd2b-fbd7-419d-a9c8-130efdc7212b", changed: true, snapshot: fixture.snapshot,
+      selected: ["mx_seeddata"], files: [{ path: ".mex/sources.json", patch: "+A new preview" }],
+    } satisfies MachineShareReply);
+    await user.click(create);
+    expect(await screen.findByText(/What would be shared changed/)).toBeVisible();
+    expect(screen.getByText("+A new preview")).toBeVisible();
+  });
+});
