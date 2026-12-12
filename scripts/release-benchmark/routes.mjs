@@ -11,6 +11,7 @@ export const RELEASE_ROUTE_MANIFEST_HINTS = Object.freeze({
   repo: Object.freeze(["HomePage", "src/machine/HomePage.tsx", "RepoPage"]),
   sessions: Object.freeze(["SessionsPage", "src/machine/SessionsPage.tsx"]),
   jobs: Object.freeze(["JobsPage", "src/machine/JobsPage.tsx"]),
+  usage: Object.freeze(["UsagePage", "src/machine/UsagePage.tsx"]),
   knowledge: Object.freeze(["KnowledgePage", "src/machine/KnowledgePage.tsx"]),
   review: Object.freeze(["ReviewPage", "src/machine/ReviewPage.tsx"]),
   agents: Object.freeze(["AgentsPage", "src/machine/AgentsPage.tsx"]),

@@ -24,7 +24,7 @@ describe("dashboard routes", () => {
 
   it("registers only mounted tabs and keeps machine settings global", () => {
     expect(sectionTabs("knowledge").map(({ label }) => label)).toEqual(["Items", "Review", "Rule files", "Brief preview"]);
-    expect(sectionTabs("activity").map(({ label }) => label)).toEqual(["Sessions", "Jobs"]);
+    expect(sectionTabs("activity").map(({ label }) => label)).toEqual(["Sessions", "Jobs", "Usage"]);
     expect(sectionTabs("settings").map(({ label }) => label)).toEqual(["This repo", "General", "Agents"]);
     expect(dashboardPath("agents", "birch")).toBe("/settings/agents");
     expect(dashboardPath("repo", "birch")).toBe("/repos/birch/settings/repo");
@@ -33,6 +33,7 @@ describe("dashboard routes", () => {
     expect(dashboardLocation("/repos/acme%2Fweb/knowledge/brief", "").page).toBe("brief");
     expect(sectionPath("activity", "birch")).toBe("/repos/birch/activity/sessions");
     expect(routePattern("sessions", true)).toBe("/repos/:projectId/activity/sessions/:sessionId?");
+    expect(dashboardPath("usage", "birch")).toBe("/repos/birch/activity/usage");
   });
 });
 

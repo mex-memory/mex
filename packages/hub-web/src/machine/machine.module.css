@@ -418,6 +418,7 @@
 }
 
 .sectionHeader { display: grid; gap: 12px; }
+.sectionHeader[data-usage] { width: 100%; max-width: 920px; margin-inline: auto; }
 
 .subpageTitle {
   margin: 0;

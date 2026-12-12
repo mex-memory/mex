@@ -27,6 +27,7 @@ const JobsPage = lazy(() => import("./JobsPage"));
 const KnowledgePage = lazy(() => import("./KnowledgePage"));
 const ReviewPage = lazy(() => import("./ReviewPage"));
 const SessionsPage = lazy(() => import("./SessionsPage"));
+const UsagePage = lazy(() => import("./UsagePage"));
 const SettingsPage = lazy(() => import("./SettingsPage"));
 const SetupLearning = lazy(() => import("./SetupLearning"));
 const DeepAnalysis = lazy(() => import("./DeepAnalysis"));
@@ -262,6 +263,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     sessions: () => <SessionsPage key={scopeKey} live={data.controlsLive} repoId={projectId} projects={available} />,
     jobs: () => <JobsPage allJobsHref={allJobsHref} changeJob={data.changeJob} jobs={data.jobs} load={data.jobsLoad}
       key={scopeKey} project={project} projects={available} />,
+    usage: () => <UsagePage key={scopeKey} live={data.controlsLive} repoId={projectId} />,
     repo: () => <SettingsPage embedded key={scopeKey} live={data.controlsLive} preview={data.settings} scope={project ?? "all"} />,
     general: () => <SettingsPage embedded live={data.controlsLive} preview={data.settings} />,
     agents: () => <AgentsPage live={data.controlsLive} preview={data.agents} />,
@@ -288,7 +290,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
       )}
       {(projects || machine) ? (
         <>
-          {!itemsPage && tabs && !missingRepo && <div className={styles.sectionHeader}>
+          {!itemsPage && tabs && !missingRepo && <div className={styles.sectionHeader} data-usage={page === "usage" || undefined}>
             <div>
               <h1 className={styles.pageTitle}>{sectionTitle[section as keyof typeof sectionTitle]}</h1>
               {section === "activity" && <p className={styles.muted}>What MEX did in your sessions, and the work it runs in the background.</p>}

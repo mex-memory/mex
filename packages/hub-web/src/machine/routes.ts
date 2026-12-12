@@ -15,6 +15,7 @@ export const dashboardRoutes = {
   brief: route("knowledge", "/knowledge/brief", "Brief preview"),
   sessions: route("activity", "/activity/sessions", "Sessions"),
   jobs: route("activity", "/activity/jobs", "Jobs"),
+  usage: route("activity", "/activity/usage", "Usage"),
   repo: route("settings", "/settings/repo", "This repo"),
   general: route("settings", "/settings/general", "General", true),
   agents: route("settings", "/settings/agents", "Agents", true),
