@@ -76,7 +76,7 @@ export function ReviewCard({ row, card, repo, now, titleRef, children, notice, f
     return <article aria-labelledby={title} data-review-card data-compact>
       <p data-category>{category}</p>
       <h3 id={title} ref={titleRef} tabIndex={-1}>{row.claim}</h3>
-      <p>{row.reason}</p>
+      <p>{card?.reason}</p>
       {notice}
       {footer}
     </article>;

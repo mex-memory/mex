@@ -246,7 +246,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   const scopeKey = projectId ?? "all";
   const items = () => <KnowledgePage {...knowledgeProps} key={scopeKey} project={project} projects={available} tabs={tabs} />;
   const pages: Record<DashboardPage, () => ReactNode> = {
-    home: () => <HomePage jobs={data.jobs} jobsLoad={data.jobsLoad} jobsHref={dashboardPath("jobs", projectId) + fixtureSearch}
+    home: () => <HomePage jobs={data.jobs} jobsHref={dashboardPath("jobs", projectId) + fixtureSearch}
       load={data.homeLoad} overview={data.overview} project={project} projects={available} live={data.controlsLive}
       setup={data.repoSetup} fixtureReview={fixture ? data.review : undefined} fixtureAgents={fixture ? data.detectedAgents : undefined} changeJob={data.changeJob} />,
     knowledge: items,

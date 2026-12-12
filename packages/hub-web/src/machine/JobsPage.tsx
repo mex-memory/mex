@@ -20,7 +20,7 @@ type ActionState = { action: JobAction; error?: boolean };
 const running = (job: HubJob) => job.state.phase === "running";
 const deep = (job: HubJob) => job.kind === "learn-deeper";
 const number = new Intl.NumberFormat();
-const stoppedByRequest = (job: HubJob) => running(job) && job.state.phase === "running" && job.state.stopping;
+const stoppedByRequest = (job: HubJob) => job.state.phase === "running" && job.state.stopping;
 
 function progressText(job: HubJob) {
   if (job.wait || !running(job)) return;
@@ -50,7 +50,7 @@ function ActionButtons({ job, state, submit, stop }: {
   const blocked = pending ?? unavailable;
   return <div>
     <div className={styles.actions}>
-      {(failed || phase !== "queued") && <Button size="sm" type="button" variant="outline"
+      {(failed || phase !== "queued") && <Button size="sm" type="button" variant={failed ? "default" : "outline"}
         disabled={!!blocked} aria-describedby={blocked ? id : undefined} onClick={() => void submit(job, action)}>{label}</Button>}
       {!failed && <Button size="sm" type="button" variant="outline" aria-haspopup="dialog"
         disabled={!!pending} aria-describedby={pending ? id : undefined} onClick={event => stop(event.currentTarget)}>Stop</Button>}
@@ -90,7 +90,7 @@ function JobRow({ job, repo, linked, action, submit, confirm }: {
   const progress = jobProgressPercent(job);
   const timing = job.started ? relativeTime(new Date(job.started), new Date(), true) : undefined;
   const schedule = job.schedule;
-  return <li className={styles.job} aria-label={jobLabel(job) + (repo ? " · " + repo : "")} id={jobHash(job.id).slice(1)}>
+  return <li className={styles.job} data-phase={phase} aria-label={jobLabel(job) + (repo ? " · " + repo : "")} id={jobHash(job.id).slice(1)}>
     <div className={styles.jobTop}>
       <div>
         <h3 ref={title} tabIndex={-1}>{titleText}</h3>
@@ -180,7 +180,7 @@ export default function JobsPage({ project, projects, jobs, load, changeJob, all
 
   return <div className={styles.page} onFocusCapture={event => { focused.current = event.target; }}
     onBlurCapture={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = null; }}>
-    <HubPageHeader title="Jobs" titleRef={pageTitle} subtitle={project ? `Background work for ${project.name}` : "What MEX is running in the background."}
+    <HubPageHeader title="Jobs" level={2} titleRef={pageTitle} subtitle=""
       action={project && <Link to={allJobsHref}>Show every repo <ArrowRight aria-hidden="true" /></Link>} />
     <PageRequestState name="jobs" {...load} />
     {jobs && (scoped.length === 0 ? <p className={styles.muted}>No jobs to show.</p> : groups.map(group => (

@@ -9,7 +9,7 @@ import {
   type MachineSetupStep,
 } from "@mex/hub-contracts/machine";
 import type { ChooseRepoActions } from "./setup-api";
-import { setupJobTokens, type SetupStepAction } from "./setup-model";
+import { type SetupStepAction } from "./setup-model";
 import type { HubJob } from "./types";
 
 export const localSetupProject = {
@@ -148,12 +148,11 @@ function jobState(step: MachineSetupStep): HubJob["state"] {
 
 export function fixtureSetupJobs({ repos }: MachineSetup): HubJob[] {
   return repos.flatMap(({ repoId, steps }) => steps.map((step): HubJob => {
-    const { progress, estimate } = step;
+    const { progress } = step;
     return {
       id: step.jobId, repoId, label: step.label, kind: step.kind, state: jobState(step),
       activity: progress?.message ?? step.summary ?? step.error,
       progress: progress?.done !== undefined && progress.total ? { completed: progress.done, total: progress.total } : undefined,
-      cost: estimate?.tokens === undefined ? null : { estimatedTokens: estimate.tokens, usedTokens: setupJobTokens(step) },
       started: step.startedAt,
     };
   })).sort((a, b) => b.started!.localeCompare(a.started!));

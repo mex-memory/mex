@@ -36,7 +36,7 @@ export function ActivityLegend() {
 }
 
 const plotTop = 16;
-const plotHeight = 118;
+const plotHeight = 138;
 const plotBottom = plotTop + plotHeight;
 const chartHeight = plotBottom + 30;
 
@@ -100,12 +100,11 @@ export function ActivityChart({ days }: { days: readonly DailyActivity[] }) {
             ))}
             {days.map(({ day, gave, heldBack }, index) => {
               const givenHeight = toHeight(gave);
-              const heldHeight = toHeight(heldBack);
+              const heldHeight = heldBack ? Math.max(3, toHeight(heldBack)) : 0;
               const gap = gave && heldBack ? Math.min(2, givenHeight / 2) : 0;
               const date = chartDate(day);
               const x = `${center(index)}%`;
               const dayName = weekday.format(date);
-              const dayNumber = number.format(date.getDate());
               return (
                 <g key={day}>
                   <svg x={`${index * columnWidth}%`} width={`${columnWidth}%`} height={plotBottom} overflow="visible">
@@ -114,13 +113,7 @@ export function ActivityChart({ days }: { days: readonly DailyActivity[] }) {
                       {heldBack > 0 && <path d={columnPath(-12, plotBottom - givenHeight, 24, heldHeight)} fill="var(--chart-held-back)" />}
                     </g>
                   </svg>
-                  {peak > 0 && totals.indexOf(peak) === index && (
-                    <text x={x} y={plotBottom - toHeight(peak) - 6} textAnchor="middle">{number.format(peak)}</text>
-                  )}
-                  <text className={styles.dayLabel} x={x} y={plotBottom + 19} textAnchor="middle">{dayName} {dayNumber}</text>
-                  <text className={styles.compactDayLabel} x={x} y={plotBottom + 13} textAnchor="middle">
-                    {dayName}<tspan x={x} dy="13">{dayNumber}</tspan>
-                  </text>
+                  <text x={x} y={plotBottom + 19} textAnchor="middle">{dayName}</text>
                 </g>
               );
             })}
@@ -177,7 +170,7 @@ export function KnowledgeLegend({ id, counts }: { id: string; counts: KnowledgeS
         <li key={key}>
           <span className={styles.statusLabel}>
             <span aria-hidden="true" className={styles.swatch} style={{ background: color }} />
-            <Icon aria-hidden="true" />
+            <Icon aria-hidden="true" style={{ color }} />
             {key === "outOfDate" ? "Out of date, held back" : label}
           </span>
           <strong>{number.format(counts[key])}</strong>

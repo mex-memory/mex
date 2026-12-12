@@ -30,12 +30,12 @@ const list = new Intl.ListFormat();
 const limit = 3;
 type Knowledge = HomeOverview["knowledge"][string];
 
-function HomeCard({ title, action, children, className = "" }: {
-  title: string; action?: ReactNode; children: ReactNode; className?: string;
+function HomeCard({ title, action, children, className = "", href }: {
+  title: string; action?: ReactNode; children: ReactNode; className?: string; href?: string;
 }) {
   const id = useId();
   return <section aria-labelledby={id} className={className}>
-    <div className={styles.cardHeading}><h2 id={id}>{title}</h2>{action}</div>
+    <div className={styles.cardHeading}><h2 id={id}>{href ? <Link to={href}>{title}</Link> : title}</h2>{action}</div>
     {children}
   </section>;
 }
@@ -92,11 +92,11 @@ function NeedsYou({ overview, project, projects, agents, live, fixture, checkAge
           live={live} fixture={fixture} onDone={done} />)}
         {legacy.map(row => <article key={row.repoId + ":" + row.id}><h3>{row.rule}</h3>
           <Link to={reviewHref(project?.id, row.repoId + ":" + row.id, search)}>Open in Review</Link></article>)}
-        {codex && <article>
+        {codex && <article className={styles.attention}>
           <h3>Codex</h3><p>Codex hasn’t approved MEX’s hooks yet, so it skips them.</p>
           <p>Type <code>/hooks</code> in Codex, or use Review hooks in the Codex app.</p>
           <div className={styles.actions}>
-            <Link to={dashboardPath("agents") + "/codex" + search}>Show me how</Link>
+            <Link className={styles.solidLink} to={dashboardPath("agents") + "/codex" + search}>Show me how</Link>
             <Button size="sm" variant="outline" type="button" onClick={checkAgents} disabled={checking}
               aria-describedby={checking ? checkId : undefined}>Check again</Button>
           </div>
@@ -114,7 +114,7 @@ function NeedsYou({ overview, project, projects, agents, live, fixture, checkAge
   </div>;
 }
 
-function Activity({ days, updating, unavailable }: { days?: HomeOverview["activity"]; updating?: boolean; unavailable?: boolean }) {
+function Activity({ days, updating }: { days?: HomeOverview["activity"]; updating?: boolean }) {
   const [table, setTable] = useState(false);
   const totals = days?.reduce((sum, day) => ({
     sessions: sum.sessions + day.sessions, gave: sum.gave + day.gave, heldBack: sum.heldBack + day.heldBack,
@@ -124,7 +124,6 @@ function Activity({ days, updating, unavailable }: { days?: HomeOverview["activi
       {table ? "Show chart" : "Show as table"}
     </Button>}>
     {updating && <p className={styles.muted} role="status">Activity updating…</p>}
-    {unavailable && !updating && <p className={styles.muted} role="status">Couldn’t read activity. Checking again when connected.</p>}
     {days && totals && <>
       <div className={styles.totals}>
         <span><strong>{number.format(totals.sessions)}</strong> sessions</span>
@@ -167,7 +166,7 @@ function SessionRows({ sessions, href, setUpAt }: { sessions?: readonly MachineA
   return sessions?.length ? <table className={styles.sessions}>
     <thead><tr>{["When", "Agent", "Branch", "Given", "Held back"].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
     <tbody>{sessions.slice(0, limit).map(session => <tr key={session.id}>
-      <td data-label="When"><time dateTime={session.lastSeenAt}>{session.running ? "Now" : relativeTime(new Date(session.lastSeenAt), now)}</time></td>
+      <td data-label="When"><time className={session.running ? styles.sessionNow : undefined} dateTime={session.lastSeenAt}>{session.running ? "Now" : relativeTime(new Date(session.lastSeenAt), now)}</time></td>
       <td data-label="Agent">{session.agent.name}</td>
       <td data-label="Branch">{session.branch ? <code>{session.branch}</code> : <span className={styles.muted}>Unknown</span>}</td>
       <td data-label="Given">{number.format(session.gave)}</td>
@@ -208,7 +207,6 @@ interface HomePageProps {
   jobs?: readonly HubJob[];
   jobsHref: string;
   load?: PageLoad;
-  jobsLoad?: PageLoad;
   live?: ControlConnection;
   fixtureReview?: ReviewPreview;
   fixtureAgents?: readonly MachineAgent[];
@@ -268,7 +266,7 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
 
   return <div className={styles.page}>
     <header className={styles.header}>
-      <div><h1>{project?.name ?? "All repos"}</h1>
+      <div><h1>{project ? <code>{project.name}</code> : "All repos"}</h1>
         {(selected?.setUpAt || connected.length > 0) && <p>
           {selected?.setUpAt && <>Set up <time dateTime={selected.setUpAt}>{localShortDate.format(new Date(selected.setUpAt))}</time></>}
           {selected?.setUpAt && connected.length > 0 && " · "}
@@ -278,9 +276,9 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
       {checkedAt && <p className={styles.checkStamp}>Checked against the code <time dateTime={checkedAt}>{relativeTime(new Date(checkedAt), new Date())}</time></p>}
     </header>
 
-    {active && live && deepProject && deep.data?.run?.id === active.id &&
+    {live && deepProject && deep.data?.run && ["queued", "running", "waiting", "paused", "failed"].includes(deep.data.run.state) &&
       <div className={styles.deep}><LiveRun project={deepProject} run={deep.data.run} live={live} compact
-        rulesFound={active.result?.count} rulesHref={runHref(active.repoId, search)} /></div>}
+        rulesFound={active?.id === deep.data.run.id ? active.result?.count : undefined} rulesHref={runHref(deepProject.id, search)} /></div>}
     {active && deep.isError && !deep.data && <p role="status">Couldn’t load Deep analysis. <Link to={jobsHref + jobHash(active.id)}>Open Jobs</Link></p>}
     {finished && opened !== finished.id && completion.data?.run?.outcome &&
       <FinishedRun run={completion.data.run} href={runHref(finished.repoId, search, finished.id)} onOpen={() => openCompletion(finished)} />}
@@ -292,11 +290,11 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
         <Link to={deepOfferHref(project.id, search)}>Run Deep analysis <ArrowRight aria-hidden="true" /></Link>
       </HomeCard>}
 
-    <PageRequestState name="Home" error={load?.error} retry={load?.retry} />
+    <PageRequestState name="Home" loading={load?.loading} error={load?.error} retry={load?.retry} />
     <NeedsYou key={repoId ?? "all"} overview={overview} project={project} projects={projects} agents={agentList}
       live={live} fixture={fixtureReview} checking={!!live && agents.isFetching} checkAgents={() => void agents.refetch()} />
     <div className={styles.columns}>
-      <Activity days={overview?.activityReady === false ? undefined : selected?.activity} updating={!selected || overview?.activityUpdating || load?.error} unavailable={load?.error} />
+      <Activity days={overview?.activityReady === false ? undefined : selected?.activity} updating={!selected || overview?.activityUpdating || load?.error} />
       <KnowledgePanel summary={summary} updating={!overview || !!overview.pending || !!load?.error || !!overview.activityUpdating && !summary} href={knowledgeHref} />
     </div>
     <HomeCard title="Latest sessions" action={<Link to={sessionsHref}>All sessions</Link>}>
@@ -304,12 +302,12 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
       <SessionRows sessions={activity.data?.sessions} href={sessionsHref} setUpAt={activity.data?.setUpAt ?? selected?.setUpAt} />
     </HomeCard>
     {(usage.data || usage.isError) && <div className={styles.secondaryColumns}>
-      <HomeCard title="MEX’s own AI use, last 4 weeks" className={styles.panel}
-        action={<Link to={repoPrefix(repoId) + "/activity/usage" + search}>Usage</Link>}>
+      <HomeCard title="MEX’s own AI use, last 4 weeks" className={`${styles.panel} ${styles.smallPanel}`}
+        href={repoPrefix(repoId) + "/activity/usage" + search}>
         {usage.data ? <UsageMeter percent={usage.data.percent} limitPercent={usage.data.limitPercent} /> :
           <PageRequestState name="usage" error retry={() => void usage.refetch()} />}
       </HomeCard>
-      {usage.data?.speed && <HomeCard title="Speed" className={styles.panel}>
+      {usage.data?.speed && <HomeCard title="Speed" className={`${styles.panel} ${styles.smallPanel}`}>
         <p>MEX adds about <strong>{number.format(usage.data.speed.usualMs)} ms</strong> each time your agent opens or edits a file.</p>
       </HomeCard>}
     </div>}

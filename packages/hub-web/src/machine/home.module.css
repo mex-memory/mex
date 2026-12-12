@@ -18,6 +18,8 @@
   gap: 6px 16px;
 }
 
+.header { align-items: end; }
+.header code { font: inherit; font-family: var(--font-mono); }
 .header h1 { margin: 0; font-size: clamp(1.65rem, 6vw, 2rem); line-height: 1.15; letter-spacing: -.025em; }
 .header p { margin: 6px 0 0; color: var(--muted-foreground); }
 .header .checkStamp { font-size: .82rem; }
@@ -29,7 +31,7 @@
   gap: 14px;
   min-width: 0;
 }
-.columns { grid-template-columns: minmax(0, 1.75fr) minmax(0, 1fr); }
+.columns { grid-template-columns: minmax(0, 1.52fr) minmax(0, 1fr); }
 .secondaryColumns { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 .needs { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 
@@ -49,8 +51,35 @@
 .needs article > [role="group"] button { min-height: 32px; height: auto; white-space: normal; }
 .needs article p[data-category] { font-weight: 650; color: var(--foreground); }
 .needs article[data-compact] h3 { font-weight: 500; }
+.needs > .attention { background: var(--warning-soft); border-color: var(--warning-border); }
+.needs > .attention h3 { color: color-mix(in srgb, var(--warning) 58%, var(--foreground)); }
+.solidLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 32px;
+  border-radius: 6px;
+  padding: 0 10px;
+  background: var(--primary);
+  color: var(--primary-foreground);
+  font-size: .875rem;
+  text-decoration: none;
+}
+.solidLink:hover { background: var(--primary-hover); }
+.smallPanel h2 { font-size: .875rem; font-weight: 500; color: var(--muted-foreground); }
 
-.deep { background: var(--info-soft); border-color: var(--info-border); }
+.deep { background: color-mix(in srgb, var(--chart-given) 7%, var(--card)); border-color: color-mix(in srgb, var(--chart-given) 27%, var(--border)); }
+.deep article { max-width: none; }
+.deep article > header p:empty { display: none; }
+.deep progress {
+  appearance: none;
+  border: 0;
+  border-radius: 6px;
+  overflow: clip;
+  background: var(--muted);
+}
+.deep progress::-webkit-progress-bar { background: var(--muted); }
+.deep progress::-webkit-progress-value { background: var(--chart-given); }
+.deep progress::-moz-progress-bar { background: var(--chart-given); }
 .deep article { gap: 8px; }
 .deep article > header h2 { font-size: 1.1rem; }
 .deep article > section { border: 0; padding: 0; background: transparent; }
@@ -93,7 +122,19 @@
 .sessions tr:last-child td, .table tbody tr:last-child > * { border-bottom: 0; }
 .table caption { text-align: left; margin-bottom: 4px; color: var(--muted-foreground); font-size: .82rem; }
 .usageMeter { display: block; inline-size: 100%; }
-meter.usageMeter { block-size: 8px; accent-color: var(--info); }
+meter.usageMeter { block-size: 6px; appearance: none; }
+meter.usageMeter::-webkit-meter-bar { border: 0; border-radius: 4px; background: var(--muted); }
+meter.usageMeter::-webkit-meter-optimum-value { background: var(--foreground); }
+meter.usageMeter::-moz-meter-bar { background: var(--foreground); }
+.sessionNow::before {
+  display: inline-block;
+  width: 7px;
+  height: 7px;
+  margin-inline-end: 7px;
+  border-radius: 50%;
+  background: var(--success);
+  content: "";
+}
 
 .jobsStrip { display: flex; gap: 6px 14px; flex-wrap: wrap; padding: 9px 14px; font-size: .875rem; }
 .jobsStrip a { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
@@ -120,10 +161,6 @@ meter.usageMeter { block-size: 8px; accent-color: var(--info); }
 
 .activitySvg {
   display: block;
-}
-
-.compactDayLabel {
-  display: none;
 }
 
 .columnMarks {
@@ -197,7 +234,7 @@ meter.usageMeter { block-size: 8px; accent-color: var(--info); }
 
 
 @media (max-width: 1020px) {
-  .columns { grid-template-columns: minmax(0, 1.5fr) minmax(0, 1fr); }
+  .columns { grid-template-columns: minmax(0, 1.52fr) minmax(0, 1fr); }
 }
 
 @media (max-width: 850px) {
@@ -208,8 +245,6 @@ meter.usageMeter { block-size: 8px; accent-color: var(--info); }
 @media (max-width: 520px) {
   .page { gap: 22px; }
   .needs { grid-template-columns: minmax(0, 1fr); }
-  .dayLabel { display: none; }
-  .compactDayLabel { display: block; }
   .sessions { display: block; }
   .sessions thead {
     position: absolute;

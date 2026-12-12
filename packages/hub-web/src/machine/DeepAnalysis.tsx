@@ -25,16 +25,17 @@ const ruleStates = {
   dropped: { icon: CircleMinus, label: "Dropped" },
 };
 
-function Progress({ run, compact }: { run: MachineDeepRun; compact?: boolean }) {
+function Progress({ run, compact, children }: { run: MachineDeepRun; compact?: boolean; children?: React.ReactNode }) {
   const { state, progress, stage, current, seconds } = run;
   const active = state === "running" && !run.wait;
   const Icon = current?.subject.startsWith("PR #") ? GitPullRequest : BookOpen;
   return <>
-    {active && <div className={styles.phaseHeading}><strong>{stage ?? "Starting Deep analysis"}</strong>
+    {active && !compact && <div className={styles.phaseHeading}><strong>{stage ?? "Starting Deep analysis"}</strong>
       {seconds !== undefined && <span><Clock aria-hidden="true" /> {minutesText(seconds)} left <span className={styles.estimate}>estimate</span></span>}</div>}
-    {progress && <div className={styles.count}>
-      {progress.total ? <progress aria-label={`${progress.unit} progress`} max={progress.total} value={progress.done} /> : null}
-      <p>{progress.done.toLocaleString()}{progress.total === undefined ? "" : ` of ${progress.total.toLocaleString()}`} {progress.unit} read</p>
+    {(progress || children) && <div className={styles.count}>
+      {progress?.total ? <progress aria-label={`${progress.unit} progress`} max={progress.total} value={progress.done} /> : null}
+      {progress && !compact && <p>{progress.done.toLocaleString()}{progress.total === undefined ? "" : ` of ${progress.total.toLocaleString()}`} {progress.unit} read</p>}
+      {children}
     </div>}
     {current && !compact && <div className={styles.reading}><Icon aria-hidden="true" /><span>{current.subject}{current.title ? ` · ${current.title}` : ""}</span></div>}
   </>;
@@ -154,8 +155,11 @@ export function LiveRun({ project, run, live, compact, rulesFound, rulesHref }: 
   const example = run.rules.find(rule => rule.status === "trial");
   const total = rulesFound ?? run.rules.filter(rule => rule.status === "trial").length;
   return <article className={styles.livePage} aria-label="Deep analysis">
-    <HubPageHeader level={2} title={heading} titleRef={title} subtitle={project.name}
-      action={!compact && <Link className={styles.textButton} to={dashboardPath("jobs", project.id) + search}>View jobs <ArrowRight aria-hidden="true" /></Link>} />
+    <HubPageHeader level={2} title={heading} titleRef={title} subtitle={compact && run.state === "running" && !run.wait ? "" : project.name}
+      action={compact
+        ? run.state === "running" && !run.wait && run.seconds !== undefined &&
+          <span className={styles.muted}>about {Math.max(1, Math.ceil(run.seconds / 60))} min left (estimate)</span>
+        : <Link className={styles.textButton} to={dashboardPath("jobs", project.id) + search}>View jobs <ArrowRight aria-hidden="true" /></Link>} />
     <section className={styles.runCard} aria-label="Run status">
       {!compact && <div className={styles.runTop}>
         <JobStateBadge phase={phase}>{done ? "Finished" : isStopped ? "Stopped" : run.wait?.ahead ? "Waiting in line" : {
@@ -170,9 +174,13 @@ export function LiveRun({ project, run, live, compact, rulesFound, rulesHref }: 
       {run.wait?.until && <p className={styles.muted}>Carries on at <time dateTime={run.wait.until}>
         {new Date(run.wait.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short" })}
       </time>.</p>}
-      <Progress run={run} compact={compact} />
-      {compact && <p><strong>{total.toLocaleString()} {total === 1 ? "rule" : "rules"} so far</strong>
-        {example && <>. Live as a trial: “{example.text}”</>}</p>}
+      <Progress run={run} compact={compact}>
+        {compact && <p>
+          {run.progress && <>Read {run.progress.done.toLocaleString()}{run.progress.total === undefined ? "" : ` of ${run.progress.total.toLocaleString()}`} {run.progress.unit}. </>}
+          <strong>{total.toLocaleString()} {total === 1 ? "rule" : "rules"} so far</strong>
+          {example && <>. Live as a trial: “{example.text}”</>}
+        </p>}
+      </Progress>
       {done && <p>{outcome?.learned ? `${outcome.trials} live as trials · ${outcome.dropped} dropped · ${outcome.sources} sources read`
         : "Deep analysis finished without finding any rules to keep."}</p>}
       {(isStopped || done) && <Link to={deepOfferHref(project.id, search)}>Run Deep analysis again</Link>}
