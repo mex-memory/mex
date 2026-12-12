@@ -36,7 +36,7 @@ describe("openHubBrowser", () => {
     "http://user@127.0.0.1:4317/",
     "not a URL",
   ])("rejects an unsafe launch URL: %s", (url) => {
-    expect(() => openHubBrowser(url)).toThrow(/Hub browser URL/);
+    expect(() => openHubBrowser(url)).toThrow(/MEX browser URL/);
   });
 
   it("does not surface process launch failures", () => {

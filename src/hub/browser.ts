@@ -65,7 +65,7 @@ function spawnBrowser([command, args]: BrowserCommand, spawnProcess: typeof spaw
     shell: false,
     stdio: "ignore",
     windowsHide: true,
-    env,
+    ...(env ? { env } : {}),
   });
 }
 
