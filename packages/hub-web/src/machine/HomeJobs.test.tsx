@@ -363,7 +363,6 @@ class MockEventSource extends EventTarget {
   static readonly CLOSED = 2;
   static instances: MockEventSource[] = [];
   readyState = 0;
-  onopen?: () => void;
   onerror?: () => void;
   close = vi.fn(() => { this.readyState = MockEventSource.CLOSED; });
 
@@ -374,7 +373,7 @@ class MockEventSource extends EventTarget {
 
   open() {
     this.readyState = 1;
-    this.onopen?.();
+    this.dispatchEvent(new Event("heartbeat"));
   }
 
   disconnect() {

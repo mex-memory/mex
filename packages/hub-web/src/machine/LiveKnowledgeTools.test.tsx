@@ -29,7 +29,6 @@ const missingEvaluator = "A brief needs MEX's native check evaluator; reinstall 
 function app(route: string, own: (url: string, init: RequestInit | undefined) => Response | undefined, liveEvents = false) {
   let events: Events | undefined;
   class Events extends EventTarget {
-    onopen?: () => void;
     constructor() { super(); events = this; }
     close() {}
   }
@@ -102,8 +101,8 @@ it("re-reads the rule snapshot on a Knowledge change event", async () => {
   const { events, fetch, client } = app(knowledge + "?view=rules", url =>
     url.startsWith(rulesApi + "?") ? Response.json(response) : undefined, true);
   expect(await screen.findByText("AGENTS.md")).toBeVisible();
-  await waitFor(() => expect(events()?.onopen).toBeTypeOf("function"));
-  await act(() => events()!.onopen!());
+  await waitFor(() => expect(events()).toBeDefined());
+  await act(async () => { events()!.dispatchEvent(new Event("heartbeat")); });
   await waitFor(() => expect(client.isFetching({ queryKey: ["knowledge", "rules"] })).toBe(0));
   response = sample("AGENTS.md", "stale");
   await act(() => { events()!.dispatchEvent(new MessageEvent("change", { data: JSON.stringify({ topics: ["knowledge"] }) })); });

@@ -157,8 +157,7 @@ it("sends step revisions, retries a busy job with the same key, and shows the ba
   let step = graph, calls = 0;
   const eventSource = class extends EventTarget {
     static live: EventTarget;
-    onopen: (() => void) | null = null;
-    constructor() { super(); eventSource.live = this; queueMicrotask(() => this.onopen?.()); }
+    constructor() { super(); eventSource.live = this; queueMicrotask(() => this.dispatchEvent(new Event("heartbeat"))); }
     close() {}
   };
   const fetch = app(url, path => {

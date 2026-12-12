@@ -557,7 +557,6 @@ it("refreshes live Review on the stream and after ten seconds without it", async
   class Stream extends EventTarget {
     static CLOSED = 2;
     static stream: Stream;
-    onopen?: () => void;
     onerror?: () => void;
     readyState = 1;
     close() { this.readyState = Stream.CLOSED; }
@@ -568,7 +567,7 @@ it("refreshes live Review on the stream and after ten seconds without it", async
     const app = liveHub();
     await screen.findByRole("heading", { name: conflict });
     const count = app.load.mock.calls.length;
-    act(() => { Stream.stream.onopen?.(); });
+    act(() => { Stream.stream.dispatchEvent(new Event("heartbeat")); });
     await waitFor(() => expect(app.load.mock.calls.length).toBeGreaterThan(count));
     const refreshed = app.load.mock.calls.length;
     act(() => {

@@ -8,6 +8,8 @@ import type { BrowserAgentRepair, HubJob, JobAction, MachineAgent } from "./type
 
 const JOBS_KEY = ["jobs"];
 const POLL_MS = 10_000;
+/** MEX sends a heartbeat every 25 seconds. A minute without one means something holds the stream back. */
+const SILENCE_MS = 60_000;
 export type HubEventState = "connecting" | "open" | "reconnecting" | "polling";
 
 export function queryOptions(events: HubEventState) {
@@ -138,6 +140,7 @@ export function useHubEvents(checkSession: () => void): HubEventState {
     let source: EventSource | undefined;
     let retry: number | undefined;
     let fallback: number | undefined;
+    let silence: number | undefined;
     let delay = 1_000;
     const refresh = (topic: string) => client.invalidateQueries({ queryKey: [topic] }, { cancelRefetch: false });
     const onChange = (event: Event) => {
@@ -162,6 +165,7 @@ export function useHubEvents(checkSession: () => void): HubEventState {
     }
 
     function disconnect() {
+      window.clearTimeout(silence);
       source?.removeEventListener("change", onChange);
       source?.close();
       source = undefined;
@@ -171,15 +175,25 @@ export function useHubEvents(checkSession: () => void): HubEventState {
       const stream = new EventSource("/api/v1/events");
       source = stream;
       stream.addEventListener("change", onChange);
-      stream.onopen = async () => {
+      let live = false;
+      // A proxy can pass the headers on and hold the body back, so only a heartbeat proves the stream works.
+      stream.addEventListener("heartbeat", async () => {
+        if (source !== stream) return;
+        window.clearTimeout(silence);
+        silence = window.setTimeout(() => {
+          live = false;
+          setState("polling");
+        }, SILENCE_MS);
+        if (live) return;
+        live = true;
         // Re-read before clearing the reconnect notice. The stream carries only change signals.
         await Promise.all(["home", "jobs", "knowledge", "review", "agents", "settings", "setup"]
           .map(refresh).concat(refresh("machine")));
-        if (source !== stream) return;
+        if (source !== stream || !live) return;
         stopFallback();
         delay = 1_000;
         setState("open");
-      };
+      });
       stream.onerror = () => {
         if (source !== stream) return;
         const closed = stream.readyState === EventSource.CLOSED;

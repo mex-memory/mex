@@ -39,6 +39,10 @@ function problem(status: number, code = "TEST_PROBLEM", detail = "Test detail") 
   );
 }
 
+async function beat(stream?: EventTarget) {
+  stream?.dispatchEvent(new Event("heartbeat"));
+}
+
 function mockHub({ anonymous = false, projectList = projects, session = liveSession, agents = [] }: {
   anonymous?: boolean;
   projectList?: MachineProject[];
@@ -355,7 +359,6 @@ describe("MEX dashboard", () => {
     class MockEventSource extends EventTarget {
       static CLOSED = 2;
       readyState = 0;
-      onopen?: () => Promise<void>;
       onerror?: () => void;
       close = vi.fn();
       constructor() { super(); streams.push(this); }
@@ -365,7 +368,7 @@ describe("MEX dashboard", () => {
     api.counts.mockImplementation(async () => Response.json({ total: 2, byRepo: {} }));
     renderHub();
     expect(await screen.findByRole("heading", { name: "Home", level: 1 })).toBeVisible();
-    await act(() => streams.at(-1)?.onopen?.());
+    await act(() => beat(streams.at(-1)));
     await waitFor(() => expect(document.title).toBe("(2) MEX"));
     vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
     const initial = streams.length;
@@ -381,8 +384,34 @@ describe("MEX dashboard", () => {
     expect(streams).toHaveLength(initial + 1);
     await advance(1);
     expect(streams).toHaveLength(initial + 2);
-    await act(() => streams.at(-1)?.onopen?.());
+    await act(() => beat(streams.at(-1)));
     expect(screen.queryByText(/Reconnecting to MEX/)).not.toBeInTheDocument();
+  });
+
+  it("A10 refreshes by itself when a proxy opens the stream but holds its messages back", async () => {
+    let stream: EventTarget | undefined;
+    vi.stubGlobal("EventSource", class extends EventTarget {
+      static CLOSED = 2;
+      close = vi.fn();
+      constructor() { super(); stream = this; }
+    });
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    mockHub();
+    renderHub();
+    await advance(0);
+    act(() => { stream!.dispatchEvent(new Event("open")); });
+    await advance(10_000);
+    expect(screen.getByText(/Live updates are off/)).toBeVisible();
+    await act(() => beat(stream));
+    await advance(0);
+    expect(screen.queryByText(/Live updates are off/)).not.toBeInTheDocument();
+    await advance(59_999);
+    expect(screen.queryByText(/Live updates are off/)).not.toBeInTheDocument();
+    await advance(1);
+    expect(screen.getByText(/Live updates are off/)).toBeVisible();
+    await act(() => beat(stream));
+    await advance(0);
+    expect(screen.queryByText(/Live updates are off/)).not.toBeInTheDocument();
   });
 
   it("A10 announces blocked streaming and refreshes the page data every ten seconds", async () => {
