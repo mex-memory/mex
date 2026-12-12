@@ -81,7 +81,7 @@ describe("Review fixtures", () => {
     await user.click(row(normal));
     await user.keyboard("s");
     const preview = await screen.findByRole("alertdialog", { name: "Share with team" });
-    expect(within(preview).getByRole("button", { name: "Cancel" })).toHaveFocus();
+    await waitFor(() => expect(within(preview).getByRole("button", { name: "Cancel" })).toHaveFocus());
     await user.keyboard("{Escape}");
     await waitFor(() => expect(preview).not.toBeInTheDocument());
     expect(heading(normal)).toHaveFocus();
