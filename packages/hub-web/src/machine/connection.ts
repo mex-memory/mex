@@ -27,14 +27,17 @@ function launchParams(hash = window.location.hash) {
   return new URLSearchParams(hash.slice(1));
 }
 
+function hasLaunchLink(params = launchParams()) {
+  return params.has("token") || params.has("folder");
+}
+
 export function pageHash(hash: string): string {
-  const params = launchParams(hash);
-  return params.has("token") || params.has("folder") ? "" : hash;
+  return hasLaunchLink(launchParams(hash)) ? "" : hash;
 }
 
 function readLaunchLink() {
   const params = launchParams();
-  if (!params.has("token") && !params.has("folder")) return;
+  if (!hasLaunchLink(params)) return;
   const { pathname, search } = window.location;
   window.history.replaceState(window.history.state, "", `${pathname}${search}`);
   const folder = params.get("folder");
@@ -114,11 +117,10 @@ export function useMachineConnection() {
   const refreshSession = session.refetch;
   useEffect(() => {
     async function onHashChange() {
-      if (pageHash(window.location.hash) !== "") return;
-      if (!window.location.hash) return;
+      if (!hasLaunchLink()) return;
       await refreshSession({ cancelRefetch: false });
       // A session check already in progress may have read the previous URL.
-      if (window.location.hash && !pageHash(window.location.hash)) void refreshSession({ cancelRefetch: false });
+      if (hasLaunchLink()) void refreshSession({ cancelRefetch: false });
     }
     window.addEventListener("hashchange", onHashChange);
     return () => window.removeEventListener("hashchange", onHashChange);
@@ -166,6 +168,7 @@ function useHeartbeat(
       } catch (error) {
         if (!active) return;
         reportDataError(error);
+        if (!(error instanceof HubNetworkError) && !isUnauthorized(error) && !connectionProblem(error)) checkSession();
         return;
       }
       // Check for updates and renew the sign-in on long-lived tabs.

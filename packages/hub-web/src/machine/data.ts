@@ -135,39 +135,11 @@ export function useHubEvents(checkSession: () => void): HubEventState {
 
   useEffect(() => {
     if (typeof EventSource === "undefined") { setState("polling"); return; }
-    const source = new EventSource("/api/v1/events");
-    const usePolling = () => window.setTimeout(() => setState("polling"), POLL_MS);
-    let fallback: number | undefined = usePolling();
-    const refresh = (topic: string) => void client.invalidateQueries({ queryKey: [topic] }, { cancelRefetch: false });
-    source.onopen = () => {
-      window.clearTimeout(fallback);
-      fallback = undefined;
-      setState("open");
-      // Re-read after a disconnect, since the stream carries only change signals.
-      refresh("home");
-      refresh("jobs");
-      refresh("knowledge");
-      refresh("review");
-      refresh("agents");
-      refresh("settings");
-      refresh("setup");
-    };
-    source.onerror = () => {
-      if (source.readyState === EventSource.CLOSED) {
-        window.clearTimeout(fallback);
-        setState("polling");
-      } else {
-        setState((current) => {
-          if (current === "open" || current === "connecting") return "reconnecting";
-          return current;
-        });
-        // The initial timer keeps running while the browser attempts to connect.
-        if (fallback === undefined) fallback = usePolling();
-      }
-      // EventSource doesn't expose a rejected HTTP status. The session endpoint
-      // detects a 401 and the re-link flow unmounts this stream.
-      checkSession();
-    };
+    let source: EventSource | undefined;
+    let retry: number | undefined;
+    let fallback: number | undefined;
+    let delay = 1_000;
+    const refresh = (topic: string) => client.invalidateQueries({ queryKey: [topic] }, { cancelRefetch: false });
     const onChange = (event: Event) => {
       if (!(event instanceof MessageEvent) || typeof event.data !== "string") return;
       let data: unknown;
@@ -176,14 +148,62 @@ export function useHubEvents(checkSession: () => void): HubEventState {
       if (parsed.success) {
         const topics = new Set(parsed.data.topics);
         if (topics.has("home") || topics.has("knowledge")) topics.add("review");
-        for (const topic of topics) refresh(topic);
+        for (const topic of topics) void refresh(topic);
       }
     };
-    source.addEventListener("change", onChange);
-    return () => {
+
+    function stopFallback() {
       window.clearTimeout(fallback);
-      source.removeEventListener("change", onChange);
-      source.close();
+      fallback = undefined;
+    }
+
+    function startFallback() {
+      if (fallback === undefined) fallback = window.setTimeout(() => setState("polling"), POLL_MS);
+    }
+
+    function disconnect() {
+      source?.removeEventListener("change", onChange);
+      source?.close();
+      source = undefined;
+    }
+
+    function connect() {
+      const stream = new EventSource("/api/v1/events");
+      source = stream;
+      stream.addEventListener("change", onChange);
+      stream.onopen = async () => {
+        // Re-read before clearing the reconnect notice. The stream carries only change signals.
+        await Promise.all(["home", "jobs", "knowledge", "review", "agents", "settings", "setup"]
+          .map(refresh).concat(refresh("machine")));
+        if (source !== stream) return;
+        stopFallback();
+        delay = 1_000;
+        setState("open");
+      };
+      stream.onerror = () => {
+        if (source !== stream) return;
+        const closed = stream.readyState === EventSource.CLOSED;
+        disconnect();
+        if (closed) {
+          stopFallback();
+          setState("polling");
+        } else {
+          startFallback();
+          setState(current => current === "polling" ? current : "reconnecting");
+        }
+        // EventSource doesn't expose HTTP status. The session check detects sign-out or removal.
+        checkSession();
+        retry = window.setTimeout(connect, delay);
+        delay = Math.min(2 * delay, POLL_MS);
+      };
+    }
+
+    startFallback();
+    connect();
+    return () => {
+      stopFallback();
+      window.clearTimeout(retry);
+      disconnect();
     };
   }, [checkSession, client]);
 
