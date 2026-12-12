@@ -83,10 +83,13 @@ describe("startMachineHub", () => {
     expect(pending.find(result => result.status === "rejected")?.reason.constructor.name).toBe("MachineHubAlreadyRunning");
   });
 
-  it("stops a terminal listener if MEX is turned off everywhere", async () => {
+  it("keeps a terminal listener when MEX is turned off everywhere and stops it after an uninstall", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const hub = await start(0);
     setGlobalEnabled(writer, false);
+    await vi.advanceTimersByTimeAsync(500);
+    expect(hub.stopped.aborted).toBe(false);
+    writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('background','uninstalled','true')").run();
     await vi.advanceTimersByTimeAsync(500);
     expect(hub.stopped.aborted).toBe(true);
     expect(readBound(writer)).toBeUndefined();

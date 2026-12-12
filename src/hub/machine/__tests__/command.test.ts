@@ -179,10 +179,27 @@ describe("runMachineHub", () => {
     } finally { await launch.terminal?.close(); }
   });
 
-  it.each([{ MEX_OFF: "1" }, { MEX_BACKGROUND: "0" }])("keeps a fully disabled dashboard off for %j", async (env) => {
+  it.each(["MEX_OFF=1", "MEX_BACKGROUND=0", "mex off --all"])("opens from the terminal with %s and starts nothing in the background", async (how) => {
+    const [name, value] = how.split("=");
+    if (!value) {
+      const writer = openRecord({ home, cache: home });
+      try { writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('global','enabled','false')").run(); } finally { writer.close(); }
+    }
     const ensure = vi.fn();
-    await expect(launchMachineHub({ home, cache: home, env, ensure })).rejects.toThrow("MEX is off");
-    expect(ensure).not.toHaveBeenCalled();
+    const opened = await launchMachineHub({ home, cache: home, env: value ? { [name!]: value } : {}, ensure });
+    try {
+      expect(opened.mode).toBe("terminal");
+      expect(ensure).not.toHaveBeenCalled();
+      // Longer than one pass of the check that closes the page after an uninstall.
+      await new Promise((resolve) => setTimeout(resolve, 700));
+      expect(opened.terminal!.stopped.aborted).toBe(false);
+    } finally { await opened.terminal?.close(); }
+  });
+
+  it("says how to come back after an uninstall", async () => {
+    const writer = openRecord({ home, cache: home });
+    try { writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('background','uninstalled','true')").run(); } finally { writer.close(); }
+    await expect(launchMachineHub({ home, cache: home, env: {} })).rejects.toThrow("MEX was uninstalled. Run `mex install`");
   });
 
   it("observes a missing dashboard address without initializing the home", async () => {
@@ -236,6 +253,6 @@ it("bounds the entire background wait including probes and polling pauses", asyn
     await vi.runAllTimersAsync();
     expect(await result).toBeUndefined();
     expect(performance.now() - start).toBe(BACKGROUND_WAIT_MS);
-    expect(failedProbe.mock.calls.map(([timeout]) => timeout)).toEqual([300, 300, 300, 150]);
+    expect(failedProbe.mock.calls.map(([timeout]) => timeout)).toEqual([300, 300, 300, 300, 300, 250]);
   } finally { vi.useRealTimers(); }
 });

@@ -116,7 +116,7 @@ export async function startMachineHub(options: StartMachineHubOptions): Promise<
         const reader = openRecordReadOnly(location);
         try {
           if (!reader || reader.diagnostic) return;
-          if (reader.setting("global", "enabled") !== "false" && !backgroundUninstalled(reader)) return;
+          if (!backgroundUninstalled(reader)) return;
         } finally { reader?.close(); }
       }
       void close().catch(() => { /* already shutting down */ });

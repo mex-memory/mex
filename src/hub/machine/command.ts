@@ -1,6 +1,7 @@
 import { cliEntryPath } from "../../hooks/shim/launcher.js";
 import { openRecord, openRecordReadOnly } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
+import { backgroundUninstalled } from "../../record/background-stop.js";
 import { backgroundAllowed, backgroundSettings, ensureBackground, readBackgroundLease, type EnsureOptions, type EnsureResult } from "../../record/background.js";
 import { identifyBackgroundHelper } from "../../record/process-identity.js";
 import { VERSION } from "../../version.js";
@@ -17,7 +18,8 @@ import {
  * to serving from this terminal if the background process cannot answer in time.
  */
 
-export const BACKGROUND_WAIT_MS = 1_200;
+/** Leaves about a second of the 3-second target for the command, the page and a terminal fallback. */
+export const BACKGROUND_WAIT_MS = 2_000;
 const POLL_MS = 50;
 const IDENTITY_WAIT_MS = 900;
 
@@ -56,12 +58,13 @@ export interface MachineHubLaunch extends FoundHub {
 
 export async function launchMachineHub(options: MachineHubLaunchOptions = {}): Promise<MachineHubLaunch> {
   const env = options.env ?? process.env;
-  if (!backgroundAllowed(undefined, env)) throw new Error("MEX is off in this terminal.");
   const location: LocationOptions = { home: options.home, cache: options.cache, isNetwork: options.isNetwork };
   const writer = openRecord(location);
-  let home: string, homeId: string, preferred: number, token: string, bound: BoundHub | undefined;
+  let home: string, homeId: string, preferred: number, token: string, bound: BoundHub | undefined, allowed: boolean;
   try {
-    if (!backgroundAllowed(writer, env)) throw new Error("MEX is off. Run `mex on --all` to turn it on again.");
+    if (backgroundUninstalled(writer)) throw new Error("MEX was uninstalled. Run `mex install` to bring it back.");
+    // With MEX off nothing runs in the background, but a person can still open the dashboard from this terminal.
+    allowed = backgroundAllowed(writer, env);
     home = writer.location.home;
     homeId = ensureHomeId(writer);
     preferred = options.port ?? preferredPort(writer);
@@ -77,7 +80,7 @@ export async function launchMachineHub(options: MachineHubLaunchOptions = {}): P
   let found = matchingHub(bound, hello, homeId);
   let terminal: RunningMachineHub | undefined;
   let replacement: MachineHubLaunch["replacement"];
-  if (!found && !options.foreground && options.port === undefined) {
+  if (!found && allowed && !options.foreground && options.port === undefined) {
     const stale = await recoverStoppedHelper(location, home, homeId, bound, hello, options.entry);
     if (stale === "recovered") replacement = "stopped";
     if (stale !== "unknown") {
