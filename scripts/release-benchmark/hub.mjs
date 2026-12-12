@@ -41,7 +41,7 @@ export async function startHub({
     }, startupTimeoutMs);
     const onStdout = (chunk) => {
       stdout = append(stdout, chunk);
-      const match = stdout.match(/^http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+(?=\r?\n)/mu);
+      const match = stdout.match(/^http:\/\/127\.0\.0\.1:\d+\/\S*#token=[A-Za-z0-9_-]+(?:&\S*)?(?=\r?\n)/mu);
       if (!match || settled) return;
       settled = true;
       cleanup();

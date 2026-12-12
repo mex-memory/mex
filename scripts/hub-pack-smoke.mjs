@@ -2136,7 +2136,7 @@ function readMachineBootstrapUrl(child) {
     const append = (output, chunk) => (output + chunk.toString("utf8")).slice(-16_384);
     const onStdout = (chunk) => {
       stdout = append(stdout, chunk);
-      const match = stdout.match(/^http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+(?=\r?\n)/mu);
+      const match = stdout.match(/^http:\/\/127\.0\.0\.1:\d+\/\S*#token=[A-Za-z0-9_-]+(?:&\S*)?(?=\r?\n)/mu);
       if (match) finish(new URL(match[0]));
     };
     const onStderr = (chunk) => { stderr = append(stderr, chunk); };
