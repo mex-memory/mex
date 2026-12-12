@@ -1,6 +1,7 @@
 package hook
 
 import (
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -42,6 +43,7 @@ type runGuard struct {
 	trace     func(string, time.Duration)
 
 	mu        sync.Mutex
+	activity  *activityLocation
 	step      string
 	dir       string
 	mark      string // the mark's path, once written
@@ -90,13 +92,16 @@ func (g *runGuard) at(step string) {
 }
 
 // setDirectory hands over the record directory once the call has resolved it.
-func (g *runGuard) setDirectory(dir string) {
+func (g *runGuard) setDirectory(dir string, activity ...*activityLocation) {
 	if g == nil {
 		return
 	}
 	g.mu.Lock()
 	if g.dir == "" {
 		g.dir = dir
+	}
+	if len(activity) > 0 {
+		g.activity = activity[0]
 	}
 	g.mu.Unlock()
 }
@@ -113,7 +118,21 @@ func (g *runGuard) recordDirectory() string {
 }
 
 func (g *runGuard) markBody() []byte {
-	return []byte(g.agent + "\t" + g.event + "\t" + g.started.UTC().Format(time.RFC3339Nano) + "\t" + g.step + "\n")
+	body := g.agent + "\t" + g.event + "\t" + g.started.UTC().Format(time.RFC3339Nano) + "\t" + g.step
+	if g.activity != nil {
+		data, _ := json.Marshal(g.activity)
+		body += "\t" + string(data)
+	}
+	return []byte(body + "\n")
+}
+
+func (g *runGuard) activityLocation() *activityLocation {
+	if g == nil {
+		return nil
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	return g.activity
 }
 
 // saveMark rewrites the mark with the current step. Callers hold mu.
@@ -210,7 +229,7 @@ func (g *runGuard) forceGiveUp() {
 		done := make(chan struct{})
 		go func() {
 			if dir := g.recordDirectory(); dir != "" {
-				noteHookErrorCode(dir, g.agent, g.event, errBusy, codeDeadline, "the hook gave up in "+step+" so the host would not stop it", time.Now())
+				noteHookErrorCode(dir, g.agent, g.event, errBusy, codeDeadline, "the hook gave up in "+step+" so the host would not stop it", time.Now(), g.activityLocation())
 			}
 			close(done)
 		}()

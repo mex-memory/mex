@@ -60,7 +60,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 			code = 0
 			guard.reply(stdout, emptyReply)
 			if len(args) >= 2 {
-				notePanic(getenv, args[0], args[1], r)
+				notePanic(getenv, args[0], args[1], r, guard.activityLocation())
 			}
 		}
 	}()
@@ -284,10 +284,10 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	// MEX was never turned on in gets one notice, at the first session there.
 	h.at("checkout")
 	recordDirectory := h.recordDirectory()
-	h.guard.setDirectory(recordDirectory)
 	path, isFile := eventPath(ev)
 	checkout, state := findCheckout(recordDirectory, path, isFile, now)
 	ev.ProjectID, ev.Checkout = checkout.ProjectID, checkout.Root
+	h.guard.setDirectory(recordDirectory, activityFor(ev, now))
 	managedLines := managesPersonLines(ev)
 	outbox := sessionOutbox{ev: ev, h: h, directory: recordDirectory, surface: displaySurface(ev, h), now: now}
 	if whatPrompt(ev) && state != unregistered {
@@ -454,7 +454,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		return out
 	}
 	denv := delivery.Environment{StartBudget: testStartBudget, Notices: canNotice, NoContext: !known || toModel.Context == adapter.ChannelNone, CaptureDisabled: !captureOn, Trace: h.deliveryTrace, Scorer: h.scorer, Aids: h.aids, Surfaces: h.surfaces, Home: h.mex, RecordDirectory: recordDirectory, Now: now, Changed: changes.Lines, ShellMtimes: changes.ShellMtimes, Worktree: share, Fail: func(feature string, err error) {
-		noteFeatureError(recordDirectory, ev.Agent, nativeEvent, feature, err, now)
+		noteFeatureError(recordDirectory, ev.Agent, nativeEvent, feature, err, now, activityFor(ev, now))
 	}, RecordShellChanges: func(changed delivery.ChangedLines, mtimes map[string]int64) {
 		noteShellChanged(changedPath(recordDirectory, ev), changed, mtimes)
 	}, KeepSession: func(agent, id string) bool {
@@ -472,6 +472,27 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		}
 		return c.ProjectID, c.Root
 	}}
+	if ev.Kind == contract.SessionStart {
+		switch ev.Agent {
+		case "claude-code":
+			denv.AgentHome = h.claudeDirectory()
+		case "codex":
+			denv.AgentHome = h.codex
+		}
+		if !filepath.IsAbs(denv.AgentHome) && denv.AgentHome != "" && filepath.IsAbs(ev.Cwd) {
+			denv.AgentHome = filepath.Join(ev.Cwd, denv.AgentHome)
+		}
+	}
+	if h.guard != nil && timesFileActivity(ev) {
+		sampled := false
+		denv.MeasureActivity = func() time.Duration {
+			if sampled {
+				return 0
+			}
+			sampled = true
+			return time.Since(h.guard.started)
+		}
+	}
 	if managedLines {
 		denv.SessionActivity = outbox.activity
 		denv.SurfaceNotice = outbox.surfaceNotice
@@ -482,7 +503,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		if h.deliveryError != nil {
 			h.deliveryError(deliveryErr)
 		}
-		noteHookError(recordDirectory, ev.Agent, nativeEvent, errorKind(deliveryErr), deliveryErr.Error(), now)
+		noteHookError(recordDirectory, ev.Agent, nativeEvent, errorKind(deliveryErr), deliveryErr.Error(), now, activityFor(ev, now))
 		failed = true
 		// A start brief that couldn't be recorded still goes out.
 		var partial *delivery.PartialError
