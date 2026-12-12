@@ -22,7 +22,7 @@ function fileRevision(root: string, path: string): string | null {
 }
 
 export function readSetupQuestions(
-  location: RecordLocation, projectId: string, root: string, runRevision: string, facts?: CodeFactsFile,
+  location: RecordLocation, projectId: string, root: string, facts?: CodeFactsFile,
 ) {
   const input = { location, projectId, root, ruleHistory: false };
   if (!containedDirectory(location.home, ["projects", projectId])) return { input, questions: [] };
@@ -53,7 +53,8 @@ export function readSetupQuestions(
     if (hasSecret(visible) || /<\/?private>/iu.test(visible)) return [];
     const evidence = gap.evidencePaths.map(path => [path, revisionOf(path)]);
     const proposals = choices.map(({ key }) => gap.resolve(key, "2000-01-01"));
-    const revision = createHash("sha256").update(JSON.stringify([runRevision, view, evidence, proposals])).digest("hex");
+    // Finishing setup records its completion time while these inputs can stay the same.
+    const revision = createHash("sha256").update(JSON.stringify([projectId, root, view, evidence, proposals])).digest("hex");
     return [{ gap, view: { ...view, revision } }];
   });
   return { input: current, questions };

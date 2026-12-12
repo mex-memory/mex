@@ -9,7 +9,7 @@ import { readSetupStepRows, setupStepCheckout } from "../../repo-start/steps.js"
 import { readStore } from "./read.js";
 import { HubRequestError } from "./security.js";
 import { readSetupQuestions } from "./setup-questions.js";
-import { readSetupFacts, readSetupTarget, setupOfferRevision } from "./setup-snapshot.js";
+import { readSetupFacts, readSetupTarget } from "./setup-snapshot.js";
 
 const stale = () => new HubRequestError(409, "REVISION_CONFLICT", "Setup questions changed", "Check the current questions and try again.");
 
@@ -29,7 +29,7 @@ export async function answerHubSetup(
       if (!reader || !target?.enabled || target.missing || env.MEX_OFF === "1") throw stale();
       const row = readSetupStepRows(reader, repoId).find(({ kind }) => kind === "code-facts");
       const facts = readSetupFacts(writer.location, target, row && setupStepCheckout(row));
-      return readSetupQuestions(writer.location, repoId, target.checkout.path, setupOfferRevision(target), facts);
+      return readSetupQuestions(writer.location, repoId, target.checkout.path, facts);
     }));
     if (request.action === "skipAll" && data.questions.length !== answers.length) throw stale();
     const outcomes = await applySetupAnswers({ ...data.input, env, now: new Date(now()) }, answers.map(({ question: { id, revision }, choice: reply }) => {

@@ -163,7 +163,7 @@ export function readRepoSetup(
   const codeFacts = steps.find(({ kind }) => kind === "code-facts");
   const facts = readSetupFacts(location, target, codeFacts?.scope);
   if (target.enabled && env.MEX_OFF !== "1") {
-    const { questions } = readSetupQuestions(location, repoId, target.checkout.path, setupOfferRevision(target), facts);
+    const { questions } = readSetupQuestions(location, repoId, target.checkout.path, facts);
     repo.questions = questions.map(({ view }) => view);
   }
   if (!codeFacts) {

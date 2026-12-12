@@ -566,6 +566,18 @@ describe("machine Setup question decisions", () => {
     expect(Object.values(readAnswers(writer.location, repo.id).answers).map(answer => answer.choice)).toEqual(["1", "2"]);
   });
 
+  it("accepts an unchanged question after the running setup records its completion", async () => {
+    const repo = project();
+    moreQuestions(repo);
+    const [first] = (await setup(repo)).questions;
+    setRun(repo, { last_run: iso(1_000) });
+    const response = await post(setupPath(repo, "questions"), {
+      action: "answerMany", answers: [{ question: ref(first!), choice: "1" }],
+    });
+    expect(response.status).toBe(200);
+    expect(readAnswers(writer.location, repo.id).answers[first!.id]?.choice).toBe("1");
+  });
+
   it("skips one question using the same answer file, and refuses stale evidence", async () => {
     const repo = project();
     ruleQuestion(repo);
