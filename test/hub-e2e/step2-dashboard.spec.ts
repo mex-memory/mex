@@ -215,4 +215,18 @@ test.describe("MEX dashboard", () => {
     await expect(page.getByRole("heading", { name: "Set up a repo" })).toBeVisible();
     await expect(page).toHaveURL(/\/setup\?fixture=home&add=repo$/u);
   });
+
+  test("keeps the repo menu open when the next page finishes loading", async ({ page }) => {
+    let finishLoading = () => {};
+    const held = new Promise<void>(resolve => { finishLoading = resolve; });
+    await page.route(/\/AgentsPage\.tsx/u, async route => { await held; await route.continue(); });
+    await open(page, "/repos/storefront/settings/repo?fixture=home", "Settings");
+    await page.getByRole("navigation", { name: "Settings", exact: true }).getByRole("link", { name: "Agents" }).click();
+    await expect(page).toHaveURL(/\/settings\/agents\?fixture=home$/u);
+    await switcher(page).click();
+    finishLoading();
+    await expect(page.getByRole("heading", { name: "Claude Code" })).toBeVisible();
+    await page.getByRole("menuitem", { name: "Design Kit" }).click();
+    await expect(switcher(page)).toHaveAccessibleName("Repo switcher: Design kit");
+  });
 });
