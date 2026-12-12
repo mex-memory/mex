@@ -44,17 +44,19 @@ it("checks on the periodic tick and dashboard open even before a watch event arr
   } finally { watch.close(); }
 });
 
-it("checks hooks on the built mex --version path without polluting stdout", () => {
+it("checks hooks on a built command but leaves mex --version alone", () => {
   const f = guardFixture();
   const cli = resolve("dist/cli.js");
   file(launcherFile(f.home), JSON.stringify({ version: 1, node: process.execPath, entry: cli }));
   file(join(f.home, "install-recovery.json"), "{}");
   file(f.path, "{}");
-  const version = execFileSync(process.execPath, [cli, "--version"], {
+  const run = (...args: string[]) => execFileSync(process.execPath, [cli, ...args], {
     cwd: f.root, encoding: "utf8", env: { ...process.env, HOME: f.root, USERPROFILE: f.root, MEX_HOME: f.root,
       CLAUDE_CONFIG_DIR: dirname(f.path), CODEX_HOME: join(f.root, ".codex"), COPILOT_HOME: join(f.root, ".copilot"),
       PATH: f.env.PATH, MEX_BACKGROUND: "0", MEX_OFF: "0" },
   });
-  expect(version.trim()).toMatch(/^\d+\.\d+\.\d+/u);
+  expect(run("--version").trim()).toMatch(/^\d+\.\d+\.\d+/u);
+  expect(readHookGuardRecords(f.options).activity).toEqual([]);
+  expect(() => JSON.parse(run("status", "--json"))).not.toThrow();
   expect(readHookGuardRecords(f.options).activity).toMatchObject([{ kind: "hooks-restored" }]);
 });
