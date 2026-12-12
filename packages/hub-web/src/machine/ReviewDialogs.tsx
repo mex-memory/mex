@@ -47,7 +47,7 @@ function UseProposalDialog({ open, current, proposed, pending, status, error, fi
           <AlertDialogDescription>{proposed ? <>Saves “{proposed}” as your note.</> : "Saves the proposal as your note."}</AlertDialogDescription>
         </AlertDialogHeader>
         <div className={styles.effects}>
-          {current.length > 0 && <p><strong>Retires:</strong> {current.map(({ claim }) => claim).join(", ")} ({current.length === 1 ? "it moves" : "they move"} to Forgotten).</p>}
+          {current.length > 0 && <p><strong>Moves to Forgotten:</strong> {current.map(({ claim }) => `“${claim}”`).join(", ")}</p>}
         </div>
         {status && <p className={forms.help} id={statusId} role="status">{status}</p>}
         {error && <p className={forms.error} role="alert">{error}</p>}

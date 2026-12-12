@@ -60,7 +60,7 @@ function BriefCheckout({ scope, preview, browse }: {
         <pre><code>{result.data.text}</code></pre>
       </section>
     </> : <p role="status">Preparing the brief…</p>}
-    <p className={styles.small}>“Not yet accepted” marks knowledge nobody has accepted yet, such as rules still on trial. Previewing here doesn’t count as giving it to an agent.</p>
+    <p className={styles.small}>“Not yet accepted” marks knowledge nobody has accepted yet, such as rules still on trial. Previewing here doesn’t count as giving it to an agent. Notes that MEX writes to a rule file aren’t repeated here, because the agent reads that file by itself.</p>
   </>;
 }
 

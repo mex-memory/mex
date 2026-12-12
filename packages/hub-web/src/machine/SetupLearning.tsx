@@ -12,7 +12,7 @@ import { setupActions } from "./setup-api";
 import { useDeepOffers } from "./setup-data";
 import { SetupFrame } from "./SetupFrame";
 import { currentSetup, useSetupRuns } from "./setup-runs";
-import { SetupText } from "./SetupText";
+import { CodeText } from "./CodeText";
 import type { SetupPreview } from "./types";
 import styles from "./deep-analysis.module.css";
 
@@ -204,7 +204,7 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading }: Of
                   })} aria-label={repo.name} />}
                 <span><code>{repo.name}</code>{shown && <span className={styles.muted}> · {shown.privateRepo ? "private" : "public"}</span>}</span>
               </label>
-              {active ? <Link to={liveHref(repo.id)}>View Deep analysis</Link> : rowReason && <p><SetupText text={rowReason} /></p>}
+              {active ? <Link to={liveHref(repo.id)}>View Deep analysis</Link> : rowReason && <p><CodeText text={rowReason} /></p>}
               {!single && shown && !active && <>
                 <p>{(shown.sources ?? defaultSources).map(({ kind, count }) =>
                   kind === "history" ? "18 months of history" : [count?.toLocaleString(), sourceLabels[kind].text].filter(Boolean).join(" ")).join(" · ")}</p>

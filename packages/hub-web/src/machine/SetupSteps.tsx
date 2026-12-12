@@ -19,7 +19,7 @@ import { JobStateBadge } from "./JobStatus";
 import { repoPrefix } from "./review-model";
 import { deepOfferHref, minutesText } from "./deep-analysis-links";
 import { dashboardPath } from "./routes";
-import { SetupText } from "./SetupText";
+import { CodeText } from "./CodeText";
 import type { HubJob, SetupControls } from "./types";
 import shared from "./machine.module.css";
 import styles from "./setup.module.css";
@@ -143,7 +143,7 @@ export function SetupSteps({ repo, search, setup, disabled, deepOnly }: {
                   {step && <JobStateBadge phase={status[step.state][0]}>{step.state === "cancelled" ? "Stopped" : status[step.state][1]}</JobStateBadge>}
                 </div>
                 {!step && <p>{repo.learnDeeper?.state === "skipped" ? "Not started"
-                  : repo.learnDeeper?.state === "unavailable" ? <SetupText text={repo.learnDeeper.reason} />
+                  : repo.learnDeeper?.state === "unavailable" ? <CodeText text={repo.learnDeeper.reason} />
                     : repo.learnDeeper?.state === "no-review-remote" ? "Add a GitHub or GitLab remote to run Deep analysis."
                       : "Optional · Learn from your team’s reviews and contributor docs."}</p>}
               </div>

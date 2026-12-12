@@ -4,6 +4,7 @@ import { Link } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
 import { Button, buttonVariants } from "../components/primitives/button";
 import { cn } from "../lib/utils";
+import { CodeText } from "./CodeText";
 import { KnowledgeConflictDialog, KnowledgeEditor, type EditConflict, type EditDraft } from "./KnowledgeEditor";
 import { KnowledgeForgetDialog } from "./KnowledgeItemDialogs";
 import { KnowledgeReviewDialog } from "./KnowledgeReviewDialog";
@@ -343,7 +344,7 @@ export function KnowledgeDetailPanel({ item, backHref, titleRef, knowledge, narr
             <div ref={content}>
               <header>
                 <div className={styles.detailHeader}>
-                  <Heading id={titleId} ref={titleRef} tabIndex={-1}>{item?.oneLine ?? "Item unavailable"}</Heading>
+                  <Heading id={titleId} ref={titleRef} tabIndex={-1}>{item ? <CodeText text={item.oneLine} /> : "Item unavailable"}</Heading>
                   {!narrow && (
                     <Link aria-label="Close item" className={`${buttonVariants({ size: "icon-sm", variant: "ghost" })} ${styles.closeItem}`} to={backHref}>
                       <X aria-hidden="true" />
@@ -367,7 +368,7 @@ export function KnowledgeDetailPanel({ item, backHref, titleRef, knowledge, narr
               ) : item ? (
                 <>
                   <div className={styles.detailText}>
-                    {item.text.split(/\r?\n[\t ]*\r?\n/u).map((paragraph, index) => <p key={index}>{paragraph}</p>)}
+                    {item.text.split(/\r?\n[\t ]*\r?\n/u).map((paragraph, index) => <p key={index}><CodeText text={paragraph} /></p>)}
                   </div>
                   {item.trial && <div className={styles.trialBox}>
                     <p><strong>On trial.</strong> Given {number.format(item.useCount30Days)} {item.useCount30Days === 1 ? "time" : "times"} in the last 30 days{item.trialWrong === false ? ", never marked wrong" : item.trialWrong ? ", marked wrong before" : ""}.</p>

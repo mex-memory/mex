@@ -4,7 +4,7 @@ import { Button } from "../components/primitives/button";
 import type { ControlConnection } from "./data";
 import { knowledgeSaveError, retryKnowledgeBusy, useKnowledgeWrite } from "./knowledge-write-state";
 import { setupActions } from "./setup-api";
-import { SetupText } from "./SetupText";
+import { CodeText } from "./CodeText";
 import type { SetupControls } from "./types";
 import styles from "./setup-journey.module.css";
 
@@ -32,11 +32,11 @@ function Question({ question, picked, choose, disabled }: {
 
   return (
     <fieldset className={styles.question} disabled={disabled}>
-      <legend><SetupText text={question.question} /></legend>
-      {details.map((detail, index) => <p className={styles.detail} key={index}><SetupText text={detail} /></p>)}
+      <legend><CodeText text={question.question} /></legend>
+      {details.map((detail, index) => <p className={styles.detail} key={index}><CodeText text={detail} /></p>)}
       {question.outcome
         ? <p className={question.outcome.status === "not saved" ? styles.error : styles.detail}>
-          <SetupText text={question.outcome.status === "skipped" ? "Skipped" : question.outcome.line} />
+          <CodeText text={question.outcome.status === "skipped" ? "Skipped" : question.outcome.line} />
         </p>
         : question.choices.map(({ key, label, evidence }, index) => {
           const evidenceId = evidence ? id + "-" + index : undefined;
@@ -45,8 +45,8 @@ function Question({ question, picked, choose, disabled }: {
               <input aria-describedby={evidenceId} aria-labelledby={id + "-label-" + index} type="radio" name={id}
                 checked={picked === key} onChange={() => choose(key as Choice)} />
               <span>
-                <span id={id + "-label-" + index}><SetupText text={label} />{question.suggested === key && " · Suggested"}</span>
-                {evidence && <small id={evidenceId}><SetupText text={evidence} /></small>}
+                <span id={id + "-label-" + index}><CodeText text={label} />{question.suggested === key && " · Suggested"}</span>
+                {evidence && <small id={evidenceId}><CodeText text={evidence} /></small>}
               </span>
             </label>
           );

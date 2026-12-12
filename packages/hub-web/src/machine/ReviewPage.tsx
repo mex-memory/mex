@@ -11,7 +11,7 @@ import { useReviewActions, useReviewCard, useReviewQueue, useReviewRefresh } fro
 import type { ReviewActions, ReviewApplied, ReviewPreview } from "./types";
 import { orderReviewRows, repoPrefix, reviewHref } from "./review-model";
 import { ReviewAttention } from "./ReviewAttention";
-import { ReviewText } from "./ReviewCard";
+import { CodeText } from "./CodeText";
 import { ReviewFocus } from "./ReviewFocus";
 import { PageRequestState, type PageLoad } from "./ui";
 import shared from "./machine.module.css";
@@ -238,7 +238,7 @@ function ReviewView({ project, projects, attention = [], review, queue, fixtureC
       <summary>Answered in the last 7 days ({queue?.answered?.total ?? 0})</summary>
       {queue?.answered?.items.length ? <ul>{queue.answered.items.map(answer => <li key={answer.repoId + ":" + answer.id}>
         <time dateTime={answer.at}>{dayMonth.format(new Date(answer.at))}</time>
-        {answer.claim && <span><ReviewText text={answer.claim} /></span>}
+        {answer.claim && <span><CodeText text={answer.claim} /></span>}
         <b>{answer.choice}</b>
         {answer.knowledgeKey && <Link to={itemHref(answer.knowledgeKey, location.search, answer.choice === "Retired", repoId)}>Open item</Link>}
       </li>)}</ul> : <p>No answers recorded in the last 7 days.</p>}

@@ -1,6 +1,7 @@
 import { useId } from "react";
 import { ArrowRight } from "lucide-react";
 import { Link } from "react-router-dom";
+import { CodeText } from "./CodeText";
 import { knowledgeStatuses } from "./KnowledgeStatus";
 import { kindLabels, scopeLabel } from "./knowledge-labels";
 import type { KnowledgeItem, KnowledgeKind, KnowledgeLandingData, KnowledgeStatusCounts } from "./types";
@@ -61,7 +62,7 @@ function GroupCard({ title, description, count, statusCounts, topItems, listHref
         {topItems.map((item) => (
           <li key={item.key}>
             <Link className={styles.groupItem} data-item-key={item.key} to={itemHref(item)}>
-              <span title={item.oneLine}>{item.oneLine}</span>
+              <span title={item.oneLine}><CodeText text={item.oneLine} /></span>
               {showKind && <span className={styles.groupKind}>{kindLabels[item.kind]}</span>}
             </Link>
           </li>

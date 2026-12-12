@@ -107,7 +107,7 @@ it("re-reads the rule snapshot on a Knowledge change event", async () => {
   expect(fetch.mock.calls.some(([url]) => url === rulesApi)).toBe(false);
 });
 
-it("posts the selected brief checkout and agent and retries the evaluator error", async () => {
+it("opens the only repo, posts the selected brief checkout and agent and retries the evaluator error", async () => {
   const user = userEvent.setup();
   let unavailable = true;
   const reply = { text: "[mex start-preview]\nA live preview.", included: 1 } satisfies MachineKnowledgeBrief;
@@ -117,9 +117,6 @@ it("posts the selected brief checkout and agent and retries the evaluator error"
       title: "Brief unavailable", code: "CHECKS_UNAVAILABLE", status: 424, detail: missingEvaluator, requestId: "test",
     }, { status: 424 }) : Response.json(reply);
   });
-  expect(await screen.findByText("Which repo do you want to preview a brief for?")).toBeVisible();
-  expect(fetch.mock.calls.some(([url]) => url === previewApi)).toBe(false);
-  await user.click(screen.getByRole("link", { name: "Source" }));
   await user.selectOptions(await screen.findByRole("combobox", { name: "Checkout" }), worktree);
   await user.selectOptions(screen.getByRole("combobox", { name: "Agent" }), "codex");
   expect(await screen.findByRole("alert")).toHaveTextContent(missingEvaluator);

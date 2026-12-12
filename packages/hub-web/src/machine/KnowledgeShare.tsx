@@ -7,6 +7,7 @@ import { Check, CircleX } from "lucide-react";
 import { useEffect, useId, useRef, useState, type ReactNode } from "react";
 import { Link, useSearchParams } from "react-router-dom";
 import { Button } from "../components/primitives/button";
+import { CodeText } from "./CodeText";
 import { HubProblemError, requestJson } from "./api";
 import type { ControlConnection } from "./data";
 import { KnowledgePatch } from "./knowledge-tools-patch";
@@ -230,7 +231,7 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
                 const checked = event.target.checked;
                 setChoices(current => new Map(current).set(id, checked));
               }} type="checkbox" />
-              <span><NoteTitle title={title} /><span className={styles.small}>
+              <span><span><CodeText text={title} /></span><span className={styles.small}>
                 {trial ? "On trial · given" : "Given"} {given} {given === 1 ? "time" : "times"}, {wrong ? "marked wrong before" : "never marked wrong"}
               </span></span>
             </label>;
@@ -239,7 +240,7 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
         {snapshot.excluded.length > 0 && <details className={styles.excluded}>
           <summary>Notes left out ({snapshot.excluded.length})</summary>
           <ul>{snapshot.excluded.map(({ id, title, reason }) => <li key={id}>
-            <NoteTitle title={title} /><span className={styles.small}>{reason}</span>
+            <span><CodeText text={title} /></span><span className={styles.small}>{reason}</span>
           </li>)}</ul>
         </details>}
         {(offered.length > 0 || snapshot.blocked.length > 0) && <div className={styles.actions}>
@@ -263,10 +264,6 @@ function ShareButton({ reason, variant, onClick, children }: {
   </div>;
 }
 
-function NoteTitle({ title }: { title: string }) {
-  return <span>{title.split(/(`[^`\n]+`)/u).map((part, index) => index % 2 ? <code key={index}>{part.slice(1, -1)}</code> : part)}</span>;
-}
-
 function CheckResults({ blocked, repoId, fixtureQuery, editNote }: {
   blocked: MachineShareSnapshot["blocked"]; repoId: string; fixtureQuery: string;
   editNote: (note: { id: string; revision: string }) => void;
@@ -282,7 +279,7 @@ function CheckResults({ blocked, repoId, fixtureQuery, editNote }: {
     })}</ul>
     {blocked.length > 0 && <ul className={styles.blocked}>
       {blocked.map(({ id, title, reasons, revision }) => <li key={id}>
-        <strong>Left out:</strong> {title ? <NoteTitle title={title} /> : "a note with a possible password or key, hidden here."} {reasons.includes("quote") ? "It needs its original quote. " : ""}
+        <strong>Left out:</strong> {title ? <span><CodeText text={title} /></span> : "a note with a possible password or key, hidden here."} {reasons.includes("quote") ? "It needs its original quote. " : ""}
         {revision && !title ? <button aria-label={`Edit note ${id}`} className={styles.inlineEdit} type="button"
           onClick={() => editNote({ id, revision })}>Edit it</button>
           : <Link to={itemPath(repoId, id) + fixtureQuery} aria-label={`Edit note ${id}`}>Edit it</Link>} and it can be shared next time.

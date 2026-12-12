@@ -7,7 +7,7 @@ import type { ControlConnection } from "./data";
 import { knowledgeSaveError, retryKnowledgeBusy, useKnowledgeWrite } from "./knowledge-write-state";
 import { changeSetupRun } from "./setup-api";
 import { setupNeedsHelp } from "./setup-journey";
-import { SetupText } from "./SetupText";
+import { CodeText } from "./CodeText";
 import { CopyButton } from "./ui";
 import styles from "./setup-journey.module.css";
 
@@ -81,11 +81,11 @@ export function SetupRunCard({ run, live }: { run: MachineSetupRun; live?: Contr
             <Icon aria-hidden="true" />
             <div>
               <span className={styles.srOnly}>{label}. </span>
-              <SetupText text={step.text} />
+              <CodeText text={step.text} />
               {files && <span className={styles.detail}> ({files.join(", ")})</span>}
               {progress && <span className={styles.progressCount}> · {progress.done.toLocaleString("en-US")} of {progress.total.toLocaleString("en-US")}</span>}
               {progress && <progress aria-label={steps[step.kind]} max={progress.total} value={Math.min(progress.done, progress.total)} />}
-              {!files && step.details?.map((detail, index) => <p className={styles.detail} key={index}><SetupText text={detail} /></p>)}
+              {!files && step.details?.map((detail, index) => <p className={styles.detail} key={index}><CodeText text={detail} /></p>)}
             </div>
           </li>;
         })}
@@ -94,7 +94,7 @@ export function SetupRunCard({ run, live }: { run: MachineSetupRun; live?: Contr
       {problem && <div className={styles.problem}>
         <TriangleAlert aria-hidden="true" />
         <div>
-          <p role="status"><SetupText text={problem.message} /></p>
+          <p role="status"><CodeText text={problem.message} /></p>
           <div className={styles.cardActions}>
             {problem.actions.includes("retry") && <Button disabled={disabled} size="sm" type="button" onClick={() => act("retry")}>Try again</Button>}
             {problem.actions.includes("skipFolder") && <Button disabled={disabled} size="sm" type="button" variant="outline"

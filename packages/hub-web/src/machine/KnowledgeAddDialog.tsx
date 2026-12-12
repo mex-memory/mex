@@ -27,7 +27,7 @@ export function KnowledgeAddDialog({ open, project, projects, preferredRepo, fin
   const [text, setText] = useState("");
   const [kind, setKind] = useState<KnowledgeKind>("rule");
   const [patterns, setPatterns] = useState(["**"]);
-  const [repo, setRepo] = useState(preferredRepo ?? "");
+  const [repo, setRepo] = useState(preferredRepo ?? (projects.length === 1 ? projects[0].id : ""));
   const [error, setError] = useState("");
   const write = useKnowledgeWrite();
   const noRepo = !project && projects.length === 0;

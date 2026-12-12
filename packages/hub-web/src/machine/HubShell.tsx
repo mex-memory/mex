@@ -272,6 +272,8 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   const reviewProps = data.review ? { review: data.review } : { live: data.reviewLive! };
   const allJobsHref = dashboardPath("jobs") + fixtureSearch;
   const scopeKey = projectId ?? "all";
+  // These pages show one repo. With only one there is nothing to choose.
+  const oneRepo = project ?? (!projectId && available.length === 1 ? available[0] : undefined);
   const items = () => <KnowledgePage {...knowledgeProps} key={scopeKey} project={project} projects={available} tabs={tabs}
     renderHeader={(title, action) => <KnowledgeHeader project={project} title={title} action={action} />} />;
   const pages: Record<DashboardPage, () => ReactNode> = {
@@ -281,9 +283,9 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     knowledge: items,
     items,
     review: () => <ReviewPage {...reviewProps} attention={attention} key={scopeKey} project={project} projects={available} />,
-    share: () => <KnowledgeShare key={scopeKey} project={project} projects={available} live={data.controlsLive} fixture={data.share} />,
-    rules: () => <KnowledgePage {...knowledgeProps} key={scopeKey + ":rules"} project={project} projects={available} tool="rules" />,
-    brief: () => <KnowledgePage {...knowledgeProps} key={scopeKey + ":brief"} project={project} projects={available} tool="brief" />,
+    share: () => <KnowledgeShare key={oneRepo?.id ?? scopeKey} project={oneRepo} projects={available} live={data.controlsLive} fixture={data.share} />,
+    rules: () => <KnowledgePage {...knowledgeProps} key={(oneRepo?.id ?? scopeKey) + ":rules"} project={oneRepo} projects={available} tool="rules" />,
+    brief: () => <KnowledgePage {...knowledgeProps} key={(oneRepo?.id ?? scopeKey) + ":brief"} project={oneRepo} projects={available} tool="brief" />,
     sessions: () => <SessionsPage key={scopeKey} live={data.controlsLive} repoId={projectId} projects={available} />,
     jobs: () => <JobsPage allJobsHref={allJobsHref} changeJob={data.changeJob} jobs={data.jobs} load={data.jobsLoad}
       key={scopeKey} project={project} projects={available} />,

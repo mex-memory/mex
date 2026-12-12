@@ -5,6 +5,7 @@ import { Link, useLocation, useNavigate, useParams, useSearchParams } from "reac
 import { Button } from "../components/primitives/button";
 import { Input } from "../components/primitives/input";
 import { NativeSelect, NativeSelectOption } from "../components/primitives/native-select";
+import { CodeText } from "./CodeText";
 import { HubProblemError } from "./api";
 import type { HubEventState } from "./data";
 import { useForgotten, useKnowledgeActions, useKnowledgeItem, useKnowledgeLanding, useKnowledgePage } from "./knowledge-data";
@@ -159,7 +160,7 @@ function KnowledgeRow({ item, href, repo, active }: { item: KnowledgeItem; href:
   return (
     <tr data-selected={active}>
       <td>
-        <Link aria-current={active ? "page" : undefined} className={styles.itemLink} data-item-key={item.key} to={href}>{item.oneLine}</Link>
+        <Link aria-current={active ? "page" : undefined} className={styles.itemLink} data-item-key={item.key} to={href}><CodeText text={item.oneLine} /></Link>
         <div className={styles.itemMeta}>
           {knowledgeSourceLabels[origin]}{repo && <> · {repo}</>}
           {item.trial && <span className={styles.trialTag}>Trial</span>}

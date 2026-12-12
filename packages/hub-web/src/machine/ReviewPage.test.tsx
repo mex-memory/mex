@@ -198,7 +198,7 @@ describe("Review fixtures", () => {
     await user.click(action("Use the new one"));
     const dialog = await screen.findByRole("alertdialog", { name: "Use this proposal?" });
     expect(within(dialog).getByText("Saves the proposal as your note.")).toBeVisible();
-    expect(dialog).toHaveTextContent("Retires: Start checkout from a saved cart snapshot, Use the checkout seed when testing the guest cart (they move to Forgotten).");
+    expect(dialog).toHaveTextContent("Moves to Forgotten: “Start checkout from a saved cart snapshot”, “Use the checkout seed when testing the guest cart”");
     await user.click(within(dialog).getByRole("button", { name: "Use the new one" }));
 
     await movedTo(migration);

@@ -2,6 +2,7 @@ import type { MachineKnowledgeCheckout, MachineKnowledgeRules, MachineRuleUpdate
 import { Check, CircleAlert } from "lucide-react";
 import { Fragment, useEffect, useId, useRef, useState } from "react";
 import { Button } from "../components/primitives/button";
+import { CodeText } from "./CodeText";
 import { HubProblemError } from "./api";
 import type { ControlConnection } from "./data";
 import { useRuleFiles } from "./knowledge-data";
@@ -40,10 +41,6 @@ function RuleTable({ files }: Pick<MachineKnowledgeRules, "files">) {
       })}</tbody>
     </table>
   </div>;
-}
-
-function CodeText({ text }: { text: string }) {
-  return <>{text.split(/(`[^`\n]+`)/u).map((part, index) => index % 2 ? <code key={index}>{part.slice(1, -1)}</code> : part)}</>;
 }
 
 function ConflictCard({ conflict, busy, save }: {

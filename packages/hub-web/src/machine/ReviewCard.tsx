@@ -2,16 +2,13 @@ import { useId, type ReactNode, type Ref } from "react";
 import type { MachineReviewCard, MachineReviewRow } from "@mex/hub-contracts/machine";
 import { Link } from "react-router-dom";
 import { audienceLabels } from "./knowledge-labels";
+import { CodeText } from "./CodeText";
 import { reviewCategory } from "./review-model";
 import styles from "./review.module.css";
 
-export function ReviewText({ text }: { text: string }) {
-  return text.split(/(`[^`\n]+`)/u).map((part, index) => index % 2 ? <code key={index}>{part.slice(1, -1)}</code> : part);
-}
-
 function Paragraphs({ text }: { text: string }) {
   return <div className={styles.paragraphs}>
-    {text.split(/\r?\n[\t ]*\r?\n/u).map((paragraph, index) => <p key={index}><ReviewText text={paragraph} /></p>)}
+    {text.split(/\r?\n[\t ]*\r?\n/u).map((paragraph, index) => <p key={index}><CodeText text={paragraph} /></p>)}
   </div>;
 }
 
@@ -70,10 +67,10 @@ export function ReviewCard({ row, card, repo, titleRef, children, notice, footer
     <div className={styles.summary}>
       <p className={styles.category} data-category>{category ?? reviewCategory(row)}{repo && <> · <code>{repo}</code></>}</p>
       <Heading id={id} className={styles.claim} ref={titleRef} tabIndex={-1}>
-        {href ? <Link aria-current={expanded ? "page" : undefined} to={href}><ReviewText text={row.claim} /></Link> : <ReviewText text={row.claim} />}
+        {href ? <Link aria-current={expanded ? "page" : undefined} to={href}><CodeText text={row.claim} /></Link> : <CodeText text={row.claim} />}
       </Heading>
       <p className={styles.summaryReason}>
-        <ReviewText text={row.reason} />
+        <CodeText text={row.reason} />
         {both && detailHref && <Link className={styles.evidenceLink} to={detailHref}>{expanded ? "Hide details" : "See both"}</Link>}
       </p>
       {notice}
