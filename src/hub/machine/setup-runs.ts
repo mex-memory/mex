@@ -64,6 +64,11 @@ function ahead(read: Read, row: JobRow): number {
   return result?.count ?? 0;
 }
 
+function repoFileProgress(text?: string | null) {
+  const match = /^(\d[\d,]*) of (\d[\d,]*) files$/u.exec(text ?? "");
+  if (match) return { done: Number(match[1]!.replaceAll(",", "")), total: Number(match[2]!.replaceAll(",", "")) };
+}
+
 function projectRun(read: Read, row: JobRow) {
   const params = setupParams(row);
   const checkpoint = setupCheckpoint(row);
@@ -77,12 +82,13 @@ function projectRun(read: Read, row: JobRow) {
   const skipped = index && (JSON.parse(index.params) as IndexJobParams).setup?.skip.length;
   const canSkip = folder && (skipped ?? 0) < 32;
   const localState = stepState(row);
-  const progressMatch = /^(\d[\d,]*) of (\d[\d,]*) files$/u.exec(index?.progress ?? "");
-  const progress = progressMatch ? { done: Number(progressMatch[1]!.replaceAll(",", "")), total: Number(progressMatch[2]!.replaceAll(",", "")) } : undefined;
+  const progress = repoFileProgress(index?.progress);
+  const mapProgress = repoFileProgress(graph?.progress);
   const steps: RunStep[] = [
     { kind: "agents", state: checkpoint.hooks ? checkpoint.hooks.off || checkpoint.hooks.slow ? "gaps" : checkpoint.hooks.names?.length ? "done" : "skipped"
       : checkpoint.next === "hooks" ? localState : "pending",
-      text: checkpoint.hooks?.names?.length ? `Connected ${checkpoint.hooks.names.join(" and ")}`
+      text: checkpoint.hooks?.off ? "MEX couldn't connect your agents" : checkpoint.hooks?.slow ? "The agent connection is still starting"
+        : checkpoint.hooks?.names?.length ? `Connected ${checkpoint.hooks.names.join(" and ")}`
         : checkpoint.hooks?.absent ? "No supported agents found" : checkpoint.hooks ? "Agent check complete" : "Checking your agents" },
     { kind: "files", state: skipped && index?.state === "done" ? "gaps" : stepState(index),
       text: index && ["done", "done with gaps"].includes(index.state) ? `Read ${norm(index.results)} files` : "Reading repo files",
@@ -96,7 +102,8 @@ function projectRun(read: Read, row: JobRow) {
       text: !facts && (!params.git || index) ? "Git history skipped" : facts && ["done", "done with gaps"].includes(facts.state)
         ? `Learned ${norm(facts.results)} code facts` : "Reading Git history for code facts" },
     { kind: "codeMap", state: stepState(graph, index && !graph ? "skipped" : "pending"),
-      text: graph && ["done", "done with gaps"].includes(graph.state) ? "Drew the code map" : "Drawing the code map, so agents know what calls what" },
+      text: graph && ["done", "done with gaps"].includes(graph.state) ? "Drew the code map" : "Drawing the code map, so agents know what calls what",
+      ...(mapProgress ? { progress: mapProgress } : {}) },
   ];
   const activeChildren = children.some(jobActive);
   const hasStarted = row.batch > 0 || row.checkpoint !== null;
@@ -131,11 +138,14 @@ export function readSetupRuns(location: LocationOptions) {
   try {
     // All in-progress rows are admitted before recent history. Terminal rows
     // stay visible while one of the jobs they left behind is still active.
-    const rows = reader?.all<JobRow>(`${JOBS} AND (
-        json_extract(params,'$.source')='browser' OR state IN ('queued','running','waiting','paused')
-        OR EXISTS (SELECT 1 FROM json_each(jobs.checkpoint,'$.jobs') AS child JOIN jobs AS dependency
-          ON dependency.id=json_extract(child.value,'$.id') WHERE dependency.state IN ('queued','running','waiting','paused'))
-      ) ORDER BY (state IN ('queued','running','waiting','paused')) DESC, created_at DESC, rowid DESC LIMIT ?`, SETUP_LIMIT) ?? [];
+    const rows = reader?.all<JobRow>(`WITH candidates AS (
+        SELECT jobs.*, rowid AS sequence, (
+          state IN ('queued','running','waiting','paused')
+          OR EXISTS (SELECT 1 FROM json_each(jobs.checkpoint,'$.jobs') AS child JOIN jobs AS dependency
+            ON dependency.id=json_extract(child.value,'$.id') WHERE dependency.state IN ('queued','running','waiting','paused'))
+        ) AS in_progress FROM jobs WHERE kind=? AND state!='cancelled'
+      ) SELECT * FROM candidates WHERE in_progress OR json_extract(params,'$.source')='browser'
+      ORDER BY in_progress DESC, created_at DESC, sequence DESC LIMIT ?`, REPO_SETUP, SETUP_LIMIT) ?? [];
     const runs = reader ? rows.map(row => projectRun(reader, row).run).sort((a, b) => b.startedAt.localeCompare(a.startedAt)) : [];
     return MachineSetupRunsSchema.parse({ runs });
   } finally { reader?.close(); }
