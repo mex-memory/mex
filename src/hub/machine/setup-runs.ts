@@ -91,8 +91,14 @@ function projectRun(read: Read, row: JobRow) {
     ? row : children.find(child => child.state === "failed" || child.state === "waiting" && child.reason === DISK_FULL);
   const folder = problem?.kind === "file-index" ? skippedFolderFromError(problem.reason ?? "") : undefined;
   const visibleFolder = folder && safeSetupLine(folder);
-  const skipped = index && (JSON.parse(index.params) as IndexJobParams).setup?.skip.length;
-  const canSkip = visibleFolder && visibleFolder === folder && (skipped ?? 0) < 32;
+  const omitted = index ? (JSON.parse(index.params) as IndexJobParams).setup?.skip ?? [] : [];
+  const skipped = omitted.length;
+  const canSkip = visibleFolder && visibleFolder === folder && skipped < 32;
+  const skippedDetails = omitted.slice(0, 7).flatMap(path => {
+    const visible = safeSetupLine(path);
+    return visible && visible === path ? ["Skipped " + visible + "."] : [];
+  });
+  if (skipped > skippedDetails.length) skippedDetails.push(`Skipped ${norm(skipped - skippedDetails.length)} more.`);
   const localState = stepState(row);
   const progress = repoFileProgress(index?.progress);
   const mapProgress = repoFileProgress(graph?.progress);
@@ -103,12 +109,11 @@ function projectRun(read: Read, row: JobRow) {
     { kind: "agents", state: checkpoint.hooks ? checkpoint.hooks.off || checkpoint.hooks.slow ? "gaps" : checkpoint.hooks.names?.length ? "done" : "skipped"
       : checkpoint.next === "hooks" ? localState : checkpoint.next === "children" ? "skipped" : "pending",
       text: checkpoint.hooks?.off ? "MEX couldn't connect your agents" : checkpoint.hooks?.slow ? "The agent connection is still starting"
-        : hookNames?.length ? `Added MEX hooks for ${hookNames.join(" and ")}`
+        : hookNames?.length ? `MEX hooks are installed for ${hookNames.join(" and ")}`
         : checkpoint.hooks?.absent ? "No supported agents found" : checkpoint.hooks || params.source === "terminal" && checkpoint.next === "children" ? "Agent connection wasn’t verified for this run" : "Checking your agents" },
     { kind: "files", state: skipped && index?.state === "done" ? "gaps" : stepState(index),
       text: readFiles ? `Read ${norm(index.results)} files` : "Reading repo files",
-      ...gapDetails(read, index, "Some files couldn’t be read."),
-      ...(skipped && index.state === "done" ? { details: ["Skipped the folders you chose to leave out."] } : {}),
+      ...(skipped && readFiles ? { details: skippedDetails } : gapDetails(read, index, "Some files couldn’t be read.")),
       ...(progress ? { progress } : {}) },
     { kind: "rules", state: checkpoint.next === "children" || row.state === "done" && checkpoint.found ? checkpoint.gaps ? "gaps" : "done"
       : ["read", "finish"].includes(checkpoint.next) ? localState : "pending",

@@ -495,7 +495,7 @@ it("checks machine hooks once for a group and checks again when a later repo is 
   await drain();
   expect(install).toHaveBeenCalledTimes(1);
   expect((await list()).map(run => run.steps[0]?.text)).toEqual([
-    "Added MEX hooks for Claude Code and Codex", "Added MEX hooks for Claude Code and Codex",
+    "MEX hooks are installed for Claude Code and Codex", "MEX hooks are installed for Claude Code and Codex",
   ]);
   await start([{ path: repo("hook-later") }]);
   await drain();

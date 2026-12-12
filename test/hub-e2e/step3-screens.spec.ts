@@ -46,7 +46,7 @@ function run(repo: typeof api, state: MachineSetupRun["state"]): MachineSetupRun
     ...(state === "needsYou" || state === "failed" ? { problem: { ...retryProblem, actions: [...retryProblem.actions] } } : {}),
     ...(state === "waiting" ? { problem: { message: "Not enough disk space to finish setup", actions: ["retry"] } } : {}),
     steps: [
-      { kind: "agents", state: early ? "pending" : "done", text: early ? "Checking your agents" : "Added MEX hooks for Claude Code and Codex" },
+      { kind: "agents", state: early ? "pending" : "done", text: early ? "Checking your agents" : "MEX hooks are installed for Claude Code and Codex" },
       { kind: "files", state: early ? "pending" : state === "needsYou" || state === "failed" ? "failed" : "done", text: early ? "Reading repo files" : "Read 2,431 files" },
       { kind: "rules", state: early ? "pending" : "done", text: early ? "Reading commands and rule files" : "Found 14 commands and 3 rule files",
         ...(early ? {} : { details: ["AGENTS.md, CLAUDE.md, packages/billing/CLAUDE.md"] }) },
@@ -232,6 +232,7 @@ test("S8 S9 L5 K1 shows independent failures and keeps focus when retrying or sk
 });
 
 test("K1 continues without waiting, keeps keyboard focus through a late question, and retries only the failed repo", async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 900 });
   const data = await fixture(page, [run(api, "running"), run(web, "running")]);
   await open(page, quick);
   await expect(page.getByRole("navigation", { name: "Setup steps" })).toContainText("1 for acme/api");
