@@ -4,11 +4,11 @@ import userEvent from "@testing-library/user-event";
 import { BrowserRouter } from "react-router-dom";
 import { describe, expect, it } from "vitest";
 import { fixtureSetup, startFixtureLearning } from "./fixture-setup";
+import { chooseRepo } from "./frame.test-helper";
 import { MachineHub } from "./MachineHub";
 
 const storefront = "/repos/storefront/setup?fixture=setup";
 const steps = () => within(screen.getByRole("region", { name: "Setup steps" }));
-const selectRepo = () => screen.getByRole("combobox", { name: "Repo switcher" });
 
 async function openHub(path = storefront, page = "Setup") {
   window.history.replaceState(null, "", path);
@@ -33,20 +33,19 @@ describe("Setup fixtures", () => {
   });
 
   it("opens from the nav and keeps the terminal order when switching repos", async () => {
-    const user = await openHub("/?fixture=setup", "Home");
-    await user.click(screen.getByRole("link", { name: "Setup" }));
+    const user = await openHub("/setup?fixture=setup");
     await screen.findByRole("heading", { level: 1, name: "Setup" });
     expect(window.location.pathname).toBe("/setup");
     expect(screen.getByRole("list", { name: "Repos" })).toHaveTextContent("2 questions waiting");
-    await user.selectOptions(selectRepo(), "storefront");
+    await chooseRepo(user, "Storefront");
     expect(window.location.pathname).toBe("/repos/storefront/setup");
     expect(window.location.search).toBe("?fixture=setup");
     expect(steps().getAllByRole("heading", { level: 3 }).map((heading) => heading.textContent)).toEqual([
-      "File index", "Code facts", "Code map", "Learn deeper",
+      "File index", "Code facts", "Code map", "Deep analysis",
     ]);
     expect(screen.getByRole("region", { name: "Free setup" })).toHaveTextContent("Test and build commands for 3 packages.");
     expect(steps().getByRole("progressbar", { name: "Code map progress" })).toHaveAttribute("value", "1504");
-    expect(steps().getByText("About 4 minutes · about 48,000 tokens")).toBeVisible();
+    expect(steps().getByText("About 4 minutes")).toBeVisible();
     expect(screen.getByRole("heading", { name: "2 quick questions" })).toBeVisible();
     expect(screen.getByRole("heading", { name: "Summary" })).toBeVisible();
   });
@@ -83,7 +82,7 @@ describe("Setup fixtures", () => {
     expect(job).toHaveFocus();
     expect(job.closest("details")).toHaveAttribute("open");
     const row = within(job.closest("li")!);
-    expect(row.getByText("No AI cost", { exact: true })).toBeVisible();
+    expect(row.queryByText(/AI cost/u)).not.toBeInTheDocument();
   });
 
   it("shows the estimate before consent and queues one job after keyboard confirmation", async () => {
@@ -91,11 +90,12 @@ describe("Setup fixtures", () => {
     expect(steps().getByText("Give your agents what your team already knows.")).toBeVisible();
     expect(within(steps().getByRole("list", { name: "What it learns" })).getAllByRole("listitem").map((item) => item.textContent))
       .toEqual(["Review conventions", "Past decisions", "Known pitfalls"]);
-    const start = steps().getByRole("button", { name: "Learn deeper" });
+    const start = steps().getByRole("button", { name: "Deep analysis" });
     start.focus();
     await user.keyboard("{Enter}");
     const dialog = within(await screen.findByRole("alertdialog", { name: "Learn from your team’s reviews?" }));
-    for (const detail of ["About 4 minutes", "48,000 tokens", "72,000 tokens"]) expect(dialog.getByText(detail)).toBeVisible();
+    expect(dialog.getByText("About 4 minutes")).toBeVisible();
+    expect(dialog.queryByText(/tokens/u)).not.toBeInTheDocument();
     expect(dialog.getByText(/Starts after the code map\./)).toBeVisible();
     expect(dialog.getByText(/Claude Code plan/)).toBeVisible();
     expect(dialog.getByText(/Lessons stay personal until you share them/)).toBeVisible();
@@ -103,7 +103,7 @@ describe("Setup fixtures", () => {
     await waitFor(() => expect(dialog.getByRole("button", { name: "Back" })).toHaveFocus());
     await user.keyboard("{Escape}");
     await waitFor(() => expect(start).toHaveFocus());
-    expect(steps().queryByRole("link", { name: "View job for Learn deeper" })).not.toBeInTheDocument();
+    expect(steps().queryByRole("link", { name: "View job for Deep analysis" })).not.toBeInTheDocument();
 
     await user.keyboard("{Enter}");
     const reopened = within(await screen.findByRole("alertdialog", { name: "Learn from your team’s reviews?" }));
@@ -112,13 +112,13 @@ describe("Setup fixtures", () => {
     expect(reopened.getByRole("button", { name: "Start learning" })).toHaveFocus();
     await user.keyboard("{Enter}");
     expect(steps().getByText("Starts after the code map and other setup work.")).toBeVisible();
-    expect(steps().getByText("48,000 tokens estimated")).toBeVisible();
-    expect(steps().queryByRole("button", { name: "Learn deeper" })).not.toBeInTheDocument();
+    expect(steps().getByText("Estimated time is about 4 minutes")).toBeVisible();
+    expect(steps().queryByRole("button", { name: "Deep analysis" })).not.toBeInTheDocument();
     await waitFor(() => expect(screen.getByRole("heading", { name: "Setup steps" })).toHaveFocus());
 
-    await user.click(steps().getByRole("link", { name: "View job for Learn deeper" }));
-    expect(await screen.findByRole("button", { name: /^Learn deeper.*Queued/ })).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getAllByRole("button", { name: /^Learn deeper.*Queued/ })).toHaveLength(1);
+    await user.click(steps().getByRole("link", { name: "View job for Deep analysis" }));
+    expect(await screen.findByRole("button", { name: /^Deep analysis.*Queued/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getAllByRole("button", { name: /^Deep analysis.*Queued/ })).toHaveLength(1);
   });
 
   it("skips learning without a job or charge and keeps the questions available", async () => {
@@ -126,7 +126,7 @@ describe("Setup fixtures", () => {
     await user.click(steps().getByRole("button", { name: "Not now" }));
     expect(steps().getByText(/Not started · run/)).toBeVisible();
     expect(steps().getByText("mex learn", { exact: true })).toBeVisible();
-    expect(steps().queryByRole("link", { name: "View job for Learn deeper" })).not.toBeInTheDocument();
+    expect(steps().queryByRole("link", { name: "View job for Deep analysis" })).not.toBeInTheDocument();
     expect(screen.getByRole("heading", { name: "2 quick questions" })).toBeVisible();
   });
 
@@ -143,9 +143,9 @@ describe("Setup fixtures", () => {
     await user.click(within(testCommand).getByRole("button", { name: "Skip" }));
     expect(screen.getByRole("heading", { name: "Setup questions" })).toBeVisible();
 
-    await user.selectOptions(selectRepo(), "design-kit");
+    await chooseRepo(user, "Design kit");
     expect(screen.queryByRole("heading", { name: "Setup questions" })).not.toBeInTheDocument();
-    await user.selectOptions(selectRepo(), "storefront");
+    await chooseRepo(user, "Storefront");
     expect(screen.getByText('Saved: your agents get it as "you said"')).toBeVisible();
     expect(screen.getByText("Skipped", { exact: true })).toBeVisible();
   });
@@ -158,34 +158,34 @@ describe("Setup fixtures", () => {
     expect(questions.queryByRole("button")).not.toBeInTheDocument();
   });
 
-  it("shows completed cost, gaps and the repo's Review link", async () => {
+  it("shows completed steps, gaps and the repo's Review link", async () => {
     const user = await openHub("/repos/design-kit/setup?fixture=setup");
     expect(steps().getByText("Done with gaps")).toBeVisible();
     expect(steps().getByText(/Four files couldn’t be read/)).toBeVisible();
-    expect(steps().getByText("31,200 tokens used · 36,000 tokens estimated")).toBeVisible();
+    expect(steps().queryByText(/tokens/u)).not.toBeInTheDocument();
     await user.click(steps().getByRole("link", { name: "Open Review" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Review" })).toBeVisible();
-    expect(window.location.pathname).toBe("/repos/design-kit/review");
+    expect(window.location.pathname).toBe("/repos/design-kit/knowledge/review");
     expect(window.location.search).toBe("?fixture=setup");
   });
 
-  it("shows a failed or unavailable step and the $0 no-remote case", async () => {
+  it("shows a failed or unavailable step and the no-remote case", async () => {
     const user = await openHub("/repos/docs-site/setup?fixture=setup");
     expect(steps().getByText("Failed", { exact: true })).toBeVisible();
     expect(steps().getByText("Couldn’t read the repo folder.")).toBeVisible();
     expect(steps().getByText(/This is a shallow clone/)).toBeVisible();
     expect(steps().getByText(/Restore it and run/)).toBeVisible();
-    expect(steps().queryByRole("button", { name: "Learn deeper" })).not.toBeInTheDocument();
-    await user.selectOptions(selectRepo(), "field-notes");
-    expect(steps().getByText(/no GitHub or GitLab remote.*\$0, nothing started/)).toBeVisible();
-    expect(steps().queryByRole("link", { name: "View job for Learn deeper" })).not.toBeInTheDocument();
+    expect(steps().queryByRole("button", { name: "Deep analysis" })).not.toBeInTheDocument();
+    await chooseRepo(user, "Field notes");
+    expect(steps().getByText(/no GitHub or GitLab remote.*Nothing started/)).toBeVisible();
+    expect(steps().queryByRole("link", { name: "View job for Deep analysis" })).not.toBeInTheDocument();
   });
 
   it("copies the terminal command when there are no repos", async () => {
-    const user = await openHub("/setup?fixture=empty");
-    expect(screen.getByRole("heading", { name: "Set up your first repo" })).toBeVisible();
-    expect(screen.getByText("mex", { exact: true })).toBeVisible();
+    const user = await openHub("/setup?fixture=empty", "Set up a repo");
+    expect(screen.getByRole("heading", { name: "Set up a repo" })).toBeVisible();
+    expect(screen.getByText("mex setup --terminal", { exact: true })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Copy command" }));
-    expect(await navigator.clipboard.readText()).toBe("mex");
+    expect(await navigator.clipboard.readText()).toBe("mex setup --terminal");
   });
 });

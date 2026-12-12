@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { getFixture } from "./fixtures";
 import { HomePage } from "./HomePage";
 import { localDateTime } from "./local-time";
+import { chooseRepo } from "./frame.test-helper";
 import { MachineHub } from "./MachineHub";
 import type { HomeOverview, HubJob } from "./types";
 
@@ -28,18 +29,8 @@ describe("Home and Jobs fixtures", () => {
   it("shows the empty Home and Jobs states", async () => {
     const user = userEvent.setup();
     renderFixture("/?fixture=empty");
-    expect(await screen.findByRole("heading", { level: 1, name: "Home" })).toBeVisible();
-    expect(screen.getByText("Nothing waiting")).toBeVisible();
-    expect(screen.getByText("Nothing needs you right now.")).toBeVisible();
-    expect(screen.getByText("No agent sessions in the last 7 days.")).toBeVisible();
-    expect(screen.getByText("Nothing learned yet.")).toBeVisible();
-    expect(screen.getByText("No jobs running")).toBeVisible();
-    expect(screen.getByRole("img", { name: /^MEX's AI use this week: 0%/ })).toBeVisible();
-    expect(screen.queryByRole("img", { name: /agent sessions|Knowledge/i })).toBeNull();
-    expect(screen.queryByRole("link", { name: /\d jobs? running/ })).toBeNull();
-    expect(screen.getByRole("button", { name: "Copy command" })).toBeVisible();
-
-    await user.click(screen.getByRole("link", { name: "Jobs" }));
+    await user.click(await screen.findByRole("link", { name: "Start setup" }));
+    await user.click(screen.getByRole("link", { name: "Activity" }));
     expect(await screen.findByRole("heading", { level: 1, name: "Jobs" })).toBeVisible();
     expect(screen.getByText("No jobs to show.")).toBeVisible();
     expect(screen.queryByRole("heading", { name: "Running and waiting" })).toBeNull();
@@ -103,7 +94,7 @@ describe("Home and Jobs fixtures", () => {
       ];
       render(
         <MemoryRouter>
-          <HomePage jobsHref="/jobs" overview={{ ...overview, sessions }} projects={projects} />
+          <HomePage jobsHref="/activity/jobs" overview={{ ...overview, sessions }} projects={projects} />
         </MemoryRouter>,
       );
 
@@ -127,22 +118,21 @@ describe("Home and Jobs fixtures", () => {
     const { overview, projects, jobs } = getFixture("populated");
     const waiting = jobs.filter(({ id }) => id === "storefront-check");
     const home = (visibleJobs: typeof jobs) => (
-      <MemoryRouter><HomePage jobs={visibleJobs} jobsHref="/jobs" overview={overview} projects={projects} /></MemoryRouter>
+      <MemoryRouter><HomePage jobs={visibleJobs} jobsHref="/activity/jobs" overview={overview} projects={projects} /></MemoryRouter>
     );
     const { rerender } = render(home(waiting));
     expect(screen.queryByRole("link", { name: /\d jobs? (running|waiting)/ })).toBeNull();
     expect(within(screen.getByRole("region", { name: "Jobs" })).getByText("Waiting: offline")).toBeVisible();
     rerender(home(jobs));
-    expect(screen.getByRole("link", { name: "2 jobs running" })).toHaveAttribute("href", "/jobs");
+    expect(screen.getByRole("link", { name: "2 jobs running" })).toHaveAttribute("href", "/activity/jobs");
   });
 
   it("keeps the current page when changing scope and preserves machine queue positions", async () => {
     const user = userEvent.setup();
     renderFixture("/?fixture=home");
     await screen.findByRole("heading", { level: 1, name: "Home" });
-    expect(screen.getByRole("link", { name: "2 jobs running" })).toHaveAttribute("href", "/jobs?fixture=home");
-    const switcher = screen.getByRole("combobox", { name: "Repo switcher" });
-    await user.selectOptions(switcher, "storefront");
+    expect(screen.getByRole("link", { name: "2 jobs running" })).toHaveAttribute("href", "/activity/jobs?fixture=home");
+    await chooseRepo(user, "Storefront");
 
     expect(window.location.pathname).toBe("/repos/storefront");
     expect(within(screen.getByRole("heading", { level: 1, name: "Home" }).parentElement!).getByText("· Storefront")).toBeVisible();
@@ -159,7 +149,7 @@ describe("Home and Jobs fixtures", () => {
 
     await user.click(screen.getByRole("link", { name: "2 jobs running" }));
     expect(await screen.findByText("Jobs for Storefront")).toBeVisible();
-    expect(window.location.pathname + window.location.search).toBe("/repos/storefront/jobs?fixture=home");
+    expect(window.location.pathname + window.location.search).toBe("/repos/storefront/activity/jobs?fixture=home");
     const tests = jobRow("Learning from your tests");
     await user.click(tests.toggle);
     expect(tests.row.getByText("2nd in line")).toBeVisible();
@@ -168,13 +158,13 @@ describe("Home and Jobs fixtures", () => {
     expect(screen.getByRole("link", { name: "Jobs" })).toHaveAttribute("aria-current", "page");
     expect(screen.queryByText("Mapping component examples")).toBeNull();
 
-    await user.selectOptions(switcher, "design-kit");
+    await chooseRepo(user, "Design kit");
     expect(await screen.findByText("Jobs for Design kit")).toBeVisible();
-    expect(window.location.pathname).toBe("/repos/design-kit/jobs");
+    expect(window.location.pathname).toBe("/repos/design-kit/activity/jobs");
 
     await user.click(screen.getByRole("link", { name: "Show every repo" }));
     expect(await screen.findByText("Every job on this machine")).toBeVisible();
-    expect(window.location.pathname + window.location.search).toBe("/jobs?fixture=home");
+    expect(window.location.pathname + window.location.search).toBe("/activity/jobs?fixture=home");
   });
 
   it("describes each Home chart and exposes its numbers in a visually hidden table", () => {
@@ -183,7 +173,7 @@ describe("Home and Jobs fixtures", () => {
       vi.setSystemTime(new Date(2024, 10, 24, 16));
       const { jobs, overview, projects } = getFixture("home");
       const { container } = render(
-        <MemoryRouter><HomePage jobs={jobs} jobsHref="/jobs" overview={overview} projects={projects} /></MemoryRouter>,
+        <MemoryRouter><HomePage jobs={jobs} jobsHref="/activity/jobs" overview={overview} projects={projects} /></MemoryRouter>,
       );
       const charts = [
         [/^16 agent sessions over the last 7 days/, "Agent sessions by day", ["2024-11-22", "3"]],
@@ -214,7 +204,7 @@ describe("Home and Jobs fixtures", () => {
 
   it("shows the same activity column counts on hover and keyboard focus", () => {
     const { overview, projects } = getFixture("home");
-    render(<MemoryRouter><HomePage jobsHref="/jobs" overview={overview} projects={projects} /></MemoryRouter>);
+    render(<MemoryRouter><HomePage jobsHref="/activity/jobs" overview={overview} projects={projects} /></MemoryRouter>);
     const busyDay = overview.activity[4];
     const column = screen.getByRole("button", { name: new RegExp(`items given ${busyDay.gave}, items held back ${busyDay.heldBack}`) });
     fireEvent.pointerEnter(column);
@@ -232,7 +222,7 @@ describe("Home and Jobs fixtures", () => {
     const user = userEvent.setup();
     renderFixture("/?fixture=home");
     await screen.findByRole("table", { name: "Knowledge by repo" });
-    await user.selectOptions(screen.getByRole("combobox", { name: "Repo switcher" }), "storefront");
+    await chooseRepo(user, "Storefront");
     const table = await screen.findByRole("table", { name: "Knowledge by kind" });
     expect(within(table).getAllByRole("rowheader").map((row) => row.textContent)).toEqual([
       "Rule", "Recipe", "Decision", "Pitfall", "Procedure", "Fact",
@@ -247,7 +237,7 @@ describe("Home and Jobs fixtures", () => {
 
   it("uses the specified state words and icons and keeps finished jobs collapsed", async () => {
     const user = userEvent.setup();
-    renderFixture("/jobs?fixture=populated");
+    renderFixture("/activity/jobs?fixture=populated");
     await screen.findByRole("heading", { level: 1, name: "Jobs" });
     const finished = finishedToggle(4);
     expect(finished.closest("details")).not.toHaveAttribute("open");
@@ -274,9 +264,9 @@ describe("Home and Jobs fixtures", () => {
     }
   });
 
-  it("shows counts only when known and keeps the cost, queue position and cancel in job details", async () => {
+  it("shows counts only when known and keeps the queue position and cancel in job details", async () => {
     const user = userEvent.setup();
-    renderFixture("/jobs?fixture=home");
+    renderFixture("/activity/jobs?fixture=home");
     await screen.findByRole("heading", { level: 1, name: "Jobs" });
     const map = jobRow("Building the code map · Storefront");
     const learn = jobRow("Learning from your code");
@@ -292,24 +282,24 @@ describe("Home and Jobs fixtures", () => {
     await user.keyboard("{Enter}");
     expect(tests.toggle).toHaveAttribute("aria-expanded", "true");
     expect(tests.row.getByText("2nd in line")).toBeVisible();
-    expect(tests.row.getByText("About 38k tokens (estimated) · starts when you're not coding")).toBeVisible();
+    expect(tests.row.getByText("Starts when you’re not coding")).toBeVisible();
     expect(tests.row.getByRole("button", { name: "Cancel" })).toBeVisible();
 
-    expect(learn.row.getByText("12.4k of about 40k tokens (estimated)")).not.toBeVisible();
+    expect(learn.row.queryByText(/tokens/u)).not.toBeInTheDocument();
     await user.click(learn.toggle);
-    expect(learn.row.getByText("Deeper learning")).toBeVisible();
+    expect(learn.row.getByRole("list", { name: "Job details" })).toBeVisible();
     expect(learn.row.getByText("Learned 9 rules")).toBeVisible();
-    expect(learn.row.getByText("12.4k of about 40k tokens (estimated)")).toBeVisible();
+    expect(learn.row.queryByText(/tokens/u)).not.toBeInTheDocument();
     const at = getFixture("home").jobs.find(({ id }) => id === "storefront-learn")!.started!;
     const started = learn.row.getByText(localDateTime.format(new Date(at)), { selector: "time" });
     expect(started).toHaveAttribute("datetime", at);
     await user.click(map.toggle);
-    expect(map.row.getByText("No AI cost")).toBeVisible();
+    expect(map.row.queryByText(/AI cost/u)).not.toBeInTheDocument();
   });
 
   it("keeps running when the dialog is dismissed and keeps finished work when a stop is confirmed", async () => {
     const user = userEvent.setup();
-    renderFixture("/repos/storefront/jobs?fixture=home");
+    renderFixture("/repos/storefront/activity/jobs?fixture=home");
     await screen.findByRole("heading", { level: 1, name: "Jobs" });
     const { toggle, row } = jobRow("Learning from your code");
     expect(row.queryByRole("button", { name: "Cancel" })).toBeNull();
@@ -337,7 +327,7 @@ describe("Home and Jobs fixtures", () => {
 
   it("gives the disabled Pause button a visible reason and can resume the job", async () => {
     const user = userEvent.setup();
-    renderFixture("/repos/storefront/jobs?fixture=home");
+    renderFixture("/repos/storefront/activity/jobs?fixture=home");
     await screen.findByRole("heading", { level: 1, name: "Jobs" });
     const { toggle, row } = jobRow("Building the code map");
     const pause = row.getByRole("button", { name: "Pause" });
@@ -503,7 +493,7 @@ describe("live Home and Jobs", () => {
     expect(api.getJobs).toHaveBeenCalledTimes(2);
 
     act(() => stream.disconnect());
-    expect(screen.getByText("Live updates are off. Refreshing every 10 s.")).toBeVisible();
+    expect(screen.getByText("Live updates are off (your network blocks streaming). Refreshing every 10 s.")).toBeVisible();
     await act(() => vi.advanceTimersByTimeAsync(9_999));
     expect(api.getHome).toHaveBeenCalledTimes(2);
     await act(() => vi.advanceTimersByTimeAsync(1));
@@ -520,7 +510,7 @@ describe("live Home and Jobs", () => {
     const [stream] = MockEventSource.instances;
     api.getSession.mockResolvedValueOnce(problem(401));
     act(() => stream.disconnect());
-    expect(await screen.findByRole("heading", { name: "Open the Hub from the terminal" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Open MEX from the terminal" })).toBeVisible();
     expect(stream.close).toHaveBeenCalledTimes(1);
   });
 

@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { BrowserRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getFixture } from "./fixtures";
+import { chooseRepo } from "./frame.test-helper";
 import { MachineHub } from "./MachineHub";
 import type { KnowledgeDetail } from "./types";
 
@@ -107,7 +108,7 @@ describe("Knowledge landing", () => {
   it("keeps the area view in a repo and matches an exact path", async () => {
     const user = renderFixture(landingPath + "&view=area");
     await screen.findByRole("heading", { name: "Storefront · apps/api" });
-    await user.selectOptions(screen.getByRole("combobox", { name: "Repo switcher" }), "storefront");
+    await chooseRepo(user, "Storefront");
     expect(window.location.pathname).toBe("/repos/storefront/knowledge");
     expect(params().get("view")).toBe("area");
     expect(screen.getByRole("heading", { name: "apps/api" })).toBeVisible();
@@ -257,7 +258,7 @@ describe("Knowledge fixtures", () => {
     const heading = await screen.findByRole("heading", { level: 2, name: "Check the generated navigation in a local preview" });
     expect(heading).toHaveFocus();
     expect(link).toHaveAttribute("aria-current", "page");
-    expect(decodeURIComponent(window.location.pathname)).toBe("/knowledge/docs-site:hint:mx_previewhint");
+    expect(decodeURIComponent(window.location.pathname)).toBe("/knowledge/items/docs-site:hint:mx_previewhint");
     await user.click(screen.getByRole("link", { name: "Close item" }));
     expect(link).toHaveFocus();
   });
@@ -267,7 +268,7 @@ describe("Knowledge fixtures", () => {
     const heading = await openItem(user, personal);
     const panel = detail(personal);
     expect(heading).toHaveFocus();
-    expect(decodeURIComponent(window.location.pathname)).toBe("/repos/storefront/knowledge/storefront:onlyYou:mx_checkout");
+    expect(decodeURIComponent(window.location.pathname)).toBe("/repos/storefront/knowledge/items/storefront:onlyYou:mx_checkout");
     expect(panel.getByText("Applies to").parentElement).toHaveTextContent("Applies to apps/api");
     expect(panel.getByText(/The provider got an invalid address from guest checkout/).tagName).toBe("BLOCKQUOTE");
     expect(panel.getAllByText("Last checked", { exact: false })).toHaveLength(2);

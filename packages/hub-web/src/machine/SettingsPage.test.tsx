@@ -12,7 +12,7 @@ async function openSettings(path = "/settings?fixture=home") {
   window.history.replaceState(null, "", path);
   const user = userEvent.setup();
   render(<BrowserRouter><MachineHub /></BrowserRouter>);
-  await screen.findByRole("heading", { level: 1, name: "Settings" });
+  await screen.findByRole("heading", { level: 2, name: "General" });
   return user;
 }
 
@@ -38,7 +38,7 @@ describe("Settings fixtures", () => {
     saved();
 
     const primary = within(screen.getByRole("navigation", { name: "Primary" }));
-    await user.click(primary.getByRole("link", { name: "Agents" }));
+    await user.click(screen.getByRole("link", { name: "Agents", exact: true }));
     await screen.findByRole("heading", { level: 1, name: "Agents" });
     await user.click(primary.getByRole("link", { name: "Settings" }));
     expect(await screen.findByRole("switch", { name: "MEX everywhere" })).not.toBeChecked();
@@ -124,13 +124,13 @@ describe("Settings fixtures", () => {
     const trigger = section("This browser").getByRole("button", { name: "Sign out everywhere" });
     await user.click(trigger);
     const confirmation = within(await screen.findByRole("alertdialog", { name: "Sign out everywhere?" }));
-    expect(confirmation.getByText(/Every browser signed in to this Hub is signed out and unused links stop working/)).toHaveTextContent("mex hub");
+    expect(confirmation.getByText(/Every browser signed in to MEX is signed out and unused links stop working/)).toHaveTextContent("mex hub");
     await user.click(confirmation.getByRole("button", { name: "Cancel" }));
     expect(trigger).toBeVisible();
     await user.click(trigger);
     await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Sign out everywhere" }));
     expect(await screen.findByText(/Signed out everywhere\./)).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Open the Hub from the terminal" })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "Open MEX from the terminal" })).toBeVisible();
     expect(screen.getByText("Saved")).toBeVisible();
   });
 
@@ -148,11 +148,11 @@ describe("Settings fixtures", () => {
     expect(telemetry).not.toBeChecked();
     expect(telemetry).toHaveAccessibleDescription("Off because DO_NOT_TRACK is set");
     const privacy = section("Privacy");
-    expect(privacy.getByText("The Hub itself sends nothing.")).toBeVisible();
+    expect(privacy.getByText("This page sends nothing.")).toBeVisible();
     const reports = within(privacy.getByRole("table", { name: "Recent telemetry reports" }));
     const calls = within(privacy.getByRole("table", { name: "Recent model calls" }));
     expect(reports.getByText(/project_id/)).toBeVisible();
-    expect(calls.getByText("2,940")).toBeVisible();
+    expect(calls.queryByRole("columnheader", { name: "Tokens" })).not.toBeInTheDocument();
     expect(reports.getAllByRole("row")).toHaveLength(4);
     await user.click(privacy.getByRole("button", { name: "Show more" }));
     expect(reports.getAllByRole("row")).toHaveLength(6);
@@ -205,7 +205,7 @@ describe("Settings fixtures", () => {
     const user = await openSettings();
     const rail = within(screen.getByRole("navigation", { name: "Settings sections" }));
     expect(rail.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(
-      ["browser", "power", "sharing", "ai-use", "privacy", "hints", "storage", "uninstall", "about"].map((id) => "/settings?fixture=home#" + id),
+      ["browser", "power", "sharing", "ai-use", "privacy", "hints", "storage", "uninstall", "about"].map((id) => "/settings/general?fixture=home#" + id),
     );
     const privacy = rail.getByRole("link", { name: "Privacy" });
     await user.click(privacy);

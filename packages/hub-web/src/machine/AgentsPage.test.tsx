@@ -15,7 +15,6 @@ async function openAgents(path = "/agents?fixture=home", heading = "Agents") {
 }
 
 const card = (name: string) => within(screen.getByRole("article", { name }));
-const nav = () => within(screen.getByRole("navigation", { name: "Primary" }));
 
 describe("Agents fixtures", () => {
   it("shows the four installed integrations' states with status icons", async () => {
@@ -34,7 +33,7 @@ describe("Agents fixtures", () => {
     expect(card("Claude Code").getByRole("button", { name: "48 min ago" })).toHaveAccessibleDescription(/\d/);
     expect(card("OpenCode").queryByRole("button", { name: "Repair" })).not.toBeInTheDocument();
     expect(card("OpenCode").queryByText(/Missing/)).not.toBeInTheDocument();
-    expect(nav().getByRole("link", { name: "Agents" })).toHaveAccessibleDescription("Some agents need attention");
+    expect(screen.getByRole("link", { name: "Agents", exact: true })).toHaveAttribute("aria-current", "page");
   });
 
   it("reviews the missing entries, repairs them, and updates the card and detail", async () => {

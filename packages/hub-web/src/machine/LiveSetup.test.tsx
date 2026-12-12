@@ -5,6 +5,7 @@ import userEvent from "@testing-library/user-event";
 import { BrowserRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { getFixture } from "./fixtures";
+import { chooseRepo } from "./frame.test-helper";
 import { MachineHub } from "./MachineHub";
 
 const csrf = "setup-csrf";
@@ -28,7 +29,7 @@ const graph: MachineSetupStep = {
   cost: { uncachedInput: 0, cacheWrite: 0, cacheRead: 0, output: 0 }, startedAt: "2026-11-25T08:00:00Z", finishedAt: null,
 };
 const learn: MachineSetupStep = {
-  ...graph, kind: "learn-deeper", jobId: "learn-job", label: "Learn deeper", scope: project.checkouts[0].path,
+  ...graph, kind: "learn-deeper", jobId: "learn-job", label: "Deep analysis", scope: project.checkouts[0].path,
   state: "queued", progress: undefined, estimate: { tokens: 48_000, seconds: 240 },
 };
 const quote: MachineSetupQuote = {
@@ -84,7 +85,7 @@ afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(
 it("opens live Setup, switches repos, and sends the quote the person approved", async () => {
   const user = userEvent.setup();
   let repo = setup({ offerRevision: revision });
-  const fetch = app("/", path => {
+  const fetch = app("/setup", path => {
     if (path === base) return Response.json({ repos: [
       { repoId: project.id, status: "running", checkout: repo.checkout }, { repoId: other.id, status: "missing" },
     ] });
@@ -96,39 +97,38 @@ it("opens live Setup, switches repos, and sends the quote the person approved", 
       return Response.json(learn);
     }
     if (path === "/api/v1/jobs?job=learn-job") return Response.json([
-      { id: "learn-job", label: "Learn deeper", kind: "learn-deeper", repoId: project.id, state: { phase: "queued" }, cost: null },
+      { id: "learn-job", label: "Deep analysis", kind: "learn-deeper", repoId: project.id, state: { phase: "queued" }, cost: null },
     ]);
   });
-  await user.click(await screen.findByRole("link", { name: "Setup" }));
   const list = within(await screen.findByRole("list", { name: "Repos" }));
   expect(list.getByText("In progress", { exact: true })).toBeVisible();
   expect(list.getByText("Folder missing", { exact: true })).toBeVisible();
   expect(fetch.mock.calls.some(([path]) => path === action("quote"))).toBe(false);
-  await user.selectOptions(screen.getByRole("combobox", { name: "Repo switcher" }), other.id);
+  await chooseRepo(user, other.name);
   expect(await screen.findByText(/The repo folder is missing/)).toBeVisible();
   expect(screen.getByRole("button", { name: "Copy command" })).toBeVisible();
   expect(screen.queryByRole("button", { name: /Locate/ })).not.toBeInTheDocument();
-  await user.selectOptions(screen.getByRole("combobox", { name: "Repo switcher" }), project.id);
+  await chooseRepo(user, project.name);
   expect(await screen.findByText("/work/shop-checkout")).toBeVisible();
   expect(steps().getByRole("progressbar")).toHaveAttribute("value", "2");
-  await user.click(await screen.findByRole("button", { name: "Learn deeper" }));
+  await user.click(await screen.findByRole("button", { name: "Deep analysis" }));
   const dialog = within(await screen.findByRole("alertdialog", { name: "Learn from your team’s reviews?" }));
   expect(dialog.getByText(/Starts after the code map\./)).toBeVisible();
-  expect(dialog.getByText("48,000 tokens")).toBeVisible();
-  expect(dialog.getByText("72,000 tokens")).toBeVisible();
+  expect(dialog.getByText("About 4 minutes")).toBeVisible();
+  expect(dialog.queryByText(/tokens/u)).not.toBeInTheDocument();
   expect(dialog.getByText(/every 7–14 days/)).toBeVisible();
   expect(dialog.queryByText(/\$[0-9]/u)).not.toBeInTheDocument();
   expect(fetch.mock.calls.some(([path]) => path === action("learn"))).toBe(false);
   await user.click(dialog.getByRole("button", { name: "Start learning" }));
-  expect(await screen.findByText("48,000 tokens estimated")).toBeVisible();
+  expect(await screen.findByText("Estimated time is about 4 minutes")).toBeVisible();
   expect(screen.getByText(/Starts after the code map and other setup work/)).toBeVisible();
   const requests = fetch.mock.calls.filter(([path]) => path === action("quote") || path === action("learn"));
   expect(requests.map(([path, init]) => [path, JSON.parse(String(init?.body))])).toEqual([
     [action("quote"), { expectedRevision: revision }], [action("learn"), { quoteRevision }],
   ]);
   expect(new Set(requests.map(([, init]) => credentials(init))).size).toBe(2);
-  await user.click(screen.getByRole("link", { name: "View job for Learn deeper" }));
-  const job = await screen.findByRole("button", { name: /^Learn deeper.*Queued/ });
+  await user.click(screen.getByRole("link", { name: "View job for Deep analysis" }));
+  const job = await screen.findByRole("button", { name: /^Deep analysis.*Queued/ });
   expect(job).toHaveAttribute("aria-expanded", "true");
   expect(job).toHaveFocus();
 });
@@ -140,14 +140,14 @@ it("requires a new confirmation when the quote changes", async () => {
     if (path === scoped()) return Response.json({ repo: setup({ offerRevision: revision }) });
     if (path === action("quote")) return Response.json({ state: "offered", quote: offer });
     if (path === action("learn")) {
-      offer = { ...quote, tokens: 60_000, revision: "e".repeat(64) };
+      offer = { ...quote, tokens: 60_000, seconds: 300, revision: "e".repeat(64) };
       return problem(409, "REVISION_CONFLICT", "Open the current estimate and try again.");
     }
   });
-  await user.click(await screen.findByRole("button", { name: "Learn deeper" }));
+  await user.click(await screen.findByRole("button", { name: "Deep analysis" }));
   await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Start learning" }));
   expect(await screen.findByText("Open the current estimate and try again.")).toBeVisible();
-  expect(await screen.findByText(/about 60,000 tokens/)).toBeVisible();
+  expect(await screen.findByText(/About 5 minutes/)).toBeVisible();
   expect(fetch.mock.calls.filter(([path]) => path === action("learn"))).toHaveLength(1);
   expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
 });
@@ -204,12 +204,12 @@ it("remembers Not now on navigation and shows the real Review link for finished 
   await user.click(screen.getByRole("link", { name: "Show every repo" }));
   await user.click(await screen.findByRole("link", { name: project.name }));
   expect(await screen.findByText(/Not started · run/)).toBeVisible();
-  expect(screen.queryByRole("button", { name: "Learn deeper" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Deep analysis" })).not.toBeInTheDocument();
 
   repo = setup({ steps: [{ ...learn, state: "done", finishedAt: "2026-11-25T08:02:00Z" }] });
   await user.click(screen.getByRole("link", { name: "Show every repo" }));
   await user.click(await screen.findByRole("link", { name: project.name }));
-  expect(await screen.findByRole("link", { name: "Open Review" })).toHaveAttribute("href", "/repos/" + project.id + "/review");
+  expect(await screen.findByRole("link", { name: "Open Review" })).toHaveAttribute("href", "/repos/" + project.id + "/knowledge/review");
 });
 
 it("keeps outcomes visible while pending questions refresh", async () => {

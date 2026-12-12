@@ -1,20 +1,22 @@
 import { StrictMode } from "react";
-import type { MachineProject, MachineSession } from "@mex/hub-contracts/machine";
+import type { MachineProject } from "@mex/hub-contracts/machine";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BrowserRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { DashboardSession } from "./api";
 import { getFixture } from "./fixtures";
 import { localDateTime } from "./local-time";
 import { MachineHub } from "./MachineHub";
+import type { MachineAgent } from "./types";
 
 const liveSession = {
   csrfToken: "write-proof",
   expiresAt: "2027-01-02T03:04:05.000Z",
   version: __MEX_HUB_VERSION__,
   mode: "background",
-} satisfies MachineSession;
+} satisfies DashboardSession;
 
 const projects = [
   {
@@ -30,17 +32,18 @@ const projects = [
   },
 ] satisfies MachineProject[];
 
-function problem(status: number) {
+function problem(status: number, code = "TEST_PROBLEM", detail = "Test detail") {
   return Response.json(
-    { title: "Request failed", status, code: "TEST_PROBLEM", detail: "Test detail", requestId: "test-id" },
+    { title: "Request failed", status, code, detail, requestId: "test-id" },
     { status, headers: { "content-type": "application/problem+json" } },
   );
 }
 
-function mockHub({ anonymous = false, projectList = projects, session = liveSession }: {
+function mockHub({ anonymous = false, projectList = projects, session = liveSession, agents = [] }: {
   anonymous?: boolean;
   projectList?: MachineProject[];
-  session?: MachineSession;
+  session?: DashboardSession;
+  agents?: MachineAgent[];
 } = {}) {
   let signedIn = !anonymous;
   const bootstrap = vi.fn(async () => {
@@ -49,22 +52,25 @@ function mockHub({ anonymous = false, projectList = projects, session = liveSess
   });
   const readSession = vi.fn(async () => signedIn ? Response.json(session) : problem(401));
   const readProjects = vi.fn(async () => Response.json({ projects: projectList }));
+  const jobs = vi.fn(async () => Response.json([]));
+  const counts = vi.fn(async () => Response.json({ total: 0, byRepo: {} }));
   const heartbeat = vi.fn(async () => new Response(null, { status: 204 }));
   const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
-    if (url === "/api/v1/review?limit=1") return Response.json({ total: 0, byRepo: {} });
+    if (url === "/api/v1/review?limit=1") return counts();
+    if (url.startsWith("/api/v1/setup?repo=")) return Response.json({ repo: null });
     if (url.startsWith("/api/v1/home?")) return Response.json(getFixture("empty").overview);
     switch (url) {
       case "/api/v1/session/bootstrap": return bootstrap();
       case "/api/v1/session": return readSession();
       case "/api/v1/projects": return readProjects();
-      case "/api/v1/jobs": return Response.json([]);
-      case "/api/v1/agents": return Response.json({ agents: [] });
+      case "/api/v1/jobs": return jobs();
+      case "/api/v1/agents": return Response.json({ agents });
       case "/api/v1/session/heartbeat": return heartbeat();
       default: throw new Error(`Unexpected request: ${url}`);
     }
   });
   vi.stubGlobal("fetch", fetch);
-  return { bootstrap, readSession, readProjects, heartbeat, fetch };
+  return { bootstrap, readSession, readProjects, heartbeat, jobs, counts, fetch };
 }
 
 function renderHub(path = "/") {
@@ -85,16 +91,17 @@ function advance(milliseconds: number) {
 }
 
 afterEach(() => {
+  window.sessionStorage.clear();
   vi.unstubAllGlobals();
   vi.useRealTimers();
 });
 
-describe("machine Hub", () => {
-  it("explains how to sign in from the terminal and copies the command", async () => {
+describe("MEX dashboard", () => {
+  it("B2 explains how to sign in from the terminal and copies the command", async () => {
     const user = userEvent.setup();
     mockHub({ anonymous: true });
     renderHub();
-    expect(await screen.findByRole("heading", { name: "Open the Hub from the terminal" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Open MEX from the terminal" })).toBeVisible();
     expect(screen.getByText(/Your sign-in then lasts 30 days on this browser/)).toBeVisible();
     expect(screen.queryByText(/already used or has expired/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Copy command" }));
@@ -130,31 +137,18 @@ describe("machine Hub", () => {
   it("accepts a new link pasted into an open re-link page", async () => {
     mockHub({ anonymous: true });
     renderHub();
-    await screen.findByRole("heading", { name: "Open the Hub from the terminal" });
+    await screen.findByRole("heading", { name: "Open MEX from the terminal" });
     act(() => { window.location.hash = "token=new-link"; });
     expect(await screen.findByRole("heading", { level: 1, name: "Home" })).toBeVisible();
     expect(window.location.hash).toBe("");
   });
 
-  it("lists repos in the switcher and navigates to their checkout states", async () => {
+  it("shows checkout states in a scoped repo", async () => {
     const user = userEvent.setup();
     mockHub();
-    renderHub();
-    await screen.findByRole("heading", { level: 1, name: "Home" });
-    const switcher = screen.getByRole("combobox", { name: "Repo switcher" });
-    expect(within(switcher).getAllByRole("option").map((option) => option.textContent)).toEqual(["All repos", "Alder", "Birch"]);
-    expect(within(screen.getByRole("navigation", { name: "Primary" })).getAllByRole("link")).toEqual([
-      screen.getByRole("link", { name: "Home" }),
-      screen.getByRole("link", { name: "Review" }),
-      screen.getByRole("link", { name: "Knowledge" }),
-      screen.getByRole("link", { name: "Setup" }),
-      screen.getByRole("link", { name: "Jobs" }),
-      screen.getByRole("link", { name: "Agents" }),
-      screen.getByRole("link", { name: "Settings" }),
-    ]);
-    await user.selectOptions(switcher, "repo-birch");
-    expect(window.location.pathname).toBe("/repos/repo-birch");
-    expect(screen.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
+    renderHub("/repos/repo-birch");
+    expect(await screen.findByRole("heading", { level: 1, name: "Home" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Repo switcher: Birch" })).toBeVisible();
     expect(screen.getByText("· Birch", { selector: "header span" })).toBeVisible();
     const checkouts = screen.getByText("2 checkouts", { selector: "summary" });
     expect(checkouts.closest("details")).not.toHaveAttribute("open");
@@ -165,9 +159,6 @@ describe("machine Hub", () => {
     expect(screen.getByText("Folder not found: Birch")).toHaveAttribute("title", "/work/birch");
     await user.click(screen.getByRole("button", { name: "Copy path /work/birch-other" }));
     expect(await navigator.clipboard.readText()).toBe("/work/birch-other");
-    await user.selectOptions(switcher, "");
-    expect(window.location.pathname).toBe("/");
-    expect(screen.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
   });
 
   it("links an unknown repo back to All repos", async () => {
@@ -179,13 +170,68 @@ describe("machine Hub", () => {
     expect(screen.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
   });
 
-  it("offers the setup command from Home when there are no repos", async () => {
-    mockHub({ projectList: [] });
+  it("M1 opens the intro and lists only detected agents before offering terminal setup", async () => {
+    const [claude, codex] = getFixture("empty").agents.agents;
+    mockHub({ projectList: [], agents: [{ ...claude!, detected: true }, { ...codex!, detected: false }] });
+    const user = userEvent.setup();
     renderHub();
-    expect(await screen.findByRole("heading", { level: 1, name: "Home" })).toBeVisible();
-    expect(screen.getByRole("heading", { name: "What MEX did" })).toBeVisible();
-    expect(screen.getByText(/inside a repo to set it up/)).toBeVisible();
-    expect(screen.getByRole("button", { name: "Copy command" })).toBeVisible();
+    expect(await screen.findByRole("heading", { name: "Teach your coding agents how your team works." })).toBeVisible();
+    const detected = (await screen.findByText("Found on this computer:")).parentElement!;
+    expect(detected).toHaveTextContent("Claude Code");
+    expect(detected).not.toHaveTextContent("Codex");
+    await user.click(screen.getByRole("link", { name: "Start setup" }));
+    expect(window.location.pathname).toBe("/setup");
+    expect(await screen.findByRole("heading", { name: "Set up a repo" })).toBeVisible();
+    expect(screen.getByText("mex setup --terminal", { exact: true })).toBeVisible();
+  });
+
+  it("keeps a launch folder as text in this tab and lets the user dismiss it", async () => {
+    const path = "C:\\workspace\\<img src=x onerror=alert(1)> & docs";
+    const api = mockHub({ anonymous: true });
+    const user = userEvent.setup();
+    renderHub("/jobs?from=terminal#token=fresh&folder=" + encodeURIComponent(path));
+    const notice = await screen.findByRole("complementary", { name: "Folder setup" });
+    expect(notice).toHaveTextContent(path);
+    expect(notice.querySelector("img")).toBeNull();
+    expect(window.location.hash).toBe("");
+    expect(window.location.pathname + window.location.search).toBe("/activity/jobs?from=terminal");
+    expect(api.fetch.mock.calls[0]?.[1]?.body).toBe(JSON.stringify({ token: "fresh" }));
+    await user.click(within(notice).getByRole("link", { name: "Set it up" }));
+    expect(await screen.findByRole("heading", { name: "Set up a repo" })).toBeVisible();
+    expect(screen.getByText(path)).toBeVisible();
+    await user.click(within(screen.getByRole("navigation", { name: "Primary" })).getByRole("link", { name: "Home" }));
+    await user.click(screen.getByRole("button", { name: "Dismiss folder notice" }));
+    expect(screen.queryByText(path)).not.toBeInTheDocument();
+    expect(window.sessionStorage.getItem("mex-launch-folder")).toBeNull();
+  });
+
+  it("O3 displays the custom MEX home path only when the server marks it nondefault", async () => {
+    const path = "\\\\wsl$\\Ubuntu\\home\\someone\\.mex";
+    mockHub({ session: { ...liveSession, home: { path, isDefault: false } } });
+    renderHub();
+    expect(await screen.findByText(path)).toBeVisible();
+    expect(screen.getByText("MEX home")).toContainElement(screen.getByText(path));
+  });
+
+  it("O3 omits the path for a default MEX home", async () => {
+    mockHub({ session: { ...liveSession, home: { path: "/home/person/.mex", isDefault: true } } });
+    renderHub();
+    expect(await screen.findByRole("heading", { name: "Home", level: 1 })).toBeVisible();
+    expect(screen.queryByText("/home/person/.mex")).not.toBeInTheDocument();
+  });
+
+  it.each([
+    [410, "MEX_REMOVED", "MEX was removed"],
+    [410, "MISSING_HOME", "MEX stopped running"],
+    [409, "NEEDS_NEWER_MEX", "This page needs a newer MEX"],
+  ])("shows recovery for %s %s and withholds the dashboard", async (status, code, title) => {
+    const api = mockHub();
+    api.readSession.mockResolvedValueOnce(problem(status, code, "Install MEX 0.10 or newer."));
+    renderHub();
+    expect(await screen.findByRole("heading", { name: title })).toBeVisible();
+    if (code === "NEEDS_NEWER_MEX") expect(screen.getByText("Install MEX 0.10 or newer.")).toBeVisible();
+    expect(api.readProjects).not.toHaveBeenCalled();
+    expect(document.title).toBe("MEX");
   });
 
   it("surfaces missing folders from the live project list in Needs you", async () => {
@@ -195,7 +241,7 @@ describe("machine Hub", () => {
     expect(within(needs).getByText("Folder not found: Birch")).toHaveAttribute("title", "/work/birch");
   });
 
-  it("keeps the last repos on a network failure and recovers by checking every ten seconds", async () => {
+  it("A6 keeps the last repos with a stopped notice and recovers by checking every ten seconds", async () => {
     vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
     const api = mockHub();
     const client = renderHub();
@@ -204,33 +250,33 @@ describe("machine Hub", () => {
     api.readProjects.mockRejectedValueOnce(new TypeError("Failed to fetch"));
     api.readSession.mockRejectedValueOnce(new TypeError("Failed to fetch"));
     await act(() => client.refetchQueries({ queryKey: ["machine", "projects"] }));
-    expect(await screen.findByText(/The Hub stopped/)).toBeVisible();
-    expect(screen.getByText(/The Hub stopped/).closest("[role=status]")).toHaveAttribute("aria-live", "polite");
-    expect(screen.getByRole("option", { name: "Alder" })).toBeInTheDocument();
+    expect(await screen.findByText(/MEX stopped running/)).toBeVisible();
+    expect(screen.getByText(/MEX stopped running/).closest("[role=status]")).toHaveAttribute("aria-live", "polite");
+    expect(screen.getByRole("button", { name: "Repo switcher: All repos" })).toBeVisible();
     await advance(9_999);
     expect(api.readSession).toHaveBeenCalledTimes(1);
     await advance(1);
     expect(api.readSession).toHaveBeenCalledTimes(2);
-    expect(screen.getByText(/The Hub stopped/)).toBeVisible();
+    expect(screen.getByText(/MEX stopped running/)).toBeVisible();
     await advance(10_000);
-    await waitFor(() => expect(screen.queryByText(/The Hub stopped/)).not.toBeInTheDocument());
+    await waitFor(() => expect(screen.queryByText(/MEX stopped running/)).not.toBeInTheDocument());
     expect(api.readSession).toHaveBeenCalledTimes(3);
-    expect(screen.getByRole("option", { name: "Alder" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Repo switcher: All repos" })).toBeVisible();
   });
 
-  it("offers reload when MEX has been updated", async () => {
+  it("H1 offers reload when MEX has been updated", async () => {
     mockHub({ session: { ...liveSession, version: "3000.0.0" } });
     renderHub();
-    const message = await screen.findByText("MEX was updated. Reload to get the new Hub.");
+    const message = await screen.findByText("MEX was updated to 3000.0.0.");
     expect(message.closest("[role=status]")).toHaveAttribute("aria-live", "polite");
     expect(screen.getByRole("button", { name: "Reload" })).toBeVisible();
   });
 
-  it("shows when the terminal is running the Hub", async () => {
+  it("shows when MEX is running from the terminal", async () => {
     mockHub({ session: { ...liveSession, mode: "terminal" } });
     renderHub();
-    expect(await screen.findByText("Running from this terminal; closing it stops the Hub.")).toBeVisible();
-    expect(screen.getByText("Running from this terminal")).toBeVisible();
+    expect(await screen.findByText("Running from this terminal. Closing it stops MEX’s page.")).toBeVisible();
+    expect(screen.getByText(__MEX_HUB_VERSION__, { exact: true })).toBeVisible();
   });
 
   it("sends the heartbeat on return to a visible tab and once a minute while visible", async () => {
@@ -265,7 +311,7 @@ describe("machine Hub", () => {
     renderHub();
     await screen.findByRole("heading", { level: 1, name: "Home" });
     await advance(60_000);
-    expect(await screen.findByText(/The Hub stopped/)).toBeVisible();
+    expect(await screen.findByText(/MEX stopped running/)).toBeVisible();
   });
 
   it("does not claim the Hub stopped when it answers the heartbeat with an error", async () => {
@@ -277,7 +323,7 @@ describe("machine Hub", () => {
     await screen.findByRole("heading", { level: 1, name: "Home" });
     await advance(60_000);
     await waitFor(() => expect(api.readSession.mock.calls.length).toBeGreaterThan(1));
-    expect(screen.queryByText(/The Hub stopped/)).toBeNull();
+    expect(screen.queryByText(/MEX stopped running/)).toBeNull();
     expect(screen.getByRole("heading", { level: 1, name: "Home" })).toBeVisible();
   });
 
@@ -290,7 +336,71 @@ describe("machine Hub", () => {
     api.heartbeat.mockResolvedValueOnce(problem(401));
     api.readSession.mockImplementation(async () => problem(401));
     await advance(60_000);
-    expect(await screen.findByRole("heading", { name: "Open the Hub from the terminal" })).toBeVisible();
-    expect(screen.queryByText(/The Hub stopped/)).toBeNull();
+    expect(await screen.findByRole("heading", { name: "Open MEX from the terminal" })).toBeVisible();
+    expect(screen.queryByText(/MEX stopped running/)).toBeNull();
+  });
+
+  it("A7 warns during a stream disconnect and retries with increasing delays", async () => {
+    const streams: MockEventSource[] = [];
+    class MockEventSource extends EventTarget {
+      static CLOSED = 2;
+      readyState = 0;
+      onopen?: () => Promise<void>;
+      onerror?: () => void;
+      close = vi.fn();
+      constructor() { super(); streams.push(this); }
+    }
+    vi.stubGlobal("EventSource", MockEventSource);
+    const api = mockHub();
+    api.counts.mockImplementation(async () => Response.json({ total: 2, byRepo: {} }));
+    renderHub();
+    expect(await screen.findByRole("heading", { name: "Home", level: 1 })).toBeVisible();
+    await act(() => streams.at(-1)?.onopen?.());
+    await waitFor(() => expect(document.title).toBe("(2) MEX"));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    const initial = streams.length;
+    act(() => streams.at(-1)?.onerror?.());
+    expect(screen.getByText(/Reconnecting to MEX/).closest("[role=status]")).toHaveAttribute("aria-live", "polite");
+    expect(document.title).toBe("MEX");
+    await advance(999);
+    expect(streams).toHaveLength(initial);
+    await advance(1);
+    expect(streams).toHaveLength(initial + 1);
+    act(() => streams.at(-1)?.onerror?.());
+    await advance(1_999);
+    expect(streams).toHaveLength(initial + 1);
+    await advance(1);
+    expect(streams).toHaveLength(initial + 2);
+    await act(() => streams.at(-1)?.onopen?.());
+    expect(screen.queryByText(/Reconnecting to MEX/)).not.toBeInTheDocument();
+  });
+
+  it("A10 announces blocked streaming and refreshes the page data every ten seconds", async () => {
+    vi.stubGlobal("EventSource", undefined);
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const api = mockHub();
+    renderHub();
+    expect(await screen.findByText(/Live updates are off.*Refreshing every 10 s/)).toBeVisible();
+    await waitFor(() => expect(api.counts).toHaveBeenCalledTimes(1));
+    await advance(9_999);
+    expect(api.counts).toHaveBeenCalledTimes(1);
+    await advance(1);
+    expect(api.counts).toHaveBeenCalledTimes(2);
+  });
+
+  it("V4 puts progress before the count in the title and leaves the navigation unnumbered", async () => {
+    const api = mockHub();
+    api.counts.mockResolvedValueOnce(Response.json({ total: 2, byRepo: {} }));
+    api.jobs.mockResolvedValueOnce(Response.json([{
+      id: "learning", repoId: "repo-alder", label: "Deep analysis", kind: "learn-deeper",
+      state: { phase: "running" }, progress: { completed: 2, total: 5 }, cost: null,
+    }]));
+    const client = renderHub();
+    await screen.findByRole("heading", { name: "Home", level: 1 });
+    await waitFor(() => expect(document.title).toBe("(40%) MEX"));
+    const navigation = screen.getByRole("navigation", { name: "Primary" });
+    expect(within(navigation).getAllByRole("link").map(link => link.textContent?.trim())).toEqual(["Home", "Knowledge", "Activity", "Settings"]);
+    act(() => client.setQueryData(["jobs"], []));
+    await waitFor(() => expect(document.title).toBe("(2) MEX"));
   });
 });

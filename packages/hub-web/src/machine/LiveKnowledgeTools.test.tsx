@@ -141,7 +141,7 @@ it("posts the chosen brief scope, displays the evaluator message, and renders a 
   unavailable = false;
   await user.click(preview);
   expect(await dialog.findByRole("heading", { name: "What the agent gets" })).toHaveFocus();
-  expect(dialog.getByText("57 / 550")).toBeVisible();
+  expect(dialog.queryByText(/estimated tokens/iu)).not.toBeInTheDocument();
   expect(dialog.getByRole("list", { name: "Included items (1)" })).toHaveTextContent("mx_brief");
   expect(dialog.queryByRole("alert")).toBeNull();
   const writes = fetch.mock.calls.filter(([url]) => url === previewApi);
