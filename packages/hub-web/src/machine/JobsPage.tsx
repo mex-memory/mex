@@ -82,8 +82,7 @@ function JobRow({ job, repo, linked, action, submit, confirm }: {
       job.finished && localShortDate.format(new Date(job.finished)),
     ].filter(Boolean).join(" · ");
     return <li className={styles.doneRow} id={jobHash(job.id).slice(1)}>
-      <h3 ref={title} tabIndex={-1}>{deep(job) ? <Link to={runHref(job.repoId, search, job.id)}
-        onClick={() => { if (phase !== "stopped") void Promise.resolve(submit(job, "openCompletion")).catch(() => {}); }}>{titleText}</Link> : titleText}</h3>
+      <h3 ref={title} tabIndex={-1}>{deep(job) ? <Link to={runHref(job.repoId, search, job.id)}>{titleText}</Link> : titleText}</h3>
       <p>{phase !== "done" && <JobStatus job={job} />} {detail}</p>
     </li>;
   }
@@ -173,7 +172,8 @@ export default function JobsPage({ project, projects, jobs, load, changeJob, all
   const groups = [
     { title: "Now", kind: "now", items: scoped.filter(job => jobIsActive(job) || job.state.phase === "failed") },
     { title: "Coming up", kind: "soon", items: scoped.filter(job => job.state.phase === "queued") },
-    { title: "Done", kind: "done", items: scoped.filter(job => ["done", "doneWithGaps", "stopped"].includes(job.state.phase)) },
+    { title: "Done", kind: "done", items: scoped.filter(job => ["done", "doneWithGaps", "stopped"].includes(job.state.phase))
+      .sort((a, b) => (b.finished ?? "").localeCompare(a.finished ?? "")) },
   ];
   const close = (open: boolean) => { if (!open) setStopTarget(null); };
   const finalFocus = () => returnFocus.current?.isConnected ? returnFocus.current : pageTitle.current;

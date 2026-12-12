@@ -7,7 +7,7 @@ import { ArrowRight, FolderX } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button } from "../components/primitives/button";
-import { postJobAction, requestJson } from "./api";
+import { requestJson } from "./api";
 import { queryOptions, useAgents, type ControlConnection } from "./data";
 import { LiveRun, useDeepRun } from "./DeepAnalysis";
 import { deepOfferHref } from "./deep-analysis-links";
@@ -184,14 +184,15 @@ function SessionRows({ sessions, href, setUpAt }: { sessions?: readonly MachineA
   </p>;
 }
 
-function FinishedRun({ run, href, onOpen }: { run: MachineDeepRun; href: string; onOpen: () => void }) {
+function FinishedRun({ run, href }: { run: MachineDeepRun; href: string }) {
   const count = run.outcome?.learned ?? 0;
   return <HomeCard className={styles.deep} title={`Deep analysis finished: ${number.format(count)} ${count === 1 ? "rule" : "rules"}`}>
     {!!run.wouldFire?.length && <><h3>These would have fired on your last commits</h3><ul>
-      {run.wouldFire.map(({ entryId, commit, path, line }) => <li key={entryId}><code>{commit} · {path}{line ? ":" + line : ""}</code></li>)}
+      {run.wouldFire.map(({ entryId, commit, path, line }) => <li key={entryId}>
+        {run.rules.find(rule => rule.entryId === entryId)?.text} <code>{commit} · {path}{line ? ":" + line : ""}</code></li>)}
     </ul></>}
     {!!run.questions.length && <><h3>Questions for you</h3><ul>{run.questions.map(question => <li key={question.id}>{question.text}</li>)}</ul></>}
-    <Link to={href} onClick={onOpen}>See the rules <ArrowRight aria-hidden="true" /></Link>
+    <Link to={href}>See the rules <ArrowRight aria-hidden="true" /></Link>
   </HomeCard>;
 }
 
@@ -264,9 +265,6 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
   const finishedRepo = finished?.repoId ?? repoId;
   const completion = useDeepRun(finishedRepo, live, finished?.id, !finished);
   const finishedRun = completion.data?.run;
-  const viewed = useRef(new Set<string>());
-  const [opened, setOpened] = useState<string>();
-  const [openError, setOpenError] = useState(false);
   const agentList = agents.data?.agents ?? fixtureAgents;
   const selected = repoId ? overview?.byRepo[repoId] : overview;
   const summaries = scope.flatMap(({ id }) => overview?.knowledge[id] ?? []);
@@ -275,27 +273,13 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
   const checkedAt = summaries.map(item => item.checkedAt ?? "").filter(Boolean).sort()[0];
   const connected = agentList?.filter(agent => agent.state === "working").map(agent => agent.name) ?? selected?.agents ?? [];
   const sessionsHref = repoPrefix(repoId) + "/activity/sessions" + search;
-  const knowledgeHref = dashboardPath("items", repoId) + search;
+  const knowledgeHref = dashboardPath("knowledge", repoId) + search;
 
   useEffect(() => {
     for (const error of [activity.error, usage.error, agents.error, deep.error, completion.error]) {
       if (error) live?.reportDataError(error);
     }
   }, [activity.error, usage.error, agents.error, deep.error, completion.error, live?.reportDataError]);
-
-  function openCompletion(run: MachineDeepRun) {
-    if (!live || viewed.current.has(run.id)) return;
-    viewed.current.add(run.id);
-    setOpenError(false);
-    void postJobAction(run.id, "openCompletion", run.state, live.csrfToken).then(() => {
-      setOpened(run.id);
-      void completion.refetch();
-    }, error => {
-      viewed.current.delete(run.id);
-      live.reportDataError(error);
-      setOpenError(true);
-    });
-  }
 
   return <div className={styles.page}>
     <header className={styles.header}>
@@ -313,9 +297,8 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
       <div className={styles.deep}><LiveRun project={deepProject} run={deep.data.run} live={live} compact
         rulesFound={active?.id === deep.data.run.id ? active.result?.count : undefined} rulesHref={runHref(deepProject.id, search)} /></div>}
     {active && deep.isError && !deep.data && <p role="status">Couldn’t load Deep analysis. <Link to={jobsHref + jobHash(active.id)}>Open Jobs</Link></p>}
-    {finishedRepo && finishedRun?.outcome && opened !== finishedRun.id &&
-      <FinishedRun run={finishedRun} href={runHref(finishedRepo, search, finishedRun.id)} onOpen={() => openCompletion(finishedRun)} />}
-    {openError && <p role="status">Couldn’t mark the finished run as opened. Open it again to retry.</p>}
+    {finishedRepo && finishedRun?.outcome &&
+      <FinishedRun run={finishedRun} href={runHref(finishedRepo, search, finishedRun.id)} />}
     {project && setup && !setup.missingCheckout && !active && deep.data?.run === null &&
       <HomeCard title="Quick setup findings" className={styles.panel}>
         {setup.summary.findings.length ? <ul>{setup.summary.findings.map(({ label, text }) => <li key={label}><strong>{label}.</strong> {text}</li>)}</ul>

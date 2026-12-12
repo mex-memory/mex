@@ -248,9 +248,11 @@ export function changeHubJob(
     }
 
     if (action === "openCompletion") {
-      // The key is private to this run. Reopening it from another tab is harmless.
-      writer.db.prepare("INSERT OR IGNORE INTO settings(scope,key,value) VALUES(?,?,?)")
-        .run(current.project_id!, completionKey(id), "yes");
+      // Opening a run also settles the repo's earlier ones, so Home never falls
+      // back to an older finished run. Reopening it from another tab is harmless.
+      writer.db.prepare(`INSERT OR IGNORE INTO settings(scope,key,value) SELECT project_id,?||id,'yes' FROM jobs
+        WHERE project_id=? AND kind=? AND state IN ('done','done with gaps') AND created_at<=?`)
+        .run(OPENED_DEEP_COMPLETION, current.project_id!, deepKind, current.created_at);
       return { status: 200, job: toHubJob(read, current) };
     }
 

@@ -310,6 +310,7 @@ test("G5 G6 L1 L6 M7 shares live action reasons, Stop confirmation and finished-
   await expect(page.getByRole("heading", { name: "Deep analysis finished: 31 rules" })).toBeVisible();
   await expect(page.getByText("These would have fired on your last commits")).toBeVisible();
   await expect(page.getByText("Should every route validate a response body?")).toBeVisible();
+  await expect(page.getByRole("listitem").filter({ hasText: "abcdef1" })).toContainText(ruleText);
   await open(second, home);
   await expect(second.getByRole("heading", { name: "Deep analysis finished: 31 rules" })).toBeVisible();
   await page.getByRole("link", { name: "See the rules" }).click();

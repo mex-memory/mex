@@ -244,6 +244,15 @@ function Connected({ project, live }: { project: MachineProject; live: ControlCo
   const jobId = new URLSearchParams(search).get("job") ?? undefined;
   const query = useDeepRun(project.id, live, jobId);
   useEffect(() => { if (query.error) live.reportDataError(query.error); }, [query.error, live.reportDataError]);
+  // Seeing a finished run here is what clears it from Home, however the person got to it.
+  const client = useQueryClient();
+  const run = query.data?.run;
+  const finished = run?.state === "done" || run?.state === "done with gaps" ? run : undefined;
+  useEffect(() => {
+    if (!finished) return;
+    void postJobAction(finished.id, "openCompletion", finished.state, live.csrfToken)
+      .then(() => client.removeQueries({ queryKey: ["deep-run"], type: "inactive" }), live.reportDataError);
+  }, [finished?.id, finished?.state, live.csrfToken, live.reportDataError, client]);
   if (query.isPending) return <p className={styles.muted} role="status">Loading Deep analysis…</p>;
   if (query.isError) return <p role="status">Couldn’t load Deep analysis. <button className={styles.textButton} type="button" onClick={() => void query.refetch()}>Try again</button></p>;
   return query.data?.run ? <LiveRun key={query.data.run.id} project={project} run={query.data.run} live={live} /> : <Empty project={project} />;

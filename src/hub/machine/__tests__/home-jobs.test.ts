@@ -476,6 +476,16 @@ describe("machine Hub Jobs", () => {
     expect((await read())?.completionOpened).toBe(true);
     expect(await unopened()).toEqual({ run: null });
   });
+
+  it("settles earlier finished runs when the newest is opened", async () => {
+    const repo = project("repo");
+    for (const id of ["older", "newer"]) {
+      seedJob(id, "done", { projectId: repo.id, kind: "learn-deeper", results: 7, finished: at() });
+    }
+    expect((await action("newer", { action: "openCompletion", expectedState: "done" })).status).toBe(200);
+    expect(await (await request("/repos/" + repo.id + "/deep-analysis?unopened=1")).json()).toEqual({ run: null });
+  });
+
   it("requires the signed cookie on every new endpoint", async () => {
     for (const path of ["/home", "/jobs", "/events", "/jobs/unknown/actions"]) {
       const response = await request(path, path.endsWith("/actions") ? { method: "POST" } : {}, false);
