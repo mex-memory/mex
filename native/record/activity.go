@@ -10,8 +10,11 @@ type SessionProfile struct{ Branch, AgentHome string }
 
 // Use the delivery transaction's writer. These optional measurements never
 // open their own connection, wait for a lock, or change an admission result.
-func (h *Hooks) recordActivity(ctx context.Context, conn *sql.Conn, req DeliveryRequest, stamp string) {
+func recordActivity(ctx context.Context, conn *sql.Conn, req DeliveryRequest, stamp string) {
 	if req.Offline || req.Session.ProjectID == "" || ctx.Err() != nil {
+		return
+	}
+	if deadline, ok := ctx.Deadline(); ok && time.Until(deadline) < 5*time.Millisecond {
 		return
 	}
 	if p := req.Profile; p != nil && len(p.Branch) <= 255 && len(p.AgentHome) <= 4096 {

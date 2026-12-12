@@ -487,6 +487,11 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		if !filepath.IsAbs(denv.AgentHome) && denv.AgentHome != "" && filepath.IsAbs(ev.Cwd) {
 			denv.AgentHome = filepath.Join(ev.Cwd, denv.AgentHome)
 		}
+		if filepath.IsAbs(denv.AgentHome) {
+			denv.AgentHome, _ = place.AbsolutePath(denv.AgentHome)
+		} else {
+			denv.AgentHome = ""
+		}
 	}
 	if h.guard != nil && timesFileActivity(ev) {
 		sampled := false

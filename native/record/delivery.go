@@ -709,7 +709,9 @@ func (hooks *Hooks) CheckAndMark(req DeliveryRequest) (result DeliveryResult, er
 	committed := false
 	defer func() { cleanupHint(committed) }()
 	next("record-commit")
-	hooks.recordActivity(ctx, conn, req, stamp)
+	if req.Profile != nil || req.MeasureActivity != nil {
+		recordActivity(ctx, conn, req, stamp)
+	}
 	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return DeliveryResult{}, err
 	}
