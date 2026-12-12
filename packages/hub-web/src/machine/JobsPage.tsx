@@ -329,7 +329,9 @@ export default function JobsPage({ project, projects, jobs, load, changeJob, all
             >
               <AlertDialogHeader>
                 <AlertDialogTitle>Stop {stopTarget && jobLabel(stopTarget)}?</AlertDialogTitle>
-                <AlertDialogDescription>Finished work is kept{retained ? ` (${retained} so far)` : ""}.</AlertDialogDescription>
+                <AlertDialogDescription>{stopTarget?.kind === "learn-deeper"
+                  ? "Stopping removes the rules this run added from Knowledge and your agents’ rule files."
+                  : `Finished work is kept${retained ? ` (${retained} so far)` : ""}.`}</AlertDialogDescription>
               </AlertDialogHeader>
               <AlertDialogFooter>
                 <AlertDialogCancel ref={keepRunning}>Keep running</AlertDialogCancel>
