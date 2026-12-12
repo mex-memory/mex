@@ -1935,7 +1935,7 @@ async function verifyForegroundHub({ cli, project, home, assets, version }) {
     assert.equal(sessionBody.expiresAt, expiresAt);
     assert.equal(sessionBody.version, version);
     assert.equal(sessionBody.mode, "terminal");
-    assert.equal(realpathSync(sessionBody.homePath), realpathSync(join(home, ".mex")));
+    assert.equal(realpathSync.native(sessionBody.homePath), realpathSync.native(join(home, ".mex")));
 
     const projects = await readProjects(headers);
     assert.equal(projects.status, 200, "The packaged Hub projects read failed.");
