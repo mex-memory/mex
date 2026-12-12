@@ -143,14 +143,11 @@ test.describe("MEX dashboard", () => {
     await setup.focus();
     await page.keyboard.press("Enter");
     await expect(page).toHaveURL(/\/repos\/storefront\/setup\?fixture=setup$/u);
-    const offer = page.getByRole("button", { name: "Deep analysis", exact: true });
-    await offer.focus();
-    await page.keyboard.press("Enter");
-    const confirm = page.getByRole("alertdialog", { name: "Learn from your team’s reviews?" });
-    await expect(confirm.getByRole("button", { name: "Back" })).toBeFocused();
+    await page.getByRole("link", { name: "Run Deep analysis" }).press("Enter");
+    await expect(page.getByRole("heading", { level: 1, name: "Learn your team’s rules from past reviews" })).toBeVisible();
     await scan(page);
-    await page.keyboard.press("Escape");
-    await expect(offer).toBeFocused();
+    await page.goBack();
+    await expect(page).toHaveURL(/\/repos\/storefront\/setup\?fixture=setup$/u);
 
     await toggle.press("Enter");
     const knowledge = primary(page).getByRole("link", { name: "Knowledge" });
