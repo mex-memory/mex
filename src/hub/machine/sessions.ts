@@ -106,8 +106,6 @@ function validBeat(home: string, row: StoredSession) {
 
 function counts(hooks: RecordReader, row: StoredSession) {
   if (hooks.version < 2) return { gave: 0, heldBack: 0, partial: false };
-  const index = hooks.version >= 19 ? "INDEXED BY deliveries_session_record" : "INDEXED BY deliveries_presence";
-  const scope = [row.session_id, row.project_id, row.checkout] as const;
   const source = hooks.version >= 19 ? "session_delivery_counts d" : "deliveries d";
   const clauses = hooks.version >= 19
     ? ["d.receipt_order", "d.gave", "d.held_back", "1"]
@@ -116,18 +114,18 @@ function counts(hooks: RecordReader, row: StoredSession) {
   const [key, gave, held, eligible] = clauses;
   const result = hooks.get<{ scanned: number; n: number; gave: number; heldBack: number }>(`
     WITH scan AS MATERIALIZED (
-      SELECT rowid FROM deliveries ${index}
-      WHERE session_id=? AND project_id=? AND checkout=? LIMIT ?
+      SELECT rowid FROM deliveries INDEXED BY deliveries_presence
+      WHERE session_id=? LIMIT ?
     ), knowledge AS (
       SELECT ${gave} gave,${held} held FROM scan
       CROSS JOIN ${source} ON ${key}=scan.rowid
-      WHERE ${eligible} ORDER BY scan.rowid LIMIT ?
+      WHERE d.project_id=? AND d.checkout=? AND ${eligible} ORDER BY scan.rowid LIMIT ?
     )
     SELECT (SELECT count(*) FROM scan) scanned,count(*) n,
       coalesce(sum(CASE WHEN row<=${COUNT_LIMIT} THEN gave END),0) gave,
       coalesce(sum(CASE WHEN row<=${COUNT_LIMIT} THEN held END),0) heldBack
     FROM (SELECT *,row_number() OVER () row FROM knowledge)
-  `, ...scope, SCAN_LIMIT + 1, COUNT_LIMIT + 1)!;
+  `, row.session_id, SCAN_LIMIT + 1, row.project_id, row.checkout, COUNT_LIMIT + 1)!;
   return { gave: result.gave, heldBack: result.heldBack, partial: result.n > COUNT_LIMIT || result.scanned > SCAN_LIMIT };
 }
 
@@ -181,11 +179,11 @@ export function readAgentSessions(location: LocationOptions, query: Record<strin
     const scanned = hooks.all<StoredSession & { edge: number }>(`
       WITH scan AS MATERIALIZED (
         SELECT rowid row,*,${clock} activity_at FROM sessions
-        WHERE ${clock}>=? ${repo ? "AND project_id=?" : ""} ${agent ? "AND agent=?" : ""}
+        WHERE ${clock}>=? ${repo ? "AND project_id=?" : ""}
           ${before ? `AND ${clock}<=? AND (${clock},rowid)<(?,?)` : ""}
         ORDER BY ${clock} DESC,rowid DESC LIMIT ${SESSION_SCAN_LIMIT + 1}
       ), page AS (
-        SELECT * FROM scan WHERE project_id IN (SELECT value FROM json_each(?))
+        SELECT * FROM scan WHERE project_id IN (SELECT value FROM json_each(?)) ${agent ? "AND agent=?" : ""}
           AND length(CAST(session_id AS BLOB)) BETWEEN 1 AND 512
         ORDER BY activity_at DESC,row DESC LIMIT ?
       ), edge AS (
@@ -194,8 +192,8 @@ export function readAgentSessions(location: LocationOptions, query: Record<strin
       SELECT s.*,${profileColumns(hooks)},0 edge FROM page AS s ${profileJoin(hooks)}
       UNION ALL SELECT edge.*,NULL,NULL,1 FROM edge
       ORDER BY edge,activity_at DESC,row DESC`,
-      since, ...(repo ? [repo] : []), ...(agent ? [agent] : []), ...(before ? [cursorAt!, cursorAt!, before.row] : []),
-      JSON.stringify(projects.slice(0, PROJECT_SCAN_LIMIT).map(row => row.id)), Number(limit) + 1);
+      since, ...(repo ? [repo] : []), ...(before ? [cursorAt!, cursorAt!, before.row] : []),
+      JSON.stringify(projects.slice(0, PROJECT_SCAN_LIMIT).map(row => row.id)), ...(agent ? [agent] : []), Number(limit) + 1);
     const rows = scanned.filter(row => !row.edge);
     const errors = readHookErrors(store.directory);
     const selected = rows.slice(0, Number(limit)).filter(row => validSession(row.session_id))

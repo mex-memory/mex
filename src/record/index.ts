@@ -59,7 +59,7 @@ function registeredCheckout(directory: string, read: (path: string) => CheckoutR
   }
 }
 
-/** Read-only by construction, including SQL supplied by future consumers. Never immutable: WAL stays visible. */
+/** Read-only by construction, including SQL supplied by future consumers. */
 export class RecordReader {
   readonly version: number;
   readonly diagnostic: string | undefined;

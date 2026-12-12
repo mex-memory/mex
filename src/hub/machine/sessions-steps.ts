@@ -128,16 +128,14 @@ function events(hooks: RecordReader, row: Context, before: string): Source {
 
 function compact(hooks: RecordReader, row: Context, before: string): Source {
   if (hooks.version < 2) return { hits: [], partial: false };
-  const modern = hooks.version >= 19;
   const tick = "rtrim(started_at,'Z')";
-  const source = modern ? "epochs INDEXED BY epochs_activity" :
-    "(SELECT * FROM epochs WHERE session_id=? AND agent_id='' ORDER BY epoch DESC LIMIT 1601)";
   const rows = hooks.all<Raw>(`
-    SELECT started_at at,${tick} tick FROM ${source}
-    WHERE ${modern ? "session_id=? AND agent_id='' AND" : ""} reason='compact' AND ${tick}<?
+    SELECT started_at at,${tick} tick
+    FROM (SELECT started_at,reason FROM epochs WHERE session_id=? AND agent_id='' ORDER BY epoch DESC LIMIT 1601)
+    WHERE reason='compact' AND ${tick}<?
     ORDER BY ${tick} DESC LIMIT ?`, row.session_id, before, ROW_LIMIT + 1);
   return page(rows, (_, step) => { if (step.moment === "other" || step.moment === "start") step.moment = "compact"; },
-    !modern && rows.length > ROW_LIMIT);
+    rows.length > ROW_LIMIT);
 }
 
 function journal(hooks: RecordReader, row: Context, before: string): Source {
