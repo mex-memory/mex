@@ -79,7 +79,10 @@ export function candidatePorts(preferred: number): number[] {
 }
 
 export function readBound(reader: Reader): BoundHub | undefined {
-  const raw = reader.setting(SCOPE, "bound");
+  return parseBound(reader.setting(SCOPE, "bound"));
+}
+
+function parseBound(raw: string | undefined): BoundHub | undefined {
   if (!raw) return undefined;
   try {
     const value = JSON.parse(raw) as Partial<BoundHub>;
@@ -146,17 +149,19 @@ export async function probeHello(port: number, timeoutMs = 300) {
 
 /** Clear the row only if it is still ours, so a newer Hub's address is never erased. */
 export function clearBound(writer: RecordWriter, pid: number, port: number): void {
-  const current = readBound(writer);
-  if (current && current.pid === pid && current.port === port) {
-    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key='bound'").run(SCOPE);
-  }
+  clearMatchingBound(writer, bound => bound.pid === pid && bound.port === port);
 }
 
 /** A process that stops clears the address its Hub published, whichever port that was. */
 export function clearBoundForPid(writer: RecordWriter, pid: number, mode?: HubMode): void {
-  const current = readBound(writer);
-  if (current && current.pid === pid && (mode === undefined || current.mode === mode)) {
-    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key='bound'").run(SCOPE);
+  clearMatchingBound(writer, bound => bound.pid === pid && (mode === undefined || bound.mode === mode));
+}
+
+function clearMatchingBound(writer: RecordWriter, matches: (bound: BoundHub) => boolean): void {
+  const raw = writer.setting(SCOPE, "bound");
+  const current = parseBound(raw);
+  if (raw && current && matches(current)) {
+    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key='bound' AND value=?").run(SCOPE, raw);
   }
 }
 
