@@ -270,7 +270,7 @@ export function buildKnowledgeCommands(): Command[] {
             return;
           }
         }
-        const { forget, wrong } = await import("./mutations.js");
+        const { forget, wrong, recordWrong } = await import("./mutations.js");
         const { expand } = await import("./store.js");
         let current;
         try { current = expand(id, options); }
@@ -279,7 +279,7 @@ export function buildKnowledgeCommands(): Command[] {
           if (error.code === "NOT_FOUND") {
             const { forgetHint } = await import("./hints.js");
             const marker = forgetHint(id, reason, options, new Date(), action);
-            if (opts.allAlong) await (await import("../judge/advice.js")).wrongAllAlong(id, options);
+            if (opts.allAlong) await recordWrong(id, true, options, true);
             if (opts.json) console.log(JSON.stringify({ ok: true, level: "hint", status: "retired", ...marker }));
             else console.log(`Retired hint ${id}: ${marker.retired.reason}`);
             return;
@@ -296,16 +296,14 @@ export function buildKnowledgeCommands(): Command[] {
           if (!opts.expect) throw new KnowledgeError("PREVIEW_REQUIRED", "Preview the team change, then pass --apply --expect <revision>.");
           const { preview } = teamRetireRevision(current.entry, reason, action, options, opts.expect);
           const saved = applyTeamWrite(preview, preview.revision, options);
-          if (opts.allAlong) await (await import("../judge/advice.js")).wrongAllAlong(id, options);
-          if (action === "wrong") (await import("./what.js")).noteProbe(id, "wrong", options);
+          if (action === "wrong") await recordWrong(id, Boolean(opts.allAlong), options);
           const native = await sharedRuleFiles(options);
           if (opts.json) console.log(JSON.stringify({ ok: true, id, level: "team", status: "retired", retired: saved.entry.mex.retired, native }));
           else console.log(`Retired team entry ${id}: ${saved.entry.mex.retired!.reason}${native.length ? `\nRule files updated in the same change: ${native.join(", ")}` : ""}`);
           return;
         }
         const marker = (action === "wrong" ? wrong : forget)(id, reason, { projectPath: process.cwd() });
-        if (opts.allAlong) await (await import("../judge/advice.js")).wrongAllAlong(id, options);
-        if (action === "wrong") (await import("./what.js")).noteProbe(id, "wrong", options);
+        if (action === "wrong") await recordWrong(id, Boolean(opts.allAlong), options);
         await queueRuleFiles();
         if (opts.json) console.log(JSON.stringify({ ok: true, level: "personal", status: "retired", ...marker }));
         else console.log(`Retired personal note ${id}: ${marker.retired.reason}`);

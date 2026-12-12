@@ -184,8 +184,14 @@ export function forget(id: string, reason: string, options: KnowledgeOptions, no
   }
 }
 
-export function wrong(id: string, reason: string, options: KnowledgeOptions, now = new Date()): Tombstone {
-  return forget(id, reason, options, now, "wrong");
+export function wrong(id: string, reason: string, options: KnowledgeOptions, now = new Date(), expectedRevision?: string): Tombstone {
+  return forget(id, reason, options, now, "wrong", expectedRevision);
+}
+
+/** Follow-up shared by both human entry points after retiring an incorrect item. */
+export async function recordWrong(id: string, allAlong: boolean, options: KnowledgeOptions, hint = false): Promise<void> {
+  if (allAlong) await (await import("../judge/advice.js")).wrongAllAlong(id, options);
+  if (!hint) (await import("./what.js")).noteProbe(id, "wrong", options);
 }
 
 function reviewedStatus(entry: KnowledgeEntry, status: "active" | "proposed"): KnowledgeEntry {
@@ -197,8 +203,8 @@ function reviewedStatus(entry: KnowledgeEntry, status: "active" | "proposed"): K
  * A person's tick on the learn-deeper review list: a learned rule that waited for it comes into force,
  * and the tick is recorded as its verification. Only learned rules wait for a tick; nothing else changes.
  */
-export function tickLearned(id: string, options: KnowledgeOptions, now = new Date()): PersonalEntry {
-  return setLearnedStatus(id, options, "active", now);
+export function tickLearned(id: string, options: KnowledgeOptions, now = new Date(), expectedRevision?: string): PersonalEntry {
+  return setLearnedStatus(id, options, "active", now, expectedRevision);
 }
 
 /** A person unticks a learned rule on the review list: it waits again and isn't delivered. */
@@ -206,13 +212,13 @@ export function untickLearned(id: string, options: KnowledgeOptions, now = new D
   return setLearnedStatus(id, options, "proposed", now);
 }
 
-function setLearnedStatus(id: string, options: KnowledgeOptions, to: "active" | "proposed", now: Date): PersonalEntry {
+function setLearnedStatus(id: string, options: KnowledgeOptions, to: "active" | "proposed", now: Date, expectedRevision?: string): PersonalEntry {
   assertId(id);
   const writer = openRecord(options);
   try {
     writer.db.exec("BEGIN IMMEDIATE");
     const from = to === "active" ? ["proposed", "active"] as const : ["active"] as const;
-    const found = current(writer, options, id, from);
+    const found = current(writer, options, id, from, expectedRevision);
     if (!isLearnedEntry(found.entry.mex) || (to === "active" && found.entry.mex.status === "active"
       && !found.entry.mex.source.label?.startsWith(LEARNED_TRIAL_LABEL))) {
       throw new KnowledgeError("INVALID_CHANGE", "Only a learned rule can be ticked or unticked on the review list.");

@@ -6,13 +6,14 @@ import type { MachineKnowledgeDetailSchema } from "@mex/hub-contracts/machine";
 import { z } from "zod";
 import { ENTRY_KINDS, parseEntry, type EntryCheck, type KnowledgeEntry } from "../../knowledge/entry.js";
 import { containedDirectory, readEntryRevision } from "../../knowledge/files.js";
-import { assertNoSecrets, stripHidden } from "../../knowledge/gates.js";
+import { assertNoSecrets, hasSecret, stripHidden } from "../../knowledge/gates.js";
 import { localHintReader } from "../../knowledge/hints.js";
 import { savedByAgent, statementDate } from "../../knowledge/labels.js";
+import { shareProblems } from "../../knowledge/share-checks.js";
 import { openHooksReadOnly, openRecordReadOnly, recordLocation, type RecordReader } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 import { knowledgeMissing, parseKnowledgeKey, repoMissing } from "./knowledge-list.js";
-import { isRetired, midnight, registeredCheckout, representativeCheckout } from "./knowledge-snapshot.js";
+import { isRetired, itemOrigin, itemTrial, midnight, registeredCheckout, representativeCheckout } from "./knowledge-snapshot.js";
 import { knowledgePageUsage, noUse, useKey } from "./knowledge-usage.js";
 import { boundedSetting, checkoutCollation, knowledgeStatus, readStore } from "./read.js";
 
@@ -79,6 +80,21 @@ export function readKnowledgeEntry(reader: RecordReader, target: KnowledgeTarget
   return { ...snapshot, path: team?.path, entry: hint?.entry ?? entry, hint };
 }
 
+function safeText(value: string, limit: number): string {
+  const text = stripHidden(value);
+  return hasSecret(text) ? "[Hidden because it may contain a secret]" : text.slice(0, limit);
+}
+
+function sourceLink(ref: string): string | undefined {
+  const match = stripHidden(ref).match(/https?:\/\/[^\s<>()]+/u)?.[0];
+  if (!match || hasSecret(match)) return undefined;
+  try {
+    const url = new URL(match);
+    if (url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash) return url.href;
+  } catch { /* Only link a valid source URL. */ }
+  return undefined;
+}
+
 function checkTarget(check: EntryCheck): string {
   switch (check.kind) {
     case "key": return [check.target.file, check.target.pointer, check.target.member].filter(Boolean).join(" · ");
@@ -120,8 +136,9 @@ const judgmentLabels = { "still-true": "still true", rewritten: "needs attention
 
 function personalHistory(reader: RecordReader, target: KnowledgeTarget, entry: KnowledgeEntry, revision: string) {
   const history: History = [{ type: "added", at: midnight(entry.mex.created) }];
-  const editDate = /^mex edit (\d{4}-\d{2}-\d{2})$/u.exec(entry.mex.source.ref)?.[1];
-  if (day.safeParse(editDate).success) history.push({ type: "edited", at: midnight(editDate!) });
+  const editDate = /^mex edit (.+)$/u.exec(entry.mex.source.ref)?.[1];
+  if (dateTime.safeParse(editDate).success) history.push({ type: "edited", at: editDate! });
+  else if (day.safeParse(editDate).success) history.push({ type: "edited", at: midnight(editDate!) });
   const saved = boundedSetting(reader, target.repoId, "learning.note." + entry.mex.id, 512 << 10);
   let learnedAt: string | undefined;
   if (saved) {
@@ -164,7 +181,7 @@ async function gitHistory(checkout: string, path: string): Promise<History> {
       const [sha, at, actor, status] = fields.slice(index, index + 4);
       if (fields[index - 1] !== "" || !/^[a-f0-9]{40}(?:[a-f0-9]{24})?$/u.test(sha) || !dateTime.safeParse(at).success) continue;
       const action = status.trim() === "A" ? "added" : "edited";
-      events.push({ type: "git", sha: sha.slice(0, 12), at, actor, action });
+      events.push({ type: "git", sha: sha.slice(0, 12), at, actor: safeText(actor, 160) || "Unknown author", action });
       index += 3;
     }
     return events;
@@ -186,11 +203,22 @@ export async function readKnowledgeItem(
   const { target, point, learnedAt } = sampled;
   const { mex, text } = point.entry;
   let cached: { verdict: string; checked_at: string } | undefined;
+  let trialWrong: boolean | undefined;
+  const trial = itemTrial(point.entry);
   if (target.checkout) {
     try {
-      cached = readStore(openHooksReadOnly, location, (hooks) => hooks?.get(
-        `SELECT verdict,checked_at FROM verdicts WHERE project_id=? AND checkout=? ${checkoutCollation} AND entry_id=?`, repoId, target.checkout!, id,
-      ));
+      readStore(openHooksReadOnly, location, (hooks) => {
+        if (!hooks) return;
+        cached = hooks.get(`SELECT verdict,checked_at FROM verdicts WHERE project_id=? AND checkout=? ${checkoutCollation} AND entry_id=?`,
+          repoId, target.checkout!, id);
+        if (!trial) return;
+        const wrong = hooks.get<{ reports: number; matched: number }>(`
+          WITH latest AS MATERIALIZED (SELECT delivery_id FROM followups WHERE kind='wrong' LIMIT 4096)
+          SELECT count(*) AS reports, count(d.id) AS matched FROM latest
+          LEFT JOIN deliveries d ON d.id=latest.delivery_id AND d.project_id=? AND d.entry_id=?`, repoId, id);
+        if (wrong?.matched) trialWrong = true;
+        else if (wrong && wrong.reports < 4096) trialWrong = false;
+      });
     } catch { /* No cached check status is available. */ }
   }
   const status = knowledgeStatus(cached?.verdict);
@@ -198,13 +226,24 @@ export async function readKnowledgeItem(
   const use = knowledgePageUsage(location, [identity], undefined, now);
   const tracked = point.path && target.checkout && await gitHistory(target.checkout, point.path);
   const history = tracked && tracked.length ? tracked : sampled.history;
-  const evidence = mex.source.type === "person" ? mex.source.quote
-    : audience !== "hint" ? mex.source.ref : undefined;
+  const sourceUrl = sourceLink(mex.source.ref);
+  const evidence = safeText(mex.source.quote ?? (audience !== "hint" && !sourceUrl ? mex.source.ref : ""), 8192);
+  let alreadyShared = audience === "team";
+  if (audience === "onlyYou" && target.checkout) {
+    try { alreadyShared = Boolean(teamFile(target.checkout, id)); } catch { alreadyShared = true; }
+  }
+  const shareBlocked = alreadyShared ? "Already shared with the team."
+    : audience === "hint" ? "Confirm this hint as a personal note before sharing."
+    : trial ? "Make this trial permanent before sharing."
+    : mex.status === "proposed" ? "Review this proposed item before sharing."
+    : mex.checks.length && status !== "upToDate" ? "The checks haven’t held. Check the item before sharing."
+    : shareProblems(point.entry).length ? "Review the note and its sources before sharing."
+    : undefined;
   return {
     ...identity, key, kind: mex.kind, status, revision: point.revision, checkout: audience === "team" ? target.checkout : undefined,
     oneLine: stripHidden(mex.one_line).trim() || mex.one_line, scope: mex.scope, text: stripHidden(text),
-    source: sourceFor(point.entry, target, point, learnedAt), evidence: evidence && stripHidden(evidence),
-    checks: mex.checks.map((check) => ({ kind: check.kind, target: stripHidden(checkTarget(check)).slice(0, 2048) || "Saved check",
+    source: sourceFor(point.entry, target, point, learnedAt), evidence: evidence || undefined, sourceUrl, trial, trialWrong, origin: itemOrigin(point.entry), shareBlocked,
+    checks: mex.checks.map((check) => ({ kind: check.kind, target: safeText(checkTarget(check), 2048) || "Saved check",
       result: null, checkedAt: null })),
     checkSummary: { status, checkedAt: checkedAt.success ? checkedAt.data : null },
     ...(use.items.get(useKey(identity)) ?? noUse),

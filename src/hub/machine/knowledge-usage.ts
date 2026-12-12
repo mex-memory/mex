@@ -7,15 +7,15 @@ const DAY_MS = 86_400_000;
 export const USAGE_PARTIAL = "Some earlier uses are missing because the reading limit was reached.";
 export const USAGE_UNAVAILABLE = "Recent use couldn’t be read.";
 
-export interface UseWindow { from: string; to: string; lastRow: number }
-export interface UseStats { lastUsedAt: string | null; useCount30Days: number }
+export interface UseWindow { from: string; week: string; to: string; lastRow: number }
+export interface UseStats { lastUsedAt: string | null; useCount30Days: number; givenIn7Days: number }
 interface UseKey { repoId: string; id: string }
 const timestamp = (ms: number) => new Date(ms).toISOString().replace(/Z$/u, "000000Z");
 export const useKey = ({ repoId, id }: UseKey) => `${repoId}:${id}`;
-export const noUse: UseStats = { lastUsedAt: null, useCount30Days: 0 };
+export const noUse: UseStats = { lastUsedAt: null, useCount30Days: 0, givenIn7Days: 0 };
 
 export function useWindow(hooks: RecordReader | undefined, now: number): UseWindow {
-  return { from: timestamp(now - 30 * DAY_MS), to: timestamp(now),
+  return { from: timestamp(now - 30 * DAY_MS), week: timestamp(now - 7 * DAY_MS), to: timestamp(now),
     lastRow: hooks?.get<{ last: number }>("SELECT coalesce(max(rowid),0) AS last FROM deliveries")?.last ?? 0 };
 }
 
@@ -26,7 +26,7 @@ export function useWindow(hooks: RecordReader | undefined, now: number): UseWind
  */
 export const usageRange = `recent AS MATERIALIZED (
   SELECT substr(project_id,1,27) AS project_id,substr(entry_id,1,68) AS entry_id,
-    action IN ('given','replaced') AND moment<>'correction' AS given,
+    action IN ('given','replaced') AND moment<>'correction' AND substr(entry_id,1,4)<>'mex:' AS given,
     substr(ts,1,19) || '.' || substr(
       CASE WHEN substr(ts,20,1)='.' THEN substr(ts,21,length(ts)-21) ELSE '' END || '000000000',1,9
     ) || 'Z' AS used
@@ -38,13 +38,13 @@ export const usageRange = `recent AS MATERIALIZED (
 function usageSql(page: boolean) {
   return `WITH ${usageRange}${page ? ", page(key) AS MATERIALIZED (SELECT value FROM json_each(?))" : ""},
     stats AS (
-      SELECT project_id || ':' || entry_id AS key, max(used) AS lastUsedAt, count(*) AS useCount30Days
+      SELECT project_id || ':' || entry_id AS key, max(used) AS lastUsedAt, count(*) AS useCount30Days, count(CASE WHEN used>=? THEN 1 END) AS givenIn7Days
       FROM recent WHERE used>=? AND used<=? AND length(project_id)=26 AND length(entry_id) BETWEEN 9 AND 67 AND given
         ${page ? "AND project_id || ':' || entry_id IN (SELECT key FROM page)" : ""}
       GROUP BY project_id, entry_id
     )
-    SELECT key,lastUsedAt,useCount30Days FROM stats UNION ALL
-    SELECT '',NULL,count(*) FROM recent`;
+    SELECT key,lastUsedAt,useCount30Days,givenIn7Days FROM stats UNION ALL
+    SELECT '',NULL,count(*),0 FROM recent`;
 }
 
 function readUsage(hooks: RecordReader | undefined, window: UseWindow, page?: readonly UseKey[]) {
@@ -55,9 +55,9 @@ function readUsage(hooks: RecordReader | undefined, window: UseWindow, page?: re
     const upper = new Date(Date.parse(window.to) + 1_000).toISOString().slice(0, 19);
     const keys = page ? [JSON.stringify([...new Set(page.map(useKey))])] : [];
     const rows = hooks.all<UseStats & { key: string }>(usageSql(Boolean(page)),
-      window.from, upper, window.lastRow, RECEIPT_LIMIT, ...keys, window.from, window.to);
-    for (const { key, lastUsedAt, useCount30Days } of rows) {
-      if (key) items.set(key, { lastUsedAt, useCount30Days });
+      window.from, upper, window.lastRow, RECEIPT_LIMIT, ...keys, window.week, window.from, window.to);
+    for (const { key, lastUsedAt, useCount30Days, givenIn7Days } of rows) {
+      if (key) items.set(key, { lastUsedAt, useCount30Days, givenIn7Days });
       else if (useCount30Days >= RECEIPT_LIMIT) partial = USAGE_PARTIAL;
     }
   }

@@ -3,7 +3,9 @@ import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
 import { ENTRY_KINDS, EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, type EntryKind } from "../../knowledge/entry.js";
 import { containedDirectory, personalReadGuard, readEntryRevision } from "../../knowledge/files.js";
-import { assertNoSecrets, stripHidden } from "../../knowledge/gates.js";
+import { assertNoSecrets, hasSecret, stripHidden } from "../../knowledge/gates.js";
+import { recallWords } from "../../knowledge/store.js";
+import { LEARNED_TRIAL_LABEL } from "../../learn-deeper/trial-outcomes.js";
 import { localHintReader } from "../../knowledge/hints.js";
 import { openHooksReadOnly, openRecordReadOnly, recordLocation, type RecordReader } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
@@ -16,6 +18,7 @@ export const PROJECT_ID = /^[gf]-[a-f0-9]{24}$/u;
 export const RETIRED_PREFIX = "knowledge.retired.";
 // Two generations, Home's snapshot and request work all share the Hub worker heap.
 const METADATA_BYTES = 16 << 20;
+const MAX_SCANNED_ITEMS = 20_000;
 const SCAN_NOTE = "Some items are missing because this repo reached the reading limit.";
 const READ_NOTE = "Some items in this repo couldn’t be read.";
 
@@ -32,12 +35,37 @@ export interface KnowledgeRow {
   revision: string;
   checkout?: string;
   status: Status;
-  checkedAt?: string;
   search: string;
+  origin: "notes" | "reviews" | "code" | "ruleFiles" | "memory";
+  trial: boolean;
+  givenIn7Days?: number;
+  useCount30Days?: number;
   lastUsedAt: string | null;
 }
 
-export interface RetiredRow { id: string; repoId: string; audience: Audience; at: string }
+export interface RetiredRow { id: string; repoId: string; audience: Audience; at: string; reason?: string; disposition?: "forgotten" | "dropped" }
+
+export function itemOrigin(entry: ReturnType<typeof parseEntry>): KnowledgeRow["origin"] {
+  switch (entry.mex.source.type) {
+    case "person": return "notes";
+    case "review": return "reviews";
+    case "rule-file": return "ruleFiles";
+    case "agent-memory": return "memory";
+    default: return "code";
+  }
+}
+
+export function itemTrial(entry: ReturnType<typeof parseEntry>) {
+  return entry.mex.status === "active" && Boolean(entry.mex.source.label?.startsWith(LEARNED_TRIAL_LABEL));
+}
+export function retirementDetails({ reason, by }: { reason?: unknown; by?: unknown }): Pick<RetiredRow, "reason" | "disposition"> {
+  const clean = typeof reason === "string" ? stripHidden(reason).trim() : "";
+  return {
+    disposition: by === "mex learn" || clean === "Dropped on the learn-deeper review list" ? "dropped" : "forgotten",
+    reason: clean ? hasSecret(clean) ? "Reason hidden because it may contain a secret." : clean.slice(0, 512) : undefined,
+  };
+}
+
 interface ProjectKnowledge {
   rows: Map<string, KnowledgeRow>;
   retired: RetiredRow[];
@@ -54,7 +82,6 @@ export interface KnowledgeSnapshot {
   usagePartial?: string;
 }
 
-export const searchText = (text: string) => text.normalize("NFKC").toLowerCase();
 export { knowledgeKey } from "./read.js";
 export const midnight = (day: string) => `${day}T00:00:00.000Z`;
 
@@ -112,7 +139,7 @@ async function projectKnowledge(
     try {
       let child: Dirent | null;
       while ((child = handle.readSync())) {
-        if (++seen > KNOWLEDGE_LIMITS.entries || consumed >= available || bytes >= KNOWLEDGE_LIMITS.scanBytes) throw new KnowledgeError("STORE_LIMIT", SCAN_NOTE);
+        if (++seen > MAX_SCANNED_ITEMS || consumed >= available || bytes >= KNOWLEDGE_LIMITS.scanBytes) throw new KnowledgeError("STORE_LIMIT", SCAN_NOTE);
         if (seen % 128 === 0) {
           await setImmediate(undefined, { signal });
           const current = lstatSync(directory, { bigint: true, throwIfNoEntry: false });
@@ -154,7 +181,7 @@ async function projectKnowledge(
           if (entry.mex.status === "retired") {
             if (audience === "team" || (audience === "onlyYou" && !isRetired(reader, repoId, id))) {
               if (consumed + 256 > available) throw new KnowledgeError("STORE_LIMIT", SCAN_NOTE);
-              retired.set(key, { id, repoId, audience, at: midnight(entry.mex.retired!.at) });
+              retired.set(key, { id, repoId, audience, at: midnight(entry.mex.retired!.at), ...retirementDetails(entry.mex.retired!) });
               consumed += 256;
             }
             continue;
@@ -166,13 +193,13 @@ async function projectKnowledge(
             entry = hint.entry;
           } else assertNoSecrets(entry);
           const oneLine = stripHidden(entry.mex.one_line);
-          const search = searchText(`${oneLine} ${stripHidden(entry.text.slice(0, 500))}`).slice(0, 2_048);
+          const search = " " + [...new Set(recallWords(stripHidden([entry.text, oneLine, entry.mex.kind, ...entry.mex.scope].join(" "))))].join(" ") + " ";
           const scope = entry.mex.scope;
           const cost = 512 + 2 * (oneLine.length + search.length) + scope.reduce((sum, glob) => sum + 24 + 2 * glob.length, 0);
           if (consumed + cost > available) throw new KnowledgeError("STORE_LIMIT", SCAN_NOTE);
           consumed += cost;
           rows.set(key, { key, id, repoId, audience, kind: entry.mex.kind, oneLine, scope, revision: found.revision,
-            ...(audience === "team" ? { checkout } : {}), status: "notChecked", search, lastUsedAt: null });
+            ...(audience === "team" ? { checkout } : {}), status: "notChecked", search, origin: itemOrigin(entry), trial: itemTrial(entry), lastUsedAt: null });
         } catch (error) {
           if (error instanceof KnowledgeError && ["STORE_LIMIT", "STORE_BUSY", "STORE_CHANGED"].includes(error.code)) throw error;
           partial ??= READ_NOTE;
@@ -189,14 +216,13 @@ async function projectKnowledge(
   if (checkout && hooks && rows.size) {
     try {
       const ids = [...new Set([...rows.values()].map(({ id }) => id))];
-      const saved = hooks.all<{ entry_id: string; verdict: string; checked_at: string }>(`SELECT entry_id,verdict,checked_at
+      const saved = hooks.all<{ entry_id: string; verdict: string }>(`SELECT entry_id,verdict
         FROM verdicts WHERE project_id=? AND checkout=? ${checkoutCollation} AND entry_id IN (SELECT value FROM json_each(?)) LIMIT ?`,
-      repoId, checkout, JSON.stringify(ids), KNOWLEDGE_LIMITS.entries);
+      repoId, checkout, JSON.stringify(ids), MAX_SCANNED_ITEMS);
       const verdicts = new Map(saved.map((value) => [value.entry_id, value]));
       for (const row of rows.values()) {
         const verdict = verdicts.get(row.id);
         row.status = knowledgeStatus(verdict?.verdict);
-        row.checkedAt = verdict?.checked_at;
       }
     } catch { partial ??= "Recent checks couldn’t be read."; }
   }
@@ -245,13 +271,16 @@ export async function takeKnowledgeSnapshot(
   let usage = previous?.usage;
   let usagePartial = previous?.usagePartial;
   try {
-    if (!only || !usage) usage = readStore(openHooksReadOnly, location, (hooks) => useWindow(hooks, now()));
+    usage = readStore(openHooksReadOnly, location, (hooks) => useWindow(hooks, now()));
     const ranking = knowledgeRanking(location, usage);
     usagePartial = ranking.partial;
     for (const id of ids) {
       const project = projects.get(id);
       if (!project || project.rows === previous?.projects.get(id)?.rows) continue;
-      for (const row of project.rows.values()) row.lastUsedAt = ranking.items.get(useKey(row))?.lastUsedAt ?? null;
+      for (const row of project.rows.values()) {
+        const use = ranking.items.get(useKey(row));
+        if (use) Object.assign(row, use);
+      }
     }
   } catch { usagePartial = USAGE_UNAVAILABLE; }
   return { generatedAt: new Date(now()).toISOString(), projects, usage, usagePartial };

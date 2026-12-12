@@ -135,8 +135,10 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const reviewWrites = new ReviewWrites(home, location, now, options.env, options.reviewDependencies, changed, knowledgeWrites);
   const knowledgeReplays = new KnowledgeReplays(now);
   const knowledgePost = async (context: Context<{ Variables: Variables }>, action: (body: unknown) => Promise<unknown>, status: 200 | 201 = 200) => {
+    const key = context.req.header("Idempotency-Key");
+    if (!key) throw new HubRequestError(400, "INVALID_REQUEST", "Request key required", "Reload MEX and try again.");
     const body = await readBoundedJson(context.req.raw, 64 << 10);
-    return knowledgeReplays.run(context.get("session").id, context.req.header("Idempotency-Key"), context.req.path, body, async () => {
+    return knowledgeReplays.run(context.get("session").id, key, context.req.path, body, async () => {
       try { return context.json(await action(body), status); }
       catch (error) {
         if (error instanceof KnowledgeConflict) return problem(context, error, error.current && { current: error.current, attempted: error.attempted });
@@ -329,6 +331,10 @@ export function createMachineHubApp(options: MachineHubOptions) {
   app.post("/api/v1/knowledge/notes", (context) => knowledgePost(context, (body) => knowledgeWrites.create(body), 201));
   app.post("/api/v1/knowledge/items/:key/edit", (context) => knowledgePost(context, (body) => knowledgeWrites.edit(context.req.param("key"), body)));
   app.post("/api/v1/knowledge/items/:key/forget", (context) => knowledgePost(context, (body) => knowledgeWrites.forget(context.req.param("key"), body)));
+  for (const action of ["wrong", "permanent", "check"] as const) {
+    app.post(`/api/v1/knowledge/items/:key/${action}`, (context) =>
+      knowledgePost(context, (body) => knowledgeWrites[action](context.req.param("key"), body)));
+  }
 
   app.get("/api/v1/agents", (context) => {
     const { refresh } = readStrictQuery(context.req.raw, ["refresh"]);
@@ -587,6 +593,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
     events.close(reason);
     home.close();
     knowledge.close();
+    knowledgeWrites.close();
     briefs.close();
     ruleFiles.close();
     agentRead.close();

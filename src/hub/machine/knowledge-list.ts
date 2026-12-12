@@ -1,15 +1,15 @@
 import { createHash } from "node:crypto";
 import {
-  MachineKnowledgeAudienceSchema, MachineKnowledgeKindSchema, MachineKnowledgeStatusSchema,
+  MachineKnowledgeAudienceSchema, MachineKnowledgeKindSchema, MachineKnowledgeStatusSchema, MachineKnowledgeSourceSchema,
   type MachineKnowledgeItemSchema, type MachineKnowledgePageSchema,
 } from "@mex/hub-contracts/machine";
 import { z } from "zod";
 import { EntryIdSchema, KNOWLEDGE_LIMITS } from "../../knowledge/entry.js";
+import { recallWords } from "../../knowledge/store.js";
 import { openRecordReadOnly } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 import type { KnowledgeData } from "./knowledge.js";
-import { PROJECT_ID, searchText, type Audience, type KnowledgeRow, type KnowledgeSnapshot } from "./knowledge-snapshot.js";
-import { knowledgePageUsage, useKey } from "./knowledge-usage.js";
+import { PROJECT_ID, type Audience, type KnowledgeRow, type KnowledgeSnapshot } from "./knowledge-snapshot.js";
 import { readStore } from "./read.js";
 import { HubRequestError } from "./security.js";
 
@@ -18,7 +18,9 @@ const querySchema = z.object({
   q: z.string().trim().max(KNOWLEDGE_LIMITS.queryCharacters).default(""),
   kind: MachineKnowledgeKindSchema.optional(),
   audience: MachineKnowledgeAudienceSchema.optional(),
-  status: z.union([MachineKnowledgeStatusSchema, z.literal("needs-look")]).optional(),
+  status: MachineKnowledgeStatusSchema.optional(),
+  source: MachineKnowledgeSourceSchema.optional(),
+  trial: z.literal("true").optional(),
   area: z.string().min(1).max(512).optional(),
   cursor: z.string().min(1).max(384).optional(),
   limit: z.string().regex(/^[1-9][0-9]{0,2}$/u).transform(Number).pipe(z.number().max(100)).optional(),
@@ -76,26 +78,36 @@ export function partialNotes(snapshot: KnowledgeSnapshot | undefined, repo?: str
   return notes.length ? notes : undefined;
 }
 
-export function itemSummary({ key, id, repoId, audience, kind, oneLine, scope, revision, checkout, status, lastUsedAt }: KnowledgeRow): Item {
-  return { key, id, repoId, audience, kind, oneLine, scope, revision, checkout, status, lastUsedAt };
+export function itemSummary({ key, id, repoId, audience, kind, oneLine, scope, revision, checkout, status, lastUsedAt, origin, trial, givenIn7Days, useCount30Days }: KnowledgeRow): Item {
+  return { key, id, repoId, audience, kind, oneLine, scope, revision, checkout, status, lastUsedAt, origin, trial, givenIn7Days, useCount30Days };
 }
 
 export function compareRows(a: KnowledgeRow, b: KnowledgeRow): number {
   return (b.lastUsedAt ?? "").localeCompare(a.lastUsedAt ?? "") || a.oneLine.localeCompare(b.oneLine) || a.key.localeCompare(b.key);
 }
 
-export function needsLook(row: KnowledgeRow) {
-  return row.status === "codeChanged" || row.status === "outOfDate";
+const ordered = new WeakMap<KnowledgeSnapshot, Map<string, KnowledgeRow[]>>();
+function orderedRows(snapshot: KnowledgeSnapshot | undefined, repo?: string): readonly KnowledgeRow[] {
+  if (!snapshot) return [];
+  let cache = ordered.get(snapshot);
+  if (!cache) ordered.set(snapshot, cache = new Map());
+  const key = repo ?? "";
+  let rows = cache.get(key);
+  if (!rows) {
+    rows = [...scopedRows(snapshot, repo)].sort(compareRows);
+    cache.set(key, rows);
+  }
+  return rows;
 }
 
 export function readKnowledgePage(data: KnowledgeData, query: Record<string, string>): z.infer<typeof MachineKnowledgePageSchema> {
   const parsed = querySchema.safeParse(query);
   if (!parsed.success) throw badKnowledgeRequest("Check the search, filters, and page size.");
-  const { repo, q, kind, audience, status, area, cursor, limit = 50 } = parsed.data;
+  const { repo, q, kind, audience, status, area, source, trial, cursor, limit = 50 } = parsed.data;
   ensureRepo(data.location, repo);
   const { snapshot, generation, generatedAt, updatingSince } = data.get();
-  const filter = createHash("sha256").update(JSON.stringify([repo, q, kind, audience, status, area])).digest("base64url");
-  const words = searchText(q).split(/\s+/u).filter(Boolean);
+  const filter = createHash("sha256").update(JSON.stringify([repo, q, kind, audience, status, area, source, trial])).digest("base64url");
+  const words = recallWords(q);
   const counts: z.infer<typeof MachineKnowledgePageSchema>["counts"] = { status: emptyStatusCounts(), kind: {}, audience: {} };
   let after: KnowledgeRow | undefined;
   if (cursor) {
@@ -108,22 +120,20 @@ export function readKnowledgePage(data: KnowledgeData, query: Record<string, str
   }
   const matches: KnowledgeRow[] = [];
   let total = 0;
-  for (const row of scopedRows(snapshot, repo)) {
+  for (const row of orderedRows(snapshot, repo)) {
     counts.status[row.status]++;
     counts.kind[row.kind] = (counts.kind[row.kind] ?? 0) + 1;
     counts.audience[row.audience] = (counts.audience[row.audience] ?? 0) + 1;
-    if (kind && row.kind !== kind || audience && row.audience !== audience || area && !row.scope.includes(area)) continue;
-    if (status && (status === "needs-look" ? !needsLook(row) : row.status !== status)) continue;
-    if (!words.every((word) => row.search.includes(word))) continue;
+    if (kind && row.kind !== kind || audience && row.audience !== audience && !(audience === "onlyYou" && row.audience === "hint") || area && !row.scope.includes(area)) continue;
+    if (status && row.status !== status || source && row.origin !== source || trial && !row.trial) continue;
+    if (q && row.id !== q && (!words.length || !words.every((word) => row.search.includes(" " + word + " ")))) continue;
     total++;
-    if (!after || compareRows(row, after) > 0) matches.push(row);
+    if (matches.length <= limit && (!after || compareRows(row, after) > 0)) matches.push(row);
   }
-  matches.sort(compareRows);
   const page = matches.slice(0, limit);
-  const usage = knowledgePageUsage(data.location, page, snapshot?.usage);
   return {
-    items: page.map((row) => ({ ...itemSummary(row), ...(usage.items.get(useKey(row)) ?? { useCount30Days: 0, lastUsedAt: row.lastUsedAt }) })),
-    total, counts, generatedAt, updatingSince, partial: partialNotes(snapshot, repo, usage.partial ?? snapshot?.usagePartial),
+    items: page.map((row) => ({ ...itemSummary(row), givenIn7Days: row.givenIn7Days ?? 0, useCount30Days: row.useCount30Days ?? 0 })),
+    total, counts, generatedAt, updatingSince, partial: partialNotes(snapshot, repo),
     nextCursor: matches.length > limit
       ? Buffer.from(JSON.stringify({ generation, filter, after: page.at(-1)!.key })).toString("base64url") : null,
   };

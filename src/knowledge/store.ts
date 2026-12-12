@@ -84,7 +84,7 @@ export function note(input: NoteInput & DecisionInput, options: KnowledgeOptions
   if (result.reason === "forgotten") throw new KnowledgeError("RETIRED_ENTRY", "That note matches an entry you retired.");
   throw new KnowledgeError("INVALID_ENTRY", result.detail ?? "The note could not be saved.");
 }
-function words(text: string): string[] { return text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []; }
+export function recallWords(text: string): string[] { return text.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}_]+/gu) ?? []; }
 function load(directory: string, id: string): KnowledgeEntry | undefined {
   const content = readEntryFile(join(directory, `${id}.md`));
   if (content === undefined) return undefined;
@@ -182,13 +182,13 @@ export function recallItem(item: { level: KnowledgeLevel; label: string; entry: 
   return { id, level: item.level, label: item.label, kind, one_line, scope, source: { type: source.type, ref: source.ref }, evidence, created, ...(item.branch ? { branch: item.branch } : {}) };
 }
 export function matchesQuery(entry: KnowledgeEntry, query: string): boolean {
-  const searchable = new Set(words([entry.text, entry.mex.one_line, entry.mex.kind, ...entry.mex.scope].join(" ")));
-  return [...new Set(words(query))].every(term => searchable.has(term));
+  const searchable = new Set(recallWords([entry.text, entry.mex.one_line, entry.mex.kind, ...entry.mex.scope].join(" ")));
+  return [...new Set(recallWords(query))].every(term => searchable.has(term));
 }
 export function recallPersonal(query: string, options: KnowledgeOptions, limit = 20, project = knowledgeProject(options), source?: References, collect?: (entry: KnowledgeEntry) => void): RecallResult {
   const check = personalReadGuard(join(project.location.home, "projects", project.projectId, "notes"));
   if (query.length > KNOWLEDGE_LIMITS.queryCharacters) throw new KnowledgeError("INVALID_QUERY", "Search text exceeds 256 characters.");
-  const terms = [...new Set(words(query))];
+  const terms = [...new Set(recallWords(query))];
   if (!terms.length) throw new KnowledgeError("INVALID_QUERY", "Search requires at least one word.");
   if (!Number.isInteger(limit) || limit < 1 || limit > KNOWLEDGE_LIMITS.results) throw new KnowledgeError("INVALID_LIMIT", "Search limit must be between 1 and 100.");
   const directory = readDirectory(project);
@@ -218,7 +218,7 @@ export function recallPersonal(query: string, options: KnowledgeOptions, limit =
     source ??= references(project.root);
     entry = gateStoredEntry(entry, source);
     collect?.(entry);
-    const searchable = new Set(words([entry.text, entry.mex.one_line, entry.mex.kind, ...entry.mex.scope].join(" ")));
+    const searchable = new Set(recallWords([entry.text, entry.mex.one_line, entry.mex.kind, ...entry.mex.scope].join(" ")));
     if (terms.every(term => searchable.has(term))) {
       const { kind, one_line, scope, source, evidence, created } = entry.mex;
       matches.push({ id, level: "personal", label: display(entry).label, kind, one_line, scope, source: { type: source.type, ref: source.ref }, evidence, created });

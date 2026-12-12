@@ -30,6 +30,7 @@ export class KnowledgeData {
   #generation = 0;
   readonly #instance = randomUUID();
   #timer: NodeJS.Timeout | undefined;
+  #fileTimer: NodeJS.Timeout | undefined;
   #refreshing: Promise<void> | undefined;
 
   constructor(readonly location: LocationOptions, private readonly now: () => number, private readonly env?: NodeJS.ProcessEnv) {}
@@ -61,6 +62,7 @@ export class KnowledgeData {
   close() {
     this.#stop.abort();
     clearTimeout(this.#timer);
+    clearTimeout(this.#fileTimer);
     for (const watcher of this.#watchers.values()) watcher.close();
     this.#watchers.clear();
   }
@@ -97,7 +99,14 @@ export class KnowledgeData {
           this.#lastSignal = this.#signal();
           this.#dirty = false;
         }
-        this.#snapshot = await takeKnowledgeSnapshot(this.location, this.#snapshot, this.now, this.#stop.signal, this.env, only);
+        if (import.meta.url.endsWith(".ts")) {
+          this.#snapshot = await takeKnowledgeSnapshot(this.location, this.#snapshot, this.now, this.#stop.signal, this.env, only);
+        } else {
+          const { home } = recordLocation({ ...this.location, create: false });
+          const { readKnowledgeSnapshot } = await import("./knowledge-read-worker.js");
+          this.#snapshot = await readKnowledgeSnapshot({ location: { home, cache: this.location.cache }, previous: this.#snapshot,
+            now: this.now(), env: this.env, only }, this.#stop.signal);
+        }
         this.#generation++;
         this.#watch();
       } catch {
@@ -110,10 +119,21 @@ export class KnowledgeData {
       } finally {
         this.#updatingSince = undefined;
         this.#refreshing = undefined;
+        if (this.#dirty) this.#watchRefresh();
       }
     })();
     this.#schedule();
     return this.#refreshing;
+  }
+
+  #watchRefresh() {
+    this.#dirty = true;
+    if (this.#refreshing || this.#fileTimer || this.#stop.signal.aborted) return;
+    this.#fileTimer = setTimeout(() => {
+      this.#fileTimer = undefined;
+      if (!this.#refreshing && this.#dirty && this.now() - this.#lastActivity < REFRESH_MS) void this.#refresh();
+    }, 250);
+    this.#fileTimer.unref();
   }
 
   #watch() {
@@ -131,7 +151,7 @@ export class KnowledgeData {
     for (const path of wanted) {
       if (this.#watchers.has(path)) continue;
       try {
-        const handle = watch(path, { persistent: false }, () => { this.#dirty = true; });
+        const handle = watch(path, { persistent: false }, () => this.#watchRefresh());
         this.#watchers.set(path, handle);
         handle.on("error", () => { handle.close(); this.#watchers.delete(path); this.#dirty = true; });
       } catch { /* The periodic sweep also notices changes. */ }

@@ -592,7 +592,7 @@ it("publishes Review and Home changes to both tabs after Review and Knowledge wr
     const key = repo.id + ":onlyYou:" + original.mex.id;
     const response = await request("/knowledge/items/" + encodeURIComponent(key) + "/edit", {
       method: "POST",
-      headers: { origin: ORIGIN, "x-mex-csrf": csrfToken, "content-type": "application/json" },
+      headers: { "Idempotency-Key": "integration-knowledge-edit", origin: ORIGIN, "x-mex-csrf": csrfToken, "content-type": "application/json" },
       body: JSON.stringify({ expectedRevision: hash(first.raw).slice(7), text: "run lint after each local change." }),
     });
     expect(response.status).toBe(200);

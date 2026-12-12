@@ -7,7 +7,6 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hash } from "../../../judge/evidence.js";
-import { ruleChangeKey } from "../../../judge/rule-change.js";
 import { KNOWLEDGE_LIMITS, serializeEntry, type KnowledgeEntry } from "../../../knowledge/entry.js";
 import { readHints, refreshHints } from "../../../knowledge/hints.js";
 import { saveTombstone } from "../../../knowledge/state.js";
@@ -15,6 +14,9 @@ import { openRecord, projectIdentity, type RecordWriter } from "../../../record/
 import { createMachineHubApp } from "../app.js";
 import { HubSessions } from "../security.js";
 import { usageRange } from "../knowledge-usage.js";
+import { agentSession } from "../sessions.js";
+import { readHomeMetrics } from "../home-metrics.js";
+import { recall } from "../../../knowledge/store.js";
 import { knowledgeKey, takeKnowledgeSnapshot, type Audience } from "../knowledge-snapshot.js";
 
 const NOW = Date.parse("2026-11-24T18:00:00.000Z");
@@ -29,7 +31,7 @@ let cookie: string, csrf: string, clock: number;
 const ORIGIN = "http://127.0.0.1:41917";
 
 const location = () => ({ home, isNetwork: () => false });
-const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe", timeout: 5_000 });
+const git = (cwd: string, ...args: string[]) => execFileSync("git", args, { cwd, stdio: "pipe", timeout: 5_000, windowsHide: true });
 
 beforeEach(() => {
   base = realpathSync(mkdtempSync(join(tmpdir(), "mex-hub-knowledge-")));
@@ -135,8 +137,7 @@ describe("Knowledge snapshot", () => {
     expect(rows.size).toBe(4);
     expect(rows.get(key(repo, "onlyYou", "mx_personal"))).toMatchObject({ status: "upToDate", scope: ["apps/api/**", "tests/**"], revision: /^[\da-f]{64}$/u });
     const personal = rows.get(key(repo, "onlyYou", "mx_personal"))!;
-    expect(personal.search).toMatch(/^api boundaries x/u);
-    expect(personal.search).not.toContain("Hidden search tail");
+    expect(personal.search).toContain(" hidden search tail api boundaries ");
     expect(personal).not.toHaveProperty("text");
     expect(rows.get(key(repo, "onlyYou", "mx_proposed"))?.status).toBe("outOfDate");
     expect(rows.get(key(repo, "team", "mx_teamrule"))).toMatchObject({ checkout: worktree, status: "codeChanged" });
@@ -191,7 +192,7 @@ describe("Knowledge list", () => {
     save(repo, "team", entry("mx_teamrule", "Different rule", { kind: "fact", scope: ["apps/api/exact.ts"] }));
     save(other, "onlyYou", entry("mx_otherrepo", "Another repo"));
     verdict(repo, "mx_personal", "changed");
-    const query = `?repo=${repo.id}&q=Api%20Normalize&status=needs-look&kind=rule&audience=onlyYou&area=tests%2F**`;
+    const query = `?repo=${repo.id}&q=Api%20Normalize&status=codeChanged&kind=rule&audience=onlyYou&area=tests%2F**`;
     const initial = await page(query, false);
     expect(initial.updatingSince).toBe(at());
     const result = await page(query);
@@ -269,10 +270,10 @@ describe("Knowledge list", () => {
   });
 });
 
-it("groups by kind and all scopes and reads a reason bound to the current team file", async () => {
+it("C7 groups by kind and all scopes without mixing project areas", async () => {
   const repo = project("repo");
   const other = project("other");
-  const file = save(repo, "team", entry("mx_teamrule", "Code detail", { scope: ["apps/api/**", "tests/**", "tests/**"] }));
+  save(repo, "team", entry("mx_teamrule", "Code detail", { scope: ["apps/api/**", "tests/**", "tests/**"] }));
   save(repo, "onlyYou", entry("mx_personal", "Broken note"));
   save(repo, "onlyYou", entry("mx_otherrule", "Aardvark"));
   save(repo, "onlyYou", entry("mx_evenmore", "Zebra"));
@@ -281,21 +282,17 @@ it("groups by kind and all scopes and reads a reason bound to the current team f
   verdict(repo, "mx_personal", "broken");
   receipt(repo, "mx_teamrule", at(-1_000));
   receipt(repo, "mx_evenmore", at(-2_000));
-  writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(repo.id, ruleChangeKey(repo.path), JSON.stringify({
-    version: 1, checkout: repo.path,
-    entries: [{ id: "mx_teamrule", entry_hash: hash(readFileSync(file, "utf8")), reasons: ["Code changed in apps/api/main.ts"] }],
-  }));
   await page();
   const data = MachineKnowledgeLandingSchema.parse(await (await get("/landing")).json());
-  expect(data.needsLook.total).toBe(2);
-  expect(data.needsLook.items.map(({ why }) => why)).toEqual(["A check no longer holds", "Code changed in apps/api/main.ts"]);
+  expect(data.breakdown).toEqual({ personal: 4, team: 1, trial: 0 });
+  expect(data).not.toHaveProperty("needsLook");
   expect(data.groups.byKind[0].topItems.map(({ id }) => id)).toEqual(["mx_teamrule", "mx_evenmore", "mx_otherrule"]);
   expect(data.groups.byArea.map(({ pattern, repoId, count }) => [pattern, repoId, count])).toEqual([
     ["**", undefined, 3], ["apps/api/**", repo.id, 1], ...[repo.id, other.id].sort().map((id) => ["tests/**", id, 1]),
   ]);
   const scoped = MachineKnowledgeLandingSchema.parse(await (await get("/landing?repo=" + other.id)).json());
   expect(scoped.groups.byKind[0].count).toBe(1);
-  expect(scoped.needsLook.total).toBe(0);
+  expect(scoped.breakdown).toEqual({ personal: 1, team: 0, trial: 0 });
 });
 
 const itemPath = (repo: ReturnType<typeof project>, audience: Audience, id: string) =>
@@ -393,6 +390,7 @@ it("pages across dated retirement markers and retired team files, with metadata 
   const repo = project("repo");
   const other = project("other");
   const retirement = { reason: "Private reason", by: "mex forget", at: "2026-11-22" };
+  const forgottenMetadata = { reason: retirement.reason, disposition: "forgotten" };
   const observed = hint(repo);
   saveTombstone(writer, repo.id, observed, retirement);
   save(repo, "team", entry("mx_zzzzteam", "A retired team claim", { status: "retired", retired: retirement }));
@@ -407,20 +405,20 @@ it("pages across dated retirement markers and retired team files, with metadata 
   expect(first.items).toHaveLength(50);
   expect(first.nextCursor).toBeTruthy();
   expect(first.items.find(({ id }) => id === observed.mex.id)).toEqual({
-    id: observed.mex.id, repoId: repo.id, audience: "hint", at: "2026-11-22T00:00:00.000Z",
+    id: observed.mex.id, repoId: repo.id, audience: "hint", at: "2026-11-22T00:00:00.000Z", ...forgottenMetadata,
   });
   const response = await get(firstQuery + "&cursor=" + first.nextCursor);
   const second = MachineForgottenPageSchema.parse(await response.json());
   expect(second.items).toHaveLength(4);
   expect(second.items.slice(-2)).toEqual([
-    { id: "mx_zzzzteam", repoId: repo.id, audience: "onlyYou", at: "2026-11-22T00:00:00.000Z" },
-    { id: "mx_zzzzteam", repoId: repo.id, audience: "team", at: "2026-11-22T00:00:00.000Z" },
+    { id: "mx_zzzzteam", repoId: repo.id, audience: "onlyYou", at: "2026-11-22T00:00:00.000Z", ...forgottenMetadata },
+    { id: "mx_zzzzteam", repoId: repo.id, audience: "team", at: "2026-11-22T00:00:00.000Z", ...forgottenMetadata },
   ]);
   expect(second.nextCursor).toBeNull();
-  expect(JSON.stringify([first, second])).not.toMatch(/Private reason|retired (?:team|personal) claim|claim_hash|revision/u);
+  expect(JSON.stringify([first, second])).not.toMatch(/retired (?:team|personal) claim|claim_hash|revision/u);
 });
 
-function post(path: string, body: unknown, idempotency?: string, overrides: Record<string, string> = {}) {
+function post(path: string, body: unknown, idempotency: string = crypto.randomUUID(), overrides: Record<string, string> = {}) {
   return app.request(ORIGIN + "/api/v1/knowledge" + path, {
     method: "POST",
     body: JSON.stringify(body),
@@ -481,6 +479,7 @@ describe("Knowledge writes", () => {
     expect(readFileSync(file)).toEqual(before);
 
     const apply = { ...body, apply: true, previewRevision: preview.revision };
+    clock += DAY; // A reviewed edit keeps the time bound to its preview.
     const success = await post(path, apply, "apply");
     expect(success.status).toBe(200);
     expect(MachineKnowledgeDetailSchema.parse(await success.json()).text).toBe(body.text);
@@ -522,7 +521,7 @@ describe("Knowledge writes", () => {
         response = await post(path, { ...body, apply: true, previewRevision: preview.revision });
       }
       expect(response.status).toBe(200);
-      expect(await response.json()).toEqual({ id, repoId: repo.id, audience, at: "2026-11-24T00:00:00.000Z" });
+      expect(await response.json()).toMatchObject({ id, repoId: repo.id, audience, at: "2026-11-24T00:00:00.000Z", disposition: "forgotten" });
       expect((await get(itemPath(repo, audience, id))).status).toBe(404);
     }
     expect(readFileSync(file)).toEqual(raw);
@@ -530,7 +529,7 @@ describe("Knowledge writes", () => {
     expect((await page()).total).toBe(0);
     const forgotten = MachineForgottenPageSchema.parse(await (await get("/forgotten")).json());
     expect(forgotten.items.map(({ audience }) => audience).sort()).toEqual(["hint", "onlyYou", "team"]);
-    expect(JSON.stringify(forgotten)).not.toContain("Private retirement reason.");
+    expect(forgotten.items.every(item => item.reason === "Private retirement reason.")).toBe(true);
   });
 
   it("maps a real busy writer to a retryable 503 and lets the same key try again", async () => {
@@ -553,6 +552,7 @@ describe("Knowledge writes", () => {
     const repo = project("repo");
     const body = { repoId: repo.id, kind: "fact", text: "A test note" };
     expect((await post("/notes", body, undefined, { cookie: "" })).status).toBe(401);
+    expect((await post("/notes", body, "")).status).toBe(400);
     expect((await post("/notes", body, undefined, { origin: "https://example.test" })).status).toBe(403);
     expect((await post("/notes", body, undefined, { "x-mex-csrf": "" })).status).toBe(403);
     expect((await post("/notes", { ...body, repoId: "f-" + "a".repeat(24) })).status).toBe(404);
@@ -585,4 +585,104 @@ it("publishes knowledge after a snapshot and a write to every open tab", async (
     await Promise.all([a.cancel(), b.cancel()]);
     vi.useRealTimers();
   }
+});
+
+it("F1 and F4 page and search 10,050 items and 100,050 deliveries while the first snapshot builds", async () => {
+  const repo = project("large");
+  const count = 10_050;
+  const dir = join(home, "projects", repo.id, "notes");
+  mkdirSync(dir, { recursive: true });
+  const sample = serializeEntry(entry("mx_0000000", "Search all matching entries", {}, "Measure the long list."));
+  for (let index = 0; index < count; index++) {
+    const id = "mx_" + String(index).padStart(7, "0");
+    writeFileSync(join(dir, id + ".md"), sample.replace("mx_0000000", id));
+  }
+  receipt(repo, "mx_0000000", at(-1000));
+  hooks.exec(`WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i+1 FROM n WHERE i<100050)
+    INSERT INTO deliveries(id,session_id,agent_id,epoch,ts,moment,entry_id,form,tokens,action,project_id,checkout)
+    SELECT 'scale-' || i, d.session_id,d.agent_id,d.epoch,d.ts,d.moment,d.entry_id,d.form,d.tokens,d.action,d.project_id,d.checkout
+    FROM n CROSS JOIN (SELECT * FROM deliveries LIMIT 1) d`);
+  const start = performance.now();
+  expect((await page("?limit=50", false)).updatingSince).toBeDefined();
+  const firstResponse = performance.now() - start;
+  let first!: ReturnType<typeof MachineKnowledgePageSchema.parse>;
+  await expect.poll(async () => {
+    first = await page("?limit=50&q=matching%20entries", false);
+    return first.updatingSince;
+  }, { timeout: 15_000 }).toBeUndefined();
+  const ready = performance.now() - start;
+  expect(first.total).toBe(count);
+  expect(first.items).toHaveLength(50);
+  expect(first.partial?.some(({ note }) => note.includes("earlier uses"))).toBe(true);
+  const second = await page("?limit=50&q=matching%20entries&cursor=" + first.nextCursor);
+  expect(second.items).toHaveLength(50);
+  expect(second.items.some(item => first.items.some(other => other.key === item.key))).toBe(false);
+  expect(firstResponse).toBeLessThan(1_000);
+  console.log(`Knowledge scale: initial response ${Math.round(firstResponse)} ms; populated search ${Math.round(ready)} ms; next page ${Math.round(performance.now() - start - ready)} ms`);
+}, 20_000);
+
+it("matches Recall’s exact words in the body, kind and scope for inspection", async () => {
+  const repo = project("recall");
+  save(repo, "onlyYou", entry("mx_personal", "API boundaries", { scope: ["apps/api/**"] }, "a".repeat(550) + " Approve CAFÉ fixture revisions."));
+  save(repo, "onlyYou", entry("mx_mislead1", "Cafeteria fixtures"));
+  const q = "café, fixture apps rule";
+  const cli = recall(q, { ...location(), projectPath: repo.path, env });
+  expect(cli.entries.map(item => item.id)).toEqual(["mx_personal"]);
+  const items = await page("?q=" + encodeURIComponent(q));
+  expect(items.items.map(item => item.id)).toEqual(cli.entries.map(item => item.id));
+});
+
+it("J6 lists dropped trials with masked metadata and no claim or restore data", async () => {
+  const repo = project("trials");
+  const value = entry("mx_oldtrial", "A previously dropped trial");
+  saveTombstone(writer, repo.id, value, { at: "2026-11-22", by: "mex learn", reason: "ghp_123456789012345678901234567890" });
+  await page();
+  const result = MachineForgottenPageSchema.parse(await (await get("/forgotten?repo=" + repo.id)).json());
+  expect(result.items).toEqual([{ id: value.mex.id, repoId: repo.id, audience: "onlyYou", at: "2026-11-22T00:00:00.000Z",
+    disposition: "dropped", reason: "Reason hidden because it may contain a secret." }]);
+  expect(JSON.stringify(result)).not.toMatch(/previously dropped|ghp_|checks|restore/u);
+});
+
+it("counts the same given deliveries in Items, Home and Sessions", async () => {
+  const repo = project("shared-count");
+  const id = "mx_givenitem";
+  save(repo, "onlyYou", entry(id, "A given item"));
+  for (const action of ["given", "replaced", "withheld", "shadow"]) receipt(repo, id, at(-DAY), action);
+  receipt(repo, id, at(-DAY), "given", "correction");
+  receipt(repo, "mex:helper", at(-DAY));
+  const items = await page("?repo=" + repo.id);
+  const summary = await readHomeMetrics(location(), "UTC", NOW, new AbortController().signal);
+  const { detail } = agentSession(location(), "session-" + repo.id, NOW);
+  expect(items.items[0].givenIn7Days).toBe(2);
+  expect(items.items[0].givenIn7Days).toBe(summary.activity.reduce((sum, day) => sum + day.gave, 0));
+  expect(items.items[0].givenIn7Days).toBe(detail.session.gave);
+});
+
+it("C7 keeps a separately registered nested Git project out of its parent’s Items", async () => {
+  const outer = project("monorepo", true);
+  const innerPath = join(outer.path, "packages", "independent");
+  mkdirSync(innerPath, { recursive: true });
+  git(innerPath, "init", "-b", "main");
+  git(innerPath, "-c", "user.name=MEX Test", "-c", "user.email=mex@example.test", "commit", "--allow-empty", "-m", "Start the nested repo");
+  const inner = { id: writer.register(projectIdentity(innerPath)).id, path: innerPath };
+  expect(inner.id).not.toBe(outer.id);
+  save(outer, "onlyYou", entry("mx_outer01", "Outer scope", { scope: ["packages/core/**"] }));
+  save(inner, "onlyYou", entry("mx_inner01", "Inner scope", { scope: ["src/**"] }));
+  const parent = await page("?repo=" + outer.id);
+  expect(parent.items.map(item => item.id)).toEqual(["mx_outer01"]);
+  const nested = await page("?repo=" + inner.id);
+  expect(nested.items.map(item => item.id)).toEqual(["mx_inner01"]);
+});
+
+it("G6 replays a simultaneous wrong report with one retirement", async () => {
+  const repo = project("repo");
+  const id = "mx_wrongitem";
+  save(repo, "onlyYou", entry(id, "An old claim"));
+  const current = await detail(repo, "onlyYou", id);
+  const path = itemPath(repo, "onlyYou", id) + "/wrong";
+  const body = { expectedRevision: current.revision, reason: "The code changed.", allAlong: false };
+  const [first, second] = await Promise.all([post(path, body, "wrong-once"), post(path, body, "wrong-once")]);
+  expect([first.status, second.status]).toEqual([200, 200]);
+  expect(await first.json()).toEqual(await second.json());
+  expect(writer.setting(repo.id, "knowledge.retired." + id)).toContain('"by":"mex wrong"');
 });
