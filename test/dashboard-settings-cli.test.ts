@@ -138,8 +138,8 @@ it("changes the machine's existing background work switch", () => {
 });
 
 it("shares the UI preference across the CLI, the launch getter and all repositories", () => {
-  expect(getUi({ home })).toBe("browser");
-  expect(config(first, "get", "ui").stdout.trim()).toBe("browser");
+  expect(getUi({ home })).toBe("terminal");
+  expect(config(first, "get", "ui").stdout.trim()).toBe("terminal");
   expect(existsSync(home)).toBe(false);
   const invalid = config(first, "set", "ui", "desktop");
   expect(invalid.status).toBe(1);
@@ -162,6 +162,7 @@ it("shares the UI preference across the CLI, the launch getter and all repositor
 });
 
 it("keeps both terminal setup flags to one invocation", () => {
+  expect(config(first, "set", "ui", "browser").status).toBe(0);
   const once = mex(first, "setup", "--terminal", "--folder", "--no-wait");
   expect(once.status, once.stderr).toBe(0);
   expect(once.stdout).toContain("MEX - first");
