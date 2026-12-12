@@ -163,6 +163,7 @@ function setState(db: DatabaseSync, job: JobRow, to: JobState, fields: Partial<J
   const next: JobRow = { ...job, ...fields, state: to, updated_at: now() };
   if (TERMINAL_STATES.includes(to)) { next.finished_at = next.updated_at; next.owner = null; next.request = null; }
   if (TERMINAL_STATES.includes(to) && !TERMINAL_STATES.includes(job.state)) {
+    db.prepare("DELETE FROM settings WHERE scope='manual-job' AND key=?").run(job.id);
     try { kinds.get(job.kind)?.ended?.(next, db); } catch { /* cleanup is best effort; the state change stands */ }
   }
   if (to === "queued" || to === "paused" || to === "waiting") next.owner = null;
@@ -182,6 +183,8 @@ export interface EnqueueOptions {
   projectId?: string | null;
   params?: unknown;
   tokensEstimate?: number;
+  /** This work was requested by a person and can run with automatic background work off. */
+  manual?: boolean;
   /** Runs inside the insert transaction, before any other process can claim the new job. Not called when one is already open. */
   seed?: (db: DatabaseSync, job: JobRow) => void;
 }
@@ -203,7 +206,10 @@ export function enqueueJob(writer: RecordWriter, options: EnqueueOptions, before
     const unfinished = writer.db.prepare(`SELECT * FROM jobs WHERE kind=? AND project_id IS ? AND state NOT IN ('done','done with gaps','failed','cancelled')
       ORDER BY created_at LIMIT 64`).all(kind.name, projectId) as unknown as JobRow[];
     const open = unfinished.find(row => { try { return kind.joins ? kind.joins(row, options.params) : true; } catch { return true; } });
-    if (open) return { job: open, existing: true };
+    if (open) {
+      if (options.manual) markManualJob(writer, open.id);
+      return { job: open, existing: true };
+    }
     const ts = now();
     const id = randomUUID();
     beforeInsert?.(id);
@@ -211,12 +217,17 @@ export function enqueueJob(writer: RecordWriter, options: EnqueueOptions, before
       VALUES(?,?,?,'queued',NULL,NULL,0,?,?,?,?)`).run(id, projectId, kind.name, options.tokensEstimate ?? null, ts, ts,
       JSON.stringify(options.params ?? {}));
     const job = getJob(writer.db, id)!;
+    if (options.manual) markManualJob(writer, id);
     options.seed?.(writer.db, job);
     return { job, existing: false };
   });
 }
 
 type JobExpectation = Pick<JobRow, "state" | "params"> & Partial<Pick<JobRow, "reason">>;
+
+function markManualJob(writer: RecordWriter, id: string): void {
+  writer.db.prepare("INSERT OR IGNORE INTO settings(scope,key,value) VALUES('manual-job',?,'true')").run(id);
+}
 
 /** Pause, cancel or resume. A view can also check its revision under the write lock. */
 export function requestJob(writer: RecordWriter, id: string, action: "pause" | "cancel" | "resume", expected?: JobExpectation | ((job: JobRow) => void), approvedParams?: string): JobRow {
@@ -234,9 +245,13 @@ export function requestJob(writer: RecordWriter, id: string, action: "pause" | "
           writer.db.prepare("UPDATE jobs SET params=? WHERE id=?").run(approvedParams, id);
           job.params = approvedParams;
         }
+        markManualJob(writer, id);
         return setState(writer.db, job, "queued", { failures: 0, reason: null, request: null });
       }
-      if (job.state === "running" && job.request === "pause") return setState(writer.db, job, "running", { request: null });
+      if (job.state === "running" && job.request === "pause") {
+        markManualJob(writer, id);
+        return setState(writer.db, job, "running", { request: null });
+      }
       throw new Error(`A ${job.state} job can't be resumed.`);
     }
     // A failed job can still be cancelled (or resumed); the others are final.
@@ -299,13 +314,14 @@ export function recoverInterruptedJobs(writer: RecordWriter, self: string, alive
  * once even during its backoff, so a setting that changed is picked up. Ceiling
  * and "MEX is off" still stay put. A `soon` wait is never forced early.
  */
-export function requeueReadyJobs(writer: RecordWriter, jobId?: string, options?: { admitBlocked?: boolean }): number {
+export function requeueReadyJobs(writer: RecordWriter, jobId?: string, options?: { admitBlocked?: boolean; only?: ReadonlySet<string> }): number {
   recoverModelBatches(writer);
   const waiting = (jobId === undefined
     ? writer.db.prepare("SELECT * FROM jobs WHERE state='waiting'").all()
     : writer.db.prepare("SELECT * FROM jobs WHERE state='waiting' AND id=?").all(jobId)) as unknown as JobRow[];
   let moved = 0;
   for (const job of waiting) {
+    if (options?.only && !options.only.has(job.id)) continue;
     const kind = kinds.get(job.kind);
     let ready = false;
     const blocked = job.wait_hold === "blocked" || job.wait_hold == null;
@@ -548,7 +564,7 @@ export interface StuckJob { label: string; reason: string }
 export interface HelperWork { running: number; occupied: boolean; stuck: StuckJob[] }
 
 type WorkRow = {
-  state: string; kind: string; reason: string | null; wait_hold: string | null;
+  id: string; state: string; kind: string; reason: string | null; wait_hold: string | null;
   project_id: string | null; request: string | null; checkpoint: string | null;
 };
 type WorkSource = {
@@ -591,9 +607,9 @@ const DEFAULT_IDLE_MS = 15 * 60_000;
  * cannot be read, assume something is in progress so a schema problem cannot
  * stop the helper early.
  */
-export function helperWork(source: WorkSource, now = Date.now(), idleMs = DEFAULT_IDLE_MS): HelperWork {
+export function helperWork(source: WorkSource, now = Date.now(), idleMs = DEFAULT_IDLE_MS, only?: ReadonlySet<string>): HelperWork {
   try {
-    const sql = `SELECT state, kind, reason, wait_hold, project_id, request, checkpoint FROM jobs WHERE state IN ('queued','running','waiting') ORDER BY updated_at DESC`;
+    const sql = `SELECT id, state, kind, reason, wait_hold, project_id, request, checkpoint FROM jobs WHERE state IN ('queued','running','waiting') ORDER BY updated_at DESC`;
     const rows = typeof source.all === "function"
       ? source.all<WorkRow>(sql)
       : source.db
@@ -604,6 +620,7 @@ export function helperWork(source: WorkSource, now = Date.now(), idleMs = DEFAUL
     let occupied = false;
     const stuck: StuckJob[] = [];
     for (const row of rows) {
+      if (only && !only.has(row.id)) continue;
       const label = kinds.get(row.kind)?.label ?? "A job";
       if (row.state === "running") { running++; occupied = true; continue; }
       if (row.state === "queued") {
