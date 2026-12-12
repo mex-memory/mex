@@ -29,12 +29,14 @@ import type { CodeMapLine } from "./graph/doctor-line.js";
 import { BACKGROUND_RESUME, readUsageLimit, usageLimitMessage } from "./learn-deeper/usage-limit.js";
 import { Rich } from "./repo-start/rich.js";
 import { renderFindings, screenMode, type ScreenMode } from "./repo-start/screen.js";
+import type { RecordDatabaseHealth } from "./record/health.js";
 
 type Switch = "on" | "off" | "unknown";
 export interface AgentStatus { agent: Agent; installed: boolean | null; events: number | null; lastCall?: string; }
 export interface KnowledgeStatus { personal: number; team: number; hints: number; checks: Record<Verdict, number> | null; }
 export interface StatusView {
   version: string;
+  database?: RecordDatabaseHealth;
   outputLevers?: "on" | "off";
   agentDefaults?: "on" | "off";
   defaultsReport?: DefaultsReport;
@@ -247,6 +249,13 @@ function gitPathBlocked(directory: string): CodeMapLine | undefined {
 
 export function statusProblems(view: StatusView, now = Date.now()): string[] {
   const problems: string[] = [];
+  if (view.database && !view.database.readable) {
+    const health = view.database;
+    const next = health.pendingRestore ? " Run mex doctor backups to get the resume command."
+      : health.copies.length && (health.code === "RECORD_DB_UNREADABLE" || health.code === "RECORD_DB_MISSING")
+        ? " Run mex doctor backups to choose a copy." : "";
+    problems.push(`${health.code}: ${health.message}${next}`);
+  }
   for (const agent of view.agents) {
     if (agent.installed === false) problems.push(`${NAMES[agent.agent]} hooks missing or incomplete: run mex install`);
     if (agent.installed === null) problems.push(`${NAMES[agent.agent]} hooks unknown: run mex install --dry-run`);
@@ -255,7 +264,9 @@ export function statusProblems(view: StatusView, now = Date.now()): string[] {
   if (view.repository?.state === "unknown") problems.push("Repo controls unknown: run mex on to turn MEX on here");
   if (view.repository && !view.knowledge) problems.push("Knowledge unknown: run mex check for details");
   if (view.knowledge && !view.knowledge.checks) problems.push("Cached checks unknown: run mex check for details");
-  if (!view.background || !view.modelUse) problems.push("Background records unknown: run mex jobs --json for details");
+  if ((!view.database || view.database.readable) && (!view.background || !view.modelUse)) {
+    problems.push("Background records unknown: run mex jobs --json for details");
+  }
   const late = lateHookErrors(view.hookErrors, now, view.hooksSetAside);
   if (late.length > 0) {
     problems.push(`${late.length} hook error${late.length === 1 ? "" : "s"} in the last 7 days, since ${hookErrorDate(late[0]!.at)}: see the list above; if they repeat, run mex install and report the details`);
@@ -389,7 +400,12 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
   return options.ascii ? text.replace(/·/gu, "-").replace(/✓/gu, "ok").replace(/✗/gu, "!") : text;
 }
 export async function runStatus(options: { json?: boolean; doctor?: boolean } = {}): Promise<void> {
-  const view = readStatus(), problems = options.doctor ? statusProblems(view) : undefined;
+  const view = readStatus();
+  if (options.doctor) {
+    const { recordDatabaseHealth } = await import("./record/health.js");
+    view.database = recordDatabaseHealth();
+  }
+  const problems = options.doctor ? statusProblems(view) : undefined;
   if (view.deepAnalysis && view.deepAnalysisPaused && view.repository?.state === "on") {
     const { backgroundStatus } = await import("./record/background.js");
     const status = attempt(() => {
