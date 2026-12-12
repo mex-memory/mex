@@ -34,8 +34,9 @@ function findings(run: MachineSetupRun) {
   return words.join(" · ") || (run.state === "done" ? "Quick setup finished" : "Quick setup in progress");
 }
 
-function analysis(repo: MachineRepoSetup | undefined, waiting: boolean) {
+function analysis(repo: MachineRepoSetup | undefined, waiting: boolean, unread: boolean) {
   const state = repo?.steps.find(step => step.kind === "learn-deeper")?.state;
+  if (!state && unread) return "Deep analysis · status unavailable";
   if (!state && waiting) return "Deep analysis · checking status";
   const text = {
     queued: "next in line", running: "running", paused: "paused", waiting: "waiting",
@@ -71,7 +72,8 @@ export default function SetupJourneyPage({ page, live, notices, search }: {
     return {
       id: repoFor(run)?.repoId ?? run.runId, name: run.name, questions: repoFor(run)?.questions ?? [],
       unread: !!(query?.isError || query?.data?.issue),
-      waiting: query?.data?.repo === undefined && !!query || setupInProgress(run),
+      waiting: !!query && query.data?.repo === undefined || setupInProgress(run) &&
+        run.steps.some(step => (step.kind === "rules" || step.kind === "facts") && (step.state === "pending" || step.state === "running")),
     };
   });
   const questionCounts = groups.map(group => ({ name: group.name, count: group.questions.filter(q => !q.outcome).length }));
@@ -80,7 +82,7 @@ export default function SetupJourneyPage({ page, live, notices, search }: {
   const journey = setupJourney(runs, questionCounts, search);
   const href = (page: Parameters<typeof dashboardPath>[0]) => dashboardPath(page) + search;
   const goOn = href("deepOffer");
-  const needsHelp = runs.some(setupNeedsHelp);
+  const needsHelp = runs.some(run => setupNeedsHelp(run) || repoFor(run)?.missingCheckout);
   const stillPreparing = runs.some(run => setupInProgress(run) && !run.steps.some(step => step.kind === "rules" && (step.state === "done" || step.state === "gaps")));
   const ready = !!runs.length && !needsHelp && !stillPreparing;
   const needsApproval = agents.data?.agents?.some(agent => agent.id === "codex" && agent.detected === true && agent.trust === "needsApproval");
@@ -124,15 +126,18 @@ export default function SetupJourneyPage({ page, live, notices, search }: {
           <ul className={styles.results} role="list" aria-label="Setup results">
             {runs.map(run => {
               const repo = repoFor(run);
-              const loading = !!run.repoId && details.get(run.repoId)?.data?.repo === undefined;
+              const query = run.repoId ? details.get(run.repoId) : undefined;
+              const loading = !!query && query.data?.repo === undefined;
+              const missing = repo?.missingCheckout;
               return <li className={styles.result} key={run.runId}>
                 <div>
                   <h2 className={styles.repoName}>{run.name}</h2>
-                  <p>{findings(run)}</p>
+                  <p>{missing ? "The repo folder is missing." : findings(run)}</p>
                   {setupNeedsHelp(run) && <Link to={href("quick")}>Open Quick setup</Link>}
+                  {missing && <Link to={dashboardPath("setup", repo.repoId) + search}>Open repo Setup</Link>}
                 </div>
                 <p className={styles.deepState} data-running={repo?.steps.some(step => step.kind === "learn-deeper" && step.state === "running") || undefined}>
-                  {analysis(repo, loading)}
+                  {analysis(repo, loading, !!(query?.isError || query?.data?.issue))}
                 </p>
               </li>;
             })}

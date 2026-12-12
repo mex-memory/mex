@@ -76,6 +76,7 @@
 .steps li[aria-current] .marker::after { content: ""; width: 8px; height: 8px; border-radius: 50%; background: var(--brand); }
 
 .main { display: grid; gap: 24px; min-width: 0; }
+.main:focus-visible { outline: none; }
 .main > :empty, .addSection > p:empty { display: none; }
 .heading p:first-child { margin: 0; color: var(--muted-foreground); font-size: 13px; }
 .heading h1 { margin: 6px 0 10px; font-size: 34px; letter-spacing: -.02em; font-weight: 600; line-height: 1.15; }

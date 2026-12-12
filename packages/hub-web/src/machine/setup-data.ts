@@ -89,10 +89,12 @@ export function useLiveSetup({ events, csrfToken, reportDataError }: ControlConn
     },
     replyToQuestion(_repo, id, choice) {
       const revision = waiting.find(q => q.id === id)?.revision;
-      if (revision) apply(key => api.answer({ action: "answer", question: { id, revision }, choice }, key), questionsSaved);
+      if (revision && (choice === "1" || choice === "2" || choice === "3" || choice === "skip")) {
+        apply(key => api.answer({ action: "answer", question: { id, revision }, choice }, key), questionsSaved);
+      }
     },
     skipQuestions() {
-      const questions = waiting.filter(({ id }) => !outcomes.some(q => q.id === id)).map(({ id, revision }) => ({ id, revision }));
+      const questions = waiting.flatMap(({ id, revision }) => revision && !outcomes.some(q => q.id === id) ? [{ id, revision }] : []);
       if (questions.length) apply(key => api.answer({ action: "skipAll", questions }, key), questionsSaved);
     },
   };

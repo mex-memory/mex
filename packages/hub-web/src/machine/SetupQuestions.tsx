@@ -64,7 +64,7 @@ export function SetupQuestions({ groups, live, preview, disabled, onContinue, on
   onRetry?: () => void;
   refresh?: () => Promise<void>;
 }) {
-  const heading = useRef<HTMLHeadingElement>(null);
+  const section = useRef<HTMLElement>(null);
   const id = useId();
   const [choices, setChoices] = useState<Record<string, Choice>>({});
   const [outcomes, setOutcomes] = useState<Record<string, MachineSetupQuestion>>({});
@@ -80,7 +80,7 @@ export function SetupQuestions({ groups, live, preview, disabled, onContinue, on
 
   function submit(skip: boolean) {
     if (locked) return;
-    heading.current?.focus({ preventScroll: true });
+    section.current?.focus({ preventScroll: true });
     setFeedback({});
     const visible = new Set(groups.flatMap(group => group.questions.map(question => questionKey(group, question))));
     if (!live) {
@@ -99,8 +99,8 @@ export function SetupQuestions({ groups, live, preview, disabled, onContinue, on
       let ok = true;
       for (const group of groups) {
         const active = pending(group);
-        const answers = active.flatMap(question => {
-          const choice = skip ? "skip" : choices[questionKey(group, question)];
+        const answers = active.flatMap<{ question: { id: string; revision: string }; choice: Choice | "skip" }>(question => {
+          const choice: Choice | "skip" | undefined = skip ? "skip" : choices[questionKey(group, question)];
           return choice && question.revision ? [{ question: { id: question.id, revision: question.revision }, choice }] : [];
         });
         if (!answers.length) continue;
@@ -128,8 +128,8 @@ export function SetupQuestions({ groups, live, preview, disabled, onContinue, on
   }
 
   return (
-    <section className={styles.questions} aria-labelledby={id}>
-      <h2 id={id} ref={heading} tabIndex={-1}>Setup questions</h2>
+    <section className={styles.questions} aria-labelledby={id} ref={section} tabIndex={-1}>
+      <h2 id={id} className={onContinue ? styles.srOnly : undefined}>Setup questions</h2>
       {groups.map(group => {
         const pendingHere = pending(group);
         const results = [
@@ -138,7 +138,7 @@ export function SetupQuestions({ groups, live, preview, disabled, onContinue, on
         ];
         return (
           <section className={styles.repoQuestions} aria-label={group.name + " questions"} key={group.id}>
-            <h3 className={styles.repoName}>{group.name}</h3>
+            {(pendingHere.length > 0 || results.length > 0) && <h3 className={styles.repoName}>{group.name}</h3>}
             {!pendingHere.length && !results.length && <p className={styles.empty}>
               {group.unread ? `Couldn’t read questions for ${group.name}.` : group.waiting ? `MEX is still checking ${group.name}.` : `${group.name} has none.`}
             </p>}

@@ -1,6 +1,6 @@
 import { useId, useRef, useState } from "react";
 import type { MachineSetupRun } from "@mex/hub-contracts/machine";
-import { Circle, CircleCheck, CircleMinus, CirclePause, CircleX, LoaderCircle, TriangleAlert } from "lucide-react";
+import { Check, Circle, CircleMinus, CirclePause, CircleX, LoaderCircle, TriangleAlert } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
 import { Button } from "../components/primitives/button";
 import type { ControlConnection } from "./data";
@@ -24,7 +24,7 @@ const markers = {
   pending: [Circle, "Pending"],
   running: [LoaderCircle, "Running"],
   waiting: [CirclePause, "Waiting"],
-  done: [CircleCheck, "Done"],
+  done: [Check, "Done"],
   gaps: [TriangleAlert, "Done with gaps"],
   failed: [CircleX, "Failed"],
   skipped: [CircleMinus, "Skipped"],
@@ -76,14 +76,16 @@ export function SetupRunCard({ run, live }: { run: MachineSetupRun; live?: Contr
           const state = run.state === "waiting" && step.state === "running" ? "waiting" : step.state;
           const [Icon, label] = markers[state];
           const progress = state === "running" && step.progress?.total ? step.progress : undefined;
+          const files = step.kind === "rules" && state === "done" && step.details?.length ? step.details : undefined;
           return <li key={step.kind} data-state={state}>
             <Icon aria-hidden="true" />
             <div>
               <span className={styles.srOnly}>{label}. </span>
               <SetupText text={step.text} />
+              {files && <span className={styles.detail}> ({files.join(", ")})</span>}
               {progress && <span className={styles.progressCount}> · {progress.done.toLocaleString("en-US")} of {progress.total.toLocaleString("en-US")}</span>}
               {progress && <progress aria-label={steps[step.kind]} max={progress.total} value={Math.min(progress.done, progress.total)} />}
-              {step.details?.map((detail, index) => <p className={styles.detail} key={index}><SetupText text={detail} /></p>)}
+              {!files && step.details?.map((detail, index) => <p className={styles.detail} key={index}><SetupText text={detail} /></p>)}
             </div>
           </li>;
         })}
