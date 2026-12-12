@@ -1,11 +1,12 @@
 import type { MachineCheckout } from "@mex/hub-contracts/machine";
-import { Check, Clock3, Power } from "lucide-react";
+import { Check, Clock3, Folder, Power, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
+import { Button } from "../components/primitives/button";
 import { Card, CardContent, CardHeader } from "../components/primitives/card";
 import { localDateTime } from "./local-time";
 import type { ConnectionProblem } from "./connection";
-import { CommandCard, CopyButton, OPEN_MEX_COMMAND } from "./ui";
+import { CommandCard, CopyButton, OPEN_MEX_COMMAND, TERMINAL_SETUP_COMMAND } from "./ui";
 import styles from "./machine.module.css";
 
 export function RelinkPage({ rejectedLink }: { rejectedLink: boolean }) {
@@ -30,6 +31,28 @@ export function ConnectionProblemPage({ problem }: { problem: ConnectionProblem 
     <CommandCard command={OPEN_MEX_COMMAND} title={problem.kind === "removed" ? "MEX was removed" : "MEX stopped running"}>
       {problem.kind === "missingHome" && <p>MEX’s data folder is missing.</p>}
       <p>Type <code>{OPEN_MEX_COMMAND}</code> in a terminal to open MEX again.</p>
+    </CommandCard>
+  );
+}
+
+export function FolderNotice({ path, setupHref, dismiss }: { path: string; setupHref: string; dismiss: () => void }) {
+  return (
+    <aside aria-label="Folder setup" className={styles.folderNotice}>
+      <Folder aria-hidden="true" />
+      <div>
+        <p>This folder isn’t set up yet · <Link to={setupHref}>Set it up</Link></p>
+        <code>{path}</code>
+      </div>
+      <Button aria-label="Dismiss folder notice" onClick={dismiss} size="icon-sm" type="button" variant="ghost"><X aria-hidden="true" /></Button>
+    </aside>
+  );
+}
+
+export function TerminalSetupPage({ folder }: { folder?: string | null }) {
+  return (
+    <CommandCard command={TERMINAL_SETUP_COMMAND} title="Set up a repo">
+      {folder && <p><code className={styles.folderPath}>{folder}</code></p>}
+      <p>Open the repo in a terminal and run <code>{TERMINAL_SETUP_COMMAND}</code>.</p>
     </CommandCard>
   );
 }

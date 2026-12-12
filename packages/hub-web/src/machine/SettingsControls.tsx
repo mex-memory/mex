@@ -259,7 +259,7 @@ function CheckoutDeadlineDialog({ path, finalFocus, onClose, onSave }: {
   );
 }
 
-export function PowerSettings({ settings, edits }: { settings: MachineSettings; edits: SettingsEdits }) {
+export function PowerSettings({ settings, edits, repoOnly }: { settings: MachineSettings; edits: SettingsEdits; repoOnly?: boolean }) {
   const [deadline, setDeadline] = useState<{ path: string | null; cycle: number }>({ path: null, cycle: 0 });
   const select = useRef<HTMLSelectElement>(null);
   const setPower = (path: string, power: CheckoutPower) => edits.save(path, { type: "checkoutPower", path, power });
@@ -267,11 +267,11 @@ export function PowerSettings({ settings, edits }: { settings: MachineSettings; 
 
   return (
     <SettingsSection icon={Power} id="power" title="MEX on or off">
-      <ToggleSetting
+      {!repoOnly && <ToggleSetting
         disabled={edits.disabled} description={settings.everywhere.enabled ? "Let MEX run on this machine." : "Shared rule files may still be loaded by your agent."}
         label="MEX everywhere" onChange={(enabled) => edits.save("globalPower", { type: "globalPower", enabled })}
         saved={edits.savedFor("globalPower")} setting={settings.everywhere} title="Everywhere"
-      />
+      />}
       <div className={styles.powerGroups}>
         <div className={styles.powerGroup}>
           <h3 className={styles.rowGroup}>Checkouts</h3>
@@ -285,8 +285,8 @@ export function PowerSettings({ settings, edits }: { settings: MachineSettings; 
         </div>
         <div className={styles.powerGroup}>
           <h3 className={styles.rowGroup}>Capture</h3>
-          <ToggleSetting disabled={edits.disabled} description="Delivery has its own off switches." onChange={(enabled) => edits.save("capture", { type: "capture", enabled })}
-            saved={edits.savedFor("capture")} setting={settings.capture} title="Capture everywhere" />
+          {!repoOnly && <ToggleSetting disabled={edits.disabled} description="Delivery has its own off switches." onChange={(enabled) => edits.save("capture", { type: "capture", enabled })}
+            saved={edits.savedFor("capture")} setting={settings.capture} title="Capture everywhere" />}
           {settings.repos.map(({ id, name, capture }) => (
             <ToggleSetting disabled={edits.disabled} description="Applies across this repo’s checkouts." key={id} label={"Capture for " + name}
               onChange={(enabled) => edits.save("capture-" + id, { type: "capture", repoId: id, enabled })}

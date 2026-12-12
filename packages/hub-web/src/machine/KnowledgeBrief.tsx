@@ -183,3 +183,13 @@ export function KnowledgeBrief(props: BriefProps) {
     </Dialog>
   );
 }
+
+export function KnowledgeBriefPage(props: BriefProps) {
+  const initialFocus = useRef<HTMLSelectElement>(null);
+  return (
+    <section aria-labelledby="brief-title" className={styles.briefPage}>
+      <h2 id="brief-title">Preview brief</h2>
+      <BriefForm {...props} initialFocus={initialFocus} />
+    </section>
+  );
+}

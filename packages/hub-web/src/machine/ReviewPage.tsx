@@ -177,8 +177,8 @@ function ReviewView({ project, projects, review, queue, fixtureCards, card: live
   }
 
   const toastLink = toast && (toast.outcome === "retired"
-    ? repoPrefix(repoId) + "/knowledge/forgotten" + location.search + "#" + encodeURIComponent(toast.knowledgeKey)
-    : repoPrefix(repoId) + "/knowledge/" + encodeURIComponent(toast.knowledgeKey) + location.search);
+    ? repoPrefix(repoId) + "/knowledge/items/forgotten" + location.search + "#" + encodeURIComponent(toast.knowledgeKey)
+    : repoPrefix(repoId) + "/knowledge/items/" + encodeURIComponent(toast.knowledgeKey) + location.search);
 
   return (
     <div className={styles.page} data-detail={Boolean(cardKey)} onKeyDown={keyDown} ref={page}>

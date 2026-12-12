@@ -8,6 +8,7 @@ import { Card, CardContent, CardHeader } from "../components/primitives/card";
 import styles from "./machine.module.css";
 
 export const OPEN_MEX_COMMAND = "mex hub";
+export const TERMINAL_SETUP_COMMAND = "mex setup --terminal";
 
 export function HubBrand() {
   return (
@@ -53,16 +54,18 @@ export function CopyButton({ text, path = false, iconOnly = path }: {
   );
 }
 
-export function HubPageHeader({ title, subtitle, action, titleRef }: {
+export function HubPageHeader({ title, subtitle, action, titleRef, level = 1 }: {
   title: string;
   subtitle: string;
   action?: ReactNode;
   titleRef?: Ref<HTMLHeadingElement>;
+  level?: 1 | 2;
 }) {
+  const Heading = level === 2 ? "h2" : "h1";
   return (
     <header className={styles.pageHeader}>
       <div>
-        <h1 className={styles.pageTitle} ref={titleRef} tabIndex={titleRef ? -1 : undefined}>{title}</h1>
+        <Heading className={level === 2 ? styles.subpageTitle : styles.pageTitle} ref={titleRef} tabIndex={titleRef ? -1 : undefined}>{title}</Heading>
         <p className={styles.muted}>{subtitle}</p>
       </div>
       {action}
@@ -182,7 +185,6 @@ export function ThemeToggle() {
       variant="ghost"
     >
       <Icon aria-hidden="true" />
-      <span>{THEME_LABEL[preference]}</span>
     </Button>
   );
 }

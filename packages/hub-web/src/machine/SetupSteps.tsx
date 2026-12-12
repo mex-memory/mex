@@ -71,7 +71,7 @@ function StepRow({ step, repo, search, changeStep, disabled }: {
   const earlierUnfinished = repo.steps.some(({ kind, state }) => kind !== "learn-deeper" && setupUnfinished(state));
   const progressText = progress?.message ?? (paid && phase === "queued" && earlierUnfinished
     ? "Starts after the code map and other setup work." : undefined);
-  const jobHref = repoPrefix(repo.repoId) + "/jobs" + search + jobHash(jobId);
+  const jobHref = repoPrefix(repo.repoId) + "/activity/jobs" + search + jobHash(jobId);
 
   return (
     <li className={styles.step}>

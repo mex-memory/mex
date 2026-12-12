@@ -97,7 +97,7 @@ function AgentCard({ agent, search, onRepair }: { agent: MachineAgent; search: s
       <AgentFacts agent={agent} />
       {agent.statusNote && <p className={styles.panelNote}>{agent.statusNote}</p>}
       <footer className={styles.cardFooter}>
-        <Link aria-label={"Details for " + agent.name} className={styles.detailsLink} ref={details} to={"/agents/" + agent.id + search}>
+        <Link aria-label={"Details for " + agent.name} className={styles.detailsLink} ref={details} to={"/settings/agents/" + agent.id + search}>
           Details <ArrowRight aria-hidden="true" />
         </Link>
         <RepairButton agent={agent} fallback={() => details.current} onRepair={onRepair} />
@@ -144,7 +144,7 @@ function AgentsView({ preview, load, issue, pathWarning, updating }: {
   const [toast, setToast] = useState("");
   const focusAfterDialog = useRef<() => HTMLElement | false>(() => false);
   const detailTitle = useRef<HTMLHeadingElement>(null);
-  const overviewHref = "/agents" + search;
+  const overviewHref = "/settings/agents" + search;
 
   const openRepair: OpenRepair = (target, trigger, fallback) => {
     if (!preview || applying.pending) return;
