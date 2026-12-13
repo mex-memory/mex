@@ -214,3 +214,29 @@ describe("hook guard routes (T, V)", () => {
     expect((await request("/hook-problems?x=1")).status).toBe(400);
   });
 });
+
+describe("dashboard open checks the hooks (step 6 follow-up)", () => {
+  it("a dashboard opened from the terminal with no background checks the hooks, at most once per period", async () => {
+    await install();
+    rewrite();
+    expect((await request("/session")).status).toBe(200);
+    await app.hookCheckSettled();
+    const read = MachineHookGuardSchema.parse(await (await request("/hook-guard")).json());
+    expect(read.activity.filter(item => item.agent === "claude-code")).toHaveLength(1);
+    expect(Object.keys(parseSettings(readFileSync(claude())).hooks as object)).toEqual(EVENTS["claude-code"]);
+    rewrite();
+    expect((await request("/session")).status).toBe(200);
+    await app.hookCheckSettled();
+    expect(parseSettings(readFileSync(claude())).hooks).toBeUndefined();
+  });
+
+  it("a dashboard the background serves leaves hook checks to the background", async () => {
+    await install();
+    rewrite();
+    app.close();
+    app = createMachineHubApp({ ...location(), homeId: "step6", sessions, env, agentEntry: entry, agentUserHome: base, version: "0.9.0", mode: "background" });
+    expect((await request("/session")).status).toBe(200);
+    await app.hookCheckSettled();
+    expect(parseSettings(readFileSync(claude())).hooks).toBeUndefined();
+  });
+});

@@ -17,7 +17,8 @@ import { validateHubRequestPath, type HubAssetManifest } from "../static/assets.
 import { AgentRepair, machineBusy } from "./agent-repair.js";
 import { refreshedAgent, takeAgentsSnapshot, type AgentsSnapshotOptions } from "./agents-snapshot.js";
 import { readHookGuardView, readHookProblems } from "./hook-guard-view.js";
-import { resolveHookRestore } from "../../install/hook-guard.js";
+import { checkHookGuard, HOOK_GUARD_PERIOD_MS, resolveHookRestore } from "../../install/hook-guard.js";
+import { backgroundStatus } from "../../record/background.js";
 import { ControlSnapshot } from "./control-snapshot.js";
 import { HubEvents } from "./events.js";
 import { SetupFolders } from "./folders.js";
@@ -140,6 +141,27 @@ export function createMachineHubApp(options: MachineHubOptions) {
     "MEX’s checks couldn’t run. Run mex doctor in a terminal.");
   const events = new HubEvents(location, home, knowledge, now, keepOpen, { agents: agentRead, settings: settingsRead, uninstall: uninstallRead, setup, ruleFiles },
     [{ read: () => settingsFingerprint(location), changed: () => { settingsRead.refresh(); uninstallRead.refresh(); } }]);
+  // A dashboard opened from the terminal with no background process still checks the hooks:
+  // at most once per background period, after the page has its answer, and never on the request path.
+  let hookCheckAt = Number.NEGATIVE_INFINITY;
+  let hookCheck: Promise<void> | undefined;
+  let closed = false;
+  const dashboardHookCheck = () => {
+    if (options.mode !== "terminal" || hookCheck || closed || now() - hookCheckAt < HOOK_GUARD_PERIOD_MS) return;
+    hookCheckAt = now();
+    hookCheck = new Promise<void>(resolve => setImmediate(resolve)).then(async () => {
+      if (closed || removedHere) return;
+      const reader = openRecordReadOnly(location);
+      let running = false;
+      try { running = !!reader && !reader.diagnostic && backgroundStatus(reader, now()).running; } finally { reader?.close(); }
+      if (running || closed) return;
+      await checkHookGuard({ home: hubHome, env: options.env, userHome: options.agentUserHome, entry: options.agentEntry, now: now(), trigger: "dashboard" });
+      if (closed) return;
+      agentRead.refresh();
+      healthRead.refresh();
+      events.controlsChanged("agents");
+    }).catch(() => { /* A busy record or a missing install never troubles the page. */ }).finally(() => { hookCheck = undefined; });
+  };
   const changed = async (repoId: string, notesChanged: boolean) => {
     await home.refreshProject(repoId);
     if (notesChanged) await knowledge.refreshProject(repoId);
@@ -267,6 +289,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
       mode: options.mode,
       home: homeInfo,
     } satisfies Required<MachineSession>;
+    dashboardHookCheck();
     return context.json({ ...response, homePath: hubHome });
   });
 
@@ -716,6 +739,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   });
 
   return Object.assign(app, { close(reason?: "updated") {
+    closed = true;
     events.close(reason);
     home.close();
     knowledge.close();
@@ -729,7 +753,9 @@ export function createMachineHubApp(options: MachineHubOptions) {
     healthRead.close();
     setup.close();
     for (const followUp of followUps) clearImmediate(followUp);
-  } });
+  },
+  /** Settles when the dashboard's own hook check (if one is running) is done. For tests and shutdown. */
+  hookCheckSettled: () => hookCheck ?? Promise.resolve() });
 }
 
 export interface ProjectSummary {
