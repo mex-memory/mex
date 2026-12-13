@@ -120,6 +120,9 @@ async function shot(page: Page, name: string) {
   await page.screenshot({ path: join(screenshots, name + ".png"), fullPage: true, animations: "disabled", caret: "hide" });
 }
 async function axe(page: Page) {
+  // Measure the selected theme once foreground and background transitions finish.
+  await page.waitForFunction(() => document.getAnimations().every(animation =>
+    animation.playState !== "running" || animation.effect?.getTiming().iterations === Infinity));
   expect((await new AxeBuilder({ page }).withTags(axeTags).analyze()).violations).toEqual([]);
 }
 
@@ -169,6 +172,7 @@ test("T14 V2 V4 a crash escalates to one Home card with Repair and Copy bug repo
   await expect(cards.getByRole("button", { name: "Copy bug report" })).toBeVisible();
   for (const colorScheme of ["light", "dark"] as const) {
     await page.emulateMedia({ colorScheme });
+    await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
     await axe(page);
   }
   // `mex doctor hooks` answered it; the next live update has no question.

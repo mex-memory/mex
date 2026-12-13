@@ -18,7 +18,10 @@ export function KnowledgeToolScope({ project, projects, page, children }: Knowle
   const fixture = params.get("fixture");
   const suffix = fixture ? "?" + new URLSearchParams({ fixture }) : "";
   return <div className={styles.page}>
-    {!project && !projects.length ? <Link to={dashboardPath("setup") + suffix}>Add a repo</Link> : !project ? <>
+    {!project && !projects.length ? <>
+      <p>{page === "rules" ? "Add a repo to see its rule files." : "Add a repo to preview its brief."}</p>
+      <Link to={dashboardPath("setup") + suffix}>Add a repo</Link>
+    </> : !project ? <>
       <p>{page === "rules" ? "Which repo’s rule files do you want to see?" : "Which repo do you want to preview a brief for?"}</p>
       <ul className={styles.repos}>{projects.map(({ id, name }) => <li key={id}>
         <Link to={dashboardPath(page, id) + suffix}>{name}</Link>

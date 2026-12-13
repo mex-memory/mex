@@ -168,11 +168,11 @@ test("reads every main page from a real empty MEX home with no accessibility vio
 
     await page.getByRole("link", { name: "Rule files" }).click();
     await expect(page.getByRole("heading", { name: "Knowledge", exact: true, level: 1 })).toBeVisible();
-    await expect(page.getByText("Which repo’s rule files do you want to see?")).toBeVisible();
+    await expect(page.getByText("Add a repo to see its rule files.")).toBeVisible();
     await expect(page.getByRole("link", { name: "Add a repo", exact: true })).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     await page.getByRole("navigation", { name: "Knowledge" }).getByRole("link", { name: "Brief preview" }).click();
-    await expect(page.getByText("Which repo do you want to preview a brief for?")).toBeVisible();
+    await expect(page.getByText("Add a repo to preview its brief.")).toBeVisible();
     await expect(page.getByRole("link", { name: "Add a repo", exact: true })).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
@@ -277,7 +277,7 @@ test("recovers after an interrupted stream and recognizes when the listener stop
     let restored = false;
     let refreshed = 0;
     page.on("request", (request) => {
-      if (restored && new URL(request.url()).pathname === "/api/v1/home") refreshed++;
+      if (restored && new URL(request.url()).pathname === "/api/v1/agents") refreshed++;
     });
     await page.route("**/api/v1/events", route => restored ? route.continue() : route.fulfill({
       status: 200, contentType: "text/event-stream", body: "retry: 200\n\n",
@@ -305,7 +305,7 @@ test("polls a reachable dashboard when only the event stream is blocked", async 
     await page.goto(hub.link);
     await expect(page.getByRole("heading", { name: "Teach your coding agents how your team works." })).toBeVisible();
     await expect(page.getByText(/Live updates are off/iu)).toBeVisible({ timeout: 15_000 });
-    const poll = await page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/home" && response.ok());
+    const poll = await page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/agents" && response.ok());
     expect(poll.status()).toBe(200);
     await expect(page.getByText(/MEX stopped running/u)).toBeHidden();
   } finally {

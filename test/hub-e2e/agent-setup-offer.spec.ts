@@ -30,20 +30,24 @@ for (const ui of ["terminal", "browser"] as const) {
         cwd: repo, env: agent, timeout: 30_000, windowsHide: true, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"],
       });
       run("config", "set", "ui", ui);
-      if (ui === "terminal") {
-        expect(run("--no-wait")).not.toMatch(/Deep analysis: (?:started|queued)/u);
-        child = spawn(process.execPath, [cli, "hub", "--foreground", "--no-open", "--port", String(await freePort())], {
-          cwd: root, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
-        });
-      } else {
-        // The dashboard door: free setup for the agent, then MEX serves the link from this process.
-        child = spawn(process.execPath, [cli, "--no-wait", "--no-open", "--port", String(await freePort())], {
-          cwd: repo, env: agent, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
-        });
+      // A non-interactive agent must exit. Keep the dashboard in a separate process
+      // so the browser can use the agent's link after the setup command returns.
+      child = spawn(process.execPath, [cli, "hub", "--foreground", "--no-open", "--port", String(await freePort())], {
+        cwd: root, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
+      });
+      let link = await signIn(child, 30_000);
+      const output = run("--no-wait", "--no-open");
+      expect(output).not.toMatch(/Deep analysis: (?:started|queued)/u);
+      if (ui === "browser") {
+        const agentLink = output.match(/http:\/\/127\.0\.0\.1:\d+\/\S*#token=[A-Za-z0-9_-]+/u)?.[0];
+        if (!agentLink) throw new Error("The agent did not return a dashboard link.");
+        expect(new URL(agentLink).origin).toBe(new URL(link).origin);
+        link = agentLink;
       }
-      const link = await signIn(child, 30_000);
-      await page.goto(link);
       const origin = new URL(link).origin;
+      const signedIn = page.waitForResponse(response => response.url() === origin + "/api/v1/session");
+      await page.goto(link);
+      expect((await signedIn).status()).toBe(200);
       await page.goto(origin + "/setup");
       await page.getByRole("link", { name: /^shop/ }).click();
       await expect(page).toHaveURL(/\/repos\/[^/]+\/setup/u);
