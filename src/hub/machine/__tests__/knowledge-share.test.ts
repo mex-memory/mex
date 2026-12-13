@@ -14,6 +14,8 @@ import { checkoutKey } from "../../../record/project.js";
 import { createMachineHubApp } from "../app.js";
 import { HubSessions } from "../security.js";
 
+// A share runs about a hundred Git commands in a child process; Windows needs far longer than the default.
+if (process.platform === "win32") vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
 
 const origin = "http://127.0.0.1:41917";
 const resource = "/api/v1/knowledge/share";

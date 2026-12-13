@@ -30,6 +30,8 @@ vi.mock("node:fs", async (original) => {
   return { ...real, readdirSync: vi.fn(real.readdirSync) };
 });
 
+// These start real setup runs and child processes; a Windows machine needs more than the default.
+if (process.platform === "win32") vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 });
 
 const ADDRESS = "http://127.0.0.1:41917";
 const cli = resolve("dist/cli.js");
