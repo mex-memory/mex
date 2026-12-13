@@ -5,11 +5,11 @@ import {
 } from "@mex/hub-contracts/machine";
 import { z } from "zod";
 import { EntryIdSchema, KNOWLEDGE_LIMITS } from "../../knowledge/entry.js";
-import { compareRecallItems, recallWords } from "../../knowledge/store.js";
+import { compareRecallItems, recallWords, type RecallItem } from "../../knowledge/store.js";
 import { openRecordReadOnly } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 import type { KnowledgeData } from "./knowledge.js";
-import type { KnowledgeSearch } from "./knowledge-search.js";
+import type { KnowledgeSearch, RecallRanking } from "./knowledge-search.js";
 import { PROJECT_ID, type Audience, type KnowledgeRow, type KnowledgeSnapshot } from "./knowledge-snapshot.js";
 import { readStore } from "./read.js";
 import { HubRequestError } from "./security.js";
@@ -104,15 +104,53 @@ function orderedRows(snapshot: KnowledgeSnapshot | undefined, repo?: string): re
 const levels = { onlyYou: "personal", team: "team", hint: "hint" } as const;
 
 /**
- * A search orders its matches the way mex recall does: recall's own results
- * first, in its order, then the other matches (a word still being typed) in
- * recall's plain order. Out-of-date matches are left out, as recall leaves
- * them out, unless the person filters for them.
+ * Merge each repo's recall results into one list: every repo keeps recall's
+ * own order, and at each step the repo whose next result has the best score
+ * goes next. Results without a score (recall's plain order, when its ranker
+ * finds nothing) follow the scored ones, taken in recall's plain order.
  */
-function searchOrder(ranked: readonly string[] | undefined) {
-  const rank = new Map(ranked?.map((id, index) => [id, index]));
+export function mergeRecallRankings(ranked: RecallRanking | undefined, level: (repoId: string, id: string) => Pick<RecallItem, "level" | "created" | "id"> | undefined): string[] {
+  const queues = [...ranked ?? []].map(([repoId, hits]) => ({ repoId, hits, next: 0 }));
+  const merged: string[] = [];
+  const head = (queue: typeof queues[number]) => queue.hits[queue.next];
+  for (;;) {
+    let best: typeof queues[number] | undefined;
+    for (const queue of queues) {
+      const hit = head(queue);
+      if (!hit) continue;
+      if (!best) { best = queue; continue; }
+      const current = head(best)!;
+      // A missing score (recall's plain order) ranks below any score.
+      const score = hit.score ?? -Infinity, bestScore = current.score ?? -Infinity;
+      const mine = level(queue.repoId, hit.id), theirs = level(best.repoId, current.id);
+      const better = score !== bestScore ? score > bestScore
+        : plainBefore(mine, theirs) || !plainBefore(theirs, mine) && queue.repoId < best.repoId;
+      if (better) best = queue;
+    }
+    if (!best) return merged;
+    merged.push(`${best.repoId}:${head(best)!.id}`);
+    best.next++;
+  }
+}
+
+function plainBefore(a: Pick<RecallItem, "level" | "created" | "id"> | undefined, b: Pick<RecallItem, "level" | "created" | "id"> | undefined): boolean {
+  if (!a || !b) return Boolean(a);
+  return compareRecallItems(a, b) < 0;
+}
+
+/**
+ * A search orders its matches the way mex recall does: recall's own results
+ * first, merged across repos by score, then the other matches (a word still
+ * being typed) in recall's plain order. Out-of-date matches are left out, as
+ * recall leaves them out, unless the person filters for them.
+ */
+function searchOrder(matches: readonly KnowledgeRow[], ranked: RecallRanking | undefined) {
   const recallRow = (row: KnowledgeRow) => ({ level: levels[row.audience], created: row.created, id: row.id });
-  return (a: KnowledgeRow, b: KnowledgeRow) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity)
+  const byRepoId = new Map(matches.map(row => [`${row.repoId}:${row.id}`, row]));
+  const merged = mergeRecallRankings(ranked, (repoId, id) => { const row = byRepoId.get(`${repoId}:${id}`); return row && recallRow(row); });
+  const rank = new Map(merged.map((key, index) => [key, index]));
+  const position = (row: KnowledgeRow) => rank.get(`${row.repoId}:${row.id}`) ?? Infinity;
+  return (a: KnowledgeRow, b: KnowledgeRow) => position(a) - position(b)
     || compareRecallItems(recallRow(a), recallRow(b)) || a.key.localeCompare(b.key);
 }
 
@@ -135,7 +173,6 @@ export async function readKnowledgePage(data: KnowledgeData, query: Record<strin
     if (!after) throw badKnowledgeRequest("Start again at the first page.");
   }
   const searching = Boolean(q) && words.length > 0;
-  const order = searching ? searchOrder(repo ? await search?.ranked(generation, repo, q) : undefined) : compareRows;
   const matches: KnowledgeRow[] = [];
   let total = 0, heldBack = 0;
   for (const row of orderedRows(snapshot, repo)) {
@@ -151,6 +188,8 @@ export async function readKnowledgePage(data: KnowledgeData, query: Record<strin
     if (searching) matches.push(row);
     else if (matches.length <= limit && (!after || compareRows(row, after) > 0)) matches.push(row);
   }
+  // Rank only the repos with a match, in one worker; all repos merge by recall's score.
+  const order = searching ? searchOrder(matches, await search?.ranked(generation, [...new Set(matches.map(row => row.repoId))], q)) : compareRows;
   const sorted = searching ? matches.sort(order).filter(row => !after || order(row, after) > 0).slice(0, limit + 1) : matches;
   const page = sorted.slice(0, limit);
   return {
