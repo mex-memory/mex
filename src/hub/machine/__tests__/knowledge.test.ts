@@ -18,6 +18,7 @@ import { agentSession } from "../sessions.js";
 import { readHomeMetrics } from "../home-metrics.js";
 import { recall } from "../../../knowledge/store.js";
 import { knowledgeKey, takeKnowledgeSnapshot, type Audience } from "../knowledge-snapshot.js";
+import { KnowledgeData } from "../knowledge.js";
 
 const NOW = Date.parse("2026-11-24T18:00:00.000Z");
 const at = (offset = 0) => new Date(NOW + offset).toISOString();
@@ -687,4 +688,25 @@ it("G6 replays a simultaneous wrong report with one retirement", async () => {
   expect([first.status, second.status]).toEqual([200, 200]);
   expect(await first.json()).toEqual(await second.json());
   expect(writer.setting(repo.id, "knowledge.retired." + id)).toContain('"by":"mex wrong"');
+});
+
+it("opens no file watchers after close, even when a refresh finishes later or a request arrives", async () => {
+  const repo = project("watched");
+  save(repo, "team", entry("mx_watched", "Keep fixtures small."));
+  const open = new KnowledgeData(location(), () => NOW, env);
+  await open.refreshProject(repo.id);
+  expect(open.watching).toBeGreaterThan(0);
+  open.close();
+  expect(open.watching).toBe(0);
+  open.touch();
+  open.get();
+  expect(open.watching).toBe(0);
+
+  const closing = new KnowledgeData(location(), () => NOW, env);
+  const refresh = closing.refreshProject(repo.id);
+  closing.close();
+  await refresh;
+  closing.touch();
+  closing.get();
+  expect(closing.watching).toBe(0);
 });
