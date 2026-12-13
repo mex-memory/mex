@@ -16,6 +16,7 @@ import { withContainedArtifactLock } from "../team/artifacts/filesystem.js";
 import { binaryFileName, findNativeBinary, selfTestBinary, type SelfTestResult } from "../hooks/shim/binary.js";
 import { cliEntryPath, launcherFile } from "../hooks/shim/launcher.js";
 import { assertUntracked, clearUntrackedCache, digest, equalSnapshot, installationTracking, installHome, installPath, isDigest, matchesRecorded, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, prepareUntracked, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
+import { purgeHome, purgeOnExit } from "./purge-home.js";
 import { agentSettings, agentSettingsPath, AGENT_COMMANDS, CODEX_TRUST_NOTICE, FAILURE_BLOCKS, installSettings, withoutSettings, isLegacyHandler, ownedHookGroups, parseSettings, removeHandlers, undoSettings, type Agent, type HookCommand } from "./settings.js";
 import { editSettingsDocument } from "./settings-document.js";
 import { replaceHookSettings } from "./settings-write.js";
@@ -702,7 +703,7 @@ function restoreRuntime(rows: InstallRow[]): void {
   replaceFile(path, current, original);
 }
 
-export async function uninstallAgents(options: LocationOptions & { purge?: boolean; backgroundProcess?: BackgroundProcess } = {}): Promise<UninstallResult> {
+export async function uninstallAgents(options: LocationOptions & { purge?: boolean; purgeOnExit?: boolean; backgroundProcess?: BackgroundProcess } = {}): Promise<UninstallResult> {
   const location = recordLocation({ ...options, create: false });
   const result: UninstallResult = { restored: [], conflicts: [], notes: [], purged: false };
   if (!existsSync(location.record)) return result;
@@ -765,21 +766,11 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
     });
   } finally { writer.close(); }
   if (options.purge && !result.conflicts.length) {
-    for (const path of new Set([location.directory, location.home])) assertPurgeSafe(path);
-    for (const path of new Set([location.directory, location.home])) rmSync(path, { recursive: true, force: true });
+    // The background process serving this page still has the record open: it deletes the data as it exits.
+    if (options.purgeOnExit) purgeOnExit(location);
+    else purgeHome(location);
     result.purged = true;
   }
   return result;
 }
 
-function assertPurgeSafe(path: string): void {
-  if (!samePath(installPath(join(path, "placeholder")), join(path, "placeholder")) || samePath(path, homedir()) || dirname(path) === path) throw new Error("Refusing to purge a redirected or root directory.");
-  let count = 0;
-  const visit = (entry: string) => {
-    if (++count > 100_000) throw new Error("Purge inspection exceeds its bound; data was kept.");
-    const stat = lstatSync(entry);
-    if (stat.isSymbolicLink()) throw new Error("Purge found a link or junction; data was kept.");
-    if (stat.isDirectory()) for (const name of readdirSync(entry)) visit(join(entry, name));
-  };
-  if (existsSync(path)) visit(path);
-}

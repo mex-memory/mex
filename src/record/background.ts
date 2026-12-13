@@ -630,7 +630,15 @@ export async function runBackground(options: RunOptions = {}): Promise<ExitReaso
     if (reason === "memory") try { handoff = prepareMemoryHandoff(); } catch { /* work stays queued for the next command */ }
     release();
     try { handoff?.(); } catch { /* the lease is free; the next command can start the process */ }
+    let uninstalled = false;
+    try { uninstalled = homeExists() && backgroundUninstalled(writer); } catch { /* closing */ }
+    const { home: recordHome, directory } = writer.location;
     try { writer.close(); } catch { /* closing */ }
+    // An uninstall with "delete all data" from a page this process served: delete it now the record is closed.
+    if (uninstalled) {
+      try { if ((await import("../install/purge-home.js")).purgeIfAsked({ home: recordHome, directory })) return "home-missing"; }
+      catch (error) { log(`purge: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`); }
+    }
     return reason;
   };
 

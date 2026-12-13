@@ -16,6 +16,8 @@ export interface BrowserUninstallOptions {
   sleep?: (ms: number) => Promise<void>;
   deepStopMs?: number;
   uninstall?: typeof uninstallAgents;
+  /** The background process serves this page and holds the record open, so it deletes the data as it exits. */
+  purgeOnExit?: boolean;
 }
 
 /**
@@ -58,7 +60,7 @@ export async function runBrowserUninstall(location: LocationOptions, options: Br
   const record = recordLocation({ ...location, create: false });
   const data = await retainedData(record, new AbortController().signal);
   await stopDeepAnalysis(location, sleep, options.deepStopMs ?? DEEP_STOP_MS);
-  const result = await (options.uninstall ?? uninstallAgents)({ ...location, purge: options.purge });
+  const result = await (options.uninstall ?? uninstallAgents)({ ...location, purge: options.purge, purgeOnExit: options.purgeOnExit });
   if (result.conflicts.length) {
     const shown = result.conflicts.slice(0, 3).join(", ");
     throw new HubRequestError(409, "UNINSTALL_CONFLICT", "MEX left some files as they were",

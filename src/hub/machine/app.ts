@@ -556,7 +556,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   app.post("/api/v1/settings/uninstall", (context) => machinePost(context, async (body) => {
     const parsed = MachineUninstallRequestSchema.safeParse(body);
     if (!parsed.success) throw new HubRequestError(400, "INVALID_REQUEST", "Confirm the uninstall first", "Review what MEX puts back, then confirm.");
-    const result = await runBrowserUninstall(location, { purge: parsed.data.purge, typed: parsed.data.typed });
+    const result = await runBrowserUninstall(location, { purge: parsed.data.purge, typed: parsed.data.typed, purgeOnExit: options.mode === "background" });
     removedHere = true;
     // Open tabs lose their stream, check their session and show "MEX was removed".
     const close = setImmediate(() => { followUps.delete(close); events.close(); });
