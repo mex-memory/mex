@@ -111,12 +111,13 @@ describe("live Home and Jobs", () => {
     expect(screen.getByText("Up to date", { exact: true })).toBeVisible();
   });
 
-  it("shows waiting for the first snapshot and omits the unknown usage meter", async () => {
+  it("keeps the first snapshot pending and hides the usage panel when there's no sample", async () => {
     const { overview } = getFixture("home");
     liveHub("/", { ...overview, pending: true, activityReady: false, knowledge: {} });
-    expect(await screen.findByText(/share of your agents’ use unavailable/i)).toBeVisible();
+    expect(await screen.findByText("Knowledge updating…")).toBeVisible();
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith("/api/v1/usage", expect.anything()));
+    expect(screen.queryByText(/share of your agents’ use unavailable/i)).toBeNull();
     expect(screen.queryByRole("meter")).toBeNull();
-    expect(screen.getByText("Knowledge updating…")).toBeVisible();
     expect(screen.getByRole("heading", { name: "Latest sessions" })).toBeVisible();
   });
 

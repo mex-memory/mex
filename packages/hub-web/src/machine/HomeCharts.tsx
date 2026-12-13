@@ -10,8 +10,9 @@ const weekday = new Intl.DateTimeFormat(undefined, { weekday: "short" });
 const dateWithWeekday = new Intl.DateTimeFormat(undefined, { weekday: "long", month: "short", day: "numeric" });
 
 const activityFields = [
-  { key: "gave", label: "Given", color: "var(--chart-given)" },
-  { key: "heldBack", label: "Held back", color: "var(--chart-held-back)" },
+  { key: "sessions", label: "Sessions" },
+  { key: "gave", label: "Given" },
+  { key: "heldBack", label: "Held back" },
 ] as const;
 
 function chartDate(day: string) {
@@ -25,18 +26,8 @@ function columnPath(x: number, bottom: number, width: number, height: number, ro
   return `M${x} ${bottom}V${top + radius}Q${x} ${top} ${x + radius} ${top}H${right - radius}Q${right} ${top} ${right} ${top + radius}V${bottom}Z`;
 }
 
-export function ActivityLegend() {
-  return (
-    <ul aria-label="Activity legend" className={styles.legend} role="list">
-      {activityFields.map((field) => (
-        <li key={field.key}><span aria-hidden="true" style={{ background: field.color }} />{field.label}</li>
-      ))}
-    </ul>
-  );
-}
-
 const plotTop = 16;
-const plotHeight = 138;
+const plotHeight = 118;
 const plotBottom = plotTop + plotHeight;
 const chartHeight = plotBottom + 30;
 
@@ -45,7 +36,7 @@ function activitySummary(day: DailyActivity) {
   return `${dateWithWeekday.format(chartDate(day.day))}: ${counts.join(", ")}`;
 }
 
-export function ActivityChart({ days }: { days: readonly DailyActivity[] }) {
+export function ActivityChart({ days, totals }: { days: readonly DailyActivity[]; totals: Omit<DailyActivity, "day"> }) {
   const tooltipId = useId();
   const [hovered, setHovered] = useState<number>();
   const [focused, setFocused] = useState<number>();
@@ -64,13 +55,8 @@ export function ActivityChart({ days }: { days: readonly DailyActivity[] }) {
     return () => window.removeEventListener("keydown", dismiss);
   }, [activeDay]);
 
-  const totals = days.map(({ gave, heldBack }) => gave + heldBack);
-  const peak = Math.max(0, ...totals);
-  const sessions = days.reduce((total, day) => total + day.sessions, 0);
-  if (!sessions && !peak) {
-    return <p className={styles.emptyPlot}>No agent sessions in the last 7 days.</p>;
-  }
-
+  const peak = Math.max(0, ...days.map(({ gave, heldBack }) => gave + heldBack));
+  const { sessions, gave, heldBack } = totals;
   const halfPeak = Math.max(1, peak / 2);
   const power = 10 ** Math.floor(Math.log10(halfPeak));
   const step = ([1, 2, 5, 10].find((unit) => unit * power >= halfPeak) ?? 10) * power;
@@ -78,9 +64,7 @@ export function ActivityChart({ days }: { days: readonly DailyActivity[] }) {
   const toHeight = (count: number) => count / (step * 2) * plotHeight;
   const columnWidth = 100 / days.length;
   const center = (index: number) => (index + 0.5) * columnWidth;
-  const gave = days.reduce((total, day) => total + day.gave, 0);
-  const heldBack = days.reduce((total, day) => total + day.heldBack, 0);
-  const label = `Last 7 days: ${number.format(sessions)} agent sessions, ${number.format(gave)} items given and ${number.format(heldBack)} items held back`;
+  const label = `Last 7 days: ${number.format(sessions)} ${sessions === 1 ? "session" : "sessions"}, ${number.format(gave)} given and ${number.format(heldBack)} held back`;
 
   return (
     <>
@@ -162,118 +146,30 @@ export function ActivityChart({ days }: { days: readonly DailyActivity[] }) {
   );
 }
 
-/** The legend doubles as the status totals, so each swatch carries its count. */
-export function KnowledgeLegend({ id, counts }: { id: string; counts: KnowledgeStatusCounts }) {
-  return (
-    <ul aria-label="Knowledge status totals" className={styles.statusTotals} id={id} role="list">
-      {statusSeries.map(({ key, label, color, Icon }) => (
-        <li key={key}>
+/** One link per status, with a row-sized target even for a tiny segment. */
+export function KnowledgeChart({ counts, href }: { counts: KnowledgeStatusCounts; href: string }) {
+  const [pathname, search] = href.split("?");
+  return <>
+    <div aria-hidden="true" className={styles.statusBar}>
+      {statusSeries.map(({ key, color }) => counts[key] > 0 &&
+        <span key={key} style={{ flexGrow: counts[key], background: color }} />)}
+    </div>
+    <ul aria-label="Knowledge status totals" className={styles.statusTotals} role="list">
+      {statusSeries.map(({ key, label, Icon, slug, color }) => {
+        const value = counts[key];
+        const params = new URLSearchParams(search);
+        params.set("status", slug);
+        const content = <>
           <span className={styles.statusLabel}>
-            <span aria-hidden="true" className={styles.swatch} style={{ background: color }} />
             <Icon aria-hidden="true" style={{ color }} />
             {key === "outOfDate" ? "Out of date, held back" : label}
           </span>
-          <strong>{number.format(counts[key])}</strong>
-        </li>
-      ))}
+          <strong>{number.format(value)}</strong>
+        </>;
+        return <li key={key}>{value ? <Link
+          aria-label={`View ${label.toLowerCase()} items (${number.format(value)})`}
+          to={{ pathname, search: params.toString() }}>{content}</Link> : <div>{content}</div>}</li>;
+      })}
     </ul>
-  );
-}
-
-interface KnowledgeRow {
-  label: string;
-  counts: KnowledgeStatusCounts;
-  total: number;
-}
-
-export function KnowledgeChart({ caption, rows, summary, legendId, href, compact = false }: {
-  caption: string;
-  rows: readonly KnowledgeRow[];
-  summary: KnowledgeStatusCounts & { total: number };
-  legendId: string;
-  href: string;
-  compact?: boolean;
-}) {
-  const clip = useId();
-  if (!summary.total || rows.length === 0) {
-    return compact ? null : <p className={styles.emptyPlot}>Nothing learned yet.</p>;
-  }
-
-  const rowHeight = compact ? 8 : 26;
-  const barHeight = 8;
-  const max = Math.max(1, ...rows.map(({ total }) => total));
-  const x = (count: number) => `${count / max * 100}%`;
-  const y = (index: number) => (index + 0.5) * rowHeight - barHeight / 2;
-  const label = `${caption}: ${number.format(summary.total)} items, ${statusSeries.map(({ key, label }) => `${number.format(summary[key])} ${label.toLowerCase()}`).join(", ")}`;
-  const [pathname, search] = href.split("?");
-
-  return (
-    <div className={compact ? undefined : styles.knowledgeChart}>
-      {!compact && (
-        <div aria-hidden="true" className={styles.barLabels}>
-          {rows.map(({ label }) => <span key={label} title={label}>{label}</span>)}
-        </div>
-      )}
-      <div className={styles.knowledgePlot}>
-        <svg aria-describedby={legendId} aria-label={label} height={rows.length * rowHeight} role="img" width="100%">
-          <clipPath id={clip}>
-            {rows.map(({ label, total }, index) => <rect key={label} y={y(index)} width={x(total)} height={barHeight} rx="4" />)}
-          </clipPath>
-          {!compact && rows.map(({ label }, index) => (
-            <rect key={label} y={y(index)} width="100%" height={barHeight} rx="4" fill="var(--muted)" />
-          ))}
-          <g clipPath={`url(#${clip})`}>
-            {rows.map(({ label, counts }, index) => {
-              let offset = 0;
-              return (
-                <g key={label}>
-                  {statusSeries.map(({ key, color }) => {
-                    const count = counts[key];
-                    if (!count) return null;
-                    const start = x(offset);
-                    offset += count;
-                    return (
-                      <g key={key}>
-                        <rect x={start} y={y(index)} width={x(count)} height={barHeight} fill={color} />
-                        {offset > count && <line x1={start} x2={start} y1={y(index)} y2={y(index) + barHeight} stroke="var(--card)" strokeWidth="2" />}
-                      </g>
-                    );
-                  })}
-                </g>
-              );
-            })}
-          </g>
-        </svg>
-        <div className={styles.knowledgeTargets}>
-          {rows.map(({ label, counts, total }) => (
-            <div key={label} style={{ width: x(total), height: rowHeight }}>
-              {statusSeries.map(({ key, label: status, slug }) => {
-                if (!counts[key]) return null;
-                const params = new URLSearchParams(search);
-                params.set("status", slug);
-                return (
-                  <Link
-                    aria-label={`View ${status.toLowerCase()} items (${label}, ${number.format(counts[key])})`}
-                    key={key}
-                    style={{ flexGrow: counts[key] }}
-                    to={{ pathname, search: params.toString() }}
-                  />
-                );
-              })}
-            </div>
-          ))}
-        </div>
-      </div>
-      {!compact && (
-        <div aria-hidden="true" className={`${styles.barLabels} ${styles.barValues}`}>
-          {rows.map(({ label, total }) => <span key={label}>{number.format(total)}</span>)}
-        </div>
-      )}
-      <ChartData
-        caption={caption}
-        headers={["Name", ...statusSeries.map(({ label }) => label.toLowerCase()), "Total"]}
-        rows={rows.map(({ label, counts, total }) => [label, ...statusSeries.map(({ key }) => counts[key]), total])}
-      />
-    </div>
-  );
+  </>;
 }

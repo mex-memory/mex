@@ -122,7 +122,8 @@ function sample() {
   return {
     repos: [api, web], rows: [...cards], state: undefined as JobPhase | undefined, opened: false,
     pending: undefined as MachineDeepRun["pending"], updating: false, sessions: true, speed: true, codexApproval: true,
-    noUsage: false, homeBroken: false, posts: [] as Array<{ action: string; idempotency: string }>,
+    noUsage: false, homeBroken: false, hooksStopped: false, firstSession: false, trustUnknown: false,
+    posts: [] as Array<{ action: string; idempotency: string }>,
     sessionScopes: [] as Array<string | null>, external: [] as string[],
   };
 }
@@ -149,10 +150,13 @@ async function fixture(page: Page, data = sample()) {
     if (path === "session") return json({ csrfToken, expiresAt: "2030-01-01T00:00:00.000Z", mode: "background", version });
     if (path === "session/heartbeat") return route.fulfill({ status: 204 });
     if (path === "projects") return json({ projects: data.repos });
-    if (path === "home") return data.homeBroken ? route.fulfill({ status: 503 }) : json(MachineHomeSchema.parse({
-      ...metrics, generatedAt: at(), activityReady: true, activityUpdating: data.updating, byRepo: { [api.id]: metrics, [web.id]: metrics },
-      needs: [], needsCount: {}, knowledge: data.updating ? { ...knowledge, [api.id]: { ...summary, updatingSince: at() } } : knowledge,
-    }));
+    if (path === "home") {
+      const snapshot = data.firstSession ? { ...metrics, activity: activity.map(({ day }) => ({ day, gave: 0, heldBack: 0, sessions: 0 })) } : metrics;
+      return data.homeBroken ? route.fulfill({ status: 503 }) : json(MachineHomeSchema.parse({
+        ...snapshot, generatedAt: at(), activityReady: true, activityUpdating: data.updating, byRepo: { [api.id]: snapshot, [web.id]: snapshot },
+        needs: [], needsCount: {}, knowledge: data.updating ? { ...knowledge, [api.id]: { ...summary, updatingSince: at() } } : knowledge,
+      }));
+    }
     if (path === "review") {
       const rows = data.rows.filter(row => !repo || row.repoId === repo);
       return json({ total: rows.length, byRepo: { [api.id]: rows.length }, cards: rows, oldest: rows[0]?.createdAt ?? null, nextCursor: null });
@@ -171,9 +175,11 @@ async function fixture(page: Page, data = sample()) {
     if (path === "agents") return json({ agents: ["claude-code", "codex"].map(agent => ({
       id: agent, name: agent === "codex" ? "Codex" : "Claude Code", detected: true,
       state: agent === "codex" && data.codexApproval ? "needsApproval" : "working",
-      trust: agent === "codex" && data.codexApproval ? "needsApproval" : "approved",
-      hooks: { canVerify: true, events: [] }, lastFiredAt: at(), errors: [], files: [], repair: "unavailable",
-    })) });
+      trust: agent === "codex" ? data.codexApproval ? "needsApproval" : data.trustUnknown ? "unknown" : "approved" : "unknown",
+      hooks: { canVerify: true, events: [] }, lastFiredAt: data.firstSession ? null : at(), errors: [], files: [], repair: "unavailable",
+    })), hookGuard: { activity: [], needsYou: data.hooksStopped ? [{
+      id: "stopped", agent: "claude-code", at: at(), code: "hooks-stopped", message: "No hooks fired.", actions: ["repair"], fixable: true,
+    }] : [] } });
     if (path === "setup/candidates") return json({ candidates: [] });
     if (path === "setup/folders") return json({ current: null, crumbs: [], folders: [], next: null });
     if (path === "setup") return json({ repo: {
@@ -225,7 +231,10 @@ const jobsRow = (page: Page, name = "Deep analysis · acme/api") => page.getByRo
 
 async function shot(page: Page, name: string) {
   if (process.env.MEX_STEP4_SCREENSHOTS !== "1") return;
-  await page.evaluate(() => document.fonts.ready.then(() => undefined));
+  await page.evaluate(async () => {
+    await document.fonts.ready;
+    window.scrollTo(0, 0);
+  });
   await page.screenshot({ path: join(screenshots, name + ".png"), fullPage: true, animations: "disabled", caret: "hide" });
 }
 
@@ -250,6 +259,28 @@ test("Home scopes Sessions, shares Review actions, and clears resolved causes", 
   expect(data.sessionScopes).toContain(api.id);
   expect(data.sessionScopes).toContain(null);
   await expect(page.getByRole("region", { name: "Latest sessions" }).getByRole("row")).toHaveCount(4);
+  await expect(page.getByRole("link", { name: /Open Claude Code session on fix\/login-redirect/ })).toHaveAttribute("href", home + "/activity/sessions/session-0");
+});
+
+test("T11 Home never describes failing hooks or unobserved installs as connected", async ({ page }) => {
+  const data = await fixture(page);
+  data.hooksStopped = true;
+  await open(page, home);
+  await expect(page.getByText("Hooks stopped working")).toBeVisible();
+  await expect(page.getByText(/Claude Code connected/)).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Repair", exact: true })).toHaveAttribute("href", "/settings/agents/claude-code?repair=1");
+  data.hooksStopped = false;
+  data.firstSession = true;
+  await refresh(page, "agents");
+  await expect(page.getByText("Hooks installed for Claude Code")).toBeVisible();
+  await expect(page.getByText(/Claude Code connected/)).toHaveCount(0);
+  data.firstSession = false;
+  data.codexApproval = false;
+  data.trustUnknown = true;
+  await refresh(page, "agents");
+  await expect(page.getByText("Claude Code connected")).toBeVisible();
+  await expect(page.getByText("Hooks installed for Codex")).toBeVisible();
+  await expect(page.getByText(/Codex connected/)).toHaveCount(0);
 });
 
 test("F4 M2 M3 M5 keeps the numbers during refresh and exposes quick findings and empty sessions", async ({ page }) => {
@@ -366,12 +397,17 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
       data.codexApproval = data.rows.length > 0;
       data.updating = variant === "updating";
       data.sessions = variant !== "just-set-up";
+      data.firstSession = !data.sessions;
       await open(page, variant === "all-repos" ? "/" : home);
       await expect(page.getByRole("heading", { name: variant === "all-repos" ? "All repos" : api.name, exact: true })).toBeVisible();
       await expect(page.getByText("Up to date", { exact: true })).toBeVisible();
       if (variant === "live") await expect(deepCard(page)).toBeVisible();
       if (variant === "finished") await expect(page.getByRole("heading", { name: "Deep analysis finished: 31 rules" })).toBeVisible();
       if (variant === "updating") await expect(page.getByText("Activity updating…")).toBeVisible();
+      if (variant === "just-set-up") {
+        await expect(page.getByText("No agent sessions in the last 7 days.")).toBeVisible();
+        await expect(page.getByRole("heading", { name: "Latest sessions" })).toHaveCount(0);
+      }
       await expect(page.getByRole("heading", { name: "Speed", exact: true })).toBeVisible();
       await checkWidth();
       if (variant === "one-repo") {

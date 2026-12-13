@@ -3,23 +3,23 @@ import {
   MachineAgentSessionsSchema, type MachineAgentSession, type MachineDeepRun,
   type MachineProject, type MachineRepoSetup,
 } from "@mex/hub-contracts/machine";
-import { ArrowRight } from "lucide-react";
+import { ArrowRight, Check } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
 import { Button } from "../components/primitives/button";
 import { getUsage } from "./activity-api";
 import { requestJson } from "./api";
-import { queryOptions, useAgents, type ControlConnection } from "./data";
+import { queryOptions, type ControlConnection } from "./data";
 import { LiveRun, useDeepRun } from "./DeepAnalysis";
 import { deepOfferHref } from "./deep-analysis-links";
-import { ActivityChart, ActivityLegend, KnowledgeChart, KnowledgeLegend } from "./HomeCharts";
+import { ActivityChart, KnowledgeChart } from "./HomeCharts";
 import { jobHash, runHref } from "./job-links";
 import { jobIsActive, jobLabel, jobProgressPercent, JobStatus } from "./JobStatus";
 import { localShortDate, relativeTime } from "./local-time";
 import { ReviewFocus } from "./ReviewFocus";
 import { ReviewAttention } from "./ReviewAttention";
-import { combineReviewRows, waitingAttention, type AttentionCard } from "./review-attention";
+import { waitingAttention, type AttentionCard } from "./review-attention";
 import { getReviewCard } from "./review-api";
 import { useReviewActions, useReviewQueue, useReviewRefresh } from "./review-data";
 import { reviewHref } from "./review-model";
@@ -71,7 +71,9 @@ function NeedsYou({ overview, project, projects, live, fixture, attention = [] }
     Object.entries(overview?.needsCount ?? {}).reduce((total, [id, entry]) => total + (!project || id === project.id ? entry.count : 0), 0);
   const count = queued + waitingAttention(attention);
   const normal = first?.cards.filter(row => (!project || row.repoId === project.id) && !removed.has(row.key)) ?? [];
-  const rows = combineReviewRows(normal, attention, Boolean(project)).slice(0, limit);
+  // An agent that needs repair must stay visible even when the repo has a long review queue.
+  const rows = [...attention.filter(row => row.type !== "hook" || !row.answered), ...normal,
+    ...attention.filter(row => row.type === "hook" && row.answered)].slice(0, limit);
   const legacy = first ? [] : overview?.needs.filter(row => !project || row.repoId === project.id).slice(0, limit - rows.length) ?? [];
   const pending = overview?.pending || first?.updatingSince || !!live && queue.isPending;
   const href = reviewHref(project?.id, undefined, search);
@@ -84,7 +86,8 @@ function NeedsYou({ overview, project, projects, live, fixture, attention = [] }
   return <div ref={heading} tabIndex={-1} aria-label="Needs you"
     onFocusCapture={event => { focused.current = event.target; }}
     onBlurCapture={event => { if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) focused.current = null; }}>
-    <HomeCard title="Needs you" action={count > 0 && <Link to={href}>See all {number.format(count)} in Review</Link>}>
+    <HomeCard title="Needs you" className={!rows.length && !legacy.length ? styles.quiet : undefined}
+      action={count > 0 && <Link to={href}>{count > limit ? `See all ${number.format(count)} in Review` : "Open Review"}</Link>}>
       {notice && <p role="status" className={shared.srOnly}>{notice}</p>}
       {(rows.length > 0 || legacy.length > 0) ? <div className={styles.needs}>
         {rows.map(row => {
@@ -98,8 +101,10 @@ function NeedsYou({ overview, project, projects, live, fixture, attention = [] }
         })}
         {legacy.map(row => <article key={row.repoId + ":" + row.id}><h3>{row.rule}</h3>
           <Link to={reviewHref(project?.id, row.repoId + ":" + row.id, search)}>Open in Review</Link></article>)}
-      </div> : <p className={styles.muted} role={pending ? "status" : undefined}>
-        {pending ? "Checking what needs you…" : queue.isError ? "Couldn’t check Review. Open Review to try again." : "Nothing needs you right now."}
+      </div> : <p className={styles.muted} role="status">
+        {queue.isError ? <>Couldn’t check Review. <Link to={href}>Try again in Review</Link></>
+          : pending ? "Checking Review…" : count ? "More decisions in Review."
+            : <><Check aria-hidden="true" />Nothing needs you right now.</>}
       </p>}
     </HomeCard>
   </div>;
@@ -110,20 +115,24 @@ export function Activity({ days, updating }: { days?: HomeOverview["activity"]; 
   const totals = days?.reduce((sum, day) => ({
     sessions: sum.sessions + day.sessions, gave: sum.gave + day.gave, heldBack: sum.heldBack + day.heldBack,
   }), { sessions: 0, gave: 0, heldBack: 0 });
+  const hasData = totals && totals.gave + totals.heldBack > 0;
   return <HomeCard title="What MEX gave your agents, last 7 days" className={styles.panel}
-    action={days && <Button size="sm" onClick={() => setTable(!table)} type="button" variant="outline">
+    action={hasData && <Button size="sm" onClick={() => setTable(!table)} type="button" variant="outline">
       {table ? "Show chart" : "Show as table"}
     </Button>}>
-    {updating && <p className={styles.muted} role="status">Activity updating…</p>}
-    {days && totals && <>
+    {updating && <p className={styles.refresh} role="status">Activity updating…</p>}
+    {days && totals && (!hasData ? <div className={styles.empty}>
+      <p>{totals.sessions ? `${number.format(totals.sessions)} ${totals.sessions === 1 ? "session" : "sessions"} with no items given or held back.` : "No agent sessions in the last 7 days."}</p>
+      {!totals.sessions && <p className={styles.muted}>Start a new session in a repo you’ve set up to see which items your agent receives.</p>}
+    </div> : <>
       <div className={styles.totals}>
         <span><strong>{number.format(totals.sessions)}</strong> {totals.sessions === 1 ? "session" : "sessions"}</span>
-        <span><strong>{number.format(totals.gave)}</strong> {totals.gave === 1 ? "item" : "items"} given</span>
-        <span><strong>{number.format(totals.heldBack)}</strong> held back as out of date</span>
+        <span className={styles.given}><strong>{number.format(totals.gave)}</strong> {totals.gave === 1 ? "item" : "items"} given</span>
+        <span className={styles.held}><strong>{number.format(totals.heldBack)}</strong> held back</span>
       </div>
-      {table ? <ChartData visible caption="Daily agent activity" headers={["Day", "Given", "Held back"]}
-        rows={days.map(day => [day.day, day.gave, day.heldBack])} /> : <><ActivityLegend /><ActivityChart days={days} /></>}
-    </>}
+      {table ? <ChartData visible caption="Daily agent activity" headers={["Day", "Sessions", "Given", "Held back"]}
+        rows={days.map(day => [day.day, day.sessions, day.gave, day.heldBack])} /> : <ActivityChart days={days} totals={totals} />}
+    </>)}
   </HomeCard>;
 }
 
@@ -138,17 +147,18 @@ function sumKnowledge(repos: readonly Knowledge[]): Knowledge {
 }
 
 function KnowledgePanel({ summary, updating, href }: { summary?: Knowledge; updating: boolean; href: string }) {
-  const id = useId();
-  return <HomeCard title="What MEX knows" className={styles.panel}>
-    {(updating || summary?.updatingSince) && <p className={styles.muted} role="status">Knowledge updating…</p>}
-    {summary && <>
+  return <HomeCard title="What MEX knows" className={styles.panel}
+    action={<Link to={href} aria-label="Open Knowledge">Open Knowledge <ArrowRight aria-hidden="true" /></Link>}>
+    {(updating || summary?.updatingSince) && <p className={styles.refresh} role="status">Knowledge updating…</p>}
+    {summary && (summary.total ? <>
       <p className={styles.knowledgeTotal}><strong>{number.format(summary.total)}</strong> {summary.total === 1 ? "item" : "items"}</p>
-      <KnowledgeChart caption="Knowledge status" rows={[{ label: "All items", counts: summary, total: summary.total }]}
-        summary={summary} legendId={id} href={href} compact />
-      <KnowledgeLegend id={id} counts={summary} />
-      <p className={styles.muted}>{number.format(summary.onlyYou)} personal · {number.format(summary.team)} team · {number.format(summary.onTrial ?? 0)} on trial</p>
-    </>}
-    <Link to={href}>Open Knowledge <ArrowRight aria-hidden="true" /></Link>
+      <KnowledgeChart counts={summary} href={href} />
+      <p className={styles.breakdown}>{number.format(summary.onlyYou)} personal · {number.format(summary.team)} team
+        {!!summary.onTrial && <> · {number.format(summary.onTrial)} on trial</>}</p>
+    </> : <div className={styles.empty}>
+      <p>No knowledge saved yet.</p>
+      <p className={styles.muted}>Add a note in Knowledge to give your agent a rule or a command.</p>
+    </div>)}
   </HomeCard>;
 }
 
@@ -156,11 +166,15 @@ function SessionRows({ sessions, repos, href, setUpAt }: {
   sessions?: readonly MachineAgentSession[]; repos?: ReadonlyMap<string, string>; href: string; setUpAt?: string;
 }) {
   const now = new Date();
+  const [base, search] = href.split("?");
   return sessions?.length ? <table className={styles.sessions}>
     <thead><tr>{["When", "Agent", ...(repos ? ["Repo"] : []), "Branch", "Given", "Held back"].map(label => <th scope="col" key={label}>{label}</th>)}</tr></thead>
     <tbody>{sessions.slice(0, limit).map(session => <tr key={session.id}>
-      <td data-label="When"><time className={session.running ? styles.sessionNow : undefined} dateTime={session.lastSeenAt}>{session.running ? "Now" : relativeTime(new Date(session.lastSeenAt), now)}</time></td>
-      <td data-label="Agent">{session.agent.name}</td>
+      <td data-label="When"><Link state={{ focusSession: true }} to={{ pathname: base + "/" + encodeURIComponent(session.id), search }}
+        aria-label={`Open ${session.agent.name} session${session.branch ? " on " + session.branch : ""} at ${new Date(session.lastSeenAt).toLocaleString()}`}>
+        <time className={session.running ? styles.sessionNow : undefined} dateTime={session.lastSeenAt}>{session.running ? "Now" : relativeTime(new Date(session.lastSeenAt), now)}</time>
+      </Link></td>
+      <td data-label="Agent">{session.agent.name}{session.paused && <small>Paused</small>}</td>
       {repos && <td data-label="Repo"><code>{repos.get(session.repoId) ?? "Unknown"}</code></td>}
       <td data-label="Branch">{session.branch ? <code>{session.branch}</code> : <span className={styles.muted}>Unknown</span>}</td>
       <td data-label="Given">{number.format(session.gave)}</td>
@@ -205,12 +219,31 @@ interface HomePageProps {
   load?: PageLoad;
   live?: ControlConnection;
   fixtureReview?: ReviewPreview;
-  fixtureAgents?: readonly MachineAgent[];
+  agents?: readonly MachineAgent[];
   attention?: readonly AttentionCard[];
   setup?: MachineRepoSetup | null;
 }
 
-export function HomePage({ projects, project, overview, jobs = [], jobsHref, load, live, fixtureReview, fixtureAgents, attention, setup }: HomePageProps) {
+function AgentStatus({ agents, project, attention, search }: Pick<HomePageProps, "agents" | "project" | "attention"> & { search: string }) {
+  if (!agents?.length) return null;
+  const connected: string[] = [], installed: string[] = [];
+  for (const agent of agents) {
+    if (agent.state !== "working" || agent.problem || !agent.hooks.canVerify ||
+      agent.repoSwitches?.some(item => item.repo === project?.name)) continue;
+    if (attention?.some(row => row.type === "codex" && agent.id === "codex" ||
+      row.type === "hook" && row.need.agent === agent.id && row.answered !== "put-back")) continue;
+    // A historic hook event can't confirm trust in another configuration folder.
+    const verified = agent.lastFiredAt && (agent.id !== "codex" || agent.trust === "approved") && (agent.homes?.length ?? 0) <= 1;
+    (verified ? connected : installed).push(agent.name);
+  }
+  return <Link className={styles.agentStatus} to={dashboardPath("agents") + search}>
+    {connected.length > 0 && <span>{list.format(connected)} connected</span>}
+    {installed.length > 0 && <span>Hooks installed for {list.format(installed)}</span>}
+    {!connected.length && !installed.length && "Check agents"}
+  </Link>;
+}
+
+export function HomePage({ projects, project, overview, jobs = [], jobsHref, load, live, fixtureReview, agents, attention, setup }: HomePageProps) {
   const { search } = useLocation();
   const repoId = project?.id;
   const activity = useQuery({
@@ -226,7 +259,6 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
     ...queryOptions(live?.events ?? "connecting"), placeholderData: undefined, enabled: !!live,
     queryKey: ["usage", repoId], queryFn: ({ signal }) => getUsage(repoId, signal),
   });
-  const agents = useAgents(live?.events ?? "connecting", !!live);
   const scope = project ? [project] : projects;
   const names = new Map(projects.map(({ id, name }) => [id, name]));
   const scopedJobs = jobs.filter(job => !project || job.repoId === repoId);
@@ -239,21 +271,22 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
   const finishedRepo = finished?.repoId ?? repoId;
   const completion = useDeepRun(finishedRepo, live, finished?.id, !finished);
   const finishedRun = completion.data?.run;
-  const agentList = agents.data?.agents ?? fixtureAgents;
   const selected = repoId ? overview?.byRepo[repoId] : overview;
+  const days = overview?.activityReady === false ? undefined : selected?.activity;
+  const noSessions = !activity.isError && activity.data?.sessions.length === 0 &&
+    days?.every(day => !day.sessions && !day.gave && !day.heldBack);
   const summaries = scope.flatMap(({ id }) => overview?.knowledge[id] ?? []);
   const summary = summaries.length ? sumKnowledge(summaries) : undefined;
   const building = scopedJobs.some(job => job.state.phase === "running" && (job.kind === "graph-build" || job.kind === "graph-refresh"));
-  const checkedAt = summaries.map(item => item.checkedAt ?? "").filter(Boolean).sort()[0];
-  const connected = agentList?.filter(agent => agent.state === "working").map(agent => agent.name) ?? selected?.agents ?? [];
+  const checkedAt = summaries.reduce((last, item) => item.checkedAt && item.checkedAt > last ? item.checkedAt : last, "");
   const sessionsHref = dashboardPath("sessions", repoId) + search;
   const knowledgeHref = dashboardPath("knowledge", repoId) + search;
 
   useEffect(() => {
-    for (const error of [activity.error, usage.error, agents.error, deep.error, completion.error]) {
+    for (const error of [activity.error, usage.error, deep.error, completion.error]) {
       if (error) live?.reportDataError(error);
     }
-  }, [activity.error, usage.error, agents.error, deep.error, completion.error, live?.reportDataError]);
+  }, [activity.error, usage.error, deep.error, completion.error, live?.reportDataError]);
 
   return <div className={styles.page}>
     <header className={styles.header}>
@@ -261,52 +294,46 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
         {project?.provisional && <p className={styles.provisional}>
           <Badge variant="outline">Provisional</Badge> {PROVISIONAL[project.provisional]}
         </p>}
-        {(selected?.setUpAt || connected.length > 0) && <p>
-          {selected?.setUpAt && <>Set up <time dateTime={selected.setUpAt}>{localShortDate.format(new Date(selected.setUpAt))}</time></>}
-          {selected?.setUpAt && connected.length > 0 && " · "}
-          {connected.length > 0 && <>{list.format(connected)} connected</>}
-        </p>}
+        <AgentStatus agents={agents} project={project} attention={attention} search={search} />
       </div>
-      {checkedAt && <p className={styles.checkStamp}>Checked against the code <time dateTime={checkedAt}>{relativeTime(new Date(checkedAt), new Date())}</time></p>}
+      {checkedAt && <p className={styles.checkStamp}>Last code check <time dateTime={checkedAt}>{relativeTime(new Date(checkedAt), new Date())}</time></p>}
     </header>
 
+    <NeedsYou key={repoId ?? "all"} overview={overview} project={project} projects={projects} attention={attention}
+      live={live} fixture={fixtureReview} />
     {live && deepProject && deep.data?.run && ["queued", "running", "waiting", "paused", "failed"].includes(deep.data.run.state) &&
       <div className={styles.deep}><LiveRun project={deepProject} run={deep.data.run} live={live} compact showRepo={!project}
         rulesFound={active?.id === deep.data.run.id ? active.result?.count : undefined} rulesHref={runHref(deepProject.id, search)} /></div>}
     {active && deep.isError && !deep.data && <p role="status">Couldn’t load Deep analysis. <Link to={jobsHref + jobHash(active.id)}>Open Jobs</Link></p>}
     {finishedRepo && finishedRun?.outcome &&
       <FinishedRun run={finishedRun} repo={project ? undefined : names.get(finishedRepo)} href={runHref(finishedRepo, search, finishedRun.id)} />}
-    {project && setup && !setup.missingCheckout && !active && deep.data?.run === null &&
-      <HomeCard title="Quick setup findings" className={styles.panel}>
-        {setup.summary.findings.length ? <ul>{setup.summary.findings.map(({ label, text }) => <li key={label}><strong>{label}.</strong> {text}</li>)}</ul>
-          : <p>MEX has read this repo and is ready to give its findings to your agents.</p>}
-        <Link to={deepOfferHref(project.id, search)}>Run Deep analysis <ArrowRight aria-hidden="true" /></Link>
-      </HomeCard>}
-
     {project?.checkouts.filter(checkout => checkout.legacy).map(checkout =>
       <HomeCard key={checkout.path} title="This repo uses MEX 0.8" className={styles.panel}>
         <p>Preview the upgrade to this version from a terminal in <code>{checkout.path}</code>. It shows every change before it makes one.</p>
         <CommandCard compact command="mex upgrade" />
       </HomeCard>)}
     <PageRequestState name="Home" loading={load?.loading} error={load?.error} retry={load?.retry} />
-    <NeedsYou key={repoId ?? "all"} overview={overview} project={project} projects={projects} attention={attention}
-      live={live} fixture={fixtureReview} />
     <div className={styles.columns}>
-      <Activity days={overview?.activityReady === false ? undefined : selected?.activity} updating={!selected || overview?.activityUpdating || load?.error} />
+      <Activity days={days} updating={!days || overview?.activityUpdating || load?.error} />
       <KnowledgePanel summary={summary} updating={building || !overview || !!overview.pending || !!load?.error || !!overview.activityUpdating && !summary} href={knowledgeHref} />
     </div>
-    <HomeCard title="Latest sessions" action={<Link to={sessionsHref}>All sessions</Link>}>
+    {!noSessions && <HomeCard title="Latest sessions" action={<Link to={sessionsHref}>All sessions</Link>}>
       {live && <PageRequestState name="sessions" loading={activity.isPending} error={activity.isError} retry={() => void activity.refetch()} />}
       <SessionRows sessions={activity.data?.sessions} repos={project ? undefined : names} href={sessionsHref} setUpAt={activity.data?.setUpAt ?? selected?.setUpAt} />
-    </HomeCard>
-    {(usage.data || usage.isError) && <div className={styles.secondaryColumns}>
-      <HomeCard title="MEX’s own AI use, last 4 weeks" className={`${styles.panel} ${styles.smallPanel}`}
+    </HomeCard>}
+    {project && setup && !setup.missingCheckout && !active && deep.data?.run === null &&
+      <HomeCard title="Quick setup findings" className={styles.findings}
+        action={<Link to={deepOfferHref(project.id, search)}>Run Deep analysis <ArrowRight aria-hidden="true" /></Link>}>
+        {!!setup.summary.findings.length && <ul>{setup.summary.findings.map(({ label, text }) => <li key={label}><strong>{label}</strong> {text}</li>)}</ul>}
+      </HomeCard>}
+    {(usage.data && (usage.data.percent !== null || usage.data.speed) || usage.isError) && <div className={styles.secondaryColumns}>
+      {(usage.data?.percent != null || usage.isError) && <HomeCard title="MEX’s AI use, last 4 weeks" className={styles.smallPanel}
         href={dashboardPath("usage", repoId) + search}>
-        {usage.data ? <UsageMeter percent={usage.data.percent} limitPercent={usage.data.limitPercent} scoped={!!project} /> :
+        {usage.data?.percent != null ? <UsageMeter percent={usage.data.percent} limitPercent={usage.data.limitPercent} scoped={!!project} /> :
           <PageRequestState name="usage" error retry={() => void usage.refetch()} />}
-      </HomeCard>
-      {usage.data?.speed && <HomeCard title="Speed" className={`${styles.panel} ${styles.smallPanel}`}>
-        <p>MEX adds about <strong>{number.format(usage.data.speed.usualMs)} ms</strong> when your agent opens or edits a file it knows something about.</p>
+      </HomeCard>}
+      {usage.data?.speed && <HomeCard title="Speed" className={styles.smallPanel}>
+        <p>About <strong>{number.format(usage.data.speed.usualMs)} ms</strong> added per file read or edit.</p>
       </HomeCard>}
     </div>}
     <JobsStrip jobs={scopedJobs} href={jobsHref} names={names} />
