@@ -18,6 +18,7 @@ import { ControlSnapshot } from "./control-snapshot.js";
 import { HubEvents } from "./events.js";
 import { SetupFolders } from "./folders.js";
 import { HomeData } from "./home.js";
+import { locateCheckout } from "./locate.js";
 import { homeLostOnRebuild } from "./home-durability.js";
 import { FolderPresence, LegacyFiles, listProjects } from "./project-list.js";
 import { changeHubJob, readHubJobs } from "./jobs.js";
@@ -88,7 +89,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const hubHome = record.home;
   const homeInfo = {
     path: hubHome, isDefault: isDefaultHome(hubHome, options.env),
-    ...(homeLostOnRebuild(hubHome, { env: options.env }) ? { lostOnRebuild: true } : {}),
+    ...(homeLostOnRebuild(hubHome, { env: options.env }) ? { lostOnRebuild: true as const } : {}),
   };
   const removed = () => new HubRequestError(410, "MEX_REMOVED", "MEX was removed", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to start again.`);
   const requireHome = () => {
@@ -458,6 +459,15 @@ export function createMachineHubApp(options: MachineHubOptions) {
   });
 
   app.get("/api/v1/setup/runs", context => context.json(readSetupRuns(location)));
+
+  app.post("/api/v1/projects/:repo/locate", (context) => machinePost(context, async (body) => {
+    const env = options.env ?? process.env;
+    const repoId = setupRepoId(context.req.param("repo"));
+    const result = await withSetupWriter(location, writer => locateCheckout(writer, repoId, body, env));
+    if (result.outcome === "queued") kickSetup(location, env, options.agentEntry);
+    events.controlsChanged("setup", "jobs", "home");
+    return result;
+  }));
 
   app.post("/api/v1/setup/runs/:runId", async (context) => {
     const body = await readBoundedJson(context.req.raw, 64 << 10);

@@ -42,7 +42,8 @@ async function beat(stream?: EventTarget) {
   stream?.dispatchEvent(new Event("heartbeat"));
 }
 
-function mockHub({ anonymous = false, projectList = projects, session = liveSession, agents = [] }: {
+function mockHub({ anonymous = false, projectList = projects, session = liveSession, agents = [], locate }: {
+  locate?: (body: unknown) => Response | Promise<Response>;
   anonymous?: boolean;
   projectList?: MachineProject[];
   session?: DashboardSession;
@@ -59,6 +60,7 @@ function mockHub({ anonymous = false, projectList = projects, session = liveSess
   const counts = vi.fn(async () => Response.json({ total: 0, byRepo: {} }));
   const heartbeat = vi.fn(async () => new Response(null, { status: 204 }));
   const fetch = vi.fn(async (url: string, _init?: RequestInit) => {
+    if (url.endsWith("/locate") && locate) return locate(JSON.parse(String(_init?.body)));
     if (url === "/api/v1/review?limit=1") return counts();
     if (url.startsWith("/api/v1/review")) return Response.json({ total: 0, byRepo: {}, cards: [], nextCursor: null, oldest: null });
     if (url.startsWith("/api/v1/sessions?")) return Response.json({ sessions: [] });
@@ -207,6 +209,34 @@ describe("MEX dashboard", () => {
     renderHub("/setup/choose");
     expect(await screen.findByRole("heading", { name: "Choose your repos" })).toBeVisible();
     expect(screen.queryByRole("complementary", { name: "MEX data at risk" })).not.toBeInTheDocument();
+  });
+
+  it("C4 locates a moved folder from its card, explains a refusal and reports the new folder", async () => {
+    const bodies: unknown[] = [];
+    mockHub({
+      locate: async body => {
+        bodies.push(body);
+        if (bodies.length === 1) return problem(409, "INVALID_REQUEST", "That folder holds a different repo. Use Add repo to set it up.");
+        return Response.json({ path: "/new/birch", outcome: "queued", runId: "run-1" });
+      },
+    });
+    const user = userEvent.setup();
+    renderHub("/repos/repo-birch");
+    const needs = await screen.findByRole("region", { name: "Needs you" });
+    await user.click(within(needs).getByRole("button", { name: "Locate…" }));
+    const input = within(needs).getByRole("textbox", { name: "Where is the repo now?" });
+    await user.click(within(needs).getByRole("button", { name: "Use this folder" }));
+    expect(within(needs).getByText("Enter the full path of the folder where the repo is now.")).toBeVisible();
+    expect(bodies).toHaveLength(0);
+    await user.type(input, "/other/repo");
+    await user.click(within(needs).getByRole("button", { name: "Use this folder" }));
+    expect(await within(needs).findByText("That folder holds a different repo. Use Add repo to set it up.")).toBeVisible();
+    await user.clear(input);
+    await user.type(input, "  /new/birch ");
+    await user.click(within(needs).getByRole("button", { name: "Use this folder" }));
+    expect(await within(needs).findByText("Found it. Setting up /new/birch…")).toBeVisible();
+    expect(bodies[1]).toMatchObject({ from: "/work/birch", path: "/new/birch" });
+    expect((bodies[1] as { requestId: string }).requestId).not.toBe((bodies[0] as { requestId: string }).requestId);
   });
 
   it("links an unknown repo back to All repos", async () => {

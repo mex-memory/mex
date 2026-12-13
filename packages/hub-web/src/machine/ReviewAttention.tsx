@@ -1,9 +1,10 @@
 import { useQueryClient } from "@tanstack/react-query";
 import { MachineAgentsSnapshotSchema } from "@mex/hub-contracts/machine";
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button } from "../components/primitives/button";
-import { requestJson } from "./api";
+import { HubProblemError, requestJson } from "./api";
+import { locateRepo } from "./setup-api";
 import type { ControlConnection } from "./data";
 import { ReviewCard } from "./ReviewCard";
 import { dashboardPath } from "./routes";
@@ -34,6 +35,32 @@ export function ReviewAttention({ card, home, live }: { card: AttentionCard; hom
     }
   }
 
+  const [locating, setLocating] = useState(false);
+  const [target, setTarget] = useState("");
+  const [locateState, setLocateState] = useState<{ busy?: boolean; error?: string; done?: string }>({});
+  const locateRequest = useRef<{ path: string; id: string } | undefined>(undefined);
+  const inputId = useId();
+  const locateNote = useId();
+
+  async function locate(event: FormEvent) {
+    event.preventDefault();
+    if (!live || card.type !== "missing" || locateState.busy) return;
+    const path = target.trim();
+    if (!path) { setLocateState({ error: "Enter the full path of the folder where the repo is now." }); return; }
+    const from = card.repo.checkouts.find(checkout => !checkout.exists)!.path;
+    // The same path keeps its request id, so a lost reply can be retried safely.
+    if (locateRequest.current?.path !== path) locateRequest.current = { path, id: crypto.randomUUID() };
+    setLocateState({ busy: true });
+    try {
+      const result = await locateRepo(card.repo.id, from, path, locateRequest.current.id, live.csrfToken);
+      setLocateState({ done: result.outcome === "alreadySetUp" ? `Found it. MEX now uses ${result.path}.` : `Found it. Setting up ${result.path}…` });
+      void client.invalidateQueries({ queryKey: ["machine", "projects"] });
+    } catch (error) {
+      setLocateState({ error: error instanceof HubProblemError && error.problem ? error.problem.detail : "Couldn’t check that folder. Try again." });
+      if (!(error instanceof HubProblemError) || error.status === 401) live.reportDataError(error);
+    }
+  }
+
   const approval = card.type === "codex";
   const path = approval ? dashboardPath("agents") + "/codex" : dashboardPath("repo", card.repo.id);
   const { key, claim, reason } = card;
@@ -43,7 +70,19 @@ export function ReviewAttention({ card, home, live }: { card: AttentionCard; hom
         <Link className={styles.primaryLink} to={path + search}>{approval ? "Show me how" : "Open repo settings"}</Link>
         {approval && <Button className={styles.secondary} variant="outline" type="button" onClick={() => void checkAgain()} disabled={checking || !live}
           aria-describedby={checking || !live ? checkId : undefined}>Check again</Button>}
+        {!approval && live && !locating && <Button className={styles.secondary} variant="outline" type="button" onClick={() => setLocating(true)}>Locate…</Button>}
       </div>
+      {!approval && locating && <form className={styles.locate} onSubmit={event => void locate(event)}>
+        <label htmlFor={inputId}>Where is the repo now?</label>
+        <div className={styles.buttons}>
+          <input id={inputId} className={styles.locateInput} value={target} autoFocus spellCheck={false} placeholder="Full folder path"
+            aria-describedby={locateNote} onChange={event => { setTarget(event.target.value); setLocateState({}); }} />
+          <Button type="submit" disabled={locateState.busy}>{locateState.busy ? "Checking…" : "Use this folder"}</Button>
+        </div>
+        <p id={locateNote} role="status" className={locateState.error ? styles.actionError : styles.actionNote}>
+          {locateState.error ?? locateState.done ?? "Paste the path. MEX checks it’s the same repo, then sets that folder up."}
+        </p>
+      </form>}
       {approval && (checking || !live) && <p id={checkId} role="status" className={styles.actionNote}>
         {checking ? "Checking Codex’s hooks…" : "Check again from your MEX dashboard."}
       </p>}

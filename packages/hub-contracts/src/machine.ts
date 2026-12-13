@@ -589,6 +589,19 @@ export const MachineSetupStartRequestSchema = z.object({
   requestId: z.string().uuid(),
   repos: z.array(z.object({ path: setupPath, withoutGit: z.boolean().optional() }).strict()).min(1).max(32),
 }).strict();
+/** C4: point a repo whose folder moved at its new folder. */
+export const MachineLocateRequestSchema = z.object({
+  requestId: z.string().uuid(),
+  from: z.string().min(1).max(4096),
+  path: setupPath,
+}).strict();
+export const MachineLocateSchema = z.object({
+  path: z.string().min(1),
+  outcome: z.enum(["queued", "alreadySettingUp", "alreadySetUp"]),
+  runId: z.string().min(1).optional(),
+});
+export type MachineLocate = z.infer<typeof MachineLocateSchema>;
+
 export const MachineSetupStartSchema = z.object({
   repos: z.array(z.object({
     path: setupPath,
