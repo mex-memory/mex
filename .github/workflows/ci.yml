@@ -463,6 +463,10 @@ jobs:
 
   hub-browser:
     needs: changes
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
     if: needs.changes.outputs.docs_only != 'true'
     # Visual baselines are exact for this runner image; do not float with ubuntu-latest.
     runs-on: ubuntu-24.04
@@ -487,13 +491,15 @@ jobs:
           # Chrome apt source so unrelated metadata errors cannot block setup.
           sudo rm -f /etc/apt/sources.list.d/google-chrome.list /etc/apt/sources.list.d/google-chrome.sources
           npx playwright install --with-deps chromium
-      - run: npm run test:hub:web
-      - run: npm run test:hub:e2e
+      # Unit tests run once. Both browser shards build the same production app.
+      - if: matrix.shard == 1
+        run: npm run test:hub:web
+      - run: npm run test:hub:e2e -- --shard=${{ matrix.shard }}/2
       - name: Upload browser failure artifacts
         if: failure()
         uses: actions/upload-artifact@v4
         with:
-          name: hub-browser-failure-${{ github.run_attempt }}
+          name: hub-browser-failure-${{ matrix.shard }}-${{ github.run_attempt }}
           path: |
             playwright-report/
             test-results/
