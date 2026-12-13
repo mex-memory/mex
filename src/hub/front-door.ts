@@ -1,5 +1,5 @@
 import { OPEN_MEX_COMMAND, type MachineRepoSetup } from "@mex/hub-contracts/machine";
-import { homedir, hostname } from "node:os";
+import { homedir, hostname, platform as osPlatform } from "node:os";
 import { openHooksReadOnly, openRecordReadOnly } from "../record/index.js";
 import { recordLocation, type LocationOptions } from "../record/location.js";
 import { absolutePath, realPath } from "../record/project.js";
@@ -20,7 +20,8 @@ export interface FrontDoor {
 
 export function frontDoor(input: CallerInput & { platform?: NodeJS.Platform } = {}): FrontDoor {
   const env = input.env ?? process.env;
-  const platform = input.platform ?? process.platform;
+  // The browser launcher reads the same os.platform(), so a decision here matches the launch.
+  const platform = input.platform ?? osPlatform();
   const caller = detectCaller(input);
   const ssh = Boolean(env.SSH_CONNECTION || env.SSH_TTY || env.SSH_CLIENT);
   const forwarded = env.CODESPACES === "true" || !!env.VSCODE_REMOTE_NAME || !!env.VSCODE_REMOTE_CONTAINERS_SESSION
