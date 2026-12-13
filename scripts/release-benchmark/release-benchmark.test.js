@@ -87,19 +87,19 @@ describe("release benchmark contract", () => {
     const assetGroup = (group) => Object.fromEntries(
       Object.entries(group).map(([field, bytes]) => [field, assetBudgetCandidate(bytes)]),
     );
-    const measuredInitial = { jsBytes: 464914, cssBytes: 83728, fontBytes: 84724 };
+    const measuredInitial = { jsBytes: 455948, cssBytes: 84436, fontBytes: 84724 };
     const home = { jsBytes: 143979, cssBytes: 32038, fontBytes: 0 };
     const sessions = { jsBytes: 18917, cssBytes: 5090, fontBytes: 0 };
     const jobs = { jsBytes: 87357, cssBytes: 8126, fontBytes: 0 };
     const usage = { jsBytes: 12723, cssBytes: 12334, fontBytes: 0 };
     const knowledge = { jsBytes: 162893, cssBytes: 41680, fontBytes: 0 };
     const review = { jsBytes: 110573, cssBytes: 17642, fontBytes: 0 };
-    const agents = { jsBytes: 149904, cssBytes: 24728, fontBytes: 0 };
-    const settings = { jsBytes: 113560, cssBytes: 32363, fontBytes: 0 };
+    const agents = { jsBytes: 150717, cssBytes: 24728, fontBytes: 0 };
+    const settings = { jsBytes: 99229, cssBytes: 15874, fontBytes: 0 };
     // Storage, Health and Uninstall load their own chunks so Settings stays small.
-    const storage = { jsBytes: 89198, cssBytes: 17338, fontBytes: 0 };
-    const health = { jsBytes: 91106, cssBytes: 17338, fontBytes: 0 };
-    const uninstall = { jsBytes: 96345, cssBytes: 21263, fontBytes: 0 };
+    const storage = { jsBytes: 89184, cssBytes: 15874, fontBytes: 0 };
+    const health = { jsBytes: 91102, cssBytes: 15874, fontBytes: 0 };
+    const uninstall = { jsBytes: 96331, cssBytes: 19799, fontBytes: 0 };
     const setup = { jsBytes: 93429, cssBytes: 19757, fontBytes: 0 };
     const intro = { jsBytes: 7651, cssBytes: 6594, fontBytes: 0 };
     const setupSteps = { jsBytes: 37422, cssBytes: 13741, fontBytes: 0 };

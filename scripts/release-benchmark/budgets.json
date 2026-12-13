@@ -21,10 +21,10 @@
     "idleMemory": 5
   },
   "assets": {
-    "maxJsChunkBytes": 488160,
+    "maxJsChunkBytes": 478746,
     "initial": {
-      "jsBytes": 488160,
-      "cssBytes": 87915,
+      "jsBytes": 478746,
+      "cssBytes": 88658,
       "fontBytes": 88961
     },
     "routes": {
@@ -35,11 +35,11 @@
       "usage": { "jsBytes": 13360, "cssBytes": 12951, "fontBytes": 0 },
       "knowledge": { "jsBytes": 171038, "cssBytes": 43764, "fontBytes": 0 },
       "review": { "jsBytes": 116102, "cssBytes": 18525, "fontBytes": 0 },
-      "agents": { "jsBytes": 157400, "cssBytes": 25965, "fontBytes": 0 },
-      "settings": { "jsBytes": 119238, "cssBytes": 33982, "fontBytes": 0 },
-      "storage": { "jsBytes": 93658, "cssBytes": 18205, "fontBytes": 0 },
-      "health": { "jsBytes": 95662, "cssBytes": 18205, "fontBytes": 0 },
-      "uninstall": { "jsBytes": 101163, "cssBytes": 22327, "fontBytes": 0 },
+      "agents": { "jsBytes": 158253, "cssBytes": 25965, "fontBytes": 0 },
+      "settings": { "jsBytes": 104191, "cssBytes": 16668, "fontBytes": 0 },
+      "storage": { "jsBytes": 93644, "cssBytes": 16668, "fontBytes": 0 },
+      "health": { "jsBytes": 95658, "cssBytes": 16668, "fontBytes": 0 },
+      "uninstall": { "jsBytes": 101148, "cssBytes": 20789, "fontBytes": 0 },
       "setup": { "jsBytes": 98101, "cssBytes": 20745, "fontBytes": 0 },
       "intro": { "jsBytes": 8034, "cssBytes": 6924, "fontBytes": 0 },
       "setupSteps": { "jsBytes": 39294, "cssBytes": 14429, "fontBytes": 0 },
