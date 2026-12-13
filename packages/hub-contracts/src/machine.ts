@@ -172,6 +172,8 @@ export const MachineKnowledgePageSchema = z.object({
   ...knowledgeReadState,
   items: z.array(MachineKnowledgeItemSchema).max(100),
   total: countSchema,
+  // A search leaves out matches that are out of date, as mex recall does; this counts them.
+  heldBack: countSchema.optional(),
   nextCursor: z.string().nullable(),
   counts: z.object({
     status: MachineKnowledgeStatusCountsSchema,
@@ -181,7 +183,13 @@ export const MachineKnowledgePageSchema = z.object({
 });
 
 export const MachineForgottenItemSchema = MachineKnowledgeItemSchema.pick({ id: true, repoId: true, audience: true })
-  .extend({ at: isoTimeSchema, reason: z.string().optional(), disposition: z.enum(["forgotten", "dropped"]).optional() }).strict();
+  .extend({
+    at: isoTimeSchema, reason: z.string().optional(), disposition: z.enum(["forgotten", "dropped"]).optional(),
+    // What the item said, when MEX still has it.
+    oneLine: z.string().min(1).max(1024).optional(), kind: MachineKnowledgeKindSchema.optional(),
+    // A dropped trial MEX kept whole, so it can come back as it was.
+    restorable: z.literal(true).optional(),
+  }).strict();
 
 export const MachineForgottenPageSchema = z.object({
   ...knowledgeReadState,
@@ -220,6 +228,7 @@ export const MachineKnowledgeWrongRequestSchema = z.object({
 export const MachineKnowledgeItemRequestSchema = z.object({
   expectedRevision: fileRevision, checkout: teamApply.checkout,
 }).strict();
+export const MachineKnowledgeRestoreRequestSchema = z.object({}).strict();
 
 export const MachineKnowledgeConflictSchema = MachineProblemSchema.extend({
   current: MachineKnowledgeDetailSchema,
@@ -240,6 +249,9 @@ export const MachineKnowledgeBriefRequestSchema = MachineKnowledgeCheckoutSchema
 export const MachineKnowledgeBriefSchema = z.object({
   text: z.string().max(512 * 1024),
   included: countSchema,
+  // Items counts, never tokens. Left out while MEX is still reading the repo's knowledge.
+  later: countSchema.optional(),
+  heldBack: countSchema.optional(),
 });
 
 export type MachineKnowledgeCheckout = z.infer<typeof MachineKnowledgeCheckoutSchema>;

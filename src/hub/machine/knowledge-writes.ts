@@ -6,11 +6,12 @@ import { teamEditRevision, teamRetireRevision } from "../../knowledge/edit-revis
 import { assertNoSecrets, hasSecret, stripHidden } from "../../knowledge/gates.js";
 import {
   MachineKnowledgeEditRequestSchema, MachineKnowledgeForgetRequestSchema, MachineKnowledgeCreateRequestSchema, MachineKnowledgeWrongRequestSchema, MachineKnowledgeItemRequestSchema,
+  MachineKnowledgeRestoreRequestSchema,
 } from "@mex/hub-contracts/machine";
 import type { z } from "zod";
 import { KNOWLEDGE_LIMITS, KnowledgeError } from "../../knowledge/entry.js";
 import { confirmHint, forgetHint } from "../../knowledge/hints.js";
-import { edit, forget, wrong, recordWrong, tickLearned } from "../../knowledge/mutations.js";
+import { edit, forget, wrong, recordWrong, restoreDropped, tickLearned } from "../../knowledge/mutations.js";
 import { rebuildNative } from "../../knowledge/native.js";
 import { queueNativeRebuild } from "../../knowledge/native-queue.js";
 import { note, type KnowledgeOptions } from "../../knowledge/store.js";
@@ -148,7 +149,7 @@ export class KnowledgeWrites {
 
   close() { this.#stop.abort(); }
 
-  async #offThread<T>(action: "create" | "edit" | "forget" | "wrong" | "permanent" | "check", key: string, body: unknown, inline: () => Promise<T>): Promise<T> {
+  async #offThread<T>(action: "create" | "edit" | "forget" | "wrong" | "permanent" | "check" | "restore", key: string, body: unknown, inline: () => Promise<T>): Promise<T> {
     // Source tests exercise the same services directly. The packaged server
     // runs SQLite waits, git, scans and evaluator calls off its request thread.
     if (this.local || import.meta.url.endsWith(".ts")) return inline();
@@ -302,6 +303,26 @@ export class KnowledgeWrites {
         const repoId = await this.#finish(identity.repoId, options, false);
         return this.#detail(knowledgeKey(repoId, identity.audience, identity.id));
       });
+    });
+  }
+
+  /** Bring back a dropped trial from Forgotten or dropped, as it was when it was dropped. */
+  restore(key: string, body: unknown) {
+    return this.#offThread("restore", key, body, async () => {
+      const identity = parseKnowledgeKey(key);
+      input(MachineKnowledgeRestoreRequestSchema, body ?? {});
+      if (identity.audience !== "onlyYou") throw badKnowledgeRequest("Only a dropped trial can be restored.");
+      const options = this.#options(identity.repoId);
+      try { restoreDropped(identity.id, options); }
+      catch (error) {
+        if (error instanceof KnowledgeError && ["NOT_FOUND", "INVALID_STATE", "STALE_ENTRY", "INVALID_ENTRY"].includes(error.code)) {
+          throw new HubRequestError(409, "REVISION_CONFLICT", "This item can’t be restored",
+            "It was restored already, or MEX no longer has its kept copy. Refresh the list.");
+        }
+        throw error;
+      }
+      const repoId = await this.#finish(identity.repoId, options, false);
+      return this.#detail(knowledgeKey(repoId, "onlyYou", identity.id));
     });
   }
 

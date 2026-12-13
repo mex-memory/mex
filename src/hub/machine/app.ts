@@ -34,6 +34,7 @@ import { readKnowledgeItem } from "./knowledge-detail.js";
 import { readForgotten } from "./knowledge-forgotten.js";
 import { readKnowledgeLanding } from "./knowledge-landing.js";
 import { readKnowledgePage } from "./knowledge-list.js";
+import { KnowledgeSearch } from "./knowledge-search.js";
 import { RuleFilesData } from "./knowledge-rules.js";
 import { KnowledgeConflict, KnowledgeReplays, KnowledgeWrites, knowledgeReadProblem, knowledgeWriteProblem } from "./knowledge-writes.js";
 import { invalidReview, readReviewResponse, readReviewPage, reviewUnavailable } from "./review.js";
@@ -124,7 +125,8 @@ export function createMachineHubApp(options: MachineHubOptions) {
 
   const home = new HomeData(location, now, options.env);
   const knowledge = new KnowledgeData(location, now, options.env);
-  const briefs = new KnowledgeBriefs(location, options.env);
+  const knowledgeSearch = new KnowledgeSearch(location, now, options.env);
+  const briefs = new KnowledgeBriefs(location, options.env, () => knowledge.get().snapshot);
   const ruleFiles = new RuleFilesData(location, now, options.env);
   const agentOptions: AgentsSnapshotOptions = { ...location, env: options.env, entry: options.agentEntry, userHome: options.agentUserHome, version: options.version };
   const agentRead = new ControlSnapshot(now, signal => takeAgentsSnapshot(agentOptions, signal), "Agent settings couldn’t be read. Try again or run mex doctor.");
@@ -351,8 +353,8 @@ export function createMachineHubApp(options: MachineHubOptions) {
     });
   });
 
-  app.get("/api/v1/knowledge", (context) => context.json(readKnowledgePage(knowledge,
-    readStrictQuery(context.req.raw, ["repo", "q", "kind", "audience", "status", "area", "cursor", "limit"])),
+  app.get("/api/v1/knowledge", async (context) => context.json(await readKnowledgePage(knowledge,
+    readStrictQuery(context.req.raw, ["repo", "q", "kind", "audience", "status", "area", "source", "trial", "cursor", "limit"]), knowledgeSearch),
   ));
 
   app.get("/api/v1/knowledge/landing", (context) => {
@@ -402,7 +404,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   app.post("/api/v1/knowledge/notes", (context) => knowledgePost(context, (body) => knowledgeWrites.create(body), 201));
   app.post("/api/v1/knowledge/items/:key/edit", (context) => knowledgePost(context, (body) => knowledgeWrites.edit(context.req.param("key"), body)));
   app.post("/api/v1/knowledge/items/:key/forget", (context) => knowledgePost(context, (body) => knowledgeWrites.forget(context.req.param("key"), body)));
-  for (const action of ["wrong", "permanent", "check"] as const) {
+  for (const action of ["wrong", "permanent", "check", "restore"] as const) {
     app.post(`/api/v1/knowledge/items/:key/${action}`, (context) =>
       knowledgePost(context, (body) => knowledgeWrites[action](context.req.param("key"), body)));
   }
@@ -762,6 +764,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
     knowledgeWrites.close();
     share.close();
     briefs.close();
+    knowledgeSearch.close();
     ruleFiles.close();
     agentRead.close();
     settingsRead.close();

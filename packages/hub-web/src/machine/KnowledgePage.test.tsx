@@ -190,6 +190,25 @@ describe("Knowledge fixtures", () => {
     expect(params().get("fixture")).toBe("home");
   });
 
+  it("leaves out-of-date matches out of a search, says how many, and shows them on request", async () => {
+    const user = renderFixture(landingPath);
+    const search = await screen.findByRole("searchbox", { name: "Search knowledge" });
+    await user.type(search, "fixtures");
+    await waitFor(() => expect(params().get("q")).toBe("fixtures"));
+    expect(await screen.findByText(/1 out-of-date item also matches\. MEX holds it back from your agents\./)).toBeVisible();
+    expect(row("Keep real customer names out of test fixtures")).toBeVisible();
+    expect(list().queryByRole("link", { name: /^Avoid reusing checkout fixtures/ })).toBeNull();
+    await user.clear(search);
+    await user.type(search, "checkout fixtures");
+    await waitFor(() => expect(params().get("q")).toBe("checkout fixtures"));
+    expect(await screen.findByText("No items match these filters.")).toBeVisible();
+    const note = screen.getByText(/1 out-of-date item matches\. MEX holds it back from your agents\./);
+    await user.click(within(note).getByRole("button", { name: "Show it" }));
+    await waitFor(() => expect(params().get("status")).toBe("out-of-date"));
+    expect(row("Avoid reusing checkout fixtures after a schema change")).toBeVisible();
+    expect(screen.queryByText(/out-of-date items? (also )?match/)).toBeNull();
+  }, 20_000);
+
   it("appends the next fixture page and lets a keyboard user open and close a row from it", async () => {
     const user = renderFixture();
     expect(await screen.findByText("Showing 20 of 40")).toBeVisible();
@@ -315,20 +334,30 @@ describe("Knowledge fixtures", () => {
     await user.click(back);
     await user.click(await screen.findByRole("link", { name: "Forgotten or dropped (4)" }));
     const table = await screen.findByRole("table", { name: "Forgotten or dropped items" });
-    const retired = within(table).getByRole("rowheader", { name: id }).closest("tr");
-    expect(retired).toHaveTextContent("Forgotten");
-    expect(table).not.toHaveTextContent(claim);
+    const retired = within(table).getByRole("rowheader", { name: new RegExp(id) }).closest("tr")!;
+    // J6: the list shows what the item said; a dropped trial can come back.
+    expect(retired).toHaveTextContent(claim);
     expect(table).toHaveTextContent("Retired after checking");
+    if (claim !== personal) {
+      expect(retired).toHaveTextContent("Forgotten");
+      expect(within(retired).queryByRole("button", { name: /^Restore/ })).toBeNull();
+      return;
+    }
+    expect(retired).toHaveTextContent("Dropped");
+    await user.click(within(retired).getByRole("button", { name: `Restore ${claim}` }));
+    expect(await screen.findByRole("heading", { name: claim })).toBeVisible();
+    expect(screen.getByText("Trial restored. MEX gives it to your agents again.")).toBeInTheDocument();
   });
 
-  it("shows only metadata in the Forgotten view and preserves its repo scope", async () => {
+  it("J6 shows what each forgotten item said and preserves its repo scope", async () => {
     renderFixture("/repos/storefront/knowledge/forgotten?fixture=home");
     const table = await screen.findByRole("table", { name: "Forgotten or dropped items" });
     expect(within(table).getAllByRole("columnheader").map(({ textContent }) => textContent)).toEqual([
-      "ID", "When", "Repo", "What happened",
+      "Item", "When", "Repo", "What happened",
     ]);
     expect(within(table).getAllByRole("row")).toHaveLength(2);
     expect(table).toHaveTextContent("mx_legacycart");
+    expect(table).toHaveTextContent("Read the cart from the legacy session store");
     expect(table).not.toHaveTextContent("mx_oldtokens");
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(within(screen.getByRole("main")).getByRole("link", { name: "Knowledge" }))

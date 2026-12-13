@@ -3,7 +3,7 @@ import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteD
 import type { MachineKnowledgeCheckout, MachineRuleWrite } from "@mex/hub-contracts/machine";
 import { HubProblemError } from "./api";
 import { queryOptions, type ControlConnection, type HubEventState } from "./data";
-import { getForgotten, getKnowledgeItem, getKnowledgeLanding, getKnowledgePage, getRuleFiles, postBriefFolders, postBriefPreview, postKnowledgeEdit, postKnowledgeForget, postKnowledgeItemAction, postKnowledgeWrong, postNote, postRuleWrite } from "./knowledge-api";
+import { getForgotten, getKnowledgeItem, getKnowledgeLanding, getKnowledgePage, getRuleFiles, postBriefFolders, postBriefPreview, postKnowledgeEdit, postKnowledgeForget, postKnowledgeItemAction, postKnowledgeRestore, postKnowledgeWrong, postNote, postRuleWrite } from "./knowledge-api";
 import { retryKnowledgeBusy } from "./knowledge-write-state";
 import type { KnowledgeActions, KnowledgeCreateResult, KnowledgeEditResult, KnowledgeFilters, KnowledgeForgetResult, KnowledgeItemRequest, KnowledgeToolsPreview } from "./types";
 
@@ -144,5 +144,6 @@ export function useKnowledgeActions(csrfToken: string, reportDataError: (error: 
     markWrong: useKnowledgeMutation(postKnowledgeWrong, csrfToken, reportDataError),
     makePermanent: useKnowledgeMutation((input: KnowledgeItemRequest, headers) => postKnowledgeItemAction("permanent", input, headers), csrfToken, reportDataError),
     checkItem: useKnowledgeMutation((input: KnowledgeItemRequest, headers) => postKnowledgeItemAction("check", input, headers), csrfToken, reportDataError),
+    restoreItem: useKnowledgeMutation(postKnowledgeRestore, csrfToken, reportDataError),
   };
 }

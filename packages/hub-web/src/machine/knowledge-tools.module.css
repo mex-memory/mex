@@ -63,6 +63,10 @@
 .briefHeader { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 6px 16px; background: var(--muted); border-bottom: 1px solid var(--border); font-size: 13px; }
 .briefHeader button { border: 0; box-shadow: none; background: transparent; color: var(--link); min-height: 28px; height: auto; padding: 2px 0; }
 .briefHeader button svg { display: none; }
+.briefCounts { display: grid; grid-template-columns: repeat(auto-fit, minmax(180px, 1fr)); gap: 8px; margin: 0; }
+.briefCounts > div { border: 1px solid var(--border); border-radius: 10px; padding: 10px 14px; min-width: 0; }
+.briefCounts dt { font-size: 12px; color: var(--muted-foreground); }
+.briefCounts dd { margin: 2px 0 0; font-size: 14px; font-weight: 550; overflow-wrap: anywhere; }
 @media (max-width: 520px) {
   .table tr > :is(th, td) { padding: 9px 8px; }
   .table .status { gap: 3px; }

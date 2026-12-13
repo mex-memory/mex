@@ -4,10 +4,11 @@ import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { openRecordReadOnly, projectIdentity } from "../../record/index.js";
+import { openRecord, openRecordReadOnly, projectIdentity } from "../../record/index.js";
 import { note, recall, expand } from "../store.js";
-import { edit, forget, wrong } from "../mutations.js";
-import { parseEntry, serializeEntry } from "../entry.js";
+import { edit, finishLearnedReview, forget, restoreDropped, wrong } from "../mutations.js";
+import { KEPT_PREFIX, readKept } from "../state.js";
+import { parseEntry, serializeEntry, type KnowledgeEntry } from "../entry.js";
 
 let root: string, repo: string, home: string;
 const git = (cwd: string, ...args: string[]) => execFileSync("git", ["-C", cwd, ...args], { encoding: "utf8", stdio: "pipe", timeout: 5000 });
@@ -88,5 +89,79 @@ describe("explicit personal note changes", () => {
     expect(() => forget(saved.entry.mex.id, "gh\u200bp_" + "x".repeat(36), options())).toThrow(/possible secret/);
     expect(readFileSync(entryPath(saved.entry.mex.id), "utf8")).toBe(before);
     expect(expand(saved.entry.mex.id, options()).entry).toEqual(saved.entry);
+  });
+});
+
+describe("dropped trials", () => {
+  const trialText = "Prefer the stable request fixture in decoder tests.";
+  function seedTrial(id = "mx_trialitem1") {
+    note({ text: "Registers the project." }, options());
+    const value: KnowledgeEntry = { text: trialText, mex: { id, kind: "rule", scope: ["**"], one_line: trialText, checks: [], status: "active",
+      created: "2026-12-01", evidence: "review", source: { type: "review", ref: "https://github.com/acme/api/pull/32", producer: "learn-deeper",
+        label: "Learned, trial. From code review", quote: "Prefer the stable request fixture." } } };
+    writeFileSync(entryPath(id), serializeEntry(value));
+    const project = projectIdentity(repo).id;
+    const writer = openRecord(options());
+    try {
+      writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(project, "learning.deep.trial." + id, "trial");
+      writer.db.prepare("INSERT INTO learning_observations(project_id,id,at,payload,norm_id) VALUES(?,?,?,?,?)")
+        .run(project, "obs1", "2026-12-01T00:00:00.000Z", "{}", id);
+    } finally { writer.close(); }
+    return { id, project, raw: serializeEntry(value) };
+  }
+  const setting = (project: string, key: string) => {
+    const reader = openRecordReadOnly(options())!;
+    try { return reader.setting(project, key); } finally { reader.close(); }
+  };
+  const observation = (project: string) => {
+    const reader = openRecordReadOnly(options())!;
+    try { return reader.get<{ forgotten: number }>("SELECT forgotten FROM learning_observations WHERE project_id=? AND id='obs1'", project)?.forgotten; }
+    finally { reader.close(); }
+  };
+
+  it("J6: keeps a dropped trial whole and restores it exactly, with its trial state and evidence", () => {
+    const { id, project, raw } = seedTrial();
+    finishLearnedReview("run-1", project, [{ id, raw, decision: "drop", support: 1 }], options(), new Date("2026-12-10"));
+    expect(parseEntry(readFileSync(entryPath(id), "utf8")).mex.status).toBe("retired");
+    expect(readKept(setting(project, KEPT_PREFIX + id))).toEqual({ one_line: trialText, kind: "rule", trial: true, raw });
+    expect(observation(project)).toBe(1);
+    expect(recall("decoder", options()).entries.map(item => item.id)).not.toContain(id);
+
+    restoreDropped(id, options());
+    expect(readFileSync(entryPath(id), "utf8")).toBe(raw);
+    expect(setting(project, "knowledge.retired." + id)).toBeUndefined();
+    expect(setting(project, KEPT_PREFIX + id)).toBeUndefined();
+    expect(setting(project, "learning.deep.refused." + id)).toBeUndefined();
+    expect(setting(project, "learning.deep.trial." + id)).toBe("trial");
+    expect(observation(project)).toBe(0);
+    // A second restore finds nothing to bring back.
+    expect(() => restoreDropped(id, options())).toThrow(expect.objectContaining({ code: "NOT_FOUND" }));
+  });
+
+  it("J6: a trial forgotten by the person can be restored, one marked wrong can't, and a plain note keeps only its line", () => {
+    const { id, project } = seedTrial();
+    forget(id, "Not useful here.", options(), new Date("2026-12-10"));
+    expect(readKept(setting(project, KEPT_PREFIX + id))?.trial).toBe(true);
+    restoreDropped(id, options());
+    wrong(id, "The fixture moved.", options(), new Date("2026-12-11"));
+    expect(() => restoreDropped(id, options())).toThrow(expect.objectContaining({ code: "NOT_FOUND" }));
+    const plain = note({ text: "A plain personal note." }, options());
+    forget(plain.entry.mex.id, "Done with it.", options());
+    expect(readKept(setting(project, KEPT_PREFIX + plain.entry.mex.id))).toEqual({ one_line: "A plain personal note.", kind: plain.entry.mex.kind });
+    expect(() => restoreDropped(plain.entry.mex.id, options())).toThrow(expect.objectContaining({ code: "NOT_FOUND" }));
+  });
+
+  it("J6: refuses a kept copy that doesn't match what was dropped, and changes nothing", () => {
+    const { id, project, raw } = seedTrial();
+    finishLearnedReview("run-1", project, [{ id, raw, decision: "drop", support: 1 }], options(), new Date("2026-12-10"));
+    const writer = openRecord(options());
+    try {
+      writer.db.prepare("UPDATE settings SET value=? WHERE scope=? AND key=?")
+        .run(JSON.stringify({ one_line: "x", kind: "rule", trial: true, raw: raw.replaceAll("stable", "flaky") }), project, KEPT_PREFIX + id);
+    } finally { writer.close(); }
+    const before = readFileSync(entryPath(id), "utf8");
+    expect(() => restoreDropped(id, options())).toThrow(expect.objectContaining({ code: "INVALID_STATE" }));
+    expect(readFileSync(entryPath(id), "utf8")).toBe(before);
+    expect(setting(project, "knowledge.retired." + id)).toBeDefined();
   });
 });

@@ -30,7 +30,7 @@ const sample = [
   "Migrations are never edited after they’re merged. (mx_m4c91a)",
 ];
 const lane = "Seed data comes from db/seed.ts. (mx_q81d0c)";
-function brief(lines: string[], trial?: string): MachineKnowledgeBrief {
+function brief(lines: string[], trial?: string, rest = { later: 173, heldBack: 7 }): MachineKnowledgeBrief {
   return {
     text: [
       "[mex start-preview]",
@@ -39,6 +39,7 @@ function brief(lines: string[], trial?: string): MachineKnowledgeBrief {
       ...(trial ? ["Not yet accepted:", trial] : []),
     ].join("\n"),
     included: lines.length + Number(Boolean(trial)),
+    ...rest,
   };
 }
 
@@ -78,7 +79,7 @@ export function useFixtureKnowledgeTools(variant: FixtureVariant): KnowledgeTool
     },
     async previewBrief(request) {
       if (variant === "brief-failed") throw new Error("A brief needs MEX's native check evaluator; reinstall MEX or set MEX_HOOK_BINARY.");
-      if (!isStorefront(request)) return brief([]);
+      if (!isStorefront(request)) return brief([], undefined, { later: 0, heldBack: 0 });
       if (request.path) return brief([sample[0]!]);
       return request.agent === "claude-code" ? brief(sample, lane) : brief(sample.slice(0, 2));
     },

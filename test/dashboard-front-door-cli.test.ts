@@ -13,6 +13,8 @@ import { realPath } from "../src/record/project.js";
 import { AGENT_VARIABLES, CI_VARIABLES } from "../src/repo-start/caller.js";
 import { writeFactFile } from "../src/repo-start/facts.js";
 import { startMachineHub } from "../src/hub/machine/serve.js";
+import { readRepoSetup } from "../src/hub/machine/setup-snapshot.js";
+import { recordLocation } from "../src/record/location.js";
 
 const cli = resolve("dist/cli.js");
 const fakeBrowser = [
@@ -356,6 +358,14 @@ it("Q6 lets a local agent set up for free, opens Setup once and keeps the creden
   expect(f.count("checkouts")).toBe(1);
   expect(f.browserLinks()).toHaveLength(1);
   expect(f.browserLinks()[0]!.pathname).toMatch(/^\/repos\/[gf]-[a-f\d]{24}\/setup$/u);
+  // M2: the agent's free setup leaves the Deep analysis offer for the person, on Setup and Home.
+  const repoId = f.browserLinks()[0]!.pathname.split("/")[2]!;
+  const setupReader = openRecordReadOnly({ home: f.home })!;
+  try {
+    const repo = readRepoSetup(setupReader, undefined, recordLocation({ home: f.home, create: false }), repoId, Date.now(), f.env);
+    expect(repo?.learnDeeper).toBeUndefined();
+    expect(repo?.offerRevision).toBeTruthy();
+  } finally { setupReader.close(); }
 
   const second = await f.run(["setup", "--no-wait"], { env });
   expect(second.code, second.stderr).toBe(0);

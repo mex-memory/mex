@@ -4,7 +4,7 @@ import { KnowledgeConflict, KnowledgeWrites, knowledgeWriteProblem } from "./kno
 import { HubRequestError, type HubProblem } from "./security.js";
 
 interface Request {
-  action: "create" | "edit" | "forget" | "wrong" | "permanent" | "check";
+  action: "create" | "edit" | "forget" | "wrong" | "permanent" | "check" | "restore";
   key: string;
   body: unknown;
   location: LocationOptions;

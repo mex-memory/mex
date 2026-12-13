@@ -6,7 +6,7 @@ import { personalSnapshot, type KnowledgeOptions, type NoteInput, type PersonalE
 import { references } from "./references.js";
 import { gateEntry, sanitizeText, stripHidden, hasSecret } from "./gates.js";
 import { knowledgeProject } from "./context.js";
-import { claimHash, saveTombstone, tombstone, type Retirement, type Tombstone } from "./state.js";
+import { claimHash, KEPT_PREFIX, readKept, restorableTrial, saveTombstone, tombstone, type Retirement, type Tombstone } from "./state.js";
 import { entryLabel } from "./labels.js";
 import { recordVerified } from "./gate.js";
 import { publishNotes, snapshotNotes } from "./personal-store.js";
@@ -181,6 +181,46 @@ export function forget(id: string, reason: string, options: KnowledgeOptions, no
     publishNotes(writer, found.projectId, notes, files,
       () => { marker = retireNote(writer, found.projectId, found.entry, retired); }, { locked: true });
     return marker;
+  } finally {
+    try { writer.db.exec("ROLLBACK"); } catch { /* already committed, or preserve the original failure */ }
+    writer.close();
+  }
+}
+
+/**
+ * Bring back a dropped trial exactly as it was when it was dropped: the entry
+ * file, its trial state and its evidence. Everything changes in one
+ * publication, so a crash leaves it either dropped or restored.
+ */
+export function restoreDropped(id: string, options: KnowledgeOptions): PersonalEntry {
+  assertId(id);
+  const writer = openRecord(options);
+  try {
+    writer.db.exec("BEGIN IMMEDIATE");
+    const project = writer.checkout(options.projectPath)?.project_id;
+    if (!project) throw new KnowledgeError("NOT_FOUND", "No dropped trial has that id in this project.");
+    const marker = tombstone(writer, project, id);
+    const kept = readKept(writer.setting(project, KEPT_PREFIX + id));
+    if (!marker || !restorableTrial(kept, marker)) throw new KnowledgeError("NOT_FOUND", "No dropped trial has that id in this project.");
+    const entry = parseEntry(kept.raw);
+    if (entry.mex.id !== id || !isLearnedEntry(entry.mex) || entry.mex.status !== "active" || claimHash(entry.text) !== marker.claim_hash) {
+      throw new KnowledgeError("INVALID_STATE", "The kept copy of this trial doesn't match what was dropped.");
+    }
+    const before = snapshotNotes(writer, project);
+    const current = before.files.get(id);
+    // The file is either gone or still the retired copy of this same item.
+    if (current !== undefined) {
+      const found = parseEntry(current);
+      if (found.mex.id !== id || found.mex.status !== "retired") throw new KnowledgeError("STALE_ENTRY", "The item changed; open it again.");
+    }
+    const files = new Map(before.files).set(id, kept.raw);
+    publishNotes(writer, project, before, files, () => {
+      writer.db.prepare("DELETE FROM settings WHERE scope=? AND key IN (?,?,?,?)")
+        .run(project, "knowledge.retired." + id, KEPT_PREFIX + id, learnedRefusalKey(id), learnedWaitingKey(id));
+      putSetting(writer, project, "learning.deep.trial." + id, "trial");
+      writer.db.prepare("UPDATE learning_observations SET forgotten=0 WHERE project_id=? AND norm_id=?").run(project, id);
+    }, { locked: true });
+    return { level: "personal", label: entryLabel(entry, "personal"), entry };
   } finally {
     try { writer.db.exec("ROLLBACK"); } catch { /* already committed, or preserve the original failure */ }
     writer.close();

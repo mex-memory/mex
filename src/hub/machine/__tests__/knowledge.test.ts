@@ -10,7 +10,10 @@ import { hash } from "../../../judge/evidence.js";
 import { KNOWLEDGE_LIMITS, serializeEntry, type KnowledgeEntry } from "../../../knowledge/entry.js";
 import { readHints, refreshHints } from "../../../knowledge/hints.js";
 import { saveTombstone } from "../../../knowledge/state.js";
+import { finishLearnedReview } from "../../../knowledge/mutations.js";
+import { briefCounts } from "../knowledge-brief.js";
 import { openRecord, projectIdentity, type RecordWriter } from "../../../record/index.js";
+import { checkoutKey } from "../../../record/project.js";
 import { createMachineHubApp } from "../app.js";
 import { HubSessions } from "../security.js";
 import { usageRange } from "../knowledge-usage.js";
@@ -72,7 +75,8 @@ function project(name: string, track = false) {
     git(path, "commit", "--allow-empty", "-m", "Initial commit for " + name);
   }
   const { id } = writer.register(projectIdentity(path));
-  return { id, path };
+  // The record keys checkouts by their compared form, lowercased on Windows.
+  return { id, path: checkoutKey(path) };
 }
 
 function entry(id: string, oneLine: string, metadata: Partial<KnowledgeEntry["mex"]> = {}, text = PRIVATE): KnowledgeEntry {
@@ -389,7 +393,7 @@ describe("Knowledge detail", () => {
   });
 });
 
-it("pages across dated retirement markers and retired team files, with metadata only", async () => {
+it("pages across dated retirement markers and retired team files, with each item's line", async () => {
   const repo = project("repo");
   const other = project("other");
   const retirement = { reason: "Private reason", by: "mex forget", at: "2026-11-22" };
@@ -409,16 +413,20 @@ it("pages across dated retirement markers and retired team files, with metadata 
   expect(first.nextCursor).toBeTruthy();
   expect(first.items.find(({ id }) => id === observed.mex.id)).toEqual({
     id: observed.mex.id, repoId: repo.id, audience: "hint", at: "2026-11-22T00:00:00.000Z", ...forgottenMetadata,
+    oneLine: observed.mex.one_line, kind: observed.mex.kind,
   });
   const response = await get(firstQuery + "&cursor=" + first.nextCursor);
   const second = MachineForgottenPageSchema.parse(await response.json());
   expect(second.items).toHaveLength(4);
   expect(second.items.slice(-2)).toEqual([
-    { id: "mx_zzzzteam", repoId: repo.id, audience: "onlyYou", at: "2026-11-22T00:00:00.000Z", ...forgottenMetadata },
-    { id: "mx_zzzzteam", repoId: repo.id, audience: "team", at: "2026-11-22T00:00:00.000Z", ...forgottenMetadata },
+    { id: "mx_zzzzteam", repoId: repo.id, audience: "onlyYou", at: "2026-11-22T00:00:00.000Z", ...forgottenMetadata,
+      oneLine: "A personal copy of the team claim", kind: "rule" },
+    { id: "mx_zzzzteam", repoId: repo.id, audience: "team", at: "2026-11-22T00:00:00.000Z", ...forgottenMetadata,
+      oneLine: "A retired team claim", kind: "rule" },
   ]);
   expect(second.nextCursor).toBeNull();
-  expect(JSON.stringify([first, second])).not.toMatch(/retired (?:team|personal) claim|claim_hash|revision/u);
+  // What the item said is shown; its body, hash and revision never are.
+  expect(JSON.stringify([first, second])).not.toMatch(/claim_hash|revision|explanation remains/u);
 });
 
 function post(path: string, body: unknown, idempotency: string = crypto.randomUUID(), overrides: Record<string, string> = {}) {
@@ -635,15 +643,19 @@ it("matches Recall’s exact words in the body, kind and scope for inspection", 
   expect(items.items.map(item => item.id)).toEqual(cli.entries.map(item => item.id));
 });
 
-it("J6 lists dropped trials with masked metadata and no claim or restore data", async () => {
+it("J6 lists dropped items with their line, masks secrets, and offers restore only for a kept trial", async () => {
   const repo = project("trials");
   const value = entry("mx_oldtrial", "A previously dropped trial");
   saveTombstone(writer, repo.id, value, { at: "2026-11-22", by: "mex learn", reason: "ghp_123456789012345678901234567890" });
+  const secret = entry("mx_secretline", "token ghp_123456789012345678901234567890 here");
+  saveTombstone(writer, repo.id, secret, { at: "2026-11-22", by: "mex forget", reason: "Leaked" });
   await page();
   const result = MachineForgottenPageSchema.parse(await (await get("/forgotten?repo=" + repo.id)).json());
   expect(result.items).toEqual([{ id: value.mex.id, repoId: repo.id, audience: "onlyYou", at: "2026-11-22T00:00:00.000Z",
-    disposition: "dropped", reason: "Reason hidden because it may contain a secret." }]);
-  expect(JSON.stringify(result)).not.toMatch(/previously dropped|ghp_|checks|restore/u);
+    disposition: "dropped", reason: "Reason hidden because it may contain a secret.", oneLine: "A previously dropped trial", kind: "rule" },
+  { id: secret.mex.id, repoId: repo.id, audience: "onlyYou", at: "2026-11-22T00:00:00.000Z",
+    disposition: "forgotten", reason: "Leaked", oneLine: "Hidden because it may contain a secret.", kind: "rule" }]);
+  expect(JSON.stringify(result)).not.toMatch(/ghp_|checks|restorable/u);
 });
 
 it("counts the same given deliveries in Items, Home and Sessions", async () => {
@@ -709,4 +721,89 @@ it("opens no file watchers after close, even when a refresh finishes later or a 
   closing.touch();
   closing.get();
   expect(closing.watching).toBe(0);
+});
+
+function trial(repo: ReturnType<typeof project>, id: string, text: string) {
+  const value = entry(id, text, { evidence: "review", source: { type: "review", ref: "https://github.com/acme/api/pull/32", producer: "learn-deeper",
+    label: "Learned, trial. From code review", quote: text } }, text);
+  save(repo, "onlyYou", value);
+  return { value, raw: serializeEntry(value) };
+}
+
+it("J6 shows what a forgotten or dropped item said and restores a dropped trial once, as it was", async () => {
+  const repo = project("restore", true);
+  const plain = entry("mx_plainnote", "Read the cart from the session store");
+  save(repo, "onlyYou", plain);
+  saveTombstone(writer, repo.id, plain, { at: "2026-11-22", by: "mex forget", reason: "Moved to the API" });
+  const { value, raw } = trial(repo, "mx_trialone", "Prefer the stable request fixture in decoder tests");
+  const options = { ...location(), projectPath: repo.path };
+  finishLearnedReview("run-1", repo.id, [{ id: value.mex.id, raw, decision: "drop", support: 1 }], options, new Date(NOW));
+  await page();
+  const listed = MachineForgottenPageSchema.parse(await (await get("/forgotten?repo=" + repo.id)).json());
+  expect(listed.items).toEqual(expect.arrayContaining([
+    expect.objectContaining({ id: "mx_plainnote", oneLine: "Read the cart from the session store", kind: "rule", disposition: "forgotten" }),
+    expect.objectContaining({ id: "mx_trialone", oneLine: "Prefer the stable request fixture in decoder tests", disposition: "dropped", restorable: true }),
+  ]));
+  expect(listed.items.find(item => item.id === "mx_plainnote")).not.toHaveProperty("restorable");
+  const restoreKey = encodeURIComponent(key(repo, "onlyYou", "mx_plainnote"));
+  expect((await post(`/items/${restoreKey}/restore`, {})).status).toBe(409);
+
+  const trialKey = encodeURIComponent(key(repo, "onlyYou", value.mex.id));
+  const [one, two] = await Promise.all([post(`/items/${trialKey}/restore`, {}, "restore-1"), post(`/items/${trialKey}/restore`, {}, "restore-1")]);
+  expect(one.status).toBe(200);
+  expect(await two.json()).toEqual(await one.clone().json());
+  expect(MachineKnowledgeDetailSchema.parse(await one.json())).toMatchObject({ id: value.mex.id, trial: true, oneLine: value.mex.one_line });
+  expect(readFileSync(join(home, "projects", repo.id, "notes", value.mex.id + ".md"), "utf8")).toBe(raw);
+  const after = MachineForgottenPageSchema.parse(await (await get("/forgotten?repo=" + repo.id)).json());
+  expect(after.items.map(item => item.id)).toEqual(["mx_plainnote"]);
+  const again = await post(`/items/${trialKey}/restore`, {});
+  expect(again.status).toBe(409);
+  expect(await again.json()).toMatchObject({ detail: "It was restored already, or MEX no longer has its kept copy. Refresh the list." });
+});
+
+it("J6 shows the line of an item forgotten before MEX kept copies, from its file", async () => {
+  const repo = project("legacy");
+  const old = entry("mx_legacyone", "An item forgotten by an older MEX");
+  save(repo, "onlyYou", old);
+  writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(repo.id, "knowledge.retired." + old.mex.id,
+    JSON.stringify({ id: old.mex.id, retired: { at: "2026-11-20", by: "mex forget", reason: "Old" }, claim_hash: "sha256:" + "a".repeat(64) }));
+  await page();
+  const listed = MachineForgottenPageSchema.parse(await (await get("/forgotten?repo=" + repo.id)).json());
+  expect(listed.items).toEqual([expect.objectContaining({ id: old.mex.id, oneLine: "An item forgotten by an older MEX", kind: "rule" })]);
+});
+
+it("orders a repo's search the way mex recall does, and leaves out held-back matches with a count", async () => {
+  const repo = project("ranked", true);
+  save(repo, "team", entry("mx_teamnewer", "Decoder fixtures live in the team folder", { created: "2026-11-23" }, "Decoder fixtures live in test/fixtures."));
+  save(repo, "onlyYou", entry("mx_minolder", "Decoder fixtures are regenerated weekly", { created: "2026-10-01" }, "Decoder fixtures are regenerated weekly."));
+  save(repo, "onlyYou", entry("mx_minnewer", "Decoder fixtures need a seed", { created: "2026-11-20" }, "Decoder fixtures need a seed."));
+  save(repo, "onlyYou", entry("mx_heldback", "Decoder fixtures used the old format", { created: "2026-11-21" }, "Decoder fixtures used the old format."));
+  verdict(repo, "mx_heldback", "broken");
+  // The list's own order (last use) would put the team note first.
+  receipt(repo, "mx_teamnewer", at(-1000));
+  const cli = recall("decoder fixtures", { ...location(), projectPath: repo.path, env });
+  expect(cli.entries.map(item => item.id)).not.toContain("mx_heldback");
+  const result = await page(`?repo=${repo.id}&q=decoder%20fixtures`);
+  expect(result.items.map(item => item.id)).toEqual(cli.entries.map(item => item.id));
+  expect(result.heldBack).toBe(1);
+  expect(result.total).toBe(3);
+  const held = await page(`?repo=${repo.id}&q=decoder%20fixtures&status=outOfDate`);
+  expect(held.items.map(item => item.id)).toEqual(["mx_heldback"]);
+  const paged = await page(`?repo=${repo.id}&q=decoder%20fixtures&limit=2`);
+  const next = await page(`?repo=${repo.id}&q=decoder%20fixtures&limit=2&cursor=${paged.nextCursor}`);
+  expect([...paged.items, ...next.items].map(item => item.id)).toEqual(cli.entries.map(item => item.id));
+  expect((await page(`?repo=${repo.id}&source=notes&trial=true`)).total).toBe(0);
+});
+
+it("counts what a brief leaves for later and holds back in items, never tokens", async () => {
+  const repo = project("brief");
+  save(repo, "onlyYou", entry("mx_inbrief1", "In the brief"));
+  save(repo, "onlyYou", entry("mx_givenlater", "Given at its file"));
+  save(repo, "team", entry("mx_teamlater", "Team rule at its file"));
+  save(repo, "onlyYou", entry("mx_outofdate", "No longer true"));
+  verdict(repo, "mx_outofdate", "broken");
+  const taken = await snapshot();
+  const item = (id: string) => ({ id, line: id, level: "personal", verdict: "held", tokens: 9 });
+  expect(briefCounts({ items: [item("mx_inbrief1")], lane: [] }, taken, repo.id)).toEqual({ included: 1, later: 2, heldBack: 1 });
+  expect(briefCounts({ items: [item("mx_inbrief1")] }, undefined, repo.id)).toEqual({ included: 1 });
 });
