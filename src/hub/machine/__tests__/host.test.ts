@@ -1,4 +1,4 @@
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
@@ -91,5 +91,17 @@ describe("BackgroundHubHost", () => {
 
     expect(host.running).toBe(false);
     expect(readBound(writer)).toBeUndefined();
+  });
+
+  it("stops a dashboard worker that never says it is ready, and tries again later", async () => {
+    const script = join(home, "silent-worker.mjs");
+    writeFileSync(script, "setInterval(() => {}, 1000);\n");
+    const silent = new BackgroundHubHost({ home, cache: home, log: (line) => log.push(line), workerScript: script, startTimeoutMs: 200 });
+    const started = performance.now();
+    await silent.tick(HUB_UNTIL, NOW, IDLE_MS);
+    expect(performance.now() - started).toBeLessThan(5_000);
+    expect(silent.running).toBe(false);
+    expect(log.join("\n")).toContain("didn't start in time");
+    await silent.stop();
   });
 });
