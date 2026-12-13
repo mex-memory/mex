@@ -1,5 +1,5 @@
 import {
-  MachineAgentIdSchema, MachineAgentRepairRequestSchema, MachineBriefFoldersRequestSchema, MachineJobActionRequestSchema, MachineSettingsApplyRequestSchema, OPEN_MEX_COMMAND,
+  MachineAgentIdSchema, MachineAgentRepairRequestSchema, MachineHookRestoreRequestSchema, MachineBriefFoldersRequestSchema, MachineJobActionRequestSchema, MachineSettingsApplyRequestSchema, OPEN_MEX_COMMAND,
   MachineRepoActionRequestSchema, MachineRestoreRequestSchema, MachineUninstallRequestSchema, type MachineHealth,
   MachineSetupCandidatesSchema, MachineSetupFoldersRequestSchema, MachineSetupFoldersSchema, MachineSetupPathRequestSchema, MachineSetupPathSchema,
   type MachineSession,
@@ -15,7 +15,9 @@ import { recordLocation, type LocationOptions } from "../../record/location.js";
 import { readBoundedJson, readStrictQuery } from "../http/request.js";
 import { validateHubRequestPath, type HubAssetManifest } from "../static/assets.js";
 import { AgentRepair, machineBusy } from "./agent-repair.js";
-import { refreshedAgent, takeAgentsSnapshot, type MachineAgentOptions } from "./agents-snapshot.js";
+import { refreshedAgent, takeAgentsSnapshot, type AgentsSnapshotOptions } from "./agents-snapshot.js";
+import { readHookGuardView, readHookProblems } from "./hook-guard-view.js";
+import { resolveHookRestore } from "../../install/hook-guard.js";
 import { ControlSnapshot } from "./control-snapshot.js";
 import { HubEvents } from "./events.js";
 import { SetupFolders } from "./folders.js";
@@ -118,7 +120,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const knowledge = new KnowledgeData(location, now, options.env);
   const briefs = new KnowledgeBriefs(location, options.env);
   const ruleFiles = new RuleFilesData(location, now, options.env);
-  const agentOptions: MachineAgentOptions = { ...location, env: options.env, entry: options.agentEntry, userHome: options.agentUserHome };
+  const agentOptions: AgentsSnapshotOptions = { ...location, env: options.env, entry: options.agentEntry, userHome: options.agentUserHome, version: options.version };
   const agentRead = new ControlSnapshot(now, signal => takeAgentsSnapshot(agentOptions, signal), "Agent settings couldn’t be read. Try again or run mex doctor.");
   const settingsRead = new ControlSnapshot(now,
     signal => takeSettingsSnapshot({ ...location, now, env: options.env, version: options.version, mode: options.mode }, signal),
@@ -375,17 +377,44 @@ export function createMachineHubApp(options: MachineHubOptions) {
       knowledgePost(context, (body) => knowledgeWrites[action](context.req.param("key"), body)));
   }
 
-  app.get("/api/v1/agents", (context) => {
+  app.get("/api/v1/agents", async (context) => {
     const { refresh } = readStrictQuery(context.req.raw, ["refresh"]);
     if (refresh !== undefined && refresh !== "1") {
       throw new HubRequestError(400, "INVALID_REQUEST", "Invalid agent check", "Open Agents to check your hooks.");
     }
     if (refresh) {
+      // "Check again" re-detects right then, so the answer reflects what is installed now.
       agentRead.get();
-      agentRead.refresh();
+      const fresh = await takeAgentsSnapshot(agentOptions, AbortSignal.any([context.req.raw.signal, AbortSignal.timeout(45_000)]));
+      agentRead.replace({ ...fresh, issue: fresh.issue });
     }
     return context.json(agentRead.get());
   });
+
+  // The hook guard's restores (for Activity) and open questions (for "needs you"). Read-only.
+  app.get("/api/v1/hook-guard", (context) => {
+    readStrictQuery(context.req.raw, []);
+    return context.json(readHookGuardView({ ...agentOptions, platform: process.platform }));
+  });
+
+  // Hook problems this week, one row per agent and code. The agent card counts them; Settings > Health lists them.
+  app.get("/api/v1/hook-problems", (context) => {
+    readStrictQuery(context.req.raw, []);
+    return context.json(readHookProblems({ ...location, now: now() }));
+  });
+
+  // Put back / Leave off, for the current "removed again" question only. The terminal path is `mex doctor hooks`.
+  app.post("/api/v1/hook-guard/:agent/answer", (context) => machinePost(context, async (body) => {
+    const agent = readAgentId(context.req.param("agent"));
+    const parsed = MachineHookRestoreRequestSchema.safeParse(body);
+    if (!parsed.success) throw new HubRequestError(400, "INVALID_REQUEST", "Invalid answer", "Choose Put them back or Leave them off.");
+    const resolved = await resolveHookRestore(agent, parsed.data.questionId, parsed.data.action, {
+      home: hubHome, env: options.env, userHome: options.agentUserHome, entry: options.agentEntry, now: now(), trigger: "dashboard",
+    });
+    agentRead.refresh();
+    events.controlsChanged("agents");
+    return { resolved, hookGuard: readHookGuardView({ ...agentOptions, platform: process.platform }) };
+  }));
 
   app.get("/api/v1/agents/:agent", (context) => {
     readStrictQuery(context.req.raw, []);

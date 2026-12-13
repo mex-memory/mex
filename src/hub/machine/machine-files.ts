@@ -59,9 +59,10 @@ async function gitVisibility(file: string, signal: AbortSignal): Promise<{ track
 
 function ruleAgents(root: string, relative: string): Agent["id"][] {
   if (relative.startsWith(".claude/")) return ["claude-code"];
-  if (relative.startsWith(".github/")) return ["copilot"];
+  // Other agents' rule files (.github/ for Copilot) belong to placeholder cards, which list no files.
+  if (relative.startsWith(".github/")) return [];
   const area = relative.split("/").slice(0, -1).join("/");
-  return ["codex", "copilot", ...(claudeReadsAgentsIn(root, area) ? ["claude-code" as const] : [])];
+  return ["codex", ...(claudeReadsAgentsIn(root, area) ? ["claude-code" as const] : [])];
 }
 
 /** Native rules have manifests and a separate exclude block, outside the install journal. */

@@ -94,8 +94,8 @@ describe("release benchmark contract", () => {
     const usage = { jsBytes: 12723, cssBytes: 12334, fontBytes: 0 };
     const knowledge = { jsBytes: 162893, cssBytes: 41680, fontBytes: 0 };
     const review = { jsBytes: 110573, cssBytes: 17642, fontBytes: 0 };
-    const agents = { jsBytes: 132824, cssBytes: 13137, fontBytes: 0 };
-    const settings = { jsBytes: 99233, cssBytes: 17338, fontBytes: 0 };
+    const agents = { jsBytes: 149904, cssBytes: 24728, fontBytes: 0 };
+    const settings = { jsBytes: 113560, cssBytes: 32363, fontBytes: 0 };
     // Storage, Health and Uninstall load their own chunks so Settings stays small.
     const storage = { jsBytes: 89198, cssBytes: 17338, fontBytes: 0 };
     const health = { jsBytes: 91106, cssBytes: 17338, fontBytes: 0 };
@@ -147,6 +147,7 @@ describe("release benchmark contract", () => {
       knowledgeRules: "/api/v1/knowledge/rules?repo=:repo&checkout=:checkout",
       review: "/api/v1/review", reviewDetail: "/api/v1/review/cards/:key",
       agents: "/api/v1/agents", agentDetail: "/api/v1/agents/claude-code",
+      hookGuard: "/api/v1/hook-guard", hookProblems: "/api/v1/hook-problems",
       settings: "/api/v1/settings", uninstallPreview: "/api/v1/settings/uninstall",
       setup: "/api/v1/setup", setupDetail: "/api/v1/setup?repo=:repo",
     });
@@ -671,7 +672,7 @@ describe("release benchmark contract", () => {
     }
 
     const exactMetrics = committedConfirmableRuntimeMetrics();
-    expect(exactMetrics).toHaveLength(84);
+    expect(exactMetrics).toHaveLength(90);
     for (const metric of exactMetrics) {
       expect(runtimeMaterialityPolicy(metric)).not.toBeNull();
       const violation = runtimeViolation(metric);

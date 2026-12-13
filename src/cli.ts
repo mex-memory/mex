@@ -1384,6 +1384,18 @@ const doctor = program
     }
   });
 
+doctor.command("hooks")
+  .description("Show hook problems that need you, and answer MEX's question when its hooks were removed again")
+  .option("--put-back <agent>", "Put MEX's hooks back for claude-code or codex")
+  .option("--leave-off <agent>", "Leave MEX's hooks off for claude-code or codex")
+  .option("--json", "Print the open questions as an object")
+  .action(async (_options, command: Command) => {
+    try {
+      const { runHookGuardCli } = await import("./install/hook-guard-cli.js");
+      await runHookGuardCli(command.optsWithGlobals());
+    } catch (error) { console.error((error as Error).message); process.exitCode = 1; }
+  });
+
 doctor.command("backups")
   .description("List the private daily copies of the MEX database")
   .option("--json", "Print copy dates and database health as an object")

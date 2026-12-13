@@ -320,7 +320,7 @@
 
 .hookState,
 .fileMeta span,
-.fileGroup h3 {
+.fileGroup h4 {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -334,7 +334,7 @@
 
 .hookState svg,
 .fileMeta svg,
-.fileGroup h3 svg {
+.fileGroup h4 svg {
   width: 13px;
   height: 13px;
   flex: none;
@@ -343,7 +343,7 @@
 .hookState[data-state="installed"] { color: var(--success); }
 .hookState[data-state="missing"] { color: var(--warning); }
 
-.fileGroup h3 {
+.fileGroup h4 {
   margin: 0;
   padding: 7px 17px;
   color: var(--text-secondary);
@@ -437,4 +437,110 @@
   margin-inline-end: auto;
   color: var(--muted-foreground);
   font-size: 12px;
+}
+
+/* Step 6: one full-width card per agent, laid out like the approved mockup. */
+.cards { display: grid; gap: 16px; }
+.cards .card, .page > .card {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 18px 20px;
+  border-radius: 10px;
+}
+.card[data-tone="warn"] { border-color: var(--warning-border); background: color-mix(in oklch, var(--warning-soft) 45%, var(--card)); }
+.card .cardHeader { padding: 0; align-items: center; }
+.card .cardHeader h2 { margin: 0; font-size: 17px; font-weight: 600; letter-spacing: -0.01em; }
+.sub { margin: 0; font-size: 13px; color: var(--muted-foreground); }
+.body { margin: 0; font-size: 14px; color: var(--text-secondary); }
+.state[data-tone="good"] { color: var(--success); background: var(--success-soft); border-color: var(--success-border); }
+.state[data-tone="warn"] { color: color-mix(in oklch, var(--warning), var(--foreground) 24%); background: var(--warning-soft); border-color: var(--warning-border); }
+.state[data-tone="off"] { color: var(--text-secondary); }
+.state.state { font-size: 13px; padding: 2px 10px; border-radius: 999px; }
+.notice {
+  display: grid;
+  gap: 4px;
+  padding: 12px 14px;
+  border-radius: 8px;
+  color: color-mix(in oklch, var(--warning), var(--foreground) 45%);
+  background: var(--warning-soft);
+  font-size: 14px;
+}
+.notice p { margin: 0; overflow-wrap: anywhere; }
+.noticePath code, .homes code, .steps code, .body code, .errorNote code {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 0.9em;
+  overflow-wrap: anywhere;
+}
+.steps { display: grid; gap: 4px; margin: 0; padding-left: 20px; font-size: 14px; }
+.actionsRow { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.actionsRow [data-slot="button"] { min-height: 36px; font-size: 14px; }
+.actionsRow p { flex-basis: 100%; margin: 0; font-size: 13px; }
+.card footer.actionsRow { justify-content: space-between; }
+.card footer.actionsRow:empty { display: none; }
+.primaryLink {
+  display: inline-flex;
+  align-items: center;
+  min-height: 36px;
+  padding: 5px 14px;
+  border-radius: 7px;
+  color: var(--primary-foreground);
+  background: var(--primary);
+  font-size: 14px;
+  text-decoration: none;
+}
+.primaryLink:hover { background: var(--primary-hover); }
+.errorNote { color: var(--destructive); }
+.card .facts {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px 24px;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  font-size: 14px;
+}
+.card .facts > div { display: block; }
+.card .facts dt { font-size: 12px; }
+.card .facts dd { text-align: start; color: var(--foreground); }
+.card .facts dd a { color: var(--link); text-decoration: underline; text-underline-offset: 3px; }
+.card .facts code { white-space: normal; overflow-wrap: anywhere; font-size: 12px; }
+.changes { font-size: 14px; }
+.changes summary { cursor: pointer; color: var(--link); }
+.changes pre, .exactLines pre {
+  margin: 10px 0 0;
+  padding: 12px 14px;
+  overflow-x: auto;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--surface-subtle);
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+  font-size: 12px;
+  line-height: 1.6;
+  white-space: pre-wrap;
+}
+.exactLines pre { max-height: 320px; white-space: pre; }
+.exactLines { margin-top: 8px; }
+.added { color: var(--success); }
+.unchanged { color: var(--muted-foreground); }
+.homes h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
+.homes p { margin: 0 0 6px; font-size: 13px; }
+.homes ul { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; font-size: 13px; }
+.homes li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 4px 12px; }
+.others h2 { margin: 8px 0 4px; font-size: 15px; font-weight: 600; }
+.others > p { margin: 0 0 12px; font-size: 14px; }
+.otherGrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(200px, 1fr));
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.otherGrid li { display: grid; gap: 2px; padding: 12px 14px; border: 1px dashed var(--border-strong); border-radius: 10px; font-size: 13px; }
+.otherName { font-weight: 500; font-size: 14px; }
+.panelHeader h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.fileGroup h4 { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 12px; font-weight: 550; color: var(--text-secondary); }
+@container (max-width: 560px) {
+  .card .facts { grid-template-columns: minmax(0, 1fr); }
+  .actionsRow [data-slot="button"], .primaryLink { min-height: 44px; }
 }

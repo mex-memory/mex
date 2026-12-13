@@ -1,52 +1,87 @@
-import { useQueryClient } from "@tanstack/react-query";
-import { MachineAgentsSnapshotSchema } from "@mex/hub-contracts/machine";
-import { useId, useRef, useState } from "react";
+import type { MachineHookGuardNeed } from "@mex/hub-contracts/machine";
+import { useId, useState } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button } from "../components/primitives/button";
-import { requestJson } from "./api";
-import type { ControlConnection } from "./data";
+import { useCheckAgentsAgain, useHookAnswer, type ControlConnection } from "./data";
+import { knowledgeSaveError } from "./knowledge-write-state";
 import { ReviewCard } from "./ReviewCard";
 import { dashboardPath } from "./routes";
 import type { AttentionCard } from "./review-attention";
+import { CopyButton } from "./ui";
 import styles from "./review.module.css";
+
+function CodexFooter({ live, search }: { live?: ControlConnection; search: string }) {
+  const check = useCheckAgentsAgain(live);
+  const checkId = useId();
+  const checking = check.isPending;
+  return <div className={styles.actions}>
+    <div className={styles.buttons}>
+      <Link className={styles.primaryLink} to={dashboardPath("agents") + "/codex" + search}>Show me how</Link>
+      <Button className={styles.secondary} variant="outline" type="button" onClick={() => { if (!checking) check.mutate(); }} disabled={checking || !live}
+        aria-describedby={checking || !live ? checkId : undefined}>Check again</Button>
+    </div>
+    {(checking || !live) && <p id={checkId} role="status" className={styles.actionNote}>
+      {checking ? "Checking Codex’s hooks…" : "Check again from your MEX dashboard."}
+    </p>}
+    {check.isError && <p role="status" className={styles.actionError}>Couldn’t check Codex’s hooks. Try again.</p>}
+  </div>;
+}
+
+/** Repair (which shows a diff first) or "Show me how", plus Copy bug report for real problems. */
+function HookFooter({ need, live, search }: { need: MachineHookGuardNeed; live?: ControlConnection; search: string }) {
+  if (need.actions.includes("put-back")) return <HookQuestion agent={need.agent} questionId={need.id} live={live} />;
+  const agentPath = dashboardPath("agents") + "/" + need.agent;
+  const params = new URLSearchParams(search);
+  params.set("repair", "1");
+  return <div className={styles.actions}>
+    <div className={styles.buttons}>
+      {need.actions.includes("repair")
+        ? <Link className={styles.primaryLink} to={agentPath + "?" + params}>Repair</Link>
+        : <Link className={styles.primaryLink} to={agentPath + search}>Show me how</Link>}
+      {need.bugReport && <CopyButton text={need.bugReport} label="Copy bug report" />}
+    </div>
+  </div>;
+}
+
+/** Put them back / Leave them off. Shared by the "needs you" card and the agent card. */
+export function HookQuestion({ agent, questionId, live, className }: {
+  agent: MachineHookGuardNeed["agent"];
+  questionId: string;
+  live?: ControlConnection;
+  className?: string;
+}) {
+  const answer = useHookAnswer(live);
+  const noteId = useId();
+  const [note, setNote] = useState("");
+  const pending = answer.isPending;
+  function choose(action: "put-back" | "leave-off") {
+    if (!live || pending) return;
+    setNote("");
+    answer.mutate({ agent, answer: { questionId, action }, onRetry: () => setNote("MEX is busy. Trying again…") }, {
+      onSuccess: ({ resolved }) => setNote(!resolved ? "This question changed. The page shows what’s true now."
+        : action === "put-back" ? "Put back." : "Left off. MEX won’t put them back without asking."),
+      onError: (error) => setNote(knowledgeSaveError(error, "Couldn’t save your answer. Try again, or run mex doctor hooks.")),
+    });
+  }
+  return <div className={className ?? styles.actions}>
+    <div className={styles.buttons}>
+      <Button type="button" onClick={() => choose("put-back")} disabled={!live || pending} aria-describedby={!live ? noteId : undefined}>Put them back</Button>
+      <Button className={styles.secondary} variant="outline" type="button" onClick={() => choose("leave-off")} disabled={!live || pending}
+        aria-describedby={!live ? noteId : undefined}>Leave them off</Button>
+    </div>
+    {!live && <p id={noteId} className={styles.actionNote}>Answer from your MEX dashboard, or run <code>mex doctor hooks</code> in a terminal.</p>}
+    {pending && <p role="status" className={styles.actionNote}>Saving…</p>}
+    {note && <p role="status" className={styles.actionNote}>{note}</p>}
+  </div>;
+}
 
 export function ReviewAttention({ card, home, live }: { card: AttentionCard; home?: boolean; live?: ControlConnection }) {
   const { search } = useLocation();
-  const client = useQueryClient();
-  const [checking, setChecking] = useState(false);
-  const [failed, setFailed] = useState(false);
-  const reading = useRef(false);
-  const checkId = useId();
-
-  async function checkAgain() {
-    if (!live || reading.current) return;
-    reading.current = true;
-    setChecking(true);
-    setFailed(false);
-    try {
-      client.setQueryData(["agents"], await requestJson("/agents?refresh=1", MachineAgentsSnapshotSchema));
-    } catch (error) {
-      setFailed(true);
-      live.reportDataError(error);
-    } finally {
-      reading.current = false;
-      setChecking(false);
-    }
-  }
-
-  const approval = card.type === "codex";
-  const path = approval ? dashboardPath("agents") + "/codex" : dashboardPath("repo", card.repo.id);
   const { key, claim, reason } = card;
-  return <ReviewCard row={{ key, claim, reason }} category={card.category} attention home={home}
-    footer={<div className={styles.actions}>
-      <div className={styles.buttons}>
-        <Link className={styles.primaryLink} to={path + search}>{approval ? "Show me how" : "Open repo settings"}</Link>
-        {approval && <Button className={styles.secondary} variant="outline" type="button" onClick={() => void checkAgain()} disabled={checking || !live}
-          aria-describedby={checking || !live ? checkId : undefined}>Check again</Button>}
-      </div>
-      {approval && (checking || !live) && <p id={checkId} role="status" className={styles.actionNote}>
-        {checking ? "Checking Codex’s hooks…" : "Check again from your MEX dashboard."}
-      </p>}
-      {failed && <p role="status" className={styles.actionError}>Couldn’t check Codex’s hooks. Try again.</p>}
-    </div>} />;
+  const footer = card.type === "codex" ? <CodexFooter live={live} search={search} />
+    : card.type === "hook" ? <HookFooter need={card.need} live={live} search={search} />
+      : <div className={styles.actions}><div className={styles.buttons}>
+        <Link className={styles.primaryLink} to={dashboardPath("repo", card.repo.id) + search}>Open repo settings</Link>
+      </div></div>;
+  return <ReviewCard row={{ key, claim, reason }} category={card.category} attention home={home} footer={footer} />;
 }

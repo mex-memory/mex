@@ -180,7 +180,8 @@ export default function FixtureHub({ variant }: { variant: FixtureVariant }) {
             },
             skipQuestions: (repoId) => setSetup((current) => current && updateFixtureRepo(current, repoId, replyFixtureQuestions)),
           },
-          agents: { agents, getRepairPreview: (id) => fixture.agents.repairPreviews[id], repair },
+          agents: { agents, otherAgents: fixture.agents.otherAgents, hookGuard: fixture.agents.hookGuard,
+            getRepairPreview: (id) => fixture.agents.repairPreviews[id], repair },
           settings: settingsPreview,
         }}
         projects={fixture.projects}

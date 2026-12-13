@@ -121,7 +121,7 @@
     "readBudgets": {
       "type": "object",
       "additionalProperties": false,
-      "required": ["session", "projects", "home", "jobs", "knowledge", "knowledgeLanding", "knowledgeRules", "review", "reviewDetail", "agents", "agentDetail", "settings", "uninstallPreview", "setup", "setupDetail"],
+      "required": ["session", "projects", "home", "jobs", "knowledge", "knowledgeLanding", "knowledgeRules", "review", "reviewDetail", "agents", "agentDetail", "hookGuard", "hookProblems", "settings", "uninstallPreview", "setup", "setupDetail"],
       "properties": {
         "session": { "$ref": "#/$defs/nonNegativeNumber" },
         "projects": { "$ref": "#/$defs/nonNegativeNumber" },
@@ -134,6 +134,8 @@
         "reviewDetail": { "$ref": "#/$defs/nonNegativeNumber" },
         "agents": { "$ref": "#/$defs/nonNegativeNumber" },
         "agentDetail": { "$ref": "#/$defs/nonNegativeNumber" },
+        "hookGuard": { "$ref": "#/$defs/nonNegativeNumber" },
+        "hookProblems": { "$ref": "#/$defs/nonNegativeNumber" },
         "settings": { "$ref": "#/$defs/nonNegativeNumber" },
         "uninstallPreview": { "$ref": "#/$defs/nonNegativeNumber" },
         "setup": { "$ref": "#/$defs/nonNegativeNumber" },

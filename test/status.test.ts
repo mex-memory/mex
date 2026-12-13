@@ -300,3 +300,11 @@ it("reports deep analysis for this repo, and nothing when it was never offered o
   expect(readStatus(broken.options).deepAnalysis).toBeUndefined();
   expect(formatStatus(readStatus(broken.options), { now })).not.toContain("Deep analysis");
 });
+
+it("D6: mex doctor names open hook questions and the command that answers them", () => {
+  const f = fixture();
+  const view = readStatus(f.options);
+  const base = statusProblems(view);
+  expect(statusProblems({ ...view, hookQuestions: 1 })).toEqual([...base, "1 hook problem needs you: run mex doctor hooks"]);
+  expect(statusProblems({ ...view, hookQuestions: 2 })).toContain("2 hook problems need you: run mex doctor hooks");
+});
