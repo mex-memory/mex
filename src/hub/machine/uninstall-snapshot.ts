@@ -7,7 +7,8 @@ import { recordedCompactValue } from "../../compaction/settings.js";
 import { AGENT_NAMES, installHookCommands } from "../../install/index.js";
 import { equalSnapshot, MAX_SETTINGS_BYTES, readSnapshot, snapshotBytes, type Snapshot } from "../../install/files.js";
 import { decodeSnapshot, settingsRestorePlan } from "../../install/recovery.js";
-import { openRecordReadOnly, type RecordReader } from "../../record/index.js";
+import { openHooksReadOnly, openRecordReadOnly, type RecordReader } from "../../record/index.js";
+import { deepAnalysisRepos } from "./settings-snapshot.js";
 import { recordLocation, type LocationOptions } from "../../record/location.js";
 import { EXCLUDE_JOURNAL_PREFIX, recordedExcludeBlock } from "../../repo-start/exclude.js";
 import { MARKER_JOURNAL_KEY } from "../../repo-start/folder.js";
@@ -83,6 +84,30 @@ function omitted(row: JournalRow): Pick<Change, "before" | "mexValue" | "restore
   return { before, mexValue, restores: before, note: MARKER };
 }
 
+/** MEX's hooks per agent, counted from the recorded settings changes. */
+export function agentHookCounts(changes: Change[]): NonNullable<Preview["agents"]> {
+  const counts = new Map<string, number>();
+  for (const change of changes) {
+    if (change.group !== AGENT_NAMES["claude-code"] && change.group !== AGENT_NAMES.codex) continue;
+    const named = /MEX hook on (\d+) event/u.exec(change.mexValue)?.[1];
+    const listed = /·\s*([A-Za-z, ]+)$/u.exec(change.mexValue)?.[1]?.split(",").filter(name => name.trim()).length;
+    const hooks = named ? Number(named) : listed ?? 0;
+    if (hooks) counts.set(change.group, Math.max(counts.get(change.group) ?? 0, 0) + hooks);
+  }
+  return [...counts].map(([name, hooks]) => ({ name, hooks })).slice(0, 8);
+}
+
+/** Agent sessions seen in the last 10 minutes. They stop getting MEX at their next step. */
+function runningSessions(options: LocationOptions, now: number): number {
+  try {
+    const hooks = openHooksReadOnly(options);
+    try {
+      const row = hooks?.get<{ n: number }>("SELECT count(*) n FROM sessions WHERE last_seen_at>=?", new Date(now - 10 * 60_000).toISOString());
+      return row?.n ?? 0;
+    } finally { hooks?.close(); }
+  } catch { return 0; }
+}
+
 export async function takeUninstallSnapshot(options: LocationOptions, signal: AbortSignal) {
   const location = recordLocation({ ...options, create: false });
   const reader = openRecordReadOnly(options);
@@ -90,9 +115,12 @@ export async function takeUninstallSnapshot(options: LocationOptions, signal: Ab
   let partial = false;
   let valueBudget = 512 << 10;
   let settings, other;
+  let deepNames: string[] = [];
   try {
     if (reader?.diagnostic) throw new Error(reader.diagnostic);
     projects = machineProjects(reader);
+    const running = deepAnalysisRepos(reader);
+    deepNames = projects.projects.filter(project => running.has(project.id)).map(project => project.name);
     journal = journalMetadata(reader);
     partial = journal.length > JOURNAL_LIMIT || projects.partial;
     const compact = compactRows(reader);
@@ -143,7 +171,9 @@ export async function takeUninstallSnapshot(options: LocationOptions, signal: Ab
   const retained = new Map<string, Preview["notRemoved"][number]>();
   for (const { path, retained: kind } of native.files) if (kind) retained.set(path, { path, kind });
   const data = await retainedData(location, signal);
-  const preview: Preview = { ...data, changes: [...settings, ...other], notRemoved: [...retained.values()].slice(0, 512),
-    partial: data.partial || partial || native.partial || retained.size > 512 };
+  const changes = [...settings, ...other];
+  const preview: Preview = { ...data, changes, notRemoved: [...retained.values()].slice(0, 512),
+    partial: data.partial || partial || native.partial || retained.size > 512,
+    agents: agentHookCounts(changes), deepAnalysis: deepNames, runningSessions: runningSessions(options, Date.now()) };
   return { preview };
 }

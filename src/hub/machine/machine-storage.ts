@@ -55,7 +55,19 @@ class SizeSample {
   }
 }
 
-export async function storageSnapshot(location: RecordLocation, projects: MachineProject[], partial: boolean, signal: AbortSignal): Promise<MachineStorage> {
+/** Personal notes are one Markdown file each. Bounded; a larger store counts as at least this many. */
+function countNotes(path: string): number {
+  let count = 0;
+  try {
+    const directory = opendirSync(path);
+    try { for (let entry; (entry = directory.readSync()) && count < 100_000;) if (entry.isFile() && entry.name.endsWith(".md")) count++; }
+    finally { directory.closeSync(); }
+  } catch { /* No notes folder yet. */ }
+  return count;
+}
+
+export async function storageSnapshot(location: RecordLocation, projects: MachineProject[], partial: boolean, signal: AbortSignal,
+  deepRunning: ReadonlySet<string> = new Set()): Promise<MachineStorage> {
   const { home, directory, record, hooks } = location;
   const notes = join(home, "projects");
   const telemetry = [join(home, "telemetry-id"), join(home, "telemetry", "outbox.db")];
@@ -66,20 +78,32 @@ export async function storageSnapshot(location: RecordLocation, projects: Machin
     if (containedDirectory(home, ["telemetry"])) telemetryBytes += sample.database(telemetry[1]);
   } catch { partial = true; }
   const indexes: MachineStorage["indexes"] = [];
+  const repos: NonNullable<MachineStorage["repos"]> = [];
   let notesBytes = 0;
   for (const { id, name } of projects) {
     signal.throwIfAborted();
+    const repo = { repoId: id, repo: name, knowledgeBytes: 0, cacheBytes: 0, personalItems: 0, deepAnalysisRunning: deepRunning.has(id) };
+    repos.push(repo);
     try {
       if (containedDirectory(home, ["projects", id])) {
-        notesBytes += await sample.tree(join(notes, id, "notes")) + await sample.tree(join(notes, id, "hints"));
+        // Everything else MEX keeps for the repo besides its index: notes, hints and facts.
+        repo.knowledgeBytes = await sample.tree(join(notes, id));
+        notesBytes += repo.knowledgeBytes;
+        repo.personalItems = countNotes(join(notes, id, "notes"));
       }
       if (containedDirectory(directory, ["projects", id, "index"])) {
         const path = indexDirectory(directory, id);
-        indexes.push({ repoId: id, repo: name, path, bytes: await sample.tree(path) });
+        repo.cacheBytes = await sample.tree(path);
+        indexes.push({ repoId: id, repo: name, path, bytes: repo.cacheBytes });
+        // With one MEX folder, the index sits inside the repo's folder; count it once, as cache.
+        if (!relative(join(notes, id), path).startsWith("..")) {
+          repo.knowledgeBytes = Math.max(0, repo.knowledgeBytes - repo.cacheBytes);
+          notesBytes = Math.max(0, notesBytes - repo.cacheBytes);
+        }
       }
     } catch { signal.throwIfAborted(); partial = true; }
   }
-  return { recordBytes, hooksBytes, indexes, notesBytes, telemetryBytes,
+  return { recordBytes, hooksBytes, indexes, notesBytes, telemetryBytes, repos, mexBytes: recordBytes + hooksBytes + telemetryBytes,
     totalBytes: recordBytes + hooksBytes + notesBytes + telemetryBytes + indexes.reduce((bytes, index) => bytes + index.bytes, 0),
     paths: { record, hooks, notes, indexes: join(directory, "projects"), telemetry },
     partial: partial || sample.partial,

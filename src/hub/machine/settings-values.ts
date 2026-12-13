@@ -6,6 +6,8 @@ import { checkoutOn } from "../../controls/index.js";
 import { readGlobalConfig, readTelemetryPreference } from "../../global-config.js";
 import type { CheckoutRow, RecordReader } from "../../record/index.js";
 import { TELEMETRY_NOTICE_VERSION, telemetryEnabled } from "../../telemetry/policy.js";
+import { AGENT_MEMORY_KEY, agentMemoryPreference, backgroundPreference, DEFAULT_HINT_EXPIRY_MONTHS, HINT_EXPIRY_KEY, hintExpiryMonths,
+  MODEL_CAP_KEY, modelCapPercent, WEEKLY_REFRESH_KEY, weeklyRefreshPreference } from "../../settings/values.js";
 import { machineTime } from "./machine-projects.js";
 
 export type MachineSettings = z.infer<typeof MachineSettingsSchema>;
@@ -68,4 +70,57 @@ export function telemetrySetting(home: string, env: NodeJS.ProcessEnv, writable:
   const explanation = enabled && config.telemetryNoticeVersion !== TELEMETRY_NOTICE_VERSION
     ? "Sending begins after MEX shows its telemetry notice in the terminal." : undefined;
   return { enabled, source, disabledReason, explanation, revision: revision("telemetry", preference) };
+}
+
+type Toggle = MachineSettings["capture"];
+type Repo = MachineSettings["repos"][number];
+
+/** MEX in a repo: on while any of its checkouts is on. The switch changes every checkout. */
+export function repoPower(reader: Source, checkouts: Repo["checkouts"], env: NodeJS.ProcessEnv): Toggle {
+  const global = deliveryPower(reader, env);
+  const present = checkouts.filter(checkout => checkoutExists(checkout.path));
+  const disabledReason = !present.length ? "This repo’s folder couldn’t be found." : global.disabledReason
+    ?? (!global.enabled ? "MEX is off on this computer. Run mex on --all in a terminal to turn it back on." : undefined);
+  return { enabled: global.enabled && checkouts.some(checkout => checkout.power.state === "on"), source: "checkout", disabledReason,
+    revision: revision("repoPower", checkouts.map(checkout => [checkout.path, checkout.revision]).sort(), global.revision) };
+}
+
+export function alwaysOnSetting(reader: Source, repoId: string, hasCheckout: boolean): Toggle {
+  const raw = reader?.setting(repoId, "learning.alwaysOn");
+  return { enabled: raw === "true", source: raw === undefined ? "default" : "repo",
+    disabledReason: hasCheckout ? undefined : "This repo needs an existing checkout.", revision: revision("alwaysOn", repoId, raw) };
+}
+
+export function weeklyRefreshSetting(reader: Source, repoId: string, hasCheckout: boolean): Toggle {
+  const raw = reader?.setting(repoId, WEEKLY_REFRESH_KEY);
+  return { enabled: weeklyRefreshPreference(reader, repoId) === "on", source: raw === undefined ? "default" : "repo",
+    disabledReason: hasCheckout ? undefined : "This repo needs an existing checkout.", revision: revision("weekly", repoId, raw) };
+}
+
+export function deepAgentSetting(reader: Source, repoId: string, hasCheckout: boolean): Repo["deepAgent"] {
+  const local = reader?.setting(repoId, "learning.agent"), global = reader?.setting("global", "learning.agent");
+  const value = local ?? global;
+  return { agent: value === "claude-code" || value === "codex" ? value : null, source: local !== undefined ? "repo" : global !== undefined ? "global" : "default",
+    disabledReason: hasCheckout ? undefined : "This repo needs an existing checkout.", revision: revision("deepAgent", repoId, local, global) };
+}
+
+export function generalSettings(reader: Source): MachineSettings["general"] {
+  const cap = reader?.setting("global", MODEL_CAP_KEY), background = reader?.setting("background", "enabled");
+  const typing = reader?.setting("global", "learning.statements");
+  return {
+    aiLimit: { percent: modelCapPercent(reader) as 1 | 3 | 5 | 10, source: cap === undefined ? "default" : "global", revision: revision("aiLimit", cap) },
+    background: { enabled: backgroundPreference(reader) === "on", source: background === undefined ? "default" : "global", revision: revision("background", background) },
+    learnFromTyping: { enabled: typing === "on", source: typing === undefined ? "default" : "global", revision: revision("typing", typing) },
+  };
+}
+
+export function privacySettings(reader: Source, sent: MachineSettings["privacy"]["sent"]): MachineSettings["privacy"] {
+  const memory = reader?.setting("global", AGENT_MEMORY_KEY), expiry = reader?.setting("global", HINT_EXPIRY_KEY);
+  let months = DEFAULT_HINT_EXPIRY_MONTHS;
+  try { months = hintExpiryMonths(reader); } catch { /* A broken saved value shows the default; saving replaces it. */ }
+  return {
+    agentMemory: { enabled: agentMemoryPreference(reader) === "on", source: memory === undefined ? "default" : "global", revision: revision("memory", memory) },
+    hintExpiry: { months, source: expiry === undefined ? "default" : "global", revision: revision("expiry", expiry) },
+    sent,
+  };
 }

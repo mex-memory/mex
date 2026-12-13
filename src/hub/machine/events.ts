@@ -55,7 +55,11 @@ export class HubEvents {
     private readonly now: () => number,
     private readonly keepOpen: () => void,
     private readonly controls?: { agents: SnapshotSignal; settings: SnapshotSignal; uninstall: SnapshotSignal; setup: SnapshotSignal; ruleFiles: SnapshotSignal },
+    /** Cheap fingerprints of stores the terminal also writes; a change re-reads the matching snapshot. */
+    private readonly watches: ReadonlyArray<{ read(): string; changed(): void }> = [],
   ) {}
+
+  #watched: Array<string | undefined> = [];
 
   open(signal: AbortSignal, authorized: () => boolean, head: boolean): Response {
     if (this.#closed || (!head && this.#clients.size >= MAX_STREAMS)) {
@@ -123,6 +127,7 @@ export class HubEvents {
     this.#poll = this.#ping = undefined;
     this.#jobs = this.#setupRuns = this.#activity = this.#generation = this.#knowledge = undefined;
     this.#controlsVersion = undefined;
+    this.#watched = [];
     this.#activityFiles = undefined;
     this.#activityPolledAt = Number.NEGATIVE_INFINITY;
   }
@@ -146,7 +151,18 @@ export class HubEvents {
     this.#pollChanges();
   }
 
+  #pollWatches() {
+    this.watches.forEach((watch, index) => {
+      let value: string;
+      try { value = watch.read(); } catch { return; /* Keep the previous baseline while the store is busy. */ }
+      const previous = this.#watched[index];
+      this.#watched[index] = value;
+      if (previous !== undefined && previous !== value) watch.changed();
+    });
+  }
+
   #pollChanges() {
+    this.#pollWatches();
     const topics: MachineChangeEvent["topics"] = [];
     try {
       const jobs = jobsFingerprint(this.location);

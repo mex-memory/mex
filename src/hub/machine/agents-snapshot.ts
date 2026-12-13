@@ -194,7 +194,7 @@ export function refreshedAgent(agent: AgentId, options: MachineAgentOptions, fil
   return readAgent(agent, options, { installs, lastFiredAt: at, hooksUnavailable, files });
 }
 
-function pathWarning(entry: string | undefined, env: NodeJS.ProcessEnv): AgentSnapshot["pathWarning"] {
+export function pathWarning(entry: string | undefined, env: NodeJS.ProcessEnv): AgentSnapshot["pathWarning"] {
   if (!entry || !machinePath(entry)) return;
   try {
     if (!lstatSync(entry, { throwIfNoEntry: false })?.isFile()) return;

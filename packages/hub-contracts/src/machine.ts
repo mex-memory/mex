@@ -751,6 +751,8 @@ const checkoutPowerSchema = z.discriminatedUnion("state", [
 ]);
 const sharingModeSchema = z.enum(["automatic", "manual"]);
 
+const aiLimitSchema = z.union([z.literal(1), z.literal(3), z.literal(5), z.literal(10)]);
+
 export const MachineStorageSchema = z.object({
   recordBytes: countSchema,
   hooksBytes: countSchema,
@@ -763,6 +765,13 @@ export const MachineStorageSchema = z.object({
     notes: machinePathSchema, telemetry: z.array(machinePathSchema).max(2),
   }).optional(),
   partial: z.boolean().optional(),
+  /** Per repo: knowledge (notes, hints, records) and cache (code map and file index, which rebuild). */
+  repos: z.array(z.object({
+    repoId: machineLabelSchema, repo: machineLabelSchema, knowledgeBytes: countSchema, cacheBytes: countSchema,
+    personalItems: countSchema, deepAnalysisRunning: z.boolean(),
+  })).max(128).optional(),
+  /** The database, hook records and telemetry, which belong to no repo. */
+  mexBytes: countSchema.optional(),
   retention: z.object({
     deliveryDays: countSchema.positive(),
     captureDays: countSchema.positive(),
@@ -805,6 +814,11 @@ export const MachineSettingsSchema = z.object({
     sharing: settingAvailabilitySchema.extend({ mode: sharingModeSchema }),
     weekly: z.object({ nextRunAt: isoTimeSchema }).nullable(),
     weeklyUnavailable: z.boolean().optional(),
+    /** MEX in this repo: on when any checkout is on. Changing it changes every checkout. */
+    power: machineToggleSchema,
+    alwaysOn: machineToggleSchema,
+    weeklyRefresh: machineToggleSchema,
+    deepAgent: settingAvailabilitySchema.extend({ agent: MachineDeepAgentIdSchema.nullable() }),
   })).max(128),
   ai: z.object({ percent: z.number().finite().nonnegative().nullable(), capPercent: z.number().positive() }),
   telemetry: machineToggleSchema.extend({ explanation: machineLabelSchema.optional() }),
@@ -819,6 +833,22 @@ export const MachineSettingsSchema = z.object({
     })).max(128).optional(),
   }),
   storage: MachineStorageSchema,
+  general: z.object({
+    aiLimit: settingAvailabilitySchema.extend({ percent: aiLimitSchema }),
+    background: machineToggleSchema,
+    learnFromTyping: machineToggleSchema,
+  }),
+  privacy: z.object({
+    agentMemory: machineToggleSchema,
+    hintExpiry: settingAvailabilitySchema.extend({ months: z.number().int().min(1).max(120) }),
+    /** What left this computer in the last 7 days, by destination. Never token counts. */
+    sent: z.object({
+      github: z.array(z.object({ repo: machineLabelSchema, pullRequests: countSchema.optional() })).max(32),
+      agents: z.array(z.object({ agent: machineLabelSchema, purposes: z.array(machineLabelSchema).max(8), repos: z.array(machineLabelSchema).max(8) })).max(8),
+      reports: countSchema,
+    }),
+  }),
+  deepAgents: z.array(z.object({ id: MachineDeepAgentIdSchema, name: machineLabelSchema, reason: machineLabelSchema.optional() })).max(2),
   about: z.object({
     version: versionSchema,
     homePath: machinePathSchema,
@@ -855,14 +885,24 @@ export const MachineTelemetryRequestSchema = z.object({
   type: z.literal("telemetry"),
   enabled: z.boolean(),
 }).strict();
-export const MachineSettingsWriteRequestSchema = z.discriminatedUnion("type", [
-  MachineSignOutRequestSchema,
-  MachineGlobalPowerRequestSchema,
-  MachineCheckoutPowerRequestSchema,
-  MachineCaptureRequestSchema,
-  MachineSharingRequestSchema,
-  MachineTelemetryRequestSchema,
-]);
+const repoIdSchema = z.string().regex(/^[gf]-[a-f0-9]{24}$/u);
+export const MachineRepoPowerRequestSchema = z.object({ type: z.literal("repoPower"), repoId: repoIdSchema, enabled: z.boolean() }).strict();
+export const MachineRepoSwitchRequestSchema = z.object({
+  type: z.enum(["alwaysOn", "weeklyRefresh"]), repoId: repoIdSchema, enabled: z.boolean(),
+}).strict();
+export const MachineDeepAgentRequestSchema = z.object({ type: z.literal("deepAgent"), repoId: repoIdSchema, agent: MachineDeepAgentIdSchema }).strict();
+export const MachineMachineSwitchRequestSchema = z.object({
+  type: z.enum(["background", "learnFromTyping", "agentMemory"]), enabled: z.boolean(),
+}).strict();
+/** Numbers are checked by the same parser as `mex config set`, so a wrong one gets its plain message. */
+export const MachineAiLimitRequestSchema = z.object({ type: z.literal("aiLimit"), percent: z.number() }).strict();
+export const MachineHintExpiryRequestSchema = z.object({ type: z.literal("hintExpiry"), months: z.number() }).strict();
+const settingChanges = [
+  MachineGlobalPowerRequestSchema, MachineCheckoutPowerRequestSchema, MachineCaptureRequestSchema,
+  MachineSharingRequestSchema, MachineTelemetryRequestSchema, MachineRepoPowerRequestSchema, MachineRepoSwitchRequestSchema,
+  MachineDeepAgentRequestSchema, MachineMachineSwitchRequestSchema, MachineAiLimitRequestSchema, MachineHintExpiryRequestSchema,
+] as const;
+export const MachineSettingsWriteRequestSchema = z.discriminatedUnion("type", [MachineSignOutRequestSchema, ...settingChanges]);
 
 export const MachineSettingsSnapshotSchema = z.object({
   ...machineSnapshot,
@@ -870,10 +910,7 @@ export const MachineSettingsSnapshotSchema = z.object({
 });
 
 export const MachineSettingsApplyRequestSchema = z.object({
-  change: z.discriminatedUnion("type", [
-    MachineGlobalPowerRequestSchema, MachineCheckoutPowerRequestSchema, MachineCaptureRequestSchema,
-    MachineSharingRequestSchema, MachineTelemetryRequestSchema,
-  ]),
+  change: z.discriminatedUnion("type", [...settingChanges]),
   expectedRevision: z.string().regex(/^[a-f0-9]{64}$/u),
 }).strict();
 
@@ -895,6 +932,12 @@ export const MachineUninstallPreviewSchema = z.object({
   dataSize: countSchema,
   additionalDataPath: machinePathSchema.optional(),
   partial: z.boolean().optional(),
+  /** MEX's hooks per agent settings file, counted. */
+  agents: z.array(z.object({ name: machineLabelSchema, hooks: countSchema })).max(8).optional(),
+  /** Repos whose deep analysis runs now. It stops first. */
+  deepAnalysis: z.array(machineLabelSchema).max(128).optional(),
+  /** Agent sessions active in the last 10 minutes. */
+  runningSessions: countSchema.optional(),
 });
 
 export const MachineUninstallSnapshotSchema = z.object({
@@ -1111,3 +1154,59 @@ export type MachineKnowledgeRules = z.infer<typeof MachineKnowledgeRulesSchema>;
 export type MachineRuleWrite = z.infer<typeof MachineRuleWriteSchema>;
 export type MachineRuleUpdate = z.infer<typeof MachineRuleUpdateSchema>;
 export type MachineRuleWriteReply = z.infer<typeof MachineRuleWriteReplySchema>;
+
+/* Settings › Storage, This repo › Remove, Health and Uninstall */
+export const MachineRepoActionRequestSchema = z.object({
+  action: z.enum(["clearCache", "remove"]),
+  /** Remove only: keep the repo's knowledge on this computer. */
+  keepData: z.boolean().optional(),
+  confirmed: z.literal(true),
+}).strict();
+export const MachineRepoActionResultSchema = z.object({ done: z.literal(true), notice: machineLabelSchema });
+
+const healthState = z.enum(["ok", "warn", "fail"]);
+export const MachineHealthSchema = z.object({
+  checkedAt: isoTimeSchema,
+  database: z.object({
+    readable: z.boolean(),
+    code: z.string().min(1).max(64).optional(),
+    message: machineLabelSchema.optional(),
+    path: machinePathSchema.optional(),
+    /** Daily copies, newest first (UTC dates). */
+    copies: z.array(z.string().date()).max(16),
+    pendingRestore: z.object({ date: z.string().date(), requestId: z.string().min(1).max(128) }).optional(),
+  }),
+  checks: z.array(z.object({
+    id: z.string().min(1).max(64), state: healthState, text: machineLabelSchema,
+    action: z.object({ label: machineLabelSchema, href: z.string().max(256).optional(), command: z.string().max(256).optional() }).optional(),
+  })).max(16),
+  problems: z.array(z.object({
+    code: z.string().min(1).max(64), agent: machineLabelSchema.optional(), meaning: machineLabelSchema, action: machineLabelSchema,
+    times: countSchema, last: isoTimeSchema.optional(), since: isoTimeSchema.optional(),
+  })).max(32),
+  /** Every error code MEX can show, with its plain meaning. */
+  codes: z.array(z.object({ code: z.string().min(1).max(64), meaning: machineLabelSchema, action: machineLabelSchema })).max(64),
+  /** Another `mex` comes first on PATH (H3). */
+  pathWarning: z.object({ paths: z.array(machinePathSchema).min(1).max(8) }).optional(),
+});
+export const MachineHealthSnapshotSchema = z.object({ ...machineSnapshot, health: MachineHealthSchema.optional() });
+export const MachineBugReportSchema = z.object({ text: z.string().min(1).max(32 << 10) });
+export const MachineRestoreRequestSchema = z.object({
+  date: z.string().date(), requestId: z.string().uuid(), confirmed: z.literal(true),
+}).strict();
+export const MachineRestoreResultSchema = z.object({ restored: z.literal(true), date: z.string().date(), already: z.boolean().optional() });
+
+export const MachineUninstallRequestSchema = z.object({
+  purge: z.boolean(),
+  /** Required with purge: the word the person typed. */
+  typed: z.string().max(32).optional(),
+}).strict();
+export const MachineUninstallResultSchema = z.object({
+  removed: z.literal(true), purged: z.boolean(), dataPath: machinePathSchema, dataSize: countSchema,
+  /** The command that removes the program itself. */
+  programCommand: machineLabelSchema,
+});
+
+export type MachineHealth = z.infer<typeof MachineHealthSchema>;
+export type MachineRepoActionRequest = z.infer<typeof MachineRepoActionRequestSchema>;
+export type MachineUninstallResult = z.infer<typeof MachineUninstallResultSchema>;

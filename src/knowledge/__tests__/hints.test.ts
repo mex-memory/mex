@@ -57,6 +57,17 @@ describe("read-only host memory hints", () => {
     expect(() => prepareTeamWrite(entry, options())).toThrow(/Unconfirmed/);
     expect(entry.mex).not.toHaveProperty("lastSeen"); expect(entry.mex).not.toHaveProperty("observations");
   });
+  it("reads nothing from the agents' own memory once it is turned off in Settings › Privacy", () => {
+    topic("fixtures.md", "Fixtures use fixed inputs because failures must reproduce.");
+    expect(refreshHints(options()).imported).toBe(1);
+    expect(readHints(options()).entries).toHaveLength(1);
+    setSetting("knowledge.agent_memory", "off", { home });
+    expect(readHints(options()).entries).toEqual([]);
+    topic("more.md", "Builds are disposable because sources are canonical.");
+    expect(refreshHints(options()).imported).toBe(0);
+    setSetting("knowledge.agent_memory", "on", { home });
+    expect(readHints(options()).entries.length).toBeGreaterThan(0);
+  });
   it("never shows a memory to its originating agent, including aliases and duplicate cross-host claims", () => {
     topic("fixtures.md", "Fixtures use fixed inputs because failures must reproduce.");
     codexSummary("one", repo, "Build artifacts are disposable because source files are canonical.");

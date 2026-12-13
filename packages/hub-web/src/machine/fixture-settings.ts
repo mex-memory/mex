@@ -18,6 +18,12 @@ const storage: MachineStorage = {
   notesBytes: 57_000_000,
   telemetryBytes: 2_000_000,
   totalBytes: 1_200_000_000,
+  repos: [
+    { repoId: "storefront", repo: "Storefront", knowledgeBytes: 31_000_000, cacheBytes: 462_000_000, personalItems: 44, deepAnalysisRunning: false },
+    { repoId: "design-kit", repo: "Design kit", knowledgeBytes: 18_000_000, cacheBytes: 238_000_000, personalItems: 21, deepAnalysisRunning: true },
+    { repoId: "docs-site", repo: "Docs site", knowledgeBytes: 8_000_000, cacheBytes: 105_000_000, personalItems: 6, deepAnalysisRunning: false },
+  ],
+  mexBytes: 338_000_000,
   retention: { deliveryDays: 30, captureDays: 90, captureMegabytes: 200 },
 };
 
@@ -52,7 +58,7 @@ function uninstallPreview(dataSize: number): MachineUninstallPreview {
       },
       {
         id: "codex-compaction", group: "Codex", path: "/work/storefront/.codex/config.toml", entry: "model_auto_compact_token_limit",
-        before: "96,000 tokens", mexValue: "128,000 tokens", restores: "96,000 tokens",
+        before: "96000", mexValue: "128000", restores: "96000",
       },
       ...[
         ["mex-hook", "Hook executable", "MEX 0.9.0 executable · 7.4 MB"],
@@ -79,6 +85,9 @@ function uninstallPreview(dataSize: number): MachineUninstallPreview {
     ],
     dataPath: "~/.mex",
     dataSize,
+    agents: [{ name: "Claude Code", hooks: 12 }, { name: "Codex", hooks: 9 }],
+    deepAnalysis: ["Design kit"],
+    runningSessions: 2,
   };
 }
 
@@ -123,7 +132,30 @@ export function fixtureSettings(now: number, variant: FixtureVariant, projects: 
         disabledReason: shared ? undefined : "This repo hasn’t been shared with MEX.",
       },
       weekly: shared ? { nextRunAt: relative(id === "storefront" ? 7 : 9) } : null,
+      power: { enabled: checkouts.some(({ state }) => state !== "off"), source: "checkout",
+        disabledReason: checkouts.some(({ exists }) => exists) ? undefined : "No checkout for this repo is on disk. Run mex there to bring it back." },
+      alwaysOn: { enabled: id === "storefront", source: id === "storefront" ? "repo" : "default" },
+      weeklyRefresh: { enabled: Boolean(shared), source: "default" },
+      deepAgent: { agent: id === "design-kit" ? "codex" : "claude-code", source: id === "design-kit" ? "repo" : "default" },
     })),
+    general: {
+      aiLimit: { percent: 3, source: "default" },
+      background: { enabled: true, source: "default" },
+      learnFromTyping: { enabled: false, source: "default" },
+    },
+    privacy: {
+      agentMemory: { enabled: true, source: "default" },
+      hintExpiry: { months: 6, source: "default" },
+      sent: {
+        github: [{ repo: "Storefront", pullRequests: 214 }, { repo: "Design kit" }],
+        agents: [
+          { agent: "Claude Code", purposes: ["Deep analysis", "Check a learned rule"], repos: ["Storefront"] },
+          { agent: "Codex", purposes: ["Deep analysis"], repos: ["Design kit"] },
+        ],
+        reports: 5,
+      },
+    },
+    deepAgents: [{ id: "claude-code", name: "Claude Code" }, { id: "codex", name: "Codex" }],
     ai,
     telemetry: forcedOff
       ? { enabled: false, source: "environment", disabledReason: "Off because DO_NOT_TRACK is set" }
@@ -180,5 +212,25 @@ export function updateFixtureSettings(settings: MachineSettings, request: Exclud
           ? { ...repo, sharing: { mode: request.mode, source: "repo" } }
           : repo),
       };
+    case "repoPower":
+    case "alwaysOn":
+    case "weeklyRefresh": {
+      const key = request.type === "repoPower" ? "power" : request.type;
+      return { ...settings, repos: settings.repos.map(repo => repo.id === request.repoId && !repo[key].disabledReason
+        ? { ...repo, [key]: { enabled: request.enabled, source: "repo" } } : repo) };
+    }
+    case "deepAgent":
+      return { ...settings, repos: settings.repos.map(repo => repo.id === request.repoId ? { ...repo, deepAgent: { agent: request.agent, source: "repo" } } : repo) };
+    case "background":
+    case "learnFromTyping":
+      return { ...settings, general: { ...settings.general, [request.type]: { enabled: request.enabled, source: "global" } } };
+    case "agentMemory":
+      return { ...settings, privacy: { ...settings.privacy, agentMemory: { enabled: request.enabled, source: "global" } } };
+    case "aiLimit":
+      if (![1, 3, 5, 10].includes(request.percent)) throw new Error("Choose 1, 3, 5 or 10%.");
+      return { ...settings, general: { ...settings.general, aiLimit: { percent: request.percent as 1 | 3 | 5 | 10, source: "global" } } };
+    case "hintExpiry":
+      if (!Number.isInteger(request.months) || request.months < 1 || request.months > 120) throw new Error("Choose a whole number between 1 and 120 months.");
+      return { ...settings, privacy: { ...settings.privacy, hintExpiry: { months: request.months, source: "global" } } };
   }
 }

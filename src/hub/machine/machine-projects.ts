@@ -27,7 +27,8 @@ export function machineCheckouts(reader: Pick<RecordReader, "all">, projectId: s
 }
 
 export function machineProjects(reader: RecordReader | undefined): { projects: MachineProject[]; partial: boolean } {
-  const rows = reader?.all<ProjectRow>("SELECT id,root_path,kind FROM projects ORDER BY root_path,id LIMIT ?", MACHINE_PROJECT_LIMIT + 1) ?? [];
+  const rows = reader?.all<ProjectRow>(`SELECT id,root_path,kind FROM projects
+    WHERE NOT EXISTS (SELECT 1 FROM settings WHERE scope=projects.id AND key='repo.removed') ORDER BY root_path,id LIMIT ?`, MACHINE_PROJECT_LIMIT + 1) ?? [];
   let partial = rows.length > MACHINE_PROJECT_LIMIT;
   const projects = rows.slice(0, MACHINE_PROJECT_LIMIT).filter(({ id }) => PROJECT_ID.test(id)).map(row => {
     const sample = machineCheckouts(reader!, row.id);

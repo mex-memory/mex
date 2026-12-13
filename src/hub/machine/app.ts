@@ -1,5 +1,6 @@
 import {
   MachineAgentIdSchema, MachineAgentRepairRequestSchema, MachineBriefFoldersRequestSchema, MachineJobActionRequestSchema, MachineSettingsApplyRequestSchema, OPEN_MEX_COMMAND,
+  MachineRepoActionRequestSchema, MachineRestoreRequestSchema, MachineUninstallRequestSchema, type MachineHealth,
   MachineSetupCandidatesSchema, MachineSetupFoldersRequestSchema, MachineSetupFoldersSchema, MachineSetupPathRequestSchema, MachineSetupPathSchema,
   type MachineSession,
 } from "@mex/hub-contracts/machine";
@@ -33,7 +34,7 @@ import { KnowledgeConflict, KnowledgeReplays, KnowledgeWrites, knowledgeReadProb
 import { invalidReview, readReviewResponse, readReviewPage, reviewUnavailable } from "./review.js";
 import { ReviewProblem, ReviewWrites, reviewWriteProblem } from "./review-writes.js";
 import type { ReviewDependencies } from "../../review/actions.js";
-import { checkHost, checkPageOrigin, checkWrite, HubRequestError, isBootstrapToken, type HubSession, type HubSessions, type RequestAddress } from "./security.js";
+import { checkHost, checkPageOrigin, checkWrite, HubRequestError, isBootstrapToken, type HubProblem, type HubSession, type HubSessions, type RequestAddress } from "./security.js";
 import { rotateHubSecret } from "./secret.js";
 import { agentSession, readAgentSessions } from "./sessions.js";
 import { pauseAgentSession } from "./sessions-pause.js";
@@ -43,7 +44,11 @@ import { SetupLearning } from "./setup-learning.js";
 import { changeSetupStep } from "./setup-step-actions.js";
 import { SetupData, setupRepoId } from "./setup-data.js";
 import { changeSetupRun, kickSetup, readSetupRuns, setupWriteError, startSetupRuns, withSetupWriter } from "./setup-runs.js";
-import { takeSettingsSnapshot } from "./settings-snapshot.js";
+import { settingsFingerprint, takeSettingsSnapshot } from "./settings-snapshot.js";
+import { bugReport, readDatabaseHealth, readHealth } from "./health-snapshot.js";
+import { runRepoAction } from "./repo-data.js";
+import { runBrowserUninstall } from "./uninstall-run.js";
+import { restoreRecordBackup } from "../../record/restore.js";
 import { applyRecordSetting, applyTelemetrySetting, refreshCheckoutRules } from "./settings-writes.js";
 import { takeUninstallSnapshot } from "./uninstall-snapshot.js";
 import { readActivityUsage } from "./usage.js";
@@ -87,8 +92,10 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const hubHome = record.home;
   const homeInfo = { path: hubHome, isDefault: isDefaultHome(hubHome, options.env) };
   const removed = () => new HubRequestError(410, "MEX_REMOVED", "MEX was removed", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to start again.`);
+  // Set once this page ran the uninstall, so every tab sees "MEX was removed", also after a purge.
+  let removedHere = false;
   const requireHome = () => {
-    if (options.isRemoved?.()) throw removed();
+    if (removedHere || options.isRemoved?.()) throw removed();
     if (!existsSync(hubHome)) throw new HubRequestError(410, "MISSING_HOME", "MEX’s home folder is missing", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to start again.`);
   };
   const checkRecord = (activity = false) => {
@@ -126,7 +133,11 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const repair = new AgentRepair(agentOptions, now);
   const followUps = new Set<NodeJS.Immediate>();
   const keepOpen = () => withWriter((writer) => keepHubOpen(writer, now() + TAB_KEEPALIVE_MS));
-  const events = new HubEvents(location, home, knowledge, now, keepOpen, { agents: agentRead, settings: settingsRead, uninstall: uninstallRead, setup, ruleFiles });
+  const healthOptions = { ...location, env: options.env, now, version: options.version, entry: options.agentEntry, userHome: options.agentUserHome };
+  const healthRead = new ControlSnapshot<{ health: MachineHealth; issue?: string }>(now, async () => ({ health: readHealth(healthOptions), issue: undefined }),
+    "MEX’s checks couldn’t run. Run mex doctor in a terminal.");
+  const events = new HubEvents(location, home, knowledge, now, keepOpen, { agents: agentRead, settings: settingsRead, uninstall: uninstallRead, setup, ruleFiles },
+    [{ read: () => settingsFingerprint(location), changed: () => { settingsRead.refresh(); uninstallRead.refresh(); } }]);
   const changed = async (repoId: string, notesChanged: boolean) => {
     await home.refreshProject(repoId);
     if (notesChanged) await knowledge.refreshProject(repoId);
@@ -207,9 +218,19 @@ export function createMachineHubApp(options: MachineHubOptions) {
     return context.json({ csrfToken: session.csrfToken, expiresAt: new Date(session.expiresAt).toISOString() }, 201);
   });
 
+  // These still answer when the database can't be read, so the page can show Health and restore a copy.
+  const databaseFree = new Set(["/api/v1/session", "/api/v1/settings/health", "/api/v1/settings/health/report", "/api/v1/settings/health/restore", "/api/v1/settings/health/check"]);
   app.use("/api/*", async (context, next) => {
     const activity = context.req.path === "/api/v1/usage" || /^\/api\/v1\/sessions(?:\/|$)/u.test(context.req.path);
-    checkRecord(activity);
+    try { checkRecord(activity); }
+    catch (error) {
+      if (error instanceof HubRequestError) throw error;
+      const database = readDatabaseHealth(location);
+      if (database.readable) throw error;
+      if (!databaseFree.has(context.req.path)) {
+        throw new HubRequestError(503, (database.code ?? "RECORD_DB_UNREADABLE") as HubProblem, "MEX can’t read its database", database.message ?? "Open Settings › Health to restore a copy.");
+      }
+    }
     const session = options.sessions.verify(getCookie(context, options.sessions.cookieName));
     if (session === undefined) {
       throw new HubRequestError(401, "UNAUTHORIZED", "Open MEX from the terminal", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to sign in on this browser.`);
@@ -225,6 +246,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
       agentRead.touch();
       settingsRead.touch();
       uninstallRead.touch();
+      healthRead.touch();
     }
     await next();
   });
@@ -415,12 +437,13 @@ export function createMachineHubApp(options: MachineHubOptions) {
     let notice;
     if (change.type === "telemetry") notice = await applyTelemetrySetting(location, env, change.enabled, expectedRevision);
     else {
-      const checkout = await applyRecordSetting(location, env, now, change, expectedRevision);
-      if (checkout) {
+      const changedCheckouts = await applyRecordSetting(location, env, now, change, expectedRevision);
+      const checkouts = typeof changedCheckouts === "string" ? [changedCheckouts] : changedCheckouts ?? [];
+      if (checkouts.length) {
         const followUp = setImmediate(() => {
           followUps.delete(followUp);
           if (!existsSync(hubHome)) return;
-          refreshCheckoutRules(location, checkout);
+          for (const checkout of checkouts) refreshCheckoutRules(location, checkout);
           agentRead.refresh();
           uninstallRead.refresh();
         });
@@ -431,6 +454,62 @@ export function createMachineHubApp(options: MachineHubOptions) {
     settingsRead.refresh();
     events.controlsChanged("settings", "home");
     return { saved: true, notice };
+  }));
+
+  app.post("/api/v1/settings/repos/:repo/actions", (context) => machinePost(context, async (body) => {
+    const parsed = MachineRepoActionRequestSchema.safeParse(body);
+    if (!parsed.success) throw new HubRequestError(400, "INVALID_REQUEST", "Confirm the action first", "Choose what to do and confirm it.");
+    const notice = await runRepoAction(location, context.req.param("repo"), parsed.data, { env: options.env });
+    settingsRead.refresh();
+    uninstallRead.refresh();
+    agentRead.refresh();
+    events.controlsChanged("settings", "home", "jobs", "knowledge", "setup");
+    return { done: true, notice };
+  }));
+
+  app.get("/api/v1/settings/health", (context) => {
+    readStrictQuery(context.req.raw, []);
+    return context.json(healthRead.get());
+  });
+
+  // Running the checks again only re-reads them; it changes nothing.
+  app.post("/api/v1/settings/health/check", (context) => machinePost(context, async () => {
+    healthRead.replace({ health: readHealth(healthOptions) });
+    return { health: healthRead.get().health };
+  }));
+
+  app.get("/api/v1/settings/health/report", (context) => {
+    readStrictQuery(context.req.raw, []);
+    const health = healthRead.get().health ?? readHealth(healthOptions);
+    return context.json({ text: bugReport(health, { version: options.version, home: hubHome, env: options.env }) });
+  });
+
+  app.post("/api/v1/settings/health/restore", (context) => machinePost(context, async (body) => {
+    const parsed = MachineRestoreRequestSchema.safeParse(body);
+    if (!parsed.success) throw new HubRequestError(400, "INVALID_REQUEST", "Choose a copy to restore", "Pick one of the dated copies and confirm.");
+    const { date, requestId } = parsed.data;
+    let result;
+    try { result = await restoreRecordBackup({ date, requestId }, location); }
+    catch (error) {
+      throw new HubRequestError(409, "RESTORE_FAILED", "That copy couldn’t be restored",
+        `${error instanceof Error ? error.message : "MEX couldn’t use it."} Run mex doctor backups in a terminal for the next step.`.slice(0, 500));
+    }
+    if (result.status === "busy") throw new HubRequestError(409, "RECORD_DB_BUSY", "MEX still has the database open", "Close other MEX commands, then try again.");
+    healthRead.replace({ health: readHealth(healthOptions) });
+    for (const snapshot of [settingsRead, uninstallRead, agentRead]) snapshot.refresh();
+    events.controlsChanged("settings", "home", "jobs", "knowledge", "review", "agents", "setup");
+    return { restored: true, date, ...(result.status === "already-restored" ? { already: true } : {}) };
+  }));
+
+  app.post("/api/v1/settings/uninstall", (context) => machinePost(context, async (body) => {
+    const parsed = MachineUninstallRequestSchema.safeParse(body);
+    if (!parsed.success) throw new HubRequestError(400, "INVALID_REQUEST", "Confirm the uninstall first", "Review what MEX puts back, then confirm.");
+    const result = await runBrowserUninstall(location, { purge: parsed.data.purge, typed: parsed.data.typed });
+    removedHere = true;
+    // Open tabs lose their stream, check their session and show "MEX was removed".
+    const close = setImmediate(() => { followUps.delete(close); events.close(); });
+    followUps.add(close);
+    return result;
   }));
 
   app.get("/api/v1/setup", (context) => {
@@ -618,6 +697,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
     agentRead.close();
     settingsRead.close();
     uninstallRead.close();
+    healthRead.close();
     setup.close();
     for (const followUp of followUps) clearImmediate(followUp);
   } });
@@ -637,7 +717,8 @@ export function listProjects(location: LocationOptions): ProjectSummary[] {
   const reader = openRecordReadOnly(location);
   if (!reader) return [];
   try {
-    const projects = reader.all<{ id: string; root_path: string; kind: "git" | "folder"; shared: number }>("SELECT id, root_path, kind, shared FROM projects");
+    const projects = reader.all<{ id: string; root_path: string; kind: "git" | "folder"; shared: number }>(
+      "SELECT id, root_path, kind, shared FROM projects WHERE NOT EXISTS (SELECT 1 FROM settings WHERE scope=projects.id AND key='repo.removed')");
     const checkouts = reader.all<{ project_id: string; path: string; state: "on" | "off" | "off until"; off_until: string | null; provisional: "unborn" | "shallow" | null }>("SELECT project_id, path, state, off_until, provisional FROM checkouts ORDER BY path");
     const byProject = new Map<string, typeof checkouts>();
     for (const row of checkouts) byProject.set(row.project_id, [...(byProject.get(row.project_id) ?? []), row]);
