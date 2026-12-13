@@ -24,7 +24,8 @@ import "./activity-header.css";
 
 const AgentsPage = lazy(() => import("./AgentsPage"));
 const ChooseRepos = lazy(() => import("./ChooseRepos"));
-const HomePage = lazy(() => import("./HomePage"));
+const loadHome = () => import("./HomePage");
+const HomePage = lazy(loadHome);
 const IntroPage = lazy(() => import("./IntroPage"));
 const JobsPage = lazy(() => import("./JobsPage"));
 const KnowledgePage = lazy(() => import("./KnowledgePage"));
@@ -92,6 +93,10 @@ export function HubShell(props: HubShellProps) {
   const selectedId = machinePage ? repoId ?? machineRepo : repoId;
   const selected = props.projects?.find(({ id }) => id === selectedId);
   const scope: Scope = { scopedId: repoId, selected, selectOnMachinePage };
+  // A repo link can load the page code while we look up the checkout.
+  useEffect(() => {
+    if (repoId && page === "home" && !props.projects) void loadHome().catch(() => {});
+  }, [repoId, page, props.projects]);
 
   useEffect(() => {
     if (!machinePage || repoId) selectOnMachinePage(repoId);
@@ -105,17 +110,18 @@ export function HubShell(props: HubShellProps) {
       changeJob: (job, action) => changeJob(job.id, action),
     }} fixture />;
   }
-  return <LiveHubShell {...props} scope={scope} />;
+  return <LiveHubShell {...props} scope={scope} onHome={page === "home"} />;
 }
 
-function LiveHubShell({ checkSession, reportDataError, scope, ...props }: ShellProps & {
+function LiveHubShell({ checkSession, reportDataError, scope, onHome, ...props }: ShellProps & {
   scope: Scope;
+  onHome: boolean;
   checkSession: () => void;
   reportDataError: (error: unknown) => void;
 }) {
   const events = useHubEvents(checkSession);
-  const { pathname, hash, search } = useLocation();
-  const home = useHome(events, !!props.projects?.length && dashboardLocation(pathname, search).page === "home" && (!scope.scopedId || !!scope.selected));
+  const { pathname, hash } = useLocation();
+  const home = useHome(events, onHome && !!props.projects?.length && (!scope.scopedId || !!scope.selected));
   const jobs = useJobs(events, pathname.endsWith("/jobs") ? jobIdFromHash(hash) : undefined);
   const waiting = useReviewCount(events);
   const agents = useAgents(events);

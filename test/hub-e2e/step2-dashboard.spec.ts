@@ -71,7 +71,7 @@ test.describe("MEX dashboard", () => {
         const logo = page.locator('img[src*="mex-mascot"]:visible');
         await expect(logo).toHaveCount(1);
         await expect.poll(() => logo.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
-        await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", await logo.evaluate(el => (el as HTMLImageElement).src));
+        await expect(page.locator('link[rel="icon"]')).toHaveJSProperty("href", await logo.evaluate(el => (el as HTMLImageElement).src));
         expect(await page.locator("body").innerText()).not.toMatch(/\b\d+\.\d+\.\d+-beta\b/u);
         await expect(page).toHaveTitle(/^(?:\(\d+%?\) )?MEX$/u);
         await scan(page);

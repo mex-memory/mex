@@ -1,6 +1,6 @@
 import { useEffect, useId, useState, type CSSProperties } from "react";
 import { Link } from "react-router-dom";
-import { ChartData } from "./UsageMeter";
+import { ChartData } from "./ChartData";
 import { knowledgeStatuses as statusSeries } from "./KnowledgeStatus";
 import type { DailyActivity, KnowledgeStatusCounts } from "./types";
 import styles from "./home.module.css";

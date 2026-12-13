@@ -7,7 +7,7 @@ import type { ControlConnection } from "./data";
 import { jobHash } from "./job-links";
 import { dashboardPath } from "./routes";
 import { utcWeekNote } from "./local-time";
-import { ChartData } from "./UsageMeter";
+import { ChartData } from "./ChartData";
 import shared from "./machine.module.css";
 import styles from "./usage.module.css";
 

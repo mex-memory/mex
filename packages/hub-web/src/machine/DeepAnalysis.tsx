@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { useQueryClient } from "@tanstack/react-query";
 import type { MachineDeepRun, MachineProject } from "@mex/hub-contracts/machine";
 import { ArrowRight, BookOpen, Check, CircleHelp, CircleMinus, Clock, GitPullRequest, ScanLine } from "lucide-react";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
@@ -9,11 +9,11 @@ import {
 } from "../components/primitives/alert-dialog";
 import type { MachineJobActionRequest } from "@mex/hub-contracts/machine";
 import { HubProblemError, postJobAction } from "./api";
-import { queryOptions, type ControlConnection } from "./data";
+import type { ControlConnection } from "./data";
 import { deepOfferHref, minutesText } from "./deep-analysis-links";
 import { JobStateBadge } from "./JobStatus";
 import { dashboardPath } from "./routes";
-import { getDeepRun } from "./setup-api";
+import { useDeepRun } from "./useDeepRun";
 import { knowledgeSaveError, retryKnowledgeBusy } from "./knowledge-write-state";
 import { HubPageHeader } from "./ui";
 import { resumeTime } from "./local-time";
@@ -228,17 +228,6 @@ function Empty({ project }: { project?: MachineProject }) {
     <HubPageHeader level={2} title="Deep analysis" subtitle={project?.name ?? "Choose a repo to see its Deep analysis run."} />
     {project && <p>Deep analysis hasn’t started here. <Link to={deepOfferHref(project.id, search)}>Open the Deep analysis offer <ArrowRight aria-hidden="true" /></Link></p>}
   </article>;
-}
-
-export function useDeepRun(repoId: string | undefined, live: ControlConnection | undefined, jobId?: string, unopened?: boolean) {
-  return useQuery({
-    queryKey: ["deep-run", repoId, jobId, unopened], queryFn: ({ signal }) => getDeepRun(repoId!, signal, jobId, unopened),
-    ...queryOptions(live?.events ?? "connecting"), placeholderData: undefined, enabled: !!repoId && !!live,
-    refetchInterval: current => {
-      const state = current.state.data?.run?.state;
-      return state === "running" || state === "waiting" || state === "queued" ? 2_000 : queryOptions(live?.events ?? "connecting").refetchInterval;
-    },
-  });
 }
 
 function Connected({ project, live }: { project: MachineProject; live: ControlConnection }) {

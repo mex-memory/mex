@@ -47,6 +47,9 @@ test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a use
     const repos = page.getByRole("menu");
     await expect(repos.getByRole("menuitem")).toHaveText([/All repos/, "alder", "birch", /Add repo/]);
     await page.keyboard.press("Escape");
+    const logo = page.locator('img[src*="mex-mascot"]:visible');
+    await expect(logo).toBeVisible();
+    await expect.poll(() => logo.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
     await expect(page.getByText("Running from this terminal. Closing it stops MEX’s page.")).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 

@@ -4,14 +4,14 @@ import {
   type MachineProject, type MachineRepoSetup,
 } from "@mex/hub-contracts/machine";
 import { ArrowRight, Check } from "lucide-react";
-import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
 import { Button } from "../components/primitives/button";
 import { getUsage } from "./activity-api";
 import { requestJson } from "./api";
 import { queryOptions, type ControlConnection } from "./data";
-import { LiveRun, useDeepRun } from "./DeepAnalysis";
+import { useDeepRun } from "./useDeepRun";
 import { deepOfferHref } from "./deep-analysis-links";
 import { ActivityChart, KnowledgeChart } from "./HomeCharts";
 import { jobHash, runHref } from "./job-links";
@@ -26,7 +26,8 @@ import { reviewHref } from "./review-model";
 import { dashboardPath } from "./routes";
 import type { HomeOverview, HubJob, MachineAgent, ReviewPreview } from "./types";
 import { CommandCard, PageRequestState, type PageLoad } from "./ui";
-import { ChartData, UsageMeter } from "./UsageMeter";
+import { ChartData } from "./ChartData";
+import { UsageMeter } from "./UsageMeter";
 import styles from "./home.module.css";
 import shared from "./machine.module.css";
 
@@ -40,6 +41,8 @@ const PROVISIONAL = {
   unborn: "No commits yet. Checks that use the repo’s history start after the first commit.",
   shallow: "Shallow clone. MEX reads only the commits in this clone, so history-based results are partial.",
 } as const;
+
+const LiveRun = lazy(() => import("./DeepAnalysis").then(module => ({ default: module.LiveRun })));
 
 function HomeCard({ title, action, children, className = "", href }: {
   title: string; action?: ReactNode; children: ReactNode; className?: string; href?: string;
@@ -130,7 +133,7 @@ export function Activity({ days, updating }: { days?: HomeOverview["activity"]; 
         <span className={styles.given}><strong>{number.format(totals.gave)}</strong> {totals.gave === 1 ? "item" : "items"} given</span>
         <span className={styles.held}><strong>{number.format(totals.heldBack)}</strong> held back</span>
       </div>
-      {table ? <ChartData visible caption="Daily agent activity" headers={["Day", "Sessions", "Given", "Held back"]}
+      {table ? <ChartData className={styles.table} caption="Daily agent activity" headers={["Day", "Sessions", "Given", "Held back"]}
         rows={days.map(day => [day.day, day.sessions, day.gave, day.heldBack])} /> : <ActivityChart days={days} totals={totals} />}
     </>)}
   </HomeCard>;
@@ -302,8 +305,12 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
     <NeedsYou key={repoId ?? "all"} overview={overview} project={project} projects={projects} attention={attention}
       live={live} fixture={fixtureReview} />
     {live && deepProject && deep.data?.run && ["queued", "running", "waiting", "paused", "failed"].includes(deep.data.run.state) &&
-      <div className={styles.deep}><LiveRun project={deepProject} run={deep.data.run} live={live} compact showRepo={!project}
-        rulesFound={active?.id === deep.data.run.id ? active.result?.count : undefined} rulesHref={runHref(deepProject.id, search)} /></div>}
+      <div className={styles.deep}>
+        <Suspense fallback={<Link to={runHref(deepProject.id, search)}>View Deep analysis</Link>}>
+          <LiveRun project={deepProject} run={deep.data.run} live={live} compact showRepo={!project}
+            rulesFound={active?.id === deep.data.run.id ? active.result?.count : undefined} rulesHref={runHref(deepProject.id, search)} />
+        </Suspense>
+      </div>}
     {active && deep.isError && !deep.data && <p role="status">Couldn’t load Deep analysis. <Link to={jobsHref + jobHash(active.id)}>Open Jobs</Link></p>}
     {finishedRepo && finishedRun?.outcome &&
       <FinishedRun run={finishedRun} repo={project ? undefined : names.get(finishedRepo)} href={runHref(finishedRepo, search, finishedRun.id)} />}

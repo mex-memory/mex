@@ -159,14 +159,9 @@ meter.usageMeter::-moz-meter-bar { background: var(--foreground); }
   grid-template-columns: auto minmax(0, 1fr);
 }
 
-.activityChart text,
-.usageMeter text {
+.activityChart text {
   fill: var(--muted-foreground);
   font-size: 11px;
-}
-
-.usageMeter text {
-  font-size: 10px;
 }
 
 .plot {
