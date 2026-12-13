@@ -1,5 +1,7 @@
 import { MachineHelloSchema } from "@mex/hub-contracts/machine";
+import type { z } from "zod";
 import { createHash, randomBytes } from "node:crypto";
+import { get as httpGet } from "node:http";
 import { homedir } from "node:os";
 import { resolve } from "node:path";
 import type { RecordReader, RecordWriter } from "../../record/index.js";
@@ -115,36 +117,48 @@ export function publishBound(writer: RecordWriter, bound: BoundHub, previous: Bo
   }
 }
 
-/** Probe the loopback listener without following redirects to a different address. */
-export async function probeHello(port: number, timeoutMs = 300) {
-  try {
-    const response = await fetch(`http://127.0.0.1:${port}/api/v1/hello`, {
-      redirect: "error", signal: AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs))),
-    });
-    if (!response.ok || !response.body || !response.headers.get("content-type")?.startsWith("application/json")) {
-      await response.body?.cancel();
-      return undefined;
-    }
-    const reader = response.body.getReader();
-    const buffer = Buffer.alloc(1_024);
-    let size = 0;
-    try {
-      for (;;) {
-        const chunk = await reader.read();
-        if (chunk.done) break;
-        if (size + chunk.value.length > buffer.length) {
-          await reader.cancel();
-          return undefined;
-        }
-        buffer.set(chunk.value, size);
-        size += chunk.value.length;
+/**
+ * Probe the loopback listener without following redirects to a different address.
+ * Uses node:http on a one-off connection, not fetch: on Windows, Node 24 aborts with a libuv
+ * assertion (async.c) when the process exits soon after a fetch left a pooled socket open,
+ * and the CLI does exit right after printing the link.
+ */
+export function probeHello(port: number, timeoutMs = 300): Promise<z.infer<typeof MachineHelloSchema> | undefined> {
+  return new Promise(resolvePromise => {
+    let settled = false;
+    const finish = (value: z.infer<typeof MachineHelloSchema> | undefined) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timer);
+      request.destroy();
+      resolvePromise(value);
+    };
+    const request = httpGet({
+      host: "127.0.0.1", port, path: "/api/v1/hello", agent: false, headers: { connection: "close" },
+    }, response => {
+      if (response.statusCode !== 200 || !response.headers["content-type"]?.startsWith("application/json")) {
+        response.resume();
+        finish(undefined);
+        return;
       }
-    } finally { reader.releaseLock(); }
-    const parsed = MachineHelloSchema.safeParse(JSON.parse(buffer.toString("utf8", 0, size)));
-    return parsed.success ? parsed.data : undefined;
-  } catch {
-    return undefined;
-  }
+      const buffer = Buffer.alloc(1_024);
+      let size = 0;
+      response.on("data", (chunk: Buffer) => {
+        if (size + chunk.length > buffer.length) { finish(undefined); return; }
+        chunk.copy(buffer, size);
+        size += chunk.length;
+      });
+      response.on("end", () => {
+        try {
+          const parsed = MachineHelloSchema.safeParse(JSON.parse(buffer.toString("utf8", 0, size)));
+          finish(parsed.success ? parsed.data : undefined);
+        } catch { finish(undefined); }
+      });
+      response.on("error", () => finish(undefined));
+    });
+    request.on("error", () => finish(undefined));
+    const timer = setTimeout(() => finish(undefined), Math.max(1, Math.floor(timeoutMs)));
+  });
 }
 
 /** Clear the row only if it is still ours, so a newer Hub's address is never erased. */

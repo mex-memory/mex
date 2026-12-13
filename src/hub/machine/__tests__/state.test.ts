@@ -1,4 +1,6 @@
 import { mkdtempSync, rmSync } from "node:fs";
+import { createServer, type Server, type ServerResponse } from "node:http";
+import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -12,6 +14,7 @@ import {
   keepHubOpen,
   mintBootstrap,
   preferredPort,
+  probeHello,
   readBound,
   writeBound,
   type BoundHub,
@@ -167,5 +170,43 @@ describe("machine Hub state in record.db", () => {
     writer.close();
     writer = openRecord({ home, cache: home, isNetwork: () => false });
     expect(ensureHomeId(writer)).toBe(id);
+  });
+});
+
+describe("probeHello", () => {
+  const HELLO = { app: "mex-hub", version: "0.9.0", homeId: "test-home", mode: "background" };
+  let server: Server | undefined;
+  afterEach(async () => { if (server) await new Promise(resolve => server!.close(resolve)); server = undefined; });
+
+  async function serve(handler: (response: ServerResponse) => void): Promise<number> {
+    server = createServer((_request, response) => handler(response));
+    server.keepAliveTimeout = 5_000;
+    await new Promise<void>(resolve => server!.listen(0, "127.0.0.1", resolve));
+    return (server.address() as AddressInfo).port;
+  }
+  const connections = () => new Promise<number>((resolve, reject) => server!.getConnections((error, count) => error ? reject(error) : resolve(count)));
+
+  it("reads the hello and leaves no pooled connection open, so the CLI can exit at once on Windows", async () => {
+    const port = await serve(response => { response.setHeader("content-type", "application/json"); response.end(JSON.stringify(HELLO)); });
+    await expect(probeHello(port)).resolves.toEqual(HELLO);
+    await vi.waitFor(async () => expect(await connections()).toBe(0), { timeout: 2_000 });
+  });
+
+  it("returns nothing for a non-JSON answer, an oversized body, a redirect or a listener that never answers", async () => {
+    let port = await serve(response => { response.setHeader("content-type", "text/html"); response.end("<html>"); });
+    await expect(probeHello(port)).resolves.toBeUndefined();
+    await new Promise(resolve => server!.close(resolve));
+    port = await serve(response => { response.setHeader("content-type", "application/json"); response.end(`"${"x".repeat(2_000)}"`); });
+    await expect(probeHello(port)).resolves.toBeUndefined();
+    await new Promise(resolve => server!.close(resolve));
+    port = await serve(response => { response.statusCode = 302; response.setHeader("location", "http://example.test/"); response.end(); });
+    await expect(probeHello(port)).resolves.toBeUndefined();
+    server!.closeAllConnections();
+    await new Promise(resolve => server!.close(resolve));
+    port = await serve(() => { /* never answers */ });
+    const started = performance.now();
+    await expect(probeHello(port, 100)).resolves.toBeUndefined();
+    expect(performance.now() - started).toBeLessThan(1_000);
+    server!.closeAllConnections();
   });
 });
