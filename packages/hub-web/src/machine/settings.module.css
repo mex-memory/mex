@@ -69,6 +69,9 @@
   border-top: 1px solid var(--border);
 }
 
+/* Keep the switch and its state together even when the label wraps. */
+.row:has(.switchField) { grid-template-columns: minmax(0, 1fr) max-content; }
+
 .rowCopy {
   min-width: 0;
 }

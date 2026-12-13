@@ -256,6 +256,7 @@ test("Home scopes Sessions, shares Review actions, and clears resolved causes", 
   await open(page, home);
   await expect(page.getByRole("link", { name: "All sessions" })).toHaveAttribute("href", home + "/activity/sessions");
   await expect(page.getByText("fix/login-redirect")).toBeVisible();
+  await expect(page.getByRole("article", { name: cards[1].claim })).toContainText("Current note · The API uses port 3000.");
   expect(data.sessionScopes).toContain(api.id);
   expect(data.sessionScopes).toContain(null);
   await expect(page.getByRole("region", { name: "Latest sessions" }).getByRole("row")).toHaveCount(4);

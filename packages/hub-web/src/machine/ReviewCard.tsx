@@ -61,6 +61,7 @@ export function ReviewCard({ row, card, repo, titleRef, children, notice, footer
 }) {
   const id = useId();
   const Heading = home ? "h3" : "h2";
+  const current = home && row.contradiction?.current.length === 1 ? row.contradiction.current[0]?.claim : undefined;
   const both = row.contradiction || row.category === "doubtful";
   return <article aria-labelledby={id} className={styles.card} data-review-card data-review-key={row.key}
     data-compact={home || undefined} data-attention={attention || undefined} data-expanded={expanded || undefined}>
@@ -70,7 +71,9 @@ export function ReviewCard({ row, card, repo, titleRef, children, notice, footer
         {href ? <Link aria-current={expanded ? "page" : undefined} to={href}><CodeText text={row.claim} /></Link> : <CodeText text={row.claim} />}
       </Heading>
       <p className={styles.summaryReason}>
-        <CodeText text={row.reason} />
+        {current && current !== row.claim
+          ? <>Current note · <CodeText text={current} /></>
+          : <CodeText text={row.reason} />}
         {both && detailHref && <Link className={styles.evidenceLink} to={detailHref}>{expanded ? "Hide details" : "See both"}</Link>}
       </p>
       {notice}
