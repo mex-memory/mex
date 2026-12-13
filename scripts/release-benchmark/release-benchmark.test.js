@@ -87,7 +87,7 @@ describe("release benchmark contract", () => {
     const assetGroup = (group) => Object.fromEntries(
       Object.entries(group).map(([field, bytes]) => [field, assetBudgetCandidate(bytes)]),
     );
-    const measuredInitial = { jsBytes: 457267, cssBytes: 84436, fontBytes: 84724 };
+    const measuredInitial = { jsBytes: 457263, cssBytes: 62600, fontBytes: 84724 };
     const home = { jsBytes: 143510, cssBytes: 28083, fontBytes: 0 };
     const sessions = { jsBytes: 19726, cssBytes: 5138, fontBytes: 0 };
     const jobs = { jsBytes: 86825, cssBytes: 8144, fontBytes: 0 };
