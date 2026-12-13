@@ -21,10 +21,10 @@
     "idleMemory": 5
   },
   "assets": {
-    "maxJsChunkBytes": 480131,
+    "maxJsChunkBytes": 480127,
     "initial": {
-      "jsBytes": 480131,
-      "cssBytes": 88658,
+      "jsBytes": 480127,
+      "cssBytes": 65730,
       "fontBytes": 88961
     },
     "routes": {
