@@ -6,6 +6,30 @@ import { VERSION } from "./version.js";
 import { runRemovedCommand } from "./removed-commands.js";
 import { checkCommandHooks } from "./install/hook-command-check.js";
 import { detectCaller } from "./repo-start/caller.js";
+import { dashboardArgs } from "./hub/dashboard-args.js";
+
+async function openedDashboardFast(args: readonly string[]): Promise<boolean> {
+  const run = dashboardArgs(args);
+  if (!run || detectCaller() !== "person") return false;
+  const { runLocalDashboard } = await import("./hub/dashboard-start.js");
+  return runLocalDashboard(run, args);
+}
+
+async function runCommandProgram(): Promise<void> {
+  // The header is one small import. The command bundle is the slow part, so the name is on screen first.
+  try {
+    const { drawEarlyHeader, isBareSetup } = await import("./repo-start/early-header.js");
+    const args = process.argv.slice(2);
+    if (isBareSetup(args)) {
+      const terminal = args.includes("--terminal") || detectCaller() === "script"
+        || (await import("./settings/index.js")).getUi() === "terminal";
+      if (terminal) drawEarlyHeader();
+    }
+  } catch { /* the screen still draws the header once the command is loaded */ }
+  await checkCommandHooks(process.argv.slice(2));
+  const { runCli } = await import("./cli.js");
+  runCli();
+}
 
 let isMainModule = false;
 if (process.argv[1]) {
@@ -79,19 +103,7 @@ if (isMainModule) {
     }
     // The runtime validates cached compilation against the module's exact bytes.
     modules.enableCompileCache?.();
-    // The header is one small import. The command bundle is the slow part, so the name is on screen first.
-    try {
-      const { drawEarlyHeader, isBareSetup } = await import("./repo-start/early-header.js");
-      const args = process.argv.slice(2);
-      if (isBareSetup(args)) {
-        const terminal = args.includes("--terminal") || detectCaller() === "script"
-          || (await import("./settings/index.js")).getUi() === "terminal";
-        if (terminal) drawEarlyHeader();
-      }
-    } catch { /* the screen still draws the header once the command is loaded */ }
-    await checkCommandHooks(process.argv.slice(2));
-    const { runCli } = await import("./cli.js");
-    runCli();
+    if (!await openedDashboardFast(process.argv.slice(2))) await runCommandProgram();
   } else {
     await checkCommandHooks(process.argv.slice(2));
   }

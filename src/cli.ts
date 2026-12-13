@@ -2,8 +2,8 @@ import { isLearningTrial, learningTrials, setLearningTrial } from "./learn-deepe
 import { isSettingsKey, modelCapPercent, settings, settingsHelp } from "./settings/values.js";
 import chalk from "chalk";
 import { Command, InvalidArgumentError, Option } from "commander";
-import { existsSync, realpathSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { realpathSync } from "node:fs";
+import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { findConfig, getScaffoldIdentity } from "./config.js";
 import { reportConsole, reportQuiet, reportJSON, reportVerbose } from "./reporter.js";
@@ -15,12 +15,13 @@ import { buildUpgradeCommand } from "./upgrade/cli.js";
 import { unsupportedNodeMessage } from "./node-version.js";
 import { captureEvent, flush, isEnabled, getProjectTelemetryContext, getTelemetryInspection, showFirstRunNotice, reportingHeldUntil } from "./telemetry/index.js";
 import { changeTelemetryPreference } from "./telemetry/preference.js";
-import { mexHomeDir, setGlobalConfigKey } from "./global-config.js";
+import { setGlobalConfigKey } from "./global-config.js";
 import { createCliTelemetry, telemetryProjectLocation } from "./cli-telemetry.js";
 export { isTelemetryExemptCommand } from "./cli-telemetry.js";
 import { runFeedback, maybeShowInvite, dismissInvite, enableInvite } from "./feedback/index.js";
 import type { MexConfig } from "./types.js";
 import type { FrontDoor } from "./hub/front-door.js";
+import { healPersonalRules, maintainLauncher } from "./cli-upkeep.js";
 import { detectCaller } from "./repo-start/caller.js";
 import type { RepoStartOptions as SetupIO, RepoStartResult } from "./repo-start/command.js";
 import { capabilitiesInvalidRequestEnvelope, readWikiExclude } from "./capabilities.js";
@@ -128,15 +129,7 @@ const cliTelemetry = createCliTelemetry(captureEvent, flush, undefined, (command
 program.hook("preAction", async (_thisCommand, actionCommand) => {
   dashboardEntry = false;
   if (actionCommand.name() === "get" && actionCommand.parent?.name() === "config") return;
-  // A personal rule that moved is hidden again before the command, including a
-  // dry run. The check reads files only; Git runs when a recorded file is gone.
-  try {
-    const { commandNeedsPersonalExcludeHeal } = await import("./knowledge/personal-exclude-fast.js");
-    if (commandNeedsPersonalExcludeHeal(process.cwd())) {
-      const { healPersonalRulesIn } = await import("./knowledge/personal-exclude.js");
-      for (const note of healPersonalRulesIn(process.cwd())) console.error(note);
-    }
-  } catch { /* the command still runs */ }
+  await healPersonalRules();
   let family = actionCommand;
   while (family.parent && family.parent !== program) family = family.parent;
   if (["sync", "learn"].includes(family.name()) && family.opts().dryRun) return;
@@ -154,22 +147,12 @@ program.hook("postAction", async (_thisCommand, actionCommand) => {
     || (family.name() === "report" && (family.opts().ledger || family.opts().holdout))
     || (family.name() === "upgrade" && (Number(process.exitCode ?? 0) !== 0 || (!family.opts().apply && !family.opts().finish)))
     || (["install", "sync", "learn"].includes(family.name()) && family.opts().dryRun)) return;
-  // Keep the hook shim's launcher pointing at this CLI.
-  try {
-    const { writeLauncher } = await import("./hooks/shim/launcher.js");
-    writeLauncher(mexHomeDir());
-  } catch { /* never affects the command */ }
-  // Restart the background process when jobs are waiting. The marker check opens no database.
-  try {
-    // Default sync decides whether its own accepted work may continue. A held
-    // or paused invocation must not wake an unrelated host's queued judge.
-    // A settings change can also make a weekly schedule due before it has queued a job.
-    const savedSetting = family.name() === "config" && actionCommand.name() === "set" && Number(process.exitCode ?? 0) === 0;
-    if (!(family.name() === "sync" && !family.opts().deep) && (savedSetting || existsSync(join(mexHomeDir(), "jobs-pending")))) {
-      const { restartIfPending } = await import("./record/background.js");
-      restartIfPending();
-    }
-  } catch { /* never affects the command */ }
+  // A held or paused default sync must not wake another host’s queued judge.
+  // Changing a setting can make a weekly schedule due before it queues a job.
+  await maintainLauncher({
+    skipRestart: family.name() === "sync" && !family.opts().deep,
+    savedSetting: family.name() === "config" && actionCommand.name() === "set" && Number(process.exitCode ?? 0) === 0,
+  });
   if (!dashboardEntry && process.stderr.isTTY && Number(process.exitCode ?? 0) === 0 && !actionCommand.optsWithGlobals().json
     && !["review", "completion", "__background", "__hook-note"].includes(family.name()) && !process.argv.includes("--json")) {
     try {
@@ -228,7 +211,8 @@ async function uninstalledHere(): Promise<boolean> {
 
 async function runDashboardEntry(options: RepoStartOptions): Promise<void> {
   dashboardEntry = true;
-  const { canSetUpHere, frontDoor, launchPermissionMessage, outsideSandboxLine, readLanding, remoteConnection } = await import("./hub/front-door.js");
+  const { canSetUpHere, readLanding } = await import("./hub/landing.js");
+  const { frontDoor, launchPermissionMessage, outsideSandboxLine, remoteConnection } = await import("./hub/front-door.js");
   const door = frontDoor();
   try {
     // Uninstall keeps the data and tells the person "type mex and everything comes back".

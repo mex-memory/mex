@@ -4,7 +4,7 @@ import { lstatSync } from "node:fs";
 import { checkoutOn } from "../../controls/index.js";
 import { containedDirectory } from "../../knowledge/files.js";
 import { hasSecret, stripHidden } from "../../knowledge/gates.js";
-import { learningDismissed } from "../../learn-deeper/queue.js";
+import { learningDismissed } from "../../learn-deeper/dismissed.js";
 import type { CheckoutRow, ProjectRow, RecordReader } from "../../record/index.js";
 import { TERMINAL_STATES, type JobRow } from "../../record/jobs.js";
 import type { RecordLocation } from "../../record/location.js";

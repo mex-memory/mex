@@ -2,13 +2,9 @@ import { queueJob } from "../record/background.js";
 import type { RecordWriter } from "../record/index.js";
 import type { EnqueueOptions } from "../record/jobs.js";
 import { LEARN_KIND, type LearningPlan } from "./plan.js";
+import { LEARNING_DISMISSED, LEGACY_DISMISSAL } from "./dismissed.js";
 
-export const LEARNING_DISMISSED = "learning.deep.skipped";
-const LEGACY_DISMISSAL = "hub.setup.learn-deeper.skipped";
-
-export function learningDismissed(reader: Pick<RecordWriter, "setting">, projectId: string): boolean {
-  return reader.setting(projectId, LEARNING_DISMISSED) !== undefined || reader.setting(projectId, LEGACY_DISMISSAL) === "true";
-}
+export { LEARNING_DISMISSED, learningDismissed } from "./dismissed.js";
 
 export function dismissLearning(writer: RecordWriter, projectId: string, at = new Date().toISOString()): void {
   writer.db.prepare("INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value").run(projectId, LEARNING_DISMISSED, at);
