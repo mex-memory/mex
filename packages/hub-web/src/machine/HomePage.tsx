@@ -105,7 +105,7 @@ function NeedsYou({ overview, project, projects, live, fixture, attention = [] }
   </div>;
 }
 
-function Activity({ days, updating }: { days?: HomeOverview["activity"]; updating?: boolean }) {
+export function Activity({ days, updating }: { days?: HomeOverview["activity"]; updating?: boolean }) {
   const [table, setTable] = useState(false);
   const totals = days?.reduce((sum, day) => ({
     sessions: sum.sessions + day.sessions, gave: sum.gave + day.gave, heldBack: sum.heldBack + day.heldBack,
@@ -117,8 +117,8 @@ function Activity({ days, updating }: { days?: HomeOverview["activity"]; updatin
     {updating && <p className={styles.muted} role="status">Activity updating…</p>}
     {days && totals && <>
       <div className={styles.totals}>
-        <span><strong>{number.format(totals.sessions)}</strong> sessions</span>
-        <span><strong>{number.format(totals.gave)}</strong> items given</span>
+        <span><strong>{number.format(totals.sessions)}</strong> {totals.sessions === 1 ? "session" : "sessions"}</span>
+        <span><strong>{number.format(totals.gave)}</strong> {totals.gave === 1 ? "item" : "items"} given</span>
         <span><strong>{number.format(totals.heldBack)}</strong> held back as out of date</span>
       </div>
       {table ? <ChartData visible caption="Daily agent activity" headers={["Day", "Given", "Held back"]}
