@@ -55,6 +55,7 @@ Settings:
   background.enabled on|off
   learning.weekly on|off --project
   knowledge.hint_expiry_months 1–120 months (enter a number)
+  knowledge.agent_memory on|off
 "
 `;
 
