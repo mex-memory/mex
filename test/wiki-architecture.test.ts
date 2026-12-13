@@ -812,6 +812,7 @@ describe("no unscoped scaffold writes", () => {
       "src/hooks/shim/launcher.ts": "writes only the hook launcher file under the machine MEX home bin folder, and only when that home exists; never a repo file",
       "src/install/files.ts": "atomically writes byte-rechecked regular files from install, setup and generated-rule journals; callers check ownership and redirected paths are refused",
       "src/install/index.ts": "purges only the resolved machine record/home trees after settings restoration, stopped-background checks and a complete link/junction inspection; never Wiki content",
+      "src/install/purge-home.ts": "deletes only the resolved MEX home and data folders after a bounded link/junction inspection, and writes the purge-on-exit marker inside that home; never Wiki content",
       "src/hub/machine/repo-data.ts": "deletes only one repo's index or projects folder inside the MEX home after its jobs stop and a link/junction check; never a repo file",
       "src/hub/machine/secret.ts": "creates or replaces only the per-home Hub secret (0600) in the MEX home, via temp file plus link or rename; never a repo file",
       "src/hub/setup/commit.ts": "manages temporary and preserved Git indexes for explicit revision-reviewed setup commits; never edits Wiki content",
