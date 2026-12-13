@@ -53,14 +53,13 @@ if (isMainModule) {
     // A cold start reuses compiled code, so the dashboard answers sooner after `mex` starts this process.
     modules.enableCompileCache?.();
     const home = process.argv[3];
-    // Started for the dashboard: load its server code on its own thread while the job code loads here.
+    // Start the worker before importing the job runner. Loading both modules together
+    // makes Node read the larger job graph before it can even create the worker.
     const recordHome = home ?? process.env.MEX_RECORD_HOME;
-    const [hubWorker, { runBackground }] = await Promise.all([
-      import("./hub/machine/prewarm.js")
-        .then(({ prewarmHubWorker }) => prewarmHubWorker({ home: recordHome }))
-        .catch(() => undefined), // The host starts a fresh worker if loading early fails.
-      import("./record/background.js"),
-    ]);
+    const hubWorker = await import("./hub/machine/prewarm.js")
+      .then(({ prewarmHubWorker }) => prewarmHubWorker({ home: recordHome }))
+      .catch(() => undefined); // The host starts a fresh worker if loading early fails.
+    const { runBackground } = await import("./record/background.js");
     // The script is what a memory stop starts again. Without it the worker exits and the job waits.
     const reason = await runBackground({
       ...(process.argv[1] ? { entry: process.argv[1] } : {}),
