@@ -446,7 +446,7 @@ describe("Knowledge writes", () => {
     expect((await post("/notes", { ...payload, text: "Different." }, "create")).status).toBe(409);
   });
 
-  it("edits a personal note and returns the current bytes when the file changes between open and save", async () => {
+  it("G4 edits a personal note and returns the current bytes when the file changes between open and save", async () => {
     const repo = project("repo");
     const id = "mx_editme";
     const file = save(repo, "onlyYou", entry(id, "First version"));

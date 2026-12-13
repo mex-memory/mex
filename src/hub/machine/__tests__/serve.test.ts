@@ -48,7 +48,7 @@ describe("startMachineHub", () => {
     return hub;
   }
 
-  it("chooses a fallback port, leaves its occupant alone, and publishes the bound address", async () => {
+  it("A1 chooses a fallback port, leaves its occupant alone, and publishes the bound address", async () => {
     occupant = createServer((socket) => socket.destroy());
     occupant.listen(0, "127.0.0.1");
     await once(occupant, "listening");

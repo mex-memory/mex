@@ -100,7 +100,7 @@ function localOrigin() {
 }
 
 describe("Knowledge share endpoints", () => {
-  it("reviews all changed files and preserves staged and uncommitted bytes and the current branch", async () => {
+  it("U1 reviews all changed files and preserves staged and uncommitted bytes and the current branch", async () => {
     git("checkout", "-qb", "feature");
     writeFileSync(join(checkout, "staged.txt"), "staged content\n");
     git("add", "staged.txt");
@@ -130,7 +130,7 @@ describe("Knowledge share endpoints", () => {
     expect((await post({ action: "check", selected: [] }, "")).status).toBe(400);
   });
 
-  it("uses suffixes 2 and 3, deduplicates a double click, and rejects a second tab’s old preview", async () => {
+  it("U2 uses suffixes 2 and 3, deduplicates a double click, and rejects a second tab’s old preview", async () => {
     const id = store("Keep the test fixtures small.");
     git("branch", "mex/share-2026-12-10");
     const preview = await check(id);
@@ -156,7 +156,7 @@ describe("Knowledge share endpoints", () => {
     expect(gitAt(bare, "for-each-ref", "refs/heads").trim()).toBe("");
   });
 
-  it("returns the plain rejection, preserves the branch, and offers a manual PR after a good push", async () => {
+  it("U4 returns the plain rejection, preserves the branch, and offers a manual PR after a good push", async () => {
     const bare = localOrigin();
     const id = store("Check import boundaries before merging.");
     const branch = await create((await check(id)).revision);
@@ -219,7 +219,7 @@ exit 1
     expect(read.blocked).toEqual([expect.objectContaining({ id: server, title: internal, reasons: ["server"] })]);
   });
 
-  it("masks a stored secret in raw responses and still commits the other selected note", async () => {
+  it("U5 masks a stored secret in raw responses and still commits the other selected note", async () => {
     const id = store("Use deterministic fixtures.");
     const privateId = store("Keep private values local.");
     const path = join(home, "projects", repoId, "notes", `${privateId}.md`);
@@ -246,7 +246,7 @@ exit 1
     expect((await snapshot()).blocked).toEqual([]);
   });
 
-  it.skipIf(process.platform === "win32")("warns about a public repo before it makes any share", async () => {
+  it.skipIf(process.platform === "win32")("U6 warns about a public repo before it makes any share", async () => {
     const bin = join(base, "bin");
     mkdirSync(bin);
     writeFileSync(join(bin, "gh"), `#!/bin/sh
@@ -285,7 +285,7 @@ printf '%s\\n' '{"isPrivate":false,"viewerPermission":"WRITE"}'
     expect(git("branch", "--list", "mex/*")).toBe("");
   });
 
-  it.skipIf(process.platform === "win32")("leaves a recoverable share when the server stops during Git work", async () => {
+  it.skipIf(process.platform === "win32")("U7 leaves a recoverable share when the server stops during Git work", async () => {
     const id = store("Use short names in public examples.");
     const preview = await check(id);
     const actualGit = execFileSync("which", ["git"], { encoding: "utf8", windowsHide: true }).trim();
@@ -313,7 +313,7 @@ exec "${actualGit}" "$@"
     expect(await reply(await post({ action: "finish", revision: stopped!.revision, confirmed: true }))).toMatchObject({ type: "branch" });
   });
 
-  it.each(["started", "worktree", "written", "committed"] as const)("finishes an interrupted terminal share at %s", async stopAfter => {
+  it.each(["started", "worktree", "written", "committed"] as const)("U7 finishes an interrupted terminal share at %s", async stopAfter => {
     store("Keep dates in UTC.");
     const plan = prepareShare(opts(), { now: at });
     expect(() => runShare(opts(), plan.revision, { now: at, stopAfter })).toThrow("Stopped after");
@@ -326,7 +326,7 @@ exec "${actualGit}" "$@"
     expect(git("rev-list", "--count", `main..${plan.branch}`)).toBe("1");
   });
 
-  it.each(["started", "worktree", "written", "committed"] as const)("discards an interrupted terminal share at %s", async stopAfter => {
+  it.each(["started", "worktree", "written", "committed"] as const)("U7 discards an interrupted terminal share at %s", async stopAfter => {
     store("Keep dates in UTC.");
     const plan = prepareShare(opts(), { now: at });
     expect(() => runShare(opts(), plan.revision, { now: at, stopAfter })).toThrow("Stopped after");

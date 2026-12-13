@@ -93,7 +93,7 @@ describe("the machine Hub HTTP app", () => {
     expect(body).not.toMatch(/<script/i);
   });
 
-  it("exchanges a valid link once and sets a 30-day session cookie and CSRF token", async () => {
+  it("B1 exchanges a valid link once and sets a 30-day session cookie and CSRF token", async () => {
     const token = mintBootstrap(writer, NOW);
     const { cookie, csrfToken, expiresAt, setCookie } = await signIn(token);
 
@@ -148,7 +148,7 @@ describe("the machine Hub HTTP app", () => {
     expect(MachineSessionSchema.parse(legacy)).toEqual(legacy);
   });
 
-  it("returns the upgrade problem on reads from a newer record without changing its version", async () => {
+  it("H2 returns the upgrade problem on reads from a newer record without changing its version", async () => {
     const { cookie } = await signIn();
     const version = RECORD_SCHEMA_VERSION + 1;
     writer.db.exec(`PRAGMA user_version=${version}`);
@@ -220,7 +220,7 @@ describe("the machine Hub HTTP app", () => {
     await stream.body!.cancel();
   });
 
-  it("signs out both browsers and closes their open event streams when the secret rotates", async () => {
+  it("B9 signs out both browsers and closes their open event streams when the secret rotates", async () => {
     vi.useFakeTimers();
     const browsers = [await signIn(), await signIn()] as const;
     const readers = await Promise.all(browsers.map(async ({ cookie }) => {

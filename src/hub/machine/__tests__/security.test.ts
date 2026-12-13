@@ -50,7 +50,7 @@ describe("checkHost", () => {
       .toThrow(expect.objectContaining({ status: 400, title: "Proxy headers rejected" }));
   });
 
-  it("accepts the Codespaces forwarding Host with an HTTPS origin and a forwarded header", () => {
+  it("D3 accepts the Codespaces forwarding Host with an HTTPS origin and a forwarded header", () => {
     const host = "x-41917.app.github.dev";
     const headers = new Headers({ host, "X-Forwarded-For": "192.0.2.1" });
 
@@ -217,7 +217,7 @@ describe("HubSessions", () => {
     expect(sessions.verify(fresh.cookie)).toEqual(fresh.session);
   });
 
-  it("uses different cookie names for different homes", () => {
+  it("A4 B3 uses different cookie names for different homes", () => {
     expect(new HubSessions(makeHome()).cookieName).not.toBe(sessions.cookieName);
   });
 });

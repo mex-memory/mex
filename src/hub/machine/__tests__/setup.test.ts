@@ -304,7 +304,7 @@ describe("machine Setup reads", () => {
 });
 
 describe("machine Setup job controls", () => {
-  it("pauses, replays, resumes and cancels a real code map row and publishes the change", async () => {
+  it("S11 pauses, replays, resumes and cancels a real code map row and publishes the change", async () => {
     const repo = project();
     const { job } = enqueueJob(writer, { kind: "graph-build", projectId: repo.id, params: { checkout: repo.path } });
     const before = (await setup(repo)).steps[0]!;
@@ -401,7 +401,7 @@ async function setupAfterChange(repo: Repo, state: JobRow["state"]) {
 }
 
 describe("learning approval", () => {
-  it("binds the terminal plan, records consent, queues one job and waits for the earlier map", async () => {
+  it("B6 binds the terminal plan, records consent, queues one job and waits for the earlier map", async () => {
     const repo = project();
     const graph = seedJob(repo, "graph-build");
     const access = offerAccess();
@@ -438,7 +438,7 @@ describe("learning approval", () => {
     try { expect(blockedReason(reader, job)).toBeUndefined(); } finally { reader.close(); }
   });
 
-  it("keeps the approved runner after a preference change and rejects an expired quote", async () => {
+  it("L8 keeps the approved runner after a preference change and rejects an expired quote", async () => {
     const repo = project();
     offerAccess();
     const expired = await quote(repo);
@@ -455,7 +455,7 @@ describe("learning approval", () => {
     expect(run).toMatchObject({ id: jobId, agent: "Claude Code" });
   });
 
-  it("rechecks offline offers and tells a signed-out user how to continue", async () => {
+  it("S6 rechecks offline offers and tells a signed-out user how to continue", async () => {
     const repo = project();
     const access = offerAccess();
     access.mockRejectedValueOnce(new SourceError("offline")).mockRejectedValueOnce(new SourceError("login"));
@@ -729,7 +729,7 @@ describe("Deep analysis live read", () => {
     expect((await liveAnalysis(repo))?.rules.filter(rule => rule.status === "checking")).toEqual([]);
   });
 
-  it("finishes the first repo before the second and keeps their order across worker restart", async () => {
+  it("L1 finishes the first repo before the second and keeps their order across worker restart", async () => {
     const first = project("first"), second = project("second");
     expect(first.id).not.toBe(second.id);
     offerAccess();
