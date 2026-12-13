@@ -57,6 +57,6 @@ it("checks hooks on a built command but leaves mex --version alone", () => {
   });
   expect(run("--version").trim()).toMatch(/^\d+\.\d+\.\d+/u);
   expect(readHookGuardRecords(f.options).activity).toEqual([]);
-  expect(() => JSON.parse(run("status", "--json"))).not.toThrow();
+  expect(() => JSON.parse(run("capabilities", "--json"))).not.toThrow();
   expect(readHookGuardRecords(f.options).activity).toMatchObject([{ kind: "hooks-restored" }]);
 });
