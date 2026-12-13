@@ -71,7 +71,7 @@ let dev: ViteDevServer, cache: string, origin: string;
 
 test.beforeAll(async () => {
   cache = mkdtempSync(join(tmpdir(), "mex-step3-screens-"));
-  dev = await createServer({ root, cacheDir: cache, server: { host: "127.0.0.1", port: 0, watch: null } });
+  dev = await createServer({ root, cacheDir: cache, server: { host: "127.0.0.1", port: 0, strictPort: false, watch: null, hmr: false } });
   await dev.listen();
   origin = `http://127.0.0.1:${(dev.httpServer!.address() as AddressInfo).port}`;
 });
