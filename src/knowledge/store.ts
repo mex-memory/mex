@@ -229,6 +229,15 @@ export function recallPersonal(query: string, options: KnowledgeOptions, limit =
   return { entries: matches.slice(0, limit), truncated: matches.length > limit };
 }
 
+/**
+ * Recall's order when the native ranker finds nothing: your notes, then team
+ * entries, then hints; newest first. The dashboard's search uses it too.
+ */
+export function compareRecallItems(a: Pick<RecallItem, "level" | "created" | "id">, b: Pick<RecallItem, "level" | "created" | "id">): number {
+  return KNOWLEDGE_PRIORITY.indexOf(a.level) - KNOWLEDGE_PRIORITY.indexOf(b.level)
+    || b.created.localeCompare(a.created) || a.id.localeCompare(b.id);
+}
+
 export function recall(query: string, options: KnowledgeOptions, limit = 20): RecallResult {
   const project = knowledgeProject(options);
   const personalEntries: PersonalEntry[] = [];
@@ -252,8 +261,7 @@ export function recall(query: string, options: KnowledgeOptions, limit = 20): Re
   const items = [...personal.entries, ...[...team.entries, ...hints.entries].filter(item => !project.retired.has(item.entry.mex.id) && matchesQuery(item.entry, query)).map(recallItem)];
   const seen = new Set<string>();
   const unique = items.filter(item => !seen.has(item.id) && !!seen.add(item.id));
-  unique.sort((a, b) => KNOWLEDGE_PRIORITY.indexOf(a.level) - KNOWLEDGE_PRIORITY.indexOf(b.level)
-    || b.created.localeCompare(a.created) || a.id.localeCompare(b.id));
+  unique.sort(compareRecallItems);
   const { kept: entries, stale } = gateRecall(unique, options, project, learned, byId);
   const withheld = team.withheld + hints.withheld;
   return { entries: entries.slice(0, limit), truncated: personal.truncated || entries.length > limit, ...(withheld ? { withheld } : {}), ...(stale ? { stale } : {}), ...(hints.partial ? { hintsPartial: true } : {}), ranking: { engine: "legacy", reason: ranked.reason ?? "no-native-hits" } };

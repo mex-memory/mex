@@ -55,6 +55,8 @@ type KnowledgePageProps = KnowledgeScope & ({ knowledge: KnowledgePreview; live?
 interface KnowledgeView {
   items: KnowledgeItem[];
   total: number;
+  /** Out-of-date items that match the search but are left out, as mex recall leaves them out. */
+  heldBack?: number;
   counts: KnowledgeStatusCounts;
   updating?: string;
   partial?: KnowledgeLandingData["partial"];
@@ -568,6 +570,10 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
             )}
           </section>
         )}
+        {showList && q && !statusFilter && !!view.heldBack && <p className={`${shared.muted} ${styles.heldBack}`} role="status">
+          {number.format(view.heldBack)} out-of-date {view.heldBack === 1 ? "item" : "items"}{items.length ? " also" : ""} {view.heldBack === 1 ? "matches" : "match"}. MEX holds {view.heldBack === 1 ? "it" : "them"} back from your agents.{" "}
+          <button className={shared.textLink} type="button" onClick={() => changeFilter("status", "out-of-date")}>Show {view.heldBack === 1 ? "it" : "them"}</button>
+        </p>}
         {entryKey ? (
           !detail && (detailLoad?.loading || detailLoad?.error) ? <KnowledgeLoad label="item" load={detailLoad} /> : <KnowledgeDetailPanel
             backHref={listHref}
@@ -608,7 +614,7 @@ function FixtureKnowledgePage({ knowledge, ...scope }: KnowledgeScope & { knowle
   const forgotten = knowledge.forgotten.filter(({ repoId }) => !scope.project || repoId === scope.project.id);
   const item = entryKey && entryKey !== "forgotten" ? knowledge.getDetail(entryKey) : undefined;
   const view: KnowledgeView = {
-    items, total: first.total, counts: first.counts.status, updating: first.updatingSince,
+    items, total: first.total, heldBack: first.heldBack, counts: first.counts.status, updating: first.updatingSince,
     landing: showList ? undefined : knowledge.getLanding(scope.project?.id),
     areas: filters.area ? knowledge.getLanding(scope.project?.id ?? filters.repoId).groups.byArea : [],
     forgotten, forgottenCount: forgotten.length,
@@ -649,7 +655,7 @@ function LiveKnowledgePage({ live, ...scope }: KnowledgeScope & { live: Knowledg
   const detailMissing = detail.error instanceof HubProblemError && detail.error.status === 404;
   const item = !detailMissing && (!scope.project || detail.data?.repoId === scope.project.id) ? detail.data : undefined;
   const view: KnowledgeView = {
-    items, total: firstPage?.total ?? 0, counts,
+    items, total: firstPage?.total ?? 0, heldBack: firstPage?.heldBack, counts,
     landing: !showList && !(landing.data?.updatingSince && landing.data.groups.byKind.length === 0) ? landing.data : undefined,
     areas: landing.data?.groups.byArea ?? [],
     detail: item, detailMissing, detailLoad: entryKey ? { loading: detail.isPending, error: detail.isError && !detailMissing, retry: () => void detail.refetch() } : undefined,

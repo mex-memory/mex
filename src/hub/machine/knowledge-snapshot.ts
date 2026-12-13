@@ -33,6 +33,8 @@ export interface KnowledgeRow {
   oneLine: string;
   scope: string[];
   revision: string;
+  /** The entry's created day, for recall's order. */
+  created: string;
   checkout?: string;
   status: Status;
   search: string;
@@ -225,7 +227,7 @@ async function projectKnowledge(
           const cost = 512 + 2 * (oneLine.length + search.length) + scope.reduce((sum, glob) => sum + 24 + 2 * glob.length, 0);
           if (consumed + cost > available) throw new KnowledgeError("STORE_LIMIT", SCAN_NOTE);
           consumed += cost;
-          rows.set(key, { key, id, repoId, audience, kind: entry.mex.kind, oneLine, scope, revision: found.revision,
+          rows.set(key, { key, id, repoId, audience, kind: entry.mex.kind, oneLine, scope, revision: found.revision, created: entry.mex.created,
             ...(audience === "team" ? { checkout } : {}), status: "notChecked", search, origin: itemOrigin(entry), trial: itemTrial(entry), lastUsedAt: null });
         } catch (error) {
           if (error instanceof KnowledgeError && ["STORE_LIMIT", "STORE_BUSY", "STORE_CHANGED"].includes(error.code)) throw error;

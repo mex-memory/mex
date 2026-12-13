@@ -5,10 +5,11 @@ import {
 } from "@mex/hub-contracts/machine";
 import { z } from "zod";
 import { EntryIdSchema, KNOWLEDGE_LIMITS } from "../../knowledge/entry.js";
-import { recallWords } from "../../knowledge/store.js";
+import { compareRecallItems, recallWords } from "../../knowledge/store.js";
 import { openRecordReadOnly } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 import type { KnowledgeData } from "./knowledge.js";
+import type { KnowledgeSearch } from "./knowledge-search.js";
 import { PROJECT_ID, type Audience, type KnowledgeRow, type KnowledgeSnapshot } from "./knowledge-snapshot.js";
 import { readStore } from "./read.js";
 import { HubRequestError } from "./security.js";
@@ -100,7 +101,22 @@ function orderedRows(snapshot: KnowledgeSnapshot | undefined, repo?: string): re
   return rows;
 }
 
-export function readKnowledgePage(data: KnowledgeData, query: Record<string, string>): z.infer<typeof MachineKnowledgePageSchema> {
+const levels = { onlyYou: "personal", team: "team", hint: "hint" } as const;
+
+/**
+ * A search orders its matches the way mex recall does: recall's own results
+ * first, in its order, then the other matches (a word still being typed) in
+ * recall's plain order. Out-of-date matches are left out, as recall leaves
+ * them out, unless the person filters for them.
+ */
+function searchOrder(ranked: readonly string[] | undefined) {
+  const rank = new Map(ranked?.map((id, index) => [id, index]));
+  const recallRow = (row: KnowledgeRow) => ({ level: levels[row.audience], created: row.created, id: row.id });
+  return (a: KnowledgeRow, b: KnowledgeRow) => (rank.get(a.id) ?? Infinity) - (rank.get(b.id) ?? Infinity)
+    || compareRecallItems(recallRow(a), recallRow(b)) || a.key.localeCompare(b.key);
+}
+
+export async function readKnowledgePage(data: KnowledgeData, query: Record<string, string>, search?: KnowledgeSearch): Promise<z.infer<typeof MachineKnowledgePageSchema>> {
   const parsed = querySchema.safeParse(query);
   if (!parsed.success) throw badKnowledgeRequest("Check the search, filters, and page size.");
   const { repo, q, kind, audience, status, area, source, trial, cursor, limit = 50 } = parsed.data;
@@ -118,8 +134,10 @@ export function readKnowledgePage(data: KnowledgeData, query: Record<string, str
     after = snapshot?.projects.get(repoId)?.rows.get(decoded.after);
     if (!after) throw badKnowledgeRequest("Start again at the first page.");
   }
+  const searching = Boolean(q) && words.length > 0;
+  const order = searching ? searchOrder(repo ? await search?.ranked(generation, repo, q) : undefined) : compareRows;
   const matches: KnowledgeRow[] = [];
-  let total = 0;
+  let total = 0, heldBack = 0;
   for (const row of orderedRows(snapshot, repo)) {
     counts.status[row.status]++;
     counts.kind[row.kind] = (counts.kind[row.kind] ?? 0) + 1;
@@ -128,14 +146,18 @@ export function readKnowledgePage(data: KnowledgeData, query: Record<string, str
     if (status && row.status !== status || source && row.origin !== source || trial && !row.trial) continue;
     // Recall's words, but a word may still be half typed: "check" also finds "checkout".
     if (q && row.id !== q && (!words.length || !words.every((word) => row.search.includes(" " + word)))) continue;
+    if (searching && row.status === "outOfDate" && status !== "outOfDate" && row.id !== q) { heldBack++; continue; }
     total++;
-    if (matches.length <= limit && (!after || compareRows(row, after) > 0)) matches.push(row);
+    if (searching) matches.push(row);
+    else if (matches.length <= limit && (!after || compareRows(row, after) > 0)) matches.push(row);
   }
-  const page = matches.slice(0, limit);
+  const sorted = searching ? matches.sort(order).filter(row => !after || order(row, after) > 0).slice(0, limit + 1) : matches;
+  const page = sorted.slice(0, limit);
   return {
     items: page.map((row) => ({ ...itemSummary(row), givenIn7Days: row.givenIn7Days ?? 0, useCount30Days: row.useCount30Days ?? 0 })),
     total, counts, generatedAt, updatingSince, partial: partialNotes(snapshot, repo),
-    nextCursor: matches.length > limit
+    ...(searching ? { heldBack } : {}),
+    nextCursor: sorted.length > limit
       ? Buffer.from(JSON.stringify({ generation, filter, after: page.at(-1)!.key })).toString("base64url") : null,
   };
 }

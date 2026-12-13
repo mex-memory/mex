@@ -1009,3 +1009,16 @@ div:has(> .page) {
   content-visibility: auto;
   contain-intrinsic-block-size: auto 72px;
 }
+
+.heldBack {
+  margin: 8px 0 0;
+  font-size: 13px;
+}
+
+.heldBack button {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}

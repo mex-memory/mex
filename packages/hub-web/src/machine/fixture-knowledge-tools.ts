@@ -39,6 +39,8 @@ function brief(lines: string[], trial?: string): MachineKnowledgeBrief {
       ...(trial ? ["Not yet accepted:", trial] : []),
     ].join("\n"),
     included: lines.length + Number(Boolean(trial)),
+    later: 173,
+    heldBack: 7,
   };
 }
 

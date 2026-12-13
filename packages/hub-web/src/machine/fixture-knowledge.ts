@@ -77,6 +77,7 @@ function pageOf(fixture: KnowledgeFixture, filters: KnowledgeFilters, cursor?: s
   const audienceCounts: KnowledgePageData["counts"]["audience"] = {};
   const words = filters.query.trim().toLocaleLowerCase().normalize("NFKC").match(/[\p{L}\p{N}_]+/gu) ?? [];
   const matches: KnowledgeItem[] = [];
+  let heldBack = 0;
 
   for (const item of scoped) {
     statusCounts[item.status]++;
@@ -88,7 +89,11 @@ function pageOf(fixture: KnowledgeFixture, filters: KnowledgeFilters, cursor?: s
     if (filters.status && item.status !== filters.status || filters.source && item.origin !== filters.source || filters.trial && !item.trial) continue;
     if (filters.area && !item.scope.includes(filters.area)) continue;
     const searchable = new Set(`${item.oneLine} ${item.text} ${item.kind} ${item.scope.join(" ")}`.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}_]+/gu));
-    if (!filters.query || item.id === filters.query || words.length && words.every((word) => searchable.has(word))) matches.push(listItem(item));
+    if (!filters.query || item.id === filters.query || words.length && words.every((word) => searchable.has(word))) {
+      // Like the live search: an out-of-date match is held back unless that status is chosen.
+      if (filters.query && !filters.status && item.id !== filters.query && item.status === "outOfDate") heldBack++;
+      else matches.push(listItem(item));
+    }
   }
 
   const start = cursor === undefined ? 0 : Number(cursor);
@@ -100,6 +105,7 @@ function pageOf(fixture: KnowledgeFixture, filters: KnowledgeFilters, cursor?: s
     counts: { status: statusCounts, kind: kindCounts, audience: audienceCounts },
     generatedAt: fixture.generatedAt,
     updatingSince: fixture.updatingSince,
+    ...(heldBack ? { heldBack } : {}),
   };
 }
 

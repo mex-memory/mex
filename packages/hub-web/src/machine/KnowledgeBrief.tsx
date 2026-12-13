@@ -17,6 +17,19 @@ import styles from "./knowledge-tools.module.css";
 const number = new Intl.NumberFormat();
 const agents = ["claude-code", "codex"] as const;
 
+const items = (count: number) => `${number.format(count)} ${count === 1 ? "item" : "items"}`;
+
+/** Where every item stands for this session start, counted in items only. */
+export function BriefCounts({ included, later, heldBack }: { included: number; later?: number; heldBack?: number }) {
+  const total = later === undefined || heldBack === undefined ? undefined : included + later + heldBack;
+  return <dl className={styles.briefCounts} aria-label="Where each item goes">
+    <div><dt>In the brief</dt><dd>{total === undefined ? items(included) : `${number.format(included)} of ${items(total)}`}</dd></div>
+    {later !== undefined && <div><dt>Given later, at the right file</dt><dd>{items(later)}</dd></div>}
+    {heldBack !== undefined && <div><dt>Held back as out of date</dt><dd>{number.format(heldBack)}, never given</dd></div>}
+    {total === undefined && <div><dt>The rest</dt><dd>Counted once MEX has read this repo’s knowledge.</dd></div>}
+  </dl>;
+}
+
 function BriefCheckout({ scope, preview, browse }: {
   scope: MachineKnowledgeCheckout;
   preview: KnowledgeToolsPreview["previewBrief"];
@@ -54,11 +67,12 @@ function BriefCheckout({ scope, preview, browse }: {
       <Button variant="outline" type="button" size="sm" onClick={() => void result.refetch()}>Try again</Button>
     </div> : result.data ? <>
       <section className={styles.brief} aria-label="What the agent gets">
-        <div className={styles.briefHeader}><span>{ruleAgentLabels[agent]} · {path ?? "whole repo"} · {number.format(result.data.included)} {result.data.included === 1 ? "item" : "items"}</span>
+        <div className={styles.briefHeader}><span>{ruleAgentLabels[agent]} · {path ?? "whole repo"}</span>
           <CopyButton key={agent + (path ?? "") + result.data.text} label="Copy" text={result.data.text} />
         </div>
         <pre><code>{result.data.text}</code></pre>
       </section>
+      <BriefCounts {...result.data} />
     </> : <p role="status">Preparing the brief…</p>}
     <p className={styles.small}>“Not yet accepted” marks knowledge nobody has accepted yet, such as rules still on trial. Previewing here doesn’t count as giving it to an agent. Notes that MEX writes to a rule file aren’t repeated here, because the agent reads that file by itself.</p>
   </>;

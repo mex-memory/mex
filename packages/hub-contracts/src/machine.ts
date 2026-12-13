@@ -170,6 +170,8 @@ export const MachineKnowledgePageSchema = z.object({
   ...knowledgeReadState,
   items: z.array(MachineKnowledgeItemSchema).max(100),
   total: countSchema,
+  // A search leaves out matches that are out of date, as mex recall does; this counts them.
+  heldBack: countSchema.optional(),
   nextCursor: z.string().nullable(),
   counts: z.object({
     status: MachineKnowledgeStatusCountsSchema,
@@ -245,6 +247,9 @@ export const MachineKnowledgeBriefRequestSchema = MachineKnowledgeCheckoutSchema
 export const MachineKnowledgeBriefSchema = z.object({
   text: z.string().max(512 * 1024),
   included: countSchema,
+  // Items counts, never tokens. Left out while MEX is still reading the repo's knowledge.
+  later: countSchema.optional(),
+  heldBack: countSchema.optional(),
 });
 
 export type MachineKnowledgeCheckout = z.infer<typeof MachineKnowledgeCheckoutSchema>;

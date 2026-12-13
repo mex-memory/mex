@@ -56,7 +56,12 @@ it("uses repo links and previews a different agent and starting folder", async (
   expect(await screen.findByText("Which repo do you want to preview a brief for?")).toBeVisible();
   await user.click(screen.getByRole("link", { name: "Storefront" }));
   expect(await screen.findByRole("region", { name: "What the agent gets" })).toHaveTextContent("Not yet accepted:");
-  expect(screen.getByRole("region", { name: "What the agent gets" })).toHaveTextContent("4 items");
+  // C: where every item goes, in items, never tokens.
+  const counts = screen.getByLabelText("Where each item goes");
+  expect(counts).toHaveTextContent("In the brief4 of 184 items");
+  expect(counts).toHaveTextContent("Given later, at the right file173 items");
+  expect(counts).toHaveTextContent("Held back as out of date7, never given");
+  expect(document.body).not.toHaveTextContent(/token/iu);
   await user.selectOptions(screen.getByRole("combobox", { name: "Agent" }), "codex");
   expect(await screen.findByText(/^Codex · whole repo/u)).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Starting in Whole repo" }));
@@ -64,7 +69,7 @@ it("uses repo links and previews a different agent and starting folder", async (
   await user.click(await screen.findByRole("button", { name: "Use api" }));
   expect(await screen.findByText(/^Codex · packages\/api/u)).toBeVisible();
   expect(screen.getByRole("button", { name: "Starting in packages/api" })).toHaveFocus();
-  expect(screen.getByRole("region", { name: "What the agent gets" })).toHaveTextContent("1 item");
+  expect(screen.getByLabelText("Where each item goes")).toHaveTextContent("In the brief1 of 181 items");
 });
 
 it("shows a retryable evaluator error", async () => {

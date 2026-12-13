@@ -190,6 +190,25 @@ describe("Knowledge fixtures", () => {
     expect(params().get("fixture")).toBe("home");
   });
 
+  it("leaves out-of-date matches out of a search, says how many, and shows them on request", async () => {
+    const user = renderFixture(landingPath);
+    const search = await screen.findByRole("searchbox", { name: "Search knowledge" });
+    await user.type(search, "fixtures");
+    await waitFor(() => expect(params().get("q")).toBe("fixtures"));
+    expect(await screen.findByText(/1 out-of-date item also matches\. MEX holds it back from your agents\./)).toBeVisible();
+    expect(row("Keep real customer names out of test fixtures")).toBeVisible();
+    expect(list().queryByRole("link", { name: /^Avoid reusing checkout fixtures/ })).toBeNull();
+    await user.clear(search);
+    await user.type(search, "checkout fixtures");
+    await waitFor(() => expect(params().get("q")).toBe("checkout fixtures"));
+    expect(await screen.findByText("No items match these filters.")).toBeVisible();
+    const note = screen.getByText(/1 out-of-date item matches\. MEX holds it back from your agents\./);
+    await user.click(within(note).getByRole("button", { name: "Show it" }));
+    await waitFor(() => expect(params().get("status")).toBe("out-of-date"));
+    expect(row("Avoid reusing checkout fixtures after a schema change")).toBeVisible();
+    expect(screen.queryByText(/out-of-date items? (also )?match/)).toBeNull();
+  }, 20_000);
+
   it("appends the next fixture page and lets a keyboard user open and close a row from it", async () => {
     const user = renderFixture();
     expect(await screen.findByText("Showing 20 of 40")).toBeVisible();
@@ -334,10 +353,11 @@ describe("Knowledge fixtures", () => {
     renderFixture("/repos/storefront/knowledge/forgotten?fixture=home");
     const table = await screen.findByRole("table", { name: "Forgotten or dropped items" });
     expect(within(table).getAllByRole("columnheader").map(({ textContent }) => textContent)).toEqual([
-      "ID", "When", "Repo", "What happened",
+      "Item", "When", "Repo", "What happened",
     ]);
     expect(within(table).getAllByRole("row")).toHaveLength(2);
     expect(table).toHaveTextContent("mx_legacycart");
+    expect(table).toHaveTextContent("Read the cart from the legacy session store");
     expect(table).not.toHaveTextContent("mx_oldtokens");
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
     expect(within(screen.getByRole("main")).getByRole("link", { name: "Knowledge" }))

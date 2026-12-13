@@ -3,23 +3,43 @@ import { previewBriefAsync, type BriefPreview } from "../../knowledge/brief.js";
 import { hasSecret, stripHidden } from "../../knowledge/gates.js";
 import { KnowledgeError } from "../../knowledge/contract.js";
 import type { LocationOptions } from "../../record/location.js";
+import type { KnowledgeSnapshot } from "./knowledge-snapshot.js";
 import { parseKnowledgeCheckout, registeredKnowledgeCheckout } from "./knowledge-checkout.js";
 import { badKnowledgeRequest } from "./knowledge-list.js";
 import { HubRequestError } from "./security.js";
 
-function projectBrief(preview: BriefPreview) {
+/**
+ * What the brief leaves for later and what it holds back, counted from the
+ * repo's knowledge: everything up to date or unchecked arrives when the agent
+ * opens or edits the files it's about; out-of-date items are never given.
+ */
+export function briefCounts(preview: Pick<BriefPreview, "items" | "lane">, snapshot: KnowledgeSnapshot | undefined, repoId: string) {
+  const given = new Set([...preview.items, ...preview.lane ?? []].map(({ id }) => id));
+  const project = snapshot?.projects.get(repoId);
+  if (!project || project.partial) return { included: given.size };
+  const later = new Set<string>(), heldBack = new Set<string>();
+  for (const row of project.rows.values()) {
+    if (given.has(row.id)) continue;
+    (row.status === "outOfDate" ? heldBack : later).add(row.id);
+  }
+  for (const id of heldBack) later.delete(id);
+  return { included: given.size, later: later.size, heldBack: heldBack.size };
+}
+
+function projectBrief(preview: BriefPreview, counts: ReturnType<typeof briefCounts>) {
   const text = stripHidden(preview.text);
   // Check the whole value as well as individual lines so a multiline secret
   // can never cross the browser boundary in separate fragments.
   const safe = hasSecret(preview.text) || hasSecret(text) ? "[Hidden because the brief may contain a secret]" : text;
-  return MachineKnowledgeBriefSchema.parse({ text: safe, included: preview.items.length + (preview.lane?.length ?? 0) });
+  return MachineKnowledgeBriefSchema.parse({ text: safe, ...counts });
 }
 
 export class KnowledgeBriefs {
   #pending = new Set<string>();
   #stop = new AbortController();
 
-  constructor(private readonly location: LocationOptions, private readonly env?: NodeJS.ProcessEnv) {}
+  constructor(private readonly location: LocationOptions, private readonly env?: NodeJS.ProcessEnv,
+    private readonly knowledge?: () => KnowledgeSnapshot | undefined) {}
 
   async preview(input: unknown) {
     const result = MachineKnowledgeBriefRequestSchema.safeParse(input);
@@ -32,7 +52,7 @@ export class KnowledgeBriefs {
     this.#pending.add(scope.checkout);
     try {
       const brief = await previewBriefAsync(target, agent, path, { env: this.env, signal: this.#stop.signal });
-      return projectBrief(brief);
+      return projectBrief(brief, briefCounts(brief, this.knowledge?.(), scope.repoId));
     } catch (error) {
       if (error instanceof KnowledgeError) {
         if (error.code === "INVALID_PATH" || error.code === "INVALID_AGENT") throw badKnowledgeRequest(error.message);
