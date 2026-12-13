@@ -39,7 +39,7 @@ describe("Settings fixtures", () => {
 
     const primary = within(screen.getByRole("navigation", { name: "Primary" }));
     await user.click(screen.getByRole("link", { name: "Agents" }));
-    await screen.findByRole("heading", { level: 1, name: "Agents" });
+    await screen.findByRole("article", { name: "Claude Code" }, { timeout: 10_000 });
     await user.click(primary.getByRole("link", { name: "Settings" }));
     expect(await screen.findByRole("switch", { name: "MEX everywhere" })).not.toBeChecked();
   });

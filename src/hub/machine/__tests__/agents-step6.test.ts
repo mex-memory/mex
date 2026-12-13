@@ -157,13 +157,13 @@ describe("hook guard routes (T, V)", () => {
     await guard(now + 30_000);
     const read = MachineHookGuardSchema.parse(await (await request("/hook-guard")).json());
     expect(read.activity).toHaveLength(1);
-    const claudeNeeds = (guard: { needsYou: { agent: string }[] }) => guard.needsYou.filter(need => need.agent === "claude-code");
+    const claudeNeeds = <T extends { agent: string }>(guard: { needsYou: T[] }) => guard.needsYou.filter(need => need.agent === "claude-code");
     expect(claudeNeeds(read)).toMatchObject([{ agent: "claude-code", code: "removed-again", actions: ["put-back", "leave-off"] }]);
     // Codex is still waiting for its one-time approval; that is a separate card.
     expect(read.needsYou.filter(need => need.agent === "codex")).toMatchObject([{ code: "codex-approval-required" }]);
     const snapshot = await agentsNow();
     expect(claudeNeeds(snapshot.hookGuard!)).toHaveLength(1);
-    const body = { questionId: claudeNeeds(read)[0]!.id as string, action: "put-back" };
+    const body = { questionId: claudeNeeds(read)[0]!.id, action: "put-back" };
     const path = "/hook-guard/claude-code/answer";
     expect((await post(path, body, {}, false)).status).toBe(401);
     expect((await post(path, body, { origin: "https://example.invalid" })).status).toBe(403);
