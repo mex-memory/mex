@@ -9,6 +9,7 @@ import { EVENTS, installSettings, object, parseSettings, type Agent } from "./in
 import { binaryFileName, selfTestBinary } from "./hooks/shim/binary.js";
 import { openHooksReadOnly, openRecordReadOnly, recordLocation, type CheckoutRow, type RecordReader } from "./record/index.js";
 import { HOOK_ERROR_CODES, readHookErrors, type HookErrors } from "./record/hook-errors.js";
+import { readHookGuardRecords } from "./install/hook-guard.js";
 import { realPath } from "./record/project.js";
 import type { LocationOptions } from "./record/location.js";
 import { listJobs, ownerPid, processAlive, type JobRow } from "./record/jobs.js";
@@ -57,6 +58,8 @@ export interface StatusView {
   codeMapFailure?: string;
   /** Damaged hook databases the hooks set aside and replaced, newest last. Absent when there are none. */
   hooksSetAside?: { path: string; at: string }[];
+  /** Open hook guard questions and problems (removed again, broken settings, hooks stopped firing). */
+  hookQuestions?: number;
 }
 export interface StatusOptions extends LocationOptions { cwd?: string; env?: NodeJS.ProcessEnv; now?: number; }
 function attempt<T>(read: () => T): T | null { try { return read(); } catch { return null; } }
@@ -130,6 +133,8 @@ export function readStatus(options: StatusOptions = {}): StatusView {
     knowledge: null, background: null, modelUse: null };
   const setAside = location ? attempt(() => readSetAside(location.directory)) : null;
   if (setAside?.length) view.hooksSetAside = setAside;
+  const questions = attempt(() => readHookGuardRecords({ ...options, env }).needsYou.length);
+  if (questions) view.hookQuestions = questions;
   try {
     view.outputLevers = (env.MEX_LEVERS === "on" || env.MEX_LEVERS !== "off" && reader?.setting("global", "levers.output") === "on") ? "on" : "off";
     const detected = detectAgents({ env, includeSessions: false }).filter(agent => agent.installed);
@@ -269,6 +274,9 @@ export function statusProblems(view: StatusView, now = Date.now()): string[] {
   if (view.knowledge && !view.knowledge.checks) problems.push("Cached checks unknown: run mex check for details");
   if ((!view.database || view.database.readable) && (!view.background || !view.modelUse)) {
     problems.push("Background records unknown: run mex jobs --json for details");
+  }
+  if (view.hookQuestions) {
+    problems.push(`${view.hookQuestions} hook problem${view.hookQuestions === 1 ? "" : "s"} need${view.hookQuestions === 1 ? "s" : ""} you: run mex doctor hooks`);
   }
   const late = lateHookErrors(view.hookErrors, now, view.hooksSetAside);
   if (late.length > 0) {
