@@ -1,12 +1,11 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test } from "@playwright/test";
-import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
+import { execFileSync, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { freePort, signIn, stop } from "./live-mex.js";
 
 const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 
@@ -89,7 +88,7 @@ test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a use
     await expect(brief.getByRole("alert")).toHaveText("A brief needs MEX's native check evaluator; reinstall MEX or set MEX_HOOK_BINARY.");
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
-    await stopHub(hub.child);
+    await stop(hub.child);
     hub = await startHub(root, env, port);
     expect(new URL(hub.link).origin).toBe(origin);
     await page.goto(`${origin}/`);
@@ -111,7 +110,7 @@ test("B2 opens MEX, keeps bookmarks signed in across restarts, and rejects a use
       await freshContext.close();
     }
   } finally {
-    try { if (hub) await stopHub(hub.child); }
+    try { if (hub) await stop(hub.child); }
     finally { rmSync(root, { recursive: true, force: true }); }
   }
 });
@@ -212,7 +211,7 @@ test("reads every main page from a real empty MEX home with no accessibility vio
     await page.evaluate(() => document.fonts.ready.then(() => undefined));
     expect(fonts.some(url => /\/assets\/[^/]+-[A-Za-z0-9_-]+\.woff2$/u.test(url))).toBe(true);
   } finally {
-    try { if (hub) await stopHub(hub.child); }
+    try { if (hub) await stop(hub.child); }
     finally { rmSync(root, { recursive: true, force: true }); }
   }
 });
@@ -261,7 +260,7 @@ test("R1 R5 R9 finds first-install session repos through the production routes a
     await expect(row).toBeChecked();
     expect(logs.join("\n")).not.toContain(canary);
   } finally {
-    try { if (hub) await stopHub(hub.child); }
+    try { if (hub) await stop(hub.child); }
     finally { rmSync(root, { recursive: true, force: true }); }
   }
 });
@@ -286,10 +285,10 @@ test("recovers after an interrupted stream and recognizes when the listener stop
     restored = true;
     await expect.poll(() => refreshed).toBeGreaterThan(0);
     await expect(page.getByText(/^Reconnecting to MEX…/u)).toBeHidden();
-    await stopHub(hub.child);
+    await stop(hub.child);
     await expect(page.getByText(/MEX stopped running/u)).toBeVisible({ timeout: 10_000 });
   } finally {
-    try { if (hub) await stopHub(hub.child); }
+    try { if (hub) await stop(hub.child); }
     finally { rmSync(root, { recursive: true, force: true }); }
   }
 });
@@ -307,7 +306,7 @@ test("polls a reachable dashboard when only the event stream is blocked", async 
     expect(poll.status()).toBe(200);
     await expect(page.getByText(/MEX stopped running/u)).toBeHidden();
   } finally {
-    try { if (hub) await stopHub(hub.child); }
+    try { if (hub) await stop(hub.child); }
     finally { rmSync(root, { recursive: true, force: true }); }
   }
 });
@@ -336,71 +335,14 @@ function registerRepo(root: string, name: string, env: NodeJS.ProcessEnv) {
   execFileSync(process.execPath, [cli, "index", "status", "--json"], { cwd, env, timeout: 10_000, windowsHide: true });
 }
 
-async function freePort(): Promise<number> {
-  const listener = createServer();
-  listener.listen(0, "127.0.0.1");
-  await once(listener, "listening");
-  const { port } = listener.address() as AddressInfo;
-  const closed = once(listener, "close");
-  listener.close();
-  await closed;
-  return port;
-}
-
 async function startHub(root: string, env: NodeJS.ProcessEnv, port: number) {
   const child = spawn(process.execPath, [cli, "hub", "--foreground", "--no-open", "--port", String(port)], {
     cwd: root, env, stdio: ["ignore", "pipe", "pipe"], windowsHide: true,
   });
   try {
-    return { child, link: await readSignInLink(child) };
+    return { child, link: await signIn(child, 10_000) };
   } catch (error) {
-    await stopHub(child);
+    await stop(child);
     throw error;
   }
-}
-
-function readSignInLink(child: ChildProcess): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let output = "";
-    let stderr = "";
-    const timer = setTimeout(() => finish(new Error(`Timed out waiting for mex hub.\n${stderr}`)), 10_000);
-
-    function finish(result: string | Error) {
-      clearTimeout(timer);
-      child.stdout?.off("data", onOutput);
-      child.stderr?.off("data", onStderr);
-      child.off("exit", onExit);
-      child.off("error", finish);
-      if (result instanceof Error) reject(result);
-      else resolve(result);
-    }
-
-    function onOutput(chunk: Buffer) {
-      output = (output + chunk.toString()).slice(-16_384);
-      const link = /http:\/\/127\.0\.0\.1:\d+\/#token=[A-Za-z0-9_-]+(?=\r?\n)/u.exec(output)?.[0];
-      if (link) finish(link);
-    }
-
-    function onStderr(chunk: Buffer) {
-      stderr = (stderr + chunk.toString()).slice(-16_384);
-    }
-
-    function onExit(code: number | null, signal: string | null) {
-      finish(new Error(`mex hub exited before signing in (${code ?? signal}).\n${stderr}`));
-    }
-
-    child.stdout?.on("data", onOutput);
-    child.stderr?.on("data", onStderr);
-    child.once("exit", onExit);
-    child.once("error", finish);
-  });
-}
-
-async function stopHub(child: ChildProcess): Promise<void> {
-  if (!child.pid || child.exitCode !== null || child.signalCode !== null) return;
-  const exited = once(child, "exit", { signal: AbortSignal.timeout(8_000) });
-  const forceStop = setTimeout(() => child.kill("SIGKILL"), 5_000);
-  child.kill("SIGTERM");
-  try { await exited; }
-  finally { clearTimeout(forceStop); }
 }
