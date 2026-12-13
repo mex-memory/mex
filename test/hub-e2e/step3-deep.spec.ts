@@ -51,7 +51,7 @@ test.afterAll(async () => {
   finally { if (cache) rmSync(cache, { recursive: true, force: true }); }
 });
 
-type Options = { several?: boolean; offline?: boolean; missing?: boolean; stale?: boolean; run?: MachineDeepRun | null; slowSecond?: boolean };
+type Options = { noRemote?: string; several?: boolean; offline?: boolean; missing?: boolean; stale?: boolean; run?: MachineDeepRun | null; slowSecond?: boolean };
 async function fixtures(page: Page, options: Options = {}) {
   const projects = options.several ? repos : [first];
   const requests: Array<{ repo: string; body: { quoteRevision: string } }> = [];
@@ -104,6 +104,7 @@ async function fixtures(page: Page, options: Options = {}) {
       if (options.slowSecond && api.includes(repos[1]!.id)) await second;
       const body = req.postDataJSON();
       expect(body.expectedRevision).toBe(revision);
+      if (options.noRemote && api.includes(options.noRemote)) return json(MachineSetupLearningSchema.parse({ state: "no-review-remote" }));
       if (offline) return json(MachineSetupLearningSchema.parse({ state: "unavailable", retry: true, reason: "Deep analysis needs internet to start. It will check again when the connection returns." }));
       const agent = body.agent === "codex" ? "Codex" : "Claude Code";
       return json(MachineSetupLearningSchema.parse({ state: "offered", quote: {
@@ -210,6 +211,26 @@ test("E4 wakes an offline offer when the connection returns", async ({ page }) =
   await capture(page, "deep-offer-offline");
   sample.connect();
   await page.evaluate(() => window.dispatchEvent(new Event("online")));
+  await expect(start(page)).toBeEnabled();
+  expect(sample.requests).toEqual([]);
+});
+
+test("lets a local-only repo continue without choosing an account or starting a run", async ({ page }) => {
+  const sample = await fixtures(page, { noRemote: first.id });
+  await open(page, offerPath);
+  await expect(page.getByText("Add a GitHub or GitLab remote to run Deep analysis.")).toBeVisible();
+  await expect(page.getByRole("radio")).toHaveCount(0);
+  await expect(start(page)).toHaveCount(0);
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page).toHaveURL(/\/setup\/done$/u);
+  expect(sample.skipped).toEqual([revision]);
+  expect(sample.requests).toEqual([]);
+});
+
+test("keeps the eligible repo available alongside a local-only repo", async ({ page }) => {
+  const sample = await fixtures(page, { several: true, noRemote: first.id });
+  await open(page, offerPath);
+  await expect(page.getByRole("checkbox", { name: first.name })).toBeDisabled();
   await expect(start(page)).toBeEnabled();
   expect(sample.requests).toEqual([]);
 });

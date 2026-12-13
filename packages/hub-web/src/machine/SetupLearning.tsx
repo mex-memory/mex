@@ -183,6 +183,27 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading }: Of
     void client.invalidateQueries({ queryKey: ["setup-quote"] });
   }
 
+  // A missing checkout or remote cannot be fixed by switching agent accounts.
+  if (rows.length && rows.every(row => !row.active && (row.meta?.data?.blocked || row.quote?.data?.state === "no-review-remote"))) {
+    return <SetupFrame stage="Deep analysis" homeHref={homeHref} main={main} title="You can continue without Deep analysis"
+      description="Deep analysis is optional. You can start it later from Settings › This repo.">
+      {notices}
+      <ul className={styles.repoList} role="list">
+        {rows.map(({ repo, reason }) => <li key={repo.id}>
+          <strong>{repo.name}</strong>
+          {reason && <p><CodeText text={reason} /></p>}
+          {rowNotes[repo.id] && <p>{rowNotes[repo.id]}</p>}
+        </li>)}
+      </ul>
+      <div className={styles.actions}>
+        <button className={styles.primary} type="button" disabled={saving} onClick={() => void choose(false)}>Continue</button>
+        <button className={styles.secondary} type="button" disabled={saving || [...metadata, ...quotes].some(row => row.isFetching)}
+          onClick={recheck}>Check again</button>
+      </div>
+      {feedback && <p ref={message} tabIndex={-1} role="status">{feedback}</p>}
+    </SetupFrame>;
+  }
+
   return <SetupFrame stage="Deep analysis" homeHref={homeHref} main={main} title="Learn your team’s rules from past reviews"
     description="Deep analysis reads how your team reviews code and turns what it finds into rules your agents follow. It runs in the background, so you can start using MEX right away.">
     {notices}
