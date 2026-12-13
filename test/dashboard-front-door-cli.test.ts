@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { openRecord, openRecordReadOnly } from "../src/record/index.js";
 import { enqueueJob } from "../src/record/jobs.js";
@@ -101,7 +102,7 @@ function newFixture() {
   }
 
   async function run(args: string[] = [], options: { cwd?: string; env?: NodeJS.ProcessEnv; stopAfter?: string } = {}) {
-    const child = spawn(process.execPath, ["--import", preload, cli, ...args], {
+    const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, cli, ...args], {
       cwd: options.cwd ?? root, env: { ...env, ...options.env }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "", stderr = "", stopped = false;
@@ -438,6 +439,38 @@ it("Q9 both terminal flags keep the browser preference and show a dashboard link
   expect(saved.stdout).toContain("MEX - repo");
   expect(saved.stdout).not.toContain("#token=");
   expect(f.browserLinks()).toEqual([]);
+});
+
+it("Q11 serves the page within 3 seconds of typing mex", async () => {
+  const f = newFixture();
+  f.gitRepo();
+  await f.ui();
+  f.seed("person");
+  const started = performance.now();
+  const child = spawn(process.execPath, ["--import", pathToFileURL(join(f.base, "preload.mjs")).href, cli], {
+    cwd: f.root, env: f.env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
+  });
+  cleanup.push(async () => {
+    if (child.exitCode === null) { const closed = once(child, "close"); child.kill("SIGKILL"); await closed; }
+  });
+  let stdout = "";
+  child.stdout.setEncoding("utf8");
+  const url = await new Promise<URL>((done, fail) => {
+    let stderr = "";
+    child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
+    const timer = setTimeout(() => fail(new Error("No link after 10 s: " + stdout + stderr)), 10_000);
+    child.stdout.on("data", chunk => {
+      stdout += chunk;
+      const match = stdout.match(/http:\/\/127\.0\.0\.1:\d+\/\S*#token=\S+/u);
+      if (match) { clearTimeout(timer); done(new URL(match[0])); }
+    });
+  });
+  const page = await fetch(new URL("/", url));
+  const html = await page.text();
+  const elapsed = performance.now() - started;
+  expect(page.status).toBe(200);
+  expect(html).toMatch(/<div id="root">/u);
+  expect(elapsed, `page served after ${Math.round(elapsed)} ms`).toBeLessThan(3_000);
 });
 
 it("Q10 keeps hub hidden and opens the dashboard even with terminal selected", async () => {
