@@ -4,6 +4,8 @@ import userEvent from "@testing-library/user-event";
 import { BrowserRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { MachineHub } from "./MachineHub";
+// Load the lazy database page up front, so a slow first load isn't counted against M6's time limit.
+import "./HealthPage";
 import { getFixture } from "./fixtures";
 import { clearRemovedOutcome } from "./removed-outcome";
 import type { MachineAgent, MachineSettings } from "./types";
