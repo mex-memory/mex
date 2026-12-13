@@ -19,14 +19,23 @@ beforeEach(() => {
 afterEach(() => { vi.unstubAllEnvs(); vi.restoreAllMocks(); process.exitCode = 0; });
 
 describe("setup entry points", () => {
-  it("hands plain `mex setup next` to the agent hand-off, not the 0.8 one-step setup", async () => {
-    mocks.repoStart.mockResolvedValue({ exitCode: 0, place: "git", turnedOn: true });
-    const write = vi.spyOn(process.stdout, "write").mockImplementation(() => true);
+  it.each([["setup", "next"], ["setup", "next", "--start"]])("points `mex %s` to plain `mex` without setting anything up", async (...args) => {
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
     const { program } = await import("../src/cli.js");
-    await program.parseAsync(["setup", "next"], { from: "user" });
-    expect(mocks.repoStart).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ interactive: false }));
-    expect(write.mock.calls.map(call => String(call[0]))).toContain("Nothing to ask; MEX is on here.\n");
-    expect(process.exitCode).toBe(0);
+    await program.parseAsync([...args], { from: "user" });
+    expect(error).toHaveBeenCalledExactlyOnceWith("mex setup next was removed in 0.9; run mex in a repo. The page opens for the person.");
+    expect(process.exitCode).toBe(1);
+    expect(mocks.repoStart).not.toHaveBeenCalled();
+    expect(mocks.hub).not.toHaveBeenCalled();
+  });
+
+  it("does not list `next` under `mex setup --help`", async () => {
+    const { program } = await import("../src/cli.js");
+    const command = program.commands.find(command => command.name() === "setup")!;
+    let help = "";
+    command.configureOutput({ writeOut: (text) => { help += text; } });
+    command.outputHelp();
+    expect(help).not.toMatch(/\bnext\b/u);
   });
 
   it.each([
@@ -43,11 +52,10 @@ describe("setup entry points", () => {
   it.each([
     [["setup", "--legacy"], "--legacy"], [["setup", "--cli"], "--cli"], [["setup", "--browser"], "--browser"],
     [["setup", "--dry-run"], "--dry-run"], [["setup", "--mode", "agent-memory"], "--mode"], [["setup", "--tool", "codex"], "--tool"],
-    [["setup", "--yes"], "--yes"], [["setup", "--force"], "--force"], [["setup", "next", "--start"], "--start"], [["setup", "next", "--retry", "t1"], "--retry"],
+    [["setup", "--yes"], "--yes"], [["setup", "--force"], "--force"],
   ] as const)("refuses the removed 0.8 setup flag in %j", async (args, flag) => {
     const { program } = await import("../src/cli.js");
-    const setup = program.commands.find(command => command.name() === "setup")!;
-    const target = args[1] === "next" ? setup.commands.find(command => command.name() === "next")! : setup;
+    const target = program.commands.find(command => command.name() === "setup")!;
     let stderr = "";
     target.exitOverride().configureOutput({ writeErr: (text) => { stderr += text; } });
     await expect(program.parseAsync([...args], { from: "user" })).rejects.toMatchObject({ code: "commander.unknownOption" });

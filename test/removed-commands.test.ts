@@ -2,7 +2,7 @@ import { spawnSync } from "node:child_process";
 import { resolve } from "node:path";
 import { describe, expect, it } from "vitest";
 import { AGENT_VARIABLES } from "../src/repo-start/caller.js";
-import { REMOVED_COMMANDS } from "../src/removed-commands.js";
+import { REMOVED_COMMANDS, REMOVED_SUBCOMMANDS } from "../src/removed-commands.js";
 
 const cli = resolve("dist/cli.js");
 const removed = Object.keys(REMOVED_COMMANDS);
@@ -29,6 +29,16 @@ describe("removed command pointers", () => {
       },
     );
   }
+
+  it("points the removed `mex setup next` to plain `mex`, also for an agent", () => {
+    for (const env of [{}, { CLAUDECODE: "1" }, { CODEX_THREAD_ID: "fixture" }]) {
+      const result = run(["setup", "next", "--start"], env);
+      expect(result.error).toBeUndefined();
+      expect(result.status).toBe(1);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toBe(`${REMOVED_SUBCOMMANDS["setup next"]}\n`);
+    }
+  });
 
   it.each([
     ["logging"],

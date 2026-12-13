@@ -7,7 +7,7 @@ import { join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { findConfig, getScaffoldIdentity } from "./config.js";
 import { reportConsole, reportQuiet, reportJSON, reportVerbose } from "./reporter.js";
-import { registerRemovedCommands, runRemovedCommand } from "./removed-commands.js";
+import { REMOVED_SUBCOMMANDS, registerRemovedCommands, runRemovedCommand } from "./removed-commands.js";
 import { VERSION } from "./version.js";
 import { PUBLIC_COMMAND_ORDER } from "./cli-tools.js";
 import { buildKnowledgeCommands } from "./knowledge/cli.js";
@@ -452,24 +452,13 @@ const setupCommand = program
     await runDefaultSetup(options, false);
   });
 
-setupCommand
-  .command("next")
-  .description("Only to ask the person in chat: turn MEX on here and print the question to put to them (to set up MEX and open it for them, run mex)")
-  .addHelpText(
-    "after",
-    "\nTo set up MEX for a person, run `mex`: the page opens for them. Use this one only to\n"
-      + "put the question to the person in chat instead. It does what `mex` does without asking\n"
-      + "anything, then prints the question to put to the person and the exact command to run\n"
-      + "on yes. Nothing paid starts. With nothing to ask it says so.\n",
-  )
-  .action(async () => {
-    try {
-      const { runSetupHandoff } = await import("./repo-start/handoff.js");
-      process.exitCode = await runSetupHandoff();
-    } catch (error) {
-      await reportSetupCommandError(error);
-    }
-  });
+// `mex setup next` was removed; running it points to plain `mex`.
+setupCommand.addCommand(new Command("next")
+  .argument("[args...]")
+  .allowUnknownOption()
+  .allowExcessArguments()
+  .helpOption(false)
+  .action(() => { console.error(REMOVED_SUBCOMMANDS["setup next"]); process.exitCode = 1; }), { hidden: true });
 
 // ── Handoff ──
 program

@@ -19,6 +19,11 @@ export const REMOVED_COMMANDS: Readonly<Record<string, string>> = {
   skills: "mex skills sync was removed in 0.9; no replacement in 0.9. mex install manages agent hooks.",
 };
 
+/** Removed subcommands of a command that still exists; the pointer says what to run instead. */
+export const REMOVED_SUBCOMMANDS: Readonly<Record<string, string>> = {
+  "setup next": "mex setup next was removed in 0.9; run mex in a repo. The page opens for the person.",
+};
+
 export function removedCommandMessage(argv: readonly string[]): string | null {
   const name = argv[0] === "help" ? argv[1] : argv[0];
   return Object.hasOwn(REMOVED_COMMANDS, name ?? "")

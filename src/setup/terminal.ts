@@ -83,7 +83,7 @@ export async function runTerminalSetup(options: SetupRunOptions): Promise<SetupR
       console.log(`MEX setup · ${basename(projectRoot)} · ${mode}`);
       const unfinished = describeUnfinishedSetup(projectRoot);
       if (unfinished) console.log(hasTerminal ? unfinished.line
-        : `MEX setup ${unfinished.done}/${unfinished.total}, not finished. To continue, run \`mex setup next --start\` in this session and do what it prints.`);
+        : `MEX setup ${unfinished.done}/${unfinished.total}, not finished. To continue, run \`mex\`.`);
       let lastGraphPhase = "";
       let lastGraphLogAt = 0;
       const result = await runHeadlessSetup({
@@ -105,8 +105,8 @@ export async function runTerminalSetup(options: SetupRunOptions): Promise<SetupR
         const handoff = result.prompt === SETUP_HANDOFF_PROMPT;
         console.log("\nSetup paused: scaffold population is still required.");
         if (hasTerminal) console.log(handoff ? result.message : CONTINUE);
-        else if (handoff) console.log("You are the population agent. Run `mex setup next --start` in this session and do exactly what it prints.\n"
-          + "Repeat until it prints that setup is complete. Existing authored files are preserved.\n"
+        else if (handoff) console.log("You are the population agent. Run `mex` in this session; it opens the setup page for the person.\n"
+          + "Existing authored files are preserved.\n"
           + "Do not commit until setup reports complete.");
         else {
           console.log(result.message);
@@ -233,7 +233,7 @@ export async function runTerminalSetup(options: SetupRunOptions): Promise<SetupR
                 let first = true;
                 let detail = tool
                   ? `Opening ${AI_TOOLS[tool].name} with your setup instructions. Exit the agent session to return to MEX.`
-                  : "No agent CLI MEX can launch is available. Choose the prompt and paste it into your agent: it runs `mex setup next --start` first, then follows the printed commands.";
+                  : "No agent CLI MEX can launch is available. Choose the prompt and paste it into your agent: it runs `mex`, which opens the setup page for the person.";
                 while (!abort.signal.aborted) {
                   tool = selectSetupAgent(input.selectedTools);
                   update({ screen: "population", detail, populationAgent: tool ? AI_TOOLS[tool].name : null });
@@ -267,7 +267,7 @@ export async function runTerminalSetup(options: SetupRunOptions): Promise<SetupR
                   } else if (action.type === "prompt") {
                     await ui.suspend();
                     try {
-                      // One short prompt drives `mex setup next`, one task at a time, until setup is complete.
+                      // One short prompt: the agent runs `mex`, and the page opens for the person.
                       console.log(`\nCopy this prompt into your AI tool:\n\n${SETUP_HANDOFF_PROMPT}\n`);
                       if (await pressEnterToReturn(abort.signal) === "cancel" && !abort.signal.aborted) cancel();
                     }
