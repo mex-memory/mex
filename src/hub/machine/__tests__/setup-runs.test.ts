@@ -590,3 +590,45 @@ it("shows an earlier terminal setup's pending project jobs after an upgrade", as
   await drain();
   expect(await list()).toEqual([]);
 });
+
+it("C4 locates a moved repo: checks it's the same repo, sets the new folder up and forgets the old path", async () => {
+  const old = repo("moved-from");
+  const [queued] = await start([{ path: old }]);
+  await drain();
+  const repoId = setupCheckpoint(row(queued!.runId!)).repoId!;
+  // Windows stores checkout paths in one case; the page sends back the stored path.
+  const stored = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
+  const from = stored(old);
+  const moved = join(temp, "moved-to");
+  fs.renameSync(old, moved);
+  const other = repo("someone-else");
+  const plain = join(temp, "plain");
+  fs.mkdirSync(plain);
+  const locate = (body: Record<string, unknown>, key = randomUUID()) => app.request(`${ADDRESS}/api/v1/projects/${repoId}/locate`, {
+    method: "POST", headers: { ...headers, "Idempotency-Key": key }, body: JSON.stringify({ requestId: randomUUID(), from, ...body }),
+  });
+  const problem = async (response: Response) => ({ status: response.status, ...(await response.json() as { detail: string }) });
+
+  expect(await problem(await locate({ path: other }))).toMatchObject({ status: 409, detail: "That folder holds a different repo. Use Add repo to set it up." });
+  expect(await problem(await locate({ path: plain }))).toMatchObject({ status: 400 });
+  expect(await problem(await locate({ path: join(temp, "nowhere") }))).toMatchObject({ status: 400, detail: "This folder doesn't exist." });
+  expect(await problem(await locate({ path: moved, from: join(temp, "never-registered") }))).toMatchObject({ status: 404 });
+  expect(writer.db.prepare("SELECT path FROM checkouts WHERE project_id=?").all(repoId)).toEqual([{ path: from }]);
+
+  const key = randomUUID();
+  const body = { requestId: randomUUID(), path: moved };
+  const first = await locate(body, key);
+  expect(first.status, await first.clone().text()).toBe(200);
+  expect(await first.json()).toMatchObject({ path: stored(moved), outcome: "queued" });
+  // A double click replays the same answer and queues nothing new.
+  const again = await locate(body, key);
+  expect(again.status).toBe(200);
+  expect(setupCount()).toBe(2);
+  await drain();
+  expect(writer.db.prepare("SELECT path FROM checkouts WHERE project_id=? ORDER BY path").all(repoId)).toEqual([{ path: stored(moved) }]);
+  expect(projectIdentity(moved).id).toBe(repoId);
+
+  fs.mkdirSync(old);
+  writer.db.prepare("INSERT INTO checkouts(project_id,path) VALUES(?,?)").run(repoId, from);
+  expect(await problem(await locate({ path: moved }))).toMatchObject({ status: 409, detail: "MEX can see this folder again. Reload the page." });
+});

@@ -160,7 +160,7 @@ async function detail(key: string) {
   return MachineReviewCardSchema.parse(await response.json());
 }
 
-it("deduplicates worktrees, puts contradictions first and shares counts with Home", async () => {
+it("C2 deduplicates worktrees, puts contradictions first and shares counts with Home", async () => {
   const repo = project("shop"), other = project("docs");
   const linked = worktree(repo, "latest");
   const off = worktree(repo, "switched-off", "off");

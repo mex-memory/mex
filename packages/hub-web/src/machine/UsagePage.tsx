@@ -6,6 +6,7 @@ import { useUsage } from "./activity-data";
 import type { ControlConnection } from "./data";
 import { jobHash } from "./job-links";
 import { dashboardPath } from "./routes";
+import { utcWeekNote } from "./local-time";
 import { ChartData } from "./UsageMeter";
 import shared from "./machine.module.css";
 import styles from "./usage.module.css";
@@ -63,13 +64,13 @@ function WeeklyTable({ weeks }: Pick<MachineUsage, "weeks">) {
     <table className={styles.table} aria-label="Weekly share of your agents’ use">
       <thead><tr>{weekHeaders.map(label => <th key={label} scope="col">{label}</th>)}</tr></thead>
       <tbody>{weeks.map(({ from, percent }) => (
-        <tr key={from}><th scope="row"><time dateTime={from}>{weekLabel(from)}</time></th><td>{share(percent)}</td></tr>
+        <tr key={from}><th scope="row"><time dateTime={from} title={`7 days from ${weekLabel(from)}, midnight UTC`}>{weekLabel(from)}</time></th><td>{share(percent)}</td></tr>
       ))}</tbody>
     </table>
   );
 }
 
-function UsageContent({ usage, scoped }: { usage: MachineUsage; scoped: boolean }) {
+export function UsageContent({ usage, scoped }: { usage: MachineUsage; scoped: boolean }) {
   const [table, showTable] = useState(false);
   const haveWeeks = usage.weeks.some(({ percent }) => percent !== null);
   const { percent, limitPercent, weeks, jobs, estimated, speed } = usage;
@@ -91,6 +92,7 @@ function UsageContent({ usage, scoped }: { usage: MachineUsage; scoped: boolean 
         {(haveWeeks || percent !== null) && <p className={styles.note}>
           {estimated ? "Some runs didn’t report exact use, so these shares are partly estimated."
             : "Counted from your agents’ own usage records after each run."}
+          {haveWeeks && <> {utcWeekNote(new Date(usage.asOf))}</>}
         </p>}
       </section>
       {jobs.length > 0 && <section className={styles.jobs} aria-labelledby="job-usage-title">

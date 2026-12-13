@@ -2,7 +2,7 @@ import {
   MachineSetupCandidatesSchema, MachineSetupFoldersSchema, MachineSetupPathSchema, MachineSetupRunsSchema, MachineSetupStartSchema, type MachineSetupStartRequest,
   MachineSetupRunSchema, type MachineSetupRun, type MachineSetupAnswerRequest,
   MachineDeepOfferSchema, MachineDeepRunSchema, type MachineDeepAgentId,
-  MachineSetupAnswerResultSchema, MachineSetupLearningSchema, MachineSetupSavedSchema, MachineSetupSnapshotSchema, MachineSetupStepSchema,
+  MachineSetupAnswerResultSchema, MachineLocateSchema, MachineSetupLearningSchema, MachineSetupSavedSchema, MachineSetupSnapshotSchema, MachineSetupStepSchema,
 } from "@mex/hub-contracts/machine";
 import { requestJson } from "./api";
 
@@ -18,6 +18,14 @@ export function changeSetupRun(run: MachineSetupRun, action: "retry" | "skipFold
   return requestJson("/setup/runs/" + encodeURIComponent(run.runId), MachineSetupRunSchema, {
     method: "POST", headers: { "content-type": "application/json", "x-mex-csrf": csrfToken },
     body: JSON.stringify({ action, expectedRevision: run.revision }), timeoutMs: 14_000,
+  });
+}
+
+/** C4: tell MEX where a moved repo is now. */
+export function locateRepo(repo: string, from: string, path: string, requestId: string, csrfToken: string) {
+  return requestJson("/projects/" + encodeURIComponent(repo) + "/locate", MachineLocateSchema, {
+    method: "POST", headers: { "content-type": "application/json", "x-mex-csrf": csrfToken, "Idempotency-Key": requestId },
+    body: JSON.stringify({ requestId, from, path }), timeoutMs: 20_000,
   });
 }
 

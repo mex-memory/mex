@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { setGlobalEnabled } from "../../../controls/index.js";
+import * as record from "../../../record/index.js";
 import { openRecord, type RecordWriter } from "../../../record/index.js";
 import { VERSION } from "../../../version.js";
 import { startMachineHub, type RunningMachineHub } from "../serve.js";
@@ -47,7 +48,7 @@ describe("startMachineHub", () => {
     return hub;
   }
 
-  it("chooses a fallback port, leaves its occupant alone, and publishes the bound address", async () => {
+  it("A1 chooses a fallback port, leaves its occupant alone, and publishes the bound address", async () => {
     occupant = createServer((socket) => socket.destroy());
     occupant.listen(0, "127.0.0.1");
     await once(occupant, "listening");
@@ -93,6 +94,21 @@ describe("startMachineHub", () => {
     await vi.advanceTimersByTimeAsync(500);
     expect(hub.stopped.aborted).toBe(true);
     expect(readBound(writer)).toBeUndefined();
+  });
+
+  it("only reopens the record for its uninstall check after the record changes", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    const hub = await start(0);
+    const opens = vi.spyOn(record, "openRecordReadOnly");
+    await vi.advanceTimersByTimeAsync(500);
+    const first = opens.mock.calls.length;
+    expect(first).toBe(1);
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(opens.mock.calls.length).toBe(first);
+    writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES('global','test.touch','1')").run();
+    await vi.advanceTimersByTimeAsync(500);
+    expect(opens.mock.calls.length).toBe(first + 1);
+    expect(hub.stopped.aborted).toBe(false);
   });
 
   it("keeps bookmarks signed in after restarting the Hub at the same home", async () => {

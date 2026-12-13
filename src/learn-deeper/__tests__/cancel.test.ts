@@ -122,7 +122,7 @@ it("reads the durable outcome and shows only actionable gaps in the job summary"
   } finally { reader.close(); f.dispose(); }
 });
 
-it.each(["queued", "waiting", "paused"] as const)("removes the run’s notes and local agent rules when stopped from %s", state => {
+it.each(["queued", "waiting", "paused"] as const)("L6 removes the run’s notes and local agent rules when stopped from %s", state => {
   const root = mkdtempSync(join(tmpdir(), "mex-deep-stop-"));
   const location = { home: join(root, ".mex-home"), isNetwork: () => false };
   execFileSync("git", ["init", "-q", root], { windowsHide: true });

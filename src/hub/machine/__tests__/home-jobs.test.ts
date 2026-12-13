@@ -13,6 +13,7 @@ import { saveTombstone } from "../../../knowledge/state.js";
 import { openRecord, projectIdentity, type JobState, type RecordWriter } from "../../../record/index.js";
 import * as background from "../../../record/background.js";
 import * as recordJobs from "../../../record/jobs.js";
+import * as setupRuns from "../setup-runs.js";
 import { stageConflict } from "../../../review/conflicts.js";
 import { stageReview, learningReviewId } from "../../../review/state.js";
 import { activityKey } from "../../../learn-deeper/activity.js";
@@ -671,6 +672,27 @@ describe("machine Hub events", () => {
     expect(vi.getTimerCount()).toBe(2);
     await second.cancel();
     expect(vi.getTimerCount()).toBe(0);
+  });
+
+  it("skips reading jobs and setup runs while record.db is unchanged, and still reads them every 10 seconds", async () => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+    seedJob("job", "running", { progress: "1 of 3" });
+    const reads = vi.spyOn(setupRuns, "readSetupRuns");
+    const reader = (await request("/events")).body!.getReader();
+    await chunk(reader);
+    const baseline = reads.mock.calls.length;
+    vi.advanceTimersByTime(6_000);
+    expect(reads.mock.calls.length).toBe(baseline);
+
+    writer.db.prepare("UPDATE jobs SET progress='2 of 3' WHERE id='job'").run();
+    vi.advanceTimersByTime(2_000);
+    expect(reads.mock.calls.length).toBe(baseline + 1);
+    expect(change(await chunk(reader))).toEqual({ topics: ["jobs"] });
+
+    clock += 10_000;
+    vi.advanceTimersByTime(2_000);
+    expect(reads.mock.calls.length).toBe(baseline + 2);
+    await reader.cancel();
   });
 
   it("caps streams at eight, frees a cancelled slot and closes all clients with the app", async () => {

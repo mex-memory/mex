@@ -490,7 +490,7 @@ describe("Live Knowledge", () => {
     expect(read.mock.calls.map(([url]) => url.searchParams.get("cursor"))).toEqual([null, "old-generation", null]);
   });
 
-  it("shows a conflict returned by the server and can keep the file’s current text", async () => {
+  it("G4 shows a conflict returned by the server and can keep the file’s current text", async () => {
     const original = item("mx_first123", "Opened rule");
     const latest = { ...original, oneLine: "Terminal rule", text: "A newer version written in the terminal.", revision: "b".repeat(64) };
     let current = original;

@@ -10,7 +10,7 @@ import { Button } from "../components/primitives/button";
 import { DeepStopDialog } from "./DeepAnalysis";
 import { jobHash, runHref } from "./job-links";
 import { jobIsActive, jobLabel, jobProgressPercent, JobStatus, jobResultAmount } from "./JobStatus";
-import { formatLocalClock, localShortDate, relativeTime } from "./local-time";
+import { formatLocalClock, localShortDate, relativeTime, resumeTime } from "./local-time";
 import type { HubJob, JobAction } from "./types";
 import { CopyButton, HubPageHeader, PageRequestState, type PageLoad } from "./ui";
 import styles from "./jobs.module.css";
@@ -111,7 +111,10 @@ function JobRow({ job, repo, linked, action, submit, confirm }: {
         {schedule.waitsForIdle && !waiting?.includes("10 minutes") && " Starts once you haven’t had a session for 10 minutes."}</p>}
       {waiting && <p>{waiting}
         {job.wait?.position && <> Place {number.format(job.wait.position)} in line.</>}
-        {job.wait?.until && <> Continues at <time dateTime={job.wait.until}>{formatLocalClock(new Date(job.wait.until))}</time>.</>}
+        {job.wait?.until && (() => {
+          const { prefix, time, suffix } = resumeTime(new Date(job.wait.until), new Date());
+          return <> {prefix}<time dateTime={job.wait.until}>{time}</time>{suffix}</>;
+        })()}
       </p>}
       {phase === "queued" && !waiting && !schedule && <p>Next in line. Starts when the current work is done.</p>}
       {phase === "paused" && !waiting && <p>Paused. Finished work is kept. Press Resume to continue.</p>}

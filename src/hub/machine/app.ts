@@ -8,7 +8,6 @@ import { Hono, type Context } from "hono";
 import { generateCookie, getCookie } from "hono/cookie";
 import { randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
-import { basename } from "node:path";
 import { backgroundUninstalled } from "../../record/background-stop.js";
 import { openRecord, openRecordReadOnly, readRecordSnapshot, type RecordReader, type RecordWriter } from "../../record/index.js";
 import { recordLocation, type LocationOptions } from "../../record/location.js";
@@ -23,6 +22,9 @@ import { ControlSnapshot } from "./control-snapshot.js";
 import { HubEvents } from "./events.js";
 import { SetupFolders } from "./folders.js";
 import { HomeData } from "./home.js";
+import { locateCheckout } from "./locate.js";
+import { homeLostOnRebuild } from "./home-durability.js";
+import { FolderPresence, LegacyFiles, listProjects } from "./project-list.js";
 import { changeHubJob, readHubJobs } from "./jobs.js";
 import { KnowledgeData } from "./knowledge.js";
 import { KnowledgeShare } from "./knowledge-share.js";
@@ -93,7 +95,10 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const location: LocationOptions = { home: options.home, cache: options.cache, isNetwork: options.isNetwork };
   const record = recordLocation({ ...location, create: false });
   const hubHome = record.home;
-  const homeInfo = { path: hubHome, isDefault: isDefaultHome(hubHome, options.env) };
+  const homeInfo = {
+    path: hubHome, isDefault: isDefaultHome(hubHome, options.env),
+    ...(homeLostOnRebuild(hubHome, { env: options.env }) ? { lostOnRebuild: true as const } : {}),
+  };
   const removed = () => new HubRequestError(410, "MEX_REMOVED", "MEX was removed", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to start again.`);
   // Set once this page ran the uninstall, so every tab sees "MEX was removed", also after a purge.
   let removedHere = false;
@@ -135,6 +140,8 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const setupLearning = new SetupLearning(location, now, options.env ?? process.env, options.agentEntry);
   const repair = new AgentRepair(agentOptions, now);
   const followUps = new Set<NodeJS.Immediate>();
+  const presence = new FolderPresence();
+  const legacyFiles = new LegacyFiles();
   const keepOpen = () => withWriter((writer) => keepHubOpen(writer, now() + TAB_KEEPALIVE_MS));
   const healthOptions = { ...location, env: options.env, now, version: options.version, entry: options.agentEntry, userHome: options.agentUserHome };
   const healthRead = new ControlSnapshot<{ health: MachineHealth; issue?: string }>(now, async () => ({ health: readHealth(healthOptions), issue: undefined }),
@@ -317,7 +324,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
     return signedOut(context, cookieName);
   });
 
-  app.get("/api/v1/projects", (context) => context.json({ projects: listProjects(location) }));
+  app.get("/api/v1/projects", async (context) => context.json({ projects: await listProjects(location, presence, legacyFiles) }));
 
   app.get("/api/v1/home", (context) => context.json(home.get(context.req.query("tz"))));
 
@@ -584,6 +591,15 @@ export function createMachineHubApp(options: MachineHubOptions) {
 
   app.get("/api/v1/setup/runs", context => context.json(readSetupRuns(location)));
 
+  app.post("/api/v1/projects/:repo/locate", (context) => machinePost(context, async (body) => {
+    const env = options.env ?? process.env;
+    const repoId = setupRepoId(context.req.param("repo"));
+    const result = await withSetupWriter(location, writer => locateCheckout(writer, repoId, body, env));
+    if (result.outcome === "queued") kickSetup(location, env, options.agentEntry);
+    events.controlsChanged("setup", "jobs", "home");
+    return result;
+  }));
+
   app.post("/api/v1/setup/runs/:runId", async (context) => {
     const body = await readBoundedJson(context.req.raw, 64 << 10);
     try {
@@ -758,40 +774,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   hookCheckSettled: () => hookCheck ?? Promise.resolve() });
 }
 
-export interface ProjectSummary {
-  readonly id: string;
-  readonly name: string;
-  readonly kind: "git" | "folder";
-  readonly shared: boolean;
-  readonly provisional: "unborn" | "shallow" | null;
-  readonly checkouts: readonly { path: string; state: "on" | "off" | "off until"; offUntil: string | null; exists: boolean }[];
-}
-
-/** Every project this home knows, for the repo switcher. Read-only; empty before first use. */
-export function listProjects(location: LocationOptions): ProjectSummary[] {
-  const reader = openRecordReadOnly(location);
-  if (!reader) return [];
-  try {
-    const projects = reader.all<{ id: string; root_path: string; kind: "git" | "folder"; shared: number }>(
-      "SELECT id, root_path, kind, shared FROM projects WHERE NOT EXISTS (SELECT 1 FROM settings WHERE scope=projects.id AND key='repo.removed')");
-    const checkouts = reader.all<{ project_id: string; path: string; state: "on" | "off" | "off until"; off_until: string | null; provisional: "unborn" | "shallow" | null }>("SELECT project_id, path, state, off_until, provisional FROM checkouts ORDER BY path");
-    const byProject = new Map<string, typeof checkouts>();
-    for (const row of checkouts) byProject.set(row.project_id, [...(byProject.get(row.project_id) ?? []), row]);
-    return projects.map((project) => {
-      const rows = byProject.get(project.id) ?? [];
-      return {
-        id: project.id,
-        name: basename(project.root_path) || project.root_path,
-        kind: project.kind,
-        shared: project.shared === 1,
-        provisional: rows.find((row) => row.provisional !== null)?.provisional ?? null,
-        checkouts: rows.map((row) => ({ path: row.path, state: row.state, offUntil: row.off_until, exists: existsSync(row.path) })),
-      };
-    }).sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
-  } finally {
-    reader.close();
-  }
-}
+export { listProjects, type ProjectSummary } from "./project-list.js";
 
 function secureCookie(address: RequestAddress): boolean {
   return address.origin.startsWith("https:");

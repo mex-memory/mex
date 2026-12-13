@@ -45,6 +45,8 @@ export class HubEvents {
   #knowledge: string | undefined;
   #activityFiles: [string, string] | undefined;
   #activityPolledAt = Number.NEGATIVE_INFINITY;
+  #recordFiles: string | undefined;
+  #recordPolledAt = Number.NEGATIVE_INFINITY;
   #controlsVersion: [number, number, number, number, number] | undefined;
   #closed = false;
 
@@ -130,6 +132,8 @@ export class HubEvents {
     this.#watched = [];
     this.#activityFiles = undefined;
     this.#activityPolledAt = Number.NEGATIVE_INFINITY;
+    this.#recordFiles = undefined;
+    this.#recordPolledAt = Number.NEGATIVE_INFINITY;
   }
 
   #tick() {
@@ -164,16 +168,25 @@ export class HubEvents {
   #pollChanges() {
     this.#pollWatches();
     const topics: MachineChangeEvent["topics"] = [];
-    try {
-      const jobs = jobsFingerprint(this.location);
-      if (this.#jobs !== undefined && jobs !== this.#jobs) topics.push("jobs");
-      this.#jobs = jobs;
-    } catch { /* Keep the previous baseline while the record is busy. */ }
-    try {
-      const runs = setupRevision(readSetupRuns(this.location));
-      if (this.#setupRuns !== undefined && this.#setupRuns !== runs) topics.push("setup");
-      this.#setupRuns = runs;
-    } catch { /* Keep the previous baseline while the record is busy. */ }
+    // Jobs and setup runs live in record.db. Reading and projecting them every
+    // two seconds is the costliest part of the poll, so skip it while the
+    // database files are unchanged, with a full read at least every 10 seconds.
+    const now = this.now();
+    const files = recordFilesStamp(this.location);
+    if (files === undefined || files !== this.#recordFiles || now < this.#recordPolledAt || now - this.#recordPolledAt >= ACTIVITY_POLL_MS) {
+      this.#recordFiles = files;
+      this.#recordPolledAt = now;
+      try {
+        const jobs = jobsFingerprint(this.location);
+        if (this.#jobs !== undefined && jobs !== this.#jobs) topics.push("jobs");
+        this.#jobs = jobs;
+      } catch { this.#recordFiles = undefined; /* Keep the previous baseline while the record is busy. */ }
+      try {
+        const runs = setupRevision(readSetupRuns(this.location));
+        if (this.#setupRuns !== undefined && this.#setupRuns !== runs) topics.push("setup");
+        this.#setupRuns = runs;
+      } catch { this.#recordFiles = undefined; /* Keep the previous baseline while the record is busy. */ }
+    }
     const snapshotChanged = this.#generation !== undefined && this.#generation !== this.home.generation;
     let homeChanged = snapshotChanged;
     this.#generation = this.home.generation;
@@ -209,10 +222,6 @@ export class HubEvents {
     this.#activityPolledAt = now;
     try {
       const { hooks, record, directory } = recordLocation({ ...this.location, create: false });
-      const stamp = (file: string) => {
-        const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
-        return stat?.isFile() ? `${stat.ino}:${stat.mtimeNs}:${stat.size}` : "";
-      };
       const hooksVersion = [stamp(hooks), stamp(hooks + "-wal")].join("/");
       const recordVersion = [stamp(record), stamp(record + "-wal")].join("/");
       const sessionVersion = [hooksVersion, stamp(join(directory, "hook-errors.json")), this.controls?.settings.version].join("/");
@@ -259,4 +268,17 @@ export class HubEvents {
   #send(chunk: Uint8Array) {
     for (const client of this.#clients) client.send(chunk);
   }
+}
+
+function stamp(file: string): string {
+  const stat = lstatSync(file, { bigint: true, throwIfNoEntry: false });
+  return stat?.isFile() ? `${stat.ino}:${stat.mtimeNs}:${stat.size}` : "";
+}
+
+/** Changes whenever record.db or its WAL is written; undefined when the files can't be inspected. */
+export function recordFilesStamp(location: LocationOptions): string | undefined {
+  try {
+    const { record } = recordLocation({ ...location, create: false });
+    return stamp(record) + "/" + stamp(record + "-wal");
+  } catch { return undefined; }
 }

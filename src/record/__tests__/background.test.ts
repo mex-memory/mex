@@ -136,7 +136,7 @@ describe("the background process, for real", () => {
     expect(existsSync(writer.location.home)).toBe(false);
   });
 
-  it.each([1, 3, 5])("killed hard during batch %i leaves no partial batch and redoes at most one", async (killAt) => {
+  it.each([1, 3, 5])("L3 killed hard during batch %i leaves no partial batch and redoes at most one", async (killAt) => {
     const trace = join(home, "trace.txt");
     const queued = queueDemo({ batches: 8, delayMs: 300, traceFile: trace });
     const first = start();
@@ -197,7 +197,7 @@ describe("the background process, for real", () => {
     expect(startedPids(logText())).toEqual([]);
   }, 30_000);
 
-  it("replaces a stale helper pid that now belongs to another program", async () => {
+  it("A2 replaces a stale helper pid that now belongs to another program", async () => {
     const sleeper = spawn(process.execPath, ["-e", "setInterval(() => {}, 1000)"], { stdio: "ignore", windowsHide: true });
     if (sleeper.pid === undefined) throw new Error("sleeper did not start");
     const pid = sleeper.pid;
@@ -294,7 +294,7 @@ describe("the background process, for real", () => {
     expect(start()).toEqual({ started: false, reason: "running" });
   }, 30_000);
 
-  it("hands over to a different version: the old one finishes its batch and exits, the job continues", async () => {
+  it("A3 hands over to a different version: the old one finishes its batch and exits, the job continues", async () => {
     const queued = queueDemo({ batches: 12, delayMs: 200 });
     const old = start() as { pid: number };
     await until(() => job(queued.id).batch, (batch) => batch >= 2);
@@ -308,7 +308,7 @@ describe("the background process, for real", () => {
     expect(resultRows(queued.id)).toEqual([...Array(12).keys()]);
   }, 60_000);
 
-  it("publishes a new dashboard link and tells a connected tab when an older helper hands over", async () => {
+  it("A3 publishes a new dashboard link and tells a connected tab when an older helper hands over", async () => {
     const location = { home: writer.location.home, entry: bundle, waitMs: 10_000 };
     const queued = queueDemo({ batches: 8, delayMs: 250 });
     const old = mod.ensureBackground({ ...location, entry: oldBundle, args: [], force: true });
@@ -341,7 +341,7 @@ describe("the background process, for real", () => {
     } finally { await launch.terminal?.close(); }
   }, 30_000);
 
-  it("restarts a stopped dashboard from its old heartbeat and prints the new sign-in link", async () => {
+  it("A2 restarts a stopped dashboard from its old heartbeat and prints the new sign-in link", async () => {
     keepHubOpen(writer, Date.now() + 120_000);
     const old = start();
     if (!old.started) throw new Error("Could not start the fixture helper.");
@@ -376,7 +376,7 @@ describe("the background process, for real", () => {
     } finally { await launch.terminal?.close(); }
   }, 30_000);
 
-  it("takes over a stale lease from a dead process and leaves a live one alone", async () => {
+  it("A2 takes over a stale lease from a dead process and leaves a live one alone", async () => {
     writer.db.prepare("UPDATE background SET owner='background:999999:gone',pid=999999,version='x',heartbeat_at=? WHERE id=1").run(new Date().toISOString());
     const queued = queueDemo({ batches: 2, delayMs: 50 });
     start();
@@ -452,7 +452,7 @@ describe("the background process, for real", () => {
     finally { vi.stubEnv("MEX_BACKGROUND", ""); }
   });
 
-  it("restarts from the cheap marker only when work is pending", () => {
+  it("A8 restarts from the cheap marker only when work is pending", () => {
     expect(mod.restartIfPending({ home: writer.location.home, entry: bundle, args: [] })).toBeUndefined();
     queueDemo({ batches: 1, delayMs: 10 });
     const result = mod.restartIfPending({ home: writer.location.home, entry: bundle, args: [] });

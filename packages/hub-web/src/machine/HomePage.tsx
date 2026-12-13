@@ -6,6 +6,7 @@ import {
 import { ArrowRight } from "lucide-react";
 import { useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
+import { Badge } from "../components/primitives/badge";
 import { Button } from "../components/primitives/button";
 import { getUsage } from "./activity-api";
 import { requestJson } from "./api";
@@ -24,7 +25,7 @@ import { useReviewActions, useReviewQueue, useReviewRefresh } from "./review-dat
 import { reviewHref } from "./review-model";
 import { dashboardPath } from "./routes";
 import type { HomeOverview, HubJob, MachineAgent, ReviewPreview } from "./types";
-import { PageRequestState, type PageLoad } from "./ui";
+import { CommandCard, PageRequestState, type PageLoad } from "./ui";
 import { ChartData, UsageMeter } from "./UsageMeter";
 import styles from "./home.module.css";
 import shared from "./machine.module.css";
@@ -33,6 +34,12 @@ const number = new Intl.NumberFormat();
 const list = new Intl.ListFormat();
 const limit = 3;
 type Knowledge = HomeOverview["knowledge"][string];
+
+/** C6: a repo without history yet, or with only part of it, still works; history-based results wait or are partial. */
+const PROVISIONAL = {
+  unborn: "No commits yet. Checks that use the repo’s history start after the first commit.",
+  shallow: "Shallow clone. MEX reads only the commits in this clone, so history-based results are partial.",
+} as const;
 
 function HomeCard({ title, action, children, className = "", href }: {
   title: string; action?: ReactNode; children: ReactNode; className?: string; href?: string;
@@ -251,6 +258,9 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
   return <div className={styles.page}>
     <header className={styles.header}>
       <div><h1>{project ? <code>{project.name}</code> : "All repos"}</h1>
+        {project?.provisional && <p className={styles.provisional}>
+          <Badge variant="outline">Provisional</Badge> {PROVISIONAL[project.provisional]}
+        </p>}
         {(selected?.setUpAt || connected.length > 0) && <p>
           {selected?.setUpAt && <>Set up <time dateTime={selected.setUpAt}>{localShortDate.format(new Date(selected.setUpAt))}</time></>}
           {selected?.setUpAt && connected.length > 0 && " · "}
@@ -273,6 +283,11 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
         <Link to={deepOfferHref(project.id, search)}>Run Deep analysis <ArrowRight aria-hidden="true" /></Link>
       </HomeCard>}
 
+    {project?.checkouts.filter(checkout => checkout.legacy).map(checkout =>
+      <HomeCard key={checkout.path} title="This repo uses MEX 0.8" className={styles.panel}>
+        <p>Preview the upgrade to this version from a terminal in <code>{checkout.path}</code>. It shows every change before it makes one.</p>
+        <CommandCard compact command="mex upgrade" />
+      </HomeCard>)}
     <PageRequestState name="Home" loading={load?.loading} error={load?.error} retry={load?.retry} />
     <NeedsYou key={repoId ?? "all"} overview={overview} project={project} projects={projects} attention={attention}
       live={live} fixture={fixtureReview} />

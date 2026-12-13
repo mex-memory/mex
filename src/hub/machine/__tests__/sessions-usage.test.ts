@@ -184,7 +184,7 @@ it("pages long timelines and projects saved output size, checks, edits and plain
   expect(steps.map(step => step.at)).toEqual(steps.map(step => step.at).sort());
 });
 
-it("reads a consistent WAL snapshot and shows a committed hook step once", async () => {
+it("G7 reads a consistent WAL snapshot and shows a committed hook step once", async () => {
   session("s");
   hooks.exec("BEGIN IMMEDIATE");
   delivery("s", at(), "given");

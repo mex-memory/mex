@@ -1,5 +1,5 @@
 import type { MachineCheckout } from "@mex/hub-contracts/machine";
-import { Check, Clock3, Folder, Power, X } from "lucide-react";
+import { Check, Clock3, Folder, Power, TriangleAlert, X } from "lucide-react";
 import { lazy, Suspense } from "react";
 import { Link } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
@@ -58,6 +58,19 @@ export function FolderNotice({ path, setupHref, dismiss }: { path: string; setup
         <code>{path}</code>
       </div>
       <Button aria-label="Dismiss folder notice" onClick={dismiss} size="icon-sm" type="button" variant="ghost"><X aria-hidden="true" /></Button>
+    </aside>
+  );
+}
+
+/** D4: shown on the setup screens when the MEX home would be lost with the dev container. */
+export function HomeAtRiskNotice({ path }: { path: string }) {
+  return (
+    <aside aria-label="MEX data at risk" className={styles.folderNotice}>
+      <TriangleAlert aria-hidden="true" />
+      <div>
+        <p>Your MEX data is lost when this container is rebuilt. Mount a volume at <code>~/.mex</code> to keep it.</p>
+        <code>{path}</code>
+      </div>
     </aside>
   );
 }

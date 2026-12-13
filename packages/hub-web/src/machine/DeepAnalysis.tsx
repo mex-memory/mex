@@ -16,6 +16,7 @@ import { dashboardPath } from "./routes";
 import { getDeepRun } from "./setup-api";
 import { knowledgeSaveError, retryKnowledgeBusy } from "./knowledge-write-state";
 import { HubPageHeader } from "./ui";
+import { resumeTime } from "./local-time";
 import styles from "./deep-analysis.module.css";
 
 const ruleStates = {
@@ -171,9 +172,10 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
       <p className={quietStatus ? styles.visuallyHidden : undefined} id={statusId} role="status" ref={status} tabIndex={-1}>{message || note || stableStatus ||
         (isStopped ? "Stopped. The rules added by this run were removed." : done ? "Finished." : "")}</p>
       {run.wait?.ahead && <p>{statusOf(run)} {run.wait.position ? `Place ${run.wait.position} in line.` : ""}</p>}
-      {run.wait?.until && <p className={styles.muted}>Carries on at <time dateTime={run.wait.until}>
-        {new Date(run.wait.until).toLocaleTimeString([], { hour: "numeric", minute: "2-digit", timeZoneName: "short" })}
-      </time>.</p>}
+      {run.wait?.until && (() => {
+        const { prefix, time, suffix } = resumeTime(new Date(run.wait.until), new Date());
+        return <p className={styles.muted}>{prefix}<time dateTime={run.wait.until}>{time}</time>{suffix}</p>;
+      })()}
       <Progress run={run} compact={compact}>
         {compact && <p>
           {run.progress && <>Read {run.progress.done.toLocaleString()}{run.progress.total === undefined ? "" : ` of ${run.progress.total.toLocaleString()}`} {run.progress.unit}. </>}

@@ -76,7 +76,7 @@ describe("machine Hub state in record.db", () => {
     expect(preferredPort(writer)).toBe(port);
   });
 
-  it("consumes a bootstrap token exactly once", () => {
+  it("B1 consumes a bootstrap token exactly once", () => {
     const token = mintBootstrap(writer, NOW);
     expect(consumeBootstrap(writer, token, NOW + 1)).toBe(true);
     expect(consumeBootstrap(writer, token, NOW + 1)).toBe(false);

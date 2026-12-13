@@ -157,7 +157,7 @@ describe("Rule files", () => {
     expect(existsSync(cachePath(unreadable))).toBe(false);
   });
 
-  it("reads each worktree independently and only applies to the selected one", async () => {
+  it("C2 reads each worktree independently and only applies to the selected one", async () => {
     const scope = repo();
     const checkout = join(base, "second worktree");
     git(scope.checkout, "worktree", "add", "-qb", "second", checkout);

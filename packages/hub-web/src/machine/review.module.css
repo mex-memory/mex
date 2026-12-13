@@ -273,3 +273,13 @@
   margin-block: -3px;
   color: var(--muted-foreground);
 }
+
+.locate { display: grid; gap: 6px; margin-top: 10px; }
+.locate label { font-size: .86rem; font-weight: 600; }
+.locateInput {
+  flex: 1 1 260px; min-width: 0; min-height: 36px; padding: 0 10px;
+  border: 1px solid var(--border-strong); border-radius: 6px; background: var(--background); color: var(--foreground);
+  font-family: var(--font-mono); font-size: .84rem;
+}
+.locateInput:focus-visible { outline: 2px solid var(--ring); outline-offset: 1px; }
+@media (max-width: 640px) { .locateInput { min-height: 44px; } }

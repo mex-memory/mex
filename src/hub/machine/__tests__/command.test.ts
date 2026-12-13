@@ -93,7 +93,7 @@ describe("runMachineHub", () => {
     return new URL(link);
   }
 
-  it("falls back to the terminal if the background does not start, then stops on abort", async () => {
+  it("A5 falls back to the terminal if the background does not start, then stops on abort", async () => {
     const run = launch();
     expect(await run.ready).toBe("terminal");
 
@@ -133,7 +133,7 @@ describe("runMachineHub", () => {
     expect(controller.signal.aborted).toBe(false);
   });
 
-  it("reports the new port when the stored preferred port is occupied", async () => {
+  it("A1 reports the new port when the stored preferred port is occupied", async () => {
     occupant = createServer((socket) => socket.destroy());
     occupant.listen(0, "127.0.0.1");
     await once(occupant, "listening");
@@ -152,7 +152,7 @@ describe("runMachineHub", () => {
     expect(occupant.address()).toEqual(address);
   });
 
-  it("identifies another home on an explicit port and keeps both sign-in links isolated", async () => {
+  it("A4 identifies another home on an explicit port and keeps both sign-in links isolated", async () => {
     const other = join(home, "other-home");
     existingHub = await startMachineHub({ home: other, cache: home, port: 0, assetRoot: null, mode: "background" });
     const launch = await launchMachineHub({ home, cache: home, port: existingHub.port, env: {} });

@@ -35,6 +35,9 @@ export class KnowledgeData {
 
   constructor(readonly location: LocationOptions, private readonly now: () => number, private readonly env?: NodeJS.ProcessEnv) {}
 
+  /** Open file watchers, for leak checks. */
+  get watching() { return this.#watchers.size; }
+
   get eventVersion() { return `${this.#generation}:${this.#updatingSince ?? ""}`; }
 
   get() {
@@ -137,6 +140,8 @@ export class KnowledgeData {
   }
 
   #watch() {
+    // A refresh that finishes after close must not open watchers nobody closes.
+    if (this.#stop.signal.aborted) return;
     const wanted = new Set<string>();
     for (const project of this.#snapshot?.projects.values() ?? []) {
       for (const path of project.watch) {

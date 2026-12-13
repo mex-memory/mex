@@ -1,9 +1,12 @@
-import type { MachineHookGuardNeed } from "@mex/hub-contracts/machine";
-import { useId, useState } from "react";
+import { useQueryClient } from "@tanstack/react-query";
+import type { MachineHookGuardNeed, MachineProject } from "@mex/hub-contracts/machine";
+import { useId, useRef, useState, type FormEvent } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Button } from "../components/primitives/button";
+import { HubProblemError } from "./api";
 import { useCheckAgentsAgain, useHookAnswer, type ControlConnection } from "./data";
 import { knowledgeSaveError } from "./knowledge-write-state";
+import { locateRepo } from "./setup-api";
 import { ReviewCard } from "./ReviewCard";
 import { dashboardPath } from "./routes";
 import type { AttentionCard } from "./review-attention";
@@ -83,13 +86,59 @@ export function HookQuestion({ need, live, className }: {
   </div>;
 }
 
+/** Open repo settings, or Locate… the folder the repo moved to. */
+function MissingFooter({ repo, live, search }: { repo: MachineProject; live?: ControlConnection; search: string }) {
+  const client = useQueryClient();
+  const [locating, setLocating] = useState(false);
+  const [target, setTarget] = useState("");
+  const [locateState, setLocateState] = useState<{ busy?: boolean; error?: string; done?: string }>({});
+  const locateRequest = useRef<{ path: string; id: string } | undefined>(undefined);
+  const inputId = useId();
+  const locateNote = useId();
+
+  async function locate(event: FormEvent) {
+    event.preventDefault();
+    if (!live || locateState.busy) return;
+    const path = target.trim();
+    if (!path) { setLocateState({ error: "Enter the full path of the folder where the repo is now." }); return; }
+    const from = repo.checkouts.find(checkout => !checkout.exists)!.path;
+    // The same path keeps its request id, so a lost reply can be retried safely.
+    if (locateRequest.current?.path !== path) locateRequest.current = { path, id: crypto.randomUUID() };
+    setLocateState({ busy: true });
+    try {
+      const result = await locateRepo(repo.id, from, path, locateRequest.current.id, live.csrfToken);
+      setLocateState({ done: result.outcome === "alreadySetUp" ? `Found it. MEX now uses ${result.path}.` : `Found it. Setting up ${result.path}…` });
+      void client.invalidateQueries({ queryKey: ["machine", "projects"] });
+    } catch (error) {
+      setLocateState({ error: error instanceof HubProblemError && error.problem ? error.problem.detail : "Couldn’t check that folder. Try again." });
+      if (!(error instanceof HubProblemError) || error.status === 401) live.reportDataError(error);
+    }
+  }
+
+  return <div className={styles.actions}>
+    <div className={styles.buttons}>
+      <Link className={styles.primaryLink} to={dashboardPath("repo", repo.id) + search}>Open repo settings</Link>
+      {live && !locating && <Button className={styles.secondary} variant="outline" type="button" onClick={() => setLocating(true)}>Locate…</Button>}
+    </div>
+    {locating && <form className={styles.locate} onSubmit={event => void locate(event)}>
+      <label htmlFor={inputId}>Where is the repo now?</label>
+      <div className={styles.buttons}>
+        <input id={inputId} className={styles.locateInput} value={target} autoFocus spellCheck={false} placeholder="Full folder path"
+          aria-describedby={locateNote} onChange={event => { setTarget(event.target.value); setLocateState({}); }} />
+        <Button type="submit" disabled={locateState.busy}>{locateState.busy ? "Checking…" : "Use this folder"}</Button>
+      </div>
+      <p id={locateNote} role="status" className={locateState.error ? styles.actionError : styles.actionNote}>
+        {locateState.error ?? locateState.done ?? "Paste the path. MEX checks it’s the same repo, then sets that folder up."}
+      </p>
+    </form>}
+  </div>;
+}
+
 export function ReviewAttention({ card, home, live }: { card: AttentionCard; home?: boolean; live?: ControlConnection }) {
   const { search } = useLocation();
   const { key, claim, reason } = card;
   const footer = card.type === "codex" ? <CodexFooter live={live} search={search} />
     : card.type === "hook" ? <HookFooter need={card.need} answered={card.answered} live={live} search={search} />
-      : <div className={styles.actions}><div className={styles.buttons}>
-        <Link className={styles.primaryLink} to={dashboardPath("repo", card.repo.id) + search}>Open repo settings</Link>
-      </div></div>;
+      : <MissingFooter repo={card.repo} live={live} search={search} />;
   return <ReviewCard row={{ key, claim, reason }} category={card.category} attention home={home} footer={footer} />;
 }

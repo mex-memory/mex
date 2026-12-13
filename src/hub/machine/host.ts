@@ -19,7 +19,13 @@ export interface HubHostOptions {
   readonly home?: string;
   readonly cache?: string;
   readonly log?: (line: string) => void;
+  /** Test seams: the built worker file and how long it may take to say it is ready. */
+  readonly workerScript?: string;
+  readonly startTimeoutMs?: number;
 }
+
+/** A worker that neither answers nor exits is stopped, so the next tick can try again. */
+const WORKER_START_TIMEOUT_MS = 20_000;
 
 export class BackgroundHubHost {
   #worker: Worker | undefined;
@@ -71,7 +77,7 @@ export class BackgroundHubHost {
           return;
         }
       }
-      const script = workerScript();
+      const script = this.options.workerScript ?? workerScript();
       if (script) this.#worker = await this.#startWorker(script);
       else {
         // Running from source (tests): no built worker, so serve on this thread.
@@ -99,7 +105,13 @@ export class BackgroundHubHost {
         else if (message?.type === "error") { cleanup(); reject(new Error(message.message ?? "The MEX dashboard could not start.")); }
       };
       const onExit = (code: number) => { cleanup(); reject(new Error(`The MEX dashboard stopped (code ${code}).`)); };
-      const cleanup = () => { worker.off("message", onMessage); worker.off("exit", onExit); };
+      const timer = setTimeout(() => {
+        cleanup();
+        void worker.terminate();
+        reject(new Error("The MEX dashboard didn't start in time. It will try again."));
+      }, this.options.startTimeoutMs ?? WORKER_START_TIMEOUT_MS);
+      timer.unref();
+      const cleanup = () => { clearTimeout(timer); worker.off("message", onMessage); worker.off("exit", onExit); };
       worker.on("message", onMessage);
       worker.once("exit", onExit);
       worker.on("error", (error) => {
