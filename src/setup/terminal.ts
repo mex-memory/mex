@@ -294,33 +294,19 @@ export async function runTerminalSetup(options: SetupRunOptions): Promise<SetupR
             validated = result;
           }
           throwIfSetupAborted(abort.signal);
-          update({ screen: "progress", completedSteps: view.activeStep ? [...new Set([...view.completedSteps, view.activeStep])] : view.completedSteps,
-            activeStep: undefined, phaseStartedAt: Date.now(), lastActivityAt: Date.now(), progress: undefined,
-            detail: "Opening the setup completion page…", error: undefined });
-          const { runSetupHubCommand } = await import("../hub/command.js");
-          let listening = false;
-          await runSetupHubCommand({
-            projectRoot, initialMode: mode, port: options.port, openBrowser: options.openBrowser !== false,
-            signal: abort.signal,
-            onListening: ({ bootstrapUrl }) => { listening = true; update({ screen: "hub", hubUrl: bootstrapUrl,
-              detail: mode === "code-repo"
-                ? "Continue in your browser to review the setup commit, finish optional details, and open Hub."
-                : "Agent memory is ready. Finish the optional details in your browser." }); },
-            onMessage: detail => update({ detail }),
-          });
-          if (!listening) throwIfSetupAborted(abort.signal);
           const { projectSetupStatus } = await import("../hub/setup/readiness.js");
           const finished = await projectSetupStatus(projectRoot);
+          const notices = `${validated.coverageNotice ? ` ${validated.coverageNotice}` : ""}${validated.groundingNotice ? ` ${validated.groundingNotice}` : ""}`;
           const message = finished.mode === "agent-memory" || finished.ready
-            ? `Setup complete. Hub stopped.${validated.coverageNotice ? ` ${validated.coverageNotice}` : ""}${validated.groundingNotice ? ` ${validated.groundingNotice}` : ""} Run \`mex hub\` to open Hub again.`
-            : `${validated.message} Hub stopped. Run \`mex setup --browser\` to reopen the completion page.`;
+            ? `Setup complete.${notices} Run \`mex\` to open the dashboard.`
+            : `${validated.message}${notices} Run \`mex\` to open the dashboard.`;
           outcome = { outcome: "complete", exitCode: 0, message };
         } catch (error) {
           if (abort.signal.aborted) throw error;
           const detail = error instanceof SetupError ? error.userMessage : error instanceof Error ? error.message : String(error);
           const rawDiagnostic = error instanceof Error && error.message !== detail ? error.message : undefined;
           const diagnostic = rawDiagnostic ? `\nDiagnostics: ${rawDiagnostic}` : "";
-          const recovery = `${validated ? "Setup is ready; the Hub could not start." : "Setup could not finish."} Resolve the problem and retry.`;
+          const recovery = "Setup could not finish. Resolve the problem and retry.";
           update({ screen: "error", error: detail, detail: rawDiagnostic ? `${rawDiagnostic}\n${recovery}` : recovery, stopping: false });
           const action = await choose();
           throwIfSetupAborted(abort.signal);
@@ -382,7 +368,6 @@ function previewSetup(projectRoot: string, mode: "code-repo" | "agent-memory", t
     ? "Would preserve and verify the populated scaffold."
     : "Would populate the scaffold with a selected agent or the manual prompt.");
   if (mode === "code-repo") console.log("Would capture grounding, give remaining files their Wiki ids, link and index the Wiki, then validate the result.");
-  console.log("Interactive setup would then open the Hub completion page.");
   const message = "Dry run complete. Population and validation were not run.";
   console.log(message);
   return { outcome: "dry-run", exitCode: 0, message };

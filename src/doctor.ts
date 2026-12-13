@@ -4,9 +4,9 @@ import chalk from "chalk";
 import type { MexConfig } from "./types.js";
 import { runStatus } from "./status.js";
 
-/** The 0.9 doctor reads the same snapshot as status and adds fixes. */
+/** The 0.9 doctor: the status snapshot with its problems and fixes. */
 export async function runStatusDoctor(options: { json?: boolean } = {}): Promise<void> {
-  await runStatus({ ...options, doctor: true });
+  await runStatus(options);
 }
 
 export async function runDoctorBackups(json: boolean): Promise<void> {

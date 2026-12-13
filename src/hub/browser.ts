@@ -9,7 +9,7 @@ export interface BrowserLauncherDependencies {
 }
 
 /**
- * Best-effort browser launch for the local Project Hub.
+ * Best-effort browser launch for the local MEX dashboard.
  *
  * The URL must already be bound to MEX's IPv4 loopback origin. Commands and
  * arguments are fixed per platform and are never passed through a shell.

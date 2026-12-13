@@ -89,7 +89,7 @@ it("doctor says the path is past the Windows limit and does not call the map mis
     const sentence = longPathLimitSentence(realPath(root).length);
     expect(line).toMatchObject({ plain: true, detail: sentence });
     expect(scripted.calls).toBe(1);
-    const text = formatStatus(view(), { doctor: true, codeMap: line, now: Date.parse(observedAt) });
+    const text = formatStatus(view(), { codeMap: line, now: Date.parse(observedAt) });
     expect(text).toContain(`! ${sentence}`);
     expect(text).not.toContain("Code map:");
     expect(text).not.toContain("isn't a git repo");

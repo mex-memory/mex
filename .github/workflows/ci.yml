@@ -193,7 +193,7 @@ jobs:
       - name: Run evaluator tests
         run: npm run eval:test
       - run: npm run build
-      - name: Smoke test packed Project Hub
+      - name: Smoke test the packed install
         run: npm run test:hub:package
       - name: Smoke test packed graph CLI
         shell: bash
@@ -445,21 +445,13 @@ jobs:
           src/statechart/__tests__/contract.test.ts
           src/statechart/__tests__/repository.test.ts
           src/statechart/__tests__/checker.test.ts
-          test/hub-diagrams-integration.test.ts
       - name: Run platform-sensitive setup end-to-end tests
         if: matrix.part == 'contract'
         # The full interruption matrix runs on Linux in `npm run test`; here only the
         # cases that touch process launching, line endings and killing a process tree.
         run: >-
           npx vitest run --maxWorkers=1 test/setup-e2e-matrix.test.ts
-          -t "populates through the real launcher|fresh clone|setup process is killed|second setup"
-      - name: Run terminal setup acceptance in a Windows console
-        # node-pty is not a project dependency (#311): only this job needs it.
-        if: runner.os == 'Windows' && matrix.part == 'storage-package'
-        shell: bash
-        run: |
-          npm install --no-save --package-lock=false --no-audit --no-fund node-pty@1.1.0
-          npx vitest run --maxWorkers=1 test/setup-terminal-conpty.test.ts
+          -t "populates through the real launcher|fresh clone|second setup"
       - run: npm run build
         if: matrix.part == 'storage-package'
       - name: Check controls through the built CLI

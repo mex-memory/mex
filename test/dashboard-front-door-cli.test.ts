@@ -463,15 +463,17 @@ it("Q10 keeps hub hidden and opens the dashboard even with terminal selected", a
   expect(f.browserLinks().map(url => url.href)).toEqual([link(result.stdout).href]);
 });
 
-it("Q10 keeps the 0.8 launcher for a repo with a ROUTER file", async () => {
+it("Q10 opens the dashboard, not the 0.8 Hub, for a repo with a ROUTER file", async () => {
   const f = newFixture();
   f.gitRepo();
   mkdirSync(join(f.root, ".mex"));
   writeFileSync(join(f.root, ".mex", "ROUTER.md"), "# 0.8 router\n");
   await f.ui();
-  const result = await f.run(["hub", "--no-open"], { stopAfter: "Press Ctrl+C to stop." });
-  expect(result.stderr, result.stdout).toContain("This is the 0.8 Hub.");
-  expect(result.stdout, result.stderr).toContain("Project Hub setup wizard running");
+  await f.serve();
+  const result = await f.run(["hub", "--no-open"]);
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout + result.stderr).not.toMatch(/0\.8 Hub|Project Hub|setup wizard/u);
+  link(result.stdout);
   expect(f.browserLinks()).toEqual([]);
 });
 

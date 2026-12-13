@@ -426,7 +426,7 @@ function allTypeScriptFiles(): string[] {
  * checks complement this dependency guard: command names are a closed catalog,
  * and no event accepts query text, paths, artifact IDs, or arbitrary properties.
  */
-const TELEMETRY_COMPOSITION_ROOTS = ["src/cli.ts", "src/hub/command.ts"];
+const TELEMETRY_COMPOSITION_ROOTS = ["src/cli.ts"];
 // The machine worker and its existing writer use the counter/reporting layers;
 // neither accepts Wiki arguments. The update notice is a separate bounded
 // network operation at the bare interactive CLI entry point. The terminal and
@@ -813,7 +813,6 @@ describe("no unscoped scaffold writes", () => {
       "src/install/files.ts": "atomically writes byte-rechecked regular files from install, setup and generated-rule journals; callers check ownership and redirected paths are refused",
       "src/install/index.ts": "purges only the resolved machine record/home trees after settings restoration, stopped-background checks and a complete link/junction inspection; never Wiki content",
       "src/hub/machine/secret.ts": "creates or replaces only the per-home Hub secret (0600) in the MEX home, via temp file plus link or rename; never a repo file",
-      "src/hub/setup/commit.ts": "manages temporary and preserved Git indexes for explicit revision-reviewed setup commits; never edits Wiki content",
       "src/config.ts": "writes config.json",
       "src/global-config.ts": "writes the global config and telemetry id",
       "src/events.ts": "appends to events/decisions.jsonl",

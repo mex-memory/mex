@@ -340,7 +340,8 @@ function deepAnalysisStatus(reader: RecordReader, projectId: string, now: number
 function ago(at: string, now: number): string {
   return relativeTime(at, now) ?? "earlier";
 }
-export function formatStatus(view: StatusView, options: { doctor?: boolean; now?: number; ascii?: boolean; codeMap?: CodeMapLine; rich?: Rich; mode?: ScreenMode } = {}): string {
+/** The text `mex doctor` prints. */
+export function formatStatus(view: StatusView, options: { now?: number; ascii?: boolean; codeMap?: CodeMapLine; rich?: Rich; mode?: ScreenMode } = {}): string {
   const now = options.now ?? Date.now(), lines: string[] = [];
   if (view.repository) lines.push(`MEX ${view.version} · ${view.repository.state} in this repo · capture ${view.repository.capture}`, "");
   lines.push(view.outputLevers === "on" ? "Output levers on" : "Output levers off; turn on: mex config set levers.output on", "");
@@ -352,10 +353,9 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
   for (const name of view.agentsComingLater ?? []) lines.push(`  ${name} ${AGENT_SUPPORT_LATER}`);
   lines.push(`  ${view.binary.state === "native" ? "✓" : "!"} Hook binary ${view.binary.state === "native" ? `${view.binary.version || "unknown version"} (native)` : view.binary.state}`);
   const errors = view.hookErrors;
-  const late = lateHookErrors(errors, now, view.hooksSetAside);
-  if (errors && (options.doctor ? errors.total > 0 : late.length > 0)) {
+  if (errors && errors.total > 0) {
     const since = hookErrorDate(errors.first);
-    if (options.doctor) {
+    {
       const coded = hookErrorCodeLines(errors);
       if (coded) lines.push("", `Hook errors: ${errors.total} since ${since} · your agents kept working`, ...coded);
       else {
@@ -370,11 +370,9 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
           .replace(/[\u0000-\u001f\u007f-\u009f\u2028\u2029]/gu, " ").trimEnd();
         lines.push(`  ${hookErrorDate(error.at)} ${time}  ${text}`);
       }
-    } else {
-      lines.push("", `Hook errors: ${late.length} in the last 7 days · see mex doctor for details`);
     }
   }
-  if (options.doctor && view.hooksSetAside?.length) lines.push("", setAsideLine(view.hooksSetAside));
+  if (view.hooksSetAside?.length) lines.push("", setAsideLine(view.hooksSetAside));
   if (view.repository) {
     lines.push("", "Knowledge here");
     const k = view.knowledge;
@@ -393,22 +391,19 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
   lines.push(b ? `  ${b.waiting ? `${b.waiting} ${b.waiting === 1 ? "job" : "jobs"} waiting` : "No jobs waiting"}${b.running ? ` · ${b.running} running` : ""} · last run: ${b.lastRun ? `${b.lastRun.name}, ${ago(b.lastRun.at, now)}` : "none recorded"}` : "  Jobs: unknown");
   if (b?.helper) lines.push(`  ${b.helper}`);
   lines.push(u ? `  Model use for MEX this week: ${u.runs} runs, ${u.percent === null ? "share of your usage unknown" : `${u.percent.toFixed(1)}% of your usage (estimate)`} (cap ${u.capPercent}%)` : "  Model use: unknown");
-  if (options.doctor) {
-    const problems = statusProblems(view, now);
-    lines.push("", "Problems", ...(problems.length ? problems.map(problem => `  ✗ ${problem}`) : ["  No recorded problems."]));
-    if (view.agents.some(agent => agent.agent === "codex" && agent.installed && !agent.lastCall)) lines.push("  Codex hook trust is unknown: open Codex, run /hooks.");
-  }
+  const problems = statusProblems(view, now);
+  lines.push("", "Problems", ...(problems.length ? problems.map(problem => `  ✗ ${problem}`) : ["  No recorded problems."]));
+  if (view.agents.some(agent => agent.agent === "codex" && agent.installed && !agent.lastCall)) lines.push("  Codex hook trust is unknown: open Codex, run /hooks.");
   lines.push("", view.repository ? 'Next: mex note "<fact>" adds a note · mex off turns MEX off here' : "Next: run mex in a repo to turn MEX on there");
   const text = lines.join("\n");
   return options.ascii ? text.replace(/·/gu, "-").replace(/✓/gu, "ok").replace(/✗/gu, "!") : text;
 }
-export async function runStatus(options: { json?: boolean; doctor?: boolean } = {}): Promise<void> {
+/** `mex doctor`: the status view, the database health, the code map and the problems with their fixes. */
+export async function runStatus(options: { json?: boolean } = {}): Promise<void> {
   const view = readStatus();
-  if (options.doctor) {
-    const { recordDatabaseHealth } = await import("./record/health.js");
-    view.database = recordDatabaseHealth();
-  }
-  const problems = options.doctor ? statusProblems(view) : undefined;
+  const { recordDatabaseHealth } = await import("./record/health.js");
+  view.database = recordDatabaseHealth();
+  const problems = statusProblems(view);
   if (view.deepAnalysis && view.deepAnalysisPaused && view.repository?.state === "on") {
     const { backgroundStatus } = await import("./record/background.js");
     const status = attempt(() => {
@@ -418,11 +413,10 @@ export async function runStatus(options: { json?: boolean; doctor?: boolean } = 
     });
     if (status?.enabled && status.running && !status.hold) view.deepAnalysis += BACKGROUND_RESUME;
   }
-  // Only doctor inspects the code map; status stays a read of records.
-  const codeMap = options.doctor ? await readCodeMap() : undefined;
+  const codeMap = await readCodeMap();
   const mode = screenMode();
   const rich = !mode.plain && !mode.ascii ? new Rich(process.env, Math.min(mode.width ?? 100, 100)) : undefined;
-  console.log(options.json ? JSON.stringify({ ...view, ...(problems ? { problems } : {}), ...(codeMap ? { codeMap } : {}) }, null, 2)
-    : formatStatus(view, { ...options, codeMap, mode, rich, ascii: !process.stdout.isTTY || process.env.TERM === "dumb" }));
-  if (problems?.length) process.exitCode = 1;
+  console.log(options.json ? JSON.stringify({ ...view, problems, ...(codeMap ? { codeMap } : {}) }, null, 2)
+    : formatStatus(view, { codeMap, mode, rich, ascii: !process.stdout.isTTY || process.env.TERM === "dumb" }));
+  if (problems.length) process.exitCode = 1;
 }

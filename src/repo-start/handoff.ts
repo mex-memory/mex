@@ -3,15 +3,8 @@
  * without asking anything, then prints the question for the agent to put to
  * the person and the exact command to run on yes. Nothing paid starts here.
  */
-import { existsSync } from "node:fs";
-import { join } from "node:path";
 import { runRepoStart, type RepoStartOptions } from "./command.js";
 import { FOLDER_COMMAND, FOLDER_QUESTION } from "./folder.js";
-
-/** A 0.8 one-step setup already under way here keeps going with plain `mex setup next`. */
-export function legacySetupNextInProgress(projectRoot: string): boolean {
-  return existsSync(join(projectRoot, ".mex", "local", "setup-next", "brief.json"));
-}
 
 export async function runSetupHandoff(options: RepoStartOptions = {}): Promise<number> {
   const write = options.write ?? ((line: string) => process.stdout.write(`${line}\n`));

@@ -7,7 +7,7 @@ import { modelBudgetSnapshot } from "./budget-queue.js";
 
 const DAY_MS = 86_400_000;
 
-/** The same seven UTC calendar days and estimated share used by `mex status`. */
+/** The same seven UTC calendar days and estimated share used by `mex doctor`. */
 export function readModelUse(reader: Pick<RecordReader, "all" | "setting"> | undefined, now: number) {
   if (!reader) return { runs: 0, percent: null, capPercent: modelCapPercent(), estimated: true as const };
 

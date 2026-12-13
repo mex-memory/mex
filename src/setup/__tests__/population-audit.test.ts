@@ -9,7 +9,6 @@ import { runSetupNext } from "../next.js";
 import { createPlanState, loadPlanState, savePlanState } from "../subsystem-state.js";
 import { createSetupScaffold } from "../phases.js";
 import { isScaffoldPopulated, runSetup } from "../index.js";
-import { HubSetupRunner } from "../../hub/setup/runner.js";
 import * as population from "../headless-population.js";
 import * as graph from "../../graph/status.js";
 const roots: string[] = [];
@@ -118,7 +117,7 @@ describe("template population and finalization", () => {
     expect(after.queue?.finalized).toBe(true); expect(launch).not.toHaveBeenCalled();
   });
   for (const mode of ["code-repo", "agent-memory"] as const) for (const completedPlan of [false, true]) {
-    it.each(["engine", "terminal", "Hub", "next"])(`finalizes authored ${mode} through %s without agents or a new plan (stored=${completedPlan})`, async driver => {
+    it.each(["engine", "terminal", "next"])(`finalizes authored ${mode} through %s without agents or a new plan (stored=${completedPlan})`, async driver => {
       const root = fixture(); leftover(root); write(root, "config.json", JSON.stringify({ setupMode: mode, aiTools: [] }));
       if (mode === "code-repo") { execFileSync("git", ["init", "-q"], { cwd: root }); writeFileSync(join(root, "index.ts"), "export function ready() { return true; }\n"); }
       if (completedPlan) {
@@ -137,11 +136,6 @@ describe("template population and finalization", () => {
           expect(result.outcome).toBe("complete"); return lines.join("\n");
         }
         if (driver === "next") { const result = await runSetupNext({ projectRoot: root }); expect(result.status, result.output).toBe("complete"); expect(result.taskFile).toBeUndefined(); return result.output; }
-        if (driver === "Hub") {
-          const runner = new HubSetupRunner({ projectRoot: root });
-          try { runner.start({ mode, tools: [] }); await vi.waitFor(() => expect(runner.snapshot().status).not.toBe("running"), { timeout: 30_000 }); expect(runner.snapshot().status).not.toBe("failed"); return runner.snapshot().message; }
-          finally { await runner.shutdown(); }
-        }
         const result = await runHeadlessSetup({ projectRoot: root, mode, tools: [] }); expect(result.ready).toBe(true); return result.message;
       };
       expect(await run()).toContain("context/stack.md"); expect(readFileSync(join(root, ".mex/context/stack.md"), "utf8")).not.toContain("[YYYY-MM-DD]");
