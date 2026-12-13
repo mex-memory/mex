@@ -81,6 +81,8 @@ describe("bare mex in a repository", () => {
 
   it("gives agent callers the short next step", () => {
     const f = fixture();
+    // The dashboard is the default; this checks terminal setup, the saved ui=terminal choice.
+    expect(f.run(["config", "set", "ui", "terminal"]).status).toBe(0);
     const result = f.run([], { env: { CLAUDECODE: "1" } });
     expect(result.status, result.stderr).toBe(0);
     expect(result.stdout).toContain('Saved notes reach new sessions; mex note "<fact>" adds one.');
@@ -115,7 +117,9 @@ describe("bare mex in a repository", () => {
     expect(setup).toMatchObject({ version: 1, caller: "script", exclude: { file: f.exclude, block: true } });
     expect(Number.isInteger(setup.ms)).toBe(true);
 
-    // `mex setup` is an alias; a second run journals nothing new.
+    // `mex setup` is an alias; a second run journals nothing new. An agent gets the dashboard
+    // unless terminal setup is the saved choice.
+    expect(f.run(["config", "set", "ui", "terminal"]).status).toBe(0);
     const again = f.run(["setup"], { env: { CLAUDECODE: "1" } });
     expect(again.status, again.stderr).toBe(0);
     expect(again.stdout.split("\n")[0]).toBe("MEX - repo");
