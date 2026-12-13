@@ -117,20 +117,6 @@
 
 @container (max-width: 650px) {
   .layout { grid-template-columns: minmax(0, 1fr); gap: 14px; }
-  .sectionNav { display: none; }
-  .mobileNav {
-    display: grid;
-    grid-template-columns: auto minmax(0, 1fr);
-    align-items: center;
-    justify-items: end;
-    gap: 10px;
-    padding: 8px 10px 8px 12px;
-    border: 1px solid var(--border);
-    border-radius: var(--radius-lg);
-    color: var(--text-secondary);
-    background: var(--surface-subtle);
-    font-size: 12px;
-  }
 }
 
 @container (max-width: 410px) {
@@ -144,9 +130,6 @@
   .page { gap: 15px; }
   .sections { gap: 14px; }
   .section { scroll-margin-top: 12px; }
-  .mobileNav select { min-height: 38px; }
-  .mobileNav [data-slot="native-select-icon"],
-  .checkoutSelect [data-slot="native-select-icon"] { inset-block-start: calc(50% - 7px); }
   .rowAction [data-slot="button"] { min-height: 44px; }
 }
 .saved {
@@ -156,15 +139,13 @@
   line-height: 1.25;
 }
 
-.saved > span,
-.deadline {
+.saved > span {
   display: inline-flex;
   align-items: center;
   gap: 4px;
 }
 
-.saved svg,
-.deadline svg {
+.saved svg {
   width: 12px;
   height: 12px;
   flex: none;
@@ -216,48 +197,15 @@
   background: var(--card);
 }
 
-.powerGroup {
-  min-width: 0;
-}
-
-@container (min-width: 850px) {
-  .powerGroups {
-    display: grid;
-    grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr);
-  }
-
-  .powerGroup + .powerGroup { border-inline-start: 1px solid var(--border); }
-}
-
-.rowGroup {
-  margin: 0;
-  padding: 7px 18px;
-  border-top: 1px solid var(--border);
-  color: var(--text-secondary);
-  background: var(--surface-subtle);
-  font-size: 12px;
-  font-weight: 550;
-  line-height: 1.4;
-}
-
 .path {
   font-family: var(--font-mono, "IBM Plex Mono", monospace);
   font-size: 11px;
   overflow-wrap: anywhere;
 }
 
-.settingNote,
-.deadline {
+.settingNote {
   display: flex;
   margin-top: 3px;
-  color: var(--muted-foreground);
-}
-
-.checkoutSelect.checkoutSelect {
-  width: 126px;
-}
-
-.checkoutSelect select:disabled {
   color: var(--muted-foreground);
 }
 
@@ -301,17 +249,6 @@
   cursor: default;
 }
 
-.dateForm {
-  display: grid;
-  min-width: 0;
-  gap: 16px;
-}
-
-.dateForm input {
-  margin-top: 6px;
-}
-
-.dateForm code,
 .rowDescription code {
   font-family: var(--font-mono, "IBM Plex Mono", monospace);
   overflow-wrap: anywhere;
@@ -327,9 +264,7 @@
 }
 
 @container (max-width: 410px) {
-  .rowGroup,
   .sectionNote { padding-inline: 12px; }
-  .checkoutSelect.checkoutSelect { width: 115px; }
 }
 
 @media (max-width: 720px) {
@@ -340,7 +275,6 @@
   }
 
   .segment { min-height: 38px; }
-  .checkoutSelect select { min-height: 40px; }
 }
 
 
