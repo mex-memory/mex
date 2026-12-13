@@ -1,9 +1,7 @@
 import { AxeBuilder } from "@axe-core/playwright";
 import { expect, test, type Page } from "@playwright/test";
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { once } from "node:events";
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, readdirSync, rmSync, writeFileSync } from "node:fs";
-import { createServer as createPort } from "node:net";
 import type { AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -12,11 +10,9 @@ import { fileURLToPath } from "node:url";
 import { createServer, type ViteDevServer } from "vite";
 import { parseEntry, serializeEntry, type KnowledgeEntry } from "../../src/knowledge/entry.js";
 import { finishLearnedReview } from "../../src/knowledge/mutations.js";
-import { AGENT_VARIABLES } from "../../src/repo-start/caller.js";
 import { openRecord, projectIdentity } from "../../src/record/index.js";
 import { checkoutKey } from "../../src/record/project.js";
-import { sandboxPath, withPath } from "./sandbox-path.js";
-
+import { freePort, isolatedEnv, signIn, stop } from "./live-mex.js";
 
 const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 const web = fileURLToPath(new URL("../../packages/hub-web/", import.meta.url));
@@ -119,63 +115,6 @@ test.describe("Items layout", () => {
     }
   });
 });
-
-function isolatedEnv(root: string): NodeJS.ProcessEnv {
-  const env = { ...process.env, MEX_HOME: root, HOME: root, USERPROFILE: root, CLAUDE_CONFIG_DIR: join(root, "claude"),
-    CODEX_HOME: join(root, "codex"), MEX_SETUP_BACKGROUND_AGENTS: "0", MEX_BACKGROUND: "0", MEX_OFFLINE: "1",
-    MEX_TELEMETRY: "0", DO_NOT_TRACK: "1", GIT_CONFIG_GLOBAL: join(root, "gitconfig"), GIT_CONFIG_NOSYSTEM: "1",
-    ...Object.fromEntries(AGENT_VARIABLES.map(variable => [variable, ""])) };
-  return withPath(env, sandboxPath(join(root, "bin")));
-}
-
-async function freePort() {
-  const server = createPort();
-  server.listen(0, "127.0.0.1");
-  await once(server, "listening");
-  const port = (server.address() as AddressInfo).port;
-  const closed = once(server, "close");
-  server.close();
-  await closed;
-  return port;
-}
-
-async function stop(child: ChildProcess) {
-  if (child.exitCode !== null || child.signalCode !== null || !child.pid) return;
-  const done = once(child, "exit", { signal: AbortSignal.timeout(8_000) });
-  const kill = setTimeout(() => child.kill("SIGKILL"), 4_000);
-  child.kill("SIGTERM");
-  try { await done; }
-  finally { clearTimeout(kill); }
-}
-
-function signIn(child: ChildProcess): Promise<string> {
-  return new Promise((resolve, reject) => {
-    let out = "";
-    let diagnostics = "";
-    const timer = setTimeout(() => finish(new Error("MEX did not start: " + diagnostics)), 8_000);
-    const onStdout = (chunk: Buffer) => {
-      out = (out + chunk.toString()).slice(-16_384);
-      const url = /http:\/\/127\.0\.0\.1:\d+\/[^\s]*#token=[A-Za-z0-9_-]+(?=\r?\n)/u.exec(out)?.[0];
-      if (url) finish(undefined, url);
-    };
-    const onStderr = (chunk: Buffer) => { diagnostics = (diagnostics + chunk.toString()).slice(-4_096); };
-    const onExit = () => finish(new Error("MEX stopped before signing in: " + diagnostics));
-    const onError = (error: Error) => finish(error);
-    function finish(error?: Error, url?: string) {
-      clearTimeout(timer);
-      child.stdout?.off("data", onStdout);
-      child.stderr?.off("data", onStderr);
-      child.off("exit", onExit);
-      child.off("error", onError);
-      if (error) reject(error);
-      else resolve(url!);
-    }
-    child.stdout?.on("data", onStdout);
-    child.stderr?.on("data", onStderr);
-    child.once("exit", onExit);
-    child.once("error", onError);
-  });
-}
 
 type Repo = { id: string; path: string };
 function fixture() {
