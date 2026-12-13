@@ -26,12 +26,22 @@ if (isMainModule) {
   } else if (process.argv[2] === "__background" && (process.argv.length === 3 || process.argv.length === 4)) {
     // MEX's own background process: no telemetry, notices or command parsing.
     // The optional fourth argument is this home, so uninstall can tell two homes apart.
-    const { runBackground } = await import("./record/background.js");
+    // A cold start reuses compiled code, so the dashboard answers sooner after `mex` starts this process.
+    modules.enableCompileCache?.();
     const home = process.argv[3];
+    // Started for the dashboard: load its server code on its own thread while the job code loads here.
+    const recordHome = home ?? process.env.MEX_RECORD_HOME;
+    const [hubWorker, { runBackground }] = await Promise.all([
+      import("./hub/machine/prewarm.js")
+        .then(({ prewarmHubWorker }) => prewarmHubWorker({ home: recordHome }))
+        .catch(() => undefined), // The host starts a fresh worker if loading early fails.
+      import("./record/background.js"),
+    ]);
     // The script is what a memory stop starts again. Without it the worker exits and the job waits.
     const reason = await runBackground({
       ...(process.argv[1] ? { entry: process.argv[1] } : {}),
       ...(home ? { home } : {}),
+      ...(hubWorker ? { hubWorker } : {}),
     });
     const code = reason === "error" ? 1 : 0;
     // Leave once the last log line has reached the log file. An open handle must not keep a duplicate helper alive.

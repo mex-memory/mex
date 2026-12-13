@@ -6,8 +6,9 @@ import type { Pull } from "./forge.js";
 import { repoPath } from "./git.js";
 import { ImportFile, MAX_SESSIONS, SESSIONS_PER_BATCH } from "./session-import.js";
 import { repository } from "./source.js";
+import { LEARN_KIND } from "./kind.js";
 
-export const LEARN_KIND = "learn-deeper";
+export { LEARN_KIND };
 export const LEARN_COMMAND = "mex learn";
 export const DEEP_ANALYSIS = "Deep analysis";
 /** The review list asks a person about at most this many waiting rules per run; the rest stay listed. */

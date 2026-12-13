@@ -9,6 +9,7 @@ import { clearByMs, holdForModelWait, soonStillWaits, withWaitUntil, type WaitHo
 import { readUsageLimit, type UsageLimitPause } from "../learn-deeper/usage-limit.js";
 import { checkpointLearningRows } from "./learning-rows.js";
 import { MEMORY_HOLD_REASON } from "./memory-restart.js";
+import { ownerId, ownerPid, processAlive } from "./owner.js";
 
 /**
  * One job model for the whole machine, stored in record.db `jobs` / `job_results`.
@@ -30,6 +31,7 @@ import { MEMORY_HOLD_REASON } from "./memory-restart.js";
  */
 
 export const TERMINAL_STATES: readonly JobState[] = ["done", "done with gaps", "failed", "cancelled"];
+export { ownerId, ownerPid, processAlive } from "./owner.js";
 
 /** Every allowed transition, in one place. Anything else is refused. */
 export const JOB_TRANSITIONS: Readonly<Record<JobState, readonly JobState[]>> = {
@@ -278,19 +280,6 @@ export function requestJob(writer: RecordWriter, id: string, action: "pause" | "
   if (action !== "cancel" || requested.state !== "queued" || requested.request !== "cancel") return requested;
   const owned = claim(writer, ownerId("foreground"), new Set([id]));
   return owned ? finishCancellation(writer, owned, kinds.get(owned.kind)!) : getJob(writer.db, id) ?? requested;
-}
-
-/** Process ids in owner strings let recovery tell a dead runner from a live one. */
-export function ownerId(role: "background" | "foreground", pid = process.pid): string {
-  return `${role}:${pid}:${randomUUID().slice(0, 8)}`;
-}
-export function ownerPid(owner: string): number | undefined {
-  const pid = Number(owner.split(":")[1]);
-  return Number.isSafeInteger(pid) && pid > 0 ? pid : undefined;
-}
-export function processAlive(pid: number): boolean {
-  try { process.kill(pid, 0); return true; }
-  catch (error) { return (error as NodeJS.ErrnoException).code === "EPERM"; }
 }
 
 /**
