@@ -38,6 +38,7 @@ afterAll(() => { if (hookFolder) rmSync(hookFolder, { recursive: true, force: tr
 let base: string, home: string, binary: string, writer: RecordWriter, cookie: string, csrf: string;
 let app: ReturnType<typeof createMachineHubApp>;
 let useBinary: (path: string) => void;
+let restart: () => void;
 
 const location = () => ({ home, isNetwork: () => false });
 const git = (root: string, ...args: string[]) => children.execFileSync("git",
@@ -54,7 +55,12 @@ beforeEach(() => {
   csrf = signed.session.csrfToken;
   const env = { MEX_HOOK_BINARY: binary };
   useBinary = path => { env.MEX_HOOK_BINARY = path; };
-  app = createMachineHubApp({ ...location(), sessions, now, homeId: "test", version: "test", mode: "terminal", env });
+  restart = () => {
+    app?.close();
+    app = createMachineHubApp({ ...location(), sessions, now, homeId: "test", version: "test", mode: "terminal", env });
+  };
+  app = undefined!;
+  restart();
 });
 
 afterEach(() => {
@@ -213,11 +219,64 @@ describe("Rule files", () => {
     expect(queued).toMatchObject({ state: "waiting", files: preview.files, agents: ["claude-code"] });
     expect(existsSync(join(scope.checkout, generatedPath))).toBe(false);
     put(beat, JSON.stringify({ ...active, ended: new Date().toISOString() }));
+    // One wait check (2 s) and one worker process (about 2 s on Windows) before the update lands.
     await vi.waitFor(async () => {
       expect((await rules(scope)).update?.state).toBe("updated");
-    }, { timeout: 4_500, interval: 110 });
+    }, { timeout: 12_000, interval: 110 });
     expect(readFileSync(join(scope.checkout, generatedPath), "utf8")).toContain("request ID");
-  }, 10_000);
+  }, 20_000);
+
+  it("keeps an update that waits for a session through a MEX restart, then applies it once the session ends", async () => {
+    const scope = repo();
+    put(join(scope.checkout, "CLAUDE.md"), "Your own instructions.\n");
+    note(scope, "Use one request ID per operation.");
+    const preview = await update(scope, "preview");
+    const beat = join(home, "heartbeats", "claude-code", "session");
+    const active = { cwd: scope.checkout, agent: "claude-code" };
+    put(beat, JSON.stringify(active));
+    expect((await update(scope, "apply", preview.revision)).state).toBe("waiting");
+    const saved = () => writer.db.prepare("SELECT count(*) AS n FROM settings WHERE scope=? AND key LIKE 'knowledge.rules.waiting.%'").get(scope.repoId)?.n;
+    expect(saved()).toBe(1);
+    restart();
+    const waiting = (await rules(scope)).update;
+    expect(waiting).toMatchObject({ state: "waiting", files: preview.files });
+    expect(existsSync(join(scope.checkout, generatedPath))).toBe(false);
+    put(beat, JSON.stringify({ ...active, ended: new Date().toISOString() }));
+    await vi.waitFor(async () => {
+      expect((await rules(scope)).update?.state).toBe("updated");
+    }, { timeout: 12_000, interval: 110 });
+    expect(readFileSync(join(scope.checkout, generatedPath), "utf8")).toContain("request ID");
+    expect(saved()).toBe(0);
+  }, 25_000);
+
+  it("finishes a restored update whose files were already written before a crash, without writing again", async () => {
+    const scope = repo();
+    put(join(scope.checkout, "CLAUDE.md"), "Your own instructions.\n");
+    note(scope, "Use one request ID per operation.");
+    const preview = await update(scope, "preview");
+    put(join(home, "heartbeats", "claude-code", "session"), JSON.stringify({ cwd: scope.checkout, agent: "claude-code" }));
+    expect((await update(scope, "apply", preview.revision)).state).toBe("waiting");
+    // The crash: the files were written, but the waiting row was never cleared.
+    rebuildNative({ ...location(), projectPath: scope.checkout }, { force: true });
+    const written = readFileSync(join(scope.checkout, generatedPath), "utf8");
+    rmSync(join(home, "heartbeats", "claude-code", "session"));
+    restart();
+    await vi.waitFor(async () => {
+      expect((await rules(scope)).update).toMatchObject({ state: "updated", files: [] });
+    }, { timeout: 12_000, interval: 110 });
+    expect(readFileSync(join(scope.checkout, generatedPath), "utf8")).toBe(written);
+    expect(writer.db.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'knowledge.rules.waiting.%'").get()?.n).toBe(0);
+  }, 25_000);
+
+  it("drops a saved wait that is corrupt or names a checkout that is gone", async () => {
+    const scope = repo();
+    writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(scope.repoId, "knowledge.rules.waiting.bad", "{not json");
+    writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(scope.repoId, "knowledge.rules.waiting.gone",
+      JSON.stringify({ repoId: scope.repoId, checkout: join(base, "gone"), digest: "a".repeat(64), view: { state: "preview", files: [], agents: [] } }));
+    restart();
+    expect((await rules(scope)).update).toBeUndefined();
+    expect(writer.db.prepare("SELECT count(*) AS n FROM settings WHERE key LIKE 'knowledge.rules.waiting.%'").get()?.n).toBe(0);
+  });
 
   it("can update now and replays a double click without another write", async () => {
     const scope = repo();

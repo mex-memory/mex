@@ -1,8 +1,10 @@
 import { spawn, type ChildProcess } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { existsSync } from "node:fs";
 import { fileURLToPath } from "node:url";
-import { MachineRuleWriteSchema, type MachineKnowledgeCheckout, type MachineKnowledgeRules, type MachineRuleUpdate } from "@mex/hub-contracts/machine";
+import { MachineRuleUpdateSchema, MachineRuleWriteSchema, type MachineKnowledgeCheckout, type MachineKnowledgeRules, type MachineRuleUpdate } from "@mex/hub-contracts/machine";
+import { z } from "zod";
+import { openRecord, openRecordReadOnly } from "../../record/index.js";
 import { liveSessions } from "../../knowledge/agents-in-use.js";
 import { recordLocation, type LocationOptions } from "../../record/location.js";
 import { ControlSnapshot } from "./control-snapshot.js";
@@ -16,6 +18,15 @@ const LIFETIME = 20 * 60_000;
 const UNAVAILABLE = "Rule files couldn’t be read.";
 const empty: MachineKnowledgeRules = { files: [], generated: [], conflicts: [] };
 const keyOf = ({ repoId, checkout }: MachineKnowledgeCheckout) => JSON.stringify([repoId, checkout]);
+/** An update waiting for a session to end survives a MEX restart in the record. */
+const WAITING_PREFIX = "knowledge.rules.waiting.";
+const waitingKey = (checkout: string) => WAITING_PREFIX + createHash("sha256").update(checkout).digest("hex").slice(0, 32);
+// The person approved it before the restart, from a session that no longer exists.
+const RESTORED = "";
+const SavedWait = z.object({
+  repoId: z.string().min(1).max(64), checkout: z.string().min(1).max(4096), digest: z.string().regex(/^[a-f0-9]{64}$/u),
+  view: MachineRuleUpdateSchema,
+}).strict();
 type Approval = { key: string; session: string; digest: string; expires: number; view: MachineRuleUpdate };
 type Work = { scope: MachineKnowledgeCheckout; approval: Approval; timer?: NodeJS.Timeout; busySince?: number };
 type Reply = { result: RulesResult } | { problem: { status: number; code: HubProblem; detail: string } };
@@ -31,7 +42,57 @@ export class RuleFilesData {
   #closed = false;
 
   constructor(private readonly location: LocationOptions, private readonly now: () => number,
-    private readonly env?: NodeJS.ProcessEnv) {}
+    private readonly env?: NodeJS.ProcessEnv) {
+    this.#restore();
+  }
+
+  /** Pick up the updates that were waiting when MEX stopped. */
+  #restore() {
+    let saved: Array<{ scope: string; key: string; value: string }> = [];
+    try {
+      const reader = openRecordReadOnly({ ...this.location, create: false });
+      try {
+        saved = reader?.all<{ scope: string; key: string; value: string }>(
+          "SELECT scope,key,value FROM settings WHERE key>=? AND key<? ORDER BY key LIMIT ?", WAITING_PREFIX, "knowledge.rules.waiting/", LIMIT * 4) ?? [];
+      } finally { reader?.close(); }
+    } catch { return; }
+    for (const row of saved) {
+      let wait: z.infer<typeof SavedWait> | undefined;
+      try { wait = SavedWait.parse(JSON.parse(row.value)); } catch { /* Forget a corrupt row below. */ }
+      const scope = wait && { repoId: wait.repoId, checkout: wait.checkout };
+      let valid = Boolean(wait && scope && row.scope === wait.repoId && row.key === waitingKey(wait.checkout) && this.#waiting.size < LIMIT);
+      if (valid) {
+        try { registeredKnowledgeCheckout(this.location, scope!); } catch { valid = false; }
+      }
+      if (!valid) { this.#forget(row.scope, row.key); continue; }
+      const key = keyOf(scope!);
+      const revision = randomUUID();
+      const view = { ...wait!.view, revision, state: "waiting" as const };
+      const approval: Approval = { key, session: RESTORED, digest: wait!.digest, expires: Infinity, view };
+      this.#approvals.set(revision, approval);
+      this.#schedule(key, { scope: scope!, approval });
+      this.#publish(key, view);
+    }
+  }
+
+  #save(scope: MachineKnowledgeCheckout, approval: Approval) {
+    try {
+      const writer = openRecord({ ...this.location, create: false, existingOnly: true });
+      try {
+        writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value")
+          .run(scope.repoId, waitingKey(scope.checkout), JSON.stringify({ repoId: scope.repoId, checkout: scope.checkout,
+            digest: approval.digest, view: { ...approval.view, revision: undefined } }));
+      } finally { writer.close(); }
+    } catch { /* It still waits in memory; only a restart would lose it. */ }
+  }
+
+  #forget(repoId: string, key: string) {
+    try {
+      const writer = openRecord({ ...this.location, create: false, existingOnly: true });
+      try { writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(repoId, key); }
+      finally { writer.close(); }
+    } catch { /* A stale row is checked against the files before it's ever applied. */ }
+  }
 
   get version() {
     return this.#version + [...this.#snapshots.values()].reduce((total, sample) => total + sample.version, 0);
@@ -84,7 +145,7 @@ export class RuleFilesData {
 
     const approval = this.#approvals.get(request.data.revision);
     const waiting = this.#waiting.get(key);
-    if (!approval || approval.key !== key || approval.session !== session || !waiting && approval.expires <= now) {
+    if (!approval || approval.key !== key || approval.session !== session && approval.session !== RESTORED || !waiting && approval.expires <= now) {
       throw new HubRequestError(409, "STALE_PREVIEW", "Check the changes again", "Open Update rule files to see the current changes.");
     }
     if (approval.view.files.some(file => file.masked)) throw failed("Review the hidden change in your editor first.");
@@ -118,13 +179,18 @@ export class RuleFilesData {
       if (result.update.state === "waiting") {
         if (!this.#waiting.has(key) && this.#waiting.size >= LIMIT) throw busy();
         const view = { ...approval.view, state: "waiting" as const, agents: result.update.agents };
+        if (!this.#waiting.has(key)) this.#save(scope, approval);
         this.#schedule(key, { scope, approval });
         this.#publish(key, view);
         return view;
       }
+      if (this.#waiting.has(key)) this.#forget(scope.repoId, waitingKey(scope.checkout));
       this.#clearWait(key);
       this.#approvals.delete(approval.view.revision!);
-      const view = result.update.state === "changed" ? this.#approve(key, approval.session, result) : result.update;
+      // A restart after the files were written leaves nothing to change: that update is done.
+      const finished = approval.session === RESTORED && result.update.state === "changed" && !result.update.files.length;
+      const view = finished ? { state: "updated" as const, files: [], agents: [], message: "Rule files updated." }
+        : result.update.state === "changed" ? this.#approve(key, approval.session, result) : result.update;
       this.#publish(key, view);
       this.#refresh();
       return view;
@@ -169,6 +235,7 @@ export class RuleFilesData {
           return;
         }
         this.#clearWait(key);
+        this.#forget(work.scope.repoId, waitingKey(work.scope.checkout));
         this.#publish(key, { state: "failed", files: [], agents: [], message: "Couldn't save; try again." });
       });
     }, 2_000);
