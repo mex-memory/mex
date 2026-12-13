@@ -108,6 +108,18 @@ describe("runMachineHub", () => {
     await run.finished;
   });
 
+  it("without a terminal, waits for a background process that is slower than the terminal budget", async () => {
+    let started: Promise<RunningMachineHub> | undefined;
+    const ensure = vi.fn(() => {
+      started = new Promise(resolve => setTimeout(resolve, BACKGROUND_WAIT_MS + 500))
+        .then(() => startMachineHub({ home, cache: home, port: 0, assetRoot: null, mode: "background", env: {} }));
+    });
+    const launched = await launchMachineHub({ home, cache: home, env: {}, ensure, noTerminalServer: true });
+    existingHub = await started;
+    expect(launched).toMatchObject({ mode: "background", port: existingHub!.port });
+    expect(launched.terminal).toBeUndefined();
+  }, 15_000);
+
   it("prints an SSH forwarding command and does not open a browser over SSH", async () => {
     const run = launch({ foreground: true, env: { SSH_CONNECTION: "1 2 3 4" } });
     expect(await run.ready).toBe("terminal");

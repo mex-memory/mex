@@ -22,6 +22,11 @@ import {
 
 /** Leaves about a second of the 3-second target for the command, the page and a terminal fallback. */
 export const BACKGROUND_WAIT_MS = 2_000;
+/**
+ * Run by an agent or a script there is no terminal to fall back to, so giving up early only fails.
+ * A cold background process can take over 3 s to answer on Windows.
+ */
+export const NO_TERMINAL_WAIT_MS = 10_000;
 const POLL_MS = 50;
 const IDENTITY_WAIT_MS = 900;
 
@@ -103,7 +108,8 @@ export async function launchMachineHub(options: MachineHubLaunchOptions = {}): P
         ...location, force: true, env: options.env, entry: options.entry, handover,
       });
       if (result === undefined || result.started || result.reason === "starting" || result.reason === "running") {
-        const remaining = (options.waitMs ?? BACKGROUND_WAIT_MS) - (performance.now() - start);
+        const budget = options.waitMs ?? (options.noTerminalServer ? NO_TERMINAL_WAIT_MS : BACKGROUND_WAIT_MS);
+        const remaining = budget - (performance.now() - start);
         found = await waitForHub(remaining, timeout => findLiveHub(location, homeId, timeout));
       }
       if (found?.mode === "background" && !replacement && (handover || (result?.started && result.replacing))) {
