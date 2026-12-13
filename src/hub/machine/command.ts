@@ -59,8 +59,6 @@ export interface MachineHubCommandOptions extends MachineHubLaunchOptions {
   readonly out?: (line: string) => void;
   readonly open?: (url: string) => BrowserLaunch | Promise<BrowserLaunch>;
   readonly signal?: AbortSignal;
-  /** Work the person needn't wait for, started once the link is on screen. */
-  readonly afterShown?: () => Promise<void> | void;
 }
 
 export interface FoundHub {
@@ -196,11 +194,9 @@ export async function runMachineHub(options: MachineHubCommandOptions): Promise<
     const browser = options.openBrowser && door.caller !== "script" && door.connection === "local" && !options.signal?.aborted
       ? await open(link) : undefined;
     for (const line of frontDoorLines(launch, door, link, { browser, terminalSetup: options.terminalSetup, backgroundFailed })) out(line);
-    const after = Promise.resolve().then(() => options.afterShown?.()).catch(() => { /* never changes the result */ });
     if (terminal) {
       await untilStopped(options.signal ? AbortSignal.any([terminal.stopped, options.signal]) : terminal.stopped);
     }
-    await after;
     return 0;
   } finally {
     await terminal?.close();

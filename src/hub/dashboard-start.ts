@@ -1,3 +1,4 @@
+import { healPersonalRules, maintainLauncher } from "../cli-upkeep.js";
 import { checkCommandHooks } from "../install/hook-command-check.js";
 import { backgroundUninstalled } from "../record/background-stop.js";
 import { openRecordReadOnly } from "../record/index.js";
@@ -22,23 +23,20 @@ export async function runLocalDashboard(run: DashboardArgs, args: readonly strin
     } finally { reader?.close(); }
   } catch { return false; }
 
-  // Do CLI maintenance once the link is visible, including for a terminal server.
-  let upkeep: Promise<void> | undefined;
-  const afterShown = () => upkeep ??= (async () => {
-    await checkCommandHooks(args);
-    const { healPersonalRules } = await import("../cli-upkeep.js");
-    await healPersonalRules();
-  })();
+  // Persist the current agent settings paths before the helper can watch them.
+  // A moved personal rule must also be hidden from Git before serving the repo.
+  await Promise.all([
+    checkCommandHooks(args, "command", { dashboardWillStart: !run.foreground }),
+    healPersonalRules(),
+  ]);
   try {
-    process.exitCode = await runMachineHub({ door, openBrowser: run.open, foreground: run.foreground, afterShown });
+    process.exitCode = await runMachineHub({ door, openBrowser: run.open, foreground: run.foreground });
   } catch (error) {
     const permission = launchPermissionMessage(error);
     console.error(permission ?? (error instanceof Error ? error.message : String(error)));
     if (permission) console.error(outsideSandboxLine());
     process.exitCode = 1;
   } finally {
-    await afterShown();
-    const { maintainLauncher } = await import("../cli-upkeep.js");
     await maintainLauncher();
   }
   return true;

@@ -10,7 +10,7 @@ export async function runInstall(options: { dryRun?: boolean; json?: boolean } =
   const result = await installAgents(options);
   if (!options.dryRun && result.agents.some(agent => agent === "claude-code" || agent === "codex")) {
     const { checkCommandHooks } = await import("./hook-command-check.js");
-    await checkCommandHooks(["install"], "command", true);
+    await checkCommandHooks(["install"], "command", { afterInstall: true });
   }
   const view = summary(result);
   if (options.json) { console.log(JSON.stringify({ dryRun: !!options.dryRun, ...view })); return; }
