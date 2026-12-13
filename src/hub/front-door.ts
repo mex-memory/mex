@@ -94,6 +94,11 @@ export function outsideSandboxLine(): string {
   return `Run \`${OPEN_MEX_COMMAND}\` in a terminal outside the sandbox.`;
 }
 
+/** Printed when nothing is serving the dashboard and no terminal is here to serve it. */
+export function dashboardNotRunningLine(): string {
+  return `The MEX dashboard isn’t running. Run \`${OPEN_MEX_COMMAND}\` in a terminal to open it.`;
+}
+
 export function launchPermissionMessage(error: unknown): string | undefined {
   const failure = (error instanceof Error && error.cause instanceof Error ? error.cause : error) ?? {};
   const { code, errcode, syscall, permission } = failure as NodeJS.ErrnoException & { errcode?: number; permission?: string };

@@ -207,6 +207,8 @@ async function openDashboard(options: RepoStartOptions, door: FrontDoor, display
   const { runMachineHub } = await import("./hub/machine/command.js");
   return runMachineHub({
     ...display, port: options.port, foreground: options.foreground,
+    // Run by an agent or a script, the command must end: serve only from the background process.
+    noTerminalServer: !(process.stdin.isTTY && process.stdout.isTTY),
     openBrowser: display.openBrowser && options.open !== false, door,
   });
 }

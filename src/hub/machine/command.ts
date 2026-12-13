@@ -7,7 +7,7 @@ import { identifyBackgroundHelper } from "../../record/process-identity.js";
 import { displayPath } from "../../record/project.js";
 import { VERSION } from "../../version.js";
 import { openDashboardBrowser, type BrowserLaunch } from "../browser.js";
-import { frontDoor, frontDoorLines, launchPermissionMessage, outsideSandboxLine, readLanding, type FrontDoor } from "../front-door.js";
+import { dashboardNotRunningLine, frontDoor, frontDoorLines, launchPermissionMessage, outsideSandboxLine, readLanding, type FrontDoor } from "../front-door.js";
 import { MachineHubAlreadyRunning, startMachineHub, type RunningMachineHub } from "./serve.js";
 import {
   clearBoundForPid, ensureHomeId, isDefaultHome, keepHubOpen, LAUNCH_KEEPALIVE_MS, mintBootstrap,
@@ -29,6 +29,8 @@ export interface MachineHubLaunchOptions extends LocationOptions {
   readonly port?: number;
   /** Serve from this terminal without asking the background process. */
   readonly foreground?: boolean;
+  /** Without a terminal nobody can stop a dashboard served from this process, so never start one. */
+  readonly noTerminalServer?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly entry?: string;
   /** Test seams. */
@@ -60,6 +62,11 @@ export interface MachineHubLaunch extends FoundHub {
   readonly terminal?: RunningMachineHub;
   /** Build a URL for a dashboard path using this launch's single-use token. */
   buildSignInLink(path?: string): string;
+}
+
+/** The dashboard is not running and this process may not serve it. */
+export class MachineHubNotRunning extends Error {
+  constructor() { super(dashboardNotRunningLine()); this.name = "MachineHubNotRunning"; }
 }
 
 export async function launchMachineHub(options: MachineHubLaunchOptions = {}): Promise<MachineHubLaunch> {
@@ -104,6 +111,7 @@ export async function launchMachineHub(options: MachineHubLaunchOptions = {}): P
       }
     }
   }
+  if (!found && options.noTerminalServer && !options.foreground) throw new MachineHubNotRunning();
   if (!found) {
     try {
       terminal = await startMachineHub({ ...location, mode: "terminal", port: preferred, env });
@@ -146,6 +154,10 @@ export async function runMachineHub(options: MachineHubCommandOptions): Promise<
       },
     });
   } catch (error) {
+    if (error instanceof MachineHubNotRunning) {
+      out(error.message);
+      return 0;
+    }
     const message = launchPermissionMessage(error);
     if (!message) throw error;
     out(message);

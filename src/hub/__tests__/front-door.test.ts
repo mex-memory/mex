@@ -1,5 +1,10 @@
-import { describe, expect, it } from "vitest";
-import { frontDoor, frontDoorLines, landingPath, launchPermissionMessage, outsideSandboxLine, type FrontDoor } from "../front-door.js";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { dirname, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { dashboardNotRunningLine, frontDoor, frontDoorLines, landingPath, launchPermissionMessage, outsideSandboxLine, type FrontDoor } from "../front-door.js";
 import type { MachineHubLaunch } from "../machine/command.js";
 
 describe("dashboard landing", () => {
@@ -90,4 +95,45 @@ describe("plain terminal output", () => {
   ])("prints %s without colour", (_name, lines) => {
     expect(lines).toMatchSnapshot();
   });
+});
+
+describe("bare mex without a terminal", () => {
+  const cli = join(dirname(fileURLToPath(import.meta.url)), "..", "..", "..", "dist", "cli.js");
+  let sandbox: string;
+  beforeEach(() => { sandbox = mkdtempSync(join(tmpdir(), "mex-front-door-")); });
+  afterEach(() => { rmSync(sandbox, { recursive: true, force: true }); });
+
+  function run(args: string[], extra: NodeJS.ProcessEnv) {
+    const env: NodeJS.ProcessEnv = { ...process.env, ...extra };
+    for (const name of ["MEX_HOME", "MEX_OFF", "CLAUDECODE", "CODEX_THREAD_ID", "CI", "GITHUB_ACTIONS", "AI_AGENT"]) delete env[name];
+    // No agent, GitHub or terminal tools on the path, and the background process switched off.
+    Object.assign(env, {
+      HOME: sandbox, USERPROFILE: sandbox, CLAUDE_CONFIG_DIR: join(sandbox, ".claude"), CODEX_HOME: join(sandbox, ".codex"),
+      PATH: dirname(process.execPath), MEX_BACKGROUND: "0", MEX_SETUP_BACKGROUND_AGENTS: "0", NO_COLOR: "1", ...extra,
+    });
+    return spawnSync(process.execPath, [cli, ...args], {
+      cwd: sandbox, env, encoding: "utf8", stdio: ["pipe", "pipe", "pipe"], input: "", timeout: 20_000, windowsHide: true,
+    });
+  }
+
+  it.each([
+    ["an agent runs bare mex", [], { CLAUDECODE: "1" }],
+    ["a Codex agent runs bare mex", [], { CODEX_THREAD_ID: "test" }],
+    ["an agent opens the dashboard by name", ["hub", "--no-open"], { CLAUDECODE: "1" }],
+  ])("ends with one plain line when %s and the background process is off", (_name, args, env) => {
+    const started = Date.now();
+    const result = run(args, env);
+    expect(result.error).toBeUndefined();
+    expect(result.signal).toBeNull();
+    expect(result.status).toBe(0);
+    expect(Date.now() - started).toBeLessThan(10_000);
+    expect(result.stdout.trim()).toBe(dashboardNotRunningLine());
+    expect(result.stdout).not.toContain("#token=");
+  }, 25_000);
+
+  it("leaves explicit subcommands alone", () => {
+    const result = run(["--version"], { CLAUDECODE: "1" });
+    expect(result.status).toBe(0);
+    expect(result.stdout).not.toContain("dashboard");
+  }, 25_000);
 });
