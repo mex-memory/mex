@@ -4,8 +4,6 @@ import userEvent from "@testing-library/user-event";
 import { BrowserRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { MachineHub } from "./MachineHub";
-// Load the lazy database page up front, so a slow first load isn't counted against M6's time limit.
-import "./HealthPage";
 import { getFixture } from "./fixtures";
 import { clearRemovedOutcome } from "./removed-outcome";
 import type { MachineAgent, MachineSettings } from "./types";
@@ -134,7 +132,7 @@ it("I1, I7: uninstalls from the browser and keeps the final page when MEX answer
   expect(await screen.findByRole("heading", { name: "MEX is removed" })).toBeVisible();
   expect(fetch.mock.calls.some(([url, call]) => url === "/api/v1/settings/uninstall" && call?.method === "POST"
     && JSON.parse(String(call.body)).purge === false && new Headers(call.headers).get("x-mex-csrf") === csrf)).toBe(true);
-  expect(screen.getByText(/everything comes back/u)).toHaveTextContent("/Users/sam/.mex (312 MB)");
+  expect(screen.getByText(/reconnect your agents/u)).toHaveTextContent("/Users/sam/.mex (312 MB)");
 });
 
 it("I7: another open tab shows MEX was removed, never a broken page", async () => {
@@ -166,7 +164,8 @@ it("M6: an unreadable database turns the page into the database state, restores 
   });
   expect(await screen.findByRole("heading", { name: "MEX can’t read its database" })).toBeVisible();
   expect(screen.getByText(/The database file is damaged\./u)).toBeVisible();
-  await user.click(await screen.findByRole("button", { name: "Restore the 9 Dec copy" }));
+  const label = new Date(day).toLocaleDateString(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
+  await user.click(await screen.findByRole("button", { name: `Restore the ${label} copy` }));
   await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Restore" }));
   expect(await screen.findByRole("heading", { level: 2, name: "General" })).toBeVisible();
   const restore = fetch.mock.calls.find(([url]) => url === "/api/v1/settings/health/restore")?.[1];

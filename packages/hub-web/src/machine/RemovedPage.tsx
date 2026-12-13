@@ -15,7 +15,7 @@ export function RemovedPage({ outcome }: { outcome: MachineUninstallResult }) {
         <p>Your agents’ settings are back the way they were before MEX.</p>
         {outcome.purged
           ? <p>All MEX data was deleted. Team files committed to your repos stay; they belong to the team.</p>
-          : <p>Your data is still in <code>{outcome.dataPath}</code> ({storageSize(outcome.dataSize)}). Type <code>{OPEN_MEX_COMMAND}</code> in a terminal and everything comes back.</p>}
+          : <p>Your data is still in <code>{outcome.dataPath}</code> ({storageSize(outcome.dataSize)}). Type <code>{OPEN_MEX_COMMAND}</code> in a terminal to reconnect your agents and open your saved data. Run setup again to restore repo files.</p>}
       </CardHeader>
       <CardContent className={styles.removedNext}>
         <h2>To remove the program too</h2>

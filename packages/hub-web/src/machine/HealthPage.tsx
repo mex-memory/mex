@@ -18,7 +18,7 @@ import shared from "./machine.module.css";
 import styles from "./settings.module.css";
 
 const copyDate = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
-/** Copies are named by UTC date; show them as "9 Dec". */
+/** Keep the UTC date of the copy when formatting it in the browser’s locale. */
 export function copyLabel(date: string) {
   return copyDate.format(new Date(date + "T12:00:00Z"));
 }

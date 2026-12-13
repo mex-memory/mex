@@ -166,7 +166,7 @@ function GeneralSettings({ settings, edits, preview }: { settings: MachineSettin
         <SettingRow description={<code className={styles.path}>{settings.about.homePath}</code>} stack title="Your data">
           <CopyButton path text={settings.about.homePath} />
         </SettingRow>
-        <SettingRow description="Shows MEX’s status in your terminal." stack title="Terminal setup">
+        <SettingRow description="Run setup without opening a browser." stack title="Terminal setup">
           <CommandCard command={TERMINAL_SETUP_COMMAND} compact />
         </SettingRow>
       </SettingsSection>
@@ -203,7 +203,7 @@ function PrivacySettings({ settings, edits }: { settings: MachineSettings; edits
   const months = [3, 6, 12].includes(hintExpiry.months) ? [3, 6, 12] : [3, 6, 12, hintExpiry.months].sort((a, b) => a - b);
   return (
     <>
-      <p className={styles.lead}>Everything MEX knows stays on this computer, in <code>{settings.about.homePath}</code>.</p>
+      <p className={styles.lead}>Your personal notes are stored in <code>{settings.about.homePath}</code>. Deep analysis sends excerpts to the agent you choose.</p>
       <SettingsSection icon={Lock} id="sharing" title="What MEX reads and shares">
         <ToggleSetting description={settings.telemetry.explanation ?? "Counts that help improve MEX: how many sessions got help, your MEX version and system. Never code, paths, names or prompts."}
           disabled={edits.disabled} onChange={(enabled) => edits.save("telemetry", { type: "telemetry", enabled })}

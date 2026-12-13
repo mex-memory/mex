@@ -115,7 +115,7 @@ describe("This repo", () => {
 describe("Privacy", () => {
   it("J5: shows what left this computer and exactly what a report holds", async () => {
     const user = await open("/settings/privacy?fixture=home", "Privacy");
-    expect(screen.getByText(/Everything MEX knows stays on this computer/u)).toHaveTextContent("/Users/sam/.mex");
+    expect(screen.getByText(/Your personal notes are stored/u)).toHaveTextContent("/Users/sam/.mex");
     await user.click(screen.getByRole("button", { name: "See exactly what’s sent" }));
     expect(screen.getByText(/"installation_id"/u)).toBeVisible();
     const sent = section("What left this computer, last 7 days");
@@ -227,7 +227,7 @@ describe("Uninstall", () => {
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "Uninstall MEX" }));
     expect(await screen.findByRole("heading", { name: "MEX is removed" })).toBeVisible();
-    expect(screen.getByText(/everything comes back/u)).toHaveTextContent("~/.mex");
+    expect(screen.getByText(/reconnect your agents/u)).toHaveTextContent("~/.mex");
     expect(screen.getByText("npm uninstall -g mex-agent")).toBeVisible();
     expect(screen.getByRole("button", { name: "Copy command" })).toBeVisible();
   });
@@ -244,6 +244,6 @@ describe("Uninstall", () => {
     await user.click(button);
     expect(await screen.findByRole("heading", { name: "MEX is removed" })).toBeVisible();
     expect(screen.getByText(/All MEX data was deleted/u)).toBeVisible();
-    expect(screen.queryByText(/everything comes back/u)).toBeNull();
+    expect(screen.queryByText(/reconnect your agents/u)).toBeNull();
   });
 });
