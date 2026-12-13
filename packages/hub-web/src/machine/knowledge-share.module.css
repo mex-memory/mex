@@ -1,5 +1,4 @@
-.page { width: min(100%, 920px); }
-.page { display: grid; gap: 20px; min-width: 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
+.page { display: grid; gap: 20px; width: min(100%, 920px); min-width: 0; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; }
 .page :is(h2, h3, h4, p, ul, ol) { margin: 0; }
 .page h2 { font-size: 18px; font-weight: 650; }
 .page h2:focus { outline: none; }
@@ -52,8 +51,8 @@ ul.blocked { padding: 10px 12px; list-style: none; }
 .inlineEdit { min-height: 24px; padding: 0; color: inherit; border: 0; background: transparent; cursor: pointer; text-decoration: underline; font: inherit; }
 .editor { display: grid; gap: 6px; }
 .editor textarea { min-width: 0; padding: 8px; color: inherit; background: var(--card); border: 1px solid var(--border); border-radius: 8px; resize: vertical; }
-.checkout { display: grid; gap: 4px; }
-.checkout select { max-width: 100%; color: inherit; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 7px; }
+.checkout { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; width: min(100%, 440px); font-size: 12px; font-weight: 500; }
+.checkout select { flex: 1 1 180px; max-width: 100%; color: inherit; background: var(--card); border: 1px solid var(--border); border-radius: 8px; padding: 7px; font-size: 13px; font-weight: 400; }
 .startAgain { justify-self: start; }
 .repos { padding-inline-start: 20px; }
 .repos a, .actions > a { display: inline-flex; align-items: center; min-height: 28px; }

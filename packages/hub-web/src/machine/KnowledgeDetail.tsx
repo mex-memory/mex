@@ -170,8 +170,9 @@ function forgetDraft({ key, revision, checkout }: Detail): ForgetDraft {
   return { request: { key, expectedRevision: revision, checkout }, reason: "" };
 }
 
-export function KnowledgeDetailPanel({ item, backHref, titleRef, knowledge, narrow, now, onForgotten, onUpdated, canEditHint }: {
+export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge, narrow, now, onForgotten, onUpdated, canEditHint }: {
   item?: Detail;
+  repo?: string;
   backHref: string;
   titleRef: Ref<HTMLHeadingElement>;
   knowledge: KnowledgeActions;
@@ -353,6 +354,7 @@ export function KnowledgeDetailPanel({ item, backHref, titleRef, knowledge, narr
                 </div>
                 {item && (
                   <ul aria-label="Item details" className={styles.chips} role="list">
+                    {repo && <li dir="auto">{repo}</li>}
                     <li><Badge variant="outline">{kindLabels[item.kind]}</Badge></li>
                     <li><Badge variant="outline">{audienceLabels[item.audience]}</Badge></li>
                     <li><Badge variant="outline"><KnowledgeStatusLabel className={styles.status} status={item.status} /></Badge></li>

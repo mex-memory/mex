@@ -163,7 +163,7 @@ test("reads every main page from a real empty MEX home with no accessibility vio
     await page.getByRole("link", { name: "Knowledge", exact: true }).click();
     await expect(page).toHaveURL(`${origin}/knowledge`);
     await expect(page.getByRole("heading", { name: "Knowledge", exact: true, level: 1 })).toBeVisible();
-    await expect(page.getByText("Nothing learned yet. Add a note, or let MEX learn from your sessions.")).toBeVisible();
+    await expect(page.getByText("Set up a repo to see its commands, rules and notes.")).toBeVisible();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
     await page.getByRole("link", { name: "Rule files" }).click();

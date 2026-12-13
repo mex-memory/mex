@@ -24,8 +24,8 @@ export function BriefCounts({ included, later, heldBack }: { included: number; l
   const total = later === undefined || heldBack === undefined ? undefined : included + later + heldBack;
   return <dl className={styles.briefCounts} aria-label="Where each item goes">
     <div><dt>In the brief</dt><dd>{total === undefined ? items(included) : total === 0 ? "No items yet" : `${number.format(included)} of ${items(total)}`}</dd></div>
-    {later !== undefined && <div><dt>Given later, at the right file</dt><dd>{items(later)}</dd></div>}
-    {heldBack !== undefined && <div><dt>Held back as out of date</dt><dd>{number.format(heldBack)}, never given</dd></div>}
+    {later !== undefined && <div><dt>Available later</dt><dd>{items(later)}</dd></div>}
+    {heldBack !== undefined && <div><dt>Held back as out of date</dt><dd>{items(heldBack)}</dd></div>}
     {total === undefined && <div><dt>The rest</dt><dd>Counted once MEX has read this repo’s knowledge.</dd></div>}
   </dl>;
 }
@@ -49,7 +49,7 @@ function BriefCheckout({ scope, preview, browse }: {
   const label = path ?? "Whole repo";
 
   return <>
-    <p>This is what your agent gets when a session starts, word for word. MEX keeps it short on purpose. Most rules arrive later, when the agent opens or edits the files they’re about.</p>
+    <p>Preview what your agent gets at session start. Other rules can appear when it opens or edits a matching file.</p>
     <div className={styles.controls}>
       <label>Agent <NativeSelect className={fields.select} value={agent} onChange={event => setAgent(event.target.value as typeof agent)}>
         {agents.map(agent => <option key={agent} value={agent}>{ruleAgentLabels[agent]}</option>)}
@@ -74,7 +74,7 @@ function BriefCheckout({ scope, preview, browse }: {
       </section>
       <BriefCounts {...result.data} />
     </> : <p role="status">Preparing the brief…</p>}
-    <p className={styles.small}>“Not yet accepted” marks knowledge nobody has accepted yet, such as rules still on trial. Previewing here doesn’t count as giving it to an agent. Notes that MEX writes to a rule file aren’t repeated here, because the agent reads that file by itself.</p>
+    {result.data && <p className={styles.small}>Your agent reads rule files separately. This preview doesn’t count as a delivery.</p>}
   </>;
 }
 

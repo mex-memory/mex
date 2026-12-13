@@ -1,6 +1,6 @@
 .grid {
   display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(min(100%, 300px), 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 300px), 1fr));
   gap: 16px;
 }
 
@@ -74,8 +74,7 @@
 }
 
 .cardHeading h2,
-.description,
-.groupItem > span {
+.description {
   min-width: 0;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -145,12 +144,18 @@
   min-width: 0;
 }
 
+.groupItems > li + li {
+  border-top: 1px solid var(--border);
+}
+
 .groupItem {
-  display: flex;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) fit-content(36%);
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
-  min-height: 26px;
+  column-gap: 12px;
+  min-height: 38px;
+  padding-block: 6px;
+  overflow-wrap: anywhere;
   color: var(--text-secondary);
   font-size: 14px;
   line-height: 1.4;
@@ -158,16 +163,25 @@
   text-underline-offset: 3px;
 }
 
-.groupItem:hover > span:first-child {
+.groupItem > span {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+.groupItem:is(:hover, :focus-visible) > span:first-child {
   color: var(--foreground);
   text-decoration: underline;
 }
 
 .groupKind {
-  flex: none;
+  text-align: end;
   color: var(--muted-foreground);
-  font-size: 11px;
+  font-size: 12px;
 }
+
+.card:only-child .groupStatus { display: none; }
 
 .groupMore {
   width: fit-content;

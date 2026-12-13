@@ -46,7 +46,8 @@ export default function KnowledgeShare({ project, projects, live, fixture }: {
   const checkouts = project?.checkouts.filter(checkout => checkout.exists) ?? [];
   const [selectedCheckout, setSelectedCheckout] = useState<string>();
   const checkout = checkouts.find(({ path }) => path === selectedCheckout) ?? checkouts.find(({ state }) => state === "on") ?? checkouts[0];
-  const content = !project ? <>
+  const item = params.get("item");
+  const content = !project && !projects.length ? <Link to={dashboardPath("setup") + fixtureQuery}>Add a repo</Link> : !project ? <>
     <p>Which repo do you want to share from?</p>
     <ul className={styles.repos}>{projects.map(repo => <li key={repo.id}>
       <Link to={dashboardPath("share", repo.id) + fixtureQuery}>{repo.name}</Link>
@@ -57,7 +58,7 @@ export default function KnowledgeShare({ project, projects, live, fixture }: {
         {checkouts.map(({ path }) => <option key={path}>{path}</option>)}
       </select>
     </label>}
-    <ShareSteps key={checkout.path} repo={project} checkout={checkout.path} item={params.get("item")}
+    <ShareSteps key={JSON.stringify([project.id, checkout.path, item])} repo={project} checkout={checkout.path} item={item}
       fixtureQuery={fixtureQuery} live={live} fixture={fixture} />
   </>;
   return <div className={styles.page}>{content}</div>;
@@ -140,8 +141,8 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
 
   const current = pending ? snapshot ?? checked?.snapshot : checked?.snapshot ?? snapshot;
   const offered = snapshot?.offered ?? [];
-  // A trial goes to the team only when the person picks it.
-  const picked = ({ id, trial }: (typeof offered)[number]) => choices.get(id) ?? (!trial || id === item);
+  // A link from an item is a request to share only that note, even if the list refreshes.
+  const picked = ({ id, trial }: (typeof offered)[number]) => choices.get(id) ?? (item === null ? !trial : id === item);
   const selected = offered.filter(picked).map(({ id }) => id);
   const visibility = branch?.visibility ?? current?.visibility;
   const confirmation = visibility && visibility !== "private" && <label className={styles.confirm}>
@@ -155,7 +156,7 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
   return <>
     <header className={styles.intro}>
       <h2 ref={stageFocus} tabIndex={-1}>Share with your team</h2>
-      <p>MEX puts your chosen notes on a new branch with one commit. Your current branch and your uncommitted work are never touched.</p>
+      {stage === 0 && <p>Choose notes to copy to a new branch. Your current branch and uncommitted work stay untouched.</p>}
     </header>
     <ol aria-label="Share steps" className={styles.steps}>
       {["Choose", "Check", "Branch"].map((label, index) => <li aria-current={stage === index ? "step" : undefined}
@@ -218,10 +219,13 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
         <div className={styles.actions}>
           <ShareButton reason={working ?? (editing ? "Save or cancel the note edit first." : undefined) ?? (!checked.selected.length ? "There are no notes that passed the checks." : identityReason ?? approvalReason)}
             onClick={() => act({ action: "create", revision: checked.revision, confirmed })}>Create share branch</ShareButton>
-          <ShareButton variant="outline" reason={working} onClick={() => { setChecked(undefined); setConfirmed(false); setNotice(""); setError(""); }}>Back</ShareButton>
+          <ShareButton variant="outline" reason={working} onClick={() => { setChecked(undefined); setEditing(undefined); setReplacement(""); setConfirmed(false); setNotice(""); setError(""); }}>Back</ShareButton>
           <span className={styles.small}>Nothing is pushed yet.</span>
         </div>
       </> : snapshot ? <>
+        {item !== null && !offered.some(note => note.id === item) && <p role="status" className={styles.warning}>
+          This note isn’t available to share. {snapshot.excluded.find(note => note.id === item)?.reason}
+        </p>}
         {offered.length > 0 ? <fieldset className={styles.notes}>
           <legend className={styles.srOnly}>Notes to share</legend>
           {offered.map(note => {

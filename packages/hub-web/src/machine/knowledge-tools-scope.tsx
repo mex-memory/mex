@@ -16,12 +16,13 @@ export function KnowledgeToolScope({ project, projects, page, children }: Knowle
   const checkouts = project?.checkouts.filter(checkout => checkout.exists) ?? [];
   const checkout = checkouts.find(({ path }) => path === selected) ?? checkouts.find(({ state }) => state === "on") ?? checkouts[0];
   const fixture = params.get("fixture");
+  const suffix = fixture ? "?" + new URLSearchParams({ fixture }) : "";
   return <div className={styles.page}>
-    {!project ? <>
+    {!project && !projects.length ? <Link to={dashboardPath("setup") + suffix}>Add a repo</Link> : !project ? <>
       <p>{page === "rules" ? "Which repo’s rule files do you want to see?" : "Which repo do you want to preview a brief for?"}</p>
-      {projects.length ? <ul className={styles.repos}>{projects.map(({ id, name }) => <li key={id}>
-        <Link to={dashboardPath(page, id) + (fixture ? "?" + new URLSearchParams({ fixture }) : "")}>{name}</Link>
-      </li>)}</ul> : <Link to={dashboardPath("setup")}>Add a repo</Link>}
+      <ul className={styles.repos}>{projects.map(({ id, name }) => <li key={id}>
+        <Link to={dashboardPath(page, id) + suffix}>{name}</Link>
+      </li>)}</ul>
     </> : !checkout ? <p>Open a checkout of this repo in MEX to continue.</p> : <>
       {checkouts.length > 1 && <div className={styles.checkout}>
         <CheckoutField onChange={setSelected} path={checkout.path} paths={checkouts.map(({ path }) => path)} />
