@@ -9,6 +9,8 @@ export const BACKGROUND_KEY = "background.enabled";
 export const WEEKLY_REFRESH_KEY = "learning.weekly";
 export const HINT_EXPIRY_KEY = "knowledge.hint_expiry_months";
 export const DEFAULT_HINT_EXPIRY_MONTHS = 6;
+/** Whether MEX reads Claude Code's and Codex's own memory files into hints. */
+export const AGENT_MEMORY_KEY = "knowledge.agent_memory";
 export type Ui = "browser" | "terminal";
 // Flip this to "browser" when the dashboard is ready to be the default.
 const DEFAULT_UI: Ui = "terminal";
@@ -23,12 +25,12 @@ export function uiPreference(record?: Reader): Ui {
   return value === "browser" || value === "terminal" ? value : DEFAULT_UI;
 }
 
-const CAP_OPTIONS = [1, 3, 5, 10] as const;
+export const CAP_OPTIONS = [1, 3, 5, 10] as const;
 function capOption(value: unknown): number | undefined {
   return CAP_OPTIONS.find(percent => value === percent || value === String(percent));
 }
 
-function parseModelCap(value: unknown): number {
+export function parseModelCap(value: unknown): number {
   const percent = capOption(value);
   if (percent !== undefined) return percent;
   throw new Error("Choose 1, 3, 5 or 10 percent.");
@@ -50,6 +52,10 @@ export function backgroundPreference(record?: Reader): Switch {
 
 export function weeklyRefreshPreference(record?: Reader, project?: string): Switch {
   return project !== undefined && record?.setting(project, WEEKLY_REFRESH_KEY) === "off" ? "off" : "on";
+}
+
+export function agentMemoryPreference(record?: Reader): Switch {
+  return record?.setting("global", AGENT_MEMORY_KEY) === "off" ? "off" : "on";
 }
 
 export function parseHintExpiryMonths(value: unknown): number {
@@ -94,6 +100,10 @@ export const settings = {
   [HINT_EXPIRY_KEY]: {
     scope: "global", usage: "1–120 months (enter a number)",
     parse: parseHintExpiryMonths, read: hintExpiryMonths,
+  },
+  [AGENT_MEMORY_KEY]: {
+    scope: "global", usage: "on|off",
+    parse: parseSwitch, read: agentMemoryPreference,
   },
 } satisfies Record<string, SettingDefinition>;
 

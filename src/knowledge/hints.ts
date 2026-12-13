@@ -4,7 +4,7 @@ import { isAbsolute, join, relative, sep } from "node:path";
 import { z } from "zod";
 import { openRecord, openRecordReadOnly, RecordReader, type RecordWriter } from "../record/index.js";
 import { absolutePath, shortHash } from "../record/project.js";
-import { DEFAULT_HINT_EXPIRY_MONTHS, HINT_EXPIRY_KEY, hintExpiryMonths, parseHintExpiryMonths, writeSetting } from "../settings/values.js";
+import { agentMemoryPreference, DEFAULT_HINT_EXPIRY_MONTHS, HINT_EXPIRY_KEY, hintExpiryMonths, parseHintExpiryMonths, writeSetting } from "../settings/values.js";
 import { EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, serializeEntry, type KnowledgeEntry } from "./entry.js";
 import { knowledgeProject } from "./context.js";
 import { containedDirectory, createEntryFile, readEntryFile, readEntryRevision, replaceEntryFile } from "./files.js";
@@ -129,6 +129,8 @@ export function readHints(options: MemoryOptions, now = new Date()): HintRead {
   if (!reader) return { entries: [], withheld: 0, partial: false };
   try {
     if (reader.diagnostic) throw new KnowledgeError("RECORD_UNAVAILABLE", reader.diagnostic);
+    // Turned off in Settings › Privacy or with mex config set knowledge.agent_memory off.
+    if (agentMemoryPreference(reader) === "off") return { entries: [], withheld: 0, partial: false };
     const directory = containedDirectory(project.location.home, ["projects", project.projectId, "hints"]);
     if (!directory) return { entries: [], withheld: 0, partial: false };
     const context = references(project.root), months = hintExpiryMonths(reader, project.projectId);
@@ -174,7 +176,9 @@ export function localHintReader(reader: RecordReader, projectId: string, options
   let context: ReturnType<typeof references> | undefined;
   let months: number | undefined;
   let forgotten: Set<string> | undefined;
+  let memoryOff: boolean | undefined;
   return (entry: KnowledgeEntry): Pick<HintEntry, "origin" | "observations"> & { entry: KnowledgeEntry } | undefined => {
+    if (memoryOff ??= agentMemoryPreference(reader) === "off") return undefined;
     const { id } = entry.mex;
     const row = reader.get<{ value: string | null }>(`SELECT CASE WHEN length(CAST(value AS BLOB))<=32768 THEN value END AS value
       FROM settings WHERE scope=? AND key=?`, projectId, stateKey(id));
@@ -296,12 +300,18 @@ export function expireHints(options: MemoryOptions, now = new Date()): { expired
   return result;
 }
 
+function agentMemoryOff(options: MemoryOptions): boolean {
+  const reader = openRecordReadOnly(options);
+  try { return !reader?.diagnostic && agentMemoryPreference(reader) === "off"; } finally { reader?.close(); }
+}
+
 export function refreshHints(options: MemoryOptions, now = new Date(), setting?: number | string) {
   let months: number | undefined;
   if (setting !== undefined) {
     try { months = parseHintExpiryMonths(setting); }
     catch (error) { throw new KnowledgeError("INVALID_SETTING", (error as Error).message); }
   }
+  if (setting === undefined && agentMemoryOff(options)) return { imported: 0, expired: 0, retainedFiles: 0, skipped: 0, partial: false, agents: { "claude-code": "missing" as const, codex: "missing" as const } };
   const discovery = discoverMemory(options, now), project = knowledgeProject(options);
   // The repository walk is only needed to check notes; most refreshes find none.
   let walked: ReturnType<typeof references> | undefined;
