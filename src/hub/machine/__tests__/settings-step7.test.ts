@@ -17,7 +17,7 @@ import { openRecord, projectIdentity, type RecordWriter } from "../../../record/
 import type { JobRow } from "../../../record/jobs.js";
 import { getSetting, setSetting } from "../../../settings/index.js";
 import { createMachineHubApp } from "../app.js";
-import { bugReport, readHealth } from "../health-snapshot.js";
+import { bugReport, readHealth, readHookProblems } from "../health-snapshot.js";
 import { runRepoAction, stopRepoJobs } from "../repo-data.js";
 import { HubSessions } from "../security.js";
 import { settingsFingerprint } from "../settings-snapshot.js";
@@ -322,9 +322,12 @@ describe("Health", () => {
       version: 1, counts: { delivery: 2 }, codes: { deadline: 2 }, code_since: { deadline: at }, first: at,
       recent: [
         { at, agent: "claude-code", event: "PreToolUse", kind: "delivery", code: "deadline", detail: join(base, "secret", "file.ts") },
-        { at, agent: "claude-code", event: "Stop", kind: "delivery", code: "deadline", detail: "x" },
+        { at: new Date(Date.parse(at) - 60_000).toISOString(), agent: "claude-code", event: "Stop", kind: "delivery", code: "deadline", detail: "x" },
       ],
     }));
+    expect(readHookProblems({ ...location(), now: Date.now() }).problems).toEqual([expect.objectContaining({
+      agent: "claude-code", code: "deadline", count: 2, fix: "If this keeps happening, run mex doctor", escalated: expect.any(Boolean),
+    })]);
     const health = await waitHealth();
     expect(health.problems).toEqual([expect.objectContaining({
       code: "deadline", agent: "Claude Code", times: 2, meaning: "A hook ran out of time, so MEX skipped it", action: "If this keeps happening, run mex doctor",

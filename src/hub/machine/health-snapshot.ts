@@ -7,7 +7,7 @@ import { detectAgents } from "../../model-runner/agents.js";
 import { backgroundStatus } from "../../record/background.js";
 import { lastRecordBackupAttempt } from "../../record/backups.js";
 import { recordDatabaseHealth } from "../../record/health.js";
-import { HOOK_ERROR_CODES, readHookErrors } from "../../record/hook-errors.js";
+import { HOOK_ERROR_CODES, hookErrorEscalations, readHookErrors } from "../../record/hook-errors.js";
 import { openRecordReadOnly } from "../../record/index.js";
 import { recordLocation, type LocationOptions } from "../../record/location.js";
 import { pathWarning } from "./agents-snapshot.js";
@@ -76,24 +76,48 @@ function agentName(id: string): string {
   return Object.hasOwn(GUARD_NAMES, id) ? GUARD_NAMES[id as keyof typeof GUARD_NAMES] : id;
 }
 
-/** Hook problems from the hook error file and the hook guard's records, the same ones the agents card counts. */
-export function readHealthProblems(directory: string, options: LocationOptions & { env?: NodeJS.ProcessEnv }, now: number): MachineHealth["problems"] {
+/** The same shape as `GET /api/v1/hook-problems` on the Agents page, so the two readers join at merge. */
+export interface HookProblems {
+  since: string;
+  problems: Array<{ agent: "claude-code" | "codex"; code: string; meaning: string; fix: string; count: number; lastAt: string; escalated: boolean }>;
+}
+const HOOK_AGENTS = ["claude-code", "codex"] as const;
+
+/** Hook problems this week, one row per agent and code, from the hook error file. Only real problems escalate. */
+export function readHookProblems(options: LocationOptions & { now?: number }): HookProblems {
+  const now = options.now ?? Date.now();
+  const since = now - WEEK_MS;
+  const errors = readHookErrors(recordLocation({ ...options, create: false }).directory);
+  const seen = new Map<string, { agent: typeof HOOK_AGENTS[number]; code: string; times: Set<number> }>();
+  const add = (agent: string, code: string, at: string) => {
+    if (!(HOOK_AGENTS as readonly string[]).includes(agent)) return;
+    const time = Date.parse(at);
+    if (!Number.isFinite(time) || time <= since || time > now) return;
+    const key = agent + "\0" + code;
+    const row = seen.get(key) ?? { agent: agent as typeof HOOK_AGENTS[number], code, times: new Set<number>() };
+    row.times.add(time);
+    seen.set(key, row);
+  };
+  for (const event of errors?.recent ?? []) add(event.agent, event.code ?? (event.kind === "busy" ? "locked" : event.kind), event.at);
+  for (const agent of HOOK_AGENTS) {
+    for (const [code, times] of Object.entries(errors?.lastThree?.[agent] ?? {})) for (const at of times) add(agent, code, at);
+  }
+  const escalated = new Set(HOOK_AGENTS.flatMap(agent => hookErrorEscalations(errors, agent, now).map(({ code }) => agent + "\0" + code)));
+  const problems = [...seen.entries()].map(([key, { agent, code, times }]) => {
+    const words = codeWords.get(code);
+    return {
+      agent, code, meaning: words?.meaning ?? "MEX could not finish a hook's work", fix: words?.action ?? "If it repeats, report the details",
+      count: times.size, lastAt: new Date(Math.max(...times)).toISOString(), escalated: escalated.has(key),
+    };
+  }).sort((a, b) => b.lastAt.localeCompare(a.lastAt) || a.code.localeCompare(b.code)).slice(0, 64);
+  return { since: new Date(since).toISOString(), problems };
+}
+
+/** Health's problem list: hook problems this week plus what the hook guard needs from the person. */
+export function readHealthProblems(options: LocationOptions & { env?: NodeJS.ProcessEnv }, now: number): MachineHealth["problems"] {
   const problems = new Map<string, MachineHealth["problems"][number]>();
-  const errors = readHookErrors(directory);
-  for (const event of errors?.recent ?? []) {
-    const at = Date.parse(event.at);
-    if (!Number.isFinite(at) || at <= now - WEEK_MS || at > now + 60_000) continue;
-    const code = event.code ?? (event.kind === "busy" ? "locked" : event.kind);
-    const key = code + "\n" + event.agent;
-    const words = codeWords.get(code) ?? { meaning: "MEX couldn’t finish a step", action: "If it repeats, copy a bug report" };
-    const current = problems.get(key);
-    if (current) {
-      current.times++;
-      if (!current.last || event.at > current.last) current.last = event.at;
-    } else {
-      problems.set(key, { code, agent: agentName(event.agent), meaning: words.meaning, action: plainAction(words.action), times: 1, last: event.at,
-        since: errors?.codeSince?.[code] });
-    }
+  for (const row of readHookProblems({ ...options, now }).problems) {
+    problems.set(row.code + "\n" + row.agent, { code: row.code, agent: agentName(row.agent), meaning: row.meaning, action: plainAction(row.fix), times: row.count, last: row.lastAt });
   }
   let guard;
   try { guard = readHookGuardRecords({ ...options, now }); } catch { guard = { needsYou: [], activity: [] }; }
@@ -173,7 +197,7 @@ export function readHealth(options: HealthOptions): MachineHealth {
   } catch { /* Copies are listed with the database. */ }
   return {
     checkedAt: new Date(now).toISOString(), database, checks: checks.slice(0, 16),
-    problems: readHealthProblems(location.directory, { ...options, env }, now), codes: healthCodes(),
+    problems: readHealthProblems({ ...options, env }, now), codes: healthCodes(),
     ...(warning ? { pathWarning: { paths: warning.paths } } : {}),
   };
 }
