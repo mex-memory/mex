@@ -33,6 +33,9 @@ const ReviewPage = lazy(() => import("./ReviewPage"));
 const SessionsPage = lazy(() => import("./SessionsPage"));
 const UsagePage = lazy(() => import("./UsagePage"));
 const SettingsPage = lazy(() => import("./SettingsPage"));
+const StoragePage = lazy(() => import("./StoragePage"));
+const HealthPage = lazy(() => import("./HealthPage"));
+const UninstallPage = lazy(() => import("./UninstallPage"));
 const SetupLearning = lazy(() => import("./SetupLearning"));
 const DeepAnalysis = lazy(() => import("./DeepAnalysis"));
 const SetupPage = lazy(() => import("./SetupPage"));
@@ -290,8 +293,12 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     jobs: () => <JobsPage allJobsHref={allJobsHref} changeJob={data.changeJob} jobs={data.jobs} load={data.jobsLoad}
       key={scopeKey} project={project} projects={available} />,
     usage: () => <UsagePage key={scopeKey} live={data.controlsLive} repoId={projectId} />,
-    repo: () => <SettingsPage embedded key={scopeKey} live={data.controlsLive} preview={data.settings} scope={project ?? "all"} />,
-    general: () => <SettingsPage embedded live={data.controlsLive} preview={data.settings} />,
+    repo: () => <SettingsPage key={scopeKey} live={data.controlsLive} preview={data.settings} scope={project} tab="repo" />,
+    general: () => <SettingsPage live={data.controlsLive} preview={data.settings} tab="general" />,
+    privacy: () => <SettingsPage live={data.controlsLive} preview={data.settings} tab="privacy" />,
+    storage: () => <StoragePage live={data.controlsLive} preview={data.settings} />,
+    health: () => <HealthPage live={data.controlsLive} preview={data.settings} />,
+    uninstall: () => <UninstallPage live={data.controlsLive} preview={data.settings} />,
     agents: () => <AgentsPage live={data.controlsLive} preview={data.agents} />,
     setup: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,
     quick: () => <SetupPage live={data.controlsLive} project={project} projects={available} setup={data.setup} />,

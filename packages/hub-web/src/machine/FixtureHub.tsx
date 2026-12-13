@@ -14,7 +14,9 @@ import { HubShell } from "./HubShell";
 import { RelinkPage } from "./pages";
 import { HubBrand } from "./ui";
 import type { SetupStepAction } from "./setup-model";
-import type { AgentRepairResult, BrowserAgentRepair, HubJob, JobAction, SettingsWrite } from "./types";
+import type { MachineUninstallResult } from "@mex/hub-contracts/machine";
+import { RemovedPage } from "./RemovedPage";
+import type { AgentRepairResult, BrowserAgentRepair, HubJob, JobAction, SettingsPreview, SettingsWrite } from "./types";
 import styles from "./machine.module.css";
 
 function updateJob(job: HubJob, action: JobAction): HubJob {
@@ -107,7 +109,41 @@ export default function FixtureHub({ variant }: { variant: FixtureVariant }) {
 
   function write(request: SettingsWrite) {
     if (request.type === "signOut") setSignedOut(request.scope);
-    else setSettings((current) => updateFixtureSettings(current, request));
+    // A refused value throws its plain message here, like MEX does.
+    else setSettings(updateFixtureSettings(settings, request));
+  }
+
+  const [health, setHealth] = useState(fixture.settings.health);
+  const [removed, setRemoved] = useState<MachineUninstallResult>();
+  const settingsPreview: SettingsPreview = {
+    settings, uninstall: fixture.settings.uninstall, write, health,
+    bugReport: async () => "MEX bug report\nVersion: 0.9.0\nDatabase: " + (health.database.readable ? "readable" : health.database.code),
+    restore: async () => setHealth(current => ({ ...current, database: { readable: true, copies: current.database.copies },
+      checks: current.checks.map(check => check.id === "database" ? { id: "database", state: "ok", text: "Its database reads and writes fine" } : check) })),
+    repoAction: async (repoId, request) => {
+      const repo = settings.storage.repos?.find(entry => entry.repoId === repoId);
+      if (!repo) throw new Error("This repo isn’t set up with MEX any more.");
+      setSettings(current => ({ ...current, storage: { ...current.storage, repos: current.storage.repos?.flatMap(entry => entry.repoId !== repoId ? [entry]
+        : request.action === "clearCache" ? [{ ...entry, cacheBytes: 0 }] : []) } }));
+      return { notice: request.action === "clearCache" ? "Cleared the cache. MEX is rebuilding the code map and file index; this takes a few minutes."
+        : request.keepData ? "MEX stopped in this repo. Its data is kept; run mex there to bring it back." : "MEX stopped in this repo and deleted its data." };
+    },
+    uninstallMex: async ({ purge }) => {
+      const result = { removed: true as const, purged: purge, dataPath: "~/.mex", dataSize: settings.storage.totalBytes, programCommand: "npm uninstall -g mex-agent" };
+      setRemoved(result);
+      return result;
+    },
+  };
+
+  if (removed) {
+    return (
+      <main className={styles.fullPage}>
+        <div className={styles.signIn}>
+          <HubBrand />
+          <RemovedPage outcome={removed} />
+        </div>
+      </main>
+    );
   }
 
   if (signedOut) {
@@ -145,7 +181,7 @@ export default function FixtureHub({ variant }: { variant: FixtureVariant }) {
             skipQuestions: (repoId) => setSetup((current) => current && updateFixtureRepo(current, repoId, replyFixtureQuestions)),
           },
           agents: { agents, getRepairPreview: (id) => fixture.agents.repairPreviews[id], repair },
-          settings: { settings, uninstall: fixture.settings.uninstall, write },
+          settings: settingsPreview,
         }}
         projects={fixture.projects}
         projectsError={false}

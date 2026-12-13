@@ -470,3 +470,15 @@
 .knowledgeHeader h1:focus {
   outline: none;
 }
+
+.removedNext.removedNext {
+  display: grid;
+  gap: 8px;
+}
+
+.removedNext h2 {
+  margin: 0;
+  color: var(--foreground);
+  font-size: 13px;
+  font-weight: 600;
+}

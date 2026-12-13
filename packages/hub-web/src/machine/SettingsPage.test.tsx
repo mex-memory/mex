@@ -1,216 +1,249 @@
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { MachineSettingsSchema, MachineUninstallPreviewSchema } from "@mex/hub-contracts/machine";
+import { MachineHealthSchema, MachineSettingsSchema, MachineUninstallPreviewSchema } from "@mex/hub-contracts/machine";
 import { BrowserRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { getFixture } from "./fixtures";
 import { MachineHub } from "./MachineHub";
+import { clearRemovedOutcome } from "./removed-outcome";
 
-async function openSettings(path = "/settings?fixture=home") {
+async function open(path: string, heading: string) {
   // jsdom 25 lacks the PointerEvent Base UI uses to forward a switch click.
   if (!window.PointerEvent) vi.stubGlobal("PointerEvent", MouseEvent);
   window.history.replaceState(null, "", path);
   const user = userEvent.setup();
   render(<BrowserRouter><MachineHub /></BrowserRouter>);
-  await screen.findByRole("heading", { level: 2, name: "General" });
+  await screen.findByRole("heading", { level: 2, name: heading });
   return user;
 }
 
-afterEach(() => vi.unstubAllGlobals());
+afterEach(() => { vi.unstubAllGlobals(); clearRemovedOutcome(); });
 
 const section = (name: string) => within(screen.getByRole("region", { name }));
 const toggle = (name: string) => screen.getByRole("switch", { name });
-const saved = () => {
-  const mark = screen.getByText("Saved", { exact: true });
-  expect(mark).toBeVisible();
-  expect(mark.closest("[aria-live]")).toHaveAttribute("aria-live", "polite");
-  return mark;
+/** No money, tokens or internal names on any settings page. */
+const plainWords = () => {
+  const text = document.querySelector("main")?.textContent ?? "";
+  expect(text).not.toMatch(/\btokens?\b|price|cost|savings|\$\d|\bHub\b|daemon|lease/iu);
 };
 
-describe("Settings fixtures", () => {
-  it("updates everywhere and persists the preference through navigation", async () => {
-    const user = await openSettings();
-    const everywhere = toggle("MEX everywhere");
-    expect(everywhere).toBeChecked();
-    await user.click(everywhere);
-    expect(everywhere).not.toBeChecked();
-    expect(section("MEX on or off").getByText("Shared rule files may still be loaded by your agent.")).toBeVisible();
-    saved();
-
-    const primary = within(screen.getByRole("navigation", { name: "Primary" }));
-    await user.click(screen.getByRole("link", { name: "Agents" }));
-    await screen.findByRole("heading", { level: 1, name: "Agents" });
-    await user.click(primary.getByRole("link", { name: "Settings" }));
-    expect(await screen.findByRole("switch", { name: "MEX everywhere" })).not.toBeChecked();
+describe("Settings tabs", () => {
+  it("shows the seven settings tabs and keeps the fixtures valid", async () => {
+    expect(() => MachineSettingsSchema.parse(getFixture("home").settings.settings)).not.toThrow();
+    expect(() => MachineUninstallPreviewSchema.parse(getFixture("home").settings.uninstall)).not.toThrow();
+    expect(() => MachineHealthSchema.parse(getFixture("settings-database").settings.health)).not.toThrow();
+    await open("/settings/general?fixture=home", "General");
+    const tabs = within(screen.getByRole("navigation", { name: "Settings" }));
+    expect(tabs.getAllByRole("link").map(link => link.textContent)).toEqual(["This repo", "General", "Agents", "Privacy", "Storage", "Health", "Uninstall"]);
+    plainWords();
   });
+});
 
-  it("writes permanent and temporary states for one checkout at a time", async () => {
-    const user = await openSettings();
-    const power = section("MEX on or off");
-    const target = power.getByRole("combobox", { name: "MEX for /work/storefront" });
-    const other = power.getByRole("combobox", { name: "MEX for /work/design-kit" });
-    const missing = power.getByRole("combobox", { name: "MEX for /work/docs-site" });
-    expect(missing).toBeDisabled();
-    expect(missing).toHaveAccessibleDescription(/This checkout is missing from disk/);
-    expect(within(target).getAllByRole("option").map((option) => option.textContent)).toEqual([
-      "On", "Off", "Off for 1 hour", "Off for 1 day", "Off until…",
-    ]);
+describe("General", () => {
+  it("W1: each change saves at once and says Saved", async () => {
+    const user = await open("/settings/general?fixture=home", "General");
+    const limit = within(screen.getByRole("radiogroup", { name: "Limit for MEX’s own AI use" }));
+    expect(limit.getAllByRole("radio").map(radio => radio.textContent)).toEqual(["1%", "3% (default)", "5%", "10%"]);
+    expect(limit.getByRole("radio", { name: "3% (default)" })).toBeChecked();
+    await user.click(limit.getByRole("radio", { name: "5%" }));
+    expect(limit.getByRole("radio", { name: "5%" })).toBeChecked();
+    expect(screen.getByText("Saved", { exact: true })).toBeVisible();
+    expect(screen.getByRole("radiogroup", { name: "Limit for MEX’s own AI use" })).toHaveAccessibleDescription(/Right now: .*% of 5%/u);
 
-    await user.selectOptions(target, "off");
-    expect(target).toHaveValue("off");
-    expect(other).toHaveValue("on");
-    saved();
-
-    for (const [option, hours] of [["hour", 1], ["day", 24]] as const) {
-      const before = Date.now();
-      await user.selectOptions(target, option);
-      expect(target).toHaveValue("offUntil");
-      saved();
-      const description = document.getElementById(target.getAttribute("aria-describedby")!);
-      const until = Date.parse(description!.querySelector("time")!.dateTime);
-      expect(until).toBeGreaterThanOrEqual(before + hours * 3_600_000);
-      expect(until).toBeLessThanOrEqual(Date.now() + hours * 3_600_000);
+    for (const name of ["Background work", "Learn from what you type"]) {
+      const control = toggle(name);
+      const before = control.getAttribute("aria-checked");
+      await user.click(control);
+      expect(control.getAttribute("aria-checked")).not.toBe(before);
     }
-    await user.selectOptions(target, "on");
-    expect(target).toHaveValue("on");
-    saved();
-  });
-
-  it("uses a local date and time for a custom checkout deadline", async () => {
-    const user = await openSettings();
-    const select = screen.getByRole("combobox", { name: "MEX for /work/design-kit" });
-    await user.selectOptions(select, "custom");
-    const dialog = within(await screen.findByRole("dialog", { name: "Turn MEX off until…" }));
-    const date = dialog.getByLabelText("Date and time (local)");
-    const future = new Date(Date.now() + 3 * 86_400_000);
-    const local = new Date(future.getTime() - future.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
-    fireEvent.change(date, { target: { value: local } });
-    await user.click(dialog.getByRole("button", { name: "Set time" }));
-    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
-    expect(select).toHaveValue("offUntil");
-    expect(select).toHaveAccessibleDescription(/Off until/);
-    saved();
-  });
-
-  it("writes global capture, repo capture, sharing and telemetry independently", async () => {
-    const user = await openSettings();
-    const globalCapture = toggle("Capture everywhere");
-    const designCapture = toggle("Capture for Design kit");
-    expect(designCapture).not.toBeChecked();
-    await user.click(designCapture);
-    expect(designCapture).toBeChecked();
-    saved();
-    await user.click(globalCapture);
-    expect(globalCapture).not.toBeChecked();
-    expect(designCapture).toBeChecked();
-    expect(section("MEX on or off").getByText("Delivery has its own off switches.")).toBeVisible();
-    saved();
-
-    const sharing = within(screen.getByRole("radiogroup", { name: "Sharing for Storefront" }));
-    expect(sharing.getByRole("radio", { name: "Automatic" })).toBeChecked();
-    await user.click(sharing.getByRole("radio", { name: "Manual" }));
-    expect(sharing.getByRole("radio", { name: "Manual" })).toBeChecked();
-    expect(section("Sharing").getAllByText(/Learned notes stay personal until/)).toHaveLength(3);
-    saved();
-
-    const telemetry = toggle("Telemetry");
-    await user.click(telemetry);
-    expect(telemetry).not.toBeChecked();
-    saved();
-  });
-
-  it("requires confirmation for all browser sessions", async () => {
-    const user = await openSettings();
-    const trigger = section("This browser").getByRole("button", { name: "Sign out everywhere" });
-    await user.click(trigger);
-    const confirmation = within(await screen.findByRole("alertdialog", { name: "Sign out everywhere?" }));
-    expect(confirmation.getByText(/Every browser signed in to MEX is signed out and unused links stop working/)).toHaveTextContent("mex hub");
-    await user.click(confirmation.getByRole("button", { name: "Cancel" }));
-    expect(trigger).toBeVisible();
-    await user.click(trigger);
-    await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Sign out everywhere" }));
-    expect(await screen.findByText(/Signed out everywhere\./)).toBeVisible();
-    expect(screen.getByRole("heading", { name: "Open MEX from the terminal" })).toBeVisible();
-    expect(screen.getByText("Saved")).toBeVisible();
-  });
-
-  it("signs out the current browser immediately", async () => {
-    const user = await openSettings();
-    await user.click(section("This browser").getByRole("button", { name: "Sign out of this browser" }));
-    expect(await screen.findByText(/Signed out of this browser\./)).toBeVisible();
-    expect(screen.getByText("Saved")).toBeVisible();
-  });
-
-  it("explains why telemetry is forced off and expands both outbound tables", async () => {
-    const user = await openSettings("/settings?fixture=settings-forced-off");
-    const telemetry = toggle("Telemetry");
-    expect(telemetry).toHaveAttribute("aria-disabled", "true");
-    expect(telemetry).not.toBeChecked();
-    expect(telemetry).toHaveAccessibleDescription("Off because DO_NOT_TRACK is set");
-    const privacy = section("Privacy");
-    expect(privacy.getByText("This page sends nothing.")).toBeVisible();
-    const reports = within(privacy.getByRole("table", { name: "Recent telemetry reports" }));
-    const calls = within(privacy.getByRole("table", { name: "Recent model calls" }));
-    expect(reports.getByText(/project_id/)).toBeVisible();
-    expect(calls.queryByRole("columnheader", { name: "Tokens" })).not.toBeInTheDocument();
-    expect(reports.getAllByRole("row")).toHaveLength(4);
-    await user.click(privacy.getByRole("button", { name: "Show more" }));
-    expect(reports.getAllByRole("row")).toHaveLength(6);
-    expect(calls.getAllByRole("row")).toHaveLength(5);
-    expect(telemetry).not.toBeChecked();
-  });
-
-  it("shows the storage footprint, retention, and the other read-only settings", async () => {
-    const { settings } = getFixture("home").settings;
-    expect(MachineSettingsSchema.parse(settings).storage.totalBytes).toBe(1_200_000_000);
-    await openSettings();
-    const storage = section("Storage");
-    for (const size of ["1.2 GB", "92 MB", "244 MB", "805 MB", "57 MB", "2 MB", "462 MB", "238 MB", "105 MB"]) {
-      expect(storage.getByText(size, { exact: true })).toBeVisible();
-    }
-    expect(storage.getByText("Delivery history is kept for 30 days. Capture keeps 90 days or 200 MB.")).toBeVisible();
-    expect(storage.queryByRole("button", { name: /compact/i })).not.toBeInTheDocument();
-    expect(section("AI use").getByRole("img", { name: /1\.2%.*Cap 3%/ })).toBeVisible();
-    expect(section("AI use").getByText("mex learn --no-weekly")).toBeVisible();
-    expect(section("Hints from your agent").getByText("6 months")).toBeVisible();
+    const colors = within(screen.getByRole("radiogroup", { name: "Colors" }));
+    await user.click(colors.getByRole("radio", { name: "Dark" }));
+    expect(colors.getByRole("radio", { name: "Dark" })).toBeChecked();
     expect(section("About").getByRole("button", { name: "Copy path /Users/sam/.mex" })).toBeVisible();
+    expect(section("About").getByText("mex setup --terminal")).toBeVisible();
+    plainWords();
   });
 
-  it("lists each uninstall change, its three values and every retained path", async () => {
-    const data = MachineUninstallPreviewSchema.parse(getFixture("home").settings.uninstall);
-    const user = await openSettings();
-    await user.click(section("Uninstall").getByRole("button", { name: "Preview uninstall" }));
-    const preview = within(await screen.findByRole("dialog", { name: "Uninstall preview" }));
-    expect(preview.getAllByText("Before MEX", { exact: true })).toHaveLength(12);
-    expect(preview.getAllByText("MEX’s value", { exact: true })).toHaveLength(12);
-    expect(preview.getAllByText("Uninstall restores", { exact: true })).toHaveLength(12);
-    for (const change of data.changes) {
-      const group = within(preview.getByRole("region", { name: change.group }));
-      const matched = group.getAllByRole("listitem").find((item) => item.textContent?.includes(change.path) && item.textContent.includes(change.entry));
-      expect(matched).toBeDefined();
-      expect(matched).toHaveTextContent(change.before ?? "Not present");
-      expect(matched).toHaveTextContent(change.mexValue.replaceAll("\n", " "));
-      expect(matched).toHaveTextContent(change.restores ?? "Not present");
+  it("requires confirmation to sign every browser out", async () => {
+    const user = await open("/settings/general?fixture=home", "General");
+    await user.click(section("This browser").getByRole("button", { name: "Sign out everywhere" }));
+    const confirmation = within(await screen.findByRole("alertdialog", { name: "Sign out everywhere?" }));
+    await user.click(confirmation.getByRole("button", { name: "Cancel" }));
+    expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument();
+  });
+});
+
+describe("This repo", () => {
+  it("W1, L8: repo switches save at once and the deep analysis agent applies to the next run", async () => {
+    const user = await open("/repos/storefront/settings/repo?fixture=home", "Storefront");
+    for (const name of ["MEX in Storefront", "Save session details", "Give learned rules at every session start", "Weekly refresh"]) {
+      const control = toggle(name);
+      const before = control.getAttribute("aria-checked");
+      await user.click(control);
+      expect(control.getAttribute("aria-checked")).not.toBe(before);
+      expect(screen.getAllByText("Saved", { exact: true }).length).toBeGreaterThan(0);
     }
-
-    const retained = within(preview.getByRole("complementary"));
-    expect(retained.getByRole("heading", { name: "Not removed by uninstall" })).toBeVisible();
-    for (const { path } of data.notRemoved) expect(retained.getByText(path, { exact: true })).toBeVisible();
-    expect(retained.getByText(/Your data stays in/)).toHaveTextContent("~/.mex (1.2 GB)");
-    expect(preview.getByText("mex uninstall", { exact: true })).toBeVisible();
-    expect(preview.queryByRole("button", { name: /^Uninstall$/ })).not.toBeInTheDocument();
+    const agent = screen.getByRole("radiogroup", { name: "Deep analysis agent for Storefront" });
+    expect(agent).toHaveAccessibleDescription(/applies to the next run/u);
+    await user.click(within(agent).getByRole("radio", { name: "Codex" }));
+    expect(within(agent).getByRole("radio", { name: "Codex" })).toBeChecked();
+    expect(within(agent).queryByRole("radio", { name: /Cursor|Copilot/u })).toBeNull();
+    expect(section("Setup").getByRole("link", { name: "Run setup again" })).toHaveAttribute("href", expect.stringContaining("/repos/storefront/setup"));
+    expect(section("Setup").getByRole("link", { name: "Run deep analysis again" })).toBeVisible();
+    plainWords();
   });
 
-  it("links to each section and focuses the chosen heading", async () => {
-    const user = await openSettings();
-    const rail = within(screen.getByRole("navigation", { name: "Settings sections" }));
-    expect(rail.getAllByRole("link").map((link) => link.getAttribute("href"))).toEqual(
-      ["browser", "power", "sharing", "ai-use", "privacy", "hints", "storage", "uninstall", "about"].map((id) => "/settings/general?fixture=home#" + id),
-    );
-    const privacy = rail.getByRole("link", { name: "Privacy" });
-    await user.click(privacy);
-    expect(window.location.hash).toBe("#privacy");
-    expect(privacy).toHaveAttribute("aria-current", "location");
-    expect(section("Privacy").getByRole("heading", { name: "Privacy" })).toHaveFocus();
+  it("I4, I6: removing a repo asks keep or delete, shows the size and stops a running deep analysis first", async () => {
+    const user = await open("/repos/design-kit/settings/repo?fixture=home", "Design kit");
+    await user.click(screen.getByRole("button", { name: "Remove repo" }));
+    const dialog = within(await screen.findByRole("alertdialog", { name: "Remove Design kit from MEX?" }));
+    expect(dialog.getByRole("radio", { name: /Keep it on this computer/u })).toBeChecked();
+    const remove = dialog.getByRole("radio", { name: /Delete it \(256 MB: 21 personal items, session details and its cache\)/u });
+    expect(dialog.getByText("Deep analysis is running for this repo. It stops first.")).toBeVisible();
+    await user.click(remove);
+    expect(dialog.getByRole("button", { name: "Remove and delete data" })).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(screen.queryByRole("alertdialog")).not.toBeInTheDocument());
+  });
+
+  it("asks for a repo when none is chosen", async () => {
+    await open("/settings/repo?fixture=home", "This repo");
+    expect(section("Choose a repo").getAllByRole("link", { name: "Open its settings" }).length).toBeGreaterThan(0);
+  });
+});
+
+describe("Privacy", () => {
+  it("J5: shows what left this computer and exactly what a report holds", async () => {
+    const user = await open("/settings/privacy?fixture=home", "Privacy");
+    expect(screen.getByText(/Everything MEX knows stays on this computer/u)).toHaveTextContent("/Users/sam/.mex");
+    await user.click(screen.getByRole("button", { name: "See exactly what’s sent" }));
+    expect(screen.getByText(/"installation_id"/u)).toBeVisible();
+    const sent = section("What left this computer, last 7 days");
+    expect(sent.getByText("Storefront (214 pull requests read), Design kit")).toBeVisible();
+    expect(sent.getByText("To Claude Code")).toBeVisible();
+    expect(sent.getByText("Deep analysis, Check a learned rule · Storefront")).toBeVisible();
+    expect(sent.getByText("5 anonymous usage reports.")).toBeVisible();
+    expect(sent.getByText("This page itself sends nothing and loads nothing from the internet.")).toBeVisible();
+    plainWords();
+  });
+
+  it("W1: agent memory and hint lifetime save at once; turning memory off says why the lifetime is locked", async () => {
+    const user = await open("/settings/privacy?fixture=home", "Privacy");
+    const keep = within(screen.getByRole("radiogroup", { name: "Keep hints for" }));
+    expect(keep.getByRole("radio", { name: "6 months" })).toBeChecked();
+    await user.click(keep.getByRole("radio", { name: "3 months" }));
+    expect(keep.getByRole("radio", { name: "3 months" })).toBeChecked();
+    await user.click(toggle("Read your agents’ own memory"));
+    expect(toggle("Read your agents’ own memory")).not.toBeChecked();
+    expect(screen.getByRole("radiogroup", { name: "Keep hints for" })).toHaveAccessibleDescription(/Turn on reading your agents’ memory/u);
+  });
+
+  it("M7: explains why usage stats are forced off", async () => {
+    await open("/settings/privacy?fixture=settings-forced-off", "Privacy");
+    const telemetry = toggle("Anonymous usage stats");
+    expect(telemetry).toHaveAttribute("aria-disabled", "true");
+    expect(telemetry).toHaveAccessibleDescription("Off because DO_NOT_TRACK is set");
+  });
+});
+
+describe("Storage", () => {
+  it("I4: shows size per repo and total, and clearing a cache says what it frees first", async () => {
+    const user = await open("/settings/storage?fixture=home", "Storage");
+    const table = within(screen.getByRole("table"));
+    const row = within(table.getByRole("row", { name: /Storefront/u }));
+    expect(row.getByText("31 MB")).toBeVisible();
+    expect(row.getByText("462 MB")).toBeVisible();
+    expect(row.getByText("493 MB")).toBeVisible();
+    expect(table.getByRole("row", { name: /MEX itself/u })).toHaveTextContent("338 MB");
+    expect(table.getByRole("row", { name: /^Total/u })).toHaveTextContent("1.2 GB");
+    await user.click(row.getByRole("button", { name: "Clear cache for Storefront" }));
+    const dialog = within(await screen.findByRole("alertdialog", { name: "Clear the cache for Storefront?" }));
+    expect(dialog.getByText(/This frees 462 MB\. .*Your knowledge stays\./u)).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Clear cache" }));
+    expect(await screen.findByText(/MEX is rebuilding the code map and file index/u)).toBeVisible();
+    await waitFor(() => expect(within(screen.getByRole("row", { name: /Storefront/u })).getByRole("button", { name: "Clear cache for Storefront" })).toBeDisabled());
+  });
+
+  it("I4, I6: deleting a repo's data says what is lost and that deep analysis stops first", async () => {
+    const user = await open("/settings/storage?fixture=home", "Storage");
+    await user.click(screen.getByRole("button", { name: "Delete data for Design kit" }));
+    const dialog = within(await screen.findByRole("alertdialog", { name: "Delete everything MEX keeps for Design kit?" }));
+    expect(dialog.getByText(/256 MB: 21 personal items, session details, and its cache\./u)).toBeVisible();
+    expect(dialog.getByText("Deep analysis is running for this repo. It stops first.")).toBeVisible();
+    expect(dialog.getByText("MEX stops working in this repo until you set it up again.")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "Delete 256 MB" }));
+    await waitFor(() => expect(screen.queryByRole("row", { name: /Design kit/u })).not.toBeInTheDocument());
+    plainWords();
+  });
+});
+
+describe("Health", () => {
+  it("M8: lists checks and this week's problems with code, meaning and what to do", async () => {
+    const user = await open("/settings/health?fixture=home", "Health");
+    const checks = section("Checks");
+    expect(checks.getByText("Codex’s hooks wait for your approval")).toBeVisible();
+    expect(checks.getByRole("link", { name: "How to approve" })).toHaveAttribute("href", expect.stringContaining("/settings/agents/codex"));
+    const problems = within(section("Problems this week").getByRole("table"));
+    const row = within(problems.getByRole("row", { name: /ran out of time/u }));
+    expect(row.getByText("deadline")).toBeVisible();
+    expect(row.getByText("If this keeps happening, run mex doctor")).toBeVisible();
+    expect(row.getByText("3")).toBeVisible();
+    await user.click(screen.getByText("What each error code means"));
+    expect(screen.getByText("RECORD_DB_UNREADABLE")).toBeVisible();
+    const clipboard = vi.fn(async (_text: string) => {});
+    Object.defineProperty(navigator, "clipboard", { value: { writeText: clipboard }, configurable: true });
+    await user.click(section("Bug report").getByRole("button", { name: "Copy bug report" }));
+    expect(await screen.findByText(/Copied\./u)).toBeVisible();
+    expect(clipboard.mock.calls[0]?.[0]).toMatch(/^MEX bug report/u);
+    plainWords();
+  });
+
+  it("M6: an unreadable database shows the cause and restores the dated copy after a confirm", async () => {
+    const user = await open("/settings/health?fixture=settings-database", "Health");
+    const alert = within(screen.getByRole("alert"));
+    expect(alert.getByRole("heading", { name: "MEX can’t read its database" })).toBeVisible();
+    expect(alert.getByText("RECORD_DB_UNREADABLE")).toBeVisible();
+    expect(alert.getByText("mex doctor")).toBeVisible();
+    await user.click(alert.getByRole("button", { name: /^Restore the .* copy$/u }));
+    const confirm = within(await screen.findByRole("alertdialog", { name: /^Restore the .* copy\?$/u }));
+    expect(confirm.getByText(/What it learned after that is lost/u)).toBeVisible();
+    await user.click(confirm.getByRole("button", { name: "Restore" }));
+    await waitFor(() => expect(screen.queryByRole("heading", { name: "MEX can’t read its database" })).not.toBeInTheDocument());
+    expect(section("Checks").getByText("Its database reads and writes fine")).toBeVisible();
+  });
+});
+
+describe("Uninstall", () => {
+  it("I1, I6, I8: previews what is put back and what stays, warns about sessions and ends on MEX is removed", async () => {
+    const user = await open("/settings/uninstall?fixture=home", "Uninstall");
+    const putsBack = section("What MEX puts back");
+    expect(putsBack.getByText(/Claude Code: removes MEX’s 12 hooks/u)).toBeVisible();
+    expect(putsBack.getByText(/Codex: removes MEX’s 9 hooks/u)).toBeVisible();
+    expect(putsBack.getByText("Deep analysis is running for Design kit. It stops first.")).toBeVisible();
+    expect(section("What stays").getByText(/Your data in/u)).toHaveTextContent("~/.mex (1.2 GB)");
+    expect(screen.getByRole("note")).toHaveTextContent("2 agent sessions are running. They stop getting MEX at their next step and keep working.");
+    await user.click(putsBack.getByRole("button", { name: "See every change" }));
+    expect(await screen.findByRole("dialog", { name: "Every change MEX puts back" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Uninstall MEX" }));
+    expect(await screen.findByRole("heading", { name: "MEX is removed" })).toBeVisible();
+    expect(screen.getByText(/everything comes back/u)).toHaveTextContent("~/.mex");
+    expect(screen.getByText("npm uninstall -g mex-agent")).toBeVisible();
+    expect(screen.getByRole("button", { name: "Copy command" })).toBeVisible();
+  });
+
+  it("I2: deleting all data needs the word delete typed first", async () => {
+    const user = await open("/settings/uninstall?fixture=home", "Uninstall");
+    await user.click(screen.getByRole("checkbox", { name: /Also delete all MEX data \(1\.2 GB\)/u }));
+    const button = screen.getByRole("button", { name: "Uninstall and delete data" });
+    expect(button).toBeDisabled();
+    await user.type(screen.getByLabelText("Type delete to confirm"), "dele");
+    expect(button).toBeDisabled();
+    await user.type(screen.getByLabelText("Type delete to confirm"), "te");
+    expect(button).toBeEnabled();
+    await user.click(button);
+    expect(await screen.findByRole("heading", { name: "MEX is removed" })).toBeVisible();
+    expect(screen.getByText(/All MEX data was deleted/u)).toBeVisible();
+    expect(screen.queryByText(/everything comes back/u)).toBeNull();
   });
 });

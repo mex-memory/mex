@@ -5,6 +5,7 @@ import { BrowserRouter } from "react-router-dom";
 import { afterEach, expect, it, vi } from "vitest";
 import { MachineHub } from "./MachineHub";
 import { getFixture } from "./fixtures";
+import { clearRemovedOutcome } from "./removed-outcome";
 import type { MachineAgent, MachineSettings } from "./types";
 
 const csrf = "test-csrf";
@@ -36,7 +37,7 @@ function app(path: string, own: (url: string, init: RequestInit | undefined) => 
   return fetch;
 }
 
-afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); });
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); clearRemovedOutcome(); });
 
 it("uses a live agent preview, sends the reviewed revision and updates the warning dot and detail", async () => {
   const user = userEvent.setup();
@@ -79,32 +80,97 @@ it("uses a live agent preview, sends the reviewed revision and updates the warni
   expect(fetch.mock.calls.some(([url]) => url === "/api/v1/agents/claude-code")).toBe(true);
 });
 
-it("posts a live setting with its revision and shows the recorded uninstall preview", async () => {
+it("W1: posts a live setting with its revision and CSRF, and the row says Saved", async () => {
   const user = userEvent.setup();
-  let settings: MachineSettings = { ...data.settings.settings, capture: { enabled: true, source: "default", revision } };
-  const fetch = app("/settings", (url, init) => {
-    if (url === "/api/v1/settings/uninstall") return Response.json({ preview: data.settings.uninstall });
+  let settings: MachineSettings = { ...data.settings.settings, general: { ...data.settings.settings.general, aiLimit: { percent: 3, source: "default", revision } } };
+  const fetch = app("/settings/general", (url, init) => {
     if (url === "/api/v1/settings" && init?.method === "POST") {
-      settings = { ...settings, capture: { enabled: false, source: "global", revision: "b".repeat(64) } };
+      settings = { ...settings, general: { ...settings.general, aiLimit: { percent: 5, source: "global", revision: "b".repeat(64) } } };
       return Response.json({ saved: true });
     }
     if (url === "/api/v1/settings") return Response.json({ settings });
   });
-  const capture = await screen.findByRole("switch", { name: "Capture everywhere" });
-  expect(capture).toBeChecked();
-  await user.click(capture);
-  expect(await screen.findByText("Setting saved")).toBeVisible();
-  await waitFor(() => expect(capture).not.toBeChecked());
+  const limit = within(await screen.findByRole("radiogroup", { name: "Limit for MEX’s own AI use" }));
+  await user.click(limit.getByRole("radio", { name: "5%" }));
+  expect(await screen.findByText("Saved", { exact: true })).toBeVisible();
+  await waitFor(() => expect(limit.getByRole("radio", { name: "5%" })).toBeChecked());
   const init = fetch.mock.calls.find(([url, init]) => url === "/api/v1/settings" && init?.method === "POST")?.[1];
-  expect(JSON.parse(String(init?.body))).toEqual({ change: { type: "capture", enabled: false }, expectedRevision: revision });
+  expect(JSON.parse(String(init?.body))).toEqual({ change: { type: "aiLimit", percent: 5 }, expectedRevision: revision });
   expect(new Headers(init?.headers).get("x-mex-csrf")).toBe(csrf);
   expect(new Headers(init?.headers).get("idempotency-key")).toBeTruthy();
-  expect(screen.getByText(/GitHub fetch history is unavailable/)).toBeVisible();
-  await user.click(screen.getByRole("button", { name: "Preview uninstall" }));
-  const preview = within(await screen.findByRole("dialog", { name: "Uninstall preview" }));
-  expect(preview.getByRole("heading", { name: "Not removed by uninstall" })).toBeVisible();
-  expect(preview.getByText("mex uninstall", { exact: true })).toBeVisible();
-  expect(preview.queryByRole("button", { name: /^Uninstall$/ })).toBeNull();
+});
+
+it("W3: a refused value shows MEX's plain message and keeps the old value", async () => {
+  const user = userEvent.setup();
+  const settings: MachineSettings = { ...data.settings.settings, general: { ...data.settings.settings.general, aiLimit: { percent: 3, source: "default", revision } } };
+  app("/settings/general", (url, init) => {
+    if (url === "/api/v1/settings" && init?.method === "POST") {
+      return Response.json({ type: "about:blank", title: "That value can’t be saved", status: 400, code: "INVALID_VALUE", detail: "Choose 1, 3, 5 or 10%.", requestId: "r1" },
+        { status: 400, headers: { "content-type": "application/problem+json" } });
+    }
+    if (url === "/api/v1/settings") return Response.json({ settings });
+  });
+  const limit = within(await screen.findByRole("radiogroup", { name: "Limit for MEX’s own AI use" }));
+  await user.click(limit.getByRole("radio", { name: "10%" }));
+  expect(await screen.findByRole("alert")).toHaveTextContent("Choose 1, 3, 5 or 10%.");
+  await waitFor(() => expect(limit.getByRole("radio", { name: "3% (default)" })).toBeChecked());
+});
+
+it("I1, I7: uninstalls from the browser and keeps the final page when MEX answers that it was removed", async () => {
+  const user = userEvent.setup();
+  let removed = false;
+  const fetch = app("/settings/uninstall", (url, init) => {
+    const gone = () => Response.json({ type: "about:blank", title: "MEX was removed", status: 410, code: "MEX_REMOVED", detail: "Type `mex` in a terminal to start again.", requestId: "r2" },
+      { status: 410, headers: { "content-type": "application/problem+json" } });
+    if (removed && url !== "/api/v1/settings/uninstall") return gone();
+    if (url === "/api/v1/settings/uninstall" && init?.method === "POST") {
+      removed = true;
+      return Response.json({ removed: true, purged: false, dataPath: "/Users/sam/.mex", dataSize: 312_000_000, programCommand: "npm uninstall -g mex-agent" });
+    }
+    if (url === "/api/v1/settings/uninstall") return Response.json({ preview: data.settings.uninstall });
+  });
+  await user.click(await screen.findByRole("button", { name: "Uninstall MEX" }));
+  expect(await screen.findByRole("heading", { name: "MEX is removed" })).toBeVisible();
+  expect(fetch.mock.calls.some(([url, call]) => url === "/api/v1/settings/uninstall" && call?.method === "POST"
+    && JSON.parse(String(call.body)).purge === false && new Headers(call.headers).get("x-mex-csrf") === csrf)).toBe(true);
+  expect(screen.getByText(/everything comes back/u)).toHaveTextContent("/Users/sam/.mex (312 MB)");
+});
+
+it("I7: another open tab shows MEX was removed, never a broken page", async () => {
+  app("/settings/general", (url) => {
+    if (url === "/api/v1/session") return Response.json({ type: "about:blank", title: "MEX was removed", status: 410, code: "MEX_REMOVED", detail: "Type `mex`.", requestId: "r3" },
+      { status: 410, headers: { "content-type": "application/problem+json" } });
+  });
+  expect(await screen.findByRole("heading", { name: "MEX was removed" })).toBeVisible();
+  expect(screen.queryByRole("heading", { name: "MEX is removed" })).toBeNull();
+});
+
+it("M6: an unreadable database turns the page into the database state, restores the copy and reads again", async () => {
+  const user = userEvent.setup();
+  let broken = true;
+  const day = "2026-12-09";
+  const fetch = app("/settings/general", (url, init) => {
+    if (url === "/api/v1/settings/health/restore" && init?.method === "POST") {
+      broken = false;
+      return Response.json({ restored: true, date: day });
+    }
+    if (url === "/api/v1/settings/health") {
+      return Response.json({ health: { ...data.settings.health, database: { readable: !broken, code: "RECORD_DB_UNREADABLE", copies: [day] } } });
+    }
+    if (broken && url === "/api/v1/projects") {
+      return Response.json({ type: "about:blank", title: "MEX can’t read its database", status: 503, code: "RECORD_DB_UNREADABLE", detail: "The database file is damaged.", requestId: "r4" },
+        { status: 503, headers: { "content-type": "application/problem+json" } });
+    }
+    if (url === "/api/v1/settings") return Response.json({ settings: data.settings.settings });
+  });
+  expect(await screen.findByRole("heading", { name: "MEX can’t read its database" })).toBeVisible();
+  expect(screen.getByText(/The database file is damaged\./u)).toBeVisible();
+  await user.click(await screen.findByRole("button", { name: "Restore the 9 Dec copy" }));
+  await user.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Restore" }));
+  expect(await screen.findByRole("heading", { level: 2, name: "General" })).toBeVisible();
+  const restore = fetch.mock.calls.find(([url]) => url === "/api/v1/settings/health/restore")?.[1];
+  expect(JSON.parse(String(restore?.body))).toMatchObject({ date: day, confirmed: true });
+  expect(new Headers(restore?.headers).get("x-mex-csrf")).toBe(csrf);
 });
 
 it("signs every browser out after confirmation and returns to the sign-in screen", async () => {

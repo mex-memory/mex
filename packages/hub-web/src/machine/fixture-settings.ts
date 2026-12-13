@@ -1,4 +1,4 @@
-import type { MachineProject } from "@mex/hub-contracts/machine";
+import type { MachineHealth, MachineProject } from "@mex/hub-contracts/machine";
 import type { FixtureVariant } from "./fixtures";
 import type { MachineSettings, MachineStorage, MachineUninstallPreview, SettingsWrite } from "./types";
 
@@ -179,7 +179,38 @@ export function fixtureSettings(now: number, variant: FixtureVariant, projects: 
     },
   };
 
-  return { settings, uninstall: uninstallPreview(storage.totalBytes) };
+  return { settings, uninstall: uninstallPreview(storage.totalBytes), health: fixtureHealth(now, variant) };
+}
+
+export function fixtureHealth(now: number, variant: FixtureVariant): MachineHealth {
+  const at = (hours: number) => new Date(now - hours * 3_600_000).toISOString();
+  const day = (days: number) => new Date(now - days * dayMs).toISOString().slice(0, 10);
+  const broken = variant === "settings-database";
+  return {
+    checkedAt: at(0.02),
+    database: broken
+      ? { readable: false, code: "RECORD_DB_UNREADABLE", message: "The database file is damaged.", path: "/Users/sam/.mex/record.db", copies: [day(0), day(1), day(2)] }
+      : { readable: true, copies: [day(0), day(1)] },
+    checks: [
+      { id: "background", state: "ok", text: "MEX is running in the background" },
+      broken ? { id: "database", state: "fail", text: "MEX can’t read its database", action: { label: "Restore a copy", href: "/settings/health" } }
+        : { id: "database", state: "ok", text: "Its database reads and writes fine" },
+      { id: "claude-code", state: "ok", text: "Claude Code’s hooks are in place" },
+      { id: "codex", state: "warn", text: "Codex’s hooks wait for your approval", action: { label: "How to approve", href: "/settings/agents/codex" } },
+      { id: "path", state: "ok", text: "The mex your agents call is this one (0.9.0)" },
+      { id: "disk", state: "ok", text: "Enough disk space (84 GB free)" },
+    ],
+    problems: [
+      { code: "deadline", agent: "Claude Code", meaning: "A hook ran out of time, so MEX skipped it", action: "If this keeps happening, run mex doctor", times: 3, last: at(2) },
+      { code: "locked", agent: "Codex", meaning: "The local record was locked, so MEX skipped the hook", action: "Your agent kept working. It usually clears on its own", times: 1, last: at(26) },
+    ],
+    codes: [
+      { code: "deadline", meaning: "A hook ran out of time, so MEX skipped it", action: "If this keeps happening, run mex doctor" },
+      { code: "locked", meaning: "The local record was locked, so MEX skipped the hook", action: "Your agent kept working. It usually clears on its own" },
+      { code: "RECORD_DB_UNREADABLE", meaning: "MEX can’t read its database, or it failed its check", action: "Restore the latest daily copy" },
+      { code: "INVALID_VALUE", meaning: "That value can’t be saved", action: "Choose one of the values offered" },
+    ],
+  };
 }
 
 export function updateFixtureSettings(settings: MachineSettings, request: Exclude<SettingsWrite, { type: "signOut" }>): MachineSettings {

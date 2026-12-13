@@ -25,7 +25,7 @@ describe("dashboard routes", () => {
   it("registers only mounted tabs and keeps machine settings global", () => {
     expect(sectionTabs("knowledge").map(({ label }) => label)).toEqual(["Items", "Review", "Share", "Rule files", "Brief preview"]);
     expect(sectionTabs("activity").map(({ label }) => label)).toEqual(["Sessions", "Jobs", "Usage"]);
-    expect(sectionTabs("settings").map(({ label }) => label)).toEqual(["This repo", "General", "Agents"]);
+    expect(sectionTabs("settings").map(({ label }) => label)).toEqual(["This repo", "General", "Agents", "Privacy", "Storage", "Health", "Uninstall"]);
     expect(dashboardPath("agents", "birch")).toBe("/settings/agents");
     expect(dashboardPath("repo", "birch")).toBe("/repos/birch/settings/repo");
     expect(routePattern("items", true)).toBe("/repos/:projectId/knowledge/items/:entryKey?");

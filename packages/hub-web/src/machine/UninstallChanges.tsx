@@ -1,11 +1,10 @@
 import { useRef, useState } from "react";
-import { EyeOff, FileText, Trash2, X } from "lucide-react";
+import { EyeOff, FileText, X } from "lucide-react";
 import { Button } from "../components/primitives/button";
 import { Dialog, DialogClose, DialogContent, DialogDescription, DialogHeader, DialogTitle } from "../components/primitives/dialog";
-import { SettingRow, SettingsSection } from "./SettingsControls";
-import { storageSize } from "./SettingsReadouts";
+import { storageSize } from "./format-size";
 import type { MachineUninstallPreview } from "./types";
-import { CommandCard, PageRequestState, type PageLoad } from "./ui";
+import { PageRequestState, type PageLoad } from "./ui";
 import styles from "./settings.module.css";
 import uninstall from "./uninstall-preview.module.css";
 
@@ -52,13 +51,14 @@ function RetainedFiles({ notRemoved, dataPath, dataSize, additionalDataPath, par
       ) : <p>No personal rule files recorded.</p>}
       <div className={uninstall.data}>
         <p>Your data stays in <code>{dataPath}</code>{additionalDataPath && <> and <code>{additionalDataPath}</code></>} ({partial ? "at least " : ""}{storageSize(dataSize)}).</p>
-        <p><code>mex uninstall --purge</code> deletes it.</p>
+        <p>Choose “Also delete all MEX data” to delete it too.</p>
       </div>
     </aside>
   );
 }
 
-export function UninstallSettings({ preview, load, issue }: { preview?: MachineUninstallPreview; load?: PageLoad; issue?: string }) {
+/** Every recorded change, for people who want the detail behind the counts. */
+export function UninstallChanges({ preview, load, issue }: { preview?: MachineUninstallPreview; load?: PageLoad; issue?: string }) {
   const [open, setOpen] = useState(false);
   const trigger = useRef<HTMLButtonElement>(null);
   const close = useRef<HTMLButtonElement>(null);
@@ -70,15 +70,13 @@ export function UninstallSettings({ preview, load, issue }: { preview?: MachineU
   }
 
   return (
-    <SettingsSection icon={Trash2} id="uninstall" title="Uninstall">
-      <SettingRow description="Review the files MEX will restore and what stays on disk." stack title="Remove MEX from this machine">
-        <Button aria-haspopup="dialog" onClick={() => setOpen(true)} ref={trigger} type="button" variant="outline">Preview uninstall</Button>
-      </SettingRow>
+    <>
+      <Button aria-haspopup="dialog" onClick={() => setOpen(true)} ref={trigger} size="sm" type="button" variant="outline">See every change</Button>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent className={uninstall.dialog} finalFocus={trigger} initialFocus={close} showCloseButton={false}>
           <DialogHeader className={uninstall.header}>
             <div>
-              <DialogTitle>Uninstall preview</DialogTitle>
+              <DialogTitle>Every change MEX puts back</DialogTitle>
               <DialogDescription>
                 {preview ? `${preview.changes.length} ${preview.changes.length === 1 ? "recorded change" : "recorded changes"} across this machine.`
                   : "Review what uninstall restores and what stays."}
@@ -105,12 +103,8 @@ export function UninstallSettings({ preview, load, issue }: { preview?: MachineU
             </div>
             {preview && <RetainedFiles {...preview} />}
           </div>
-          <footer className={uninstall.footer}>
-            <p>Uninstall runs from your terminal, because it stops MEX.</p>
-            <CommandCard command="mex uninstall" compact />
-          </footer>
         </DialogContent>
       </Dialog>
-    </SettingsSection>
+    </>
   );
 }

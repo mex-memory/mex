@@ -1,13 +1,18 @@
 import type { MachineCheckout } from "@mex/hub-contracts/machine";
 import { Check, Clock3, Folder, Power, X } from "lucide-react";
+import { lazy, Suspense } from "react";
 import { Link } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
 import { Button } from "../components/primitives/button";
 import { Card, CardContent, CardHeader } from "../components/primitives/card";
 import { localDateTime } from "./local-time";
 import type { ConnectionProblem } from "./connection";
+import { readRemovedOutcome } from "./removed-outcome";
+import { RemovedPage } from "./RemovedPage";
 import { CommandCard, CopyButton, OPEN_MEX_COMMAND } from "./ui";
 import styles from "./machine.module.css";
+
+const DatabaseProblemPage = lazy(() => import("./HealthPage").then(module => ({ default: module.DatabaseProblemPage })));
 
 export function RelinkPage({ rejectedLink }: { rejectedLink: boolean }) {
   return (
@@ -18,7 +23,16 @@ export function RelinkPage({ rejectedLink }: { rejectedLink: boolean }) {
   );
 }
 
-export function ConnectionProblemPage({ problem }: { problem: ConnectionProblem }) {
+export function ConnectionProblemPage({ problem, csrfToken, recover }: { problem: ConnectionProblem; csrfToken?: string; recover?: () => void }) {
+  if (problem.kind === "database") {
+    return (
+      <Suspense fallback={<p role="status">Loading…</p>}>
+        <DatabaseProblemPage code={problem.code} csrfToken={csrfToken} message={problem.message} onRestored={recover} />
+      </Suspense>
+    );
+  }
+  const outcome = problem.kind === "removed" ? readRemovedOutcome() : undefined;
+  if (outcome) return <RemovedPage outcome={outcome} />;
   if (problem.kind === "needsNewer") {
     return (
       <Card>

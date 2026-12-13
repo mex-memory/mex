@@ -16,7 +16,7 @@ export function MachineHub() {
       "review-empty", "review-handled", "review-handled-unknown", "review-busy", "review-loading",
       "rules-stale", "rules-changed", "rules-unreadable", "brief-failed",
       "share-public", "share-stopped", "share-empty", "share-no-remote",
-      "agents-broken", "agents-terminal", "settings-forced-off", "setup",
+      "agents-broken", "agents-terminal", "settings-forced-off", "settings-database", "setup",
     ];
     const requested = new URLSearchParams(window.location.search).get("fixture");
     const variant = variants.find((variant) => variant === requested);
@@ -32,7 +32,7 @@ export function MachineHub() {
 }
 
 function ConnectedHub() {
-  const { session, projects, connectionLost, problem, folder, dismissFolder, checkSession, reportDataError } = useMachineConnection();
+  const { session, projects, connectionLost, problem, folder, dismissFolder, checkSession, reportDataError, recover } = useMachineConnection();
   const ready = !problem && Boolean(session.data?.current);
   useEffect(() => { if (!ready) document.title = "MEX"; }, [ready]);
   if (!problem && session.data?.current) {
@@ -56,7 +56,7 @@ function ConnectedHub() {
       <div className={styles.signIn}>
         <HubBrand />
         <HubBanners stopped={connectionLost} />
-        {problem ? <ConnectionProblemPage problem={problem} /> : session.data ? (
+        {problem ? <ConnectionProblemPage csrfToken={session.data?.current?.csrfToken} problem={problem} recover={recover} /> : session.data ? (
           <RelinkPage rejectedLink={session.data.rejectedLink} />
         ) : !connectionLost && (
           <div className={styles.pageState}>
