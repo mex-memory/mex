@@ -114,8 +114,8 @@ function LiveHubShell({ checkSession, reportDataError, scope, ...props }: ShellP
   reportDataError: (error: unknown) => void;
 }) {
   const events = useHubEvents(checkSession);
-  const home = useHome(events);
-  const { pathname, hash } = useLocation();
+  const { pathname, hash, search } = useLocation();
+  const home = useHome(events, !!props.projects?.length && dashboardLocation(pathname, search).page === "home" && (!scope.scopedId || !!scope.selected));
   const jobs = useJobs(events, pathname.endsWith("/jobs") ? jobIdFromHash(hash) : undefined);
   const waiting = useReviewCount(events);
   const agents = useAgents(events);
@@ -143,15 +143,13 @@ function LiveHubShell({ checkSession, reportDataError, scope, ...props }: ShellP
   }} />;
 }
 
-function KnowledgeHeader({ project, title, action }: {
-  project?: MachineProject;
+function KnowledgeHeader({ title, action }: {
   title?: React.Ref<HTMLHeadingElement>;
   action?: ReactNode;
 }) {
   return <header className={styles.knowledgeHeader}>
     <div>
       <h1 className={styles.pageTitle} ref={title} tabIndex={-1}>Knowledge</h1>
-      <p className={styles.muted}>Everything MEX gives your agents{project ? <> in <code>{project.name}</code></> : " across your repos"}.</p>
     </div>
     {action}
   </header>;
@@ -192,7 +190,6 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   const progress = (running?.find(job => job.kind === "learn-deeper" || job.kind === "learn-deeper-weekly") ?? running?.[0])?.progress;
   const title = connectionLost || events === "reconnecting" ? "MEX"
     : dashboardTitle(waiting, progress ? progress.completed / progress.total * 100 : undefined);
-  const status = connectionLost ? "Stopped" : events === "reconnecting" ? "Reconnecting" : events === "polling" ? "Refreshing" : "Running";
   const params = new URLSearchParams(search);
   const variant = fixture && params.get("fixture");
   const fixtureSearch = variant ? "?" + new URLSearchParams({ fixture: variant }) : "";
@@ -268,7 +265,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   </Suspense>;
 
   if (showIntro) return <Suspense fallback={loading}>
-    <IntroPage agents={data.detectedAgents} notices={setupNotices} session={session} setupHref={addRepoHref} />
+    <IntroPage agents={data.detectedAgents} notices={setupNotices} setupHref={addRepoHref} />
   </Suspense>;
 
   const available = projects ?? [];
@@ -282,11 +279,11 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   // These pages show one repo. With only one there is nothing to choose.
   const oneRepo = project ?? (!projectId && available.length === 1 ? available[0] : undefined);
   const items = () => <KnowledgePage {...knowledgeProps} key={scopeKey} project={project} projects={available} tabs={tabs}
-    renderHeader={(title, action) => <KnowledgeHeader project={project} title={title} action={action} />} />;
+    renderHeader={(title, action) => <KnowledgeHeader title={title} action={action} />} />;
   const pages: Record<DashboardPage, () => ReactNode> = {
     home: () => <HomePage jobs={data.jobs} jobsHref={dashboardPath("jobs", projectId) + fixtureSearch}
       load={data.homeLoad} overview={data.overview} project={project} projects={available} live={data.controlsLive}
-      setup={data.repoSetup} attention={attention} fixtureReview={fixture ? data.review : undefined} fixtureAgents={fixture ? data.detectedAgents : undefined} />,
+      setup={data.repoSetup} attention={attention} fixtureReview={fixture ? data.review : undefined} agents={data.detectedAgents} />,
     knowledge: items,
     items,
     review: () => <ReviewPage {...reviewProps} attention={attention} key={scopeKey} project={project} projects={available} />,
@@ -317,7 +314,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   return (
     <DashboardFrame active={section} addRepo={() => navigate(addRepoHref)} main={main} project={scope.selected} projects={projects}
       sectionHref={target => sectionPath(target, scope.selected?.id) + fixtureSearch} session={session}
-      setup={showSetup} status={status} switchRepo={switchRepo}>
+      setup={showSetup} switchRepo={switchRepo}>
       {page === "setup" ? setupNotices : notices}
       {projectsError && !connectionLost && (
         <div className={styles.pageState}>
@@ -329,9 +326,8 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
         <>
           {!itemsPage && tabs && !missingRepo && <div className={styles.sectionHeader}
             data-activity-page={section === "activity" ? page : undefined}>
-            {section === "knowledge" ? <KnowledgeHeader project={project} /> : <div>
+            {section === "knowledge" ? <KnowledgeHeader /> : <div>
               <h1 className={styles.pageTitle}>{sectionTitle[section as keyof typeof sectionTitle]}</h1>
-              {section === "activity" && <p className={styles.muted}>What MEX did in your sessions, and the work it runs in the background.</p>}
             </div>}
             {tabs}
           </div>}

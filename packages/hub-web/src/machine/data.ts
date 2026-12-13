@@ -26,11 +26,11 @@ export function queryOptions(events: HubEventState) {
   };
 }
 
-export function useHome(events: HubEventState) {
-  const tz = Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC";
+export function useHome(events: HubEventState, enabled: boolean) {
+  const [tz] = useState(() => Intl.DateTimeFormat().resolvedOptions().timeZone || "UTC");
   const options = queryOptions(events);
   return useQuery({
-    queryKey: ["home", tz], queryFn: () => getHome(tz), ...options,
+    queryKey: ["home", tz], queryFn: () => getHome(tz), ...options, enabled,
     refetchInterval: query => query.state.data?.activityUpdating || query.state.data?.pending
       ? POLL_MS : options.refetchInterval,
   });

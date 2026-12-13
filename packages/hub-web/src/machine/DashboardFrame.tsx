@@ -86,7 +86,7 @@ function RepoSwitcher({ project, projects, setup, switchRepo, addRepo }: {
           openMenu(event.key === "ArrowDown" ? 0 : -1);
         }} ref={trigger} type="button">
         <Folder aria-hidden="true" />
-        <span><small>Repo</small><strong>{project?.name ?? "All repos"}</strong></span>
+        <span><strong>{project?.name ?? "All repos"}</strong></span>
         <ChevronsUpDown aria-hidden="true" />
       </button>
       {open && (
@@ -116,7 +116,7 @@ function RepoSwitcher({ project, projects, setup, switchRepo, addRepo }: {
   );
 }
 
-export function DashboardFrame({ active, children, main, project, projects, setup, session, status, sectionHref, switchRepo, addRepo }: {
+export function DashboardFrame({ active, children, main, project, projects, setup, session, sectionHref, switchRepo, addRepo }: {
   active: DashboardSection;
   children: ReactNode;
   main: RefObject<HTMLElement | null>;
@@ -124,7 +124,6 @@ export function DashboardFrame({ active, children, main, project, projects, setu
   projects?: MachineProject[];
   setup: boolean;
   session: DashboardSession;
-  status: "Running" | "Reconnecting" | "Stopped" | "Refreshing";
   sectionHref: (section: DashboardSection) => string;
   switchRepo: (id?: string) => void;
   addRepo: () => void;
@@ -142,13 +141,14 @@ export function DashboardFrame({ active, children, main, project, projects, setu
       <a className={shell.skipLink} href="#main-content">Skip to main content</a>
       <header className={styles.mobileBar}>
         <HubBrand />
+        <ThemeToggle />
         <Button aria-controls="mex-sidebar" aria-expanded={open} aria-label={open ? "Close menu" : "Open menu"}
           onClick={() => setOpen(!open)} ref={menuButton} size="icon" type="button" variant="ghost">
           {open ? <X aria-hidden="true" /> : <Menu aria-hidden="true" />}
         </Button>
       </header>
       <aside aria-label="MEX" className={styles.sidebar} data-open={open} id="mex-sidebar">
-        <div className={styles.desktopBrand}><HubBrand /></div>
+        <div className={styles.desktopBrand}><HubBrand /><ThemeToggle /></div>
         <RepoSwitcher addRepo={() => { closeMenu(); addRepo(); }} project={project} projects={projects} setup={setup}
           switchRepo={id => { closeMenu(); switchRepo(id); }} />
         <nav aria-label="Primary">
@@ -162,15 +162,11 @@ export function DashboardFrame({ active, children, main, project, projects, setu
             ))}
           </ul>
         </nav>
-        <footer className={styles.footer}>
-          <div className={styles.footerRow}>
-            <p className={styles.running} data-running={status === "Running"}>
-              <span aria-hidden="true" />{status}{session.version && <> · <code>{session.version}</code></>}
-            </p>
-            <ThemeToggle />
-          </div>
-          {session.home && !session.home.isDefault && <p className={styles.homePath}>MEX home <code>{session.home.path}</code></p>}
-        </footer>
+        {session.home && !session.home.isDefault && (
+          <footer className={styles.footer}>
+            <p className={styles.homePath}>MEX home <code>{session.home.path}</code></p>
+          </footer>
+        )}
       </aside>
       <main className={styles.main} id="main-content" ref={main} tabIndex={-1}>
         <div className={styles.content}>{children}</div>

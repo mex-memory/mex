@@ -248,9 +248,20 @@ describe("MEX dashboard", () => {
     expect(screen.getByRole("heading", { level: 1, name: "All repos" })).toBeVisible();
   });
 
+  it("waits for Home before reading the overview on an Activity deep link", async () => {
+    const api = mockHub();
+    const user = userEvent.setup();
+    renderHub("/activity/sessions");
+    const reads = () => api.fetch.mock.calls.filter(([url]) => url.startsWith("/api/v1/home?"));
+    await screen.findByRole("heading", { level: 1, name: "Activity" });
+    expect(reads()).toHaveLength(0);
+    await user.click(screen.getByRole("link", { name: "Home" }));
+    await waitFor(() => expect(reads()).toHaveLength(1));
+  });
+
   it("M1 opens the intro and lists only detected agents before choosing repos", async () => {
     const [claude, codex] = getFixture("empty").agents.agents;
-    mockHub({ projectList: [], agents: [{ ...claude!, detected: true }, { ...codex!, detected: false }] });
+    const api = mockHub({ projectList: [], agents: [{ ...claude!, detected: true }, { ...codex!, detected: false }] });
     const user = userEvent.setup();
     renderHub();
     expect(await screen.findByRole("heading", { name: "Teach your coding agents how your team works." })).toBeVisible();
@@ -261,6 +272,7 @@ describe("MEX dashboard", () => {
     expect(window.location.pathname).toBe("/setup/choose");
     expect(await screen.findByRole("heading", { name: "Choose your repos" })).toBeVisible();
     expect(await screen.findByRole("region", { name: "Folder browser" })).toBeVisible();
+    expect(api.fetch.mock.calls.some(([url]) => url.startsWith("/api/v1/home?"))).toBe(false);
   });
 
   it("keeps a launch folder as text in this tab and lets the user dismiss it", async () => {
@@ -365,7 +377,7 @@ describe("MEX dashboard", () => {
     mockHub({ session: { ...liveSession, mode: "terminal" } });
     renderHub();
     expect(await screen.findByText("Running from this terminal. Closing it stops MEX’s page.")).toBeVisible();
-    expect(screen.getByText(__MEX_HUB_VERSION__, { exact: true })).toBeVisible();
+    expect(screen.queryByText(__MEX_HUB_VERSION__, { exact: true })).not.toBeInTheDocument();
   });
 
   it("sends the heartbeat on return to a visible tab and once a minute while visible", async () => {

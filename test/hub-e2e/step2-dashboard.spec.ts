@@ -68,6 +68,11 @@ test.describe("MEX dashboard", () => {
         await open(page, path, heading);
         await expect(page.locator("html")).toHaveAttribute("data-theme", colorScheme);
         expect(await page.locator("body").innerText()).not.toMatch(/\b(?:Hub|lease|verdict|receipt|daemon)\b/u);
+        const logo = page.locator('img[src*="mex-mascot"]:visible');
+        await expect(logo).toHaveCount(1);
+        await expect.poll(() => logo.evaluate(el => (el as HTMLImageElement).naturalWidth)).toBeGreaterThan(0);
+        await expect(page.locator('link[rel="icon"]')).toHaveAttribute("href", await logo.evaluate(el => (el as HTMLImageElement).src));
+        expect(await page.locator("body").innerText()).not.toMatch(/\b\d+\.\d+\.\d+-beta\b/u);
         await expect(page).toHaveTitle(/^(?:\(\d+%?\) )?MEX$/u);
         await scan(page);
         await screenshot(page, `${slug}-1440-${colorScheme}`);
@@ -109,7 +114,8 @@ test.describe("MEX dashboard", () => {
             await open(page, path, heading);
             expect(await page.evaluate(() => document.documentElement.scrollWidth), slug).toBe(width);
             await scan(page);
-            if (slug === "home" && width === 360 && colorScheme === "light") await screenshot(page, "home-360-light");
+            if (slug === "intro") await expect(page.getByRole("link", { name: "Start setup" })).toBeInViewport({ ratio: 1 });
+            if (width === 360 && colorScheme === "light") await screenshot(page, `${slug}-360-light`);
           }
         }
       }

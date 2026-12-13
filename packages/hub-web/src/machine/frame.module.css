@@ -1,6 +1,6 @@
 .frame {
   display: grid;
-  grid-template-columns: 248px minmax(0, 1fr);
+  grid-template-columns: 232px minmax(0, 1fr);
   align-items: start;
   min-height: 100dvh;
   padding: 8px;
@@ -19,7 +19,7 @@
   color: var(--foreground);
 }
 
-.desktopBrand { padding: 4px 8px; }
+.desktopBrand { display: flex; align-items: center; justify-content: space-between; padding: 0 6px; }
 .mobileBar { display: none; }
 
 .switcher {
@@ -41,12 +41,10 @@
 
 .switcher > svg { width: 16px; height: 16px; flex: none; color: var(--muted-foreground); }
 .switcher > span { min-width: 0; flex: 1; }
-.switcher small,
 .switcher strong { display: block; }
-.switcher small { color: var(--muted-foreground); font-size: 12px; }
 .switcher strong {
   overflow: hidden;
-  font: 600 13px/1.4 var(--font-mono, "IBM Plex Mono", monospace);
+  font: 600 14px/1.4 var(--font-sans);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
@@ -105,6 +103,7 @@
 }
 
 .sections svg { width: 18px; height: 18px; flex: none; }
+.sections a[aria-current="page"] svg { color: var(--link); }
 .sections a:hover { background: var(--sidebar-accent); }
 .sections a[aria-current="page"] {
   background: var(--card);
@@ -113,20 +112,7 @@
 }
 
 .footer { margin-top: 8px; padding: 12px 9px 0; border-top: 1px solid var(--border); }
-.footerRow { display: flex; min-width: 0; align-items: center; justify-content: space-between; gap: 8px; }
-.running, .homePath { margin: 0; color: var(--muted-foreground); font-size: 12px; overflow-wrap: anywhere; }
-.running > span {
-  display: inline-block;
-  width: 8px;
-  height: 8px;
-  margin-inline-end: 8px;
-  background: var(--warning);
-  border-radius: 50%;
-}
-.running[data-running="true"] > span { background: var(--success); }
-.running code { display: inline-block; font-size: 11px; }
-.footer code { font-family: var(--font-mono, "IBM Plex Mono", monospace); }
-.homePath { margin-top: 8px; }
+.homePath { margin: 0; color: var(--muted-foreground); font-size: 12px; overflow-wrap: anywhere; }
 .homePath code { display: block; }
 
 .main {
@@ -161,6 +147,7 @@
 @media (max-width: 800px) {
   .frame { grid-template-columns: minmax(0, 1fr); align-items: stretch; }
   .mobileBar { display: flex; align-items: center; justify-content: space-between; padding: 0 5px 6px 12px; }
+  .mobileBar > :first-child { margin-inline-end: auto; }
   .mobileBar button { width: 44px; height: 44px; }
   .sidebar { position: relative; top: auto; padding-top: 6px; }
   .sidebar[data-open="false"], .desktopBrand { display: none; }

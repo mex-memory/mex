@@ -15,23 +15,16 @@
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
+  gap: 9px;
   color: var(--foreground);
-  font-size: 15px;
+  font-size: 18px;
+  letter-spacing: -.035em;
 }
 
-.brand strong { font-weight: 600; }
+.brand strong { font-weight: 700; }
 
-.brandMark {
-  display: grid;
-  width: 24px;
-  height: 24px;
-  place-items: center;
-  color: var(--brand-foreground);
-  background: var(--brand);
-  border-radius: 7px;
-  font: 500 14px/1 var(--font-mono, "IBM Plex Mono", monospace);
-}
+/* The artwork has three transparent rows below the feet. */
+.brandMark { display: block; margin-block: -1px -8px; }
 
 .banners {
   display: grid;

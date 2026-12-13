@@ -6,6 +6,7 @@ import { nextThemePreference, useThemePreference } from "./theme";
 import { Alert, AlertTitle } from "../components/primitives/alert";
 import { Button } from "../components/primitives/button";
 import { Card, CardContent, CardHeader } from "../components/primitives/card";
+import mascot from "../../../../mascot/mex-mascot.svg?no-inline";
 import styles from "./machine.module.css";
 
 export { OPEN_MEX_COMMAND };
@@ -14,7 +15,7 @@ export const TERMINAL_SETUP_COMMAND = "mex setup --terminal";
 export function HubBrand() {
   return (
     <div className={styles.brand}>
-      <span aria-hidden="true" className={styles.brandMark}>m</span>
+      <img alt="" className={styles.brandMark} height={40} src={mascot} width={40} />
       <strong>MEX</strong>
     </div>
   );
