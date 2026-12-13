@@ -30,3 +30,20 @@ export function relativeTime(at: Date, now: Date, compactDays = false) {
   yesterday.setDate(yesterday.getDate() - 1);
   return at.toDateString() === yesterday.toDateString() ? "yesterday" : localShortDate.format(at);
 }
+
+/**
+ * P2: when work waits for a limit to reset. The time comes from the agent's own
+ * reading; once it has passed, say when it was instead of a time in the past.
+ */
+export function resumeTime(until: Date, now: Date): { prefix: string; time: string; suffix: string } {
+  const time = formatLocalClock(until, true);
+  return until.getTime() > now.getTime()
+    ? { prefix: "Carries on at ", time, suffix: "." }
+    : { prefix: "Carries on shortly. The limit reset at ", time, suffix: ", as of the agent’s last reading." };
+}
+
+/** P1: what a "week" means on usage charts: 7 days that start and end at midnight UTC, shown in local time. */
+export function utcWeekNote(now: Date): string {
+  const midnight = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate()));
+  return `Each week is 7 days that start and end at midnight UTC (${formatLocalClock(midnight, true)} your time).`;
+}
