@@ -35,7 +35,7 @@
       "usage": { "jsBytes": 13360, "cssBytes": 12951, "fontBytes": 0 },
       "knowledge": { "jsBytes": 171038, "cssBytes": 43764, "fontBytes": 0 },
       "review": { "jsBytes": 116102, "cssBytes": 18525, "fontBytes": 0 },
-      "agents": { "jsBytes": 139466, "cssBytes": 13794, "fontBytes": 0 },
+      "agents": { "jsBytes": 157400, "cssBytes": 25965, "fontBytes": 0 },
       "settings": { "jsBytes": 119238, "cssBytes": 33982, "fontBytes": 0 },
       "setup": { "jsBytes": 98101, "cssBytes": 20745, "fontBytes": 0 },
       "intro": { "jsBytes": 8034, "cssBytes": 6924, "fontBytes": 0 },
