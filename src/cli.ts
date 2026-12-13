@@ -20,7 +20,6 @@ import { createCliTelemetry, telemetryProjectLocation } from "./cli-telemetry.js
 export { isTelemetryExemptCommand } from "./cli-telemetry.js";
 import { runFeedback, maybeShowInvite, dismissInvite, enableInvite } from "./feedback/index.js";
 import type { MexConfig } from "./types.js";
-import type { RunHubCommandOptions } from "./hub/command.js";
 import type { FrontDoor } from "./hub/front-door.js";
 import { detectCaller } from "./repo-start/caller.js";
 import type { RepoStartOptions as SetupIO, RepoStartResult } from "./repo-start/command.js";
@@ -85,22 +84,6 @@ export function parsePortArg(raw: string): number {
   return port;
 }
 
-/** Pure Hub bootstrap projection so CLI and production wiring share Wiki scope. */
-export function createHubRunOptions(
-  config: Pick<MexConfig, "projectRoot" | "wiki">,
-  scaffoldId: string,
-  options: { port?: number; open: boolean },
-): RunHubCommandOptions {
-  return {
-    projectRoot: config.projectRoot,
-    scaffoldId,
-    port: options.port,
-    openBrowser: options.open,
-    ...(config.wiki?.exclude === undefined ? {} : { wikiExclude: config.wiki.exclude }),
-    ...(config.wiki?.readOnly === undefined ? {} : { wikiReadOnly: config.wiki.readOnly }),
-  };
-}
-
 export const program = new Command();
 let cliStarted = false;
 let dashboardEntry = false;
@@ -126,7 +109,7 @@ export function isFirstRunNoticeExemptCommand(commandName?: string): boolean {
     || commandName === "hints" || commandName === "rules" || commandName === "share" || commandName === "brief" || commandName === "upgrade"
     || commandName === "skills" || commandName === "install" || commandName === "uninstall"
     || commandName === "off" || commandName === "on" || commandName === "capture" || commandName === "handoff" || commandName === "compact"
-    || commandName === "status" || commandName === "doctor";
+    || commandName === "doctor";
 }
 
 async function reportSetupCommandError(error: unknown): Promise<void> {
@@ -134,33 +117,6 @@ async function reportSetupCommandError(error: unknown): Promise<void> {
   console.error(error instanceof SetupError ? error.userMessage : error instanceof Error ? error.message : String(error));
   if (error instanceof SetupError && error.message !== error.userMessage) console.error(`Diagnostics: ${error.message}`);
   process.exitCode = 1;
-}
-
-async function runSetupCommand(options: {
-  browser?: boolean; dryRun?: boolean; mode?: string; port?: number; open: boolean; tool?: string[]; yes?: boolean;
-  force?: boolean;
-}): Promise<void> {
-  try {
-    if (!options.dryRun) showFirstRunNotice();
-    if (options.browser) {
-      const { launchHub } = await import("./hub/command.js");
-      await launchHub({ port: options.port, openBrowser: options.open, mode: options.mode, setup: true });
-      return;
-    }
-    const setup = await import("./setup/index.js");
-    const result = await setup.runSetup({
-      dryRun: options.dryRun,
-      mode: options.mode,
-      port: options.port,
-      openBrowser: options.open,
-      ...(options.tool === undefined ? {} : { tools: setup.parseSetupTools(options.tool) }),
-      ...(options.yes ? { yes: true } : {}),
-      ...(options.force ? { force: true } : {}),
-    });
-    process.exitCode = result.exitCode;
-  } catch (error) {
-    await reportSetupCommandError(error);
-  }
 }
 
 // ── Telemetry hooks ──
@@ -313,12 +269,12 @@ async function runDefaultSetup(options: RepoStartOptions, bare: boolean): Promis
 
 program
   .name("mex")
-  .description("Project memory for your agents — run it in a repo to turn MEX on there")
+  .description("Project memory for your agents — run mex to open the dashboard, or mex --terminal to set up a repo here")
   .version(VERSION)
   .showHelpAfterError()
-  // Kept for `mex hub`, which reads them as global options.
-  .addOption(new Option("--port <n>", "Bind a specific loopback port (with `mex hub`)").argParser(parsePortArg).hideHelp())
-  .addOption(new Option("--no-open", "Print the MEX link without opening a browser (with `mex hub`)").hideHelp())
+  // Read as global options by bare `mex` and its hidden alias `mex hub`.
+  .addOption(new Option("--port <n>", "Bind a specific loopback port for the dashboard").argParser(parsePortArg).hideHelp())
+  .addOption(new Option("--no-open", "Print the MEX link without opening a browser").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
   .option("--terminal", "Run setup in the terminal for this invocation")
@@ -411,16 +367,6 @@ program
   .action(async (_opts: { port?: number; open: boolean; foreground?: boolean }, command: Command) => {
     const opts = command.optsWithGlobals();
     try {
-      // The background process checks hooks when the dashboard opens, so the launch never waits on it.
-      if (!opts.foreground) {
-        const { findSetupProjectRoot } = await import("./setup/entry.js");
-        if (existsSync(join(findSetupProjectRoot(), ".mex", "ROUTER.md"))) {
-          showFirstRunNotice();
-          const { launchHub } = await import("./hub/command.js");
-          await launchHub({ port: opts.port, openBrowser: opts.open });
-          return;
-        }
-      }
       await runDashboardEntry(opts);
     } catch (err) {
       console.error((err as Error).message);
@@ -466,21 +412,10 @@ program.addCommand(buildRelayCommand({
   io: processTeamCommandIo(),
 }), { hidden: true });
 
-// ── Setup: an alias of bare `mex`; the 0.8 flows stay reachable until they are removed ──
-const LEGACY_SETUP_FLAGS = ["legacy", "cli", "mode", "dryRun", "tool", "yes", "force"] as const;
+// ── Setup: an alias of bare `mex` ──
 const setupCommand = program
   .command("setup")
   .description("Turn MEX on for this repo (the same as `mex`)")
-  .addOption(new Option("--legacy", "Run the 0.8 terminal setup").hideHelp())
-  .addOption(new Option("--cli", "0.8 terminal setup").hideHelp())
-  .addOption(new Option("--browser", "Run the 0.8 setup in the local browser").conflicts(["cli", "dryRun", "tool", "yes", "force", "legacy"]).hideHelp())
-  .addOption(new Option("--mode <mode>", "0.8 setup: template mode, code-repo or agent-memory").hideHelp())
-  .addOption(new Option("--dry-run", "0.8 setup: show what would happen without making changes").hideHelp())
-  .addOption(new Option("--port <n>", "Legacy setup port flag").argParser(parsePortArg).hideHelp())
-  .addOption(new Option("--no-open", "Legacy setup browser flag").hideHelp())
-  .addOption(new Option("--tool <tool>", "0.8 setup: preselect an AI tool").argParser((value: string, previous: string[] = []) => [...previous, value]).hideHelp())
-  .addOption(new Option("--yes", "0.8 setup: never wait on a question").hideHelp())
-  .addOption(new Option("--force", "0.8 setup: run the full flow").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
   .option("--terminal", "Run setup in the terminal for this invocation")
@@ -490,48 +425,22 @@ const setupCommand = program
       + "found. Next: mex note \"<fact>\" adds a note. Undo: mex off.\n",
   )
   .action(async (_opts, command: Command) => {
-    const options = command.optsWithGlobals<Parameters<typeof runSetupCommand>[0] & RepoStartOptions & { terminal?: boolean }>();
-    if (options.browser || LEGACY_SETUP_FLAGS.some(flag => (options as Record<string, unknown>)[flag] !== undefined)) {
-      if (options.terminal) {
-        console.error("Use --terminal without the older setup options.");
-        process.exitCode = 1;
-        return;
-      }
-      await runSetupCommand(options);
-      return;
-    }
+    const options = command.optsWithGlobals<RepoStartOptions & { terminal?: boolean }>();
     await runDefaultSetup(options, false);
   });
 
 setupCommand
   .command("next")
-  .addOption(new Option("--start", "0.8 setup: start a new chat, settling earlier tasks").hideHelp())
-  .addOption(new Option("--retry <task>", "0.8 setup: hand an abandoned running task out again (use its printed task id)").hideHelp())
   .description("For your agent: turn MEX on here, print what was found, and the question to put to you")
   .addHelpText(
     "after",
     "\nRun by an agent: it does what `mex` does without asking anything, then prints the\n"
       + "question to put to the person and the exact command to run on yes. Nothing paid starts.\n"
-      + "With nothing to ask it says so. The 0.8 one-step setup continues with --start or --retry,\n"
-      + "or when a 0.8 setup-next session is already in progress here.\n",
+      + "With nothing to ask it says so.\n",
   )
-  .action(async (options: { retry?: string; start?: boolean }) => {
+  .action(async () => {
     try {
-      const { findSetupProjectRoot } = await import("./setup/entry.js");
-      const projectRoot = findSetupProjectRoot();
-      const { legacySetupNextInProgress, runSetupHandoff } = await import("./repo-start/handoff.js");
-      if (options.start || options.retry !== undefined || legacySetupNextInProgress(projectRoot)) {
-        const { runSetupNext } = await import("./setup/next.js");
-        const result = await runSetupNext({
-          ...(options.retry === undefined ? {} : { retry: options.retry }),
-          ...(options.start === undefined ? {} : { start: options.start }),
-          projectRoot,
-          onProgress: (line) => console.error(line),
-        });
-        console.log(result.output);
-        process.exitCode = result.exitCode;
-        return;
-      }
+      const { runSetupHandoff } = await import("./repo-start/handoff.js");
       process.exitCode = await runSetupHandoff();
     } catch (error) {
       await reportSetupCommandError(error);
@@ -809,7 +718,7 @@ function wikiIo(): import("./wiki/cli/commands.js").CommandIo {
  * `wikiIo()` plus the code graph, for the commands that resolve groundings
  * (#232): rebuild-index, migrate, apply, reground and regenerate-views.
  *
- * The graph is the repository graph port, the same one the Project Hub hands
+ * The graph is the repository graph port, the same one the dashboard hands
  * the Wiki: it opens nothing until a command asks for a snapshot, refuses one
  * that is missing, stale or incompatible, and never maintains the index. The
  * read-only commands keep `wikiIo()` and pay for none of it.
@@ -1358,14 +1267,6 @@ if (process.env.MEX_JOBS_DEMO === "1") {
       runJobsDemo(options);
     });
 }
-
-program.command("status", { hidden: true })
-  .description("Show agents, notes, background work and model use")
-  .option("--json", "Print the same status as an object")
-  .action(async (options: { json?: boolean }) => {
-    const { runStatus } = await import("./status.js");
-    await runStatus(options);
-  });
 
 const doctor = program
   .command("doctor")

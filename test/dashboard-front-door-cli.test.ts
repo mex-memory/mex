@@ -24,6 +24,11 @@ const fakeBrowser = [
   'exit "${MEX_TEST_BROWSER_STATUS:-0}"',
   "",
 ].join("\n");
+// Every case runs the built CLI through real setup, about 8 s each on Windows with nothing else
+// running. The default 15 s left no room when the machine was busy, and a test cut off while its CLI
+// still ran left the temp folder locked. A CLI run still stops at CLI_TIMEOUT_MS with its output.
+vi.setConfig({ testTimeout: 90_000 });
+const CLI_TIMEOUT_MS = 30_000;
 const cleanup: Array<() => void | Promise<void>> = [];
 afterEach(async () => {
   for (const close of cleanup.splice(0).reverse()) await close();
@@ -31,7 +36,9 @@ afterEach(async () => {
 
 function newFixture() {
   const base = realPath(mkdtempSync(join(tmpdir(), "mex-front-door-")));
-  cleanup.push(() => rmSync(base, { force: true, recursive: true }));
+  // Windows refuses to remove a folder a process still has open, so every CLI this fixture starts is
+  // stopped first (cleanup runs in reverse), and removal retries while Windows releases the handles.
+  cleanup.push(() => rmSync(base, { force: true, recursive: true, maxRetries: 10, retryDelay: 100 }));
   const home = join(base, ".mex"), bin = join(base, "bin"), root = join(base, "repo");
   mkdirSync(bin);
   mkdirSync(root);
@@ -49,6 +56,7 @@ function newFixture() {
   // launcher. On native Windows the fake launcher runs via Node instead of a shell.
   writeFileSync(preload, `
     import fs from "node:fs";
+    import os from "node:os";
     import path from "node:path";
     import child from "node:child_process";
     import { syncBuiltinESMExports } from "node:module";
@@ -58,8 +66,11 @@ function newFixture() {
       }
     }
     const nativeWindows = process.platform === "win32";
+    // Only the platform the launch decisions read is simulated. process.platform stays real, so the
+    // database and file checks keep this machine's rules (Windows has no POSIX file modes).
     if (process.env.MEX_TEST_PLATFORM) {
-      Object.defineProperty(process, "platform", { value: process.env.MEX_TEST_PLATFORM });
+      const simulated = process.env.MEX_TEST_PLATFORM;
+      os.platform = () => simulated;
     }
     const spawn = child.spawn;
     child.spawn = function (command, args, options) {
@@ -107,6 +118,12 @@ function newFixture() {
     const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, cli, ...args], {
       cwd: options.cwd ?? root, env: { ...env, ...options.env }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
     });
+    const exited = once(child, "close");
+    cleanup.push(async () => {
+      if (child.exitCode !== null || child.signalCode !== null) return;
+      child.kill("SIGKILL");
+      await exited;
+    });
     let stdout = "", stderr = "", stopped = false;
     child.stdout.setEncoding("utf8").on("data", chunk => {
       stdout += chunk;
@@ -116,9 +133,9 @@ function newFixture() {
       }
     });
     child.stderr.setEncoding("utf8").on("data", chunk => { stderr += chunk; });
-    const timeout = setTimeout(() => child.kill("SIGKILL"), 12_000);
+    const timeout = setTimeout(() => child.kill("SIGKILL"), CLI_TIMEOUT_MS);
     try {
-      const [code, signal] = await once(child, "close");
+      const [code, signal] = await exited;
       if (signal === "SIGKILL") throw new Error(`CLI timed out: ${stdout}\n${stderr}`);
       return { code, signal, stdout: stdout.replaceAll("\r\n", "\n"), stderr: stderr.replaceAll("\r\n", "\n") };
     } finally { clearTimeout(timeout); }
@@ -317,30 +334,27 @@ Saved notes reach new sessions; mex note "<fact>" adds one.
 Done in <elapsed> s - $0
 `;
 
-it("Q4 keeps the original terminal output in CI and without a TTY even with browser mode", async () => {
-  for (const env of [{ MEX_TEST_TTY: "0" }, { CI: "true" }]) {
-    const f = newFixture();
-    f.gitRepo();
-    await f.ui();
-    const result = await f.run([], { env });
-    expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout.replace(/Done in \d+(?:\.\d+)? s/u, "Done in <elapsed> s")).toBe(original);
-    expect(f.browserLinks()).toEqual([]);
-  }
+// One case per test: each starts the CLI twice, and two cases in one test ran past its time limit.
+it.each([["without a TTY", { MEX_TEST_TTY: "0" }], ["in CI", { CI: "true" }]])("Q4 keeps the original terminal output %s even with browser mode", async (_, env) => {
+  const f = newFixture();
+  f.gitRepo();
+  await f.ui();
+  const result = await f.run([], { env });
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout.replace(/Done in \d+(?:\.\d+)? s/u, "Done in <elapsed> s")).toBe(original);
+  expect(f.browserLinks()).toEqual([]);
 });
 
-it("Q5 keeps browsers closed on headless Linux and forwards the URL in Codespaces", async () => {
-  for (const env of [{ MEX_TEST_PLATFORM: "linux", DISPLAY: "" }, { CODESPACES: "true" }]) {
-    const f = newFixture();
-    f.gitRepo();
-    await f.ui();
-    await f.serve();
-    const result = await f.run([], { env });
-    expect(result.code, result.stderr).toBe(0);
-    expect(result.stdout).toContain("MEX - repo");
-    link(result.stdout);
-    expect(f.browserLinks()).toEqual([]);
-  }
+it.each([["on headless Linux", { MEX_TEST_PLATFORM: "linux", DISPLAY: "" }], ["in Codespaces", { CODESPACES: "true" }]])("Q5 keeps browsers closed and forwards the URL %s", async (_, env) => {
+  const f = newFixture();
+  f.gitRepo();
+  await f.ui();
+  await f.serve();
+  const result = await f.run([], { env });
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toContain("MEX - repo");
+  link(result.stdout);
+  expect(f.browserLinks()).toEqual([]);
 });
 
 it("Q6 lets a local agent set up for free, opens Setup once and keeps the credential out of agent output", async () => {
@@ -401,7 +415,7 @@ it("Q8 gives the sign-in link and outside-sandbox command after an immediate bro
   const result = await f.run([], { env: { CLAUDECODE: "1", MEX_TEST_BROWSER_STATUS: "1" } });
   expect(result.code, result.stderr).toBe(0);
   expect(result.stdout).toContain("MEX couldn’t open a browser here.");
-  expect(result.stdout).toContain("Run `mex hub` in a terminal outside the sandbox.");
+  expect(result.stdout).toContain("Run `mex` in a terminal outside the sandbox.");
   expect(link(result.stdout).href).toBe(f.browserLinks()[0]!.href);
 });
 
@@ -411,7 +425,7 @@ it("Q8 explains a refused home write without exposing an error stack", async () 
   await f.ui();
   const result = await f.run([], { env: { CODEX_THREAD_ID: "agent", MEX_TEST_DENY_WRITE: f.home } });
   expect(result.code).toBe(1);
-  expect(result.stderr).toBe("MEX couldn’t write to its home folder here.\nRun `mex hub` in a terminal outside the sandbox.\n");
+  expect(result.stderr).toBe("MEX couldn’t write to its home folder here.\nRun `mex` in a terminal outside the sandbox.\n");
   expect(f.browserLinks()).toEqual([]);
 });
 
@@ -422,7 +436,7 @@ it("Q8 keeps the foreground link after a refused background process start", asyn
     env: { MEX_BACKGROUND: "", MEX_TEST_DENY_SPAWN: "1" }, stopAfter: "Press Ctrl+C to stop.",
   });
   expect(result.stdout, result.stderr).toContain("MEX couldn’t start its background process here.");
-  expect(result.stdout).toContain("Run `mex hub` in a terminal outside the sandbox.");
+  expect(result.stdout).toContain("Run `mex` in a terminal outside the sandbox.");
   expect(result.stdout).toContain("Running from this terminal.");
   link(result.stdout);
   expect(f.browserLinks()).toEqual([]);
@@ -495,24 +509,33 @@ it("Q10 keeps hub hidden and opens the dashboard even with terminal selected", a
   expect(f.browserLinks().map(url => url.href)).toEqual([link(result.stdout).href]);
 });
 
-it("Q10 keeps the 0.8 launcher for a repo with a ROUTER file", async () => {
+it("Q10 opens the dashboard, not the 0.8 Hub, for a repo with a ROUTER file", async () => {
   const f = newFixture();
   f.gitRepo();
   mkdirSync(join(f.root, ".mex"));
   writeFileSync(join(f.root, ".mex", "ROUTER.md"), "# 0.8 router\n");
   await f.ui();
-  const result = await f.run(["hub", "--no-open"], { stopAfter: "Press Ctrl+C to stop." });
-  expect(result.stderr, result.stdout).toContain("This is the 0.8 Hub.");
-  expect(result.stdout, result.stderr).toContain("Project Hub setup wizard running");
+  await f.serve();
+  const result = await f.run(["hub", "--no-open"]);
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout + result.stderr).not.toMatch(/0\.8 Hub|Project Hub|setup wizard/u);
+  link(result.stdout);
   expect(f.browserLinks()).toEqual([]);
 });
 
-it("bare mex keeps its pre-dashboard output and exit code by default", async () => {
+it("bare mex opens the dashboard by default, and a script keeps the terminal output", async () => {
   const f = newFixture();
   f.gitRepo();
-  const result = await f.run([], { env: { MEX_TEST_TTY: "0" } });
-  expect(result.code, result.stderr).toBe(0);
-  expect(result.stdout.replace(/Done in \d+(?:\.\d+)? s/u, "Done in <elapsed> s")).toBe(original);
-  expect(result.stderr).toBe("");
-  expect(f.browserLinks()).toEqual([]);
+  await f.serve();
+  const opened = await f.run([]);
+  expect(opened.code, opened.stderr).toBe(0);
+  expect(opened.stdout).toMatch(/^● MEX opened in your browser\n/u);
+  expect(f.browserLinks().map(url => url.href)).toEqual([link(opened.stdout).href]);
+  expect((await f.run(["config", "get", "ui"])).stdout).toBe("browser\n");
+
+  const script = await f.run([], { env: { MEX_TEST_TTY: "0" } });
+  expect(script.code, script.stderr).toBe(0);
+  expect(script.stdout.replace(/Done in \d+(?:\.\d+)? s/u, "Done in <elapsed> s")).toBe(original);
+  expect(script.stderr).toBe("");
+  expect(f.browserLinks()).toHaveLength(1);
 });

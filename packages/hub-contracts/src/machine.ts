@@ -4,7 +4,7 @@ const hubModeSchema = z.enum(["background", "terminal"]);
 const versionSchema = z.string().min(1);
 
 /** What a person types to open the dashboard. The pages and the server both show it. */
-export const OPEN_MEX_COMMAND = "mex hub";
+export const OPEN_MEX_COMMAND = "mex";
 
 export const MachineHelloSchema = z.object({
   app: z.literal("mex-hub"),

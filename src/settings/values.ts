@@ -12,8 +12,8 @@ export const DEFAULT_HINT_EXPIRY_MONTHS = 6;
 /** Whether MEX reads Claude Code's and Codex's own memory files into hints. */
 export const AGENT_MEMORY_KEY = "knowledge.agent_memory";
 export type Ui = "browser" | "terminal";
-// Flip this to "browser" when the dashboard is ready to be the default.
-const DEFAULT_UI: Ui = "terminal";
+// Bare `mex` opens the dashboard unless the person chose the terminal (`mex config set ui terminal`).
+const DEFAULT_UI: Ui = "browser";
 
 export function parseUi(value: unknown): Ui {
   if (value === "browser" || value === "terminal") return value;

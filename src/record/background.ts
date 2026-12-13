@@ -214,7 +214,7 @@ export function backgroundStatus(reader: StatusReader, now = Date.now()): Backgr
   };
 }
 
-/** One sentence for `mex jobs`, `mex status` and `mex doctor`. A live process is not the same as a job in progress. */
+/** One sentence for `mex jobs` and `mex doctor`. A live process is not the same as a job in progress. */
 export function describeBackground(status: BackgroundStatus | undefined, now = Date.now()): string {
   if (!status) return "Background: not started yet.";
   if (!status.enabled) return "Background: off · run waiting jobs here with `mex jobs run`";

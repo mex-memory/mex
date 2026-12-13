@@ -12,6 +12,7 @@ import { readHints, refreshHints } from "../../../knowledge/hints.js";
 import { saveTombstone } from "../../../knowledge/state.js";
 import { finishLearnedReview } from "../../../knowledge/mutations.js";
 import { briefCounts } from "../knowledge-brief.js";
+import { mergeRecallRankings } from "../knowledge-list.js";
 import { openRecord, projectIdentity, type RecordWriter } from "../../../record/index.js";
 import { checkoutKey } from "../../../record/project.js";
 import { createMachineHubApp } from "../app.js";
@@ -22,6 +23,13 @@ import { readHomeMetrics } from "../home-metrics.js";
 import { recall } from "../../../knowledge/store.js";
 import { knowledgeKey, takeKnowledgeSnapshot, type Audience } from "../knowledge-snapshot.js";
 import { KnowledgeData } from "../knowledge.js";
+
+// A test can script the native ranker's scores; every other test uses the real one.
+const ranker = vi.hoisted(() => ({ script: undefined as undefined | ((query: string, entries: KnowledgeEntry[]) => Array<{ id: string; score: number; matched: string[]; exact: boolean }>) }));
+vi.mock("../../../knowledge/native-rank.js", async (original) => {
+  const real = await original<typeof import("../../../knowledge/native-rank.js")>();
+  return { ...real, rankNative: (query: string, entries: KnowledgeEntry[], aids?: boolean) => ranker.script ? { hits: ranker.script(query, entries) } : real.rankNative(query, entries, aids) };
+});
 
 const NOW = Date.parse("2026-11-24T18:00:00.000Z");
 const at = (offset = 0) => new Date(NOW + offset).toISOString();
@@ -58,6 +66,7 @@ beforeEach(() => {
 });
 
 afterEach(async () => {
+  ranker.script = undefined;
   app.close();
   await setImmediate();
   hooks.close();
@@ -793,6 +802,54 @@ it("orders a repo's search the way mex recall does, and leaves out held-back mat
   const next = await page(`?repo=${repo.id}&q=decoder%20fixtures&limit=2&cursor=${paged.nextCursor}`);
   expect([...paged.items, ...next.items].map(item => item.id)).toEqual(cli.entries.map(item => item.id));
   expect((await page(`?repo=${repo.id}&source=notes&trial=true`)).total).toBe(0);
+});
+
+it("merges each repo's recall order by score, and keeps every repo's own order", () => {
+  const plain = (repoId: string, id: string) => ({ level: "personal" as const, created: id.endsWith("new") ? "2026-11-23" : "2026-10-01", id: repoId + id });
+  const ranked = new Map([
+    ["g-aaaaaaaaaaaaaaaaaaaaaaaa", [{ id: "mx_a1", score: 9 }, { id: "mx_a2", score: 3 }, { id: "mx_a3", score: 8 }]],
+    ["g-bbbbbbbbbbbbbbbbbbbbbbbb", [{ id: "mx_b1", score: 7 }, { id: "mx_b2", score: 4 }]],
+    // Recall's plain order (no ranker hits) follows every scored result, newest first between repos.
+    ["g-cccccccccccccccccccccccc", [{ id: "mx_c1old" }, { id: "mx_c2new" }]],
+    ["g-dddddddddddddddddddddddd", [{ id: "mx_d1new" }]],
+  ]);
+  expect(mergeRecallRankings(ranked, plain).map(key => key.split(":")[1])).toEqual([
+    // a3 outscores b1 but waits behind a2: a repo's own recall order never changes.
+    "mx_a1", "mx_b1", "mx_b2", "mx_a2", "mx_a3", "mx_d1new", "mx_c1old", "mx_c2new",
+  ]);
+  expect(mergeRecallRankings(undefined, plain)).toEqual([]);
+});
+
+it("orders an all-repos search by each repo's mex recall order, merged by score", async () => {
+  const first = project("search-first", true), second = project("search-second", true);
+  // Recall's plain order would put both personal notes first, the newer one on top.
+  save(first, "onlyYou", entry("mx_firstbest", "Deploy notes", { created: "2026-10-01" }, "Deploy deploy deploy from the release branch."));
+  save(first, "onlyYou", entry("mx_firstlow", "Deploy docs on Fridays", { created: "2026-11-20" }, "Deploy docs on Fridays."));
+  save(first, "onlyYou", entry("mx_firstnone", "Lint runs before every commit", { created: "2026-11-21" }, "Lint runs before every commit."));
+  save(second, "team", entry("mx_secondteam", "Deploy production after approval", { created: "2026-11-22" }, "Deploy production after the deploy approval."));
+  save(second, "onlyYou", entry("mx_secondnone", "Cache warms at boot", { created: "2026-09-01" }, "Cache warms at boot."));
+  ranker.script = (query, entries) => entries
+    .map(item => ({ id: item.mex.id, score: (item.text.match(new RegExp(query, "giu")) ?? []).length, matched: [query], exact: false }))
+    .filter(hit => hit.score > 0).sort((a, b) => b.score - a.score);
+  const q = "deploy";
+  const ranked = new Map([first, second].map(repo => [repo.id, recall(q, { ...location(), projectPath: repo.path, env }).entries.map(({ id, score }) => ({ id, score }))]));
+  const rows = new Map((await snapshot()).projects.get(first.id)!.rows);
+  for (const [key, row] of (await snapshot()).projects.get(second.id)!.rows) rows.set(key, row);
+  const plain = (repoId: string, id: string) => {
+    const row = [...rows.values()].find(item => item.repoId === repoId && item.id === id);
+    return row && { level: ({ onlyYou: "personal", team: "team", hint: "hint" } as const)[row.audience], created: row.created, id: row.id };
+  };
+  const expected = mergeRecallRankings(ranked, plain).map(key => key.split(":")[1]);
+  expect(expected).toEqual(["mx_firstbest", "mx_secondteam", "mx_firstlow"]);
+  const all = await page("?q=" + encodeURIComponent(q));
+  expect(all.items.map(item => item.id)).toEqual(expected);
+  for (const repo of [first, second]) {
+    const own = ranked.get(repo.id)!.map(hit => hit.id);
+    expect(all.items.filter(item => item.repoId === repo.id).map(item => item.id)).toEqual(own);
+  }
+  const paged = await page("?q=" + encodeURIComponent(q) + "&limit=2");
+  const next = await page("?q=" + encodeURIComponent(q) + "&limit=2&cursor=" + paged.nextCursor);
+  expect([...paged.items, ...next.items].map(item => item.id)).toEqual(expected);
 });
 
 it("counts what a brief leaves for later and holds back in items, never tokens", async () => {

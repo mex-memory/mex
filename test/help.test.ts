@@ -20,7 +20,10 @@ it("keeps compatibility commands runnable but out of top-level help", () => {
   expect(sync.options.find(option => option.long === "--deep")?.hidden).toBe(true);
   const setup = program.commands.find(command => command.name() === "setup")!;
   expect(setup.description()).toBe("Turn MEX on for this repo (the same as `mex`)");
-  for (const flag of ["--legacy", "--cli", "--browser", "--mode", "--dry-run", "--port", "--no-open", "--tool", "--yes", "--force"]) expect(setup.options.find(option => option.long === flag)?.hidden).toBe(true);
+  for (const flag of ["--legacy", "--cli", "--browser", "--mode", "--dry-run", "--port", "--no-open", "--tool", "--yes", "--force"]) expect(setup.options.find(option => option.long === flag)).toBeUndefined();
+  expect(setup.options.map(option => option.long)).toEqual(["--folder", "--no-wait", "--terminal"]);
+  expect(program.description()).toBe("Project memory for your agents — run mex to open the dashboard, or mex --terminal to set up a repo here");
+  expect(help).not.toMatch(/mex hub|mex status/u);
 });
 
 it("lists the project learning trials in config set help", () => {
@@ -79,5 +82,7 @@ it("answers help and an unknown command in one line", async () => {
 
 it("names a replacement for each removed command", () => {
   for (const message of Object.values(REMOVED_COMMANDS)) expect(message).toMatch(/;.*(?:mex |no replacement in 0\.9)/u);
-  expect(REMOVED_COMMANDS.tui).toContain("mex status");
+  expect(REMOVED_COMMANDS.tui).toContain("run mex to open the dashboard");
+  expect(REMOVED_COMMANDS.status).toContain("mex doctor");
+  for (const message of Object.values(REMOVED_COMMANDS)) expect(message).not.toMatch(/(?:see|use) mex status/u);
 });

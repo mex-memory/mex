@@ -18,7 +18,7 @@ import {
 
 export interface StartMachineHubOptions extends LocationOptions {
   readonly mode: HubMode;
-  /** Ask for this port first instead of the stored one (`mex hub --port`). */
+  /** Ask for this port first instead of the stored one (`mex --port`). */
   readonly port?: number;
   /** Built pages; defaults to `dist/hub` next to the CLI. `null` means API only (tests). */
   readonly assetRoot?: string | null;
@@ -80,7 +80,7 @@ export async function startMachineHub(options: StartMachineHubOptions): Promise<
         if (!portTaken(error)) throw error;
       }
     }
-    if (!server) throw new Error(`MEX could not open a port near :${preferred}. Try \`mex hub --port <free port>\`.`, { cause: lastError });
+    if (!server) throw new Error(`MEX could not open a port near :${preferred}. Try \`mex --port <free port>\`.`, { cause: lastError });
   } catch (error) {
     app.close();
     throw error;

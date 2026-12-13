@@ -210,10 +210,7 @@ it("stops when the only job is waiting on background agents, then runs it once t
     expect(view.background?.helper).toContain("Background: idle. It stops at");
     expect(view.background?.helper).toContain("Memory filter is waiting: Background agent commands are off.");
     expect(view.background?.helper).not.toContain("up, with work waiting");
-    const doctor = formatStatus(view, { doctor: true });
-    const statusText = formatStatus(view);
-    expect(doctor).toContain(view.background?.helper ?? "");
-    expect(statusText).toContain(view.background?.helper ?? "");
+    expect(formatStatus(view)).toContain(view.background?.helper ?? "");
     expect(await done).toBe("idle");
   } finally {
     spy.mockRestore();

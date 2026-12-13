@@ -49,7 +49,7 @@ export function captureEvent(name: TelemetryEventName, attributes: TelemetryAttr
       const dedup = setupTelemetryKey(selected ?? process.cwd());
       if (dedup) recordLifecycle("setup.finished", { outcome: "success", duration: countRange(Math.floor(attributes.duration_ms ?? 0)) }, Date.now(), dedup);
     } else if (name === "hub.session_started") recordCounter("hub.sessions");
-    else if (name === "hub.page_viewed" && !["workstreams", "specs", "spec_detail", "playbooks", "catch_up", "inbox"].includes(attributes.page ?? "")) recordCounter("hub.pages");
+    else if (name === "hub.page_viewed") recordCounter("hub.pages");
     else if (name === "hub.job_completed") {
       recordCounter(attributes.outcome === "success" ? "jobs.completed" : "jobs.failed");
       if (attributes.outcome === "success" && ["graph_refresh", "graph_rebuild"].includes(attributes.job_kind ?? "")) recordCounter("graph.builds");
