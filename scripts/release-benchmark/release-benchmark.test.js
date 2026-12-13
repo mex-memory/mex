@@ -87,11 +87,12 @@ describe("release benchmark contract", () => {
     const assetGroup = (group) => Object.fromEntries(
       Object.entries(group).map(([field, bytes]) => [field, assetBudgetCandidate(bytes)]),
     );
-    const measuredInitial = { jsBytes: 457263, cssBytes: 62600, fontBytes: 84724 };
-    const home = { jsBytes: 143510, cssBytes: 28083, fontBytes: 0 };
+    const measuredInitial = { jsBytes: 456856, cssBytes: 61599, fontBytes: 30328 };
+    // Keep the existing Home CSS ceiling. The new responsive layout still fits.
+    const home = { jsBytes: 142891, cssBytes: 28083, fontBytes: 0 };
     const sessions = { jsBytes: 19726, cssBytes: 5138, fontBytes: 0 };
-    const jobs = { jsBytes: 86825, cssBytes: 8144, fontBytes: 0 };
-    const usage = { jsBytes: 13962, cssBytes: 10860, fontBytes: 0 };
+    const jobs = { jsBytes: 86618, cssBytes: 6051, fontBytes: 0 };
+    const usage = { jsBytes: 11373, cssBytes: 2100, fontBytes: 0 };
     const knowledge = { jsBytes: 165572, cssBytes: 42674, fontBytes: 0 };
     const review = { jsBytes: 107511, cssBytes: 13545, fontBytes: 0 };
     const agents = { jsBytes: 152345, cssBytes: 25231, fontBytes: 0 };
@@ -101,10 +102,10 @@ describe("release benchmark contract", () => {
     const health = { jsBytes: 91020, cssBytes: 15874, fontBytes: 0 };
     const uninstall = { jsBytes: 95856, cssBytes: 19799, fontBytes: 0 };
     const setup = { jsBytes: 93603, cssBytes: 19811, fontBytes: 0 };
-    const intro = { jsBytes: 7667, cssBytes: 6641, fontBytes: 0 };
+    const intro = { jsBytes: 4125, cssBytes: 2904, fontBytes: 0 };
     const setupSteps = { jsBytes: 37631, cssBytes: 13783, fontBytes: 0 };
-    const deepOffer = { jsBytes: 25890, cssBytes: 14183, fontBytes: 0 };
-    const deep = { jsBytes: 78014, cssBytes: 5778, fontBytes: 0 };
+    const deepOffer = { jsBytes: 25890, cssBytes: 12116, fontBytes: 0 };
+    const deep = { jsBytes: 77771, cssBytes: 3685, fontBytes: 0 };
     expect(budgets.assets).toEqual({
       maxJsChunkBytes: assetBudgetCandidate(measuredInitial.jsBytes),
       initial: assetGroup(measuredInitial),

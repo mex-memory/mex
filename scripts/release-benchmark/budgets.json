@@ -21,18 +21,18 @@
     "idleMemory": 5
   },
   "assets": {
-    "maxJsChunkBytes": 480127,
+    "maxJsChunkBytes": 479699,
     "initial": {
-      "jsBytes": 480127,
-      "cssBytes": 65730,
-      "fontBytes": 88961
+      "jsBytes": 479699,
+      "cssBytes": 64679,
+      "fontBytes": 31845
     },
     "routes": {
-      "home": { "jsBytes": 150686, "cssBytes": 29488, "fontBytes": 0 },
-      "repo": { "jsBytes": 150686, "cssBytes": 29488, "fontBytes": 0 },
+      "home": { "jsBytes": 150036, "cssBytes": 29488, "fontBytes": 0 },
+      "repo": { "jsBytes": 150036, "cssBytes": 29488, "fontBytes": 0 },
       "sessions": { "jsBytes": 20713, "cssBytes": 5395, "fontBytes": 0 },
-      "jobs": { "jsBytes": 91167, "cssBytes": 8552, "fontBytes": 0 },
-      "usage": { "jsBytes": 14661, "cssBytes": 11403, "fontBytes": 0 },
+      "jobs": { "jsBytes": 90949, "cssBytes": 6354, "fontBytes": 0 },
+      "usage": { "jsBytes": 11942, "cssBytes": 2205, "fontBytes": 0 },
       "knowledge": { "jsBytes": 173851, "cssBytes": 44808, "fontBytes": 0 },
       "review": { "jsBytes": 112887, "cssBytes": 14223, "fontBytes": 0 },
       "agents": { "jsBytes": 159963, "cssBytes": 26493, "fontBytes": 0 },
@@ -41,10 +41,10 @@
       "health": { "jsBytes": 95571, "cssBytes": 16668, "fontBytes": 0 },
       "uninstall": { "jsBytes": 100649, "cssBytes": 20789, "fontBytes": 0 },
       "setup": { "jsBytes": 98284, "cssBytes": 20802, "fontBytes": 0 },
-      "intro": { "jsBytes": 8051, "cssBytes": 6974, "fontBytes": 0 },
+      "intro": { "jsBytes": 4332, "cssBytes": 3050, "fontBytes": 0 },
       "setupSteps": { "jsBytes": 39513, "cssBytes": 14473, "fontBytes": 0 },
-      "deepOffer": { "jsBytes": 27185, "cssBytes": 14893, "fontBytes": 0 },
-      "deep": { "jsBytes": 81915, "cssBytes": 6067, "fontBytes": 0 }
+      "deepOffer": { "jsBytes": 27185, "cssBytes": 12722, "fontBytes": 0 },
+      "deep": { "jsBytes": 81660, "cssBytes": 3870, "fontBytes": 0 }
     }
   },
   "runtime": {

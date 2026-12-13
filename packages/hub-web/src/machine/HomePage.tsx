@@ -201,12 +201,12 @@ function FinishedRun({ run, repo, href }: { run: MachineDeepRun; repo?: string; 
   </HomeCard>;
 }
 
-function JobsStrip({ jobs, names, href }: { jobs: readonly HubJob[]; names: ReadonlyMap<string, string>; href: string }) {
+function JobsStrip({ jobs, names, href }: { jobs: readonly HubJob[]; names?: ReadonlyMap<string, string>; href: string }) {
   const items = jobs.filter(job => job.kind !== "learn-deeper" && (job.state.phase === "running" || job.state.phase === "failed")).slice(0, limit);
   if (!items.length) return null;
   return <div className={styles.jobsStrip} aria-label="Other jobs" role="region">
     {items.map(job => <Link key={job.id} to={href + jobHash(job.id)}>
-      <strong>{jobLabel(job)}{names.has(job.repoId) ? " · " + names.get(job.repoId) : ""}</strong>
+      <strong>{jobLabel(job)}{names?.has(job.repoId) ? " · " + names.get(job.repoId) : ""}</strong>
       <JobStatus job={job} />
       {job.state.phase === "running" && job.progress && <span>{jobProgressPercent(job)}%</span>}
     </Link>)}
@@ -324,8 +324,8 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
       <Activity days={days} updating={!days || overview?.activityUpdating || load?.error} />
       <KnowledgePanel summary={summary} updating={building || !overview || !!overview.pending || !!load?.error || !!overview.activityUpdating && !summary} href={knowledgeHref} />
     </div>
-    {!noSessions && <HomeCard title="Latest sessions" action={<Link to={sessionsHref}>All sessions</Link>}>
-      {live && <PageRequestState name="sessions" loading={activity.isPending} error={activity.isError} retry={() => void activity.refetch()} />}
+    {live && !noSessions && <HomeCard title="Latest sessions" action={<Link to={sessionsHref}>All sessions</Link>}>
+      <PageRequestState name="sessions" loading={activity.isPending} error={activity.isError} retry={() => void activity.refetch()} />
       <SessionRows sessions={activity.data?.sessions} repos={project ? undefined : names} href={sessionsHref} setUpAt={activity.data?.setUpAt ?? selected?.setUpAt} />
     </HomeCard>}
     {project && setup && !setup.missingCheckout && !active && deep.data?.run === null &&
@@ -343,7 +343,7 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
         <p>About <strong>{number.format(usage.data.speed.usualMs)} ms</strong> added per file read or edit.</p>
       </HomeCard>}
     </div>}
-    <JobsStrip jobs={scopedJobs} href={jobsHref} names={names} />
+    <JobsStrip jobs={scopedJobs} href={jobsHref} names={project ? undefined : names} />
   </div>;
 }
 

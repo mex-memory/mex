@@ -151,8 +151,11 @@ meter.usageMeter::-moz-meter-bar { background: var(--foreground); }
   content: "";
 }
 
-.jobsStrip { display: flex; gap: 6px 14px; flex-wrap: wrap; padding: 9px 14px; font-size: .875rem; }
-.jobsStrip a { display: inline-flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.jobsStrip { display: grid; font-size: .875rem; }
+.jobsStrip a:not([class]) { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; color: var(--foreground); text-decoration: none; padding: 11px 14px; }
+.jobsStrip a + a { border-top: 1px solid var(--border); }
+.jobsStrip strong { margin-right: auto; font-weight: 500; }
+.jobsStrip a:is(:hover, :focus-visible) strong { text-decoration: underline; }
 
 .activityChart {
   display: grid;
