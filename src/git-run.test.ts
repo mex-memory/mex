@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { classifyGitError, markGitSpent, resetGitPace, runGit } from "./git-run.js";
+import { classifyGitError, gitReadsOnly, markGitSpent, resetGitPace, runGit } from "./git-run.js";
 
 const calls: Array<{ args: string[]; timeout?: number }> = [];
 const scripted = vi.hoisted(() => ({
@@ -96,6 +96,41 @@ describe("runGit", () => {
     expect(runGit({ args: ["rev-list"], mode: "once", timeoutMs: 20_000 })).toMatchObject({ kind: "unanswered" });
     expect(runGit({ args: ["status"] }).kind).toBe("ok");
     expect(calls.map(call => call.timeout)).toEqual([20_000, 1_500]);
+  });
+
+  it("never starts a write again after it did not answer, and a read still gets its second look", () => {
+    // A slow Windows git can create the branch and then be killed: a second run says "already exists".
+    scripted.results = ["timeout", "ok"];
+    const write = ["-C", "/repo", "-c", "core.longpaths=true", "worktree", "add", "--quiet", "-b", "mex/upgrade-x", "/wt", "HEAD"];
+    expect(runGit({ args: write })).toMatchObject({ kind: "unanswered", cause: "timeout" });
+    expect(calls).toHaveLength(1);
+    expect(calls[0]!.timeout).toBe(10_000);
+    expect(calls[0]!.args.slice(-6)).toEqual(write.slice(-6));
+    // A write does not teach the reads anything: the next read still starts short.
+    calls.length = 0;
+    scripted.results = ["timeout", "ok"];
+    expect(runGit({ args: ["-C", "/repo", "rev-parse", "--verify", "--quiet", "refs/heads/x"] }).kind).toBe("ok");
+    expect(calls.map(call => call.timeout)).toEqual([1_500, 10_000]);
+  });
+
+  it("gives every write one look, whatever the subcommand", () => {
+    for (const args of [["commit", "-q", "-m", "x"], ["branch", "-d", "x"], ["push", "origin", "x"], ["update-ref", "refs/heads/x", "HEAD"],
+      ["checkout", "-b", "x"], ["read-tree", "-mu", "HEAD"], ["worktree", "remove", "/wt"], ["symbolic-ref", "HEAD", "refs/heads/x"],
+      ["hash-object", "-w", "--stdin"], ["config", "user.name", "x"], ["remote", "add", "o", "u"], ["--literal-pathspecs", "rm", "--cached", "x"]]) {
+      calls.length = 0;
+      scripted.results = ["signal", "ok"];
+      expect(runGit({ args }).kind, args.join(" ")).toBe("unanswered");
+      expect(calls, args.join(" ")).toHaveLength(1);
+    }
+  });
+
+  it("tells reads from writes past git's own options", () => {
+    for (const args of [["status"], ["-C", "/r", "-c", "a=b", "symbolic-ref", "--quiet", "HEAD"], ["--literal-pathspecs", "-C", "/r", "ls-files", "-z"],
+      ["hash-object", "--stdin-paths"], ["worktree", "list", "--porcelain"], ["remote", "get-url", "origin"], ["config", "--get", "user.name"],
+      ["--git-dir", "/r/.git", "log", "-1"]]) expect(gitReadsOnly(args), args.join(" ")).toBe(true);
+    for (const args of [[], ["-C", "/r"], ["-C", "/r", "commit"], ["-c", "rev-parse", "commit"], ["symbolic-ref", "-d", "HEAD"], ["worktree", "add", "/w"], ["stash"]]) {
+      expect(gitReadsOnly(args), args.join(" ")).toBe(false);
+    }
   });
 
   it("does not look again when the output is too large", () => {
