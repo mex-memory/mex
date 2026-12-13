@@ -2,13 +2,15 @@ import { cliEntryPath } from "../../hooks/shim/launcher.js";
 import { openRecord, openRecordReadOnly } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 import { backgroundUninstalled } from "../../record/background-stop.js";
-import { backgroundAllowed, backgroundSettings, ensureBackground, readBackgroundLease, type EnsureOptions, type EnsureResult } from "../../record/background.js";
+import {
+  backgroundAllowed, backgroundSettings, ensureBackground as ensureLaunched, readBackgroundLease, type EnsureOptions, type EnsureResult,
+} from "../../record/background-lease.js";
 import { identifyBackgroundHelper } from "../../record/process-identity.js";
 import { displayPath } from "../../record/project.js";
 import { VERSION } from "../../version.js";
 import { openDashboardBrowser, type BrowserLaunch } from "../browser.js";
-import { dashboardNotRunningLine, frontDoor, frontDoorLines, launchPermissionMessage, outsideSandboxLine, readLanding, type FrontDoor } from "../front-door.js";
-import { MachineHubAlreadyRunning, startMachineHub, type RunningMachineHub } from "./serve.js";
+import { dashboardNotRunningLine, frontDoor, frontDoorLines, launchPermissionMessage, outsideSandboxLine, type FrontDoor } from "../front-door.js";
+import type { RunningMachineHub } from "./serve.js";
 import {
   clearBoundForPid, ensureHomeId, isDefaultHome, keepHubOpen, LAUNCH_KEEPALIVE_MS, mintBootstrap,
   preferredPort, probeHello, readBound, type BoundHub, type HubMode, type PortMove,
@@ -28,6 +30,11 @@ export const BACKGROUND_WAIT_MS = 2_000;
  */
 export const NO_TERMINAL_WAIT_MS = 10_000;
 const POLL_MS = 50;
+
+/** The dashboard always asks with `force`, so the job runner's full "is work waiting" check never runs here. */
+function ensureBackground(options: EnsureOptions): EnsureResult {
+  return ensureLaunched({ ...options, force: true }, () => true);
+}
 const IDENTITY_WAIT_MS = 900;
 
 export interface MachineHubLaunchOptions extends LocationOptions {
@@ -52,6 +59,8 @@ export interface MachineHubCommandOptions extends MachineHubLaunchOptions {
   readonly out?: (line: string) => void;
   readonly open?: (url: string) => BrowserLaunch | Promise<BrowserLaunch>;
   readonly signal?: AbortSignal;
+  /** Work the person needn't wait for, started once the link is on screen. */
+  readonly afterShown?: () => Promise<void> | void;
 }
 
 export interface FoundHub {
@@ -119,6 +128,8 @@ export async function launchMachineHub(options: MachineHubLaunchOptions = {}): P
   }
   if (!found && options.noTerminalServer && !options.foreground) throw new MachineHubNotRunning();
   if (!found) {
+    // The server code loads only here: a background process that answers never needs it in this process.
+    const { MachineHubAlreadyRunning, startMachineHub } = await import("./serve.js");
     try {
       terminal = await startMachineHub({ ...location, mode: "terminal", port: preferred, env });
       found = { port: terminal.port, mode: "terminal", ...(terminal.portMove ? { portMove: terminal.portMove } : {}) };
@@ -148,6 +159,9 @@ export async function runMachineHub(options: MachineHubCommandOptions): Promise<
   const env = options.env ?? process.env;
   const out = options.out ?? ((line: string) => console.log(line));
   const door = options.door ?? frontDoor({ env });
+  // Load the setup readers while the background process is starting. Home remains available
+  // if the repo reader or its dependencies cannot load.
+  const landing = import("../landing.js").catch(() => undefined);
   let backgroundFailed = false;
   let launch: MachineHubLaunch;
   try {
@@ -175,16 +189,18 @@ export async function runMachineHub(options: MachineHubCommandOptions): Promise<
   try {
     let path = "/";
     // An unavailable repo view can still be reached from the dashboard's Home.
-    try { path = readLanding({ ...options, home: launch.home.path }, options.cwd ?? process.cwd(), env, options.firstAgentRepo).path; }
+    try { path = (await landing)?.readLanding({ ...options, home: launch.home.path }, options.cwd ?? process.cwd(), env, options.firstAgentRepo).path ?? "/"; }
     catch { /* Keep Home available for diagnosis. */ }
     const link = launch.buildSignInLink(path);
     const open = options.open ?? ((url: string) => openDashboardBrowser(url, { env, wsl: door.wsl }));
     const browser = options.openBrowser && door.caller !== "script" && door.connection === "local" && !options.signal?.aborted
       ? await open(link) : undefined;
     for (const line of frontDoorLines(launch, door, link, { browser, terminalSetup: options.terminalSetup, backgroundFailed })) out(line);
+    const after = Promise.resolve().then(() => options.afterShown?.()).catch(() => { /* never changes the result */ });
     if (terminal) {
       await untilStopped(options.signal ? AbortSignal.any([terminal.stopped, options.signal]) : terminal.stopped);
     }
+    await after;
     return 0;
   } finally {
     await terminal?.close();

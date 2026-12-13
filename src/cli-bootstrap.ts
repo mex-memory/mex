@@ -6,6 +6,30 @@ import { VERSION } from "./version.js";
 import { runRemovedCommand } from "./removed-commands.js";
 import { checkCommandHooks } from "./install/hook-command-check.js";
 import { detectCaller } from "./repo-start/caller.js";
+import { dashboardArgs } from "./hub/dashboard-args.js";
+
+async function openedDashboardFast(args: readonly string[]): Promise<boolean> {
+  const run = dashboardArgs(args);
+  if (!run || detectCaller() !== "person") return false;
+  const { runLocalDashboard } = await import("./hub/dashboard-start.js");
+  return runLocalDashboard(run, args);
+}
+
+async function runCommandProgram(): Promise<void> {
+  // The header is one small import. The command bundle is the slow part, so the name is on screen first.
+  try {
+    const { drawEarlyHeader, isBareSetup } = await import("./repo-start/early-header.js");
+    const args = process.argv.slice(2);
+    if (isBareSetup(args)) {
+      const terminal = args.includes("--terminal") || detectCaller() === "script"
+        || (await import("./settings/index.js")).getUi() === "terminal";
+      if (terminal) drawEarlyHeader();
+    }
+  } catch { /* the screen still draws the header once the command is loaded */ }
+  await checkCommandHooks(process.argv.slice(2));
+  const { runCli } = await import("./cli.js");
+  runCli();
+}
 
 let isMainModule = false;
 if (process.argv[1]) {
@@ -26,12 +50,22 @@ if (isMainModule) {
   } else if (process.argv[2] === "__background" && (process.argv.length === 3 || process.argv.length === 4)) {
     // MEX's own background process: no telemetry, notices or command parsing.
     // The optional fourth argument is this home, so uninstall can tell two homes apart.
-    const { runBackground } = await import("./record/background.js");
+    // A cold start reuses compiled code, so the dashboard answers sooner after `mex` starts this process.
+    modules.enableCompileCache?.();
     const home = process.argv[3];
+    // Started for the dashboard: load its server code on its own thread while the job code loads here.
+    const recordHome = home ?? process.env.MEX_RECORD_HOME;
+    const [hubWorker, { runBackground }] = await Promise.all([
+      import("./hub/machine/prewarm.js")
+        .then(({ prewarmHubWorker }) => prewarmHubWorker({ home: recordHome }))
+        .catch(() => undefined), // The host starts a fresh worker if loading early fails.
+      import("./record/background.js"),
+    ]);
     // The script is what a memory stop starts again. Without it the worker exits and the job waits.
     const reason = await runBackground({
       ...(process.argv[1] ? { entry: process.argv[1] } : {}),
       ...(home ? { home } : {}),
+      ...(hubWorker ? { hubWorker } : {}),
     });
     const code = reason === "error" ? 1 : 0;
     // Leave once the last log line has reached the log file. An open handle must not keep a duplicate helper alive.
@@ -69,19 +103,7 @@ if (isMainModule) {
     }
     // The runtime validates cached compilation against the module's exact bytes.
     modules.enableCompileCache?.();
-    // The header is one small import. The command bundle is the slow part, so the name is on screen first.
-    try {
-      const { drawEarlyHeader, isBareSetup } = await import("./repo-start/early-header.js");
-      const args = process.argv.slice(2);
-      if (isBareSetup(args)) {
-        const terminal = args.includes("--terminal") || detectCaller() === "script"
-          || (await import("./settings/index.js")).getUi() === "terminal";
-        if (terminal) drawEarlyHeader();
-      }
-    } catch { /* the screen still draws the header once the command is loaded */ }
-    await checkCommandHooks(process.argv.slice(2));
-    const { runCli } = await import("./cli.js");
-    runCli();
+    if (!await openedDashboardFast(process.argv.slice(2))) await runCommandProgram();
   } else {
     await checkCommandHooks(process.argv.slice(2));
   }

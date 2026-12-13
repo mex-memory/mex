@@ -1,31 +1,28 @@
+import { once } from "node:events";
+import * as modules from "node:module";
 import { parentPort, workerData } from "node:worker_threads";
-import { startMachineHub, type RunningMachineHub } from "./serve.js";
 
 /**
- * The Hub inside the background process, on its own thread, so a long job batch never
- * stalls a page load. It talks to the background loop only to say it is ready or to stop.
+ * Load the server while the background helper loads its jobs. A worker has its own
+ * compile cache. Only the lease holder can give an early worker permission to bind.
  */
+const data = workerData as { home?: string; cache?: string; waitForStart?: boolean };
+modules.enableCompileCache?.();
+const { startMachineHub } = await import("./serve.js");
+if (data.waitForStart && parentPort) {
+  parentPort.postMessage({ type: "loaded" });
+  const [request] = await once(parentPort, "message");
+  if (request?.type !== "start") process.exit(0);
+}
 
-interface HubWorkerData { home?: string; cache?: string }
-
-let hub: RunningMachineHub | undefined;
-const data = (workerData ?? {}) as HubWorkerData;
-
-parentPort?.on("message", (message: unknown) => {
-  const request = message as { type?: string; reason?: "updated" } | null;
-  if (request?.type === "stop") void stop(request.reason);
-});
-
-void (async () => {
-  try {
-    hub = await startMachineHub({ home: data.home, cache: data.cache, mode: "background" });
-    parentPort?.postMessage({ type: "ready", port: hub.port });
-  } catch (error) {
-    parentPort?.postMessage({ type: "error", message: error instanceof Error ? error.message : String(error) });
-    process.exit(1);
-  }
-})();
-
-async function stop(reason?: "updated"): Promise<void> {
-  try { await hub?.close(reason); } finally { process.exit(0); }
+try {
+  const hub = await startMachineHub({ home: data.home, cache: data.cache, mode: "background" });
+  parentPort?.on("message", async (request: { type?: string; reason?: "updated" } | null) => {
+    if (request?.type !== "stop") return;
+    try { await hub.close(request.reason); } finally { process.exit(0); }
+  });
+  parentPort?.postMessage({ type: "ready", port: hub.port });
+} catch (error) {
+  parentPort?.postMessage({ type: "error", message: error instanceof Error ? error.message : String(error) });
+  process.exit(1);
 }

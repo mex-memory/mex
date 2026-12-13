@@ -1,19 +1,17 @@
-import { existsSync } from "node:fs";
-import { fileURLToPath } from "node:url";
 import { Worker } from "node:worker_threads";
 import { openRecordReadOnly } from "../../record/index.js";
 import { VERSION } from "../../version.js";
+import { HUB_WORKER_HEAP_MB, workerScript, type PrewarmedHub } from "./prewarm.js";
 import type { RunningMachineHub } from "./serve.js";
 import { probeHello, readBound } from "./state.js";
+
+export { HUB_WORKER_HEAP_MB } from "./prewarm.js";
 
 /**
  * Runs the Hub for the background process: started when `mex hub` or an open tab asks
  * (background.hub_until in the future), stopped once nobody has asked for `idleMs`. Until
  * then the background process carries no Hub code or memory at all.
  */
-
-/** Old-space cap for the Hub thread; it serves small pages and SQL counts, nothing more. */
-export const HUB_WORKER_HEAP_MB = 192;
 
 export interface HubHostOptions {
   readonly home?: string;
@@ -22,6 +20,8 @@ export interface HubHostOptions {
   /** Test seams: the built worker file and how long it may take to say it is ready. */
   readonly workerScript?: string;
   readonly startTimeoutMs?: number;
+  /** A Hub thread the process started loading before it held the lease (see prewarm.ts). */
+  readonly prewarmed?: PrewarmedHub;
 }
 
 /** A worker that neither answers nor exits is stopped, so the next tick can try again. */
@@ -33,8 +33,9 @@ export class BackgroundHubHost {
   #starting: Promise<void> | undefined;
   #failures = 0;
   #retryAt = 0;
+  #prewarmed: PrewarmedHub | undefined;
 
-  constructor(private readonly options: HubHostOptions = {}) {}
+  constructor(private readonly options: HubHostOptions = {}) { this.#prewarmed = options.prewarmed; }
 
   get running(): boolean { return this.#worker !== undefined || this.#inProcess !== undefined || this.#starting !== undefined; }
 
@@ -46,11 +47,14 @@ export class BackgroundHubHost {
       this.#starting = this.#start(now).finally(() => { this.#starting = undefined; });
       await this.#starting;
     } else if (this.running && !this.#starting && (!Number.isFinite(until) || now > until + idleMs)) await this.stop();
+    // Nobody wants the dashboard after all: free the thread loaded for it.
+    if (!wanted) this.#dropPrewarmed();
   }
 
   /** Stops the Hub, waiting for one that is still starting so it never outlives this call. */
   async stop(reason?: "updated"): Promise<void> {
     if (this.#starting) await this.#starting;
+    this.#dropPrewarmed();
     const worker = this.#worker;
     const inProcess = this.#inProcess;
     this.#worker = undefined;
@@ -73,16 +77,29 @@ export class BackgroundHubHost {
       if (bound?.mode === "terminal" && bound.version === VERSION) {
         const hello = await probeHello(bound.port);
         if (hello?.homeId === bound.homeId && hello.version === VERSION) {
+          this.#dropPrewarmed();
           this.#retryAt = now + 1_000;
           return;
         }
       }
       const script = this.options.workerScript ?? workerScript();
-      if (script) this.#worker = await this.#startWorker(script);
-      else {
-        // Running from source (tests): no built worker, so serve on this thread.
-        const { startMachineHub } = await import("./serve.js");
-        this.#inProcess = await startMachineHub({ home: this.options.home, cache: this.options.cache, mode: "background" });
+      const prewarmed = this.#prewarmed;
+      this.#prewarmed = undefined;
+      // A thread that already loaded the server code only has to bind. If it failed, start a fresh one.
+      if (prewarmed && !prewarmed.exited) {
+        try { this.#worker = await this.#startWorker(prewarmed.worker); }
+        catch (error) {
+          void prewarmed.worker.terminate();
+          this.options.log?.(`dashboard: ${error instanceof Error ? error.message.split("\n")[0] : String(error)}`);
+        }
+      }
+      if (!this.#worker) {
+        if (script) this.#worker = await this.#startWorker(script);
+        else {
+          // Running from source (tests): no built worker, so serve on this thread.
+          const { startMachineHub } = await import("./serve.js");
+          this.#inProcess = await startMachineHub({ home: this.options.home, cache: this.options.cache, mode: "background" });
+        }
       }
       this.#failures = 0;
     } catch (error) {
@@ -93,12 +110,19 @@ export class BackgroundHubHost {
     }
   }
 
-  #startWorker(script: string): Promise<Worker> {
+  #dropPrewarmed(): void {
+    const prewarmed = this.#prewarmed;
+    this.#prewarmed = undefined;
+    if (prewarmed && !prewarmed.exited) void prewarmed.worker.terminate();
+  }
+
+  /** Start a Hub thread from the built script, or tell an early thread to bind. */
+  #startWorker(from: string | Worker): Promise<Worker> {
     return new Promise((resolve, reject) => {
-      const worker = new Worker(script, {
+      const worker = typeof from === "string" ? new Worker(from, {
         workerData: { home: this.options.home, cache: this.options.cache },
         resourceLimits: { maxOldGenerationSizeMb: HUB_WORKER_HEAP_MB },
-      });
+      }) : from;
       worker.unref();
       const onMessage = (message: { type?: string; message?: string }) => {
         if (message?.type === "ready") { cleanup(); resolve(worker); }
@@ -120,16 +144,7 @@ export class BackgroundHubHost {
         this.options.log?.(`dashboard: ${error.message}`);
       });
       worker.once("exit", () => { if (this.#worker === worker) this.#worker = undefined; });
+      if (typeof from !== "string") worker.postMessage({ type: "start" });
     });
-  }
-}
-
-/** The built worker next to the CLI bundle; absent when running from source. */
-function workerScript(): string | undefined {
-  try {
-    const file = fileURLToPath(new URL("./hub-worker.js", import.meta.url));
-    return existsSync(file) ? file : undefined;
-  } catch {
-    return undefined;
   }
 }
