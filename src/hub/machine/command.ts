@@ -117,7 +117,21 @@ export async function launchMachineHub(options: MachineHubLaunchOptions = {}): P
       if (result === undefined || result.started || result.reason === "starting" || result.reason === "running") {
         const budget = options.waitMs ?? (options.noTerminalServer ? NO_TERMINAL_WAIT_MS : BACKGROUND_WAIT_MS);
         const remaining = budget - (performance.now() - start);
-        found = await waitForHub(remaining, timeout => findLiveHub(location, homeId, timeout));
+        const probe = (timeout: number) => findLiveHub(location, homeId, timeout);
+        found = await waitForHub(remaining, probe);
+        if (!found && !options.noTerminalServer && options.waitMs === undefined) {
+          // On a cold start the helper may become ready while the fallback server
+          // modules are loading. Use it immediately, without delaying fallback.
+          const loading = new AbortController();
+          try {
+            found = await Promise.race([
+              import("./serve.js").then(() => undefined),
+              waitForHub(BACKGROUND_WAIT_MS, probe, loading.signal),
+            ]);
+          } finally {
+            loading.abort();
+          }
+        }
       }
       if (found?.mode === "background" && !replacement && (handover || (result?.started && result.replacing))) {
         replacement = "older-version";
@@ -126,7 +140,7 @@ export async function launchMachineHub(options: MachineHubLaunchOptions = {}): P
   }
   if (!found && options.noTerminalServer && !options.foreground) throw new MachineHubNotRunning();
   if (!found) {
-    // The server code loads only here: a background process that answers never needs it in this process.
+    // The import is already cached when a slow background launch fell back here.
     const { MachineHubAlreadyRunning, startMachineHub } = await import("./serve.js");
     try {
       terminal = await startMachineHub({ ...location, mode: "terminal", port: preferred, env });
@@ -219,11 +233,13 @@ function matchingHub(bound: BoundHub | undefined, hello: Awaited<ReturnType<type
 }
 
 /** Every probe and pause shares the same startup deadline. */
-export async function waitForHub(waitMs: number, find: (timeoutMs: number) => Promise<FoundHub | undefined>): Promise<FoundHub | undefined> {
+export async function waitForHub(
+  waitMs: number, find: (timeoutMs: number) => Promise<FoundHub | undefined>, signal?: AbortSignal,
+): Promise<FoundHub | undefined> {
   const deadline = performance.now() + waitMs;
-  for (let left = waitMs; left > 0; left = deadline - performance.now()) {
+  for (let left = waitMs; left > 0 && !signal?.aborted; left = deadline - performance.now()) {
     const found = await find(Math.min(300, left));
-    if (found) return found;
+    if (found || signal?.aborted) return found;
     const pause = Math.min(POLL_MS, deadline - performance.now());
     if (pause > 0) await new Promise((resolve) => setTimeout(resolve, pause));
   }

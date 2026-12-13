@@ -271,3 +271,13 @@ it("bounds the entire background wait including probes and polling pauses", asyn
     expect(failedProbe.mock.calls.map(([timeout]) => timeout)).toEqual([300, 300, 300, 300, 300, 250]);
   } finally { vi.useRealTimers(); }
 });
+
+it("stops polling when the terminal fallback is ready during a probe", async () => {
+  const fallback = new AbortController();
+  const find = vi.fn(async () => {
+    fallback.abort();
+    return undefined;
+  });
+  expect(await waitForHub(BACKGROUND_WAIT_MS, find, fallback.signal)).toBeUndefined();
+  expect(find).toHaveBeenCalledTimes(1);
+});

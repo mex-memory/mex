@@ -20,13 +20,14 @@ it.each([true, false])("loads the built worker without binding until the lease h
     keepHubOpen(writer, until);
     const prewarmed = prewarmHubWorker(options);
     if (!prewarmed) throw new Error("Expected a dashboard worker.");
-    host = new BackgroundHubHost({ ...options, prewarmed });
+    const messages: string[] = [];
+    host = new BackgroundHubHost({ ...options, prewarmed, log: message => messages.push(message) });
     expect(await once(prewarmed.worker, "message")).toEqual([{ type: "loaded" }]);
     expect(readBound(writer)).toBeUndefined();
     const exited = once(prewarmed.worker, "exit");
     await host.tick(wanted ? new Date(until).toISOString() : null, now, 5_000);
     if (wanted) {
-      expect(prewarmed.exited).toBe(false);
+      expect(prewarmed.exited, messages.join("\n")).toBe(false);
       expect(readBound(writer)).toMatchObject({ mode: "background", pid: process.pid });
       await host.stop();
     }
