@@ -15,7 +15,7 @@ test("Setup has a keyboard consent path and passes axe across its fixture states
   let dev: ViteDevServer | undefined;
 
   try {
-    dev = await createServer({ root: webRoot, cacheDir, server: { host: "127.0.0.1", port: 0, watch: null } });
+    dev = await createServer({ root: webRoot, cacheDir, server: { host: "127.0.0.1", port: 0, strictPort: false, watch: null } });
     await dev.listen();
     const origin = `http://127.0.0.1:${(dev.httpServer!.address() as AddressInfo).port}`;
     const requests: string[] = [];

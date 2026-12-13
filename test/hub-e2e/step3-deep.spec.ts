@@ -42,7 +42,7 @@ let cache: string;
 let origin: string;
 test.beforeAll(async () => {
   cache = mkdtempSync(join(tmpdir(), "mex-step3d-vite-"));
-  server = await createServer({ root, cacheDir: cache, server: { host: "127.0.0.1", port: 0, watch: null } });
+  server = await createServer({ root, cacheDir: cache, server: { host: "127.0.0.1", port: 0, strictPort: false, watch: null } });
   await server.listen();
   origin = `http://127.0.0.1:${(server.httpServer!.address() as AddressInfo).port}`;
 });
