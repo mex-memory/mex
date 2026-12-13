@@ -1,5 +1,5 @@
-import { stat as statPath } from "node:fs/promises";
-import { basename } from "node:path";
+import { readFile, stat as statPath } from "node:fs/promises";
+import { basename, join } from "node:path";
 import { openRecordReadOnly } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 
@@ -15,7 +15,7 @@ export interface ProjectSummary {
   readonly kind: "git" | "folder";
   readonly shared: boolean;
   readonly provisional: "unborn" | "shallow" | null;
-  readonly checkouts: readonly { path: string; state: "on" | "off" | "off until"; offUntil: string | null; exists: boolean }[];
+  readonly checkouts: readonly { path: string; state: "on" | "off" | "off until"; offUntil: string | null; exists: boolean; legacy?: true }[];
 }
 
 type Check = { exists?: boolean; pending?: Promise<boolean> };
@@ -61,8 +61,59 @@ export class FolderPresence {
   }
 }
 
+const LEGACY_CACHE_MS = 30_000;
+const CONFIG_LIMIT = 1024 * 1024;
+
+/**
+ * C9: whether a checkout still has MEX 0.8 files that no upgrade handled (the
+ * rule in src/upgrade/marker.ts), read without blocking and cached briefly.
+ * Unknown or slow counts as "no", so the card never appears without cause.
+ */
+export class LegacyFiles {
+  #checks = new Map<string, { at: number; value?: boolean; pending?: Promise<boolean> }>();
+
+  constructor(private readonly now: () => number = () => performance.now(), private readonly waitMs = EXISTS_WAIT_MS) {}
+
+  async pending(root: string): Promise<boolean> {
+    const now = this.now();
+    let check = this.#checks.get(root);
+    if (check?.value !== undefined && !check.pending && now - check.at < LEGACY_CACHE_MS) return check.value;
+    if (!check) {
+      if (this.#checks.size >= EXISTS_CACHE_LIMIT) for (const [key, entry] of this.#checks) if (!entry.pending) this.#checks.delete(key);
+      this.#checks.set(root, check = { at: now });
+    }
+    const entry = check;
+    entry.pending ??= readLegacy(root).catch(() => false).then(value => {
+      entry.value = value;
+      entry.at = this.now();
+      entry.pending = undefined;
+      return value;
+    });
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    try {
+      return await Promise.race([entry.pending, new Promise<boolean>(resolve => {
+        timer = setTimeout(() => resolve(entry.value ?? false), this.waitMs);
+        timer.unref?.();
+      })]);
+    } finally { clearTimeout(timer); }
+  }
+}
+
+async function readLegacy(root: string): Promise<boolean> {
+  const present = async (path: string) => statPath(path).then(() => true, () => false);
+  const [router, context] = await Promise.all([present(join(root, ".mex", "ROUTER.md")), present(join(root, ".mex", "context"))]);
+  if (!router && !context) return false;
+  const config = join(root, ".mex", "config.json");
+  const info = await statPath(config).catch(() => undefined);
+  if (!info?.isFile() || info.size > CONFIG_LIMIT) return true;
+  try {
+    const value = JSON.parse((await readFile(config, "utf8")).replace(/^\uFEFF/u, "")) as { upgrade?: { from?: unknown } } | null;
+    return value?.upgrade?.from !== "0.8";
+  } catch { return true; }
+}
+
 /** Every project this home knows, for the repo switcher. Read-only; empty before first use. */
-export async function listProjects(location: LocationOptions, presence = new FolderPresence()): Promise<ProjectSummary[]> {
+export async function listProjects(location: LocationOptions, presence = new FolderPresence(), legacy = new LegacyFiles()): Promise<ProjectSummary[]> {
   const reader = openRecordReadOnly(location);
   if (!reader) return [];
   let projects, checkouts;
@@ -77,13 +128,16 @@ export async function listProjects(location: LocationOptions, presence = new Fol
   } finally {
     reader.close();
   }
-  const exists = await Promise.all(checkouts.map(row => presence.exists(row.path)));
-  const byProject = new Map<string, { row: (typeof checkouts)[number]; exists: boolean }[]>();
-  checkouts.forEach((row, index) => {
-    const rows = byProject.get(row.project_id);
-    if (rows) rows.push({ row, exists: exists[index]! });
-    else byProject.set(row.project_id, [{ row, exists: exists[index]! }]);
-  });
+  const found = await Promise.all(checkouts.map(async row => {
+    const exists = await presence.exists(row.path);
+    return { row, exists, legacy: exists && await legacy.pending(row.path) };
+  }));
+  const byProject = new Map<string, typeof found>();
+  for (const item of found) {
+    const rows = byProject.get(item.row.project_id);
+    if (rows) rows.push(item);
+    else byProject.set(item.row.project_id, [item]);
+  }
   return projects.map((project) => {
     const rows = byProject.get(project.id) ?? [];
     return {
@@ -92,7 +146,9 @@ export async function listProjects(location: LocationOptions, presence = new Fol
       kind: project.kind,
       shared: project.shared === 1,
       provisional: rows.find(({ row }) => row.provisional !== null)?.row.provisional ?? null,
-      checkouts: rows.map(({ row, exists }) => ({ path: row.path, state: row.state, offUntil: row.off_until, exists })),
+      checkouts: rows.map(({ row, exists, legacy }) => ({
+        path: row.path, state: row.state, offUntil: row.off_until, exists, ...(legacy ? { legacy: true as const } : {}),
+      })),
     };
   }).sort((left, right) => left.name.localeCompare(right.name) || left.id.localeCompare(right.id));
 }

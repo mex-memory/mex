@@ -1,7 +1,7 @@
 import { StrictMode } from "react";
 import type { MachineProject } from "@mex/hub-contracts/machine";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { BrowserRouter } from "react-router-dom";
 import { afterEach, describe, expect, it, vi } from "vitest";
@@ -167,6 +167,46 @@ describe("MEX dashboard", () => {
     const needs = await screen.findByRole("region", { name: "Needs you" });
     expect(within(needs).getByText(/can’t find a folder for Birch/)).toBeVisible();
     expect(within(needs).getByRole("link", { name: "Open repo settings" })).toHaveAttribute("href", "/repos/repo-birch/settings/repo");
+  });
+
+  it("C6 marks a repo without commits as provisional and says what waits", async () => {
+    mockHub();
+    renderHub("/repos/repo-birch");
+    expect(await screen.findByRole("heading", { level: 1, name: "Birch" })).toBeVisible();
+    expect(screen.getByText("Provisional")).toBeVisible();
+    expect(screen.getByText(/No commits yet\. Checks that use the repo’s history start after the first commit\./)).toBeVisible();
+  });
+
+  it("C6 says a shallow clone gives partial history-based results, and shows nothing for a full repo", async () => {
+    mockHub({ projectList: [{ ...projects[0]!, provisional: "shallow" }, { ...projects[1]!, id: "repo-full", name: "Full", provisional: null }] });
+    renderHub("/repos/repo-alder");
+    expect(await screen.findByText(/Shallow clone\. MEX reads only the commits in this clone/)).toBeVisible();
+    cleanup();
+    mockHub();
+    renderHub("/repos/repo-alder");
+    expect(await screen.findByRole("heading", { level: 1, name: "Alder" })).toBeVisible();
+    expect(screen.queryByText("Provisional")).not.toBeInTheDocument();
+  });
+
+  it("C9 offers the upgrade command for a checkout that still has MEX 0.8 files", async () => {
+    mockHub({ projectList: [{ ...projects[0]!, checkouts: [{ path: "/work/alder", state: "on", offUntil: null, exists: true, legacy: true }] }] });
+    renderHub("/repos/repo-alder");
+    const card = await screen.findByRole("region", { name: "This repo uses MEX 0.8" });
+    expect(card).toHaveTextContent("/work/alder");
+    expect(within(card).getByText("mex upgrade")).toBeVisible();
+    expect(within(card).getByRole("button", { name: /Copy/ })).toBeVisible();
+  });
+
+  it("D4 warns on setup screens when MEX's data would be lost with the container, and only then", async () => {
+    mockHub({ projectList: [], session: { ...liveSession, home: { path: "/root/.mex", isDefault: true, lostOnRebuild: true } } });
+    renderHub("/setup/choose");
+    const warning = await screen.findByRole("complementary", { name: "MEX data at risk" });
+    expect(warning).toHaveTextContent("Your MEX data is lost when this container is rebuilt. Mount a volume at ~/.mex to keep it.");
+    cleanup();
+    mockHub({ projectList: [], session: { ...liveSession, home: { path: "/root/.mex", isDefault: true } } });
+    renderHub("/setup/choose");
+    expect(await screen.findByRole("heading", { name: "Choose your repos" })).toBeVisible();
+    expect(screen.queryByRole("complementary", { name: "MEX data at risk" })).not.toBeInTheDocument();
   });
 
   it("links an unknown repo back to All repos", async () => {

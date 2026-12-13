@@ -86,7 +86,7 @@ export function bootstrapSession(token: string) {
 
 const sessionSchema = MachineSessionSchema.partial({ version: true, mode: true });
 export type DashboardSession = ReturnType<typeof sessionSchema.parse> & {
-  home?: { path: string; isDefault: boolean };
+  home?: { path: string; isDefault: boolean; lostOnRebuild?: true };
 };
 
 export function getSession() {
@@ -94,11 +94,11 @@ export function getSession() {
     parse(value) {
       const session = sessionSchema.parse(value);
       // Older servers omit home. Accept it even before the shared schema projects it.
-      const home = (value as { home?: { path?: unknown; isDefault?: unknown } }).home;
+      const home = (value as { home?: { path?: unknown; isDefault?: unknown; lostOnRebuild?: unknown } }).home;
       return {
         ...session,
         home: typeof home?.path === "string" && typeof home.isDefault === "boolean"
-          ? { path: home.path, isDefault: home.isDefault } : undefined,
+          ? { path: home.path, isDefault: home.isDefault, ...(home.lostOnRebuild === true ? { lostOnRebuild: true as const } : {}) } : undefined,
       };
     },
   });

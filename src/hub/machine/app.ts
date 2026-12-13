@@ -18,7 +18,8 @@ import { ControlSnapshot } from "./control-snapshot.js";
 import { HubEvents } from "./events.js";
 import { SetupFolders } from "./folders.js";
 import { HomeData } from "./home.js";
-import { FolderPresence, listProjects } from "./project-list.js";
+import { homeLostOnRebuild } from "./home-durability.js";
+import { FolderPresence, LegacyFiles, listProjects } from "./project-list.js";
 import { changeHubJob, readHubJobs } from "./jobs.js";
 import { KnowledgeData } from "./knowledge.js";
 import { KnowledgeShare } from "./knowledge-share.js";
@@ -85,7 +86,10 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const location: LocationOptions = { home: options.home, cache: options.cache, isNetwork: options.isNetwork };
   const record = recordLocation({ ...location, create: false });
   const hubHome = record.home;
-  const homeInfo = { path: hubHome, isDefault: isDefaultHome(hubHome, options.env) };
+  const homeInfo = {
+    path: hubHome, isDefault: isDefaultHome(hubHome, options.env),
+    ...(homeLostOnRebuild(hubHome, { env: options.env }) ? { lostOnRebuild: true } : {}),
+  };
   const removed = () => new HubRequestError(410, "MEX_REMOVED", "MEX was removed", `Type \`${OPEN_MEX_COMMAND}\` in a terminal to start again.`);
   const requireHome = () => {
     if (options.isRemoved?.()) throw removed();
@@ -126,6 +130,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const repair = new AgentRepair(agentOptions, now);
   const followUps = new Set<NodeJS.Immediate>();
   const presence = new FolderPresence();
+  const legacyFiles = new LegacyFiles();
   const keepOpen = () => withWriter((writer) => keepHubOpen(writer, now() + TAB_KEEPALIVE_MS));
   const events = new HubEvents(location, home, knowledge, now, keepOpen, { agents: agentRead, settings: settingsRead, uninstall: uninstallRead, setup, ruleFiles });
   const changed = async (repoId: string, notesChanged: boolean) => {
@@ -271,7 +276,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
     return signedOut(context, cookieName);
   });
 
-  app.get("/api/v1/projects", async (context) => context.json({ projects: await listProjects(location, presence) }));
+  app.get("/api/v1/projects", async (context) => context.json({ projects: await listProjects(location, presence, legacyFiles) }));
 
   app.get("/api/v1/home", (context) => context.json(home.get(context.req.query("tz"))));
 

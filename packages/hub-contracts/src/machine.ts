@@ -22,7 +22,7 @@ export const MachineSessionSchema = MachineBootstrapSchema.extend({
   version: versionSchema,
   mode: hubModeSchema,
   // A tab can still read the version from a listener started by an older MEX.
-  home: z.object({ path: z.string().min(1), isDefault: z.boolean() }).optional(),
+  home: z.object({ path: z.string().min(1), isDefault: z.boolean(), lostOnRebuild: z.literal(true).optional() }).optional(),
 });
 
 const checkoutSchema = z.object({
@@ -30,6 +30,8 @@ const checkoutSchema = z.object({
   state: z.enum(["on", "off", "off until"]),
   offUntil: z.string().nullable(),
   exists: z.boolean(),
+  /** The checkout still has MEX 0.8 files that no upgrade has handled. */
+  legacy: z.literal(true).optional(),
 });
 
 const projectSchema = z.object({

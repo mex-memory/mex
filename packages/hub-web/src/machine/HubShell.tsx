@@ -10,7 +10,7 @@ import { queryOptions, useAgents, useHome, useHubEvents, useJobActions, useJobs,
 import { jobIdFromHash } from "./job-links";
 import type { ShareFixture } from "./KnowledgeShare";
 import type { KnowledgeConnection } from "./KnowledgePage";
-import { FolderNotice, UnknownRepoPage } from "./pages";
+import { FolderNotice, HomeAtRiskNotice, UnknownRepoPage } from "./pages";
 import type { ReviewConnection } from "./ReviewPage";
 import { reviewAttention } from "./review-attention";
 import { reviewCount } from "./review-model";
@@ -240,15 +240,17 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
       updatedTo={session.version !== __MEX_HUB_VERSION__ ? session.version : undefined} />
     {folderNotice}
   </>;
+  const atRisk = session.home?.lostOnRebuild && <HomeAtRiskNotice path={session.home.path} />;
+  const setupNotices = atRisk ? <>{notices}{atRisk}</> : notices;
   const loading = <p className={styles.pageState} role="status">Loading…</p>;
 
   if (choosing) return <Suspense fallback={loading}>
     <ChooseRepos csrfToken={session.csrfToken} initialFolder={params.get("folder") ?? folder}
       homeHref={dashboardPath("home") + fixtureSearch} quickHref={dashboardPath("quick") + fixtureSearch}
-      main={main} notices={notices} onStarted={dismissFolder} preview={data.chooseRepos} reportDataError={data.controlsLive?.reportDataError} />
+      main={main} notices={setupNotices} onStarted={dismissFolder} preview={data.chooseRepos} reportDataError={data.controlsLive?.reportDataError} />
   </Suspense>;
   if ((page === "quick" || page === "questions" || page === "ready") && data.controlsLive) return <Suspense fallback={loading}>
-    <SetupJourneyPage live={data.controlsLive} notices={notices} page={page} search={fixtureSearch} />
+    <SetupJourneyPage live={data.controlsLive} notices={setupNotices} page={page} search={fixtureSearch} />
   </Suspense>;
   if (page === "setup" && (params.get("add") === "repo" || !projectId && params.has("folder"))) {
     params.delete("add");
@@ -257,11 +259,11 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
 
   if (page === "deepOffer") return <Suspense fallback={loading}>
     <SetupLearning live={data.controlsLive} preview={data.setup} projects={projects ?? []}
-      scopedRepo={projectId ?? params.get("repo") ?? undefined} homeHref={dashboardPath("home") + fixtureSearch} main={main} notices={notices} />
+      scopedRepo={projectId ?? params.get("repo") ?? undefined} homeHref={dashboardPath("home") + fixtureSearch} main={main} notices={setupNotices} />
   </Suspense>;
 
   if (showIntro) return <Suspense fallback={loading}>
-    <IntroPage agents={data.detectedAgents} notices={notices} session={session} setupHref={addRepoHref} />
+    <IntroPage agents={data.detectedAgents} notices={setupNotices} session={session} setupHref={addRepoHref} />
   </Suspense>;
 
   const available = projects ?? [];
@@ -307,7 +309,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     <DashboardFrame active={section} addRepo={() => navigate(addRepoHref)} main={main} project={scope.selected} projects={projects}
       sectionHref={target => sectionPath(target, scope.selected?.id) + fixtureSearch} session={session}
       setup={showSetup} status={status} switchRepo={switchRepo}>
-      {notices}
+      {page === "setup" ? setupNotices : notices}
       {projectsError && !connectionLost && (
         <div className={styles.pageState}>
           <p role="status">Couldn’t load repos.</p>

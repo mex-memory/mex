@@ -23,6 +23,7 @@
 .header h1 { margin: 0; font-size: clamp(1.65rem, 6vw, 2rem); line-height: 1.15; letter-spacing: -.025em; }
 .header p { margin: 6px 0 0; color: var(--muted-foreground); }
 .header .checkStamp { font-size: .82rem; }
+.header .provisional { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; font-size: .86rem; }
 .cardHeading { margin-bottom: 10px; }
 .cardHeading h2 { margin: 0; font-size: 1.08rem; font-weight: 650; letter-spacing: -.01em; }
 

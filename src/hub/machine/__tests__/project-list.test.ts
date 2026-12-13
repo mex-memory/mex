@@ -1,9 +1,9 @@
-import { mkdirSync, mkdtempSync, realpathSync, rmSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { openRecord } from "../../../record/index.js";
-import { CHECKOUTS_PER_PROJECT, FolderPresence, listProjects, PROJECT_LIMIT } from "../project-list.js";
+import { CHECKOUTS_PER_PROJECT, FolderPresence, LegacyFiles, listProjects, PROJECT_LIMIT } from "../project-list.js";
 
 let base: string;
 beforeEach(() => { base = realpathSync(mkdtempSync(join(tmpdir(), "mex-project-list-"))); });
@@ -68,5 +68,37 @@ describe("listProjects", () => {
     rmSync(kept, { recursive: true });
     const again = await listProjects({ home, isNetwork: () => false }, presence);
     expect(again.find(project => project.id === "p-0000")!.checkouts[0]).toMatchObject({ path: kept, exists: false });
+  });
+});
+
+describe("C9 MEX 0.8 files", () => {
+  it("marks a checkout with 0.8 files until its config records the upgrade", async () => {
+    const root = join(base, "old");
+    mkdirSync(join(root, ".mex"), { recursive: true });
+    const legacy = () => new LegacyFiles().pending(root);
+    expect(await legacy()).toBe(false);
+    writeFileSync(join(root, ".mex", "ROUTER.md"), "# Router\n");
+    expect(await legacy()).toBe(true);
+    writeFileSync(join(root, ".mex", "config.json"), "\uFEFF" + JSON.stringify({ upgrade: { from: "0.8" } }));
+    expect(await legacy()).toBe(false);
+    writeFileSync(join(root, ".mex", "config.json"), "{broken");
+    expect(await legacy()).toBe(true);
+  });
+
+  it("returns the mark in the repo list only for a checkout that exists", async () => {
+    const home = join(base, "home");
+    const root = join(base, "old-repo");
+    mkdirSync(join(root, ".mex", "context"), { recursive: true });
+    const writer = openRecord({ home, isNetwork: () => false });
+    try {
+      writer.db.prepare("INSERT INTO projects(id,root_path,kind,created_at) VALUES('p-old',?,'folder','2026-12-01T00:00:00.000Z')").run(root);
+      writer.db.prepare("INSERT INTO checkouts(project_id,path) VALUES('p-old',?),('p-old',?)").run(root, join(base, "gone"));
+    } finally { writer.close(); }
+    const [project] = await listProjects({ home, isNetwork: () => false });
+    expect(project!.checkouts).toEqual([
+      expect.objectContaining({ path: join(base, "gone"), exists: false }),
+      expect.objectContaining({ path: root, exists: true, legacy: true }),
+    ]);
+    expect(project!.checkouts[0]).not.toHaveProperty("legacy");
   });
 });
