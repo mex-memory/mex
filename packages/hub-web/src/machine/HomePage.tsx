@@ -18,7 +18,7 @@ import { jobIsActive, jobLabel, jobProgressPercent, JobStatus } from "./JobStatu
 import { localShortDate, relativeTime } from "./local-time";
 import { ReviewFocus } from "./ReviewFocus";
 import { ReviewAttention } from "./ReviewAttention";
-import { combineReviewRows, type AttentionCard } from "./review-attention";
+import { combineReviewRows, waitingAttention, type AttentionCard } from "./review-attention";
 import { getReviewCard } from "./review-api";
 import { useReviewActions, useReviewQueue, useReviewRefresh } from "./review-data";
 import { reviewHref } from "./review-model";
@@ -62,7 +62,7 @@ function NeedsYou({ overview, project, projects, live, fixture, attention = [] }
   });
   const queued = (project ? first?.byRepo[project.id] : first?.total) ??
     Object.entries(overview?.needsCount ?? {}).reduce((total, [id, entry]) => total + (!project || id === project.id ? entry.count : 0), 0);
-  const count = queued + attention.length;
+  const count = queued + waitingAttention(attention);
   const normal = first?.cards.filter(row => (!project || row.repoId === project.id) && !removed.has(row.key)) ?? [];
   const rows = combineReviewRows(normal, attention, Boolean(project)).slice(0, limit);
   const legacy = first ? [] : overview?.needs.filter(row => !project || row.repoId === project.id).slice(0, limit - rows.length) ?? [];

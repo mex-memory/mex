@@ -6,13 +6,13 @@ import { Badge } from "../components/primitives/badge";
 import { Button } from "../components/primitives/button";
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "../components/primitives/tooltip";
 import { HubProblemError } from "./api";
-import { useAgents, useAgent, useAgentRepair, useCheckAgentsAgain, type ControlConnection } from "./data";
+import { useAgents, useAgent, useAgentRepair, useCheckAgentsAgain, useHookAnswers, type ControlConnection, type HookAnswered } from "./data";
 import { knowledgeSaveError, useKnowledgeWrite } from "./knowledge-write-state";
 import { AgentDetail } from "./AgentDetail";
 import { AgentRepairDialog } from "./AgentRepairDialog";
 import { hookCardText } from "./hook-cards";
 import { formatLocalClock, localDateTime, relativeTime } from "./local-time";
-import { HookQuestion } from "./ReviewAttention";
+import { HookAnswerNote, HookQuestion } from "./ReviewAttention";
 import type { AgentRepairPreview, AgentsPreview, MachineAgent } from "./types";
 import { ControlToast, PageRequestState, type PageLoad } from "./ui";
 import shared from "./machine.module.css";
@@ -131,9 +131,11 @@ function RepairButton({ agent, onRepair, fallback }: { agent: MachineAgent; onRe
   return <Button aria-haspopup="dialog" onClick={(event) => onRepair(agent, event.currentTarget, fallback)} type="button" variant="outline">Repair</Button>;
 }
 
-export function AgentCard({ agent, question, restored, live, onRepair, search, detail = false }: {
+export function AgentCard({ agent, question, answered, restored, live, onRepair, search, detail = false }: {
   agent: MachineAgent;
   question?: MachineHookGuardNeed;
+  /** Put back or Leave off was chosen here; the note stays until the next hook check. */
+  answered?: HookAnswered;
   restored?: MachineHookGuardActivity;
   live?: ControlConnection;
   onRepair: OpenRepair;
@@ -156,7 +158,11 @@ export function AgentCard({ agent, question, restored, live, onRepair, search, d
       </header>
       {asked && question && <>
         <div className={styles.notice} role="note"><p>{asked.claim} {asked.reason}</p></div>
-        <HookQuestion agent={agent.id} questionId={question.id} live={live} className={styles.actionsRow} />
+        <HookQuestion need={question} live={live} className={styles.actionsRow} />
+      </>}
+      {!question && answered && <>
+        <div className={styles.notice} role="note"><p>{hookCardText(answered.need).claim}</p></div>
+        <HookAnswerNote action={answered.action} className={styles.actionsRow} />
       </>}
       {agent.state === "notFound" ? <>
         <p className={styles.body}>{agent.name} isn’t installed on this computer. Install it, then check again. MEX connects it right away.</p>
@@ -257,10 +263,11 @@ function ConnectedAgents({ live }: { live: ControlConnection }) {
   />;
 }
 
-function guardFor(hookGuard: MachineHookGuard | undefined, agent: MachineAgent["id"]) {
+function guardFor(hookGuard: MachineHookGuard | undefined, agent: MachineAgent["id"], answers: readonly HookAnswered[] = []) {
   const question = hookGuard?.needsYou.find(need => need.agent === agent && need.code === "removed-again");
   const restored = hookGuard?.activity.find(item => item.agent === agent && Date.now() - Date.parse(item.at) < DAY_MS);
-  return { question, restored };
+  const answered = question ? undefined : answers.find(item => item.need.agent === agent);
+  return { question, restored, answered };
 }
 
 function AgentsView({ preview, load, issue, pathWarning, updating, live }: {
@@ -269,6 +276,7 @@ function AgentsView({ preview, load, issue, pathWarning, updating, live }: {
   const { search } = useLocation();
   const navigate = useNavigate();
   const { agent: agentId } = useParams();
+  const answers = useHookAnswers();
   const agent = preview?.agents.find(({ id }) => id === agentId);
   const [review, setReview] = useState<{ preview: AgentRepairPreview; name: string } | null>(null);
   const preparing = useKnowledgeWrite();
@@ -329,16 +337,16 @@ function AgentsView({ preview, load, issue, pathWarning, updating, live }: {
   let body: ReactNode;
   if (!preview) body = <PageRequestState name="Agents" {...load} />;
   else if (agent) {
-    const { question, restored } = guardFor(preview.hookGuard, agent.id);
+    const { question, restored, answered } = guardFor(preview.hookGuard, agent.id, answers);
     body = <AgentDetail agent={agent} overviewHref={overviewHref} titleRef={detailTitle}
       activity={preview.hookGuard?.activity.filter(item => item.agent === agent.id) ?? []}
-      card={<AgentCard agent={agent} detail live={live} onRepair={openRepair} question={question} restored={restored} search={cleanSearch} />} />;
+      card={<AgentCard agent={agent} detail live={live} onRepair={openRepair} question={question} answered={answered} restored={restored} search={cleanSearch} />} />;
   } else {
     body = <>
       <div className={styles.cards}>
         {preview.agents.map(item => {
-          const { question, restored } = guardFor(preview.hookGuard, item.id);
-          return <AgentCard agent={item} key={item.id} live={live} onRepair={openRepair} question={question} restored={restored} search={cleanSearch} />;
+          const { question, restored, answered } = guardFor(preview.hookGuard, item.id, answers);
+          return <AgentCard agent={item} key={item.id} live={live} onRepair={openRepair} question={question} answered={answered} restored={restored} search={cleanSearch} />;
         })}
       </div>
       <OtherAgents agents={preview.otherAgents ?? []} />

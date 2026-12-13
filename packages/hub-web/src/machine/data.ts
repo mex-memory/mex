@@ -2,7 +2,7 @@ import { useEffect, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MachineChangeEventSchema, type MachineJobActionRequest } from "@mex/hub-contracts/machine";
 import { getHome, getJobs, getReviewCounts, HubProblemError, postJobAction, signOut } from "./api";
-import type { MachineRepoActionRequest } from "@mex/hub-contracts/machine";
+import type { MachineHookGuardNeed, MachineRepoActionRequest } from "@mex/hub-contracts/machine";
 import {
   answerHookQuestion, changeSetting, checkAgentsAgain, checkHealthAgain, getAgent, getAgents, getHealth, getSettings, getUninstallPreview,
   previewAgentRepair, repairAgent, restoreCopy, runRepoAction, uninstallMex, type HookAnswer, type SettingsChange,
@@ -147,10 +147,26 @@ export function useCheckAgentsAgain(live?: Pick<ControlConnection, "reportDataEr
     mutationFn: () => checkAgentsAgain(),
     onSuccess: (snapshot) => {
       client.setQueryData(agentsKey, snapshot);
+      client.setQueryData<HookAnswered[]>(hookAnswersKey, []);
       void client.invalidateQueries({ queryKey: ["agents"], exact: false, predicate: query => query.queryKey.length > 1 });
     },
     onError: (error) => live?.reportDataError(error),
   });
+}
+
+/** A Put back / Leave off answer, kept on its card until the next hook check. */
+export interface HookAnswered { need: MachineHookGuardNeed; action: HookAnswer["action"]; at: number }
+const hookAnswersKey = ["hook-answers"] as const;
+/** The background checks hooks every 3 minutes; Check again checks at once. Either ends the note. */
+export const HOOK_ANSWER_SHOWN_MS = 3 * 60_000;
+
+/** Answers given on this page since the last hook check. */
+export function useHookAnswers(): HookAnswered[] {
+  const client = useQueryClient();
+  return useQuery({
+    queryKey: hookAnswersKey, queryFn: () => client.getQueryData<HookAnswered[]>(hookAnswersKey) ?? [],
+    initialData: [] as HookAnswered[], staleTime: Infinity, gcTime: Infinity,
+  }).data;
 }
 
 /** Put back / Leave off, for the current "removed again" question. */
@@ -158,12 +174,18 @@ export function useHookAnswer(live?: ControlConnection) {
   const client = useQueryClient();
   return useMutation({
     networkMode: "always", retry: false,
-    mutationFn: ({ agent, answer, onRetry }: { agent: MachineAgent["id"]; answer: HookAnswer; onRetry: () => void }) => {
+    mutationFn: ({ agent, answer, onRetry }: { agent: MachineAgent["id"]; answer: HookAnswer; need?: MachineHookGuardNeed; onRetry: () => void }) => {
       if (!live) throw new Error("Answer from your MEX dashboard, or run mex doctor hooks.");
       const credentials = { csrfToken: live.csrfToken, idempotencyKey: crypto.randomUUID() };
       return retryKnowledgeBusy(() => answerHookQuestion(agent, answer, credentials), onRetry);
     },
-    onSuccess: ({ hookGuard }) => {
+    onSuccess: ({ hookGuard, resolved }, { need, answer }) => {
+      if (resolved && need) {
+        const at = Date.now();
+        client.setQueryData<HookAnswered[]>(hookAnswersKey, (current = []) =>
+          [...current.filter(item => item.need.agent !== need.agent), { need, action: answer.action, at }]);
+        setTimeout(() => client.setQueryData<HookAnswered[]>(hookAnswersKey, (current = []) => current.filter(item => item.at !== at)), HOOK_ANSWER_SHOWN_MS);
+      }
       client.setQueryData<Awaited<ReturnType<typeof getAgents>>>(agentsKey, current => current ? { ...current, hookGuard } : current);
       void client.invalidateQueries({ queryKey: agentsKey });
     },

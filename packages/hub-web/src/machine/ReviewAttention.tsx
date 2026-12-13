@@ -28,8 +28,9 @@ function CodexFooter({ live, search }: { live?: ControlConnection; search: strin
 }
 
 /** Repair (which shows a diff first) or "Show me how", plus Copy bug report for real problems. */
-function HookFooter({ need, live, search }: { need: MachineHookGuardNeed; live?: ControlConnection; search: string }) {
-  if (need.actions.includes("put-back")) return <HookQuestion agent={need.agent} questionId={need.id} live={live} />;
+function HookFooter({ need, answered, live, search }: { need: MachineHookGuardNeed; answered?: "put-back" | "leave-off"; live?: ControlConnection; search: string }) {
+  if (answered) return <HookAnswerNote action={answered} />;
+  if (need.actions.includes("put-back")) return <HookQuestion need={need} live={live} />;
   const agentPath = dashboardPath("agents") + "/" + need.agent;
   const params = new URLSearchParams(search);
   params.set("repair", "1");
@@ -43,13 +44,20 @@ function HookFooter({ need, live, search }: { need: MachineHookGuardNeed; live?:
   </div>;
 }
 
+/** What the person chose, shown on the card until the next hook check. */
+export function HookAnswerNote({ action, className }: { action: "put-back" | "leave-off"; className?: string }) {
+  return <div className={className ?? styles.actions}>
+    <p role="status" className={styles.actionNote}>{action === "put-back" ? "Put back" : "Left off"}</p>
+  </div>;
+}
+
 /** Put them back / Leave them off. Shared by the "needs you" card and the agent card. */
-export function HookQuestion({ agent, questionId, live, className }: {
-  agent: MachineHookGuardNeed["agent"];
-  questionId: string;
+export function HookQuestion({ need, live, className }: {
+  need: MachineHookGuardNeed;
   live?: ControlConnection;
   className?: string;
 }) {
+  const { agent, id: questionId } = need;
   const answer = useHookAnswer(live);
   const noteId = useId();
   const [note, setNote] = useState("");
@@ -57,7 +65,7 @@ export function HookQuestion({ agent, questionId, live, className }: {
   function choose(action: "put-back" | "leave-off") {
     if (!live || pending) return;
     setNote("");
-    answer.mutate({ agent, answer: { questionId, action }, onRetry: () => setNote("MEX is busy. Trying again…") }, {
+    answer.mutate({ agent, answer: { questionId, action }, need, onRetry: () => setNote("MEX is busy. Trying again…") }, {
       onSuccess: ({ resolved }) => setNote(!resolved ? "This question changed. The page shows what’s true now."
         : action === "put-back" ? "Put back." : "Left off. MEX won’t put them back without asking."),
       onError: (error) => setNote(knowledgeSaveError(error, "Couldn’t save your answer. Try again, or run mex doctor hooks.")),
@@ -79,7 +87,7 @@ export function ReviewAttention({ card, home, live }: { card: AttentionCard; hom
   const { search } = useLocation();
   const { key, claim, reason } = card;
   const footer = card.type === "codex" ? <CodexFooter live={live} search={search} />
-    : card.type === "hook" ? <HookFooter need={card.need} live={live} search={search} />
+    : card.type === "hook" ? <HookFooter need={card.need} answered={card.answered} live={live} search={search} />
       : <div className={styles.actions}><div className={styles.buttons}>
         <Link className={styles.primaryLink} to={dashboardPath("repo", card.repo.id) + search}>Open repo settings</Link>
       </div></div>;

@@ -202,3 +202,25 @@ it("polls live agent status every ten seconds when events are unavailable", asyn
   await waitFor(() => expect(screen.getByRole("article", { name: "Claude Code" })).toHaveTextContent("Connected"));
   expect(fetch.mock.calls.filter(([url]) => url === "/api/v1/agents").length).toBeGreaterThan(reads);
 });
+
+it("T12: after Put them back, the agent card keeps a short Put back note until the next check", async () => {
+  const user = userEvent.setup();
+  const claude: MachineAgent = { ...missing.agents[0], detected: true, errors: [] };
+  const question = { id: "q1", agent: "claude-code" as const, at: "2026-12-13T10:00:00.000Z", code: "removed-again", message: "MEX’s hooks were removed again.", actions: ["put-back" as const, "leave-off" as const], fixable: true };
+  let hookGuard: { activity: never[]; needsYou: typeof question[] } = { activity: [], needsYou: [question] };
+  const fetch = app("/agents", (url) => {
+    if (url === "/api/v1/agents") return Response.json({ agents: [claude], hookGuard });
+    if (url === "/api/v1/hook-guard/claude-code/answer") {
+      hookGuard = { activity: [], needsYou: [] };
+      return Response.json({ resolved: true, hookGuard });
+    }
+  });
+  const card = within(await screen.findByRole("article", { name: "Claude Code" }));
+  await user.click(await card.findByRole("button", { name: "Put them back" }));
+  expect(await card.findByText("Put back", { exact: true })).toBeVisible();
+  expect(card.queryByRole("button", { name: "Put them back" })).toBeNull();
+  const answer = fetch.mock.calls.find(([url]) => url === "/api/v1/hook-guard/claude-code/answer");
+  expect(JSON.parse(String(answer?.[1]?.body))).toEqual({ questionId: "q1", action: "put-back" });
+  await waitFor(() => expect(fetch.mock.calls.filter(([url]) => url === "/api/v1/agents").length).toBeGreaterThan(1));
+  expect(card.getByText("Put back", { exact: true })).toBeVisible();
+}, 20_000);

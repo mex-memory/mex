@@ -6,13 +6,13 @@ import { Button } from "../components/primitives/button";
 import type { DashboardSession } from "./api";
 import { pageHash } from "./connection";
 import { DashboardFrame, DashboardTabs } from "./DashboardFrame";
-import { queryOptions, useAgents, useHome, useHubEvents, useJobActions, useJobs, useReviewCount, type ControlConnection, type HubEventState } from "./data";
+import { queryOptions, useAgents, useHome, useHookAnswers, useHubEvents, useJobActions, useJobs, useReviewCount, type ControlConnection, type HubEventState } from "./data";
 import { jobIdFromHash } from "./job-links";
 import type { ShareFixture } from "./KnowledgeShare";
 import type { KnowledgeConnection } from "./KnowledgePage";
 import { FolderNotice, UnknownRepoPage } from "./pages";
 import type { ReviewConnection } from "./ReviewPage";
-import { reviewAttention } from "./review-attention";
+import { reviewAttention, waitingAttention } from "./review-attention";
 import { reviewCount } from "./review-model";
 import { dashboardLocation, dashboardPath, dashboardRoutes, repoPrefix, routePattern, sectionPath, type DashboardPage } from "./routes";
 import { getSetup, type ChooseRepoActions } from "./setup-api";
@@ -184,9 +184,10 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   const projectId = scope.scopedId;
   const project = machine ? undefined : scope.selected;
   const showSetup = !!scope.selected && setupUnfinished(data.repoSetup);
-  const attention = fixture ? [] : reviewAttention(project ? [project] : projects ?? [], data.detectedAgents, data.hookGuard);
+  const answered = useHookAnswers();
+  const attention = fixture ? [] : reviewAttention(project ? [project] : projects ?? [], data.detectedAgents, data.hookGuard, answered);
   const waiting = (fixture ? reviewCount(data.overview, projectId)
-    : (projectId ? data.reviewCount?.byRepo[projectId] : data.reviewCount?.total) ?? 0) + attention.length;
+    : (projectId ? data.reviewCount?.byRepo[projectId] : data.reviewCount?.total) ?? 0) + waitingAttention(attention);
   const running = data.jobs?.filter(job => job.state.phase === "running" && job.progress);
   const progress = (running?.find(job => job.kind === "learn-deeper" || job.kind === "learn-deeper-weekly") ?? running?.[0])?.progress;
   const title = connectionLost || events === "reconnecting" ? "MEX"

@@ -68,3 +68,20 @@ describe("hook cards on Home and Review", () => {
     expect(restoreLine({ agent: "claude-code", at: "2026-12-13T14:02:00.000Z" }, () => "14:02")).toBe("Claude Code’s settings changed and dropped MEX’s hooks; put back 14:02");
   });
 });
+
+describe("answered hook questions", () => {
+  it("T12: an answered card stays with its note, isn't counted, and a new question for the agent replaces it", async () => {
+    const { waitingAttention } = await import("./review-attention");
+    const answered = [{ need: need({}), action: "leave-off" as const }];
+    const cards = reviewAttention(none, [], guard(), answered);
+    expect(cards).toMatchObject([{ type: "hook", key: "hook:claude-code:removed-again:", answered: "leave-off" }]);
+    expect(waitingAttention(cards)).toBe(0);
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><ReviewAttention card={cards[0]!} /></MemoryRouter></QueryClientProvider>);
+    expect(screen.getByRole("status")).toHaveTextContent("Left off");
+    expect(screen.queryByRole("button", { name: "Put them back" })).toBeNull();
+    const again = reviewAttention(none, [], guard(need({ id: "q2" })), answered);
+    expect(again).toMatchObject([{ type: "hook", need: { id: "q2" } }]);
+    expect(again[0]).not.toHaveProperty("answered");
+    expect(waitingAttention(again)).toBe(1);
+  });
+});
