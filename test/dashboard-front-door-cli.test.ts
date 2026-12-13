@@ -82,6 +82,18 @@ function newFixture() {
       }
       return spawn(command, args, options);
     };
+    const realpathSync = fs.realpathSync;
+    const deniedPath = (target) => process.env.MEX_TEST_DENY_REALPATH
+      && path.resolve(String(target)).toLowerCase() === path.resolve(process.env.MEX_TEST_DENY_REALPATH).toLowerCase();
+    const denyRealpath = (target) => Object.assign(new Error("EPERM: operation not permitted, realpath '" + target + "'"),
+      { code: "EPERM", syscall: "realpath", path: String(target) });
+    fs.realpathSync = Object.assign(function (target, options) {
+      if (deniedPath(target)) throw denyRealpath(target);
+      return realpathSync(target, options);
+    }, { native(target, options) {
+      if (deniedPath(target)) throw denyRealpath(target);
+      return realpathSync.native(target, options);
+    } });
     const mkdirSync = fs.mkdirSync;
     fs.mkdirSync = function (directory, options) {
       if (directory === process.env.MEX_TEST_DENY_WRITE) {
@@ -417,6 +429,15 @@ it("Q8 gives the sign-in link and outside-sandbox command after an immediate bro
   expect(result.stdout).toContain("MEX couldn’t open a browser here.");
   expect(result.stdout).toContain("Run `mex` in a terminal outside the sandbox.");
   expect(link(result.stdout).href).toBe(f.browserLinks()[0]!.href);
+});
+
+it("Q8 explains a home the sandbox won't let MEX read, when no saved setting picks the dashboard", async () => {
+  const f = newFixture();
+  f.gitRepo();
+  const result = await f.run([], { env: { CODEX_THREAD_ID: "agent", MEX_TEST_DENY_REALPATH: f.base } });
+  expect(result.code).toBe(1);
+  expect(result.stderr).toContain("MEX couldn’t write to its home folder here.\nRun `mex` in a terminal outside the sandbox.\n");
+  expect(result.stderr).not.toContain("EPERM");
 });
 
 it("Q8 explains a refused home write without exposing an error stack", async () => {

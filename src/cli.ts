@@ -194,7 +194,11 @@ async function runRepoStartCommand(options: RepoStartOptions, close?: (result: R
     // Stopped waiting with work still running here: the background process has taken it over.
     if (result.exitNow) process.exit(result.exitCode);
   } catch (error) {
-    console.error(error instanceof Error ? error.message : String(error));
+    // An agent's sandbox can refuse MEX's home folder: say so in words, not as a raw EPERM.
+    const { launchPermissionMessage, outsideSandboxLine } = await import("./hub/front-door.js");
+    const permission = launchPermissionMessage(error);
+    console.error(permission ?? (error instanceof Error ? error.message : String(error)));
+    if (permission) console.error(outsideSandboxLine());
     process.exitCode = 1;
   }
 }
