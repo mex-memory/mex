@@ -620,7 +620,7 @@ it("F1 and F4 page and search 10,050 items and 100,050 deliveries while the firs
   await expect.poll(async () => {
     first = await page("?limit=50&q=matching%20entries", false);
     return first.updatingSince;
-  }, { timeout: 15_000 }).toBeUndefined();
+  }, { timeout: process.platform === "win32" ? 60_000 : 15_000 }).toBeUndefined();
   const ready = performance.now() - start;
   expect(first.total).toBe(count);
   expect(first.items).toHaveLength(50);
@@ -630,7 +630,7 @@ it("F1 and F4 page and search 10,050 items and 100,050 deliveries while the firs
   expect(second.items.some(item => first.items.some(other => other.key === item.key))).toBe(false);
   expect(firstResponse).toBeLessThan(1_000);
   console.log(`Knowledge scale: initial response ${Math.round(firstResponse)} ms; populated search ${Math.round(ready)} ms; next page ${Math.round(performance.now() - start - ready)} ms`);
-}, 20_000);
+}, process.platform === "win32" ? 120_000 : 20_000); // seeding 10,050 note files is slow on Windows
 
 it("matches Recall’s exact words in the body, kind and scope for inspection", async () => {
   const repo = project("recall");
