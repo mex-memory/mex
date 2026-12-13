@@ -43,9 +43,12 @@ describe("Knowledge landing", () => {
     expect(card("Knowledge status totals").getByText("40")).toBeVisible();
     expect(card("Rules").getByRole("img", { name: "12 up to date, 2 code changed, 0 out of date, 2 not checked" })).toBeVisible();
     expect(card("Rules").getByRole("list")).toBeVisible();
-    expect(within(card("Rules").getByRole("list")).getAllByRole("link").map(({ textContent }) => textContent)).toEqual([
-      personal, "Use the shared spacing scale in new components", "Check links when moving a page",
-    ]);
+    const links = within(card("Rules").getByRole("list")).getAllByRole("link");
+    expect(links).toHaveLength(3);
+    expect(links[0]).toHaveAccessibleName(personal + " Storefront");
+    expect(links[1]).toHaveAccessibleName("Use the shared spacing scale in new components Design kit");
+    expect(links[2]).toHaveAccessibleName(/^Check links when moving a page Docs/);
+    expect(card("Hints from your agent").queryByText(/six months/)).toBeNull();
     expect(screen.queryByRole("table", { name: "Items" })).toBeNull();
     expect(screen.queryByRole("combobox", { name: "Kind" })).toBeNull();
   });
@@ -72,8 +75,9 @@ describe("Knowledge landing", () => {
     expect(screen.getByText("Showing 20 of 40")).toBeVisible();
     await user.click(screen.getByRole("link", { name: "All kinds and areas" }));
 
-    await user.click(card("Rules").getByRole("link", { name: personal }));
+    await user.click(card("Rules").getByRole("link", { name: personal + " Storefront" }));
     expect(await screen.findByRole("heading", { level: 2, name: personal })).toHaveFocus();
+    expect(detail(personal).getByRole("list", { name: "Item details" })).toHaveTextContent("Storefront");
     expect(params().get("kind")).toBe("rule");
     expect(row(personal)).toHaveAttribute("aria-current", "page");
     await user.click(screen.getByRole("link", { name: "Close item" }));
@@ -127,7 +131,7 @@ describe("Knowledge landing", () => {
     renderFixture(landingPath);
     const totals = within(await screen.findByRole("region", { name: "Knowledge status totals" }));
     expect(totals.getByText(/personal · .*team · [0-9]+ on trial/)).toBeVisible();
-    expect(totals.getByText(/holds back out of date items/)).toBeVisible();
+    expect(totals.getByText(/holds back out-of-date items/)).toBeVisible();
     expect(screen.queryByRole("region", { name: /Needs a look/ })).toBeNull();
     expect(screen.getByRole("link", { name: /^Review/ })).toBeVisible();
   });
@@ -201,7 +205,7 @@ describe("Knowledge fixtures", () => {
     await user.clear(search);
     await user.type(search, "checkout fixtures");
     await waitFor(() => expect(params().get("q")).toBe("checkout fixtures"));
-    expect(await screen.findByText("No items match these filters.")).toBeVisible();
+    expect(await screen.findByText("All matches are out of date.")).toBeVisible();
     const note = screen.getByText(/1 out-of-date item matches\. MEX holds it back from your agents\./);
     await user.click(within(note).getByRole("button", { name: "Show it" }));
     await waitFor(() => expect(params().get("status")).toBe("out-of-date"));
@@ -304,10 +308,10 @@ describe("Knowledge fixtures", () => {
   });
 
   it.each([
-    { claim: personal, title: "Forget this note?", copy: /file stays on disk/, id: "mx_checkout", audience: "Only you" },
-    { claim: team, title: "Forget this team note?", copy: /marks this note as retired/, id: "mx_checkout", audience: "Your team" },
-    { claim: hint, title: "Forget this hint?", copy: /own memory is untouched/, id: "mx_hintmenu", audience: "Hint from your agent" },
-  ])("forgets $audience items after the correct confirmation", async ({ claim, title, copy, id }) => {
+    { claim: personal, title: "Forget this note?", copy: /file stays on disk/, audience: "Only you" },
+    { claim: team, title: "Forget this team note?", copy: /marks this note as retired/, audience: "Your team" },
+    { claim: hint, title: "Forget this hint?", copy: /own memory is untouched/, audience: "Hint from your agent" },
+  ])("forgets $audience items after the correct confirmation", async ({ claim, title, copy }) => {
     const user = renderFixture();
     await openItem(user, claim);
     const panel = detail(claim);
@@ -334,10 +338,9 @@ describe("Knowledge fixtures", () => {
     await user.click(back);
     await user.click(await screen.findByRole("link", { name: "Forgotten or dropped (4)" }));
     const table = await screen.findByRole("table", { name: "Forgotten or dropped items" });
-    const retired = within(table).getByRole("rowheader", { name: new RegExp(id) }).closest("tr")!;
+    const retired = within(table).getByRole("rowheader", { name: claim }).closest("tr")!;
     // J6: the list shows what the item said; a dropped trial can come back.
-    expect(retired).toHaveTextContent(claim);
-    expect(table).toHaveTextContent("Retired after checking");
+    expect(retired).toHaveTextContent("Retired after checking");
     if (claim !== personal) {
       expect(retired).toHaveTextContent("Forgotten");
       expect(within(retired).queryByRole("button", { name: /^Restore/ })).toBeNull();
@@ -356,7 +359,7 @@ describe("Knowledge fixtures", () => {
       "Item", "When", "Repo", "What happened",
     ]);
     expect(within(table).getAllByRole("row")).toHaveLength(2);
-    expect(table).toHaveTextContent("mx_legacycart");
+    expect(table).not.toHaveTextContent("mx_legacycart");
     expect(table).toHaveTextContent("Read the cart from the legacy session store");
     expect(table).not.toHaveTextContent("mx_oldtokens");
     expect(screen.queryByRole("button", { name: "Edit" })).toBeNull();
@@ -403,14 +406,12 @@ describe("Knowledge fixtures", () => {
     expect(panel.getByText("Applies to").parentElement).toHaveTextContent("packages/ui");
   });
 
-  it("shows the empty state, with an Add action and an explanation when there are no repos", async () => {
-    const user = renderFixture("/knowledge?fixture=empty");
+  it("takes people without a repo to setup instead of offering an unusable Add note dialog", async () => {
+    renderFixture("/knowledge?fixture=empty");
     const empty = within(await screen.findByRole("region", { name: "Knowledge items" }));
-    expect(empty.getByText("Nothing learned yet. Add a note, or let MEX learn from your sessions.")).toBeVisible();
-    await user.click(empty.getByRole("button", { name: "Add a note" }));
-    const dialog = within(await screen.findByRole("dialog", { name: "Add a note" }));
-    expect(dialog.getByRole("button", { name: "Save note" })).toBeDisabled();
-    expect(dialog.getByRole("button", { name: "Save note" })).toHaveAccessibleDescription("Register a repo before saving a note.");
+    expect(empty.getByRole("link", { name: "Add a repo" })).toHaveAttribute("href", "/setup?fixture=empty");
+    expect(screen.queryByRole("button", { name: "Add a note" })).toBeNull();
+    expect(screen.queryByRole("region", { name: "Knowledge status totals" })).toBeNull();
   });
 
   it("clears a no-match search and keeps the list visible during an update", async () => {

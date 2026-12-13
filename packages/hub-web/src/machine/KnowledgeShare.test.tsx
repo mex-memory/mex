@@ -12,12 +12,12 @@ const project = {
   checkouts: [{ path: "/work/acme/api", exists: true, state: "on", offUntil: null }],
 } satisfies MachineProject;
 
-function open(variant: string, scope?: MachineProject, item = "mx_seeddata") {
+function open(variant: string, scope?: MachineProject, item?: string) {
   const user = userEvent.setup();
   const fixture = fixtureShare(variant);
   const write = vi.spyOn(fixture, "write");
   render(<QueryClientProvider client={new QueryClient()}>
-    <MemoryRouter initialEntries={["/knowledge/share?item=" + item]}>
+    <MemoryRouter initialEntries={["/knowledge/share" + (item ? "?item=" + item : "")]}>
       <KnowledgeShare fixture={fixture} project={scope} projects={[project]} />
     </MemoryRouter>
   </QueryClientProvider>);
@@ -31,9 +31,9 @@ describe("Knowledge Share page", () => {
   });
 
   it("ticks the linked note and only sends selected IDs to Check", async () => {
-    const { user, write } = open("populated", project);
+    const { user, write } = open("populated", project, "mx_seeddata");
     expect(screen.getByRole("checkbox", { name: /Seed data/ })).toBeChecked();
-    await user.click(screen.getByRole("checkbox", { name: /Run.*pnpm/ }));
+    expect(screen.getByRole("checkbox", { name: /Run.*pnpm/ })).not.toBeChecked();
     await user.click(screen.getByRole("button", { name: "Check 1 note" }));
     expect(write).toHaveBeenCalledWith({ action: "check", selected: ["mx_seeddata"] });
     expect(await screen.findByText("Nothing is pushed yet.")).toBeVisible();
@@ -43,8 +43,14 @@ describe("Knowledge Share page", () => {
     expect(screen.getByText(".mex/sources.json")).toBeVisible();
   });
 
-  it("offers a trial unticked, and ticks it when its own link was followed", async () => {
-    const { user, write } = open("populated", project, "mx_seeddata");
+  it("does not substitute other notes when the requested note is unavailable", () => {
+    open("populated", project, "mx_buildcache");
+    expect(screen.getByRole("status")).toHaveTextContent("This note isn’t available to share. Its checks haven’t held against today’s code.");
+    for (const box of screen.getAllByRole("checkbox")) expect(box).not.toBeChecked();
+  });
+
+  it("offers a trial unticked, and ticks only that trial when its own link was followed", async () => {
+    const { user, write } = open("populated", project);
     const trial = screen.getByRole("checkbox", { name: /Prefer named exports.*On trial · given 9 times/ });
     expect(trial).not.toBeChecked();
     await user.click(trial);
@@ -53,6 +59,7 @@ describe("Knowledge Share page", () => {
     cleanup();
     open("populated", project, "mx_uiimports");
     expect(screen.getByRole("checkbox", { name: /Prefer named exports/ })).toBeChecked();
+    expect(screen.getByRole("button", { name: "Check 1 note" })).toBeVisible();
   });
 
   it("hides a note that may hold a secret and offers to replace it", async () => {
@@ -62,6 +69,10 @@ describe("Knowledge Share page", () => {
     expect(await screen.findByText(/a note with a possible password or key, hidden here/)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Edit note mx_staging" }));
     expect(screen.getByRole("textbox", { name: "Replacement note" })).toHaveFocus();
+    await user.click(screen.getByRole("button", { name: "Back" }));
+    await user.click(screen.getByRole("button", { name: "Check 2 notes" }));
+    expect(await screen.findByRole("button", { name: "Create share branch" })).not.toHaveAttribute("aria-disabled", "true");
+    expect(screen.queryByRole("textbox", { name: "Replacement note" })).toBeNull();
   });
 
   it("keeps the public warning on every step and asks for confirmation before Create", async () => {

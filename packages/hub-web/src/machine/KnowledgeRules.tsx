@@ -59,12 +59,12 @@ function ConflictCard({ conflict, busy, save }: {
   function close() { setEditing(false); toggle.current?.focus(); }
 
   return <section className={styles.card} aria-labelledby={heading}>
-    <h2 id={heading}>Your files disagreed</h2>
+    <h2 id={heading}>Conflicting rules</h2>
     <p>{conflict.details.map((detail, index) => <Fragment key={index}>{index > 0 && " "}<CodeText text={detail} /></Fragment>)}
-      {conflict.chosen && <> At setup you chose <strong><CodeText text={conflict.chosen} /></strong>.</>}
-      {conflict.gives ? <> MEX gives: <CodeText text={conflict.gives} /></>
-        : conflict.chosen && <> MEX isn’t giving a rule from this answer right now.</>}
+      {conflict.chosen && <> Your first answer was <strong><CodeText text={conflict.chosen} /></strong>.</>}
     </p>
+    {conflict.gives ? <div><h3>Current rule for agents</h3><CodeText text={conflict.gives} /></div>
+      : conflict.chosen && <p>No rule from this answer goes to your agents right now.</p>}
     <div className={styles.actions}>
       <Button ref={toggle} type="button" size="sm" variant="outline" aria-expanded={editing}
         onClick={() => { if (editing) close(); else { choose(undefined); setEditing(true); } }}>
@@ -141,7 +141,7 @@ function RulesCheckout({ scope, rules, readIssue, writeRules }: {
   }
 
   return <>
-    <p>Your agents read these files by themselves. MEX reads them too and checks that they agree with what it gives your agents.</p>
+    <p>These files guide your agents directly. Check for outdated rules and conflicts before updating them.</p>
     {(rules?.updatingSince || !rules && !readIssue) && <p className={styles.small} role="status">{rules?.files.length ? "Updating rule files…" : "Reading rule files…"}</p>}
     {(readIssue ?? rules?.issue) && <p role="status">{readIssue ?? rules?.issue}</p>}
     {rules && (rules.files.length > 0 ? <RuleTable files={rules.files} />

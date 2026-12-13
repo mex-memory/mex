@@ -145,12 +145,7 @@ div:has(> .page) {
   border-end-end-radius: 5px;
 }
 
-.segmentBar:has([aria-pressed="true"]) .segment[aria-pressed="false"] {
-  opacity: 0.34;
-}
-
-.segment:hover,
-.segment[aria-pressed="true"] {
+.segment:hover {
   outline: 1px solid var(--border-strong);
   outline-offset: 2px;
 }
@@ -185,11 +180,6 @@ div:has(> .page) {
 
 .legend button:hover {
   background: var(--surface-subtle);
-}
-
-.legend button[aria-pressed="true"] {
-  background: var(--primary-soft);
-  border-color: var(--primary-border);
 }
 
 .legend strong {
@@ -480,8 +470,7 @@ div:has(> .page) {
 .itemMeta,
 .breakdown,
 .statusHelp,
-.listHeading > span,
-.headerDescription p {
+.listHeading > span {
   color: var(--muted-foreground);
   font-size: 13px;
 }
@@ -515,10 +504,6 @@ div:has(> .page) {
 
 .breakdown {
   margin-inline-start: auto;
-}
-
-.headerDescription p {
-  margin: 4px 0 0;
 }
 
 .trialTag,
@@ -1011,7 +996,7 @@ div:has(> .page) {
 }
 
 .heldBack {
-  margin: 8px 0 0;
+  margin: 0;
   font-size: 13px;
 }
 

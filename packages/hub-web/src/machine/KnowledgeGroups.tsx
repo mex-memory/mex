@@ -19,7 +19,7 @@ export const kindCopy = {
   pitfall: { title: "Pitfalls", description: "Mistakes to avoid" },
   procedure: { title: "Procedures", description: "Step-by-step processes" },
   fact: { title: "Facts", description: "How things work here" },
-  hint: { title: "Hints from your agent", description: "From your agents’ own memory, kept for six months" },
+  hint: { title: "Hints from your agent", description: "From your agents’ saved memory" },
 } satisfies Record<KnowledgeKind, { title: string; description: string }>;
 
 function GroupStatus({ counts }: { counts: KnowledgeStatusCounts }) {
@@ -39,7 +39,7 @@ function GroupStatus({ counts }: { counts: KnowledgeStatusCounts }) {
   );
 }
 
-function GroupCard({ title, description, count, statusCounts, topItems, listHref, itemHref, showKind }: {
+function GroupCard({ title, description, count, statusCounts, topItems, listHref, itemHref, showKind, repoNames }: {
   title: string;
   description?: string;
   count: number;
@@ -48,6 +48,7 @@ function GroupCard({ title, description, count, statusCounts, topItems, listHref
   listHref: string;
   itemHref: (item: KnowledgeItem) => string;
   showKind?: boolean;
+  repoNames?: ReadonlyMap<string, string>;
 }) {
   const heading = useId();
   return (
@@ -63,7 +64,8 @@ function GroupCard({ title, description, count, statusCounts, topItems, listHref
           <li key={item.key}>
             <Link className={styles.groupItem} data-item-key={item.key} to={itemHref(item)}>
               <span title={item.oneLine}><CodeText text={item.oneLine} /></span>
-              {showKind && <span className={styles.groupKind}>{kindLabels[item.kind]}</span>}
+              {repoNames ? <span className={styles.groupKind} dir="auto">{repoNames.get(item.repoId) ?? "Unknown repo"}</span>
+                : showKind && <span className={styles.groupKind}>{kindLabels[item.kind]}</span>}
             </Link>
           </li>
         ))}
@@ -95,6 +97,7 @@ export function KnowledgeAreaGrid({ groups, total, href, repoNames }: {
               itemHref={(item) => href(group, item)}
               key={JSON.stringify([group.repoId, group.pattern])}
               listHref={href(group)}
+              repoNames={repo ? undefined : repoNames}
               showKind
               title={title}
             />
@@ -129,14 +132,15 @@ export function KnowledgeGrouping({ value, onChange }: { value: Grouping; onChan
   );
 }
 
-export function KnowledgeKindGrid({ groups, href }: {
+export function KnowledgeKindGrid({ groups, href, repoNames }: {
   groups: KnowledgeLandingData["groups"]["byKind"];
   href: (kind: KnowledgeKind, item?: KnowledgeItem) => string;
+  repoNames?: ReadonlyMap<string, string>;
 }) {
   return (
     <div className={styles.grid}>
       {groups.map(({ kind, ...group }) => (
-        <GroupCard {...group} {...kindCopy[kind]} itemHref={(item) => href(kind, item)} key={kind} listHref={href(kind)} />
+        <GroupCard {...group} {...kindCopy[kind]} repoNames={repoNames} itemHref={(item) => href(kind, item)} key={kind} listHref={href(kind)} />
       ))}
     </div>
   );

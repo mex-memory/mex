@@ -38,7 +38,16 @@ it("requires a choice before saving a revised setup answer", async () => {
   await user.click(save);
   expect(await screen.findByText("Answer saved.")).toBeVisible();
   expect(screen.getByRole("button", { name: "Change answer" })).toHaveFocus();
-  expect(screen.getByRole("region", { name: "Your files disagreed" })).toHaveTextContent("MEX gives: Run pnpm test.");
+  const conflict = screen.getByRole("region", { name: "Conflicting rules" });
+  expect(conflict).toHaveTextContent("Your first answer was pnpm test:unit.");
+  const current = within(conflict).getByRole("heading", { name: "Current rule for agents" });
+  expect(current.parentElement).toHaveTextContent("Run pnpm test.");
+});
+
+it.each(["brief", "rule-files"])("offers setup on %s when there are no repos", async page => {
+  fixture(`/knowledge/${page}?fixture=empty`);
+  expect(await screen.findByRole("link", { name: "Add a repo" })).toHaveAttribute("href", "/setup?fixture=empty");
+  expect(screen.queryByText(/^Which repo/)).toBeNull();
 });
 
 it("reviews the diff, queues the update, and can override the wait", async () => {
@@ -59,8 +68,8 @@ it("uses repo links and previews a different agent and starting folder", async (
   // C: where every item goes, in items, never tokens.
   const counts = screen.getByLabelText("Where each item goes");
   expect(counts).toHaveTextContent("In the brief4 of 184 items");
-  expect(counts).toHaveTextContent("Given later, at the right file173 items");
-  expect(counts).toHaveTextContent("Held back as out of date7, never given");
+  expect(counts).toHaveTextContent("Available later173 items");
+  expect(counts).toHaveTextContent("Held back as out of date7 items");
   expect(document.body).not.toHaveTextContent(/token/iu);
   await user.selectOptions(screen.getByRole("combobox", { name: "Agent" }), "codex");
   expect(await screen.findByText(/^Codex · whole repo/u)).toBeVisible();

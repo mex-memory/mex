@@ -1,5 +1,4 @@
 .page { display: grid; width: min(100%, 920px); min-width: 0; gap: 20px; }
-.intro { margin: 0; color: var(--text-secondary); font-size: 14px; line-height: 1.5; }
 .status, .detailStatus, .partial { color: var(--muted-foreground); font-size: 13px; }
 .status, .partial { margin: 0; }
 .detailStatus { margin-inline: 18px; }

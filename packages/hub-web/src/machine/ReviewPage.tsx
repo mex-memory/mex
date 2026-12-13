@@ -191,7 +191,6 @@ function ReviewView({ project, projects, attention = [], review, queue, fixtureC
   return <div className={styles.page} onKeyDown={keyDown} ref={page}
     onFocusCapture={event => { focused.current = event.target.closest<HTMLElement>("[data-review-key]")?.dataset.reviewKey; }}>
     <h2 className={shared.srOnly} ref={title} tabIndex={-1}>Review</h2>
-    <p className={styles.intro}>Only you can decide these. Each takes one click. Nothing breaks if you leave them: anything the code made false is already held back from your agents.</p>
     {queue?.updatingSince && <p className={styles.status} role="status">Updating…</p>}
     {(loading || load?.error) && <PageRequestState name="Review" {...load} loading={loading} />}
     {partial && <ul className={styles.partial} aria-label="Review reading limits">
@@ -231,10 +230,10 @@ function ReviewView({ project, projects, attention = [], review, queue, fixtureC
       <p className={styles.status + " " + styles.gone} role="status">This card is no longer waiting. <Link to={href()}>Back to Review</Link></p>}
     {!loading && !load?.error && !rows.length && !cardKey && !partial && <section aria-labelledby="review-empty-title" className={styles.empty}>
       <h2 id="review-empty-title">Nothing to review.</h2>
-      <p>MEX will ask when it learns something worth sharing.</p>
+      <p>Conflicting rules, sharing suggestions and agent issues appear here.</p>
       <Link className={shared.textLink} to={repoPrefix(repoId) + "/knowledge" + location.search}>Open Knowledge <ArrowRight aria-hidden="true" /></Link>
     </section>}
-    {!loading && <details className={styles.answered}>
+    {!loading && !!queue?.answered?.total && <details className={styles.answered}>
       <summary>Answered in the last 7 days ({queue?.answered?.total ?? 0})</summary>
       {queue?.answered?.items.length ? <ul>{queue.answered.items.map(answer => <li key={answer.repoId + ":" + answer.id}>
         <time dateTime={answer.at}>{dayMonth.format(new Date(answer.at))}</time>

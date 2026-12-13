@@ -208,8 +208,8 @@ describe("Review fixtures", () => {
     await user.click(within(screen.getByRole("navigation", { name: "Knowledge" })).getByRole("link", { name: "Items" }));
     await user.click(await screen.findByRole("link", { name: /Forgotten/ }));
     const table = await screen.findByRole("table", { name: "Forgotten or dropped items" });
-    expect(table).toHaveTextContent("mx_snapshot");
-    expect(table).toHaveTextContent("mx_guestcart");
+    expect(table).toHaveTextContent("Start checkout from a saved cart snapshot");
+    expect(table).toHaveTextContent("Use the checkout seed when testing the guest cart");
   });
 
   it("keeps current notes and dismisses a proposal without a dialog", async () => {
@@ -232,7 +232,7 @@ describe("Review fixtures", () => {
     await user.click(within(dialog).getByRole("button", { name: "Forget" }));
     await movedTo(unknownRule);
     await user.click(screen.getByRole("link", { name: "View in Forgotten" }));
-    expect(await screen.findByRole("row", { name: /mx_diagrams/ })).toHaveFocus();
+    expect(await screen.findByRole("row", { name: new RegExp(personal) })).toHaveFocus();
   });
 
   it("shows a file diff before retiring a judged team note", async () => {
@@ -276,7 +276,8 @@ describe("Review fixtures", () => {
   it("shows an illustration-free empty state with a working Knowledge link", async () => {
     const user = await openReview("/knowledge/review?fixture=review-empty");
     expect(screen.getByRole("heading", { name: "Nothing to review." })).toBeVisible();
-    expect(screen.getByText("MEX will ask when it learns something worth sharing.")).toBeVisible();
+    expect(screen.getByText("Conflicting rules, sharing suggestions and agent issues appear here.")).toBeVisible();
+    expect(screen.queryByText("Answered in the last 7 days (0)")).toBeNull();
     expect(screen.queryByRole("region", { name: "Review queue" })).toBeNull();
     expect(reviewTab()).toHaveTextContent(/^Review$/);
     await user.click(screen.getByRole("link", { name: "Open Knowledge" }));
