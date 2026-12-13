@@ -154,6 +154,7 @@ export function useFixtureKnowledge(initial: KnowledgeFixture, projects: readonl
   const sequence = useRef(1);
   const conflictShown = useRef(false);
   const pending = useRef<{ revision: string; signature: string } | null>(null);
+  const dropped = useRef(new Map<string, KnowledgeDetail>());
   const revision = () => `r${++sequence.current}`;
 
   function publish(next: KnowledgeFixture) {
@@ -233,16 +234,29 @@ export function useFixtureKnowledge(initial: KnowledgeFixture, projects: readonl
     return { type: "ok", item: updated };
   }
 
-  function forgetItem(request: KnowledgeForget): KnowledgeForgetResult {
+  function forgetItem(request: KnowledgeForget, wrong = false): KnowledgeForgetResult {
     const item = getCurrent(request.key);
     if (item.revision !== request.expectedRevision) return { type: "conflict", current: item, attempted: request };
     const at = new Date().toISOString();
     const preview = teamPreview(item, request, teamFile(item, at, request.reason));
     if (preview) return preview;
-    const forgotten: ForgottenItem = { id: item.id, repoId: item.repoId, audience: item.audience, at, reason: request.reason, disposition: "forgotten" };
+    const trial = !wrong && item.trial && item.audience === "onlyYou";
+    if (trial) dropped.current.set(item.key, item);
+    const forgotten: ForgottenItem = { id: item.id, repoId: item.repoId, audience: item.audience, at, reason: request.reason,
+      disposition: trial ? "dropped" : "forgotten", oneLine: item.oneLine, kind: item.kind, ...(trial ? { restorable: true as const } : {}) };
     publish({ ...current.current, generatedAt: at,
       items: current.current.items.filter(other => other.key !== item.key), forgotten: [forgotten, ...current.current.forgotten] });
     return { type: "ok", item: forgotten };
+  }
+
+  function restoreItem({ key }: { key: string }): KnowledgeEditResult {
+    const item = dropped.current.get(key);
+    if (!item) throw new Error("It was restored already, or MEX no longer has its kept copy. Refresh the list.");
+    dropped.current.delete(key);
+    const at = new Date().toISOString();
+    publish({ ...current.current, generatedAt: at, items: [item, ...current.current.items],
+      forgotten: current.current.forgotten.filter(other => `${other.repoId}:${other.audience}:${other.id}` !== key) });
+    return { type: "ok", item };
   }
 
   function changeItem(request: KnowledgeItemRequest, action: "permanent" | "check"): KnowledgeEditResult {
@@ -264,7 +278,7 @@ export function useFixtureKnowledge(initial: KnowledgeFixture, projects: readonl
       generatedAt: at,
       items: note ? [note, ...items] : items,
       forgotten: [
-        ...retired.map(({ id, repoId, audience }) => ({ id, repoId, audience, at })),
+        ...retired.map(({ id, repoId, audience, oneLine, kind }) => ({ id, repoId, audience, at, oneLine, kind })),
         ...current.current.forgotten,
       ],
     });
@@ -278,8 +292,9 @@ export function useFixtureKnowledge(initial: KnowledgeFixture, projects: readonl
     forgotten: fixture.forgotten,
     createNote,
     editNote,
-    forgetItem,
-    markWrong: forgetItem,
+    forgetItem: request => forgetItem(request),
+    markWrong: request => forgetItem(request, true),
+    restoreItem,
     makePermanent: request => changeItem(request, "permanent"),
     checkItem: request => changeItem(request, "check"),
     applyReview,

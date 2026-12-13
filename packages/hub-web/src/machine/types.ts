@@ -105,6 +105,7 @@ export interface KnowledgeActions {
   markWrong?: (request: KnowledgeWrong, onRetry?: () => void) => KnowledgeForgetResult | Promise<KnowledgeForgetResult>;
   makePermanent?: (request: KnowledgeItemRequest, onRetry?: () => void) => KnowledgeEditResult | Promise<KnowledgeEditResult>;
   checkItem?: (request: KnowledgeItemRequest, onRetry?: () => void) => KnowledgeEditResult | Promise<KnowledgeEditResult>;
+  restoreItem?: (request: { key: string }, onRetry?: () => void) => KnowledgeEditResult | Promise<KnowledgeEditResult>;
   createNote: (request: KnowledgeCreate, onRetry?: () => void) => KnowledgeCreateResult | Promise<KnowledgeCreateResult>;
   editNote: (request: KnowledgeEdit, onRetry?: () => void) => KnowledgeEditResult | Promise<KnowledgeEditResult>;
   forgetItem: (request: KnowledgeForget, onRetry?: () => void) => KnowledgeForgetResult | Promise<KnowledgeForgetResult>;

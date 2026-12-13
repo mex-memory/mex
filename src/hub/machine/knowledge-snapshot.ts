@@ -43,7 +43,10 @@ export interface KnowledgeRow {
   lastUsedAt: string | null;
 }
 
-export interface RetiredRow { id: string; repoId: string; audience: Audience; at: string; reason?: string; disposition?: "forgotten" | "dropped" }
+export interface RetiredRow {
+  id: string; repoId: string; audience: Audience; at: string; reason?: string; disposition?: "forgotten" | "dropped";
+  oneLine?: string; kind?: EntryKind; restorable?: true;
+}
 
 export function itemOrigin(entry: ReturnType<typeof parseEntry>): KnowledgeRow["origin"] {
   switch (entry.mex.source.type) {
@@ -58,10 +61,19 @@ export function itemOrigin(entry: ReturnType<typeof parseEntry>): KnowledgeRow["
 export function itemTrial(entry: ReturnType<typeof parseEntry>) {
   return entry.mex.status === "active" && Boolean(entry.mex.source.label?.startsWith(LEARNED_TRIAL_LABEL));
 }
-export function retirementDetails({ reason, by }: { reason?: unknown; by?: unknown }): Pick<RetiredRow, "reason" | "disposition"> {
+/** What the Forgotten list may show of an item's one line: never a possible secret. */
+export function retiredLine(oneLine: unknown, kind: unknown): Pick<RetiredRow, "oneLine" | "kind"> {
+  const clean = typeof oneLine === "string" ? stripHidden(oneLine).replace(/\s+/gu, " ").trim().slice(0, 1024) : "";
+  return {
+    ...(clean ? { oneLine: hasSecret(clean) ? "Hidden because it may contain a secret." : clean } : {}),
+    ...(ENTRY_KINDS.includes(kind as EntryKind) ? { kind: kind as EntryKind } : {}),
+  };
+}
+
+export function retirementDetails({ reason, by }: { reason?: unknown; by?: unknown }, trial = false): Pick<RetiredRow, "reason" | "disposition"> {
   const clean = typeof reason === "string" ? stripHidden(reason).trim() : "";
   return {
-    disposition: by === "mex learn" || clean === "Dropped on the learn-deeper review list" ? "dropped" : "forgotten",
+    disposition: by === "mex learn" || clean === "Dropped on the learn-deeper review list" || trial && by === "mex forget" ? "dropped" : "forgotten",
     reason: clean ? hasSecret(clean) ? "Reason hidden because it may contain a secret." : clean.slice(0, 512) : undefined,
   };
 }
@@ -69,6 +81,8 @@ export function retirementDetails({ reason, by }: { reason?: unknown; by?: unkno
 interface ProjectKnowledge {
   rows: Map<string, KnowledgeRow>;
   retired: RetiredRow[];
+  /** One lines of local items retired by a marker whose file is still on disk. */
+  retiredLines?: Map<string, Pick<RetiredRow, "oneLine" | "kind">>;
   partial?: string;
   watch: string[];
   bytes: number;
@@ -107,6 +121,7 @@ async function projectKnowledge(
   const checkout = representativeCheckout(reader, hooks, repoId, now);
   const rows = new Map<string, KnowledgeRow>();
   const retired = new Map<string, RetiredRow>();
+  const retiredLines = new Map<string, Pick<RetiredRow, "oneLine" | "kind">>();
   const watch: string[] = [];
   const teamIds = new Set<string>();
   let bytes = 0, seen = 0, consumed = 0, partial: string | undefined;
@@ -131,6 +146,14 @@ async function projectKnowledge(
       else partial ??= READ_NOTE;
     }
   };
+
+  function keepLine(id: string, entry: ReturnType<typeof parseEntry>) {
+    const line = retiredLine(entry.mex.one_line, entry.mex.kind);
+    const cost = 128 + 2 * (line.oneLine?.length ?? 0);
+    if (consumed + cost > available) throw new KnowledgeError("STORE_LIMIT", SCAN_NOTE);
+    consumed += cost;
+    retiredLines.set(id, line);
+  }
 
   async function scan(directory: string, audience: Audience, nested: boolean): Promise<void> {
     watch.push(directory);
@@ -181,12 +204,16 @@ async function projectKnowledge(
           if (entry.mex.status === "retired") {
             if (audience === "team" || (audience === "onlyYou" && !isRetired(reader, repoId, id))) {
               if (consumed + 256 > available) throw new KnowledgeError("STORE_LIMIT", SCAN_NOTE);
-              retired.set(key, { id, repoId, audience, at: midnight(entry.mex.retired!.at), ...retirementDetails(entry.mex.retired!) });
+              retired.set(key, { id, repoId, audience, at: midnight(entry.mex.retired!.at), ...retirementDetails(entry.mex.retired!),
+                ...retiredLine(entry.mex.one_line, entry.mex.kind) });
               consumed += 256;
-            }
+            } else if (audience === "onlyYou") keepLine(id, entry);
             continue;
           }
-          if (isRetired(reader, repoId, id)) continue;
+          if (isRetired(reader, repoId, id)) {
+            if (audience === "onlyYou") keepLine(id, entry);
+            continue;
+          }
           if (audience === "hint") {
             const hint = hints && hints(entry);
             if (!hint) continue;
@@ -226,7 +253,7 @@ async function projectKnowledge(
       }
     } catch { partial ??= "Recent checks couldn’t be read."; }
   }
-  return { rows, retired: [...retired.values()], watch, partial, bytes: consumed };
+  return { rows, retired: [...retired.values()], retiredLines, watch, partial, bytes: consumed };
 }
 
 export async function takeKnowledgeSnapshot(

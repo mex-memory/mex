@@ -110,6 +110,11 @@ export async function postKnowledgeWrong(input: KnowledgeWrong, headers: WriteHe
   }
 }
 
+export async function postKnowledgeRestore({ key }: { key: string }, headers: WriteHeaders) {
+  const item = await write(itemPath(key) + "/restore", MachineKnowledgeDetailSchema, {}, headers);
+  return { type: "ok" as const, item };
+}
+
 export async function postKnowledgeItemAction(action: "permanent" | "check", { key, ...fields }: KnowledgeItemRequest, headers: WriteHeaders) {
   const item = await write(itemPath(key) + "/" + action, MachineKnowledgeDetailSchema, MachineKnowledgeItemRequestSchema.parse(fields), headers);
   return { type: "ok" as const, item };

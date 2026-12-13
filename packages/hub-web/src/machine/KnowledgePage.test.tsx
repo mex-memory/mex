@@ -315,13 +315,22 @@ describe("Knowledge fixtures", () => {
     await user.click(back);
     await user.click(await screen.findByRole("link", { name: "Forgotten or dropped (4)" }));
     const table = await screen.findByRole("table", { name: "Forgotten or dropped items" });
-    const retired = within(table).getByRole("rowheader", { name: id }).closest("tr");
-    expect(retired).toHaveTextContent("Forgotten");
-    expect(table).not.toHaveTextContent(claim);
+    const retired = within(table).getByRole("rowheader", { name: new RegExp(id) }).closest("tr")!;
+    // J6: the list shows what the item said; a dropped trial can come back.
+    expect(retired).toHaveTextContent(claim);
     expect(table).toHaveTextContent("Retired after checking");
+    if (claim !== personal) {
+      expect(retired).toHaveTextContent("Forgotten");
+      expect(within(retired).queryByRole("button", { name: /^Restore/ })).toBeNull();
+      return;
+    }
+    expect(retired).toHaveTextContent("Dropped");
+    await user.click(within(retired).getByRole("button", { name: `Restore ${claim}` }));
+    expect(await screen.findByRole("heading", { name: claim })).toBeVisible();
+    expect(screen.getByText("Trial restored. MEX gives it to your agents again.")).toBeInTheDocument();
   });
 
-  it("shows only metadata in the Forgotten view and preserves its repo scope", async () => {
+  it("J6 shows what each forgotten item said and preserves its repo scope", async () => {
     renderFixture("/repos/storefront/knowledge/forgotten?fixture=home");
     const table = await screen.findByRole("table", { name: "Forgotten or dropped items" });
     expect(within(table).getAllByRole("columnheader").map(({ textContent }) => textContent)).toEqual([

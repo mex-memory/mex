@@ -314,7 +314,7 @@ test("G1, G3, G4 and G6 save and forget like the terminal and refresh two open t
     await page.goto(base);
     await page.getByRole("link", { name: /Forgotten or dropped/ }).click();
     await expect(page.getByRole("table", { name: "Forgotten or dropped items" })).toContainText(reason);
-    await expect(page.getByRole("table", { name: "Forgotten or dropped items" })).not.toContainText(edited);
+    await expect(page.getByRole("table", { name: "Forgotten or dropped items" })).toContainText(edited);
   } finally { await f.close(); }
 });
 

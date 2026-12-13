@@ -199,7 +199,7 @@ function KnowledgePartial({ partial, repoNames }: { partial: KnowledgeView["part
   </div>;
 }
 
-function ForgottenView({ items, repoNames, backHref, titleRef, load, loadMore, fetching, partial }: {
+function ForgottenView({ items, repoNames, backHref, titleRef, load, loadMore, fetching, partial, restore }: {
   items: readonly ForgottenItem[];
   repoNames: ReadonlyMap<string, string>;
   backHref: string;
@@ -208,10 +208,12 @@ function ForgottenView({ items, repoNames, backHref, titleRef, load, loadMore, f
   loadMore?: () => void;
   fetching?: boolean;
   partial?: KnowledgeView["partial"];
+  restore?: (item: ForgottenItem, onRetry: () => void) => Promise<void>;
 }) {
   const { hash } = useLocation();
   const table = useRef<HTMLTableElement>(null);
   const focused = useRef("");
+  const [restoring, setRestoring] = useState<{ key: string; status?: string; error?: string }>();
   useEffect(() => {
     if (hash === focused.current) return;
     const row = Array.from(table.current?.tBodies[0]?.rows ?? []).find(({ id }) => "#" + encodeURIComponent(id) === hash);
@@ -228,23 +230,42 @@ function ForgottenView({ items, repoNames, backHref, titleRef, load, loadMore, f
       <Link className={`${shared.textLink} ${styles.back}`} to={backHref}><ArrowLeft aria-hidden="true" /> Knowledge</Link>
       <header className={styles.forgottenHeader}>
         <h2 ref={titleRef} tabIndex={-1}>Forgotten or dropped</h2>
-        <p className={shared.muted}>MEX keeps the date and reason so you can see why an item stopped reaching your agents.</p>
+        <p className={shared.muted}>What each item said, when and why it stopped reaching your agents. A dropped trial can be restored.</p>
       </header>
       {load && <KnowledgeLoad label="forgotten or dropped items" load={load} />}
       <KnowledgePartial partial={partial} repoNames={repoNames} />
       {items.length ? (
         <div className={styles.listCard}>
           <table aria-label="Forgotten or dropped items" className={styles.forgottenTable} ref={table}>
-            <thead><tr><th scope="col">ID</th><th scope="col">When</th><th scope="col">Repo</th><th scope="col">What happened</th></tr></thead>
+            <thead><tr><th scope="col">Item</th><th scope="col">When</th><th scope="col">Repo</th><th scope="col">What happened</th></tr></thead>
             <tbody>
-              {items.map(({ id, repoId, audience, at, reason, disposition }) => (
-              <tr id={`${repoId}:${audience}:${id}`} key={`${repoId}:${audience}:${id}`} tabIndex={-1}>
-                  <th scope="row"><code>{id}</code></th>
-                  <td><KnowledgeDate at={at} /></td>
-                  <td>{repoNames.get(repoId) ?? "Unknown repo"}</td>
-                  <td><strong>{disposition === "dropped" ? "Dropped" : "Forgotten"}</strong>{reason && <p>{reason}</p>}</td>
-                </tr>
-              ))}
+              {items.map((item) => {
+                const { id, repoId, audience, at, reason, disposition, oneLine, restorable } = item;
+                const key = `${repoId}:${audience}:${id}`;
+                const busy = restoring?.key === key && !restoring.error;
+                return (
+                  <tr id={key} key={key} tabIndex={-1}>
+                    <th scope="row">{oneLine ? <><CodeText text={oneLine} /><small className={shared.muted}> <code>{id}</code></small></> : <code>{id}</code>}</th>
+                    <td><KnowledgeDate at={at} /></td>
+                    <td>{repoNames.get(repoId) ?? "Unknown repo"}</td>
+                    <td>
+                      <strong>{disposition === "dropped" ? "Dropped" : "Forgotten"}</strong>{reason && <p>{reason}</p>}
+                      {restorable && restore && <div className={styles.forgottenAction}>
+                        <Button size="sm" type="button" variant="outline" disabled={busy} title={busy ? "Restoring this trial…" : undefined}
+                          aria-label={`Restore ${oneLine ?? id}`}
+                          onClick={() => {
+                            setRestoring({ key });
+                            void restore(item, () => setRestoring({ key, status: "MEX is busy, retrying…" })).catch((error: unknown) => setRestoring({
+                              key, error: error instanceof HubProblemError && error.problem?.detail || "Couldn’t restore it. Try again.",
+                            }));
+                          }}>{busy ? "Restoring…" : "Restore"}</Button>
+                        {restoring?.key === key && restoring.status && !restoring.error && <span role="status">{restoring.status}</span>}
+                        {restoring?.key === key && restoring.error && <p role="alert">{restoring.error}</p>}
+                      </div>}
+                    </td>
+                  </tr>
+                );
+              })}
             </tbody>
           </table>
         </div>
@@ -417,7 +438,13 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
     {header}
     {tabs}
     <ForgottenView backHref={allKnowledgeHref} fetching={view.fetching} items={forgotten} load={load} loadMore={view.loadMore}
-      partial={view.partial} repoNames={repoNames} titleRef={detailTitle} />
+      partial={view.partial} repoNames={repoNames} titleRef={detailTitle}
+      restore={knowledge.restoreItem && (async (item, onRetry) => {
+        const reply = await knowledge.restoreItem!({ key: `${item.repoId}:${item.audience}:${item.id}` }, onRetry);
+        if (reply.type !== "ok") return;
+        setNotice("Trial restored. MEX gives it to your agents again.");
+        navigate(itemHref(reply.item, browseParams));
+      })} />
     {addDialog}
   </div>;
 

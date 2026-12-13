@@ -363,8 +363,18 @@ div:has(> .page) {
 }
 
 .forgottenTable tbody th {
-  font-family: var(--font-mono, "IBM Plex Mono", monospace);
   font-weight: 500;
+}
+
+.forgottenTable tbody th > code,
+.forgottenTable tbody th small {
+  font-family: var(--font-mono, "IBM Plex Mono", monospace);
+}
+
+.forgottenTable tbody th small {
+  display: block;
+  margin-top: 2px;
+  font-weight: 400;
 }
 
 .forgottenTable tr:target,
@@ -374,6 +384,18 @@ div:has(> .page) {
 
 .forgottenTable td {
   color: var(--text-secondary);
+}
+
+.forgottenAction {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+
+.forgottenAction p {
+  margin: 0;
 }
 
 .emptyForgotten {

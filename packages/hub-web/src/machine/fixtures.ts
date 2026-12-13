@@ -379,8 +379,10 @@ function knowledgeFixture(now: number, generatedAt: string, variant: FixtureVari
       ? { ...item, status: "upToDate", checks: item.checks.map((check) => ({ ...check, result: "held" })) }
       : item) : ordered,
     forgotten: [
-      { id: "mx_legacycart", repoId: "storefront", audience: "onlyYou", at: hoursAgo(8) },
-      { id: "mx_oldtokens", repoId: "design-kit", audience: "team", at: hoursAgo(3 * 24) },
+      { id: "mx_legacycart", repoId: "storefront", audience: "onlyYou", at: hoursAgo(8), kind: "rule",
+        oneLine: "Read the cart from the legacy session store" },
+      { id: "mx_oldtokens", repoId: "design-kit", audience: "team", at: hoursAgo(3 * 24), kind: "rule",
+        oneLine: "Use the old colour tokens in packages/ui" },
       { id: "mx_navhint", repoId: "docs-site", audience: "hint", at: hoursAgo(6 * 24) },
     ],
     generatedAt,

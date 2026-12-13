@@ -6,7 +6,8 @@ import { openRecordReadOnly, type RecordReader } from "../../record/index.js";
 import { registeredProjectIds } from "./home-metrics.js";
 import type { KnowledgeData } from "./knowledge.js";
 import { badKnowledgeRequest, ensureRepo, knowledgeChanged, partialNotes } from "./knowledge-list.js";
-import { midnight, PROJECT_ID, RETIRED_PREFIX, retirementDetails, type KnowledgeSnapshot, type RetiredRow } from "./knowledge-snapshot.js";
+import { KEPT_PREFIX, readKept, restorableTrial } from "../../knowledge/state.js";
+import { midnight, PROJECT_ID, RETIRED_PREFIX, retiredLine, retirementDetails, type KnowledgeSnapshot, type RetiredRow } from "./knowledge-snapshot.js";
 import { readStore } from "./read.js";
 
 const PAGE_SIZE = 50;
@@ -36,13 +37,15 @@ function markers(reader: RecordReader, repoId: string, after: string, limit: num
     const id = key.slice(RETIRED_PREFIX.length);
     const audience = isObservedHint(reader, repoId, id) ? "hint" : "onlyYou";
     let at: string | undefined;
-    let details: ReturnType<typeof retirementDetails> | undefined;
+    let details: Partial<RetiredRow> | undefined;
     try {
       const marker = value ? JSON.parse(value) : undefined;
       const parsed = day.safeParse(marker?.retired?.at);
       if (marker?.id === id && EntryIdSchema.safeParse(id).success && parsed.success) {
         at = midnight(parsed.data);
-        details = retirementDetails(marker.retired);
+        const kept = readKept(reader.setting(repoId, KEPT_PREFIX + id));
+        details = { ...retirementDetails(marker.retired, Boolean(kept?.trial)), ...retiredLine(kept?.one_line, kept?.kind),
+          ...(restorableTrial(kept, marker) ? { restorable: true as const } : {}) };
       }
     } catch { /* Keep corrupt retirement markers hidden. */ }
     return { id, repoId, audience, at, ...details };
@@ -87,7 +90,8 @@ export function readForgotten(data: KnowledgeData, repo?: string, cursor?: strin
       for (const row of snapshot?.projects.get(repoId)?.retired ?? []) {
         if (!seek || compare(row, seek) > 0) merged.set(row.id + ":" + row.audience, row);
       }
-      for (const row of local) merged.set(row.id + ":" + row.audience, row);
+      const lines = snapshot?.projects.get(repoId)?.retiredLines;
+      for (const row of local) merged.set(row.id + ":" + row.audience, row.oneLine ? row : { ...row, ...lines?.get(row.id) });
       candidates.push(...[...merged.values()].sort(compare).slice(0, PAGE_SIZE + 1 - candidates.length));
       if (candidates.length > PAGE_SIZE) break;
     }

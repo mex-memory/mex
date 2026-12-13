@@ -348,7 +348,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   app.post("/api/v1/knowledge/notes", (context) => knowledgePost(context, (body) => knowledgeWrites.create(body), 201));
   app.post("/api/v1/knowledge/items/:key/edit", (context) => knowledgePost(context, (body) => knowledgeWrites.edit(context.req.param("key"), body)));
   app.post("/api/v1/knowledge/items/:key/forget", (context) => knowledgePost(context, (body) => knowledgeWrites.forget(context.req.param("key"), body)));
-  for (const action of ["wrong", "permanent", "check"] as const) {
+  for (const action of ["wrong", "permanent", "check", "restore"] as const) {
     app.post(`/api/v1/knowledge/items/:key/${action}`, (context) =>
       knowledgePost(context, (body) => knowledgeWrites[action](context.req.param("key"), body)));
   }
