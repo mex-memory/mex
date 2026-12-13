@@ -1,13 +1,15 @@
 import {
   MachineAgentRepairPreviewSchema, MachineAgentRepairRequestSchema, MachineAgentRepairResultSchema, MachineAgentsSnapshotSchema,
   MachineAgentSnapshotSchema, MachineSettingsApplyRequestSchema, MachineSettingsApplyResultSchema, MachineSettingsSnapshotSchema,
-  MachineUninstallSnapshotSchema,
+  MachineUninstallSnapshotSchema, MachineHealthSnapshotSchema, MachineBugReportSchema, MachineRestoreRequestSchema, MachineRestoreResultSchema,
+  MachineRepoActionRequestSchema, MachineRepoActionResultSchema, MachineUninstallRequestSchema, MachineUninstallResultSchema,
+  type MachineRepoActionRequest,
 } from "@mex/hub-contracts/machine";
 import type { z } from "zod";
 import { requestJson } from "./api";
 import type { BrowserAgentRepair, MachineAgent } from "./types";
 
-type Credentials = { csrfToken: string; idempotencyKey: string };
+export type Credentials = { csrfToken: string; idempotencyKey: string };
 export type SettingsChange = z.infer<typeof MachineSettingsApplyRequestSchema>["change"];
 
 function post({ csrfToken, idempotencyKey }: Credentials, body: unknown) {
@@ -47,4 +49,31 @@ export function getUninstallPreview(signal: AbortSignal) {
 export function changeSetting(change: SettingsChange, expectedRevision: string, credentials: Credentials) {
   const request = MachineSettingsApplyRequestSchema.parse({ change, expectedRevision });
   return requestJson("/settings", MachineSettingsApplyResultSchema, post(credentials, request));
+}
+
+export function getHealth(signal: AbortSignal) {
+  return requestJson("/settings/health", MachineHealthSnapshotSchema, { signal });
+}
+
+export function checkHealthAgain(credentials: Credentials) {
+  return requestJson("/settings/health/check", MachineHealthSnapshotSchema.pick({ health: true }), post(credentials, {}));
+}
+
+export function getBugReport() {
+  return requestJson("/settings/health/report", MachineBugReportSchema, {});
+}
+
+export function restoreCopy(date: string, credentials: Credentials) {
+  const request = MachineRestoreRequestSchema.parse({ date, requestId: credentials.idempotencyKey, confirmed: true });
+  return requestJson("/settings/health/restore", MachineRestoreResultSchema, { ...post(credentials, request), timeoutMs: 90_000 });
+}
+
+export function runRepoAction(repoId: string, request: MachineRepoActionRequest, credentials: Credentials) {
+  return requestJson("/settings/repos/" + encodeURIComponent(repoId) + "/actions", MachineRepoActionResultSchema,
+    { ...post(credentials, MachineRepoActionRequestSchema.parse(request)), timeoutMs: 60_000 });
+}
+
+export function uninstallMex(request: { purge: boolean; typed?: string }, credentials: Credentials) {
+  return requestJson("/settings/uninstall", MachineUninstallResultSchema,
+    { ...post(credentials, MachineUninstallRequestSchema.parse(request)), timeoutMs: 120_000 });
 }

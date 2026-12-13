@@ -2,7 +2,11 @@ import { useEffect, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MachineChangeEventSchema, type MachineJobActionRequest } from "@mex/hub-contracts/machine";
 import { getHome, getJobs, getReviewCounts, HubProblemError, postJobAction, signOut } from "./api";
-import { changeSetting, getAgent, getAgents, getSettings, getUninstallPreview, previewAgentRepair, repairAgent, type SettingsChange } from "./control-api";
+import type { MachineRepoActionRequest } from "@mex/hub-contracts/machine";
+import {
+  changeSetting, checkHealthAgain, getAgent, getAgents, getHealth, getSettings, getUninstallPreview, previewAgentRepair, repairAgent,
+  restoreCopy, runRepoAction, uninstallMex, type SettingsChange,
+} from "./control-api";
 import { retryKnowledgeBusy } from "./knowledge-write-state";
 import type { BrowserAgentRepair, HubJob, JobAction, MachineAgent } from "./types";
 
@@ -60,18 +64,45 @@ export function useAgent(events: HubEventState, agent: string | undefined) {
     ...queryOptions(events), placeholderData: undefined, enabled: agent !== undefined });
 }
 
-export function useSettings(events: HubEventState) {
+export function useSettings(events: HubEventState, enabled = true) {
   return useQuery({
     queryKey: settingsKey, queryFn: ({ signal }) => getSettings(signal),
-    ...queryOptions(events), placeholderData: undefined,
+    ...queryOptions(events), placeholderData: undefined, enabled,
   });
 }
 
-export function useUninstallPreview(events: HubEventState) {
+export function useUninstallPreview(events: HubEventState, enabled = true) {
   return useQuery({
     queryKey: ["settings", "uninstall"], queryFn: ({ signal }) => getUninstallPreview(signal),
-    ...queryOptions(events), placeholderData: undefined,
+    ...queryOptions(events), placeholderData: undefined, enabled,
   });
+}
+
+export function useHealth(events: HubEventState, enabled = true) {
+  const options = queryOptions(events);
+  return useQuery({
+    queryKey: ["settings", "health"], queryFn: ({ signal }) => getHealth(signal),
+    ...options, placeholderData: undefined, enabled,
+    // The first read starts the checks; ask again until they finish.
+    refetchInterval: query => !query.state.data || query.state.data.health && !query.state.data.updatingSince ? options.refetchInterval : 1_000,
+  });
+}
+
+/** One-off writes on Settings: repo actions, restore and uninstall. Each gets its own request key. */
+export function useSettingsActions({ csrfToken, reportDataError }: ControlConnection) {
+  const client = useQueryClient();
+  const credentials = () => ({ csrfToken, idempotencyKey: crypto.randomUUID() });
+  const refresh = () => { for (const queryKey of [settingsKey, ["home"], ["jobs"], ["machine", "projects"]]) void client.invalidateQueries({ queryKey }); };
+  return {
+    repoAction: (repoId: string, request: MachineRepoActionRequest) => runRepoAction(repoId, request, credentials())
+      .then(result => { refresh(); return result; }, error => { reportDataError(error); throw error; }),
+    checkAgain: () => checkHealthAgain(credentials()).then(result => {
+      client.setQueryData(["settings", "health"], { health: result.health });
+      return result;
+    }),
+    restore: (date: string) => restoreCopy(date, credentials()).then(result => { void client.invalidateQueries(); return result; }),
+    uninstall: (request: { purge: boolean; typed?: string }) => uninstallMex(request, credentials()),
+  };
 }
 
 export function useAgentRepair({ csrfToken, reportDataError }: ControlConnection) {

@@ -1,6 +1,7 @@
 import type { ChooseRepoActions } from "./setup-api";
 import type { z } from "zod";
 import type {
+  MachineHealth, MachineRepoActionRequest, MachineUninstallResult,
   MachineAgentRepairPreviewSchema,
   MachineAgentRepairResultSchema,
   MachineAgentSchema,
@@ -162,6 +163,12 @@ export interface SettingsPreview {
   settings: MachineSettings;
   uninstall?: MachineUninstallPreview;
   write: (request: SettingsWrite, onRetry?: () => void) => void | Promise<{ notice?: string }>;
+  /** Fixture pages only: the connected page reads these from MEX. */
+  health?: MachineHealth;
+  repoAction?: (repoId: string, request: MachineRepoActionRequest) => Promise<{ notice: string }>;
+  restore?: (date: string) => Promise<unknown>;
+  bugReport?: () => Promise<string>;
+  uninstallMex?: (request: { purge: boolean; typed?: string }) => Promise<MachineUninstallResult>;
 }
 
 export interface SetupPreview extends SetupControls {

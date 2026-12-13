@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
+import { clearRemovedOutcome } from "./removed-outcome";
 import { bootstrapSession, getProjects, getSession, heartbeat, HubNetworkError, HubProblemError, isUnauthorized } from "./api";
 
 const SESSION_KEY = ["machine", "session"];
@@ -8,7 +9,8 @@ const RECOVERY_INTERVAL = 10_000;
 const HEARTBEAT_INTERVAL = 60_000;
 const FOLDER_KEY = "mex-launch-folder";
 
-export type ConnectionProblem = { kind: "removed" | "missingHome" } | { kind: "needsNewer"; message?: string };
+export type ConnectionProblem = { kind: "removed" | "missingHome" } | { kind: "needsNewer"; message?: string }
+  | { kind: "database"; code: string; message?: string };
 
 function connectionProblem(error: unknown): ConnectionProblem | undefined {
   if (!(error instanceof HubProblemError)) return;
@@ -17,6 +19,10 @@ function connectionProblem(error: unknown): ConnectionProblem | undefined {
   const code = error.problem?.code ?? body?.code;
   if (error.status === 410 && code === "MEX_REMOVED") return { kind: "removed" };
   if (error.status === 410 && code === "MISSING_HOME") return { kind: "missingHome" };
+  // MEX can't read its database: the page turns into Health's database state with a copy to restore.
+  if (error.status === 503 && typeof code === "string" && /^RECORD_(?:DB_|RESTORE_)/u.test(code)) {
+    return { kind: "database", code, message: error.problem?.detail };
+  }
   if (code === "NEEDS_NEWER_MEX") {
     const message = typeof body?.message === "string" ? body.message : error.problem?.detail;
     return { kind: "needsNewer", message };
@@ -95,6 +101,7 @@ export function useMachineConnection() {
       setConnectionLost(false);
       // A new link in this tab can follow a reinstall or an update.
       setProblem(undefined);
+      clearRemovedOutcome();
       if (!current || rejectedLink.current) {
         rememberFolder(null);
         queryClient.removeQueries({ queryKey: PROJECTS_KEY });
@@ -156,8 +163,14 @@ export function useMachineConnection() {
     if (isUnauthorized(error)) checkSession();
   }, [checkSession, recordFailure]);
 
+  // After a database copy is restored, every page reads again.
+  const recover = useCallback(() => {
+    setProblem(undefined);
+    void queryClient.invalidateQueries();
+  }, [queryClient]);
+
   useHeartbeat(problem ? undefined : session.data?.current?.csrfToken, reportDataError, checkSession);
-  return { session, projects, connectionLost, problem, folder, dismissFolder: () => rememberFolder(null), checkSession, reportDataError };
+  return { session, projects, connectionLost, problem, folder, dismissFolder: () => rememberFolder(null), checkSession, reportDataError, recover };
 }
 
 function useHeartbeat(
