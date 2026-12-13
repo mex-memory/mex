@@ -188,21 +188,23 @@ test("reads every main page from a real empty MEX home with no accessibility vio
 
     await page.getByRole("link", { name: "Settings", exact: true }).click();
     await expect(page).toHaveURL(`${origin}/settings/general`);
-    await expect(page.getByText("No registered checkouts.")).toBeVisible();
-    await expect(page.getByRole("switch", { name: "Telemetry" })).toHaveAttribute("aria-disabled", "true");
-    await expect(page.getByRole("region", { name: "Storage" }).getByText(/record\.db$/)).toBeVisible();
+    const limit = page.getByRole("radiogroup", { name: "Limit for MEX’s own AI use" });
+    await limit.getByRole("radio", { name: "5%" }).click();
+    await expect(page.getByText("Saved", { exact: true })).toBeVisible();
+    await expect(limit.getByRole("radio", { name: "5%" })).toBeChecked();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-    const capture = page.getByRole("switch", { name: "Capture everywhere" });
-    await expect(capture).toBeChecked();
-    await capture.click();
-    await expect(page.getByText("Setting saved", { exact: true })).toBeVisible();
-    await expect(capture).not.toBeChecked();
-    await page.getByRole("button", { name: "Dismiss settings message" }).click();
-
-    await page.getByRole("button", { name: "Preview uninstall" }).click();
-    const uninstall = page.getByRole("dialog", { name: "Uninstall preview" });
+    const tabs = page.getByRole("navigation", { name: "Settings", exact: true });
+    await tabs.getByRole("link", { name: "Privacy" }).click();
+    await expect(page.getByRole("switch", { name: "Anonymous usage stats" })).toHaveAttribute("aria-disabled", "true");
+    await tabs.getByRole("link", { name: "Storage" }).click();
+    await expect(page.getByRole("region", { name: /used by MEX$/u })).toBeVisible();
+    await tabs.getByRole("link", { name: "Health" }).click();
+    await expect(page.getByRole("region", { name: "Checks" })).toContainText("Its database reads and writes fine");
+    expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    await tabs.getByRole("link", { name: "Uninstall" }).click();
+    await page.getByRole("button", { name: "See every change" }).click();
+    const uninstall = page.getByRole("dialog", { name: "Every change MEX puts back" });
     await expect(uninstall.getByText("No recorded installation changes.")).toBeVisible();
-    await expect(uninstall.getByText("mex uninstall", { exact: true })).toBeVisible();
     await expect(uninstall).toHaveCSS("opacity", "1");
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
     expect(outbound).toEqual([]);
