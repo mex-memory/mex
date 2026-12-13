@@ -217,11 +217,26 @@ async function openDashboard(options: RepoStartOptions, door: FrontDoor, display
   });
 }
 
+async function uninstalledHere(): Promise<boolean> {
+  const [{ openRecordReadOnly }, { backgroundUninstalled }] = await Promise.all([
+    import("./record/index.js"), import("./record/background-stop.js"),
+  ]);
+  const reader = openRecordReadOnly({});
+  try { return !!reader && backgroundUninstalled(reader); }
+  finally { reader?.close(); }
+}
+
 async function runDashboardEntry(options: RepoStartOptions): Promise<void> {
   dashboardEntry = true;
   const { canSetUpHere, frontDoor, launchPermissionMessage, outsideSandboxLine, readLanding, remoteConnection } = await import("./hub/front-door.js");
   const door = frontDoor();
   try {
+    // Uninstall keeps the data and tells the person "type mex and everything comes back".
+    // A person typing mex is that request; an agent or a script never reinstalls on its own.
+    if (door.caller === "person" && await uninstalledHere()) {
+      const { runInstall } = await import("./install/cli.js");
+      await runInstall({});
+    }
     const setupHere = () => canSetUpHere(realpathSync(process.cwd()), process.env);
     if (door.caller === "person" && door.connection !== "local" && setupHere()) {
       showFirstRunNotice();

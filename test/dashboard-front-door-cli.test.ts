@@ -215,6 +215,28 @@ it("D1 forwards the actual listening port over SSH after terminal setup", async 
   expect(f.browserLinks()).toEqual([]);
 });
 
+it("U1 a person's mex after an uninstall that kept the data puts MEX back and opens the dashboard", async () => {
+  const f = newFixture();
+  f.gitRepo();
+  await f.ui();
+  const install = await f.run(["install"]);
+  expect(install.code, install.stderr).toBe(0);
+  expect(readFileSync(join(f.base, "settings.json"), "utf8")).toContain("mex-hook");
+  const removed = await f.run(["uninstall"]);
+  expect(removed.code, removed.stderr).toBe(0);
+  expect(existsSync(join(f.base, "settings.json")) && readFileSync(join(f.base, "settings.json"), "utf8").includes("mex-hook")).toBe(false);
+  const agent = await f.run([], { env: { CLAUDECODE: "1" } });
+  expect(agent.stdout + agent.stderr).toContain("MEX was uninstalled. Run `mex install` to bring it back.");
+  const server = await f.serve();
+  const result = await f.run(["hub", "--no-open"]);
+  expect(result.code, result.stderr).toBe(0);
+  expect(result.stdout).toContain("MEX installation:");
+  expect(link(result.stdout).origin).toBe(server.origin);
+  expect(readFileSync(join(f.base, "settings.json"), "utf8")).toContain("mex-hook");
+  const reader = openRecordReadOnly({ home: f.home })!;
+  try { expect(reader.setting("background", "uninstalled")).toBeUndefined(); } finally { reader.close(); }
+});
+
 it("D2 prints a plain loopback URL ending in slash for VS Code Remote", async () => {
   const f = newFixture();
   f.gitRepo();
