@@ -13,6 +13,7 @@ import { discoverGraphReadPaths } from "../../../graph/read-discovery.js";
 import { GRAPH_CORPUS_IGNORE_GLOBS, GRAPH_SUPPORTED_SOURCE_GLOB } from "../../../graph/corpus-policy.js";
 import { readRuleFiles } from "../../../knowledge/rule-cache.js";
 import { openRecord, projectIdentity, type RecordWriter } from "../../../record/index.js";
+import { checkoutKey } from "../../../record/project.js";
 import { enqueueJob, ownerId, requeueReadyJobs, runOneBatch, type JobRow } from "../../../record/jobs.js";
 import { AGENT_VARIABLES } from "../../../repo-start/caller.js";
 import { runRepoStart } from "../../../repo-start/command.js";
@@ -28,6 +29,7 @@ vi.mock("node:fs", async (original) => {
   const real = await original<typeof import("node:fs")>();
   return { ...real, readdirSync: vi.fn(real.readdirSync) };
 });
+
 
 const ADDRESS = "http://127.0.0.1:41917";
 const cli = resolve("dist/cli.js");
@@ -177,8 +179,8 @@ it("R3 gives a nested Git repo its own index, code map and rule and command inpu
   const runs = await list();
   expect(runs[0]!.groupId).toBeTruthy();
   expect(runs[1]!.groupId).toBe(runs[0]!.groupId);
-  const outerId = runs.find(run => run.path === outer)!.repoId!;
-  const innerId = runs.find(run => run.path === inner)!.repoId!;
+  const outerId = runs.find(run => run.path === checkoutKey(outer))!.repoId!;
+  const innerId = runs.find(run => run.path === checkoutKey(inner))!.repoId!;
   expect(outerId).not.toBe(innerId);
   expect(indexPaths(outer, outerId)).toEqual(["entry.ts", "package.json"]);
   expect(indexPaths(inner, innerId)).toContain("entry.ts");
@@ -332,10 +334,12 @@ it("S8 isolates an unreadable folder and keeps it skipped on later index refresh
   const blocked = join(bad, "blocked");
   fs.mkdirSync(blocked);
   fs.writeFileSync(join(blocked, "hidden.ts"), "export const hidden = 1;\n");
+  // MEX reads folders by the path it stored, which Windows keeps lowercased.
+  const isBlocked = (path: unknown) => process.platform === "win32" ? String(path).toLowerCase() === blocked.toLowerCase() : path === blocked;
   const readdir = fs.readdirSync;
   const original = (await vi.importActual<typeof import("node:fs")>("node:fs")).readdirSync;
   const fault = vi.mocked(readdir).mockImplementation(((path: string, flags?: unknown) => {
-    if (path === blocked) throw Object.assign(new Error("permission denied"), { code: "EACCES" });
+    if (isBlocked(path)) throw Object.assign(new Error("permission denied"), { code: "EACCES" });
     return Reflect.apply(original, undefined, [path, flags]);
   }) as typeof fs.readdirSync);
   await expect(discoverFiles(bad, { reportUnreadable: true })).rejects.toThrow("blocked");
@@ -343,11 +347,11 @@ it("S8 isolates an unreadable folder and keeps it skipped on later index refresh
   await drain();
   const id = broken!.runId!;
   const runs = await list();
-  expect(runs.find(run => run.path === good)?.state).toMatch(/^done/u);
+  expect(runs.find(run => run.path === checkoutKey(good))?.state).toMatch(/^done/u);
   const failed = runs.find(run => run.runId === id)!;
   const indexJob = setupCheckpoint(row(id)).jobs?.find(job => job.kind === "file-index");
   expect(JSON.parse(row(indexJob!.id).params)).toHaveProperty("setup.runId", id);
-  expect(fault.mock.calls.some(([path]) => path === blocked)).toBe(true);
+  expect(fault.mock.calls.some(([path]) => isBlocked(path))).toBe(true);
   expect(failed).toMatchObject({ state: "needsYou", problem: { folder: "blocked", actions: ["retry", "skipFolder"] } });
   expect(await action(id, "skipFolder")).toMatchObject({ runId: id });
   await drain();
@@ -531,7 +535,7 @@ it("Parity stores the same checkouts, commands, rule scan, hints, excludes, agen
   expect(b.found).toMatchObject({ hints: 1, rule_files: 1, recipes: 1 });
   expect(b.caller).toBe("person");
   expect(a.commands_saved).toBe(b.commands_saved);
-  expect((await list()).find(run => run.path === browserPath)?.steps.find(step => step.kind === "rules")).toMatchObject({ details: ["CLAUDE.md"] });
+  expect((await list()).find(run => run.path === checkoutKey(browserPath))?.steps.find(step => step.kind === "rules")).toMatchObject({ details: ["CLAUDE.md"] });
   const recipes = (id: string) => readFactFile<RecipesFile>(writer.location, id, "recipes.json")?.recipes
     .map(recipe => [recipe.package, recipe.purpose, recipe.command, recipe.origin]);
   expect(recipes(aId)).toEqual(recipes(bId));
@@ -576,7 +580,7 @@ it("publishes setup changes as the background job advances and a new page catche
 }, 10_000);
 
 it("shows an earlier terminal setup's pending project jobs after an upgrade", async () => {
-  const path = repo("earlier");
+  const path = checkoutKey(repo("earlier"));
   const { id: repoId } = writer.register(projectIdentity(path));
   const child = enqueueJob(writer, { kind: "file-index", projectId: repoId, manual: true, params: { checkout: path } }).job;
   writeFactFile(writer.location, repoId, "setup.json", {

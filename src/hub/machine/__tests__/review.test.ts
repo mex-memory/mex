@@ -11,6 +11,7 @@ import * as repository from "../../../filter/repository.js";
 import { hash } from "../../../judge/evidence.js";
 import { parseEntry, serializeEntry, type EntryCheck, type KnowledgeEntry } from "../../../knowledge/entry.js";
 import { openRecord, type RecordWriter } from "../../../record/index.js";
+import { checkoutKey } from "../../../record/project.js";
 import { propose, type Proposal } from "../../../knowledge/gate.js";
 import { producerEntryId } from "../../../knowledge/producers.js";
 import { reviewAction } from "../../../review/actions.js";
@@ -84,15 +85,15 @@ function project(name: string) {
   const id = registration.checkout(path)!.project_id;
   registration.close();
   writer.db.prepare("UPDATE projects SET shared=1 WHERE id=?").run(id);
-  return { id, path };
+  return { id, path: checkoutKey(path) };
 }
 type Repo = ReturnType<typeof project>;
 
 function worktree(repo: Repo, name: string, state: "on" | "off" = "on") {
   const path = join(base, name);
   git(repo.path, "worktree", "add", "-qb", name, path);
-  writer.db.prepare("INSERT INTO checkouts(project_id,path,state) VALUES(?,?,?)").run(repo.id, path, state);
-  return path;
+  writer.db.prepare("INSERT INTO checkouts(project_id,path,state) VALUES(?,?,?)").run(repo.id, checkoutKey(path), state);
+  return checkoutKey(path);
 }
 
 function entry(id: string, text: string, claim = text): KnowledgeEntry {
@@ -708,6 +709,6 @@ it("reviews the exact native rule preview and masks unsafe diffs", async () => {
   expect((await post(blocked.key, "approvePreview", { expectedRevision: blocked.revision })).status).toBe(409);
   const card = cards.find(card => card.diff === first.text)!;
   expect((await post(card.key, "approvePreview", { expectedRevision: card.revision })).status).toBe(200);
-  expect(record).toHaveBeenCalledExactlyOnceWith(repo.path, first, expect.objectContaining({ home }));
+  expect(record).toHaveBeenCalledExactlyOnceWith(repo.path, first, expect.objectContaining({ home: checkoutKey(home) }));
   expect((await queue()).cards).toHaveLength(1);
 });

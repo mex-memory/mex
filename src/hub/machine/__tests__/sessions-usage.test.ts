@@ -9,6 +9,7 @@ import { MachineAgentSessionDetailSchema, MachineAgentSessionsSchema, MachineUsa
 import { behaviorHookBinary } from "../../../hooks/__tests__/fixtures/behavior-hook.js";
 import { setCheckoutEnabled, setGlobalEnabled } from "../../../controls/index.js";
 import { openRecord, type RecordWriter } from "../../../record/index.js";
+import { checkoutKey } from "../../../record/project.js";
 import { modelBudgetSnapshot } from "../../../model-runner/budget-queue.js";
 import { createMachineHubApp } from "../app.js";
 import { readHomeMetrics } from "../home-metrics.js";
@@ -43,8 +44,10 @@ function hooksAt(version = 19) {
 }
 
 function checkout(name: string, path?: string) {
-  const root = path ?? join(base, name);
-  if (!path) mkdirSync(root);
+  const folder = path ?? join(base, name);
+  if (!path) mkdirSync(folder);
+  // An explicit path is a made-up Windows path, stored as given; a real folder is stored the way MEX keys it.
+  const root = path ? folder : checkoutKey(folder);
   const id = "f-" + Buffer.from(name).toString("hex").padEnd(24, "0").slice(0, 24);
   writer.db.prepare("INSERT INTO projects VALUES(?,?,'folder',0,?)").run(id, root, at(-20 * DAY));
   writer.db.prepare("INSERT INTO checkouts(project_id,path) VALUES(?,?)").run(id, root);

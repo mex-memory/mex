@@ -11,6 +11,7 @@ import { hash } from "../../../judge/evidence.js";
 import { serializeEntry, type KnowledgeEntry } from "../../../knowledge/entry.js";
 import { saveTombstone } from "../../../knowledge/state.js";
 import { openRecord, projectIdentity, type JobState, type RecordWriter } from "../../../record/index.js";
+import { checkoutKey } from "../../../record/project.js";
 import * as background from "../../../record/background.js";
 import * as recordJobs from "../../../record/jobs.js";
 import * as setupRuns from "../setup-runs.js";
@@ -85,8 +86,9 @@ function project(name: string) {
 }
 
 function checkout(projectId: string, name: string, state: "on" | "off" = "on", exists = true) {
-  const path = join(base, name);
-  if (exists) mkdirSync(path);
+  const folder = join(base, name);
+  if (exists) mkdirSync(folder);
+  const path = checkoutKey(folder);
   writer.db.prepare("INSERT INTO checkouts(project_id,path,state) VALUES(?,?,?)").run(projectId, path, state);
   return path;
 }

@@ -10,8 +10,10 @@ import { prepareShare } from "../../../knowledge/share-plan.js";
 import { pendingShare, runShare } from "../../../knowledge/share.js";
 import { note } from "../../../knowledge/store.js";
 import { openRecord } from "../../../record/index.js";
+import { checkoutKey } from "../../../record/project.js";
 import { createMachineHubApp } from "../app.js";
 import { HubSessions } from "../security.js";
+
 
 const origin = "http://127.0.0.1:41917";
 const resource = "/api/v1/knowledge/share";
@@ -23,7 +25,7 @@ const gitAt = (root: string, ...args: string[]) => execFileSync("git", ["-C", ro
 const git = (...args: string[]) => gitAt(checkout, ...args).trim();
 const opts = () => ({ home, projectPath: checkout });
 const store = (text: string) => note({ text }, opts()).entry.mex.id;
-const query = () => "?" + new URLSearchParams({ repoId, checkout });
+const query = () => "?" + new URLSearchParams({ repoId, checkout: checkoutKey(checkout) });
 type Action = MachineShareRequest extends infer Request ? Request extends MachineShareRequest ? Omit<Request, "checkout" | "repoId"> : never : never;
 
 beforeEach(() => {
@@ -67,7 +69,7 @@ function post(action: Action, key: string = randomUUID(), headers?: Record<strin
   return http(resource, {
     method: "POST",
     headers: { origin, "x-mex-csrf": csrf, "idempotency-key": key, "content-type": "application/json", ...headers },
-    body: JSON.stringify({ repoId, checkout, ...action }),
+    body: JSON.stringify({ repoId, checkout: checkoutKey(checkout), ...action }),
   });
 }
 

@@ -26,6 +26,7 @@ import { ModelRunError } from "../../../model-runner/errors.js";
 import { SourceError } from "../../../learn-deeper/forge.js";
 import * as model from "../../../model-runner/index.js";
 import { openRecord, openRecordReadOnly, projectIdentity, type RecordWriter } from "../../../record/index.js";
+import { checkoutKey } from "../../../record/project.js";
 import { blockedReason, enqueueJob, jobKind, recoverInterruptedJobs, registerJobKind, requeueReadyJobs, requestJob, runOneBatch, type JobRow } from "../../../record/jobs.js";
 import { writeFactFile, type SetupRun } from "../../../repo-start/facts.js";
 import { skippedFacts } from "../../../repo-start/history/job.js";
@@ -133,7 +134,7 @@ function project(name = "repo") {
   git(path, "commit", "-qm", "Initial files");
   git(path, "remote", "add", "origin", "https://github.com/example/setup-docs.git");
   const { id } = writer.register(projectIdentity(path));
-  const repo = { id, path };
+  const repo = { id, path: checkoutKey(path) };
   setRun(repo);
   return repo;
 }
@@ -264,9 +265,10 @@ describe("machine Setup reads", () => {
 
   it("shows the most recent setup worktree and preserves each step's checkout", async () => {
     const repo = project();
-    const worktree = join(base, "later worktree");
-    git(repo.path, "worktree", "add", "-qb", "later", worktree);
-    writer.register(projectIdentity(worktree));
+    const folder = join(base, "later worktree");
+    git(repo.path, "worktree", "add", "-qb", "later", folder);
+    writer.register(projectIdentity(folder));
+    const worktree = checkoutKey(folder);
     seedJob(repo, "file-index", { state: "done", finished_at: iso(-900) });
     const map = seedJob({ ...repo, path: worktree }, "graph-build", { created_at: iso(-100), progress: "41 of 72 files" });
     setRun(repo, { checkout: worktree });
