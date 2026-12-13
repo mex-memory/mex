@@ -38,7 +38,7 @@ function worktree(name = "fixture-repo") {
   const path = join(base, name);
   mkdirSync(path);
   git(path, "init", "-q");
-  git(path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "start");
+  git(path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "start " + name);
   const project = writer.register(projectIdentity(path));
   return { path, repoId: project.id };
 }
