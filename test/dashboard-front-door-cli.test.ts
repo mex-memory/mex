@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import { afterEach, expect, it, vi } from "vitest";
 import { openRecord, openRecordReadOnly } from "../src/record/index.js";
 import { enqueueJob } from "../src/record/jobs.js";
@@ -101,7 +102,7 @@ function newFixture() {
   }
 
   async function run(args: string[] = [], options: { cwd?: string; env?: NodeJS.ProcessEnv; stopAfter?: string } = {}) {
-    const child = spawn(process.execPath, ["--import", preload, cli, ...args], {
+    const child = spawn(process.execPath, ["--import", pathToFileURL(preload).href, cli, ...args], {
       cwd: options.cwd ?? root, env: { ...env, ...options.env }, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
     });
     let stdout = "", stderr = "", stopped = false;
