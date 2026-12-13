@@ -144,14 +144,16 @@ for (const colorScheme of ["light", "dark"] as const) {
   });
 }
 
-test("T12 V1 V3 Put them back answers once with CSRF and the card clears on Home and the agent card", async ({ page }) => {
+test("T12 V1 V3 Put them back answers once with CSRF and the agent card keeps a Put back note", async ({ page }) => {
   const state = base("agents-broken");
   state.snapshot = { ...state.snapshot, hookGuard: { activity: [], needsYou: [removedAgain] } };
   await mount(page, state, "/settings/agents");
   const claude = agentCard(page, "Claude Code");
   await expect(claude.getByText(/removed from Claude Code’s settings twice today/u)).toBeVisible();
   await claude.getByRole("button", { name: "Put them back" }).click();
-  await expect(claude.getByText(/removed from Claude Code’s settings twice today/u)).toHaveCount(0);
+  // The question goes; a short note says what was chosen until the next hook check.
+  await expect(claude.getByRole("status").getByText("Put back", { exact: true })).toBeVisible();
+  await expect(claude.getByRole("button", { name: "Leave them off" })).toHaveCount(0);
   expect(state.answers).toEqual([{ agent: "claude-code", body: { questionId: "q-removed", action: "put-back" }, csrf, key: expect.any(String) }]);
   await expect(claude.getByRole("button", { name: "Put them back" })).toHaveCount(0);
   await axe(page);
