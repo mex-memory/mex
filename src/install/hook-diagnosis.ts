@@ -5,7 +5,7 @@ import { binaryFileName } from "../hooks/shim/binary.js";
 import { launcherFile } from "../hooks/shim/launcher.js";
 import { openRecordReadOnly, type RecordReader } from "../record/index.js";
 import { recordLocation, type LocationOptions } from "../record/location.js";
-import { installPath, MAX_SETTINGS_BYTES, readSnapshot, samePath, snapshotBytes, type Snapshot } from "./files.js";
+import { installHome, installPath, MAX_SETTINGS_BYTES, readSnapshot, samePath, snapshotBytes, type Snapshot } from "./files.js";
 import { blockedPowerShell, codexApproval, errorCode, hookPolicy, readPowerShellPolicy, type CodexRegistration, type GuardAgent, type PolicyCause } from "./hook-policy.js";
 import { decodeSnapshot } from "./recovery.js";
 import { SettingsSyntaxError } from "./settings-document.js";
@@ -129,7 +129,9 @@ export function configuredHookPath(agent: GuardAgent, options: HookDiagnosisOpti
 export function inspectAgentHooks(agent: GuardAgent, options: HookDiagnosisOptions, evidence?: HookInstallEvidence): HookInspection {
   const env = options.env ?? process.env;
   const platform = options.platform ?? process.platform;
-  const home = options.home ?? recordLocation({ ...options, create: false }).home;
+  // The install writes hook commands under the home's real spelling (see installAgents); the record
+  // folds Windows paths to lower case. Use the install's spelling so the commands compare equal.
+  const home = installHome(options.home ?? recordLocation({ ...options, create: false }).home);
   const diagnosis: HookDiagnosis = { agent, settingsPath: "", inPlace: null, missingEvents: null, cause: null };
   const result: HookInspection = { diagnosis, missingGroups: [] };
   const fail = (cause: HookCause): HookInspection => { diagnosis.cause = cause; return result; };

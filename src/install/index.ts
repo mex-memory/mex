@@ -15,7 +15,7 @@ import { waitForRecordWriter } from "../record/writer-wait.js";
 import { withContainedArtifactLock } from "../team/artifacts/filesystem.js";
 import { binaryFileName, findNativeBinary, selfTestBinary, type SelfTestResult } from "../hooks/shim/binary.js";
 import { cliEntryPath, launcherFile } from "../hooks/shim/launcher.js";
-import { assertUntracked, clearUntrackedCache, digest, equalSnapshot, installationTracking, installPath, isDigest, matchesRecorded, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, prepareUntracked, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
+import { assertUntracked, clearUntrackedCache, digest, equalSnapshot, installationTracking, installHome, installPath, isDigest, matchesRecorded, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, prepareUntracked, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
 import { agentSettings, agentSettingsPath, AGENT_COMMANDS, CODEX_TRUST_NOTICE, FAILURE_BLOCKS, installSettings, withoutSettings, isLegacyHandler, ownedHookGroups, parseSettings, removeHandlers, undoSettings, type Agent, type HookCommand } from "./settings.js";
 import { editSettingsDocument } from "./settings-document.js";
 import { replaceHookSettings } from "./settings-write.js";
@@ -444,6 +444,7 @@ export interface RepairRevision { path: string; revision: string; planRevision: 
 export class InstallRevisionConflict extends Error {}
 
 export function installHookCommands(home: string, platform: NodeJS.Platform): [HookCommand, HookCommand] {
+  if (platform === process.platform) home = installHome(home);
   return [
     { path: join(home, "bin", binaryFileName(platform)), args: [] },
     { path: "node", args: [join(home, "bin", "mex-hook.cjs")] },

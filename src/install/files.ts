@@ -27,6 +27,14 @@ export function installPath(path: string): string {
   }
 }
 
+/**
+ * MEX's home as the install spells it: the real path of what exists (`installPath`). The record folds
+ * Windows paths to lower case, so hook commands built from it must go through here to match the file.
+ */
+export function installHome(home: string): string {
+  try { return dirname(installPath(join(home, "placeholder"))); } catch { return home; }
+}
+
 export function readSnapshot(path: string, maxBytes = MAX_RUNTIME_BYTES): Snapshot {
   if (!samePath(installPath(path), path)) throw new Error(`Installation path was redirected: ${path}`);
   let stat;
