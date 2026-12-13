@@ -454,12 +454,13 @@ const setupCommand = program
 
 setupCommand
   .command("next")
-  .description("For your agent: turn MEX on here, print what was found, and the question to put to you")
+  .description("Only to ask the person in chat: turn MEX on here and print the question to put to them (to set up MEX and open it for them, run mex)")
   .addHelpText(
     "after",
-    "\nRun by an agent: it does what `mex` does without asking anything, then prints the\n"
-      + "question to put to the person and the exact command to run on yes. Nothing paid starts.\n"
-      + "With nothing to ask it says so.\n",
+    "\nTo set up MEX for a person, run `mex`: the page opens for them. Use this one only to\n"
+      + "put the question to the person in chat instead. It does what `mex` does without asking\n"
+      + "anything, then prints the question to put to the person and the exact command to run\n"
+      + "on yes. Nothing paid starts. With nothing to ask it says so.\n",
   )
   .action(async () => {
     try {
