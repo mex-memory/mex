@@ -281,7 +281,7 @@
       "additionalProperties": false,
       "required": ["session", "projects"],
       "dependentRequired": { "home": ["jobs"], "jobs": ["home"], "knowledge": ["knowledgeLanding"], "knowledgeLanding": ["knowledge"],
-        "review": ["reviewDetail"], "reviewDetail": ["review"], "agents": ["agentDetail"], "agentDetail": ["agents"],
+        "review": ["reviewDetail"], "reviewDetail": ["review"], "agents": ["agentDetail"], "agentDetail": ["agents"], "hookGuard": ["hookProblems"], "hookProblems": ["hookGuard"],
         "settings": ["uninstallPreview"], "uninstallPreview": ["settings"], "setup": ["setupDetail"], "setupDetail": ["setup"] },
       "properties": {
         "session": { "$ref": "#/$defs/summary10" },
@@ -295,6 +295,8 @@
         "reviewDetail": { "$ref": "#/$defs/summary10" },
         "agents": { "$ref": "#/$defs/summary10" },
         "agentDetail": { "$ref": "#/$defs/summary10" },
+        "hookGuard": { "$ref": "#/$defs/summary10" },
+        "hookProblems": { "$ref": "#/$defs/summary10" },
         "settings": { "$ref": "#/$defs/summary10" },
         "uninstallPreview": { "$ref": "#/$defs/summary10" },
         "setup": { "$ref": "#/$defs/summary10" },

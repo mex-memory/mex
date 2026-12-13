@@ -152,6 +152,8 @@ export const RELEASE_COMMON_READ_PATHS = Object.freeze({
   reviewDetail: "/api/v1/review/cards/:key",
   agents: "/api/v1/agents",
   agentDetail: "/api/v1/agents/claude-code",
+  hookGuard: "/api/v1/hook-guard",
+  hookProblems: "/api/v1/hook-problems",
   settings: "/api/v1/settings",
   uninstallPreview: "/api/v1/settings/uninstall",
   setup: "/api/v1/setup",
@@ -195,7 +197,7 @@ export async function measureCommonReads(server, auth, samples) {
 
   const controls = {
     knowledgeRules: (data) => data.cache?.state === "current" && data.cache.files?.some(file => file.path === "AGENTS.md"),
-    agents: (data) => data.agents?.length === 4,
+    agents: (data) => data.agents?.length === 2 && data.otherAgents?.length === 7,
     agentDetail: (data) => data.agent?.id === "claude-code",
     settings: (data) => data.settings?.repos?.some((repo) => repo.id === result.projects[0].id),
     uninstallPreview: (data) => Array.isArray(data.preview?.changes),

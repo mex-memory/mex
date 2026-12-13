@@ -141,6 +141,7 @@ describe("release benchmark contract", () => {
       knowledgeRules: "/api/v1/knowledge/rules?repo=:repo&checkout=:checkout",
       review: "/api/v1/review", reviewDetail: "/api/v1/review/cards/:key",
       agents: "/api/v1/agents", agentDetail: "/api/v1/agents/claude-code",
+      hookGuard: "/api/v1/hook-guard", hookProblems: "/api/v1/hook-problems",
       settings: "/api/v1/settings", uninstallPreview: "/api/v1/settings/uninstall",
       setup: "/api/v1/setup", setupDetail: "/api/v1/setup?repo=:repo",
     });
@@ -665,7 +666,7 @@ describe("release benchmark contract", () => {
     }
 
     const exactMetrics = committedConfirmableRuntimeMetrics();
-    expect(exactMetrics).toHaveLength(84);
+    expect(exactMetrics).toHaveLength(90);
     for (const metric of exactMetrics) {
       expect(runtimeMaterialityPolicy(metric)).not.toBeNull();
       const violation = runtimeViolation(metric);
