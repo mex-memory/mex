@@ -4,6 +4,7 @@ import type { LocationOptions } from "../../record/location.js";
 import { backgroundUninstalled } from "../../record/background-stop.js";
 import { backgroundAllowed, backgroundSettings, ensureBackground, readBackgroundLease, type EnsureOptions, type EnsureResult } from "../../record/background.js";
 import { identifyBackgroundHelper } from "../../record/process-identity.js";
+import { displayPath } from "../../record/project.js";
 import { VERSION } from "../../version.js";
 import { openDashboardBrowser, type BrowserLaunch } from "../browser.js";
 import { frontDoor, frontDoorLines, launchPermissionMessage, outsideSandboxLine, readLanding, type FrontDoor } from "../front-door.js";
@@ -116,7 +117,7 @@ export async function launchMachineHub(options: MachineHubLaunchOptions = {}): P
 
   const origin = `http://127.0.0.1:${found.port}`;
   return {
-    ...found, origin, home: { path: home, isDefault: isDefaultHome(home, env) },
+    ...found, origin, home: { path: displayPath(home), isDefault: isDefaultHome(home, env) },
     ...(replacement ? { replacement } : {}), ...(terminal ? { terminal } : {}),
     buildSignInLink(path = "/") {
       const url = new URL(path, origin);
