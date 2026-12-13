@@ -20,7 +20,7 @@ function revision(...fields: unknown[]): string {
 
 export function deliveryPower(reader: Source, env: NodeJS.ProcessEnv): MachineSettings["everywhere"] {
   const raw = reader?.setting("global", "enabled");
-  if (env.MEX_OFF === "1") return { enabled: false, source: "environment", disabledReason: "MEX_OFF=1 turns off MEX in the terminal that started this Hub." };
+  if (env.MEX_OFF === "1") return { enabled: false, source: "environment", disabledReason: "MEX_OFF=1 turns off MEX in the terminal that started it. Open MEX from a terminal without MEX_OFF to turn it back on." };
   return { enabled: raw !== "false", source: raw === undefined ? "default" : "global", revision: revision("everywhere", raw) };
 }
 
