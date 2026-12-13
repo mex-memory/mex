@@ -87,24 +87,24 @@ describe("release benchmark contract", () => {
     const assetGroup = (group) => Object.fromEntries(
       Object.entries(group).map(([field, bytes]) => [field, assetBudgetCandidate(bytes)]),
     );
-    const measuredInitial = { jsBytes: 455948, cssBytes: 84436, fontBytes: 84724 };
-    const home = { jsBytes: 143979, cssBytes: 32038, fontBytes: 0 };
-    const sessions = { jsBytes: 18917, cssBytes: 5090, fontBytes: 0 };
-    const jobs = { jsBytes: 87357, cssBytes: 8126, fontBytes: 0 };
-    const usage = { jsBytes: 12723, cssBytes: 12334, fontBytes: 0 };
-    const knowledge = { jsBytes: 162893, cssBytes: 41680, fontBytes: 0 };
-    const review = { jsBytes: 110573, cssBytes: 17642, fontBytes: 0 };
-    const agents = { jsBytes: 150717, cssBytes: 24728, fontBytes: 0 };
-    const settings = { jsBytes: 99229, cssBytes: 15874, fontBytes: 0 };
+    const measuredInitial = { jsBytes: 457267, cssBytes: 84436, fontBytes: 84724 };
+    const home = { jsBytes: 143510, cssBytes: 28083, fontBytes: 0 };
+    const sessions = { jsBytes: 19726, cssBytes: 5138, fontBytes: 0 };
+    const jobs = { jsBytes: 86825, cssBytes: 8144, fontBytes: 0 };
+    const usage = { jsBytes: 13962, cssBytes: 10860, fontBytes: 0 };
+    const knowledge = { jsBytes: 165572, cssBytes: 42674, fontBytes: 0 };
+    const review = { jsBytes: 107511, cssBytes: 13545, fontBytes: 0 };
+    const agents = { jsBytes: 152345, cssBytes: 25231, fontBytes: 0 };
+    const settings = { jsBytes: 99230, cssBytes: 15874, fontBytes: 0 };
     // Storage, Health and Uninstall load their own chunks so Settings stays small.
-    const storage = { jsBytes: 89184, cssBytes: 15874, fontBytes: 0 };
-    const health = { jsBytes: 91102, cssBytes: 15874, fontBytes: 0 };
-    const uninstall = { jsBytes: 96331, cssBytes: 19799, fontBytes: 0 };
-    const setup = { jsBytes: 93429, cssBytes: 19757, fontBytes: 0 };
-    const intro = { jsBytes: 7651, cssBytes: 6594, fontBytes: 0 };
-    const setupSteps = { jsBytes: 37422, cssBytes: 13741, fontBytes: 0 };
-    const deepOffer = { jsBytes: 26171, cssBytes: 14144, fontBytes: 0 };
-    const deep = { jsBytes: 74990, cssBytes: 5764, fontBytes: 0 };
+    const storage = { jsBytes: 89185, cssBytes: 15874, fontBytes: 0 };
+    const health = { jsBytes: 91020, cssBytes: 15874, fontBytes: 0 };
+    const uninstall = { jsBytes: 95856, cssBytes: 19799, fontBytes: 0 };
+    const setup = { jsBytes: 93603, cssBytes: 19811, fontBytes: 0 };
+    const intro = { jsBytes: 7667, cssBytes: 6641, fontBytes: 0 };
+    const setupSteps = { jsBytes: 37631, cssBytes: 13783, fontBytes: 0 };
+    const deepOffer = { jsBytes: 25890, cssBytes: 14183, fontBytes: 0 };
+    const deep = { jsBytes: 78014, cssBytes: 5778, fontBytes: 0 };
     expect(budgets.assets).toEqual({
       maxJsChunkBytes: assetBudgetCandidate(measuredInitial.jsBytes),
       initial: assetGroup(measuredInitial),
