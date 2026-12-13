@@ -129,8 +129,8 @@ Antigravity and Gemini CLI are from the docs only until the live smoke test
   It uses the built-in engine when that package is unavailable.
 - Native hook packages are selected for the platform. If the native binary is
   unavailable, installation reports the Node fallback.
-- `mex status` reads installation state and runs the native binary's self-test.
-  `mex doctor` adds a fix for each recorded problem.
+- `mex doctor` reads installation state, runs the native binary's self-test
+  and gives a fix for each recorded problem.
 
 ### Tested agent versions
 
@@ -176,7 +176,6 @@ printed by that preview. Review its tracked branch before sharing.
 Everyone working in this repo needs MEX 0.9 (`npm i -g mex-agent`) before
 this branch merges; on 0.8 their agents are told to use commands they don't
 have.
-Existing 0.8 pages remain readable with `mex hub` while `.mex/ROUTER.md` exists.
 `mex doctor --legacy` runs the old diagnostic.
 
 ## Package and API scope
@@ -185,4 +184,4 @@ The CLI is the supported beta entry point. Package-root exports remain limited
 to the APIs exported by `src/index.ts`; internal modules are not a stable API.
 Do not share local databases or runtime files through git.
 
-Next: run `mex status` after installation. Use `mex doctor` if a part is unknown.
+Next: run `mex` after installation to open the dashboard. Use `mex doctor` if a part is unknown.
