@@ -23,7 +23,7 @@ const items = (count: number) => `${number.format(count)} ${count === 1 ? "item"
 export function BriefCounts({ included, later, heldBack }: { included: number; later?: number; heldBack?: number }) {
   const total = later === undefined || heldBack === undefined ? undefined : included + later + heldBack;
   return <dl className={styles.briefCounts} aria-label="Where each item goes">
-    <div><dt>In the brief</dt><dd>{total === undefined ? items(included) : `${number.format(included)} of ${items(total)}`}</dd></div>
+    <div><dt>In the brief</dt><dd>{total === undefined ? items(included) : total === 0 ? "No items yet" : `${number.format(included)} of ${items(total)}`}</dd></div>
     {later !== undefined && <div><dt>Given later, at the right file</dt><dd>{items(later)}</dd></div>}
     {heldBack !== undefined && <div><dt>Held back as out of date</dt><dd>{number.format(heldBack)}, never given</dd></div>}
     {total === undefined && <div><dt>The rest</dt><dd>Counted once MEX has read this repo’s knowledge.</dd></div>}

@@ -90,11 +90,12 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     const brief = main.getByRole("region", { name: "What the agent gets" });
     await expect(brief).toContainText("Not yet accepted:");
     expect({ header: (await header.boundingBox())!.y, tabs: (await nav.boundingBox())!.y }).toEqual(top);
-    await expect(main.getByRole("region", { name: "What the agent gets" })).toContainText("4 items");
+    await expect(main.getByLabel("Where each item goes")).toContainText("In the brief4 of 184 items");
     await verify("files-brief");
     await button(page, "Copy").click();
     const exact = await brief.locator("pre").textContent();
-    expect(await page.evaluate(() => navigator.clipboard.readText())).toBe(exact);
+    // The Windows clipboard hands text back with CRLF line ends.
+    expect((await page.evaluate(() => navigator.clipboard.readText())).replaceAll("\r\n", "\n")).toBe(exact);
     await main.getByRole("combobox", { name: "Agent" }).selectOption("codex");
     await expect(brief).toContainText("Codex · whole repo");
     await button(page, "Starting in Whole repo").focus();
@@ -131,7 +132,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     await expect(main.getByRole("link", { name: "Storefront" })).toBeVisible();
     await verify("files-brief-all-repos");
     await open(page, "/repos/design-kit/knowledge/brief");
-    await expect(main.getByRole("region", { name: "What the agent gets" })).toContainText("0 items");
+    await expect(main.getByLabel("Where each item goes")).toContainText("In the briefNo items yet");
     await verify("files-brief-empty");
     await open(page, storefront + "/brief", "brief-failed");
     await expect(main.getByRole("alert")).toContainText("A brief needs MEX's native check evaluator");
