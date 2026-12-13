@@ -178,12 +178,13 @@ test("reads every main page from a real empty MEX home with no accessibility vio
     await page.getByRole("link", { name: "Agents", exact: true }).click();
     await expect(page).toHaveURL(`${origin}/settings/agents`);
     const claude = page.getByRole("article", { name: "Claude Code" });
-    await expect(claude.getByText("Not found", { exact: true })).toBeVisible();
-    await expect(page.getByRole("article")).toHaveCount(4);
+    await expect(claude.getByText("Not installed", { exact: true })).toBeVisible();
+    await expect(page.getByRole("article")).toHaveCount(2);
+    await expect(page.getByRole("region", { name: "Other agents" }).getByRole("listitem")).toHaveCount(7);
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
-    await claude.getByRole("link", { name: "Details for Claude Code" }).click();
-    await expect(page.getByRole("heading", { name: "Claude Code", exact: true, level: 1 })).toBeVisible();
-    await expect(page.getByText("No hook error history is recorded.")).toBeVisible();
+    // An agent that isn't installed has nothing to detail; it offers Check again instead.
+    await expect(claude.getByRole("link", { name: "Details for Claude Code" })).toHaveCount(0);
+    await expect(claude.getByRole("button", { name: "Check again" })).toBeEnabled();
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
     await page.getByRole("link", { name: "Settings", exact: true }).click();
