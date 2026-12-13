@@ -473,6 +473,7 @@
 }
 
 .tableScroll {
+  position: relative;
   min-width: 0;
   overflow-x: auto;
   border-top: 1px solid var(--border);
@@ -698,6 +699,8 @@
 }
 
 @media (max-width: 720px) {
+  .tableActions { white-space: normal; }
   .tableActions [data-slot="button"] { min-height: 40px; }
+  .tableActions [data-slot="button"] + [data-slot="button"] { margin: 6px 0 0; }
   .codeList dl div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
 }

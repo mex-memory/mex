@@ -89,7 +89,7 @@ function StorageTable({ storage, homePath, run }: { storage: MachineStorage; hom
   return (
     <SettingsSection icon={Archive} id="storage" title={`${storage.partial ? "At least " : ""}${storageSize(total)} used by MEX`}>
       <p className={styles.sectionLead}>In <code>{homePath}</code></p>
-      <div className={styles.tableScroll}>
+      <div aria-label="Space used per repo" className={styles.tableScroll} role="region" tabIndex={0}>
         <table className={styles.storageTable}>
           <caption className={shared.srOnly}>Space used per repo</caption>
           <thead><tr><th scope="col">Repo</th><th scope="col">Knowledge</th><th scope="col">Cache</th><th scope="col">Total</th><th scope="col"><span className={shared.srOnly}>Actions</span></th></tr></thead>

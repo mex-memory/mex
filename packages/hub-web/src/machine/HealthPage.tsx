@@ -163,7 +163,7 @@ function HealthBody({ health, checkAgain, restore, bugReport }: {
       </SettingsSection>
       <SettingsSection icon={ListChecks} id="problems" title="Problems this week">
         {health.problems.length ? (
-          <div className={styles.tableScroll}>
+          <div aria-label="Problems in the last 7 days" className={styles.tableScroll} role="region" tabIndex={0}>
             <table className={styles.storageTable}>
               <caption className={shared.srOnly}>Problems in the last 7 days</caption>
               <thead><tr><th scope="col">What happened</th><th scope="col">What to do</th><th scope="col">Times</th><th scope="col">Last</th></tr></thead>

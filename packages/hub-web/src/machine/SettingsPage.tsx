@@ -143,7 +143,7 @@ function GeneralSettings({ settings, edits, preview }: { settings: MachineSettin
   const share = "MEX’s own AI work stays under this share of your agent use.";
   return (
     <>
-      <SettingsSection icon={Sparkles} id="ai" title="AI use">
+      <SettingsSection icon={Sparkles} id="ai-use" title="AI use">
         <ChoiceSetting description={used === null ? share : `Right now: ${percent.format(used)}% of ${aiLimit.percent}%. ${share}`}
           disabled={edits.disabled} disabledReason={aiLimit.disabledReason} label="Limit for MEX’s own AI use"
           onChange={(value) => edits.save("aiLimit", { type: "aiLimit", percent: value })}
