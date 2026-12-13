@@ -72,7 +72,9 @@ describe("removed command pointers", () => {
     "omits removed names from %j", (...args) => {
       const result = run(args);
       expect(result.status).toBe(0);
-      for (const name of removed) {
+      // `mex graph status` is the graph's own subcommand, not the removed top-level `mex status`.
+      const own = args[0] === "graph" ? ["status"] : [];
+      for (const name of removed.filter(name => !own.includes(name))) {
         expect(result.stdout).not.toMatch(new RegExp(`^\\s+${name}(?:\\s|\\[|<|$)`, "mu"));
       }
     },
