@@ -14,7 +14,8 @@ import { SetupFrame } from "./SetupFrame";
 import { currentSetup, useSetupRuns } from "./setup-runs";
 import { CodeText } from "./CodeText";
 import type { SetupPreview } from "./types";
-import styles from "./deep-analysis.module.css";
+import controls from "./analysis-actions.module.css";
+import styles from "./setup-learning.module.css";
 
 const browserOffline = "Deep analysis needs internet to start. It will check again when the connection returns.";
 const sourceLabels = {
@@ -195,9 +196,9 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading }: Of
           {rowNotes[repo.id] && <p>{rowNotes[repo.id]}</p>}
         </li>)}
       </ul>
-      <div className={styles.actions}>
-        <button className={styles.primary} type="button" disabled={saving} onClick={() => void choose(false)}>Continue</button>
-        <button className={styles.secondary} type="button" disabled={saving || [...metadata, ...quotes].some(row => row.isFetching)}
+      <div className={controls.actions}>
+        <button className={controls.primary} type="button" disabled={saving} onClick={() => void choose(false)}>Continue</button>
+        <button className={controls.secondary} type="button" disabled={saving || [...metadata, ...quotes].some(row => row.isFetching)}
           onClick={recheck}>Check again</button>
       </div>
       {feedback && <p ref={message} tabIndex={-1} role="status">{feedback}</p>}
@@ -223,13 +224,13 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading }: Of
                     else next.add(repo.id);
                     return next;
                   })} aria-label={repo.name} />}
-                <span><code>{repo.name}</code>{shown && <span className={styles.muted}> · {shown.privateRepo ? "private" : "public"}</span>}</span>
+                <span><code>{repo.name}</code>{shown && <span className={controls.muted}> · {shown.privateRepo ? "private" : "public"}</span>}</span>
               </label>
               {active ? <Link to={liveHref(repo.id)}>View Deep analysis</Link> : rowReason && <p><CodeText text={rowReason} /></p>}
               {!single && shown && !active && <>
                 <p>{(shown.sources ?? defaultSources).map(({ kind, count }) =>
                   kind === "history" ? "18 months of history" : [count?.toLocaleString(), sourceLabels[kind].text].filter(Boolean).join(" ")).join(" · ")}</p>
-                <p><strong>{minutesText(shown.seconds)}</strong> <span className={styles.estimate}>estimate</span></p>
+                <p><strong>{minutesText(shown.seconds)}</strong> <span className={controls.estimate}>estimate</span></p>
               </>}
               {rowNotes[repo.id] && <p>{rowNotes[repo.id]}</p>}
             </li>
@@ -248,12 +249,12 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading }: Of
               onChange={() => { setAgent(row.id); setRowNotes({}); setFeedback(""); }} />
             <span><strong>{row.name}</strong><span>{row.reason ?? `Uses your ${row.name} account`}</span></span>
           </label>)}
-          {!agents.length && <p className={styles.muted}>Checking which agents can run Deep analysis…</p>}
+          {!agents.length && <p className={controls.muted}>Checking which agents can run Deep analysis…</p>}
         </div>
-        <p className={styles.muted}>MEX sends excerpts from these sources to the selected account. If the account reaches a plan limit, MEX waits and carries on by itself.</p>
+        <p className={controls.muted}>MEX sends excerpts from these sources to the selected account. If the account reaches a plan limit, MEX waits and carries on by itself.</p>
       </fieldset>
       <div className={styles.details}>
-        {single && shown && <div><Clock aria-hidden="true" /><div><strong>{minutesText(shown.seconds)}</strong> <span className={styles.estimate}>estimate</span><p>The first rules can arrive before the run finishes.</p></div></div>}
+        {single && shown && <div><Clock aria-hidden="true" /><div><strong>{minutesText(shown.seconds)}</strong> <span className={controls.estimate}>estimate</span><p>The first rules can arrive before the run finishes.</p></div></div>}
         <div><ShieldCheck aria-hidden="true" /><div><strong>Checked before it’s used</strong><p>MEX checks rules against your code. Rules start as trials. If MEX needs your help, it asks up to five questions.</p></div></div>
         <div><LockKeyhole aria-hidden="true" /><div><strong>Yours alone</strong><p>Rules are saved on this computer. Your team sees them only if you choose to share them.</p></div></div>
         <div><CircleStop aria-hidden="true" /><div><strong>Stop any time</strong><p>Stopping from the live page removes the rules this run added.</p></div></div>
@@ -262,18 +263,18 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading }: Of
         <AlertTriangle aria-hidden="true" /><div><strong>{repo.name} is a private repo</strong>
           <p>MEX sends excerpts from this repo to your {shown?.agent} account. Start only if your organization allows it.</p></div>
       </div>)}
-      {rows.length > 1 && <p className={styles.muted}>Selected repos run one at a time, in the order shown.</p>}
+      {rows.length > 1 && <p className={controls.muted}>Selected repos run one at a time, in the order shown.</p>}
     </>}
-    {!!rows.length && <div className={styles.actions}>
-      {complete || including && !ready.length && !picked.length ? <Link ref={next} className={styles.primary} to={nextHref}>Go to MEX</Link> :
-        <button className={styles.primary} type="button" disabled={!!reason} aria-describedby={reason ? reasonId : undefined}
+    {!!rows.length && <div className={controls.actions}>
+      {complete || including && !ready.length && !picked.length ? <Link ref={next} className={controls.primary} to={nextHref}>Go to MEX</Link> :
+        <button className={controls.primary} type="button" disabled={!!reason} aria-describedby={reason ? reasonId : undefined}
           onClick={() => void choose(true)}>Start deep analysis</button>}
       {!complete && !allStarted && <>
-        <button className={styles.secondary} type="button" disabled={saving || metadata.some(row => row.isPending)}
+        <button className={controls.secondary} type="button" disabled={saving || metadata.some(row => row.isPending)}
           onClick={() => void choose(false)}>Not now</button>
-        <span className={styles.muted}>You can start it later from Settings › This repo.</span>
+        <span className={controls.muted}>You can start it later from Settings › This repo.</span>
       </>}
-      {reason && !complete && !allStarted && <p id={reasonId} className={styles.actionNote}>{reason} {!saving && <button className={styles.textButton} type="button" onClick={recheck}>Check again</button>}</p>}
+      {reason && !complete && !allStarted && <p id={reasonId} className={styles.actionNote}>{reason} {!saving && <button className={controls.textButton} type="button" onClick={recheck}>Check again</button>}</p>}
     </div>}
     {feedback && <p ref={message} tabIndex={-1} role="status">{feedback}</p>}
     {including && <section aria-label="Live Deep analysis">

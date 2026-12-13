@@ -17,6 +17,7 @@ import { useDeepRun } from "./useDeepRun";
 import { knowledgeSaveError, retryKnowledgeBusy } from "./knowledge-write-state";
 import { HubPageHeader } from "./ui";
 import { resumeTime } from "./local-time";
+import controls from "./analysis-actions.module.css";
 import styles from "./deep-analysis.module.css";
 
 const ruleStates = {
@@ -32,7 +33,7 @@ function Progress({ run, compact, children }: { run: MachineDeepRun; compact?: b
   const Icon = current?.subject.startsWith("PR #") ? GitPullRequest : BookOpen;
   return <>
     {active && !compact && <div className={styles.phaseHeading}><strong>{stage ?? "Starting Deep analysis"}</strong>
-      {seconds !== undefined && <span><Clock aria-hidden="true" /> {minutesText(seconds)} left <span className={styles.estimate}>estimate</span></span>}</div>}
+      {seconds !== undefined && <span><Clock aria-hidden="true" /> {minutesText(seconds)} left <span className={controls.estimate}>estimate</span></span>}</div>}
     {(progress || children) && <div className={styles.count}>
       {progress?.total ? <progress aria-label={`${progress.unit} progress`} max={progress.total} value={progress.done} /> : null}
       {progress && !compact && <p>{progress.done.toLocaleString()}{progress.total === undefined ? "" : ` of ${progress.total.toLocaleString()}`} {progress.unit} read</p>}
@@ -159,14 +160,14 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
     <HubPageHeader level={2} title={heading} titleRef={title} subtitle={compact && !showRepo ? "" : project.name}
       action={compact
         ? run.state === "running" && !run.wait && run.seconds !== undefined &&
-          <span className={styles.muted}>about {Math.max(1, Math.ceil(run.seconds / 60))} min left (estimate)</span>
-        : <Link className={styles.textButton} to={dashboardPath("jobs", project.id) + search}>View jobs <ArrowRight aria-hidden="true" /></Link>} />
+          <span className={controls.muted}>about {Math.max(1, Math.ceil(run.seconds / 60))} min left (estimate)</span>
+        : <Link className={controls.textButton} to={dashboardPath("jobs", project.id) + search}>View jobs <ArrowRight aria-hidden="true" /></Link>} />
     <section className={styles.runCard} aria-label="Run status">
       {!compact && <div className={styles.runTop}>
         <JobStateBadge phase={phase}>{done ? "Finished" : isStopped ? "Stopped" : run.wait?.ahead ? "Waiting in line" : {
           queued: "Queued", running: "Running", waiting: "Waiting", paused: "Paused", failed: "Failed",
         }[run.state as "queued" | "running" | "waiting" | "paused" | "failed"]}</JobStateBadge>
-        {run.agent && <span className={styles.muted}>With {run.agent}</span>}
+        {run.agent && <span className={controls.muted}>With {run.agent}</span>}
       </div>}
       {run.resumed && <p className={styles.recovered}>Resumed after sleep · 1 batch redone</p>}
       <p className={quietStatus ? styles.visuallyHidden : undefined} id={statusId} role="status" ref={status} tabIndex={-1}>{message || note || stableStatus ||
@@ -174,7 +175,7 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
       {run.wait?.ahead && <p>{statusOf(run)} {run.wait.position ? `Place ${run.wait.position} in line.` : ""}</p>}
       {run.wait?.until && (() => {
         const { prefix, time, suffix } = resumeTime(new Date(run.wait.until), new Date());
-        return <p className={styles.muted}>{prefix}<time dateTime={run.wait.until}>{time}</time>{suffix}</p>;
+        return <p className={controls.muted}>{prefix}<time dateTime={run.wait.until}>{time}</time>{suffix}</p>;
       })()}
       <Progress run={run} compact={compact}>
         {compact && <p>
@@ -186,12 +187,12 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
       {done && <p>{outcome?.learned ? `${outcome.trials} live as trials · ${outcome.dropped} dropped · ${outcome.sources} sources read`
         : "Deep analysis finished without finding any rules to keep."}</p>}
       {(isStopped || done) && <Link to={deepOfferHref(project.id, search)}>Run Deep analysis again</Link>}
-      {active && <div className={styles.actions}>
-        {compact && rulesHref && <Link className={styles.primary} to={rulesHref}>See the rules</Link>}
-        {failed ? run.canRetry && <button className={styles.primary} aria-describedby={controlsLocked ? statusId : undefined} disabled={controlsLocked} type="button" onClick={() => void action("reset")}>Try again</button>
-          : <button className={styles.secondary} aria-describedby={controlsLocked ? statusId : undefined} disabled={controlsLocked} type="button"
+      {active && <div className={controls.actions}>
+        {compact && rulesHref && <Link className={controls.primary} to={rulesHref}>See the rules</Link>}
+        {failed ? run.canRetry && <button className={controls.primary} aria-describedby={controlsLocked ? statusId : undefined} disabled={controlsLocked} type="button" onClick={() => void action("reset")}>Try again</button>
+          : <button className={controls.secondary} aria-describedby={controlsLocked ? statusId : undefined} disabled={controlsLocked} type="button"
             onClick={() => void action(paused ? "resume" : "pause")}>{paused ? "Resume" : "Pause"}</button>}
-        <button ref={stop} className={styles.secondary} aria-haspopup="dialog" aria-describedby={controlsLocked ? statusId : undefined} disabled={controlsLocked} type="button"
+        <button ref={stop} className={controls.secondary} aria-haspopup="dialog" aria-describedby={controlsLocked ? statusId : undefined} disabled={controlsLocked} type="button"
           onClick={() => { confirmed.current = false; setDialog(true); }}>Stop</button>
       </div>}
     </section>
@@ -244,8 +245,8 @@ function Connected({ project, live }: { project: MachineProject; live: ControlCo
     void postJobAction(finished.id, "openCompletion", finished.state, live.csrfToken)
       .then(() => client.removeQueries({ queryKey: ["deep-run"], type: "inactive" }), live.reportDataError);
   }, [finished?.id, finished?.state, live.csrfToken, live.reportDataError, client]);
-  if (query.isPending) return <p className={styles.muted} role="status">Loading Deep analysis…</p>;
-  if (query.isError) return <p role="status">Couldn’t load Deep analysis. <button className={styles.textButton} type="button" onClick={() => void query.refetch()}>Try again</button></p>;
+  if (query.isPending) return <p className={controls.muted} role="status">Loading Deep analysis…</p>;
+  if (query.isError) return <p role="status">Couldn’t load Deep analysis. <button className={controls.textButton} type="button" onClick={() => void query.refetch()}>Try again</button></p>;
   return query.data?.run ? <LiveRun key={query.data.run.id} project={project} run={query.data.run} live={live} /> : <Empty project={project} />;
 }
 

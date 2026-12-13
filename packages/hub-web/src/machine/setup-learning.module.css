@@ -1,0 +1,40 @@
+.cards { display: flex; flex-wrap: wrap; gap: 12px; }
+.source, .agent, .details, .repoList {
+  background: var(--card);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+.source { flex: 1 1 175px; display: grid; align-content: start; gap: 4px; padding: 15px 18px; }
+.source > svg, .agentPicker svg { width: 18px; height: 18px; color: var(--link); margin-bottom: 4px; }
+.source strong { font-size: 26px; font-weight: 600; letter-spacing: -.025em; line-height: 1.15; }
+.source span, .agent span span, .repoList li > p {
+  font-size: 13px;
+  color: var(--muted-foreground);
+}
+.repoList, .liveLinks { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
+.repoList li { padding: 12px 16px; }
+.repoList li + li, .details > div + div { border-top: 1px solid var(--border); }
+.repoList li > p { margin: 4px 0 0; }
+.repoChoice { display: flex; align-items: center; gap: 10px; }
+.repoChoice:has(input:enabled), .agent:has(input:enabled) { cursor: pointer; }
+.repoChoice input, .agent input { width: 18px; height: 18px; flex: none; accent-color: var(--link); }
+.repoChoice code, .liveLinks { font-family: var(--font-mono); }
+.agentPicker { margin: 0; padding: 0; border: 0; min-inline-size: 0; }
+.agentPicker legend { font-size: 15px; font-weight: 600; margin-block-end: 10px; }
+.agentPicker p { margin: 10px 0 0; }
+.agent { flex: 1 1 240px; display: flex; align-items: center; gap: 12px; padding: 12px 16px; min-height: 64px; }
+.agent > span > * { display: block; }
+.agent:has(input:checked) { border-color: var(--link); background: var(--primary-soft); }
+.agent:has(input:disabled) { color: var(--muted-foreground); }
+.details > div, .warning { display: flex; gap: 14px; padding: 14px 18px; }
+.details p, .warning p { margin: 2px 0 0; font-size: 14px; }
+.details p { color: var(--muted-foreground); }
+.details svg, .warning svg {
+  width: 18px; height: 18px; flex: none;
+}
+.details svg, .warning svg { margin-top: 3px; }
+.details svg { color: var(--muted-foreground); }
+.warning { background: var(--warning-soft); border: 1px solid var(--warning-border); border-radius: 10px; overflow-wrap: anywhere; }
+.warning svg { color: var(--warning); }
+.liveLinks { display: flex; gap: 10px 16px; flex-wrap: wrap; }
+.actionNote { width: 100%; margin: 0; font-size: 13px; color: var(--muted-foreground); }
