@@ -15,10 +15,14 @@ import { installAgents, installationChanges } from "../../../install/index.js";
 import { writeNative } from "../../../knowledge/native-write.js";
 import { GENERATED_MARK } from "../../../knowledge/rule-files.js";
 import { openRecord, projectIdentity, type RecordWriter } from "../../../record/index.js";
+import { checkoutKey } from "../../../record/project.js";
 import { ensureExcludeBlock, REPO_START_BLOCK } from "../../../repo-start/exclude.js";
 import { makeReport } from "../../../telemetry/report-schema.js";
+import { behaviorHookBinary } from "../../../hooks/__tests__/fixtures/behavior-hook.js";
 import { createMachineHubApp } from "../app.js";
 import { HubSessions } from "../security.js";
+
+if (process.platform === "win32") vi.setConfig({ testTimeout: 120_000, hookTimeout: 60_000 }); // a cold Go build of the hook program
 
 const HOST = "127.0.0.1:41917";
 const ORIGIN = "http://" + HOST;
@@ -32,13 +36,19 @@ const opencode = () => join(env.XDG_CONFIG_HOME!, "opencode", "plugin", "mex.js"
 const git = (path: string, ...args: string[]) => execFileSync("git", ["-C", path, ...args], { stdio: "pipe" });
 const set = (scope: string, key: string, value: string) => writer.db.prepare("INSERT OR REPLACE INTO settings VALUES(?,?,?)").run(scope, key, value);
 
+// A mex installed on the machine running the tests must not count as "another install first on PATH".
+function withoutOtherMex(path = "") {
+  const launchers = ["mex", "mex.cmd", "mex.exe", "mex.ps1", "mex.bat"];
+  return path.split(delimiter).filter(dir => dir && !launchers.some(name => existsSync(join(dir, name)))).join(delimiter);
+}
+
 function worktree() {
   const path = join(base, "fixture-repo");
   mkdirSync(path);
   git(path, "init", "-q");
   git(path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "start");
   const project = writer.register(projectIdentity(path));
-  return { path, repoId: project.id };
+  return { path: checkoutKey(path), repoId: project.id };
 }
 
 beforeEach(() => {
@@ -52,7 +62,7 @@ beforeEach(() => {
   env = {
     ...process.env, CLAUDE_CONFIG_DIR: join(base, "claude"), CODEX_HOME: join(base, "codex-home"),
     COPILOT_HOME: join(base, "copilot-home"), XDG_CONFIG_HOME: join(base, "xdg"),
-    PATH: [agentBin, process.env.PATH].filter(Boolean).join(delimiter), MEX_OFF: "0", MEX_OFFLINE: "0", MEX_TELEMETRY: "0", MEX_EARLY_AGENTS: "1",
+    PATH: [agentBin, withoutOtherMex(process.env.PATH)].filter(Boolean).join(delimiter), MEX_OFF: "0", MEX_OFFLINE: "0", MEX_TELEMETRY: "0", MEX_EARLY_AGENTS: "1",
   };
   vi.stubEnv("MEX_HOME", base);
   writer = openRecord(location());
@@ -277,7 +287,9 @@ describe("machine Agents and Settings", () => {
     // Installed before the native hook existed, so every event runs the fallback.
     await installAgents({ ...location(), entry, fallbackFile: fallback, nativeBinary: null, env, userHome: base,
       selfTest: () => ({ ok: true }), available: () => true, cwd: base });
-    writeFileSync(join(home, "bin", process.platform === "win32" ? "mex-hook.exe" : "mex-hook"), readFileSync(shim), { mode: 0o755 });
+    // Windows cannot run a shell script, so it gets the real hook program, which also passes its self-test.
+    const passing = process.platform === "win32" ? readFileSync(await behaviorHookBinary(mkdtempSync(join(base, "hook-binary-")))) : readFileSync(shim);
+    writeFileSync(join(home, "bin", process.platform === "win32" ? "mex-hook.exe" : "mex-hook"), passing, { mode: 0o755 });
 
     const claudeAgent = (await waitAgents()).agents?.find(agent => agent.id === "claude-code");
     expect(claudeAgent).toMatchObject({ state: "needsRepair", repair: "terminal", statusNote: expect.stringContaining("fallback runner") });
@@ -315,8 +327,11 @@ describe("machine Agents and Settings", () => {
     mkdirSync(dirname(second));
     for (const file of [first, second]) writeFileSync(file, "fixture", { mode: 0o700 });
     env.PATH = [dirname(first), dirname(second), env.PATH].join(delimiter);
-    expect((await waitAgents()).pathWarning).toMatchObject({ paths: expect.arrayContaining([first, second]), hubEntry: entry });
-    expect((await waitAgents()).pathWarning?.paths.slice(0, 2)).toEqual([first, second]);
+    // Windows reports the name in its PATHEXT spelling (mex.EXE).
+    const same = (path: string) => process.platform === "win32" ? path.toLowerCase() : path;
+    const warning = (await waitAgents()).pathWarning;
+    expect(warning).toMatchObject({ hubEntry: entry });
+    expect(warning?.paths.slice(0, 2).map(same)).toEqual([first, second].map(same));
   });
 
   it("doesn’t classify disabled Codex hooks as a trust issue", async () => {
