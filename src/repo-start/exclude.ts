@@ -166,10 +166,12 @@ export interface RestoreResult { restored: string[]; conflicts: string[]; }
  * what MEX wrote gets its earlier bytes back; a file the person edited since
  * loses only MEX's block. A file with no block left is already restored.
  */
-export function restoreExcludeBlocks(writer: RecordWriter): RestoreResult {
+export function restoreExcludeBlocks(writer: RecordWriter, within?: (path: string) => boolean): RestoreResult {
   const result: RestoreResult = { restored: [], conflicts: [] };
   const blocked = new Set<string>();
   for (const row of activeJournal(writer.db as never)) {
+    // Removing one repo restores only the files inside its checkouts.
+    if (within && !within(row.path)) continue;
     if (blocked.has(row.path)) continue;
     const name = row.key.slice(EXCLUDE_JOURNAL_PREFIX.length);
     try {

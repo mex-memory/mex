@@ -114,6 +114,8 @@ export class RecordWriter {
           .run(project.id, project.rootPath, project.kind, new Date().toISOString());
         this.db.prepare("INSERT INTO checkouts(project_id,path,provisional) VALUES(?,?,?)")
           .run(project.id, project.rootPath, project.provisional ?? null);
+        // A repo removed with its data kept comes back when it is registered again.
+        this.db.prepare("DELETE FROM settings WHERE scope=? AND key='repo.removed'").run(project.id);
       }
       this.db.exec("COMMIT");
     } catch (error) { this.db.exec("ROLLBACK"); throw error; }

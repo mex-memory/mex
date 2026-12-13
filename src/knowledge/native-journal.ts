@@ -92,7 +92,7 @@ function undoExclude(current: Snapshot, before: Snapshot, after: Snapshot): Snap
   return { data: Buffer.from(text, "latin1").toString("base64"), mode: current.mode };
 }
 
-export function restoreNativeFiles(writer: RecordWriter): { restored: string[]; conflicts: string[] } {
+export function restoreNativeFiles(writer: RecordWriter, within?: (path: string) => boolean): { restored: string[]; conflicts: string[] } {
   const restored = new Set<string>(), conflicts = new Set<string>();
   const absent = new Set<string>();
   const db = writer.db;
@@ -102,6 +102,8 @@ export function restoreNativeFiles(writer: RecordWriter): { restored: string[]; 
       .all(PREFIX + "%", MAX_ROWS + 1) as Row[];
     if (rows.length > MAX_ROWS) throw new Error("The rule-file journal exceeds its bound.");
     for (const row of rows) {
+      // Removing one repo restores only the files inside its checkouts.
+      if (within && !within(row.path)) continue;
       if (conflicts.has(row.path)) continue;
       try {
         const kind = kindSchema.parse(row.key.slice(PREFIX.length));
@@ -137,7 +139,7 @@ export function restoreNativeFiles(writer: RecordWriter): { restored: string[]; 
         restored.add(row.path);
       } catch { conflicts.add(row.path); }
     }
-    db.prepare("DELETE FROM settings WHERE key IN ('native.defaults.v1', 'native.codex-fallback.v1') AND scope LIKE 'checkout:%'").run();
+    if (!within) db.prepare("DELETE FROM settings WHERE key IN ('native.defaults.v1', 'native.codex-fallback.v1') AND scope LIKE 'checkout:%'").run();
     db.exec("COMMIT");
   } catch (error) { db.exec("ROLLBACK"); throw error; }
   return { restored: [...restored], conflicts: [...conflicts] };
