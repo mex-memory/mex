@@ -269,12 +269,12 @@ async function runDefaultSetup(options: RepoStartOptions, bare: boolean): Promis
 
 program
   .name("mex")
-  .description("Project memory for your agents — run it in a repo to turn MEX on there")
+  .description("Project memory for your agents — run mex to open the dashboard, or mex --terminal to set up a repo here")
   .version(VERSION)
   .showHelpAfterError()
-  // Kept for `mex hub`, which reads them as global options.
-  .addOption(new Option("--port <n>", "Bind a specific loopback port (with `mex hub`)").argParser(parsePortArg).hideHelp())
-  .addOption(new Option("--no-open", "Print the MEX link without opening a browser (with `mex hub`)").hideHelp())
+  // Read as global options by bare `mex` and its hidden alias `mex hub`.
+  .addOption(new Option("--port <n>", "Bind a specific loopback port for the dashboard").argParser(parsePortArg).hideHelp())
+  .addOption(new Option("--no-open", "Print the MEX link without opening a browser").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
   .option("--terminal", "Run setup in the terminal for this invocation")

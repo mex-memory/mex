@@ -41,9 +41,10 @@ describe.skipIf(Boolean(skipReason))(`built terminal setup acceptance${skipReaso
   it.each([
     { entry: "bare mex", command: [] as string[] },
     { entry: "mex setup", command: ["setup"] },
-  ])("$entry in a terminal draws the rich first screen at 80x24 and adds nothing to git", async ({ command }) => {
+  ])("$entry with the terminal chosen draws the rich first screen at 80x24 and adds nothing to git", async ({ command }) => {
     const f = fixture("incomplete");
     Object.assign(f.env, { MEX_HOME: f.root, HOME: f.root, MEX_INSTALL_AUTO: "0", MEX_BACKGROUND: "0", MEX_OFFLINE: "1" });
+    chooseTerminal(f);
     delete f.env.CLAUDECODE; delete f.env.CODEX_THREAD_ID;
     execFileSync("git", ["-c", "init.templateDir=", "init", "--quiet"], { cwd: f.project, stdio: "pipe", env: f.env });
     const result = await terminal(f, [], { columns: 80, rows: 24, command });
@@ -66,6 +67,7 @@ describe.skipIf(Boolean(skipReason))(`built terminal setup acceptance${skipReaso
   ])("a person in a folder without git is asked sheet 59's question once; answering $answer", async ({ answer, on }) => {
     const f = fixture("incomplete");
     Object.assign(f.env, { MEX_HOME: f.root, HOME: f.root, MEX_INSTALL_AUTO: "0", MEX_BACKGROUND: "0", MEX_OFFLINE: "1" });
+    chooseTerminal(f);
     delete f.env.CLAUDECODE; delete f.env.CODEX_THREAD_ID;
     const result = await terminal(f, [{ expect: "Turn on here? [y/n]", input: `${answer}\r` }], { columns: 100, rows: 30, command: [], unset: ["CLAUDECODE", "CODEX_THREAD_ID"] });
     expect(result.exitCode, result.output).toBe(0);
@@ -87,6 +89,7 @@ describe.skipIf(Boolean(skipReason))(`built terminal setup acceptance${skipReaso
     const f = fixture("incomplete");
     const marker = join(f.root, "offer-started");
     Object.assign(f.env, { MEX_HOME: f.root, HOME: f.root, MEX_INSTALL_AUTO: "0", MEX_BACKGROUND: "0", MEX_OFFLINE: "1", MEX_TEST_FAKE_OFFER: marker });
+    chooseTerminal(f);
     delete f.env.CLAUDECODE; delete f.env.CODEX_THREAD_ID;
     execFileSync("git", ["-c", "init.templateDir=", "init", "--quiet"], { cwd: f.project, stdio: "pipe", env: f.env });
     const result = await terminal(f, [{ expect: "Learn this repo more deeply from its history? about $0.10 (test). [y/n]", input: `${answer}\r` }], { columns: 100, rows: 30, command: [], unset: ["CLAUDECODE", "CODEX_THREAD_ID"] });
@@ -95,6 +98,11 @@ describe.skipIf(Boolean(skipReason))(`built terminal setup acceptance${skipReaso
     expect(result.output).toContain(started ? "Started the test offer." : "Not started. `mex test-fake-offer --start` starts it later.");
   });
 });
+
+/** The dashboard is the default; these cases cover a person who chose the terminal. */
+function chooseTerminal(f: Fixture): void {
+  execFileSync(process.execPath, [cli, "config", "set", "ui", "terminal"], { cwd: f.root, env: f.env, stdio: "pipe" });
+}
 
 function fixture(mode: "incomplete" | "failed" | "complete" | "hold"): Fixture {
   const root = mkdtempSync(join(tmpdir(), "mex-setup-pty-"));

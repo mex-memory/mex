@@ -61,7 +61,8 @@ Settings:
 exports[`shows the 0.9 manual in command order 1`] = `
 "Usage: mex [options] [command]
 
-Project memory for your agents — run it in a repo to turn MEX on there
+Project memory for your agents — run mex to open the dashboard, or mex
+--terminal to set up a repo here
 
 Options:
   -V, --version                         output the version number

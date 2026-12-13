@@ -124,7 +124,7 @@ describe("Settings fixtures", () => {
     const trigger = section("This browser").getByRole("button", { name: "Sign out everywhere" });
     await user.click(trigger);
     const confirmation = within(await screen.findByRole("alertdialog", { name: "Sign out everywhere?" }));
-    expect(confirmation.getByText(/Every browser signed in to MEX is signed out and unused links stop working/)).toHaveTextContent("mex hub");
+    expect(confirmation.getByText(/Every browser signed in to MEX is signed out and unused links stop working/)).toHaveTextContent("sign in again with mex.");
     await user.click(confirmation.getByRole("button", { name: "Cancel" }));
     expect(trigger).toBeVisible();
     await user.click(trigger);

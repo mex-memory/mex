@@ -138,8 +138,9 @@ it("changes the machine's existing background work switch", () => {
 });
 
 it("shares the UI preference across the CLI, the launch getter and all repositories", () => {
-  expect(getUi({ home })).toBe("terminal");
-  expect(config(first, "get", "ui").stdout.trim()).toBe("terminal");
+  // The dashboard is the default until the person picks the terminal.
+  expect(getUi({ home })).toBe("browser");
+  expect(config(first, "get", "ui").stdout.trim()).toBe("browser");
   expect(existsSync(home)).toBe(false);
   const invalid = config(first, "set", "ui", "desktop");
   expect(invalid.status).toBe(1);

@@ -10,8 +10,8 @@ export const WEEKLY_REFRESH_KEY = "learning.weekly";
 export const HINT_EXPIRY_KEY = "knowledge.hint_expiry_months";
 export const DEFAULT_HINT_EXPIRY_MONTHS = 6;
 export type Ui = "browser" | "terminal";
-// Flip this to "browser" when the dashboard is ready to be the default.
-const DEFAULT_UI: Ui = "terminal";
+// Bare `mex` opens the dashboard unless the person chose the terminal (`mex config set ui terminal`).
+const DEFAULT_UI: Ui = "browser";
 
 export function parseUi(value: unknown): Ui {
   if (value === "browser" || value === "terminal") return value;

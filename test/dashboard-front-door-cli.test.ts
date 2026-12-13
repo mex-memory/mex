@@ -401,7 +401,7 @@ it("Q8 gives the sign-in link and outside-sandbox command after an immediate bro
   const result = await f.run([], { env: { CLAUDECODE: "1", MEX_TEST_BROWSER_STATUS: "1" } });
   expect(result.code, result.stderr).toBe(0);
   expect(result.stdout).toContain("MEX couldn’t open a browser here.");
-  expect(result.stdout).toContain("Run `mex hub` in a terminal outside the sandbox.");
+  expect(result.stdout).toContain("Run `mex` in a terminal outside the sandbox.");
   expect(link(result.stdout).href).toBe(f.browserLinks()[0]!.href);
 });
 
@@ -411,7 +411,7 @@ it("Q8 explains a refused home write without exposing an error stack", async () 
   await f.ui();
   const result = await f.run([], { env: { CODEX_THREAD_ID: "agent", MEX_TEST_DENY_WRITE: f.home } });
   expect(result.code).toBe(1);
-  expect(result.stderr).toBe("MEX couldn’t write to its home folder here.\nRun `mex hub` in a terminal outside the sandbox.\n");
+  expect(result.stderr).toBe("MEX couldn’t write to its home folder here.\nRun `mex` in a terminal outside the sandbox.\n");
   expect(f.browserLinks()).toEqual([]);
 });
 
@@ -422,7 +422,7 @@ it("Q8 keeps the foreground link after a refused background process start", asyn
     env: { MEX_BACKGROUND: "", MEX_TEST_DENY_SPAWN: "1" }, stopAfter: "Press Ctrl+C to stop.",
   });
   expect(result.stdout, result.stderr).toContain("MEX couldn’t start its background process here.");
-  expect(result.stdout).toContain("Run `mex hub` in a terminal outside the sandbox.");
+  expect(result.stdout).toContain("Run `mex` in a terminal outside the sandbox.");
   expect(result.stdout).toContain("Running from this terminal.");
   link(result.stdout);
   expect(f.browserLinks()).toEqual([]);
@@ -477,12 +477,19 @@ it("Q10 opens the dashboard, not the 0.8 Hub, for a repo with a ROUTER file", as
   expect(f.browserLinks()).toEqual([]);
 });
 
-it("bare mex keeps its pre-dashboard output and exit code by default", async () => {
+it("bare mex opens the dashboard by default, and a script keeps the terminal output", async () => {
   const f = newFixture();
   f.gitRepo();
-  const result = await f.run([], { env: { MEX_TEST_TTY: "0" } });
-  expect(result.code, result.stderr).toBe(0);
-  expect(result.stdout.replace(/Done in \d+(?:\.\d+)? s/u, "Done in <elapsed> s")).toBe(original);
-  expect(result.stderr).toBe("");
-  expect(f.browserLinks()).toEqual([]);
+  await f.serve();
+  const opened = await f.run([]);
+  expect(opened.code, opened.stderr).toBe(0);
+  expect(opened.stdout).toMatch(/^● MEX opened in your browser\n/u);
+  expect(f.browserLinks().map(url => url.href)).toEqual([link(opened.stdout).href]);
+  expect((await f.run(["config", "get", "ui"])).stdout).toBe("browser\n");
+
+  const script = await f.run([], { env: { MEX_TEST_TTY: "0" } });
+  expect(script.code, script.stderr).toBe(0);
+  expect(script.stdout.replace(/Done in \d+(?:\.\d+)? s/u, "Done in <elapsed> s")).toBe(original);
+  expect(script.stderr).toBe("");
+  expect(f.browserLinks()).toHaveLength(1);
 });

@@ -29,7 +29,7 @@ exports[`plain terminal output > prints agent browser opened without colour 1`] 
 
 exports[`plain terminal output > prints agent browser refused without colour 1`] = `
 "MEX couldn’t open a browser here.
-Run \`mex hub\` in a terminal outside the sandbox.
+Run \`mex\` in a terminal outside the sandbox.
 MEX is ready at http://127.0.0.1:41917/
 http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
 Prefer the terminal? mex setup --terminal"
@@ -47,7 +47,7 @@ MEX home: /work/mex-data"
 exports[`plain terminal output > prints background start failed, port moved and terminal fallback without colour 1`] = `
 "MEX moved to :41917 because :41916 is in use by another program.
 MEX couldn’t start its background process here.
-Run \`mex hub\` in a terminal outside the sandbox.
+Run \`mex\` in a terminal outside the sandbox.
 MEX is ready at http://127.0.0.1:41917/
 http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
 Prefer the terminal? mex setup --terminal
@@ -74,12 +74,12 @@ http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN"
 
 exports[`plain terminal output > prints home write refused without colour 1`] = `
 "MEX couldn’t write to its home folder here.
-Run \`mex hub\` in a terminal outside the sandbox."
+Run \`mex\` in a terminal outside the sandbox."
 `;
 
 exports[`plain terminal output > prints listen refused without colour 1`] = `
 "MEX couldn’t start the dashboard here.
-Run \`mex hub\` in a terminal outside the sandbox."
+Run \`mex\` in a terminal outside the sandbox."
 `;
 
 exports[`plain terminal output > prints local browser without colour 1`] = `

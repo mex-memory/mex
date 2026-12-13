@@ -121,7 +121,7 @@ describe("MEX dashboard", () => {
     expect(screen.getByText(/Your sign-in then lasts 30 days on this browser/)).toBeVisible();
     expect(screen.queryByText(/already used or has expired/)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Copy command" }));
-    expect(await navigator.clipboard.readText()).toBe("mex hub");
+    expect(await navigator.clipboard.readText()).toBe("mex");
   });
 
   it("explains a rejected link and strips its fragment while preserving the path and query", async () => {
