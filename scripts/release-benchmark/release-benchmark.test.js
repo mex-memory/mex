@@ -95,7 +95,11 @@ describe("release benchmark contract", () => {
     const knowledge = { jsBytes: 162893, cssBytes: 41680, fontBytes: 0 };
     const review = { jsBytes: 110573, cssBytes: 17642, fontBytes: 0 };
     const agents = { jsBytes: 132824, cssBytes: 13137, fontBytes: 0 };
-    const settings = { jsBytes: 113560, cssBytes: 32363, fontBytes: 0 };
+    const settings = { jsBytes: 99214, cssBytes: 17146, fontBytes: 0 };
+    // Storage, Health and Uninstall load their own chunks so Settings stays small.
+    const storage = { jsBytes: 89123, cssBytes: 17146, fontBytes: 0 };
+    const health = { jsBytes: 91023, cssBytes: 17146, fontBytes: 0 };
+    const uninstall = { jsBytes: 96330, cssBytes: 21071, fontBytes: 0 };
     const setup = { jsBytes: 93429, cssBytes: 19757, fontBytes: 0 };
     const intro = { jsBytes: 7651, cssBytes: 6594, fontBytes: 0 };
     const setupSteps = { jsBytes: 37422, cssBytes: 13741, fontBytes: 0 };
@@ -107,7 +111,8 @@ describe("release benchmark contract", () => {
       routes: {
         home: assetGroup(home), repo: assetGroup(home), sessions: assetGroup(sessions), jobs: assetGroup(jobs),
         usage: assetGroup(usage), knowledge: assetGroup(knowledge),
-        review: assetGroup(review), agents: assetGroup(agents), settings: assetGroup(settings), setup: assetGroup(setup),
+        review: assetGroup(review), agents: assetGroup(agents), settings: assetGroup(settings),
+        storage: assetGroup(storage), health: assetGroup(health), uninstall: assetGroup(uninstall), setup: assetGroup(setup),
         intro: assetGroup(intro), setupSteps: assetGroup(setupSteps), deepOffer: assetGroup(deepOffer), deep: assetGroup(deep),
       },
     });
@@ -121,7 +126,7 @@ describe("release benchmark contract", () => {
       medium: { sourceFiles: 16, wikiEntities: 16, workstreams: 1, inboxDrafts: 1, inboxProposals: 1, members: 2, relayDrafts: 1, relays: 1, activityEvents: 16 },
       large: { sourceFiles: 48, wikiEntities: 48, workstreams: 1, inboxDrafts: 1, inboxProposals: 1, members: 2, relayDrafts: 1, relays: 1, activityEvents: 48 },
     });
-    expect(Object.keys(budgets.assets.routes)).toEqual([...RELEASE_ROUTE_KEYS, "sessions", "jobs", "usage", "knowledge", "review", "agents", "settings", "setup",
+    expect(Object.keys(budgets.assets.routes)).toEqual([...RELEASE_ROUTE_KEYS, "sessions", "jobs", "usage", "knowledge", "review", "agents", "settings", "storage", "health", "uninstall", "setup",
       "intro", "setupSteps", "deepOffer", "deep"]);
     const projectId = "g-0123456789abcdef01234567";
     expect(releaseWorkbenchPaths({ projectId })).toEqual({ home: "/", repo: "/repos/" + projectId });
@@ -132,7 +137,8 @@ describe("release benchmark contract", () => {
     expect(Object.keys(dashboardRoutes).map((page) => routePattern(page))).toEqual([
       "/", "/knowledge", "/knowledge/items/:entryKey?", "/knowledge/review/:cardKey?", "/knowledge/share", "/knowledge/rule-files",
       "/knowledge/brief", "/activity/sessions/:sessionId?", "/activity/jobs", "/activity/usage",
-      "/settings/repo", "/settings/general", "/settings/agents/:agent?", "/setup",
+      "/settings/repo", "/settings/general", "/settings/agents/:agent?", "/settings/privacy", "/settings/storage", "/settings/health",
+      "/settings/uninstall", "/setup",
       "/setup/quick", "/setup/questions", "/setup/deep-analysis", "/setup/done", "/activity/deep-analysis",
     ]);
     expect(RELEASE_COMMON_READ_PATHS).toEqual({

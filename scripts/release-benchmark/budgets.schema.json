@@ -56,7 +56,7 @@
         "routes": {
           "type": "object",
           "additionalProperties": false,
-          "required": ["home", "repo", "sessions", "jobs", "usage", "knowledge", "review", "agents", "settings", "setup", "intro", "setupSteps", "deepOffer", "deep"],
+          "required": ["home", "repo", "sessions", "jobs", "usage", "knowledge", "review", "agents", "settings", "storage", "health", "uninstall", "setup", "intro", "setupSteps", "deepOffer", "deep"],
           "properties": {
             "home": { "$ref": "#/$defs/assetGroup" },
             "repo": { "$ref": "#/$defs/assetGroup" },
@@ -67,6 +67,9 @@
             "review": { "$ref": "#/$defs/assetGroup" },
             "agents": { "$ref": "#/$defs/assetGroup" },
             "settings": { "$ref": "#/$defs/assetGroup" },
+            "storage": { "$ref": "#/$defs/assetGroup" },
+            "health": { "$ref": "#/$defs/assetGroup" },
+            "uninstall": { "$ref": "#/$defs/assetGroup" },
             "setup": { "$ref": "#/$defs/assetGroup" },
             "intro": { "$ref": "#/$defs/assetGroup" },
             "setupSteps": { "$ref": "#/$defs/assetGroup" },
