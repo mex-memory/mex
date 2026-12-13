@@ -62,8 +62,8 @@ Settings:
 exports[`shows the 0.9 manual in command order 1`] = `
 "Usage: mex [options] [command]
 
-Project memory for your agents — run mex to open the dashboard, or mex
---terminal to set up a repo here
+Project memory for your agents. To set up MEX in a repo or open it, run mex; an
+agent runs it the same way
 
 Options:
   -V, --version                         output the version number
@@ -71,8 +71,9 @@ Options:
                                         repo, without the question
   --no-wait                             Show the first screen and leave the file
                                         index and git history to the background
-  --terminal                            Run setup in the terminal for this
-                                        invocation
+  --terminal                            Set up in the terminal instead of the
+                                        browser (for a person who wants that; to
+                                        set up MEX, run mex)
   -h, --help                            display help for command
 
 Commands:

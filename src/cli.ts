@@ -290,7 +290,7 @@ async function runDefaultSetup(options: RepoStartOptions, bare: boolean): Promis
 
 program
   .name("mex")
-  .description("Project memory for your agents — run mex to open the dashboard, or mex --terminal to set up a repo here")
+  .description("Project memory for your agents. To set up MEX in a repo or open it, run mex; an agent runs it the same way")
   .version(VERSION)
   .showHelpAfterError()
   // Read as global options by bare `mex` and its hidden alias `mex hub`.
@@ -298,7 +298,7 @@ program
   .addOption(new Option("--no-open", "Print the MEX link without opening a browser").hideHelp())
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
-  .option("--terminal", "Run setup in the terminal for this invocation")
+  .option("--terminal", "Set up in the terminal instead of the browser (for a person who wants that; to set up MEX, run mex)")
   .action(async (options: RepoStartOptions & { terminal?: boolean }) => {
     const word = program.args[0];
     if (word === "help") { program.outputHelp(); return; }
@@ -439,11 +439,13 @@ const setupCommand = program
   .description("Turn MEX on for this repo (the same as `mex`)")
   .option("--folder", "Turn MEX on in a folder that isn't a git repo, without the question")
   .option("--no-wait", "Show the first screen and leave the file index and git history to the background")
-  .option("--terminal", "Run setup in the terminal for this invocation")
+  .option("--terminal", "Set up in the terminal instead of the browser (for a person who wants that; to set up MEX, run mex)")
   .addHelpText(
     "after",
-    "\n`mex setup` does what `mex` does: it turns MEX on for this repo and shows what it\n"
-      + "found. Next: mex note \"<fact>\" adds a note. Undo: mex off.\n",
+    "\n`mex setup` does what `mex` does: it turns MEX on for this repo and opens the page\n"
+      + "where the person sees what it found. To set up MEX, run mex (or mex setup) with no\n"
+      + "flags; an agent does the same. --terminal is only for a person who wants setup in the\n"
+      + "terminal instead of the browser. Next: mex note \"<fact>\" adds a note. Undo: mex off.\n",
   )
   .action(async (_opts, command: Command) => {
     const options = command.optsWithGlobals<RepoStartOptions & { terminal?: boolean }>();

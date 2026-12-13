@@ -22,7 +22,13 @@ it("keeps compatibility commands runnable but out of top-level help", () => {
   expect(setup.description()).toBe("Turn MEX on for this repo (the same as `mex`)");
   for (const flag of ["--legacy", "--cli", "--browser", "--mode", "--dry-run", "--port", "--no-open", "--tool", "--yes", "--force"]) expect(setup.options.find(option => option.long === flag)).toBeUndefined();
   expect(setup.options.map(option => option.long)).toEqual(["--folder", "--no-wait", "--terminal"]);
-  expect(program.description()).toBe("Project memory for your agents — run mex to open the dashboard, or mex --terminal to set up a repo here");
+  expect(program.description()).toBe("Project memory for your agents. To set up MEX in a repo or open it, run mex; an agent runs it the same way");
+  // --terminal is described as a person's choice, never as the way to set up a repo.
+  for (const command of [program, setup]) {
+    expect(command.options.find(option => option.long === "--terminal")?.description)
+      .toBe("Set up in the terminal instead of the browser (for a person who wants that; to set up MEX, run mex)");
+  }
+  expect(program.description()).not.toContain("--terminal");
   expect(help).not.toMatch(/mex hub|mex status/u);
 });
 
