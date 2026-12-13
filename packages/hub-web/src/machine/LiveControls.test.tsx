@@ -62,7 +62,7 @@ it("uses a live agent preview, sends the reviewed revision and updates the warni
   expect(dialog.getByRole("region")).toHaveTextContent("PreToolUse");
   await user.click(dialog.getByRole("button", { name: "Confirm" }));
   expect(await screen.findByText("Claude Code is working again")).toBeVisible();
-  expect(card.getByText("Working", { exact: true })).toBeVisible();
+  expect(card.getByText("Connected", { exact: true })).toBeVisible();
   expect(nav).not.toHaveAttribute("aria-description");
 
   const calls = fetch.mock.calls.filter(([url]) => url.endsWith("/repair/preview") || url.endsWith("/repair"));
@@ -75,7 +75,6 @@ it("uses a live agent preview, sends the reviewed revision and updates the warni
   expect(JSON.parse(String(calls[1][1]?.body))).toEqual({ revision, previewToken });
   await user.click(card.getByRole("link", { name: "Details for Claude Code" }));
   expect(await screen.findByText("12 of 12 installed")).toBeVisible();
-  expect(screen.getByText("No hook error history is recorded.")).toBeVisible();
   expect(fetch.mock.calls.some(([url]) => url === "/api/v1/agents/claude-code")).toBe(true);
 });
 
@@ -130,10 +129,10 @@ it("polls live agent status every ten seconds when events are unavailable", asyn
   vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
   let agents = missing.agents;
   const fetch = app("/agents", url => url === "/api/v1/agents" ? Response.json({ agents }) : undefined);
-  expect(await screen.findByRole("article", { name: "Claude Code" })).toHaveTextContent("Needs repair");
+  expect(await screen.findByRole("article", { name: "Claude Code" })).toHaveTextContent("2 missing");
   const reads = fetch.mock.calls.filter(([url]) => url === "/api/v1/agents").length;
   agents = data.agents.agents;
   await act(() => vi.advanceTimersByTimeAsync(10_000));
-  await waitFor(() => expect(screen.getByRole("article", { name: "Claude Code" })).toHaveTextContent("Working"));
+  await waitFor(() => expect(screen.getByRole("article", { name: "Claude Code" })).toHaveTextContent("Connected"));
   expect(fetch.mock.calls.filter(([url]) => url === "/api/v1/agents").length).toBeGreaterThan(reads);
 });

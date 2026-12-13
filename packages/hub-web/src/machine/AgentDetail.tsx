@@ -1,7 +1,9 @@
+import type { MachineHookGuardActivity } from "@mex/hub-contracts/machine";
 import type { ReactNode, Ref } from "react";
 import { ArrowLeft, CircleCheck, CircleHelp, EyeOff, FolderGit2, Monitor, TriangleAlert } from "lucide-react";
 import { Link } from "react-router-dom";
-import { localDateTime } from "./local-time";
+import { restoreLine } from "./hook-cards";
+import { formatLocalClock, localDateTime } from "./local-time";
 import type { MachineAgent } from "./types";
 import { CopyButton } from "./ui";
 import shared from "./machine.module.css";
@@ -27,13 +29,12 @@ function Hooks({ hooks }: Pick<MachineAgent, "hooks">) {
   return (
     <section aria-labelledby="agent-hooks" className={styles.panel}>
       <header className={styles.panelHeader}>
-        <h2 id="agent-hooks">Hooks</h2>
+        <h3 id="agent-hooks">Hooks</h3>
         {canVerify && events.some(({ status }) => status !== "unverified") && (
           <span>{installed} of {events.length} installed</span>
         )}
       </header>
-      {!canVerify && <p className={styles.panelNote}>Can’t verify for this agent yet.</p>}
-      {canVerify && events.length === 0 && <p className={styles.panelNote}>No hook events found.</p>}
+      {!canVerify && <p className={styles.panelNote}>MEX couldn’t read this agent’s settings, so it can’t check the hooks.</p>}
       {events.length > 0 && (
         <ul className={styles.hookRows} role="list">
           {events.map(({ name, status }) => {
@@ -60,11 +61,11 @@ function AgentFiles({ files }: Pick<MachineAgent, "files">) {
   }
   return (
     <section aria-labelledby="agent-files" className={styles.panel}>
-      <header className={styles.panelHeader}><h2 id="agent-files">Files MEX wrote</h2></header>
+      <header className={styles.panelHeader}><h3 id="agent-files">Files MEX wrote</h3></header>
       {files.length === 0 && <p className={styles.panelNote}>No files recorded for this agent.</p>}
       {[...groups].map(([repo, items]) => (
         <div className={styles.fileGroup} key={repo ?? "machine"}>
-          <h3>{repo ? <FolderGit2 aria-hidden="true" /> : <Monitor aria-hidden="true" />}{repo ? "In " + repo : "On this machine"}</h3>
+          <h4>{repo ? <FolderGit2 aria-hidden="true" /> : <Monitor aria-hidden="true" />}{repo ? "In " + repo : "On this machine"}</h4>
           <ul className={styles.fileRows} role="list">
             {items.map(({ path, kind, hiddenFromGit }) => (
               <li key={path}>
@@ -86,55 +87,42 @@ function AgentFiles({ files }: Pick<MachineAgent, "files">) {
   );
 }
 
-function AgentErrors({ errors, detected }: Pick<MachineAgent, "errors" | "detected">) {
+/** The quiet lines for automatic restores. Capped by the engine at the latest 32. */
+export function HookActivity({ activity }: { activity: readonly MachineHookGuardActivity[] }) {
   return (
-    <section aria-labelledby="agent-errors" className={styles.panel}>
-      <header className={styles.panelHeader}><h2 id="agent-errors">Recent errors</h2></header>
-      {errors.length > 0 ? (
+    <section aria-labelledby="agent-activity" className={styles.panel}>
+      <header className={styles.panelHeader}><h3 id="agent-activity">Hooks put back</h3></header>
+      {activity.length === 0 ? <p className={styles.panelNote}>MEX hasn’t had to put these hooks back.</p> : (
         <ul className={styles.errorRows} role="list">
-          {errors.slice(0, 5).map(({ at, message }) => (
-            <li key={at + message}><span>{message}</span><time dateTime={at}>{localDateTime.format(new Date(at))}</time></li>
+          {activity.slice(0, 10).map(item => (
+            <li key={item.id}><span>{restoreLine(item, date => formatLocalClock(date))}</span>
+              <time dateTime={item.at}>{localDateTime.format(new Date(item.at))}</time></li>
           ))}
         </ul>
-      ) : <p className={styles.panelNote}>{detected === undefined ? "No recent errors." : "No hook error history is recorded."}</p>}
+      )}
     </section>
   );
 }
 
-export function AgentDetail({ agent, overviewHref, status, action, titleRef }: {
+export function AgentDetail({ agent, overviewHref, card, activity, titleRef }: {
   agent: MachineAgent;
   overviewHref: string;
-  status: ReactNode;
-  action?: ReactNode;
-  titleRef?: Ref<HTMLHeadingElement>;
+  card: ReactNode;
+  activity: readonly MachineHookGuardActivity[];
+  titleRef?: Ref<HTMLParagraphElement>;
 }) {
   return (
     <>
       <header className={styles.detailHeader}>
         <Link className={styles.detailsLink} to={overviewHref}><ArrowLeft aria-hidden="true" />Agents</Link>
-        <div className={styles.detailHeading}>
-          <div className={styles.detailTitle}>
-            <h1 className={shared.pageTitle} ref={titleRef} tabIndex={-1}>{agent.name}</h1>
-            {status}
-          </div>
-          {action}
-        </div>
+        <p className={shared.srOnly} ref={titleRef} tabIndex={-1}>{agent.name} details</p>
       </header>
-      {agent.statusNote && <p className={styles.panelNote}>{agent.statusNote}</p>}
-      {agent.trust === "needsApproval" && (
-        <aside aria-label="Codex approval" className={styles.approval}>
-          <TriangleAlert aria-hidden="true" />
-          <div>
-            <h2>Needs your approval in Codex</h2>
-            <p>In Codex, run <code>/hooks</code> in the CLI or choose <strong>Review hooks</strong> beside the message box in the app. Review and trust MEX’s hooks once. Until then Codex skips them.</p>
-          </div>
-        </aside>
-      )}
+      {card}
       <div className={styles.detailGrid}>
         <Hooks hooks={agent.hooks} />
         <div className={styles.detailSide}>
+          <HookActivity activity={activity} />
           <AgentFiles files={agent.files} />
-          <AgentErrors detected={agent.detected} errors={agent.errors} />
         </div>
       </div>
     </>

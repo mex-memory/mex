@@ -154,6 +154,8 @@ export type MachineUninstallPreview = z.infer<typeof MachineUninstallPreviewSche
 
 export interface AgentsPreview {
   agents: readonly MachineAgent[];
+  otherAgents?: readonly import("@mex/hub-contracts/machine").MachineOtherAgent[];
+  hookGuard?: import("@mex/hub-contracts/machine").MachineHookGuard;
   getRepairPreview: (id: MachineAgent["id"], onRetry: () => void) => AgentRepairPreview | undefined | Promise<AgentRepairPreview>;
   repair: (preview: BrowserAgentRepair, onRetry: () => void) => Promise<AgentRepairResult>;
 }

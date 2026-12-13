@@ -1,4 +1,5 @@
 import type { FixtureVariant } from "./fixtures";
+import type { MachineHookGuard, MachineOtherAgent } from "@mex/hub-contracts/machine";
 import type { AgentRepairPreview, MachineAgent } from "./types";
 
 const claudeEvents = [
@@ -6,7 +7,6 @@ const claudeEvents = [
   "PreCompact", "PostCompact", "SubagentStart", "Stop", "SessionEnd", "InstructionsLoaded",
 ];
 const codexEvents = ["SessionStart", "UserPromptSubmit", "PreToolUse", "PostToolUse", "PreCompact", "PostCompact", "SubagentStart", "Stop", "SessionEnd"];
-const copilotEvents = ["sessionStart", "userPromptSubmitted", "preToolUse", "postToolUse", "postToolUseFailure", "preCompact", "subagentStart", "agentStop", "sessionEnd"];
 
 const claudeConfig = "~/.claude/settings.json";
 const codexConfig = "~/.codex/hooks.json";
@@ -58,6 +58,8 @@ export function fixtureAgents(now: number, variant: FixtureVariant) {
         { path: "/work/storefront/.git/info/exclude", kind: "gitExclude", hiddenFromGit: false, repo: "Storefront" },
       ],
       repair: broken ? "browser" : "unavailable",
+      version: "2.6.1", settingsPath: "/Users/sam/.claude/settings.json", problemsThisWeek: broken ? 2 : 1,
+      mexLines: ["{", '  "hooks": {', '    "SessionStart": [', "      {", '        "hooks": [{ "type": "command", "command": "' + hookBinary + '" }]', "      }", "    ]", "  }", "}"],
     },
     {
       id: "codex",
@@ -74,29 +76,7 @@ export function fixtureAgents(now: number, variant: FixtureVariant) {
         { path: "/work/storefront/.git/info/exclude", kind: "gitExclude", hiddenFromGit: false, repo: "Storefront" },
       ],
       repair: terminal ? "terminal" : "unavailable",
-    },
-    {
-      id: "copilot",
-      name: "Copilot CLI",
-      state: broken ? "notSetUp" : "needsRepair",
-      hooks: { canVerify: false, events: copilotEvents.map((name) => ({ name, status: "unverified" })) },
-      trust: "unknown",
-      lastFiredAt: null,
-      errors: broken ? [] : [{ message: "Hook failed its self-test", at: ago(34) }],
-      files: [],
-      repair: broken ? "unavailable" : "terminal",
-    },
-    {
-      id: "opencode",
-      name: "OpenCode",
-      state: "notFound",
-      // Live reads report every expected event as missing for an absent agent.
-      hooks: { canVerify: true, events: ["session.created", "session.idle", "tool.execute.before"].map((name) => ({ name, status: "missing" as const })) },
-      trust: "unknown",
-      lastFiredAt: null,
-      errors: [],
-      files: [],
-      repair: "unavailable",
+      version: "0.92.0", settingsPath: "/Users/sam/.codex/hooks.json", problemsThisWeek: 0,
     },
   ];
 
@@ -109,11 +89,22 @@ export function fixtureAgents(now: number, variant: FixtureVariant) {
       agentId: "codex", type: "terminal", command: "mex install",
       reason: "The background process can’t read the Codex configuration used by your shell. Run the installer in the terminal where you use Codex.",
     },
-    copilot: {
-      agentId: "copilot", type: "terminal", command: "mex install",
-      reason: "The MEX hook didn’t pass its self-test. Run the installer in the terminal where you use Copilot CLI so it can check the hook there.",
-    },
   };
 
-  return { agents, repairPreviews };
+  const missing = variant === "agents-missing";
+  if (missing) agents[0] = { ...agents[0], state: "notFound", detected: false, version: null, files: [], repair: "unavailable",
+    hooks: { canVerify: true, events: claudeEvents.map((name) => ({ name, status: "missing" as const })) }, lastFiredAt: null };
+  const otherAgents: MachineOtherAgent[] = [
+    { id: "cursor", name: "Cursor", found: true }, { id: "gemini", name: "Gemini CLI", found: false },
+    { id: "copilot", name: "GitHub Copilot", found: true }, { id: "devin", name: "Devin", found: false },
+    { id: "antigravity", name: "Antigravity", found: false }, { id: "kiro", name: "Kiro", found: false },
+    { id: "opencode", name: "OpenCode", found: false },
+  ];
+  const hookGuard: MachineHookGuard = {
+    activity: [{ id: "claude-code:restore:1", agent: "claude-code", at: ago(broken ? 300 : 30), events: ["PreToolUse"],
+      message: "MEX put back Claude Code's hooks after its settings changed." }],
+    needsYou: broken ? [{ id: "claude-code:removed-again:1", agent: "claude-code", at: ago(5), code: "removed-again", path: claudeConfig,
+      message: "Claude Code's MEX hooks disappeared again. Put them back or leave them off?", actions: ["put-back", "leave-off"], fixable: true }] : [],
+  };
+  return { agents, otherAgents, hookGuard, repairPreviews };
 }
