@@ -1,5 +1,5 @@
 import {
-  MachineBugReportSchema, MachineHealthSnapshotSchema, MachineRepoActionResultSchema, MachineSettingsSnapshotSchema,
+  MachineBugReportSchema, MachineHealthSnapshotSchema, MachineHookProblemsSchema, MachineRepoActionResultSchema, MachineSettingsSnapshotSchema,
   MachineUninstallResultSchema, MachineUninstallSnapshotSchema,
 } from "@mex/hub-contracts/machine";
 import { execFileSync } from "node:child_process";
@@ -17,7 +17,8 @@ import { openRecord, projectIdentity, type RecordWriter } from "../../../record/
 import type { JobRow } from "../../../record/jobs.js";
 import { getSetting, setSetting } from "../../../settings/index.js";
 import { createMachineHubApp } from "../app.js";
-import { bugReport, readHealth, readHookProblems } from "../health-snapshot.js";
+import { bugReport, readHealth } from "../health-snapshot.js";
+import { readHookProblems } from "../hook-guard-view.js";
 import { runRepoAction, stopRepoJobs } from "../repo-data.js";
 import { HubSessions } from "../security.js";
 import { settingsFingerprint } from "../settings-snapshot.js";
@@ -341,6 +342,22 @@ describe("Health", () => {
     expect(report).not.toContain(home);
     expect(bugReport({ ...health, checks: [{ id: "x", state: "warn", text: `Broken at ${join(base, "a", "b.txt")}` }] }, { version: "0.9.0", home }))
       .not.toContain(base);
+  });
+
+  it("Health and the Agents page read one list of hook problems", async () => {
+    const at = (minutes: number) => new Date(Date.now() - minutes * 60_000).toISOString();
+    writeFileSync(join(writer.location.directory, "hook-errors.json"), JSON.stringify({ version: 1, counts: { busy: 2, delivery: 1 }, first: at(100), recent: [
+      { at: at(5), agent: "claude-code", event: "PreToolUse", kind: "busy", code: "locked", detail: "x" },
+      { at: at(6), agent: "claude-code", event: "PreToolUse", kind: "busy", code: "locked", detail: "x" },
+      { at: at(7), agent: "codex", event: "Stop", kind: "delivery", code: "deadline", detail: "x" },
+      { at: at(60 * 24 * 8), agent: "codex", event: "Stop", kind: "delivery", code: "panic", detail: "too old" },
+    ] }));
+    const agents = MachineHookProblemsSchema.parse(await (await request("/hook-problems")).json()).problems;
+    expect(agents.map(row => row.code)).toEqual(["locked", "deadline"]);
+    const health = (await waitHealth()).problems;
+    const names: Record<string, string> = { "claude-code": "Claude Code", codex: "Codex" };
+    expect(health.map(row => ({ code: row.code, agent: row.agent, times: row.times, last: row.last, meaning: row.meaning })))
+      .toEqual(agents.map(row => ({ code: row.code, agent: names[row.agent], times: row.count, last: row.lastAt, meaning: row.meaning })));
   });
 
   it("H3: another mex first on PATH is a Health warning with the order", async () => {

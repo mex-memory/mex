@@ -7,10 +7,11 @@ import { detectAgents } from "../../model-runner/agents.js";
 import { backgroundStatus } from "../../record/background.js";
 import { lastRecordBackupAttempt } from "../../record/backups.js";
 import { recordDatabaseHealth } from "../../record/health.js";
-import { HOOK_ERROR_CODES, hookErrorEscalations, readHookErrors } from "../../record/hook-errors.js";
+import { HOOK_ERROR_CODES } from "../../record/hook-errors.js";
 import { openRecordReadOnly } from "../../record/index.js";
 import { recordLocation, type LocationOptions } from "../../record/location.js";
 import { pathWarning } from "./agents-snapshot.js";
+import { readHookProblems } from "./hook-guard-view.js";
 import { machinePath } from "./machine-projects.js";
 
 export interface HealthOptions extends LocationOptions {
@@ -21,7 +22,6 @@ export interface HealthOptions extends LocationOptions {
   userHome?: string;
 }
 
-const WEEK_MS = 7 * 86_400_000;
 const LOW_DISK_BYTES = 1_000_000_000;
 
 /** Codes that come from the database health check, in the words `mex doctor` prints. */
@@ -69,51 +69,13 @@ function plainAction(action: string): string {
   return action.replace(/\.$/u, "");
 }
 
-const codeWords = new Map(HOOK_ERROR_CODES.map(([code, meaning, action]) => [code, { meaning, action }]));
 const causeWords = new Map(HOOK_CAUSES.map(([code, meaning, action]) => [code, { meaning, action }]));
 
 function agentName(id: string): string {
   return Object.hasOwn(GUARD_NAMES, id) ? GUARD_NAMES[id as keyof typeof GUARD_NAMES] : id;
 }
 
-/** The same shape as `GET /api/v1/hook-problems` on the Agents page, so the two readers join at merge. */
-export interface HookProblems {
-  since: string;
-  problems: Array<{ agent: "claude-code" | "codex"; code: string; meaning: string; fix: string; count: number; lastAt: string; escalated: boolean }>;
-}
-const HOOK_AGENTS = ["claude-code", "codex"] as const;
-
-/** Hook problems this week, one row per agent and code, from the hook error file. Only real problems escalate. */
-export function readHookProblems(options: LocationOptions & { now?: number }): HookProblems {
-  const now = options.now ?? Date.now();
-  const since = now - WEEK_MS;
-  const errors = readHookErrors(recordLocation({ ...options, create: false }).directory);
-  const seen = new Map<string, { agent: typeof HOOK_AGENTS[number]; code: string; times: Set<number> }>();
-  const add = (agent: string, code: string, at: string) => {
-    if (!(HOOK_AGENTS as readonly string[]).includes(agent)) return;
-    const time = Date.parse(at);
-    if (!Number.isFinite(time) || time <= since || time > now) return;
-    const key = agent + "\0" + code;
-    const row = seen.get(key) ?? { agent: agent as typeof HOOK_AGENTS[number], code, times: new Set<number>() };
-    row.times.add(time);
-    seen.set(key, row);
-  };
-  for (const event of errors?.recent ?? []) add(event.agent, event.code ?? (event.kind === "busy" ? "locked" : event.kind), event.at);
-  for (const agent of HOOK_AGENTS) {
-    for (const [code, times] of Object.entries(errors?.lastThree?.[agent] ?? {})) for (const at of times) add(agent, code, at);
-  }
-  const escalated = new Set(HOOK_AGENTS.flatMap(agent => hookErrorEscalations(errors, agent, now).map(({ code }) => agent + "\0" + code)));
-  const problems = [...seen.entries()].map(([key, { agent, code, times }]) => {
-    const words = codeWords.get(code);
-    return {
-      agent, code, meaning: words?.meaning ?? "MEX could not finish a hook's work", fix: words?.action ?? "If it repeats, report the details",
-      count: times.size, lastAt: new Date(Math.max(...times)).toISOString(), escalated: escalated.has(key),
-    };
-  }).sort((a, b) => b.lastAt.localeCompare(a.lastAt) || a.code.localeCompare(b.code)).slice(0, 64);
-  return { since: new Date(since).toISOString(), problems };
-}
-
-/** Health's problem list: hook problems this week plus what the hook guard needs from the person. */
+/** Health's problem list: the Agents page's hook problems this week (one reader for both) plus what the hook guard needs from the person. */
 export function readHealthProblems(options: LocationOptions & { env?: NodeJS.ProcessEnv }, now: number): MachineHealth["problems"] {
   const problems = new Map<string, MachineHealth["problems"][number]>();
   for (const row of readHookProblems({ ...options, now }).problems) {
