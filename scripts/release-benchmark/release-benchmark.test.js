@@ -95,11 +95,11 @@ describe("release benchmark contract", () => {
     const knowledge = { jsBytes: 162893, cssBytes: 41680, fontBytes: 0 };
     const review = { jsBytes: 110573, cssBytes: 17642, fontBytes: 0 };
     const agents = { jsBytes: 132824, cssBytes: 13137, fontBytes: 0 };
-    const settings = { jsBytes: 99214, cssBytes: 17146, fontBytes: 0 };
+    const settings = { jsBytes: 99233, cssBytes: 17338, fontBytes: 0 };
     // Storage, Health and Uninstall load their own chunks so Settings stays small.
-    const storage = { jsBytes: 89123, cssBytes: 17146, fontBytes: 0 };
-    const health = { jsBytes: 91023, cssBytes: 17146, fontBytes: 0 };
-    const uninstall = { jsBytes: 96330, cssBytes: 21071, fontBytes: 0 };
+    const storage = { jsBytes: 89198, cssBytes: 17338, fontBytes: 0 };
+    const health = { jsBytes: 91106, cssBytes: 17338, fontBytes: 0 };
+    const uninstall = { jsBytes: 96345, cssBytes: 21263, fontBytes: 0 };
     const setup = { jsBytes: 93429, cssBytes: 19757, fontBytes: 0 };
     const intro = { jsBytes: 7651, cssBytes: 6594, fontBytes: 0 };
     const setupSteps = { jsBytes: 37422, cssBytes: 13741, fontBytes: 0 };
