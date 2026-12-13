@@ -5,6 +5,7 @@ import { cliEntryPath } from "../../hooks/shim/launcher.js";
 import { backgroundUninstalled } from "../../record/background-stop.js";
 import { openRecord, openRecordReadOnly } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
+import { recordFilesStamp } from "./events.js";
 import { VERSION } from "../../version.js";
 import { startHubNodeServer, type RunningHubNodeServer } from "../node-server.js";
 import { HubAssetManifest } from "../static/assets.js";
@@ -110,17 +111,22 @@ export async function startMachineHub(options: StartMachineHubOptions): Promise<
 
   const stopped = new AbortController();
   let closing: Promise<void> | undefined;
+  // Only reopen the record when its files change: an uninstall writes to it.
+  let recordStamp: string | undefined;
   const watch = options.mode === "terminal" ? setInterval(() => {
     try {
       if (existsSync(home)) {
+        const stamp = recordFilesStamp(location);
+        if (stamp !== undefined && stamp === recordStamp) return;
+        recordStamp = stamp;
         const reader = openRecordReadOnly(location);
         try {
-          if (!reader || reader.diagnostic) return;
+          if (!reader || reader.diagnostic) { recordStamp = undefined; return; }
           if (!backgroundUninstalled(reader)) return;
         } finally { reader?.close(); }
       }
       void close().catch(() => { /* already shutting down */ });
-    } catch { /* retry if the record is busy */ }
+    } catch { recordStamp = undefined; /* retry if the record is busy */ }
   }, 500) : undefined;
   watch?.unref();
 
