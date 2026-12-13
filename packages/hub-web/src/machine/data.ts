@@ -2,7 +2,8 @@ import { useEffect, useState } from "react";
 import { keepPreviousData, useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import { MachineChangeEventSchema, type MachineJobActionRequest } from "@mex/hub-contracts/machine";
 import { getHome, getJobs, getReviewCounts, HubProblemError, postJobAction, signOut } from "./api";
-import { changeSetting, getAgent, getAgents, getSettings, getUninstallPreview, previewAgentRepair, repairAgent, type SettingsChange } from "./control-api";
+import { answerHookQuestion, changeSetting, checkAgentsAgain, getAgent, getAgents, getSettings, getUninstallPreview, previewAgentRepair, repairAgent,
+  type HookAnswer, type SettingsChange } from "./control-api";
 import { retryKnowledgeBusy } from "./knowledge-write-state";
 import type { BrowserAgentRepair, HubJob, JobAction, MachineAgent } from "./types";
 
@@ -106,6 +107,41 @@ export function useAgentRepair({ csrfToken, reportDataError }: ControlConnection
     },
   });
   return { prepare: prepare.mutateAsync, repair: repair.mutateAsync };
+}
+
+/** "Check again": re-detect the agents right now and show the answer everywhere that reads them. */
+export function useCheckAgentsAgain(live?: Pick<ControlConnection, "reportDataError">) {
+  const client = useQueryClient();
+  return useMutation({
+    networkMode: "always", retry: false,
+    mutationFn: () => checkAgentsAgain(),
+    onSuccess: (snapshot) => {
+      client.setQueryData(agentsKey, snapshot);
+      void client.invalidateQueries({ queryKey: ["agents"], exact: false, predicate: query => query.queryKey.length > 1 });
+    },
+    onError: (error) => live?.reportDataError(error),
+  });
+}
+
+/** Put back / Leave off, for the current "removed again" question. */
+export function useHookAnswer(live?: ControlConnection) {
+  const client = useQueryClient();
+  return useMutation({
+    networkMode: "always", retry: false,
+    mutationFn: ({ agent, answer, onRetry }: { agent: MachineAgent["id"]; answer: HookAnswer; onRetry: () => void }) => {
+      if (!live) throw new Error("Answer from your MEX dashboard, or run mex doctor hooks.");
+      const credentials = { csrfToken: live.csrfToken, idempotencyKey: crypto.randomUUID() };
+      return retryKnowledgeBusy(() => answerHookQuestion(agent, answer, credentials), onRetry);
+    },
+    onSuccess: ({ hookGuard }) => {
+      client.setQueryData<Awaited<ReturnType<typeof getAgents>>>(agentsKey, current => current ? { ...current, hookGuard } : current);
+      void client.invalidateQueries({ queryKey: agentsKey });
+    },
+    onError: (error) => {
+      live?.reportDataError(error);
+      void client.invalidateQueries({ queryKey: agentsKey });
+    },
+  });
 }
 
 export function useSettingChange({ csrfToken, reportDataError }: ControlConnection) {

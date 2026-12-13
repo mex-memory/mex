@@ -1,5 +1,5 @@
 import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
-import type { MachineProject, MachineRepoSetup } from "@mex/hub-contracts/machine";
+import type { MachineHookGuard, MachineProject, MachineRepoSetup } from "@mex/hub-contracts/machine";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { Button } from "../components/primitives/button";
@@ -56,6 +56,7 @@ type HubShellProps = ShellProps & (
 interface HubData {
   agents?: AgentsPreview;
   detectedAgents?: readonly MachineAgent[];
+  hookGuard?: MachineHookGuard;
   settings?: SettingsPreview;
   setup?: SetupPreview;
   chooseRepos?: ChooseRepoActions;
@@ -130,7 +131,7 @@ function LiveHubShell({ checkSession, reportDataError, scope, ...props }: ShellP
 
   return <HubLayout {...props} events={events} scope={scope} data={{
     overview: home.data, jobs: jobs.data, changeJob, reviewCount: waiting.data,
-    detectedAgents: agents.data?.agents, repoSetup: setup.data?.repo,
+    detectedAgents: agents.data?.agents, hookGuard: agents.data?.hookGuard, repoSetup: setup.data?.repo,
     controlsLive: { events, csrfToken: props.session.csrfToken, reportDataError },
     reviewLive: { events, csrfToken: props.session.csrfToken, reportDataError },
     knowledgeLive: { events, csrfToken: props.session.csrfToken, reportDataError },
@@ -180,7 +181,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   const projectId = scope.scopedId;
   const project = machine ? undefined : scope.selected;
   const showSetup = !!scope.selected && setupUnfinished(data.repoSetup);
-  const attention = fixture ? [] : reviewAttention(project ? [project] : projects ?? [], data.detectedAgents);
+  const attention = fixture ? [] : reviewAttention(project ? [project] : projects ?? [], data.detectedAgents, data.hookGuard);
   const waiting = (fixture ? reviewCount(data.overview, projectId)
     : (projectId ? data.reviewCount?.byRepo[projectId] : data.reviewCount?.total) ?? 0) + attention.length;
   const running = data.jobs?.filter(job => job.state.phase === "running" && job.progress);

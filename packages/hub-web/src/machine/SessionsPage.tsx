@@ -3,7 +3,8 @@ import type { MachineAgentSession, MachineProject } from "@mex/hub-contracts/mac
 import { Link, useLocation, useSearchParams } from "react-router-dom";
 import { Button } from "../components/primitives/button";
 import { useSessions } from "./activity-data";
-import type { ControlConnection } from "./data";
+import { useAgents, type ControlConnection } from "./data";
+import { restoreLine } from "./hook-cards";
 import { formatLocalClock, fullDateTime, localShortDate } from "./local-time";
 import { dashboardPath } from "./routes";
 import { SessionsDetail } from "./SessionsDetail";
@@ -31,6 +32,18 @@ export default function SessionsPage({ live, repoId, projects }: {
 }) {
   if (!live) return <p className={shared.pageState}>No sessions since setup.</p>;
   return <SessionsList live={live} repoId={repoId} projects={projects} />;
+}
+
+const WEEK_MS = 7 * 86_400_000;
+
+/** The quiet Activity lines for hooks MEX put back by itself this week (at most 3; the agent page keeps the rest). */
+function HookRestores({ live }: { live: ControlConnection }) {
+  const activity = useAgents(live.events).data?.hookGuard?.activity ?? [];
+  const recent = activity.filter(item => Date.now() - Date.parse(item.at) < WEEK_MS).slice(0, 3);
+  if (!recent.length) return null;
+  return <ul className={styles.restores} aria-label="Hooks MEX put back">
+    {recent.map(item => <li key={item.id}>{restoreLine(item, date => sessionTime({ running: false, lastSeenAt: date.toISOString() } as MachineAgentSession))}</li>)}
+  </ul>;
 }
 
 function SessionsList({ live, repoId, projects }: {
@@ -109,6 +122,7 @@ function SessionsList({ live, repoId, projects }: {
           <option value="30">Last 30 days</option>
         </select></label>
       </div>
+      <HookRestores live={live} />
       <div className={styles.split} data-open={!!id}>
         <section className={styles.list} aria-label="Agent sessions">
           {query.isPending && <p className={styles.notice} role="status">Loading sessions…</p>}

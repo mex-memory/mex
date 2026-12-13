@@ -173,3 +173,13 @@
   .table tr td:nth-child(n+4) { grid-column: span 2; text-align: start; }
   .mobileLabel { display: block; color: var(--muted-foreground); font-size: 11px; }
 }
+
+.restores {
+  display: grid;
+  gap: 2px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  color: var(--muted-foreground);
+  font-size: 13px;
+}

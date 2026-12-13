@@ -1,6 +1,6 @@
 import {
   MachineAgentRepairPreviewSchema, MachineAgentRepairRequestSchema, MachineAgentRepairResultSchema, MachineAgentsSnapshotSchema,
-  MachineAgentSnapshotSchema, MachineSettingsApplyRequestSchema, MachineSettingsApplyResultSchema, MachineSettingsSnapshotSchema,
+  MachineAgentSnapshotSchema, MachineHookRestoreRequestSchema, MachineHookRestoreResultSchema, MachineSettingsApplyRequestSchema, MachineSettingsApplyResultSchema, MachineSettingsSnapshotSchema,
   MachineUninstallSnapshotSchema,
 } from "@mex/hub-contracts/machine";
 import type { z } from "zod";
@@ -34,6 +34,16 @@ export function previewAgentRepair(agent: MachineAgent["id"], credentials: Crede
 export function repairAgent(preview: BrowserAgentRepair, credentials: Credentials) {
   const request = MachineAgentRepairRequestSchema.parse({ revision: preview.revision, previewToken: preview.previewToken });
   return requestJson(agentPath(preview.agentId) + "/repair", MachineAgentRepairResultSchema, post(credentials, request));
+}
+
+export function checkAgentsAgain(signal?: AbortSignal) {
+  return requestJson("/agents?refresh=1", MachineAgentsSnapshotSchema, { signal, timeoutMs: 50_000 });
+}
+
+export type HookAnswer = z.infer<typeof MachineHookRestoreRequestSchema>;
+export function answerHookQuestion(agent: MachineAgent["id"], answer: HookAnswer, credentials: Credentials) {
+  const request = MachineHookRestoreRequestSchema.parse(answer);
+  return requestJson(agentPath(agent).replace("/agents/", "/hook-guard/") + "/answer", MachineHookRestoreResultSchema, post(credentials, request));
 }
 
 export function getSettings(signal: AbortSignal) {
