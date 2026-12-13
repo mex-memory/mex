@@ -665,7 +665,9 @@ export type MachineJob = z.infer<typeof MachineJobSchema>;
 export type MachineJobActionRequest = z.infer<typeof MachineJobActionRequestSchema>;
 export type MachineChangeEvent = z.infer<typeof MachineChangeEventSchema>;
 
-export const MachineAgentIdSchema = z.enum(["claude-code", "codex", "copilot", "opencode"]);
+/** Full support: Claude Code and Codex. Every other agent gets a placeholder card. */
+export const MachineAgentIdSchema = z.enum(["claude-code", "codex"]);
+export const MachineOtherAgentIdSchema = z.enum(["cursor", "gemini", "copilot", "devin", "antigravity", "kiro", "opencode"]);
 const machinePathSchema = z.string().min(1).max(4096);
 const machineLabelSchema = z.string().min(1).max(512);
 const agentFileSchema = z.object({
@@ -680,7 +682,8 @@ export const MachineAgentSchema = z.object({
   name: machineLabelSchema,
   detected: z.boolean().optional(),
   statusNote: machineLabelSchema.optional(),
-  state: z.enum(["working", "needsRepair", "needsApproval", "notSetUp", "notFound"]),
+  /** blocked: something only the person or their administrator can change stops the hooks. */
+  state: z.enum(["working", "needsRepair", "needsApproval", "blocked", "notSetUp", "notFound"]),
   hooks: z.object({
     canVerify: z.boolean(),
     events: z.array(z.object({
@@ -693,7 +696,91 @@ export const MachineAgentSchema = z.object({
   errors: z.array(z.object({ at: isoTimeSchema, message: machineLabelSchema })).max(5),
   files: z.array(agentFileSchema).max(128),
   repair: z.enum(["browser", "terminal", "unavailable"]),
+  /** The agent's own version, read from its install folder; null when it can't be read. */
+  version: z.string().min(1).max(64).nullable().optional(),
+  /** Where the agent's settings live for the dashboard's environment. */
+  settingsPath: machinePathSchema.optional(),
+  /** "What MEX changed": the exact hook entries MEX added, as JSON lines. Nothing else from the file. */
+  mexLines: z.array(z.string().max(2048)).max(600).optional(),
+  /** Distinct problem codes this week, for the calm "N problems this week" line. */
+  problemsThisWeek: z.number().int().nonnegative().max(9999).optional(),
+  /** Why the hooks don't work, with its one fix. Absent when they do. */
+  problem: z.object({
+    code: z.string().min(1).max(64),
+    message: machineLabelSchema,
+    path: machinePathSchema.optional(),
+    line: z.number().int().positive().optional(),
+    /** False when only the person or their administrator can fix it. */
+    fixable: z.boolean(),
+  }).optional(),
+  /** Settings folders seen for this agent (CLAUDE_CONFIG_DIR / CODEX_HOME per terminal), each with its install state. */
+  homes: z.array(z.object({
+    path: machinePathSchema,
+    current: z.boolean(),
+    installed: z.number().int().nonnegative().max(32),
+    total: z.number().int().nonnegative().max(32),
+  })).max(8).optional(),
+  /** Repositories whose own settings turn hooks off. MEX never overrides them. */
+  repoSwitches: z.array(z.object({ repo: machineLabelSchema, path: machinePathSchema, message: machineLabelSchema })).max(16).optional(),
 });
+
+export const MachineOtherAgentSchema = z.object({
+  id: MachineOtherAgentIdSchema,
+  name: machineLabelSchema,
+  found: z.boolean(),
+});
+
+const hookGuardAgent = MachineAgentIdSchema;
+export const MachineHookGuardActivitySchema = z.object({
+  id: z.string().min(1).max(256),
+  agent: hookGuardAgent,
+  at: isoTimeSchema,
+  events: z.array(z.string().max(64)).max(12),
+  message: machineLabelSchema,
+});
+export const MachineHookGuardNeedSchema = z.object({
+  id: z.string().min(1).max(256),
+  agent: hookGuardAgent,
+  at: isoTimeSchema,
+  code: z.string().min(1).max(64),
+  message: machineLabelSchema,
+  path: machinePathSchema.optional(),
+  line: z.number().int().positive().optional(),
+  errorCode: z.string().max(32).optional(),
+  actions: z.array(z.enum(["put-back", "leave-off", "repair", "copy-bug-report"])).max(2),
+  /** False when only the person or their administrator can fix it. */
+  fixable: z.boolean(),
+  bugReport: z.string().max(8192).optional(),
+});
+export const MachineHookGuardSchema = z.object({
+  activity: z.array(MachineHookGuardActivitySchema).max(64),
+  needsYou: z.array(MachineHookGuardNeedSchema).max(32),
+});
+export const MachineHookRestoreRequestSchema = z.object({
+  questionId: z.string().min(1).max(256),
+  action: z.enum(["put-back", "leave-off"]),
+}).strict();
+export const MachineHookRestoreResultSchema = z.object({ resolved: z.boolean(), hookGuard: MachineHookGuardSchema });
+/** One row per problem code and agent, for the agent card's count and Settings > Health. */
+export const MachineHookProblemSchema = z.object({
+  agent: hookGuardAgent,
+  code: z.string().min(1).max(32),
+  meaning: machineLabelSchema,
+  fix: machineLabelSchema,
+  /** Sightings this week that MEX still has on record (it keeps the latest few per code). */
+  count: z.number().int().nonnegative().max(99999),
+  lastAt: isoTimeSchema,
+  escalated: z.boolean(),
+});
+export const MachineHookProblemsSchema = z.object({
+  since: isoTimeSchema,
+  problems: z.array(MachineHookProblemSchema).max(64),
+});
+export type MachineOtherAgent = z.infer<typeof MachineOtherAgentSchema>;
+export type MachineHookGuard = z.infer<typeof MachineHookGuardSchema>;
+export type MachineHookGuardNeed = z.infer<typeof MachineHookGuardNeedSchema>;
+export type MachineHookGuardActivity = z.infer<typeof MachineHookGuardActivitySchema>;
+export type MachineHookProblems = z.infer<typeof MachineHookProblemsSchema>;
 
 const machineSnapshot = {
   updatingSince: isoTimeSchema.optional(),
@@ -701,13 +788,15 @@ const machineSnapshot = {
 };
 export const MachineAgentsSnapshotSchema = z.object({
   ...machineSnapshot,
-  agents: z.array(MachineAgentSchema).max(4).optional(),
+  agents: z.array(MachineAgentSchema).max(2).optional(),
+  otherAgents: z.array(MachineOtherAgentSchema).max(7).optional(),
+  hookGuard: MachineHookGuardSchema.optional(),
   pathWarning: z.object({
     paths: z.array(machinePathSchema).min(1).max(8),
     hubEntry: machinePathSchema,
   }).optional(),
 });
-export const MachineAgentSnapshotSchema = MachineAgentsSnapshotSchema.omit({ agents: true }).extend({ agent: MachineAgentSchema.optional() });
+export const MachineAgentSnapshotSchema = MachineAgentsSnapshotSchema.omit({ agents: true, otherAgents: true }).extend({ agent: MachineAgentSchema.optional() });
 
 const repairChangeSchema = z.object({ path: machinePathSchema }).and(z.union([
   z.object({ diff: z.string().min(1).max(64 * 1024) }),

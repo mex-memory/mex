@@ -174,8 +174,8 @@ describe("machine Agents and Settings", () => {
       expect.objectContaining({ path: exclude, kind: "gitExclude" }),
     ]));
     expect(agents!.find(agent => agent.id === "codex")).toMatchObject({ state: "needsApproval", repair: "unavailable" });
-    expect(agents!.find(agent => agent.id === "copilot")?.hooks.events.every(({ status }) => status === "installed")).toBe(true);
-    expect(agents!.find(agent => agent.id === "opencode")?.hooks.events.every(({ status }) => status === "installed")).toBe(true);
+    // M7/O5: only Claude Code and Codex get full cards; the rest are placeholders.
+    expect(agents!.map(agent => agent.id)).toEqual(["claude-code", "codex"]);
     expect((await snapshot("/agents/claude-code", MachineAgentSnapshotSchema, data => !!data.agent)).agent).toEqual(claudeAgent);
 
     const settings = await waitSettings();
@@ -258,11 +258,15 @@ describe("machine Agents and Settings", () => {
   it("offers the real terminal command when the shim is missing or the config is unreadable", async () => {
     await installFixture();
     rmSync(join(home, "bin", process.platform === "win32" ? "mex-hook.exe" : "mex-hook"));
-    writeFileSync(claude(), "{ broken JSON");
-    expect((await waitAgents()).agents?.[0]).toMatchObject({ state: "needsRepair", repair: "terminal", hooks: { canVerify: false } });
+    expect((await waitAgents()).agents?.[0]).toMatchObject({ state: "needsRepair", repair: "terminal" });
     const response = await post(repairPreviewPath, {});
     expect(response.status).toBe(200);
     expect(MachineAgentRepairPreviewSchema.parse(await response.json())).toMatchObject({ type: "terminal", command: "mex install" });
+    // T3: a broken file is never rewritten, by Repair or anything else; the card names the line instead.
+    writeFileSync(claude(), "{ broken JSON");
+    const refreshed = MachineAgentsSnapshotSchema.parse(await (await request("/agents?refresh=1")).json());
+    expect(refreshed.agents?.[0]).toMatchObject({ state: "blocked", repair: "unavailable", hooks: { canVerify: false }, problem: { code: "settings-syntax", line: 1 } });
+    expect(readFileSync(claude(), "utf8")).toBe("{ broken JSON");
   });
 
   it("sends hooks on the fallback runner to the installer and says why", async () => {
@@ -319,7 +323,7 @@ describe("machine Agents and Settings", () => {
     await installFixture();
     writeFileSync(join(env.CODEX_HOME!, "config.toml"), "[features]\nhooks=false\n");
     expect((await waitAgents()).agents?.find(agent => agent.id === "codex")).toMatchObject({
-      state: "notSetUp", trust: "unknown", repair: "unavailable", statusNote: "Codex has hooks turned off.",
+      state: "blocked", trust: "unknown", repair: "unavailable", problem: { code: "agent-hooks-disabled", fixable: false },
     });
   });
 
