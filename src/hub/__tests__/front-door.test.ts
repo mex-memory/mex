@@ -85,6 +85,7 @@ describe("plain terminal output", () => {
     ["remote agent", output({ ...ssh, caller: "agent" })],
     ["agent browser refused", output(agent, { browser: "failed" })],
     ["end of terminal setup", output(local, { terminalSetup: true })],
+    ["end of terminal setup run by an agent", output(agent, { terminalSetup: true })],
     ["explicit hub run from a script", output({ ...local, caller: "script" })],
     ["background restart and custom home", output(local, { browser: "opened" }, { replacement: "stopped", home: { path: "/work/mex-data", isDefault: false } })],
     ["background start failed, port moved and terminal fallback", output(local, { backgroundFailed: true }, {

@@ -60,6 +60,14 @@ http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
 Prefer the terminal? mex setup --terminal"
 `;
 
+exports[`plain terminal output > prints end of terminal setup run by an agent without colour 1`] = `
+"See everything in your dashboard  http://127.0.0.1:41917/
+http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN
+or just type mex
+MEX was set up in the terminal, so nothing was opened for the person.
+To open MEX in their browser, run: mex"
+`;
+
 exports[`plain terminal output > prints end of terminal setup without colour 1`] = `
 "See everything in your dashboard  http://127.0.0.1:41917/
 http://127.0.0.1:41917/#token=EXAMPLE_SIGN_IN_TOKEN

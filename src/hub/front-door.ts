@@ -136,6 +136,8 @@ export function frontDoorLines(
 
   if (options.terminalSetup) {
     lines.push(`See everything in your dashboard  ${address}`, link, "or just type mex");
+    // An agent that asked for terminal setup left the person without the page: say how to open it.
+    if (door.caller === "agent") lines.push("MEX was set up in the terminal, so nothing was opened for the person.", "To open MEX in their browser, run: mex");
   } else if (door.caller === "script") {
     lines.push(`MEX: ${address}`, "Sign in on this browser with this link (it works once, for 5 minutes):", link);
   } else if (options.browser === "opened" && door.caller === "agent") {

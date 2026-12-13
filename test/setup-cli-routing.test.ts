@@ -1,4 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const mocks = vi.hoisted(() => ({ hub: vi.fn(), entry: vi.fn(), capture: vi.fn(), repoStart: vi.fn() }));
 vi.mock("../src/repo-start/command.js", () => ({ runRepoStart: mocks.repoStart }));
@@ -61,6 +64,32 @@ describe("setup entry points", () => {
     expect(process.exitCode).toBe(1);
     expect(mocks.hub).not.toHaveBeenCalled();
     expect(mocks.entry).not.toHaveBeenCalled();
+  });
+
+  describe("when an agent sets up MEX", () => {
+    beforeEach(() => {
+      vi.stubEnv("CLAUDECODE", "1");
+      // A home away from the checkout, so the checkout is a place MEX may set up.
+      const home = mkdtempSync(join(tmpdir(), "mex-routing-"));
+      for (const name of ["MEX_HOME", "HOME", "USERPROFILE"]) vi.stubEnv(name, home);
+      mocks.repoStart.mockResolvedValue({ exitCode: 0, place: "git", turnedOn: true, projectId: "p1" });
+      mocks.hub.mockResolvedValue(0);
+    });
+    // The agent's plain `mex setup` is `mex`: free setup, then the page opens for the person.
+    it.each([[[]], [["setup"]], [["setup", "--no-wait"]]] as const)("%j runs the free setup and opens the page", async (args) => {
+      const { program } = await import("../src/cli.js");
+      await program.parseAsync([...args], { from: "user" });
+      expect(mocks.repoStart).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ interactive: false, freeOnly: true }));
+      expect(mocks.hub).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ openBrowser: true, noTerminalServer: true }));
+    });
+
+    // An explicit --terminal stays what it says; the agent is told how to open the page.
+    it("still sets up in the terminal for an explicit --terminal, without opening the page", async () => {
+      const { program } = await import("../src/cli.js");
+      await program.parseAsync(["setup", "--terminal", "--no-wait"], { from: "user" });
+      expect(mocks.repoStart).toHaveBeenCalledExactlyOnceWith({ wait: false });
+      expect(mocks.hub).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ openBrowser: false, terminalSetup: true }));
+    });
   });
 
   it("describes setup as the alias of `mex` with no 0.8 flags in --help", async () => {
