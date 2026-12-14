@@ -599,7 +599,11 @@ export const MachineSetupPathSchema = z.object({ folder: MachineSetupFolderSchem
 
 export const MachineSetupStartRequestSchema = z.object({
   requestId: z.string().uuid(),
-  repos: z.array(z.object({ path: setupPath, withoutGit: z.boolean().optional() }).strict()).min(1).max(32),
+  repos: z.array(z.object({
+    path: setupPath, withoutGit: z.boolean().optional(),
+    /** Explicitly repeat free setup for this registered checkout. */
+    rerunFor: MachineSetupRepoIdSchema.optional(),
+  }).strict()).min(1).max(32),
 }).strict();
 /** C4: point a repo whose folder moved at its new folder. */
 export const MachineLocateRequestSchema = z.object({

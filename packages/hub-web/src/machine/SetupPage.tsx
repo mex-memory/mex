@@ -3,6 +3,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { MachineProject, MachineRepoSetup, MachineSetup, MachineSetupRepoStatus, MachineSetupRun } from "@mex/hub-contracts/machine";
 import { ArrowRight } from "lucide-react";
 import { Link, useLocation } from "react-router-dom";
+import { Button } from "../components/primitives/button";
 import type { ControlConnection } from "./data";
 import { JobStateBadge } from "./JobStatus";
 import { repoPrefix } from "./review-model";
@@ -151,7 +152,7 @@ type Scope = { project?: MachineProject; projects: MachineProject[]; search: str
 
 function ConnectedSetup({ project, projects, search, live }: Scope & { live: ControlConnection }) {
   const client = useQueryClient();
-  const { query, repo, controls, pending, feedback } = useLiveSetup(live, project?.id);
+  const { query, repo, controls, rerun, pending, feedback } = useLiveSetup(live, project?.id);
   const { repos, issue, updatingSince } = query.data ?? {};
   const runs = useSetupRuns(live);
   const rows = runs.data?.runs ?? [];
@@ -159,12 +160,23 @@ function ConnectedSetup({ project, projects, search, live }: Scope & { live: Con
   const run = project && rows.find(run => run.path === path && (run.repoId === null || run.repoId === project.id));
   const active = !project && currentSetup(rows).filter(run => setupInProgress(run) || setupNeedsHelp(run));
   const loaded = (project ? repo : repos) !== undefined;
+  const canRepeat = run ? run.state === "done" || run.state === "doneWithGaps"
+    : runs.isSuccess && repo && !repo.steps.some(step => step.kind !== "learn-deeper" &&
+      ["queued", "running", "paused", "waiting"].includes(step.state));
   return (
     <>
       {(feedback || issue || loaded && updatingSince) && (
         <p className={shared.muted} role="status">{feedback || issue || "Updating setup…"}</p>
       )}
       {run && !repo?.missingCheckout && <SetupRunCard key={run.runId} run={run} live={live} />}
+      {canRepeat && project && repo && !repo.missingCheckout && <section className={styles.summary}>
+        <div>
+          <h2>Refresh this checkout</h2>
+          <p>Restore repo files and update the code map in <code>{repo.checkout}</code>.</p>
+        </div>
+        <Button type="button" variant="outline" disabled={pending || !!issue || live.events === "reconnecting"}
+          onClick={() => rerun(project.kind === "folder")}>Run free setup again</Button>
+      </section>}
       {active && active.length > 0 && <Link className={shared.textLink} to={"/setup/quick" + search}>Open Quick setup <ArrowRight aria-hidden="true" /></Link>}
       {!loaded ? <PageRequestState name="Setup" error={query.isError} loading={!query.isError && !issue} retry={() => void query.refetch()} />
         : !project ? <SetupRepos projects={projects} repos={repos} search={search} />

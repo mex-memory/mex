@@ -104,7 +104,7 @@ function request(path: string, body?: unknown, over: Record<string, string> = {}
   });
 }
 
-async function start(repos: Array<{ path: string; withoutGit?: boolean }>, requestId = randomUUID()) {
+async function start(repos: Array<{ path: string; withoutGit?: boolean; rerunFor?: string }>, requestId = randomUUID()) {
   const response = await request("/start", { requestId, repos });
   expect(response.status, await response.clone().text()).toBe(200);
   return MachineSetupStartSchema.parse(await response.json()).repos;
@@ -166,6 +166,28 @@ it("R2 canonicalizes aliases and refuses queued or completed duplicates", async 
   expect(setupCount()).toBe(1);
   await drain();
   expect(await start([{ path: alias }])).toMatchObject([{ outcome: "alreadySetUp", reason: "Already set up" }]);
+});
+
+it("only repeats free setup for the requested checkout, once per request", async () => {
+  const path = fs.realpathSync.native(repo("restore"));
+  await start([{ path }]);
+  await drain();
+  const [current] = await start([{ path }]);
+  expect(current?.outcome).toBe("alreadySetUp");
+  const rerunFor = current!.repoId!;
+  expect(await start([{ path, rerunFor: "g-" + "0".repeat(24) }])).toMatchObject([{ outcome: "refused" }]);
+  expect(await start([{ path: repo("new"), rerunFor }])).toMatchObject([{ outcome: "refused" }]);
+  const nested = join(path, "src");
+  fs.mkdirSync(nested);
+  expect(await start([{ path: nested, rerunFor }])).toMatchObject([{ outcome: "refused" }]);
+  const id = randomUUID();
+  const queued = await start([{ path, rerunFor }], id);
+  expect(queued).toMatchObject([{ outcome: "queued" }]);
+  expect(await start([{ path, rerunFor }])).toMatchObject([{ outcome: "alreadySettingUp" }]);
+  await drain();
+  expect(await start([{ path, rerunFor }], id)).toEqual(queued);
+  expect(await start([{ path }])).toMatchObject([{ outcome: "alreadySetUp" }]);
+  expect(setupCount()).toBe(2);
 });
 
 it("R3 gives a nested Git repo its own index, code map and rule and command inputs", async () => {

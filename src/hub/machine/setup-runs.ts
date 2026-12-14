@@ -8,6 +8,7 @@ import { ensureBackground, markPending } from "../../record/background.js";
 import { openRecordReadOnly, WRITER_TIMEOUT_MS, type RecordReader, type RecordWriter } from "../../record/index.js";
 import { enqueueJobIn, inJobTransaction, requestJob, type JobRow } from "../../record/jobs.js";
 import { recordLocation, type LocationOptions, type RecordLocation } from "../../record/location.js";
+import { absolutePath } from "../../record/project.js";
 import { recordBusy, waitForRecordWriter } from "../../record/writer-wait.js";
 import { displayPath } from "../../repo-start/place.js";
 import { readFactFile, type SetupRun } from "../../repo-start/facts.js";
@@ -239,9 +240,16 @@ export function startSetupRuns(writer: RecordWriter, body: unknown, env: NodeJS.
     const existing = replay();
     if (existing) return MachineSetupStartSchema.parse(JSON.parse(existing));
     let active = Number(writer.db.prepare(`SELECT count(*) AS n FROM jobs WHERE kind=? AND state IN ('queued','running','waiting','paused')`).get(REPO_SETUP)?.n ?? 0);
-    const start = { repos: repos.map(({ path }, i): Selection => {
+    const start = { repos: repos.map(({ path, rerunFor }, i): Selection => {
       const place = places[i]!;
       if (typeof place === "string") return { path, outcome: "refused", reason: place };
+      const checkout = writer.db.prepare("SELECT project_id FROM checkouts WHERE path=?").get(place.root);
+      const repoId = checkout && String(checkout.project_id);
+      // A new symlink or a missing nested repo must not redirect a repeat to a
+      // different checkout. Keep Windows drive and folder case equivalent.
+      if (rerunFor && (repoId !== rerunFor || place.root !== absolutePath(path))) {
+        return { path, outcome: "refused", reason: "The repo folder changed. Reopen setup to check its location." };
+      }
       const previous = setupForPath(writer, place.root);
       if (!previous) {
         const [earlier] = terminalRunsBeforeSetupJobs(readWriter(writer), writer.location, place.root);
@@ -252,10 +260,8 @@ export function startSetupRuns(writer: RecordWriter, body: unknown, env: NodeJS.
         const reason = setupParams(previous).source === "terminal" ? SETTING_UP : "Already in the queue";
         return { path, outcome: "alreadySettingUp", reason, runId: previous.id, repoId: setupCheckpoint(previous).repoId };
       }
-      const checkout = writer.db.prepare("SELECT project_id FROM checkouts WHERE path=?").get(place.root);
-      const repoId = checkout && String(checkout.project_id);
-      const recorded = repoId && readFactFile<SetupRun>(writer.location, repoId, "setup.json");
-      if (repoId && (recorded && (recorded.checkout === undefined || recorded.checkout === place.root)
+      const recorded = repoId && !rerunFor && readFactFile<SetupRun>(writer.location, repoId, "setup.json");
+      if (!rerunFor && repoId && (recorded && (recorded.checkout === undefined || recorded.checkout === place.root)
         || previous && (previous.state === "done" || previous.state === "done with gaps"))) {
         return { path, outcome: "alreadySetUp", reason: "Already set up", repoId };
       }

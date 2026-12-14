@@ -4,7 +4,7 @@ import type { MachineDeepAgentId, MachineDeepOffer, MachineSetupLearning, Machin
 import { HubProblemError } from "./api";
 import { queryOptions, type ControlConnection } from "./data";
 import { knowledgeSaveError, retryKnowledgeBusy, useKnowledgeWrite } from "./knowledge-write-state";
-import { getSetup, setupActions } from "./setup-api";
+import { chooseRepoActions, getSetup, setupActions } from "./setup-api";
 import type { SetupControls, SetupPreview } from "./types";
 
 export function useLiveSetup({ events, csrfToken, reportDataError }: ControlConnection, repoId?: string) {
@@ -73,7 +73,17 @@ export function useLiveSetup({ events, csrfToken, reportDataError }: ControlConn
       if (questions.length) apply(key => api.answer({ action: "skipAll", questions }, key), questionsSaved);
     },
   };
-  return { query, repo, controls, pending: write.pending, feedback: write.status ?? feedback };
+  function rerun(withoutGit: boolean) {
+    if (!raw || raw.missingCheckout || raw.repoId !== repoId) return;
+    const selection = { path: raw.checkout, rerunFor: raw.repoId, ...(withoutGit && { withoutGit }) };
+    apply(requestId => chooseRepoActions(csrfToken).start({ requestId, repos: [selection] }), result => {
+      const item = result.repos[0];
+      if (item?.outcome !== "queued") setFeedback(item?.reason ?? "Couldn’t start setup. Try again.");
+      void client.invalidateQueries({ queryKey: ["setup"] });
+      void client.invalidateQueries({ queryKey: ["jobs"] });
+    });
+  }
+  return { query, repo, controls, rerun, pending: write.pending, feedback: write.status ?? feedback };
 }
 
 export function useDeepOffers(repoIds: string[], agent: MachineDeepAgentId | undefined, live?: ControlConnection, preview?: SetupPreview) {

@@ -79,6 +79,27 @@ const steps = () => within(screen.getByRole("region", { name: "Setup steps" }));
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
 
+it("repeats only free setup for the displayed checkout and explains a stale selection", async () => {
+  const user = userEvent.setup();
+  const checkout = project.checkouts[0].path;
+  const fetch = app(url, path => {
+    if (path === scoped()) return Response.json({ repo: setup({ steps: [{ ...graph, state: "done" }] }) });
+    if (path === base + "/start") return Response.json({
+      repos: [{ path: checkout, outcome: "refused", reason: "The repo folder changed." }],
+    });
+  });
+  await user.click(await screen.findByRole("button", { name: "Run free setup again" }));
+  expect(await screen.findByText("The repo folder changed.")).toBeVisible();
+  const posts = fetch.mock.calls.filter(([, init]) => init?.method === "POST");
+  expect(posts).toHaveLength(1);
+  const [path, init] = posts[0]!;
+  expect(path).toBe(base + "/start");
+  expect(new Headers(init?.headers).get("x-mex-csrf")).toBe(csrf);
+  expect(JSON.parse(String(init?.body))).toEqual({
+    requestId: expect.any(String), repos: [{ path: checkout, rerunFor: project.id }],
+  });
+});
+
 it("opens live Setup, switches repos, and links to the Deep analysis offer without requesting a quote", async () => {
   const user = userEvent.setup();
   const repo = setup({ offerRevision: revision });
