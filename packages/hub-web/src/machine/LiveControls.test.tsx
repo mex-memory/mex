@@ -204,6 +204,30 @@ it("polls live agent status every ten seconds when events are unavailable", asyn
   expect(fetch.mock.calls.filter(([url]) => url === "/api/v1/agents").length).toBeGreaterThan(reads);
 });
 
+it("distinguishes installed hooks from an observed session and clears a silent failure on recovery", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  const claude = { ...data.agents.agents[0], lastFiredAt: null };
+  const codex = { ...data.agents.agents[1], state: "working", trust: "approved", lastFiredAt: new Date().toISOString(),
+    statusNote: "Previously observed a hook." };
+  const stopped = { id: "q1", agent: "codex", at: new Date().toISOString(), code: "hooks-stopped", message: "No hooks",
+    actions: ["repair", "copy-bug-report"], bugReport: "Code: hooks-stopped", fixable: true };
+  let pending = true;
+  app("/agents", url => url === "/api/v1/agents" ? Response.json({
+    agents: [claude, codex], hookGuard: { activity: [], needsYou: pending ? [stopped] : [] },
+  }) : undefined);
+  const card = within(await screen.findByRole("article", { name: "Codex" }));
+  expect(screen.getByRole("article", { name: "Claude Code" })).toHaveTextContent("Hooks installed");
+  expect(card.getByText("Needs you")).toBeVisible();
+  expect(card.getByText(/Start a new Codex session/)).toBeVisible();
+  expect(card.getByRole("button", { name: "Copy bug report" })).toBeVisible();
+  expect(card.queryByText(/Connected|All in place|Previously observed/)).not.toBeInTheDocument();
+  expect(card.queryByRole("button", { name: "Put them back" })).not.toBeInTheDocument();
+  pending = false;
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+  await waitFor(() => expect(card.getByText("Connected")).toBeVisible());
+  expect(card.queryByRole("button", { name: "Copy bug report" })).not.toBeInTheDocument();
+});
+
 it("T12: after Put them back, the agent card keeps a short Put back note until the next check", async () => {
   const user = userEvent.setup();
   const claude: MachineAgent = { ...missing.agents[0], detected: true, errors: [] };

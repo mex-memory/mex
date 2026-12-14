@@ -10,11 +10,11 @@ import { useAgents, useAgent, useAgentRepair, useCheckAgentsAgain, useHookAnswer
 import { knowledgeSaveError, useKnowledgeWrite } from "./knowledge-write-state";
 import { AgentDetail } from "./AgentDetail";
 import { AgentRepairDialog } from "./AgentRepairDialog";
-import { hookCardText } from "./hook-cards";
+import { hasVerifiedHooks, hookCardText } from "./hook-cards";
 import { formatLocalClock, localDateTime, relativeTime } from "./local-time";
 import { HookAnswerNote, HookQuestion } from "./ReviewAttention";
 import type { AgentRepairPreview, AgentsPreview, MachineAgent } from "./types";
-import { ControlToast, PageRequestState, type PageLoad } from "./ui";
+import { ControlToast, CopyButton, PageRequestState, type PageLoad } from "./ui";
 import shared from "./machine.module.css";
 import styles from "./agents.module.css";
 
@@ -36,7 +36,9 @@ function missingCount(agent: MachineAgent) {
 export function agentPill(agent: MachineAgent, question?: MachineHookGuardNeed): Pill {
   if (question) return { label: "Needs you", tone: "warn", icon: TriangleAlert };
   switch (agent.state) {
-    case "working": return { label: "Connected", tone: "good", icon: CircleCheck };
+    case "working": return hasVerifiedHooks(agent)
+      ? { label: "Connected", tone: "good", icon: CircleCheck }
+      : { label: "Hooks installed", tone: "off", icon: Plug };
     case "needsApproval": return { label: "Waiting for your approval", tone: "warn", icon: ShieldAlert };
     case "blocked": return { label: "Needs you", tone: "warn", icon: TriangleAlert };
     case "needsRepair": {
@@ -158,7 +160,8 @@ export function AgentCard({ agent, question, answered, restored, live, onRepair,
       </header>
       {asked && question && <>
         <div className={styles.notice} role="note"><p>{asked.claim} {asked.reason}</p></div>
-        <HookQuestion need={question} live={live} className={styles.actionsRow} />
+        {question.actions.includes("put-back") && <HookQuestion need={question} live={live} className={styles.actionsRow} />}
+        {question.bugReport && <div className={styles.actionsRow}><CopyButton text={question.bugReport} label="Copy bug report" /></div>}
       </>}
       {!question && answered && <>
         <div className={styles.notice} role="note"><p>{hookCardText(answered.need).claim}</p></div>
@@ -187,10 +190,10 @@ export function AgentCard({ agent, question, answered, restored, live, onRepair,
           </div>
         ))}
         <dl className={styles.facts}>
-          <div><dt>Hooks</dt><dd>{hooksLine(agent, restored)}</dd></div>
+          <div><dt>Hooks</dt><dd>{question?.code === "hooks-stopped" ? "No recent signal" : hooksLine(agent, restored)}</dd></div>
           <div><dt>Last session</dt><dd>{agent.lastFiredAt ? <AgentTime at={agent.lastFiredAt} /> : "None yet"}</dd></div>
           <div><dt>Its settings</dt><dd>{agent.settingsPath ? <code>{agent.settingsPath}</code> : "Couldn’t find its settings folder"}</dd></div>
-          <div><dt>Problems this week</dt><dd>{problems
+          <div><dt>Problems this week</dt><dd>{question && !problems ? asked?.category : problems
             ? <><Link to={HEALTH_PATH + search}>{problems} {problems === 1 ? "problem" : "problems"}</Link> · your agent kept working</> : "None"}</dd></div>
         </dl>
         {agent.homes && agent.homes.length > 1 && (
@@ -205,7 +208,7 @@ export function AgentCard({ agent, question, answered, restored, live, onRepair,
           </div>
         )}
         <WhatMexChanged agent={agent} />
-        {agent.statusNote && agent.state !== "needsApproval" && !agent.problem && <p className={styles.panelNote}>{agent.statusNote}</p>}
+        {agent.statusNote && agent.state !== "needsApproval" && !agent.problem && !question && <p className={styles.panelNote}>{agent.statusNote}</p>}
         <footer className={styles.actionsRow}>
           <RepairButton agent={agent} fallback={() => details.current ?? card.current} onRepair={onRepair} />
           {!detail && <Link aria-label={"Details for " + agent.name} className={styles.detailsLink} ref={details} to={"/settings/agents/" + agent.id + search}>
@@ -264,7 +267,10 @@ function ConnectedAgents({ live }: { live: ControlConnection }) {
 }
 
 function guardFor(hookGuard: MachineHookGuard | undefined, agent: MachineAgent["id"], answers: readonly HookAnswered[] = []) {
-  const question = hookGuard?.needsYou.find(need => need.agent === agent && need.code === "removed-again");
+  const needs = hookGuard?.needsYou.filter(need => need.agent === agent);
+  const question = needs?.find(need => need.code === "removed-again")
+    ?? needs?.find(need => need.code === "hooks-stopped")
+    ?? needs?.find(need => need.code === "hook-error");
   const restored = hookGuard?.activity.find(item => item.agent === agent && Date.now() - Date.parse(item.at) < DAY_MS);
   const answered = question ? undefined : answers.find(item => item.need.agent === agent);
   return { question, restored, answered };

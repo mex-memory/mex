@@ -1,4 +1,11 @@
 import type { MachineHookGuardActivity, MachineHookGuardNeed } from "@mex/hub-contracts/machine";
+import type { MachineAgent } from "./types";
+
+// A past event can't confirm trust in another configuration folder.
+export function hasVerifiedHooks(agent: MachineAgent) {
+  return !!agent.lastFiredAt && agent.hooks.canVerify && (agent.id !== "codex" || agent.trust === "approved")
+    && (agent.homes?.length ?? 0) <= 1;
+}
 
 export const AGENT_LABELS: Record<MachineHookGuardNeed["agent"], string> = { "claude-code": "Claude Code", codex: "Codex" };
 
@@ -23,13 +30,13 @@ export function hookCardText(need: Pick<MachineHookGuardNeed, "agent" | "code" |
     };
     case "hooks-stopped": return {
       category: "Hooks stopped working",
-      claim: `${name} ran sessions, but MEX’s hooks never fired in them.`,
-      reason: "Repair puts the hooks back in order. If it keeps happening, copy a bug report.",
+      claim: `MEX didn’t receive any hooks from a recent ${name} session.`,
+      reason: `Start a new ${name} session with hooks enabled. MEX checks again within a few minutes. If the warning stays, copy a bug report.`,
     };
     case "hook-error": return {
       category: "A hook problem keeps happening",
       claim: `${name}: ${need.message.replace(/\.$/u, "")}.`,
-      reason: "Your agent kept working. Repair the hooks; if it happens again, copy a bug report.",
+      reason: "Your agent kept working. Check its hooks and copy a bug report if it happens again.",
     };
     case "settings-syntax": return {
       category: "Settings file has an error",

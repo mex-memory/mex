@@ -39,7 +39,9 @@ function HookFooter({ need, answered, live, search }: { need: MachineHookGuardNe
   params.set("repair", "1");
   return <div className={styles.actions}>
     <div className={styles.buttons}>
-      {need.actions.includes("repair")
+      {need.code === "hooks-stopped"
+        ? <Link className={styles.primaryLink} to={agentPath + search}>Check hooks</Link>
+        : need.actions.includes("repair")
         ? <Link className={styles.primaryLink} to={agentPath + "?" + params}>Repair</Link>
         : <Link className={styles.primaryLink} to={agentPath + search}>Show me how</Link>}
       {need.bugReport && <CopyButton text={need.bugReport} label="Copy bug report" />}

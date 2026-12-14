@@ -14,6 +14,7 @@ import { queryOptions, type ControlConnection } from "./data";
 import { useDeepRun } from "./useDeepRun";
 import { analysisResultDetail, analysisResultTitle, deepOfferHref } from "./deep-analysis-links";
 import { ActivityChart, KnowledgeChart } from "./HomeCharts";
+import { hasVerifiedHooks } from "./hook-cards";
 import { jobHash, runHref } from "./job-links";
 import { jobIsActive, jobLabel, jobProgressPercent, JobStatus } from "./JobStatus";
 import { localShortDate, relativeTime } from "./local-time";
@@ -239,9 +240,7 @@ function AgentStatus({ agents, project, attention, search }: Pick<HomePageProps,
       agent.repoSwitches?.some(item => item.repo === project?.name)) continue;
     if (attention?.some(row => row.type === "codex" && agent.id === "codex" ||
       row.type === "hook" && row.need.agent === agent.id && row.answered !== "put-back")) continue;
-    // A historic hook event can't confirm trust in another configuration folder.
-    const verified = agent.lastFiredAt && (agent.id !== "codex" || agent.trust === "approved") && (agent.homes?.length ?? 0) <= 1;
-    (verified ? connected : installed).push(agent.name);
+    (hasVerifiedHooks(agent) ? connected : installed).push(agent.name);
   }
   return <Link className={styles.agentStatus} to={dashboardPath("agents") + search}>
     {connected.length > 0 && <span>{list.format(connected)} connected</span>}

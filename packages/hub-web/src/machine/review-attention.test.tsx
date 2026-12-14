@@ -57,6 +57,14 @@ describe("hook cards on Home and Review", () => {
     expect(screen.getByText("mex doctor hooks")).toBeVisible();
   });
 
+  it("opens the agent's hook checks when sessions go silent but the hooks are installed", () => {
+    const [card] = reviewAttention(none, [], guard(need({ agent: "codex", code: "hooks-stopped", actions: ["repair", "copy-bug-report"], bugReport: "Code: hooks-stopped" })));
+    render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><ReviewAttention card={card!} /></MemoryRouter></QueryClientProvider>);
+    expect(screen.getByRole("link", { name: "Check hooks" })).toHaveAttribute("href", "/settings/agents/codex");
+    expect(screen.getByRole("button", { name: "Copy bug report" })).toBeVisible();
+    expect(screen.queryByRole("link", { name: "Repair" })).not.toBeInTheDocument();
+  });
+
   it("T14: a repeating problem offers Repair and Copy bug report; locked or one killed never reach a card", () => {
     const [card] = reviewAttention(none, [], guard(need({ code: "hook-error", errorCode: "panic", actions: ["repair", "copy-bug-report"], message: "A hook crashed.", bugReport: "Code: panic" })));
     render(<QueryClientProvider client={new QueryClient()}><MemoryRouter><ReviewAttention card={card!} /></MemoryRouter></QueryClientProvider>);

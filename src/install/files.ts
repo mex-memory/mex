@@ -267,12 +267,23 @@ export function replaceFile(path: string, expected: Snapshot, desired: Snapshot)
   mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
   if (!samePath(installPath(path), path)) throw new Error(`Installation path was redirected: ${path}`);
   const temporary = join(dirname(path), `.mex-install-${process.pid}-${randomBytes(8).toString("hex")}`);
+  let created = false;
   try {
-    writeFileSync(temporary, Buffer.from(desired.data, "base64"), { flag: "wx", mode: desired.mode });
+    const fd = openSync(temporary, "wx", desired.mode);
+    created = true;
+    try { writeFileSync(fd, Buffer.from(desired.data, "base64")); }
+    finally { closeSync(fd); }
     chmodSync(temporary, desired.mode);
     if (!equalSnapshot(readSnapshot(path), expected)) throw new Error(`File changed during installation: ${path}`);
     renameSync(temporary, path);
-  } finally {
-    try { unlinkSync(temporary); } catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  } catch (error) {
+    if (created) {
+      try { unlinkSync(temporary); } catch { /* Keep the original write failure. */ }
+    }
+    // Jobs compare consecutive causes. A new scratch name each time would defeat their retry limit.
+    if (error instanceof Error && (error as NodeJS.ErrnoException).path === temporary) {
+      error.message = error.message.replaceAll(temporary, () => `temporary file for ${path}`);
+    }
+    throw error;
   }
 }
