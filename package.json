@@ -21,6 +21,7 @@
   },
   "files": [
     "dist",
+    "!dist/hub-legacy",
     "skills",
     "templates",
     "LICENSE",
