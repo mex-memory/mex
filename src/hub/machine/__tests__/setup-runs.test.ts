@@ -523,7 +523,7 @@ it("checks machine hooks once for a group and checks again when a later repo is 
   await drain();
   expect(install).toHaveBeenCalledTimes(1);
   expect((await list()).map(run => run.steps[0]?.text)).toEqual([
-    "Connected Claude Code and Codex", "Connected Claude Code and Codex",
+    "Set up hooks for Claude Code and Codex", "Set up hooks for Claude Code and Codex",
   ]);
   await start([{ path: repo("hook-later") }]);
   await drain();

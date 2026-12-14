@@ -46,7 +46,7 @@ function run(repo: typeof api, state: MachineSetupRun["state"]): MachineSetupRun
     ...(state === "needsYou" || state === "failed" ? { problem: { ...retryProblem, actions: [...retryProblem.actions] } } : {}),
     ...(state === "waiting" ? { problem: { message: "Not enough disk space to finish setup", actions: ["retry"] } } : {}),
     steps: [
-      { kind: "agents", state: early ? "pending" : "done", text: early ? "Checking your agents" : "Connected Claude Code and Codex" },
+      { kind: "agents", state: early ? "pending" : "done", text: early ? "Checking your agents" : "Set up hooks for Claude Code and Codex" },
       { kind: "files", state: early ? "pending" : state === "needsYou" || state === "failed" ? "failed" : "done", text: early ? "Reading repo files" : "Read 2,431 files" },
       { kind: "rules", state: early ? "pending" : "done", text: early ? "Reading commands and rule files" : "Found 14 commands and 3 rule files",
         ...(early ? {} : { details: ["AGENTS.md, CLAUDE.md, packages/billing/CLAUDE.md"] }) },

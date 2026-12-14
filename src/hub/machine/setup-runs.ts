@@ -113,7 +113,7 @@ function projectRun(read: Read, row: JobRow) {
     { kind: "agents", state: checkpoint.hooks ? checkpoint.hooks.off || checkpoint.hooks.slow ? "gaps" : checkpoint.hooks.names?.length ? "done" : "skipped"
       : checkpoint.next === "hooks" ? localState : checkpoint.next === "children" ? "skipped" : "pending",
       text: checkpoint.hooks?.off ? "MEX couldn't connect your agents" : checkpoint.hooks?.slow ? "The agent connection is still starting"
-        : hookNames?.length ? `Connected ${hookNames.join(" and ")}`
+        : hookNames?.length ? `Set up hooks for ${hookNames.join(" and ")}`
         : checkpoint.hooks?.absent ? "No supported agents found" : checkpoint.hooks || params.source === "terminal" && checkpoint.next === "children" ? "Agent connection wasn’t verified for this run" : "Checking your agents" },
     { kind: "files", state: skipped && index?.state === "done" ? "gaps" : stepState(index),
       text: readFiles ? `Read ${norm(index.results)} files` : "Reading repo files",
