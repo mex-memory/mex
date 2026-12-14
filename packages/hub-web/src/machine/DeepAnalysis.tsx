@@ -122,7 +122,9 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
   const controlsLocked = !!busy || !!run.pending;
   const quietStatus = !message && !run.pending && !busy && (done || run.wait?.ahead || (run.state === "running" && !run.wait));
   const stableStatus = run.wait?.ahead ? run.wait.reason : statusOf(run);
-  const shownRules = done ? run.rules.filter(rule => !run.questions.some(question => question.id === rule.id)) : run.rules;
+  const shownRules = done ? run.rules.filter(rule =>
+    rule.status !== "dropped" && !run.questions.some(question => question.id === rule.id)) : run.rules;
+  const dropped = done && !compact ? run.rules.filter(rule => rule.status === "dropped") : [];
 
   async function action(kind: MachineJobActionRequest["action"]) {
     if (inFlight.current || controlsLocked) return;
@@ -213,6 +215,10 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
         </div></li>;
       })}</ul>
     </section>}
+    {!!dropped.length && <details className={styles.dropped}>
+      <summary>Why {dropped.length === 1 ? "this candidate was" : "these candidates were"} dropped ({dropped.length.toLocaleString()})</summary>
+      <RuleRows rows={dropped} repoId={project.id} search={search} />
+    </details>}
     <DeepStopDialog open={dialog} afterBatch={run.state === "running"} onOpenChange={setDialog} initialFocus={keep}
       finalFocus={() => confirmed.current ? title.current : stop.current} onConfirm={() => {
         confirmed.current = true;

@@ -24,6 +24,8 @@
 .ruleState[data-state="trial"] svg { color: var(--success); }
 .ruleState[data-state="question"] svg { color: var(--warning); }
 .ruleState[data-state="dropped"] svg { color: var(--destructive); }
+.dropped summary { cursor: pointer; color: var(--link); padding-block: 8px; width: fit-content; }
+.dropped[open] summary { margin-bottom: 6px; }
 .stopAction { color: var(--foreground); background: var(--danger-soft); border-color: var(--destructive); }
 .stopAction:hover { color: var(--foreground); background: var(--muted); }
 

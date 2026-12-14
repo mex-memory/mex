@@ -302,7 +302,8 @@ test("K1 follows progress without announcing each count and restores keyboard fo
 
 const scenes: Array<[string, MachineDeepRun, string]> = [
   ["no new rules", { ...running, state: "done with gaps", current: undefined, progress: undefined,
-    outcome: { sources: 391, learned: 0, trials: 0, dropped: 4 }, rules: [], questions: [] }, "Deep analysis found no new rules"],
+    outcome: { sources: 391, learned: 0, trials: 0, dropped: 42 },
+    rules: Array.from({ length: 42 }, (_, i) => ({ ...rules[2]!, id: "drop-" + i, text: "Keep names short " + i })), questions: [] }, "Deep analysis found no new rules"],
   ["waiting", { ...running, state: "queued", current: undefined, progress: undefined, rules: [], wait: { reason: "Another repo is first in line.", ahead: { name: "acme/web", seconds: 1080 }, position: 2 } }, "Waiting in line"],
   ["limit", { ...running, state: "waiting", current: undefined, wait: { reason: "Limit reached.", until: at } }, "Limit reached."],
   ["finished", { ...running, state: "done", current: undefined, progress: undefined, outcome: { sources: 25, learned: 2, trials: 1, dropped: 1 }, rules: rules.slice(1), questions: [rules[3]!],
@@ -318,10 +319,22 @@ for (const [name, run, label] of scenes) {
     if (name === "failed") await expect(page.getByRole("button", { name: "Try again" })).toBeEnabled();
     if (name === "no new rules") {
       await expect(page.getByText("Finished with gaps", { exact: true })).toBeVisible();
-      await expect(page.getByText(/391 sources read · 4 candidates dropped/)).toBeVisible();
+      await expect(page.getByText(/391 sources read · 42 candidates dropped/)).toBeVisible();
+      await expect(page.getByRole("region", { name: "Rules from this run" })).toHaveCount(0);
+      const reason = page.getByText("It doesn’t say what to do or when.").last();
+      await expect(reason).toBeHidden();
+      const summary = page.getByText("Why these candidates were dropped (42)");
+      await summary.focus();
+      await page.keyboard.press("Enter");
+      await expect(reason).toBeVisible();
+      await page.keyboard.press("Enter");
+      await expect(reason).toBeHidden();
       await expect(page.getByRole("link", { name: "Run Deep analysis again" })).toBeVisible();
     }
     if (name === "finished") {
+      await expect(page.getByText("Why this candidate was dropped (1)")).toBeVisible();
+      await expect(page.getByText("Keep names short.")).toBeHidden();
+      await expect(page.getByRole("region", { name: "Questions for you" })).toBeVisible();
       const example = page.getByRole("region", { name: "These would have fired on your last commits" });
       await expect(example.getByText("Leave migrations reversible.")).toBeVisible();
       await expect(example.locator("code")).toHaveCSS("font-family", /^"IBM Plex Mono"/u);
