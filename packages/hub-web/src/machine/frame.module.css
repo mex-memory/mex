@@ -41,29 +41,46 @@
 
 .switcher > svg { width: 16px; height: 16px; flex: none; color: var(--muted-foreground); }
 .switcher > span { min-width: 0; flex: 1; }
-.switcher strong { display: block; }
-.switcher strong {
+.switcher strong, .switcher small {
+  display: block;
   overflow: hidden;
-  font: 600 14px/1.4 var(--font-sans);
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+.switcher strong { font: 600 14px/1.4 var(--font-sans); }
+.switcher small { text-align: left; }
+.switcher small, .repoMenu small { display: block; color: var(--muted-foreground); font-size: 12px; }
 
 .repoSwitcher { position: relative; }
 .repoMenu {
   position: absolute;
   z-index: 5;
-  inset: calc(100% + 6px) 0 auto;
-  max-height: min(400px, calc(100dvh - 125px));
+  inset: calc(100% + 6px) auto auto 0;
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  max-height: clamp(140px, calc(100dvh - 156px), 420px);
   padding: 6px;
-  overflow: auto;
   color: var(--popover-foreground);
   background: var(--popover);
   border: 1px solid var(--border);
   border-radius: 10px;
   box-shadow: var(--overlay-shadow);
-  outline: none;
 }
+.repoMenu:has(input, small) { min-width: min(302px, 100vw - 40px); }
+.repoMenu input {
+  flex: none;
+  min-width: 0;
+  padding: 8px 10px;
+  margin-bottom: 4px;
+  font-size: 14px;
+  color: inherit;
+  background: var(--surface-subtle);
+  border-radius: 6px;
+  border: 1px solid var(--border);
+}
+.repoMenu p { padding: 8px 10px; margin: 0; font-size: 14px; color: var(--muted-foreground); }
+.repoMenu [role="menu"] { overflow-y: auto; overscroll-behavior: contain; }
 .repoMenu [role="separator"] { margin: 4px 6px; border-top: 1px solid var(--border); }
 .repoMenu [role="menuitem"] {
   display: flex;
@@ -79,11 +96,12 @@
   border-radius: 6px;
   font-size: 14px;
   cursor: pointer;
-  outline: none;
+  overflow-wrap: anywhere;
 }
 .repoMenu [role="menuitem"] svg { width: 16px; height: 16px; flex: none; }
 .repoMenu [aria-current="true"] { background: var(--surface-subtle); }
 .repoMenu [role="menuitem"]:is(:focus-visible, :hover) { background: var(--accent); }
+.repoMenu [role="menuitem"]:focus-visible, .repoMenu input:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .repoMenu code { font: 400 13px var(--font-mono, "IBM Plex Mono", monospace); overflow-wrap: anywhere; }
 .repoMenu [aria-current="true"] svg { margin-inline-start: auto; }
 .repoMeta { margin-inline-start: auto; color: var(--muted-foreground); font-size: 12px; }
@@ -151,6 +169,7 @@
   .mobileBar button { width: 44px; height: 44px; }
   .sidebar { position: relative; top: auto; padding-top: 6px; }
   .sidebar[data-open="false"], .desktopBrand { display: none; }
+  .repoMenu input { font-size: 16px; }
   .main { min-height: calc(100dvh - 66px); padding: 22px 16px 36px; }
   .sections a, .repoMenu [role="menuitem"] { min-height: 44px; }
 }

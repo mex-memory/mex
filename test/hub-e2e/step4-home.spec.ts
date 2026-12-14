@@ -263,6 +263,63 @@ test("Home scopes Sessions, shares Review actions, and clears resolved causes", 
   await expect(page.getByRole("link", { name: /Open Claude Code session on fix\/login-redirect/ })).toHaveAttribute("href", home + "/activity/sessions/session-0");
 });
 
+test("Repo switcher finds matching folders and keeps keyboard focus visible on a short screen", async ({ page }) => {
+  const data = await fixture(page);
+  const checkout = api.checkouts[0]!;
+  const other = { ...api, id: id("d"), checkouts: [{ ...checkout, path: "/archive/acme/api" }] };
+  data.repos.push(other, ...Array.from({ length: 125 }, (_, i) => ({
+    ...web, id: "g-" + i.toString(16).padStart(24, "0"), name: i ? "library-" + i : "lib".repeat(60),
+    checkouts: [{ ...checkout, path: "/work/library-" + i }],
+  })));
+  await page.setViewportSize({ width: 360, height: 395 });
+  await open(page, home);
+  const toggle = page.getByRole("button", { name: "Open menu" });
+  const switcher = page.getByRole("button", { name: /^Repo switcher:/ });
+  await toggle.click();
+  await switcher.press("ArrowUp");
+  const add = page.getByRole("menuitem", { name: "Add repo" });
+  await expect(add).toBeFocused();
+  await expect(add).toBeInViewport({ ratio: 1 });
+  expect(await page.getByRole("menu").evaluate(el => el.scrollWidth - el.clientWidth)).toBe(0);
+  await page.keyboard.press("Escape");
+  await expect(switcher).toBeFocused();
+  await switcher.press("Enter");
+  const search = page.getByRole("searchbox", { name: "Find a repo" });
+  await expect(search).toBeFocused();
+  await search.fill("ACME/api");
+  await expect(page.getByRole("menuitem", { name: /acme\/api/ })).toHaveCount(2);
+  await expect(page.getByRole("menuitem", { name: /\/archive\/acme\/api/ })).toBeVisible();
+  expect((await new AxeBuilder({ page }).include("#mex-sidebar").analyze()).violations).toEqual([]);
+  await shot(page, "switcher-many-360");
+  await search.press("Enter");
+  await expect(page.getByRole("menuitem", { name: /\/work\/acme\/api/ })).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(search).toBeFocused();
+  await search.fill("missing");
+  await expect(page.getByText("No matching repos")).toBeVisible();
+  await search.press("Enter");
+  await expect(search).toBeFocused();
+  await search.fill("archive");
+  await search.press("ArrowDown");
+  await expect(page.getByRole("menuitem", { name: /archive/ })).toBeFocused();
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(origin + "/repos/" + other.id);
+  await expect(toggle).toBeVisible();
+  await toggle.click();
+  await expect(switcher).toHaveAccessibleName(/archive/);
+  await switcher.click();
+  await expect(search).toHaveValue("");
+  await page.keyboard.press("Escape");
+  await page.keyboard.press("Escape");
+  await expect(toggle).toBeFocused();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBe(360);
+  await toggle.click();
+  await page.setViewportSize({ width: 1280, height: 720 });
+  await expect(page.locator('button[aria-controls="mex-sidebar"]')).toHaveAttribute("aria-expanded", "false");
+  await page.setViewportSize({ width: 360, height: 640 });
+  await expect(toggle).toBeVisible();
+});
+
 test("T11 Home never describes failing hooks or unobserved installs as connected", async ({ page }) => {
   const data = await fixture(page);
   data.hooksStopped = true;
