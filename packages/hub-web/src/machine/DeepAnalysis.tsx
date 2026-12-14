@@ -11,6 +11,7 @@ import type { MachineJobActionRequest } from "@mex/hub-contracts/machine";
 import { HubProblemError, postJobAction } from "./api";
 import type { ControlConnection } from "./data";
 import { analysisResultDetail, analysisResultTitle, deepOfferHref, minutesText } from "./deep-analysis-links";
+import { jobHash } from "./job-links";
 import { JobStateBadge } from "./JobStatus";
 import { dashboardPath } from "./routes";
 import { useDeepRun } from "./useDeepRun";
@@ -118,7 +119,8 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
   const active = !done && !isStopped;
   const paused = run.state === "paused";
   const failed = run.state === "failed";
-  const phase = done ? "done" : isStopped ? "stopped" : run.wait?.ahead ? "waiting" : run.state as "running" | "waiting" | "queued" | "paused" | "failed";
+  const phase = run.state === "done with gaps" ? "doneWithGaps"
+    : run.state === "cancelled" ? "stopped" : run.wait?.ahead ? "waiting" : run.state;
   const controlsLocked = !!busy || !!run.pending;
   const quietStatus = !message && !run.pending && !busy && (done || run.wait?.ahead || (run.state === "running" && !run.wait));
   const stableStatus = run.wait?.ahead ? run.wait.reason : statusOf(run);
@@ -163,7 +165,7 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
       action={compact
         ? run.state === "running" && !run.wait && run.seconds !== undefined &&
           <span className={controls.muted}>about {Math.max(1, Math.ceil(run.seconds / 60))} min left (estimate)</span>
-        : <Link className={controls.textButton} to={dashboardPath("jobs", project.id) + search}>View jobs <ArrowRight aria-hidden="true" /></Link>} />
+        : <Link className={controls.textButton} to={dashboardPath("jobs", project.id) + search + jobHash(run.id)}>View job <ArrowRight aria-hidden="true" /></Link>} />
     <section className={styles.runCard} aria-label="Run status">
       {!compact && <div className={styles.runTop}>
         <JobStateBadge phase={phase}>{run.state === "done with gaps" ? "Finished with gaps" : done ? "Finished" : isStopped ? "Stopped" : run.wait?.ahead ? "Waiting in line" : {

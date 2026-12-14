@@ -281,7 +281,7 @@ test("K1 follows progress without announcing each count and restores keyboard fo
   await expect(pause).toBeEnabled();
   await expect(page.getByRole("heading", { name: "Deep analysis", exact: true })).toBeFocused();
   await page.keyboard.press("Tab");
-  await expect(page.getByRole("link", { name: "View jobs" })).toBeFocused();
+  await expect(page.getByRole("link", { name: "View job" })).toBeFocused();
   await page.keyboard.press("Tab");
   await expect(pause).toBeFocused();
   await page.keyboard.press("Tab");
@@ -318,7 +318,8 @@ for (const [name, run, label] of scenes) {
     if (name === "waiting") await expect(page.getByText(/acme\/web finishes in about 18 minutes.*Place 2/)).toBeVisible();
     if (name === "failed") await expect(page.getByRole("button", { name: "Try again" })).toBeEnabled();
     if (name === "no new rules") {
-      await expect(page.getByText("Finished with gaps", { exact: true })).toBeVisible();
+      await expect(page.locator('[data-phase="doneWithGaps"]').getByText("Finished with gaps", { exact: true })).toBeVisible();
+      await expect(page.getByRole("link", { name: "View job" })).toHaveAttribute("href", /\/activity\/jobs.*#job-analysis$/);
       await expect(page.getByText(/391 sources read · 42 candidates dropped/)).toBeVisible();
       await expect(page.getByRole("region", { name: "Rules from this run" })).toHaveCount(0);
       const reason = page.getByText("It doesn’t say what to do or when.").last();
