@@ -172,14 +172,19 @@ async function fixture(page: Page, data = sample()) {
       data.rows = data.rows.filter(row => row !== card);
       return json({ type: "applied", outcome: "kept", toast: "Kept for you", knowledgeKey: api.id + ":onlyYou:mx_firstone" });
     }
-    if (path === "agents") return json({ agents: ["claude-code", "codex"].map(agent => ({
-      id: agent, name: agent === "codex" ? "Codex" : "Claude Code", detected: true,
-      state: agent === "codex" && data.codexApproval ? "needsApproval" : "working",
-      trust: agent === "codex" ? data.codexApproval ? "needsApproval" : data.trustUnknown ? "unknown" : "approved" : "unknown",
-      hooks: { canVerify: true, events: [] }, lastFiredAt: data.firstSession ? null : at(), errors: [], files: [], repair: "unavailable",
-    })), hookGuard: { activity: [], needsYou: data.hooksStopped ? [{
-      id: "stopped", agent: "claude-code", at: at(), code: "hooks-stopped", message: "No hooks fired.", actions: ["repair"], fixable: true,
-    }] : [] } });
+    if (path === "agents" || path === "agents/claude-code") {
+      const agents = ["claude-code", "codex"].map(agent => ({
+        id: agent, name: agent === "codex" ? "Codex" : "Claude Code", detected: true,
+        state: agent === "codex" && data.codexApproval ? "needsApproval" : "working",
+        trust: agent === "codex" ? data.codexApproval ? "needsApproval" : data.trustUnknown ? "unknown" : "approved" : "unknown",
+        hooks: { canVerify: true, events: [] }, lastFiredAt: data.firstSession ? null : at(), errors: [], files: [], repair: "unavailable",
+      }));
+      if (path === "agents/claude-code") return json({ agent: agents[0] });
+      return json({ agents, hookGuard: { activity: [], needsYou: data.hooksStopped ? [{
+        id: "stopped", agent: "claude-code", at: at(), code: "hooks-stopped", message: "No hooks fired.",
+        actions: ["repair", "copy-bug-report"], bugReport: "Code: hooks-stopped", fixable: true,
+      }] : [] } });
+    }
     if (path === "setup/candidates") return json({ candidates: [] });
     if (path === "setup/folders") return json({ current: null, crumbs: [], folders: [], next: null });
     if (path === "setup") return json({ repo: {
@@ -339,10 +344,20 @@ test("T11 Home never describes failing hooks or unobserved installs as connected
   await open(page, home);
   await expect(page.getByText("Hooks stopped working")).toBeVisible();
   await expect(page.getByText(/Claude Code connected/)).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Repair", exact: true })).toHaveAttribute("href", "/settings/agents/claude-code?repair=1");
+  const check = page.getByRole("link", { name: "Check hooks", exact: true });
+  await expect(check).toHaveAttribute("href", "/settings/agents/claude-code");
+  await check.click();
+  const card = page.getByRole("article", { name: "Claude Code" });
+  await expect(card.getByText("Needs you", { exact: true })).toBeVisible();
+  await expect(card.getByText(/Start a new Claude Code session with hooks enabled/)).toBeVisible();
+  await expect(card.getByRole("button", { name: "Copy bug report" })).toBeVisible();
+  await expect(card.getByText("Connected", { exact: true })).toHaveCount(0);
   data.hooksStopped = false;
   data.firstSession = true;
   await refresh(page, "agents");
+  await expect(card.getByText("Hooks installed", { exact: true })).toBeVisible();
+  await expect(card.getByRole("button", { name: "Copy bug report" })).toHaveCount(0);
+  await page.goBack();
   await expect(page.getByText("Hooks installed for Claude Code")).toBeVisible();
   await expect(page.getByText(/Claude Code connected/)).toHaveCount(0);
   data.firstSession = false;
