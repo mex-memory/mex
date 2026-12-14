@@ -39,7 +39,7 @@ if (workerData?.mexKnowledgeWrite && parentPort) {
 export async function runKnowledgeWrite<T>(request: Request, signal: AbortSignal, changed: (repoId: string) => Promise<void>): Promise<T> {
   signal.throwIfAborted();
   const reply = await new Promise<Reply<T>>((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { mexKnowledgeWrite: request }, execArgv: [] });
+    const worker = new Worker(new URL("./knowledge-write-worker.js", import.meta.url), { workerData: { mexKnowledgeWrite: request }, execArgv: [] });
     let reply: Reply<T> | undefined;
     const stop = () => { void worker.terminate(); };
     const timeout = setTimeout(stop, request.action === "check" ? 130_000 : 90_000);

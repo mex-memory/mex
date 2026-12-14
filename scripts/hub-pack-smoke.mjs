@@ -337,9 +337,13 @@ function verifyPackedHubAssets(installed, packResult) {
   const hubRoot = join(installed, "dist", "hub");
   const files = new Map(collectTreeFiles(hubRoot).map(({ path, bytes }) => [path, bytes]));
   const packedPaths = new Set(packResult.files.map(({ path }) => path));
-  assert(packedPaths.has("dist/hub-worker.js"), "The tarball omitted dist/hub-worker.js.");
-  const worker = lstatSync(join(installed, "dist", "hub-worker.js"));
-  assert(worker.isFile() && worker.size > 0, "The installed Hub worker is not a nonempty regular file.");
+  for (const name of ["hub-worker", "background-runtime", "folders-place", "knowledge-read-worker",
+    "knowledge-write-worker", "knowledge-search", "review-worker", "knowledge-rules-worker", "knowledge-share-worker"]) {
+    const path = `dist/${name}.js`;
+    assert(packedPaths.has(path), `The tarball omitted ${path}.`);
+    const worker = lstatSync(join(installed, path));
+    assert(worker.isFile() && worker.size > 0, `The installed ${path} is not a nonempty regular file.`);
+  }
   for (const file of ["index.html", ".vite/manifest.json"]) {
     assert(files.get(file)?.length > 0 && packedPaths.has(`dist/hub/${file}`), `The packed Hub omitted ${file}.`);
   }

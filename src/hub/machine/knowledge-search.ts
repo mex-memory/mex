@@ -49,7 +49,7 @@ function inWorker(request: Request, signal: AbortSignal): Promise<RecallRanking 
     try { return Promise.resolve(new Map(recallHits(request))); } catch { return Promise.resolve(undefined); }
   }
   return new Promise(resolve => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { mexKnowledgeSearch: request }, execArgv: [] });
+    const worker = new Worker(new URL("./knowledge-search.js", import.meta.url), { workerData: { mexKnowledgeSearch: request }, execArgv: [] });
     let ids: RecallRanking | undefined;
     const stop = () => { void worker.terminate(); };
     const timeout = setTimeout(stop, TIMEOUT_MS);

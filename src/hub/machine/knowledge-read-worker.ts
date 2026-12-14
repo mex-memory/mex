@@ -19,7 +19,7 @@ if (workerData?.mexKnowledgeRead && parentPort) {
 export function readKnowledgeSnapshot(request: Request, signal: AbortSignal): Promise<KnowledgeSnapshot> {
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { mexKnowledgeRead: request }, execArgv: [] });
+    const worker = new Worker(new URL("./knowledge-read-worker.js", import.meta.url), { workerData: { mexKnowledgeRead: request }, execArgv: [] });
     let snapshot: KnowledgeSnapshot | undefined;
     const stop = () => { void worker.terminate(); };
     const timeout = setTimeout(stop, 16_000);

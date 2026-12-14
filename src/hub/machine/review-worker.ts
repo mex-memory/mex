@@ -78,7 +78,7 @@ export function runReviewWorker<T extends Request>(input: T, signal?: AbortSigna
   signal?.throwIfAborted();
   const { home, cache } = input.location;
   return new Promise((resolve, reject) => {
-    const worker = new Worker(new URL(import.meta.url), { workerData: { mexReview: { ...input, location: { home, cache } } }, execArgv: [] });
+    const worker = new Worker(new URL("./review-worker.js", import.meta.url), { workerData: { mexReview: { ...input, location: { home, cache } } }, execArgv: [] });
     let reply: { value: Replies[T["type"]] } | { problem: Pick<HubRequestError, "status" | "code" | "title"> & { detail: string } }
       | { knowledge: KnowledgeError } | { busy: true } | undefined;
     const stop = () => { void worker.terminate(); };

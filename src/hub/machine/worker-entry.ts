@@ -8,7 +8,8 @@ import { parentPort, workerData } from "node:worker_threads";
  */
 const data = workerData as { home?: string; cache?: string; waitForStart?: boolean };
 modules.enableCompileCache?.();
-const { startMachineHub } = await import("./serve.js");
+const { startMachineHub }: typeof import("../../record/background-runtime.js") =
+  await import(new URL("./background-runtime.js", import.meta.url).href);
 if (data.waitForStart && parentPort) {
   parentPort.postMessage({ type: "loaded" });
   const [request] = await once(parentPort, "message");

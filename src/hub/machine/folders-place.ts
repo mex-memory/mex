@@ -7,7 +7,7 @@ export type FolderPlaceReader = (paths: string[], home: string, signal: AbortSig
 
 // The CLI classifier uses synchronous Git and realpath. Run it off the server
 // thread, and supply a read-only Git runner (the CLI can make a long-path junction).
-// This module is dynamically imported so the built chunk can also be a worker entry.
+// Use the dedicated build entry even when this caller is inside the background bundle.
 if (!isMainThread && workerData?.mexFolderPlaces) {
   const { paths, home, expiresAt } = workerData.mexFolderPlaces as PlaceRequest;
   const places = paths.map((path) => {
@@ -33,7 +33,7 @@ export const readFolderPlaces: FolderPlaceReader = async (paths, home, signal) =
   signal.throwIfAborted();
   return new Promise((resolve, reject) => {
     const request: PlaceRequest = { paths, home, expiresAt: Date.now() + 2800 };
-    const worker = new Worker(new URL(import.meta.url), { workerData: { mexFolderPlaces: request }, execArgv: [] });
+    const worker = new Worker(new URL("./folders-place.js", import.meta.url), { workerData: { mexFolderPlaces: request }, execArgv: [] });
     let places: (Place | null)[] | undefined;
     let failure: unknown;
     const abort = () => { void worker.terminate(); };

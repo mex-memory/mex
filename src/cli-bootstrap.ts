@@ -4,7 +4,6 @@ import { pathToFileURL } from "node:url";
 import { unsupportedNodeMessage } from "./node-version.js";
 import { VERSION } from "./version.js";
 import { runRemovedCommand } from "./removed-commands.js";
-import { checkCommandHooks } from "./install/hook-command-check.js";
 import { detectCaller } from "./repo-start/caller.js";
 import { dashboardArgs } from "./hub/dashboard-args.js";
 
@@ -26,6 +25,7 @@ async function runCommandProgram(): Promise<void> {
       if (terminal) drawEarlyHeader();
     }
   } catch { /* the screen still draws the header once the command is loaded */ }
+  const { checkCommandHooks } = await import("./install/hook-command-check.js");
   await checkCommandHooks(process.argv.slice(2));
   const { runCli } = await import("./cli.js");
   runCli();
@@ -59,7 +59,9 @@ if (isMainModule) {
     const hubWorker = await import("./hub/machine/prewarm.js")
       .then(({ prewarmHubWorker }) => prewarmHubWorker({ home: recordHome }))
       .catch(() => undefined); // The host starts a fresh worker if loading early fails.
-    const { runBackground } = await import("./record/background.js");
+    const { runBackground }: typeof import("./record/background-runtime.js") = hubWorker
+      ? await import(new URL("./background-runtime.js", import.meta.url).href)
+      : await import("./record/background.js");
     // The script is what a memory stop starts again. Without it the worker exits and the job waits.
     const reason = await runBackground({
       ...(process.argv[1] ? { entry: process.argv[1] } : {}),
@@ -104,6 +106,7 @@ if (isMainModule) {
     modules.enableCompileCache?.();
     if (!await openedDashboardFast(process.argv.slice(2))) await runCommandProgram();
   } else {
+    const { checkCommandHooks } = await import("./install/hook-command-check.js");
     await checkCommandHooks(process.argv.slice(2));
   }
 }
