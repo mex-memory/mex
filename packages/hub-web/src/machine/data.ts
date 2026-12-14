@@ -36,12 +36,12 @@ export function useHome(events: HubEventState, enabled: boolean) {
   });
 }
 
-export function useReviewCount(events: HubEventState) {
-  return useQuery({ queryKey: ["review", "counts"], queryFn: getReviewCounts, ...queryOptions(events) });
+export function useReviewCount(events: HubEventState, enabled = true) {
+  return useQuery({ queryKey: ["review", "counts"], queryFn: getReviewCounts, ...queryOptions(events), enabled });
 }
 
-export function useJobs(events: HubEventState, job?: string) {
-  return useQuery({ queryKey: job ? [...JOBS_KEY, job] : JOBS_KEY, queryFn: () => getJobs(job), ...queryOptions(events) });
+export function useJobs(events: HubEventState, job?: string, enabled = true) {
+  return useQuery({ queryKey: job ? [...JOBS_KEY, job] : JOBS_KEY, queryFn: () => getJobs(job), ...queryOptions(events), enabled });
 }
 
 const agentsKey = ["agents"] as const;

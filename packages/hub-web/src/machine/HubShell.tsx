@@ -1,4 +1,4 @@
-import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from "react";
+import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { MachineHookGuard, MachineProject, MachineRepoSetup } from "@mex/hub-contracts/machine";
 import { useQuery } from "@tanstack/react-query";
 import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
@@ -8,6 +8,7 @@ import { pageHash } from "./connection";
 import { DashboardFrame, DashboardTabs } from "./DashboardFrame";
 import { queryOptions, useAgents, useHome, useHookAnswers, useHubEvents, useJobActions, useJobs, useReviewCount, type ControlConnection, type HubEventState } from "./data";
 import { jobIdFromHash } from "./job-links";
+import { PageBoundary } from "./PageBoundary";
 import type { ShareFixture } from "./KnowledgeShare";
 import type { KnowledgeConnection } from "./KnowledgePage";
 import { FolderNotice, HomeAtRiskNotice, UnknownRepoPage } from "./pages";
@@ -26,6 +27,9 @@ const AgentsPage = lazy(() => import("./AgentsPage"));
 const ChooseRepos = lazy(() => import("./ChooseRepos"));
 const loadHome = () => import("./HomePage");
 const HomePage = lazy(loadHome);
+const loadSetup = () => import("./SetupPage");
+const SetupPage = lazy(loadSetup);
+
 const IntroPage = lazy(() => import("./IntroPage"));
 const JobsPage = lazy(() => import("./JobsPage"));
 const KnowledgePage = lazy(() => import("./KnowledgePage"));
@@ -39,8 +43,14 @@ const HealthPage = lazy(() => import("./HealthPage"));
 const UninstallPage = lazy(() => import("./UninstallPage"));
 const SetupLearning = lazy(() => import("./SetupLearning"));
 const DeepAnalysis = lazy(() => import("./DeepAnalysis"));
-const SetupPage = lazy(() => import("./SetupPage"));
 const SetupJourneyPage = lazy(() => import("./SetupJourneyPage"));
+
+/** Start the route download alongside sign-in. Never fetch repository data here. */
+export function preloadLanding(pathname: string) {
+  const { repoId, page } = dashboardLocation(pathname, "");
+  if (repoId && page === "home") void loadHome().catch(() => {});
+  if (repoId && page === "setup") void loadSetup().catch(() => {});
+}
 
 interface ShellProps {
   session: DashboardSession;
@@ -93,11 +103,6 @@ export function HubShell(props: HubShellProps) {
   const selectedId = machinePage ? repoId ?? machineRepo : repoId;
   const selected = props.projects?.find(({ id }) => id === selectedId);
   const scope: Scope = { scopedId: repoId, selected, selectOnMachinePage };
-  // A repo link can load the page code while we look up the checkout.
-  useEffect(() => {
-    if (repoId && page === "home" && !props.projects) void loadHome().catch(() => {});
-  }, [repoId, page, props.projects]);
-
   useEffect(() => {
     if (!machinePage || repoId) selectOnMachinePage(repoId);
   }, [machinePage, repoId]);
@@ -121,10 +126,13 @@ function LiveHubShell({ checkSession, reportDataError, scope, onHome, ...props }
 }) {
   const events = useHubEvents(checkSession);
   const { pathname, hash } = useLocation();
+  // Home needs the repo list before it can render. Leave the loopback connections
+  // free for that lookup and the page assets, including on a fresh browser cache.
+  const ready = !onHome || !!props.projects || props.projectsError;
   const home = useHome(events, onHome && !!props.projects?.length && (!scope.scopedId || !!scope.selected));
-  const jobs = useJobs(events, pathname.endsWith("/jobs") ? jobIdFromHash(hash) : undefined);
-  const waiting = useReviewCount(events);
-  const agents = useAgents(events);
+  const jobs = useJobs(events, pathname.endsWith("/jobs") ? jobIdFromHash(hash) : undefined, ready);
+  const waiting = useReviewCount(events, ready);
+  const agents = useAgents(events, ready);
   const repoId = scope.selected?.id;
   const setup = useQuery({
     ...queryOptions(events), queryKey: ["setup", repoId], queryFn: ({ signal }) => getSetup(repoId, signal),
@@ -205,7 +213,8 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
   const showIntro = path === "/" && !projectId && projects?.length === 0;
 
   useEffect(() => { document.title = title; }, [title]);
-  useEffect(() => {
+  // Finish route focus before newly visible controls can receive keyboard input.
+  useLayoutEffect(() => {
     if (previousPath.current === pathname) return;
     const previous = dashboardLocation(previousPath.current, "");
     previousPath.current = pathname;
@@ -338,9 +347,11 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
             {tabs}
           </div>}
           <Suspense fallback={loading}>
-            <Routes>
-              <Route element={content} key={projectId ?? "all"} path={routePattern(page, !!projectId)} />
-            </Routes>
+            <PageBoundary path={pathname}>
+              <Routes>
+                <Route element={content} key={projectId ?? "all"} path={routePattern(page, !!projectId)} />
+              </Routes>
+            </PageBoundary>
           </Suspense>
         </>
       ) : !projectsError && !connectionLost && <p className={styles.pageState} role="status">Loading repos…</p>}

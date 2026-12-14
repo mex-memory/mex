@@ -10,7 +10,7 @@ import {
 import type { MachineJobActionRequest } from "@mex/hub-contracts/machine";
 import { HubProblemError, postJobAction } from "./api";
 import type { ControlConnection } from "./data";
-import { deepOfferHref, minutesText } from "./deep-analysis-links";
+import { analysisResultDetail, analysisResultTitle, deepOfferHref, minutesText } from "./deep-analysis-links";
 import { JobStateBadge } from "./JobStatus";
 import { dashboardPath } from "./routes";
 import { useDeepRun } from "./useDeepRun";
@@ -151,7 +151,7 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
   }
 
   const outcome = run.outcome;
-  const heading = done ? `Deep analysis finished: ${outcome?.learned ?? 0} ${outcome?.learned === 1 ? "rule" : "rules"}` : compact && run.state === "running" && !run.wait ? "Deep analysis is learning your team’s rules" : "Deep analysis";
+  const heading = done ? analysisResultTitle(run) : compact && run.state === "running" && !run.wait ? "Deep analysis is learning your team’s rules" : "Deep analysis";
   const note = busy === "stop" ? "Stopping and removing the rules added by this run."
     : busy === "pause" ? "Pausing after this batch." : busy ? "Asking MEX to continue…" : "";
   const example = run.rules.find(rule => rule.status === "trial");
@@ -164,7 +164,7 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
         : <Link className={controls.textButton} to={dashboardPath("jobs", project.id) + search}>View jobs <ArrowRight aria-hidden="true" /></Link>} />
     <section className={styles.runCard} aria-label="Run status">
       {!compact && <div className={styles.runTop}>
-        <JobStateBadge phase={phase}>{done ? "Finished" : isStopped ? "Stopped" : run.wait?.ahead ? "Waiting in line" : {
+        <JobStateBadge phase={phase}>{run.state === "done with gaps" ? "Finished with gaps" : done ? "Finished" : isStopped ? "Stopped" : run.wait?.ahead ? "Waiting in line" : {
           queued: "Queued", running: "Running", waiting: "Waiting", paused: "Paused", failed: "Failed",
         }[run.state as "queued" | "running" | "waiting" | "paused" | "failed"]}</JobStateBadge>
         {run.agent && <span className={controls.muted}>With {run.agent}</span>}
@@ -184,11 +184,10 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
           {example && <>. Live as a trial: “{example.text}”</>}
         </p>}
       </Progress>
-      {done && <p>{outcome?.learned ? `${outcome.trials} live as trials · ${outcome.dropped} dropped · ${outcome.sources} sources read`
-        : "Deep analysis finished without finding any rules to keep."}</p>}
+      {done && outcome && <p>{analysisResultDetail(run)}</p>}
       {(isStopped || done) && <Link to={deepOfferHref(project.id, search)}>Run Deep analysis again</Link>}
       {active && <div className={controls.actions}>
-        {compact && rulesHref && <Link className={controls.primary} to={rulesHref}>See the rules</Link>}
+        {compact && rulesHref && <Link className={controls.primary} to={rulesHref}>{shownRules.length ? "See the rules" : "View progress"}</Link>}
         {failed ? run.canRetry && <button className={controls.primary} aria-describedby={controlsLocked ? statusId : undefined} disabled={controlsLocked} type="button" onClick={() => void action("reset")}>Try again</button>
           : <button className={controls.secondary} aria-describedby={controlsLocked ? statusId : undefined} disabled={controlsLocked} type="button"
             onClick={() => void action(paused ? "resume" : "pause")}>{paused ? "Resume" : "Pause"}</button>}

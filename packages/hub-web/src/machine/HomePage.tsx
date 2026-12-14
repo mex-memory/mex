@@ -12,7 +12,7 @@ import { getUsage } from "./activity-api";
 import { requestJson } from "./api";
 import { queryOptions, type ControlConnection } from "./data";
 import { useDeepRun } from "./useDeepRun";
-import { deepOfferHref } from "./deep-analysis-links";
+import { analysisResultDetail, analysisResultTitle, deepOfferHref } from "./deep-analysis-links";
 import { ActivityChart, KnowledgeChart } from "./HomeCharts";
 import { jobHash, runHref } from "./job-links";
 import { jobIsActive, jobLabel, jobProgressPercent, JobStatus } from "./JobStatus";
@@ -126,7 +126,7 @@ export function Activity({ days, updating }: { days?: HomeOverview["activity"]; 
     {updating && <p className={styles.refresh} role="status">Activity updating…</p>}
     {days && totals && (!hasData ? <div className={styles.empty}>
       <p>{totals.sessions ? `${number.format(totals.sessions)} ${totals.sessions === 1 ? "session" : "sessions"} with no items given or held back.` : "No agent sessions in the last 7 days."}</p>
-      {!totals.sessions && <p className={styles.muted}>Start a new session in a repo you’ve set up to see which items your agent receives.</p>}
+      {!totals.sessions && <p className={styles.muted}>Start a session with a connected agent to see what it receives.</p>}
     </div> : <>
       <div className={styles.totals}>
         <span><strong>{number.format(totals.sessions)}</strong> {totals.sessions === 1 ? "session" : "sessions"}</span>
@@ -156,8 +156,11 @@ function KnowledgePanel({ summary, updating, href }: { summary?: Knowledge; upda
     {summary && (summary.total ? <>
       <p className={styles.knowledgeTotal}><strong>{number.format(summary.total)}</strong> {summary.total === 1 ? "item" : "items"}</p>
       <KnowledgeChart counts={summary} href={href} />
-      <p className={styles.breakdown}>{number.format(summary.onlyYou)} personal · {number.format(summary.team)} team
-        {!!summary.onTrial && <> · {number.format(summary.onTrial)} on trial</>}</p>
+      <p className={styles.breakdown}>{[
+        summary.onlyYou && `${number.format(summary.onlyYou)} personal`,
+        summary.team && `${number.format(summary.team)} team`,
+        summary.onTrial && `${number.format(summary.onTrial)} on trial`,
+      ].filter(Boolean).join(" · ")}</p>
     </> : <div className={styles.empty}>
       <p>No knowledge saved yet.</p>
       <p className={styles.muted}>Add a note in Knowledge to give your agent a rule or a command.</p>
@@ -189,15 +192,16 @@ function SessionRows({ sessions, repos, href, setUpAt }: {
 }
 
 function FinishedRun({ run, repo, href }: { run: MachineDeepRun; repo?: string; href: string }) {
-  const count = run.outcome?.learned ?? 0;
-  return <HomeCard className={styles.deep} title={`Deep analysis finished: ${number.format(count)} ${count === 1 ? "rule" : "rules"}`}>
+  const detail = analysisResultDetail(run);
+  return <HomeCard className={styles.deep} title={analysisResultTitle(run)}>
     {repo && <p className={styles.muted}><code>{repo}</code></p>}
+    {detail && <p>{detail}</p>}
     {!!run.wouldFire?.length && <><h3>These would have fired on your last commits</h3><ul>
       {run.wouldFire.map(({ entryId, commit, path, line }) => <li key={entryId}>
         {run.rules.find(rule => rule.entryId === entryId)?.text} <code>{commit} · {path}{line ? ":" + line : ""}</code></li>)}
     </ul></>}
     {!!run.questions.length && <><h3>Questions for you</h3><ul>{run.questions.map(question => <li key={question.id}>{question.text}</li>)}</ul></>}
-    <Link to={href}>See the rules <ArrowRight aria-hidden="true" /></Link>
+    <Link to={href}>{run.outcome?.learned ? "See the rules" : "View results"} <ArrowRight aria-hidden="true" /></Link>
   </HomeCard>;
 }
 

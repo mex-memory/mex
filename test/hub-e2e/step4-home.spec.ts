@@ -123,7 +123,7 @@ function sample() {
     repos: [api, web], rows: [...cards], state: undefined as JobPhase | undefined, opened: false,
     pending: undefined as MachineDeepRun["pending"], updating: false, sessions: true, speed: true, codexApproval: true,
     noUsage: false, homeBroken: false, hooksStopped: false, firstSession: false, trustUnknown: false,
-    posts: [] as Array<{ action: string; idempotency: string }>,
+    noRulesYet: false, posts: [] as Array<{ action: string; idempotency: string }>,
     sessionScopes: [] as Array<string | null>, external: [] as string[],
   };
 }
@@ -201,11 +201,11 @@ async function fixture(page: Page, data = sample()) {
       jobs: [], estimated: false, speed: data.speed ? { usualMs: 4, slowMs: 12 } : undefined,
     }));
     if (path === "jobs") return json(MachineJobsSchema.parse([
-      ...(data.state ? [job(data.state, data.pending, data.opened)] : []), failedFacts, scheduled, codeMap,
+      ...(data.state ? [{ ...job(data.state, data.pending, data.opened), ...(data.noRulesYet && { result: undefined }) }] : []), failedFacts, scheduled, codeMap,
     ]));
     if (path.endsWith("/deep-analysis")) return json(MachineDeepRunSchema.parse({
       run: data.state && pathname.includes(api.id) && (!searchParams.has("unopened") || data.state === "done" && !data.opened)
-        ? deepRun(data.state, data.pending) : null,
+        ? { ...deepRun(data.state, data.pending), ...(data.noRulesYet && { rules: [] }) } : null,
     }));
     if (path === "jobs/analysis/actions") {
       const input = MachineJobActionRequestSchema.parse(request.postDataJSON());
@@ -228,6 +228,19 @@ const open = (page: Page, path: string) => page.goto(origin + path);
 const refresh = (page: Page, ...topics: string[]) => page.evaluate(topics => window.dispatchEvent(new CustomEvent("step4-refresh", { detail: topics })), topics);
 const deepCard = (page: Page) => page.getByRole("article", { name: "Deep analysis", exact: true });
 const jobsRow = (page: Page, name = "Deep analysis · acme/api") => page.getByRole("listitem", { name, exact: true });
+
+test("an interrupted page download keeps navigation usable and reload recovers", async ({ page }) => {
+  await fixture(page);
+  await page.route("**/JobsPage.tsx*", route => route.abort("failed"), { times: 1 });
+  await open(page, jobsPath);
+  await expect(page.getByRole("alert").filter({ hasText: "This page couldn’t load" })).toBeVisible();
+  await page.getByRole("link", { name: "Home", exact: true }).click();
+  await expect(page.getByRole("heading", { name: "Needs you", exact: true })).toBeVisible();
+  await page.goBack();
+  await page.getByRole("button", { name: "Reload page" }).click();
+  await expect(page.getByRole("heading", { name: "Now", exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Reload page" })).toHaveCount(0);
+});
 
 async function shot(page: Page, name: string) {
   if (process.env.MEX_STEP4_SCREENSHOTS !== "1") return;
@@ -370,6 +383,18 @@ test("M1 first use shows the intro and opens Choose repos", async ({ page }) => 
   await open(page, "/");
   await page.getByRole("link", { name: "Start" }).click();
   await expect(page.getByRole("heading", { name: "Choose your repos" })).toBeVisible();
+});
+
+test("Home links to progress until the first rule arrives", async ({ page }) => {
+  const data = await fixture(page);
+  data.state = "running";
+  data.noRulesYet = true;
+  await open(page, home);
+  const card = deepCard(page);
+  await expect(card.getByRole("link", { name: "View progress" })).toBeVisible();
+  data.noRulesYet = false;
+  await refresh(page, "jobs");
+  await expect(card.getByRole("link", { name: "See the rules" })).toBeVisible();
 });
 
 test("G5 G6 L1 L6 M7 shares live action reasons, Stop confirmation and finished-run opening between tabs", async ({ page, context }) => {

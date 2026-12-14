@@ -57,7 +57,7 @@
 
 .panel, .needs > article, .deep { padding: 16px 18px; }
 .panel { position: relative; padding-bottom: 22px; }
-.empty { padding-block: 16px; max-width: 36ch; }
+.empty { padding-block: 8px; max-width: 44ch; }
 .empty .muted { font-size: .9rem; }
 .panel .refresh { position: absolute; inset: auto 18px 4px; margin: 0; font-size: .75rem; color: var(--muted-foreground); }
 .panel p, .needs p, .deep p { margin: 0 0 8px; }

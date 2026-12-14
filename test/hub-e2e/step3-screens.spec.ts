@@ -231,6 +231,26 @@ test("S8 S9 L5 K1 shows independent failures and keeps focus when retrying or sk
   await expect(webCard.getByRole("button", { name: "Try again" })).toBeVisible();
 });
 
+test("Quick setup distinguishes a blocked repo from work in progress and a finished setup", async ({ page }) => {
+  const data = await fixture(page, [run(web, "failed")]);
+  await open(page, quick);
+  await expect(page.getByRole("heading", { name: "Setup needs your attention" })).toBeVisible();
+  await expect(page.getByRole("link", { name: "Choose another repo" })).toHaveAttribute("href", "/setup/choose");
+  await expect(page.getByRole("link", { name: "Continue", exact: true })).toHaveCount(0);
+  await expect(page.getByText(/runs in the background/)).toHaveCount(0);
+  await page.getByRole("button", { name: "Try again" }).click();
+  await expect(page.getByRole("heading", { name: "Setting up 1 repo" })).toBeVisible();
+  await expect(page.getByText(/runs in the background/)).toBeVisible();
+  data.runs = [run(web, "waiting")];
+  await event(page);
+  await expect(page.getByRole("navigation", { name: "Setup steps" })).toContainText("1 repo needs your attention");
+  data.runs = [run(web, "done")];
+  await event(page);
+  await expect(page.getByRole("heading", { name: "Quick setup complete" })).toBeVisible();
+  await expect(page.getByText(/runs in the background/)).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Continue", exact: true })).toBeVisible();
+});
+
 test("K1 continues without waiting, keeps keyboard focus through a late question, and retries only the failed repo", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const data = await fixture(page, [run(api, "running"), run(web, "running")]);

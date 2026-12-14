@@ -146,16 +146,17 @@ export function ActivityChart({ days, totals }: { days: readonly DailyActivity[]
   );
 }
 
-/** One link per status, with a row-sized target even for a tiny segment. */
+/** Only show the distribution when there is more than one status to compare. */
 export function KnowledgeChart({ counts, href }: { counts: KnowledgeStatusCounts; href: string }) {
   const [pathname, search] = href.split("?");
+  const statuses = statusSeries.filter(({ key }) => counts[key] > 0);
   return <>
-    <div aria-hidden="true" className={styles.statusBar}>
-      {statusSeries.map(({ key, color }) => counts[key] > 0 &&
+    {statuses.length > 1 && <div aria-hidden="true" className={styles.statusBar}>
+      {statuses.map(({ key, color }) =>
         <span key={key} style={{ flexGrow: counts[key], background: color }} />)}
-    </div>
+    </div>}
     <ul aria-label="Knowledge status totals" className={styles.statusTotals} role="list">
-      {statusSeries.map(({ key, label, Icon, slug, color }) => {
+      {statuses.map(({ key, label, Icon, slug, color }) => {
         const value = counts[key];
         const params = new URLSearchParams(search);
         params.set("status", slug);
@@ -166,9 +167,9 @@ export function KnowledgeChart({ counts, href }: { counts: KnowledgeStatusCounts
           </span>
           <strong>{number.format(value)}</strong>
         </>;
-        return <li key={key}>{value ? <Link
+        return <li key={key}><Link
           aria-label={`View ${label.toLowerCase()} items (${number.format(value)})`}
-          to={{ pathname, search: params.toString() }}>{content}</Link> : <div>{content}</div>}</li>;
+          to={{ pathname, search: params.toString() }}>{content}</Link></li>;
       })}
     </ul>
   </>;

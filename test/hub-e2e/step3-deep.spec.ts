@@ -301,6 +301,8 @@ test("K1 follows progress without announcing each count and restores keyboard fo
 });
 
 const scenes: Array<[string, MachineDeepRun, string]> = [
+  ["no new rules", { ...running, state: "done with gaps", current: undefined, progress: undefined,
+    outcome: { sources: 391, learned: 0, trials: 0, dropped: 4 }, rules: [], questions: [] }, "Deep analysis found no new rules"],
   ["waiting", { ...running, state: "queued", current: undefined, progress: undefined, rules: [], wait: { reason: "Another repo is first in line.", ahead: { name: "acme/web", seconds: 1080 }, position: 2 } }, "Waiting in line"],
   ["limit", { ...running, state: "waiting", current: undefined, wait: { reason: "Limit reached.", until: at } }, "Limit reached."],
   ["finished", { ...running, state: "done", current: undefined, progress: undefined, outcome: { sources: 25, learned: 2, trials: 1, dropped: 1 }, rules: rules.slice(1), questions: [rules[3]!],
@@ -314,6 +316,11 @@ for (const [name, run, label] of scenes) {
     await expect(page.getByText(label, { exact: true })).toBeVisible();
     if (name === "waiting") await expect(page.getByText(/acme\/web finishes in about 18 minutes.*Place 2/)).toBeVisible();
     if (name === "failed") await expect(page.getByRole("button", { name: "Try again" })).toBeEnabled();
+    if (name === "no new rules") {
+      await expect(page.getByText("Finished with gaps", { exact: true })).toBeVisible();
+      await expect(page.getByText(/391 sources read · 4 candidates dropped/)).toBeVisible();
+      await expect(page.getByRole("link", { name: "Run Deep analysis again" })).toBeVisible();
+    }
     if (name === "finished") {
       const example = page.getByRole("region", { name: "These would have fired on your last commits" });
       await expect(example.getByText("Leave migrations reversible.")).toBeVisible();

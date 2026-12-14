@@ -13,11 +13,19 @@ export function setupNeedsHelp(run: MachineSetupRun) {
   return run.state === "failed" || run.state === "needsYou";
 }
 
+export function setupAdvancing(run: MachineSetupRun) {
+  return run.state === "queued" || run.state === "running";
+}
+
+export function setupBlocked(run: MachineSetupRun) {
+  return setupNeedsHelp(run) || run.state === "waiting";
+}
+
 export function setupJourney(
   runs: readonly MachineSetupRun[] = [], questions: readonly { name: string; count: number }[] = [], search = "",
 ): SetupJourney {
-  const active = runs.filter(setupInProgress);
-  const failed = runs.filter(setupNeedsHelp);
+  const active = runs.filter(setupAdvancing);
+  const failed = runs.filter(setupBlocked);
   const count = questions.reduce((total, repo) => total + repo.count, 0);
   const asking = questions.filter(repo => repo.count > 0);
   const details = [

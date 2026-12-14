@@ -8,7 +8,7 @@ import { dashboardPath } from "./routes";
 import { SetupFrame } from "./SetupFrame";
 import { SetupQuestions, type SetupQuestionGroup } from "./SetupQuestions";
 import { SetupRunCard } from "./SetupRunCard";
-import { setupInProgress, setupJourney, setupNeedsHelp, type SetupStage } from "./setup-journey";
+import { setupAdvancing, setupBlocked, setupInProgress, setupJourney, type SetupStage } from "./setup-journey";
 import { currentSetup, useSetupRunDetails, useSetupRuns } from "./setup-runs";
 import { PageRequestState } from "./ui";
 import frame from "./choose-repos.module.css";
@@ -20,7 +20,7 @@ const names: Record<Page, string> = { quick: "Quick setup", questions: "Setup qu
 const quantity = (count: number, word: string) => `${count.toLocaleString("en-US")} ${word}${count === 1 ? "" : "s"}`;
 
 function findings(run: MachineSetupRun) {
-  if (setupNeedsHelp(run)) return run.problem?.message ?? "Setup needs your attention.";
+  if (setupBlocked(run)) return run.problem?.message ?? "Setup needs your attention.";
   const words: string[] = [];
   if (run.findings) words.push(quantity(run.findings.commands, "command"), quantity(run.findings.ruleFiles, "rule file"));
   const facts = run.steps.find(step => step.kind === "facts")?.count;
@@ -82,19 +82,24 @@ export default function SetupJourneyPage({ page, live, notices, search }: {
   const journey = setupJourney(runs, questionCounts, search);
   const href = (page: Parameters<typeof dashboardPath>[0]) => dashboardPath(page) + search;
   const goOn = href("deepOffer");
-  const needsHelp = runs.some(run => setupNeedsHelp(run) || repoFor(run)?.missingCheckout);
+  const needsHelp = runs.some(run => setupBlocked(run) || repoFor(run)?.missingCheckout);
   const stillPreparing = runs.some(run => setupInProgress(run) && !run.steps.some(step => step.kind === "rules" && (step.state === "done" || step.state === "gaps")));
   const ready = !!runs.length && !needsHelp && !stillPreparing;
   const needsApproval = agents.data?.agents?.some(agent => agent.id === "codex" && agent.detected === true && agent.trust === "needsApproval");
   const hooksReady = agents.data?.agents?.some(agent => (agent.id === "codex" || agent.id === "claude-code") && (agent.state === "working" || agent.state === "needsApproval"));
-  const quickTitle = runs.length ? `Setting up ${quantity(runs.length, "repo")}` : names.quick;
+  const active = runs.some(setupAdvancing);
+  const allBlocked = !!runs.length && runs.every(setupBlocked);
+  const quickTitle = !runs.length ? names.quick
+    : active ? `Setting up ${quantity(runs.length, "repo")}`
+    : runs.some(setupBlocked) ? "Setup needs your attention"
+    : runs.some(run => run.state === "doneWithGaps") ? "Quick setup finished with gaps" : "Quick setup complete";
   const questionsTitle = asking.length === 1 ? `${quantity(totalQuestions, "quick question")} about ${asking[0]!.name}`
     : asking.length ? quantity(totalQuestions, "quick question") : "Setup questions";
 
   return (
     <SetupFrame stage={stages[page]} title={page === "quick" ? quickTitle : questionsTitle}
-      description={page === "quick" && runs.length
-        ? <>Free, and all on this computer. You can close this tab. Setup keeps going, and typing <code>mex</code> brings you back.</>
+      description={page === "quick" && active
+        ? <>Setup runs on this computer. You can close this tab and run <code>mex</code> to come back.</>
         : page === "questions" && totalQuestions ? "Only you know these. MEX asks each one once." : undefined}
       journey={journey} homeHref={href("home")} main={main}
       heading={page === "ready" ? (
@@ -113,8 +118,12 @@ export default function SetupJourneyPage({ page, live, notices, search }: {
         <>
           {runs.map(run => <SetupRunCard key={run.runId} run={run} live={live} />)}
           <div className={styles.footer}>
-            <Link className={frame.primary} to={totalQuestions ? href("questions") : goOn}>Continue</Link>
-            <p>You don’t have to wait. What’s left keeps running in the background.</p>
+            {allBlocked && !totalQuestions ? (
+              <Link to={"/setup/choose" + search}>Choose another repo</Link>
+            ) : <>
+              <Link className={frame.primary} to={totalQuestions ? href("questions") : goOn}>Continue</Link>
+              {active && <p>You can continue while setup runs in the background.</p>}
+            </>}
           </div>
         </>
       ) : page === "questions" ? (
@@ -133,7 +142,7 @@ export default function SetupJourneyPage({ page, live, notices, search }: {
                 <div>
                   <h2 className={styles.repoName}>{run.name}</h2>
                   <p>{missing ? "The repo folder is missing." : findings(run)}</p>
-                  {setupNeedsHelp(run) && <Link to={href("quick")}>Open Quick setup</Link>}
+                  {setupBlocked(run) && <Link to={href("quick")}>Open Quick setup</Link>}
                   {missing && <Link to={dashboardPath("setup", repo.repoId) + search}>Open repo Setup</Link>}
                 </div>
                 <p className={styles.deepState} data-running={repo?.steps.some(step => step.kind === "learn-deeper" && step.state === "running") || undefined}>

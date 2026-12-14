@@ -1,7 +1,8 @@
 import { lazy, Suspense, useEffect } from "react";
 import { Button } from "../components/primitives/button";
 import { useMachineConnection } from "./connection";
-import { HubShell } from "./HubShell";
+import { HubShell, preloadLanding } from "./HubShell";
+import { PageBoundary } from "./PageBoundary";
 import type { FixtureVariant } from "./fixtures";
 import { ConnectionProblemPage, RelinkPage } from "./pages";
 import { HubBanners, HubBrand } from "./ui";
@@ -28,10 +29,11 @@ export function MachineHub() {
       );
     }
   }
-  return <ConnectedHub />;
+  return <PageBoundary standalone><ConnectedHub /></PageBoundary>;
 }
 
 function ConnectedHub() {
+  useEffect(() => preloadLanding(window.location.pathname), []);
   const { session, projects, connectionLost, problem, folder, dismissFolder, checkSession, reportDataError, recover } = useMachineConnection();
   const ready = !problem && Boolean(session.data?.current);
   useEffect(() => { if (!ready) document.title = "MEX"; }, [ready]);
