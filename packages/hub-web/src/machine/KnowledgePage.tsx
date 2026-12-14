@@ -225,7 +225,7 @@ function ForgottenView({ items, repoNames, backHref, titleRef, load, loadMore, f
       <Link className={`${shared.textLink} ${styles.back}`} to={backHref}><ArrowLeft aria-hidden="true" /> Knowledge</Link>
       <header className={styles.forgottenHeader}>
         <h2 ref={titleRef} tabIndex={-1}>Forgotten or dropped</h2>
-        <p className={shared.muted}>What each item said, when and why it stopped reaching your agents. A dropped trial can be restored.</p>
+        <p className={shared.muted}>Agents no longer receive these items.{items.some(item => item.restorable) && " You can restore dropped trials."}</p>
       </header>
       {load && <KnowledgeLoad label="forgotten or dropped items" load={load} />}
       <KnowledgePartial partial={partial} repoNames={repoNames} />
@@ -246,11 +246,11 @@ function ForgottenView({ items, repoNames, backHref, titleRef, load, loadMore, f
                     <td>
                       <strong>{disposition === "dropped" ? "Dropped" : "Forgotten"}</strong>{reason && <p>{reason}</p>}
                       {restorable && restore && <div className={styles.forgottenAction}>
-                        <Button size="sm" type="button" variant="outline" disabled={busy} title={busy ? "Restoring this trial…" : undefined}
+                        <Button size="sm" type="button" variant="outline" disabled={!!restoring && !restoring.error} title={busy ? "Restoring this trial…" : undefined}
                           aria-label={`Restore ${oneLine ?? id}`}
                           onClick={() => {
                             setRestoring({ key });
-                            void restore(item, () => setRestoring({ key, status: "MEX is busy, retrying…" })).catch((error: unknown) => setRestoring({
+                            void restore(item, () => setRestoring({ key, status: "MEX is busy, retrying…" })).then(() => setRestoring(undefined), (error: unknown) => setRestoring({
                               key, error: error instanceof HubProblemError && error.problem?.detail || "Couldn’t restore it. Try again.",
                             }));
                           }}>{busy ? "Restoring…" : "Restore"}</Button>
@@ -310,6 +310,13 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
   const { items, landing, detail, forgotten, load, detailLoad } = view;
   const narrow = useSyncExternalStore(subscribeToLayout, isNarrow);
   const navigate = useNavigate();
+  // Let the original request finish, but never take the reader away from a newer route.
+  const location = useLocation();
+  const activeLocation = useRef<typeof location | null>(location);
+  useLayoutEffect(() => {
+    activeLocation.current = location;
+    return () => { activeLocation.current = null; };
+  }, [location]);
   const basePath = dashboardPath("knowledge", project?.id);
   const itemsPath = dashboardPath("items", project?.id);
   const linkTo = (path: string, query = params) => `${path}${query.size ? `?${query}` : ""}`;
@@ -422,9 +429,10 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
     onClose={() => setAddOpen(false)}
     onSave={async (request, onRetry) => {
       const { item } = await knowledge.createNote(request, onRetry);
+      setAddOpen(false);
+      if (activeLocation.current !== location) return;
       setQuery("");
       addTrigger.current = null;
-      setAddOpen(false);
       navigate(itemHref(item, showList ? browseParams : params));
     }}
     open={addOpen}
@@ -440,7 +448,8 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
       partial={view.partial} repoNames={repoNames} titleRef={detailTitle}
       restore={knowledge.restoreItem && (async (item, onRetry) => {
         const reply = await knowledge.restoreItem!({ key: `${item.repoId}:${item.audience}:${item.id}` }, onRetry);
-        if (reply.type !== "ok") return;
+        if (reply.type !== "ok") throw new Error("Trial changed");
+        if (activeLocation.current !== location) return;
         setNotice("Trial restored. MEX gives it to your agents again.");
         navigate(itemHref(reply.item, browseParams));
       })} />
@@ -574,21 +583,26 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
           </section>
         )}
         {entryKey ? (
-          !detail && (detailLoad?.loading || detailLoad?.error) ? <KnowledgeLoad label="item" load={detailLoad} /> : <KnowledgeDetailPanel
+          !detail && (detailLoad?.loading || detailLoad?.error) ? <div className={styles.detailColumn}>
+            <Link className={`${shared.textLink} ${styles.back}`} to={listHref}><ArrowLeft aria-hidden="true" /> Knowledge</Link>
+            <KnowledgeLoad label="item" load={detailLoad} />
+          </div> : <KnowledgeDetailPanel
             backHref={listHref}
             canEditHint={live}
             item={detail}
             repo={detail && !project ? repoNames.get(detail.repoId) ?? "Unknown repo" : undefined}
-            key={view.detailMissing ? entryKey + ":missing" : entryKey}
+            key={entryKey}
+            retryRefresh={detailLoad?.error ? detailLoad.retry : undefined}
             knowledge={knowledge}
             narrow={narrow}
             now={now}
             onForgotten={() => {
+              if (activeLocation.current !== location) return;
               setNotice("Item moved to Forgotten or dropped.");
               navigate(listHref, { replace: true });
             }}
             onUpdated={(updated) => {
-              if (updated.key !== entryKey) navigate(itemHref(updated), { replace: true });
+              if (activeLocation.current === location && updated.key !== entryKey) navigate(itemHref(updated), { replace: true });
             }}
             titleRef={detailTitle}
           />

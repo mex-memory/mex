@@ -477,6 +477,42 @@ function renderLive(request: (url: URL, init?: RequestInit) => Response | Promis
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("Live Knowledge", () => {
+  it("keeps the current repo open when an earlier Add note request finishes", async () => {
+    const original = item("mx_prior123", "Existing note");
+    const created = item("mx_added123", "Late reply");
+    let finish!: (response: Response) => void;
+    const save = new Promise<Response>(resolve => { finish = resolve; });
+    let notes = [original];
+    const { user } = renderLive((_url, init) => init?.method === "POST" ? save : livePage(notes));
+    await listLink(original.oneLine);
+    await user.click(screen.getByRole("button", { name: "Add a note" }));
+    const dialog = within(await screen.findByRole("dialog", { name: "Add a note" }));
+    const body = dialog.getByRole("textbox", { name: "What should MEX remember?" });
+    fireEvent.change(body, { target: { value: created.oneLine } });
+    await user.click(dialog.getByRole("button", { name: "Save note" }));
+    expect(body).toBeDisabled();
+    expect(dialog.getByRole("combobox", { name: "Kind" })).toBeDisabled();
+    const next = "/repos/" + repoId + "/knowledge";
+    window.history.pushState(null, "", next + "?view=list");
+    fireEvent.popState(window);
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    await listLink(original.oneLine);
+    notes = [original, created];
+    finish(Response.json(created));
+    expect(await listLink(created.oneLine)).toBeVisible();
+    expect(window.location.pathname).toBe(next);
+  });
+
+  it("provides a route back to the list when the item request fails", async () => {
+    const note = item("mx_first123", "Could not load");
+    const { user } = renderLive(url => url.pathname.includes("/items/") ? problem(500, "INTERNAL_ERROR") : livePage([note]));
+    await user.click(await listLink(note.oneLine));
+    expect(await screen.findByText("Couldn’t load item.")).toBeVisible();
+    await user.click(within(screen.getByRole("main")).getByRole("link", { name: "Knowledge" }));
+    expect(window.location.pathname).toBe("/knowledge");
+    expect(row(note.oneLine)).toHaveFocus();
+  });
+
   it("shows loading, reports a read failure, and retries the list", async () => {
     const note = item("mx_first123", "Read from the server");
     let fail!: (response: Response) => void;
@@ -591,8 +627,10 @@ describe("Live Knowledge", () => {
     await user.click(screen.getByRole("button", { name: "Save" }));
     expect(await screen.findByText("MEX is busy, retrying…")).toBeVisible();
     expect(screen.getByRole("button", { name: "Save" })).toBeDisabled();
+    expect(screen.getByRole("textbox", { name: "Note text" })).toBeDisabled();
     expect(requests).toHaveLength(1);
     expect(await screen.findByText("Couldn't save. Try again.", {}, { timeout: 2_000 })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "Note text" })).toBeEnabled();
     expect(requests).toHaveLength(2);
     expect(requests[0].get("idempotency-key")).toMatch(/^[\da-f-]{36}$/u);
     expect(requests[1].get("idempotency-key")).toBe(requests[0].get("idempotency-key"));
@@ -601,13 +639,39 @@ describe("Live Knowledge", () => {
 
 const listLink = (claim: string) => screen.findByRole("link", { name: new RegExp("^" + claim) });
 
-it("removes a forgotten item from another tab’s open detail after a Knowledge change", async () => {
+function knowledgeChanges() {
   class KnowledgeEvents extends EventTarget {
     static current: KnowledgeEvents;
     constructor() { super(); KnowledgeEvents.current = this; }
     close() {}
   }
   vi.stubGlobal("EventSource", KnowledgeEvents);
+  return () => KnowledgeEvents.current.dispatchEvent(new MessageEvent("change", { data: JSON.stringify({ topics: ["knowledge"] }) }));
+}
+
+it("warns when refreshing a cached item fails and retries without dropping edits", async () => {
+  const refresh = knowledgeChanges();
+  const note = item("mx_early123", "An open note");
+  let failed = false;
+  const { user } = renderLive(url => {
+    if (!url.pathname.includes("/items/")) return livePage([note]);
+    return failed ? problem(500, "INTERNAL_ERROR") : Response.json(note);
+  });
+  await openItem(user, note.oneLine);
+  await user.click(detail(note.oneLine).getByRole("button", { name: "Edit" }));
+  const body = screen.getByRole("textbox", { name: "Note text" });
+  fireEvent.change(body, { target: { value: "Unsaved draft" } });
+  failed = true;
+  refresh();
+  const warning = await screen.findByText(/Couldn’t refresh this item/);
+  failed = false;
+  await user.click(within(warning).getByRole("button", { name: "Retry" }));
+  await waitFor(() => expect(warning).not.toBeInTheDocument());
+  expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue("Unsaved draft");
+});
+
+it.each([false, true])("removes a forgotten item from another tab while preserving any draft (editing %s)", async editing => {
+  const refresh = knowledgeChanges();
   const note = item("mx_early123", "An open note");
   let forgotten = false;
   const { user } = renderLive((url) => {
@@ -615,8 +679,19 @@ it("removes a forgotten item from another tab’s open detail after a Knowledge 
     return livePage(forgotten ? [] : [note]);
   });
   await openItem(user, note.oneLine);
+  if (editing) {
+    await user.click(detail(note.oneLine).getByRole("button", { name: "Edit" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "Note text" }), { target: { value: "Keep my draft" } });
+  }
   forgotten = true;
-  KnowledgeEvents.current.dispatchEvent(new MessageEvent("change", { data: JSON.stringify({ topics: ["knowledge"] }) }));
+  refresh();
   expect(await screen.findByRole("heading", { name: "Item unavailable" })).toBeVisible();
   expect(screen.queryByText(note.text)).toBeNull();
+  if (editing) {
+    expect(screen.getByRole("alert")).toHaveTextContent("Copy your changes");
+    expect(screen.getByRole("textbox", { name: "Note text" })).toHaveValue("Keep my draft");
+    expect(screen.queryByRole("button", { name: "Save" })).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Discard draft" }));
+    expect(screen.queryByRole("textbox", { name: "Note text" })).toBeNull();
+  }
 });

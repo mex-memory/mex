@@ -356,15 +356,8 @@ div:has(> .page) {
   font-weight: 500;
 }
 
-.forgottenTable tbody th > code,
-.forgottenTable tbody th small {
+.forgottenTable tbody th > code {
   font-family: var(--font-mono, "IBM Plex Mono", monospace);
-}
-
-.forgottenTable tbody th small {
-  display: block;
-  margin-top: 2px;
-  font-weight: 400;
 }
 
 .forgottenTable tr:target,
@@ -386,6 +379,22 @@ div:has(> .page) {
 
 .forgottenAction p {
   margin: 0;
+}
+
+.forgottenTable td > p {
+  margin: 4px 0 0;
+}
+
+.refreshError {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 12px;
+  padding: 10px 12px;
+  border-radius: var(--radius-md);
+  background: var(--warning-soft);
+  font-size: 13px;
 }
 
 .emptyForgotten {
@@ -477,6 +486,7 @@ div:has(> .page) {
 
 .itemMeta {
   margin-top: 3px;
+  overflow-wrap: anywhere;
   font-size: 12px;
 }
 
@@ -493,6 +503,7 @@ div:has(> .page) {
 
 .listHeading h2,
 .forgottenHeader h2 {
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: 20px;
   font-weight: 600;
@@ -629,7 +640,7 @@ div:has(> .page) {
 }
 
 .detailHeader .closeItem {
-  margin: -2px -4px 0 0;
+  margin-top: -2px;
 }
 
 .back {
@@ -930,12 +941,6 @@ div:has(> .page) {
     min-height: 28px;
   }
 
-  .forgottenTable th,
-  .forgottenTable td {
-    padding: 9px 7px;
-    font-size: 11px;
-  }
-
   .detailScroll {
     padding: 16px;
   }
@@ -948,11 +953,14 @@ div:has(> .page) {
 /* Turn each row into a card at narrow widths while retaining its table semantics. */
 @media (max-width: 620px) {
   .itemTable,
-  .itemTable tbody {
+  .itemTable tbody,
+  .forgottenTable,
+  .forgottenTable tbody {
     display: block;
   }
 
-  .itemTable thead {
+  .itemTable thead,
+  .forgottenTable thead {
     position: absolute;
     width: 1px;
     height: 1px;
@@ -960,7 +968,8 @@ div:has(> .page) {
     overflow: hidden;
   }
 
-  .itemTable tr {
+  .itemTable tr,
+  .forgottenTable tbody tr {
     display: flex;
     flex-wrap: wrap;
     align-items: baseline;
@@ -969,22 +978,35 @@ div:has(> .page) {
     padding: 10px 12px;
   }
 
-  .itemTable tr + tr {
+  .itemTable tr + tr,
+  .forgottenTable tr + tr {
     border-top: 1px solid var(--border);
   }
 
-  .itemTable td {
+  .itemTable td,
+  .forgottenTable tbody :is(th, td) {
     border: 0;
     padding: 0;
   }
 
-  .itemTable td:first-child {
+  .itemTable td:first-child,
+  .forgottenTable tbody th,
+  .forgottenTable td:last-child {
     flex: 0 0 100%;
     min-width: 0;
   }
 
   .givenLabel {
     display: inline;
+  }
+
+  .forgottenTable tbody th {
+    font-size: 14px;
+    font-weight: 600;
+  }
+
+  .forgottenTable td:last-child {
+    margin-top: 4px;
   }
 
 }

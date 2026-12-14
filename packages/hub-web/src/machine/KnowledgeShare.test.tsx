@@ -1,6 +1,6 @@
-import type { MachineProject, MachineShareReply } from "@mex/hub-contracts/machine";
+import type { MachineProject, MachineShareReply, MachineShareSnapshot } from "@mex/hub-contracts/machine";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { cleanup, render, screen } from "@testing-library/react";
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { MemoryRouter } from "react-router-dom";
 import { describe, expect, it, vi } from "vitest";
@@ -24,7 +24,40 @@ function open(variant: string, scope?: MachineProject, item?: string) {
   return { user, write, fixture };
 }
 
+function openRefreshing(snapshot: MachineShareSnapshot) {
+  const client = new QueryClient({ defaultOptions: { queries: { refetchOnMount: false, gcTime: Infinity } } });
+  const refresh = (value: MachineShareSnapshot) => client.setQueryData(["knowledge", "share", project.id, project.checkouts[0].path], value);
+  refresh(snapshot);
+  render(<QueryClientProvider client={client}>
+    <MemoryRouter initialEntries={["/knowledge/share"]}>
+      <KnowledgeShare project={project} projects={[project]} live={{ events: "open", csrfToken: "test", reportDataError: vi.fn() }} />
+    </MemoryRouter>
+  </QueryClientProvider>);
+  return { user: userEvent.setup(), refresh };
+}
+
 describe("Knowledge Share page", () => {
+  it("keeps new notes unchecked after the user has chosen what to share", async () => {
+    const { snapshot } = fixtureShare("populated");
+    const { user, refresh } = openRefreshing(snapshot);
+    await user.click(screen.getByRole("checkbox", { name: /Run.*pnpm/ }));
+    refresh({ ...snapshot, offered: [...snapshot.offered, { ...snapshot.offered[0], id: "mx_newitem", title: "New note" }] });
+    expect(await screen.findByRole("checkbox", { name: /New note/ })).not.toBeChecked();
+    expect(screen.getByRole("button", { name: "Check 1 note" })).toBeVisible();
+  });
+
+  it("requires a fresh public confirmation if the unfinished share changes", async () => {
+    const { snapshot } = fixtureShare("share-stopped");
+    snapshot.visibility = "public";
+    const { user, refresh } = openRefreshing(snapshot);
+    const confirmation = screen.getByRole("checkbox", { name: /I understand/ });
+    await user.click(confirmation);
+    expect(confirmation).toBeChecked();
+    refresh({ ...snapshot, pending: { ...snapshot.pending!, revision: "b".repeat(64) } });
+    await waitFor(() => expect(confirmation).not.toBeChecked());
+    expect(screen.getByRole("button", { name: "Finish it" })).toHaveAttribute("aria-disabled", "true");
+  });
+
   it("links to a repo when the dashboard is scoped to All repos", () => {
     open("share-empty");
     expect(screen.getByRole("link", { name: "acme/api" })).toHaveAttribute("href", "/repos/acme-api/knowledge/share");

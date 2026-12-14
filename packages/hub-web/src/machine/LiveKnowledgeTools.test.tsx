@@ -93,6 +93,31 @@ it("loads Rule files per checkout and posts a revisioned update", async () => {
   expectPost(writes[1][1], { repoId, checkout: worktree, action: "apply", revision });
 });
 
+it("retries a failed read and clears an answer if the rule options change", async () => {
+  const user = userEvent.setup();
+  let failed = true;
+  const rules = sample("AGENTS.md");
+  rules.conflicts = [{
+    id: "a".repeat(24), revision: "1".repeat(64), details: [], question: "Which command?",
+    choices: [{ key: "1", label: "npm test" }, { key: "2", label: "pnpm test" }],
+  }];
+  const { client } = app(knowledge + "/rule-files", url => {
+    if (url.startsWith(rulesApi + "?")) return failed ? new Response(null, { status: 500 }) : Response.json(rules);
+  });
+  expect(await screen.findByText("Couldn’t read the rule files.")).toBeVisible();
+  failed = false;
+  await user.click(screen.getByRole("button", { name: "Retry" }));
+  await user.click(await screen.findByRole("button", { name: "Answer question" }));
+  await user.click(screen.getByRole("radio", { name: "npm test" }));
+  const save = screen.getByRole("button", { name: "Save answer" });
+  expect(save).toBeEnabled();
+  rules.conflicts[0].revision = "2".repeat(64);
+  rules.conflicts[0].choices[0].label = "bun test";
+  await act(() => client.invalidateQueries({ queryKey: ["knowledge", "rules"] }));
+  expect(await screen.findByRole("radio", { name: "bun test" })).not.toBeChecked();
+  expect(save).toHaveAccessibleDescription("The rules changed. Review the options and choose again.");
+});
+
 it("re-reads the rule snapshot on a Knowledge change event", async () => {
   let response = sample("AGENTS.md");
   const { events, fetch, client } = app(knowledge + "?view=rules", url =>

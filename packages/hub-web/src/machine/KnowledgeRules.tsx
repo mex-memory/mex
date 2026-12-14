@@ -51,8 +51,10 @@ function ConflictCard({ conflict, busy, save }: {
   const [editing, setEditing] = useState(false);
   const toggle = useRef<HTMLButtonElement>(null);
   const first = useRef<HTMLInputElement>(null);
-  const [choice, choose] = useState<"1" | "2">();
-  const reason = busy ? "Wait for the current action to finish." : !choice ? "Choose an answer first." : undefined;
+  const [selection, choose] = useState<{ key: "1" | "2"; revision: string }>();
+  const choice = selection?.revision === conflict.revision ? selection?.key : undefined;
+  const reason = busy ? "Wait for the current action to finish." : choice ? undefined
+    : selection ? "The rules changed. Review the options and choose again." : "Choose an answer first.";
   const reasonId = useId();
   const heading = useId();
   useEffect(() => { if (editing) first.current?.focus(); }, [editing]);
@@ -72,10 +74,10 @@ function ConflictCard({ conflict, busy, save }: {
       </Button>
     </div>
     {editing && <form className={styles.answerForm} onSubmit={event => { event.preventDefault(); if (choice && !busy) save(choice, close); }}>
-      <fieldset>
+      <fieldset disabled={busy}>
         <legend>{conflict.question}</legend>
         {conflict.choices.map(({ key, label }, index) => <label key={key}>
-          <input type="radio" name={"answer-" + conflict.id} checked={choice === key} onChange={() => choose(key)} ref={index === 0 ? first : undefined} />
+          <input type="radio" name={"answer-" + conflict.id} checked={choice === key} onChange={() => choose({ key, revision: conflict.revision })} ref={index === 0 ? first : undefined} />
           <CodeText text={label} />
         </label>)}
       </fieldset>
@@ -120,10 +122,10 @@ function UpdateCard({ update, pending, act }: {
   </section>;
 }
 
-function RulesCheckout({ scope, rules, readIssue, writeRules }: {
+function RulesCheckout({ scope, rules, retryRead, writeRules }: {
   scope: MachineKnowledgeCheckout;
   rules?: MachineKnowledgeRules;
-  readIssue?: string;
+  retryRead?: () => void;
   writeRules: KnowledgeToolsPreview["writeRules"];
 }) {
   const write = useKnowledgeWrite();
@@ -142,8 +144,11 @@ function RulesCheckout({ scope, rules, readIssue, writeRules }: {
 
   return <>
     <p>These files guide your agents directly. Check for outdated rules and conflicts before updating them.</p>
-    {(rules?.updatingSince || !rules && !readIssue) && <p className={styles.small} role="status">{rules?.files.length ? "Updating rule files…" : "Reading rule files…"}</p>}
-    {(readIssue ?? rules?.issue) && <p role="status">{readIssue ?? rules?.issue}</p>}
+    {(rules?.updatingSince || !rules && !retryRead) && <p className={styles.small} role="status">{rules?.files.length ? "Updating rule files…" : "Reading rule files…"}</p>}
+    {retryRead ? <div className={styles.actions} role="status">
+      <p>{rules ? "Couldn’t refresh the rule files. You may be seeing an older version." : "Couldn’t read the rule files."}</p>
+      <Button onClick={retryRead} size="sm" type="button" variant="outline">Retry</Button>
+    </div> : rules?.issue && <p role="status">{rules.issue}</p>}
     {rules && (rules.files.length > 0 ? <RuleTable files={rules.files} />
       : !rules.issue && !rules.updatingSince && <p>No rule files found.</p>)}
     {rules?.conflicts.map(conflict => <ConflictCard key={conflict.id} conflict={conflict}
@@ -164,7 +169,7 @@ function RulesCheckout({ scope, rules, readIssue, writeRules }: {
 
 function LiveRules({ scope, live }: { scope: MachineKnowledgeCheckout; live: ControlConnection }) {
   const { query, write } = useRuleFiles(scope, live);
-  return <RulesCheckout scope={scope} rules={query.data} writeRules={write} readIssue={query.isError ? "Rule files couldn’t be read. Try again." : undefined} />;
+  return <RulesCheckout scope={scope} rules={query.data} writeRules={write} retryRead={query.isError ? () => void query.refetch() : undefined} />;
 }
 
 export function KnowledgeRules({ tools, live, ...scope }: KnowledgeToolsScope &

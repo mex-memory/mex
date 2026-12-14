@@ -11,7 +11,7 @@ import styles from "./knowledge-forms.module.css";
 export type EditDraft = Omit<KnowledgeEdit, "confirmRevision">;
 export type EditConflict = Extract<KnowledgeEditResult, { type: "conflict" }>;
 
-export function KnowledgeEditor({ draft, onChange, onSave, onCancel, error, pending, status, saveRef }: {
+export function KnowledgeEditor({ draft, onChange, onSave, onCancel, error, pending, status, saveRef, unavailable }: {
   draft: EditDraft;
   onChange: (draft: EditDraft) => void;
   onSave: () => void;
@@ -20,16 +20,20 @@ export function KnowledgeEditor({ draft, onChange, onSave, onCancel, error, pend
   pending?: boolean;
   status?: string;
   saveRef: Ref<HTMLButtonElement>;
+  unavailable?: boolean;
 }) {
   const saving = useId();
   return (
     <form className={`${styles.form} ${styles.editor}`} onSubmit={(event) => { event.preventDefault(); onSave(); }}>
-      <KnowledgeEditFields draft={draft} onChange={onChange} />
+      {unavailable && <p className={styles.error} role="alert">This item was removed. Copy your changes before leaving this page.</p>}
+      <fieldset className={styles.form} disabled={pending}>
+        <KnowledgeEditFields draft={draft} onChange={onChange} />
+      </fieldset>
       {pending && <p id={saving} role="status">{status ?? "Saving…"}</p>}
-      {error && <p className={styles.error} role="alert">{error}</p>}
+      {error && !unavailable && <p className={styles.error} role="alert">{error}</p>}
       <div className={styles.formActions}>
-        <Button aria-describedby={pending ? saving : undefined} disabled={pending} onClick={onCancel} type="button" variant="outline">Cancel</Button>
-        <Button aria-describedby={pending ? saving : undefined} disabled={pending} ref={saveRef} type="submit">Save</Button>
+        <Button aria-describedby={pending ? saving : undefined} disabled={pending} onClick={onCancel} type="button" variant="outline">{unavailable ? "Discard draft" : "Cancel"}</Button>
+        {!unavailable && <Button aria-describedby={pending ? saving : undefined} disabled={pending} ref={saveRef} type="submit">Save</Button>}
       </div>
     </form>
   );

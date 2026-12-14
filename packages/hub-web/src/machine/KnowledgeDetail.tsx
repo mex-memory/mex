@@ -170,13 +170,14 @@ function forgetDraft({ key, revision, checkout }: Detail): ForgetDraft {
   return { request: { key, expectedRevision: revision, checkout }, reason: "" };
 }
 
-export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge, narrow, now, onForgotten, onUpdated, canEditHint }: {
+export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge, narrow, now, onForgotten, onUpdated, canEditHint, retryRefresh }: {
   item?: Detail;
   repo?: string;
   backHref: string;
   titleRef: Ref<HTMLHeadingElement>;
   knowledge: KnowledgeActions;
   canEditHint?: boolean;
+  retryRefresh?: () => void;
   onUpdated: (item: Detail) => void;
   narrow: boolean;
   now: Date;
@@ -213,6 +214,12 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
     setMoreBelow(!narrow && !!element && element.scrollHeight - element.clientHeight - element.scrollTop > 1);
   }, [narrow]);
 
+  useLayoutEffect(() => {
+    if (item) return;
+    // A removal in another tab invalidates confirmations, but preserves text for copying.
+    setForget(null);
+    setReview(null);
+  }, [item]);
   useLayoutEffect(measureScroll);
   useLayoutEffect(() => {
     if (narrow) return;
@@ -270,7 +277,7 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
   }
 
   function saveDraft() {
-    if (!draft) return;
+    if (!draft || !item) return;
     const oneLine = draft.oneLine.trim();
     const text = draft.text.trim();
     if (!oneLine || !text) {
@@ -362,10 +369,14 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
                   </ul>
                 )}
               </header>
+              {retryRefresh && <div className={styles.refreshError} role="status">
+                Couldn’t refresh this item. You may be seeing an older version.
+                <Button onClick={retryRefresh} size="sm" type="button" variant="outline">Retry</Button>
+              </div>}
               {draft ? (
                 <div>
                   {item && draft.expectedRevision !== item.revision && !review && <p role="status" className={styles.actionReason}>This item changed while you were editing. Save to compare both versions.</p>}
-                  <KnowledgeEditor draft={draft} error={error} pending={write.pending} status={review ? undefined : write.status} onCancel={() => closeEditor()} onChange={setDraft} onSave={saveDraft} saveRef={save} />
+                  <KnowledgeEditor draft={draft} error={error} unavailable={!item} pending={write.pending} status={review ? undefined : write.status} onCancel={() => closeEditor()} onChange={setDraft} onSave={saveDraft} saveRef={save} />
                 </div>
               ) : item ? (
                 <>

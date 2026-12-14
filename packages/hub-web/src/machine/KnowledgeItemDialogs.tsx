@@ -54,7 +54,7 @@ export function KnowledgeForgetDialog({ open, audience, reason, error, pending, 
         </AlertDialogHeader>
         <form className={styles.form} onSubmit={(event) => { event.preventDefault(); if (!pending && !blocked) onConfirm(); }}>
           {wrong && (
-            <fieldset className={styles.wrongChoices}>
+            <fieldset className={styles.wrongChoices} disabled={pending}>
               <legend>Was it always wrong, or did it become wrong?</legend>
               <label><input type="radio" name={reasonId} checked={wrong.allAlong === true} onChange={() => wrong.onChange(true)} />
                 <span><strong>Always wrong</strong><small>MEX flags earlier uses as possibly wrong.</small></span>
@@ -66,7 +66,7 @@ export function KnowledgeForgetDialog({ open, audience, reason, error, pending, 
           )}
           <div className={styles.field}>
             <label htmlFor={reasonId}>Reason {!wrong && <span>(optional)</span>}</label>
-            <Input id={reasonId} maxLength={512} required={Boolean(wrong)} onChange={(event) => onReason(event.target.value)} value={reason} />
+            <Input id={reasonId} maxLength={512} disabled={pending} required={Boolean(wrong)} onChange={(event) => onReason(event.target.value)} value={reason} />
           </div>
           {showCost && <p className={styles.help}>Cost: free</p>}
           {(status || pending) && <p className={styles.help} id={statusId} role="status">{status ?? "Saving…"}</p>}

@@ -4,6 +4,12 @@
   gap: 13px;
 }
 
+fieldset.form {
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
 .editor {
   padding-top: 15px;
 }

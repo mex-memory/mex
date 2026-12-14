@@ -74,13 +74,13 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
   });
   const [sample, setSample] = useState(fixture?.snapshot);
   const snapshot = live ? query.data : sample;
-  const [choices, setChoices] = useState<ReadonlyMap<string, boolean>>(new Map());
+  const [choices, setChoices] = useState<ReadonlySet<string>>();
   const [checked, setChecked] = useState<Checked>();
   const [branch, setBranch] = useState<Branch>();
   const [published, setPublished] = useState<PullRequest>();
   const [editing, setEditing] = useState<{ id: string; revision: string }>();
   const [replacement, setReplacement] = useState("");
-  const [confirmed, setConfirmed] = useState(false);
+  const [approvedRevision, setApprovedRevision] = useState<string>();
   const [notice, setNotice] = useState("");
   const [error, setError] = useState("");
   const pending = snapshot?.pending ?? checked?.snapshot.pending;
@@ -108,18 +108,18 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
       }), retry), response => {
       if (response.type === "preview") {
         setChecked(response);
-        setConfirmed(false);
+        setApprovedRevision(undefined);
         if (response.changed) setNotice("What would be shared changed. Review these changes before creating the branch.");
         if (live && response.snapshot.pending) void query.refetch();
       } else if (response.type === "branch") {
         setBranch(response);
         setChecked(undefined);
-        setConfirmed(false);
+        setApprovedRevision(undefined);
         if (sample) setSample({ ...sample, pending: undefined });
         if (live) void query.refetch();
       } else if (response.type === "discarded") {
         setChecked(undefined);
-        setConfirmed(false);
+        setApprovedRevision(undefined);
         setNotice(response.branchKept ? "The unfinished share was discarded. Its branch and commit were kept." : "The unfinished share was discarded.");
         if (sample) setSample({ ...sample, pending: undefined });
         if (live) void query.refetch();
@@ -127,7 +127,7 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
         setEditing(undefined);
         setReplacement("");
         setChecked(undefined);
-        setConfirmed(false);
+        setApprovedRevision(undefined);
         setNotice("The note was saved. Check the notes again before sharing.");
         if (live) void query.refetch();
       } else setPublished(response);
@@ -141,12 +141,14 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
 
   const current = pending ? snapshot ?? checked?.snapshot : checked?.snapshot ?? snapshot;
   const offered = snapshot?.offered ?? [];
-  // A link from an item is a request to share only that note, even if the list refreshes.
-  const picked = ({ id, trial }: (typeof offered)[number]) => choices.get(id) ?? (item === null ? !trial : id === item);
+  // A direct link selects one note. After choosing or checking, polling must never expand the selection.
+  const picked = ({ id, trial }: (typeof offered)[number]) => choices?.has(id) ?? (item === null ? !trial : id === item);
   const selected = offered.filter(picked).map(({ id }) => id);
   const visibility = branch?.visibility ?? current?.visibility;
+  const revision = pending?.revision ?? checked?.revision;
+  const confirmed = !!revision && approvedRevision === revision;
   const confirmation = visibility && visibility !== "private" && <label className={styles.confirm}>
-    <input type="checkbox" checked={confirmed} onChange={event => setConfirmed(event.target.checked)} />
+    <input type="checkbox" checked={confirmed} disabled={write.pending} onChange={event => setApprovedRevision(event.target.checked ? revision : undefined)} />
     I understand anyone could read these notes if they’re pushed to a public repo.
   </label>;
   const approvalReason = visibility && visibility !== "private" && !confirmed ? "Confirm that anyone could read the notes first." : undefined;
@@ -168,6 +170,11 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
     </div>}
     {notice && <p className={styles.warning} role="status">{notice}</p>}
     {error && <p className={styles.blocked} role="status">{error}</p>}
+    {query.error && !branch && <div className={styles.warning} role="status">
+      <p>{snapshot ? "Couldn’t refresh the notes. This list may be out of date."
+        : query.error instanceof HubProblemError && query.error.problem?.detail || "Couldn’t load the notes to share."}</p>
+      <Button disabled={query.isFetching} variant="outline" onClick={() => void query.refetch()}>Try again</Button>
+    </div>}
     {write.pending && <p role="status">{write.status ?? "Working on the share…"}</p>}
     {identityReason && !branch && <div className={styles.warning} role="note">
       <strong>Git needs your name and email.</strong> Run these commands in a terminal, then check again.
@@ -195,11 +202,11 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
         </div>
         {!pending.running && confirmation}
       </section> : checked ? <>
-        <CheckResults blocked={checked.snapshot.blocked} repoId={repo.id} fixtureQuery={fixtureQuery}
+        <CheckResults blocked={checked.snapshot.blocked} repoId={repo.id} fixtureQuery={fixtureQuery} disableEdit={!!editing || write.pending}
           editNote={(note) => { setEditing(note); setReplacement(""); }} />
         {editing && <section className={styles.card} aria-label="Edit masked note">
           <label className={styles.editor}>Replacement note
-            <textarea autoFocus maxLength={8192} onChange={event => setReplacement(event.target.value)} rows={4} value={replacement} />
+            <textarea autoFocus disabled={write.pending} maxLength={8192} onChange={event => setReplacement(event.target.value)} rows={4} value={replacement} />
           </label>
           <p className={styles.small}>Enter new text without the private details.</p>
           <div className={styles.actions}>
@@ -219,21 +226,23 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
         <div className={styles.actions}>
           <ShareButton reason={working ?? (editing ? "Save or cancel the note edit first." : undefined) ?? (!checked.selected.length ? "There are no notes that passed the checks." : identityReason ?? approvalReason)}
             onClick={() => act({ action: "create", revision: checked.revision, confirmed })}>Create share branch</ShareButton>
-          <ShareButton variant="outline" reason={working} onClick={() => { setChecked(undefined); setEditing(undefined); setReplacement(""); setConfirmed(false); setNotice(""); setError(""); }}>Back</ShareButton>
+          <ShareButton variant="outline" reason={working} onClick={() => { setChecked(undefined); setEditing(undefined); setReplacement(""); setApprovedRevision(undefined); setNotice(""); setError(""); }}>Back</ShareButton>
           <span className={styles.small}>Nothing is pushed yet.</span>
         </div>
       </> : snapshot ? <>
         {item !== null && !offered.some(note => note.id === item) && <p role="status" className={styles.warning}>
           This note isn’t available to share. {snapshot.excluded.find(note => note.id === item)?.reason}
         </p>}
-        {offered.length > 0 ? <fieldset className={styles.notes}>
+        {offered.length > 0 ? <fieldset className={styles.notes} disabled={write.pending}>
           <legend className={styles.srOnly}>Notes to share</legend>
           {offered.map(note => {
             const { id, title, given, wrong, trial } = note;
             return <label key={id} data-linked={item === id}>
               <input checked={picked(note)} onChange={event => {
-                const checked = event.target.checked;
-                setChoices(current => new Map(current).set(id, checked));
+                const next = new Set(selected);
+                if (event.target.checked) next.add(id);
+                else next.delete(id);
+                setChoices(next);
               }} type="checkbox" />
               <span><span><CodeText text={title} /></span><span className={styles.small}>
                 {trial ? "On trial · given" : "Given"} {given} {given === 1 ? "time" : "times"}, {wrong ? "marked wrong before" : "never marked wrong"}
@@ -249,12 +258,9 @@ function ShareSteps({ repo, checkout, item, fixtureQuery, live, fixture }: {
         </details>}
         {(offered.length > 0 || snapshot.blocked.length > 0) && <div className={styles.actions}>
           <ShareButton reason={working ?? (selected.length || snapshot.blocked.length ? undefined : "Select at least one note to check.")}
-            onClick={() => act({ action: "check", selected })}>{selected.length ? `Check ${noteCount(selected.length)}` : "Check notes"}</ShareButton>
+            onClick={() => { setChoices(new Set(selected)); act({ action: "check", selected }); }}>{selected.length ? `Check ${noteCount(selected.length)}` : "Check notes"}</ShareButton>
         </div>}
-      </> : query.error ? <div role="status">
-        <p>{query.error instanceof HubProblemError ? query.error.problem?.detail : "Couldn’t load the notes to share."}</p>
-        <Button variant="outline" onClick={() => void query.refetch()}>Try again</Button>
-      </div> : <p role="status">Reading the notes to share…</p>}
+      </> : !query.error && <p role="status">Reading the notes to share…</p>}
   </>;
 }
 
@@ -268,7 +274,8 @@ function ShareButton({ reason, variant, onClick, children }: {
   </div>;
 }
 
-function CheckResults({ blocked, repoId, fixtureQuery, editNote }: {
+function CheckResults({ blocked, repoId, fixtureQuery, editNote, disableEdit }: {
+  disableEdit: boolean;
   blocked: MachineShareSnapshot["blocked"]; repoId: string; fixtureQuery: string;
   editNote: (note: { id: string; revision: string }) => void;
 }) {
@@ -284,7 +291,7 @@ function CheckResults({ blocked, repoId, fixtureQuery, editNote }: {
     {blocked.length > 0 && <ul className={styles.blocked}>
       {blocked.map(({ id, title, reasons, revision }) => <li key={id}>
         <strong>Left out:</strong> {title ? <span><CodeText text={title} /></span> : "a note with a possible password or key, hidden here."} {reasons.includes("quote") ? "It needs its original quote. " : ""}
-        {revision && !title ? <button aria-label={`Edit note ${id}`} className={styles.inlineEdit} type="button"
+        {revision && !title ? <button aria-label={`Edit note ${id}`} className={styles.inlineEdit} type="button" disabled={disableEdit}
           onClick={() => editNote({ id, revision })}>Edit it</button>
           : <Link to={itemPath(repoId, id) + fixtureQuery} aria-label={`Edit note ${id}`}>Edit it</Link>} and it can be shared next time.
       </li>)}
@@ -308,6 +315,6 @@ function BranchResult({ branch, published, working, open, reset }: {
     {branch.pushCommand ? <code className={styles.command}>{branch.pushCommand}</code>
       : <p className={styles.small}>Add an origin remote in Git to open a pull request.</p>}
     {published?.command && <code className={styles.command}>{published.command}</code>}
-    <Button className={styles.startAgain} type="button" variant="outline" onClick={reset}>Share more notes</Button>
+    <Button className={styles.startAgain} disabled={!!working} type="button" variant="outline" onClick={reset}>Share more notes</Button>
   </section>;
 }
