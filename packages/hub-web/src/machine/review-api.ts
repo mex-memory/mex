@@ -38,8 +38,7 @@ export async function postReviewAction(
       method: "POST", headers: {
         "content-type": "application/json", "x-mex-csrf": headers.csrfToken, "Idempotency-Key": headers.idempotencyKey,
       }, body: JSON.stringify(body),
-      // A Share can wait for GitHub and the asynchronous native checker.
-      timeoutMs: body.action === "share" || body.action === "use" ? 180_000 : undefined,
+      timeoutMs: body.action === "use" ? 180_000 : undefined,
     });
     const result = MachineReviewPreviewReplySchema.safeParse(response);
     if (result.success) {

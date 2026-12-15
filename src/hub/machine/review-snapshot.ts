@@ -21,7 +21,6 @@ export const reviewLimits = { retainedBytes: 8 << 20, vocabularyBytes: 48 << 20 
 export const REVIEW_SCAN_NOTE = "Some cards are missing because Review reached its reading limit.";
 export const REVIEW_READ_NOTE = "Some Review cards couldn’t be read. Try refreshing.";
 const MAX_LIST_NOTE_READS = 128;
-const CHECKS_REQUIRED = "Record the checks before sharing this rule.";
 const producers = new Map(listProducers().map(({ id, name }) => [id, name]));
 
 export type ReviewRow = MachineReviewRow;
@@ -61,8 +60,7 @@ export function reviewPoint(
   const retireTarget: MachineReviewRow["retireTarget"] = judge && { key: knowledgeKey(repoId, audience, judge.row.entry_id), audience };
   const producer = group.members[0]?.item.source.producer === "judge" ? "judge" : entryProducer(mex);
   const source = producers.get(producer === "unknown" ? "session-ongoing" : producer);
-  const shareBlocked = !mex.checks.length || mex.checks.some(({ kind }) => kind === "legacy-grounding");
-  const category = group.upkeep ?? (producer === "learn-deeper" ? "doubtful" : conflict ? undefined : producer === "judge" ? "changed" : "share");
+  const category = group.upkeep ?? (producer === "learn-deeper" ? "doubtful" : conflict ? undefined : producer === "judge" ? "changed" : "personal");
   let reason = conflict ? "These notes describe the same thing differently." : reviewReason(group.reason).replace(/ \(checked by model\)\.?$/iu, "");
   try { assertNoSecrets(reason); } catch { reason = "this rule needs your decision"; }
   const row: ReviewRow = {
@@ -75,11 +73,9 @@ export function reviewPoint(
     contradiction, category,
     retireTarget,
     actions: group.upkeep === "noise" ? ["restore"] : group.upkeep === "age" ? ["verify"] : group.upkeep === "report" ? []
-      : conflict ? ["use", "keepCurrent"] : target ? ["edit", "keep", "retire", "share"] : ["share", "keep", "edit"],
-    disabled: conflict || group.upkeep ? undefined : {
-      ...(shareBlocked ? { share: CHECKS_REQUIRED } : {}),
-      ...(target?.level === "team" && !active.has(target.checkout) ? { retire: "Turn on MEX in the checkout with this note before retiring it." } : {}),
-    },
+      : conflict ? ["use", "keepCurrent"] : target ? ["edit", "keep", "retire"] : ["keep", "edit"],
+    disabled: !conflict && !group.upkeep && target?.level === "team" && !active.has(target.checkout)
+      ? { retire: "Turn on MEX in the checkout with this note before retiring it." } : undefined,
   };
   return { row, bytes: JSON.stringify(row).length * 2 + 512 };
 }

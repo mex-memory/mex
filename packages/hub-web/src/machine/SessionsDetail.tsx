@@ -22,7 +22,7 @@ const moments = {
   command: "Agent ran a command",
   compact: "Agent shortened the conversation",
   finish: "Agent was finishing",
-  other: "MEX checked what to share",
+  other: "MEX checked which notes apply",
 } satisfies Record<MachineAgentSessionStep["moment"], string>;
 const outcomes = {
   followed: "The agent did what MEX asked.",

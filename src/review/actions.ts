@@ -119,7 +119,7 @@ async function prepare(selector: string, action: ReviewAction, { text, fields }:
   const after = serializeEntry(entry), path = `personal/notes/${entry.mex.id}.md`;
   const diff = team?.diff ?? canonicalFileDiff(path as RepoRelativePath, notes.files.get(entry.mex.id) ?? null, after);
   const revision = hash(JSON.stringify({ project: project.projectId, root: project.root, action, group: groupRevision(group), after, team, notes: notes.digest, at, names }));
-  const message = action === "share" ? "Share this rule in the current working tree." : action === "keep" ? "Keep this rule personal; never ask about this claim again." : "Save this correction personally. Its checks must be recorded before sharing.";
+  const message = action === "share" ? "Share this rule in the current working tree." : action === "keep" ? "Keep this rule personal; never ask about this claim again." : "Save this correction personally.";
   return { preview: { id: group.id, action, revision, diff, message }, group, entry, team, notes, at, names };
 }
 function finish(writer: RecordWriter, project: string, prepared: Pick<Prepared, "group" | "entry">, action: ReviewAction, now: number): void {

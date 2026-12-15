@@ -20,7 +20,7 @@ const MAX_CANDIDATE_PATHS = 128;
 const HEARTBEAT_AGE = 7 * 24 * 60 * 60 * 1000;
 const MAX_BEAT_BYTES = 64 << 10;
 const SLOW = "This drive is slow to answer";
-const NO_GIT = "Needs a git repo for Deep analysis and sharing. You can still add this folder.";
+const NO_GIT = "Needs a git repo for Deep analysis. You can still add this folder.";
 const REFUSED = {
   home: "Your home folder can't be set up. Pick a project folder inside it.",
   "above-home": "This folder contains your home folder. Pick a project folder instead.",

@@ -1,6 +1,5 @@
 import { Command } from "commander";
 import { KnowledgeError } from "../knowledge/entry.js";
-import type { ReviewAction } from "./actions.js";
 import type { RulePreview } from "./preview.js";
 
 export function buildReviewCommand(): Command {
@@ -24,12 +23,12 @@ export function buildReviewCommand(): Command {
           console.log(`${index + 1}. ${card.entry.text}\nContradicts ${card.conflictsWith.join(", ")}.\nKeep current: mex review keep ${card.id}\nUse proposal: mex review use ${card.id}\n`);
           continue;
         }
-        console.log(`${index + 1}. ${card.entry.text}\nAsking because ${card.reason.replace(/\.$/u, "")}.\n${card.checkedByModel ? "Checked by model.\n" : ""}Share: mex review share ${card.id}\nKeep for me: mex review keep ${card.id}\nEdit: mex review edit ${card.id} "corrected rule"\n`);
+        console.log(`${index + 1}. ${card.entry.text}\nAsking because ${card.reason.replace(/\.$/u, "")}.\n${card.checkedByModel ? "Checked by model.\n" : ""}Keep for me: mex review keep ${card.id}\nEdit: mex review edit ${card.id} "corrected rule"\n`);
       }
       if (result.hidden) console.log(`${result.hidden} more will appear as these cards leave Review.`);
     }));
-  for (const action of ["share", "keep", "edit", "use"] as const) {
-    const child = command.command(action).description(action === "share" ? "Preview sharing a rule in this working tree" : action === "keep" ? "Keep a claim personal and never ask again" : action === "use" ? "Use a proposed rule in a contradiction" : "Save a corrected rule personally")
+  for (const action of ["keep", "edit", "use"] as const) {
+    const child = command.command(action).description(action === "keep" ? "Keep a claim personal and never ask again" : action === "use" ? "Use a proposed rule in a contradiction" : "Save a corrected rule personally")
       .argument("<card>", "Visible card id or number (1-5)");
     if (action === "edit") child.argument("<text>", "Corrected rule in plain words");
     child.option("--apply", "Apply this exact preview").option("--expect <revision>", "Revision printed by the preview").option("--json", "Print the preview or result as JSON");
@@ -37,10 +36,10 @@ export function buildReviewCommand(): Command {
       opts = { ...opts, json: child.optsWithGlobals().json };
       return run(opts.json, async () => {
       const { reviewAction } = await import("./actions.js");
-      const result = await reviewAction(card, action as ReviewAction, { projectPath: process.cwd() }, { text, apply: opts.apply, expect: opts.expect });
-      if (result.applied && action !== "share") (await import("../knowledge/native-queue.js")).queueNativeRebuild(process.cwd(), { manual: true });
+      const result = await reviewAction(card, action, { projectPath: process.cwd() }, { text, apply: opts.apply, expect: opts.expect });
+      if (result.applied) (await import("../knowledge/native-queue.js")).queueNativeRebuild(process.cwd(), { manual: true });
       if (opts.json) console.log(JSON.stringify({ ok: true, ...result }));
-      else if (result.applied) console.log(action === "share" ? "Shared in this working tree. Include the diff in your next commit." : action === "keep" ? result.preview.conflict ? "Kept the current entries." : "Kept for you. This claim will not return to Review." : action === "use" ? "Saved the proposal personally." : "Saved personally. Its checks must be recorded before sharing.");
+      else if (result.applied) console.log(action === "keep" ? result.preview.conflict ? "Kept the current entries." : "Kept for you. This claim will not return to Review." : action === "use" ? "Saved the proposal personally." : "Saved personally.");
       else console.log(`${result.preview.message}\n${result.preview.diff}\nRepeat with --apply --expect ${result.preview.revision}`);
       });
     };

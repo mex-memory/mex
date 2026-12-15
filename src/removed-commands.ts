@@ -3,7 +3,8 @@ import { isAgentCaller } from "./repo-start/caller.js";
 
 /** Compatibility pointers only; these commands never load project state. */
 export const REMOVED_COMMANDS: Readonly<Record<string, string>> = {
-  inbox: "mex inbox was removed in 0.9; save a note with mex note, or share notes with mex share.",
+  inbox: "mex inbox was removed in 0.9. Save a personal note with mex note.",
+  share: "mex share is unavailable in 0.9. Existing files and branches are unchanged. Use mex note for personal notes.",
   workstream: "mex workstream was removed in 0.9; use mex handoff for branch context.",
   spec: "mex spec was removed in 0.9; no replacement in 0.9.",
   tui: "mex tui was removed in 0.9; run mex to open the dashboard.",
@@ -14,21 +15,23 @@ export const REMOVED_COMMANDS: Readonly<Record<string, string>> = {
   timeline: "mex timeline was removed in 0.9; use mex recall <words>.",
   pattern: "mex pattern was removed in 0.9; save a rule with mex note.",
   init: "mex init was removed in 0.9; run mex in a repo.",
-  export: "mex export was removed in 0.9; share notes through git with mex share.",
+  export: "mex export was removed in 0.9. Read a note with mex expand <id>.",
   commands: "mex commands was removed in 0.9; use mex --help.",
   skills: "mex skills sync was removed in 0.9; no replacement in 0.9. mex install manages agent hooks.",
 };
 
 /** Removed subcommands of a command that still exists; the pointer says what to run instead. */
 export const REMOVED_SUBCOMMANDS: Readonly<Record<string, string>> = {
+  "review share": "mex review share is unavailable in 0.9. Existing files are unchanged. Use mex review keep <card> to keep a rule personal.",
   "setup next": "mex setup next was removed in 0.9; run mex in a repo. The page opens for the person.",
 };
 
 export function removedCommandMessage(argv: readonly string[]): string | null {
-  const name = argv[0] === "help" ? argv[1] : argv[0];
-  return Object.hasOwn(REMOVED_COMMANDS, name ?? "")
-    ? REMOVED_COMMANDS[name!]!
-    : null;
+  const [name, action] = argv[0] === "help" ? argv.slice(1) : argv;
+  if (!name) return null;
+  if (Object.hasOwn(REMOVED_COMMANDS, name)) return REMOVED_COMMANDS[name]!;
+  const key = `${name} ${action}`;
+  return Object.hasOwn(REMOVED_SUBCOMMANDS, key) ? REMOVED_SUBCOMMANDS[key]! : null;
 }
 
 // These removed commands are still named by the 0.8 managed instructions and skills.

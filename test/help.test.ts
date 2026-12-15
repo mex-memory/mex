@@ -86,8 +86,16 @@ it("answers help and an unknown command in one line", async () => {
   }
 });
 
+it("keeps personal review actions discoverable without publishing commands", () => {
+  const review = program.commands.find(command => command.name() === "review")!;
+  const names = review.createHelp().visibleCommands(review).map(command => command.name());
+  expect(names).toEqual(expect.arrayContaining(["keep", "edit", "use", "restore", "verify"]));
+  expect(names).not.toContain("share");
+  expect(PUBLIC_COMMAND_ORDER).not.toContain("share");
+});
+
 it("names a replacement for each removed command", () => {
-  for (const message of Object.values(REMOVED_COMMANDS)) expect(message).toMatch(/;.*(?:mex |no replacement in 0\.9)/u);
+  for (const message of Object.values(REMOVED_COMMANDS)) expect(message).toMatch(/[;.] .*(?:mex |no replacement in 0\.9)/u);
   expect(REMOVED_COMMANDS.tui).toContain("run mex to open the dashboard");
   expect(REMOVED_COMMANDS.status).toContain("mex doctor");
   for (const message of Object.values(REMOVED_COMMANDS)) expect(message).not.toMatch(/(?:see|use) mex status/u);

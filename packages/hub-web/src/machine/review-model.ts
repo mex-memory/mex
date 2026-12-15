@@ -5,7 +5,7 @@ import type { HomeOverview } from "./types";
 export type ReviewRow = MachineReviewRow;
 
 const categories = {
-  share: "Ready to share with your team",
+  personal: "Review a personal note",
   changed: "The code changed",
   doubtful: "Deep analysis wasn’t sure",
   noise: "A rule was getting in the way",
@@ -18,7 +18,7 @@ const categories = {
 
 export function reviewCategory(row: Partial<Pick<ReviewRow, "category" | "checkedByModel" | "contradiction">>) {
   return row.contradiction && row.category !== "doubtful" ? "Two notes disagree"
-    : categories[row.category ?? (row.checkedByModel ? "changed" : "share")];
+    : categories[row.category ?? (row.checkedByModel ? "changed" : "personal")];
 }
 
 export function reviewChoices(row: Pick<ReviewRow, "claim" | "contradiction">) {

@@ -22,7 +22,7 @@ const browse = (page: Page) => page.getByRole("button", { name: "Browse…" });
 const primary = (page: Page) => page.getByRole("button", { name: /^(?:Set up \d+ repos?|Pick at least one repo|Starting setup…)$/u });
 const work = "D:\\work";
 const drive = "D:\\";
-const noGit = "Needs a git repo for Deep analysis and sharing. You can still add this folder.";
+const noGit = "Needs a git repo for Deep analysis. You can still add this folder.";
 const noHome = "Your home folder can't be set up. Pick a project folder inside it.";
 const canary = "\\\\wsl$\\Ubuntu\\home\\you\\" + "long-folder\\".repeat(29) + "web";
 const now = new Date();

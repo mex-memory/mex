@@ -25,8 +25,8 @@ function card(id: string, claim: string, reason: string, actions: MachineReviewC
     sources: { count: 1, producer: "MEX", checkouts: [checkout] }, checkedByModel: false, ...overrides,
   });
 }
-const share = card("share", "Run `pnpm test:unit` in `packages/api`, not `pnpm test`.",
-  "Your note. Given 23 times over 3 weeks, never marked wrong.", ["share", "keep"], { category: "share" });
+const personal = card("personal", "Run `pnpm test:unit` in `packages/api`, not `pnpm test`.",
+  "Your note. Given 23 times over 3 weeks, never marked wrong.", ["keep"], { category: "personal" });
 const conflict = card("port", "The API listens on port 4000.", "The code says 4000 (`src/server.ts:18`). The 3000 note is already held back.",
   ["use", "keepCurrent"], { text: "The API listens on port 4000. The new listener defaults to 4000.",
     contradiction: { current: [{ key: repo.id + ":onlyYou:mx_oldport", claim: "The API listens on port 3000.", text: "The old listener used port 3000.", audience: "onlyYou" }] } });
@@ -44,7 +44,7 @@ const question = card("setup", "Should MEX warn about hand edits to generated fi
 const move = card("move", "This repo has two MEX data folders.", "Both copies are safe.", ["keepBoth", "mergeLater"], {
   category: "dataConflict",
 });
-const samples = [share, conflict, changed, doubtful];
+const samples = [personal, conflict, changed, doubtful];
 
 interface State {
   cards: MachineReviewCard[];
@@ -179,14 +179,14 @@ test("V4 K1 K2 K3 K4 M7 keeps the count in the title and tab, with a keyboard pa
 
 test("V1 V3 G3 G6 clears cards across tabs and explains a stale terminal decision", async ({ page, context }) => {
   const state = sample();
-  state.cards = [share, question];
+  state.cards = [personal, question];
   const other = await context.newPage();
   try {
     await mount(page, state);
     await mount(other, state);
     await expect(page).toHaveTitle("(2) MEX");
     await expect(other).toHaveTitle("(2) MEX");
-    state.stale.add(share.key);
+    state.stale.add(personal.key);
     await page.getByRole("button", { name: "Keep for me" }).click();
     await expect(page.getByText("Already handled in the terminal (Kept)")).toBeVisible();
     state.cards = [question];

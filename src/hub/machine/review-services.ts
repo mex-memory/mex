@@ -2,15 +2,13 @@ import type { MachineReviewActionRequest } from "@mex/hub-contracts/machine";
 import { KnowledgeError } from "../../knowledge/entry.js";
 import { queueNativeRebuild } from "../../knowledge/native-queue.js";
 import type { LocationOptions } from "../../record/location.js";
-import { reviewAction, type ReviewAction, type ReviewDependencies } from "../../review/actions.js";
-import { recordChecks } from "../../judge/native.js";
-import { repositoryPolicy, type RepositoryPolicy } from "../../filter/repository.js";
+import { reviewAction, type ReviewDependencies } from "../../review/actions.js";
 import { snapshotReview, groupRevision } from "../../review/queue.js";
 import { upkeepAction } from "../../knowledge/upkeep.js";
 import { reviewLimits } from "./review-snapshot.js";
 
 export type ReviewActionInput = { type: "action"; location: LocationOptions; now: number; env?: NodeJS.ProcessEnv;
-  checkout: string; cardId: string; action: ReviewAction; revision: string; edited?: MachineReviewActionRequest["edited"]; expect?: string };
+  checkout: string; cardId: string; action: "keep" | "edit" | "use"; revision: string; edited?: MachineReviewActionRequest["edited"]; expect?: string };
 export type ReviewUpkeepInput = { type: "upkeep"; location: LocationOptions; now: number; env?: NodeJS.ProcessEnv;
   repoId: string; cardId: string; checkout: string; id: string; upkeep: "restore" | "verify"; revision: string };
 
@@ -19,26 +17,14 @@ export async function callReviewService(
 ) {
   const { checkout, cardId, action, revision, edited, expect, location, env, now } = input;
   const fields = edited && { oneLine: edited.claim, kind: edited.kind, scope: edited.scope };
-  let policy: RepositoryPolicy | undefined;
   try {
     const result = await reviewAction(cardId, action, { ...location, projectPath: checkout, env },
-      { text: edited?.text, fields, apply: Boolean(expect), expect }, {
-        ...overrides, clock: () => now,
-        ...(action === "share" ? {
-          repository: async (root: string) => {
-            try { policy = await (overrides.repository ?? repositoryPolicy)(root); } catch { policy = undefined; }
-            return policy?.authorized && policy.visibility !== "unknown" ? policy : { visibility: "unknown" as const, authorized: false };
-          },
-          recordChecks: async (...args: Parameters<typeof recordChecks>) => {
-            try { return await (overrides.recordChecks ?? recordChecks)(...args); }
-            catch { throw new KnowledgeError("CHECKS_CHANGED", "The checks couldn’t run. Try again from this checkout."); }
-          },
-        } : {}),
-      }, { allCards: true, expectedGroupRevision: revision, limits: reviewLimits });
-    if (result.applied && action !== "share") queueNativeRebuild(checkout, {}, location);
-    return { result, policy };
+      { text: edited?.text, fields, apply: Boolean(expect), expect }, { ...overrides, clock: () => now },
+      { allCards: true, expectedGroupRevision: revision, limits: reviewLimits });
+    if (result.applied) queueNativeRebuild(checkout, {}, location);
+    return { result };
   } catch (error) {
-    if (error instanceof KnowledgeError) return { code: error.code, message: error.message, policy };
+    if (error instanceof KnowledgeError) return { code: error.code, message: error.message };
     throw error;
   }
 }

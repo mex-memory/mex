@@ -107,7 +107,7 @@ export function isFirstRunNoticeExemptCommand(commandName?: string): boolean {
     || commandName === "note" || commandName === "log" || commandName === "recall" || commandName === "expand"
     || commandName === "edit" || commandName === "wrong" || commandName === "forget"
     || commandName === "what" || commandName === "pause" || commandName === "resume" || commandName === "report"
-    || commandName === "hints" || commandName === "rules" || commandName === "share" || commandName === "brief" || commandName === "upgrade"
+    || commandName === "hints" || commandName === "rules" || commandName === "brief" || commandName === "upgrade"
     || commandName === "skills" || commandName === "install" || commandName === "uninstall"
     || commandName === "off" || commandName === "on" || commandName === "capture" || commandName === "handoff" || commandName === "compact"
     || commandName === "doctor";
@@ -1536,7 +1536,7 @@ configCmd
         const { setLearningSharing } = await import("./controls/index.js");
         const writer = openRecord();
         try { setLearningSharing(writer, value, process.cwd()); } finally { writer.close(); }
-        console.log(value === "manual" ? "Learned notes stay personal until mex share." : "Eligible learned notes can reach this shared repository after their diff is shown.");
+        console.log(value === "manual" ? "Learned notes stay personal." : "Eligible learned notes can reach this shared repository after their diff is shown.");
       } else if (key === "learning.agent") {
         const { setAnalysisAgent } = await import("./learn-deeper/offer.js");
         const name = setAnalysisAgent(value, options.project ? process.cwd() : undefined);
@@ -1641,8 +1641,7 @@ const publicDescriptions: Record<string, string> = {
   edit: "Correct a note; preview changes to team entries",
   forget: "Remove a note from future sessions",
   check: "Check which notes still hold against the code",
-  review: "Review learned notes before sharing them",
-  share: "Share notes and rule files through a reviewed git branch",
+  review: "Review learned notes that need your decision",
   rules: "Read agent rule files and show lines that need review",
   handoff: "Leave a branch handoff for a teammate",
   upgrade: "Preview the upgrade from 0.8; apply after review",

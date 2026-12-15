@@ -14,7 +14,7 @@ func TestNextStepSaysWhereToTypeIt(t *testing.T) {
 		`mex note "x"`:                "type mex note to save a note",
 		"mex doctor":                  "run mex doctor in a terminal",
 		"`mex doctor`":                "run mex doctor in a terminal",
-		"mex share":                   "run mex share in a terminal",
+		"mex status":                  "run mex status in a terminal",
 		"mex on":                      "run mex on in a terminal",
 		"mex on --all":                "run mex on --all in a terminal",
 		"mex upgrade":                 "run mex upgrade in a terminal",

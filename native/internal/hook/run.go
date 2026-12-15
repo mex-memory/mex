@@ -377,11 +377,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	// Explicit note commands apply in both study arms.
 	if reply, handled := typedNote(ev, h); handled {
 		if managedLines {
-			what, next := reply.PersonLine, "mex what"
-			if saved, _, ok := strings.Cut(what, ". It stays on this machine"); ok {
-				what, next = saved+" on this machine", "mex share"
-			}
-			reply.PersonLine = outbox.prompted(what, next)
+			reply.PersonLine = outbox.prompted(reply.PersonLine, "mex what")
 		}
 		out, _ := profile.Render(ev, reply)
 		return out

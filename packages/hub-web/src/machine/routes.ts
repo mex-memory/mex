@@ -11,7 +11,6 @@ export const dashboardRoutes = {
   knowledge: route("knowledge", "/knowledge"),
   items: route("knowledge", "/knowledge/items", "Items"),
   review: route("knowledge", "/knowledge/review", "Review"),
-  share: route("knowledge", "/knowledge/share", "Share"),
   rules: route("knowledge", "/knowledge/rule-files", "Rule files"),
   brief: route("knowledge", "/knowledge/brief", "Brief preview"),
   sessions: route("activity", "/activity/sessions", "Sessions"),
@@ -84,7 +83,10 @@ export function dashboardLocation(pathname: string, search: string) {
     redirect = path;
   } else if (!page) {
     if (matchPath("/review/:cardKey?", path)) redirect = "/knowledge" + path;
-    else if (matchPath("/knowledge/:entryKey", path)) redirect = "/knowledge/items" + path.slice("/knowledge".length);
+    else if (matchPath("/knowledge/share", path)) {
+      params.delete("item");
+      redirect = dashboardRoutes.items.path;
+    } else if (matchPath("/knowledge/:entryKey", path)) redirect = "/knowledge/items" + path.slice("/knowledge".length);
     else if (matchPath("/agents/:agent?", path)) redirect = "/settings" + path;
     else if (matchPath("/jobs", path)) redirect = dashboardRoutes.jobs.path;
     else if (matchPath("/activity", path)) redirect = dashboardRoutes.sessions.path;

@@ -4,7 +4,7 @@
 
 This is the release npm installs (`latest`), a fix release for beta.2. It supports **Claude Code and Codex**;
 every other agent below gets full support in MEX 0.9.0, and beta.2 writes nothing
-for them. The beta rebuilds setup, notes, checks, sharing and agent hooks. The
+for them. The beta rebuilds setup, notes, checks and agent hooks. The
 rebuilt Hub arrives in 0.9.0; a 0.9 checkout does not start the 0.8 Hub.
 
 ## Agents in 0.9 (Claude Code and Codex in beta.2; the rest in 0.9.0)
@@ -159,15 +159,14 @@ smallest model on your plan, at most 3% of your usage. `mex capture off` stops c
 recorded and keeps notes. `mex uninstall --purge` also removes the notes.
 Locally changed installation files are reported for review rather than overwritten.
 
-## Notes, checks and sharing
+## Notes and checks
 
 Notes without recorded checks are unknown. A failed complete check holds a note
 back. A changed supporting check can send a pointer to current code. Status
 reads cached verdicts; `mex check` runs the checks.
 
-`mex share` previews a new share branch. Follow the printed `--apply --expect`
-command after review. Nothing is pushed without `--pr`. Teammates receive the
-reviewed notes and agent rule files through git; databases remain local.
+MEX still reads existing repository notes in `.mex/learned/` and committed rule files.
+Removing the sharing command leaves those files and your personal notes intact.
 
 ## Upgrading from 0.8
 

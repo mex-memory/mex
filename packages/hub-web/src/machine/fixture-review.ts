@@ -11,11 +11,6 @@ import type { FixtureVariant } from "./fixtures";
 import { retryKnowledgeBusy } from "./knowledge-write-state";
 import type { KnowledgeDetail, ReviewDraft, ReviewHandled, ReviewPreview, ReviewWritePreview } from "./types";
 
-const repositoryChecks = {
-  storefront: { status: "passed", message: "Repository is private" },
-  "design-kit": { status: "warning", message: "Repository is public: sessions-based rules need your approval" },
-} as const;
-const unknownRepository = { status: "blocked", message: "Couldn't check the repository. Sharing needs GitHub access (gh)" } as const;
 const busy = new HubProblemError(503, {
   title: "MEX is busy.", code: "MEX_BUSY", status: 503, detail: "MEX is busy. Try again in a moment.", requestId: "review-fixture",
 });
@@ -24,24 +19,15 @@ const stale = new HubProblemError(409, {
   detail: "Review inputs changed. Open the preview again.", requestId: "review-fixture",
 });
 
-function sharingChecks(repoId: string): ReviewWritePreview["checks"] {
-  const repository = repositoryChecks[repoId as keyof typeof repositoryChecks] ?? unknownRepository;
-  return [
-    { id: "privacy", status: "passed", message: "No secrets or private data found" },
-    { id: "repository", ...repository },
-    { id: "checks", status: "passed", message: "Checks still hold" },
-  ];
-}
-
-function reviewNote(card: MachineReviewCard, fields: ReviewDraft, at: string, audience: "team" | "onlyYou"): KnowledgeDetail {
+function reviewNote(card: MachineReviewCard, fields: ReviewDraft, at: string): KnowledgeDetail {
   const id = "mx_" + card.cardId.replaceAll("-", "");
   const checkout = card.sources.checkouts[0];
-  const path = ".mex/learned/" + id + ".md";
+  const audience = "onlyYou";
   return {
     id, repoId: card.repoId, audience, key: [card.repoId, audience, id].join(":"),
     oneLine: fields.claim, kind: fields.kind, scope: fields.scope, text: fields.text,
-    revision: "review-" + at, status: audience === "team" ? "upToDate" : "notChecked",
-    source: audience === "team" ? { type: "team", path, checkout } : { type: "note", at, via: "hub", edited: fields !== card },
+    revision: "review-" + at, status: "notChecked",
+    source: { type: "note", at, via: "hub", edited: fields !== card },
     checkout, lastUsedAt: null, checks: [], useCount30Days: 0, history: [{ type: "added", at }],
   };
 }
@@ -92,31 +78,25 @@ export function useFixtureReview(
 
     const pending = previews.current.get(key);
     const at = previewRevision && pending ? pending.at : new Date().toISOString();
-    const note = reviewNote(card, edited ?? card, at, action === "share" ? "team" : "onlyYou");
-    if (action === "share" || (retired?.source.type === "team")) {
-      const writing = retired ?? note;
-      if (writing.source.type !== "team") throw stale;
-      const { path, checkout } = writing.source;
-      const previousNote = retired ?? knowledge.getDetail(note.key);
-      const before = previousNote ? teamFile(previousNote) : [];
-      const after = retired ? teamFile(retired, at, reason) : teamFile(note);
-      const checks = retired ? [] : sharingChecks(card.repoId);
-      const signature = JSON.stringify([action, expectedRevision, previousNote?.revision, path, checkout, after]);
+    const note = reviewNote(card, edited ?? card, at);
+    if (retired?.source.type === "team") {
+      const { path, checkout } = retired.source;
+      const before = teamFile(retired);
+      const after = teamFile(retired, at, reason);
+      const signature = JSON.stringify([action, expectedRevision, retired.revision, path, checkout, after]);
       if (!previewRevision) {
         const preview: ReviewWritePreview = {
-          type: "preview", path, checkout, checks, diff: unifiedDiff(path, before, after), revision: "preview-" + ++sequence.current,
+          type: "preview", path, checkout, checks: [], diff: unifiedDiff(path, before, after), revision: "preview-" + ++sequence.current,
         };
         previews.current.set(key, { signature, preview, at });
         return preview;
       }
       if (pending?.preview.revision !== previewRevision || pending.signature !== signature) throw stale;
-      const blocked = checks.find((check) => check.status === "blocked");
-      if (blocked) throw new Error(blocked.message);
     }
 
     const currentNotes = card.contradiction?.current ?? [];
-    const finish = (outcome: "kept" | "shared" | "used" | "keptCurrent" | "retired", toast: string, knowledgeKey = note.key) => {
-      const word = outcome === "shared" ? "Shared" : outcome === "used" ? "Used" : outcome === "kept" ? "Kept" : undefined;
+    const finish = (outcome: "kept" | "used" | "keptCurrent" | "retired", toast: string, knowledgeKey = note.key) => {
+      const word = outcome === "used" ? "Used" : outcome === "kept" ? "Kept" : undefined;
       completed.current.set(key, { type: "alreadyHandled", outcome: word });
       if (current.current) {
         const choice = outcome === "keptCurrent" ? "Kept the old one" : outcome === "retired" ? "Retired" : word ?? toast;
@@ -127,10 +107,6 @@ export function useFixtureReview(
     };
 
     switch (action) {
-      case "share":
-        if (note.source.type !== "team") throw stale;
-        knowledge.applyReview(at, note);
-        return finish("shared", "Shared to " + note.source.path);
       case "keep":
         knowledge.applyReview(at, note);
         return finish("kept", "Kept for you");

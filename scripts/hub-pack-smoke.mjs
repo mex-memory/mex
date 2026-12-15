@@ -338,7 +338,7 @@ function verifyPackedHubAssets(installed, packResult) {
   const files = new Map(collectTreeFiles(hubRoot).map(({ path, bytes }) => [path, bytes]));
   const packedPaths = new Set(packResult.files.map(({ path }) => path));
   for (const name of ["hub-worker", "background-runtime", "folders-place", "knowledge-read-worker",
-    "knowledge-write-worker", "knowledge-search", "review-worker", "knowledge-rules-worker", "knowledge-share-worker"]) {
+    "knowledge-write-worker", "knowledge-search", "review-worker", "knowledge-rules-worker"]) {
     const path = `dist/${name}.js`;
     assert(packedPaths.has(path), `The tarball omitted ${path}.`);
     const worker = lstatSync(join(installed, path));

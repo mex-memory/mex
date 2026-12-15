@@ -17,6 +17,8 @@ describe("upgrade tracked cleanup preview", () => {
     expect(plan.after).not.toMatch(/(?<!\r)\n/u);
     expect(plan.after?.split("<!-- mex-agent:skills:start -->")[1].split("<!-- mex-agent:skills:end -->")[0].split("\r\n")).toHaveLength(10);
     expect(plan.after).not.toContain("wiki query");
+    expect(plan.after).not.toContain("mex share");
+    expect(plan.after).toContain("mex note");
     expect(planInstructionRewrite(plan.after!)).toEqual({ review: false });
   });
 

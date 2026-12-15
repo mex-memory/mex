@@ -351,52 +351,6 @@ export function buildKnowledgeCommands(): Command[] {
         if (native) console.log(`\n${(await import("./native.js")).formatRebuild(native)}`);
       }
     }));
-  const share = new Command("share")
-    .description("Share your strongest notes with the team: preview, then commit them to a new branch (MEX never pushes unless you pass --pr)")
-    .option("--skip <id>", "Leave this note out (repeatable)", (value: string, previous: string[]) => [...previous, value], [])
-    .option("--apply", "Make the share you previewed")
-    .option("--expect <revision>", "The revision the preview printed")
-    .option("--pr", "With --apply: push the share branch and open a pull request")
-    .option("--finish", "Finish a share that was stopped partway")
-    .option("--discard", "Drop a share that was stopped partway")
-    .option("--json", "Print the result as JSON")
-    .action(async opts => run(opts.json, async () => {
-      const { runShare, finishShare, discardShare, pendingShare } = await import("./share.js");
-      const options = { projectPath: process.cwd() };
-      const print = (value: object, text: string) => console.log(opts.json ? JSON.stringify({ ok: true, ...value }) : text);
-      if (opts.finish) {
-        const done = finishShare(options, { pr: opts.pr });
-        print(done, `Finished the share: ${done.entries.length} entries on ${done.branch}.\n${nextStep(done)}`);
-        return;
-      }
-      if (opts.discard) {
-        const dropped = discardShare(options);
-        print(dropped, `Discarded the share to ${dropped.branch}.${dropped.branchKept ? ` Its branch has a commit, so it was kept; delete it with: git branch -D ${dropped.branch}` : ""}`);
-        return;
-      }
-      const waiting = pendingShare(options);
-      if (waiting) throw new KnowledgeError("SHARE_IN_PROGRESS", `A share to ${waiting.branch} stopped at "${waiting.step}". Run mex share --finish or mex share --discard.`);
-      if (opts.apply) {
-        if (!opts.expect) throw new KnowledgeError("PREVIEW_REQUIRED", "Preview the share with mex share, then pass --apply --expect <revision>.");
-        const done = runShare(options, opts.expect, { pr: opts.pr, skip: opts.skip });
-        print(done, `Shared ${done.entries.length} entries on ${done.branch} (${done.files.length} files). Your branch wasn't touched.\n${nextStep(done)}`);
-        return;
-      }
-      const { prepareShare } = await import("./share-plan.js");
-      const { stampEditRevision } = await import("./edit-revision.js");
-      const now = new Date();
-      const plan = prepareShare(options, { skip: opts.skip, now });
-      const token = stampEditRevision(now, plan.revision);
-      if (opts.json) { const { entries: _entries, ...shown } = plan; console.log(JSON.stringify({ ok: true, applied: false, ...shown, revision: token })); return; }
-      const lines = [plan.share.length ? `Share ${plan.share.length} with the team, on a new branch ${plan.branch} from ${plan.baseName}:` : "Nothing to share yet."];
-      for (const item of plan.share) lines.push(`  ${item.id}  ${item.one_line}`);
-      const covered = plan.coverage.filter(item => item.sources.length).length;
-      if (covered) lines.push(`Source IDs, hashes, and links for ${covered} selected ${covered === 1 ? "entry go" : "entries go"} in .mex/sources.json. Use --json to review them.`);
-      if (plan.blocked.length) { lines.push("", "Held back:"); for (const b of plan.blocked) lines.push(`  ${b.id}  ${b.reason}`); }
-      if (plan.skipped.length) { lines.push("", "Not offered:"); for (const s of plan.skipped) lines.push(`  ${s.id}  ${s.reason}`); }
-      if (plan.share.length) lines.push("", "Leave one out with --skip <id>. To share exactly this:", `  mex share --apply --expect ${token}    (add --pr to open a pull request)`);
-      console.log(lines.join("\n"));
-    }));
   const brief = new Command("brief")
     .description("Preview the session-start brief and native coverage without recording a delivery")
     .addOption(new Option("--agent <agent>", "Recipient agent").choices(["claude-code", "codex"]).makeOptionMandatory())
@@ -484,11 +438,7 @@ export function buildKnowledgeCommands(): Command[] {
         console.log(`${r.id} [${label[r.state]}] ${r.one_line}\n  cites ${r.commit.slice(0, 7)}${last ? `; ${last.event} ${last.at.slice(0, 10)} via ${last.matched_by}${last.landed_sha ? ` (${last.landed_sha.slice(0, 7)})` : ""}` : ""}`);
       }
     }));
-  return [adviceReport, sessionWhat, ...sessionSwitches, save, search, full, change, ...retire, ...aids, entries, decisions, hints, rules, share, brief, buildReviewCommand()];
-}
-/** After a share: the pull request, or the push command (MEX doesn't push on its own). */
-function nextStep(done: { branch: string; pr?: string }): string {
-  return done.pr ? `Pull request: ${done.pr}` : `Push it when you're ready: git push -u origin ${done.branch}`;
+  return [adviceReport, sessionWhat, ...sessionSwitches, save, search, full, change, ...retire, ...aids, entries, decisions, hints, rules, brief, buildReviewCommand()];
 }
 
 /** Shared rule files change in the same working-tree change as the team entry. */

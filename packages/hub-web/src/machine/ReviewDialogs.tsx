@@ -16,7 +16,7 @@ const checkIcon = { passed: Check, warning: TriangleAlert, blocked: AlertCircle 
 
 function ReviewChecks({ checks, id }: { checks: ReviewWritePreview["checks"]; id: string }) {
   return (
-    <ul aria-label="Sharing checks" className={styles.checklist} role="list">
+    <ul aria-label="Review checks" className={styles.checklist} role="list">
       {checks.map(({ id: checkId, status, message }) => {
         const Icon = checkIcon[status];
         return <li data-check={status} id={id + "-" + checkId} key={checkId}><Icon aria-hidden="true" /><span>{message}</span></li>;
@@ -99,8 +99,8 @@ export default function ReviewDialogs({ card, dialog, error, pending, reason, st
           onReason={onReason} open={dialog?.type === "retire"} pending={pending} reason={reason} status={status} />
       )}
       <KnowledgeReviewDialog blockedBy={blocked && checksId + "-" + blocked.id} error={preview && !using ? error : undefined} finalFocus={finalFocus}
-        onCancel={onCancel} onConfirm={confirm} pending={pending} preview={using ? null : preview} retiring={retiring} status={status} title={retiring ? undefined : "Share with team"}>
-        {preview && !retiring && <ReviewChecks checks={preview.checks} id={checksId} />}
+        onCancel={onCancel} onConfirm={confirm} pending={pending} preview={using ? null : preview} retiring={retiring} status={status}>
+        {preview && preview.checks.length > 0 && <ReviewChecks checks={preview.checks} id={checksId} />}
       </KnowledgeReviewDialog>
     </>
   );

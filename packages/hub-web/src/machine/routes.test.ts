@@ -8,6 +8,8 @@ describe("dashboard routes", () => {
     ["/repos/birch/review/key", "", "/repos/birch/knowledge/review/key"],
     ["/repos/birch/knowledge/a%3Ab", "?q=thing", "/repos/birch/knowledge/items/a%3Ab?q=thing"],
     ["/knowledge/forgotten", "", "/knowledge/items/forgotten"],
+    ["/knowledge/share", "?item=mx_example", "/knowledge/items"],
+    ["/repos/birch/knowledge/share", "?fixture=home&item=mx_example", "/repos/birch/knowledge/items?fixture=home"],
     ["/repos/birch/knowledge", "?fixture=home&view=rules", "/repos/birch/knowledge/rule-files?fixture=home"],
     ["/jobs", "", "/activity/jobs"],
     ["/repos/birch/jobs", "", "/repos/birch/activity/jobs"],
@@ -23,7 +25,7 @@ describe("dashboard routes", () => {
   });
 
   it("registers only mounted tabs and keeps machine settings global", () => {
-    expect(sectionTabs("knowledge").map(({ label }) => label)).toEqual(["Items", "Review", "Share", "Rule files", "Brief preview"]);
+    expect(sectionTabs("knowledge").map(({ label }) => label)).toEqual(["Items", "Review", "Rule files", "Brief preview"]);
     expect(sectionTabs("activity").map(({ label }) => label)).toEqual(["Sessions", "Jobs", "Usage"]);
     expect(sectionTabs("settings").map(({ label }) => label)).toEqual(["This repo", "General", "Agents", "Privacy", "Storage", "Health", "Uninstall"]);
     expect(dashboardPath("agents", "birch")).toBe("/settings/agents");

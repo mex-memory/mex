@@ -42,6 +42,18 @@ test.describe("Items layout", () => {
     finally { if (cache) rmSync(cache, { recursive: true, force: true }); }
   });
 
+  test("old share links return to Items without calling the retired API", async ({ page }) => {
+    const requests: string[] = [];
+    page.on("request", request => {
+      if (new URL(request.url()).pathname === "/api/v1/knowledge/share") requests.push(request.method());
+    });
+    await page.goto(origin + "/repos/storefront/knowledge/share?fixture=home&item=mx_checkout");
+    await expect(page).toHaveURL(origin + "/repos/storefront/knowledge/items?fixture=home");
+    await expect(summary(page)).toBeVisible();
+    await expect(page.getByRole("link", { name: "Share", exact: true })).toHaveCount(0);
+    expect(requests).toEqual([]);
+  });
+
   test("K1–K4 and M7 keep Items keyboard-accessible and readable at phone width in both themes", async ({ page }) => {
     await page.goto(origin + "/knowledge?fixture=home");
     await expect(summary(page)).toBeVisible();
@@ -55,7 +67,7 @@ test.describe("Items layout", () => {
     await first.focus();
     await page.keyboard.press("Enter");
     await expect(page.getByRole("heading", { name: claim, exact: true })).toBeFocused();
-    await expect(panel(page, claim).getByRole("link", { name: "Share with team" })).toHaveAttribute("href", /\/knowledge\/share\?item=/u);
+    await expect(panel(page, claim).getByRole("link", { name: "Share with team" })).toHaveCount(0);
     const status = list.getByRole("row", { name: new RegExp(claim) }).getByText("Up to date", { exact: true });
     await expect(status.locator("svg")).toHaveCount(1);
     await expect(page.getByRole("main")).not.toContainText(/\b(?:lease|verdict|receipt|daemon)\b/i);
@@ -333,7 +345,7 @@ test("G1 makes a trial permanent through the same mutation as the terminal revie
     const base = await f.start(page, browserRepo);
     await page.goto(base + "/items/" + encodeURIComponent(browserRepo.id + ":onlyYou:" + id));
     await expect(panel(page, text).getByRole("link", { name: "Open source" })).toHaveAttribute("href", mex.source!.ref);
-    await expect(panel(page, text).getByRole("link", { name: "Share with team" })).toHaveAttribute("href", "/repos/" + browserRepo.id + "/knowledge/share?item=" + id);
+    await expect(panel(page, text).getByRole("link", { name: "Share with team" })).toHaveCount(0);
     await panel(page, text).getByRole("button", { name: "Make permanent" }).click();
     await expect(panel(page, text).getByText("Made permanent")).toBeVisible();
     finishLearnedReview("test-run", terminalRepo.id, [{ id, raw: readFileSync(terminalFile, "utf8"), decision: "keep", support: 1 }],
@@ -341,8 +353,7 @@ test("G1 makes a trial permanent through the same mutation as the terminal revie
     expect(readFileSync(browserFile)).toEqual(readFileSync(terminalFile));
     const values = f.withRecord(writer => [browserRepo, terminalRepo].map(repo => writer.setting(repo.id, "learning.deep.trial." + id)));
     expect(values).toEqual(["permanent", "permanent"]);
-    const preview = f.command(browserRepo, "share");
-    expect(preview.share.map((item: { id: string }) => item.id)).toContain(id);
+    await expect(panel(page, text).getByRole("link", { name: "Share with team" })).toHaveCount(0);
   } finally { await f.close(); }
 });
 

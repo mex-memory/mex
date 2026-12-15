@@ -9,7 +9,6 @@ import { containedDirectory, readEntryRevision } from "../../knowledge/files.js"
 import { assertNoSecrets, hasSecret, stripHidden } from "../../knowledge/gates.js";
 import { localHintReader } from "../../knowledge/hints.js";
 import { savedByAgent, statementDate } from "../../knowledge/labels.js";
-import { shareProblems } from "../../knowledge/share-checks.js";
 import { openHooksReadOnly, openRecordReadOnly, recordLocation, type RecordReader } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 import { knowledgeMissing, parseKnowledgeKey, repoMissing } from "./knowledge-list.js";
@@ -228,20 +227,10 @@ export async function readKnowledgeItem(
   const history = tracked && tracked.length ? tracked : sampled.history;
   const sourceUrl = sourceLink(mex.source.ref);
   const evidence = safeText(mex.source.quote ?? (audience !== "hint" && !sourceUrl ? mex.source.ref : ""), 8192);
-  let alreadyShared = audience === "team";
-  if (audience === "onlyYou" && target.checkout) {
-    try { alreadyShared = Boolean(teamFile(target.checkout, id)); } catch { alreadyShared = true; }
-  }
-  const shareBlocked = alreadyShared ? "Already shared with the team."
-    : audience === "hint" ? "Confirm this hint as a personal note before sharing."
-    : mex.status === "proposed" ? "Review this proposed item before sharing."
-    : mex.checks.length && status !== "upToDate" ? "The checks haven’t held. Check the item before sharing."
-    : shareProblems(point.entry).length ? "Review the note and its sources before sharing."
-    : undefined;
   return {
     ...identity, key, kind: mex.kind, status, revision: point.revision, checkout: audience === "team" ? target.checkout : undefined,
     oneLine: stripHidden(mex.one_line).trim() || mex.one_line, scope: mex.scope, text: stripHidden(text),
-    source: sourceFor(point.entry, target, point, learnedAt), evidence: evidence || undefined, sourceUrl, trial, trialWrong, origin: itemOrigin(point.entry), shareBlocked,
+    source: sourceFor(point.entry, target, point, learnedAt), evidence: evidence || undefined, sourceUrl, trial, trialWrong, origin: itemOrigin(point.entry),
     checks: mex.checks.map((check) => ({ kind: check.kind, target: safeText(checkTarget(check), 2048) || "Saved check",
       result: null, checkedAt: null })),
     checkSummary: { status, checkedAt: checkedAt.success ? checkedAt.data : null },

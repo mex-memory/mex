@@ -186,7 +186,7 @@ it("C2 deduplicates worktrees, puts contradictions first and shares counts with 
   });
   expect(result.cards[2]).toMatchObject({
     key: original.key, checkout: linked, sources: { count: 2, producer: "Notes", checkouts: [linked, repo.path] },
-    actions: ["share", "keep", "edit"], disabled: { share: "Record the checks before sharing this rule." },
+    actions: ["keep", "edit"], category: "personal",
     reason: "this repository is public or its visibility is unknown",
   });
   expect(result.oldest).toBe(at(-9000));
@@ -359,92 +359,31 @@ async function preview(card: { key: string; revision: string }, action: string, 
   return MachineReviewPreviewReplySchema.parse(await response.json()).preview;
 }
 
-it("previews and shares only an exact checked diff in the selected checkout", async () => {
+it("rejects old publish requests before preview or write and still allows keeping the note", async () => {
   const repo = project("tools");
-  const { key, item } = shareable(repo);
+  const { key, item, file, raw } = shareable(repo);
   const card = await detail(key);
-  const planned = await preview(card, "share");
-  const path = ".mex/learned/" + item.mex.id + ".md";
-  expect(planned).toMatchObject({ path, checkout: repo.path, checks: [
-    { id: "secrets", status: "pass" }, { id: "repository", status: "pass" }, { id: "checks", status: "pass" },
-  ] });
-  expect(planned.diff).toContain("+run the test suite.");
-  const head = git(repo.path, "rev-parse", "HEAD");
-  const noPreview = await post(key, "share", { expectedRevision: card.revision, apply: true, previewRevision: "made-up" });
-  expect(await noPreview.json()).toMatchObject({ code: "STALE_PREVIEW", current: { key } });
-  const apply = await post(key, "share", { expectedRevision: card.revision, apply: true, previewRevision: planned.revision });
-  expect(apply.status).toBe(200);
-  expect(await apply.json()).toMatchObject({ outcome: "shared", knowledgeKey: repo.id + ":team:" + item.mex.id });
-  expect(parseEntry(readFileSync(join(repo.path, path), "utf8")).text).toBe(item.text);
-  expect(git(repo.path, "rev-parse", "HEAD")).toEqual(head);
-  expect(git(repo.path, "diff", "--cached", "--name-only")).toHaveLength(0);
-  expect((await queue()).total).toBe(0);
-  expect(authority).toHaveBeenCalledTimes(3);
-  expect(writer.db.prepare("SELECT count(*) n FROM jobs WHERE kind='native-files'").get()).toMatchObject({ n: 0 });
-});
-
-it.each(["offline", "unknown", "unauthorized"])("returns a blocked Share preview for a %s repo", async (mode) => {
-  const repo = project("tools");
-  const { key } = shareable(repo);
-  const card = await detail(key);
-  if (mode === "offline") authority.mockRejectedValue(new Error("offline"));
-  if (mode === "unknown") authority.mockResolvedValue({ visibility: "unknown", authorized: true });
-  if (mode === "unauthorized") authority.mockResolvedValue({ visibility: "private", authorized: false });
-  const planned = await preview(card, "share");
-  expect(planned.checks).toContainEqual({
-    id: "repository", status: "fail", label: "Couldn't check the repository. Sharing needs GitHub access (gh).",
-  });
-  expect(planned.diff).toBe("");
-  expect(observe).not.toHaveBeenCalled();
-  const attempted = await post(key, "share", { expectedRevision: card.revision, apply: true, previewRevision: planned.revision });
-  expect(attempted.status).toBe(409);
-  expect((await queue()).total).toBe(1);
-});
-
-it("serves another request while Share waits for its repository policy", async () => {
-  const repo = project("tools");
-  const card = await detail(shareable(repo).key);
-  let release!: (policy: repository.RepositoryPolicy) => void;
-  authority.mockImplementationOnce(() => new Promise((resolve) => { release = resolve; }));
-  const pending = preview(card, "share");
-  try {
-    await vi.waitFor(() => expect(authority).toHaveBeenCalledOnce());
-    expect((await queue()).total).toBe(1);
-    const busy = await post(card.key, "keep", { expectedRevision: card.revision });
-    expect(busy.status).toBe(503);
-    expect(await busy.json()).toMatchObject({ code: "MEX_BUSY" });
-  } finally { release({ visibility: "public", authorized: true }); }
-  expect((await pending).checks).toContainEqual({ id: "repository", status: "warn", label: expect.stringContaining("public") });
-});
-
-it("blocks edited Share because the old checks no longer attest to the correction", async () => {
-  const repo = project("tools");
-  const { key, file, raw } = shareable(repo);
-  const card = await detail(key);
-  const planned = await preview(card, "edit", {
-    edited: { claim: "run checks locally", text: "run the test command locally.", kind: "procedure", scope: ["src/**"] }, then: "share",
-  });
-  expect(planned.checks).toContainEqual({ id: "checks", status: "fail", label: expect.stringContaining("record its checks") });
-  expect(readFileSync(file, "utf8")).toBe(raw);
+  expect(card).toMatchObject({ category: "personal", actions: ["keep", "edit"] });
+  const expectedRevision = card.revision;
+  const edited = { claim: "run checks locally", text: "run the test command locally.", kind: "procedure", scope: ["src/**"] };
+  for (const [action, body] of [
+    ["share", { expectedRevision }],
+    ["share", { expectedRevision, apply: true, previewRevision: randomUUID() }],
+    ["edit", { expectedRevision, edited, then: "share" }],
+    ["keep", { expectedRevision, action: "share" }],
+  ] as const) {
+    const rejected = await post(key, action, body);
+    expect(rejected.status).toBe(400);
+    expect(await rejected.json()).toMatchObject({ code: "INVALID_REQUEST" });
+  }
   expect(authority).not.toHaveBeenCalled();
-});
-
-it("returns the current card for a stale Share preview and blocks apply when GitHub goes offline", async () => {
-  const repo = project("tools");
-  const { key } = shareable(repo);
-  const card = await detail(key);
-  const planned = await preview(card, "share");
-  const apply = { expectedRevision: card.revision, apply: true, previewRevision: planned.revision };
-  authority.mockResolvedValueOnce({ visibility: "unknown", authorized: false });
-  const offline = await post(key, "share", apply);
-  expect(offline.status).toBe(200);
-  expect(MachineReviewPreviewReplySchema.parse(await offline.json()).preview.checks).toContainEqual({
-    id: "repository", status: "fail", label: expect.stringContaining("GitHub"),
-  });
-  git(repo.path, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-qm", "moved head");
-  const stale = await post(key, "share", apply);
-  expect(stale.status).toBe(409);
-  expect(await stale.json()).toMatchObject({ code: "STALE_PREVIEW", current: { key, revision: card.revision } });
+  expect(observe).not.toHaveBeenCalled();
+  expect(readFileSync(file, "utf8")).toBe(raw);
+  expect((await queue()).total).toBe(1);
+  const kept = await post(key, "keep", { expectedRevision });
+  expect(kept.status).toBe(200);
+  expect(await kept.json()).toMatchObject({ outcome: "kept", knowledgeKey: repo.id + ":onlyYou:" + item.mex.id });
+  expect(git(repo.path, "status", "--porcelain", "--", ".mex/learned")).toHaveLength(0);
 });
 
 it("retries a real busy database with the same request key", async () => {

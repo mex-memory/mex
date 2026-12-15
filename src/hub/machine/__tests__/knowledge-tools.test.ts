@@ -483,6 +483,29 @@ it("rejects unauthenticated, malformed, and mismatched rules reads", async () =>
   expect((await get(rulesUrl({ ...scope, checkout: repo("other").checkout }))).status).toBe(404);
 });
 
+it("does not offer the old knowledge sharing endpoints to an authenticated dashboard", async () => {
+  const scope = repo();
+  note(scope, "Prefer local fixtures.");
+  const endpoint = "/knowledge/share?" + new URLSearchParams({ repoId: scope.repoId, checkout: scope.checkout });
+  const read = await get(endpoint);
+  expect(read.status).toBe(404);
+  expect(await read.text()).not.toContain("Prefer local fixtures.");
+  for (const action of [
+    { action: "check", selected: ["mx_manual01"] },
+    { action: "create", revision: randomUUID(), confirmed: true },
+    { action: "finish", revision: "1".repeat(64), confirmed: true },
+    { action: "open", revision: randomUUID() },
+    { action: "discard", revision: "1".repeat(64), confirmed: true },
+    { action: "edit", id: "mx_manual01", revision: "1".repeat(64), text: "Changed note." },
+  ]) {
+    const write = await post("/share", { ...scope, ...action });
+    expect(write.status).toBe(404);
+    expect(await write.json()).toMatchObject({ code: "INVALID_REQUEST" });
+  }
+  expect(readFileSync(join(dirname(cachePath(scope)), "notes", "mx_manual01.md"), "utf8")).toContain("Prefer local fixtures.");
+  expect(git(scope.checkout, "branch", "--list", "mex/share-*")).toHaveLength(0);
+});
+
 it.each(["/rules", "/brief", "/brief/folders"])("guards %s with the shared write checks and registered scope", async (path) => {
   const scope = repo();
   const other = repo("other");

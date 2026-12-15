@@ -76,7 +76,6 @@ export function KnowledgeAddDialog({ open, project, projects, preferredRepo, fin
             </div>
             <div className={styles.visibility}>
               <p>Who sees it <Badge variant="secondary">Personal</Badge></p>
-              <p className={styles.help}>You can share this note with your team later.</p>
             </div>
             <ScopeInputs onChange={setPatterns} patterns={patterns} />
           </fieldset>

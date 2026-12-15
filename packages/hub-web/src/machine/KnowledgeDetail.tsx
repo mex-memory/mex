@@ -3,7 +3,6 @@ import { ArrowLeft, Check, ChevronDown, Pencil, Trash2, X } from "lucide-react";
 import { Link } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
 import { Button, buttonVariants } from "../components/primitives/button";
-import { cn } from "../lib/utils";
 import { CodeText } from "./CodeText";
 import { KnowledgeConflictDialog, KnowledgeEditor, type EditConflict, type EditDraft } from "./KnowledgeEditor";
 import { KnowledgeForgetDialog } from "./KnowledgeItemDialogs";
@@ -11,7 +10,6 @@ import { KnowledgeReviewDialog } from "./KnowledgeReviewDialog";
 import { knowledgeSaveError, useKnowledgeWrite } from "./knowledge-write-state";
 import { audienceLabels, kindLabels, knowledgeSourceLabels, scopeLabel, scopePatterns } from "./knowledge-labels";
 import { KnowledgeStatusLabel } from "./KnowledgeStatus";
-import { repoPrefix } from "./routes";
 import { fullDateTime, relativeTime } from "./local-time";
 import type { KnowledgeDetail as Detail, KnowledgeEdit, KnowledgeForget, KnowledgeActions, KnowledgeWritePreview } from "./types";
 import styles from "./knowledge.module.css";
@@ -132,28 +130,20 @@ function DetailActions({ item, canEditHint, pending, onEdit, onForget, onWrong, 
   children?: ReactNode;
 }) {
   const reason = useId();
-  const sharing = useId();
   const waiting = useId();
   const hint = item.audience === "hint";
   const editBlocked = item.editBlocked ?? (hint && !canEditHint ? "Edit this hint in your agent’s memory." : undefined);
-  const shareBlocked = item.shareBlocked ?? (item.audience === "team" ? "Already shared with the team."
-    : hint ? "Confirm this hint as a personal note before sharing."
-    : item.checks.length && item.status !== "upToDate" ? "The checks haven’t held. Check the item before sharing." : undefined);
   return (
     <>
       <div className={styles.actionLine}>
         <Button aria-describedby={pending ? waiting : hint || editBlocked ? reason : undefined} disabled={pending || Boolean(editBlocked)} onClick={onEdit} ref={editRef} size="sm" type="button" variant="outline">
           <Pencil aria-hidden="true" /> Edit
         </Button>
-        {shareBlocked
-          ? <Button aria-describedby={sharing} disabled size="sm" type="button" variant="outline">Share with team</Button>
-          : <Link className={cn(buttonVariants({ size: "sm", variant: "outline" }))} to={repoPrefix(item.repoId) + "/knowledge/share?" + new URLSearchParams({ item: item.id })}>Share with team</Link>}
         <Button aria-describedby={pending ? waiting : undefined} aria-haspopup="dialog" disabled={pending} onClick={onWrong} size="sm" type="button" variant="outline">Mark wrong</Button>
         <Button aria-describedby={pending ? waiting : undefined} aria-haspopup="dialog" className={styles.forgetAction} disabled={pending} onClick={onForget} ref={forgetRef} size="sm" type="button" variant="outline"><Trash2 aria-hidden="true" /> Forget</Button>
       </div>
       {pending && <p className={styles.actionReason} id={waiting}>Change in progress…</p>}
       {(hint || editBlocked) && <p className={styles.actionReason} id={reason}>{editBlocked ?? "Saving an edit turns this hint into a personal note."}</p>}
-      {shareBlocked && <p className={styles.actionReason} id={sharing}>{shareBlocked}</p>}
       {children}
     </>
   );

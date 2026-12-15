@@ -27,7 +27,6 @@ export default defineConfig([
       "file-index-worker": "src/file-index/worker-entry.ts",
       "hub-worker": "src/hub/machine/worker-entry.ts",
       "knowledge-rules-worker": "src/hub/machine/knowledge-rules-worker.ts",
-      "knowledge-share-worker": "src/hub/machine/knowledge-share-worker.ts",
       "record-backup-worker": "src/record/backup-entry.ts",
       "folders-place": "src/hub/machine/folders-place.ts",
       "knowledge-read-worker": "src/hub/machine/knowledge-read-worker.ts",

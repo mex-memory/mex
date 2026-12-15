@@ -462,11 +462,11 @@ jobs:
         run: npm run test:hub:package
       # Exercise the same keyboard, accessibility and recovery flows on macOS
       # without comparing platform-dependent screenshots to Linux baselines.
-      - name: Check setup, review cards, sharing and uninstall in Chromium
+      - name: Check setup, review cards and uninstall in Chromium
         if: matrix.os == 'macos-15' && matrix.part == 'storage-package'
         run: |
           npx playwright install --only-shell chromium
-          npx playwright test setup-fixture.spec.ts step5-review.spec.ts step5-share.spec.ts step7-settings.spec.ts
+          npx playwright test setup-fixture.spec.ts step5-review.spec.ts step7-settings.spec.ts
 
   hub-browser:
     needs: changes

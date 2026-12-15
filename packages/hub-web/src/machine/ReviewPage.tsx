@@ -171,7 +171,7 @@ function ReviewView({ project, projects, attention = [], review, queue, fixtureC
     const position = (event.target as HTMLElement).closest<HTMLElement>("[data-review-key]")?.dataset.reviewKey;
     const current = position ?? cardKey ?? keys[0];
     const shortcut = event.key.toUpperCase();
-    if (!event.repeat && ["S", "K", "E"].includes(shortcut)) {
+    if (!event.repeat && ["K", "E"].includes(shortcut)) {
       const action = rowElement(current)?.querySelector<HTMLButtonElement>(`button[aria-keyshortcuts="${shortcut}"]`);
       if (!action || action.disabled) return;
       event.preventDefault();
@@ -230,7 +230,7 @@ function ReviewView({ project, projects, attention = [], review, queue, fixtureC
       <p className={styles.status + " " + styles.gone} role="status">This card is no longer waiting. <Link to={href()}>Back to Review</Link></p>}
     {!loading && !load?.error && !rows.length && !cardKey && !partial && <section aria-labelledby="review-empty-title" className={styles.empty}>
       <h2 id="review-empty-title">Nothing to review.</h2>
-      <p>Conflicting rules, sharing suggestions and agent issues appear here.</p>
+      <p>Conflicting rules, proposed notes and agent issues appear here.</p>
       <Link className={shared.textLink} to={repoPrefix(repoId) + "/knowledge" + location.search}>Open Knowledge <ArrowRight aria-hidden="true" /></Link>
     </section>}
     {!loading && !!queue?.answered?.total && <details className={styles.answered}>
@@ -247,7 +247,6 @@ function ReviewView({ project, projects, attention = [], review, queue, fixtureC
         <CircleCheck aria-hidden="true" />
         <div>
           <p><strong>{toast.toast}</strong></p>
-          {toast.outcome === "shared" && <p>Commit it to share with your team</p>}
           {toast.knowledgeKey && <Link className={shared.textLink} to={itemHref(toast.knowledgeKey, location.search, toast.outcome === "retired", repoId)}>
             {toast.outcome === "retired" ? "View in Forgotten" : "Open in Knowledge"} <ArrowRight aria-hidden="true" />
           </Link>}

@@ -27,7 +27,6 @@ import { homeLostOnRebuild } from "./home-durability.js";
 import { FolderPresence, LegacyFiles, listProjects } from "./project-list.js";
 import { changeHubJob, readHubJobs } from "./jobs.js";
 import { KnowledgeData } from "./knowledge.js";
-import { KnowledgeShare } from "./knowledge-share.js";
 import { KnowledgeBriefs } from "./knowledge-brief.js";
 import { parseKnowledgeCheckout, registeredKnowledgeCheckout } from "./knowledge-checkout.js";
 import { readKnowledgeItem } from "./knowledge-detail.js";
@@ -176,7 +175,6 @@ export function createMachineHubApp(options: MachineHubOptions) {
     if (notesChanged) await knowledge.refreshProject(repoId);
     events.reviewChanged(notesChanged);
   };
-  const share = new KnowledgeShare(hubHome, options.cache, now, options.env);
   const knowledgeWrites = new KnowledgeWrites(location, now, options.env, (repoId) => changed(repoId, true));
   const reviewWrites = new ReviewWrites(home, location, now, options.env, options.reviewDependencies, changed, knowledgeWrites);
   const knowledgeReplays = new KnowledgeReplays(now);
@@ -372,12 +370,6 @@ export function createMachineHubApp(options: MachineHubOptions) {
     const { repo, cursor } = readStrictQuery(context.req.raw, ["repo", "cursor"]);
     return context.json(readForgotten(knowledge, repo, cursor));
   });
-
-  app.get("/api/v1/knowledge/share", async (context) => {
-    const scope = readStrictQuery(context.req.raw, ["repoId", "checkout"]);
-    return context.json(await share.snapshot(scope));
-  });
-  app.post("/api/v1/knowledge/share", (context) => machinePost(context, (body) => share.write(body, context.get("session").id), 1 << 20));
 
   app.get("/api/v1/knowledge/rules", (context) => {
     const { repo, checkout } = readStrictQuery(context.req.raw, ["repo", "checkout"]);
@@ -762,7 +754,6 @@ export function createMachineHubApp(options: MachineHubOptions) {
     home.close();
     knowledge.close();
     knowledgeWrites.close();
-    share.close();
     briefs.close();
     knowledgeSearch.close();
     ruleFiles.close();

@@ -136,7 +136,7 @@ describe("release benchmark contract", () => {
     expect(main).toContain("<MachineHub />");
     // Every page needs a size budget above, so a new one has to show up here.
     expect(Object.keys(dashboardRoutes).map((page) => routePattern(page))).toEqual([
-      "/", "/knowledge", "/knowledge/items/:entryKey?", "/knowledge/review/:cardKey?", "/knowledge/share", "/knowledge/rule-files",
+      "/", "/knowledge", "/knowledge/items/:entryKey?", "/knowledge/review/:cardKey?", "/knowledge/rule-files",
       "/knowledge/brief", "/activity/sessions/:sessionId?", "/activity/jobs", "/activity/usage",
       "/settings/repo", "/settings/general", "/settings/agents/:agent?", "/settings/privacy", "/settings/storage", "/settings/health",
       "/settings/uninstall", "/setup",

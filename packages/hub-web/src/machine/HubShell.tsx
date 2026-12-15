@@ -9,7 +9,6 @@ import { DashboardFrame, DashboardTabs } from "./DashboardFrame";
 import { queryOptions, useAgents, useHome, useHookAnswers, useHubEvents, useJobActions, useJobs, useReviewCount, type ControlConnection, type HubEventState } from "./data";
 import { jobIdFromHash } from "./job-links";
 import { PageBoundary } from "./PageBoundary";
-import type { ShareFixture } from "./KnowledgeShare";
 import type { KnowledgeConnection } from "./KnowledgePage";
 import { FolderNotice, HomeAtRiskNotice, UnknownRepoPage } from "./pages";
 import type { ReviewConnection } from "./ReviewPage";
@@ -33,7 +32,6 @@ const SetupPage = lazy(loadSetup);
 const IntroPage = lazy(() => import("./IntroPage"));
 const JobsPage = lazy(() => import("./JobsPage"));
 const KnowledgePage = lazy(() => import("./KnowledgePage"));
-const KnowledgeShare = lazy(() => import("./KnowledgeShare"));
 const ReviewPage = lazy(() => import("./ReviewPage"));
 const SessionsPage = lazy(() => import("./SessionsPage"));
 const UsagePage = lazy(() => import("./UsagePage"));
@@ -79,7 +77,6 @@ interface HubData {
   overview?: HomeOverview;
   jobs?: readonly HubJob[];
   knowledge?: KnowledgePreview;
-  share?: ShareFixture;
   review?: ReviewPreview;
   reviewCount?: ReturnType<typeof useReviewCount>["data"];
   reviewLive?: ReviewConnection;
@@ -108,9 +105,9 @@ export function HubShell(props: HubShellProps) {
   }, [machinePage, repoId]);
 
   if (props.preview) {
-    const { agents, settings, setup, jobs, overview, knowledge, review, share, changeJob, chooseRepos } = props.preview;
+    const { agents, settings, setup, jobs, overview, knowledge, review, changeJob, chooseRepos } = props.preview;
     return <HubLayout {...props} scope={scope} data={{
-      agents, detectedAgents: agents?.agents, settings, setup, jobs, overview, knowledge, review, share, chooseRepos,
+      agents, detectedAgents: agents?.agents, settings, setup, jobs, overview, knowledge, review, chooseRepos,
       repoSetup: setup?.data.repos.find(({ repoId }) => repoId === selected?.id),
       changeJob: (job, action) => changeJob(job.id, action),
     }} fixture />;
@@ -238,7 +235,6 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     }
     const next = new URLSearchParams(search);
     if (id && section === "knowledge") next.delete("repo");
-    if (page === "share") next.delete("item");
     const tabPath = dashboardRoutes[page].path;
     const detail = (page === "items" || page === "review") && path.slice(tabPath.length + 1);
     // Item and review keys identify a repo. Stay on the tab if the new repo cannot show the detail.
@@ -302,7 +298,6 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
     knowledge: items,
     items,
     review: () => <ReviewPage {...reviewProps} attention={attention} key={scopeKey} project={project} projects={available} />,
-    share: () => <KnowledgeShare key={oneRepo?.id ?? scopeKey} project={oneRepo} projects={available} live={data.controlsLive} fixture={data.share} />,
     rules: () => <KnowledgePage {...knowledgeProps} key={(oneRepo?.id ?? scopeKey) + ":rules"} project={oneRepo} projects={available} tool="rules" />,
     brief: () => <KnowledgePage {...knowledgeProps} key={(oneRepo?.id ?? scopeKey) + ":brief"} project={oneRepo} projects={available} tool="brief" />,
     sessions: () => <SessionsPage key={scopeKey} live={data.controlsLive} repoId={projectId} projects={available} />,

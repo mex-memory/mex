@@ -37,7 +37,7 @@ const cards = [
 ].map(([cardId, claim, reason]) => MachineReviewCardSchema.parse({
   key: api.id + ":" + cardId, cardId, repoId: api.id, claim, reason, text: claim, revision: "review-1", checkout: api.checkouts[0]!.path,
   kind: "rule", scope: ["**"], createdAt: at(-100), expiresAt: at(10_000), checkedByModel: false,
-  actions: cardId === "first" ? ["share", "keep"] : cardId === "second" ? ["use", "keepCurrent"] : ["keep"],
+  actions: cardId === "second" ? ["use", "keepCurrent"] : ["keep"],
   ...(cardId === "second" && { contradiction: { current: [{ key: api.id + ":onlyYou:mx_oldport", audience: "onlyYou", claim: "The API uses port 3000." }] } }),
   sources: { count: 1, producer: "MEX", checkouts: [api.checkouts[0]!.path] },
 }));

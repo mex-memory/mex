@@ -318,7 +318,7 @@ describe("Knowledge fixtures", () => {
     if (claim === hint) {
       expect(panel.getByRole("button", { name: "Edit" })).toBeDisabled();
       expect(panel.getByRole("button", { name: "Edit" })).toHaveAccessibleDescription(/Edit this hint/);
-      expect(panel.getByRole("button", { name: "Share with team" })).toHaveAccessibleDescription(/Confirm this hint/);
+      expect(panel.queryByRole("button", { name: "Share with team" })).toBeNull();
     }
     await user.click(panel.getByRole("button", { name: "Forget" }));
     const dialog = within(await screen.findByRole("alertdialog", { name: title }));
@@ -327,7 +327,7 @@ describe("Knowledge fixtures", () => {
     if (claim === team) {
       await user.click(dialog.getByRole("button", { name: "Review changes" }));
       const review = within(await screen.findByRole("alertdialog", { name: "Review retirement" }));
-      expect(review.getByText(/Commit it to share/)).toHaveTextContent(".mex/learned/mx_checkout.md");
+      expect(review.getByText(/uncommitted change in Git/)).toHaveTextContent(".mex/learned/mx_checkout.md");
       expect(review.getByRole("region", { name: "File diff" })).toHaveTextContent(/status: retired/);
       await user.click(review.getByRole("button", { name: "Confirm" }));
     } else {
@@ -368,16 +368,16 @@ describe("Knowledge fixtures", () => {
     expect(screen.queryByRole("button", { name: "Load more" })).toBeNull();
   });
 
-  it("checks a trial, makes it permanent and links to its Share selection", async () => {
+  it("keeps a trial personal when checking it and making it permanent", async () => {
     const user = renderFixture();
     await openItem(user, personal);
     const panel = detail(personal);
-    expect(panel.getByRole("link", { name: "Share with team" })).toBeVisible();
+    expect(panel.queryByRole("link", { name: "Share with team" })).toBeNull();
     await user.click(panel.getByRole("button", { name: "Check now" }));
     expect(await panel.findByText("Check finished")).toBeVisible();
     await user.click(panel.getByRole("button", { name: "Make permanent" }));
     expect(panel.queryByText("On trial.")).toBeNull();
-    expect(panel.getByRole("link", { name: "Share with team" })).toHaveAttribute("href", "/repos/storefront/knowledge/share?item=mx_checkout");
+    expect(panel.queryByRole("link", { name: "Share with team" })).toBeNull();
   });
 
   it("adds a personal note and selects it with its original text and scope", async () => {

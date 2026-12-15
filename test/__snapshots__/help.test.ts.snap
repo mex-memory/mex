@@ -106,9 +106,8 @@ Commands:
   forget [options] <id> [reason]        Remove a note from future sessions
   check [options]                       Check which notes still hold against the
                                         code
-  review [options]                      Review learned notes before sharing them
-  share [options]                       Share notes and rule files through a
-                                        reviewed git branch
+  review [options]                      Review learned notes that need your
+                                        decision
   rules [options]                       Read agent rule files and show lines
                                         that need review
   handoff [options] [line...]           Leave a branch handoff for a teammate

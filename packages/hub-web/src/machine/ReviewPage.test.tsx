@@ -83,11 +83,9 @@ describe("Review fixtures", () => {
     await movedTo(conflict);
     await user.click(row(normal));
     await user.keyboard("s");
-    const preview = await screen.findByRole("alertdialog", { name: "Share with team" });
-    await waitFor(() => expect(within(preview).getByRole("button", { name: "Cancel" })).toHaveFocus());
-    await user.keyboard("{Escape}");
-    await waitFor(() => expect(preview).not.toBeInTheDocument());
-    expect(row(normal)).toHaveFocus();
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    expect(screen.queryByRole("alertdialog")).toBeNull();
+    expect(heading(normal)).toBeVisible();
 
     await user.keyboard("e");
     const input = await screen.findByRole("textbox", { name: "Claim" });
@@ -101,50 +99,6 @@ describe("Review fixtures", () => {
     await user.keyboard("k");
     expect(await screen.findByText("Kept for you", { exact: true })).toBeVisible();
     await movedTo(publicRule);
-  });
-
-  it("previews a private team file, confirms, selects the next card and opens the shared note", async () => {
-    const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=home");
-    await user.click(action("Share"));
-    const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
-    expect(within(dialog).getByRole("list", { name: "Sharing checks" })).toHaveTextContent("No secrets or private data found");
-    expect(within(dialog).getByText("Repository is private")).toBeVisible();
-    expect(within(dialog).getByText("Checks still hold")).toBeVisible();
-    expect(within(dialog).getByRole("region", { name: "File diff" })).toHaveTextContent(".mex/learned/mx_typecheck.md");
-    await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
-
-    await movedTo(publicRule);
-    expect(queue().queryByRole("link", { name: new RegExp("^" + normal) })).toBeNull();
-    expect(window.location.pathname).toBe("/knowledge/review");
-    const toast = screen.getByText("Shared to .mex/learned/mx_typecheck.md").closest<HTMLElement>("[role=status]")!;
-    expect(toast).toHaveAttribute("aria-live", "polite");
-    expect(within(toast).getByText("Commit it to share with your team")).toBeVisible();
-    await user.click(within(toast).getByRole("link", { name: "Open in Knowledge" }));
-    expect(await screen.findByRole("region", { name: normal })).toHaveTextContent("Team");
-  });
-
-  it("shows the public-repo approval requirement and can confirm", async () => {
-    const user = await openReview("/repos/design-kit/knowledge/review/design-kit%3Aspacing?fixture=home");
-    await user.click(action("Share"));
-    const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
-    expect(within(dialog).getByText("Repository is public: sessions-based rules need your approval")).toBeVisible();
-    await user.click(within(dialog).getByRole("button", { name: "Confirm" }));
-    await movedTo("Add a keyboard example for new controls");
-    expect(action("Share")).toBeDisabled();
-    expect(action("Share")).toHaveAccessibleDescription("Record the checks before sharing this rule.");
-  });
-
-  it("disables confirmation with a reason when repo visibility can't be checked", async () => {
-    const user = await openReview();
-    await user.click(row(unknownRule));
-    await user.click(action("Share"));
-    const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
-    const confirm = within(dialog).getByRole("button", { name: "Confirm" });
-    expect(confirm).toBeDisabled();
-    expect(confirm).toHaveAccessibleDescription("Couldn't check the repository. Sharing needs GitHub access (gh)");
-    await user.click(within(dialog).getByRole("button", { name: "Cancel" }));
-    await waitFor(() => expect(action("Share")).toHaveFocus());
-    expect(row(unknownRule)).toHaveAttribute("aria-current", "page");
   });
 
   it("keeps a note immediately and links to the personal copy", async () => {
@@ -167,11 +121,12 @@ describe("Review fixtures", () => {
     await user.clear(await screen.findByRole("textbox", { name: "Claim" }));
     expect(action("Keep for me")).toBeDisabled();
     expect(action("Keep for me")).toHaveAccessibleDescription("Enter a claim and note text to save.");
-    await user.type(screen.getByRole("textbox", { name: "Claim" }), claim);
+    await user.paste(claim);
     await user.clear(screen.getByRole("textbox", { name: "Note text" }));
-    await user.type(screen.getByRole("textbox", { name: "Note text" }), text);
+    await user.paste(text);
     await user.selectOptions(screen.getByRole("combobox", { name: "Kind" }), "procedure");
     await user.type(screen.getByRole("textbox", { name: "Scope pattern 1" }), "apps/api/**");
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
     await user.click(action("Keep for me"));
     await movedTo(publicRule);
     await user.click(screen.getByRole("link", { name: "Open in Knowledge" }));
@@ -179,18 +134,6 @@ describe("Review fixtures", () => {
     expect(note).toHaveTextContent(text);
     expect(note).toHaveTextContent("Procedure");
     expect(note).toHaveTextContent("Applies toapps/api");
-  });
-
-  it("keeps an edited rule for you first and says why it can't be shared yet", async () => {
-    const user = await openReview("/knowledge/review/storefront%3Atype-check?fixture=home");
-    await user.click(action("Edit"));
-    const text = await screen.findByRole("textbox", { name: "Note text" });
-    await user.clear(text);
-    await user.type(text, "Check all workspace imports before opening the pull request.");
-    expect(action("Share")).toBeDisabled();
-    expect(action("Share")).toHaveAccessibleDescription("Keep this correction for you first. Sharing needs its checks recorded.");
-    await user.click(action("Keep for me"));
-    await movedTo(publicRule);
   });
 
   it("lists every retirement before using a proposal and moves both notes to Forgotten", async () => {
@@ -276,7 +219,7 @@ describe("Review fixtures", () => {
   it("shows an illustration-free empty state with a working Knowledge link", async () => {
     const user = await openReview("/knowledge/review?fixture=review-empty");
     expect(screen.getByRole("heading", { name: "Nothing to review." })).toBeVisible();
-    expect(screen.getByText("Conflicting rules, sharing suggestions and agent issues appear here.")).toBeVisible();
+    expect(screen.getByText("Conflicting rules, proposed notes and agent issues appear here.")).toBeVisible();
     expect(screen.queryByText("Answered in the last 7 days (0)")).toBeNull();
     expect(screen.queryByRole("region", { name: "Review queue" })).toBeNull();
     expect(reviewTab()).toHaveTextContent(/^Review$/);
@@ -332,19 +275,17 @@ const liveFour = getFixture("home").review!.cards.slice(0, 4).sort((a, b) =>
   Number(Boolean(b.contradiction)) - Number(Boolean(a.contradiction)) || a.createdAt.localeCompare(b.createdAt));
 const liveNormal = liveFour.find(({ claim }) => claim === normal)!;
 const liveConflict = liveFour.find(({ claim }) => claim === conflict)!;
-const teamPreview = {
+const proposalPreview = {
   preview: {
-    path: ".mex/learned/mx_typecheck.md", checkout: "/work/storefront", revision: "share-token",
-    diff: "diff --git a/.mex/learned/mx_typecheck.md b/.mex/learned/mx_typecheck.md\n--- /dev/null\n+++ b/.mex/learned/mx_typecheck.md\n@@ -0,0 +1 @@\n+Run the type check",
-    checks: [
-      { id: "secrets", status: "pass", label: "No secrets or private data found" },
-      { id: "repository", status: "pass", label: "Repository is private" },
-      { id: "checks", status: "pass", label: "Checks still hold" },
-    ],
+    path: "personal/notes/mx_proposal.md", checkout: liveConflict.checkout, revision: "use-token", diff: "", checks: [],
+    effects: {
+      save: { key: "storefront:onlyYou:mx_proposal", claim: liveConflict.claim, audience: "onlyYou" },
+      retire: [liveConflict.contradiction!.current[0]], cost: 0,
+    },
   },
 };
-const applied = (outcome = "shared") => Response.json({
-  type: "applied", outcome, toast: "Saved this decision", knowledgeKey: liveNormal.repoId + ":team:mx_typecheck",
+const applied = (outcome = "kept") => Response.json({
+  type: "applied", outcome, toast: "Saved this decision", knowledgeKey: liveNormal.repoId + ":onlyYou:mx_typecheck",
 });
 
 function liveHub(selected?: MachineReviewCard) {
@@ -413,55 +354,26 @@ describe("Live Review", () => {
     expect(screen.queryByText("Nothing to review.")).toBeNull();
   });
 
-  it("previews and confirms Share with CSRF and separate request keys", async () => {
+  it("keeps the legacy Share shortcut inert and only sends a personal edit", async () => {
     const app = liveHub(liveNormal);
-    app.write.mockResolvedValueOnce(Response.json(teamPreview)).mockImplementationOnce(async () => {
-      app.remove(liveNormal.key);
-      return applied();
-    });
     await screen.findByRole("heading", { name: normal });
-    await app.user.click(action("Share"));
-    const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
-    expect(within(dialog).getByText("Repository is private")).toBeVisible();
-    const [firstAction, first] = app.write.mock.calls[0];
-    expect(firstAction).toBe("share");
-    expect(payload(first)).toEqual({ action: "share", expectedRevision: liveNormal.revision });
-    const headers = new Headers(first.headers);
-    expect(headers.get("x-mex-csrf")).toBe("fixture");
-    expect(headers.get("idempotency-key")).toBeTruthy();
-    await app.user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    await app.user.keyboard("s");
+    expect(screen.queryByRole("button", { name: "Share" })).toBeNull();
+    expect(app.write).not.toHaveBeenCalled();
+    await app.user.click(action("Edit"));
+    await app.user.type(await screen.findByRole("textbox", { name: "Claim" }), " before release");
+    await app.user.click(action("Keep for me"));
     expect(await screen.findByText("Saved this decision")).toBeVisible();
-    const [secondAction, second] = app.write.mock.calls[1];
-    expect(secondAction).toBe("share");
-    expect(payload(second)).toEqual({ action: "share", expectedRevision: liveNormal.revision, apply: true, previewRevision: "share-token" });
-    expect(new Headers(second.headers).get("idempotency-key")).not.toBe(headers.get("idempotency-key"));
-    await waitFor(() => expect(document.title).toBe("(3) MEX"));
-  });
-
-  it("blocks Confirm when the repository check fails", async () => {
-    const app = liveHub(liveNormal);
-    app.write.mockResolvedValueOnce(Response.json({ preview: {
-      ...teamPreview.preview, diff: "", checks: [{ id: "repository", status: "fail", label: "Couldn't check the repository." }],
-    } }));
-    await screen.findByRole("heading", { name: normal });
-    await app.user.click(action("Share"));
-    const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
-    const confirm = within(dialog).getByRole("button", { name: "Confirm" });
-    expect(confirm).toBeDisabled();
-    expect(confirm).toHaveAccessibleDescription("Couldn't check the repository.");
     expect(app.write).toHaveBeenCalledTimes(1);
+    const [name, input] = app.write.mock.calls[0];
+    expect(name).toBe("edit");
+    expect(payload(input)).toMatchObject({ action: "edit", then: "keep", expectedRevision: liveNormal.revision });
   });
 
-  it("uses the server's effects before asking for confirmation", async () => {
+  it("shows the server's effects and confirms with CSRF and separate request keys", async () => {
     const app = liveHub(liveConflict);
     const [retired, kept] = liveConflict.contradiction!.current;
-    app.write.mockResolvedValueOnce(Response.json({ preview: {
-      path: "personal/notes/mx_proposal.md", checkout: liveConflict.checkout, revision: "use-token", diff: "", checks: [],
-      effects: {
-        save: { key: "storefront:onlyYou:mx_proposal", claim: liveConflict.claim, audience: "onlyYou" },
-        retire: [retired], cost: 0,
-      },
-    } })).mockImplementationOnce(async () => {
+    app.write.mockResolvedValueOnce(Response.json(proposalPreview)).mockImplementationOnce(async () => {
       app.remove(liveConflict.key);
       return applied("used");
     });
@@ -475,6 +387,12 @@ describe("Live Review", () => {
     await app.user.click(within(dialog).getByRole("button", { name: "Use the new one" }));
     expect(await screen.findByText("Saved this decision")).toBeVisible();
     expect(payload(app.write.mock.calls[1][1])).toMatchObject({ apply: true, previewRevision: "use-token" });
+    const [first, second] = app.write.mock.calls.map(([, init]) => new Headers(init.headers));
+    expect(first.get("x-mex-csrf")).toBe("fixture");
+    expect(second.get("x-mex-csrf")).toBe("fixture");
+    expect(first.get("idempotency-key")).toBeTruthy();
+    expect(second.get("idempotency-key")).toBeTruthy();
+    expect(second.get("idempotency-key")).not.toBe(first.get("idempotency-key"));
   });
 
   it("shows a proven already handled outcome and advances without resubmitting", async () => {
@@ -509,16 +427,16 @@ describe("Live Review", () => {
   });
 
   it("closes a stale preview and displays the current version", async () => {
-    const app = liveHub(liveNormal);
-    const current = { ...liveNormal, claim: "Run the updated type checker", revision: "new-card" };
-    app.write.mockResolvedValueOnce(Response.json(teamPreview)).mockImplementationOnce(async () => {
+    const app = liveHub(liveConflict);
+    const current = { ...liveConflict, claim: "Read the live cart again after a retry", revision: "new-card" };
+    app.write.mockResolvedValueOnce(Response.json(proposalPreview)).mockImplementationOnce(async () => {
       app.change(current);
       return problem(409, "STALE_PREVIEW", { current });
     });
-    await screen.findByRole("heading", { name: normal });
-    await app.user.click(action("Share"));
-    const dialog = await screen.findByRole("alertdialog", { name: "Share with team" });
-    await app.user.click(within(dialog).getByRole("button", { name: "Confirm" }));
+    await screen.findByRole("heading", { name: conflict });
+    await app.user.click(action("Use the new one"));
+    const dialog = await screen.findByRole("alertdialog", { name: "Use this proposal?" });
+    await app.user.click(within(dialog).getByRole("button", { name: "Use the new one" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("Review the current card and open the preview again.");
     expect(screen.queryByRole("alertdialog")).toBeNull();
     expect(heading(current.claim)).toBeVisible();

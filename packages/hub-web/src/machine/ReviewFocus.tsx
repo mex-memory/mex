@@ -17,8 +17,7 @@ const ReviewDialogs = lazy(() => import("./ReviewDialogs"));
 const ReviewEditor = lazy(() => import("./ReviewEditor"));
 
 const actions = {
-  share: { label: "Share", key: "S", variant: "default", dialog: true },
-  keep: { label: "Keep for me", key: "K", variant: "outline" },
+  keep: { label: "Keep for me", key: "K", variant: "default" },
   edit: { label: "Edit", key: "E", variant: "outline" },
   use: { label: "Use proposal", variant: "default", dialog: true },
   keepCurrent: { label: "Keep current", variant: "outline" },
@@ -30,12 +29,8 @@ const actions = {
   keepBoth: { label: "Keep both", variant: "default" },
   mergeLater: { label: "Merge later", variant: "outline" },
 } as const;
-const actionOrder: ReviewAction[] = ["share", "use", "keep", "keepCurrent", "edit", "retire", "restore", "verify", "approvePreview", "answer", "keepBoth", "mergeLater"];
-const changedOrder: ReviewAction[] = ["edit", "keep", "retire", "share"];
-const editedActions: readonly ReviewAction[] = ["share", "keep"];
-// An edit clears the rule's checks, and sharing needs checks that hold, so an
-// edited rule is kept for you first. The server enforces the same rule.
-const EDITED_SHARE_REASON = "Keep this correction for you first. Sharing needs its checks recorded.";
+const actionOrder: ReviewAction[] = ["use", "keep", "keepCurrent", "edit", "retire", "restore", "verify", "approvePreview", "answer", "keepBoth", "mergeLater"];
+const changedOrder: ReviewAction[] = ["edit", "keep", "retire"];
 
 export function ReviewFocus({ card, repo, review, titleRef, leaving, live, onApplied, onHandled, home, expanded, href, detailHref, loadCard }: {
   card: MachineReviewCard;
@@ -90,8 +85,7 @@ export function ReviewFocus({ card, repo, review, titleRef, leaving, live, onApp
   const invalid = draft && (!draft.claim.trim() || !draft.text.trim()) ? "Enter a claim and note text to save." : undefined;
   const changed = card.category === "changed" || !card.category && card.checkedByModel && !card.contradiction;
   const available = (changed && !draft ? changedOrder : actionOrder).filter(action =>
-    card.actions.includes(action) && (draft ? editedActions.includes(action) : expanded
-      || !(changed && action === "share" || !changed && action === "edit")));
+    card.actions.includes(action) && (draft ? action === "keep" : expanded || changed || action !== "edit"));
   const choices = reviewChoices(card);
   function showDialog(next: ReviewDialogState) {
     setDialogsReady(true);
@@ -155,7 +149,7 @@ export function ReviewFocus({ card, repo, review, titleRef, leaving, live, onApp
     } else {
       const edited = draft ? { ...draft, claim: draft.claim.trim(), text: draft.text.trim(), scope: scopePatterns(draft.scope) } : undefined;
       const expectedRevision = card.revision;
-      if (edited && (action === "share" || action === "keep")) submit({ action: "edit", then: action, expectedRevision, edited });
+      if (edited && action === "keep") submit({ action: "edit", then: action, expectedRevision, edited });
       else submit({ action, expectedRevision, choice });
     }
   }
@@ -179,8 +173,7 @@ export function ReviewFocus({ card, repo, review, titleRef, leaving, live, onApp
               {available.flatMap((action) => {
                 const control = actions[action];
                 const key = !home && !draft && "key" in control ? control.key : undefined;
-                const why = status ? statusId : invalid ? invalidId : card.disabled?.[action] ? id + "-" + action
-                  : draft && action === "share" ? id + "-edited-share" : undefined;
+                const why = status ? statusId : invalid ? invalidId : card.disabled?.[action] ? id + "-" + action : undefined;
                 if (action === "approvePreview" && (!expanded || !card.diff)) return detailHref ? [
                   <Link className={styles.primaryLink} key={action} to={detailHref}>See changes</Link>,
                 ] : [];
@@ -191,7 +184,7 @@ export function ReviewFocus({ card, repo, review, titleRef, leaving, live, onApp
                     : card.category === "doubtful" && action === "retire" ? "Drop" : control.label,
                 }];
                 const variant = changed && !draft ? action === "edit" ? "default" : "outline"
-                  : card.category === "doubtful" && action === "keep" ? "default" : control.variant;
+                  : control.variant;
                 return options.map(option => (
                   <Button aria-describedby={why} aria-haspopup={"dialog" in control ? "dialog" : undefined} aria-keyshortcuts={key}
                     disabled={Boolean(why)} key={action + option.key} onClick={() => void begin(action, option.key || undefined)}
@@ -209,9 +202,6 @@ export function ReviewFocus({ card, repo, review, titleRef, leaving, live, onApp
       {status && !dialog && <p className={styles.actionNote} id={statusId} role="status">{status}</p>}
       {status && dialog && <span className={shared.srOnly} id={statusId}>{status}</span>}
       {invalid && <p className={styles.actionNote} id={invalidId}>{invalid}</p>}
-      {draft && available.includes("share") && !card.disabled?.share && (
-        <p className={styles.actionNote} id={id + "-edited-share"}>{EDITED_SHARE_REASON}</p>
-      )}
       {available.map((action) => card.disabled?.[action] && (
         <p className={styles.actionNote} id={id + "-" + action} key={action}>{card.disabled[action]}</p>
       ))}

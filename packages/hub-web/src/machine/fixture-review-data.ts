@@ -5,7 +5,7 @@ import type { FixtureVariant } from "./fixtures";
 import type { HomeOverview, KnowledgeDetail } from "./types";
 
 const day = 86_400_000;
-const normalActions = ["share", "keep", "edit"] as const;
+const normalActions = ["keep", "edit"] as const;
 type Details = Partial<Pick<MachineReviewCard, "kind" | "scope" | "sources" | "contradiction" | "retireTarget" | "disabled">>;
 
 export function fixtureReviewQueue(now: number, notes: readonly KnowledgeDetail[], variant: FixtureVariant): FixtureReviewQueue | undefined {
@@ -66,7 +66,7 @@ export function fixtureReviewQueue(now: number, notes: readonly KnowledgeDetail[
     card("design-kit", "examples", 2, "Add a keyboard example for new controls",
       "Show how to reach, use, and leave each new control with the keyboard. Include the expected focus position after the interaction, especially when a menu or dialog closes.",
       "checks-unavailable", {
-        kind: "recipe", scope: ["packages/ui/**"], disabled: { share: "Record the checks before sharing this rule." },
+        kind: "recipe", scope: ["packages/ui/**"],
       }),
     card("storefront", "migrations", 1.5, "Run checkout migrations during the release",
       "Run the migrations on the release database before reopening checkout. Record row counts and any skipped records in the release checklist.",

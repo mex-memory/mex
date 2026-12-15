@@ -256,7 +256,7 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading }: Of
       <div className={styles.details}>
         {single && shown && <div><Clock aria-hidden="true" /><div><strong>{minutesText(shown.seconds)}</strong> <span className={controls.estimate}>estimate</span><p>The first rules can arrive before the run finishes.</p></div></div>}
         <div><ShieldCheck aria-hidden="true" /><div><strong>Checked before it’s used</strong><p>MEX checks rules against your code. Rules start as trials. If MEX needs your help, it asks up to five questions.</p></div></div>
-        <div><LockKeyhole aria-hidden="true" /><div><strong>Yours alone</strong><p>Rules are saved on this computer. Your team sees them only if you choose to share them.</p></div></div>
+        <div><LockKeyhole aria-hidden="true" /><div><strong>Yours alone</strong><p>Rules are saved on this computer.</p></div></div>
         <div><CircleStop aria-hidden="true" /><div><strong>Stop any time</strong><p>Stopping from the live page removes the rules this run added.</p></div></div>
       </div>
       {privateRows.map(({ repo, shown }) => <div className={styles.warning} role="note" key={repo.id}>

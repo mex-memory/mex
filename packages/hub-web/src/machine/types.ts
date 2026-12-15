@@ -131,7 +131,6 @@ export interface KnowledgeToolsPreview {
 }
 
 export interface HubPreview {
-  share?: import("./KnowledgeShare").ShareFixture;
   overview: HomeOverview;
   jobs: readonly HubJob[];
   knowledge: KnowledgePreview;

@@ -10,13 +10,12 @@ import styles from "./knowledge-forms.module.css";
 // Matches the existing CSS hooks: header, "-", "+", and plain context.
 const lineMark: Record<DiffLine["kind"], string> = { header: "header", removed: "-", added: "+", context: " ", fold: "header" };
 
-export function KnowledgeReviewDialog({ preview, retiring, pending, status, error, title, children, blockedBy, finalFocus, onCancel, onConfirm }: {
+export function KnowledgeReviewDialog({ preview, retiring, pending, status, error, children, blockedBy, finalFocus, onCancel, onConfirm }: {
   preview: KnowledgeWritePreview | null;
   retiring?: boolean;
   pending?: boolean;
   status?: string;
   error?: string;
-  title?: string;
   children?: ReactNode;
   blockedBy?: string;
   finalFocus: () => HTMLElement | false;
@@ -33,11 +32,11 @@ export function KnowledgeReviewDialog({ preview, retiring, pending, status, erro
         initialFocus={cancel}
       >
         <AlertDialogHeader>
-          <AlertDialogTitle>{title ?? (retiring ? "Review retirement" : "Review changes to team note")}</AlertDialogTitle>
+          <AlertDialogTitle>{retiring ? "Review retirement" : "Review changes to team note"}</AlertDialogTitle>
           <AlertDialogDescription>
             {retiring
-              ? <>This marks <code>{preview?.path}</code> as retired in <code>{preview?.checkout}</code>. Commit it to share.</>
-              : <>This changes the file in <code>{preview?.checkout}</code>. Commit it to share the change with your team.</>}
+              ? <>This marks <code>{preview?.path}</code> as retired in <code>{preview?.checkout}</code>.</>
+              : <>This changes the file in <code>{preview?.checkout}</code>.</>} You can review the uncommitted change in Git.
           </AlertDialogDescription>
         </AlertDialogHeader>
         {children}

@@ -153,7 +153,6 @@ export const MachineKnowledgeDetailSchema = MachineKnowledgeItemSchema.merge(kno
   evidence: z.string().max(8192).optional(),
   sourceUrl: z.string().url().startsWith("https://").optional(),
   trialWrong: z.boolean().optional(),
-  shareBlocked: z.string().optional(),
   checkNotSaved: z.boolean().optional(),
   checks: z.array(z.object({
     kind: z.enum(["key", "command", "section", "source", "value", "symbol", "legacy-grounding", "pattern", "relation", "scope", "until", "quote", "fixture"]),
@@ -258,7 +257,7 @@ export type MachineKnowledgeCheckout = z.infer<typeof MachineKnowledgeCheckoutSc
 export type MachineKnowledgeBriefRequest = z.infer<typeof MachineKnowledgeBriefRequestSchema>;
 export type MachineKnowledgeBrief = z.infer<typeof MachineKnowledgeBriefSchema>;
 
-const reviewAction = z.enum(["share", "keep", "edit", "use", "keepCurrent", "retire", "restore", "verify", "approvePreview", "answer", "keepBoth", "mergeLater"]);
+const reviewAction = z.enum(["keep", "edit", "use", "keepCurrent", "retire", "restore", "verify", "approvePreview", "answer", "keepBoth", "mergeLater"]);
 const reviewContent = knowledgeContentSchema.omit({ oneLine: true }).extend({ claim: knowledgeContentSchema.shape.oneLine });
 const reviewNote = z.object({ key: knowledgeKeySchema, audience: MachineKnowledgeAudienceSchema });
 
@@ -276,7 +275,7 @@ const reviewRowSchema = reviewContent.omit({ text: true }).extend({
   contradiction: z.object({ current: z.array(reviewNote.extend({
     claim: reviewContent.shape.claim, text: reviewContent.shape.text.optional(),
   })).min(1) }).optional(),
-  category: z.enum(["share", "changed", "doubtful", "noise", "age", "report", "rulePreview", "question", "dataConflict"]).optional(),
+  category: z.enum(["personal", "changed", "doubtful", "noise", "age", "report", "rulePreview", "question", "dataConflict"]).optional(),
   choices: z.array(z.object({ key: z.string().max(64), label: z.string().max(1000), evidence: z.string().max(4096).optional() })).max(10).optional(),
   retireTarget: reviewNote.optional(),
   actions: z.array(reviewAction),
@@ -310,7 +309,7 @@ export const MachineReviewActionRequestSchema = z.object({
   action: reviewAction,
   expectedRevision: knowledgeRevisionSchema,
   edited: reviewContent.strict().optional(),
-  then: z.enum(["keep", "share"]).optional(),
+  then: z.literal("keep").optional(),
   apply: z.literal(true).optional(),
   previewRevision: knowledgeRevisionSchema.optional(),
   reason: z.string().trim().min(1).max(512).optional(),
@@ -348,7 +347,7 @@ export const MachineReviewPreviewSchema = MachineKnowledgeWritePreviewSchema.ext
 });
 const reviewApplied = z.object({
   type: z.literal("applied"),
-  outcome: z.enum(["kept", "shared", "used", "keptCurrent", "retired", "answered"]),
+  outcome: z.enum(["kept", "used", "keptCurrent", "retired", "answered"]),
   toast: z.string().min(1),
   knowledgeKey: knowledgeKeySchema.optional(),
 });
@@ -1174,67 +1173,6 @@ export type MachineAgentSessions = z.infer<typeof MachineAgentSessionsSchema>;
 export type MachineAgentSessionStep = z.infer<typeof MachineAgentSessionStepSchema>;
 export type MachineAgentSessionDetail = z.infer<typeof MachineAgentSessionDetailSchema>;
 export type MachineUsage = z.infer<typeof MachineUsageSchema>;
-
-/* Knowledge › Share */
-const shareIdSchema = z.string().regex(/^mx_[a-z0-9]{6,64}$/u);
-const shareBranchName = z.string().regex(/^mex\/share-\d{4}-\d{2}-\d{2}(?:-\d+)?$/u);
-const shareRevision = z.string().uuid();
-const shareCommit = z.string().regex(/^[a-f0-9]{40,64}$/u);
-const shareReason = z.enum(["secret", "email", "folder", "hidden", "server", "quote"]);
-const shareNote = z.object({ id: shareIdSchema, title: z.string().max(500), given: z.number().int().nonnegative(), wrong: z.boolean(), trial: z.boolean().optional() });
-const shareNoteRevision = z.string().regex(/^[a-f0-9]{64}$/u);
-/** The title is left out when the note may hold a secret. */
-const shareBlocked = z.object({ id: shareIdSchema, title: z.string().max(500).optional(), reasons: z.array(shareReason).min(1).max(6), revision: shareNoteRevision.optional() });
-const shareVisibility = z.enum(["public", "private", "unknown"]);
-const shareLocalBranch = z.object({
-  type: z.literal("branch"), branch: shareBranchName, commit: shareCommit, revision: shareRevision,
-  pushCommand: z.string().max(180).optional(), pullRequestBlocked: z.string().max(240).optional(),
-  visibility: shareVisibility,
-});
-
-export const MachineShareSnapshotSchema = z.object({
-  visibility: shareVisibility,
-  identityMissing: z.boolean(),
-  offered: z.array(shareNote).max(10_000),
-  excluded: z.array(z.object({ id: shareIdSchema, title: z.string().max(500), reason: z.string().max(300) })).max(10_000),
-  blocked: z.array(shareBlocked).max(10_000),
-  pending: z.object({
-    branch: shareBranchName, started: z.string().date(), running: z.boolean(), branchExists: z.boolean(),
-    branchKept: z.boolean(), revision: z.string().regex(/^[a-f0-9]{64}$/u),
-  }).optional(),
-});
-
-export const MachineShareRequestSchema = z.discriminatedUnion("action", [
-  MachineKnowledgeCheckoutSchema.extend({ action: z.literal("check"), selected: z.array(shareIdSchema).max(10_000) }).strict(),
-  MachineKnowledgeCheckoutSchema.extend({ action: z.literal("create"), revision: shareRevision, confirmed: z.boolean() }).strict(),
-  MachineKnowledgeCheckoutSchema.extend({
-    action: z.enum(["finish", "discard"]), revision: z.string().regex(/^[a-f0-9]{64}$/u), confirmed: z.boolean(),
-  }).strict(),
-  MachineKnowledgeCheckoutSchema.extend({ action: z.literal("open"), revision: shareRevision }).strict(),
-  MachineKnowledgeCheckoutSchema.extend({
-    action: z.literal("edit"), id: shareIdSchema, revision: shareNoteRevision, text: z.string().trim().min(1).max(8192),
-  }).strict(),
-]);
-
-export const MachineShareReplySchema = z.discriminatedUnion("type", [
-  shareLocalBranch,
-  z.object({
-    type: z.literal("preview"), revision: shareRevision, changed: z.boolean(), snapshot: MachineShareSnapshotSchema,
-    selected: z.array(shareIdSchema).max(10_000),
-    files: z.array(z.object({ path: z.string().max(4096), patch: z.string().max(512 << 10) })).max(10_000),
-  }),
-  z.object({ type: z.literal("discarded"), branch: shareBranchName, branchKept: z.boolean() }),
-  z.object({ type: z.literal("edited") }),
-  z.object({
-    type: z.literal("pullRequest"), status: z.enum(["opened", "pushRejected", "pushed"]),
-    detail: z.string().max(500).optional(), url: z.string().url().startsWith("https://github.com/").optional(),
-    command: z.string().max(180).optional(),
-  }),
-]);
-
-export type MachineShareSnapshot = z.infer<typeof MachineShareSnapshotSchema>;
-export type MachineShareRequest = z.infer<typeof MachineShareRequestSchema>;
-export type MachineShareReply = z.infer<typeof MachineShareReplySchema>;
 
 const ruleFile = z.object({
   path: knowledgePathSchema,
