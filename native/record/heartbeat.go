@@ -25,7 +25,7 @@ func HookHeartbeats(location Location, since time.Time) (map[string]map[string]t
 	defer db.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), ReaderOperationTimeout)
 	defer cancel()
-	rows, err := db.QueryContext(ctx, `SELECT agent,session_id,last_seen_at FROM sessions WHERE last_seen_at>=? LIMIT 10001`, since.UTC().Format(time.RFC3339Nano))
+	rows, err := db.QueryContext(ctx, `SELECT agent,session_id,last_seen_at FROM sessions WHERE last_seen_at>=? AND session_id NOT LIKE 'mex:%' LIMIT 10001`, since.UTC().Format(time.RFC3339Nano))
 	if err != nil {
 		return nil, err
 	}

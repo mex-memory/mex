@@ -39,3 +39,7 @@ func anchorStudy(in io.Reader, out io.Writer) int {
 	}
 	return 0
 }
+
+// A learned rule a hook could not take from the stored verdicts queues the
+// stage that stores them, so the next call reads the result.
+func init() { delivery.QueueStage = queueStage }

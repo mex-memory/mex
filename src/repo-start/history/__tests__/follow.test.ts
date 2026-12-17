@@ -101,6 +101,36 @@ describe("pull request template follow-ups", () => {
     expect(proposals[1]?.oneLine).toBe("This pull request must add the down migration");
   });
 
+  it("requires an unconditional edit with an unambiguous changelog destination", () => {
+    const log = { "CHANGELOG.md": "# Changes\n" };
+    for (const item of [
+      "Changelogs have been updated", "See the changelog guidelines", "Update the changelog if applicable",
+      "Update CHANGELOG.md or apply the skip label", "Do not edit `CHANGELOG.md`", "Review CHANGELOG.md",
+      "Add a changelog fragment", "Update the changelog unless this is documentation only", "See CHANGES.md",
+    ]) {
+      expect(template("- [ ] " + item, log), item).toEqual([]);
+    }
+    expect(template("- [ ] Update the changelog", { ...log, "docs/CHANGELOG.md": "" })).toEqual([]);
+    expect(template("- [ ] Do not update docs/CHANGELOG.md", { "docs/CHANGELOG.md": "" })).toEqual([]);
+    expect(template("- [ ] Update CHANGELOG.md.", log)[0]?.anchors?.when?.[0]?.pattern).toBe("CHANGELOG.md");
+    expect(template("- [ ] Update `docs/CHANGELOG.md`", { ...log, "docs/CHANGELOG.md": "" })
+      .map(item => item.anchors?.when?.[0]?.pattern)).toEqual(["docs/CHANGELOG.md"]);
+  });
+
+  it("never turns a fragment workflow into a demand to edit the generated changelog", () => {
+    const files = {
+      "CHANGELOG.md": "# Changes\n",
+      ".changelog/123.fixed": "Fix\n",
+      "CONTRIBUTING.md": "Add a changelog fragment. Doc entries are not required. Do not edit CHANGELOG.md directly.",
+    };
+    expect(template("- [ ] Changelogs have been updated", files)).toEqual([]);
+    expect(template("- [ ] Update the changelog", files)).toEqual([]);
+    expect(template("- [ ] Update CHANGELOG.md", files)).toEqual([]);
+    expect(template("- [ ] Update the changelog", { "CHANGELOG.md": "", "towncrier.toml": "" })).toEqual([]);
+    expect(template("- [ ] Update CHANGELOG.md", { "pyproject.toml": "[tool.towncrier]\n" })).toEqual([]);
+    expect(template("- [ ] Add `.changelog/*.md`", files)[0]?.anchors?.when?.[0]?.pattern).toBe(".changelog/*.md");
+  });
+
   it("maps changelog, docs and a down migration only when the repo has them", () => {
     const missing = template("- [ ] Update the changelog\n- [ ] Update the docs\n- [ ] Add the down migration\n");
     expect(missing).toEqual([]);

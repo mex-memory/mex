@@ -151,7 +151,7 @@ func (ev *Evaluator) Close() error { return ev.files.Close() }
 // EvaluateItem projects the delivery codec onto the evaluator, preserving
 // trigger-dependent checks as well as the ordinary file checks.
 func (ev *Evaluator) EvaluateItem(e *entries.Entry) Result {
-	entry := Entry{ID: e.ID, Status: e.Status, When: e.When}
+	entry := Entry{ID: e.ID, Kind: e.Kind, Status: e.Status, When: e.When, Source: e.Source}
 	for _, c := range e.Checks {
 		entry.Checks = append(entry.Checks, Check(c))
 	}
@@ -196,6 +196,15 @@ func (ev *Evaluator) Evaluate(e *Entry) Result {
 		r.Index, r.Kind, r.Role = i, c.Kind, c.Role
 		if c.Kind != "legacy-grounding" && c.Kind != "fixture" {
 			r.FilesChanged = ev.floor(c, res.Inputs)
+		}
+		// A moved line range is stale even if the words still match. A
+		// learned locator must pass the same exact check during recall.
+		if e.Kind == "rule" && e.Source.PackageNotice(e.ID) && c.Kind == "source" && r.Status == Pass {
+			doc := str(c.Target, "file")
+			if c.Files[doc] == "" || len(r.FilesChanged) > 0 &&
+				(len(r.FilesChanged) != 1 || r.FilesChanged[0] != doc || !ev.files.read(doc).samePackageDocument(c.Files[doc])) {
+				r.Status, r.Reason = Fail, "package guidance needs a fresh location"
+			}
 		}
 		if r.Relink != nil {
 			res.Inputs[r.Relink.File] = inputState(ev.files.read(r.Relink.File))

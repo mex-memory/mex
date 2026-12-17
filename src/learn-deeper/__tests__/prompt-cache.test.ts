@@ -104,6 +104,10 @@ it("gives every call of a stage the same fixed text and the same full prompt", (
   const docs = docsParts([candidate(1, "The queue retries once.", { kind: "doc", path: "docs/queue.md" })]);
   expect(docs.fixed).toBe(docsParts([candidate(2, "The parser rejects comments.", { kind: "doc", path: "docs/parser.md" })]).fixed);
   expect(docs.evidence).toContain("docs/queue.md");
+  expect(docs.fixed).toContain("at most 25 words");
+  expect(docs.fixed).toContain("including conditions and exceptions");
+  expect(docsParts([], false).fixed).toContain("at most 30 words, that states the rule");
+  expect(docs.fixed.length).toBeLessThanOrEqual(docsParts([], false).fixed.length);
   expect(promptText(docs)).toBe(docsPrompt([candidate(1, "The queue retries once.", { kind: "doc", path: "docs/queue.md" })]));
   const pattern: PatternInput = { id: "rule-1", claim: "Use the helper.", scope: ["src/queue.ts"], stop: "anti", pairs: [] };
   const plain = patternParts([pattern]);
@@ -161,12 +165,39 @@ it.each([false, true])("shares the early and final gate system prompt (legacy: %
   });
 });
 
+it("keeps source guidance in the shared writer prefix only for new jobs", () => {
+  const item = observation(1);
+  const prior = normParts([item], []);
+  const revised = normParts([item], [], false, true);
+  expect(prior.fixed).not.toContain("file-scoped trial");
+  expect(revised.fixed).toContain("file-scoped trial");
+  expect(revised.fixed).toContain("conditions, exceptions and strength");
+  expect(revised.evidence).toBe(prior.evidence);
+  expect(normParts([item], [], true, true)).toEqual(normParts([item], [], true));
+});
+
 it("packs a new gate call to the estimate and keeps an older job at 40", () => {
   expect(gateRuleLimit(22)).toBe(40);
   expect(gateRuleLimit(23)).toBe(40);
   expect(gateRuleLimit(24)).toBe(48);
   expect(gateRuleLimit(25)).toBe(48);
-  expect(initialState().version).toBe(26);
+  expect(initialState().version).toBe(45);
+  expect(PipelineState.safeParse({ ...initialState(), version: 44 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 43 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 40 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 39 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 38 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 37 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 35 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 34 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 33 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 32 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 31 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 30 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 29 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 28 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 27 }).success).toBe(true);
+  expect(PipelineState.safeParse({ ...initialState(), version: 26 }).success).toBe(true);
   expect(PipelineState.safeParse({ ...initialState(), version: 25 }).success).toBe(true);
   expect(PipelineState.safeParse({ ...initialState(), version: 23 }).success).toBe(true);
   expect(PipelineState.safeParse({ ...initialState(), version: 24 }).success).toBe(true);

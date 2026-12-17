@@ -17,6 +17,8 @@ import { existingFixBranch, fixPreviewReady, routeFixes, stageFixes } from "../r
 import "../job.js";
 import * as teamWrites from "../../knowledge/team.js";
 import { judgeActor } from "../ownership.js";
+import { learnedRefusalKey } from "../../knowledge/mutations.js";
+import { rebaselineFailedCheck } from "../replies.js";
 
 const observeChecks: ObserveChecks = items => items.map(() => ({ check: check(readFileSync(join(root, "api.ts"), "utf8")) }));
 const route = (writer: RecordWriter, job: JobRow, report: NativeReport) => routeFixes(writer, job, report, observeChecks);
@@ -70,6 +72,37 @@ async function staged(level: "team" | "personal" = "team", outcome: "rewritten" 
 }
 
 describe("where judge fixes land", () => {
+  it("discards an already staged update after refusal", async () => {
+    const fix = await staged("personal");
+    writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(projectId, learnedRefusalKey(id), "true");
+    expect(await route(writer, fix.job, fix.report)).toEqual({ waiting: false, gaps: false });
+    expect(readFileSync(fix.path, "utf8")).toBe(fix.before);
+    expect(fix.reviews()).toEqual([]);
+  });
+
+  it("rebaselines file hashes, literals, fingerprints and counts from failed observations", () => {
+    const file = "api.ts", files = { [file]: hash(oldCode) }, current = { [file]: hash(newCode) };
+    const baseline = { role: "supporting", files } as const;
+    const checks: Array<[EntryCheck, unknown, unknown]> = [
+      [{ ...baseline, kind: "key", target: { file, pointer: "/setting" }, saw: { value: true } }, false, { value: false }],
+      [{ ...baseline, kind: "value", target: { file, symbol: "CONFIG" }, saw: { value: "old" } }, null, { value: null }],
+      [{ ...baseline, kind: "source", target: { file }, saw: { hash: hash(oldCode) } }, hash(newCode), { hash: hash(newCode) }],
+      [{ ...baseline, kind: "section", target: { file, heading: "Rules" }, saw: { hash: hash(oldCode) } }, hash(newCode), { hash: hash(newCode) }],
+      [{ ...baseline, kind: "symbol", target: { file, symbol: "CONFIG" }, saw: { fingerprint: "first" } }, "next", { fingerprint: "next" }],
+      [{ ...baseline, kind: "pattern", target: { scope: file, pattern: "load()" }, saw: { count: 1 } }, 2, { count: 2 }],
+      [{ ...baseline, kind: "relation", target: { query: "imports", from: "src/**", to: "lib/**" }, saw: { count: 1 } }, 2, { count: 2 }],
+      [{ ...baseline, kind: "quote", target: { file, exact: "Old wording.", prefix: "", suffix: "" }, saw: { hash: hash("Old wording.") } },
+        "New wording.", { hash: hash("New wording.") }],
+    ];
+    for (const [check, now, saw] of checks) {
+      const observed = { status: "fail", now, files_changed: [file] };
+      expect(rebaselineFailedCheck(check, observed, current)).toMatchObject({ saw, files: current });
+      expect(rebaselineFailedCheck(check, { ...observed, status: "pass" }, current)).toBe(check);
+    }
+    const expiry: EntryCheck = { ...baseline, kind: "until", target: { file, pointer: "/version", version: "2.0.0" }, saw: { value: "1.0.0" } };
+    expect(rebaselineFailedCheck(expiry, { status: "fail", now: "2.0.0" }, current)).toBe(expiry);
+  });
+
   it.each(["confirmation", "personal move", "team move"] as const)("routes a learned %s through fresh observations", async mode => {
     const learnedId = `mx_deep${"b".repeat(32)}`;
     const level = mode === "team move" ? "team" : "personal";
@@ -96,7 +129,7 @@ describe("where judge fixes land", () => {
     const moveScope = { ...untouched, target: { glob: "new-api.ts" } };
     if (move) write(join(root, "new-api.ts"), newCode);
     const rewrite = { ...beforeEntry, mex: { ...beforeEntry.mex, ...(move ? { scope: ["new-api.ts"] } : {}),
-      checks: move ? [renewed, moveScope] : [oldCheck, untouched] } };
+      checks: move ? [renewed, moveScope] : [renewed, untouched] } };
     const item = { id: learnedId, path, level: level as "team" | "personal", status: "active", kind: "rule",
       verdict: move ? "held" as const : "changed" as const, entry_hash: hash(before) };
     const observed = { entry_id: learnedId, verdict: item.verdict,
@@ -132,7 +165,7 @@ describe("where judge fixes land", () => {
       expect(after.mex.checks).toEqual(move ? [renewed, moveScope] : [renewed, untouched]);
       expect(after.mex.scope).toEqual(move ? ["new-api.ts"] : ["api.ts"]);
       expect(after.text).toBe(beforeEntry.text);
-      expect(after.mex.source.producer).toBe("judge");
+      expect(after.mex.source).toEqual(beforeEntry.mex.source);
     }
   });
 

@@ -246,3 +246,57 @@ func TestWithoutRedirectsDropsStreamCopies(t *testing.T) {
 		}
 	}
 }
+
+func TestPowerShellSkipFirst(t *testing.T) {
+	for _, tc := range []struct {
+		cmd  string
+		want Read
+	}{
+		{"Get-Content -Path 'src/core file.ts' | Select-Object -Skip 20 -First 14", r("src/core file.ts", 21, 14, 0)},
+		{"GET-CONTENT -LiteralPath \"src/file.ts\"|select-object -First 14 -skip 20", r("src/file.ts", 21, 14, 0)},
+		{"gc file.ts | Select-Object -Skip 0 -First 1", r("file.ts", 1, 1, 0)},
+		{"Get-Content file.ts | Select-Object -Skip 2147483646 -First 1", r("file.ts", 2147483647, 1, 0)},
+		{"Get-Content file.ts | Select-Object -First 14", r("file.ts", 1, 14, 0)},
+		{"Get-Content file.ts -Head 7 | Select-Object -Last 2", r("file.ts", 6, 2, 0)},
+	} {
+		for _, precise := range []bool{false, true} {
+			if got := Reads(tc.cmd, root, precise); !reflect.DeepEqual(got, []Read{tc.want}) {
+				t.Errorf("%q (precise=%t): got %v, want %v", tc.cmd, precise, got, tc.want)
+			}
+		}
+	}
+}
+
+func TestPowerShellSkipFirstAbstains(t *testing.T) {
+	const reader = "Get-Content file.ts"
+	const slice = "Select-Object -Skip 20 -First 14"
+	for _, args := range []string{
+		"-First 99999999999999999999", "-Last 2147483648",
+		"-Skip 20", "-First 0 -Skip 20", "-Skip -1 -First 14", "-Skip 20 -First -1",
+		"-Skip 1.5 -First 14", "-Skip $n -First 14", "-First (2+3) -Skip 20",
+		"-Skip 2 -Skip 3", "-First 2 -First 3", "-Skip 1 -Last 2",
+		"-Skip 2 -First 3 -Unique", "-Skip 2 -First 3 -Skip 4",
+		"-Skip 2147483647 -First 1", "-First 2147483648 -Skip 0",
+		"-Skip 18446744073709551616 -First 2", "-First 18446744073709551616 -Skip 0",
+	} {
+		if got := Reads(reader+" | Select-Object "+args, root, true); len(got) != 0 {
+			t.Errorf("unexpected read with %q: %v", args, got)
+		}
+	}
+	for _, cmd := range []string{
+		reader + " -Raw | " + slice, reader + " -Delimiter x | " + slice,
+		reader + " -Tail 10 | " + slice, reader + " -TotalCount 25 | " + slice,
+		"(" + reader + ")[2..8] | " + slice, reader + " -Unknown | " + slice,
+		reader + " other.ts | " + slice, reader + ",other.ts | " + slice,
+		"Get-Content *.ts | " + slice, "Get-Content $path | " + slice,
+		reader + " ; Select-Object -First 14", reader + " ; " + slice, reader + " || " + slice, reader + " | | " + slice,
+		reader + " | Where-Object { $_ } | " + slice, reader + " | " + slice + " | Out-Null",
+		reader + " | Select-Object -First 30 | " + slice, "echo file.ts | " + reader + " | " + slice,
+		reader + " | " + slice + " > out", reader + " | " + slice + " |",
+		strings.Repeat(" ", maxCommand-len(reader+" | "+slice)) + reader + " | " + slice + " -Unique",
+	} {
+		if got := Reads(cmd, root, true); len(got) != 0 {
+			t.Errorf("unexpected read for %q: %v", strings.TrimSpace(cmd), got)
+		}
+	}
+}

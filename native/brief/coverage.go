@@ -9,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"sync"
 
 	"github.com/mex-memory/mex/native/check"
 	"github.com/mex-memory/mex/native/delivery/entries"
@@ -154,7 +155,7 @@ func releaseRulePath(name string) bool {
 	return strings.HasPrefix(name, ".claude/rules/") && strings.HasSuffix(name, ".md")
 }
 
-var entryComment = regexp.MustCompile(`<!-- (?:mex:)?(mx_[a-z0-9]{6,64}) -->`)
+var entryComment = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`<!-- (?:mex:)?(mx_[a-z0-9]{6,64}) -->`) })
 
 // ReadCoverage is read-only. A missing/changed/hand-edited generated file never
 // suppresses delivery. Rule scans are accepted only for this exact checkout and
@@ -278,7 +279,7 @@ func readCoverage(root, home *os.Root, opts Options, cache ruleCache) Coverage {
 			default:
 				continue
 			}
-			for _, match := range entryComment.FindAllSubmatchIndex(body, -1) {
+			for _, match := range entryComment().FindAllSubmatchIndex(body, -1) {
 				id := string(body[match[2]:match[3]])
 				f.IDs = append(f.IDs, id)
 				start := bytes.LastIndexByte(body[:match[0]], '\n') + 1

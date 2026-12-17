@@ -7,68 +7,23 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/mex-memory/mex/native/internal/rapid"
 )
 
-const (
-	// giveUpMargin is time to finish one record write and the reply
-	// before the host kills the process, and for a forced give-up to write
-	// the reply, record why and exit (forcedGiveUpGrace + forcedErrorWait).
-	// Codex on Windows starts the hook through PowerShell, about half a
-	// second the timeout includes and this process does not, so that margin
-	// is longer. Claude Code starts the hook itself (exec form, no shell),
-	// but on Windows the first start of a newly installed hook binary took
-	// 215–263 ms before main ran (virus scan), on top of those 250 ms.
-	giveUpMargin              = 400 * time.Millisecond
-	codexWindowsGiveUpMargin  = time.Second
-	claudeWindowsGiveUpMargin = 700 * time.Millisecond
-	// slowHookMarkAfter is when a hook that is still running leaves a
-	// mark. Faster calls never touch the disk. The host's shortest
-	// timeout is one second, so a kill still happens after the mark.
-	slowHookMarkAfter = 100 * time.Millisecond
-)
+const slowHookMarkAfter = rapid.SlowHookMarkAfter
 
-// slowMarkAfter is how long a hook runs before it leaves a mark.
-// Tests set it; production keeps slowHookMarkAfter.
+// Tests may override slowMarkAfter independently of the production threshold.
 var slowMarkAfter = slowHookMarkAfter
 
-// hostTimeout is the timeout MEX installs for this hook. Claude Code's own
-// default is longer; the installed value is what the host enforces.
-// Claude SessionEnd is 1s, Codex SessionEnd is 3s, and every other Claude
-// and Codex hook is 10s.
-func hostTimeout(agent, event string) time.Duration {
-	switch {
-	case agent == "claude-code" && event == "SessionEnd":
-		return time.Second
-	case agent == "codex" && event == "SessionEnd":
-		return 3 * time.Second
-	default:
-		return 10 * time.Second
-	}
-}
+const giveUpMargin = rapid.GiveUpMargin
+const codexWindowsGiveUpMargin = rapid.CodexWindowsGiveUpMargin
+const claudeWindowsGiveUpMargin = rapid.ClaudeWindowsGiveUpMargin
 
-func giveUpMarginFor(agent string) time.Duration {
-	return giveUpMarginOn(agent, runtime.GOOS)
-}
-
-func giveUpMarginOn(agent, goos string) time.Duration {
-	switch {
-	case goos != "windows":
-		return giveUpMargin
-	case agent == "codex":
-		return codexWindowsGiveUpMargin
-	case agent == "claude-code":
-		return claudeWindowsGiveUpMargin
-	}
-	return giveUpMargin
-}
-
-func hookGiveUp(agent, event string) time.Duration {
-	give := hostTimeout(agent, event) - giveUpMarginFor(agent)
-	if give < 200*time.Millisecond {
-		give = 200 * time.Millisecond
-	}
-	return give
-}
+func hostTimeout(a, b string) time.Duration    { return rapid.HostTimeout(a, b) }
+func giveUpMarginOn(a, b string) time.Duration { return rapid.GiveUpMarginOn(a, b) }
+func giveUpMarginFor(a string) time.Duration   { return rapid.GiveUpMarginOn(a, runtime.GOOS) }
+func hookGiveUp(a, b string) time.Duration     { return rapid.GiveUp(a, b) }
 
 // testHookGiveUp, when set, replaces the give-up budget. Tests use a
 // negative duration so the hook is already out of time.

@@ -120,6 +120,20 @@ it("tries a wide gateway timeout twice and then leaves it to be split", async ()
   expect(request).toHaveBeenCalledTimes(2);
 });
 
+it("backs off and returns a split signal when the review socket times out", async () => {
+  vi.useFakeTimers();
+  const request = vi.fn(async () => { throw new TypeError("fetch failed", { cause: { code: "UND_ERR_HEADERS_TIMEOUT" } }); });
+  const forge = client(request);
+  forge.watchRateLimits = true;
+  const failed = forge.graphql("query HarvestCommentText($ids:[ID!]!){nodes(ids:$ids){id}}", { ids: ["a", "b"] })
+    .catch((error: unknown) => error);
+  await vi.advanceTimersByTimeAsync(0);
+  expect(request).toHaveBeenCalledTimes(1);
+  await vi.runAllTimersAsync();
+  expect(await failed).toMatchObject({ problem: "limit", retryable: false });
+  expect(request).toHaveBeenCalledTimes(2);
+});
+
 it.each([401, 403, 404] as const)("does not retry HTTP %s", async status => {
   vi.useFakeTimers();
   const request = vi.fn(async () => new Response("", { status }));

@@ -113,7 +113,7 @@ func commandObservations(g *group) (commands []string, failed string) {
 }
 
 func deliveredObservations(h *record.Hooks, ev contract.Event, g *group) ([]record.FollowupObservation, []string, error) {
-	rows, err := h.ProbeEntries(ev.SessionID, ev.AgentID, g.project, g.checkout)
+	rows, err := h.ProbeEntries(ev.SessionID, ev.AgentID, g.project, g.checkout, hasEdit(g.views))
 	if err != nil {
 		return nil, nil, err
 	}
@@ -129,7 +129,7 @@ func deliveredObservations(h *record.Hooks, ev contract.Event, g *group) ([]reco
 	work, scan := 0, 0
 	for _, row := range rows {
 		for _, effect := range effects {
-			if len(probes) < 900 {
+			if row.Current && len(probes) < 900 {
 				probes = append(probes, record.FollowupObservation{EntryID: row.EntryID, ReceiptID: row.ID, Kind: effect.kind, Detail: effect.detail})
 			}
 		}
@@ -146,6 +146,14 @@ func deliveredObservations(h *record.Hooks, ev contract.Event, g *group) ([]reco
 				if work > 10000 || scan > 8<<20 {
 					return probes, touches, nil
 				}
+				if v.editKey != "" && v.rel == row.RulePath && row.EntryHash == it.Hash && isEdit(v) && len(probes) < 1000 {
+					if kind := ruleEditOutcome(it, v); kind != "" {
+						probes = append(probes, record.FollowupObservation{EntryID: row.EntryID, ReceiptID: row.ID, Kind: kind, Detail: v.editKey})
+					}
+				}
+				if !row.Current {
+					continue
+				}
 				if v.rel != "" && inScope(it, v.rel) && (v.name == contract.ToolRead || isEdit(v)) {
 					touched = true
 				}
@@ -160,20 +168,12 @@ func deliveredObservations(h *record.Hooks, ev contract.Event, g *group) ([]reco
 							}
 						}
 					}
-					for _, kind := range []string{"opened", "wrong"} {
-						command := "mex expand "
-						if kind == "wrong" {
-							command = "mex wrong "
-						}
-						actual := strings.TrimSpace(v.command)
-						expected := command + row.EntryID
-						if actual == expected || kind == "wrong" && (strings.HasPrefix(actual, expected+" ") || strings.HasPrefix(actual, expected+"\t")) {
-							kinds[kind] = true
-						}
+					if strings.TrimSpace(v.command) == "mex expand "+row.EntryID {
+						kinds["opened"] = true
 					}
 				}
 			}
-			for _, kind := range []string{"followed", "missed", "opened", "wrong"} {
+			for _, kind := range []string{"followed", "missed", "opened"} {
 				if kinds[kind] && len(probes) < 1000 {
 					probes = append(probes, record.FollowupObservation{EntryID: row.EntryID, ReceiptID: row.ID, Kind: kind})
 				}

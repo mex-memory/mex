@@ -19,6 +19,8 @@ type AdviceContext struct {
 	EntryHash  string `json:"entry_hash"`
 	Verdict    string `json:"verdict"`
 	InputsHash string `json:"inputs_hash"`
+	RulePath   string `json:"rule_path,omitempty"`
+	RuleCursor *int64 `json:"rule_cursor,omitempty"`
 }
 type AdviceEffect struct {
 	Version  int                `json:"version"`

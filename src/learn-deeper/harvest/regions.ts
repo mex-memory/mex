@@ -293,6 +293,38 @@ export interface ReviewLocation {
   path: string; side: string; first: number; last: number; hunk: string; original: string;
   merge?: string; head: string; changedPaths: string[]; headRepo?: string;
   suggestion?: string[] | null;
+  continuations?: () => Iterable<string>;
+}
+
+// A continuation must include the exact unified header and every recorded
+// row. It contributes only context for locating the merge. Never expand the
+// saved quote, shift the anchor, or choose between conflicting extensions.
+function continuedSpan(where: ReviewLocation, span: Span): Span | undefined {
+  if (!where.continuations || span.last !== span.lines.length) return;
+  const prefix = where.hunk.replace(/\n$/u, "") + "\n";
+  let longest: string | undefined;
+  for (const diff of where.continuations()) {
+    if (!diff.startsWith(prefix) || Buffer.byteLength(diff) > MAX_HUNK || safeRaw(diff) !== diff) continue;
+    const full = diff.endsWith("\n") ? diff : diff + "\n";
+    if (longest && longest.startsWith(full)) continue;
+    if (longest && !full.startsWith(longest)) return;
+    longest = full;
+  }
+  if (!longest) return;
+  const extended = hunkSpan(longest, "RIGHT", where.first, where.last);
+  if (extended && extended.lines.length > span.last) return extended;
+}
+
+// The wider bracket may include a new block inserted next to the
+// reviewed lines. Only refine it when the ordered line matches lie
+// entirely inside that bracket, with context on both sides.
+function continuedMatch(span: Span, lines: string[]): Span | undefined {
+  const bracket = align(span, lines);
+  if (!bracket || !span.first || span.last >= span.lines.length) return;
+  const narrower = mapSpan(span, lines);
+  const chosen = narrower && narrower.first >= bracket.first && narrower.last <= bracket.last &&
+    narrower.first < narrower.last ? narrower : bracket;
+  return { ...chosen, context: DIFF_CONTEXT };
 }
 
 export async function reviewRegions(where: ReviewLocation, reader: RegionReader, gaps: Gaps):
@@ -344,7 +376,11 @@ Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
     const fullFile = span !== hunkCode;
     const locateAfter = (lines: string[], samePath: boolean) => {
       if (suggestion === null || (suggestion !== undefined && side !== "RIGHT")) return undefined;
-      const mapped = fullFile && samePath ? mapSpan(span, lines) : align(context, lines);
+      let mapped = fullFile && samePath ? mapSpan(span, lines) : align(context, lines);
+      if (!mapped && samePath && side === "RIGHT" && !blob) {
+        const extended = continuedSpan(where, span);
+        if (extended) mapped = continuedMatch(extended, lines);
+      }
       return suggestion === undefined ? mapped : suggestionSpan(context, lines, suggestion, fullFile && samePath, mapped);
     };
     if (merged) afterSpan = locateAfter(merged, true);
@@ -375,11 +411,14 @@ Promise<{ code?: Candidate["code"]; actedOn: boolean; withheld?: boolean }> {
     const location = current && mapSpan(afterSpan, current);
     if (location) code.head = cut(afterPath, head, location, gaps);
   }
-  // Insertions beside the anchor can widen the bracket without changing any
-  // of the reviewed lines. Credit only the removal or replacement of those lines.
+  // Insertions beside or between reviewed lines do not show that any of
+  // those lines were fixed. An exact applied suggestion is separate proof.
   const afterLines = afterSpan?.lines.slice(afterSpan.first, afterSpan.last);
-  const actedOn = !!code.after && !!afterLines && (suggestion !== undefined
-    || !afterLines.some((_, i) => same(anchorLines, afterLines.slice(i, i + anchorLines.length))));
+  let retained = 0;
+  for (const line of afterLines ?? []) {
+    if (retained < anchorLines.length && normalize(line) === normalize(anchorLines[retained]!)) retained++;
+  }
+  const actedOn = !!code.after && !!afterLines && (suggestion !== undefined || retained < anchorLines.length);
   return { code, actedOn };
 }
 

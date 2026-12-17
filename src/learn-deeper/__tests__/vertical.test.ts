@@ -51,6 +51,42 @@ import {
 
 useLearningFixture();
 
+it("publishes the current repository name while preserving the old name in the cited guide", async () => {
+  const old = "Example/old-memory";
+  const oldQuote = "Fork `" + old + "` at https://github.com/" + old + " to contribute.";
+  const rule = "Fork `" + old + "` and clone `git@github.com:" + old + ".git`.";
+  writeFileSync(join(repo, path), doc(oldQuote));
+  commit("Add the fork instructions");
+  await accept();
+  const fetch = mockGithub();
+  const lookups: string[] = [];
+  registerJobKind(createLearnKind({
+    model: async request => docReply(request, sourceId, rule, oldQuote),
+    client: async plan => new ForgeClient(plan.origin, "forge-fixture-token", async (input, init) => {
+      const endpoint = new URL(String(input)).pathname;
+      if (endpoint === "/repos/" + old) {
+        lookups.push(endpoint);
+        return new Response(null, { status: 301, headers: { location: "/repositories/123" } });
+      }
+      if (endpoint === "/repositories/123") return Response.json({ full_name: original.slug });
+      return fetch(input, init);
+    }),
+  }));
+  const writer = openRecord();
+  try {
+    const done = await advance(writer, jobRow(writer));
+    expect(done, String(done.reason)).toMatchObject({ state: "done", results: 1 });
+    const currentRule = rule.replaceAll(old, original.slug);
+    expect(notes(writer, done)).toEqual([expect.objectContaining({ text: currentRule, mex: expect.objectContaining({
+      one_line: currentRule,
+      source: expect.objectContaining({ quote: oldQuote, label: expect.stringContaining("Repository name updated") }),
+      checks: expect.arrayContaining([expect.objectContaining({ kind: "quote", target: expect.objectContaining({ exact: oldQuote }) })]),
+    }) })]);
+    expect(lookups).toEqual(["/repos/" + old]);
+    expect(git("status", "--porcelain")).toBe("");
+  } finally { writer.close(); }
+}, 60_000);
+
 it("quotes the ceiling before any model call, accounts for doc writing and evidence, and saves a private process rule", async () => {
   const model = vi.fn<typeof runModel>(async request => runModel({ ...request, __internal: { spawn: (_file, _args, options) => {
     expect(options.env?.GH_TOKEN).toBeUndefined();

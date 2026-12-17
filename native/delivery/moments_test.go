@@ -64,7 +64,9 @@ type spec struct {
 	level                                    string // team (default), personal, hint
 	source                                   string // source type, default person
 	ref                                      string
-	producer, label, fix                     string
+	otherScopes                              []string
+	sourceQuote                              string
+	producer, label, fix, practice           string
 }
 
 func (f *fixture) entry(s spec) {
@@ -85,9 +87,15 @@ func (f *fixture) entry(s spec) {
 		s.text = s.oneLine + " Because the team agreed."
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "---\nmex:\n  id: %s\n  kind: %s\n  scope:\n    - %q\n  source:\n    type: %s\n    ref: %q\n", s.id, s.kind, s.scope, s.source, s.ref)
+	fmt.Fprintf(&b, "---\nmex:\n  id: %s\n  kind: %s\n  scope:\n    - %q\n", s.id, s.kind, s.scope)
+	for _, extra := range s.otherScopes {
+		fmt.Fprintf(&b, "    - %q\n", extra)
+	}
+	fmt.Fprintf(&b, "  source:\n    type: %s\n    ref: %q\n", s.source, s.ref)
 	if s.source == "person" {
 		fmt.Fprintf(&b, "    quote: %q\n", s.oneLine)
+	} else if s.sourceQuote != "" {
+		fmt.Fprintf(&b, "    quote: %q\n", s.sourceQuote)
 	}
 	if s.producer != "" {
 		fmt.Fprintf(&b, "    producer: %q\n", s.producer)
@@ -128,6 +136,12 @@ func (f *fixture) entry(s spec) {
 		b.WriteString("  companions:\n")
 		for _, c := range s.companions {
 			fmt.Fprintf(&b, "    - %s\n", c)
+		}
+	}
+	if s.practice != "" {
+		b.WriteString(s.practice)
+		if !strings.HasSuffix(s.practice, "\n") {
+			b.WriteString("\n")
 		}
 	}
 	fmt.Fprintf(&b, "  status: active\n  created: 2026-11-03\n---\n%s\n", s.text)

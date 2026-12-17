@@ -2,10 +2,11 @@ package record
 
 import (
 	"context"
-	"fmt"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/mex-memory/mex/native/internal/meters"
 )
 
 // OpenHookCounters applies the usage budget to opening and migration as well as
@@ -30,54 +31,16 @@ func (hooks *Hooks) recordHookUsage(day, agent string, sessionStart, failed bool
 	}
 	counts := map[counterKey]int{}
 	for _, name := range names {
-		counts[counterKey{day, name}]++
+		counts[counterKey{Day: day, Name: name}]++
 	}
 	return hooks.addCounts(counts, timeout)
 }
 
-// telemetryAgent lists the agents with a hook profile, as named in the usage
-// report's agent catalog (src/telemetry/report-schema.ts).
-func telemetryAgent(agent string) bool {
-	switch agent {
-	case "claude-code", "codex", "copilot", "cursor", "opencode", "antigravity", "gemini", "devin", "kiro":
-		return true
-	}
-	return false
-}
+type counterKey meters.Key
 
-// counterKey is one row of counters_go.
-type counterKey struct{ day, name string }
-
-// usageNames lists the counters one hook call adds to.
-func usageNames(day, agent string, sessionStart, failed bool, elapsedMS int64) ([]string, error) {
-	if _, err := time.Parse("2006-01-02", day); err != nil {
-		return nil, err
-	}
-	if !telemetryAgent(agent) {
-		return nil, fmt.Errorf("unknown telemetry agent")
-	}
-	if elapsedMS < 0 {
-		return nil, fmt.Errorf("negative hook duration")
-	}
-	bucket := 5
-	for i, upper := range []int64{0, 1, 5, 20, 100} {
-		if elapsedMS <= upper {
-			bucket = i
-			break
-		}
-	}
-	short := []string{"hook.calls", fmt.Sprintf("hook.ms.%d", bucket)}
-	if sessionStart {
-		short = append(short, "sessions")
-	}
-	if failed {
-		short = append(short, "hook.errors")
-	}
-	names := make([]string, len(short))
-	for i, name := range short {
-		names[i] = "agent:" + agent + ":" + name
-	}
-	return names, nil
+func telemetryAgent(s string) bool { return meters.Agent(s) }
+func usageNames(day, agent string, start, failed bool, elapsed int64) ([]string, error) {
+	return meters.Names(day, agent, start, failed, elapsed)
 }
 
 // addCounts adds every count in one transaction, within the deadline.
@@ -104,16 +67,16 @@ func (hooks *Hooks) addCounts(counts map[counterKey]int, timeout time.Duration) 
 		keys = append(keys, key)
 	}
 	sort.Slice(keys, func(i, j int) bool {
-		if keys[i].day != keys[j].day {
-			return keys[i].day < keys[j].day
+		if keys[i].Day != keys[j].Day {
+			return keys[i].Day < keys[j].Day
 		}
-		return keys[i].name < keys[j].name
+		return keys[i].Name < keys[j].Name
 	})
 	values := make([]string, 0, len(keys))
 	args := make([]any, 0, 3*len(keys))
 	for _, key := range keys {
 		values = append(values, "(?,?,?)")
-		args = append(args, key.day, key.name, counts[key])
+		args = append(args, key.Day, key.Name, counts[key])
 	}
 	// ExecContext on an autocommit statement can report cancellation after
 	// SQLite committed. Deferring that batch would count it twice. An explicit

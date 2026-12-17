@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"strings"
+	"sync"
 )
 
 type Position struct {
@@ -38,7 +39,7 @@ func readRegular(name string, max int64) ([]byte, error) {
 	return data, nil
 }
 
-var oid = regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`)
+var oid = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^[a-f0-9]{40}([a-f0-9]{24})?$`) })
 
 // Read Git metadata, never execute a repository command on a hook. Unusual or
 // unavailable metadata means no ownership proof, not an assumed branch.
@@ -74,7 +75,7 @@ func Read(checkout string) (Position, bool) {
 		}
 	}
 	head, err := readRegular(filepath.Join(common, filepath.FromSlash(ref)), 128)
-	if err == nil && oid.MatchString(strings.TrimSpace(string(head))) {
+	if err == nil && oid().MatchString(strings.TrimSpace(string(head))) {
 		return Position{ref, strings.TrimSpace(string(head))}, true
 	}
 	packed, err := readRegular(filepath.Join(common, "packed-refs"), 256<<10)
@@ -83,7 +84,7 @@ func Read(checkout string) (Position, bool) {
 	}
 	for _, line := range strings.Split(string(packed), "\n") {
 		words := strings.Split(line, " ")
-		if len(words) == 2 && words[1] == ref && oid.MatchString(words[0]) {
+		if len(words) == 2 && words[1] == ref && oid().MatchString(words[0]) {
 			return Position{ref, words[0]}, true
 		}
 	}

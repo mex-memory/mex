@@ -634,7 +634,8 @@ function absorbEnv(env: Record<string, string>, source: unknown, matrix: Record<
 function expandActions(line: string, known: CiKnown): string {
   return line.replace(/\$\{\{\s*([^}]+?)\s*\}\}/gu, (_all, expr: string) => {
     const value = evalExpr(expr.trim(), known);
-    return value === undefined ? " " : value;
+    // Keep an unknown operand in its own slot until normalize checks selectors.
+    return value || "\0";
   });
 }
 
@@ -994,12 +995,37 @@ function stripEnv(command: string): string {
   return stripped || command;
 }
 
+// An unresolved selector is not an optional extra flag. Dropping it could
+// turn a later positional argument into the environment or test filter.
+function missingSelector(segment: string): boolean {
+  let words = commandWords(segment);
+  if (pythonTool(toolName(words[0] ?? "")) && words[1] === "-m") words = words.slice(2);
+  const tool = toolName(words[0] ?? "");
+  const selector = tool === "tox" ? /^(?:-e|--env|--envlist)$/u
+    : tool === "nox" ? /^(?:-s|--session|--sessions|-k)$/u
+    : tool === "pytest" || tool === "py.test" ? /^(?:-k|-m)$/u : undefined;
+  if (!selector) return false;
+  for (let i = 1; i < words.length; i++) {
+    const word = words[i]!;
+    if (word === "--") break;
+    // Short flags may take an attached operand, as in `tox -epy311`.
+    if (selector.test(word.slice(0, 2)) && word.includes("\0")) return true;
+    const [flag, value] = word.split("=", 2);
+    if (!selector.test(flag!)) continue;
+    const operand = value ?? words[++i];
+    if (!operand?.trim() || operand.startsWith("-") || operand.includes("\0") || unresolvedShell(operand)) return true;
+  }
+  return false;
+}
+
 function normalize(line: string): string {
-  const typed = line
+  const marked = line
     .replace(/\$\{\{\s*env\.CARGO\s*\}\}/gu, "cargo")
-    .replace(/\$\{\{[^}]+\}\}/gu, " ")
+    .replace(/\$\{\{[^}]+\}\}/gu, "\0")
     // A command substitution cannot sit inside the entry's own backticks.
-    .replace(/`[^`]*`/gu, " ")
+    .replace(/`[^`]*`/gu, "\0");
+  if (/(?:tox|nox|py\.?test)\b/iu.test(marked) && segments(marked).some(missingSelector)) return "";
+  const typed = marked.replaceAll("\0", " ")
     .replace(/\s+/gu, " ")
     .trim();
   // `-C ${{ matrix.build_type }}` leaves a flag with no value. Drop only those.

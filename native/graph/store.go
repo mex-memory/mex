@@ -21,9 +21,9 @@ var ErrNoGraph = errors.New("no graph for this checkout")
 
 // Published names, as the Node writer names them (src/graph/storage.ts, overlay.ts).
 var (
-	baseName    = regexp.MustCompile(`^graph-base-[a-z0-9-]+\.db$`)
-	overlayName = regexp.MustCompile(`^graph-o-[a-f0-9]{24}-[a-z0-9-]+\.db$`)
-	fileLike    = regexp.MustCompile(`[/\\]|\.[A-Za-z0-9]{1,6}$`)
+	baseName    = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^graph-base-[a-z0-9-]+\.db$`) })
+	overlayName = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`^graph-o-[a-f0-9]{24}-[a-z0-9-]+\.db$`) })
+	fileLike    = sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(`[/\\]|\.[A-Za-z0-9]{1,6}$`) })
 )
 
 // definitionKinds are the nodes a name can resolve to: things that are
@@ -75,12 +75,12 @@ func OpenStore(recordDirectory, projectID, checkout string, isTest func(string) 
 		return nil, ErrNoGraph
 	}
 	var p pointer
-	if json.Unmarshal(data, &p) != nil || p.Version != 1 || p.Root != root || !baseName.MatchString(p.Base) {
+	if json.Unmarshal(data, &p) != nil || p.Version != 1 || p.Root != root || !baseName().MatchString(p.Base) {
 		return nil, ErrNoGraph
 	}
 	main := p.Base
 	if p.Overlay != nil {
-		if !overlayName.MatchString(*p.Overlay) || !strings.HasPrefix(*p.Overlay, "graph-o-"+key+"-") {
+		if !overlayName().MatchString(*p.Overlay) || !strings.HasPrefix(*p.Overlay, "graph-o-"+key+"-") {
 			return nil, ErrNoGraph
 		}
 		main = *p.Overlay
@@ -246,7 +246,7 @@ type Query struct {
 func ParseQuery(q string) Query {
 	q = strings.TrimSpace(q)
 	var out Query
-	if i := lastSingleColon(q); i > 0 && fileLike.MatchString(q[:i]) {
+	if i := lastSingleColon(q); i > 0 && fileLike().MatchString(q[:i]) {
 		out.File, q = filepath.ToSlash(strings.TrimPrefix(q[:i], "./")), q[i+1:]
 	}
 	switch {

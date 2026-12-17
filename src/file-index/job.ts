@@ -1,6 +1,6 @@
 import { registerJobKind } from "../record/jobs.js";
 
-export interface IndexJobParams { checkout: string; full?: boolean }
+export interface IndexJobParams { checkout: string; full?: boolean; learnedFor?: string }
 
 const number = (value: number) => value.toLocaleString("en-US");
 
@@ -16,6 +16,10 @@ registerJobKind<IndexJobParams, { builds: number }>({
   sideEffects: "idempotent",
   joins(open, params) {
     const current = JSON.parse(open.params) as IndexJobParams;
+    // A conditional build may be skipped if learning is cancelled. It
+    // cannot satisfy an ordinary request, including one from another tree.
+    if (params.learnedFor) return current.checkout === params.checkout;
+    if (current.learnedFor) return false;
     return !params.full || (current.full === true && current.checkout === params.checkout);
   },
   display(job, reader) {
@@ -26,6 +30,15 @@ registerJobKind<IndexJobParams, { builds: number }>({
   async runBatch({ job, params, checkpoint, writer, progress }) {
     // Loaded here so listing jobs doesn't load the parsers.
     const { buildIndex } = await import("./build.js");
+    const { canIndexLearned, registerFirstPatterns } = await import("./learned.js");
+    if (params.learnedFor) {
+      if (!canIndexLearned(writer, job.project_id!, params.checkout, params.learnedFor, job.id)) {
+        return { checkpoint: { builds: checkpoint?.builds ?? 0 }, done: true, summary: "Skipped the file index after learning." };
+      }
+    }
+    // A broken note must not block an ordinary file index. Missing counts
+    // still leave the relevant native checks unresolved.
+    try { await registerFirstPatterns(writer, job.project_id!); } catch { /* index other files */ }
     const result = await buildIndex({
       root: params.checkout, projectId: job.project_id!, recordDirectory: writer.location.directory, full: params.full,
       onProgress: progress ? (done, total) => progress(`${number(done)} of ${number(total)} files`) : undefined,

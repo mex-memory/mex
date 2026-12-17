@@ -301,6 +301,10 @@ func TestMain(m *testing.M) {
 		_ = os.WriteFile(out, []byte(strings.Join(os.Args[1:], "\n")), 0o600)
 		os.Exit(0)
 	}
+	// A hook under test may queue the detached stage: this binary is not it.
+	if len(os.Args) > 1 && os.Args[1] == "--check-stage" {
+		os.Exit(0)
+	}
 	localrecord.UseBehaviorTestBudget()
 	delivery.UseBehaviorTestBudget()
 	os.Exit(m.Run())

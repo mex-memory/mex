@@ -43,7 +43,10 @@ beforeEach(() => {
   writer = openRecord({ home, projectPath: root, isNetwork: () => false }); project = writer.checkout(root)!.project_id; checkout = writer.checkout(root)!.path;
   hooks = new DatabaseSync(join(writer.location.directory, "hooks.db"));
   const schema = resolve("native/record/schema/hooks");
-  for (const file of readdirSync(schema).filter(f => f.endsWith(".sql")).sort()) hooks.exec(readFileSync(join(schema, file), "utf8"));
+  // One transaction: applied statement by statement, the 19 migrations each wait for a disk
+  // flush, which took over a second per test and timed out this hook on a busy machine.
+  const steps = readdirSync(schema).filter(f => f.endsWith(".sql")).sort().map(file => readFileSync(join(schema, file), "utf8"));
+  hooks.exec(`BEGIN;\n${steps.join("\n")}\nCOMMIT;`);
 });
 afterEach(() => { hooks.close(); writer.close(); rmSync(base, { recursive: true, force: true }); });
 

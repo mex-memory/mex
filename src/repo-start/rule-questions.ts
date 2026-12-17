@@ -12,7 +12,8 @@ import { openRecord } from "../record/index.js";
 import { LEARNED_TRIAL_LABEL } from "../learn-deeper/trial-outcomes.js";
 import type { LearnedQuestions, LearnedReviewDecision } from "../knowledge/mutations.js";
 import { MAX_QUESTIONS } from "./questions/gaps.js";
-import { clean, pending, personAt, type ReviewItem, type ReviewListContext } from "./review-list.js";
+import { clean, pending, personAt, replayLearned, replayLine, type ReviewItem, type ReviewListContext } from "./review-list.js";
+import type { WouldFireLine } from "../learn-deeper/would-fire.js";
 import { renderFindings, type Finding } from "./screen.js";
 
 /** Doubtful rules asked about per run, ever: the same five as the setup questions. */
@@ -29,6 +30,7 @@ export interface SettleResult {
   dropped: number;
   /** Rule questions that wait for the next `mex` in a terminal. */
   waiting: number;
+  replay?: WouldFireLine[];
   /** For agents and scripts: the one line saying questions wait. */
   note?: string;
 }
@@ -143,9 +145,15 @@ export async function settleLearned(context: SettleContext): Promise<SettleResul
     // "more" only right after the live count; after the questions it would read as more questions.
     ...(off ? [`${off} ${live && !remaining.length ? "more " : ""}left off`] : [])];
   const help = "mex learn --review lists them";
-  const row: Finding[] = [{ state: live ? "ok" : "background", text: `Team rules: ${parts.join(` ${dot} `)}`, details: [rich?.dim(help) ?? help] }];
+  const replay = stored ? [] : await replayLearned(context, items.filter(item => isTrial(item) || now.includes(item)).map(item => item.raw));
+  const details = [...(person ? replay : []).map(item => {
+    const rule = byId.get(item.entryId);
+    const claim = rule ? clean(rule.entry.mex.one_line, ascii) : item.entryId;
+    return `${claim} ${replayLine(item, ascii)}`;
+  }), rich?.dim(help) ?? help];
+  const row: Finding[] = [{ state: live ? "ok" : "background", text: `Team rules: ${parts.join(` ${dot} `)}`, details }];
   for (const line of rich ? rich.rows(row) : renderFindings(row, context.mode)) context.write(line);
-  const result: SettleResult = { live, kept: 0, dropped: 0, waiting: later };
+  const result: SettleResult = { live, kept: 0, dropped: 0, waiting: later, ...(replay.length ? { replay } : {}) };
   if (!person) {
     if (later) result.note = `${later === 1 ? "1 rule question waits" : `${later} rule questions wait`} for you: run \`mex\` in a terminal.`;
     return result;

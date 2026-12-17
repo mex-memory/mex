@@ -43,18 +43,68 @@ wording ("always", "we don't", "instead use"), and a small pull request.
 | Stage | Model | What happens |
 | --- | --- | --- |
 | Harvest | none | Newest first, spread across the review window, until the run's token budget is reached. A change the search shows nobody discussed is not fetched. A cursor is saved, so weekly learning reads only what is newer |
-| Triage | cheap | Keep or drop each item from its comment text alone, with a category and a one-line lesson. Nits, one-offs, questions, status and generic advice are dropped |
-| First rules | best | The strongest items of the first batch are written right away, so the first rules arrive within minutes |
-| Cluster | cheap | Code nominates pairs by shared files, identifiers or words. A cheap batch judges whether each pair gives the same rule, a related rule, or a different one. The strongest member leads each cluster. An earlier learned or refused entry also needs a same-rule verdict to match |
-| Write | best | Several clusters per call. The writer sees each thread with the code as reviewed, the author's fix and today's code. It keeps only what this team decided, ruled out or got burned by, that a capable newcomer couldn't tell from the code |
-| Judge evidence | cheap | Each writer or repair batch gets one check of its quoted clauses. Code verifies each quote in its source and rejects explicit reversals. Only supporting verdicts count. When a draft would add support to an earlier rule, the same batch compares the finished claim with that rule |
-| Prove | none | Every clause needs a supporting quote. Each counted member must support the whole claim; the others get one round of their own, and a claim resting on one pull request without a strong signal is dropped. A pattern is kept only if it matches the reviewed code in every backed before/after pair, matches no fixed code and not its own "ok" example, is rare today (at most 3 occurrences in scope, and not in 2 or more files that are over 1% of it), and later commits on the default branch didn't keep adding it anyway. Every text file in scope up to 512 KB is read; a scope that can't be read in full is unknown, not rare |
-| Repair | best | One turn for the entries that failed, with each failure's reason. A pattern that still fails is removed; the rule stays as text. A weak pattern is never kept |
-| Route and save | none | Each lesson becomes one entry through the producer gate, with the checks below |
+| Triage | cheap | Read related comments together and record attributed observations with their exact words. Distinguish a standing rule for a particular API or circumstance from a one-off request. Track whether the author changed the code or disputed the request |
+| First rules | best | Write the first batch as soon as it is available. The full window can add support or find repeated decisions later |
+| Write | best | Group observations by topic and ask for repeated policies and specific actions in the same request. Check cited observation IDs, distinct pull requests, speaker, wording and scope. Handle contributor documents separately |
+| Prove and repair | best for pattern proposals, code for checks | Compare a proposed pattern with each supported pair of reviewed and fixed code and the current tree. It must match the mistake, miss the fix and its own good example, and still be rare. Incomplete scope coverage cannot establish rarity. One repair is possible |
+| Review | best | Compare actions with their supporting quotes, earlier instructions, other drafts and pinned project evidence. Check for overreach, stale advice, duplication and whether an agent could act. Retry missing answers once |
+| Route and save | none | Check the final instruction and evidence and send each accepted lesson through the producer gate |
 
-A lesson the gate keeps goes live at once as a trial rule ("learned, trial"): it is delivered where it applies and
-pruned by use. It waits for a tick only when the gate gave no verdict, no quote was kept, or the person refused the
-same lesson before. Written policy can also corroborate a review.
+On a new deep analysis run the writer sees a short surrounding passage when it can be matched to the
+same speaker, comment and revision. The passage can narrow a quote. It contributes no additional vote.
+The first sentence must include the entire action, including when to act, exceptions and any replacement.
+A separate explanation can be removed if it lacks support. An earlier job resumes with its own prompt and
+reply format. Weekly updates retain the previous writer format.
+
+A kept lesson with a usable quote normally becomes a personal trial. A missing verdict, a previous
+refusal or a missing quote can leave it for review. So can turning a preference into a requirement,
+relying on a draft proposal or overlooking a later qualification by the same reviewer. These checks
+recognize explicit wording and can miss qualifications expressed in other ways.
+
+For example, a merged change can remove one conversion while keeping two ways to read the result.
+If a single description is the only support for a blanket prohibition, MEX checks whether the
+surrounding text describes conditional alternatives for that same subject. A narrow match leaves
+the proposed rule for review. This check applies to new, unproven review advice on a changed file.
+It does not change a proven edit trigger or automatically revise an older stored note.
+
+Some lessons require a proven pattern. For example, a reviewer may state a convention in plain language
+without naming a symbol or narrowing the scope. To act on that single review MEX needs the maintainer's
+own instruction, the code they reviewed, a change on that path that addresses it, a proven pattern and
+an explicit keep. Failed proof or missing approval leaves no fallback reminder for this case.
+
+When the original file is missing and a review diff ends too early to locate the fix, MEX can
+use more lines from another visible review on the same pull request, path, side and commit.
+The lines must agree where the diffs overlap. They add context only. An insertion between
+unchanged reviewed lines is insufficient evidence that the author addressed the review,
+unless the resulting text matches an explicit suggestion.
+
+When a reviewer marks a draft as bundled, MEX can split independent actions that name different paths,
+symbols or literals. Each part keeps the original evidence and gets its own review. A split part needs
+an explicit keep. Lessons that depend on a specific local choice or a required code proof cannot use
+a split to escape that requirement.
+
+A single review without a standing convention can still support a file-scoped trial when a maintainer
+names a specific literal, symbol or path, the review is undisputed and MEX can pin the affected files.
+A file-scoped process trial applies at hand-in only if one of those files was touched.
+
+On a new, non-weekly run the writer looks for repeated choices and individual decisions in the same pass.
+An explanation in a merged pull request can support a narrow personal trial when the author has verified
+write access. The writer must cite the author's own words and identify the relevant files. Each must be a
+changed production file in the observed area where at least two of the cited identifiers still appear
+together in a short code expression. The names help locate the choice. They cannot establish the decision
+on their own. This path needs an explicit keep from the reviewer. It cannot create a blocking pattern,
+revive a rejected entry or turn a local implementation into a hand-in requirement.
+
+When a later draft claims to support a rule saved early in the same run, its scope and restrictions are
+checked before adding that evidence. A new job also keeps the selected source examples for each review
+request in its temporary data. A retry can reuse them when the pinned revision, drafts and earlier rules
+still match. Older jobs keep their original prompt format.
+
+An instruction that applies to every case can stay proposed even after the reviewer accepts it.
+If all the quotes cited as general rules explicitly exclude cases and the instruction drops the
+exclusion, the agent leaves the wording and evidence for a person to review. This check looks for
+explicit language such as “every other” and “unless”. It cannot recover an exception that was
+already missing from the cited passages.
 
 ## What a learned rule carries
 
@@ -77,17 +127,128 @@ same lesson before. Written policy can also corroborate a review.
 
 ## Where learned rules reach the agent
 
+Deep analysis also checks the newest 40 merged and 25 closed, unmerged pull
+requests for recent team decisions. It reads team discussion, revert messages,
+and contributor and decision documents in one bounded call. Each decision
+needs an exact quote. A newer merge that reverses the decision removes it.
+Submission requirements go through the process rule checks.
+
+On a new run the writer is asked to name the trigger, preserve preferences and exceptions,
+and combine reviews only when the trigger, action and reason agree. It aims for 200 characters
+per instruction. To avoid losing the end of a condition, MEX accepts the complete instruction
+up to 240 characters and the reason up to 320. Longer findings are withheld. A process
+observation can still use 600 characters before the separate policy writer evaluates it.
+Jobs already underway keep their original prompt and parsing rules.
+
+For a new job, MEX withholds some common overstatements before creating the trial. Examples
+include turning a correction to a single example into a general requirement, or reporting
+an unresolved concern as a decision. It can also spot a field name used in a review when
+the cited file declares only the spelling with a leading underscore. These checks are
+conservative and cover specific forms of wording. A requested rollback alone cannot
+establish that the rollback happened.
+
+A file can move after a review, or land under a different name. When the only cited
+review file is missing, MEX can follow a unique high-similarity Git rename or two
+distinctive added lines found together at both merge and the pinned revision. This
+requires a known merge ancestor and a verified change there. It keeps the source link
+and quote, checks the new file in the index, and skips ambiguous matches or instructions
+that still depend on the old path. A missing file cannot turn into a repository-wide rule.
+
+A review can also become obsolete before learning starts. Within its local history budget,
+MEX checks for an explicit reversal that restores the earlier file exactly. For a single inline
+source it can withhold advice about a newly introduced identifier that disappeared again.
+The name must come from the quote and the action. Ambiguous history, a partial reversal or
+a reintroduced name is insufficient. This check cannot establish that every remaining decision
+is current.
+
+Up to eight recent decisions are kept as trials. A decision reaches the agent on the first applicable
+read or edit while its checks hold. For a repository-wide personal trial that names an API, a file read
+needs a matching identifier or other evidence of the subject. An unrelated read leaves the trial
+available for a later match. General repository policies keep their usual timing.
+Each decision goes out once per context epoch. Weekly learning rechecks the sample and retires
+decisions it can no longer support. Use `mex wrong <id> "<reason>"` to report one.
+
+For a personal review trial such as “When updating the retry queue, …”, the read hook can use the
+current typed request to distinguish work in the same file. A question about another topic can leave
+the trial for a later read or edit, even for an exact file. Asking about the recommended action can
+keep the file match. For a shared folder the hook also checks identifiers and phrases in a bounded
+part of the returned code. Partial reads and aliases can miss a match.
+A shared module name or scattered words can be too little evidence to show a reminder.
+A detailed request with no common subject can also defer a directory-wide trial that starts
+directly with an instruction. Explicitly adding a feature to a named directory can still surface
+a rule whose subject is missing from the request. The usual file checks apply. If the same rule
+also names an exact file, that file keeps its normal eligibility.
+A final request to leave one topic alone can exclude it without
+hiding a question about that same topic. Explicit earlier questions still count.
+The hook also looks for wording that ties the request to the recommended action.
+
+A specific request to explain existing behavior can leave unrelated trial advice for
+a later read or edit. For example, asking how a calendar computes a cutoff and
+explicitly leaving holidays alone can defer a holiday rule. This applies to
+personal review rules covering folders or the repository. A matching topic,
+phrase or symbol keeps the rule eligible. Exact file scopes, triggers, process
+rules and version limits retain their own checks. The check uses the one-line
+instruction and can miss a connection that appears only in the full text.
+Deferring advice does not spend the trial.
+
+For a trial scoped to directories, a specific request can be checked against the contents of a read.
+For example, a question about the test runner can match the scripts in a package manifest.
+A request about a page title can match that field in the page's front matter. These checks require
+a read from the beginning of the file. A partial read of a fenced example or a command that
+reads the tail of a file cannot establish the metadata. A manifest needs a top-level
+`scripts` object with the exact key spelling and string commands. A filtered projection
+of the file cannot establish its structure. These requirements also apply in small folders
+where the index alone cannot distinguish a narrow scope from a broad one. For a method family in a review,
+the request and the read must name the same receiver to use that extra evidence.
+These checks affect personal reminders on successful reads only.
+
+If a follow-up question asks about another part of the same feature, it can outweigh
+the introductory description. For a recent personal review decision on explicit files,
+a clearly unrelated request can defer the reminder. It cannot add a file to the scope.
+An edit still gets the normal checks. Static PowerShell reads using `Get-Content` and
+`Select-Object` with numeric `-Skip` and `-First` counts can supply a partial file read.
+
+A request that names an indexed file and the subject of a narrow trial can bring the instruction
+forward to a successful read of its matching test, implementation or importer. The hook looks for
+a test filename beside its implementation or a relative import into the named scope. Asking to add
+a component can surface its documented destination when the file being read also names the component.
+A submission question can surface a documented step when reading the contribution guide it came from.
+
+These read hints apply only to the requesting session, host, checkout and project. The hook caches
+a timestamp, a decision byte per note and a checksum bound to the current revisions. This cache contains
+no prompt text or search terms. Hints expire after 15 minutes and are replaced on the next request.
+The hook falls back to ordinary file checks if the cache is missing or invalid. The hints cannot
+change permissions, extend an edit trigger or make a proposed rule active.
+
+For a proven JavaScript or TypeScript rule, the pre-edit hook also recognizes a switch between
+single and double quotes around a simple literal in a call or type argument. This requires a one-line
+reversal of the reviewed fix in the unchanged file, with a unique matching site. A deliberate retry
+can proceed. Other rewrites still need their own proof.
+
+If a review names an unverified release, its instruction stays hidden. A matching source read can still
+point to a current migration guide when a live personal trial names the file and one guide, and the guide
+has a unique passage connecting the two major versions, a function in the read and a sentence from the review.
+The pointer gives the function and location. The agent must check whether the transition applies.
+
 | Learned thing | When the agent gets it |
 | --- | --- |
 | A code rule with a proven pattern | At the edit that adds the anti-pattern in scope: the speed bump stops it once, with the team's fix |
 | A decision with a proven rejected pattern | At the edit that brings the rejected approach back, in scope or in a manifest |
-| A rule, decision or pitfall with a path scope and no pattern | At the first read or edit of a file it governs, or through path-scoped rule files where the agent has them |
-| A repository-wide rule with no edit trigger | Each session, as a complete claim within the [learned rule budget](rule-files.md#which-entries-layer-a) |
+| A rule, decision or pitfall with a path scope and no pattern | At an applicable read, including a related read for a named target, or an edit in scope |
+| A process rule, such as a commit, push, pull request, changelog, or release step | Once, before that command, on Claude Code and Codex. An unchecked rule can add context when its other checks hold. Strong, confirmed rules can stop the command once when the team's recent merges follow them. A rule that names a specific release or version needs followed practice. Text that does not fit can appear at the next hand-in or at Stop. Stop does not block |
+| A broad rule or recent decision with no edit trigger | At the first read or edit of any file it covers, through hooks. Nothing learned loads at session start |
 | Anything learned | On `mex recall <id>`, with its reason, fix, source and current verdict |
 
-Learned entries are excluded from the ordinary session-start brief.
-Codex can receive selected repository-wide rules through its native-rule
-fallback when a contributor's AGENTS.md or override takes the root slot.
+Learned rules reach Claude Code and Codex through hooks only. MEX's rule files carry no learned lines: a rule
+file is read before any check can run. Every channel (first touch, hand-in, Stop, the speed bump, recall and
+status) gives a learned rule from one verdict. The background check stage decides it with every input, the
+checkout, the file index and the link records, and stores it under a key over those inputs. A hook reuses the
+stored verdict while the key is unchanged. A rule whose inputs changed is decided in the hook by the same
+evaluator, up to 12 rules per call; a rule past that is a pointer to recall, and the stage is queued. The
+limit is a count, not a clock, so a busy machine gives the agent the same rules as an idle one. Only a held
+verdict is given. A rule file an older build wrote is rebuilt at the next upgrade or rebuild; until then the
+session start judges each learned line in it by the stored verdict, and names only those that no longer hold.
+Lines past the room for named corrections are counted, never the rest of the file. Agents without hooks no longer get learned rules from rule files.
 
 ## Staying true
 
@@ -97,30 +258,67 @@ a rule and renew the baselines of the checks that failed. When a symbol a rule n
 
 Agents can report a wrong rule with `mex wrong <id> "<reason>"`, and every rule file says so. A reason can be typed:
 `contradicted <file>:<line>` (a line in this checkout), `rejected-by-ci`, `not-applicable`, or free text. From an
-agent this never retires anything: it asks MEX to re-check the rule and puts a proposed correction in Review. From a
-person's own terminal it retires the rule, as before.
+agent this does not retire the rule. That revision is held in that checkout until the judge confirms the same
+report, or a person runs `mex review verify <id>`. Any other judge result keeps the hold. From a person's own
+terminal it retires a personal rule, or previews a team one, as before.
 
-A learned pattern whose stops are pushed through or reported wrong more than 10% of the time, over at least 20 stops,
-stops firing and stays as text, with a Review item saying why. The entry, its pattern and its proof are kept, and
-restoring it from Review starts the count again.
+A process rule also carries a check a merged pull request can show: the base branch, the head branch, the title,
+a body heading, the commit subjects, or two paths that change together. A command, or anything a pull request
+does not show, has no check. When the writer leaves the check out, MEX reads one from the rule text if the
+sentence clearly names a single form, and keeps a check the writer did give. A learned rule hand-in would show
+is scored the same way, even when it was not saved on the process route. At the end of a learning run, and again on the weekly run, MEX reads the newest
+100 merged pull requests from before that window and scores the check. It needs at least 5 matching pull
+requests, and at least 70% of the newest 10 of those (or of all of them, when fewer than 10 match). The count
+is an integer test, `follows * 10 >= newest * 7`, so 7 of 10 counts and 6 of 10 does not. A pull request
+merged after the window does not count. Bot pull requests stay in the sample. A truncated commit list is not
+treated as a pass. The result is stored on the rule: followed, not followed, too few matching pull requests,
+or unchecked.
+
+Hand-in can show followed and unchecked rules, including older rules without a practice result, when their
+source checks hold. Followed rules show the count, such as "Followed in 9 of the team's last 10 matching pull
+requests." Only followed rules can stop a command. Hand-in leaves out rules with too few matching pull requests.
+Rules that recent merges contradict stay out of delivery and recall. Specific release or version rules need
+a followed result. The weekly run scores the same check again. If merged pull requests cannot be read, a rule
+keeps its last result.
+
+The next edit after a pattern is shown is heeded when it stays clean, and ignored when it still matches or repeats
+a stopped edit. An edit the tool did not show stays unresolved. A hand-in stop is heeded when the commit is run
+again and the named obligation is met, and ignored when it is run again without that. A stop with nothing the hook
+can check stays unresolved. Unresolved counts in the total, not as heeded. A learned pattern is demoted when stops
+are at least 20 and ignored uses, including wrong reports, are above 10% of them. It stops firing and stays as text, with
+a Review item saying why. The entry, its pattern and its proof are kept, and restoring it from Review starts the
+count again.
 
 The cited review comments are re-fetched weekly, 100 per request, within the automatic allowance. An edited or
 deleted comment makes the rule changed: it goes to the judge, and agents get a pointer instead of the rule until then.
-When a complete group cannot be read, or the reply does not include every node, the observation is `unavailable`
-with the time it was attempted. An `unavailable` source is not treated as edited, and a `same` observation older
-than 14 days is stale. An incomplete group is left unwritten. A shared copy can carry the node ids and optional
+When a complete group cannot be read, or the reply does not include every node, a source that was never read is
+recorded `unavailable` with the time it was attempted; a source with a known state keeps it, so a pass without network
+changes nothing. An `unavailable` source is not treated as edited. An old `same` observation alone does not hold a rule
+back: only when no weekly pass has read the source for 60 days is the rule withheld, and status says why and how to fix
+it. A pass more than a week overdue is queued at the next background start, then retried at most once a day. A stored
+verdict is keyed by the link's class (current or lapsed), so a renewed read brings the rule back without a manual step.
+An incomplete group is left unwritten. A shared copy can carry the node ids and optional
 per-node hashes beside the manifest, without adding fields to a source a current reader already accepts. A checkout
 that has no local group imports that list the next time the network pass starts.
 
-A judge confirmation that a rule is still true re-records the baselines of the checks that failed: a pattern count,
-a quote or source hash, and the file hashes the check already names. A passing check is left as it was. A required
-literal is stored with its own pattern count, so a migration can be seen as the anti-pattern rising and the required
-form falling.
+A judge result of still true renews every failed check to what the judge saw: a file hash, a literal, a fingerprint,
+a count, a quote, and the hash of a URL the judge read. A passing check is left as it was. An `until` check is not
+renewed. If any failed check cannot be renewed, the answer is saved as cannot-tell and the baselines stay. A URL
+that changed again after the judge read it is not renewed. A required literal is stored with its own pattern count,
+so a migration can be seen as the anti-pattern rising and the required form falling.
 
 A rule with no check that reads the repository (URL sources alone don't count) goes to Review after 90 days without
-a tick, a judge confirmation or a recorded follow. Nothing records a follow for a prose rule, because a delivery can't
-show that it was followed. Anchored rules have no time limit. When the team retires a rule on the default
+a tick, a judge confirmation or a recorded follow. A prose delivery is not a follow by itself. It counts as followed
+when the session has ended and every later edit of that file stayed clean, or, for a procedure with no edit pattern,
+its command passed and no edit was missed. That follow is tied to the revision, so a new revision starts again, and
+it resets the 90-day review. Anchored rules have no time limit. When the team retires a rule on the default
 branch, the person's copy is retired too: by id, by the source both were learned from, or by exactly the same claim.
+
+When a practice refresh changes only the saved practice information, MEX carries
+the producer and source records forward inside the same publication transaction.
+Each record must independently match the original note before the refresh.
+This keeps the link to the cited section intact. Missing or stale records stay
+untrusted. Cancelling the job can undo the note and record updates together.
 
 ## The review list
 
@@ -188,16 +386,18 @@ Without a terminal (an agent, a script, CI) nothing is asked; the next `mex` in 
 Change the project trials with `mex config set <key> on|off --project`. The learning receipt keeps trial totals
 and the IDs of entries the trials saved. Delivery outcomes are counted separately from proposals.
 
-Learned prose scoped only to exact file paths stays scoped to those files.
+A related read can surface advice for a named file early. The rule still governs only its original scope.
 A `**` scope always counts as repository-wide. With at least 20 indexed source
 files, a rule with a glob counts as repository-wide if its scopes together
 match at least 30% of those files, counting each file once. Below 20 indexed
 source files, filename globs with no directory restriction, such as `**/*.go`,
 also count as repository-wide. One such Go rule
 accounted for 74% of one grader's wrong learned deliveries in the fresh-repo
-test of learn deeper on 10 repos (measured). With `learning.alwaysOn` off, these rules stay available in
-`mex recall` and review. File-touch delivery and prose Stop checks use narrower
-scopes. A proven `when:` can still fire at a matching edit.
+test of learn deeper on 10 repos (measured). Such a rule, like any learned rule, comes at the first read or
+edit of a file it covers, while its checks hold. `learning.alwaysOn` is still accepted and no longer changes anything. The
+hand-in reminder has its own practice and evidence checks.
+File-touch delivery and prose Stop checks use narrower
+scopes. A proven edit pattern can still fire at a matching edit. A hand-in marker is not an edit pattern.
 
 | Trial | Setting and default | Cost | How outcomes are counted |
 | --- | --- | --- | --- |
@@ -205,7 +405,6 @@ scopes. A proven `when:` can still fire at a matching edit.
 | Procedures from Git history | `learning.procedures`, off | Up to five cheap calls within the 3% automatic allowance. The estimate includes them when enabled | A procedure waits for a tick. After it fires on file creation, the delivery receipt counts a successful edit in another role as followed, and only when that edit matches this procedure alone. A settled delivery without one counts as ignored |
 | Rejected alternatives | Included in learn deeper | Part of the writer call | The learning receipt counts alternatives present in the saved text. Speed bump receipts distinguish edits that heed the bump from explicit overrides by entry ID |
 | PR Decisions section | `learning.prDecisions`, off | No extra model call. The instruction adds one line to local generated rule files | Among PR descriptions read, count those with and without a nonempty Decisions section. The count describes adoption in that sample |
-| Always-on learned rules | `learning.alwaysOn`, off | No model call. Up to about 450 tokens of repo-wide learned rules in the person's local rule files, every session | Not counted separately. The fresh-repo test of learn deeper scored this route: it caught more review objections but failed the wrong-advice bar, so it stays opt-in |
 | Linter suggestions | Included in learn deeper | Part of the writer call | The receipt counts saved suggestions to enable a linter rule. A settled delivery of that entry counts as followed or ignored. A name in a comment is not treated as enabled |
 | Closed issues | `learning.deep.issues`, off | Qualifying issues count toward the harvest budget | The receipt counts issue sources kept after sorting. A settled delivery of a saved entry with issue evidence counts as followed or ignored |
 

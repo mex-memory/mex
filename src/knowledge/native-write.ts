@@ -87,6 +87,28 @@ function existingParent(root: string, path: string): string | undefined {
 
 const literalPathspec = (path: string) => process.platform === "win32" ? `:(literal,icase)${path}` : `:(literal)${path}`;
 
+/** Git may check a shared LF blob out as CRLF on a teammate's machine.
+ * Require a complete conversion, the exact recorded LF content, the same
+ * regular file in the index and Git's CRLF policy. Unknown stays protected.
+ * Keep using the original bytes for the journal and the final race check. */
+function convertedSharedFile(root: string, path: string, current: string, wrote: string | undefined): string | undefined {
+  if (!wrote || !current.includes(GENERATED_MARK) || !current.includes("\r\n")) return;
+  const lf = current.replace(/\r\n/gu, "\n");
+  if (lf.includes("\r") || lf.replace(/\n/gu, "\r\n") !== current || hash(lf) !== wrote) return;
+  const index = runGit({ args: ["-C", root, "ls-files", "--stage", "--eol", "-z", "--", literalPathspec(path)], maxBuffer: 64 * 1024 });
+  if (index.kind !== "ok") return;
+  const match = /^100(?:644|755) ([0-9a-f]{40}|[0-9a-f]{64}) 0\ti\/lf +w\/crlf +attr\/([^\t]*)\t([^\0]+)\0$/u.exec(index.stdout);
+  if (!match || match[3] !== path) return;
+  const blob = createHash(match[1]!.length === 40 ? "sha1" : "sha256")
+    .update("blob " + Buffer.byteLength(lf) + "\0").update(lf).digest("hex");
+  if (match[1] !== blob) return;
+  const policy = match[2]!.trim();
+  if (/^(?:text(?:=auto)? )?eol=crlf$/u.test(policy)) return lf;
+  if (policy && policy !== "text" && policy !== "text=auto") return;
+  const config = runGit({ args: ["-C", root, "config", "--get", "core.autocrlf"], maxBuffer: 256 });
+  return config.kind === "ok" && config.stdout.trim().toLowerCase() === "true" ? lf : undefined;
+}
+
 /** True when git says the path is tracked, false when it says not, undefined when git did not answer. */
 function tracked(root: string, path: string): boolean | undefined {
   const result = runGit({ args: ["-C", root, "ls-files", "--error-unmatch", "--", literalPathspec(path)], maxBuffer: 64 * 1024 });
@@ -303,6 +325,8 @@ export interface WriteOptions {
   projectDirectory?: string;
   /** Write and clean up only these files; the others' manifest is left alone. */
   only?: Sharing;
+  /** Tracked copies of legacy learned rules require a reviewed shared update. */
+  preserveTrackedLearned?: boolean;
   writer?: RecordWriter;
   siblingCheckouts?: readonly string[];
 }
@@ -438,6 +462,15 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
       return line !== undefined && listed.has(line);
     };
     const isTracked = local ? localTracking(root, new Set([...paths, ...[...paths].filter(scopedAgents).map(scopeIgnorePath)])) : undefined;
+    const learnedIds = (text: string | undefined) => new Set(text ? [...text.matchAll(/<!--\s*(?:mex:)?(mx_deep[a-z0-9]+)\s*-->/gu)].map(match => match[1]!) : []);
+    // A committed generated file can carry a learned rule the person shared.
+    // Leave that file alone only when this write would remove one of those ids.
+    const dropsLearned = (path: string, current: string | undefined, next: string | undefined) => {
+      if (local || !options.preserveTrackedLearned || !current?.includes(GENERATED_MARK) || tracked(root, path) === false) return false;
+      const kept = learnedIds(next);
+      for (const id of learnedIds(current)) if (!kept.has(id)) return true;
+      return false;
+    };
     const fallbackScopes = new Set<string>();
     const protectedScopes = new Set<string>();
     if (isTracked) for (const path of paths) {
@@ -475,7 +508,15 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
       const full = join(root, ...file.path.split("/"));
       const current = readText(full);
       if (current !== undefined && !current.includes(GENERATED_MARK)) { result.notes.push(`${file.path} is yours; not written.`); continue; }
-      if (current !== undefined && current !== file.text && hash(current) !== before.files[file.path]
+      const converted = !local && current !== undefined && current !== file.text
+        ? convertedSharedFile(root, file.path, current, before.files[file.path]) : undefined;
+      if (current !== file.text && converted !== file.text && dropsLearned(file.path, current, file.text)) {
+        result.kept.push(file.path);
+        result.notes.push(`${file.path} has tracked learned rules. Update it through shared knowledge review.`);
+        if (before.files[file.path]) after.files[file.path] = before.files[file.path];
+        continue;
+      }
+      if (current !== undefined && current !== file.text && converted === undefined && hash(current) !== before.files[file.path]
         && !journalOwnsNativeFile(options.writer, full, current)) {
         result.kept.push(file.path);
         if (before.files[file.path]) after.files[file.path] = before.files[file.path];
@@ -503,7 +544,7 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
         planned.delete(file.path);
         continue;
       }
-      if (current === file.text) result.unchanged.push(file.path);
+      if (current === file.text || converted === file.text) result.unchanged.push(file.path);
       else {
         writeExact(options.writer, full, current, file.text, isTracked && scopedAgents(file.path) ? () => {
           if (isTracked!(file.path) !== false || (protectedScopes.has(file.path)
@@ -522,7 +563,14 @@ export function writeNative(plan: NativePlan, options: WriteOptions): NativeWrit
       if (!existingParent(root, path)) continue;
       const full = join(root, ...path.split("/"));
       const current = readText(full);
-      if (current === undefined || hash(current) === wrote && current.includes(GENERATED_MARK)) {
+      if (dropsLearned(path, current, undefined)) {
+        result.kept.push(path);
+        result.notes.push(`${path} has tracked learned rules. Update it through shared knowledge review.`);
+        after.files[path] = wrote;
+        continue;
+      }
+      if (current === undefined || current.includes(GENERATED_MARK) && (hash(current) === wrote
+        || !local && convertedSharedFile(root, path, current, wrote) !== undefined)) {
         if (current !== undefined) { writeExact(options.writer, full, current, undefined); result.removed.push(path); }
         if (isTracked && scopedAgents(path)) unprotectScope(root, path, isTracked, options.writer);
       }

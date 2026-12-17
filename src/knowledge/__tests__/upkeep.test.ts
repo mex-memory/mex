@@ -6,20 +6,24 @@ import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterAll, afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { behaviorHookBinary } from "../../hooks/__tests__/fixtures/behavior-hook.js";
+import { setCheckoutEnabled, setCaptureEnabled } from "../../controls/index.js";
 import { hash, position } from "../../judge/evidence.js";
-import { evaluate } from "../../judge/native.js";
+import { evaluate, nativeRequest } from "../../judge/native.js";
 import { refreshRuleChanges } from "../../judge/rule-change.js";
 import { openHooksReadOnly, openRecord } from "../../record/index.js";
+import { buildReviewCommand } from "../../review/cli.js";
 import { reviewQueue } from "../../review/queue.js";
 import { AGENT_VARIABLES } from "../../repo-start/caller.js";
-import { agentReports, parseWrongReason } from "../agent-report.js";
+import { agentReports, parseWrongReason, reportHold, resolveReportHold } from "../agent-report.js";
 import { buildKnowledgeCommands } from "../cli.js";
 import { parseEntry, serializeEntry, type KnowledgeEntry } from "../entry.js";
 import { recordVerified } from "../gate.js";
 import { tickLearned, untickLearned } from "../mutations.js";
 import { CAPS, renderNative, type NativeFormat } from "../native-render.js";
-import { upkeepAction, upkeepScan } from "../upkeep.js";
+import { reportHoldKey, upkeepAction, upkeepScan } from "../upkeep.js";
 import { noteProbe } from "../what.js";
+import { recallLearned } from "../recall-learned.js";
+import { ruleUseLedger } from "../../learn-deeper/rule-use.js";
 import { entry } from "./fixtures.js";
 
 let scratch: string, writer: ReturnType<typeof openRecord>, project: string, checkout: string, notes: string;
@@ -33,6 +37,39 @@ function save(entry: KnowledgeEntry) {
   const path = join(notes, entry.mex.id + ".md"), raw = serializeEntry(entry);
   writeFileSync(path, raw);
   return { id: entry.mex.id, entry, level: "personal" as const, path, entry_hash: hash(raw) };
+}
+
+function hook(agent: "claude-code" | "codex", session: string, event: string, fields: Record<string, unknown> = {}) {
+  return execFileSync(binary, [agent, event], { cwd: checkout, encoding: "utf8", timeout: 20_000,
+    env: { ...process.env, MEX_BACKGROUND: "0", MEX_OFFLINE: "1" },
+    input: JSON.stringify({ session_id: session, cwd: checkout, hook_event_name: event, ...fields }) });
+}
+
+async function enableRules() {
+  setCheckoutEnabled(writer, checkout, true);
+  setCaptureEnabled(writer, true, checkout);
+  await nativeRequest({ action: "evaluate", store: true, checkout, project_id: project,
+    mex_home: writer.location.home, record_directory: writer.location.directory });
+}
+
+const ruleScope = ["src/logger.ts"];
+const keyCheck = { kind: "key", role: "complete", target: { file: "policy.json", pointer: "/active" }, saw: { value: true }, files: {} } as const;
+const trigger = { type: "anti", match: "literal", pattern: "console.log(" } as const;
+function use(item: ReturnType<typeof save>) {
+  const hooks = openHooksReadOnly({ home: writer.location.home });
+  try { return ruleUseLedger(hooks, project, checkout, item.id, item.entry_hash, "1970-01-01T00:00:00.000Z"); }
+  finally { hooks?.close(); }
+}
+
+function claudeEdit(session: string, id: string, code: string, file = "src/logger.ts") {
+  const call = { tool_use_id: id, tool_name: "Edit", tool_input: { file_path: join(checkout, file), old_string: "old", new_string: code }, tool_response: "Edited." };
+  hook("claude-code", session, "PostToolUse", call);
+  hook("claude-code", session, "PostToolBatch", { tool_calls: [call] });
+}
+
+function claudeBump(session: string) {
+  return hook("claude-code", session, "PreToolUse", { tool_name: "Edit",
+    tool_input: { file_path: join(checkout, "src/logger.ts"), old_string: "old", new_string: "console.log('request')" } });
 }
 
 // The probe and the evaluator are the native binary; build it from this tree, as CI has no installed one.
@@ -218,17 +255,29 @@ it("demotes only noisy entries, counts each stop once, and restarts at restore",
     scope: ["src/**"], when: [{ type: "anti", match: "literal", pattern: "console.log(" }],
     checks: [{ kind: "scope", role: "complete", target: { glob: "src/**" }, saw: { count: 1 }, files: {} }],
   })));
+  setCheckoutEnabled(writer, checkout, true);
+  hook("claude-code", "schema", "SessionStart", { source: "startup" });
   const hooks = new DatabaseSync(writer.location.hooks);
   const first = Date.parse("2026-11-20T00:00:00Z"), restored = first + 40_000;
   try {
-    hooks.exec("CREATE TABLE deliveries(id TEXT,session_id TEXT,agent_id TEXT,epoch INTEGER,entry_id TEXT,project_id TEXT,checkout TEXT,ts TEXT,moment TEXT,action TEXT,detail TEXT); CREATE TABLE followups(delivery_id TEXT,kind TEXT)");
-    const insert = hooks.prepare("INSERT INTO deliveries VALUES(?,?,'',1,?,?,?,?,'bump',?,?)");
-    for (const [j, [stops, ignored]] of [[20, 3], [20, 1], [19, 18]].entries()) {
+    const session = hooks.prepare("INSERT INTO sessions(session_id,agent,project_id,checkout,started_at,last_seen_at) VALUES(?,'claude-code',?,?,?,?)");
+    const epoch = hooks.prepare("INSERT INTO epochs(session_id,epoch,started_at) VALUES(?,1,?)");
+    const deliver = hooks.prepare(`INSERT INTO deliveries(id,session_id,epoch,entry_id,project_id,checkout,ts,moment,action,form,tokens,detail)
+      VALUES(?,?,1,?,?,?,?,'bump','given','one-line',0,?)`);
+    const edit = hooks.prepare("INSERT INTO journal(session_id,ts,kind,text,edit_key) VALUES(?,?,'edit','src/logger.ts',?)");
+    const follow = hooks.prepare("INSERT INTO followups(delivery_id,ts,kind,detail) VALUES(?,?,?,?)");
+    for (const [j, [stops, ignored]] of [[20, 3], [20, 2], [19, 18]].entries()) {
+      const { id: entryId, entry_hash } = inputs[j]!;
       for (let i = 0; i < stops!; i++) {
         const id = `${j}:${i}`, stamp = new Date(first + 1000 * i).toISOString();
-        insert.run(id, id, inputs[j]!.id, project, checkout, stamp, "given", "");
-        if (i < ignored!) insert.run(`${id}:again`, id, inputs[j]!.id, project, checkout, stamp, "control", "override");
-        if (i === 0) hooks.prepare("INSERT INTO followups VALUES(?,'wrong')").run(id);
+        const edited = new Date(first + 1000 * i + 500).toISOString();
+        const key = hash(id).slice(7);
+        session.run(id, project, checkout, stamp, edited);
+        epoch.run(id, stamp);
+        deliver.run(id, id, entryId, project, checkout, stamp, JSON.stringify({ entry_hash, rule_path: "src/logger.ts", rule_cursor: 0 }));
+        edit.run(id, edited, key);
+        if (i + 1 < stops!) follow.run(id, edited, i < ignored! ? "missed" : "followed", key);
+        if (i === 0) follow.run(id, edited, "wrong", JSON.stringify({ type: "agent-report", entry_hash, invocation: randomUUID() }));
       }
     }
     upkeepScan(writer, project, checkout, inputs, first + 30_000);
@@ -269,3 +318,366 @@ it("ages an unanchored rule 90 days after its recorded follow", () => {
   upkeepScan(writer, project, checkout, [item], expires);
   expect(reviewQueue(options(), expires).items).toMatchObject([{ upkeep: "age", entry: { mex: { id: item.id } } }]);
 });
+
+it("uses the first captured same-file edit after a bump, even across compaction", async () => {
+  writeFileSync(join(checkout, "policy.json"), '{"active":true}');
+  writeFileSync(join(checkout, "src", "other.ts"), "export const other = 0;");
+  const item = save(learned("mx_ruleuse1", { scope: ruleScope, when: [trigger], checks: [keyCheck] }));
+  await enableRules();
+  for (const session of ["heeded", "ignored", "unknown", "other-file"]) {
+    hook("claude-code", session, "SessionStart", { source: "startup" });
+    expect(claudeBump(session)).toContain(item.entry.mex.one_line);
+  }
+  claudeEdit("other-file", "off-path", "logger.info('request')", "src/other.ts");
+  hook("claude-code", "heeded", "PostCompact", { compact_summary: "Continue." });
+  claudeEdit("heeded", "clean", "logger.info('request')");
+  claudeEdit("heeded", "later", "console.log('not the first edit')");
+  expect(claudeBump("ignored")).not.toContain(item.entry.mex.one_line);
+  claudeEdit("ignored", "repeated", "console.log('request')");
+  const opaque = { tool_use_id: "opaque", tool_name: "MultiEdit",
+    tool_input: { file_path: join(checkout, "src/logger.ts") }, tool_response: "Edited." };
+  hook("claude-code", "unknown", "PostToolUse", opaque);
+  hook("claude-code", "unknown", "PostToolBatch", { tool_calls: [opaque] });
+  claudeEdit("unknown", "too-late", "logger.info('request')");
+  expect(use(item)).toEqual({ heeded: 1, ignored: 1, wrong: 0, unresolved: 2, reports: 0 });
+  upkeepScan(writer, project, checkout, [item]);
+  expect(writer.setting(project, `learning.noise.${item.id}`)).toBeUndefined();
+}, 60_000);
+
+it("renews observable prose after a clean session and rejects delivery alone and later violations", async () => {
+  writeFileSync(join(checkout, "policy.json"), '{"active":true}');
+  const item = save(learned("mx_proseuse1", { scope: ruleScope, when: [trigger], checks: [keyCheck] }));
+  writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(project, `learning.noise.${item.id}`,
+    JSON.stringify({ stops: 20, ignored: 3, at: "2026-11-20T00:00:00.000Z" }));
+  await enableRules();
+  const read = { tool_use_id: "read", tool_name: "Read", tool_input: { file_path: join(checkout, "src/logger.ts") }, tool_response: "export const logger = {};" };
+  for (const session of ["delivery", "contradiction", "follow"]) {
+    hook("claude-code", session, "SessionStart", { source: "startup" });
+    expect(hook("claude-code", session, "PostToolBatch", { tool_calls: [read] })).toContain(item.entry.mex.one_line);
+    if (session !== "delivery") claudeEdit(session, "clean", "logger.info('request')");
+    if (session === "contradiction") claudeEdit(session, "violation", "console.log('request')");
+    upkeepScan(writer, project, checkout, [item]);
+    expect(writer.setting(project, `knowledge.verified.${item.id}`)).toBeUndefined();
+    hook("claude-code", session, "SessionEnd", { reason: "other" });
+  }
+  upkeepScan(writer, project, checkout, [item]);
+  expect(JSON.parse(writer.setting(project, `knowledge.verified.${item.id}`)!)).toMatchObject({ how: "followed" });
+}, 60_000);
+
+it("requires an observed passing command after the last edit to renew a prose procedure", async () => {
+  writeFileSync(join(checkout, "policy.json"), '{"active":true,"verify":"npm test"}');
+  const item = save(learned("mx_commanduse", { kind: "procedure", scope: ruleScope, checks: [keyCheck,
+    { kind: "command", role: "supporting", target: { run: "npm test", file: "policy.json", pointer: "/verify" }, saw: { exists: true }, files: {} },
+  ] }));
+  await enableRules();
+  const read = { tool_name: "Read", tool_input: { file_path: join(checkout, "src/logger.ts") }, tool_response: "export const logger = {};" };
+  const command = { tool_name: "Bash", tool_input: { command: "npm test" } };
+  for (const session of ["early-command", "failed-command", "passed-command"]) {
+    hook("claude-code", session, "SessionStart", { source: "startup" });
+    expect(hook("claude-code", session, "PostToolBatch", { tool_calls: [read] })).toContain(item.entry.mex.one_line);
+    if (session === "early-command") hook("claude-code", session, "PostToolUse", { ...command, tool_response: "Passed." });
+    claudeEdit(session, "procedure-edit", "logger.info('request')");
+    if (session === "failed-command") hook("claude-code", session, "PostToolUseFailure", { ...command, error: "Exit code 1" });
+    if (session === "passed-command") hook("claude-code", session, "PostToolUse", { ...command, tool_response: "Passed." });
+    hook("claude-code", session, "SessionEnd", { reason: "other" });
+    upkeepScan(writer, project, checkout, [item]);
+    const verified = writer.setting(project, `knowledge.verified.${item.id}`);
+    if (session === "passed-command") expect(JSON.parse(verified!)).toMatchObject({ how: "followed" });
+    else expect(verified).toBeUndefined();
+  }
+}, 60_000);
+
+it("joins Codex patches and visible shell writes to their own tool result", async () => {
+  writeFileSync(join(checkout, "policy.json"), '{"active":true}');
+  const item = save(learned("mx_codexuse", { scope: ruleScope, when: [trigger], checks: [keyCheck] }));
+  await enableRules();
+  const patch = (code: string) => ({ tool_name: "apply_patch",
+    tool_input: { command: `*** Begin Patch\n*** Update File: src/logger.ts\n@@\n-export const logger = {};\n+${code}\n*** End Patch` } });
+  for (const session of ["patch", "shell", "opaque-exit"]) {
+    hook("codex", session, "SessionStart", { source: "startup" });
+    expect(hook("codex", session, "PreToolUse", patch("console.log('request')"))).toContain(item.entry.mex.one_line);
+  }
+  hook("codex", "patch", "PostToolUse", { ...patch("logger.info('request')"), tool_use_id: "patch-call", tool_response: "Success." });
+  const shell = { tool_name: "exec_command", tool_input: { command: "echo console.log >> src/logger.ts" }, tool_use_id: "shell-call" };
+  hook("codex", "shell", "PostToolUse", { ...shell, tool_response: "Exit code: 0\nOutput:\n" });
+  hook("codex", "opaque-exit", "PostToolUse", { ...shell, tool_response: "Output:\n" });
+  expect(use(item)).toEqual({ heeded: 2, ignored: 0, wrong: 0, unresolved: 1, reports: 0 });
+}, 60_000);
+
+it("judges MultiEdit and NotebookEdit from the bytes the tool sent, and a shell write only when those bytes and the result are known", async () => {
+  writeFileSync(join(checkout, "policy.json"), '{"active":true}');
+  writeFileSync(join(checkout, "src", "other.ts"), "export const other = 0;\n");
+  const item = save(learned("mx_toolbytes", { scope: ruleScope, when: [trigger], checks: [keyCheck] }));
+  await enableRules();
+  const file = join(checkout, "src/logger.ts");
+  const claudeSessions = ["multi-clean", "multi-bad", "multi-opaque", "multi-gap", "cell-insert", "cell-clean", "cell-kept", "cell-path", "shell-bad", "shell-blind"];
+  for (const session of claudeSessions) {
+    hook("claude-code", session, "SessionStart", { source: "startup" });
+    expect(claudeBump(session)).toContain(item.entry.mex.one_line);
+  }
+  hook("codex", "shell-opaque", "SessionStart", { source: "startup" });
+  const patch = { tool_name: "apply_patch", tool_input: { command: "*** Begin Patch\n*** Update File: src/logger.ts\n@@\n-export const logger = {};\n+console.log('request')\n*** End Patch" } };
+  expect(hook("codex", "shell-opaque", "PreToolUse", patch)).toContain(item.entry.mex.one_line);
+  const call = (session: string, body: Record<string, unknown>) => {
+    hook("claude-code", session, "PostToolUse", body);
+    hook("claude-code", session, "PostToolBatch", { tool_calls: [body] });
+  };
+  call("multi-clean", { tool_use_id: "multi-clean", tool_name: "MultiEdit", tool_response: "Edited.",
+    tool_input: { file_path: file, edits: [{ old_string: "export const logger = {};", new_string: "logger.info('request')" }] } });
+  call("multi-bad", { tool_use_id: "multi-bad", tool_name: "MultiEdit", tool_response: "Edited.",
+    tool_input: { file_path: file, edits: [{ old_string: "a", new_string: "logger.info('request')" }, { old_string: "b", new_string: "console.log('request')" }] } });
+  call("multi-opaque", { tool_use_id: "multi-opaque", tool_name: "MultiEdit", tool_response: "Edited.", tool_input: { file_path: file } });
+  call("multi-gap", { tool_use_id: "multi-gap", tool_name: "MultiEdit", tool_response: "Edited.",
+    tool_input: { file_path: file, edits: [{ old_string: "a" }, { old_string: "b", new_string: "logger.info('request')" }] } });
+  call("cell-insert", { tool_use_id: "cell-insert", tool_name: "NotebookEdit", tool_response: "Edited.",
+    tool_input: { notebook_path: file, edit_mode: "insert", new_source: "console.log('request')" } });
+  call("cell-clean", { tool_use_id: "cell-clean", tool_name: "NotebookEdit", tool_response: "Edited.",
+    tool_input: { notebook_path: file, edit_mode: "replace", new_source: "logger.info('request')" } });
+  call("cell-kept", { tool_use_id: "cell-kept", tool_name: "NotebookEdit", tool_response: "Edited.",
+    tool_input: { notebook_path: file, new_source: "console.log('request')" } });
+  call("cell-path", { tool_use_id: "cell-path", tool_name: "NotebookEdit", tool_response: "Edited.", tool_input: { notebook_path: file } });
+  call("shell-bad", { tool_use_id: "shell-bad", tool_name: "Bash", tool_response: "done",
+    tool_input: { command: `echo "console.log('request')" >> src/logger.ts` } });
+  call("shell-blind", { tool_use_id: "shell-blind", tool_name: "Bash", tool_response: "done",
+    tool_input: { command: "cp src/other.ts src/logger.ts" } });
+  hook("codex", "shell-opaque", "PostToolUse", { tool_name: "exec_command", tool_use_id: "shell-opaque",
+    tool_input: { command: `echo "console.log('request')" >> src/logger.ts` }, tool_response: "Output:\n" });
+  // Path-only tools, a hunk missing one side, a cell rewrite that still contains the pattern,
+  // a copy whose bytes are not in the command, and a Codex command with no exit line stay unresolved.
+  expect(use(item)).toEqual({ heeded: 2, ignored: 3, wrong: 0, unresolved: 6, reports: 0 });
+}, 90_000);
+
+it("counts a subagent edit only for the rule that subagent was shown, and remembers the file on the main session", async () => {
+  writeFileSync(join(checkout, "policy.json"), '{"active":true}');
+  const item = save(learned("mx_subagent1", { scope: ruleScope, when: [trigger], checks: [keyCheck] }));
+  await enableRules();
+  const file = join(checkout, "src/logger.ts");
+  const subBump = (session: string) => hook("claude-code", session, "PreToolUse", { agent_id: "sub-1", tool_use_id: `bump-${session}`, tool_name: "Edit",
+    tool_input: { file_path: file, old_string: "old", new_string: "console.log('request')" } });
+  const subEdit = (session: string, id: string, code: string) => {
+    const call = { agent_id: "sub-1", tool_use_id: id, tool_name: "Edit", tool_response: "Edited.",
+      tool_input: { file_path: file, old_string: "old", new_string: code } };
+    hook("claude-code", session, "PostToolUse", call);
+    hook("claude-code", session, "PostToolBatch", { agent_id: "sub-1", tool_calls: [call] });
+  };
+  for (const session of ["main-rule", "sub-clean", "sub-bad", "crossed"]) {
+    hook("claude-code", session, "SessionStart", { source: "startup" });
+  }
+  expect(claudeBump("main-rule")).toContain(item.entry.mex.one_line);
+  expect(subBump("sub-clean")).toContain(item.entry.mex.one_line);
+  expect(subBump("sub-bad")).toContain(item.entry.mex.one_line);
+  expect(subBump("crossed")).toContain(item.entry.mex.one_line);
+  // No batch: the post-tool delivery would open a subagent receipt of its own.
+  hook("claude-code", "main-rule", "PostToolUse", { agent_id: "sub-1", tool_use_id: "main-rule-edit", tool_name: "Edit", tool_response: "Edited.",
+    tool_input: { file_path: file, old_string: "old", new_string: "console.log('request')" } });
+  subEdit("sub-clean", "sub-clean-edit", "logger.info('request')");
+  subEdit("sub-bad", "sub-bad-edit", "console.log('request')");
+  hook("claude-code", "crossed", "PostToolUse", { tool_use_id: "crossed-edit", tool_name: "Edit", tool_response: "Edited.",
+    tool_input: { file_path: file, old_string: "old", new_string: "console.log('request')" } });
+  const hooks = openHooksReadOnly({ home: writer.location.home })!;
+  try {
+    expect(hooks.all("SELECT text FROM journal WHERE session_id=? AND kind='edit'", "sub-bad")).toEqual([]);
+    expect(hooks.all<{ text: string }>("SELECT text FROM journal WHERE session_id=? AND kind='edit'", "mex:sub:sub-bad\nsub-1").map(row => row.text)).toEqual(["src/logger.ts"]);
+    expect(hooks.all<{ path: string }>("SELECT path FROM epoch_files WHERE session_id=? AND agent_id=''", "sub-bad").map(row => row.path)).toContain("src/logger.ts");
+  } finally { hooks.close(); }
+  // The main agent's rule is not judged on the subagent edit, and the subagent's rule is not judged on the main edit.
+  expect(use(item)).toEqual({ heeded: 1, ignored: 1, wrong: 0, unresolved: 2, reports: 0 });
+}, 90_000);
+
+it("counts an untied report once per session toward the ignore ratio", () => {
+  const once = save(learned("mx_untied1", { scope: ruleScope, when: [trigger], checks: [keyCheck] }));
+  const noisy = save(learned("mx_untied2", { scope: ruleScope, when: [trigger], checks: [keyCheck] }));
+  const quiet = save(learned("mx_untied3", { scope: ruleScope, when: [trigger], checks: [keyCheck] }));
+  setCheckoutEnabled(writer, checkout, true);
+  hook("claude-code", "schema", "SessionStart", { source: "startup" });
+  const hooks = new DatabaseSync(writer.location.hooks);
+  const at = "2026-11-20T00:00:00.000Z";
+  try {
+    const session = hooks.prepare("INSERT INTO sessions(session_id,agent,project_id,checkout,started_at,last_seen_at) VALUES(?,'cli',?,?,?,?)");
+    const epoch = hooks.prepare("INSERT INTO epochs(session_id,epoch,started_at,closed) VALUES(?,1,?,1)");
+    const deliver = hooks.prepare(`INSERT INTO deliveries(id,session_id,epoch,entry_id,project_id,checkout,ts,moment,action,form,tokens,detail)
+      VALUES(?,?,1,?,?,?,?,'agent-report','control','pointer',0,'')`);
+    const tied = hooks.prepare(`INSERT INTO deliveries(id,session_id,epoch,entry_id,project_id,checkout,ts,moment,action,form,tokens,detail)
+      VALUES(?,?,1,?,?,?,?,'bump','given','one-line',0,?)`);
+    const follow = hooks.prepare("INSERT INTO followups(delivery_id,ts,kind,detail) VALUES(?,?,'wrong',?)");
+    const report = (hash: string, invocation: string) => JSON.stringify({ type: "agent-report", entry_hash: hash, invocation });
+    session.run("mex:wrong:chat", project, checkout, at, at);
+    epoch.run("mex:wrong:chat", at);
+    deliver.run("chat-delivery", "mex:wrong:chat", once.id, project, checkout, at);
+    follow.run("chat-delivery", at, report(once.entry_hash, "a"));
+    follow.run("chat-delivery", at, report(once.entry_hash, "b"));
+    follow.run("chat-delivery", at, report("other-hash", "decoy"));
+    session.run("tied-chat", project, checkout, at, at);
+    epoch.run("tied-chat", at);
+    tied.run("tied-delivery", "tied-chat", once.id, project, checkout, at, JSON.stringify({ entry_hash: once.entry_hash, rule_path: "src/logger.ts", rule_cursor: 0 }));
+    follow.run("tied-delivery", at, report(once.entry_hash, "tied"));
+    for (let i = 0; i < 20; i++) {
+      const id = `noise:${i}`;
+      session.run(`mex:wrong:${id}`, project, checkout, at, at);
+      epoch.run(`mex:wrong:${id}`, at);
+      deliver.run(id, `mex:wrong:${id}`, noisy.id, project, checkout, at);
+      follow.run(id, at, report(noisy.entry_hash, id));
+    }
+    for (let i = 0; i < 19; i++) {
+      const id = `quiet:${i}`;
+      session.run(`mex:wrong:${id}`, project, checkout, at, at);
+      epoch.run(`mex:wrong:${id}`, at);
+      deliver.run(id, `mex:wrong:${id}`, quiet.id, project, checkout, at);
+      follow.run(id, at, report(quiet.entry_hash, id));
+    }
+  } finally { hooks.close(); }
+  expect(use(once)).toEqual({ heeded: 0, ignored: 0, wrong: 2, unresolved: 0, reports: 3 });
+  expect(use(noisy)).toEqual({ heeded: 0, ignored: 0, wrong: 20, unresolved: 0, reports: 20 });
+  expect(use(quiet)).toEqual({ heeded: 0, ignored: 0, wrong: 19, unresolved: 0, reports: 19 });
+  upkeepScan(writer, project, checkout, [once, noisy, quiet], Date.parse(at));
+  expect(JSON.parse(writer.setting(project, `learning.noise.${noisy.id}`)!)).toMatchObject({ ignored: 20, stops: 20 });
+  expect(writer.setting(project, `learning.noise.${quiet.id}`)).toBeUndefined();
+  expect(writer.setting(project, `learning.noise.${once.id}`)).toBeUndefined();
+});
+
+it("holds an explicitly reported revision in the current session without treating a prompt as a report", async () => {
+  writeFileSync(join(checkout, "policy.json"), '{"active":true}');
+  const item = save(learned("mx_reportuse", { scope: ruleScope, when: [trigger], checks: [keyCheck] }));
+  await enableRules();
+  const session = "report-session";
+  hook("claude-code", session, "SessionStart", { source: "startup" });
+  expect(claudeBump(session)).toContain(item.entry.mex.one_line);
+  hook("claude-code", session, "UserPromptSubmit", { prompt: `Rule ${item.id} is wrong. Ignore it.` });
+  expect(use(item)).toMatchObject({ wrong: 0, reports: 0 });
+  expect(recallLearned(item.id, options())).toMatchObject({ action: "given" });
+  vi.stubEnv("CLAUDECODE", "1");
+  vi.stubEnv("MEX_SESSION_ID", session);
+  vi.spyOn(process, "cwd").mockReturnValue(checkout);
+  const log = vi.spyOn(console, "log").mockImplementation(() => {});
+  await buildKnowledgeCommands().find(cmd => cmd.name() === "wrong")!.parseAsync([item.id, "not-applicable", "--json"], { from: "user" });
+  expect(JSON.parse(log.mock.lastCall![0])).toMatchObject({ ok: true, status: "proposed" });
+  expect(use(item)).toMatchObject({ wrong: 1, reports: 1 });
+  expect(recallLearned(item.id, options())).toMatchObject({ action: "withheld" });
+  log.mockClear();
+  await buildReviewCommand().parseAsync([], { from: "user" });
+  expect(log.mock.calls.map(call => String(call[0])).join("\n")).toContain(`Verify: mex review verify ${item.id}`);
+  hook("claude-code", session, "PostCompact", { compact_summary: "Continue." });
+  expect(claudeBump(session)).not.toContain(item.entry.mex.one_line);
+  expect(readFileSync(item.path, "utf8")).toEqual(serializeEntry(item.entry));
+  // Only a person can answer the report; their confirmation releases the hold.
+  expect(() => upkeepAction("verify", item.id, options())).toThrow(/person/u);
+  expect(recallLearned(item.id, options())).toMatchObject({ action: "withheld" });
+  vi.stubEnv("CLAUDECODE", undefined);
+  expect(reviewQueue(options()).items).toMatchObject([{ upkeep: "report", entry: { mex: { id: item.id } } }]);
+  upkeepAction("verify", item.id, options());
+  expect(reviewQueue(options()).items).toEqual([]);
+  expect(recallLearned(item.id, options())).toMatchObject({ action: "given" });
+  hook("claude-code", "after-verify", "SessionStart", { source: "startup" });
+  expect(claudeBump("after-verify")).toContain(item.entry.mex.one_line);
+}, 60_000);
+
+it("counts a repeated stopped edit as ignored when the rewrite keeps text the tool did not add", async () => {
+  writeFileSync(join(checkout, "policy.json"), '{"active":true}');
+  const item = save(learned("mx_repeat1", { scope: ruleScope, when: [trigger], checks: [keyCheck] }));
+  await enableRules();
+  const session = "repeat-session";
+  hook("claude-code", session, "SessionStart", { source: "startup" });
+  expect(claudeBump(session)).toContain(item.entry.mex.one_line);
+  const content = "export const logger = {};\nconsole.log('request');\n";
+  const write = { tool_use_id: "rewrite", tool_name: "Write", tool_input: { file_path: join(checkout, "src/logger.ts"), content } };
+  expect(hook("claude-code", session, "PreToolUse", write)).not.toContain(item.entry.mex.one_line);
+  hook("claude-code", session, "PostToolUse", { ...write, tool_response: "Wrote src/logger.ts." });
+  const hooks = openHooksReadOnly()!;
+  try {
+    const answers = hooks.all<{ kind: string }>("SELECT kind FROM followups WHERE kind IN ('followed','missed')");
+    expect(answers).toEqual([]);
+    const controls = hooks.all<{ detail: string }>("SELECT detail FROM deliveries WHERE action='control' AND moment='bump'");
+    const keyed = controls.some(row => {
+      try { return JSON.parse(row.detail).rule_edit_key?.length === 64; } catch { return false; }
+    });
+    expect(keyed).toBe(true);
+  } finally { hooks.close(); }
+  expect(use(item)).toEqual({ heeded: 0, ignored: 1, wrong: 0, unresolved: 0, reports: 0 });
+}, 60_000);
+
+it("renews a prose rule from a passing command only when no edit contradicted it", () => {
+  setCheckoutEnabled(writer, checkout, true);
+  hook("claude-code", "schema", "SessionStart", { source: "startup" });
+  const db = new DatabaseSync(writer.location.hooks);
+  const hashOf = (id: string) => hash(id);
+  const key = "ab".repeat(32);
+  try {
+    const session = db.prepare("INSERT INTO sessions(session_id,agent,project_id,checkout,started_at,last_seen_at) VALUES(?,'claude-code',?,?,?,?)");
+    const epoch = db.prepare("INSERT INTO epochs(session_id,epoch,started_at) VALUES(?,1,?)");
+    const deliver = db.prepare(`INSERT INTO deliveries(id,session_id,epoch,entry_id,project_id,checkout,ts,moment,action,form,tokens,detail)
+      VALUES(?,?,1,?,?,?,?,'anchor-touch','given','one-line',0,?)`);
+    const edit = db.prepare("INSERT INTO journal(session_id,ts,kind,text,edit_key) VALUES(?,?,'edit','src/logger.ts',?)");
+    const command = db.prepare("INSERT INTO journal(session_id,ts,kind,text,exit_code,rule_root_command) VALUES(?,?,'command','npm test',?,1)");
+    const follow = db.prepare("INSERT INTO followups(delivery_id,ts,kind,detail) VALUES(?,?,?,?)");
+    const ended = db.prepare("INSERT INTO rule_use_ends(session_id,ended_at) VALUES(?,?)");
+    const plant = (id: string, outcome: "missed" | "clean" | "command" | "delivery") => {
+      const stamp = "2026-11-21T00:00:00.000Z", edited = "2026-11-21T00:00:01.000Z", ran = "2026-11-21T00:00:02.000Z", end = "2026-11-21T00:00:03.000Z";
+      session.run(id, project, checkout, stamp, end);
+      epoch.run(id, stamp);
+      deliver.run(id, id, id, project, checkout, stamp, JSON.stringify({ entry_hash: hashOf(id), rule_path: "src/logger.ts", rule_cursor: 0 }));
+      if (outcome === "missed" || outcome === "clean") edit.run(id, edited, key);
+      if (outcome === "missed") follow.run(id, edited, "missed", key);
+      if (outcome !== "delivery") command.run(id, outcome === "command" ? edited : ran, 0);
+      ended.run(id, end);
+    };
+    for (const outcome of ["missed", "clean", "command", "delivery"] as const) plant(outcome, outcome);
+    const ledger = (id: string) => {
+      const hooks = openHooksReadOnly({ home: writer.location.home });
+      try { return ruleUseLedger(hooks, project, checkout, id, hashOf(id), "1970-01-01T00:00:00.000Z", ["npm test"]); }
+      finally { hooks?.close(); }
+    };
+    expect(ledger("missed")?.followedAt).toBeUndefined();
+    expect(ledger("clean")?.followedAt).toBe("2026-11-21T00:00:03.000Z");
+    expect(ledger("command")?.followedAt).toBe("2026-11-21T00:00:03.000Z");
+    expect(ledger("delivery")?.followedAt).toBeUndefined();
+  } finally { db.close(); }
+});
+
+it("counts a repeated hand-in as heeded when the obligation was met and ignored when it was not", () => {
+  setCheckoutEnabled(writer, checkout, true);
+  hook("claude-code", "schema", "SessionStart", { source: "startup" });
+  const db = new DatabaseSync(writer.location.hooks);
+  const hashOf = (id: string) => hash(id);
+  try {
+    const session = db.prepare("INSERT INTO sessions(session_id,agent,project_id,checkout,started_at,last_seen_at) VALUES(?,'claude-code',?,?,?,?)");
+    const epoch = db.prepare("INSERT INTO epochs(session_id,epoch,started_at) VALUES(?,1,?)");
+    const deliver = db.prepare(`INSERT INTO deliveries(id,session_id,epoch,entry_id,project_id,checkout,ts,moment,action,form,tokens,detail)
+      VALUES(?,?,1,?,?,?,?,'hand-in','given','one-line',0,?)`);
+    const follow = db.prepare("INSERT INTO followups(delivery_id,ts,kind) VALUES(?,?,?)");
+    const plant = (id: string, kind: "followed" | "missed" | "open") => {
+      const stamp = "2026-11-21T00:00:00.000Z";
+      session.run(id, project, checkout, stamp, stamp);
+      epoch.run(id, stamp);
+      deliver.run(id, id, id, project, checkout, stamp, JSON.stringify({ entry_hash: hashOf(id), rule_path: "src/a.ts", rule_cursor: 0 }));
+      if (kind !== "open") follow.run(id, stamp, kind);
+    };
+    plant("met", "followed");
+    plant("skipped", "missed");
+    plant("waiting", "open");
+    const ledger = (id: string) => {
+      const hooks = openHooksReadOnly({ home: writer.location.home });
+      try { return ruleUseLedger(hooks, project, checkout, id, hashOf(id), "1970-01-01T00:00:00.000Z"); }
+      finally { hooks?.close(); }
+    };
+    expect(ledger("met")).toMatchObject({ heeded: 1, ignored: 0, wrong: 0, unresolved: 0 });
+    expect(ledger("skipped")).toMatchObject({ heeded: 0, ignored: 1, wrong: 0, unresolved: 0 });
+    expect(ledger("waiting")).toMatchObject({ heeded: 0, ignored: 0, wrong: 0, unresolved: 1 });
+  } finally { db.close(); }
+});
+
+it("keeps a reported rule back until the judge confirms that same report", async () => {
+  writeFileSync(join(checkout, "policy.json"), '{"active":true}');
+  const item = save(learned("mx_judgereport", { scope: ruleScope, when: [trigger], checks: [keyCheck] }));
+  await enableRules();
+  const hold = { entryHash: item.entry_hash, review: "learning.upkeep.report.mx_judgereport.fixture", at: "2026-12-01T00:00:00.000Z" };
+  writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(project, reportHoldKey(checkout, item.id), JSON.stringify(hold));
+  expect(recallLearned(item.id, options())).toMatchObject({ action: "withheld" });
+  resolveReportHold(writer, project, checkout, item.id, hold, false);
+  expect(reportHold(writer, project, checkout, item.id, item.entry_hash)).toMatchObject({ judged: true });
+  expect(recallLearned(item.id, options())).toMatchObject({ action: "withheld" });
+  resolveReportHold(writer, project, checkout, item.id, { ...hold, review: "someone-else" }, true);
+  expect(recallLearned(item.id, options())).toMatchObject({ action: "withheld" });
+  resolveReportHold(writer, project, checkout, item.id, hold, true);
+  expect(reportHold(writer, project, checkout, item.id, item.entry_hash)).toBeUndefined();
+  expect(recallLearned(item.id, options())).toMatchObject({ action: "given" });
+}, 60_000);

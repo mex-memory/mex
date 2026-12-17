@@ -188,6 +188,173 @@ it("reads a large repository without stopping at the old request budget", async 
   expect(seen.queries).toBe(520);
 });
 
+const pullNumbers = (body?: string) => [...(body ?? "").matchAll(/pullRequest\(number:(\d+)\)/gu)].map(match => Number(match[1]));
+const graphError = (message: string, type?: string) => Response.json({ errors: [{ message, type }] });
+
+it.each([
+  ["an oversized response", () => Response.json({ data: "x".repeat(2 << 20) })],
+  ["a GitHub timeout", () => graphError("Execution timed out.", "TIMEOUT")],
+  ["a resource limit", () => graphError("Resource limit reached.", "RESOURCE_LIMITS")],
+  ["a GitHub error with HTTP 200", () => graphError("Something went wrong.")],
+  ["HTTP 502", () => new Response(null, { status: 502 })],
+  ["HTTP 504", () => new Response(null, { status: 504 })],
+] as const)("splits both wide review queries after %s and keeps the same evidence", async (_name, fail) => {
+  const options = { pulls: 6, reviews: [1, 2, 4], approvals: [3], talk: { 2: [said("IC_two")] } };
+  const batches: number[][] = [];
+  const { fetch, seen } = fake({ ...options, filter: (_url, body) => {
+    const ids = pullNumbers(body);
+    if (ids.length) batches.push(ids);
+    return ids.length > 2 ? fail() : undefined;
+  } });
+  const result = await run(fetch);
+  expect(result).toMatchObject({ kind: "ready", snapshot: { items: [4, 2, 1].map(id => ({ point: { id: String(id) } })) } });
+  expect(batches.some(ids => ids.length === 6)).toBe(true);
+  expect(seen.probes.sort()).toEqual([1, 2, 3, 4, 5, 6]);
+  expect(seen.details.sort()).toEqual([1, 2, 4]);
+  expect(seen.texts).toEqual(["IC_two"]);
+  if (result.kind === "ready") expect(result.snapshot.rows.get("merged:2")?.comments).toMatchObject({ nodes: [{ body: options.talk[2][0]!.body }] });
+});
+
+it("saves the successful probe half before starting the other half, then resumes after a cut", async () => {
+  const stop = new AbortController();
+  const { fetch } = fake({ pulls: 4, filter: (_url, body) => {
+    const ids = pullNumbers(body);
+    if (ids.length > 2) return new Response(null, { status: 502 });
+    if (ids[0] === 3) {
+      stop.abort();
+      throw new DOMException("aborted", "AbortError");
+    }
+  } });
+  expect(await run(fetch, { stop })).toEqual({ kind: "stopped" });
+  const retry = fake({ pulls: 4 });
+  expect(await run(retry.fetch)).toMatchObject({ kind: "ready" });
+  expect(retry.seen.probes).toEqual([3, 4]);
+  expect(retry.seen.lists).toEqual([]);
+});
+
+it("saves the successful detail half before starting the other half", async () => {
+  const stop = new AbortController();
+  const rows = () => [1, 2, 3, 4].map(id => pull(id, { body: DECISION }));
+  const { fetch } = fake({ rows, filter: (_url, body) => {
+    const ids = pullNumbers(body);
+    if (ids.length > 2) return new Response(null, { status: 502 });
+    if (ids[0] === 3) {
+      stop.abort();
+      throw new DOMException("aborted", "AbortError");
+    }
+  } });
+  expect(await run(fetch, { stop })).toEqual({ kind: "stopped" });
+  const retry = fake({ rows });
+  expect(await run(retry.fetch)).toMatchObject({ kind: "ready" });
+  expect(retry.seen.details).toEqual([3, 4]);
+  expect(retry.seen.lists).toEqual([]);
+});
+
+it("saves finished pull requests while splitting text reads and reports a repeated single-node failure", async () => {
+  const options = { rows: () => [pull(1, { body: DECISION }), pull(2, { body: DECISION }), pull(3, { body: DECISION })],
+    talk: { 1: [said("IC_one")], 2: [said("IC_two")] } };
+  let singleFailures = 0;
+  const { fetch } = fake({ ...options, filter: (_url, body) => {
+    if (!body?.includes("HarvestCommentText")) return;
+    const { variables: { ids } } = JSON.parse(body) as { variables: { ids: string[] } };
+    if (!ids.includes("IC_two")) return;
+    if (ids.length === 1) singleFailures++;
+    return new Response(null, { status: 504 });
+  } });
+  const result = await run(fetch);
+  expect(result).toMatchObject({ kind: "blocked", saved: { checked: 0, done: 2 } });
+  expect(reviewReadNotice(result)).toContain("MEX saved 0 pull request checks and 2 full review reads.");
+  expect(singleFailures).toBe(2);
+  const retry = fake(options);
+  expect(await run(retry.fetch)).toMatchObject({ kind: "ready" });
+  expect(retry.seen.details).toEqual([2]);
+  expect(retry.seen.texts).toEqual(["IC_two"]);
+});
+
+it("pages through the original people sample when even one pull request is too large", async () => {
+  const visited: number[] = [];
+  const { fetch, seen } = fake({ pulls: 2, filter: (_url, body) => {
+    if (!body?.includes("HarvestPeople")) return;
+    const ids = pullNumbers(body);
+    if (ids.length > 1 || body.includes("reviews(first:50)")) return graphError("Resource limit.", "RESOURCE_LIMITS");
+    const { query, variables: { after } } = JSON.parse(body) as { query: string; variables: { after: string | null } };
+    const field = query.includes("reviews(first:") ? "reviews" : "comments";
+    const first = Number(/first:(\d+)/u.exec(query)?.[1]);
+    if (field === "reviews" && first > 25) return graphError("Resource limit.", "RESOURCE_LIMITS");
+    const offset = Number(after), end = Math.min(50, offset + first);
+    if (field === "reviews") visited.push(offset);
+    const nodes = field === "comments" ? [] : Array.from({ length: end - offset }, (_, index) => ({
+      author: offset + index === 49 && ids[0] === 1 ? user : app, body: "Please change this.",
+    }));
+    return Response.json({ data: { repository: { p0: { author: user, [field]: {
+      nodes, totalCount: field === "reviews" ? 50 : 0, pageInfo: { hasNextPage: field === "reviews" && end < 50, endCursor: String(end) },
+    } } } } });
+  } });
+  expect(await run(fetch)).toMatchObject({ kind: "ready" });
+  expect(visited).toEqual([0, 25, 0, 25]);
+  expect(seen.details).toEqual([1]);
+});
+
+it("reads the same first 60 threads when their pages have to shrink", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const offsets: number[] = [];
+    const { fetch } = fake({ rows: () => [pull(1, { body: DECISION })], filter: (_url, body) => {
+      if (!body?.includes("reviewThreads(first:")) return;
+      const { query, variables } = JSON.parse(body) as { query: string; variables: { a0?: string } };
+      const first = Number(/reviewThreads\(first:(\d+)/u.exec(query)?.[1]);
+      if (first > 3) return new Response(null, { status: 504 });
+      const offset = Number(variables.a0 ?? 0), end = offset + first;
+      offsets.push(offset);
+      const nodes = Array.from({ length: first }, (_, i) => ({
+        id: `thread_${offset + i}`, comments: { nodes: [{ id: `note_${offset + i}`, author: user }] },
+      }));
+      return Response.json({ data: { repository: { p0: {
+        number: 1, mergedAt: at, author: user,
+        reviewThreads: { totalCount: 63, nodes, pageInfo: { hasNextPage: end < 63, endCursor: String(end) } },
+      } } } });
+    } });
+    const result = run(fetch);
+    const settled = result.catch(() => undefined);
+    await vi.runAllTimersAsync();
+    await settled;
+    const read = await result;
+    expect(read.kind).toBe("ready");
+    if (read.kind === "ready") {
+      const saved = read.snapshot.rows.get("merged:1");
+      expect(saved?.reviewThreads).toMatchObject({ nodes: Array.from({ length: 60 }, (_, i) => ({ id: `thread_${i}` })), totalCount: 63 });
+      expect(saved?.harvestThreadsCut).toBe(3);
+    }
+    expect(offsets).toEqual(Array.from({ length: 20 }, (_, i) => i * 3));
+  } finally { vi.useRealTimers(); }
+});
+
+it("splits a weekly verification request and keeps unchanged reviews", async () => {
+  const options = { reviews: [1, 2], talk: { 1: [said("IC_one")], 2: [said("IC_two")] } };
+  const initial = fake(options);
+  expect(await run(initial.fetch)).toMatchObject({ kind: "ready" });
+  const next = fake({ ...options, filter: (_url, body) => {
+    if (!body?.includes("HarvestCommentStatus")) return;
+    const { variables: { ids } } = JSON.parse(body) as { variables: { ids: string[] } };
+    if (ids.length > 1) return new Response(null, { status: 502 });
+  } });
+  expect(await run(next.fetch, { time: Date.parse(end) + 7 * 24 * 60 * 60_000 })).toMatchObject({ kind: "ready" });
+  expect(next.seen.statuses).toEqual(["IC_one", "IC_two"]);
+  expect(next.seen.details).toEqual([]);
+  expect(next.seen.texts).toEqual([]);
+});
+
+it("does not split or retry a review request after GitHub refuses access", async () => {
+  const seen: number[][] = [];
+  const { fetch } = fake({ filter: (_url, body) => {
+    if (!body?.includes("HarvestPeople")) return;
+    seen.push(pullNumbers(body));
+    return new Response(null, { status: 404 });
+  } });
+  expect(await run(fetch)).toEqual({ kind: "login" });
+  expect(seen).toEqual([[1, 2, 3, 4]]);
+});
+
 it("keeps finished pages and pull requests after an abort, fences a second reader, and resumes without asking again", async () => {
   const stop = new AbortController();
   let release!: () => void, entered!: () => void;
@@ -239,6 +406,18 @@ it("a lock left by a process that ended is taken over", async () => {
   writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(project, reviewReadPrefix + "lock",
     JSON.stringify({ pid: 2 ** 22 + 12345, id: "ended", touchedAt: Date.now() }));
   expect(await run(fake().fetch)).toMatchObject({ kind: "ready" });
+});
+
+it("rereads cached review rows that lack body edit timestamps", async () => {
+  const talk = { 1: [said("IC_saved")] };
+  await run(fake({ talk }).fetch);
+  const key = reviewReadPrefix + "state";
+  const state = JSON.parse(writer.setting(project, key)!);
+  writer.db.prepare("UPDATE settings SET value=? WHERE scope=? AND key=?")
+    .run(JSON.stringify({ ...state, version: 2 }), project, key);
+  const refresh = fake({ talk });
+  expect(await run(refresh.fetch)).toMatchObject({ kind: "ready" });
+  expect(refresh.seen.details).toEqual([1]);
 });
 
 it("tops up a read older than 15 minutes with only what changed, and deleted text does not come back", async () => {
@@ -475,7 +654,7 @@ it("counts completed pull requests once even when comment batches finish out of 
   }
   expect(await pending).toMatchObject({ kind: "ready" });
   expect(progress).toMatchObject({ done: 32, total: 32 });
-  expect(observed).toEqual([0, 16, 32]);
+  expect(observed).toEqual([0, 5, 10, 15, 16, 21, 26, 31, 32]);
 });
 
 it("keeps waiting for a small read when its first batch is slow", async () => {

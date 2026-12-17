@@ -46,6 +46,31 @@ afterEach(() => {
   if (home) rmSync(home, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
 });
 
+it("clears old diagnostic copies only for finished learning jobs in their own project at startup", () => {
+  const scope = project("learn"), other = project("other");
+  const diagnostic = (id: string) => "learning.deep.recent.unparsed." + id;
+  const jobRow = writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,reason,created_at,updated_at)
+    VALUES (?,?,?,?,?,'2026-01-01','2026-01-01')`);
+  const keep = writer.db.prepare("INSERT INTO settings VALUES(?,?,?)");
+  for (const [id, kind, state] of [
+    ["a", "learn-deeper", "done"], ["b", "learn-deeper-weekly", "failed"], ["c", "learn-deeper", "paused"],
+    ["d", "learn-deeper-weekly", "waiting"], ["e", "test-batches", "done"], ["f", "learn-deeper", "queued"],
+  ]) {
+    jobRow.run(id, scope, kind, state, "fixture");
+    keep.run(scope, diagnostic(id), "private");
+  }
+  keep.run(scope, diagnostic("unknown"), "private");
+  keep.run(scope, diagnostic("a.extra"), "private");
+  keep.run(other, diagnostic("a"), "private");
+  keep.run(scope, "learning.deep.v2.c.reply.recent.decisions", "resume");
+  expect(recoverInterruptedJobs(writer, "test", () => false, true)).toBe(0);
+  expect(writer.setting(scope, diagnostic("a"))).toBeUndefined();
+  expect(writer.setting(scope, diagnostic("b"))).toBeUndefined();
+  for (const id of ["c", "d", "e", "f", "unknown", "a.extra"]) expect(writer.setting(scope, diagnostic(id))).toBe("private");
+  expect(writer.setting(other, diagnostic("a"))).toBe("private");
+  expect(writer.setting(scope, "learning.deep.v2.c.reply.recent.decisions")).toBe("resume");
+});
+
 describe("job states", () => {
   it("allows exactly the documented transitions and refuses every other", () => {
     for (const from of JOB_STATES) for (const to of JOB_STATES) {

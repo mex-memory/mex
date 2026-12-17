@@ -219,30 +219,32 @@ func StopChecks(ev contract.Event, env Environment) (reply contract.Reply) {
 				}
 				return item
 			}
+			retirements := entries.Retirements{Directory: env.RecordDirectory}
+			defer retirements.Close()
 			supported := func(it *entries.Item, rel string) bool {
+				if !retirements.Allows(ev.ProjectID, ev.Checkout, it) {
+					return false
+				}
 				e := it.Entry
+				if e.Learned() {
+					// A Stop finding sends the agent back. A pointer cannot justify
+					// that decision, so only a rule shape gives as true counts.
+					item := fullItem(it)
+					return item != nil && shape(candidate{item: item, rel: rel}, held, senv).action == "given"
+				}
 				v, ok, err := h.VerdictOf(ev.ProjectID, ev.Checkout, e.ID)
 				if err != nil || (ok && (v.Verdict == broken || v.Verdict == changed)) {
 					return false
 				}
-				if !e.Learned() {
-					if e.Evidence == "mined" && (!ok || v.Verdict != held) {
-						return false
-					}
-					item := fullItem(it)
-					verdict := unknown
-					if ok {
-						verdict = v.Verdict
-					}
-					return item != nil && shape(candidate{item: item, rel: rel}, verdict, senv).action == "given"
-				}
-				// A Stop finding sends the agent back. A pointer cannot justify
-				// that decision, even when the finding otherwise matched.
-				if !ok || v.Verdict != held {
+				if e.Evidence == "mined" && (!ok || v.Verdict != held) {
 					return false
 				}
 				item := fullItem(it)
-				return item != nil && shape(candidate{item: item, rel: rel}, held, senv).action == "given"
+				verdict := unknown
+				if ok {
+					verdict = v.Verdict
+				}
+				return item != nil && shape(candidate{item: item, rel: rel}, verdict, senv).action == "given"
 			}
 			found = append(found, obligationFindings(&snap, turn, state, broadLearned, supported, newEditTests(ev, env, turn), ev.Checkout)...)
 			found = append(found, followFindings(ev, &snap, turn, state, broadLearned, supported, since)...)

@@ -183,11 +183,12 @@ mex:
 								t.Fatal(err)
 							}
 						}, false, false},
-						{"target too large to re-read", func() {
-							// The pattern still holds, but the file is past what a hook
-							// reads: freshness can't be shown, so only the pointer goes.
-							write(t, file, clean+strings.Repeat("// padding\n", 32<<10))
-						}, false, true},
+						{"target too large to read", func() {
+							// The pattern still holds, but the file is past what the
+							// check reads, in a hook or in the stage: freshness can't be
+							// shown, so neither the claim nor the fix goes.
+							write(t, file, clean+strings.Repeat("// padding\n", check.MaxFileBytes/11+1))
+						}, false, false},
 					} {
 						t.Run(tc.name, func(t *testing.T) {
 							write(t, file, clean)

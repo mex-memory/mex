@@ -66,6 +66,9 @@ func followFindings(ev contract.Event, snap *entries.Snapshot, turn stopTurn, st
 		}
 		var missing []string
 		for _, g := range required {
+			if e.Source.Type == "docs" && e.Source.Producer == "code-facts" && compiledChangelog(ev.Checkout, g.pattern) {
+				continue
+			}
 			present, checked := touched[g.pattern]
 			if !checked {
 				present = requiredTouched(ev, turn, g, turnStart)
@@ -108,6 +111,28 @@ func followLine(title string, edited, missing []string, id string, by editor) st
 type followGlob struct {
 	pattern string
 	re      *regexp.Regexp
+}
+
+// A cached template may predate fragment handling. Its light snapshot
+// carries no quote, so check only concrete markers at the checkout root.
+var changelogName = lazy(`(?i)^(?:docs/)?(?:changelog|history|changes)(?:\.(?:md|rst|txt))?$`)
+
+func compiledChangelog(checkout, pattern string) bool {
+	if !changelogName().MatchString(pattern) {
+		return false
+	}
+	root, err := os.OpenRoot(checkout)
+	if err != nil {
+		return true
+	}
+	defer root.Close()
+	for _, marker := range []string{".changelog", "changelog.d", "towncrier.toml"} {
+		info, err := root.Lstat(marker)
+		if err == nil && (info.IsDir() || marker == "towncrier.toml" && info.Mode().IsRegular()) {
+			return true
+		}
+	}
+	return false
 }
 
 func fileTriggers(e *entries.Entry) []followGlob {

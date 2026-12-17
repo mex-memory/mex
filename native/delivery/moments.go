@@ -7,9 +7,14 @@ import (
 	"regexp"
 	"strings"
 	"sync"
+	"time"
+	"unicode/utf8"
 
+	"github.com/mex-memory/mex/native/capture"
 	"github.com/mex-memory/mex/native/delivery/entries"
+	"github.com/mex-memory/mex/native/delivery/rank"
 	"github.com/mex-memory/mex/native/index"
+	"github.com/mex-memory/mex/native/index/shift"
 	"github.com/mex-memory/mex/native/internal/contract"
 	"github.com/mex-memory/mex/native/internal/shellparse"
 	"github.com/mex-memory/mex/native/record/place"
@@ -40,7 +45,10 @@ const (
 // toolView is one tool call reduced to what moments need, with the repo
 // resolved from the touched file (or the command's folder), never the shell's.
 type toolView struct {
+	numberedBatch    bool // native Claude Read results can carry line numbers
+	focus            readFocus
 	start, end       int
+	readFromStart    bool // true only for a known file prefix, never a shell tail
 	name             contract.ToolName
 	path             string // absolute, forward slashes
 	rel              string // relative to the checkout, forward slashes
@@ -48,10 +56,14 @@ type toolView struct {
 	removed          string // bounded old edit text
 	removedTruncated bool
 	added            string // text the call adds: edit new, write content, patch additions
-	blind            bool   // a shell write whose new bytes are not in the command
+	editKey          string
+	knownEdit        bool
+	appended         bool
+	blind            bool // a shell write whose new bytes are not in the command
 	created          bool
 	failed           bool
 	unknown          bool // the agent gave no exit status (Codex 0.165 shell output)
+	unconfirmedShell bool // a path inferred from a command with no confirmed success
 	output           *contract.ToolOutput
 	project          string
 	checkout         string
@@ -59,17 +71,21 @@ type toolView struct {
 }
 
 type candidate struct {
-	anchorPaths   []string
-	anchorRelease bool
-	item          *entries.Item
-	moment        string
-	tier          int
-	exempt        bool // exact matches: never held back by the budget
-	reserve       bool // failure fixes and corrections use the reserved lane
-	rel           string
-	resend        bool // the ledger has it, but the agent's transcript no longer does
-	control       bool // the same eligible moment suppressed by epoch dedupe
-	lineOnly      bool // always the one-line form: a moment recipe (~40 tokens)
+	requestedAction bool
+	matrixHint      bool
+	requestedTest   bool
+	anchorPaths     []string
+	anchorRelease   bool
+	noticeDone      bool // the agent already opened the evidence or edited this package
+	item            *entries.Item
+	moment          string
+	tier            int
+	exempt          bool // exact matches: never held back by the budget
+	reserve         bool // failure fixes and corrections use the reserved lane
+	rel             string
+	resend          bool // the ledger has it, but the agent's transcript no longer does
+	control         bool // the same eligible moment suppressed by epoch dedupe
+	lineOnly        bool // always the one-line form: a moment recipe (~40 tokens)
 	// pointer: a prompt-time item goes out as its one line and the command
 	// that reads it in full, never as its whole text.
 	pointer bool
@@ -133,6 +149,10 @@ func plainRel(checkout, p string) (string, bool) {
 
 // views turns the event's tools into toolViews, each in its own repo.
 func views(ev contract.Event, resolve Resolver) []toolView {
+	return viewsAt(ev, resolve, time.Time{})
+}
+
+func viewsAt(ev contract.Event, resolve Resolver, at time.Time) []toolView {
 	tools := ev.Batch
 	if ev.Tool != nil {
 		tools = append([]contract.Tool{*ev.Tool}, tools...)
@@ -144,9 +164,14 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 	for i := range tools {
 		t := tools[i]
 		base := toolView{name: t.Name, output: t.Output, project: ev.ProjectID, checkout: ev.Checkout, start: 1, subagent: ev.AgentID != ""}
+		if !at.IsZero() && (t.Name == contract.ToolEdit || t.Name == contract.ToolWrite || t.Name == contract.ToolPatch || t.Name == contract.ToolShell) {
+			base.editKey = capture.RuleEditKey(ev, t, at)
+		}
 		if t.Input.Offset != nil {
 			base.start = max(1, *t.Input.Offset)
 		}
+		base.numberedBatch = ev.Agent == "claude-code" && ev.Kind == contract.PostToolBatch && t.Name == contract.ToolRead
+		base.readFromStart = t.Name == contract.ToolRead && (t.Input.Offset == nil || *t.Input.Offset == 1 || *t.Input.Offset == 0)
 		if t.Input.Limit != nil && *t.Input.Limit > 0 {
 			base.end = base.start + *t.Input.Limit - 1
 		}
@@ -174,12 +199,14 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 			// PowerShell forms) is a read of each: Codex has no read tool of
 			// its own. The output is the file text only when one file is read.
 			if !base.failed {
+				confirmed := shellResultKnown(ev.Agent, base, t.Output)
 				reads := shellparse.Reads(t.Input.Command, filepath.FromSlash(folder), ev.Agent == "codex")
 				for i, r := range reads {
 					if i >= 8 {
 						break
 					}
-					v := toolView{name: contract.ToolRead, path: slash(r.Path), project: ev.ProjectID, checkout: ev.Checkout, start: max(1, r.Offset)}
+					v := toolView{name: contract.ToolRead, path: slash(r.Path), project: ev.ProjectID, checkout: ev.Checkout, start: max(1, r.Offset), subagent: base.subagent, unconfirmedShell: !confirmed}
+					v.readFromStart = len(reads) == 1 && shellparse.ReadPrefix(t.Input.Command, r)
 					if r.Limit > 0 {
 						v.end = v.start + r.Limit - 1
 					}
@@ -201,7 +228,17 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 					out = append(out, v)
 				}
 				if t.Output == nil || (t.Output.OK && !t.Output.Interrupted) {
-					out = append(out, shellWriteViews(t.Input.Command, filepath.FromSlash(ev.Cwd), ev, t.Output, resolve)...)
+					writes := shellWriteViews(t.Input.Command, filepath.FromSlash(ev.Cwd), ev, t.Output, resolve)
+					for i := range writes {
+						writes[i].unconfirmedShell = !confirmed
+						writes[i].subagent = base.subagent
+					}
+					// One write, and a result the host actually reported. A blind
+					// write still gets no outcome: the bytes are not in the command.
+					if len(writes) == 1 && len(shellparse.Segments(t.Input.Command)) == 1 && confirmed {
+						writes[0].editKey = base.editKey
+					}
+					out = append(out, writes...)
 				}
 			}
 		case contract.ToolPatch:
@@ -217,6 +254,7 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 					b.WriteByte('\n')
 				}
 				v.added = b.String()
+				v.knownEdit = len(f.Hunks) > 0 || f.Kind == "delete"
 				v.created = f.Kind == "add"
 				if resolve != nil {
 					v.project, v.checkout = resolve(v.path, true)
@@ -224,6 +262,13 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 				out = append(out, v)
 			}
 		default:
+			if v, ok := structuredEdit(ev, t, base, at); ok {
+				if resolve != nil {
+					v.project, v.checkout = resolve(v.path, true)
+				}
+				out = append(out, v)
+				continue
+			}
 			if t.Input.Path == "" {
 				continue
 			}
@@ -236,10 +281,12 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 				}
 				if t.Input.New != nil {
 					base.added = *t.Input.New
+					base.knownEdit = t.Input.Old != nil
 				}
 			case contract.ToolWrite:
 				if t.Input.Content != nil {
 					base.added = *t.Input.Content
+					base.knownEdit = true
 				}
 				base.created = writeCreated(t)
 			}
@@ -256,6 +303,20 @@ func views(ev contract.Event, resolve Resolver) []toolView {
 		}
 	}
 	return out
+}
+
+// shellResultKnown is true when this host's event is a finished successful
+// command. Codex prints "Exit code:" on a command that actually finished; a
+// missing line has also been seen on a failed command, so it is not proof.
+// Other hosts send success and failure as different events.
+func shellResultKnown(agent string, base toolView, output *contract.ToolOutput) bool {
+	if output == nil || !output.OK || output.Interrupted || output.Background || base.failed {
+		return false
+	}
+	if agent == "codex" && base.unknown {
+		return false
+	}
+	return true
 }
 
 // shellWriteViews is a write made through the shell. The new text is the
@@ -282,7 +343,7 @@ func shellWriteViews(command, cwd string, ev contract.Event, output *contract.To
 		if _, ok := relTo(check, path); !ok {
 			continue
 		}
-		v := toolView{name: contract.ToolWrite, path: path, project: project, checkout: check, command: command, blind: !w.Visible}
+		v := toolView{name: contract.ToolWrite, path: path, project: project, checkout: check, command: command, blind: !w.Visible, appended: w.Append}
 		if w.Visible {
 			text := w.Text
 			if w.Append && ev.Kind == contract.PreTool {
@@ -294,6 +355,7 @@ func shellWriteViews(command, cwd string, ev contract.Event, output *contract.To
 				}
 			}
 			v.added = text
+			v.knownEdit = true
 		}
 		if output != nil && output.OK {
 			v.output = &contract.ToolOutput{OK: true}
@@ -403,6 +465,11 @@ var promptWordRE = lazy(`(?i)\b(test|tests|testing|build|lint|typecheck|type-che
 // moments finds the candidates for one tool call in one snapshot.
 func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool, suppressed func(string, string) bool, broadLearned func(*entries.Entry) bool) []candidate {
 	var out []candidate
+	// Spending a once-per-session reminder on an unfinished call hides it
+	// when the agent actually reaches the file. A shell path alone proves
+	// only what the command intended to do.
+	touched := v.rel != "" && (v.name == contract.ToolRead || isEdit(v)) &&
+		!v.failed && !v.unconfirmedShell && v.output != nil && v.output.OK && !v.output.Interrupted && !v.output.Background
 	readText := ""
 	if v.name == contract.ToolRead && v.output != nil {
 		readText = v.output.Text
@@ -411,6 +478,7 @@ func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool
 		}
 	}
 	var failLines []string
+	var local trialContext
 	if v.failed && v.output != nil {
 		failLines = failureLines(v.output.Text)
 	}
@@ -420,17 +488,71 @@ func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool
 			continue
 		}
 		e := it.Entry
+		if e.FolderMirror() && markedHandIn(e) && e.Status == "active" && touched &&
+			v.name == contract.ToolRead && strings.TrimSpace(readText) != "" && inScope(it, v.rel) {
+			out = append(out, candidate{item: it, moment: momentAnchor, tier: tierFolder, rel: v.rel,
+				anchorRelease: true, anchorPaths: []string{v.rel}})
+			continue
+		}
+		if e.PackageNotice() {
+			// A locator has value before a decision, never as an edit warning.
+			if e.Status != "active" || !touched {
+				continue
+			}
+			read := v.name == contract.ToolRead && strings.TrimSpace(readText) != ""
+			if read && v.rel == e.Source.Ref || isEdit(v) && inScope(it, v.rel) {
+				out = append(out, candidate{item: it, moment: momentAnchor, tier: tierFile, rel: v.rel, noticeDone: true})
+			} else if read && inScope(it, v.rel) {
+				out = append(out, candidate{item: it, moment: momentAnchor, tier: scopeTier(it, v.rel), rel: v.rel,
+					noticeDone: strings.Contains(readText, e.Source.Ref) || e.Source.Quote != "" && strings.Contains(readText, e.Source.Quote),
+					exempt:     true, anchorRelease: true, anchorPaths: []string{v.rel}})
+			}
+			continue
+		}
+		if e.RecentDecision() {
+			if v.name == contract.ToolRead && i < len(v.focus) && v.focus[i] == laterRead &&
+				scopeTier(it, v.rel) == tierFile && strings.TrimSpace(boundedText(readText, 16384)) != "" {
+				continue
+			}
+			if e.Status == "active" && !v.subagent && touched && inScope(it, v.rel) &&
+				(v.name != contract.ToolRead || recentReadApplies(it, v, readText, &local)) {
+				out = append(out, candidate{item: it, moment: momentAnchor, tier: scopeTier(it, v.rel), rel: v.rel,
+					exempt: true, anchorRelease: true, anchorPaths: []string{v.rel}})
+			}
+			continue
+		}
 		add := func(moment string, tier int, exempt, reserve bool) {
 			out = append(out, candidate{item: it, moment: moment, tier: tier, exempt: exempt, reserve: reserve, rel: v.rel})
 		}
 		if e.Learned() {
 			prose := false
-			if learnedProse(e) && v.rel != "" && ((v.name == contract.ToolRead && !v.failed) || isEdit(v)) && inScope(it, v.rel) {
-				prose = (len(e.When) == 0 || suppressed(v.project, e.ID)) && !broadLearned(e)
+			// A process rule (changelog, tests, commit or PR form) is about
+			// handing work in, not about a file: hand-in and Stop give it.
+			// Every other learned rule, repo-wide ones too, comes with the
+			// first read or edit it governs.
+			if touched && learnedProse(e) && !processRule(e) && inScope(it, v.rel) {
+				prose = (len(e.When) == 0 || suppressed(v.project, e.ID)) &&
+					(!e.LearnedTrial() || len(e.When) != 0 || scopeTier(it, v.rel) == tierFile ||
+						!broadLearned(e) || trialApplies(e, v, readText, &local)) &&
+					scopedReadApplies(it, v, readText, &local)
 			}
+			if touched && len(v.focus) > 0 {
+				prose = v.focus.applies(i, it, v, prose, broadLearned)
+			}
+			// A test instruction's example can also appear in production code.
+			// Its subject, the requested work and the successful read must agree.
 			if prose {
-				out = append(out, candidate{item: it, moment: momentAnchor, tier: scopeTier(it, v.rel), rel: v.rel,
-					exempt: true, anchorRelease: true, anchorPaths: []string{v.rel}})
+				subject, _ := testInstruction(it)
+				if subject != "" && (i >= len(v.focus) || v.focus[i] != testRead || !readsTest(v, subject)) {
+					continue
+				}
+				requested := v.name == contract.ToolRead && i < len(v.focus) && v.focus[i] == actionRead
+				out = append(out, candidate{
+					item: it, requestedTest: subject != "", requestedAction: requested,
+					matrixHint: v.name == contract.ToolRead && i < len(v.focus) && v.focus[i] == matrixRead,
+					moment:     momentAnchor, tier: scopeTier(it, v.rel), rel: v.rel,
+					exempt: true, anchorRelease: true, anchorPaths: []string{v.rel},
+				})
 			}
 			// Past this point a learned entry reaches only the edit moments that carry its own proof: a decision's
 			// rejected pattern coming back, or a procedure's `creates` role. One delivered as prose (no pattern, or a
@@ -508,6 +630,263 @@ func moments(v toolView, snap *entries.Snapshot, hintOK func(*entries.Item) bool
 		}
 	}
 	return out
+}
+
+// A repository-wide trial about a named API needs a local reason to fire.
+// A different read must leave the reminder available. A precise scope or
+// explicit trigger supplies its own evidence. Only use text from this tool,
+// never another file in a batch or an extra read of the working tree.
+var trialSymbol = lazy(`^[a-zA-Z_][a-zA-Z0-9_]*(?:\.[a-zA-Z_][a-zA-Z0-9_]*)*$`)
+
+// Only bind a suffix and a folder when the rule directly connects them.
+// Do not combine unrelated paths or extensions mentioned in the same rule.
+var trialFileTarget = lazy(`\x60(\.[\w-]+)\x60 +files? +(?:in|under|within) +\x60((?:[\w.@+-]+/)+)\x60`)
+
+// Bounded evidence shared across trials on this tool view. Directory
+// conditions use the read text alone, excluding paths and edit text.
+type trialContext struct {
+	readPairs map[[2]string]bool
+	readBody  string
+	phrases   map[[2]string]bool
+	imports   map[string]bool
+}
+
+// A reviewed API may be written without backticks. Recognize lower camel
+// case, snake case and explicit calls. A product name such as GitHub or a
+// language such as TypeScript is not enough to narrow a general policy.
+var recentAPI = lazy(`\b(?:[a-z][a-z0-9]+(?:[A-Z][a-z]|_[a-z])\w*|[A-Za-z]\w{2,}\()`)
+
+// Don't spend a personal trial on the first unrelated file when the
+// decision itself identifies a narrower subject. Explicit scopes, accepted
+// decisions and general repository policies still apply at first touch.
+func recentReadApplies(it *entries.Item, v toolView, readText string, local *trialContext) bool {
+	e := it.Entry
+	if it.Level != "personal" || !e.LearnedTrial() || e.Source.Type != "review" ||
+		!repoWideScope(e) || len(e.When) != 0 || e.Practice != nil {
+		return true
+	}
+	names := recentAPI().FindAllString(e.OneLine, -1)
+	if len(names) == 0 {
+		return true
+	}
+	if shift.DocumentationPath(v.rel) {
+		readText = ""
+	}
+	for _, token := range names {
+		name := strings.TrimSuffix(token, "(")
+		if containsSymbol(v.rel, name) || containsSymbol(readText, name) {
+			return true
+		}
+	}
+	// Keep independent topic evidence (e.g. invoice totals). Remove the
+	// API first so a partial identifier can't match through its word pairs.
+	subject := recentAPI().ReplaceAllString(e.OneLine, ",")
+	return trialApplies(&entries.Entry{OneLine: subject}, v, readText, local)
+}
+
+// A library name in prose can be a single word. Require both a direct
+// instruction about that name and a matching import in the source window.
+// Do not turn arbitrary capitalized words into triggers.
+var trialLibrary = lazy(`^(?i:(?:(?:never|do not|don't|always|only) )?(?:introduce|use|prefer|avoid|import|add|replace)) ([A-Z][A-Za-z0-9_]{3,63})(?:[ ,;]|\.?$)`)
+var trialImport = lazy(`(?m)^[ \t]*(?:use|using|import|from)[ \t]+([A-Z][A-Za-z0-9_]{3,63})(?:(?:[.\\]|::)[A-Za-z_]|[ \t]+(?:from|import)\b)`)
+
+func trialApplies(e *entries.Entry, v toolView, readText string, local *trialContext) bool {
+	// A manual or changelog describes code, including old examples. Its
+	// path can itself be a target, but a mention is not a use of the API.
+	if shift.DocumentationPath(v.rel) {
+		readText, v.added, v.removed = "", "", ""
+	}
+	named := false
+	fileTarget := strings.Contains(e.OneLine, "`.")
+	for _, span := range backticked(e.OneLine) {
+		// Build and release are common words in source files. For a
+		// command with options, look for the actual invocation prefix.
+		if prefix, _, ok := strings.Cut(span, " -"); ok && prefix != "" {
+			named, fileTarget = true, false
+			for _, text := range []string{readText, v.added, v.removed} {
+				if containsSymbol(text, prefix) {
+					return true
+				}
+			}
+			continue
+		}
+		name, _, call := strings.Cut(span, "(")
+		if len(name) < 3 || !trialSymbol().MatchString(name) || !call && !strings.ContainsAny(name, "_.ABCDEFGHIJKLMNOPQRSTUVWXYZ") {
+			continue
+		}
+		named = true
+		fileTarget = fileTarget && !call && pathInText().FindString(name) == name
+		for _, text := range []string{v.rel, readText, v.added, v.removed} {
+			if containsSymbol(text, name) {
+				return true
+			}
+		}
+	}
+	// A second filename (e.g. README.md) does not have to occur in a
+	// matching file. A named API or command still needs its own evidence.
+	if fileTarget {
+		for _, target := range trialFileTarget().FindAllStringSubmatch(e.OneLine, 4) {
+			named = true
+			if strings.HasPrefix(v.rel, target[2]) && path.Ext(v.rel) == target[1] && path.Base(v.rel) != target[1] {
+				return true
+			}
+		}
+	}
+	if named {
+		return false
+	}
+	// Require neighboring terms in order. Never combine a path with
+	// contents, or removed text with added text, to manufacture a match.
+	// A package name in a manifest is weak topical evidence. Explicit
+	// names and commands have already been checked above.
+	if isManifest(v.rel) {
+		readText, v.added, v.removed = "", "", ""
+	}
+	if m := trialLibrary().FindStringSubmatch(e.OneLine); m != nil {
+		if local.imports == nil {
+			local.imports = map[string]bool{}
+			for _, text := range []string{readText, v.added, v.removed} {
+				for _, hit := range trialImport().FindAllStringSubmatch(boundedText(text, 16384), 128) {
+					local.imports[hit[1]] = true
+				}
+			}
+		}
+		if local.imports[m[1]] {
+			return true
+		}
+	}
+	if local.phrases == nil {
+		local.phrases = map[[2]string]bool{}
+		for _, text := range []string{v.rel, readText, v.added, v.removed} {
+			for phrase := range rank.ConnectedPairs(boundedText(text, 16384)) {
+				local.phrases[phrase] = true
+			}
+		}
+	}
+	for phrase := range rank.ConnectedPairs(e.OneLine) {
+		// A constructor keyword and the first word of its type are weak
+		// evidence on their own ("new tests" and "new TestClient()").
+		if phrase[0] != "new" && local.phrases[phrase] {
+			return true
+		}
+	}
+	return false
+}
+
+// A conditional trial can cover one subject in a shared directory. A read
+// of another subject should leave it available for a later read or edit.
+// Inspect only the condition, never the recommendation after the comma.
+var trialSubjectName = lazy(`\b(?:[A-Za-z]\w*[a-z][A-Z][a-z]\w*|[A-Za-z]\w*_[a-z]\w*)\b`)
+
+// Outside a quoted path, a closing parenthesis ends a call before
+// division. Keep the call visible even without spaces around the slash.
+var trialSubjectPath = lazy(`(?:[\x60"'][^\s\x60"']*|[^\s\x60"')]*)[/\\][^\s\x60"']+`)
+
+// A file kind or standalone language in "When writing TypeScript" applies
+// throughout the folder. Keep explicitly quoted API names as subjects.
+var trialFileKind = lazy(`^When writing [A-Z][A-Za-z0-9+#.-]*$|\b[A-Z][A-Za-z0-9_+#.-]* (?:source )?(?:files?|code)\b`)
+
+var reviewVariable = lazy("\x60([A-Z][A-Z0-9]*_[A-Z0-9_]+)\x60 (?i:environment variable|env var)\\b")
+
+func scopedReadApplies(it *entries.Item, v toolView, readText string, local *trialContext) bool {
+	e := it.Entry
+	if it.Level != "personal" || e.Status != "active" ||
+		e.Source.Type != "review" || !e.LearnedTrial() || len(e.When) != 0 || e.Practice != nil || it.HasPractice ||
+		scopeTier(it, v.rel) == tierFile {
+		return true
+	}
+	// A directory may contain many unrelated configuration options.
+	// A prefix of a quoted environment variable in the task or the
+	// tool output cannot identify the variable. Leave the trial for
+	// a window that actually names it. A removal counts too.
+	if e.Kind == "decision" && !strings.HasPrefix(e.OneLine, "When ") {
+		if names := reviewVariable().FindAllStringSubmatch(e.OneLine, 2); len(names) == 1 {
+			name := names[0][1]
+			if isEdit(v) && (v.added != "" || v.removed != "") {
+				return containsSymbol(v.added, name) || containsSymbol(v.removed, name)
+			}
+			if v.name == contract.ToolRead && readText != "" {
+				return containsSymbol(boundedText(readText, 16384), name)
+			}
+		}
+	}
+	if v.name != contract.ToolRead {
+		return true
+	}
+	condition, _, ok := strings.Cut(e.OneLine, ", ")
+	if !ok || !strings.HasPrefix(condition, "When ") || strings.Count(condition, "`")%2 != 0 {
+		return true
+	}
+	folder := false
+	for _, glob := range e.Scope {
+		if dir, ok := strings.CutSuffix(glob, "/**"); ok && strings.HasPrefix(v.rel, dir+"/") {
+			folder = true
+			break
+		}
+	}
+	if !folder {
+		return true
+	}
+	// Paths in the note, the tool and imports are not independent evidence.
+	condition = trialSubjectPath().ReplaceAllString(condition, ",")
+	condition = trialFileKind().ReplaceAllString(condition, ",")
+	if local.readPairs == nil {
+		local.readPairs = map[[2]string]bool{}
+		if !shift.DocumentationPath(v.rel) {
+			local.readBody = trialSubjectPath().ReplaceAllString(boundedText(readText, 16384), ",")
+			for pair := range rank.ConnectedPairs(local.readBody) {
+				local.readPairs[pair] = true
+			}
+		}
+	}
+	names := trialSubjectName().FindAllString(condition, -1)
+	if len(names) != 0 {
+		for _, name := range names {
+			if containsSymbol(local.readBody, name) {
+				return true
+			}
+		}
+		return false
+	}
+	// Stay with first touch when the clause gives no specific subject.
+	specific := false
+	for pair := range rank.ConnectedPairs(condition) {
+		if genericTrialTerm(pair[0]) || genericTrialTerm(pair[1]) {
+			continue
+		}
+		specific = true
+		if local.readPairs[pair] {
+			return true
+		}
+	}
+	return !specific
+}
+
+// ConnectedPairs emits stems, including chang for changing and updat for updating.
+func genericTrialTerm(word string) bool {
+	switch word {
+	case "add", "adding", "chang", "check", "edit", "fix", "fixing", "modify", "touch", "updat", "writ",
+		"any", "code", "file", "new", "exist", "other", "folder", "directori", "directory":
+		return true
+	}
+	return false
+}
+
+func containsSymbol(text, name string) bool {
+	for offset := 0; name != "" && offset < len(text); {
+		i := strings.Index(text[offset:], name)
+		if i < 0 {
+			break
+		}
+		i += offset
+		before, _ := utf8.DecodeLastRuneInString(text[:i])
+		after, _ := utf8.DecodeRuneInString(text[i+len(name):])
+		if !identifierRune(before) && !identifierRune(after) {
+			return true
+		}
+		offset = i + len(name)
+	}
+	return false
 }
 
 func learnedProse(e *entries.Entry) bool {

@@ -58,6 +58,8 @@ export interface StatusView {
   codeMapFailure?: string;
   /** Damaged hook databases the hooks set aside and replaced, newest last. Absent when there are none. */
   hooksSetAside?: { path: string; at: string }[];
+  /** Linked review sources no weekly check has read for 60 days: their learned rules are held back. */
+  lapsedSources?: number;
 }
 export interface StatusOptions extends LocationOptions { cwd?: string; env?: NodeJS.ProcessEnv; now?: number; }
 function attempt<T>(read: () => T): T | null { try { return read(); } catch { return null; } }
@@ -192,6 +194,8 @@ export function readStatus(options: StatusOptions = {}): StatusView {
                AND json_extract(params, '$.checkout')=? ORDER BY finished_at DESC, rowid DESC LIMIT 1
            ) ORDER BY batch DESC LIMIT 1`, projectId, root.root));
         if (index?.summary) view.fileIndex = index.summary;
+        const lapsed = attempt(() => lapsedSources(reader, projectId, now));
+        if (lapsed) view.lapsedSources = lapsed;
         const deep = attempt(() => deepAnalysisStatus(reader, projectId, now));
         view.deepAnalysis = deep?.text;
         if (deep?.paused) view.deepAnalysisPaused = true;
@@ -288,6 +292,7 @@ export function statusProblems(view: StatusView, now = Date.now()): string[] {
   if (view.repository && !view.knowledge) problems.push("Knowledge unknown: run mex check for details");
   if (view.knowledge && !view.knowledge.checks) problems.push("Cached checks unknown: run mex check for details");
   if (!view.background || !view.modelUse) problems.push("Background records unknown: run mex jobs --json for details");
+  if (view.lapsedSources) problems.push(lapsedSourcesLine(view.lapsedSources));
   const late = lateHookErrors(view.hookErrors, now, view.hooksSetAside);
   if (late.length > 0) {
     problems.push(`${late.length} hook error${late.length === 1 ? "" : "s"} in the last 7 days, since ${hookErrorDate(late[0]!.at)}: see the list above; if they repeat, run mex install and report the details`);
@@ -339,6 +344,21 @@ function hookErrorCodeLines(errors: HookErrors): string[] | null {
     lines.push(`  ${code}: ${count} since ${hookErrorDate(errors.codeSince?.[code] ?? errors.first)} · MEX could not finish a hook's work. If it repeats, report the details`);
   }
   return lines;
+}
+
+/** Must match the evaluator's lapse (native/check/learning.go LinkLapse). */
+const LINK_LAPSE_MS = 60 * 86_400_000;
+
+/** Linked review sources whose last successful read is older than the lapse. */
+function lapsedSources(reader: RecordReader, projectId: string, now: number): number {
+  const row = reader.get<{ count: number }>(`SELECT count(*) count FROM settings WHERE scope=? AND key GLOB 'learning.deep.url.*'
+    AND json_valid(value) AND json_extract(value,'$.state')='same' AND json_extract(value,'$.at')<?`, projectId, new Date(now - LINK_LAPSE_MS).toISOString());
+  return row?.count ?? 0;
+}
+
+/** Why learned rules are held back, and what brings them back. */
+export function lapsedSourcesLine(count: number): string {
+  return `${count} learned ${count === 1 ? "rule source has" : "rule sources have"} not been checked on GitHub for 60 days, so MEX holds those rules back. Check that \`gh auth status\` works here; MEX checks them again at its next background run.`;
 }
 
 /** One line for this repo. A thrown read means the record is unusable, so the caller prints nothing. */
@@ -398,6 +418,7 @@ export function formatStatus(view: StatusView, options: { doctor?: boolean; now?
     const k = view.knowledge;
     lines.push(k ? `  ${k.personal} personal notes · ${k.team} team entries · ${k.hints} hints from agent memory` : "  unknown");
     if (k) lines.push(k.checks ? `  Checks (cached): ${k.checks.held} hold · ${k.checks.changed} changed (sent as a pointer) · ${k.checks.broken} broken (held back) · ${k.checks.unknown} not checked yet` : "  Checks: unknown");
+    if (view.lapsedSources) lines.push(`  ! ${lapsedSourcesLine(view.lapsedSources)}`);
     if (view.deepAnalysis && view.deepAnalysisPaused) {
       const finding = { state: "attention" as const, text: view.deepAnalysis, commands: true };
       lines.push(...(options.rich ? options.rich.rows([finding]) : renderFindings([finding], options.mode ?? { plain: true, ascii: !!options.ascii, color: false, width: undefined })));

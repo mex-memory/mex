@@ -149,6 +149,9 @@ func VerifyAnchors(ev contract.Event, env Environment) []Anchor {
 		}
 		out = append(out, a)
 	}
+	if len(out) == 1 && out[0].Kind == "path" && out[0].Line == 0 && ev.AgentID == "" {
+		suggestImplementation(ev, idx, &out[0])
+	}
 	return out
 }
 
@@ -252,6 +255,11 @@ type answerCard struct {
 }
 
 func anchorCard(anchors []Anchor) []answerCard {
+	if len(anchors) == 1 && anchors[0].Kind == "path" && anchors[0].Signature != "" {
+		a := anchors[0]
+		text := fmt.Sprintf("Related definition at %s:%d (%s).", a.Path, a.Line, a.Signature)
+		return []answerCard{{surface: "prompt-anchor", text: text, id: "mex:anchor:" + contentHash(text)[7:31], target: record.SurfaceTarget{Paths: []string{a.Path}, Start: a.Line, End: a.Line}}}
+	}
 	for _, a := range anchors {
 		if a.Kind == "identifier" && a.Signature != "" {
 			text := fmt.Sprintf("%s:%d %s", a.Path, a.Line, a.Signature)

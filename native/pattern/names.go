@@ -3,6 +3,7 @@ package pattern
 import (
 	"regexp"
 	"strings"
+	"sync"
 )
 
 // What a pattern names, and where it sits in the reviewed code. A reviewer
@@ -12,7 +13,7 @@ import (
 
 // keywords are words that name no particular code: language keywords,
 // built-in types and values across the languages MEX reads.
-var keywords = setOf(`
+const keywordList = `
 	break case chan const continue default defer else fallthrough for func go goto if import interface map package range return select struct switch type var
 	bool byte rune string int int8 int16 int32 int64 uint uint8 uint16 uint32 uint64 uintptr float32 float64 complex64 complex128 error any nil true false iota
 	len cap make new append copy delete panic recover print println close min max clear
@@ -22,42 +23,49 @@ var keywords = setOf(`
 	True False None Self String Vec Option Some Ok Err Result Box
 	fn mut pub impl use mod match loop where crate trait dyn ref move unsafe extern i8 i16 i32 i64 i128 isize u8 u16 u32 u64 u128 usize f32 f64
 	TODO FIXME
-`)
+`
 
-func setOf(s string) map[string]bool {
+var keywords = sync.OnceValue(func() map[string]bool {
 	out := map[string]bool{}
-	for _, w := range strings.Fields(s) {
+	for _, w := range strings.Fields(keywordList) {
 		out[w] = true
 	}
 	return out
+})
+
+// Hook processes that never check a rule need none of these expressions.
+func lazy(expr string) func() *regexp.Regexp {
+	return sync.OnceValue(func() *regexp.Regexp { return regexp.MustCompile(expr) })
 }
 
 var (
-	metaRun  = regexp.MustCompile(`\$\$\$\w*|\$[A-Z_][A-Z0-9_]*`)
-	wordRun  = regexp.MustCompile(`[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*`)
-	shortVar = regexp.MustCompile(`([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*:=`)
-	declVar  = regexp.MustCompile(`\b(?:var|let|const|val|let\s+mut)\s+([A-Za-z_]\w*)`)
-	declDest = regexp.MustCompile(`\b(?:var|let|const)\s*[{\[]([^}\]]*)[}\]]`)
-	forVar   = regexp.MustCompile(`\bfor\s*\(?\s*(?:const|let|var)?\s*([A-Za-z_]\w*)(?:\s*,\s*([A-Za-z_]\w*))?\s*(?::=|\bin\b|\bof\b)`)
-	assigned = regexp.MustCompile(`(?m)^\s*([A-Za-z_]\w*)\s*[-+*/|&]?=[^=]`)
+	metaRun  = lazy(`\$\$\$\w*|\$[A-Z_][A-Z0-9_]*`)
+	wordRun  = lazy(`[A-Za-z_\x80-\xff][A-Za-z0-9_\x80-\xff]*`)
+	shortVar = lazy(`([A-Za-z_]\w*(?:\s*,\s*[A-Za-z_]\w*)*)\s*:=`)
+	declVar  = lazy(`\b(?:var|let|const|val|let\s+mut)\s+([A-Za-z_]\w*)`)
+	declDest = lazy(`\b(?:var|let|const)\s*[{\[]([^}\]]*)[}\]]`)
+	forVar   = lazy(`\bfor\s*\(?\s*(?:const|let|var)?\s*([A-Za-z_]\w*)(?:\s*,\s*([A-Za-z_]\w*))?\s*(?::=|\bin\b|\bof\b)`)
+	assigned = lazy(`(?m)^\s*([A-Za-z_]\w*)\s*[-+*/|&]?=[^=]`)
 	// Parameter lists: Go functions and methods (receiver too), function
 	// literals, JavaScript functions and arrows, Python and Rust.
-	params = []*regexp.Regexp{
-		regexp.MustCompile(`\bfunc\s*\(([^()]*)\)\s*[A-Za-z_]`),
-		regexp.MustCompile(`\bfunc\s*(?:\([^()]*\)\s*)?[A-Za-z_]\w*\s*(?:\[[^\]]*\])?\s*\(([^()]*)\)`),
-		regexp.MustCompile(`\bfunc\s*\(([^()]*)\)\s*[^A-Za-z_\s]`),
-		regexp.MustCompile(`\bfunction\b[^(]*\(([^()]*)\)`),
-		regexp.MustCompile(`\(([^()]*)\)\s*(?::\s*[^=;{]+)?=>`),
-		regexp.MustCompile(`\b([A-Za-z_]\w*)\s*=>`),
-		regexp.MustCompile(`\bdef\s+\w+\s*\(([^()]*)\)`),
-		regexp.MustCompile(`\bfn\s+\w+\s*(?:<[^>]*>)?\s*\(([^()]*)\)`),
-	}
+	params = sync.OnceValue(func() []*regexp.Regexp {
+		return []*regexp.Regexp{
+			regexp.MustCompile(`\bfunc\s*\(([^()]*)\)\s*[A-Za-z_]`),
+			regexp.MustCompile(`\bfunc\s*(?:\([^()]*\)\s*)?[A-Za-z_]\w*\s*(?:\[[^\]]*\])?\s*\(([^()]*)\)`),
+			regexp.MustCompile(`\bfunc\s*\(([^()]*)\)\s*[^A-Za-z_\s]`),
+			regexp.MustCompile(`\bfunction\b[^(]*\(([^()]*)\)`),
+			regexp.MustCompile(`\(([^()]*)\)\s*(?::\s*[^=;{]+)?=>`),
+			regexp.MustCompile(`\b([A-Za-z_]\w*)\s*=>`),
+			regexp.MustCompile(`\bdef\s+\w+\s*\(([^()]*)\)`),
+			regexp.MustCompile(`\bfn\s+\w+\s*(?:<[^>]*>)?\s*\(([^()]*)\)`),
+		}
+	})
 )
 
 // patternWords are the identifiers a pattern names, metavariables left out.
 // Words inside strings count: `from 'moment'` names moment.
 func patternWords(p string) []string {
-	return wordRun.FindAllString(metaRun.ReplaceAllString(p, " "), -1)
+	return wordRun().FindAllString(metaRun().ReplaceAllString(p, " "), -1)
 }
 
 // distinctive reports whether a word names something of its own: not a
@@ -67,7 +75,7 @@ func distinctive(w string) bool {
 		return false
 	}
 	// Case matters: Go's assert.Assert is a name, Python's assert a keyword.
-	return !keywords[w]
+	return !keywords()[w]
 }
 
 // declaredNames are the local variables and parameters code declares or
@@ -84,41 +92,41 @@ func declaredNames(code string) map[string]bool {
 				if w == "mut" || w == "self" || w == "ref" {
 					continue
 				}
-				if m := wordRun.FindString(w); m != "" {
+				if m := wordRun().FindString(w); m != "" {
 					out[m] = true
 				}
 				break
 			}
 		}
 	}
-	for _, m := range shortVar.FindAllStringSubmatch(code, -1) {
+	for _, m := range shortVar().FindAllStringSubmatch(code, -1) {
 		add(m[1])
 	}
-	for _, m := range declVar.FindAllStringSubmatch(code, -1) {
+	for _, m := range declVar().FindAllStringSubmatch(code, -1) {
 		out[m[1]] = true
 	}
-	for _, m := range declDest.FindAllStringSubmatch(code, -1) {
+	for _, m := range declDest().FindAllStringSubmatch(code, -1) {
 		for _, part := range strings.Split(m[1], ",") {
 			// `{ a: b }` binds b; `{ a }` and `[a]` bind a.
 			if i := strings.LastIndex(part, ":"); i >= 0 {
 				part = part[i+1:]
 			}
-			if w := wordRun.FindString(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(part), "..."))); w != "" {
+			if w := wordRun().FindString(strings.TrimSpace(strings.TrimPrefix(strings.TrimSpace(part), "..."))); w != "" {
 				out[w] = true
 			}
 		}
 	}
-	for _, m := range forVar.FindAllStringSubmatch(code, -1) {
+	for _, m := range forVar().FindAllStringSubmatch(code, -1) {
 		for _, w := range m[1:] {
 			if w != "" {
 				out[w] = true
 			}
 		}
 	}
-	for _, m := range assigned.FindAllStringSubmatch(code, -1) {
+	for _, m := range assigned().FindAllStringSubmatch(code, -1) {
 		out[m[1]] = true
 	}
-	for _, re := range params {
+	for _, re := range params() {
 		for _, m := range re.FindAllStringSubmatch(code, -1) {
 			add(m[1])
 		}
@@ -174,29 +182,29 @@ func plainWord(p string) (string, bool) {
 }
 
 var (
-	declaredSymbol = regexp.MustCompile(`(?m)(?:\bfunc\s+(?:\([^)\n]*\)\s*)?|\b(?:function|fn|def|class|struct|interface|trait|enum)\s+|\btype\s+)([A-Za-z_][A-Za-z0-9_]*)`)
-	importDefault  = regexp.MustCompile(`(?m)\bimport\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\b`)
-	importNamed    = regexp.MustCompile(`\bimport\s*(?:type\s*)?\{([^}]*)\}`)
-	importPython   = regexp.MustCompile(`(?m)^\s*(?:import|from\s+\S+\s+import)\s+([^\n#]+)`)
+	declaredSymbol = lazy(`(?m)(?:\bfunc\s+(?:\([^)\n]*\)\s*)?|\b(?:function|fn|def|class|struct|interface|trait|enum)\s+|\btype\s+)([A-Za-z_][A-Za-z0-9_]*)`)
+	importDefault  = lazy(`(?m)\bimport\s+([A-Za-z_][A-Za-z0-9_]*)\s+from\b`)
+	importNamed    = lazy(`\bimport\s*(?:type\s*)?\{([^}]*)\}`)
+	importPython   = lazy(`(?m)^\s*(?:import|from\s+\S+\s+import)\s+([^\n#]+)`)
 )
 
 func namedSymbol(name, code string) bool {
-	for _, m := range declaredSymbol.FindAllStringSubmatch(code, -1) {
+	for _, m := range declaredSymbol().FindAllStringSubmatch(code, -1) {
 		if m[1] == name {
 			return true
 		}
 	}
-	for _, m := range importDefault.FindAllStringSubmatch(code, -1) {
+	for _, m := range importDefault().FindAllStringSubmatch(code, -1) {
 		if m[1] == name {
 			return true
 		}
 	}
-	for _, m := range importNamed.FindAllStringSubmatch(code, -1) {
+	for _, m := range importNamed().FindAllStringSubmatch(code, -1) {
 		if binding(m[1])[name] {
 			return true
 		}
 	}
-	for _, m := range importPython.FindAllStringSubmatch(code, -1) {
+	for _, m := range importPython().FindAllStringSubmatch(code, -1) {
 		if binding(m[1])[name] {
 			return true
 		}
@@ -212,15 +220,15 @@ func binding(list string) map[string]bool {
 		if i := strings.LastIndex(part, " as "); i >= 0 {
 			part = strings.TrimSpace(part[i+4:])
 		}
-		if w := wordRun.FindString(part); w != "" {
+		if w := wordRun().FindString(part); w != "" {
 			out[w] = true
 		}
 	}
 	return out
 }
 
-var scopedCall = regexp.MustCompile(`(?:^|\s)(?:[A-Za-z_$][\w$]*\.)+[A-Za-z_$][\w$]*\s*\(`)
-var namedCall = regexp.MustCompile(`^[A-Za-z_$][\w$]{2,}\s*\(`)
+var scopedCall = lazy(`(?:^|\s)(?:[A-Za-z_$][\w$]*\.)+[A-Za-z_$][\w$]*\s*\(`)
+var namedCall = lazy(`^[A-Za-z_$][\w$]{2,}\s*\(`)
 
 func preciseCodeShape(p string) bool {
 	p = strings.TrimSpace(p)
@@ -228,11 +236,11 @@ func preciseCodeShape(p string) bool {
 	case "<=", ">=", "==", "!=", "===", "!==":
 		return true
 	}
-	if scopedCall.MatchString(p) {
+	if scopedCall().MatchString(p) {
 		return true
 	}
 	words := patternWords(p)
-	return len(words) > 0 && namedCall.MatchString(p) && !keywords[words[0]]
+	return len(words) > 0 && namedCall().MatchString(p) && !keywords()[words[0]]
 }
 
 func matchesAnchor(before, after, anchor string, spans [][2]int) bool {

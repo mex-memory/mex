@@ -120,7 +120,10 @@ describe("learned routing", () => {
     const learned = team("mx_deeprelease");
     learned.entry.text = body;
     learned.entry.mex.one_line = claim;
-    const { selected } = selectNative([learned], new Map([["team/mx_deeprelease", "held"]]), { learnedAlwaysOn: true });
+    // Selection keeps learned rules out; the plan still renders what it is
+    // given, as an older build gave it.
+    expect(selectNative([learned], new Map([["team/mx_deeprelease", "held"]])).selected).toEqual([]);
+    const selected = [{ ...learned, repoWide: true as const }];
     const root = repo({ "AGENTS.md": "Repository instructions." });
     const plan = planNative(root, ["claude-code", "codex"], selected, false, [], true);
     const line = `- ${claim} <!-- mex:mx_deeprelease -->`;
@@ -152,9 +155,10 @@ describe("learned routing", () => {
     const ordinary = mine("mx_plain01", "src/**");
     const pattern = team("mx_deepcode", "src/**");
     pattern.entry.mex.when = [{ type: "anti", match: "literal", pattern: "oldAccessor()" }];
-    const { selected } = selectNative([process, folder, ordinary, pattern, team("mx_deepunchecked")],
-      new Map([["team/mx_deeproot", "held"], ["personal/mx_deepfolder", "held"], ["team/mx_deepcode", "held"]]), { learnedAlwaysOn: true });
-    expect(selected.map(candidate => candidate.entry.mex.id)).not.toContain("mx_deepunchecked");
+    const { selected: chosen } = selectNative([process, folder, ordinary, pattern, team("mx_deepunchecked")],
+      new Map([["team/mx_deeproot", "held"], ["personal/mx_deepfolder", "held"], ["team/mx_deepcode", "held"]]));
+    expect(chosen.map(candidate => candidate.entry.mex.id)).toEqual(["mx_plain01"]);
+    const selected = [process, folder, ordinary];
     const root = repo();
     const agents = ["codex", "claude-code", "copilot"] as const;
     for (const agent of agents) {

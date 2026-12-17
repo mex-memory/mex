@@ -2,6 +2,7 @@
 package rank
 
 import (
+	"iter"
 	"strings"
 	"unicode"
 )
@@ -25,8 +26,9 @@ func stem(w string) string {
 	}
 	return w
 }
-func Tokens(text string) []string {
+func splitCase(text string) string {
 	var split strings.Builder
+	split.Grow(len(text))
 	var prev rune
 	for _, r := range text {
 		if unicode.IsUpper(r) && unicode.IsLower(prev) {
@@ -35,14 +37,60 @@ func Tokens(text string) []string {
 		split.WriteRune(unicode.ToLower(r))
 		prev = r
 	}
+	return split.String()
+}
+
+func separator(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }
+
+func significant(w string) bool {
+	return len(w) > 2 && !strings.Contains(" "+stopWords+" ", " "+w+" ")
+}
+
+func Tokens(text string) []string {
 	var out []string
-	for _, w := range strings.FieldsFunc(split.String(), func(r rune) bool { return !unicode.IsLetter(r) && !unicode.IsDigit(r) }) {
-		if len(w) > 2 && !strings.Contains(" "+stopWords+" ", " "+w+" ") {
+	for w := range strings.FieldsFuncSeq(splitCase(text), separator) {
+		if significant(w) {
 			out = append(out, stem(w))
 		}
 	}
 	return out
 }
+
+// ConnectedPairs keeps the ranker's vocabulary but stops at code and
+// line boundaries. A call and its argument are not a phrase. Identifier
+// compounds, package paths and ordinary prose stay connected.
+func ConnectedPairs(text string) iter.Seq[[2]string] {
+	return func(yield func([2]string) bool) {
+		s := splitCase(text)
+		start, prev := -1, ""
+		emit := func(end int) bool {
+			if start == -1 || !significant(s[start:end]) {
+				return true
+			}
+			word := stem(s[start:end])
+			ok := prev == "" || prev == word || yield([2]string{prev, word})
+			prev = word
+			return ok
+		}
+		for i, r := range s {
+			if !separator(r) {
+				if start == -1 {
+					start = i
+				}
+				continue
+			}
+			if !emit(i) {
+				return
+			}
+			start = -1
+			if strings.ContainsRune("\n\r()[]{}\"'`;,=<>|&!?+*:%", r) {
+				prev = ""
+			}
+		}
+		emit(len(s))
+	}
+}
+
 func windows(s string) []string {
 	words := strings.Fields(s)
 	if len(words) <= 60 {

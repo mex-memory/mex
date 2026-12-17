@@ -1,6 +1,7 @@
 package check
 
 import (
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"math"
@@ -90,31 +91,6 @@ func (ev *Evaluator) scopeCheck(c Check) CheckResult {
 		return CheckResult{Status: Gone, Reason: "no indexed files match the scope", Now: 0}
 	}
 	return CheckResult{Status: Pass, Now: len(paths)}
-}
-
-// CandidateVerdict checks the scope exception only for a selected candidate
-// without a settled verdict. A missing cache is not evidence that fix and
-// fixture checks passed.
-func CandidateVerdict(checkout, directory, project string, ix Index, entry *entries.Entry) (string, bool) {
-	e := &Entry{ID: entry.ID, Status: entry.Status, When: entry.When}
-	for _, c := range entry.Checks {
-		e.Checks = append(e.Checks, Check{Kind: c.Kind, Role: c.Role, Target: c.Target, Saw: c.Saw, Files: c.Files})
-	}
-	ev, err := NewEvaluator(checkout)
-	if err != nil {
-		return Unknown, false
-	}
-	defer ev.Close()
-	closeRecords, _ := ev.useURLRecords(directory, project, false)
-	defer closeRecords()
-	ev.UseIndex(ix)
-	result := ev.Evaluate(e)
-	for _, c := range result.Checks {
-		if c.Kind == "scope" && c.Status == Pass {
-			return result.Verdict, true
-		}
-	}
-	return result.Verdict, false
 }
 
 func normalizeQuote(s string) string { return strings.Join(strings.Fields(s), " ") }
@@ -362,6 +338,16 @@ func (ev *Evaluator) untilCheck(c Check) CheckResult {
 type urlObservation struct {
 	State string `json:"state"`
 	At    string `json:"at"`
+	Hash  string `json:"hash"`
+	Basis string `json:"basis"`
+}
+
+func urlDigest(value string) bool {
+	if len(value) != 71 || !strings.HasPrefix(value, "sha256:") {
+		return false
+	}
+	_, err := hex.DecodeString(value[7:])
+	return err == nil && strings.ToLower(value) == value
 }
 
 // Open the record only when a URL check is evaluated, then use a consistent
@@ -391,9 +377,12 @@ func (ev *Evaluator) useURLRecords(directory, project string, explicit bool) (cl
 		if db == nil {
 			return urlObservation{}, false
 		}
-		key := "learning.deep.url." + strings.TrimPrefix(hashBytes([]byte(url+"\n"+capturedHash)), "sha256:")
-		row, seen := cache[key]
-		if !seen {
+		read := func(hash string) urlObservation {
+			key := "learning.deep.url." + strings.TrimPrefix(URLRowDigest(url, hash), "sha256:")
+			if row, seen := cache[key]; seen {
+				return row
+			}
+			var row urlObservation
 			raw, _, err := db.BoundedSetting(project, key, 512)
 			if err != nil {
 				readErr = err
@@ -401,10 +390,24 @@ func (ev *Evaluator) useURLRecords(directory, project string, explicit bool) (cl
 			if json.Unmarshal([]byte(raw), &row) != nil {
 				row = urlObservation{}
 			}
-			if _, err := time.Parse(time.RFC3339Nano, row.At); err != nil {
+			if _, err := time.Parse(time.RFC3339Nano, row.At); err != nil && row.Basis == "" {
 				row = urlObservation{}
 			}
 			cache[key] = row
+			return row
+		}
+		row := read(capturedHash)
+		if urlDigest(row.Basis) && row.Basis != capturedHash {
+			basis := row.Basis
+			row = read(basis)
+			switch {
+			case row.Basis != "":
+				return urlObservation{}, false
+			case row.State == "edited" && row.Hash == capturedHash:
+				row.State = "same"
+			case row.State == "same":
+				row.State, row.Hash = "edited", basis
+			}
 		}
 		return row, row.State != ""
 	}
@@ -420,18 +423,47 @@ func (ev *Evaluator) useURLRecords(directory, project string, explicit bool) (cl
 		}
 }
 
+// LinkLapse is how long a linked source's last successful observation keeps
+// its rule. A review comment is rarely retracted and the code checks decide
+// what is true now, so a few weeks offline must not silence every review
+// rule. Past this, nobody has looked for months and the rule is withheld.
+const LinkLapse = 60 * 24 * time.Hour
+
+// linkLapsed reports an observation time that is missing, unreadable or
+// older than LinkLapse.
+func linkLapsed(at string) bool {
+	when, err := time.Parse(time.RFC3339Nano, at)
+	return err != nil || time.Since(when) > LinkLapse
+}
+
+// An edited source can be rebaselined only from a recent observation of
+// the new hash. Its age limit also bounds a cached model confirmation.
+func (row urlObservation) currentEdit(captured string) bool {
+	at, err := time.Parse(time.RFC3339Nano, row.At)
+	return err == nil && time.Since(at) <= 14*24*time.Hour && urlDigest(row.Hash) && row.Hash != captured
+}
+
+// URLRowDigest names the record row the weekly pass keeps for one source.
+func URLRowDigest(url, hash string) string { return hashBytes([]byte(url + "\n" + hash)) }
+
+// LinkLapsedReason is the check's reason once the weekly link check has not
+// succeeded for LinkLapse. Status and recall show it.
+const LinkLapsedReason = "no weekly check of the linked source has succeeded for 60 days"
+
 func (ev *Evaluator) urlCheck(c Check) CheckResult {
 	if ev.urlSource != nil {
 		captured := str(c.Saw, "hash")
 		if row, ok := ev.urlSource(str(c.Target, "url"), captured); ok {
 			switch row.State {
 			case "same":
-				at, err := time.Parse(time.RFC3339Nano, row.At)
-				if err != nil || time.Since(at) > 14*24*time.Hour {
-					return CheckResult{Status: Floor, Reason: "the linked source check is stale"}
+				if linkLapsed(row.At) {
+					return CheckResult{Status: Floor, Reason: LinkLapsedReason}
 				}
 				return CheckResult{Status: Pass, Now: captured}
 			case "edited":
+				if row.currentEdit(captured) {
+					return CheckResult{Status: Fail, Reason: "the linked source was edited", Now: row.Hash}
+				}
 				return CheckResult{Status: Fail, Reason: "the linked source was edited"}
 			case "deleted":
 				return CheckResult{Status: Gone, Reason: "the linked source no longer exists"}

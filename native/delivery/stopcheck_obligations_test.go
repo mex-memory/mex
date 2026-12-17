@@ -90,6 +90,12 @@ func runObligationCases(t *testing.T, commands []string, cases []obligationCase,
 	}
 }
 
+func TestStopObligationRequiresRunnerSelector(t *testing.T) {
+	runObligationCases(t, []string{"tox -e", "uv run tox -e -- tests", "pytest -k", "tox -e unit"}, []obligationCase{
+		{name: "ignore incomplete selectors in saved commands", rows: []record.JournalRow{editRow("src/client.py")}, asks: []string{"tox -e unit"}},
+	})
+}
+
 // The wide bundle: each command checks only what it names.
 func TestStopObligationJudgesEachCommandOfABundle(t *testing.T) {
 	commands := []string{

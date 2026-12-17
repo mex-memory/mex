@@ -37,8 +37,8 @@ export interface FailPassRead { proposals: Proposal[]; through: number; more: bo
  * New transitions in this checkout after the cursor. A session is read from its
  * start (bounded), so a failure before the cursor still pairs with a pass after
  * it; only transitions that completed after the cursor are proposed. Scripted
- * sessions and paused sessions never count. Subagent rows and MEX's own runs
- * are never in the journal (the hook leaves them out).
+ * sessions and paused sessions never count. A subagent's edits are stored
+ * under a mex:sub session and are not read here.
  */
 export function readFailPass(writer: RecordWriter, project: string, checkout: string): FailPassRead | undefined {
   const hooks = openHooksReadOnly({ home: writer.location.home });
@@ -46,7 +46,7 @@ export function readFailPass(writer: RecordWriter, project: string, checkout: st
     if (!hooks || hooks.diagnostic) return undefined;
     const after = cursor(writer, project, checkout);
     const page = hooks.all<{ id: number; session_id: string }>(`SELECT j.id,j.session_id FROM journal j JOIN sessions s ON s.session_id=j.session_id
-      WHERE s.project_id=? AND s.checkout=? AND j.id>? AND j.kind IN ('command','edit') ORDER BY j.id LIMIT ?`, project, checkout, after, FAIL_PASS_LIMITS.rows);
+      WHERE s.project_id=? AND s.checkout=? AND j.id>? AND j.kind IN ('command','edit') AND s.session_id NOT LIKE 'mex:%' ORDER BY j.id LIMIT ?`, project, checkout, after, FAIL_PASS_LIMITS.rows);
     const through = page.at(-1)?.id ?? after;
     const proposals = new Map<string, Proposal>();
     let skipped = 0;

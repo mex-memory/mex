@@ -252,16 +252,37 @@ func TestURLSourceObservations(t *testing.T) {
 			}
 		})
 	}
-	t.Run("older than 14 days", func(t *testing.T) {
+	observedDaysAgo := func(state string, days int) {
 		ev.urlSource = func(got, captured string) (urlObservation, bool) {
 			if got != url || captured != hash {
 				t.Fatalf("asked for %s with %s", got, captured)
 			}
-			return urlObservation{State: "same", At: time.Now().UTC().Add(-15 * 24 * time.Hour).Format(time.RFC3339Nano)}, true
+			return urlObservation{State: state, At: time.Now().UTC().Add(-time.Duration(days) * 24 * time.Hour).Format(time.RFC3339Nano)}, true
 		}
+	}
+	// Two weeks offline is not news about the source: the code checks decide.
+	t.Run("15 days without a check", func(t *testing.T) {
+		observedDaysAgo("same", 15)
+		if r := ev.Evaluate(&Entry{Status: "active", Checks: []Check{c}}); r.Verdict != Held || r.Checks[0].Status != Pass {
+			t.Fatalf("an observation 15 days old must still pass: %+v", r)
+		}
+	})
+	t.Run("61 days without a check", func(t *testing.T) {
+		observedDaysAgo("same", 61)
 		r := ev.Evaluate(&Entry{Status: "active", Checks: []Check{c}})
-		if r.Verdict != Unknown || r.Checks[0].Status != Floor || r.Checks[0].Reason != "the linked source check is stale" {
-			t.Fatalf("an observation older than 14 days must not pass: %+v", r)
+		if r.Verdict != Unknown || r.Checks[0].Status != Floor || r.Checks[0].Reason != LinkLapsedReason {
+			t.Fatalf("an observation older than 60 days must not pass: %+v", r)
+		}
+	})
+	// A known edit or deletion is news, however long ago it was seen.
+	t.Run("an old edit still counts", func(t *testing.T) {
+		observedDaysAgo("edited", 90)
+		if r := ev.Evaluate(&Entry{Status: "active", Checks: []Check{c}}); r.Verdict != Changed || r.Checks[0].Status != Fail {
+			t.Fatalf("an old edit must still fail the check: %+v", r)
+		}
+		observedDaysAgo("deleted", 90)
+		if r := ev.Evaluate(&Entry{Status: "active", Checks: []Check{c}}); r.Checks[0].Status != Gone {
+			t.Fatalf("an old deletion must still count: %+v", r)
 		}
 	})
 }

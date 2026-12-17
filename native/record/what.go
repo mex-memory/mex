@@ -582,7 +582,7 @@ func ReadWhat(file, session, project, checkout string) (WhatSummary, error) {
 		return out, futureSchema("hooks.db", version)
 	}
 	if session == "" {
-		err = db.QueryRowContext(ctx, `SELECT session_id FROM sessions WHERE project_id=? AND checkout=? ORDER BY last_seen_at DESC,session_id LIMIT 1`, project, checkout).Scan(&out.Session)
+		err = db.QueryRowContext(ctx, `SELECT session_id FROM sessions WHERE project_id=? AND checkout=? AND session_id NOT LIKE 'mex:%' ORDER BY last_seen_at DESC,session_id LIMIT 1`, project, checkout).Scan(&out.Session)
 		if err != nil {
 			return out, nil
 		}

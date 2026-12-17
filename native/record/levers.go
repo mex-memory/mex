@@ -92,6 +92,16 @@ func (h *Hooks) UpdateLeverState(agent, session, subagent string, now time.Time,
 			return err
 		}
 	}
+	// A committed topic update can outlast the caller's deadline.
+	// Confirm it on this connection before accepting the nudge. Never
+	// repeat update or use an older session row as proof.
+	if nudge && next != nil {
+		observation, commitErr := commitDelivery(ctx, c, true)
+		if commitErr != nil && confirmedDelivery(c, nil, observation, commitErr) {
+			return nil
+		}
+		return commitErr
+	}
 	_, err = c.ExecContext(ctx, "COMMIT")
 	return err
 }

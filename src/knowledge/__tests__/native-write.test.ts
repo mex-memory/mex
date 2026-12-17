@@ -83,6 +83,78 @@ describe("writing native files", () => {
     expect(result.kept).toContain("AGENTS.md");
   });
 
+  function convertedCheckout(autocrlf = true) {
+    const { root } = setup();
+    const path = ".claude/rules/mex.md";
+    const options = { root, only: "shared" as const };
+    gitIn(root, "config", "core.safecrlf", "false");
+    gitIn(root, "config", "core.autocrlf", String(autocrlf));
+    if (!autocrlf) writeFileSync(join(root, ".gitattributes"), "*.md text eol=crlf\n");
+    const plan = (id?: string) => planNative(root, ["claude-code"], id ? [team(id)] : []);
+    expect(writeNative(plan("mx_deepkeep1"), options).written).toContain(path);
+    const original = read(root, path);
+    gitIn(root, "add", "-f", "--", path, ".mex/native.json");
+    unlinkSync(join(root, path));
+    gitIn(root, "checkout-index", "--", path);
+    const clone = read(root, path);
+    expect(clone).toBe(original.replace(/\n/gu, "\r\n"));
+    expect(clone).not.toBe(original);
+    return { root, path, plan, options, clone };
+  }
+
+  it("recognizes the unchanged shared rule in a CRLF checkout without rewriting it", () => {
+    const { root, path, plan, options, clone } = convertedCheckout();
+    expect(writeNative(plan("mx_deepkeep1"), options).unchanged).toContain(path);
+    expect(read(root, path)).toBe(clone);
+    expect(writeNative(plan(), { ...options, preserveTrackedLearned: true }).kept).toContain(path);
+    expect(read(root, path)).toBe(clone);
+    expect(writeNative(plan("mx_other01"), options).written).toContain(path);
+    expect(read(root, path)).toContain("mx_other01");
+  });
+
+  it("removes an unchanged generated CRLF rule checked out through Git attributes", () => {
+    const { root, path, plan, options } = convertedCheckout(false);
+    expect(writeNative(plan(), options).removed).toContain(path);
+    expect(existsSync(join(root, path))).toBe(false);
+  });
+
+  it.each(["edit", "mixed", "staged", "untracked", "manual"])("protects %s changes to a CRLF generated file", what => {
+    const { root, path, plan, options, clone } = convertedCheckout();
+    if (what === "manual") gitIn(root, "config", "core.autocrlf", "false");
+    if (what === "untracked") gitIn(root, "rm", "--cached", "-q", "-f", "--", path);
+    if (what === "staged") {
+      writeFileSync(join(root, path), clone + "Different.\r\n");
+      gitIn(root, "add", "-f", "--", path);
+    }
+    const edited = what === "edit" ? clone + "Mine.\r\n" : what === "mixed" ? clone.replace("\r\n", "\n") : clone;
+    writeFileSync(join(root, path), edited);
+    expect(writeNative(plan("mx_other01"), options).kept).toContain(path);
+    expect(writeNative(plan(), options).kept).toContain(path);
+    expect(read(root, path)).toBe(edited);
+  });
+
+  it("updates a tracked rule file that keeps its learned lines and will not drop those lines", () => {
+    const { root, project } = setup();
+    const learned = team("mx_deepkeep1");
+    const human = team("mx_human01");
+    const options = { root, projectDirectory: project, preserveTrackedLearned: true };
+    writeNative(planNative(root, ["codex"], [learned, human]), options);
+    const path = "AGENTS.md";
+    expect(read(root, path)).toContain("<!-- mex:mx_deepkeep1 -->");
+    execFileSync("git", ["-C", root, "add", "--", path]);
+    const revised = team("mx_human01");
+    revised.entry.text = "Rule mx_human01 revised.";
+    revised.entry.mex.one_line = revised.entry.text;
+    const updated = writeNative(planNative(root, ["codex"], [learned, revised]), options);
+    expect(read(root, path)).toContain("Rule mx_human01 revised.");
+    expect(read(root, path)).toContain("<!-- mex:mx_deepkeep1 -->");
+    expect(updated.kept).not.toContain(path);
+    const dropped = writeNative(planNative(root, ["codex"], [revised]), options);
+    expect(read(root, path)).toContain("<!-- mex:mx_deepkeep1 -->");
+    expect(dropped.kept).toContain(path);
+    expect(dropped.notes.join("\n")).toContain("shared knowledge review");
+  });
+
   it("never writes personal content into a tracked generated file", () => {
     const { root, project } = setup();
     writeNative(planNative(root, ["claude-code"], [mine("mx_note01")]), { root, projectDirectory: project });

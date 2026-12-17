@@ -7,6 +7,8 @@ import { stageReview, reviewQuiet } from "../review/state.js";
 import { learningMetadata } from "../filter/metadata.js";
 import { containedDirectory, replaceEntryFile } from "../knowledge/files.js";
 import { vetRewrite, type ObserveChecks } from "../knowledge/gate.js";
+import { learnedRefusalKey } from "../knowledge/mutations.js";
+import { noteKey } from "../learn-deeper/coverage.js";
 import { prepareTeamWrite, applyTeamWrite, teamEntry } from "../knowledge/team.js";
 import type { NativeReport } from "../knowledge/check.js";
 import { openHooksReadOnly, type RecordWriter } from "../record/index.js";
@@ -173,10 +175,12 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
     let rolledBack = false, vettedRewrite: KnowledgeEntry | undefined;
     try {
       if (!enabled(writer, job, checkout, fix)) { waiting = true; continue; }
+      const suppressed = () => writer.setting(job.project_id!, `knowledge.retired.${fix.item.id}`)
+        || writer.setting(job.project_id!, learnedRefusalKey(fix.item.id));
       if (reviewQuiet(writer, job.project_id!, fix.judgement.rewrite ?? parseEntry(fix.before))) {
         fix.state = "discarded"; set(writer, job.project_id!, key, fix); writer.db.prepare("DELETE FROM notices WHERE id=?").run(previewId(key)); continue;
       }
-      if (writer.setting(job.project_id!, `knowledge.retired.${fix.item.id}`)) {
+      if (suppressed()) {
         // A retirement is final; no rewrite or Review resurrection.
         fix.state = "discarded"; set(writer, job.project_id!, key, fix); writer.db.prepare("DELETE FROM notices WHERE id=?").run(previewId(key)); continue;
       }
@@ -207,8 +211,18 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
       const team = fix.item.level === "team" ? teamEntry(rewrite) : undefined;
       if (team && isLearnedEntry(rewrite.mex) && team.mex.source.type !== "person") delete team.mex.source.quote;
       const after = serializeEntry(team ?? rewrite);
+      const renewReceipt = () => {
+        if (fix.item.level !== "personal" || result.result !== "still-true") return;
+        const beforeHash = hash(fix.before), afterHash = hash(after);
+        for (const receipt of [noteKey(fix.item.id), `knowledge.gate.${fix.item.id}`]) {
+          writer.db.prepare(`UPDATE settings SET value=json_set(value,'$.hash',?)
+            WHERE scope=? AND key=? AND CASE WHEN json_valid(value) THEN json_extract(value,'$.hash')=? ELSE 0 END`)
+            .run(afterHash, job.project_id!, receipt, beforeHash);
+        }
+      };
       // Recover a crash after atomic file publication but before the DB commit.
       if (found?.content === after) {
+        renewReceipt();
         notice(writer, key, fix, "updated", fix.item.level === "team"
           ? `MEX fix for ${fix.item.id} is present in this working tree (${method}); include it in the same PR.`
           : `MEX fix for personal entry ${fix.item.id} is present locally (${method}).`);
@@ -263,6 +277,7 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
           continue;
         }
         replaceEntryFile(directory, fix.item.id, fix.before, after);
+        renewReceipt();
         notice(writer, key, fix, "updated", `MEX updated personal entry ${fix.item.id} locally (${method}).`);
       }
       fix.state = "applied"; set(writer, job.project_id!, key, fix);
@@ -272,7 +287,8 @@ export async function routeFixes(writer: RecordWriter, job: JobRow, report: Nati
       if (!(error instanceof KnowledgeError)) throw error;
       writer.db.exec("BEGIN IMMEDIATE");
       try {
-        if (enabled(writer, job, checkout, fix) && !writer.setting(job.project_id!, `knowledge.retired.${fix.item.id}`)) {
+        if (enabled(writer, job, checkout, fix) && !writer.setting(job.project_id!, `knowledge.retired.${fix.item.id}`)
+          && !writer.setting(job.project_id!, learnedRefusalKey(fix.item.id))) {
           review(writer, job, key, fix, error.code === "GIT_BUSY" ? "Git was busy or could not guard this checkout; keep the fix in Review" : "The fix no longer passes the entry's write gates", filesMatch(fix) ? vettedRewrite : undefined); gaps = true;
         } else waiting = true;
         writer.db.exec("COMMIT");

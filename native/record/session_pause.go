@@ -73,7 +73,7 @@ func CheckoutSessions(file, project, checkout string, limit int) ([]Session, err
 		return nil, futureSchema("hooks.db", version)
 	}
 	rows, err := db.QueryContext(ctx, `SELECT session_id,agent,project_id,checkout,started_at,last_seen_at,paused FROM sessions
-		WHERE project_id=? AND checkout=? ORDER BY last_seen_at DESC,session_id LIMIT ?`, project, checkout, limit)
+		WHERE project_id=? AND checkout=? AND session_id NOT LIKE 'mex:%' ORDER BY last_seen_at DESC,session_id LIMIT ?`, project, checkout, limit)
 	if err != nil {
 		return nil, err
 	}

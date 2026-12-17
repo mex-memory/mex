@@ -171,6 +171,39 @@ type checkCommand struct {
 	checkout string
 }
 
+// Earlier miners stripped unresolved CI expressions, sometimes leaving a
+// selector with no value. Do not enforce that command from an old snapshot.
+func missingRunnerSelector(words []string) bool {
+	if len(words) >= 3 && pythonTool(baseName(words[0])) && words[1] == "-m" {
+		words = words[2:]
+	}
+	var selectors []string
+	switch baseName(words[0]) {
+	case "tox":
+		selectors = []string{"-e", "--env", "--envlist"}
+	case "nox":
+		selectors = []string{"-s", "--session", "--sessions", "-k"}
+	case "pytest", "py.test":
+		selectors = []string{"-k", "-m"}
+	default:
+		return false
+	}
+	for i := 1; i < len(words) && words[i] != "--"; i++ {
+		flag, operand, assigned := strings.Cut(words[i], "=")
+		if !slices.Contains(selectors, flag) {
+			continue
+		}
+		if !assigned && i+1 < len(words) {
+			i++
+			operand = words[i]
+		}
+		if strings.TrimSpace(operand) == "" || strings.HasPrefix(operand, "-") {
+			return true
+		}
+	}
+	return false
+}
+
 // parseObligationCommand reads a saved command. Only a single command,
 // optionally after `cd <folder> &&`, can be judged.
 func parseObligationCommand(run, checkout string) checkCommand {
@@ -413,6 +446,9 @@ func readCommand(segment, dir, checkout string, strict bool) commandShape {
 	words := unwrapRunners(commandWords(segment))
 	if len(words) == 0 || isEcho(words[0]) {
 		return commandShape{}
+	}
+	if strict && missingRunnerSelector(words) {
+		return commandShape{opaque: true}
 	}
 	var s commandShape
 	b := baseName(words[0])

@@ -147,7 +147,9 @@ func monitorGroup(env Environment, g *group) {
 	patterned := false
 	for i := range g.snap.Items {
 		for _, w := range g.snap.Items[i].Entry.When {
-			if w.Type != "file" {
+			// A hand-in marker is not a code pattern. Opening the monitor for it
+			// would make every hook pay for a snapshot that only has process rules.
+			if w.Type != "file" && w.Type != "hand-in" {
 				patterned = true
 				break
 			}

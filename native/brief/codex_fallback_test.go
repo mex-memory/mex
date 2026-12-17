@@ -110,7 +110,7 @@ func TestCodexFallbackRechecksPresenceScopeAndCache(t *testing.T) {
 	}
 }
 
-func TestCodexFallbackVerifiesTheCurrentLearnedClaim(t *testing.T) {
+func TestCodexFallbackIgnoresLearnedTextInAnOldPlan(t *testing.T) {
 	opts := setup(t)
 	opts.IncludeCodexFallback = true
 	put(t, opts.Checkout, "AGENTS.md", "Repository instructions.\n")
@@ -130,9 +130,8 @@ func TestCodexFallbackVerifiesTheCurrentLearnedClaim(t *testing.T) {
 		t.Fatal(err)
 	}
 	saveFallback(t, opts, string(encoded))
-	if r := build(t, opts); r.CodexFallback != codexFallbackHeading+line+"\n" ||
-		len(r.NativeLoaded) != 1 || r.NativeLoaded[0].ID != id {
-		t.Fatal("missing compact learned rule or receipt", r)
+	if r := build(t, opts); r.CodexFallback != "" || len(r.NativeLoaded) != 0 {
+		t.Fatal("an old fallback plan delivered learned text without the checked session plan", r)
 	}
 	put(t, opts.Checkout, path, strings.Replace(rule, `one_line: "`+claim+`"`, `one_line: "Use the next branch."`, 1))
 	if r := build(t, opts); r.CodexFallback != "" {

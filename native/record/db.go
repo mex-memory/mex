@@ -17,10 +17,11 @@ import (
 	"time"
 
 	"github.com/mex-memory/mex/native/internal/sqliteuri"
+	"github.com/mex-memory/mex/native/record/place"
 	"modernc.org/sqlite"
 )
 
-const SchemaVersion = 18
+const SchemaVersion = 19
 
 // Node adds record.db columns this reader does not use. Keep this at Node's RECORD_SCHEMA_VERSION.
 const RecordSchemaVersion = 9
@@ -56,6 +57,7 @@ var hookMigrationFiles = [...]string{
 	"0016_stop_evidence.sql",
 	"0017_session_activity.sql",
 	"0018_runner_parts.sql",
+	"0019_rule_use.sql",
 }
 
 type migration struct {
@@ -95,10 +97,11 @@ func migrate(ctx context.Context, db *sql.DB, migrations []migration) error {
 			return err
 		}
 		err = func() error {
+			defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
 			if _, err := conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 				return err
 			}
-			defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+
 			var current int
 			if err := conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
 				return err
@@ -139,10 +142,11 @@ func initializeEmptyHooks(ctx context.Context, db *sql.DB, steps []migration) (b
 		return false, err
 	}
 	defer conn.Close()
+	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
 	if _, err = conn.ExecContext(ctx, "BEGIN IMMEDIATE"); err != nil {
 		return false, err
 	}
-	defer func() { _, _ = conn.ExecContext(context.Background(), "ROLLBACK") }()
+
 	var current int
 	if err = conn.QueryRowContext(ctx, "PRAGMA user_version").Scan(&current); err != nil {
 		return false, err
@@ -732,10 +736,16 @@ func (hooks *Hooks) write(ctx context.Context, statement string, args ...any) er
 }
 
 func (hooks *Hooks) retryStatement(ctx context.Context, conn *sql.Conn, statement string, args ...any) error {
-	return retryConn(ctx, conn, hooks.budget.writerBusy, hooks.busyTimeout(), func() error {
+	err := retryConn(ctx, conn, hooks.budget.writerBusy, hooks.busyTimeout(), func() error {
 		_, err := conn.ExecContext(ctx, statement, args...)
 		return err
 	})
+	// The driver may report cancellation after SQLite acquired the writer.
+	// The caller's normal rollback defer only runs after a successful BEGIN.
+	if statement == "BEGIN IMMEDIATE" && (errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled)) {
+		_, _ = conn.ExecContext(context.Background(), "ROLLBACK")
+	}
+	return err
 }
 
 // retryConn runs one statement in short busy waits. SQLite's own handler
@@ -1026,4 +1036,32 @@ func (reader *Reader) HasSetting(scope, key string) (bool, error) {
 		return false, nil
 	}
 	return err == nil, err
+}
+
+// LearnedBlocked reads a learned rule's three holds from one snapshot. A
+// refusal applies to every copy, a personal retirement to local copies, and
+// a report only to the revision in the checkout where it was made.
+func (reader *Reader) LearnedBlocked(project, checkout, entry, hash string, local bool) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), reader.budget.reader)
+	defer cancel()
+	var blocked bool
+	err := reader.db.QueryRowContext(ctx, `SELECT
+ EXISTS(SELECT 1 FROM settings WHERE scope=? AND key=?) OR
+ (? AND EXISTS(SELECT 1 FROM settings WHERE scope=? AND key=?)) OR
+ (? AND EXISTS(SELECT 1 FROM settings WHERE scope=? AND key=?
+    AND json_extract(CASE WHEN json_valid(value) THEN value END,'$.entryHash')=?))`,
+		project, "learning.deep.refused."+entry, local, project, "knowledge.retired."+entry,
+		hash != "", project, "learning.report."+entry+"."+place.ShortHash(checkout), hash).Scan(&blocked)
+	return blocked, err
+}
+
+// RuleReportPending binds a local hold to one checkout and exact rule.
+func (reader *Reader) RuleReportPending(project, checkout, entry, hash string) (bool, error) {
+	ctx, cancel := context.WithTimeout(context.Background(), reader.budget.reader)
+	defer cancel()
+	var pending bool
+	err := reader.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM settings
+ WHERE scope=? AND key=? AND json_extract(CASE WHEN json_valid(value) THEN value END,'$.entryHash')=?)`,
+		project, "learning.report."+entry+"."+place.ShortHash(checkout), hash).Scan(&pending)
+	return pending, err
 }

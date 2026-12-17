@@ -1,5 +1,5 @@
 import { clearObservations } from "../learn-deeper/observations.js";
-import { clearReviewRead } from "../record/learning-rows.js";
+import { checkpointLearningRows, clearReviewRead, clearUnparsedReplies } from "../record/learning-rows.js";
 import { spawnSync } from "node:child_process";
 import { existsSync, lstatSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -322,9 +322,30 @@ export async function installAgents(options: InstallOptions = {}): Promise<Insta
   if (options.dryRun) return planAndApply();
   const writer = openRecord(location);
   try {
-    return await withContainedArtifactLock(writer.location.home, "install", ".install.lock", () => {
+    return await withContainedArtifactLock(writer.location.home, "install", ".install.lock", async () => {
       try { compactInstallJournal(writer); } catch { /* Old copies only cost disk space. */ }
       const installed = planAndApply(writer);
+      if (installed.agents.includes("claude-code") || installed.agents.includes("codex")) {
+        // Older builds wrote learned rules into local rule files, which the
+        // agent reads before any check. Learned rules now come from hooks:
+        // rebuild those files once during upgrade, before another start.
+        const pending = writer.db.prepare(`SELECT c.path FROM checkouts c
+          WHERE NOT EXISTS (SELECT 1 FROM settings p WHERE p.scope='checkout:'||c.path AND p.key='native.hook-learned.v1')
+          ORDER BY c.path`).all();
+        if (pending.length) {
+          const { rebuildNative } = await import("../knowledge/native.js");
+          for (const row of pending) {
+            const projectPath = String(row.path);
+            if (!existsSync(projectPath)) continue;
+            try {
+              const rebuilt = rebuildNative({ projectPath, home: writer.location.home, env }, { force: true, localOnly: true });
+              if (rebuilt.kept?.length) installed.notices.push(`Review old MEX rule files in ${projectPath}. MEX kept files it could not replace.`);
+            } catch {
+              installed.notices.push(`MEX could not update old local rule files in ${projectPath}. Run mex rules --write --now there.`);
+            }
+          }
+        }
+      }
       if (installed.agents.length) writer.db.prepare("DELETE FROM settings WHERE scope='background' AND key='uninstalled'").run();
       return installed;
     });
@@ -532,6 +553,8 @@ export async function uninstallAgents(options: LocationOptions & { purge?: boole
       if (!result.conflicts.length) {
         clearObservations(writer.db);
         clearReviewRead(writer.db);
+        clearUnparsedReplies(writer.db);
+        checkpointLearningRows(writer.db);
       }
       writeRecovery(writer);
       if (options.purge && !result.conflicts.length) {

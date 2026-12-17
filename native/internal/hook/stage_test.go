@@ -22,6 +22,9 @@ func TestFreeStageRetainsWorkWhenTheHookDatabaseIsBusy(t *testing.T) {
 			name = "write"
 		}
 		t.Run(name, func(t *testing.T) {
+			saved := startDetachedStage
+			startDetachedStage = func(string, string) bool { return true }
+			t.Cleanup(func() { startDetachedStage = saved })
 			h, _ := fakeHome(t, true)
 			root, err := place.RealPath(repo(t, t.TempDir()))
 			if err != nil {
@@ -248,5 +251,107 @@ func TestHookRunsTheFreeStage(t *testing.T) {
 	// A lock left by a run that died is taken over.
 	if takeStageLock(h.mex, found.Root, time.Now()) || !takeStageLock(h.mex, found.Root, time.Now().Add(time.Minute)) {
 		t.Fatal("stale lock handling")
+	}
+}
+
+// A detached stage is the run nothing waits on. When another writer held
+// hooks.db for longer than a hook may wait, it used to give up and store no
+// verdict at all; it now waits for the store.
+func TestDetachedStageStoresVerdictsWhileTheStoreIsBusy(t *testing.T) {
+	h, env := fakeHome(t, true)
+	root, err := place.RealPath(repo(t, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	register(t, h, root, projectID, "on", "")
+	write(t, filepath.Join(root, "package.json"), `{"scripts":{"test":"vitest"}}`)
+	ev, err := check.NewEvaluator(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := ev.Record("key", check.Complete, map[string]any{"file": "package.json", "pointer": "/scripts/test"})
+	ev.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(root, ".mex", "learned", "mx_script.md"), "---\nmex:\n  id: mx_script\n  kind: recipe\n  scope: [\"**\"]\n  source: {type: config, ref: package.json}\n  evidence: mined\n  one_line: x\n  checks:\n    - kind: key\n      role: complete\n      target: {file: package.json, pointer: /scripts/test}\n      saw: {value: vitest}\n      files: {package.json: \""+c.Files["package.json"]+"\"}\n  status: active\n  created: 2026-11-14\n---\nText.\n")
+	location := hooksLocation(h, h.mex)
+	prepareBriefStore(t, location)
+	saved := startBackground
+	startBackground = func(home, string) {}
+	t.Cleanup(func() { startBackground = saved })
+
+	db, err := sql.Open("sqlite", location.Hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("BEGIN EXCLUSIVE"); err != nil {
+		t.Fatal(err)
+	}
+	// Longer than a hook's whole write budget, well inside a detached run's.
+	released := make(chan struct{})
+	go func() {
+		time.Sleep(4 * localrecord.WriterOperationTimeout)
+		_, _ = db.Exec("ROLLBACK")
+		close(released)
+	}()
+	checkStage([]string{projectID, root}, env)
+	<-released
+
+	hooks, err := localrecord.OpenHooksUnhurried(location)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hooks.Close()
+	stored, err := hooks.Verdicts(projectID, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if stored["mx_script"].Verdict != check.Held {
+		t.Fatalf("the detached stage stored no verdict while the store was busy: %+v", stored)
+	}
+}
+
+// A hook's own stage that can't store its verdicts hands the work to the
+// detached run instead of dropping it.
+func TestHookStageHandsAFailedStoreToTheDetachedRun(t *testing.T) {
+	h, _ := fakeHome(t, true)
+	root, err := place.RealPath(repo(t, t.TempDir()))
+	if err != nil {
+		t.Fatal(err)
+	}
+	register(t, h, root, projectID, "on", "")
+	write(t, filepath.Join(root, "package.json"), `{"scripts":{"test":"vitest"}}`)
+	ev, err := check.NewEvaluator(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	c, err := ev.Record("key", check.Complete, map[string]any{"file": "package.json", "pointer": "/scripts/test"})
+	ev.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	write(t, filepath.Join(root, ".mex", "learned", "mx_script.md"), "---\nmex:\n  id: mx_script\n  kind: recipe\n  scope: [\"**\"]\n  source: {type: config, ref: package.json}\n  evidence: mined\n  one_line: x\n  checks:\n    - kind: key\n      role: complete\n      target: {file: package.json, pointer: /scripts/test}\n      saw: {value: vitest}\n      files: {package.json: \""+c.Files["package.json"]+"\"}\n  status: active\n  created: 2026-11-14\n---\nText.\n")
+	location := hooksLocation(h, h.mex)
+	prepareBriefStore(t, location)
+	detached := 0
+	saved := startDetachedStage
+	startDetachedStage = func(string, string) bool { detached++; return true }
+	t.Cleanup(func() { startDetachedStage = saved })
+	db, err := sql.Open("sqlite", location.Hooks)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	if _, err := db.Exec("BEGIN EXCLUSIVE"); err != nil {
+		t.Fatal(err)
+	}
+	defer db.Exec("ROLLBACK")
+	freeStage(contract.Event{ProjectID: projectID, Checkout: root, Agent: "claude-code", SessionID: "s", Kind: contract.SessionStart}, h, h.mex)
+	if detached != 1 {
+		t.Fatalf("a stage that could not store its verdicts started %d detached runs", detached)
 	}
 }

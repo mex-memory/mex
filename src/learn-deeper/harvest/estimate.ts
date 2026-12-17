@@ -4,7 +4,7 @@ import { ruleFormat } from "../../knowledge/rule-files.js";
 import type { PinnedTree } from "../git.js";
 import { promptEstimate, quoteCeiling } from "../plan.js";
 import { maintainerLine, packMore, packUnits, prUnits, renderUnits, unitKey, type OpenPack, type PRUnit } from "../pr-units.js";
-import { triagePrompt } from "../triage.js";
+import { triageParts } from "../triage.js";
 import type { Candidate, CandidateCounts, HarvestEvidenceSize, HarvestOptions } from "./types.js";
 
 // The request budget bounds forge work independently. This is a total projected
@@ -56,8 +56,10 @@ function agentInstructionFiles(paths: Iterable<string>): number {
   return count;
 }
 
-// The version 24 layout is the basis of the existing harvest limit.
-const TRIAGE_HEADER_DELTA = Buffer.byteLength(triagePrompt([], 22)) - Buffer.byteLength(triagePrompt([], 24));
+// Version 24 is the layout the harvest limit was calibrated against. Its header
+// includes the code-sharing note. The live text-only prompt no longer carries the
+// hunk bytes this saving is subtracted from, so the note has to be counted here.
+const TRIAGE_HEADER_DELTA = Buffer.byteLength(triageParts([], 22, true).fixed) - Buffer.byteLength(triageParts([], 24, true).fixed);
 
 function measureBatch(batch: readonly PRUnit[]) {
   const legacy = renderUnits(batch).text;

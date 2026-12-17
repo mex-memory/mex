@@ -97,8 +97,15 @@ func validHash(s string) bool {
 	_, err := hex.DecodeString(s[7:])
 	return err == nil
 }
+
+// KeyVersion is part of every stored verdict key. It changes when the
+// evaluator can reach another verdict from the same inputs, so an upgrade
+// re-checks each entry once instead of reusing what older rules decided.
+// A confirmation itself stays bound to the evaluation hash and survives.
+const KeyVersion = "verdict key 3"
+
 func cacheHash(base, raw string) string {
-	return "model:" + digest([]byte(base+"\njudge "+digest([]byte(raw))))
+	return "model:" + digest([]byte(base+"\njudge "+digest([]byte(raw))+"\n"+KeyVersion))
 }
 
 func inputsHash(p proof) string {

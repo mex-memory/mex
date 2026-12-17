@@ -619,6 +619,30 @@ jobs:
     expect(text).not.toContain("-p ");
   });
 
+  it("skips an unresolved CI environment but saves the next runnable check in the same step", { timeout: 60_000 }, async () => {
+    const f = fixture({
+      "tox.ini": "[tox]\n",
+      ".github/workflows/tests.yml": `on: push
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    strategy:
+      matrix:
+        job: [unit, lint]
+    steps:
+      - run: |
+          tox -e \${{ matrix.job }}
+          pytest -q
+`,
+    });
+    await prepare(f);
+    await run(f);
+    const entries = active(f).filter(entry => entry.mex.source.type === "ci");
+    const runs = entries.flatMap(entry => entry.mex.checks.filter(check => check.kind === "command").map(check => check.target.run));
+    expect(runs).toEqual(["pytest -q"]);
+    expect(entries.map(entry => entry.text).join("\n")).not.toContain("tox -e");
+  });
+
   it("resolves a CI variable from the job env or one matrix value, and drops one it cannot", { timeout: 60_000 }, async () => {
     const f = fixture({
       "scripts/ci.ts": "console.log('box')\n",

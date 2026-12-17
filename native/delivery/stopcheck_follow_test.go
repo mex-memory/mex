@@ -209,6 +209,42 @@ func TestFileFollowUpChecksOnlyReachablePaths(t *testing.T) {
 	}
 }
 
+func TestStopTemplateChangelogFragments(t *testing.T) {
+	for _, tc := range []struct {
+		name, producer, edit string
+		fragments, ask       bool
+	}{
+		{"cached template and docs edit", "code-facts", "docs/conf.py", true, false},
+		{"cached template and source edit", "code-facts", "src/app.py", true, false},
+		{"direct changelog workflow", "code-facts", "src/app.py", false, true},
+		{"other producer", "", "src/app.py", true, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFixture(t)
+			const path = ".github/pull_request_template.md"
+			const body = "- [ ] Changelogs have been updated\n"
+			f.file(path, body)
+			f.file(tc.edit, "# change\n")
+			if tc.fragments {
+				f.file(".changelog/123.fixed", "Fix\n")
+			}
+			f.entry(spec{
+				id: "mx_factlog01", kind: "procedure", scope: "**", evidence: "mined",
+				source: "docs", ref: path, producer: tc.producer,
+				oneLine: "This pull request must update the changelog",
+				when:    []string{"file:CHANGELOG.md"},
+				checks:  []string{sourceCheck(path, body)},
+			})
+			f.verdict("mx_factlog01", held)
+			f.start("startup")
+			f.journal(editRow(tc.edit))
+			if got := stopNow(f); (got.Decision == contract.Deny) != tc.ask {
+				t.Fatalf("want send-back %t, got %+v", tc.ask, got)
+			}
+		})
+	}
+}
+
 func TestStopNamesOnlyTheRequiredFileStillMissing(t *testing.T) {
 	f := newFixture(t)
 	const body = "{\"ignore\":[]}\n"

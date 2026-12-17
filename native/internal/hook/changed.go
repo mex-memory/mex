@@ -88,6 +88,20 @@ func noteChanged(ev contract.Event, recordDirectory string, edits []fileEdit, no
 			state.StopEdits = state.StopEdits[len(state.StopEdits)-maxStopEdits:]
 		}
 	})
+	if ev.AgentID == "" {
+		return
+	}
+	// Stop already merges this file's edits. The main session only needs the
+	// paths, so a hand-in and a test card see the file the subagent changed.
+	parent := ev
+	parent.AgentID = ""
+	updateChanged(changedPath(recordDirectory, parent), func(state *changeState) {
+		for _, edit := range edits {
+			if edit.indexed {
+				state.Lines.Apply(edit.path, edit.ranges, edit.placed)
+			}
+		}
+	})
 }
 
 func noteShellChanged(file string, changes delivery.ChangedLines, mtimes map[string]int64) {
@@ -276,6 +290,62 @@ func writeChanged(file string, state changeState) bool {
 		return false
 	}
 	return true
+}
+
+// sessionEditPaths is the checkout-relative files this session changed,
+// including a subagent's edits. Empty when nothing was written.
+func sessionEditPaths(recordDirectory string, ev contract.Event) []string {
+	if recordDirectory == "" || ev.SessionID == "" {
+		return nil
+	}
+	return relativeEdits(ev.Checkout, stopChanges(recordDirectory, ev))
+}
+
+func relativeEdits(checkout string, state changeState) []string {
+	seen := map[string]bool{}
+	var out []string
+	add := func(path string) {
+		path = strings.TrimPrefix(filepath.ToSlash(path), "./")
+		if path == "" || strings.Contains(path, "..") || seen[path] {
+			return
+		}
+		seen[path] = true
+		out = append(out, path)
+	}
+	for path := range state.Lines {
+		if rel, ok := capture.EditPath(checkout, path); ok {
+			add(rel)
+		} else if !filepath.IsAbs(path) {
+			add(path)
+		}
+	}
+	for _, edit := range state.StopEdits {
+		if rel, ok := capture.EditPath(checkout, edit.Path); ok {
+			add(rel)
+		} else if !filepath.IsAbs(edit.Path) {
+			add(edit.Path)
+		}
+	}
+	return out
+}
+
+func sessionChangedLines(recordDirectory string, ev contract.Event) delivery.ChangedLines {
+	paths := sessionEditPaths(recordDirectory, ev)
+	if len(paths) == 0 {
+		return nil
+	}
+	lines := delivery.ChangedLines{}
+	for _, path := range paths {
+		lines[path] = nil
+	}
+	return lines
+}
+
+func handInEvent(ev contract.Event) bool {
+	if ev.Kind == contract.Stop {
+		return true
+	}
+	return ev.Kind == contract.PreTool && ev.Tool != nil && ev.Tool.Name == contract.ToolShell && shellparse.HandsIn(ev.Tool.Input.Command)
 }
 
 // attributedEdits is the files this session already recorded, so a later

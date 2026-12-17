@@ -116,6 +116,30 @@ describe("a just-written binary", () => {
     expect(result.ok).toBe(true);
   });
 
+  it.runIf(process.platform === "win32")("gives a fresh copy of an older executable the existing install budget", async () => {
+    const original = join(tmp, "older-hook");
+    const copy = join(tmp, "copied-hook");
+    writeFileSync(original, "fixture");
+    const old = new Date(Date.now() - 60 * 60 * 1000);
+    utimesSync(original, old, old);
+    // Keep creation of the copy in a separate filesystem clock tick.
+    await new Promise(resolve => setTimeout(resolve, 30));
+    copyFileSync(original, copy);
+    const calls: number[] = [];
+    const result = selfTestBinary(copy, undefined, (_path, timeout) => {
+      calls.push(timeout);
+      return calls.length === 1 ? { ok: false, timedOut: true } : { ok: true, version: "1" };
+    });
+    expect(calls).toEqual([20_000, 20_000]);
+    expect(result.ok).toBe(true);
+    const explicit: number[] = [];
+    selfTestBinary(copy, 121, (_path, timeout) => {
+      explicit.push(timeout);
+      return { ok: false, timedOut: true };
+    });
+    expect(explicit).toEqual([121]);
+  });
+
   it("does not retry a warm binary or a real failure", () => {
     const file = join(tmp, "warm-hook");
     writeFileSync(file, "");
