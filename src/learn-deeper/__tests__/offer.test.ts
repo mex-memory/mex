@@ -28,6 +28,7 @@ import { TerminalBlock } from "../../repo-start/select.js";
 import * as record from "../../record/index.js";
 import { CURSOR_KEY } from "../pipeline.js";
 import { SCHEDULE } from "../weekly-schedule.js";
+import { recentReservation } from "../recent-decisions.js";
 
 let root: string, projectId: string, base: string;
 
@@ -53,7 +54,7 @@ beforeEach(() => {
   git("init", "-qb", "main");
   writeFileSync(join(root, "CONTRIBUTING.md"), "# Development\n\nYou must run tests before releasing.\n");
   git("add", "CONTRIBUTING.md");
-  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "-qm", "Add contributor guide");
+  commitFixture("Add contributor guide");
   const writer = openRecord({ isNetwork: () => false, projectPath: root });
   try {
     const checkout = setCheckoutEnabled(writer, root, true);
@@ -74,12 +75,44 @@ function git(...args: string[]): string {
   return execFileSync("git", args, { cwd: root, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] });
 }
 
+function commitFixture(message: string, ...options: string[]): void {
+  git("-c", "user.name=Fixture", "-c", "user.email=fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", ...options, "-qm", message);
+}
+
 it("names a failed tree listing after Git resolves the revision", async () => {
   vi.spyOn(PinnedTree, "open").mockResolvedValue(undefined);
   const lines: string[] = [];
   await offerLearning({ root, projectId, dryRun: true, interactive: false, write: line => lines.push(line),
     remote: { ok: true, repo: { host: "github.com", slug: "example/project" } } });
   expect(lines).toEqual(["Deep analysis later: Git couldn't list the files in the current revision."]);
+});
+
+it("refuses a backdated learning window before reading a newer checkout", async () => {
+  const write = vi.fn();
+  const open = vi.spyOn(PinnedTree, "open");
+  const remote = { ok: true, repo: { host: "github.com" as const, slug: "example/project" } };
+  const now = Date.now();
+  try {
+    vi.setSystemTime(now - 24 * 60 * 60_000);
+    await offerLearning({ root, projectId, dryRun: true, interactive: false, write, remote });
+  } finally { vi.useRealTimers(); }
+  expect(write.mock.calls.flat()).toEqual([
+    "Deep analysis later: the current Git commit is newer than the learning window. Use a checkout from within the window.",
+  ]);
+  expect(open).not.toHaveBeenCalled();
+  expect(fetch).not.toHaveBeenCalled();
+  assertNoLearningSaved();
+});
+
+it("opens a checkout during a normal run even if the commit date is ahead of the clock", async () => {
+  vi.stubEnv("GIT_COMMITTER_DATE", new Date(Date.now() + 24 * 60 * 60_000).toISOString());
+  commitFixture("Record the next release", "--allow-empty");
+  const open = vi.spyOn(PinnedTree, "open").mockResolvedValue(undefined);
+  const write = vi.fn();
+  await offerLearning({ root, projectId, dryRun: true, interactive: false, write,
+    remote: { ok: true, repo: { host: "github.com", slug: "example/project" } } });
+  expect(open).toHaveBeenCalledWith(root, git("rev-parse", "HEAD").trim());
+  expect(write.mock.calls.flat()).toEqual(["Deep analysis later: Git couldn't list the files in the current revision."]);
 });
 
 function assertNoLearningSaved(): void {
@@ -580,6 +613,31 @@ it("prints the counting line once on a plain screen and does not redraw it", asy
   expect(lines[0]).not.toMatch(/\r|\x1b/u);
 }, 20_000);
 
+it("retains the recent-decision allowance when switching agents during a deferred read", async () => {
+  addRemote();
+  vi.mocked(agents.detectAgents).mockReturnValue([
+    listedAgent("claude-code", "Claude Code", 4),
+    listedAgent("codex", "Codex", 1),
+  ]);
+  const controller = new AbortController();
+  const reviewRun: ReviewRun = {
+    window: reviewWindow(), signal: controller.signal, stop: () => controller.abort(),
+    progress: { access: { source: { host: "github.com", slug: "example/memory" }, visibility: "public" },
+      listed: 9000, total: 5000, done: 500 },
+    result: new Promise<never>(() => {}),
+  };
+  const keys = ["down", "enter", "enter"];
+  await offerLearning({ root, projectId, write: () => {}, interactive: true, explicit: true,
+    screenWrite: () => {}, read: async () => keys.shift() ?? "quit", reviewRun });
+  const reader = openRecordReadOnly()!;
+  try {
+    const job = reader.get<JobRow>("SELECT * FROM jobs WHERE kind=?", LEARN_KIND)!;
+    const reserve = recentReservation("codex");
+    const price = { agent: "codex", estimate: 960_000 + reserve.estimate, ceiling: 1_440_000 + reserve.ceiling };
+    expect(JSON.parse(job.params)).toMatchObject({ ...price, harvest: price });
+  } finally { reader.close(); }
+}, 30_000);
+
 it("hands a long read to the analysis: the agent list shows at once and the job finishes the read", async () => {
   addRemote();
   writeFileSync(join(root, "AGENTS.md"), "# Agent\n\nYou must run the tests.\n");
@@ -604,8 +662,8 @@ it("hands a long read to the analysis: the agent list shows at once and the job 
     const job = reader.get<JobRow>("SELECT * FROM jobs ORDER BY rowid DESC LIMIT 1")!;
     const params = JSON.parse(job.params) as { reviewRead?: boolean; source?: { slug?: string }; estimate?: number; harvest?: { census?: { agentFiles?: number } } };
     expect(params).toMatchObject({ reviewRead: true, source: { slug: "example/memory" } });
-    // The deferred offer keeps the fixed budget. It does not scan the tree for a quote it throws away.
-    expect(params.estimate).toBe(960_000);
+    // The deferred offer adds the maximum for a recent-decision call to the fixed harvest quote.
+    expect(params.estimate).toBe(960_000 + recentReservation("codex").estimate);
     expect(params.harvest?.census?.agentFiles).toBe(0);
     const seeded = readActivity({}, job.id)!;
     expect(seeded.startedAt).toBe(job.created_at);
@@ -637,9 +695,10 @@ it("renders saved review counts while the worker is still reading", async () => 
   registerJobKind(createLearnKind({ model }));
   try {
     // Where one batch ends depends on machine speed now that sorting starts while reading continues.
-    // Step the job until it reads comment text, as the background worker would.
-    for (let step = 0; step < 5 && !duringRead.mock.calls.length; step++) {
-      expect(await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) })).toBe("ran");
+    // Step the job until it reads comment text, as the background worker would. A slow machine needs
+    // more batches, so stop on the read or when the job has no batch left, not after a fixed count.
+    for (let step = 0; step < 200 && !duringRead.mock.calls.length; step++) {
+      if (await runOneBatch(writer, ownerId("foreground"), { only: new Set([job.id]) }) !== "ran") break;
     }
     expect(duringRead).toHaveBeenCalledWith(5);
     const live = readActivity({ home: writer.location.home }, job.id);

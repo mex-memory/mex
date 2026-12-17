@@ -6,6 +6,7 @@
 package shellparse
 
 import (
+	"math"
 	"path"
 	"regexp"
 	"strconv"
@@ -477,6 +478,36 @@ var psCount = lazyRegexp(`(?i)^-(?:TotalCount|Head|First|Tail)$`)
 var psSelect = lazyRegexp(`(?i)^Select-Object\s+-(First|Last)\s+(\d+)$`)
 var psSelectAny = lazyRegexp(`(?i)^Select-Object\b`)
 
+// Only a single literal, line-oriented reader can give this exact range.
+// Raw, indexed, pre-limited or multi-file input changes what Skip counts.
+// Match the original pipeline so splitting cannot hide an empty stage.
+const psLiteralPipe = `(?i)^(?:Get-Content|gc|cat|type)[ \t]+(?:-(?:Path|LiteralPath)[ \t]+)?` +
+	`(?:'[^'\r\n]+'|"[^"\r\n]+"|[^\s'",;|&<>(){}@#]+)[ \t]*\|[ \t]*` +
+	`Select-Object[ \t]+`
+
+var psSelectSlice = lazyRegexp(psLiteralPipe + `-(Skip|First)[ \t]+(\d+)[ \t]+-(Skip|First)[ \t]+(\d+)$`)
+var psSingleSlice = lazyRegexp(psLiteralPipe + `-(?:First|Last)[ \t]+\d+$`)
+
+func psSkipFirst(command string) (offset, limit int, ok bool) {
+	if len(command) >= maxCommand {
+		return 0, 0, false // The command might have been truncated mid-option.
+	}
+	m := psSelectSlice().FindStringSubmatch(strings.TrimSpace(command))
+	if m == nil || strings.EqualFold(m[1], m[3]) {
+		return 0, 0, false
+	}
+	if strings.EqualFold(m[1], "First") {
+		m[2], m[4] = m[4], m[2]
+	}
+	// PowerShell counts are Int32. Bound the inclusive last line as well.
+	skip, err1 := strconv.ParseInt(m[2], 10, 32)
+	first, err2 := strconv.ParseInt(m[4], 10, 32)
+	if err1 != nil || err2 != nil || first == 0 || skip+first > math.MaxInt32 {
+		return 0, 0, false
+	}
+	return int(skip) + 1, int(first), true
+}
+
 // powershellReads handles literal PowerShell reads only: no expansion,
 // script blocks or globs. ok is false when the command isn't PowerShell-like.
 func powershellReads(command, cwd string) ([]Read, bool) {
@@ -484,9 +515,9 @@ func powershellReads(command, cwd string) ([]Read, bool) {
 		return nil, false
 	}
 	out := []Read{}
-	segs := Segments(command)
+	segs := splitParts(command)
 	for s := 0; s < len(segs) && len(out) < maxReads; s++ {
-		seg := segs[s]
+		seg := segs[s].Text
 		if stdoutRedirected(seg) || strings.Contains(seg, "$(") || strings.Contains(seg, "`") {
 			continue
 		}
@@ -559,12 +590,21 @@ func powershellReads(command, cwd string) ([]Read, bool) {
 			}
 		}
 		if s+1 < len(segs) {
-			if m := psSelect().FindStringSubmatch(segs[s+1]); m != nil {
+			next := segs[s+1]
+			// A second filter can change or discard any apparent slice.
+			if next.Before == "|" && s+2 < len(segs) && segs[s+2].Before == "|" {
+				continue
+			}
+			if psSelectAny().MatchString(next.Text) && next.Before != "|" {
+				continue
+			}
+			if m := psSelect().FindStringSubmatch(next.Text); m != nil {
 				s++
-				n, _ := strconv.Atoi(m[2])
+				count, err := strconv.ParseInt(m[2], 10, 32)
+				n := int(count)
 				last := strings.EqualFold(m[1], "last")
 				switch {
-				case n <= 0 || tail != 0:
+				case err != nil || n <= 0 || tail != 0:
 					valid = false
 				case offset != 0 && limit != 0:
 					if last && limit > n {
@@ -578,8 +618,8 @@ func powershellReads(command, cwd string) ([]Read, bool) {
 				default:
 					tail = n
 				}
-			} else if psSelectAny().MatchString(segs[s+1]) {
-				valid = false
+			} else if valid && psSelectAny().MatchString(next.Text) {
+				offset, limit, valid = psSkipFirst(command)
 			}
 		}
 		if !valid {

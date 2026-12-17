@@ -43,7 +43,11 @@ type Environment struct {
 	SessionActivity       func(epoch int, events []record.SessionEvent, personText string)
 	// NoContext: the agent's profile has no channel to the model for this
 	// event, so moments must not be sent or recorded as given.
-	NoContext   bool
+	NoContext bool
+	// CanDeny is set when this host's pre-tool hook can stop the call.
+	// Hand-in uses it to stop a commit once. Stop never does. A host that
+	// cannot deny still gets the reminder as context.
+	CanDeny     bool
 	Aids        string // MEX_DELIVERY_ALIASES override: on or off, no I/O
 	Trace       func(string, time.Duration)
 	KeepSession func(agent, sessionID string) bool
@@ -204,6 +208,9 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 	lateRecovery := ev.Kind == contract.Prompt && ev.Agent == "claude-code" && ev.ProjectID != "" &&
 		env.RecordDirectory != "" && capture.CompactionPending(ev, env.RecordDirectory)
 	isEnd := ev.Kind == contract.SessionEnd
+	if isLifecycle || isEnd || ev.Kind == contract.Prompt && !isMoment {
+		rememberFocus(ev, env, nil)
+	}
 	isSearch := searchEvent(ev)
 	isTestRun := len(env.Changed) > 0 && fullTestRun(ev)
 	var adviceIDs []string
@@ -234,7 +241,9 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 		carries = startCarries(ev, env)
 	}
 	if isLifecycle && (reason == "startup" || reason == "clear" || reason == "fork" || reason == "resume") {
+		finish := phase(env.Trace, "start-prepare")
 		start = prepareStart(ev, env)
+		finish()
 		// The brief is decided from files before SQLite opens. Recording it is
 		// best effort: when hooks.db is busy, out of time or damaged, the
 		// person's notes still go out, unrecorded, and so are not claimed as
@@ -249,7 +258,7 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 			text := ""
 			if newStart && record.Unavailable(hookErr) {
 				text = startGiven
-				if !startDecided {
+				if !startDecided && !errors.Is(hookErr, record.ErrOncePresent) {
 					text = unrecordedStart(ev, env, start)
 				}
 			}
@@ -312,7 +321,7 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 				var prose []candidate
 				for _, c := range g.cands {
 					if c.moment == "prompt-arm" {
-						if !retirements.Allows(g.project, c.item) {
+						if !retirements.Allows(g.project, g.checkout, c.item) {
 							continue
 						}
 						arm := c
@@ -400,8 +409,15 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 			env.SurfaceNotice(id)
 		}
 	}
+	// A start may first settle earlier observations or refresh the
+	// working-set gate. Even a failure there must honor the prior brief.
+	once := ""
+	if reason == "startup" && start.Text != "" {
+		once = startMarker
+	}
 	if pending || len(logged) > 0 {
 		req := baseRequest(ev, env, ev.ProjectID, ev.Checkout)
+		req.OnceEntry = once
 		req.SurfaceTools = logged
 		if pending {
 			req.SurfaceTools = append(req.SurfaceTools, surfaceTools(ev, env)...)
@@ -421,12 +437,20 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 	if isLifecycle || isEnd {
 		req := baseRequest(ev, env, ev.ProjectID, ev.Checkout)
 		req.Reason, req.CompactSignal = reason, signal
+		req.OnceEntry = once
 		req.EndEpoch = isEnd
 		req.Notify = env.Notices
 		req.DeferNotice = env.SurfaceNotice != nil
 		req.Budget = replayBudget(ev, env)
 		if ev.Model == "" && ev.AgentID == "" && env.BudgetPercent == 0 {
 			req.Budget = 0 // keep the known window across signals without model metadata
+		}
+		// Commit an ordinary start and its brief together. With two brief
+		// choices, let the lifecycle commit republish any missing gate
+		// markers before startArms chooses the working set or the folder.
+		var renderStart func([]record.Receipt) string
+		if once != "" && start.Folder == nil {
+			renderStart = attachStart(&req, ev, env, start)
 		}
 		res, err := h.CheckAndMark(req)
 		if err != nil {
@@ -442,7 +466,14 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 		if ev.Agent == "claude-code" && ev.Kind == contract.PostCompact {
 			checkCompaction(h, ev, env, res.Epoch.Number)
 		}
-		text, err := lifecycleBlock(h, ev, env, reason, signal, res.Epoch, start)
+		finishBlock := phase(env.Trace, "lifecycle-block")
+		var text string
+		if renderStart != nil {
+			text = renderStart(res.Receipts)
+		} else {
+			text, err = lifecycleBlock(h, ev, env, reason, signal, res.Epoch, start)
+		}
+		finishBlock()
 		if err != nil {
 			return contract.Reply{}, err
 		}
@@ -457,7 +488,9 @@ func Handle(ev contract.Event, env Environment) (reply contract.Reply, hookErr e
 		}
 		// A new session, not a resume, a fork or a compaction.
 		if reason == "startup" || reason == "clear" {
+			finishCarry := phase(env.Trace, "start-carries")
 			blocks = append(blocks, carryBlocks(h, ev, env, carries, carryDeadline)...)
+			finishCarry()
 		}
 	}
 	if lateRecovery {
@@ -625,7 +658,11 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 		return g
 	}
 	if ev.Kind == contract.Prompt {
-		if g := get(ev.ProjectID, ev.Checkout); g != nil && g.snap != nil {
+		g := get(ev.ProjectID, ev.Checkout)
+		if g != nil {
+			rememberFocus(ev, env, g.snap, anchors...)
+		}
+		if g != nil && g.snap != nil {
 			finish := phase(env.Trace, "prompt-index")
 			ix, snapshot, err := entries.PromptIndex(env.RecordDirectory, env.Home, g.project, g.checkout, *g.snap, aidsSetting(env))
 			finish()
@@ -668,7 +705,7 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 				for _, p := range pointers {
 					for i := range g.snap.Items {
 						it := &g.snap.Items[i]
-						if it.Entry.ID == p.entry && retirements.Allows(g.project, it) {
+						if it.Entry.ID == p.entry && retirements.Allows(g.project, g.checkout, it) {
 							*vocabulary = append(*vocabulary, p.card)
 							break
 						}
@@ -680,8 +717,14 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 		hintGates := map[string]func(*entries.Item) bool{}
 		noise := noiseReader{directory: env.RecordDirectory}
 		defer noise.close()
-		vs := views(ev, env.Resolve)
+		var editClock time.Time
+		if !env.CaptureDisabled {
+			editClock = env.Now
+		}
+		vs := viewsAt(ev, env.Resolve, editClock)
 		vs = append(vs, shellDiffViews(ev, env, vs)...)
+		var focus readFocus
+		loadedFocus := false
 		for _, v := range vs {
 			if v.blind {
 				if h, ok := env.shellHunks[v.rel]; ok {
@@ -703,6 +746,13 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 			if gate == nil {
 				gate = hintGate(env.RecordDirectory, g.project, ev.Agent, env.Now)
 				hintGates[g.project] = gate
+			}
+			if v.name == contract.ToolRead && v.checkout == ev.Checkout && v.project == ev.ProjectID && !v.subagent {
+				if !loadedFocus {
+					focus = loadFocus(ev, env, g.snap)
+					loadedFocus = true
+				}
+				v.focus = focus
 			}
 			g.views = append(g.views, v)
 			found := moments(v, g.snap, gate, noise.suppressed, g.broadLearned)
@@ -760,7 +810,17 @@ func collect(ev contract.Event, env Environment, anchors []Anchor, vocabulary *[
 	for _, g := range order {
 		if len(g.cands) > 0 {
 			kept := g.cands[:0]
+			edited := hasEdit(g.views)
+			done := map[string]bool{}
 			for _, c := range g.cands {
+				if c.noticeDone {
+					done[c.item.Entry.ID] = true
+				}
+			}
+			for _, c := range g.cands {
+				if !c.noticeDone && c.item.Entry.PackageNotice() && (edited || done[c.item.Entry.ID]) {
+					continue
+				}
 				if surfaceSetting(env, g.project, record.SurfaceForMoment(c.moment)) != "off" {
 					kept = append(kept, c)
 				}
@@ -834,14 +894,18 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group, reti
 			}
 		}
 	}
+	finishState := phase(env.Trace, "selection-state")
 	fresh := g.cands[:0:0]
 	var onBranch blockState
 	for _, c := range g.cands {
-		if c.tier != tierPrompt && !retirements.Allows(g.project, c.item) {
+		if c.tier != tierPrompt && !retirements.Allows(g.project, g.checkout, c.item) {
 			continue
 		}
 		id := c.item.Entry.ID
 		carried := present[id]
+		if c.item.Entry.RecentDecision() && (len(carried) != 0 || ev.AgentID != "") {
+			continue
+		}
 		if len(carried) == 0 || verdictOf(id) == broken {
 			fresh = append(fresh, c)
 			continue
@@ -867,16 +931,21 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group, reti
 		c.control = true
 		fresh = append(fresh, c)
 	}
+	finishState()
 	g.cands = fresh
 	if len(g.cands) == 0 {
+		if env.Trace != nil {
+			env.Trace("selection-empty", 0)
+		}
 		return "", nil
 	}
-	opts := brief.Options{Checkout: g.checkout, MexHome: env.Home, ProjectID: g.project, Agent: ev.Agent, RecordDirectory: env.RecordDirectory, SessionID: ev.SessionID, AgentID: ev.AgentID, NativeCwd: ev.Cwd}
+	opts := brief.Options{Checkout: g.checkout, MexHome: env.Home, ProjectID: g.project, Agent: ev.Agent, RecordDirectory: env.RecordDirectory, SessionID: ev.SessionID, AgentID: ev.AgentID, NativeCwd: ev.Cwd, Verdicts: h}
+	finishCoverage := phase(env.Trace, "selection-coverage")
 	cov := loadCoverage(ev.Agent, g.checkout, g.firstRel, opts)
 	pathCoverage := map[string]coverage{g.firstRel: cov}
 	var ruleFiles []record.DeliveryCandidate
 	coveredIDs := map[string]bool{}
-	senv := &shapeEnv{recordDirectory: env.RecordDirectory, project: g.project, checkout: g.checkout, hooks: h}
+	senv := &shapeEnv{recordDirectory: env.RecordDirectory, project: g.project, checkout: g.checkout, hooks: h, views: g.views}
 	defer senv.close()
 	// Strongest moment per entry, then the verdict decides the form.
 	best := map[string]candidate{}
@@ -907,6 +976,7 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group, reti
 			best[id] = c
 		}
 	}
+	finishCoverage()
 	if len(ruleFiles) > 0 {
 		req := baseRequest(ev, env, g.project, g.checkout)
 		req.Candidates = ruleFiles
@@ -933,7 +1003,7 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group, reti
 		for _, id := range ids {
 			c := best[id]
 			// Word overlap filters; only an exact anchor sends.
-			if c.tier != tierPrompt || (allowed[id] && promptAnchored(c.item, g.text) && retirements.Allows(g.project, c.item)) {
+			if c.tier != tierPrompt || (allowed[id] && promptAnchored(c.item, g.text) && retirements.Allows(g.project, g.checkout, c.item)) {
 				kept = append(kept, id)
 			}
 		}
@@ -1030,7 +1100,7 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group, reti
 	}
 	companion := func(id string) *shaped {
 		it := byID[id]
-		if it == nil || it.Entry.Learned() || cov.covers(it) || !retirements.Allows(g.project, it) {
+		if it == nil || it.Entry.Learned() || cov.covers(it) || !retirements.Allows(g.project, g.checkout, it) {
 			return nil
 		}
 		s := shape(candidate{item: it, moment: "companion", tier: tierFolder}, verdictOf(id), senv)
@@ -1097,7 +1167,7 @@ func deliver(h *record.Hooks, ev contract.Event, env Environment, g *group, reti
 		if it == nil {
 			return nil
 		}
-		if row.ContentHash != contentHash(it.Hash+"\n"+it.Full) && row.ContentHash != contentHash(it.Hash+"\n"+it.OneLine) {
+		if !matchesGiven(it, it.Full, row.ContentHash) && !matchesGiven(it, it.OneLine, row.ContentHash) {
 			return nil
 		}
 		return it
@@ -1200,7 +1270,11 @@ func releaseHeldRules(h *record.Hooks, ev contract.Event, g *group) error {
 	held := map[string]bool{}
 	armed := map[string][]string{}
 	armedHashes := map[string]string{}
+	observed := map[string]string{}
 	for _, r := range rows {
+		if r.Detail == noticeObserved {
+			observed[r.EntryID] = r.ContentHash
+		}
 		if r.Detail == "prompt-anchor" {
 			armedHashes[r.EntryID] = r.ContentHash
 			armed[r.EntryID] = append(armed[r.EntryID], r.Paths...)
@@ -1208,6 +1282,17 @@ func releaseHeldRules(h *record.Hooks, ev contract.Event, g *group) error {
 		if r.Detail == "investigating" {
 			held[r.EntryID] = true
 		}
+	}
+	// An opened notice or an edit ends this opportunity for the same
+	// agent, context epoch and entry revision. No source text is recorded.
+	if len(observed) > 0 {
+		kept := g.cands[:0]
+		for _, c := range g.cands {
+			if hash := observed[c.item.Entry.ID]; hash == "" || hash != contentHash(c.item.Hash+"\n") {
+				kept = append(kept, c)
+			}
+		}
+		g.cands = kept
 	}
 	if len(held) == 0 && len(armed) == 0 {
 		return nil

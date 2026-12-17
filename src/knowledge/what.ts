@@ -134,11 +134,13 @@ export function noteProbe(id: string, kind: "opened" | "wrong", options: Knowled
       return false;
     }
     const p = knowledgeProject(options);
+    const env = options.env ?? process.env;
     const result = spawnSync(binary, ["--probe"], {
       input: JSON.stringify({
         entry: id,
         kind,
-        session: process.env.MEX_SESSION_ID ?? "",
+        // A report names its session. Codex puts that id on the thread, not MEX_SESSION_ID.
+        session: env.MEX_SESSION_ID || (detail ? env.CODEX_THREAD_ID : "") || "",
         project: p.projectId,
         checkout: p.root,
         ...(detail ? { detail, invocation: detail.invocation } : {}),
@@ -149,7 +151,7 @@ export function noteProbe(id: string, kind: "opened" | "wrong", options: Knowled
       timeout: detail ? 10_000 : 2000,
       maxBuffer: 16384,
       env: {
-        ...process.env,
+        ...env,
         MEX_BACKGROUND: "1"
       }
     });

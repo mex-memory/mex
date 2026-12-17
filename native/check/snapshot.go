@@ -25,5 +25,5 @@ func NewSnapshotEvaluator(source map[string]*string) (*Evaluator, error) {
 // SnapshotInputsHash uses the same fingerprint recorded with live verdicts.
 // Index-backed checks cannot establish a snapshot pass without an index.
 func (ev *Evaluator) SnapshotInputsHash(entry *Entry, content []byte) string {
-	return ev.inputsHash(Loaded{Entry: entry, Hash: hashBytes(content)}, "")
+	return StoredKey(ev.inputsHash(Loaded{Entry: entry, Hash: hashBytes(content)}, ""))
 }

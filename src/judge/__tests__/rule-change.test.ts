@@ -36,6 +36,44 @@ beforeEach(()=>{
 afterEach(()=>{writer.close();vi.unstubAllEnvs();rmSync(base,{recursive:true,force:true});});
 
 describe("free rule-change evidence",()=>{
+ it("distinguishes a compound identifier from individual words in unrelated changes",()=>{
+  const value = entry("mx_named01", { one_line: "Keep `@version_option` unchanged in `src/cli/decorators.py`." });
+  for (const title of ["Remove the verbose option", "Migrate version metadata", "Rename decorator options", "Remove version reporting option"]) {
+    expect(titleChangesRule(value, title), title).toBe(false);
+  }
+  for (const title of ["Rename @version_option", "remove-version-option", "Deprecate version option", "Migrate decorators.py"]) {
+    expect(titleChangesRule(value, title), title).toBe(true);
+  }
+ });
+ it("does not treat a negated change as a reason to doubt an existing policy",()=>{
+  for (const title of ["Don't remove moment", "Don’t replace moment", "We shouldn't migrate datefns", "Won't rename moment"]) {
+    expect(titleChangesRule(rule(), title), title).toBe(false);
+  }
+  expect(titleChangesRule(rule(), "Don't remove moment, replace datefns")).toBe(true);
+ });
+ it("keeps a package deprecation without matching other packages in the same family",()=>{
+  const value = entry("mx_named02", { one_line: "Use functions for tests in `packages/client-storage-redis-v2/tests`." });
+  for (const title of ["Remove client-storage-http-v2", "Migrate storage", "Rename client packages", "Remove client-data-redis-v2"]) {
+    expect(titleChangesRule(value, title), title).toBe(false);
+  }
+  for (const title of ["Remove client-storage-redis-v2", "Deprecate redis-v2", "Migrate storage-redis-v2"]) {
+    expect(titleChangesRule(value, title), title).toBe(true);
+  }
+  const group = entry("mx_named03", { one_line: "Update `packages-cache/client-redis/tests`." });
+  expect(titleChangesRule(group, "Deprecate cache")).toBe(true);
+  expect(titleChangesRule(group, "Remove library-cache from the unrelated list of files in this update with more notes about cache")).toBe(false);
+ });
+ it("keeps a policy available after an unrelated change and doubts a subsequent rename", async()=>{
+  add(entry("mx_named04", { one_line: "Keep `@version_option` unchanged in `src/cli/decorators.py`." }));
+  git("add",".");git("commit","-qm","Record policy");
+  git("commit","--allow-empty","-qm","Remove verbose option in CLI");
+  git("commit","--allow-empty","-qm","Don't remove version_option");
+  expect((await refresh()).snapshot.entries).toEqual([]);
+  git("commit","--allow-empty","-qm","Rename version_option");
+  const signals = (await refresh()).snapshot.entries;
+  expect(signals).toHaveLength(1);
+  expect(signals[0]!.reasons[0]).toContain(git("rev-parse","HEAD"));
+ });
  it("does not use a migration title older than the exact committed entry revision",async()=>{
   const value=rule(),file=add(value);git("add",".");git("commit","-qm","Add original policy");
   git("commit","--allow-empty","-qm","Replace moment");

@@ -6,7 +6,7 @@ import { CEILING_WAIT, recordedModelSpend } from "../model-runner/consent.js";
 import type { ModelSetup } from "../model-runner/index.js";
 import { agentName, detectAgents, modelAgent, runnableAgents, type AgentStatus, type RunnableAgent } from "../model-runner/agents.js";
 import { ensureBackground, markPending, queueJob } from "../record/background.js";
-import { openHooksReadOnly, openRecord, openRecordReadOnly, type CheckoutRow, type RecordReader } from "../record/index.js";
+import { openHooksReadOnly, openRecord, openRecordReadOnly, recordLocation, type CheckoutRow, type RecordReader } from "../record/index.js";
 import { ownerPid, processAlive, requestJob, type JobRow } from "../record/jobs.js";
 import { refreshOwnUsage } from "../record/own-usage.js";
 import { detectCaller } from "../repo-start/caller.js";
@@ -18,9 +18,10 @@ import { screenMode } from "../repo-start/screen.js";
 import { startSpinner, type Spinner } from "../repo-start/spinner.js";
 import { TerminalBlock } from "../repo-start/select.js";
 import { basename } from "node:path";
+import { performance } from "node:perf_hooks";
 import { setTimeout as delay } from "node:timers/promises";
 import { ForgeClient, hostToken, SourceError, Stopped } from "./forge.js";
-import { PinnedTree, readRemote, repoPath, revision, type RemoteRead } from "./git.js";
+import { command, GIT_METADATA_MS, PinnedTree, readRemote, repoPath, revision, type RemoteRead } from "./git.js";
 import { hosts } from "./hosts.js";
 import { estimateMinutes, LEARN_COMMAND, LEARN_KIND, Plan, quoteCeiling,
   reviewWindow, type LearningPlan } from "./plan.js";
@@ -28,8 +29,11 @@ import { censusLine, censusPhrase, DEFAULT_HARVEST_BUDGET, emptyCensus, estimate
 import { procedureEstimate } from "./procedures.js";
 import { leftOutLines, mergeGapLines } from "./harvest/evidence.js";
 import { previewHarvest, planHarvest, type HarvestCapture } from "./harvest/index.js";
-import { harvestClient, savedCursor } from "./pipeline.js";
+import { harvestClient } from "./pipeline.js";
+import { savedCursor } from "./harvest/cursor.js";
+import { knownHotPaths } from "./coverage.js";
 import { saveScreenRead } from "./screen-read.js";
+import { recentInput, recentReservation } from "./recent-decisions.js";
 import { reviewReadNotice, startReviewRead, type ReviewProgress, type ReviewResult, type ReviewRun, type ReviewSnapshot } from "./review-read.js";
 
 /** Shown when the offer cannot become a plan and the failure is not a source error. */
@@ -417,6 +421,17 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     let agent: LearningPlan["agent"] = selected?.id === "claude-code" ? "claude-code" : "codex";
     const head = await revision(root);
     if (!head) { write("Deep analysis later: the current Git revision couldn't be read."); return; }
+    // A live window can be stamped before setup finishes. A frozen window predates the process's real start.
+    const until = Date.parse(window.until);
+    if (until < performance.timeOrigin) {
+      const date = await command(root, "git", ["show", "-s", "--format=%cI", head, "--"], undefined, 64 << 10, GIT_METADATA_MS);
+      const committed = Date.parse(date?.trim() ?? "");
+      if (!Number.isFinite(committed)) { write("Deep analysis later: Git couldn't read the current commit date."); return; }
+      if (committed > until) {
+        write("Deep analysis later: the current Git commit is newer than the learning window. Use a checkout from within the window.");
+        return;
+      }
+    }
     const tree = await PinnedTree.open(root, head);
     if (!tree) { write("Deep analysis later: Git couldn't list the files in the current revision."); return; }
     const github = repo.host === "github.com";
@@ -470,6 +485,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     let access: Awaited<ReturnType<typeof hosts[typeof repo.host]["access"]>> | undefined;
     let harvest: Awaited<ReturnType<typeof previewHarvest>> | undefined;
     let snapshot: ReviewSnapshot | undefined;
+    let preview: HarvestCapture | undefined;
     let deferred = false;
     try {
       const follow = (run: ReviewRun) => waitForReview(run, progress => {
@@ -510,7 +526,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       }
       // GitLab review mining comes in 0.9.1; its repos still learn from local history and contributor docs.
       const issues = reader.setting(projectId, "learning.deep.issues") === "true";
-      const cursor = savedCursor(reader, projectId);
+      const cursor = savedCursor(reader, projectId, access.source);
       const capture: HarvestCapture = { at: "", done: false, candidates: [], cursor: { sources: {} }, gaps: [],
         descriptions: { decisions: 0, plain: 0 }, ...(snapshot ? { reviewFill: [] } : {}) };
       // GitHub quotes the review text here. The job fills in code and reviewer familiarity from the saved rows.
@@ -520,7 +536,7 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
       if (sourceClient && !deferred) sourceClient.signal = signal;
       const harvestDeps = { client: sourceClient && !deferred ? harvestClient(sourceClient, access.source) : undefined, tree,
         signal, onProgress: github ? undefined : showProgress, censusOnly: github,
-        ...(snapshot ? { reviewItems: snapshot.items, savedChange: (key: string) => snapshot?.rows.get(key) } : {}) };
+        ...(snapshot ? { reviewItems: snapshot.items, recentHeaders: snapshot.recentHeaders, savedChange: (key: string) => snapshot?.rows.get(key) } : {}) };
       // The read has stopped moving. Counting local fixes is the gap before the offer, and part of that
       // count does not yield. A colour screen keeps one spinner line moving from a child process.
       // A plain screen prints the same words once: it never redraws.
@@ -532,13 +548,16 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
           await delay(0);
         } else screen(COUNTING_LINE);
       }
-      const scanned = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues }, harvestDeps, cursor);
+      const scanned = await planHarvest({ checkout: root, head, source: access.source, agent, ...window, issues, recentDecisions: true }, harvestDeps, cursor);
       if (!deferred) await endCounting();
       if (deferred) {
         // The offer shows the fixed budget. The forecast and the empty tree scan are thrown away.
-        harvest = { ...scanned, census: emptyCensus(), estimate: DEFAULT_HARVEST_BUDGET, ceiling: quoteCeiling(DEFAULT_HARVEST_BUDGET) };
+        harvest = { ...scanned, census: emptyCensus(), estimate: DEFAULT_HARVEST_BUDGET + recentReservation(agent).estimate,
+          ceiling: quoteCeiling(DEFAULT_HARVEST_BUDGET) + recentReservation(agent).ceiling };
       } else {
-        harvest = await previewHarvest(scanned, harvestDeps, cursor, capture);
+        const knownPaths = await knownHotPaths(tree, scanned.inventory.hotPaths, recordLocation({ create: false }).home, projectId);
+        harvest = await previewHarvest(scanned, { ...harvestDeps, knownPaths }, cursor, capture);
+        preview = capture;
         if (capture.at && (!github || snapshot)) {
           kept = capture;
           keptReviewAt = snapshot?.checkedAt;
@@ -569,12 +588,17 @@ export async function offerLearning(options: OfferOptions): Promise<void> {
     // `harvest` is reassigned when the runner changes. Closures keep a binding that stays defined.
     let current = harvest;
     const census = current.census!;
-    // Reprice the preview when the user chooses a different runner.
+    // Changing runners must preserve the recent-decision allowance. Price
+    // the same bounded evidence as previewHarvest, including deferred reads.
     const inventoryFor = (chosen: LearningPlan["agent"]) => {
-      const { total: estimate, ceiling } = deferred
+      const { total, ceiling } = deferred
         ? { total: DEFAULT_HARVEST_BUDGET, ceiling: quoteCeiling(DEFAULT_HARVEST_BUDGET) }
         : estimateCensus(census, chosen);
-      return { ...current, agent: chosen, estimate, ceiling };
+      const cursor = preview?.cursor;
+      const prompt = preview && current.recentDecisions && recentInput(cursor?.recentPulls ?? [], preview.candidates, current.until, true, true, true).prompt;
+      const recent = deferred || current.recentDecisions && (prompt || cursor?.recentRefs?.length || cursor?.recentLocal?.length)
+        ? recentReservation(chosen, prompt || undefined) : { estimate: 0, ceiling: 0 };
+      return { ...current, agent: chosen, estimate: total + recent.estimate, ceiling: ceiling + recent.ceiling };
     };
     const pulls = snapshot?.listed ?? current.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? 0 : band.count), 0);
     const closedIssues = current.inventory.bands.reduce((sum, band) => sum + (band.source === "issue" ? band.count : 0), 0);

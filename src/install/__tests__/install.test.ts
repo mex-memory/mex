@@ -14,6 +14,9 @@ import { fixtureAt, observation } from "../../learn-deeper/__tests__/fixtures/ob
 import { openRecord } from "../../record/index.js";
 import { enqueueModelBatch, claimModelBatch, settleModelBatch } from "../../model-runner/budget-queue.js";
 import { acceptCompact, prepareCompact, type CompactSelection } from "../../compaction/control.js";
+import { planNative } from "../../knowledge/native-plan.js";
+import { writeNative } from "../../knowledge/native-write.js";
+import { entry as knowledgeEntry } from "../../knowledge/__tests__/fixtures.js";
 
 const temps: string[] = [];
 afterEach(() => { vi.restoreAllMocks(); vi.unstubAllEnvs(); for (const path of temps.splice(0)) rmSync(path, { recursive: true, force: true }); });
@@ -41,6 +44,28 @@ function recordBytes(home: string): number {
 function git(root: string, ...args: string[]) { return execFileSync("git", ["-C", root, ...args], { encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }); }
 
 describe("machine-wide hook installation", () => {
+  it.each([undefined, "true"])("removes legacy local always-on text during upgrade (setting %s)", async setting => {
+    const f = fixture();
+    git(f.repo, "init", "-q");
+    const writer = openRecord({ home: f.home, projectPath: f.repo });
+    const registered = writer.checkout(f.repo)!;
+    try {
+      const dir = join(writer.location.home, "projects", registered.project_id);
+      const rule = knowledgeEntry("mx_deep0001", { source: { type: "docs", ref: "README.md", producer: "learn-deeper" } },
+        "Release through the stable lane.");
+      if (setting) writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(registered.project_id, "learning.alwaysOn", setting);
+      writeNative(planNative(registered.path, ["claude-code"], [{ level: "personal", entry: rule, repoWide: true }]),
+        { root: registered.path, projectDirectory: dir, writer });
+    } finally { writer.close(); }
+    const file = join(f.repo, ".claude", "rules", "mex-local.md");
+    expect(readFileSync(file, "utf8")).toContain("Release through the stable lane.");
+    await installAgents({ ...f.options, dryRun: true });
+    expect(readFileSync(file, "utf8")).toContain("Release through the stable lane.");
+    await installAgents(f.options);
+    expect(existsSync(file)).toBe(false);
+    expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
+  });
+
   it("installs just Claude Code and Codex when other agents are on PATH", async () => {
     const f = fixture();
     const bin = join(f.base, "bin");

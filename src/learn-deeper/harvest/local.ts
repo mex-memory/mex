@@ -1,17 +1,19 @@
 import { setTimeout as delay } from "node:timers/promises";
-import { isTestFile } from "../../file-index/classify.js";
 import { Stopped } from "../forge.js";
 import { command, GIT_METADATA_MS, historyPrefix, PinnedTree } from "../git.js";
+import { isProductionPath } from "../production-path.js";
 import { Reviewers } from "../reviewers.js";
 import { sourceDigest, validAt } from "../source.js";
 import { docKind, documentCandidates, documentPathKind } from "./documents.js";
-import { cleanText, newCandidate, safePath, safeRaw, type Gaps } from "./evidence.js";
+import { cleanText, Gaps, newCandidate, safePath, safeRaw } from "./evidence.js";
 import { commitRegions, oid, type RegionReader } from "./regions.js";
 import type { Candidate, HarvestOptions, HarvestPlan, HarvestPoint, HarvestSource } from "./types.js";
+import { beforeRecentCutoff } from "../recent-decisions.js";
 
 const MAX_COMMITS = 2000; // The same local history horizon as the code-facts miner.
 const MAX_LOG = 16 << 20;
-const cause = /\b(?:regression\s+(?:from|in|since)|caused\s+by|broken\s+by)\b/iu;
+const cause = /\b(?:regression\s+(?:from|in|since)|caused\s+by|broken\s+by|reverts)\b/iu;
+const causeRef = new RegExp(cause.source + String.raw`[\s:]+(?:commit\s+)?(?:[\x60"]([a-f\d]{7,64})[\x60"]|([a-f\d]{7,64})\b|"([^"\r\n]+)")`, "giu");
 const revertSubject = /^Revert\s+"(.+)"(?:\s+\(#\d+\))?$/iu;
 const revertsCommit = /^\s*This reverts commit ([a-f\d]{7,64})(?:[.,\s]|$)/imu;
 // Conventional reverts name what they undo: "revert: <subject>", "revert(scope): <subject>",
@@ -27,7 +29,6 @@ function revertedSubject(subject: string): string | undefined {
 export function revertedPulls(inventory: Pick<HarvestPlan["inventory"], "revertLinks">): Set<number> {
   return new Set(Object.values(inventory.revertLinks ?? {}).flatMap(link => link.pull !== undefined && !link.reland ? [link.pull] : []));
 }
-const codeExtension = /\.(?:[cm]?[jt]sx?|pyi?|rs|go|rb|php|java|kt|kts|cs|fs|vb|swift|scala|c|cc|cpp|cxx|h|hh|hpp|m|mm|lua|exs?|erl|hrl|clj[cs]?|cljs|dart|vue|svelte|zig|sol|r|sh|bash|sql|css|scss|less|html|htm|pl|pm|ps1|ml|mli|hs|groovy)$/iu;
 
 interface Commit { id: string; at: string; parent?: string; subject: string; body: string; paths: string[]; }
 type LocalSource = keyof HarvestPlan["inventory"]["local"];
@@ -42,9 +43,7 @@ async function bodyRevertTarget(root: string, record: Commit): Promise<string | 
 }
 
 export function productionPath(path: string): boolean {
-  return safePath(path) && codeExtension.test(path) && !isTestFile(path)
-    && !/(?:^|\/)(?:\.[^/]+|docs?|examples?|fixtures?|testdata|mocks?|benchmarks?|vendor|node_modules|config|configs|scripts|build|dist|generated|__generated__)\//iu.test(path)
-    && !/(?:^|\/)(?:[^/]+[._-](?:config|conf|test|spec|mock|gen|generated|min)|(?:config|setup|conftest)|test_[^/]+)\.[^/]+$|_(?:test|gen)\.go$|\.pb\.go$/iu.test(path);
+  return safePath(path) && isProductionPath(path);
 }
 
 export function pullNumber(subject: string, body = ""): number | undefined {
@@ -92,6 +91,8 @@ Promise<Omit<HarvestPlan["inventory"], "bands">> {
   const headHistory = tree.head === defaultHead ? commits : await history(options, tree.head, gaps);
   const local: Record<LocalSource, HarvestPoint[]> = { revert: [], cause: [], adr: [], doc: [] };
   const revertLinks: HarvestPlan["inventory"]["revertLinks"] = {};
+  const causeLinks: NonNullable<HarvestPlan["inventory"]["causeLinks"]> = {};
+  const past: Commit[] = [];
   const bySubject = new Map<string, string>();
   const byPull = new Map<number, string>();
   const subjectsById = new Map(commits.map(commit => [commit.id, commit.subject]));
@@ -113,8 +114,17 @@ Promise<Omit<HarvestPlan["inventory"], "bands">> {
       if (pull !== undefined) byPull.set(pull, commit.id);
       if (cause.test(commit.subject + "\n" + commit.body) && commit.paths.some(productionPath)) {
         local.cause.push({ id: commit.id, at: commit.at });
+        for (const [, quotedId, bareId, subject] of (commit.subject + "\n" + commit.body).matchAll(causeRef)) {
+          const id = (quotedId ?? bareId)?.toLowerCase();
+          const targets = past.filter(item => id ? item.id.startsWith(id) : subjectKey(item.subject) === subjectKey(subject!));
+          if (targets.length !== 1) continue;
+          const original = targets[0]!;
+          const common = commit.paths.filter(path => productionPath(path) && original.paths.includes(path));
+          if (common.length) { causeLinks[commit.id] = { commit: original.id, paths: common.slice(0, 2) }; break; }
+        }
       }
     }
+    past.push(commit);
   }
   bySubject.clear();
   for (const commit of commits) {
@@ -153,7 +163,7 @@ Promise<Omit<HarvestPlan["inventory"], "bands">> {
   }
   const hotPaths = [...paths].filter(([path, meta]) => meta.count >= 2 && productionPath(path) && tree.has(path))
     .sort((a, b) => b[1].count - a[1].count || a[0].localeCompare(b[0], "en")).slice(0, 128).map(([path]) => path);
-  return { local, hotPaths, revertLinks };
+  return { local, hotPaths, revertLinks, causeLinks };
 }
 
 function rememberSubject(commit: Commit, subjects: Map<string, string>): void {
@@ -201,12 +211,36 @@ export async function readRevert(plan: HarvestPlan, point: HarvestPoint): Promis
   return { record, original, reland, reason, pulls, reasonPulls };
 }
 
+/** Reread a bounded set of local evidence that is older than the incremental walk. */
+export async function rereadRecentLocal(plan: HarvestPlan, tree: PinnedTree, source: "revert" | "doc" | "adr", point: HarvestPoint,
+  signal?: AbortSignal): Promise<Candidate[]> {
+  const reviewers = new Reviewers(), gaps = new Gaps();
+  if (signal?.aborted) throw new Stopped();
+  if (source !== "revert") {
+    if (!tree.has(point.id)) return [];
+    const text = await tree.read(point.id);
+    return text ? documentCandidates(point, source, text, reviewers, gaps) : [];
+  }
+  if (!oid.test(point.id) || plan.inventory.revertLinks[point.id]?.reland ||
+    await command(plan.checkout, "git", ["merge-base", "--is-ancestor", point.id, plan.defaultHead], undefined,
+      1024, GIT_METADATA_MS, true, signal) === undefined) return [];
+  const commit = await commitAt(plan.checkout, point.id);
+  if (!commit || !beforeRecentCutoff(commit.at, plan.until)) return [];
+  const text = cleanText([commit.subject, commit.body.trim()].filter(Boolean).join("\n\n"), gaps, reviewers, 1600);
+  const link = `https://${plan.source.host}/${plan.source.slug}/${plan.source.host === "gitlab.com" ? "-/" : ""}commit/${point.id}`;
+  return text ? [newCandidate({ id: `git:revert:${point.id}`, kind: "revert", link,
+    hash: sourceDigest(text), at: commit.at, text, recentMessage: text, nodeIds: [], reviewers: [],
+    changedPaths: (await changedPaths(plan.checkout, commit)).slice(0, 8) })] : [];
+}
+
 export async function localCandidates(plan: HarvestPlan, source: HarvestSource, point: HarvestPoint, tree: PinnedTree,
   reader: RegionReader, gaps: Gaps, reviewers: Reviewers, revert?: RevertEvidence, discussion?: {
     raw: string; reviewers: string[]; nodeIds: string[]; commentHashes: Record<string, string>;
   }): Promise<Candidate[]> {
   if (source === "adr" || source === "doc") {
-    const body = await tree.read(point.id);
+    const changed = await tree.lastChanged(point.id);
+    if (changed && changed > plan.until) return [];
+    const body = changed ? await tree.read(point.id) : undefined;
     if (body === undefined) { gaps.messages.add("Some contributor documents were missing or exceeded the read limit."); return []; }
     return documentCandidates(point, source, body, reviewers, gaps);
   }
@@ -218,11 +252,14 @@ export async function localCandidates(plan: HarvestPlan, source: HarvestSource, 
     if (!text) return [];
     const paths = await changedPaths(plan.checkout, record);
     if (!paths.length) return [];
-    for (const path of paths.slice(0, 2)) {
+    const cause = plan.inventory.causeLinks?.[point.id];
+    for (const path of [...new Set([...(cause?.paths ?? []), ...paths.slice(0, 2)])]) {
       const code = await commitRegions(reader, path, record.parent, record.id, gaps);
       if (!code.before && !code.after) continue;
+      const original = cause?.paths.includes(path) && cause.commit;
       return [newCandidate({ id: `git:cause:${point.id}`, kind: "cause-commit", link: `https://github.com/${plan.source.slug}/commit/${point.id}`,
-        hash: sourceDigest(raw), at: point.at, path, text, nodeIds: [], reviewers: [], code, changedPaths: paths.slice(0, 12) })];
+        hash: sourceDigest(raw), at: point.at, path, text, nodeIds: [], reviewers: [], code, changedPaths: paths.slice(0, 12),
+        ...(original ? { related: { cause: original, commits: [original] } } : {}) })];
     }
     gaps.messages.add("Some cause-naming commits had no readable production code region.");
     return [newCandidate({ id: `git:cause:${point.id}`, kind: "cause-commit", link: `https://github.com/${plan.source.slug}/commit/${point.id}`,
@@ -239,6 +276,8 @@ export async function localCandidates(plan: HarvestPlan, source: HarvestSource, 
   const path = paths[0];
   const code = path && record.parent ? await commitRegions(reader, path, record.parent, record.id, gaps) : undefined;
   const related: NonNullable<Candidate["related"]> = { pulls, commits: [original?.id, reland?.id].filter((id): id is string => !!id) };
+  if (!pulls.length && path && original && validAt(original.at, plan.since, plan.until)
+    && (await changedPaths(plan.checkout, original)).includes(path)) related.cause = original.id;
   if (original && reland) {
     const originalPaths = new Set(await changedPaths(plan.checkout, original));
     const shared = (await changedPaths(plan.checkout, reland)).filter(path => originalPaths.has(path));
@@ -249,7 +288,9 @@ export async function localCandidates(plan: HarvestPlan, source: HarvestSource, 
     if (!related.reland) gaps.messages.add("Some re-lands had no readable contrast on a common path.");
   }
   return [newCandidate({ id: `git:revert:${point.id}`, kind: "revert", link: `https://github.com/${plan.source.slug}/commit/${point.id}`, at: point.at,
+    commitSubject: cleanText(record.subject, gaps, reviewers, 256),
     hash: sourceDigest(raw), text, related, path, code: code?.before || code?.after ? code : undefined, changedPaths: paths.slice(0, 12),
+    ...(plan.recentDecisions ? { recentMessage: cleanText([record.subject, reason].filter(Boolean).join("\n\n"), gaps, reviewers, 1600) } : {}),
     ...(!reason && discussion
       ? { nodeIds: discussion.nodeIds, reviewers: discussion.reviewers, commentHashes: discussion.commentHashes }
       : { nodeIds: [], reviewers: [] }) })];

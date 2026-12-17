@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { additionalUninstallPaths, uninstallAgents } from "../../install/index.js";
 import { openRecord } from "../../record/index.js";
 import { setCheckoutEnabled } from "../../controls/index.js";
-import { DEFAULTS_REPORT, DEFAULTS_SETTING, defaultRuleTexts, defaultsScope, defaultsSummary, defaultsSwitch, selectAgentDefaults } from "../agent-defaults.js";
+import { DEFAULTS_REPORT, DEFAULTS_SETTING, defaultRuleTexts, defaultsScope, defaultsSummary, defaultsSwitch, parseDefaultsReport, selectAgentDefaults } from "../agent-defaults.js";
 import { labelled } from "../../repo-start/rich.js";
 import { serializeEntry } from "../entry.js";
 import { changeNativeFile } from "../native-journal.js";
@@ -291,6 +291,58 @@ describe("agent defaults", () => {
     } finally { writer.close(); }
     expect((await uninstallAgents({ home: f.home })).conflicts).toEqual([]);
     expect(existsSync(path)).toBe(false);
+  });
+});
+
+describe("which agents the defaults reach", () => {
+  const installed = ["claude-code", "codex"] as const;
+
+  it("counts the Codex fallback for Codex only, and says Claude Code got nothing", () => {
+    const f = fixture();
+    f.put("AGENTS.md", "# Our rules\nUse the release lane.\n");
+    const result = rebuildNative(f.options, { agents: ["codex"], setupDefaults: { installedAgents: [...installed] } });
+    // The person's AGENTS.md is untouched and Claude Code has no file with the defaults.
+    expect(f.get("AGENTS.md").toString()).toBe("# Our rules\nUse the release lane.\n");
+    expect(existsSync(join(f.root, ".claude"))).toBe(false);
+    expect(result.defaults).toMatchObject({ enabled: true, inFiles: false, unavailable: ["Claude Code"] });
+    const line = defaultsSummary(result.defaults!);
+    expect(line).not.toContain("added to your agents' instructions");
+    expect(line).toContain("given to Codex when a session starts");
+    expect(line).toContain("not available for Claude Code");
+    expect(line).not.toContain("Codex ·");
+    const reader = openRecord(f.options);
+    try { expect(JSON.parse(reader.setting(defaultsScope(f.checkout.path), DEFAULTS_REPORT)!)).toEqual(result.defaults); } finally { reader.close(); }
+  });
+
+  it("says Claude Code got nothing when it is installed but this repo shows no sign of it", () => {
+    const f = fixture();
+    const result = rebuildNative(f.options, { agents: ["codex"], setupDefaults: { installedAgents: [...installed] } });
+    expect(result.written).toEqual(["AGENTS.md"]);
+    expect(result.defaults).toMatchObject({ inFiles: true, unavailable: ["Claude Code"] });
+    expect(defaultsSummary(result.defaults!)).toMatch(/added to your agents' instructions .* not available for Claude Code$/u);
+  });
+
+  it("says nothing is missing when every installed agent has a file with the defaults", () => {
+    const f = fixture();
+    f.put("CLAUDE.md", "# Ours\n");
+    const result = rebuildNative(f.options, { agents: ["claude-code", "codex"], setupDefaults: { installedAgents: [...installed] } });
+    expect(f.get(".claude/rules/mex-local.md").toString()).toContain("## MEX defaults");
+    expect(result.defaults).toMatchObject({ inFiles: true, unavailable: [] });
+    expect(defaultsSummary(result.defaults!)).toContain("added to your agents' instructions");
+    expect(defaultsSummary(result.defaults!)).not.toContain("not available");
+  });
+
+  it("does not list an agent that is not installed", () => {
+    const f = fixture();
+    f.put("AGENTS.md", "# Our rules\n");
+    const result = rebuildNative(f.options, { agents: ["codex"], setupDefaults: { installedAgents: ["codex"] } });
+    expect(result.defaults).toMatchObject({ inFiles: false, unavailable: [] });
+  });
+
+  it("reads a report saved before the field existed as one that was written to files", () => {
+    const old = { enabled: true, available: 14, omitted: [], unavailable: [] };
+    expect(parseDefaultsReport(JSON.stringify(old))).toEqual(old);
+    expect(defaultsSummary(parseDefaultsReport(JSON.stringify(old))!)).toContain("added to your agents' instructions");
   });
 });
 

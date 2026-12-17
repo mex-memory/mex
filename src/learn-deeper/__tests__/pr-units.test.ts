@@ -41,7 +41,6 @@ it("uses every known path in a packed PR header and keeps the review's exact pat
     "Files (24): docs/ (3), apps/api/src/worker/ (18), packages/engine/src/read.ts, package.json, .github/workflows/check.yml",
     "Description: Update the worker dispatch path.",
     "[i1] maintainer (apps/api/src/worker/task-17.ts): Keep retry logic in the worker.",
-    "    Code [h1]: await retry();",
     "[i2] maintainer: Use the existing dispatch queue.",
   ].join("\n"));
   const s = ["apps/api/src/worker/"];

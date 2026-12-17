@@ -30,6 +30,9 @@ import (
 	_ "github.com/mex-memory/mex/native/internal/adapter/kiro"        // registers the profile
 	_ "github.com/mex-memory/mex/native/internal/adapter/opencode"    // registers the profile
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/hookinput"
+	"github.com/mex-memory/mex/native/internal/rapid"
+	"github.com/mex-memory/mex/native/internal/startup"
 	localrecord "github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
 )
@@ -40,9 +43,9 @@ var Version = "dev"
 const (
 	// maxPayload caps how much of a hook payload is read. Larger payloads are
 	// drained and ignored rather than buffered.
-	maxPayload = 8 << 20
+	maxPayload = hookinput.MaxPayload
 	// readTimeout stops a hook from hanging when an agent keeps stdin open.
-	readTimeout = 2 * time.Second
+	readTimeout = hookinput.ReadTimeout
 )
 
 // emptyReply is valid output for every supported agent and means "do nothing".
@@ -53,7 +56,21 @@ type Env func(key string) string
 
 // Run handles one hook call and returns the process exit code, which is always 0.
 func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (code int) {
-	started := time.Now()
+	return RunPrepared(args, stdin, stdout, stderr, getenv, time.Time{}, nil)
+}
+
+// RunPrepared takes a single request started during Windows initialization.
+// A nil channel retains the synchronous path used by other commands and systems.
+func RunPrepared(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env, started time.Time, pending <-chan startup.Snapshot) (code int) {
+	return RunCommand(nil, args, stdin, stdout, stderr, getenv, started, pending)
+}
+
+// RunCommand takes ownership of the optional prepared request. When a guard
+// is already active it remains responsible for the sole reply and deadline.
+func RunCommand(active *rapid.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env, started time.Time, pending <-chan startup.Snapshot) (code int) {
+	if started.IsZero() {
+		started = time.Now()
+	}
 	var guard *runGuard
 	defer func() {
 		if r := recover(); r != nil {
@@ -154,7 +171,8 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 			_, _ = fmt.Fprintf(stderr, "delivery phase %s %d\n", name, elapsed.Nanoseconds())
 		}
 	}
-	resolveUsage := sync.OnceValues(func() (place.Location, bool) { return hookUsageLocation(h, getenv) })
+	baseHome := h
+	resolveUsage := sync.OnceValues(func() (place.Location, bool) { return hookUsageLocation(baseHome, getenv) })
 	h.usageLocation = resolveUsage
 	// The clock starts before the payload is read: a stall anywhere after
 	// this leaves a trace.
@@ -163,17 +181,54 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 		empty = profile.EmptyReply(nativeEvent)
 	}
 	located := h
-	guard = armRunGuard(agent, nativeEvent, started, stdout, empty, func() string {
-		if !located.mexInstalled() {
-			return ""
-		}
-		return located.recordDirectory()
-	}, h.deliveryTrace)
+	if active != nil {
+		active.Reporter <- noteForced
+		guard = &runGuard{active.Guard}
+	} else {
+		guard = armRunGuard(agent, nativeEvent, started, stdout, empty, func() string {
+			if !located.mexInstalled() {
+				return ""
+			}
+			return located.recordDirectory()
+		}, h.deliveryTrace)
+	}
 	defer guard.finish()
 	h.guard = guard
 	h.armGiveUp(agent, nativeEvent, started)
-	h.at("read")
-	payload, ok := readPayload(stdin, readTimeout)
+	// Preparation has already marked read. On a slow handoff its worker
+	// may still be blocked at a later step that the deadline must report.
+	if active == nil {
+		h.at("read")
+	}
+	var payload []byte
+	var ok bool
+	if pending != nil {
+		p := <-pending
+		if active != nil {
+			if active.Failure != nil {
+				panic(active.Failure)
+			}
+			if active.Handled {
+				if active.Late {
+					h.ranOut(p.Directory, agent, nativeEvent, hookNow())
+				}
+				if active.Flush != nil || active.Late {
+					_ = localrecord.ResumeUsage(p.Usage, active.Flush)
+					guard.at("reply")
+					guard.reply(stdout, active.Reply)
+				}
+				return 0
+			}
+		}
+
+		payload, ok = p.Body, p.OK
+		h.prepared = &p
+		if p.Ready {
+			h.usageLocation = func() (place.Location, bool) { return p.Usage, p.Track }
+		}
+	} else {
+		payload, ok = readPayload(stdin, readTimeout)
+	}
 	if dir := getenv("MEX_HOOK_RECORD"); dir != "" && ok {
 		h.capture = func(ev contract.Event, directory string, global controls) {
 			if captureEnabled(directory, ev.ProjectID, global) {
@@ -191,7 +246,7 @@ func Run(args []string, stdin io.Reader, stdout, stderr io.Writer, getenv Env) (
 		}
 	}()
 	out := handle(agent, nativeEvent, payload, ok, h, hookNow(), func(actual string, sessionStart, failed bool) {
-		usageLocation, usageEnabled := resolveUsage()
+		usageLocation, usageEnabled := h.usageLocation()
 		if usageEnabled {
 			recordHookUsage(usageLocation, actual, sessionStart, failed, time.Since(started))
 		}
@@ -248,7 +303,13 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	}()
 	var instruction *adapter.InstructionLoad
 	h.at("parse")
-	ev, err := profile.Parse(nativeEvent, payload)
+	var ev contract.Event
+	var err error
+	if h.prepared != nil && h.prepared.Ready {
+		ev = h.prepared.Parsed
+	} else {
+		ev, err = profile.Parse(nativeEvent, payload)
+	}
 	if observer, ok := profile.(adapter.InstructionObserver); ok && err != nil {
 		load, handled, loadErr := observer.ParseInstructionLoad(nativeEvent, payload)
 		if handled {
@@ -286,7 +347,13 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 	recordDirectory := h.recordDirectory()
 	h.guard.setDirectory(recordDirectory)
 	path, isFile := eventPath(ev)
-	checkout, state := findCheckout(recordDirectory, path, isFile, now)
+	var checkout hookCheckout
+	var state where
+	if h.prepared != nil && h.prepared.Ready {
+		checkout, state = h.prepared.Checkout, h.prepared.Checkout.Where(now)
+	} else {
+		checkout, state = findCheckout(recordDirectory, path, isFile, now)
+	}
 	ev.ProjectID, ev.Checkout = checkout.ProjectID, checkout.Root
 	managedLines := managesPersonLines(ev)
 	outbox := sessionOutbox{ev: ev, h: h, directory: recordDirectory, surface: displaySurface(ev, h), now: now}
@@ -335,7 +402,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		out, _ := profile.Render(ev, contract.Reply{ConsumePrompt: true, PersonLine: line})
 		return out
 	}
-	if global.Off || state == switchedOff || sessionPaused(recordDirectory, agent, ev.SessionID) {
+	if global.Off || state == switchedOff || h.isPaused(recordDirectory, agent, ev.SessionID) {
 		observeAllowed = false
 		return profile.EmptyReply(nativeEvent)
 	}
@@ -385,7 +452,7 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 		startPersonTurn(recordDirectory, ev, now)
 	}
 	h.at("capture")
-	captureOn := captureEnabled(recordDirectory, ev.ProjectID, global)
+	captureOn := h.captureOn(recordDirectory, ev.ProjectID, global)
 	holdout := ledgerHoldout(ev, h, recordDirectory, global.LedgerHoldout, captureOn, now)
 	// Both study arms keep the local capture and filter inputs.
 	captureEnv := capture.Env{RecordDirectory: recordDirectory, Now: now, Getenv: h.env, Attributed: attributedEdits(recordDirectory, ev)}
@@ -526,6 +593,21 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 			}
 			reply = mergeReplies(reply, stop)
 		}
+	}
+	// Process rules, once, when work is handed in. A strong rule stops the
+	// command once on a host whose pre-tool hook can deny, so the reminder
+	// arrives before the commit. A trial stays context. Stop does not block.
+	// A host that drops the text (NoContext) is left unchanged. A command
+	// already stopped for another reason has not been seen, so the reminder
+	// stays unused until a later attempt.
+	if !h.ranOut(recordDirectory, ev.Agent, nativeEvent, now) && !failed && !h.levers.raw && !denv.NoContext && reply.Decision != contract.Deny && handInEvent(ev) {
+		h.at("hand-in")
+		henv := denv
+		henv.Changed = sessionChangedLines(recordDirectory, ev)
+		if ev.Kind == contract.PreTool && toModel.Deny {
+			henv.CanDeny = true
+		}
+		reply = mergeReplies(reply, delivery.HandIn(ev, henv))
 	}
 	leverStart := time.Now()
 	var leverReply contract.Reply
@@ -693,25 +775,10 @@ func handle(agent, nativeEvent string, payload []byte, ok bool, h home, now time
 // is installed. Reuse telemetry's validated location when available; otherwise
 // the checkout-only lookup skips network detection and reads Node's pointer.
 func (h home) recordDirectory() string {
-	if h.usageLocation != nil {
-		if location, enabled := h.usageLocation(); enabled {
-			return location.Directory
-		}
+	if h.prepared != nil && h.prepared.Ready {
+		return h.prepared.Directory
 	}
-	// The usual case costs one small read: no pointer yet (no writer has run,
-	// so nothing is elsewhere), or a pointer naming MEX's own folder.
-	data, err := os.ReadFile(filepath.Join(h.mex, "location"))
-	if err != nil {
-		return h.mex
-	}
-	if own, err := place.AbsolutePath(h.mex); err == nil && strings.TrimSpace(string(data)) == own {
-		return h.mex
-	}
-	location, err := place.ResolveLocation(place.LocationOptions{Home: h.mex, ReadOnly: true, IsNetwork: func(string) (bool, error) { return false, errNoDetection }})
-	if err != nil {
-		return ""
-	}
-	return location.Directory
+	return startup.Directory(h.mex, h.usageLocation)
 }
 
 // record saves a raw payload for building fixtures. Only runs when the person
@@ -727,31 +794,7 @@ func record(dir, agent, nativeEvent string, payload []byte) {
 
 // readPayload reads up to maxPayload bytes, then drains the rest so the agent
 // never sees a broken pipe. It gives up after timeout and returns what it has.
-func readPayload(r io.Reader, timeout time.Duration) ([]byte, bool) {
-	if r == nil {
-		return nil, true
-	}
-	type result struct {
-		data []byte
-		ok   bool
-	}
-	done := make(chan result, 1)
-	go func() {
-		data, err := io.ReadAll(io.LimitReader(r, maxPayload))
-		if err != nil {
-			done <- result{data, false}
-			return
-		}
-		n, _ := io.Copy(io.Discard, r)
-		done <- result{data, n == 0}
-	}()
-	select {
-	case res := <-done:
-		return res.data, res.ok
-	case <-time.After(timeout):
-		return nil, false
-	}
-}
+func readPayload(r io.Reader, t time.Duration) ([]byte, bool) { return hookinput.ReadPayload(r, t) }
 
 // appendMarked adds a block to the context. Alone it names itself, so it
 // never falls back to "[mex unmarked]"; after MEX's own block it is part of it.

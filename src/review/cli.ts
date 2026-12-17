@@ -16,7 +16,7 @@ export function buildReviewCommand(): Command {
       for (const [index, card] of result.items.entries()) {
         if (card.upkeep) {
           const action = card.upkeep === "noise" ? `\nRestore: mex review restore ${card.entry.mex.id}`
-            : card.upkeep === "age" ? `\nVerify: mex review verify ${card.entry.mex.id}` : "";
+            : `\nVerify: mex review verify ${card.entry.mex.id}`;
           console.log(`${index + 1}. ${card.entry.mex.one_line}\n${card.reason}${action}\n`);
           continue;
         }

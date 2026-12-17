@@ -8,14 +8,16 @@
  */
 import { stripVTControlCharacters } from "node:util";
 import type { KnowledgeEntry } from "../knowledge/entry.js";
-import { BROAD_LEARNED_REASON, LEARNED_ALWAYS_ON_SETTING, learnedScopeClassifier } from "../knowledge/learned-scope.js";
+import { BROAD_LEARNED_REASON, learnedScopeClassifier } from "../knowledge/learned-scope.js";
 import { tombstone } from "../knowledge/state.js";
 import { openRecord, type RecordWriter } from "../record/index.js";
 import { readKey } from "./keys.js";
 import type { Rich } from "./rich.js";
 import { multiSelect } from "./select.js";
+import { practiceLine } from "../learn-deeper/practice.js";
 import type { ReviewRow } from "../learn-deeper/pipeline.js";
 import { LEARNED_TRIAL_LABEL } from "../learn-deeper/trial-outcomes.js";
+import type { WouldFireLine } from "../learn-deeper/would-fire.js";
 import { agentName } from "../model-runner/agents.js";
 import type { ScreenMode } from "./screen.js";
 import { renderNotes } from "./screen.js";
@@ -51,15 +53,17 @@ export async function listLearnedRules(projectPath: string, json = false): Promi
   ]);
   const project = knowledgeProject({ projectPath });
   const broadScope = learnedScopeClassifier({ checkout: project.root, projectId: project.projectId, recordDirectory: project.location.directory });
+  const replayEntries: string[] = [];
   const rules = [...readNotes(project.location.home, project.projectId).files.values()].flatMap(raw => {
     try {
       const { mex } = parseEntry(raw);
       if (!isLearnedEntry(mex)) return [];
       const broad = !mex.when?.length && broadScope(mex.scope);
+      if (json && !broad && mex.status === "active") replayEntries.push(raw);
       return [{ id: mex.id, status: mex.status, rule: clean(mex.one_line, false), ...(broad ? { deliveryReason: BROAD_LEARNED_REASON } : {}) }];
     } catch { return []; }
   }).sort((a, b) => a.id.localeCompare(b.id));
-  if (json) console.log(JSON.stringify({ ok: true, rules }));
+  if (json) console.log(JSON.stringify({ ok: true, rules, replay: await replayLearned({ root: project.root, env: process.env }, replayEntries) }));
   else if (!rules.length) console.log("No learned rules in this repo yet.");
   else for (const { id, status, rule, deliveryReason } of rules) {
     console.log(`${id}  ${status}  ${rule}`);
@@ -109,6 +113,19 @@ export function wrap(line: string, width: number): string[] {
   return lines;
 }
 
+export async function replayLearned(context: Pick<ReviewListContext, "root" | "env">, entries: readonly string[]): Promise<WouldFireLine[]> {
+  if (!entries.length) return [];
+  try {
+    const { pastEdits, wouldFire } = await import("../learn-deeper/would-fire.js");
+    return wouldFire(entries, await pastEdits(context.root), context.env);
+  } catch { return []; }
+}
+
+export function replayLine(item: WouldFireLine, ascii: boolean): string {
+  const where = clean(`${item.commit.slice(0, 7)} ${item.path}${item.line ? `:${item.line}` : ""}`, ascii);
+  return `Would have ${item.kind === "show" ? "been shown" : "stopped an edit"} at ${where}.${item.trial ? " On trial." : ""}`;
+}
+
 function reviewDetails({ entry, row }: ReviewItem, ascii: boolean, rich?: Rich): string[] {
   const claim = clean(entry.mex.one_line, ascii);
   const body = clean(entry.text, ascii);
@@ -119,8 +136,10 @@ function reviewDetails({ entry, row }: ReviewItem, ascii: boolean, rich?: Rich):
   const ref = clean(row.link || entry.mex.source.ref, ascii);
   const pr = /\/(?:pull|merge_requests)\/(\d+)(?:[/?#]|$)/u.exec(ref);
   const source = clean(row.label, ascii);
+  const evidence = clean(practiceLine(entry.mex.practice), ascii);
   return [
     rich ? rich.dim(`Why: ${rich.codeTint(why)}`) : `Why: ${why}`,
+    ...(evidence ? [evidence] : []),
     ...(fix ? [`Fix: ${fix.length > 120 ? fix.slice(0, 117) + "..." : fix}`] : []),
     rich ? `${pr ? rich.link(`PR #${pr[1]}`, ref) : rich.codeTint(ref)}${rich.dim(` · ${source}`)}`
       : `Source: ${pr ? `PR #${pr[1]} · ` : ""}${ref}${source ? ` · ${source}` : ""}`.replace(/·/gu, "-"),
@@ -153,25 +172,18 @@ export async function reviewLearned(context: ReviewListContext): Promise<{ kept:
   }
   const trialItems = list.items.filter(({ entry }) => entry.mex.status === "active" && entry.mex.source.label?.startsWith(LEARNED_TRIAL_LABEL));
   const trials = new Set(trialItems);
-  const broad = new Set(list.items.filter(({ entry }) => !entry.mex.when?.length && broadScope(entry.mex.scope)));
+  // A hand-in marker is not an edit pattern. A repo-wide process rule still
+  // belongs with the rules that can load every session.
+  const editWhen = (when: { type: string }[] | undefined) => when?.some(item => item.type !== "hand-in") ?? false;
+  const broad = new Set(list.items.filter(({ entry }) => !editWhen(entry.mex.when) && broadScope(entry.mex.scope)));
   const items = [...trialItems.filter(item => !broad.has(item)), ...trialItems.filter(item => broad.has(item)),
     ...list.items.filter(item => !trials.has(item))];
   const rich = context.rich;
   const counts = [`${items.length} learned`, trials.size ? `${trials.size} on trial` : "",
     items.length > trials.size ? `${items.length - trials.size} to confirm` : ""].filter(Boolean).join(" · ");
   const title = rich ? rich.section("YOUR TEAM'S RULES", counts) : [`Your team's rules · ${counts}`.replace(/·/gu, "-"), ""];
-  const replay = new Map<string, string[]>();
-  try {
-    const { pastEdits, wouldFire } = await import("../learn-deeper/would-fire.js");
-    const entries = items.filter(item => !broad.has(item)).map(item => item.raw);
-    const fired = entries.length ? wouldFire(entries, await pastEdits(context.root), context.env) : [];
-    for (const item of fired) {
-      const where = clean(`${item.commit.slice(0, 7)} ${item.path}${item.line ? `:${item.line}` : ""}`, context.mode.ascii);
-      const lines = replay.get(item.entryId) ?? [];
-      lines.push(`Would have ${item.kind === "show" ? "been shown" : "stopped an edit"} at ${where}.`);
-      replay.set(item.entryId, lines);
-    }
-  } catch { /* A replay can be unavailable when git or the hook is missing. */ }
+  const fired = await replayLearned(context, items.filter(item => !broad.has(item)).map(item => item.raw));
+  const replay = new Map(fired.map(item => [item.entryId, [replayLine(item, context.mode.ascii)]]));
 
   const next = context.keys ?? (() => readKey());
   const rewrites = new Map<string, string>(), drops = new Set<string>();
@@ -180,7 +192,7 @@ export async function reviewLearned(context: ReviewListContext): Promise<{ kept:
   const summary = trials.size ? "Tick to keep a rule permanently. Unticked trials stay live on Enter."
     : "Tick the rules your agents should get.";
   const guidance = trialItems.some(item => broad.has(item))
-    ? [summary, `Some learned rules cover most of the code. They load every session only with ${LEARNED_ALWAYS_ON_SETTING} on.`]
+    ? [summary, "Some learned rules cover most of the code. Agents get them at the first read or edit of a file they cover."]
     : [summary];
   let dropUnticked = false;
   const selected = await multiSelect(items.map(item => {

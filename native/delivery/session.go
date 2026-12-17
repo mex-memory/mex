@@ -115,7 +115,7 @@ func (k *known) verdict(id string) string {
 // a pointer or a re-derived recipe, or nothing when the verdict withholds it.
 func (k *known) oneLine(id, moment string) (shaped, bool) {
 	it := k.byID[id]
-	if it == nil || it.Entry.Learned() || !k.retirements.Allows(k.ev.ProjectID, it) {
+	if it == nil || it.Entry.Learned() || !k.retirements.Allows(k.ev.ProjectID, k.ev.Checkout, it) {
 		return shaped{}, false
 	}
 	s := shape(candidate{item: it, moment: moment, tier: tierFile, exempt: true}, k.verdict(id), k.senv)
@@ -177,7 +177,7 @@ func recovery(h *record.Hooks, ev contract.Event, env Environment, previous, bud
 	for i := len(given) - 1; i >= 0; i-- { // newest first
 		g := given[i]
 		it := k.byID[g.EntryID]
-		if it != nil && (it.Entry.Learned() || !k.retirements.Allows(ev.ProjectID, it)) {
+		if it != nil && (it.Entry.Learned() || !k.retirements.Allows(ev.ProjectID, ev.Checkout, it)) {
 			continue
 		}
 		if it == nil || !coversAny(it, files) {
@@ -245,7 +245,7 @@ func resumeCorrections(h *record.Hooks, ev contract.Event, env Environment) (str
 			continue
 		}
 		it := k.byID[g.EntryID]
-		if it != nil && !k.retirements.Allows(ev.ProjectID, it) {
+		if it != nil && !k.retirements.Allows(ev.ProjectID, ev.Checkout, it) {
 			continue
 		}
 		var p planned
@@ -258,7 +258,7 @@ func resumeCorrections(h *record.Hooks, ev contract.Event, env Environment) (str
 			if g.Form == "full" {
 				text = it.Full
 			}
-			if contentHash(it.Hash+"\n"+text) == g.ContentHash {
+			if matchesGiven(it, text, g.ContentHash) {
 				continue
 			}
 			s, ok := k.oneLine(g.EntryID, "correction")

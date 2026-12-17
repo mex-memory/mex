@@ -7,7 +7,7 @@ import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { ModelWaitError, modelJobReady, modelWaitUntil, recoverModelBatches, withModelJob } from "../model-runner/budget-queue.js";
 import { clearByMs, holdForModelWait, soonStillWaits, withWaitUntil, type WaitHold } from "./wait-hold.js";
 import { readUsageLimit, type UsageLimitPause } from "../learn-deeper/usage-limit.js";
-import { checkpointLearningRows } from "./learning-rows.js";
+import { checkpointLearningRows, clearFinishedLegacyReplies } from "./learning-rows.js";
 import { MEMORY_HOLD_REASON } from "./memory-restart.js";
 
 /**
@@ -264,6 +264,7 @@ export function processAlive(pid: number): boolean {
  */
 export function recoverInterruptedJobs(writer: RecordWriter, self: string, alive = processAlive, backgroundStartup = false): number {
   return inTransaction(writer.db, () => {
+    if (backgroundStartup) clearFinishedLegacyReplies(writer.db, TERMINAL_STATES);
     const running = writer.db.prepare("SELECT * FROM jobs WHERE state='running'").all() as unknown as JobRow[];
     let recovered = 0;
     for (const job of running) {

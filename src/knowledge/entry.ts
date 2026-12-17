@@ -1,7 +1,9 @@
 import { z } from "zod";
 import { Document, parseDocument, visit as visitYaml } from "yaml";
+import { PracticeRecordSchema } from "../learn-deeper/practice.js";
 import { ENTRY_KINDS, KNOWLEDGE_LIMITS, KnowledgeError } from "./contract.js";
 import { PRODUCER_IDS } from "./producers.js";
+import { isRecentDecision, RECENT_QUOTE_CHARS } from "./recent-decision.js";
 export { ENTRY_KINDS, KNOWLEDGE_LIMITS, KnowledgeError } from "./contract.js";
 
 /** Internal entry-file v0 contract. Location, verdicts and usage are not entry fields. */
@@ -115,18 +117,26 @@ const metadata = z.object({
   one_line: line.refine(s => s.length <= KNOWLEDGE_LIMITS.oneLineCharacters, "One-line claim is too long"),
   // `file` is a checkout-relative path or glob the same turn must add or update.
   // `required` stays the fixed form of a code pattern.
-  when: z.array(z.object({ type: z.enum(["anti", "required", "rejected", "creates", "file"]), match, pattern: line }).strict()).max(32).optional(),
+  // `hand-in` is not an edit pattern: delivery shows it when work is handed in.
+  when: z.array(z.object({ type: z.enum(["anti", "required", "rejected", "creates", "file", "hand-in"]), match, pattern: line }).strict()).max(32).optional(),
   checks: z.array(CheckSchema).max(32), companions: z.array(EntryIdSchema).max(32).optional(),
   aliases: aliases.optional(), asks: asks.optional(), commit: commit.optional(), fix: fix.optional(),
   supersedes: z.array(EntryIdSchema).max(KNOWLEDGE_LIMITS.supersedes).optional(),
+  // Whether the team's newest merged pull requests follow a learned process rule.
+  // This is not a checkout verdict. An invalid record is refused with the entry.
+  practice: PracticeRecordSchema.optional(),
   // proposed: written by an agent and not yet in force; never delivered as accepted knowledge.
   status: z.enum(["active", "proposed", "retired"]),
   retired: z.object({ reason: line, by: line, at: date }).strict().optional(), created: date,
 }).strict().superRefine((m, ctx) => {
   if (m.source.type === "person" && !m.source.quote) ctx.addIssue({ code: "custom", path: ["source", "quote"], message: "A person source requires the exact typed quote" });
-  if (m.source.type !== "person" && m.source.quote !== undefined && isLearnedEntry(m)
-    && (sourceQuoteWordCount(m.source.quote) === 0 || sourceQuoteWordCount(m.source.quote) > KNOWLEDGE_LIMITS.sourceQuoteWords)) {
-    ctx.addIssue({ code: "custom", path: ["source", "quote"], message: "Expected a source quote of at most 25 words" });
+  if (m.source.type !== "person" && m.source.quote !== undefined && isLearnedEntry(m)) {
+    const words = sourceQuoteWordCount(m.source.quote);
+    const recent = isRecentDecision({ mex: m });
+    if (!words || (recent ? m.source.quote.length > RECENT_QUOTE_CHARS : words > KNOWLEDGE_LIMITS.sourceQuoteWords)) {
+      ctx.addIssue({ code: "custom", path: ["source", "quote"],
+        message: recent ? "Expected a source quote of at most 400 characters" : "Expected a source quote of at most 25 words" });
+    }
   }
   if (m.fix && !["rule", "pitfall", "decision"].includes(m.kind)) {
     ctx.addIssue({ code: "custom", path: ["fix"], message: "Only rules, pitfalls and decisions can carry a fix" });

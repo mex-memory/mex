@@ -158,6 +158,27 @@ describe("repo check commands", () => {
     expect(checkSpan("pnpm exec pytest").script).not.toBe(true);
   });
 
+  it("does not erase a required runner selector or take a later argument as its value", () => {
+    const files = repo({ "tox.ini": "[tox]\n" });
+    const many = ciKnownFrom({}, { strategy: { matrix: { job: ["unit", "lint"] } } }, {});
+    for (const line of [
+      "tox -e ${{ matrix.job }}", 'uv run tox -e "${{ matrix.job }}" -v', "tox -e py-${{ matrix.job }}",
+      "tox --env=${{ matrix.job }}", "tox -e ${{ matrix.job }} tests", "tox -e", "tox -e -- tests",
+      "tox -epy${{ matrix.python }}", "tox -e${{ matrix.job }}", "tox -e $MISSING",
+      "python -m pytest -k ${{ matrix.job }} tests", "nox -s ${{ matrix.job }}",
+    ]) {
+      expect(resolveCiLine(line, many), line).toBeUndefined();
+      expect(ciCheckCommand(files, line), line).toBeUndefined();
+    }
+    const one = ciKnownFrom({}, { strategy: { matrix: { job: ["unit"] } } }, {});
+    expect(resolveCiLine("tox -e ${{ matrix.job }}", one)).toBe("tox -e unit");
+    expect(resolveCiLine("tox -e unit ${{ matrix.extra }}", many)).toBe("tox -e unit");
+    expect(ciCheckCommand(files, "tox -e unit")).toBe("tox -e unit");
+    expect(ciCheckCommand(files, "tox -epy311")).toBe("tox -epy311");
+    expect(resolveCiLine("tox -- -e")).toBe("tox -- -e");
+    expect(resolveCiLine("pytest -q ${{ matrix.extra }}", many)).toBe("pytest -q");
+  });
+
   it("fills a shell variable from one env or matrix value and drops the rest", () => {
     const known = ciKnownFrom(
       {},

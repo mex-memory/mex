@@ -240,7 +240,7 @@ export function buildKnowledgeCommands(): Command[] {
       });
     });
   const retire = (["wrong", "forget"] as const).map(action => new Command(action)
-    .description(action === "wrong" ? "Report or retire an incorrect note" : "Hide a note permanently, keeping a local tombstone")
+    .description(action === "wrong" ? "Report or retire a wrong note. An agent holds a learned rule until judged" : "Hide a note permanently, keeping a local tombstone")
     .argument("<id>", "Stable entry id")
     // `mex forget <id>` is what MEX tells people after an agent saves a note,
     // so forget's reason is optional; wrong keeps it, since the reason is the point.

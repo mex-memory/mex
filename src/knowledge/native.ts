@@ -5,21 +5,20 @@
  */
 import { existsSync, readdirSync } from "node:fs";
 import { join } from "node:path";
-import { agentsInUse, liveSessions, type NativeAgent } from "./agents-in-use.js";
+import { agentsInUse, liveSessions, NATIVE_AGENTS, type NativeAgent } from "./agents-in-use.js";
 import { currentVerdicts } from "./check.js";
 import { knowledgeProject, type KnowledgeOptions } from "./context.js";
 import { parseEntry } from "./entry.js";
 import { containedDirectory, readEntryFile, personalReadGuard, scopePathExists } from "./files.js";
 import { gateStoredEntry } from "./gates.js";
-import { CODEX_FALLBACK, ownedByPerson, planNative } from "./native-plan.js";
-import { learnedScopeClassifier } from "./learned-scope.js";
-import { LEARNED_ALWAYS_ON_SETTING, nativeRuleText, selectNative, type Candidate } from "./native-select.js";
+import { CODEX_FALLBACK, planNative, type PlannedFile } from "./native-plan.js";
+import { selectNative, type Candidate } from "./native-select.js";
 import { writeNative, type NativeWrite } from "./native-write.js";
 import { references } from "./references.js";
 import { teamEntries } from "./team.js";
 import { openRecord, openRecordReadOnly } from "../record/index.js";
 import { checkoutOn } from "../controls/index.js";
-import { detectAgents, type AgentId } from "../model-runner/agents.js";
+import { agentName, detectAgents, releaseAgent, type AgentId } from "../model-runner/agents.js";
 import { DEFAULTS_REPORT, DEFAULTS_SETTING, NO_NATIVE_DEFAULTS, defaultsScope, parseDefaultsReport, selectAgentDefaults, type DefaultsReport } from "./agent-defaults.js";
 
 export interface NativeRebuild extends Partial<NativeWrite> {
@@ -29,6 +28,11 @@ export interface NativeRebuild extends Partial<NativeWrite> {
   selected: number;
   defaults?: DefaultsReport;
 }
+
+/** Kept only so an upgrade can remove what older builds saved under it. */
+export const LEARNED_START_PLAN = "native.learned-start.v1";
+/** Set once this build has rebuilt a checkout's rule files without learned lines. */
+export const HOOK_LEARNED_MARK = "native.hook-learned.v1";
 
 export interface RebuildOptions {
   /** Agents found during setup, before their first session in this checkout. */
@@ -78,7 +82,6 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
       on: (checkout ? checkoutOn(checkout, rebuild.now) : !reader)
         && reader?.setting("global", "enabled") !== "false" && (options.env ?? process.env).MEX_OFF !== "1",
       prDecisions: reader?.setting(project.projectId, "learning.prDecisions") === "true",
-      learnedAlwaysOn: reader?.setting(project.projectId, LEARNED_ALWAYS_ON_SETTING) === "true",
       defaultsOn: reader?.setting(project.projectId, DEFAULTS_SETTING) !== "off",
       previous: parseDefaultsReport(reader?.setting(scope, DEFAULTS_REPORT)),
     };
@@ -105,27 +108,19 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
   // agent stops hearing from MEX. Shared files live in git and stay.
   if (home && !rebuild.sharedOnly && settings.on) candidates.push(...personalNotes(home, project.projectId, project.retired, project.root));
   const verdicts = candidates.some(c => c.entry.mex.checks.length) ? currentVerdicts(options, project) ?? new Map() : new Map();
-  // A person's choice, so it never reaches shared files, and nothing while MEX is off here.
-  const broadScope = learnedScopeClassifier({ checkout: project.root, recordDirectory: project.location.directory, projectId: project.projectId });
   const scopes = new Map<string, boolean>();
   const anchored = candidates.filter(({ entry }) => entry.mex.scope.every(scope => {
     if (!scopes.has(scope)) scopes.set(scope, scopePathExists(project.root, scope));
     return scopes.get(scope);
   }));
-  const { selected } = selectNative(anchored, verdicts, { broadScope, learnedAlwaysOn: settings.learnedAlwaysOn && settings.on && !rebuild.sharedOnly });
+  // Learned rules stay out: hooks give each one when it is checked.
+  const { selected } = selectNative(anchored, verdicts);
   const defaults = settings.registered && (rebuild.setupDefaults || settings.previous)
     ? selectAgentDefaults(project.root, { ...defaultsOptions,
-      generated: selected.filter(c => c.repoWide || c.entry.mex.scope.includes("**"))
-        .map(({ entry, repoWide }) => repoWide ? nativeRuleText(entry, true) : entry.text) })
+      generated: selected.filter(c => c.entry.mex.scope.includes("**")).map(({ entry }) => entry.text) })
     : undefined;
-  // Team rules turned on by that choice go into this person's local files.
-  const planned = selected.map(c => c.level === "team" && c.repoWide ? { ...c, level: "personal" as const } : c);
-  const plan = planNative(project.root, agents, planned, settings.prDecisions, defaults?.rules, settings.on && !rebuild.sharedOnly);
+  const plan = planNative(project.root, agents, selected, settings.prDecisions, defaults?.rules, settings.on && !rebuild.sharedOnly);
   if (defaults?.rules.length && !agents.length && !defaults.report.unavailable.length) defaults.report.unavailable.push(NO_NATIVE_DEFAULTS);
-  if (defaults?.rules.length && installedAgents.includes("claude-code") && agents.includes("claude-code") && !plan.files.some(file => file.agents.includes("claude-code") && file.defaultCount)
-    && ownedByPerson(project.root, ".claude/rules/mex-local.md")) defaults.report.unavailable.push("Claude Code");
-  if (defaults?.rules.length && installedAgents.includes("copilot") && agents.includes("copilot") && !plan.files.some(file => file.agents.includes("copilot") && file.defaultCount)
-    && ownedByPerson(project.root, ".github/instructions/mex-local.instructions.md")) defaults.report.unavailable.push("Copilot CLI");
   const unchecked = candidates.filter(c => c.entry.mex.checks.length && verdicts.get(`${c.level}/${c.entry.mex.id}`) !== "held").length;
   if (unchecked) plan.notes.push(`${unchecked} checked entries withheld until their current checks hold.`);
   if (rebuild.sharedOnly) plan.files = plan.files.filter(f => f.sharing === "shared");
@@ -140,17 +135,39 @@ export function rebuildNative(options: KnowledgeOptions, rebuild: RebuildOptions
     const siblings = !projectDirectory ? [] : writer.db.prepare("SELECT path FROM checkouts WHERE project_id=? AND path<>? ORDER BY path LIMIT 256")
       .all(project.projectId, project.root).map(row => String(row.path));
     const result = writeNative(plan, { root: project.root, projectDirectory, writer,
+      preserveTrackedLearned: !rebuild.sharedOnly,
       siblingCheckouts: siblings, ...(rebuild.localOnly ? { only: "local" as const } : {}) });
     let wroteDefaults = plan.files.some(file => file.defaultCount > 0);
     if (settings.registered && !rebuild.sharedOnly) {
+      // Marks a checkout whose rule files this build wrote, without learned
+      // lines. The plan an older build kept for the brief is dropped.
+      saveNativeSetting(writer, scope, HOOK_LEARNED_MARK, true);
+      saveNativeSetting(writer, scope, LEARNED_START_PLAN, undefined);
       const fallbackSaved = saveNativeSetting(writer, scope, CODEX_FALLBACK, plan.fallback);
-      wroteDefaults ||= fallbackSaved && plan.defaultsViaFallback === true;
+      const viaCodexStart = fallbackSaved && plan.defaultsViaFallback === true;
+      wroteDefaults ||= viaCodexStart;
+      if (defaults?.rules.length) reportReach(defaults.report, installedAgents, plan.files, viaCodexStart);
       if (defaults && (wroteDefaults || settings.previous && !defaults.report.enabled)) {
         saveNativeSetting(writer, scope, DEFAULTS_REPORT, defaults.report);
       }
     }
     return { ...result, agents, selected: selected.length, ...(wroteDefaults ? { defaults: defaults?.report } : {}) };
   } finally { writer.close(); }
+}
+
+/**
+ * Say which installed agents the defaults do not reach, and whether any rule
+ * file carries them. Codex's session-start fallback counts for Codex only: it
+ * is not an instruction file for the others.
+ */
+function reportReach(report: DefaultsReport, installed: readonly AgentId[], files: PlannedFile[], viaCodexStart: boolean): void {
+  const reached = new Set<string>(files.filter(file => file.defaultCount > 0).flatMap(file => file.agents));
+  if (viaCodexStart) reached.add("codex");
+  report.inFiles = files.some(file => file.defaultCount > 0);
+  for (const agent of NATIVE_AGENTS) {
+    const name = agentName(agent);
+    if (installed.includes(agent) && releaseAgent(agent) && !reached.has(agent) && !report.unavailable.includes(name)) report.unavailable.push(name);
+  }
 }
 
 function saveNativeSetting(writer: ReturnType<typeof openRecord>, scope: string, key: string, value: unknown): boolean {

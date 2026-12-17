@@ -24,7 +24,7 @@ const query = `query LearnedEvidence($ids: [ID!]!) {
 
 type State = "same" | "edited" | "deleted" | "unavailable";
 type Client = Pick<ForgeClient, "graphql">;
-interface Observation { key: string; state: State; }
+interface Observation { key: string; state: State; hash?: string; }
 
 export async function networkObservations(client: Client, groups: NetworkGroup[]): Promise<Observation[]> {
   groups = groups.filter(group => group.complete && group.nodes.length > 0);
@@ -51,7 +51,8 @@ export async function networkObservations(client: Client, groups: NetworkGroup[]
   return groups.flatMap(group => {
     const ordered = group.nodes.map(id => bodies.get(id));
     if (ordered.some(body => body === undefined)) return [];
-    let state: State = ordered.includes(null) ? "deleted" : evidenceDigest(ordered as string[]) === group.hash ? "same" : "edited";
+    const hash = ordered.includes(null) ? undefined : evidenceDigest(ordered as string[]);
+    let state: State = hash === undefined ? "deleted" : hash === group.hash ? "same" : "edited";
     if (state === "same" && group.commentHashes) {
       for (const id of group.nodes) {
         const expected = group.commentHashes[id];
@@ -61,7 +62,7 @@ export async function networkObservations(client: Client, groups: NetworkGroup[]
         if (evidenceDigest([body]) !== expected) { state = "edited"; break; }
       }
     }
-    return [{ key: networkRowKey(group.url, group.hash), state }];
+    return [{ key: networkRowKey(group.url, group.hash), state, ...(state === "edited" && hash !== group.hash ? { hash } : {}) }];
   });
 }
 
@@ -105,7 +106,7 @@ export function networkKind(now = Date.now, connect = async (schedule: WeeklySch
       }
       const observed = client ? await networkObservations(client, readable) : [];
       const seen = new Set(observed.map(item => item.key));
-      const unavailable = client ? groups.filter(group => !seen.has(networkRowKey(group.url, group.hash)))
+      const unavailable: Observation[] = client ? groups.filter(group => !seen.has(networkRowKey(group.url, group.hash)))
         .map(group => ({ key: networkRowKey(group.url, group.hash), state: "unavailable" as const })) : [];
       let judge = checkpoint.judge ?? false;
       writer.db.exec("BEGIN IMMEDIATE");
@@ -117,9 +118,13 @@ export function networkKind(now = Date.now, connect = async (schedule: WeeklySch
         }
         const set = writer.db.prepare("INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value");
         const at = new Date(now()).toISOString();
-        for (const { key, state } of [...observed, ...unavailable]) {
+        for (const { key, state, hash } of [...observed, ...unavailable]) {
           if (state !== "same" && state !== "unavailable") judge = true;
-          set.run(project, key, JSON.stringify({ state, at }));
+          // No answer is not news about the source: keep the last state this
+          // pass or the learn saw, with its time. It lapses on its own after
+          // 60 days, and the next pass that reads the source renews it.
+          if (state === "unavailable" && knownState(writer.setting(project, key))) continue;
+          set.run(project, key, JSON.stringify({ state, at, hash }));
         }
         writer.db.exec("COMMIT");
       } catch (error) { writer.db.exec("ROLLBACK"); throw error; }
@@ -131,6 +136,15 @@ export function networkKind(now = Date.now, connect = async (schedule: WeeklySch
     },
     ready(job, writer) { return job.reason !== IDLE || !sessionsActive(writer, now()); },
   };
+}
+
+/** A row that says what the source held when someone last read it. */
+function knownState(raw: string | undefined): boolean {
+  if (!raw || Buffer.byteLength(raw) > 512) return false;
+  try {
+    const row = JSON.parse(raw) as { state?: unknown; at?: unknown };
+    return (row.state === "same" || row.state === "edited" || row.state === "deleted") && typeof row.at === "string";
+  } catch { return false; }
 }
 
 /** A team manifest can name the nodes behind a shared rule. Import them once when this checkout has none. */

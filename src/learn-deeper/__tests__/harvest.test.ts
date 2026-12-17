@@ -5,6 +5,7 @@ import { join } from "node:path";
 import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
 import * as agents from "../../model-runner/agents.js";
 import { setCheckoutEnabled } from "../../controls/index.js";
+import { serializeEntry } from "../../knowledge/entry.js";
 import * as background from "../../record/background.js";
 import { openRecord, type RecordWriter } from "../../record/index.js";
 import { ownerId, registerJobKind, runOneBatch, type JobRow } from "../../record/jobs.js";
@@ -17,12 +18,13 @@ import * as harvestIndex from "../harvest/index.js";
 import { productionPath } from "../harvest/local.js";
 import { addHarvestEvidence, censusFor, emptyHarvestEvidence, estimateCensus, projectHarvestSpend } from "../harvest/estimate.js";
 import { authored, decides, decisionsFirst, hasDecisionsSection } from "../harvest/description.js";
-import { reviewedFiles, ReviewRead } from "../harvest/forge.js";
+import { observeAuthors, readSpokenText, reviewedFiles, ReviewRead } from "../harvest/forge.js";
 import { Gaps } from "../harvest/evidence.js";
 import { align, hunkSpan, RegionReader, reviewRegions } from "../harvest/regions.js";
 import { offerLearning } from "../offer.js";
 import { createLearnKind } from "../job.js";
 import { Plan } from "../plan.js";
+import { CURSOR_KEY } from "../pipeline.js";
 import { packUnits, prUnits, renderUnits } from "../pr-units.js";
 import { FRESH_MS } from "../review-read.js";
 import { sourceDigest } from "../source.js";
@@ -159,11 +161,11 @@ afterAll(() => {
 const CHOSEN = "We chose one adapter name rather than two.";
 
 function forge({ paging = false, weekly = false, issue = false, reverts = false, textOnly = false, fork = false, mergedCount = 1, deep = false,
-  bots = 0, merged: mergedRow = {}, closed: closedRow = {}, permissions = {}, hold, onQuery, refuseOver, gatewayOver, dropOnce }: {
+  bots = 0, merged: mergedRow = {}, closed: closedRow = {}, issueRow = {}, permissions = {}, hold, onQuery, refuseOver, gatewayOver, dropOnce }: {
     paging?: boolean; deep?: boolean; weekly?: boolean; issue?: boolean; reverts?: boolean; textOnly?: boolean; fork?: boolean; mergedCount?: number;
     /** Merged pull requests a bot opened, numbered from 71. People commented on them; nobody reviewed their lines. */
     bots?: number;
-    merged?: object; closed?: object; permissions?: Record<string, string | null>; hold?: () => Promise<void>;
+    merged?: object; closed?: object; issueRow?: object; permissions?: Record<string, string | null>; hold?: () => Promise<void>;
     onQuery?: (query: string, variables: Record<string, string>) => void;
     /** A HarvestChanges query with more pull requests than this answers with a timeout or a resource limit. */
     refuseOver?: number;
@@ -210,7 +212,8 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     mergedAt: `2026-11-${day}T10:00:00Z`, reviewThreads: { nodes: [] }, body: CHOSEN, author: data.closed[0].timelineItems.nodes[0].actor });
   const issues = issue ? [{ id: "I_fixture61", number: 61, title: "Do not support the older protocol",
     body: "Clients still need the handshake.", stateReason: "NOT_PLANNED", closedAt: "2026-11-19T10:00:00Z",
-    comments: { nodes: [{ ...data.closed[0].comments.nodes[0], id: "IC_fixture61", body: "The older protocol has no version handshake." }] } }] : [];
+    comments: { nodes: [{ ...data.closed[0].comments.nodes[0], id: "IC_fixture61", body: "The older protocol has no version handshake." }] },
+    ...issueRow }] : [];
   const request = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
     if (hold) await hold();
     const requestUrl = new URL(String(url));
@@ -313,13 +316,21 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     if (query.includes("HarvestRevertDiscussion(")) {
       if (!reverts) return Response.json({ data: { repository: {} } });
       const repository = Object.fromEntries([...query.matchAll(/p(\d+):pullRequest\(number:\d+\)/gu)].map(([, pull]) =>
-        [`p${pull}`, { reviews: { nodes: [{ ...data.closed[0].reviews.nodes[0], id: "PRR_revertReason",
-          createdAt: "2026-11-11T11:00:00Z", body: "The queue started before the handshake completed." }] } }]));
+        [`p${pull}`, { reviews: { nodes: [
+          { ...data.closed[0].reviews.nodes[0], id: "PRR_futureRevertReason",
+            submittedAt: "2026-11-12T00:00:01Z", body: "The queue was disabled because it duplicated requests." },
+          { ...data.closed[0].reviews.nodes[0], id: "PRR_revertReason",
+            submittedAt: "2026-11-12T00:00:00Z", body: "The queue started before the handshake completed." },
+        ] } }]));
       return Response.json({ data: { repository } });
     }
-    if (query.includes("reviewThreads")) {
+    if (query.includes("reviewThreads") && query.includes("mergeCommit{oid}")) {
       expect(query).toContain("pullRequestReview{authorCanPushToRepository author{login}}");
       expect(query).toContain("id path isOutdated line originalLine startLine originalStartLine diffSide");
+    }
+    if (query.includes("closedAt state")) {
+      expect(query).toContain("reviewThreads(first:4)");
+      expect(query).toContain("id path isOutdated isResolved");
     }
     // A merged change asks for its merge and head commits; a closed one only for its state.
     if (query.includes("pullRequest(number:")) expect(query).toMatch(/mergeCommit\{oid\} headRefOid|closedAt state/u);
@@ -381,6 +392,34 @@ async function drain(opts: HarvestOptions, deps: ReturnType<typeof forge>, curso
 const thread = (candidates: Candidate[], number: number) => candidates.find(candidate => candidate.id === `gh:thread:PRRT_fixture${number}`)!;
 
 describe("harvest", () => {
+  it("keeps the discussion at the end of the window and drops later edits", async () => {
+    const row = fixture.closed[0].reviews.nodes[0];
+    const inTime = { ...row, id: "PRR_boundary", submittedAt: reviewWindow.until, lastEditedAt: reviewWindow.until };
+    const later = "2026-11-15T00:00:01Z";
+    const merged = {
+      comments: { nodes: [{ ...row, id: "IC_edited", createdAt: "2026-11-14T00:00:00Z", updatedAt: later }] },
+      reviews: { nodes: [inTime, { ...row, id: "PRR_edited", submittedAt: "2026-11-14T00:00:00Z", lastEditedAt: later }] },
+    };
+    const queries: string[] = [];
+    const { candidates } = await drain(options(reviewWindow), forge({ merged, onQuery: query => queries.push(query) }));
+    expect(candidates.filter(item => item.kind === "conversation" || item.kind === "review-summary")
+      .flatMap(item => item.nodeIds)).toEqual(["PRR_boundary"]);
+    expect(queries.find(query => query.includes("HarvestChanges("))).toContain("body createdAt updatedAt lastEditedAt");
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("uses the edit timestamp from the compact text read with the returned text", async () => {
+    const row = { ...fixture.closed[0].reviews.nodes[0], id: "PRR_compact", submittedAt: reviewWindow.until, body: undefined };
+    const late = "2026-11-15T00:00:01Z";
+    const body = "Use a separate name for each adapter.";
+    const client = { repo: source, anonymous: false, get: async () => undefined, graphql: vi.fn(async (_query: string) => ({
+      nodes: [{ id: row.id, body, updatedAt: reviewWindow.until, lastEditedAt: late }],
+    })) };
+    await readSpokenText(client, new Map([[row.id, row]]));
+    const read = new ReviewRead(client, new Gaps(), {});
+    expect(await read.comments([row], undefined, reviewWindow.until)).toEqual([]);
+    expect(await read.comments([row], undefined, late)).toMatchObject([{ raw: body }]);
+    expect(client.graphql.mock.calls[0]?.[0]).toContain("body updatedAt lastEditedAt");
+  });
   it.each([["stable", true], ["deferred", false]])("requires the merged code to apply the %s suggestion", async (call, applied) => {
     const { reviewThreads } = JSON.parse(raw.replaceAll("OID_ORIGINAL", original).replaceAll("OID_MERGE", merge)).merged;
     reviewThreads.nodes[0].comments.nodes[0].body += "\n\n```suggestion\n  return " + call + "(label);\n```";
@@ -510,6 +549,14 @@ describe("harvest", () => {
     expect(paths).toEqual(expect.arrayContaining(["docs/html/development/architecture/overview.rst", "docs/working-on-transport.md"]));
     expect(candidates.find(candidate => candidate.path === "docs/html/development/architecture/overview.rst")?.text)
       .toBe("The transport queues requests before dispatch.");
+  }, GIT_FIXTURE_TIMEOUT);
+
+  it("drops documents changed after the end of the window", async () => {
+    const { candidates } = await drain(options({ until: "2026-11-01T10:00:00Z" }), forge());
+    const paths = new Set(candidates.map(candidate => candidate.path));
+    expect(paths).toContain("docs/deployment-guide.md");
+    expect(paths).not.toContain("docs/working-on-transport.md");
+    expect(paths).not.toContain("docs/adr/001-transport.md");
   }, GIT_FIXTURE_TIMEOUT);
 
   it("stops at the run allowance, resumes without duplicate IDs, and reads weekly points strictly newer", async () => {
@@ -690,6 +737,30 @@ describe("PR descriptions", () => {
 
   const owner = { __typename: "User", login: "fern-owner", name: "Fern Example" };
   const author = { __typename: "User", login: "cedar-owner", name: "Cedar Example" };
+  it("omits edited descriptions and keeps the rest of each change", async () => {
+    const lastEditedAt = "2026-11-20T00:00:01Z";
+    const queries: string[] = [];
+    const deps = () => forge({ issue: true, textOnly: true, merged: { author, body: CHOSEN, lastEditedAt },
+      closed: { lastEditedAt }, issueRow: { lastEditedAt }, onQuery: query => queries.push(query) });
+    const bounded = (await drain(options({ issues: true }), deps())).candidates;
+    expect(bounded.find(item => item.kind === "pr-text")).toBeUndefined();
+    for (const kind of ["review-thread", "closed-pr", "issue"]) {
+      const items = bounded.filter(item => item.kind === kind);
+      expect(items.length).toBeGreaterThan(0);
+      expect(items.every(item => item.prText === undefined)).toBe(true);
+    }
+    expect(bounded.find(item => item.kind === "closed-pr")?.nodeIds).toEqual(["IC_fixture41"]);
+    expect(bounded.find(item => item.kind === "issue")?.nodeIds).toEqual(["IC_fixture61"]);
+    expect(bounded.find(item => item.kind === "issue")?.lines?.[0]?.writeVerified).toBe(true);
+    expect(queries.join("\n")).toMatch(/:pullRequest\(number:\d+\)\{id number title body lastEditedAt/u);
+    expect(queries.join("\n")).toMatch(/:issue\(number:\d+\)\{id number title body lastEditedAt/u);
+
+    const current = (await drain(options({ issues: true, until: new Date().toISOString() }), deps())).candidates;
+    expect(current.find(item => item.kind === "pr-text")?.text).toBe(CHOSEN);
+    expect(current.find(item => item.kind === "closed-pr")?.text).toContain(fixture.closed[0].body);
+    expect(current.find(item => item.kind === "issue")?.text).toContain("Clients still need the handshake.");
+  }, GIT_FIXTURE_TIMEOUT);
+
   it.each([
     ["a writer's choice", { body: CHOSEN, author }, "weak"],
     ["a writer's Decisions section", { body: "## Decisions\n- Keep one adapter.", author }, "strong"],
@@ -779,6 +850,16 @@ describe("PR descriptions", () => {
     expect(text).toMatch(/closedAt\s+author\{__typename login\} reviewThreads\{totalCount\}/u);
   }, GIT_FIXTURE_TIMEOUT);
 
+  it("redacts closed thread reviewers before extracting a PR without granting write access", () => {
+    const read = new ReviewRead({ repo: source } as ForgeClient, new Gaps());
+    observeAuthors(read, [{
+      item: { source: "closed", point: { id: "41", at: "2026-11-15T11:00:00Z" } }, row: {},
+      threads: [{ comments: { nodes: [{ author, authorCanPushToRepository: true }] } }],
+    }], new Map());
+    expect(read.reviewers.redact("@cedar-owner and Cedar Example", "all")).toBe("[reviewer] and [reviewer]");
+    expect(read.knowsWriter("cedar-owner")).toBe(false);
+  });
+
   it("remembers who may push for the whole run, and a review outranks an earlier refusal", async () => {
     const lookups: string[] = [];
     const client = { repo: source, anonymous: false, graphql: async () => ({}),
@@ -835,6 +916,7 @@ describe("PR descriptions", () => {
   }, GIT_FIXTURE_TIMEOUT);
 
   it.each([
+    ["write", "2026-11-15T11:00:00Z", true, true],
     [null, "2026-11-15T11:00:00Z", true, true],
     ["read", "2026-11-15T11:00:00Z", true, false],
     [null, "2026-11-13T11:00:00Z", true, false],
@@ -842,7 +924,7 @@ describe("PR descriptions", () => {
   ])("uses association only for an unavailable permission near a verified maintainer close (%s, %s, %s)", async (permission, at, verified, included) => {
     const row = fixture.closed[0];
     const reason = "Agree on the transport design before submitting an implementation.";
-    const { candidates } = await drain(options(closeWindow), forge({
+    const { candidates, cursor } = await drain(options({ ...closeWindow, recentDecisions: true }), forge({
       permissions: { "cedar-owner": permission },
       closed: { comments: { ...row.comments, nodes: [{ ...row.comments.nodes[0], author, authorAssociation: "MEMBER", body: reason, createdAt: at }] },
         reviews: verified ? row.reviews : { nodes: [] } },
@@ -850,6 +932,10 @@ describe("PR descriptions", () => {
     const text = renderUnits(prUnits(candidates)).text;
     const candidate = candidates.find(item => item.kind === "closed-pr");
     expect(Boolean(candidate)).toBe(included);
+    expect(!!candidate?.lines?.[0]?.writeVerified).toBe(permission === "write");
+    const recent = cursor.recentPulls?.find(pull => pull.point.id === "41")?.texts.find(item => item.text === reason);
+    expect(recent?.node).toBe(row.comments.nodes[0].id);
+    expect(!!recent?.writeVerified).toBe(permission === "write");
     if (included) expect(text).toContain("maintainer: " + reason);
     else expect(text).not.toContain("maintainer: " + reason);
   }, GIT_FIXTURE_TIMEOUT);
@@ -891,7 +977,7 @@ describe("PR descriptions", () => {
     const reply = { item, quote: reason, norm: reason, why: "The transport design is still being discussed.", kind: "process",
       scope: "repo", form: "decision", stated_as_rule: false, response: "unknown" };
     const parse = (row: object) => parseTriage(JSON.stringify({ observations: [row] }), units, new Map([[closure.id, closure]]), 24);
-    expect(parse(reply).observations[0]).toMatchObject({ sourceKind: "closed-pr", pull: 41,
+    expect(parse(reply).observations[0]).toMatchObject({ sourceKind: "closed-pr", pull: 41, writeVerified: true,
       quote: reason, source: { node: first.id, hash: sourceDigest(first.body) } });
     expect(parse({ ...reply, why: "" }).drops).toEqual({ "no-policy-reason": 1 });
     expect(parse({ ...reply, quote: "The model invented this quote." }).drops).toEqual({ "quote-not-found": 1 });
@@ -1089,14 +1175,14 @@ function pageKey(url: string, init?: RequestInit): string | undefined {
   return undefined;
 }
 
-async function freshRead(plan: HarvestPlan): Promise<Candidate[]> {
+async function freshRead(plan: HarvestPlan, knownPaths?: ReadonlySet<string>): Promise<Candidate[]> {
   const deps = forge();
   const tree = await PinnedTree.open(checkout, plan.head);
   if (!tree) throw new Error("The fixture revision could not be opened.");
   let cursor: HarvestCursor | undefined;
   const candidates: Candidate[] = [];
   for (let i = 0; i < 40; i++) {
-    const batch = await harvestBatch(plan, cursor, { client: deps.client, tree, included: candidates });
+    const batch = await harvestBatch(plan, cursor, { client: deps.client, tree, knownPaths, included: candidates });
     candidates.push(...batch.candidates);
     if (batch.done) return candidates;
     cursor = JSON.parse(JSON.stringify(batch.cursor)) as HarvestCursor;
@@ -1203,6 +1289,19 @@ describe("screen read reused by the job", () => {
   it("the job starts from the review read the offer made and does not request those pages again", async () => {
     const { projectId, root } = prepare();
     try {
+      const notes = join(home, ".mex", "projects", projectId, "notes");
+      mkdirSync(notes, { recursive: true });
+      const known = "src/changed.ts", unknown = "src/unchanged.ts";
+      for (const [id, scope, status] of [
+        ["mx_deepcovered1", ["src/change*.ts"], "active"], ["mx_deepcovered2", [unknown], "proposed"],
+        ["mx_deepcovered3", ["**"], "active"],
+      ] as const) {
+        const text = "Keep adapter retry limits explicit.";
+        writeFileSync(join(notes, id + ".md"), serializeEntry({ mex: {
+          id, kind: "rule", scope: [...scope], status, one_line: text, created: "2026-11-12",
+          checks: [], evidence: "review", source: { type: "review", producer: "learn-deeper", ref: "Fixture" },
+        }, text }));
+      }
       const lines = await offer(projectId, root, async () => true, true);
       expect(lines.join("\n"), lines.join("\n")).toContain("Deep analysis: queued");
       const open = writer();
@@ -1222,10 +1321,29 @@ describe("screen read reused by the job", () => {
         expect(gate.jobPages).toBe(0);
         const kept = storedCandidates(open, projectId, job.id);
         expect(kept.length).toBeGreaterThan(0);
-        const fresh = await freshRead(Plan.parse(JSON.parse(ran.params)).harvest as unknown as HarvestPlan);
+        const fresh = await freshRead(Plan.parse(JSON.parse(ran.params)).harvest as unknown as HarvestPlan, new Set([known]));
+        expect(thread(kept, 1)).toMatchObject({ path: known, weights: { hotUnknown: false } });
+        expect(thread(kept, 2)).toMatchObject({ path: unknown, weights: { hotUnknown: true } });
+        expect(kept.indexOf(thread(kept, 2))).toBeLessThan(kept.indexOf(thread(kept, 1)));
         expect(stableCandidates(kept).filter(item => item.id.startsWith("gh:"))).toEqual(stableCandidates(fresh).filter(item => item.id.startsWith("gh:")));
       } finally { open.close(); }
     } finally { finish(); }
+  }, OFFER_TIMEOUT);
+
+  it("continues an explicit learning offer without opening PRs past its saved cursor", async () => {
+    const { projectId, root } = prepare();
+    const open = writer();
+    try {
+      const point = { id: "31", at: normalized(fixture.merged.mergedAt) };
+      open.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(projectId, CURSOR_KEY,
+        JSON.stringify({ sources: { merged: { oldest: point, newest: point } } }));
+      const lines = await offer(projectId, root, async () => false, true);
+      expect(lines.join("\n")).toContain("Deep analysis not started");
+      const queried = [...gate.seen].filter(key => key.startsWith("graphql\n")).join("\n");
+      expect(queried).toContain("pullRequest(number:41)");
+      expect(queried).not.toContain("pullRequest(number:31)");
+      expect(open.db.prepare("SELECT count(*) AS n FROM jobs").get()).toEqual({ n: 0 });
+    } finally { open.close(); finish(); }
   }, OFFER_TIMEOUT);
 
   it("never reads the pull requests bots opened, on screen or in the job", async () => {

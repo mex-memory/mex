@@ -32,7 +32,7 @@ const (
 var journalCap int64 = JournalCapBytes
 
 // journalRowBytes is a row's size as journal_size counts it (migration 15).
-const journalRowBytes = `length(CAST(text AS BLOB))+length(CAST(session_id AS BLOB))+length(CAST(ts AS BLOB))+coalesce(length(CAST(call_id AS BLOB)),0)+length(runner_parts)+16`
+const journalRowBytes = `length(CAST(text AS BLOB))+length(CAST(session_id AS BLOB))+length(CAST(ts AS BLOB))+coalesce(length(CAST(call_id AS BLOB)),0)+length(runner_parts)+length(edit_key)+16`
 
 // MaxCallID bounds the host call id a command row keeps.
 const MaxCallID = 128
@@ -48,6 +48,10 @@ type JournalRow struct {
 	// CallID is the host's id for a command whose exit code the hook payload
 	// doesn't carry (Codex), so a reader can match it in the host transcript.
 	CallID string
+	// EditKey joins an edit to a receipt observation without saving its input.
+	EditKey string
+	// RuleRootCommand identifies a command run from the checkout root.
+	RuleRootCommand bool
 	// ShellPart identifies a named shell write by one-based part index.
 	// A discovered write is -1, a tool edit is -2, and zero is a legacy row.
 	ShellPart   int
@@ -93,6 +97,9 @@ type JournalEntry struct {
 var journalMarks = map[string]bool{"": true, "pasted": true, "scripted": true, "pasted,scripted": true}
 
 func validJournalRow(r JournalRow) bool {
+	if r.EditKey != "" && (r.Kind != "edit" || !ruleEditKey(r.EditKey)) || r.RuleRootCommand && r.Kind != "command" {
+		return false
+	}
 	if !journalMarks[r.Marks] || strings.ContainsRune(r.Text, 0) || strings.ContainsRune(r.CallID, 0) || len(r.CallID) > MaxCallID {
 		return false
 	}
@@ -154,8 +161,8 @@ func (hooks *Hooks) AppendJournal(session Session, ts string, rows []JournalRow)
 		if r.CallID != "" {
 			callID = r.CallID
 		}
-		res, err := conn.ExecContext(ctx, `INSERT INTO journal(session_id,ts,kind,text,exit_code,marks,call_id,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed,runner_parts) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
-			session.SessionID, ts, r.Kind, r.Text, code, r.Marks, callID, r.ShellPart, r.ShellOutput, r.RunnerPart, r.ShellExit, r.ShellIncomplete, r.ShellObserved, r.RunnerParts)
+		res, err := conn.ExecContext(ctx, `INSERT INTO journal(session_id,ts,kind,text,exit_code,marks,call_id,shell_part,shell_output,runner_part,shell_exit,shell_incomplete,shell_observed,runner_parts,edit_key,rule_root_command) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`,
+			session.SessionID, ts, r.Kind, r.Text, code, r.Marks, callID, r.ShellPart, r.ShellOutput, r.RunnerPart, r.ShellExit, r.ShellIncomplete, r.ShellObserved, r.RunnerParts, r.EditKey, r.RuleRootCommand)
 		if err != nil {
 			return err
 		}
@@ -165,6 +172,13 @@ func (hooks *Hooks) AppendJournal(session Session, ts string, rows []JournalRow)
 	}
 	if last/journalTrimEvery != (last-int64(len(rows)))/journalTrimEvery {
 		if _, _, err = trimJournalStep(ctx, conn, time.Time{}, journalCap, journalAppendStep); err != nil {
+			return err
+		}
+	}
+	// Bookkeeping sessions are not refreshed by a delivery, so an edit keeps
+	// them current. A person's session is refreshed by the delivery itself.
+	if strings.HasPrefix(session.SessionID, "mex:") {
+		if _, err = conn.ExecContext(ctx, `UPDATE sessions SET last_seen_at=? WHERE session_id=?`, ts, session.SessionID); err != nil {
 			return err
 		}
 	}

@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/mex-memory/mex/native/internal/contract"
 	"github.com/mex-memory/mex/native/internal/crossing"
@@ -137,6 +138,8 @@ func TestBlindShellWriteHoldsWithoutAKnowingCross(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "apps", "api", "dates.ts"), []byte("import m from 'moment'\nexport {}\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
+			// The post-tool event occurs after the write, even on slow filesystems.
+			f.now = time.Now()
 			f.send(f.event(postKind(agent), shell(cmd, "ok", true)))
 			if Deliberate(f.dir, f.event(contract.PreTool, tool), currentEpoch(t, f))[id] {
 				t.Fatal("the diff must not mark the cross deliberate")

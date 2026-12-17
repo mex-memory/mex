@@ -156,7 +156,47 @@ export function queueDueWeekly(writer: RecordWriter, queue: (writer: RecordWrite
     // If a worker finished between the scan and enqueue, let the new schedule win.
     if (weeklySchedule(writer, row.scope) === row.value) queue(writer, { kind: WEEKLY_KIND, projectId: row.scope, params: parsed.data });
   }
+  queueOverdueNetwork(writer, queue, now);
   // A disabled checkout or an existing job already owns the immediate wake.
   // Reconsider due rows on ordinary worker polls without constantly spawning it.
   publishWeeklyWake(writer, now + 10 * 60_000);
+}
+
+/** A weekly link check this far past its week is queued on its own, without waiting for the next weekly learn. */
+export const NETWORK_OVERDUE_MS = 14 * DAY_MS;
+/** How often an overdue check is retried while it keeps failing (offline, signed out). */
+const NETWORK_RETRY_MS = DAY_MS;
+const NETWORK_TRIED = "learning.deep.network.tried";
+
+/** The oldest time a linked source was last read, over rows that say what it held. */
+export function oldestSourceCheck(reader: Pick<RecordWriter, "db">, project: string): number | undefined {
+  const row = reader.db.prepare(`SELECT min(json_extract(value,'$.at')) at FROM settings WHERE scope=? AND key GLOB 'learning.deep.url.*'
+    AND json_valid(value) AND json_extract(value,'$.state') IN ('same','edited','deleted')`).get(project) as { at?: unknown } | undefined;
+  const at = typeof row?.at === "string" ? Date.parse(row.at) : NaN;
+  return Number.isFinite(at) ? at : undefined;
+}
+
+/**
+ * The link check normally rides the weekly learn. When that learn stops (no
+ * model, paused, failing), queue the free link check alone once a source has
+ * gone two weeks unread, so learned rules don't lapse for want of it.
+ */
+export function queueOverdueNetwork(writer: RecordWriter, queue: (writer: RecordWriter, options: EnqueueOptions) => EnqueueResult, now = Date.now()): void {
+  const rows = writer.db.prepare("SELECT scope,value FROM settings WHERE key=? ORDER BY scope LIMIT 32").all(SCHEDULE) as Array<{ scope: string; value: string }>;
+  for (const row of rows) {
+    let parsed;
+    try { parsed = WeeklySchedule.safeParse(JSON.parse(row.value)); } catch { continue; }
+    if (!parsed.success || parsed.data.origin.host !== "github.com") continue;
+    const oldest = oldestSourceCheck(writer, row.scope);
+    if (oldest === undefined || now - oldest <= NETWORK_OVERDUE_MS) continue;
+    const tried = Number(writer.setting(row.scope, NETWORK_TRIED));
+    if (Number.isFinite(tried) && now - tried < NETWORK_RETRY_MS) continue;
+    const checkout = writer.checkout(parsed.data.checkout);
+    if (checkout?.path !== parsed.data.checkout || checkout.project_id !== row.scope || !checkoutOn(checkout, now)
+      || !automaticWorkEnabled(writer, row.scope, now)) continue;
+    if (writer.db.prepare("SELECT 1 FROM jobs WHERE project_id=? AND kind=? AND state NOT IN ('done','done with gaps','failed','cancelled') LIMIT 1")
+      .get(row.scope, NETWORK_KIND)) continue;
+    queue(writer, { kind: NETWORK_KIND, projectId: row.scope, params: parsed.data });
+    writer.db.prepare("INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value").run(row.scope, NETWORK_TRIED, String(now));
+  }
 }

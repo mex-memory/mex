@@ -73,6 +73,22 @@ describe("turning a repository on", () => {
     } finally { writer.close(); }
   });
 
+  it.each([null, "2099-01-01T00:00:00Z"])("does not register a new worktree from a checkout that is off until %s", until => {
+    const r = repo();
+    const writer = openRecord({ home: r.home, isNetwork: () => false });
+    try {
+      turnOnRepository(writer, r.root);
+      setCheckoutEnabled(writer, r.root, false, until);
+      const wt = join(r.base, "new-worktree");
+      git(r.root, "worktree", "add", "-q", wt, "-b", "new-worktree");
+      expect(turnOnRepository(writer, r.root).worktrees).toBe(0);
+      expect(writer.checkout(wt)).toBeUndefined();
+      setCheckoutEnabled(writer, r.root, true);
+      expect(turnOnRepository(writer, r.root).worktrees).toBe(1);
+      expect(writer.checkout(wt)?.state).toBe("on");
+    } finally { writer.close(); }
+  });
+
   it("asks git for worktrees only when the common dir has some, and reuses what classifyPlace knows", () => {
     const r = repo();
     const asked: string[] = [];

@@ -2,10 +2,11 @@ import { z } from "zod";
 import { EntryIdSchema, isLearnedEntry, KnowledgeError, type KnowledgeEntry } from "./entry.js";
 import { knowledgeProject, type KnowledgeOptions } from "./context.js";
 import { recordVerified } from "./gate.js";
-import { openHooksReadOnly, openRecord, type RecordWriter } from "../record/index.js";
+import { openHooksReadOnly, openRecord, type RecordReader, type RecordWriter } from "../record/index.js";
 import { shortHash } from "../record/project.js";
 import { isAgentCaller } from "../repo-start/caller.js";
 import { expand } from "./store.js";
+import { ruleUseLedger } from "../learn-deeper/rule-use.js";
 
 const DAY = 86_400_000;
 export const UNANCHORED_MAX_MS = 90 * DAY;
@@ -17,17 +18,20 @@ export const UpkeepReview = z.object({ version: z.literal(1), status: z.literal(
 type Upkeep = z.infer<typeof UpkeepReview>;
 export const upkeepPrefix = "learning.upkeep.";
 const reviewPrefix = (kind: Upkeep["kind"], id: string) => `${upkeepPrefix}${kind}.${id}.`;
+/** An agent's report holds one rule revision in one checkout until it is judged or a person confirms it. */
+export const reportHoldKey = (checkout: string, id: string) => `learning.report.${id}.${shortHash(checkout)}`;
 const set = (writer: RecordWriter, project: string, key: string, value: string) => writer.db.prepare(
   "INSERT INTO settings VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value").run(project, key, value);
 
 export function stageUpkeep(writer: RecordWriter, project: string, data: Omit<Upkeep, "version" | "status">,
-  reason: string, identity: string, at: number): void {
+  reason: string, identity: string, at: number): string {
   const id = reviewPrefix(data.kind, data.id) + shortHash(`${data.checkout}\n${identity}`);
   writer.db.prepare("UPDATE review SET state='dismissed' WHERE project_id=? AND id GLOB ? AND id<>? AND state='pending' AND id IN (SELECT key FROM settings WHERE scope=? AND json_valid(value) AND json_extract(value,'$.checkout')=?)")
     .run(project, `${reviewPrefix(data.kind, data.id)}*`, id, project, data.checkout);
   writer.db.prepare("INSERT OR IGNORE INTO review(id,project_id,entry_id,reason,state,created_at) VALUES(?,?,?,?,'pending',?)")
     .run(id, project, data.id, reason, new Date(at).toISOString());
   set(writer, project, id, JSON.stringify(UpkeepReview.parse({ ...data, version: 1, status: "proposed" })));
+  return id;
 }
 
 function dismiss(writer: RecordWriter, project: string, kind: Upkeep["kind"], id: string): void {
@@ -41,7 +45,7 @@ export function stageAgeReview(writer: RecordWriter, project: string, target: Om
   try {
     // Honor recorded follows. Delivery of a prose rule cannot prove it was followed.
     const row = JSON.parse(writer.setting(project, `knowledge.verified.${target.id}`) ?? "null");
-    if (row?.how === "person" || row?.how === "judge" || row?.how === "followed") {
+    if (row?.how === "person" || row?.how === "judge" || (row?.how === "followed" && (!row.entryHash || row.entryHash === target.entryHash))) {
       verified = Math.max(created, Date.parse(row.at) || 0);
     }
   } catch { /* Creation is the baseline for older entries. */ }
@@ -66,6 +70,9 @@ export function upkeepAction(action: "restore" | "verify", id: string, options: 
     } else {
       recordVerified(writer, project.projectId, id, "person", new Date(at));
       dismiss(writer, project.projectId, "age", id);
+      // A person's confirmation answers an agent's report too, so the rule is delivered again.
+      writer.db.prepare("DELETE FROM settings WHERE scope=? AND key=?").run(project.projectId, reportHoldKey(project.root, id));
+      dismiss(writer, project.projectId, "report", id);
     }
     writer.db.exec("COMMIT");
   } catch (error) { writer.db.exec("ROLLBACK"); throw error; }
@@ -83,41 +90,38 @@ export function unanchored(entry: KnowledgeEntry): boolean {
   });
 }
 
-interface Stop { entry_id: string; ts: string; ignored: number; }
-
-export function noiseStops(home: string, project: string): Stop[] {
-  const hooks = openHooksReadOnly({ home });
-  try {
-    if (!hooks || hooks.diagnostic) return [];
-    const rows = hooks.all<Stop>(`SELECT d.entry_id,d.ts,CASE WHEN
-      EXISTS(SELECT 1 FROM followups f WHERE f.delivery_id=d.id AND f.kind='wrong') OR
-      EXISTS(SELECT 1 FROM deliveries c WHERE c.session_id=d.session_id AND c.agent_id=d.agent_id AND c.epoch=d.epoch AND c.entry_id=d.entry_id
-        AND c.project_id=d.project_id AND c.checkout=d.checkout AND c.moment='bump' AND c.action='control' AND c.detail='override' AND c.rowid>d.rowid)
-      THEN 1 ELSE 0 END AS ignored FROM deliveries d WHERE d.project_id=? AND d.moment='bump' AND d.action='given' LIMIT 100001`, project);
-    return rows.length <= 100_000 ? rows : [];
-  } catch { return []; }
-  finally { hooks?.close(); }
-}
-
 export function upkeepScan(writer: RecordWriter, project: string, checkout: string,
   items: Array<{ id: string; entry_hash: string; path: string; level: "team" | "personal"; entry: KnowledgeEntry }>, at = Date.now()): void {
   const candidates = items.filter(item => isLearnedEntry(item.entry.mex) && !writer.setting(project, `knowledge.retired.${item.id}`));
   if (!candidates.length) return;
-  const restores = new Map(candidates.map(({ id }) => [id, Date.parse(writer.setting(project, restoredKey(id)) ?? "") || 0]));
-  const counts = new Map<string, { stops: number; ignored: number }>();
-  for (const row of noiseStops(writer.location.home, project)) {
-    const restored = restores.get(row.entry_id);
-    if (restored === undefined || Date.parse(row.ts) <= restored) continue;
-    const count = counts.get(row.entry_id) ?? { stops: 0, ignored: 0 };
-    count.stops++;
-    count.ignored += row.ignored;
-    counts.set(row.entry_id, count);
-  }
+  const hooks = openHooksReadOnly({ home: writer.location.home });
+  try { scanRuleUse(writer, hooks, project, checkout, candidates, at); }
+  finally { hooks?.close(); }
+}
+
+function scanRuleUse(writer: RecordWriter, hooks: RecordReader | undefined, project: string, checkout: string,
+  candidates: Array<{ id: string; entry_hash: string; path: string; level: "team" | "personal"; entry: KnowledgeEntry }>, at: number): void {
   for (const { entry, id, path, level, entry_hash: entryHash } of candidates) {
     const target = { checkout, id, path, level, entryHash };
-    const count = counts.get(id);
+    const restored = Date.parse(writer.setting(project, restoredKey(id)) ?? "") || 0;
+    const commands = entry.mex.kind === "procedure" && !entry.mex.when?.length
+      ? [...new Set(entry.mex.checks.flatMap(check => check.kind === "command" ? [check.target.run.trim()] : []))]
+      : [];
+    const use = ruleUseLedger(hooks, project, checkout, id, entryHash, new Date(restored).toISOString(),
+      commands.length <= 16 ? commands : []);
+    if (use) {
+      const key = `learning.use.${id}.${shortHash(checkout)}`;
+      const value = JSON.stringify({ entryHash, checkout, ...use });
+      const old = writer.setting(project, key);
+      if (old !== value && (old || use.heeded || use.ignored || use.wrong || use.unresolved || use.reports || use.followedAt)) set(writer, project, key, value);
+      if (use.followedAt && Date.parse(use.followedAt) <= at) {
+        recordVerified(writer, project, id, "followed", new Date(use.followedAt), entryHash);
+      }
+    }
+    const count = use && { stops: use.heeded + use.ignored + use.wrong + use.unresolved, ignored: use.ignored + use.wrong };
     if (count && count.stops >= 20 && count.ignored * 10 > count.stops && !writer.setting(project, noiseKey(id))) {
-      const when = entry.mex.when?.some(trigger => trigger.type === "anti" || trigger.type === "rejected");
+      const when = entry.mex.when?.some(trigger => trigger.type === "anti" || trigger.type === "rejected")
+        || entry.mex.checks.some(check => check.kind === "relation" && check.target.query === "imports");
       if (when) {
         const time = new Date(at).toISOString();
         set(writer, project, noiseKey(id), JSON.stringify({ ...count, at: time }));

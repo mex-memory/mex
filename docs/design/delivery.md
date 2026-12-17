@@ -588,6 +588,15 @@ same eligibility a read uses (the source still holds the claim, not the
 agent's own memory, not forgotten, not expired), stands in for it. A check
 that runs and doubts a hint withholds it.
 
+## Hand-in
+
+A learned process rule is offered once, before commit, push, or opening a pull request, on Claude Code and
+Codex. It is offered only when its stored practice result is followed: the newest matching merges follow the
+rule. Not followed, too few matching pull requests, unchecked, and a rule with no result are not offered
+there. Not followed is also withheld on every other route. The line names the count, for example "Followed in
+9 of the team's last 10 matching pull requests." Stop does not block. Other agents do not get this reminder.
+The check and the weekly rescore are described in [learn-deeper](learn-deeper.md).
+
 ## Admission and form
 
 Candidates are packed per reply: failure fixes first, then trigger strength

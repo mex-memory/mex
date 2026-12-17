@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestSurfaceConcurrentShadowClaim(t *testing.T) {
@@ -262,6 +263,40 @@ func TestSurfaceNoticeWaitsForCapableEvent(t *testing.T) {
 	result, err = h.CheckAndMark(req)
 	if err != nil || len(result.Notices) != 0 {
 		t.Fatal(result, err)
+	}
+}
+
+func TestSurfaceHintReadyBeforeWriterAndRechecked(t *testing.T) {
+	h, err := openHooks(testLocation(t), testBudget)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer h.Close()
+	req := deliveryRequest()
+	req.Candidates[0].Moment = "prompt"
+	req.Candidates[0].Target = SurfaceTarget{Scopes: []string{"src/**"}}
+	dir := surfacePendingPath(h.directory, req.Session.SessionID, req.AgentID)
+	marker := filepath.Join(dir, "active")
+	seen := false
+	h.Trace = func(stage string, _ time.Duration) {
+		if stage != "record-lock" {
+			return
+		}
+		// Another writer could have retired its window before our BEGIN.
+		// Lose the speculative marker and require the in-transaction recheck.
+		if err := os.Remove(marker); err == nil {
+			seen = true
+		}
+	}
+	result, err := h.CheckAndMark(req)
+	if err != nil || len(result.Receipts) != 1 {
+		t.Fatalf("delivery: %v %v", result, err)
+	}
+	if !seen {
+		t.Fatal("first marker creation still happens under the SQLite writer lock")
+	}
+	if _, err := os.Lstat(marker); err != nil {
+		t.Fatal("lost the marker during concurrent retirement", err)
 	}
 }
 

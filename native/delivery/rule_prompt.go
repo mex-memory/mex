@@ -500,11 +500,15 @@ func ruleSentenceIn(text string) string {
 		}
 		return s
 	})
-	plain = protectDots(plain)
+	// A pasted task, issue or quoted body is not the person stating a rule.
+	if pastedBrief(plain) {
+		return ""
+	}
+	plain = protectDots(ownWords(plain))
 	for _, s := range ruleSentence().FindAllString(plain, 64) {
 		s = restoreDots(strings.TrimSpace(s))
 		// Three words is enough for "Don't commit lockfiles." Two is not a rule.
-		if strings.HasSuffix(s, "?") || len(strings.Fields(s)) < 3 || !looksLikeLastingRule(s) {
+		if strings.HasSuffix(s, "?") || len(strings.Fields(s)) < 3 || quotedOrBare(s) || !looksLikeLastingRule(s) {
 			continue
 		}
 		if len(s) > maxRuleQuote {

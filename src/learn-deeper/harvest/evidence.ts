@@ -107,6 +107,8 @@ const GAP_GROUPS: readonly { match: RegExp; group: LeftOutGroup; text: string | 
     text: "changes past the 1,000 GitHub can list at one time" },
   { match: /^Some changes were no longer readable at the inventoried time\.$/u, group: "not-read",
     text: "changes that were no longer readable" },
+  { match: /^Some older pull requests could not be reread for recent decisions\.$/u, group: "not-read",
+    text: "older pull requests needed to recheck recent decisions" },
   { match: /^Some discussion comments or reviews exceeded the page limit\.$/u, group: "cut-short",
     text: "long discussions" },
   { match: /^Some thread replies exceeded the reply limit\.$/u, group: "cut-short",

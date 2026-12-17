@@ -106,6 +106,11 @@ func levers(ev contract.Event, h home, recordDirectory string, now time.Time, ca
 	// Nudge memory is separate from presentation, including while output is off.
 	if nudgeEvent {
 		err = hooks.UpdateLeverState(ev.Agent, ev.SessionID, ev.AgentID, now, prune, true, func(data []byte, _ *localrecord.OutlineGuard) ([]byte, error) {
+			// Startup already pruned stale rows. A new session has no
+			// topic to remember until its first substantive prompt.
+			if prune && len(data) == 0 {
+				return nil, nil
+			}
 			state := &leverState{}
 			if len(data) > 0 {
 				if err := json.Unmarshal(data, state); err != nil {

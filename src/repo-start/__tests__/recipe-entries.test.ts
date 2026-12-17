@@ -183,7 +183,7 @@ describe("bare mex recipe journey", () => {
     expect(status).not.toMatch(/AGENTS\.md|mex-local/u);
     expect(readFileSync(join(f.root, "CLAUDE.md"), "utf8")).toBe("# Project\n");
     writeFileSync(join(f.base, "screen.txt"), first);
-  });
+  }, 60_000); // Three CLI runs end to end: about 14 s alone on Windows, more under a parallel suite.
 
   it("queues rule files while a session is live, then builds them between sessions", () => {
     const f = fixture(); f.write("CLAUDE.md", "# Project\n"); mkdirSync(join(f.root, ".codex"));

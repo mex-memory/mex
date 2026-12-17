@@ -1,5 +1,6 @@
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { publicationDropsKey, readPublicationDrops } from "./publication-drops.js";
 import { automaticWorkEnabled, checkoutOn } from "../controls/index.js";
 import { KnowledgeError } from "../knowledge/entry.js";
 import { recoverNotes } from "../knowledge/personal-store.js";
@@ -8,19 +9,21 @@ import { isModelLaunchError, nextLaunchRetry } from "../model-runner/errors.js";
 import { CEILING_WAIT, recordedModelSpend, tokenCount } from "../model-runner/consent.js";
 import { registerJobKind, type BatchContext, type BatchResult, type JobKind } from "../record/jobs.js";
 import { holdForModelRun, holdForReviewRead, holdForSourceProblem, modelWaitFields, SOON_RETRY_MS } from "../record/wait-hold.js";
-import type { RecordWriter } from "../record/index.js";
+import type { RecordReader, RecordWriter } from "../record/index.js";
 import { clearLearningRows, clearReviewRead, learningRunPrefix } from "../record/learning-rows.js";
 import { refreshOwnUsage } from "../record/own-usage.js";
 import { nativeBinary } from "../knowledge/check.js";
 import { ForgeClient, hostToken, SourceError, Stopped } from "./forge.js";
+import { githubRepositoryName } from "./repository-names.js";
 import { clearLearningChecks, origin, PinnedTree } from "./git.js";
 import { hosts } from "./hosts.js";
 import { DEEP_ANALYSIS, LEARN_KIND, Plan, type LearningPlan } from "./plan.js";
 import { planHarvest } from "./harvest/index.js";
 import { readReviews, reviewReadNotice, savedReviewChange, savedReviewCheckedAt, type ReviewProgress } from "./review-read.js";
 import { REVIEW_FILL_PROGRESS, screenMetaKey, screenReview, ScreenReviewChanged } from "./screen-read.js";
-import { AgentActive, canTakeScreenRead, CURSOR_KEY, harvestClient, initialState, PipelineState, publishedBatch, reviewRows, runPipelineBatch, savedCursor, streamedRead } from "./pipeline.js";
-import type { HarvestPlan } from "./harvest/types.js";
+import { AgentActive, canTakeScreenRead, harvestClient, initialState, PipelineState, publishedBatch, reviewRows, runPipelineBatch, streamedRead } from "./pipeline.js";
+import { CURSOR_KEY, savedCursor } from "./harvest/cursor.js";
+import type { HarvestCursor, HarvestDeps, HarvestPlan } from "./harvest/types.js";
 import { planWeekly, queuePatternRecount, RefreshDeferred, sweepExpiredTrials, sweepWeeklyRetirements, weeklySources } from "./weekly.js";
 import { DAY_MS, nextWeeklyAt, publishWeeklyWake, SCHEDULE, scheduleFromPlan, sessionsActive, WEEKLY_KIND, WeeklySchedule, weeklySchedule } from "./weekly-schedule.js";
 import { cancelLearning, clearRunEffects } from "./cancel.js";
@@ -80,6 +83,7 @@ function pipelineSummary(state: PipelineState, gaps: readonly string[]): string 
     parts.push(`Saved ${n("saved")} entries, including updates. ${n("proven")} had a proven pattern, ${n("prose")} had prose, and ${n("proposed")} await your tick.`);
   }
   for (const [key, one, many] of [
+    ["notice.saved", "package location saved", "package locations saved"],
     ["trial.issues", "issue source kept", "issue sources kept"], ["trial.linter", "linter suggestion saved", "linter suggestions saved"],
     ["trial.alternatives", "alternative stored", "alternatives stored"], ["trial.procedures", "procedure waiting for a tick", "procedures waiting for a tick"],
     ["trial.pr.followed", "PR description with a Decisions section", "PR descriptions with a Decisions section"],
@@ -129,6 +133,10 @@ export function writerModel(response: Pick<ModelResult, "selectedModel" | "usage
   return { id, version: top?.model ?? named(response.usage.model) ?? "unknown" };
 }
 
+function latestSummary(reader: Pick<RecordReader, "all">, jobId: string): string | undefined {
+  return reader.all<{ summary: string }>("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1", jobId)[0]?.summary;
+}
+
 export function createLearnKind(dependencies: Partial<Dependencies> = {}, weeklyMode = false) {
   const deps = { ...defaults, ...dependencies };
   const kind: JobKind<unknown, Checkpoint> = {
@@ -138,7 +146,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
     ended(job, db) {
       const project = job.project_id;
       if (!project) return;
-      clearLearningRows(db, project, job.id);
+      clearLearningRows(db, project, job.id, true);
       if (!["done", "done with gaps"].includes(job.state)) return;
       if (!weeklyMode) clearRunEffects(db, job);
       const state = checkpoint(job);
@@ -148,7 +156,10 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       if (plan?.reviewRead) clearReviewRead(db, project);
       const set = db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?) ON CONFLICT(scope,key) DO UPDATE SET value=excluded.value");
       const pipeline = PipelineState.safeParse(state.v2);
-      if (state.finish && pipeline.success && pipeline.data.cursor) set.run(project, CURSOR_KEY, JSON.stringify(pipeline.data.cursor));
+      if (plan && pipeline.success && pipeline.data.cursor) {
+        const cursor = pipeline.data.cursor as HarvestCursor;
+        set.run(project, CURSOR_KEY, JSON.stringify({ ...cursor, repository: plan.source }));
+      }
       if (weeklyMode || plan?.refresh) {
         const source = weeklyMode ? WeeklySchedule.parse(JSON.parse(job.params)) : undefined;
         const saved = db.prepare("SELECT value FROM settings WHERE scope=? AND key=?").get(project, SCHEDULE)?.value;
@@ -159,11 +170,15 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       }
     },
     details(job, reader) {
-      return reader.all<{ summary: string }>("SELECT summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1", job.id)[0]?.summary;
+      const summary = latestSummary(reader, job.id);
+      const stored = job.project_id ? reader.all<{ value: string }>("SELECT value FROM settings WHERE scope=? AND key=?",
+        job.project_id, publicationDropsKey(job.id))[0]?.value : undefined;
+      const drops = readPublicationDrops(stored);
+      return [summary, ...drops.map(row => `Did not save ${row.entryId} (${row.reason}). ${row.detail}`)].filter(Boolean).join("\n") || undefined;
     },
     display(job, reader) {
       const { outcome, gaps, rawPurged } = checkpoint(job);
-      const finalReason = (!outcome || rawPurged) && job.state === "done with gaps" ? kind.details?.(job, reader) : undefined;
+      const finalReason = (!outcome || rawPurged) && job.state === "done with gaps" ? latestSummary(reader, job.id) : undefined;
       const action = [rawPurged ? finalReason : undefined, job.reason, ...gaps, finalReason].find(gap => gap &&
         /sign in|private repo|approved ceiling|run mex learn|paid model reply could not be recovered/iu.test(gap));
       const summary = outcome ? [`read ${outcome.sources} sources`, `${outcome.learned} ${outcome.learned === 1 ? "rule" : "rules"} learned`,
@@ -248,6 +263,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       try {
         if (!isDeepStrictEqual(await origin(params.checkout), params.origin)) return finishGap("The checkout's source repository changed.");
         let client: ForgeClient | undefined;
+        let recentHeaders: HarvestDeps["recentHeaders"];
         const plan = state.prepared && quoted ? { ...state.prepared, ceiling: quoted.ceiling } : quoted ?? state.weeklyPlan;
         if (weekly && !plan?.harvest) {
           progress?.("Checking sources on the default branch");
@@ -259,7 +275,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
             try { await queuePatternRecount(writer, project, weekly.checkout, team); }
             catch { recountGap = true; }
           }
-          const next = await planWeekly(client, weekly, tree, now, savedCursor(writer, project), writer.setting(project, "learning.deep.issues") === "true");
+          const next = await planWeekly(client, weekly, tree, now, savedCursor(writer, project, weekly.source), writer.setting(project, "learning.deep.issues") === "true");
           await sweepWeeklyRetirements(context, next, team);
           await sweepExpiredTrials(context, next, now);
           try { refreshOwnUsage(writer, { maxBytes: 512 << 10, maxFiles: 12, maxDiscoveryEntries: 256 }); } catch { /* admission requires measured usage */ }
@@ -273,7 +289,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
         if (!tree) return finishGap("The approved Git revision is no longer readable in this checkout.");
         const decoded = PipelineState.safeParse(state.v2);
         if (state.v2 && !decoded.success) return finishGap(restart);
-        const v2 = decoded.success ? decoded.data : initialState(savedCursor(writer, project));
+        const v2 = decoded.success ? decoded.data : initialState(savedCursor(writer, project, plan.source));
         let active = plan;
         if (v2.phase === "harvest" && !streamedRead(writer, job)?.state.harvestDone) {
           client = await deps.client(active);
@@ -312,6 +328,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
                 return { checkpoint: { ...state, retryAt: deps.now() + 3000 }, wait: reviewReadNotice(read) ?? "Waiting for the review read", hold: holdForReviewRead(read.kind) };
               }
               const { access, items } = read.snapshot;
+              recentHeaders = read.snapshot.recentHeaders;
               if (!isDeepStrictEqual(access.source, active.source) || access.visibility !== active.visibility) {
                 return finishGap("Source access changed. Run mex learn to start it again.");
               }
@@ -320,7 +337,8 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
                 const harvest = await planHarvest({
                   checkout: active.checkout, head: active.head, source: active.source, agent: active.agent,
                   since: active.since, until: active.until, issues: !!active.harvest?.issues,
-                }, { client: harvestClient(client, active.source), tree, reviewItems: items }, savedCursor(writer, project));
+                  ...(active.harvest?.recentDecisions === true ? { recentDecisions: true } : {}),
+                }, { client: harvestClient(client, active.source), tree, reviewItems: items }, savedCursor(writer, project, active.source));
                 state.prepared = active = { ...active, harvest: { ...harvest } };
               }
             }
@@ -336,17 +354,28 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
           }
         }
         const gaps = new Set(state.gaps);
+        let lookupClient: ForgeClient | undefined;
+        const lookupRepository = active.origin.host === "github.com" ? async (slug: string) => {
+          if (context.signal?.aborted) throw new Stopped();
+          if (!client && !lookupClient) {
+            lookupClient = await deps.client(active);
+            lookupClient.signal = context.signal;
+          }
+          const forge = client ?? lookupClient!;
+          if (!forge.signal) forge.signal = context.signal;
+          return githubRepositoryName(forge, slug);
+        } : undefined;
         const out = await runPipelineBatch({ context, plan: active as LearningPlan & { harvest: HarvestPlan }, state: v2,
-          deps: { model: deps.model, now: deps.now, client: client && harvestClient(client, active.source), tree,
-            firstRules: deps.firstRules, stagedFiles: deps.stagedFiles,
+          deps: { model: deps.model, now: deps.now, client: client && harvestClient(client, active.source), tree, recentHeaders,
+            firstRules: deps.firstRules, stagedFiles: deps.stagedFiles, lookupRepository,
             ...(active.reviewRead ? {
               savedChange: (key: string) => savedReviewChange(writer.db, project, key),
               reviewCheckedAt: () => savedReviewCheckedAt(writer.db, project),
-            } : {}) }, weekly: !!weekly, gaps });
+            } : {}) }, weekly: !!weekly, gaps }).finally(() => lookupClient?.close());
         if (!weekly && recordedModelSpend(writer, job.id) > active.ceiling) gaps.add("The last model batch reported more tokens than the approved ceiling.");
         // A learned pattern has no count until the index is built with it. The first rules don't wait for the rest.
         if (out.results && !job.results || out.done && job.results + out.results > 0) {
-          try { await queuePatternRecount(writer, project, plan.checkout); }
+          try { await queuePatternRecount(writer, project, plan.checkout, undefined, out.done && !weekly ? context : undefined); }
           catch { gaps.add("The learned patterns could not be counted yet."); }
         }
         const next: Checkpoint = { ...state, retryAt: undefined, launchRetry: undefined, v2: out.state, gaps: [...gaps].slice(0, 24), finish: out.done,

@@ -331,6 +331,51 @@ func TestSubagentFailPassLeavesNoRows(t *testing.T) {
 	}
 }
 
+// A subagent edit is not a row of the person's journal. It is kept for the
+// rule that agent was shown, and the file is remembered on the main session.
+func TestSubagentEditsStayAttributed(t *testing.T) {
+	h, env := fakeHome(t, true)
+	root := repo(t, t.TempDir())
+	register(t, h, root, projectID, "on", "")
+	const session = "attributed"
+	send(t, env, "claude-code", "SessionStart", map[string]any{"session_id": session, "hook_event_name": "SessionStart", "cwd": root, "source": "startup"})
+	send(t, env, "claude-code", "PostToolUse", map[string]any{"session_id": session, "hook_event_name": "PostToolUse", "cwd": root, "agent_id": "sub-1", "tool_use_id": "same-call", "tool_name": "Write",
+		"tool_input": map[string]any{"file_path": filepath.Join(root, "src", "a.ts"), "content": "x"}, "tool_response": "Wrote."})
+	send(t, env, "claude-code", "PostToolUse", map[string]any{"session_id": session, "hook_event_name": "PostToolUseFailure", "cwd": root, "agent_id": "sub-1", "tool_name": "Bash",
+		"tool_input": map[string]any{"command": "npm test"}, "error": "Exit code 1"})
+	if rows := journalOf(t, h, session); len(rows) != 0 {
+		t.Fatalf("subagent rows on the main session: %+v", rows)
+	}
+	kept := journalOf(t, h, "mex:sub:"+session+"\nsub-1")
+	if len(kept) != 1 || kept[0].Kind != "edit" || kept[0].Text != "src/a.ts" {
+		t.Fatalf("subagent ledger: %+v", kept)
+	}
+	send(t, env, "claude-code", "PostToolUse", map[string]any{"session_id": session, "hook_event_name": "PostToolUse", "cwd": root, "tool_use_id": "same-call", "tool_name": "Write",
+		"tool_input": map[string]any{"file_path": filepath.Join(root, "src", "a.ts"), "content": "y"}, "tool_response": "Wrote."})
+	main := journalOf(t, h, session)
+	if len(main) != 1 || main[0].Text != "src/a.ts" {
+		t.Fatalf("main edit: %+v", main)
+	}
+	if again := journalOf(t, h, "mex:sub:"+session+"\nsub-1"); len(again) != 1 {
+		t.Fatalf("main edit landed in the subagent ledger: %+v", again)
+	}
+	db, err := sql.Open("sqlite", filepath.Join(h.mex, "hooks.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var path, subKey, mainKey string
+	if err = db.QueryRow(`SELECT path FROM epoch_files WHERE session_id=? AND agent_id=''`, session).Scan(&path); err != nil || path != "src/a.ts" {
+		t.Fatalf("main epoch files: %q %v", path, err)
+	}
+	if err = db.QueryRow(`SELECT edit_key FROM journal WHERE session_id=?`, "mex:sub:"+session+"\nsub-1").Scan(&subKey); err != nil || len(subKey) != 64 {
+		t.Fatalf("subagent edit key: %q %v", subKey, err)
+	}
+	if err = db.QueryRow(`SELECT edit_key FROM journal WHERE session_id=?`, session).Scan(&mainKey); err != nil || mainKey == "" || mainKey == subKey {
+		t.Fatalf("same tool id must not share a key: main %q sub %q (%v)", mainKey, subKey, err)
+	}
+}
+
 func assertEdits(t *testing.T, rows []localrecord.JournalEntry, want ...string) {
 	t.Helper()
 	var got []string

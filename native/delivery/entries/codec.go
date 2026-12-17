@@ -94,6 +94,25 @@ type Retirement struct {
 	By     string `json:"by"`
 	At     string `json:"at"`
 }
+
+// Practice is whether the team's newest merged pull requests follow a learned
+// process rule. It is not a checkout verdict.
+type Practice struct {
+	Verdict string          `json:"verdict"`
+	Form    string          `json:"form,omitempty"`
+	Check   map[string]any  `json:"check,omitempty"`
+	N       *int            `json:"n,omitempty"`
+	Follows *int            `json:"follows,omitempty"`
+	Newest  *int            `json:"newest,omitempty"`
+	PRs     []int           `json:"prs,omitempty"`
+	Until   string          `json:"until,omitempty"`
+	Changed *PracticeChange `json:"changed,omitempty"`
+}
+type PracticeChange struct {
+	From string `json:"from"`
+	To   string `json:"to"`
+	At   string `json:"at"`
+}
 type Entry struct {
 	ID         string    `json:"id"`
 	Kind       string    `json:"kind"`
@@ -112,6 +131,7 @@ type Entry struct {
 	Supersedes []string      `json:"supersedes,omitempty"`
 	Status     string        `json:"status"`
 	Retired    *Retirement   `json:"retired,omitempty"`
+	Practice   *Practice     `json:"practice,omitempty"`
 	Created    string        `json:"created"`
 	Text       string        `json:"text"`
 }
@@ -551,7 +571,7 @@ func metadata(v any) bool {
 	optional := map[string]rule{
 		"when": func(v any) bool {
 			return list(v, 0, 32, func(v any) bool {
-				return object(v, map[string]rule{"type": choice("anti", "required", "rejected", "creates", "file"), "match": choice("literal", "structural"), "pattern": line}, nil)
+				return object(v, map[string]rule{"type": choice("anti", "required", "rejected", "creates", "file", "hand-in"), "match": choice("literal", "structural"), "pattern": line}, nil)
 			})
 		},
 		"companions": func(v any) bool { return list(v, 0, 32, ident) },
@@ -561,8 +581,9 @@ func metadata(v any) bool {
 		"commit": func(v any) bool {
 			return object(v, map[string]rule{"sha": sha}, map[string]rule{"patch_id": sha, "subject": func(v any) bool { return trimmedLine(v, 512) }, "quote": func(v any) bool { return trimmedLine(v, 512) }, "files": func(v any) bool { return list(v, 0, 64, file) }})
 		},
-		"fix":     validFix,
-		"retired": func(v any) bool { return object(v, map[string]rule{"reason": line, "by": line, "at": date}, nil) },
+		"fix":      validFix,
+		"retired":  func(v any) bool { return object(v, map[string]rule{"reason": line, "by": line, "at": date}, nil) },
+		"practice": validPractice,
 	}
 	if !object(v, required, optional) {
 		return false
@@ -575,7 +596,9 @@ func metadata(v any) bool {
 		words := strings.FieldsFunc(q, func(r rune) bool {
 			return r == '\uFEFF' || r != '\u0085' && unicode.IsSpace(r)
 		})
-		if len(words) == 0 || len(words) > 25 {
+		label, _ := source["label"].(string)
+		recent := recentDecision(m["kind"].(string), producer, label)
+		if len(words) == 0 || recent && length(q) > 400 || !recent && len(words) > 25 {
 			return false
 		}
 	}
@@ -600,6 +623,130 @@ func metadata(v any) bool {
 	_, retired := m["retired"]
 	return retired == (m["status"] == "retired")
 }
+func practiceNumber(v any, min, max int) (int, bool) {
+	f, ok := v.(float64)
+	if !ok || math.IsNaN(f) || math.IsInf(f, 0) || f != math.Trunc(f) || f < float64(min) || f > float64(max) {
+		return 0, false
+	}
+	return int(f), true
+}
+
+func practiceTime(v any) bool {
+	s, ok := v.(string)
+	return ok && len(s) >= 20 && len(s) <= 30 && strings.HasSuffix(s, "Z") && strings.Contains(s, "T") && !strings.ContainsAny(s, " \t\n")
+}
+
+func validPractice(v any) bool {
+	m, ok := v.(map[string]any)
+	if !ok {
+		return false
+	}
+	for key := range m {
+		switch key {
+		case "verdict", "form", "check", "n", "follows", "newest", "prs", "until", "changed":
+		default:
+			return false
+		}
+	}
+	verdict, _ := m["verdict"].(string)
+	switch verdict {
+	case "followed", "not-followed", "too-few", "unchecked":
+	default:
+		return false
+	}
+	if form, ok := m["form"]; ok {
+		text, ok := form.(string)
+		if !ok || !practiceForm(text) {
+			return false
+		}
+	}
+	if check, ok := m["check"]; ok {
+		obj, ok := check.(map[string]any)
+		form, _ := m["form"].(string)
+		if !ok || (form != "" && obj["form"] != form) {
+			return false
+		}
+	}
+	if changed, ok := m["changed"]; ok && !validPracticeChange(changed) {
+		return false
+	}
+	if verdict == "unchecked" {
+		for _, key := range []string{"n", "follows", "newest", "prs", "until"} {
+			if _, present := m[key]; present {
+				return false
+			}
+		}
+		return true
+	}
+	form, formOK := m["form"].(string)
+	n, nOK := practiceNumber(m["n"], 0, 100)
+	follows, followsOK := practiceNumber(m["follows"], 0, 10)
+	newest, newestOK := practiceNumber(m["newest"], 0, 10)
+	if !formOK || !practiceForm(form) || !nOK || !followsOK || !newestOK || !practiceTime(m["until"]) || !practicePulls(m["prs"], newest) || follows > newest {
+		return false
+	}
+	if _, ok := m["check"].(map[string]any); !ok {
+		return false
+	}
+	if verdict == "too-few" {
+		return n < 5 && newest == n
+	}
+	limit := n
+	if limit > 10 {
+		limit = 10
+	}
+	if n < 5 || newest != limit {
+		return false
+	}
+	passed := follows*10 >= newest*7
+	return verdict == "followed" && passed || verdict == "not-followed" && !passed
+}
+
+func practiceForm(form string) bool {
+	switch form {
+	case "base-branch", "head-branch", "pr-title", "pr-body-section", "commit-message", "co-change":
+		return true
+	default:
+		return false
+	}
+}
+
+func practicePulls(v any, newest int) bool {
+	if v == nil {
+		return newest == 0
+	}
+	list, ok := v.([]any)
+	if !ok || len(list) != newest {
+		return false
+	}
+	for _, item := range list {
+		if _, ok := practiceNumber(item, 1, 1_000_000_000); !ok {
+			return false
+		}
+	}
+	return true
+}
+
+func validPracticeChange(v any) bool {
+	m, ok := v.(map[string]any)
+	if !ok || len(m) != 3 {
+		return false
+	}
+	from, _ := m["from"].(string)
+	to, _ := m["to"].(string)
+	switch from {
+	case "followed", "not-followed", "too-few", "unchecked":
+	default:
+		return false
+	}
+	switch to {
+	case "followed", "not-followed", "too-few", "unchecked":
+	default:
+		return false
+	}
+	return practiceTime(m["at"])
+}
+
 func trimmedLine(v any, max int) bool {
 	s, ok := v.(string)
 	return ok && line(v) && length(s) <= max && strings.TrimSpace(s) == s

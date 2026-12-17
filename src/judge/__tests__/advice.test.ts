@@ -9,7 +9,7 @@ import { openRecord, type RecordWriter } from "../../record/index.js";
 import { realPath } from "../../record/project.js";
 import { serializeEntry } from "../../knowledge/entry.js";
 import { entry } from "../../knowledge/__tests__/fixtures.js";
-import type { NativeReport } from "../../knowledge/check.js";
+import { runNative, type NativeReport } from "../../knowledge/check.js";
 import { hash, position } from "../evidence.js";
 import { what } from "../../knowledge/what.js";
 import { adviceOrigin } from "../advice-history.js";
@@ -20,8 +20,26 @@ const git = (...args: string[]) => execFileSync("git", ["-C", root, ...args], { 
 const commit = (message: string) => { git("add", "package.json"); git("-c", "commit.gpgsign=false", "commit", "-qm", message); return git("rev-parse", "HEAD"); };
 const old = '{"packageManager":"npm"}\n', current = '{"packageManager":"pnpm"}\n';
 const note = () => entry("mx_advice", { kind: "fact", one_line: "Use npm.", checks: [{ kind: "key", role: "complete", target: { file: "package.json", pointer: "/packageManager" }, saw: { value: "npm" }, files: { "package.json": hash(old) } }] }, "Use npm.");
+let baselineInputs: string;
+// A real delivery takes the versioned key from the verdict store. Use a
+// separate store here because the receipt fixture has a minimal schema.
+function heldInputs(): string {
+  const directory = mkdtempSync(join(base, "verdict-"));
+  const result = runNative(binary, {
+    action: "evaluate", store: true, checkout: root, project_id: project,
+    mex_home: home, record_directory: directory, team_only: true,
+  });
+  expect(result.stored).toBe(true);
+  const db = new DatabaseSync(join(directory, "hooks.db"), { readOnly: true });
+  try {
+    const row = db.prepare("SELECT inputs_hash FROM verdicts WHERE entry_id='mx_advice' AND verdict='held'").get();
+    expect(row?.inputs_hash).toMatch(/^sha256:[a-f0-9]{64}$/);
+    return row!.inputs_hash as string;
+  } finally { db.close(); }
+}
 function receipt(id: string, head: string, branch = "refs/heads/work", entryHash = hash(content)) {
-  hooks.prepare("INSERT INTO deliveries(id,project_id,checkout,agent_id,epoch,session_id,entry_id,form,action,moment,detail) VALUES(?,?,?,'',0,?,?,?,'given','read',?)").run(id, project, root, "session-"+id, "mx_advice", "full", JSON.stringify({ version: 1, branch, head, entry_hash: entryHash, verdict: "held", inputs_hash: hash([`entry ${entryHash}`,`file package.json ${hash(head===baseline?old:current)}`,`file package.json ${hash(head===baseline?old:current)}`].sort().join("\n")) }));
+  const inputs = head === baseline && entryHash === hash(content) ? baselineInputs : hash("other delivery inputs");
+  hooks.prepare("INSERT INTO deliveries(id,project_id,checkout,agent_id,epoch,session_id,entry_id,form,action,moment,detail) VALUES(?,?,?,'',0,?,?,?,'given','read',?)").run(id, project, root, "session-"+id, "mx_advice", "full", JSON.stringify({ version: 1, branch, head, entry_hash: entryHash, verdict: "held", inputs_hash: inputs }));
 }
 function report(): NativeReport { return { ok: true, stored: false, problems: [], items: [{ id: "mx_advice", path: join(root,".mex/learned/mx_advice.md"), level: "team", kind: "fact", status: "active", verdict: "broken", entry_hash: hash(content) }],
   results: [{ entry_id: "mx_advice", verdict: "broken", checks: [{ index: 0, kind: "key", role: "complete", status: "fail" }], inputs: { "package.json": hash(readFileSync(join(root,"package.json"),"utf8")) } }] }; }
@@ -36,6 +54,7 @@ beforeEach(() => {
   content=serializeEntry(note()); mkdirSync(join(root,".mex/learned"),{recursive:true}); writeFileSync(join(root,".mex/learned/mx_advice.md"),content);
   vi.stubEnv("MEX_HOME",home); vi.stubEnv("MEX_HOOK_BINARY",binary);
   writer=openRecord({home,projectPath:root,isNetwork:()=>false}); project=writer.checkout(root)!.project_id;
+  baselineInputs=heldInputs();
   hooks=new DatabaseSync(writer.location.hooks);
   hooks.exec(`CREATE TABLE deliveries(id TEXT PRIMARY KEY,project_id TEXT,checkout TEXT,agent_id TEXT,epoch INTEGER,session_id TEXT,entry_id TEXT,form TEXT,action TEXT,moment TEXT,detail TEXT,title TEXT DEFAULT '',kind TEXT DEFAULT 'fact',level TEXT DEFAULT 'team',ts TEXT DEFAULT '');
     CREATE TABLE sessions(session_id TEXT PRIMARY KEY,agent TEXT,project_id TEXT,checkout TEXT,started_at TEXT,last_seen_at TEXT,paused INTEGER DEFAULT 0);

@@ -264,3 +264,25 @@ it("draws the header once before the command continues, and skips it when setup 
     expect(skipped).toEqual([]);
   });
 });
+
+it("does not say defaults were added to agents' instructions when only Codex's session start carries them", async () => {
+  const home = mkdtempSync(join(tmpdir(), "mex-defaults-line-")); temps.push(home);
+  const root = join(home, "repo"); mkdirSync(root); git(root, "init", "-q");
+  // The repo's own AGENTS.md is the person's, so no rule file can be written for Codex or for Claude Code.
+  writeFileSync(join(root, "AGENTS.md"), "# Our rules\nUse the release lane.\n"); git(root, "add", "."); git(root, "commit", "-qm", "init");
+  await withHome(home, async env => {
+    for (const name of ["claude", "codex"]) {
+      const file = join(env.Path!, name + (process.platform === "win32" ? ".exe" : ""));
+      writeFileSync(file, "fixture", { mode: 0o755 });
+    }
+    // Setup with hooks skipped: no agent list, so only the repo's own signs say which agents are in use.
+    const lines: string[] = [];
+    await runRepoStart({ cwd: root, caller: "script", install: false, wait: false, env, write: line => lines.push(line) });
+    const text = lines.join("\n");
+    expect(text).toContain("Defaults:");
+    expect(text).not.toContain("added to your agents' instructions");
+    expect(text).toContain("given to Codex when a session starts");
+    expect(text).toContain("not available for Claude Code");
+    expect(existsSync(join(root, ".claude"))).toBe(false);
+  });
+});

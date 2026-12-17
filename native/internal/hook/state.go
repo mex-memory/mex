@@ -13,6 +13,8 @@ import (
 	"time"
 
 	"github.com/mex-memory/mex/native/internal/contract"
+	"github.com/mex-memory/mex/native/internal/rapid"
+	"github.com/mex-memory/mex/native/internal/startup"
 	localrecord "github.com/mex-memory/mex/native/record"
 	"github.com/mex-memory/mex/native/record/place"
 )
@@ -20,6 +22,7 @@ import (
 // home is where the shim looks for the person's files. Tests point it at a
 // temp folder through the environment.
 type home struct {
+	prepared      *startup.Snapshot
 	afterOutput   func(func()) // receipt callbacks run only after a complete stdout write
 	afterRun      func(func()) // release resources even when stdout fails
 	deliveryError func(error)  // explicit diagnostic mode only; never model context
@@ -63,11 +66,7 @@ func homeFrom(getenv Env) home {
 	if h.claude == "" && user != "" {
 		h.claude = filepath.Join(user, ".claude")
 	}
-	if base := strings.TrimSpace(getenv("MEX_HOME")); base != "" {
-		h.mex = filepath.Join(base, ".mex")
-	} else if user != "" {
-		h.mex = filepath.Join(user, ".mex")
-	}
+	h.mex = startup.Home(getenv)
 	if codex := strings.TrimSpace(getenv("CODEX_HOME")); codex != "" {
 		h.codex = codex
 	} else if user != "" {
@@ -78,6 +77,9 @@ func homeFrom(getenv Env) home {
 
 // mexInstalled reports whether MEX's folder exists. The shim never creates it.
 func (h home) mexInstalled() bool {
+	if h.prepared != nil && h.prepared.Ready {
+		return true
+	}
 	if h.mex == "" {
 		return false
 	}
@@ -100,58 +102,18 @@ func (h home) claudeDirectory() string {
 const heartbeatMaxAge = 7 * 24 * time.Hour
 
 // safeName keeps a name usable as one file name on every OS.
-func safeName(s string) string {
-	b := []byte(s)
-	for i, c := range b {
-		ok := c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '_' || c == '-'
-		if !ok {
-			b[i] = '_'
-		}
-	}
-	if len(b) == 0 || string(b) == "." || string(b) == ".." {
-		return "_"
-	}
-	return string(b)
-}
-
+func safeName(s string) string { return rapid.SafeName(s) }
 func (h home) heartbeatDir(agent string) string {
 	return filepath.Join(h.mex, "heartbeats", safeName(agent))
 }
 
-type heartbeatFile struct {
-	Agent     string `json:"agent"`
-	SessionID string `json:"session_id"`
-	Cwd       string `json:"cwd"`
-	Started   string `json:"started"`
-	// Ended is set by SessionEnd: MEX's rule files may be rebuilt now. The
-	// file stays, so a resumed session keeps its once-per-session state.
-	Ended string `json:"ended,omitempty"`
-	// Surface is the Codex surface the rollout named, once a hook read it.
-	Surface string `json:"surface,omitempty"`
-}
+type heartbeatFile = rapid.HeartbeatFile
 
 // beat records that a session's hooks ran. The file's modification time is the
 // last call; its contents say which session it is. Errors are ignored. Callers
 // check that MEX is installed first: this would create its folder otherwise.
-func (h home) beat(agent, sessionID, cwd string, sessionStart bool, now time.Time) {
-	if sessionID == "" {
-		return
-	}
-	dir := h.heartbeatDir(agent)
-	file := filepath.Join(dir, safeName(sessionID))
-	// A (re)starting session rewrites its file, clearing an earlier end.
-	if !sessionStart && os.Chtimes(file, now, now) == nil {
-		return
-	}
-	if os.MkdirAll(dir, 0o700) != nil {
-		return
-	}
-	body, _ := json.Marshal(heartbeatFile{Agent: agent, SessionID: sessionID, Cwd: cwd, Started: now.UTC().Format(time.RFC3339)})
-	_ = os.WriteFile(file, body, 0o600)
-	_ = os.Chtimes(file, now, now)
-	if sessionStart {
-		h.pruneHeartbeats(dir, now)
-	}
+func (h home) beat(agent, session, cwd string, start bool, now time.Time) {
+	rapid.Beat(h.heartbeatDir(agent), agent, session, cwd, start, now, h.pruneHeartbeats)
 }
 
 // endBeat marks a session ended. Errors are ignored.

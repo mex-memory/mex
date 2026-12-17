@@ -15,7 +15,9 @@ const MIGRATION_DIRS = ["migrations", "db/migrate", "db/migrations", "internal/m
 const CHANGELOG_FILES = ["CHANGELOG.md", "CHANGELOG.rst", "CHANGELOG", "CHANGES.md", "CHANGES.rst", "HISTORY.md", "docs/CHANGELOG.md"];
 const TOUCH = /\b(?:update|add|include|change|document|write|create|amend|touch)\b/iu;
 const DOCS_ASK = /\b(?:update|add|change|touch|include|write|amend)\b[^.!\n]{0,80}\b(?:the\s+)?(?:docs|documentation)\b/iu;
-const CHANGELOG_ASK = /\b(?:change\s*logs?|changelogs?)\b/iu;
+const CHANGELOG_ASK = /^(?:please\s+)?(?:update|amend|edit|change|add an entry to)\s+(?:the\s+)?change\s*log[.!]?$/iu;
+const CHANGELOG_EDIT = /^(?:please\s+)?change\b|\b(?:update[ds]?|add(?:ed)?|edit(?:ed)?|amend(?:ed)?|write|create[ds]?)\b/iu;
+const QUALIFIED = /\b(?:if|when|unless|except|optional(?:ly)?|or|not|never|don['’]t|skip|instead)\b|\?/iu;
 const DOWN_ASK = /\bdown\b/iu;
 const MIGRATION_WORD = /\b(?:migrations?|\.sql)\b/iu;
 const DOC_EXT = /\.(?:md|mdx|rst|adoc|txt)$/iu;
@@ -165,7 +167,11 @@ function mappedPaths(files: RepoFiles, item: string): Mapped[] {
   };
   for (const token of pathTokens(item)) {
     const path = explicitPath(item, token);
-    if (path) add(path);
+    if (!path) continue;
+    // A reference, negative instruction or alternative is not a mandatory
+    // edit. Do not remap a declined docs/CHANGELOG.md to the entire docs tree.
+    if (isChangelog(path) && (!CHANGELOG_EDIT.test(item) || QUALIFIED.test(item) || usesFragments(files))) return [];
+    add(path);
   }
   // A named path already says which file. The vaguer reading of the same line would add a second rule.
   if (!out.some(item => isChangelog(item.pattern))) {
@@ -192,7 +198,7 @@ function pathTokens(item: string): string[] {
 }
 
 function explicitPath(item: string, token: string): string | undefined {
-  const path = cleanFollowPath(token);
+  const path = cleanFollowPath(token.replace(/\.$/u, ""));
   if (!path) return;
   if (isChangelog(path) || isDocsPath(path) || isDownMigration(path) || DOC_EXT.test(path)) return path;
   if (TOUCH.test(item) && !SCRIPT_EXT.test(path)) return path;
@@ -237,9 +243,17 @@ function followTitle(pattern: string): string {
   return title.length <= 200 ? title : `${title.slice(0, 197)}...`;
 }
 
+// A fragment workflow can explicitly forbid editing the compiled log. Its
+// per-package destination and exemptions cannot be inferred from a checkbox.
+function usesFragments(files: RepoFiles): boolean {
+  return files.isDirectory(".changelog") || files.isDirectory("changelog.d") || files.isFile("towncrier.toml")
+    || /^[ \t]*\[tool\.towncrier(?:\.|\])/mu.test(files.read("pyproject.toml") ?? "");
+}
+
 function vagueChangelog(files: RepoFiles, item: string): string | undefined {
-  if (!CHANGELOG_ASK.test(item)) return;
-  return CHANGELOG_FILES.find(path => files.isFile(path));
+  if (!CHANGELOG_ASK.test(item.trim()) || usesFragments(files)) return;
+  const found = CHANGELOG_FILES.filter(path => files.isFile(path));
+  return found.length === 1 ? found[0] : undefined;
 }
 
 function vagueDocs(files: RepoFiles, item: string): string | undefined {

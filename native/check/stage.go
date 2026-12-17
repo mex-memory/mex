@@ -159,7 +159,7 @@ func RunStage(opts StageOptions) (StageReport, error) {
 
 	var fresh []localrecord.Verdict
 	var valid []string
-	var crossed *crossing.Set
+	crossed := checkoutCrossings{directory: opts.RecordDirectory, checkout: opts.Checkout}
 	for _, l := range loaded {
 		if l.Err != nil {
 			report.Invalid++
@@ -204,28 +204,18 @@ func RunStage(opts StageOptions) (StageReport, error) {
 				item.RuleEvidencePending = signal.Pending
 			}
 		}
-		inputs = withRuleSignal(inputs, signal)
-		evaluationHash := inputs
-		modelHeld := false
-		eligible := (l.Entry.Kind == "fact" || learned) && l.Entry.Status == "active"
-		for _, c := range l.Entry.Checks {
-			if c.Kind == "legacy-grounding" {
-				eligible = false
-			}
-		}
-		if eligible {
-			if !judgedTried {
-				judgedTried = true
-				if opts.Explicit {
-					if judged, err = judgement.OpenForEvaluation(opts.RecordDirectory, opts.ProjectID, opts.Checkout); err != nil {
-						return report, fmt.Errorf("read judge confirmations: %w", err)
-					}
-				} else {
-					judged = judgement.Open(opts.RecordDirectory, opts.ProjectID, opts.Checkout)
+		evaluationHash := withRuleSignal(inputs, signal)
+		if judgeEligible(l.Entry, learned) && !judgedTried {
+			judgedTried = true
+			if opts.Explicit {
+				if judged, err = judgement.OpenForEvaluation(opts.RecordDirectory, opts.ProjectID, opts.Checkout); err != nil {
+					return report, fmt.Errorf("read judge confirmations: %w", err)
 				}
+			} else {
+				judged = judgement.Open(opts.RecordDirectory, opts.ProjectID, opts.Checkout)
 			}
-			inputs, modelHeld = judged.CacheKey(l.Entry.ID, l.Hash, evaluationHash)
 		}
+		inputs, modelHeld := verdictKey(l, learned, evaluationHash, judged)
 		if v, ok := cached[l.Entry.ID]; ok && v.InputsHash == inputs && !opts.Force {
 			if modelHeld && v.Verdict == Held {
 				item.Label = "checked by model"
@@ -236,51 +226,27 @@ func RunStage(opts StageOptions) (StageReport, error) {
 		}
 		res := ev.Evaluate(l.Entry)
 		res.EvaluationHash = evaluationHash
-		if signal != nil {
-			if res.Verdict != Broken {
-				res.Verdict = Changed
-			}
-			if !signal.Pending {
-				for _, input := range signal.Files {
-					res.Inputs[input.Path] = input.Hash
-				}
-			}
-		}
-		readable := true
-		for _, c := range res.Checks {
-			if (c.Status == Floor || c.Status == Gone) && !(learned && c.Role == Supporting) {
-				readable = false
-			}
-		}
-		if modelHeld && readable && res.Verdict == Changed && !item.RuleEvidencePending {
-			res.Verdict = Held
-			item.Label = "checked by model"
-			res.Label = item.Label
-		}
+		settle(&res, signal, learned, modelHeld)
+		item.Label = res.Label
 		// A deliberate crossing is not stored as broken while the edit is
 		// still uncommitted. Holding it under this inputs hash would also
 		// survive the commit of these same bytes, so the old row is left
 		// as it was, or pointed off the dirty hash.
-		if (res.Verdict == Broken || res.Verdict == Changed) && signal == nil && !res.CompleteGone() && opts.RecordDirectory != "" {
-			if crossed == nil {
-				crossed = crossing.Open(opts.RecordDirectory, opts.Checkout)
-			}
-			if crossed.Keeps(l.Entry.ID) {
-				if v, ok := cached[l.Entry.ID]; ok && v.Verdict == Held {
-					keep()
-					continue
-				}
-				item.Verdict = Held
-				report.Counts[Held]++
-				report.Items = append(report.Items, item)
-				if v, ok := cached[l.Entry.ID]; ok {
-					v.Verdict = Held
-					v.InputsHash = "uncommitted-crossing"
-					v.CheckedAt = checkedAt
-					fresh = append(fresh, v)
-				}
+		if crossed.keeps(l.Entry, learned, res, signal) {
+			if v, ok := cached[l.Entry.ID]; ok && v.Verdict == Held {
+				keep()
 				continue
 			}
+			item.Verdict = Held
+			report.Counts[Held]++
+			report.Items = append(report.Items, item)
+			if v, ok := cached[l.Entry.ID]; ok {
+				v.Verdict = Held
+				v.InputsHash = uncommittedCrossing
+				v.CheckedAt = checkedAt
+				fresh = append(fresh, v)
+			}
+			continue
 		}
 		report.Evaluated++
 		report.Counts[res.Verdict]++
@@ -314,6 +280,108 @@ func RunStage(opts StageOptions) (StageReport, error) {
 func policySignal(kind, level string, learned bool) bool {
 	policy := kind == "rule" || kind == "decision" || kind == "pitfall"
 	return level == Team && policy || learned && level != Hint && (policy || kind == "procedure")
+}
+
+// uncommittedCrossing keys a held row the person crossed deliberately and
+// has not committed yet; no evaluation reproduces it.
+const uncommittedCrossing = "uncommitted-crossing"
+
+type checkoutCrossings struct {
+	directory, checkout string
+	set                 *crossing.Set
+}
+
+// A repeated edit can explain a failed code pattern in that file. It
+// cannot vouch for a source, a fixture, another file, or an unresolved
+// rule change. Both the stage and live delivery use the original results
+// here, including the link observations that a file-only recheck lacks.
+func (x *checkoutCrossings) keeps(e *Entry, learned bool, res Result, signal *rulechange.Signal) bool {
+	if x.directory == "" || signal != nil || (res.Verdict != Broken && res.Verdict != Changed) || res.CompleteGone() {
+		return false
+	}
+	var files []string
+	if learned {
+		if e.Status != "active" {
+			return false
+		}
+		for _, c := range res.Checks {
+			if c.Status == Pass {
+				continue
+			}
+			if c.Kind != "pattern" || c.Status != Fail {
+				return false
+			}
+			target := e.Checks[c.Index].Target
+			file, expect := exactPatternFile(target), str(target, "expect")
+			if file == "" || (expect != "at-most" && expect != "present") {
+				return false
+			}
+			files = append(files, file)
+		}
+		if len(files) == 0 {
+			return false
+		}
+	}
+	if x.set == nil {
+		x.set = crossing.Open(x.directory, x.checkout)
+	}
+	return x.set.Keeps(e.ID, files...)
+}
+
+// judgeEligible says whether a model confirmation can hold this entry.
+func judgeEligible(e *Entry, learned bool) bool {
+	if (e.Kind != "fact" && !learned) || e.Status != "active" {
+		return false
+	}
+	for _, c := range e.Checks {
+		if c.Kind == "legacy-grounding" {
+			return false
+		}
+	}
+	return true
+}
+
+// verdictKey is the key a stage stores with an entry's verdict, from its
+// evaluation hash. Delivery computes the same key to know whether the
+// stored verdict is still the current one.
+func verdictKey(l Loaded, learned bool, evaluation string, judged *judgement.Reader) (key string, modelHeld bool) {
+	if judgeEligible(l.Entry, learned) {
+		if key, held := judged.CacheKey(l.Entry.ID, l.Hash, evaluation); held {
+			return key, true
+		}
+	}
+	return StoredKey(evaluation), false
+}
+
+// settle applies what the free checks can't see to an evaluation: a pending
+// rule-change report, and a model confirmation bound to these inputs.
+func settle(res *Result, signal *rulechange.Signal, learned, modelHeld bool) {
+	if signal != nil {
+		if res.Verdict != Broken {
+			res.Verdict = Changed
+		}
+		if !signal.Pending {
+			for _, input := range signal.Files {
+				res.Inputs[input.Path] = input.Hash
+			}
+		}
+	}
+	readable := true
+	for _, c := range res.Checks {
+		if c.Status == Floor || c.Status == Gone || (learned && c.Kind == "source" && c.Status == Fail && c.Now == nil) {
+			readable = false
+		}
+	}
+	if modelHeld && readable && res.Verdict == Changed && !(signal != nil && signal.Pending) {
+		res.Verdict = Held
+		res.Label = "checked by model"
+	}
+}
+
+// StoredKey is the verdict key for an evaluation hash: the hash and the
+// evaluator's version. A model hold has its own key (judgement.CacheKey).
+func StoredKey(evaluation string) string {
+	return hashBytes([]byte(evaluation + "\n" + judgement.KeyVersion))
 }
 
 func withRuleSignal(inputs string, signal *rulechange.Signal) string {
@@ -436,6 +504,11 @@ func matchScope(scope, path string) bool {
 // index's snapshot when a check reads the index.
 func (ev *Evaluator) inputsHash(l Loaded, asOf string) string {
 	lines := []string{"entry " + l.Hash}
+	// Previous builds rejected a notice on any final-newline change.
+	// Re-evaluate those entries on upgrade without flushing other verdicts.
+	if l.Entry.Kind == "rule" && l.Entry.Source.PackageNotice(l.Entry.ID) {
+		lines = append(lines, "package notice proof v2")
+	}
 	for _, c := range l.Entry.Checks {
 		for _, f := range targetFiles(c) {
 			lines = append(lines, "file "+f+" "+inputState(ev.files.read(f)))
@@ -459,7 +532,17 @@ func (ev *Evaluator) inputsHash(l Loaded, asOf string) string {
 			lines = append(lines, "url "+url+" "+captured+" "+row.State)
 			if row.State == "edited" {
 				// Another observation may be a different edit to the same baseline.
-				lines = append(lines, "url observed "+row.At)
+				lines = append(lines, "url observed "+row.At+" "+row.Hash)
+				if !row.currentEdit(captured) {
+					lines = append(lines, "url edit unavailable "+url+" "+captured)
+				}
+			}
+			// The freshness class, not the time: a lapsed observation and a
+			// renewed one give different keys, so neither verdict outlives
+			// the other. A current one adds nothing, which keeps the
+			// evaluation hash that judge confirmations are bound to.
+			if row.State == "same" && linkLapsed(row.At) {
+				lines = append(lines, "url lapsed "+url+" "+captured)
 			}
 		}
 	}
