@@ -17,10 +17,11 @@ export function analysisResultDetail(run: MachineDeepRun) {
   const outcome = run.outcome;
   if (!outcome) return "";
   const { sources, dropped, trials } = outcome;
-  const counts = [
+  const pending = run.rules.filter(rule => rule.status === "question" && rule.entryId).length;
+  return [
     sources && `${sources.toLocaleString()} ${sources === 1 ? "source" : "sources"} read`,
-    trials && `${trials.toLocaleString()} live as trials`,
+    trials && `${trials.toLocaleString()} live`,
+    pending && `${pending.toLocaleString()} ${pending === 1 ? "needs" : "need"} your input`,
     dropped && `${dropped.toLocaleString()} ${dropped === 1 ? "candidate" : "candidates"} dropped`,
   ].filter(Boolean).join(" · ");
-  return run.state === "done with gaps" ? [counts, "Some checks couldn’t finish."].filter(Boolean).join(". ") : counts;
 }

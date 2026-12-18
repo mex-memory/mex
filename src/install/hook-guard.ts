@@ -6,8 +6,8 @@ import { backgroundUninstalled } from "../record/background-stop.js";
 import { HOOK_DAY_MS, HOOK_ERROR_CODES, hookErrorEscalations, readHookErrors } from "../record/hook-errors.js";
 import { withContainedArtifactLock } from "../team/artifacts/filesystem.js";
 import { assertUntracked, samePath, snapshotBytes, type Snapshot } from "./files.js";
-import { configuredHookPath, GUARDED_AGENTS, GUARD_NAMES, inspectAgentHooks, inspectionProblem, LAST_HOOK_INSTALL,
-  type HookCause, type HookDiagnosisOptions, type HookInspection, type HookInstallEvidence } from "./hook-diagnosis.js";
+import { configuredHookPath, diagnoseAgentHooks, GUARDED_AGENTS, GUARD_NAMES, inspectAgentHooks, inspectionProblem, LAST_HOOK_INSTALL,
+  type HookCause, type HookDiagnosis, type HookDiagnosisOptions, type HookInspection, type HookInstallEvidence } from "./hook-diagnosis.js";
 import { readPowerShellPolicy, type GuardAgent } from "./hook-policy.js";
 import { editSettingsDocument } from "./settings-document.js";
 import { object } from "./settings.js";
@@ -285,6 +285,23 @@ export function resolveHookRestore(agent: GuardAgent, questionId: string, action
   return withGuardRecord(options, false, writer =>
     withContainedArtifactLock(writer.location.home, "install", ".install.lock", () =>
       checkAgent(writer, agent, options, { id: questionId, action })));
+}
+
+// A guard record can lag the user's edits by minutes. Never let yesterday's
+// approval or switch warning override the check of the current profile.
+const CODEX_PROFILE_WARNINGS = new Set(["codex-approval-required", "codex-hook-disabled", "codex-approval-unknown", "agent-hooks-disabled"]);
+
+export function currentGuardRecords(options: HookDiagnosisOptions, codex?: HookDiagnosis | null) {
+  const records = readHookGuardRecords(options);
+  records.needsYou = records.needsYou.filter(need => {
+    if (need.agent !== "codex" || !CODEX_PROFILE_WARNINGS.has(need.code)) return true;
+    if (codex === undefined) {
+      try { codex = diagnoseAgentHooks("codex", { ...options, powershell: () => undefined }); }
+      catch { codex = null; }
+    }
+    return codex?.cause?.code === need.code;
+  });
+  return records;
 }
 
 /** Dashboard projection. Resolve choices with resolveHookRestore; ordinary reads stay read-only. */

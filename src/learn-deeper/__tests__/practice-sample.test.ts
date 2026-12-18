@@ -1,5 +1,7 @@
 import { describe, expect, it } from "vitest";
-import { SourceError } from "../forge.js";
+import { SourceError, Stopped } from "../forge.js";
+import { emptyHarvestEvidence } from "../harvest/estimate.js";
+import { practiceClient } from "../harvest/index.js";
 import { fetchPracticeSample, PRACTICE_COMMIT_CAP, PRACTICE_FILE_CAP } from "../practice-sample.js";
 
 const until = "2026-06-01T00:00:00.000Z";
@@ -48,6 +50,25 @@ function graphql(queries: string[]) {
 }
 
 describe("practice sample", () => {
+  it("checks recent merges only within the harvest request budget and active run", async () => {
+    const source = { ...repo, host: "github.com" as const };
+    const plan = { id: "current", source, requestBudget: 3 };
+    const cursor = { sources: {}, run: { id: plan.id, requests: 2, evidence: emptyHarvestEvidence } };
+    let opens = 0;
+    const open = async () => {
+      opens++;
+      return { repo: source, anonymous: false, get: async () => undefined, graphql: async () => ({ ok: true }) };
+    };
+    await expect(practiceClient({ ...plan, id: "other" }, cursor, open)).resolves.toBeUndefined();
+    await expect(practiceClient(plan, cursor, open, AbortSignal.abort())).rejects.toBeInstanceOf(Stopped);
+    const client = await practiceClient(plan, cursor, open);
+    await expect(client!.graphql("query", {})).resolves.toEqual({ ok: true });
+    await expect(client!.graphql("query", {})).rejects.toBeInstanceOf(SourceError);
+    await expect(practiceClient(plan, cursor, open)).resolves.toBeUndefined();
+    expect(opens).toBe(1);
+    expect(cursor.run.requests).toBe(plan.requestBudget);
+  });
+
   it("keeps a bot, drops a merge at the window end, and does not call a model", async () => {
     const queries: string[] = [];
     const sample = await fetchPracticeSample(graphql(queries), repo, until);

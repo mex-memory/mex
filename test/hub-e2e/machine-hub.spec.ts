@@ -9,6 +9,11 @@ import { freePort, signIn, stop } from "./live-mex.js";
 
 const cli = fileURLToPath(new URL("../../dist/cli.js", import.meta.url));
 
+function removeTestHome(root: string) {
+  // Windows can hold the child’s working directory briefly after process exit.
+  rmSync(root, { recursive: true, force: true, maxRetries: 5 });
+}
+
 test("B2 opens mex, keeps bookmarks signed in across restarts, and rejects a used link", async ({ page, browser }) => {
   const root = mkdtempSync(join(tmpdir(), "mex-machine-hub-e2e-"));
   const env = {
@@ -114,7 +119,7 @@ test("B2 opens mex, keeps bookmarks signed in across restarts, and rejects a use
     }
   } finally {
     try { if (hub) await stop(hub.child); }
-    finally { rmSync(root, { recursive: true, force: true }); }
+    finally { removeTestHome(root); }
   }
 });
 
@@ -144,11 +149,18 @@ test("reads every main page from a real empty mex home with no accessibility vio
     await expect(page.getByRole("heading", { name: "Project memory for every agent." })).toBeVisible();
     await expect(page.getByText("Found on this computer:")).toHaveCount(0);
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
+    const capabilities = page.waitForResponse(response => new URL(response.url()).pathname === "/api/v1/setup/candidates");
     await page.getByRole("link", { name: "Choose repositories" }).click();
     await expect(page).toHaveURL(`${origin}/setup/choose`);
     await expect(page.getByRole("heading", { name: "Choose repositories" })).toBeVisible();
     await expect(page.getByText(/No repos from recent sessions yet/)).toBeVisible();
-    await expect(page.getByRole("region", { name: "Folder browser" })).toBeVisible();
+    const { nativePicker } = await (await capabilities).json();
+    if (nativePicker) {
+      await expect(page.getByRole("button", { name: "Browse…" })).toBeEnabled();
+      await expect(page.getByRole("region", { name: "Folder browser" })).toHaveCount(0);
+    } else {
+      await expect(page.getByRole("region", { name: "Folder browser" })).toBeVisible();
+    }
     expect((await new AxeBuilder({ page }).analyze()).violations).toEqual([]);
 
     await page.goto(`${origin}/activity/jobs`);
@@ -215,7 +227,7 @@ test("reads every main page from a real empty mex home with no accessibility vio
     expect(fonts.some(url => /\/assets\/[^/]+-[A-Za-z0-9_-]+\.woff2$/u.test(url))).toBe(true);
   } finally {
     try { if (hub) await stop(hub.child); }
-    finally { rmSync(root, { recursive: true, force: true }); }
+    finally { removeTestHome(root); }
   }
 });
 
@@ -264,7 +276,7 @@ test("R1 R5 R9 finds first-install session repos through the production routes a
     expect(logs.join("\n")).not.toContain(canary);
   } finally {
     try { if (hub) await stop(hub.child); }
-    finally { rmSync(root, { recursive: true, force: true }); }
+    finally { removeTestHome(root); }
   }
 });
 
@@ -292,7 +304,7 @@ test("recovers after an interrupted stream and recognizes when the listener stop
     await expect(page.getByText(/mex stopped running/u)).toBeVisible({ timeout: 10_000 });
   } finally {
     try { if (hub) await stop(hub.child); }
-    finally { rmSync(root, { recursive: true, force: true }); }
+    finally { removeTestHome(root); }
   }
 });
 
@@ -310,7 +322,7 @@ test("polls a reachable dashboard when only the event stream is blocked", async 
     await expect(page.getByText(/mex stopped running/u)).toBeHidden();
   } finally {
     try { if (hub) await stop(hub.child); }
-    finally { rmSync(root, { recursive: true, force: true }); }
+    finally { removeTestHome(root); }
   }
 });
 

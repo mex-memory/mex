@@ -139,6 +139,7 @@ async function fixtures(page: Page, options: Options = {}) {
     if (api === "jobs/analysis/actions") {
       const action = req.postDataJSON().action as string;
       actions.push(action);
+      if (action === "openCompletion") return json({ id: "analysis", label: "Deep analysis", kind: "learn-deeper", repoId: first.id, state: { phase: "done" }, cost: null });
       run = action === "stop" ? { ...running, state: "cancelled", rules: [] }
         : action === "pause" ? { ...running, state: "paused", wait: { reason: "Paused. Your rules are still saved." } } : running;
       return json({ id: "analysis", label: "Deep analysis", kind: "learn-deeper", repoId: first.id, state: { phase: "queued" }, cost: null });
@@ -245,6 +246,59 @@ test("an early Continue waits for local scan registration, then enables analysis
   expect(sample.skipped).toEqual([]);
 });
 
+test("keeps a valid choice usable while refocusing the tab and renewing sources", async ({ page }) => {
+  const sample = await fixtures(page);
+  await page.clock.install();
+  await open(page, offerPath);
+  await expect(start(page)).toBeEnabled();
+  const again = page.getByRole("button", { name: "Check again" });
+  for (const kind of ["analysis-offer", "quote"]) {
+    let release!: () => void;
+    const pending = new Promise<void>(resolve => { release = resolve; });
+    await page.route("**/" + kind, async route => { await pending; await route.fallback(); }, { times: 1 });
+    const checking = page.waitForRequest("**/" + kind);
+    const finished = page.waitForResponse("**/" + kind);
+    await page.clock.fastForward(kind === "analysis-offer" ? 12_000 : 4 * 60_000);
+    await page.evaluate(() => window.dispatchEvent(new Event("visibilitychange")));
+    await checking;
+    try {
+      await expect(page.getByText("Sources", { exact: true })).toBeVisible();
+      await expect(start(page)).toBeEnabled({ timeout: 1500 });
+      await expect(again).toHaveCount(0);
+    } finally { release(); }
+    await finished;
+    await expect(start(page)).toBeEnabled();
+  }
+  expect(sample.requests).toEqual([]);
+});
+
+test("shows a single pending check, then retries a failure once and reports recovery", async ({ page }) => {
+  const sample = await fixtures(page);
+  let attempts = 0;
+  let release!: () => void;
+  const pending = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/quote", async route => {
+    if (++attempts === 1) return route.abort();
+    await pending;
+    await route.fallback();
+  });
+  await open(page, offerPath);
+  const again = page.getByRole("button", { name: "Check again" });
+  await expect(again).toBeEnabled();
+  await expect(start(page)).toBeDisabled();
+  await expect(page.getByText(/deselect a repository/)).toHaveCount(0);
+  await again.click();
+  try {
+    await expect(page.getByRole("status").filter({ hasText: /Checking repository access/ })).toBeVisible();
+    await expect(again).toHaveCount(0);
+    await expect(start(page)).toBeDisabled();
+  } finally { release(); }
+  await expect(start(page)).toBeEnabled();
+  await expect(again).toHaveCount(0);
+  expect(attempts).toBe(2);
+  expect(sample.requests).toEqual([]);
+});
+
 test("refreshes the offer when a scan finishes during an agent switch without submitting approval", async ({ page }) => {
   const sample = await fixtures(page, { changeDuringSwitch: true });
   await open(page, offerPath);
@@ -293,6 +347,8 @@ test("shows both unavailable agents and skips without an estimate", async ({ pag
   await expect(page.getByRole("radio", { name: /Sign in to Codex/ })).toBeDisabled();
   await expect(page.getByRole("radio", { name: /Install the Claude Code/ })).toBeDisabled();
   await expect(start(page)).toBeDisabled();
+  await expect(page.getByText("Set up Claude Code or Codex, or choose Later.")).toBeVisible();
+  await expect(page.getByText(/Starting sends/)).toHaveCount(0);
   await capture(page, "deep-offer-no-agent");
   await page.getByRole("button", { name: "Later" }).click();
   await expect(page).toHaveURL(/\/setup\/done$/u);
@@ -322,6 +378,8 @@ test("K1 follows progress without announcing each count and restores keyboard fo
   await expect(page.getByRole("progressbar", { name: "pull requests progress" })).toHaveAttribute("value", "4");
   expect(await page.getByRole("progressbar").evaluate(element => !!element.closest("[aria-live], [role=status]"))).toBe(false);
   await expect(page.getByRole("link", { name: "Leave migrations reversible." })).toHaveAttribute("href", /onlyYou%3Amx_trial01/u);
+  await expect(page.getByText("Live", { exact: true })).toBeVisible();
+  await expect(page.getByRole("main")).not.toContainText(/\btrials?\b/iu);
   await capture(page, "deep-live-running");
   await axe(page);
   const pause = page.getByRole("button", { name: "Pause", exact: true });
@@ -375,6 +433,7 @@ for (const [name, run, label] of scenes) {
       await expect(page.locator('[data-phase="doneWithGaps"]').getByText("Finished with gaps", { exact: true })).toBeVisible();
       await expect(page.getByRole("link", { name: "View job" })).toHaveAttribute("href", /\/activity\/jobs.*#job-analysis$/);
       await expect(page.getByText(/391 sources read · 42 candidates dropped/)).toBeVisible();
+      await expect(page.getByText(/Details weren’t saved for this run/)).toBeVisible();
       await expect(page.getByRole("region", { name: "Rules from this run" })).toHaveCount(0);
       const reason = page.getByText("It doesn’t say what to do or when.").last();
       await expect(reason).toBeHidden();
@@ -387,16 +446,47 @@ for (const [name, run, label] of scenes) {
       await expect(page.getByRole("link", { name: "Run Deep analysis again" })).toBeVisible();
     }
     if (name === "finished") {
-      await expect(page.getByText("Why this candidate was dropped (1)")).toBeVisible();
+      await expect(page.getByText("25 sources read · 1 live · 1 needs your input · 1 candidate dropped")).toBeVisible();
+      await expect(page.getByText("Why this candidate was dropped")).toBeVisible();
       await expect(page.getByText("Keep names short.")).toBeHidden();
       await expect(page.getByRole("region", { name: "Questions for you" })).toBeVisible();
-      const example = page.getByRole("region", { name: "These would have fired on your last commits" });
+      const example = page.getByRole("region", { name: "Where these rules would have applied" });
       await expect(example.getByText("Leave migrations reversible.")).toBeVisible();
       await expect(example.locator("code")).toHaveCSS("font-family", /^"IBM Plex Mono"/u);
     }
     await capture(page, "deep-live-" + name);
   });
 }
+
+test("shows coverage separately from dropped candidates and discloses missing results", async ({ page }) => {
+  await page.setViewportSize({ width: 360, height: 900 });
+  await fixtures(page, { run: {
+    ...running, state: "done with gaps", rulesIncomplete: true,
+    outcome: { sources: 125, learned: 70, trials: 70, dropped: 8 },
+    rules: [rules[1]!, rules[2]!],
+    gaps: [
+      { label: "Pull requests", detail: "The run limit excluded 12 older pull requests." },
+      { label: "Privacy", detail: "Privacy checks kept some excerpts out of the analysis." },
+    ],
+  } });
+  await open(page, livePath);
+  const report = page.getByRole("article", { name: "Deep analysis" });
+  await expect(report.getByText("125 sources read · 70 live · 8 candidates dropped")).toBeVisible();
+  await expect(report.getByRole("progressbar")).toHaveCount(0);
+  await expect(report.getByText(/excluded 12 older pull requests/)).toBeVisible();
+  await expect(report.getByText(/Only part of this run’s rule list/)).toBeVisible();
+  await expect(report.getByRole("link", { name: "See current items in Knowledge" })).toHaveAttribute("href", /\/knowledge\/items/u);
+  const more = report.getByText("What else was skipped");
+  await more.focus();
+  await page.keyboard.press("Enter");
+  await expect(report.getByText(/Privacy checks kept/)).toBeVisible();
+  await expect(report.getByText("Why candidates were dropped (1 of 8 shown)")).toBeVisible();
+  await expect(report.getByText("Live", { exact: true })).toBeVisible();
+  await expect(report).not.toContainText(/\btrials?\b/iu);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  await capture(page, "deep-partial");
+  await axe(page);
+});
 
 test("M2 links an empty live run back to the repo’s offer", async ({ page }) => {
   await fixtures(page);

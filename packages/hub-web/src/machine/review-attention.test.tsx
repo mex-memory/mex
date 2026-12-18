@@ -29,6 +29,14 @@ describe("hook cards on Home and Review", () => {
     expect(cards.map(card => card.key).sort()).toEqual(["codex-approval", "hook:claude-code:hook-error:deadline"]);
   });
 
+  it("M4: a stale approval question can’t override a fresh profile check", () => {
+    const stale = guard(need({ agent: "codex", code: "codex-approval-required", actions: [], fixable: false }));
+    const codex = agents.find(agent => agent.id === "codex")!;
+    expect(reviewAttention(none, [{ ...codex, state: "installed", trust: "approved", lastFiredAt: null }], stale)).toEqual([]);
+    expect(reviewAttention(none, [{ ...codex, state: "blocked", trust: "unknown" }], stale)).toEqual([]);
+    expect(reviewAttention(none, [{ ...codex, state: "needsRepair", trust: "unknown" }], stale)).toEqual([]);
+  });
+
   it("V3: an answer given in the terminal removes the card on the next live read", () => {
     const before = reviewAttention(none, agents, guard(need({})));
     expect(before.some(card => card.key === "hook:claude-code:removed-again:")).toBe(true);

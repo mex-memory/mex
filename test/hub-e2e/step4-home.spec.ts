@@ -175,7 +175,7 @@ async function fixture(page: Page, data = sample()) {
     if (path === "agents" || path === "agents/claude-code") {
       const agents = ["claude-code", "codex"].map(agent => ({
         id: agent, name: agent === "codex" ? "Codex" : "Claude Code", detected: true,
-        state: agent === "codex" && data.codexApproval ? "needsApproval" : "working",
+        state: agent === "codex" ? data.codexApproval ? "needsApproval" : data.firstSession || data.trustUnknown ? "installed" : "working" : "working",
         trust: agent === "codex" ? data.codexApproval ? "needsApproval" : data.trustUnknown ? "unknown" : "approved" : "unknown",
         hooks: { canVerify: true, events: [] }, lastFiredAt: data.firstSession ? null : at(), errors: [], files: [], repair: "unavailable",
       }));
@@ -273,7 +273,7 @@ test("Home scopes Sessions, shares Review actions, and clears resolved causes", 
   await expect(first).toHaveCount(0);
   await expect(page.getByRole("link", { name: "See all 6 in Review" })).toBeVisible();
   await page.getByRole("button", { name: "Check again" }).click();
-  await expect(page.getByText(/No connection detected yet/)).toBeVisible();
+  await expect(page.getByText(/Approval is still missing in this Codex profile/)).toBeVisible();
   data.codexApproval = false;
   await page.getByRole("button", { name: "Check again" }).click();
   await expect(page.getByText("Connect Codex sessions")).toHaveCount(0);
@@ -430,6 +430,8 @@ test("G5 G6 L1 L6 M7 shares live action reasons, Stop confirmation and finished-
   data.state = "running";
   await open(page, "/");
   await expect(deepCard(page).getByText("14 rules so far")).toBeVisible();
+  await expect(deepCard(page)).toContainText("Live “" + ruleText + "”");
+  await expect(deepCard(page)).not.toContainText(/\btrials?\b/iu);
   const second = await context.newPage();
   await fixture(second, data);
   await open(second, jobsPath);
@@ -450,7 +452,8 @@ test("G5 G6 L1 L6 M7 shares live action reasons, Stop confirmation and finished-
   data.state = "done";
   await refresh(page, "jobs");
   await expect(page.getByRole("heading", { name: "Deep analysis finished: 31 rules" })).toBeVisible();
-  await expect(page.getByText("These would have fired on your last commits")).toBeVisible();
+  await expect(page.getByText("212 sources read · 30 live")).toBeVisible();
+  await expect(page.getByText("Where these rules would have applied")).toBeVisible();
   await expect(page.getByText("Should every route validate a response body?")).toBeVisible();
   await expect(page.getByRole("listitem").filter({ hasText: "abcdef1" })).toContainText(ruleText);
   await open(second, home);

@@ -374,7 +374,7 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
                     {item.text.split(/\r?\n[\t ]*\r?\n/u).map((paragraph, index) => <p key={index}><CodeText text={paragraph} /></p>)}
                   </div>
                   {item.trial && <div className={styles.trialBox}>
-                    <p><strong>On trial.</strong> Given {number.format(item.useCount30Days)} {item.useCount30Days === 1 ? "time" : "times"} in the last 30 days{item.trialWrong === false ? ", never marked wrong" : item.trialWrong ? ", marked wrong before" : ""}.</p>
+                    <p><strong>{item.status === "upToDate" ? "Live" : "Temporary"}</strong> · Given {number.format(item.useCount30Days)} {item.useCount30Days === 1 ? "time" : "times"} in the last 30 days{item.trialWrong === false ? ", never marked wrong" : item.trialWrong ? ", marked wrong before" : ""}.</p>
                     {item.audience === "onlyYou" && <Button aria-describedby={write.pending ? actionReason : undefined} disabled={write.pending} onClick={() => runItemAction("permanent")} size="sm" type="button">Make permanent</Button>}
                   </div>}
                   <div className={styles.detailSections}>

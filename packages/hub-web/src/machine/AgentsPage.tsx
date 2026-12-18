@@ -39,6 +39,7 @@ export function agentPill(agent: MachineAgent, question?: MachineHookGuardNeed):
     case "working": return hasVerifiedHooks(agent)
       ? { label: "Connected", tone: "good", icon: CircleCheck }
       : { label: "Hooks installed", tone: "off", icon: Plug };
+    case "installed": return { label: agent.trust === "approved" ? "Hooks approved" : "Hooks installed", tone: "off", icon: Plug };
     case "needsApproval": return { label: "Waiting for your approval", tone: "warn", icon: ShieldAlert };
     case "blocked": return { label: "Needs you", tone: "warn", icon: TriangleAlert };
     case "needsRepair": {
@@ -116,11 +117,13 @@ function ProblemBox({ agent }: { agent: MachineAgent }) {
 }
 
 function CheckAgain({ live, label, name }: { live?: ControlConnection; label: string; name: string }) {
-  const check = useCheckAgentsAgain(live);
+  const check = useCheckAgentsAgain(live, name === "Codex");
   return <>
     <Button type="button" variant={label === "Check again" ? "outline" : "default"} disabled={!live || check.isPending}
       onClick={() => { if (!check.isPending) check.mutate(); }}>{label}</Button>
     {check.isPending && <p className={shared.muted} role="status">Checking {name}…</p>}
+    {check.isSuccess && check.data.agents?.some(agent => agent.name === name && agent.state === "needsApproval") &&
+      <p role="status" className={styles.panelNote}>Approval is still missing in this Codex profile. Check the settings file below.</p>}
     {check.isError && <p role="status" className={styles.errorNote}>Couldn’t check. Try again, or run <code>mex doctor</code>.</p>}
     {!live && <p className={shared.muted}>Check again in the live dashboard.</p>}
   </>;
@@ -178,7 +181,7 @@ export function AgentCard({ agent, question, answered, restored, live, onRepair,
           <p className={styles.body}>Codex skips mex hooks until you approve them. Only you can grant approval.</p>
           <ol className={styles.steps}>
             <li>In the Codex terminal, type <code>/hooks</code>. In the Codex app, click <strong>Review hooks</strong> beside the message box.</li>
-            <li>Approve the hooks named <code>mex-hook</code>.</li>
+            <li>Approve the hooks named <code>mex-hook</code> for the settings file below. Each Codex profile has its own approvals.</li>
           </ol>
           <div className={styles.actionsRow}><CheckAgain live={live} label="I approved them, check again" name="Codex" /></div>
         </>}
@@ -210,6 +213,8 @@ export function AgentCard({ agent, question, answered, restored, live, onRepair,
         <WhatMexChanged agent={agent} />
         {agent.statusNote && agent.state !== "needsApproval" && !agent.problem && !question && <p className={styles.panelNote}>{agent.statusNote}</p>}
         <footer className={styles.actionsRow}>
+          {agent.id === "codex" && (agent.state === "blocked" || agent.state === "installed") &&
+            <CheckAgain live={live} label="Check again" name="Codex" />}
           <RepairButton agent={agent} fallback={() => details.current ?? card.current} onRepair={onRepair} />
           {!detail && <Link aria-label={"Details for " + agent.name} className={styles.detailsLink} ref={details} to={"/settings/agents/" + agent.id + search}>
             Details <ArrowRight aria-hidden="true" />

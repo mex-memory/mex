@@ -158,6 +158,18 @@ function countedClient(client: NonNullable<HarvestDeps["client"]>, run: NonNulla
   };
 }
 
+/** Merge checks run after harvest, under the same source and request limit. */
+export async function practiceClient(plan: Pick<HarvestPlan, "id" | "source" | "requestBudget">,
+  cursor: HarvestCursor | undefined, open: () => Promise<HarvestDeps["client"]>, signal?: AbortSignal) {
+  if (signal?.aborted) throw new Stopped();
+  const run = cursor?.run;
+  if (plan.source.host !== "github.com" || !run || run.id !== plan.id) return;
+  const available = () => run.requests < plan.requestBudget;
+  if (!available()) return;
+  const client = clientFor(plan, { client: await open() });
+  if (client) return countedClient(client, run, available, new Gaps(), { signal });
+}
+
 async function openTree(options: HarvestOptions, deps: HarvestDeps): Promise<PinnedTree> {
   if (deps.tree?.root === options.checkout && deps.tree.head === options.head) return deps.tree;
   const tree = await PinnedTree.open(options.checkout, options.head);

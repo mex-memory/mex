@@ -75,12 +75,14 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
   const [added, setAdded] = useState<MachineSetupFolder[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
   const [browse, setBrowse] = useState<boolean>();
+  const [nativePicker, setNativePicker] = useState<boolean>();
+  const [picking, setPicking] = useState(false);
   const [path, setPath] = useState("");
   const [pathMessage, setPathMessage] = useState("");
   const [pathInvalid, setPathInvalid] = useState(false);
   const [checking, setChecking] = useState(false);
   const [starting, setStarting] = useState(false);
-  const [continueSetup, setContinueSetup] = useState(false);
+  const [startedRuns, setStartedRuns] = useState<string[]>([]);
   const [startError, setStartError] = useState<string>();
   const [outcomes, setOutcomes] = useState(new Map<string, { status?: Row["status"]; reason?: string }>());
   const intent = useRef<MachineSetupStartRequest>(null);
@@ -97,7 +99,11 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
     const controller = new AbortController();
     setSuggestionError(false);
     void actions.candidates(controller.signal).then(
-      result => { if (!controller.signal.aborted) setCandidates(result.candidates); },
+      result => {
+        if (controller.signal.aborted) return;
+        setCandidates(result.candidates);
+        setNativePicker(result.nativePicker === true);
+      },
       () => { if (!controller.signal.aborted) setSuggestionError(true); },
     );
     return () => controller.abort();
@@ -111,7 +117,7 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
       lastLaunch.current = initialFolder;
       if (folder) {
         setLaunch(folder);
-        if (folder.canAdd) setSelected(previous => new Set([folderKey(folder.path), ...previous]));
+        if (folder.canAdd) setSelected(previous => previous.size < MAX_SELECTION ? new Set([folderKey(folder.path), ...previous]) : previous);
       } else setPath(initialFolder);
       if (problem) {
         setPathMessage(problem);
@@ -139,7 +145,8 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
     rows.set(key, { ...previous, ...row, agents, canAdd: row.canAdd && status === "new", status });
   }
   const picked = [...rows.values()].filter(row => row.canAdd && selected.has(folderKey(row.path)));
-  const browserOpen = browse ?? (candidates?.length === 0 || suggestionError);
+  const useDialog = nativePicker !== false && browse === undefined;
+  const browserOpen = browse ?? (!useDialog && (candidates?.length === 0 || suggestionError));
 
   function toggle(key: string) {
     intent.current = null;
@@ -151,7 +158,9 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
     });
   }
 
-  async function add(value: string, onProblem: (message: string) => void, fromInput = false) {
+  // The dialog supplies a path only. All three input methods share the same
+  // validation, deduplication and explicit Continue step.
+  async function add(value: string | null, onProblem: (message: string) => void, fromInput = false) {
     if (check.current || inFlight.current) return;
     if (picked.length >= MAX_SELECTION) {
       onProblem("Pick up to 32 repos at a time. Clear a checkbox to add another.");
@@ -161,6 +170,18 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
     check.current = controller;
     setChecking(true);
     try {
+      const fromDialog = value === null;
+      if (value === null) {
+        setPicking(true);
+        const result = await actions.pickFolder(controller.signal);
+        if (controller.signal.aborted || result.status === "cancelled") return;
+        if (result.status === "unavailable" || result.status === "busy") {
+          setBrowse(true);
+          return;
+        }
+        setPicking(false);
+        value = result.path;
+      }
       const { folder, problem } = await actions.check(value, controller.signal);
       if (controller.signal.aborted) return;
       if (!folder?.canAdd) {
@@ -169,7 +190,9 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
       }
       const key = folderKey(folder.path);
       intent.current = null;
-      setAdded(previous => previous.some(row => folderKey(row.path) === key) ? previous : [...previous, folder]);
+      setAdded(previous => previous.some(row => folderKey(row.path) === key)
+        ? previous.map(row => folderKey(row.path) === key ? folder : row)
+        : [...previous, folder]);
       setSelected(previous => new Set([...previous, key]));
       setOutcomes(previous => {
         if (!previous.has(key)) return previous;
@@ -177,7 +200,11 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
         next.delete(key);
         return next;
       });
-      if (fromInput) {
+      if (fromDialog) {
+        if (pathInvalid) setPath("");
+        setPathMessage(!folder.git ? folder.reason ?? "" : `Selected ${folder.name}.`);
+        setPathInvalid(false);
+      } else if (fromInput) {
         setPath("");
         setPathMessage(!folder.git ? folder.reason ?? "" : folder.path !== value ? `Added ${folder.displayPath}.` : "");
         setPathInvalid(false);
@@ -185,12 +212,33 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
     } catch (error) {
       if (!controller.signal.aborted) {
         if (error instanceof HubProblemError) reportDataError?.(error);
-        onProblem("Couldn't check this path. Try again.");
+        if (value === null) setBrowse(true);
+        else onProblem("Couldn't check this path. Try again.");
       }
     } finally {
       if (check.current === controller) check.current = null;
-      if (!controller.signal.aborted) setChecking(false);
+      if (!controller.signal.aborted) {
+        setPicking(false);
+        setChecking(false);
+      }
     }
+  }
+
+  function useFolderBrowser() {
+    check.current?.abort();
+    check.current = null;
+    setPicking(false);
+    setChecking(false);
+    setBrowse(true);
+  }
+
+  function openBrowser() {
+    if (checking || starting) return;
+    if (!useDialog) { setBrowse(!browserOpen); return; }
+    void add(null, message => {
+      setPathMessage(message);
+      setPathInvalid(false);
+    });
   }
 
   function paste(event: FormEvent) {
@@ -205,10 +253,9 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
     }, true);
   }
 
-  function advance() {
-    onStarted?.();
-    navigate(quickHref, { replace: true });
-  }
+  // Setup can already be queued when the person leaves. Ignore a late
+  // response here so it cannot navigate them away from their next page.
+  useEffect(() => () => { inFlight.current = false; }, []);
 
   async function start() {
     if (inFlight.current || !picked.length || checking) return;
@@ -221,9 +268,13 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
     }
     try {
       const response = await actions.start(intent.current);
+      if (!inFlight.current) return;
       const refused = response.repos.filter(row => row.outcome === "refused");
+      const scanIds = [...new Set([...startedRuns, ...response.repos.flatMap(row => row.runId ? [row.runId] : [])])];
       if (!refused.length && response.repos.length) {
-        advance();
+        onStarted?.();
+        if (scanIds.length) navigate(quickHref, { replace: true, state: { scanIds, advance: true } });
+        else navigate(homeHref, { replace: true });
         return;
       }
       if (!response.repos.length) throw new Error("mex did not return any setup results.");
@@ -239,21 +290,22 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
       }
       setOutcomes(previous => new Map([...previous, ...updates]));
       setSelected(previous => new Set([...previous].filter(key => !started.has(key))));
-      if (started.size) setContinueSetup(true);
+      setStartedRuns(scanIds);
       // An answered refusal belongs to this attempt. A new click can try again
       // after the person fixes the cause. A lost answer keeps the original ID.
       intent.current = null;
       setStartError(started.size ? "Some repos couldn't be set up. See their rows above." : "Couldn't start setup. See the reasons above.");
     } catch (error) {
+      if (!inFlight.current) return;
       if (error instanceof HubProblemError) reportDataError?.(error);
       setStartError("Couldn't confirm that setup started. Try again.");
     } finally {
+      if (inFlight.current) setStarting(false);
       inFlight.current = false;
-      setStarting(false);
     }
   }
 
-  const disabledReason = starting ? "mex is starting setup." : checking ? "mex is checking the folder."
+  const disabledReason = starting ? "mex is starting setup." : picking ? "Choose a folder or cancel the dialog." : checking ? "mex is checking the folder."
     : picked.length ? undefined : "Select a repository or add a local folder.";
 
   return (
@@ -266,7 +318,7 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
           <ul className={styles.panel} role="list">
             {[...rows].map(([key, row]) => <RepoRow key={key} row={row} refused={outcomes.get(key)?.reason}
               picked={selected.has(key) && row.canAdd} toggle={() => toggle(key)}
-              locked={starting || (!selected.has(key) && picked.length >= MAX_SELECTION)} />)}
+              locked={starting || checking || (!selected.has(key) && picked.length >= MAX_SELECTION)} />)}
           </ul>
           {picked.length >= MAX_SELECTION && <p className={styles.rowDetail} role="status">Pick up to 32 repos at a time. Clear a checkbox to choose another.</p>}
         </section>
@@ -277,17 +329,20 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
       </p>}
       <section className={styles.addSection} aria-label="Add a folder">
         <h2 className={rows.size ? styles.hiddenHeading : undefined}>Add a local folder</h2>
-        {candidates?.length === 0 && !launch && <p className={styles.rowDetail}>
+        {candidates?.length === 0 && !launch && !added.length && <p className={styles.rowDetail}>
           No repos from recent sessions yet. Browse to a project folder or paste its path.
         </p>}
         <form onSubmit={paste} className={styles.pathForm}>
-          <button type="button" className={styles.secondary} aria-expanded={browserOpen} aria-controls={browserOpen ? browserId : undefined}
-            onClick={() => setBrowse(!browserOpen)} disabled={starting}><Folder aria-hidden="true" />Browse…</button>
+          <button type="button" className={styles.secondary} aria-expanded={useDialog ? undefined : browserOpen}
+            aria-controls={browserOpen ? browserId : undefined} onClick={openBrowser}
+            disabled={starting || (checking && !useDialog)} aria-disabled={checking || undefined}>
+            <Folder aria-hidden="true" />{picking ? "Opening…" : "Browse…"}
+          </button>
           <label className={styles.pathLabel}>
             <span className={styles.visuallyHidden}>Folder path</span>
             <input ref={pathInput} type="text" autoComplete="off" spellCheck={false} maxLength={32767} value={path}
               aria-invalid={pathInvalid || undefined} aria-describedby={pathMessage ? pathMessageId : undefined}
-              placeholder="Or paste a folder path" disabled={starting}
+              placeholder="Paste a folder path" disabled={starting || picking}
               onChange={event => {
                 check.current?.abort(); check.current = null; setChecking(false);
                 setPath(event.target.value); setPathMessage(""); setPathInvalid(false);
@@ -295,6 +350,7 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
           </label>
           {path.trim() && <button className={styles.secondary} type="submit" disabled={checking || starting}>Add path</button>}
         </form>
+        {picking && <button type="button" className={styles.browseHere} onClick={useFolderBrowser}>Browse here instead</button>}
         <p id={pathMessageId} role="status" className={pathInvalid ? styles.error : styles.rowDetail}>{pathMessage}</p>
         {browserOpen && <FolderBrowser id={browserId} list={actions.folders} selected={selected} add={add} busy={starting || checking} />}
       </section>
@@ -306,7 +362,8 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
           {starting ? "Starting…" : "Continue"}
         </button>
         {disabledReason && <span className={styles.visuallyHidden} id={startReasonId}>{disabledReason}</span>}
-        {continueSetup && <Link replace to={quickHref} onClick={onStarted}>Continue to Local scan</Link>}
+        {!starting && startedRuns.length > 0 && <Link replace to={quickHref} onClick={onStarted}
+          state={{ scanIds: startedRuns, advance: true }}>Continue to Local scan</Link>}
         {startError && <p className={styles.startError} ref={startFeedback} role="status" tabIndex={-1}>{startError}</p>}
       </div>
     </SetupFrame>

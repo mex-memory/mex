@@ -1,13 +1,15 @@
-import { useEffect, useRef, type ReactNode } from "react";
+import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useQueryClient } from "@tanstack/react-query";
 import type { MachineRepoSetup, MachineSetupRun } from "@mex/hub-contracts/machine";
 import { ArrowRight, CircleAlert } from "lucide-react";
-import { Link } from "react-router-dom";
-import { useAgents, type ControlConnection } from "./data";
+import { Link, useNavigate } from "react-router-dom";
+import { Button } from "../components/primitives/button";
+import { useAgents, useCheckAgentsAgain, type ControlConnection } from "./data";
 import { dashboardPath } from "./routes";
 import { SetupFrame } from "./SetupFrame";
 import { SetupRunCard } from "./SetupRunCard";
-import { setupAdvancing, setupBlocked, setupInProgress } from "./setup-journey";
-import { currentSetup, useSetupRunDetails, useSetupRuns } from "./setup-runs";
+import { scanResult, setupAdvancing, setupBlocked, setupInProgress } from "./setup-journey";
+import { currentSetup, latestSelection, useScanSelection, useSetupRunDetails, useSetupRuns } from "./setup-runs";
 import { PageRequestState } from "./ui";
 import frame from "./choose-repos.module.css";
 import styles from "./setup-journey.module.css";
@@ -41,6 +43,17 @@ function analysis(repo: MachineRepoSetup | undefined, waiting: boolean, unread: 
   return "Deep analysis · " + (state ? text[state] : "not started");
 }
 
+/** A quiet stream can still be connected. Offer recovery without restarting work. */
+function useStalledScan(progress: string) {
+  const [quiet, setQuiet] = useState("");
+  useEffect(() => {
+    if (!progress) return;
+    const timer = window.setTimeout(() => setQuiet(progress), 60_000);
+    return () => window.clearTimeout(timer);
+  }, [progress]);
+  return !!progress && progress === quiet;
+}
+
 export default function SetupJourneyPage({ page, live, notices, search }: {
   page: Page;
   live: ControlConnection;
@@ -49,77 +62,139 @@ export default function SetupJourneyPage({ page, live, notices, search }: {
 }) {
   const main = useRef<HTMLElement>(null);
   useEffect(() => { main.current?.focus({ preventScroll: true }); }, [page]);
+  const client = useQueryClient();
+  const navigate = useNavigate();
+  const selection = useScanSelection();
+  const [observed, setObserved] = useState<{ scanIds: string[]; group: string[] }>();
+  const advanced = useRef(false);
   const query = useSetupRuns(live);
-  const runs = currentSetup(query.data?.runs ?? []);
+  const scanIds = selection?.scanIds ?? observed?.scanIds;
+  const runs = currentSetup(query.data?.runs ?? [], scanIds);
   const details = useSetupRunDetails(runs, live.events);
   const agents = useAgents(live.events, page === "ready");
+  const approval = useCheckAgentsAgain(live);
   useEffect(() => {
     if (agents.error) live.reportDataError(agents.error);
   }, [agents.error, live.reportDataError]);
 
-  const repoFor = (run: MachineSetupRun) => {
-    const repo = run.repoId ? details.get(run.repoId)?.data?.repo : null;
-    return repo?.checkout === run.path ? repo : undefined;
-  };
   const href = (page: Parameters<typeof dashboardPath>[0]) => dashboardPath(page) + search;
   const goOn = href("deepOffer");
-  const needsHelp = runs.some(run => setupBlocked(run) || repoFor(run)?.missingCheckout);
-  const needsApproval = agents.data?.agents?.some(agent => agent.id === "codex" && agent.detected === true && agent.trust === "needsApproval");
+  const rows = runs.map(run => {
+    const detail = run.repoId ? details.get(run.repoId) : undefined;
+    const snapshot = detail?.data?.repo;
+    const repo = snapshot?.checkout === run.path && snapshot.repoId === run.repoId ? snapshot : undefined;
+    const checking = !!(detail?.isPending || detail?.data?.updatingSince && !detail.isError);
+    const unread = !!(detail?.isError || detail?.data?.issue);
+    return { run, repo, checking, unread, result: scanResult(run, repo, checking, unread) };
+  });
+  const lost = query.isSuccess && !!scanIds && runs.length !== scanIds.length;
+  const unread = rows.some(row => row.result === "unavailable");
+  const needsHelp = lost || unread || rows.some(row => row.result === "blocked" || row.result === "missing");
+  const needsApproval = agents.data?.agents?.some(agent => agent.id === "codex" && agent.detected && agent.state === "needsApproval" && agent.trust === "needsApproval");
   const active = runs.some(setupAdvancing);
-  const allBlocked = !!runs.length && runs.every(setupBlocked);
-  const ready = runs.length > 0 && !needsHelp && !active;
-  const gaps = runs.some(run => run.state === "doneWithGaps");
-  const quickTitle = !runs.length ? "Local scan" : active ? "Scanning repositories"
-    : needsHelp ? "Local scan needs attention" : gaps ? "Local scan completed with gaps" : "Local scan complete";
+  const checking = rows.some(row => row.result === "checking");
+  const fetching = query.isFetching || [...details.values()].some(detail => detail.isFetching);
+  const ready = runs.length > 0 && query.isSuccess && !needsHelp && !active && !checking;
+  const gaps = rows.some(row => row.result === "gaps");
+  const stalled = useStalledScan(page === "quick" ? rows
+    .filter(({ run, result }) => setupInProgress(run) || result === "checking")
+    .map(({ run }) => run.runId + run.revision).join(",") : "");
+  const paused = rows.some(({ run, repo }) => setupAdvancing(run) &&
+    repo?.steps.some(step => step.kind !== "learn-deeper" && (step.state === "paused" || step.state === "waiting")));
+  const group = selection?.scanIds ?? observed?.group ?? latestSelection(runs).map(run => run.runId);
+  // A direct visit can also show older scans still running in the background.
+  // Their completion must never redirect to an unrelated, newer offer.
+  const mixed = runs.some(run => !group.includes(run.runId));
+  const offers = rows.filter(({ run, result }) => group.includes(run.runId) && (result === "done" || result === "gaps"));
+  const next = { scanIds: group, offerIds: offers.map(({ run }) => run.runId) };
+  const auto = page === "quick" && (selection?.advance || !!observed) && ready && !gaps && !mixed;
+  const continueLabel = mixed && offers.length === 1 ? `Continue with ${offers[0]!.run.name}`
+    : mixed ? "Continue with the latest group" : needsHelp ? "Continue with ready repositories" : "Continue";
+  useEffect(() => {
+    // Direct visits to finished results (including Back) stay put. Pin a live
+    // selection before it can disappear from the latest setup response.
+    if (page === "quick" && !selection && !observed && query.isSuccess && runs.some(setupInProgress)) {
+      setObserved({ scanIds: runs.map(run => run.runId), group });
+    }
+    if (auto && !advanced.current && !fetching && live.events !== "reconnecting") {
+      advanced.current = true;
+      void navigate(goOn, { replace: true, state: next });
+    }
+  });
+
+  const quickTitle = active ? "Scanning repositories" : needsHelp ? "Local scan needs attention"
+    : !ready ? "Local scan" : gaps ? "Local scan completed with gaps" : "Local scan complete";
   const summary = needsHelp ? "Some repositories need attention" : active ? "Setup is still running"
     : ready ? "Your workspace is ready" : "Setup summary";
 
   return (
     <SetupFrame title={page === "quick" ? quickTitle : summary}
       description={page === "quick" ? active
-        ? "mex is indexing files, reading available Git history and mapping your code. You can continue while the scan runs."
+        ? "mex is indexing files, reading available Git history and mapping your code."
         : ready ? "Your agents can use the project structure and commands found during the scan." : undefined
         : needsHelp ? "Review the local scan for each affected repository."
         : runs.length ? "Track scans and manage deep analysis from your dashboard." : undefined}
       homeHref={href("home")} main={main}>
       {notices}
       <PageRequestState name="Setup" loading={!query.data && query.isPending} error={query.isError} retry={() => void query.refetch()} />
-      {query.data && !runs.length && <p className={styles.empty}>No setup is in progress. <Link to={"/setup/choose" + search}>Choose repositories</Link></p>}
+      {query.data && !runs.length && !lost && <p className={styles.empty}>No setup is in progress. <Link to={"/setup/choose" + search}>Choose repositories</Link></p>}
+      {lost && <p role="status" className={styles.empty}>mex couldn’t find every selected scan. <Link to={"/setup/choose" + search}>Choose repositories</Link></p>}
+      {(stalled || paused) && <p className={styles.empty} role="status">
+        {paused ? "A scan step is paused or waiting." : "No new scan progress in the last minute."} <Link to={href("jobs")}>View jobs</Link>
+      </p>}
+      {(lost || unread || stalled || paused) && <div className={styles.cardActions}>
+        <Button type="button" size="sm" variant="outline" disabled={fetching}
+          onClick={() => void client.invalidateQueries({ queryKey: ["setup"] })}>
+          {page === "quick" ? "Check again" : "Check scans again"}
+        </Button>
+      </div>}
       {runs.length > 0 && (page === "quick" ? (
         <>
-          {runs.map(run => <SetupRunCard key={run.runId} run={run} live={live} repo={repoFor(run)} />)}
-          <div className={styles.footer}>
-            {allBlocked ? <Link to={href("home")}>Open dashboard</Link>
-              : <Link className={frame.primary} replace to={goOn}>Continue</Link>}
-          </div>
+          {rows.map(({ run, repo, result }) => <SetupRunCard key={run.runId} run={run} live={live} repo={repo}>
+            {result === "checking" && <p className={styles.cardNote} role="status">Checking the repository folder…</p>}
+            {(result === "missing" || result === "unavailable" || result === "gaps" ||
+              result === "done" && !group.includes(run.runId)) && <p className={styles.empty}>
+              {result === "missing" ? "Repository folder missing. " : result === "unavailable" ? "Couldn’t verify this repository. " : ""}
+              {run.repoId ? <Link to={dashboardPath("setup", run.repoId) + search}>Open repo Setup</Link>
+                : <Link to={"/setup/choose" + search}>Choose repositories</Link>}
+            </p>}
+          </SetupRunCard>)}
+          {!active && !checking && query.isSuccess && !auto && <div className={styles.footer}>
+            {offers.length ? <Link className={frame.primary} replace to={goOn} state={next}>
+              {continueLabel}
+            </Link> : <Link to={href("home")}>Open dashboard</Link>}
+          </div>}
         </>
       ) : (
         <>
           <ul className={styles.results} role="list" aria-label="Setup results">
-            {runs.map(run => {
-              const repo = repoFor(run);
-              const query = run.repoId ? details.get(run.repoId) : undefined;
-              const loading = !!query && query.data?.repo === undefined;
-              const missing = repo?.missingCheckout;
-              return <li className={styles.result} key={run.runId}>
+            {rows.map(({ run, repo, checking, unread, result }) => (
+              <li className={styles.result} key={run.runId}>
                 <div>
                   <h2 className={styles.repoName}>{run.name}</h2>
-                  <p>{missing ? "Repository folder missing." : findings(run)}</p>
-                  {setupBlocked(run) && <Link replace to={href("quick")}>View local scan</Link>}
-                  {missing && <Link to={dashboardPath("setup", repo.repoId) + search}>Open repo Setup</Link>}
+                  <p>{result === "missing" ? "Repository folder missing." : result === "unavailable" ? "Couldn’t verify this repository." : findings(run)}</p>
+                  {(result === "blocked" || result === "unavailable") && <Link replace to={href("quick")} state={selection}>View local scan</Link>}
+                  {result === "missing" && repo && <Link to={dashboardPath("setup", repo.repoId) + search}>Open repo Setup</Link>}
                 </div>
                 <p className={styles.deepState} data-running={repo?.steps.some(step => step.kind === "learn-deeper" && step.state === "running") || undefined}>
-                  {analysis(repo, loading, !!(query?.isError || query?.data?.issue))}
+                  {analysis(repo, checking, unread || result === "unavailable")}
                 </p>
-              </li>;
-            })}
+              </li>
+            ))}
           </ul>
           {needsApproval && <div className={styles.notice} role="note">
             <CircleAlert aria-hidden="true" />
-            <p><strong>Approve hooks in Codex</strong><br />To use mex in your next session, approve its hooks once. Type <code>/hooks</code> in Codex, or use Review hooks in the Codex app.</p>
+            <div>
+              <p><strong>Approve hooks in Codex</strong><br />Type <code>/hooks</code> in Codex or use Review hooks in the app. Approve mex hooks in this profile.</p>
+              <Button type="button" variant="outline" disabled={approval.isPending} onClick={() => approval.mutate()}>
+                {approval.isPending ? "Checking…" : "Check again"}
+              </Button>
+              {approval.isSuccess && <p role="status">Approval is still missing in this Codex profile.</p>}
+              {approval.isError && <p role="status">Couldn’t check Codex’s hooks. Try again.</p>}
+            </div>
           </div>}
           <div className={styles.footer}>
-            <Link className={frame.back} replace to={href("deepOffer")}>Back</Link>
+            <Link className={frame.back} replace to={href("deepOffer")} state={selection}>Back</Link>
             <Link className={frame.primary} replace to={href("home")}>Open dashboard <ArrowRight aria-hidden="true" /></Link>
           </div>
           <p className={styles.returnHint}>Run <code>mex</code> in a terminal to reopen your dashboard.</p>

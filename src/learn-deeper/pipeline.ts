@@ -39,7 +39,7 @@ import { Stopped } from "./forge.js";
 import { revision, type PinnedTree } from "./git.js";
 import { candidateSignal, mergeGapLines } from "./harvest/evidence.js";
 import { censusQuote, PATTERNS_PER_BATCH, packDocumentSources } from "./harvest/estimate.js";
-import { fillReviewBatch, finishRecentPulls, harvestBatch } from "./harvest/index.js";
+import { fillReviewBatch, finishRecentPulls, practiceClient, harvestBatch } from "./harvest/index.js";
 import { resolveRecentPaths } from "./recent-paths.js";
 import { groundedRecent } from "./recent-grounding.js";
 import { parseRecent, recentDiagnosis, recentInput, recentRepairPrompt, RECENT_SETTING, type RecentPull } from "./recent-decisions.js";
@@ -140,6 +140,7 @@ export interface PipelineDeps {
   now: () => number;
   /** Forge access for the harvest; undefined for local-only runs. */
   client?: HarvestDeps["client"];
+  openPracticeClient?: () => Promise<HarvestDeps["client"]>;
   lookupRepository?: (slug: string) => Promise<string | null>;
   knownPaths?: HarvestDeps["knownPaths"];
   savedChange?: HarvestDeps["savedChange"];
@@ -1879,7 +1880,9 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
       // leave a new mirror's practice unchecked until the next learning window.
       const mirrorReceipt = load<LocalReceipt>(context, "mirrors.done");
       if (mirrorReceipt === undefined) await refreshLearnedPractice({ writer: context.writer, project, until: plan.until,
-        at: new Date(deps.now()).toISOString(), gaps: input.gaps, client: deps.client, tree: deps.tree,
+        at: new Date(deps.now()).toISOString(), gaps: input.gaps, tree: deps.tree, signal: context.signal,
+        client: () => practiceClient(plan.harvest, state.cursor as HarvestCursor | undefined,
+          async () => deps.client ?? deps.openPracticeClient?.(), context.signal),
         onNote: (id, before, after) => rememberNote(context.writer, context.job, id, before, after),
         onPublication: (writer, key, value) => rememberSetting(writer, context.job, key, value),
       });

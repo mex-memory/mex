@@ -416,24 +416,24 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
           }
         }
         const gaps = new Set(state.gaps);
-        let lookupClient: ForgeClient | undefined;
-        const lookupRepository = active.origin.host === "github.com" ? async (slug: string) => {
+        // Each batch closes its own connections. Later batches reopen the
+        // source only for an actual repository lookup or process-rule check.
+        const openClient = async () => {
           if (context.signal?.aborted) throw new Stopped();
-          if (!client && !lookupClient) {
-            lookupClient = await deps.client(active);
-            lookupClient.signal = context.signal;
-          }
-          const forge = client ?? lookupClient!;
-          if (!forge.signal) forge.signal = context.signal;
-          return githubRepositoryName(forge, slug);
-        } : undefined;
+          client ??= await deps.client(active);
+          client.signal ??= context.signal;
+          return client;
+        };
+        const lookupRepository = active.origin.host === "github.com" ? async (slug: string) =>
+          githubRepositoryName(await openClient(), slug) : undefined;
         const out = await runPipelineBatch({ context, plan: active as LearningPlan & { harvest: HarvestPlan }, state: v2,
           deps: { model: deps.model, now: deps.now, client: client && harvestClient(client, active.source), tree, recentHeaders,
             firstRules: deps.firstRules, stagedFiles: deps.stagedFiles, lookupRepository,
+            openPracticeClient: async () => harvestClient(await openClient(), active.source),
             ...(active.reviewRead ? {
               savedChange: (key: string) => savedReviewChange(writer.db, project, key),
               reviewCheckedAt: () => savedReviewCheckedAt(writer.db, project),
-            } : {}) }, weekly: !!weekly, gaps }).finally(() => lookupClient?.close());
+            } : {}) }, weekly: !!weekly, gaps });
         if (!weekly && recordedModelSpend(writer, job.id) > active.ceiling) gaps.add("The last batch exceeded the approved limit.");
         // A learned pattern has no count until the index is built with it. The first rules don't wait for the rest.
         if (out.results && !job.results || out.done && job.results + out.results > 0) {

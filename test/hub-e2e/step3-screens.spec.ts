@@ -89,7 +89,7 @@ async function fixture(page: Page, initialRuns = [run(api, "running"), run(web, 
     ]),
     codex: "needsApproval", detected: true, fail: "", changes: [] as ReturnType<typeof MachineSetupRunActionSchema.parse>[],
     answers: [] as Array<{ repoId: string; request: ReturnType<typeof MachineSetupAnswerRequestSchema.parse> }>,
-    external: [] as string[],
+    external: [] as string[], offers: [] as string[], learning: [] as string[],
   };
   await page.addInitScript(() => {
     class SetupEvents extends EventTarget {
@@ -118,7 +118,7 @@ async function fixture(page: Page, initialRuns = [run(api, "running"), run(web, 
     if (url === "jobs") return json([]);
     if (url === "home") return json({});
     if (url === "agents") return json({ agents: [{
-      id: "codex", name: "Codex", detected: data.detected, state: data.codex === "needsApproval" ? "needsApproval" : "working",
+      id: "codex", name: "Codex", detected: data.detected, state: data.codex === "needsApproval" ? "needsApproval" : "installed",
       trust: data.codex, hooks: { canVerify: true, events: [] }, lastFiredAt: null, files: [], errors: [], repair: "unavailable",
     }] });
     if (url === "setup") {
@@ -139,6 +139,11 @@ async function fixture(page: Page, initialRuns = [run(api, "running"), run(web, 
       data.runs = data.runs.map(row => row.runId === next.runId ? next : row);
       return json(next);
     }
+    if (url.endsWith("/analysis-offer")) {
+      data.offers.push(url.split("/")[1]!);
+      return json({ revision, agents: [], blocked: "Connect an account to use Deep analysis." });
+    }
+    if (url.endsWith("/learn") || url.endsWith("/skip-learning")) data.learning.push(url);
     if (url.endsWith("/questions")) {
       const repoId = url.split("/")[1]!;
       const requestBody = MachineSetupAnswerRequestSchema.parse(request.postDataJSON());
@@ -251,18 +256,64 @@ test("Local scan distinguishes a blocked repo from work in progress and a finish
   await expect(page.getByText(/while the scan runs/)).toHaveCount(0);
   await page.getByRole("button", { name: "Try again" }).click();
   await expect(page.getByRole("heading", { name: "Scanning repositories" })).toBeVisible();
-  await expect(page.getByText(/while the scan runs/)).toBeVisible();
+  await expect(page.getByText(/while the scan runs/)).toHaveCount(0);
+  await expect(page.getByRole("link", { name: /Continue/ })).toHaveCount(0);
   data.runs = [run(web, "waiting")];
   await event(page);
   await expect(page.getByRole("heading", { name: "Local scan needs attention" })).toBeVisible();
   data.runs = [run(web, "done")];
   await event(page);
-  await expect(page.getByRole("heading", { name: "Local scan complete" })).toBeVisible();
-  await expect(page.getByText(/while the scan runs/)).toHaveCount(0);
-  await expect(page.getByRole("link", { name: "Continue", exact: true })).toBeVisible();
+  await expect(page).toHaveURL(origin + "/setup/deep-analysis");
+  await expect.poll(() => data.offers).toContain(web.id);
+  expect(data.learning).toEqual([]);
 });
 
-test("K1 continues without waiting, keeps keyboard focus through a late question, and retries only the failed repo", async ({ page }) => {
+test("Local scan only offers verified results when a folder is missing or another scan failed", async ({ page }) => {
+  const data = await fixture(page, [run(api, "running"), run(web, "queued")]);
+  await open(page, quick);
+  await expect(card(page, web.name)).toContainText("Queued");
+  data.runs = [run(api, "done")];
+  await event(page);
+  await expect(page.getByText(/couldn’t find every selected scan/)).toBeVisible();
+  data.runs = [run(api, "done"), run(web, "done")];
+  data.repos.set(web.id, null);
+  await page.getByRole("button", { name: "Check again" }).click();
+  const webCard = card(page, web.name);
+  await expect(webCard).toContainText("Couldn’t verify this repository.");
+  data.repos.set(web.id, { ...setup(web, []), missingCheckout: true });
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(webCard).toContainText("Repository folder missing.");
+  await expect(webCard.getByRole("link", { name: "Open repo Setup" })).toHaveAttribute("href", repoPath(web));
+  data.runs = [run(api, "done"), run(web, "failed")];
+  await event(page);
+  await expect(webCard.getByRole("button", { name: "Try again" })).toBeVisible();
+  await page.getByRole("link", { name: "Continue with ready repositories" }).click();
+  await expect(page).toHaveURL(origin + "/setup/deep-analysis");
+  await expect.poll(() => data.offers).toContain(api.id);
+  expect(data.offers).not.toContain(web.id);
+  expect(data.learning).toEqual([]);
+  await page.getByRole("link", { name: "Back", exact: true }).click();
+  await expect(webCard.getByRole("button", { name: "Try again" })).toBeVisible();
+});
+
+test("Local scan points to paused work and keeps results with gaps available for review", async ({ page }) => {
+  const data = await fixture(page, [run(api, "running")]);
+  const repo = setup(api, [], "running");
+  repo.steps = [{ ...repo.steps[0]!, kind: "graph-build", label: "Code map", state: "paused" }];
+  data.repos.set(api.id, repo);
+  await open(page, quick);
+  await expect(page.getByRole("link", { name: "View jobs" })).toHaveAttribute("href", "/activity/jobs");
+  await expect(page.getByRole("link", { name: /Continue/ })).toHaveCount(0);
+  data.runs = [run(api, "doneWithGaps")];
+  data.repos.set(api.id, setup(api, []));
+  await page.getByRole("button", { name: "Check again" }).click();
+  await expect(heading(page)).toHaveText("Local scan completed with gaps");
+  await expect(card(page, api.name)).toContainText("Two files were too large to map.");
+  await expect(page.getByRole("link", { name: "Continue", exact: true })).toHaveAttribute("href", "/setup/deep-analysis");
+  expect(data.offers).toEqual([]);
+});
+
+test("K1 waits for every scan, advances once, and keeps keyboard focus through a late question", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 900 });
   const data = await fixture(page, [run(api, "running"), run(web, "running")]);
   await open(page, quick);
@@ -270,13 +321,33 @@ test("K1 continues without waiting, keeps keyboard focus through a late question
   const liveTicks = await card(page, api.name).locator('[role="status"]').allTextContents();
   expect(liveTicks.join(" ")).not.toContain("62");
   const continueLink = page.getByRole("link", { name: "Continue", exact: true });
-  await tabTo(page, continueLink);
-  await page.keyboard.press("Enter");
+  await expect(continueLink).toHaveCount(0);
+  await page.reload();
+  await expect(card(page, api.name)).toContainText("Running");
+  data.runs = [run(api, "done"), run(web, "running")];
+  await event(page);
+  await expect(card(page, api.name).getByRole("status").filter({ hasText: /^Done$/u })).toBeVisible();
+  await expect(continueLink).toHaveCount(0);
+  expect(data.offers).toEqual([]);
+  const visits: string[] = [];
+  page.on("framenavigated", frame => { if (frame === page.mainFrame()) visits.push(frame.url()); });
+  data.runs = [run(api, "done"), run(web, "done")];
+  await event(page);
+  await event(page);
   await expect(page).toHaveURL(origin + "/setup/deep-analysis");
+  await expect.poll(() => new Set(data.offers).size).toBe(2);
+  expect(data.learning).toEqual([]);
+  expect(visits.filter(url => url.endsWith("/setup/deep-analysis"))).toHaveLength(1);
   await expect(page.getByRole("link", { name: "Back", exact: true })).toHaveAttribute("href", quick);
   await page.getByRole("link", { name: "Back", exact: true }).click();
   await expect(page).toHaveURL(origin + quick);
   await expect(continueLink).toHaveAttribute("href", "/setup/deep-analysis");
+  await page.reload();
+  await expect(heading(page)).toHaveText("Local scan complete");
+  await tabTo(page, continueLink);
+  await page.keyboard.press("Enter");
+  await expect(page).toHaveURL(origin + "/setup/deep-analysis");
+  expect(data.learning).toEqual([]);
   await expect(page.locator('a[href="/setup/choose"]')).toHaveCount(0);
   expect(data.answers).toEqual([]);
 
@@ -322,7 +393,8 @@ test("old question links return to dashboard setup and skipping is explicit", as
   await expect(page.getByText("acme/api · Skipped.")).toBeVisible();
   expect(data.answers).toEqual([{ repoId: api.id, request: { action: "skipAll", questions: [{ id: first.id, revision }] } }]);
   await open(page, quick);
-  await expect(page.getByRole("link", { name: "Continue", exact: true })).toHaveAttribute("href", "/setup/deep-analysis");
+  await expect(heading(page)).toHaveText("Scanning repositories");
+  await expect(page.getByRole("link", { name: /Continue/ })).toHaveCount(0);
 });
 
 test("M4 Done shows approval only when Codex is detected and needs it, and never calls a failed repo set up", async ({ page }) => {
@@ -336,7 +408,13 @@ test("M4 Done shows approval only when Codex is detected and needs it, and never
   await event(page);
   await expect(page.getByRole("note")).toBeHidden();
   data.detected = true;
+  await event(page);
+  await page.getByRole("note").getByRole("button", { name: "Check again" }).click();
+  await expect(page.getByRole("note")).toContainText("Approval is still missing in this Codex profile");
   data.codex = "approved";
+  await page.getByRole("note").getByRole("button", { name: "Check again" }).click();
+  await expect(page.getByRole("note")).toBeHidden();
+  await expect(page.getByText("Codex hooks approved for this profile.")).toBeVisible();
   data.runs = [run(api, "done"), run(web, "failed")];
   await event(page);
   await expect(heading(page)).toHaveText("Some repositories need attention");

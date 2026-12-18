@@ -2,8 +2,8 @@ import { chmodSync, readFileSync, unlinkSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { expect, it, vi } from "vitest";
 import { diagnoseAgentHooks } from "../hook-diagnosis.js";
-import { codexHookHash } from "../hook-policy.js";
-import { EVENTS, parseSettings } from "../settings.js";
+import { EVENTS } from "../settings.js";
+import { fixtureApprovals } from "./codex-approval-fixture.js";
 import { file, guardFixture } from "./hook-guard-fixture.js";
 
 it("recognizes an in-place Claude hook set", () => {
@@ -67,19 +67,19 @@ it("detects Codex's feature switch, initial approval, and withdrawn trust", () =
   expect(diagnoseAgentHooks(f.agent, f.options).cause?.code).toBe("codex-approval-required");
   file(config, "# Keep this TOML comment\n[features]\nhooks = false\n");
   expect(diagnoseAgentHooks(f.agent, f.options).cause?.code).toBe("agent-hooks-disabled");
-  const settings = parseSettings(f.installed);
-  const hashes = EVENTS.codex.map(event => {
-    const handler = (settings.hooks as Record<string, { hooks: Record<string, unknown>[] }[]>)[event][0].hooks[0];
-    const label = event.replace(/[A-Z]/gu, (ch, index) => (index ? "_" : "") + ch.toLowerCase());
-    const key = JSON.stringify(`${f.path}:${label}:0:0`);
-    return `[hooks.state.${key}]\ntrusted_hash = "${codexHookHash(event, handler, process.platform)}"\n`;
-  });
+  const hashes = fixtureApprovals(f.path);
   file(config, hashes.join("\n"));
   expect(diagnoseAgentHooks(f.agent, f.options).cause).toBeNull();
   file(config, hashes.slice(1).join("\n"));
   expect(diagnoseAgentHooks(f.agent, f.options).cause?.code).toBe("codex-approval-required");
   file(config, hashes.join("\n") + "enabled = false\n");
-  expect(diagnoseAgentHooks(f.agent, f.options).cause?.code).toBe("codex-approval-required");
+  expect(diagnoseAgentHooks(f.agent, f.options).cause?.code).toBe("codex-hook-disabled");
+  file(config, hashes.slice(1).join("\n") + "enabled = false\n");
+  expect(diagnoseAgentHooks(f.agent, f.options).cause?.code).toBe("codex-hook-disabled");
+  file(config, hashes.join("\n").replace(/trusted_hash = ".+?"/u, "trusted_hash = 45"));
+  expect(diagnoseAgentHooks(f.agent, f.options).cause?.code).toBe("codex-approval-unknown");
+  file(config, hashes.join("\n").replaceAll("[hooks.state.\"", "[hooks.state.\"file:"));
+  expect(diagnoseAgentHooks(f.agent, f.options).cause).toBeNull();
 });
 
 it("reports a relocated command and detects a second CLI entry", () => {

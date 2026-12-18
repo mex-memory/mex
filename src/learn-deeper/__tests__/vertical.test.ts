@@ -52,6 +52,40 @@ import {
 
 useLearningFixture();
 
+it("reopens the review source to check process rules after harvest has closed", async () => {
+  const rule = "Open pull requests against the upstream development branch.";
+  writeFileSync(join(repo, path), doc(rule));
+  commit("Document the target branch");
+  await accept();
+  const fetch = mockGithub();
+  const writer = openRecord();
+  const batches: string[] = [];
+  registerJobKind(createLearnKind({
+    model: async request => docReply(request, sourceId, rule, rule),
+    client: async plan => {
+      const phase = state(jobRow(writer)).v2?.phase ?? "harvest";
+      const client = new ForgeClient(plan.origin, "forge-fixture-token", async (input, init) => {
+        const query = init?.body && JSON.parse(String(init.body)).query;
+        if (query?.includes("PracticeCount")) return Response.json({ data: { search: { issueCount: 0 } } });
+        if (query?.includes("PracticePage")) {
+          batches.push("read:" + phase);
+          return Response.json({ data: { search: { nodes: [], pageInfo: { hasNextPage: false } } } });
+        }
+        return fetch(input, init);
+      });
+      const close = client.close.bind(client);
+      client.close = async () => { batches.push("close:" + phase); await close(); };
+      return client;
+    },
+  }));
+  try {
+    const done = await advance(writer, jobRow(writer));
+    expect(batches).toEqual(["close:harvest", "read:finish", "close:finish"]);
+    expect(done.state).toBe("done");
+    expect(notes(writer, done)[0]?.mex.practice).toMatchObject({ verdict: "too-few", n: 0, form: "base-branch" });
+  } finally { writer.close(); }
+}, 60_000);
+
 it("publishes the current repository name while preserving the old name in the cited guide", async () => {
   const old = "Example/old-memory";
   const oldQuote = "Fork `" + old + "` at https://github.com/" + old + " to contribute.";

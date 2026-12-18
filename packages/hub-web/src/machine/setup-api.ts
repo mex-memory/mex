@@ -1,4 +1,5 @@
 import {
+  MachinePickFolderSchema,
   MachineSetupCandidatesSchema, MachineSetupFoldersSchema, MachineSetupPathSchema, MachineSetupRunsSchema, MachineSetupStartSchema, type MachineSetupStartRequest,
   MachineSetupRunSchema, type MachineSetupRun, type MachineSetupAnswerRequest,
   MachineDeepOfferSchema, MachineDeepRunSchema, type MachineDeepAgentId,
@@ -54,6 +55,9 @@ export function chooseRepoActions(csrfToken: string) {
     requestJson("/setup/" + path, schema, { method: "POST", headers, body: JSON.stringify(body), signal });
   return {
     candidates: (signal: AbortSignal) => requestJson("/setup/candidates", MachineSetupCandidatesSchema, { headers, signal }),
+    pickFolder: (signal: AbortSignal) => requestJson("/setup/pick-folder", MachinePickFolderSchema, {
+      method: "POST", headers, body: "{}", signal, timeoutMs: 185_000,
+    }),
     folders: (path: string | null, after: string | undefined, signal: AbortSignal) =>
       post("folders", MachineSetupFoldersSchema, { path, after }, signal),
     check: (path: string, signal: AbortSignal) => post("check-path", MachineSetupPathSchema, { path }, signal),

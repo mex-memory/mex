@@ -6,7 +6,7 @@ import { parse as parseToml } from "smol-toml";
 import type { z } from "zod";
 import { agentConfigPath, agentDetected, AGENT_NAMES, executablesOnPath, existingRepairCommand, installHookCommands } from "../../install/index.js";
 import { installPath, MAX_SETTINGS_BYTES, readSnapshot, samePath, snapshotBytes } from "../../install/files.js";
-import { inspectAgentHooks, LAST_HOOK_INSTALL, type HookInstallEvidence } from "../../install/hook-diagnosis.js";
+import { inspectAgentHooks, LAST_HOOK_INSTALL, type HookDiagnosis, type HookInstallEvidence } from "../../install/hook-diagnosis.js";
 import { policyFile } from "../../install/hook-policy.js";
 import { AGENT_COMMANDS, EVENTS, object, ownedHookGroups, parseSettings, registeredHookEvents } from "../../install/settings.js";
 import { detectAgents } from "../../model-runner/agents.js";
@@ -163,7 +163,7 @@ interface AgentEvidence {
   files: MachineAgent["files"];
   tracked?: boolean | null;
   /** The hook guard's diagnosis of the live settings, when MEX installed hooks for this agent. */
-  problem?: AgentProblem;
+  diagnosis?: HookDiagnosis;
   problemsThisWeek?: number;
   repoSwitches?: MachineAgent["repoSwitches"];
 }
@@ -208,7 +208,11 @@ export function readAgent(agent: AgentId, options: MachineAgentOptions, evidence
   let trust: MachineAgent["trust"] = "unknown";
   let repair: MachineAgent["repair"] = "unavailable";
   let statusNote: string | undefined;
-  const problem = known ? evidence.problem : undefined;
+  // A restored profile may retain every MEX hook but no install journal. Only
+  // inspect a journal-free profile after recognizing our complete registration.
+  const diagnosis = evidence.diagnosis ?? (agent === "codex" && !recorded && hooks.owned && complete
+    ? diagnose(agent, options, undefined, true) : undefined);
+  const problem = known ? agentProblem(diagnosis) : undefined;
   if (known || detected && !hooks.canVerify && path) {
     if (problem?.code === "codex-approval-required") {
       state = "needsApproval";
@@ -234,16 +238,17 @@ export function readAgent(agent: AgentId, options: MachineAgentOptions, evidence
             : "The installed mex hook or launcher couldn’t be verified.";
         }
       }
-    } else if (agent === "codex" && !firedSinceInstall && !otherCodexHome && !hooksUnavailable) {
-      state = "needsApproval";
-      trust = "needsApproval";
-      statusNote = "mex hasn’t observed these hooks fire since installation.";
+    } else if (agent === "codex") {
+      // Trust belongs to the current hooks and profile. A session can establish
+      // activity only after the current install, never approval (or its absence).
+      trust = diagnosis?.codexApproved ? "approved" : "unknown";
+      state = trust === "approved" && firedSinceInstall && !hooksUnavailable ? "working" : "installed";
+      if (trust === "unknown") statusNote = "mex couldn’t verify approval in this Codex profile.";
+      else if (!recorded) statusNote = "mex has no installation record to verify recent hook activity.";
+      else if (otherCodexHome) statusNote = "Hooks are approved here. mex can’t tell which profile sent the last hook.";
+      else if (state === "installed" && !hooksUnavailable) statusNote = "mex hasn’t seen these hooks run since installation.";
     } else {
       state = "working";
-      if (agent === "codex") {
-        trust = firedSinceInstall ? "approved" : "unknown";
-        statusNote = firedSinceInstall ? "mex observed a hook fire after installation." : "Codex trust couldn’t be verified.";
-      }
     }
   }
   if (!hooks.canVerify && !path) statusNote ??= "Check the agent’s configuration directory in your terminal.";
@@ -272,20 +277,24 @@ function lastFired(hooks: RecordReader | undefined, agent: AgentId) {
 }
 
 /** The hook guard's own diagnosis (T3–T10), without running PowerShell: the background check owns that probe. */
-function diagnose(agent: AgentId, options: MachineAgentOptions, reader: RecordReader | undefined): AgentProblem | undefined {
+function diagnose(agent: AgentId, options: MachineAgentOptions, reader: RecordReader | undefined, owned = false): HookDiagnosis | undefined {
   try {
     const evidence = reader?.get<HookInstallEvidence>(LAST_HOOK_INSTALL, agent);
-    if (!evidence) return;
+    if (!evidence && !owned) return;
     const { home } = recordLocation({ ...options, create: false });
-    const { cause } = inspectAgentHooks(agent, {
+    return inspectAgentHooks(agent, {
       home, env: options.env, userHome: options.userHome, entry: options.entry, powershell: () => undefined,
     }, evidence).diagnosis;
-    if (!cause || cause.code === "not-installed" || cause.code === "settings-rewritten") return;
-    return {
-      code: cause.code, message: cause.message.slice(0, 512), fixable: fixableByMex(cause.code),
-      ...(cause.path && machinePath(cause.path) ? { path: cause.path } : {}), ...(cause.line ? { line: cause.line } : {}),
-    };
   } catch { return undefined; }
+}
+
+function agentProblem(diagnosis?: HookDiagnosis): AgentProblem | undefined {
+  const cause = diagnosis?.cause;
+  if (!cause || cause.code === "not-installed" || cause.code === "settings-rewritten") return;
+  return {
+    code: cause.code, message: cause.message.slice(0, 512), fixable: fixableByMex(cause.code),
+    ...(cause.path && machinePath(cause.path) ? { path: cause.path } : {}), ...(cause.line ? { line: cause.line } : {}),
+  };
 }
 
 const REPO_SWITCHES: Record<AgentId, { files: string[]; off: (file: string) => boolean; message: (file: string) => string }> = {
@@ -324,14 +333,14 @@ export function repoHookSwitches(agent: AgentId, projects: { name: string; check
 }
 
 export function refreshedAgent(agent: AgentId, options: MachineAgentOptions, files: MachineAgent["files"]): MachineAgent {
-  const { installs, problem, repos } = readStore(openRecordReadOnly, options, reader => ({
-    installs: installEvidence(reader), problem: diagnose(agent, options, reader), repos: machineProjects(reader).projects,
+  const { installs, diagnosis, repos } = readStore(openRecordReadOnly, options, reader => ({
+    installs: installEvidence(reader), diagnosis: diagnose(agent, options, reader), repos: machineProjects(reader).projects,
   }));
   let at: string | null = null, hooksUnavailable = false;
   try { at = readStore(openHooksReadOnly, options, hooks => lastFired(hooks, agent)); }
   catch { hooksUnavailable = true; }
   const problems = readHookProblems(options);
-  return readAgent(agent, options, { installs, lastFiredAt: at, hooksUnavailable, files, problem,
+  return readAgent(agent, options, { installs, lastFiredAt: at, hooksUnavailable, files, diagnosis,
     problemsThisWeek: problemsThisWeek(problems, agent), repoSwitches: repoHookSwitches(agent, repos) });
 }
 
@@ -370,10 +379,10 @@ export interface AgentsSnapshotOptions extends MachineAgentOptions {
 
 export async function takeAgentsSnapshot(options: AgentsSnapshotOptions, signal: AbortSignal): Promise<Pick<AgentSnapshot, "agents" | "otherAgents" | "hookGuard" | "issue" | "pathWarning">> {
   const { home } = recordLocation({ ...options, create: false });
-  const { installs, repos, journal, problems } = readStore(openRecordReadOnly, options, reader => ({
+  const { installs, repos, journal, diagnoses } = readStore(openRecordReadOnly, options, reader => ({
     installs: installEvidence(reader), repos: machineProjects(reader),
     journal: reader ? { compact: compactSettingFiles(reader), excludes: journaledExcludeFiles(reader) } : { compact: [], excludes: [] },
-    problems: new Map(AGENT_IDS.map(agent => [agent, diagnose(agent, options, reader)])),
+    diagnoses: new Map(AGENT_IDS.map(agent => [agent, diagnose(agent, options, reader)])),
   }));
   const native = await nativeFiles(home, repos.projects, signal, new Set(journal.excludes));
   const files: ManagedFile[] = [...installs.slice(0, 512).flatMap(({ agent, path }): ManagedFile[] => {
@@ -395,10 +404,10 @@ export async function takeAgentsSnapshot(options: AgentsSnapshotOptions, signal:
   const weekly = readHookProblems(options);
   const agents = AGENT_IDS.map(agent => readAgent(agent, options, {
     installs, files: visibility.byAgent.get(agent) ?? [], lastFiredAt: activity?.get(agent) ?? null, hooksUnavailable: !activity,
-    tracked: visibility.visibility.get(configs.get(agent) ?? "")?.tracked, problem: problems.get(agent),
+    tracked: visibility.visibility.get(configs.get(agent) ?? "")?.tracked, diagnosis: diagnoses.get(agent),
     problemsThisWeek: problemsThisWeek(weekly, agent), repoSwitches: repoHookSwitches(agent, repos.projects),
   }));
   issue ??= native.partial || repos.partial || visibility.partial || installs.length > 512 ? FILES_PARTIAL : undefined;
-  const hookGuard = readHookGuardView({ ...options, platform: process.platform });
+  const hookGuard = readHookGuardView({ ...options, platform: process.platform }, diagnoses.get("codex") ?? null);
   return { agents, otherAgents: otherAgents(options), hookGuard, issue, pathWarning: pathWarning(options.entry, options.env ?? process.env) };
 }

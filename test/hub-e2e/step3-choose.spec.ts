@@ -2,7 +2,7 @@ import { AxeBuilder } from "@axe-core/playwright";
 import {
   MachineSetupCandidatesSchema, MachineSetupFoldersRequestSchema, MachineSetupFoldersSchema,
   MachineSetupPathRequestSchema, MachineSetupPathSchema, MachineSetupStartRequestSchema, MachineSetupStartSchema,
-  type MachineSetupFolder, type MachineSetupStartRequest,
+  type MachinePickFolder, type MachineSetupFolder, type MachineSetupStartRequest,
 } from "@mex/hub-contracts/machine";
 import { expect, test, type Page } from "@playwright/test";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -66,7 +66,9 @@ test.afterAll(async () => {
   finally { if (cache) rmSync(cache, { recursive: true, force: true }); }
 });
 
-async function fixtures(page: Page, options: { fresh?: boolean; slow?: boolean; reject?: boolean; mixed?: boolean; populated?: boolean } = {}) {
+async function fixtures(page: Page, options: {
+  fresh?: boolean; slow?: boolean; reject?: boolean; mixed?: boolean; populated?: boolean; pick?: () => MachinePickFolder;
+} = {}) {
   await page.addInitScript(() => {
     class FixtureEvents extends EventTarget {
       constructor() {
@@ -101,7 +103,11 @@ async function fixtures(page: Page, options: { fresh?: boolean; slow?: boolean; 
       case "jobs": return json([]);
       case "home": return json({});
       case "setup": return json({ repos: [], repo: null });
-      case "setup/candidates": return json(options.fresh ? { candidates: [] } : candidates);
+      case "setup/candidates": return json({ candidates: options.fresh ? [] : candidates.candidates, nativePicker: !!options.pick });
+      case "setup/pick-folder":
+        expect(request.method()).toBe("POST");
+        expect(request.postDataJSON()).toEqual({});
+        return json(options.pick?.() ?? { status: "unavailable" });
       case "setup/check-path": {
         const { path } = MachineSetupPathRequestSchema.parse(request.postDataJSON());
         const picked = [api, web, home, old, billing, notes, folder(canary), scratch].find(row => row.path === path)
@@ -186,6 +192,76 @@ for (const width of [1440, 360]) {
   }
 }
 
+test("native Browse preserves the form on cancel and checks each pick before adding it once", async ({ page }) => {
+  const replies: MachinePickFolder[] = [
+    { status: "cancelled" }, { status: "picked", path: home.path }, { status: "picked", path: api.path.toUpperCase() },
+    { status: "picked", path: api.path }, { status: "picked", path: billing.path },
+  ];
+  const { starts, out } = await fixtures(page, { pick: () => replies.shift()! });
+  await open(page);
+  await checkRepo(page, "acme/web");
+  await pathBox(page).fill("unfinished");
+  await browse(page).focus();
+  await page.keyboard.press("Enter");
+  await expect(browse(page)).toBeEnabled();
+  await expect(browse(page)).toBeFocused();
+  await expect(pathBox(page)).toHaveValue("unfinished");
+  await expect(page.getByText("1 selected")).toBeVisible();
+  await browse(page).click();
+  await expect(page.getByRole("status").filter({ hasText: noHome })).toBeVisible();
+  await expect(page.getByText("1 selected")).toBeVisible();
+  for (let i = 0; i < 2; i++) {
+    await browse(page).click();
+    await expect(browse(page)).toBeEnabled();
+    await expect(page.getByRole("checkbox", { name: /acme\/api/ })).toBeChecked();
+    await expect(page.getByText("2 selected")).toBeVisible();
+  }
+  await browse(page).click();
+  await expect(page.getByRole("checkbox", { name: /billing-service/ })).toBeChecked();
+  await expect(page.getByText("3 selected")).toBeVisible();
+  await expect(browser(page)).toHaveCount(0);
+  await expect(primary(page)).toBeEnabled();
+  expect(replies).toHaveLength(0);
+  expect(starts).toEqual([]);
+  expect(out).toEqual([]);
+});
+
+test("a hard-to-find native dialog never traps the user or adds a late selection", async ({ page }) => {
+  const { starts } = await fixtures(page, { pick: () => ({ status: "picked", path: api.path }) });
+  let release!: () => void;
+  const held = new Promise<void>(resolve => { release = resolve; });
+  await page.route("**/setup/pick-folder", async route => {
+    await held;
+    await route.fulfill({ json: { status: "picked", path: api.path } });
+  });
+  await open(page);
+  await checkRepo(page, "acme/web");
+  await pathBox(page).fill("unfinished");
+  await browse(page).click();
+  await page.getByRole("button", { name: "Browse here instead" }).click();
+  await expect(browser(page)).toBeVisible();
+  release();
+  await expect(pathBox(page)).toBeEnabled();
+  await expect(pathBox(page)).toHaveValue("unfinished");
+  await expect(primary(page)).toBeEnabled();
+  await expect(page.getByRole("checkbox", { name: /acme\/api/ })).not.toBeChecked();
+  await expect(page.getByText("1 selected")).toBeVisible();
+  expect(starts).toEqual([]);
+});
+
+test("an unavailable system picker opens the in-page fallback and makes the drive row clickable", async ({ page }) => {
+  await fixtures(page, { fresh: true, pick: () => ({ status: "unavailable" }) });
+  await open(page);
+  await expect(page.getByText(/No repos from recent sessions yet/)).toBeVisible();
+  await expect(browser(page)).toHaveCount(0);
+  await browse(page).click();
+  const place = browser(page).getByRole("listitem").filter({ hasText: drive });
+  await expect(place).not.toContainText(/can't be set up/);
+  await place.click();
+  await expect(browser(page).getByRole("button", { name: "Open work" })).toBeVisible();
+  await expect(primary(page)).toBeDisabled();
+});
+
 test("D7 first install starts at the intro and opens a usable empty browser", async ({ page }) => {
   await fixtures(page, { fresh: true });
   await page.setViewportSize({ width: 1440, height: 900 });
@@ -261,6 +337,24 @@ async function keyboardTabTo(page: Page, button: ReturnType<Page["getByRole"]>) 
   }
   await expect(button).toBeFocused();
 }
+
+test("rechecking a folder uses its current Git status without selecting it twice", async ({ page }) => {
+  const { starts } = await fixtures(page, { fresh: true });
+  await open(page);
+  for (const git of [true, false]) {
+    await page.route("**/setup/check-path", route => route.fulfill({ json: {
+      folder: { ...billing, git, reason: git ? undefined : noGit },
+    } }), { times: 1 });
+    await pathBox(page).fill(billing.path);
+    await page.keyboard.press("Enter");
+    await expect(pathBox(page)).toHaveValue("");
+  }
+  await expect(page.getByText("1 selected")).toBeVisible();
+  await expect(page.getByText(noGit, { exact: true })).toBeVisible();
+  await primary(page).click();
+  await expect(page).toHaveURL(origin + "/setup/quick");
+  expect(starts[0]?.repos).toEqual([{ path: billing.path, withoutGit: true }]);
+});
 
 test("R8 C5 shows paste problems under the input and sends explicit non-Git selection", async ({ page }) => {
   const { starts } = await fixtures(page);

@@ -1,7 +1,9 @@
 import { MachineDeepRunSchema, type MachineDeepRun } from "@mex/hub-contracts/machine";
 import { DEEP_STAGES, activityKey, displayDeepText, displayDeepTitle, readDeepRules, type DeepActivity, type DeepOutcome, type DeepRule } from "../../learn-deeper/activity.js";
+import { safePath } from "../../learn-deeper/harvest/evidence.js";
 import { deepQueueAhead } from "../../learn-deeper/job.js";
 import { reviewRowsKey, type ReviewRow } from "../../learn-deeper/pipeline.js";
+import { deepCoverageGaps } from "./deep-gaps.js";
 import { ASK_LIMIT, LEARN_KIND } from "../../learn-deeper/plan.js";
 import { readUsageLimit } from "../../learn-deeper/usage-limit.js";
 import { CEILING_WAIT } from "../../model-runner/consent.js";
@@ -78,21 +80,106 @@ export function deepWaiting(reader: Pick<RecordReader, "get" | "all" | "setting"
   return { reason: "mex is waiting to continue.", until: iso };
 }
 
-function recentRules(reader: RecordReader, repoId: string, id: string): DeepRule[] {
-  const feed = readDeepRules(reader, repoId, id);
-  // Old jobs only have the bounded tail of published entries, in publication order.
-  const saved = reader.setting(repoId, reviewRowsKey(id));
-  let rows: ReviewRow[] = [];
-  try { if (saved && saved.length < 512_000) rows = JSON.parse(saved).slice(-60).reverse(); } catch { /* there is no readable legacy feed */ }
-  const seen = new Set(feed.map(row => row.entryId));
-  return [...feed, ...rows.filter(row => !seen.has(row.entryId)).map((row): DeepRule => ({
-    id: row.entryId, entryId: row.entryId, text: row.claim,
-    status: row.status === "active" ? "trial" : row.status === "proposed" ? "question" : "dropped",
-  }))].slice(0, 60).flatMap(row => {
+interface ReportCheckpoint {
+  recovered: number;
+  outcome: DeepOutcome;
+  gaps: unknown;
+  rawPurged: boolean;
+  finish: boolean;
+  wouldFire: WouldFireLine[];
+  v2: { counts?: unknown };
+}
+
+const isEntry = (value: unknown): value is string => typeof value === "string" && /^mx_[a-z0-9]{6,64}$/u.test(value);
+const count = (value: unknown) => typeof value === "number" && Number.isSafeInteger(value) && value >= 0 ? value : undefined;
+
+function recentRules(reader: RecordReader, repoId: string, id: string, finished: boolean) {
+  // The feed interleaves candidates with published rules. Complete it from
+  // the newest saved review page, without loading its unbounded overflow.
+  const key = reviewRowsKey(id);
+  const saved = reader.get<{ value: string | null }>(
+    "SELECT CASE WHEN length(value)<=512000 THEN value END AS value FROM settings WHERE scope=? AND key=?", repoId, key);
+  const published = new Map<string, DeepRule>();
+  let incomplete = false;
+  if (saved) {
+    const rows = decode<ReviewRow[]>(saved.value);
+    if (Array.isArray(rows)) {
+      incomplete = rows.length > 200;
+      for (const row of rows.slice(finished ? -200 : -60).reverse()) {
+        const text = displayDeepText(row?.claim);
+        const status = row?.status === "active" ? "trial" : row?.status === "proposed" ? "question"
+          : row?.status === "retired" ? "dropped" : undefined;
+        if (!text || !status || !isEntry(row?.entryId)) { incomplete = true; continue; }
+        const entryId = row.entryId;
+        if (!published.has(entryId)) published.set(entryId, { id: entryId, entryId, text, status });
+      }
+    } else incomplete = true;
+  }
+
+  const rules: DeepRule[] = [];
+  const seen = new Set<string>();
+  const entries = new Set<string>();
+  for (const row of readDeepRules(reader, repoId, id)) {
+    if (seen.has(row.id) || (finished && row.status === "checking")) continue;
+    const entryId = isEntry(row.entryId) ? row.entryId : isEntry(row.id) ? row.id : undefined;
+    if (entryId && entries.has(entryId)) continue;
     const text = displayDeepText(row.text);
-    return text ? [{ id: row.id, text, status: row.status, reason: displayDeepText(row.reason),
-      entryId: /^mx_[a-z0-9]{6,64}$/u.test(row.entryId ?? "") ? row.entryId : undefined }] : [];
-  });
+    if (!text) continue;
+    seen.add(row.id);
+    if (entryId) entries.add(entryId);
+    // Only generated IDs leave the store. Older feeds may use arbitrary keys.
+    const generated = /^sha256:[a-f0-9]{64}$/u.test(row.id) || isEntry(row.id);
+    const ruleId = generated ? row.id : entryId ?? "candidate-" + rules.length;
+    const reason = generated && (row.status === "dropped" || row.status === "question") ? displayDeepText(row.reason) : undefined;
+    const stored = entryId && published.get(entryId);
+    rules.push(stored || { id: ruleId, entryId, text, status: row.status, reason });
+  }
+  for (const [entryId, rule] of published) if (!entries.has(entryId)) rules.push(rule);
+  return { rules: finished ? rules : rules.slice(0, 60), incomplete };
+}
+
+// Older checkpoints may only have the counters used to build the final outcome.
+function previousTotal(counts: unknown, prefix: string) {
+  if (!counts || typeof counts !== "object") return 0;
+  let total = 0;
+  for (const [key, n] of Object.entries(counts)) if (key.startsWith(prefix)) total += count(n) ?? 0;
+  return count(total) ?? 0;
+}
+
+function runResults(reader: RecordReader, row: JobRow, checkpoint: Partial<ReportCheckpoint>, rules: DeepRule[], incomplete: boolean) {
+  const { outcome, v2 } = checkpoint;
+  const sources = count(outcome?.sources) ?? previousTotal(v2?.counts, "harvested.");
+  const totalDropped = count(outcome?.dropped) ?? previousTotal(v2?.counts, "gate.drop-");
+  const active = rules.filter(rule => rule.status === "trial").length;
+  // A conflict question without an entry is not a saved rule.
+  const proposed = rules.filter(rule => rule.status === "question" && rule.entryId).length;
+  const dropped = rules.filter(rule => rule.status === "dropped").length;
+  const trials = Math.max(active, count(outcome?.keptAutomatically) ?? 0);
+  const questions = Math.max(proposed, count(outcome?.toConfirm) ?? 0);
+  const learned = Math.max(count(outcome?.learned) ?? count(row.results) ?? 0, count(trials + questions) ?? trials);
+  const overflow = count(outcome?.learned) === undefined && reader.get(
+    "SELECT 1 FROM settings WHERE scope=? AND key=? AND length(value)>2", row.project_id, reviewRowsKey(row.id) + ".overflow");
+  return {
+    rulesIncomplete: incomplete || !!overflow || trials > active || questions > proposed || learned > active + proposed,
+    outcome: { sources, learned, trials, dropped: Math.max(dropped, totalDropped) },
+  };
+}
+
+function reportGaps(reader: RecordReader, row: JobRow, checkpoint: Partial<ReportCheckpoint>) {
+  if (row.state !== "done with gaps") return;
+  const saved = Array.isArray(checkpoint.gaps) && checkpoint.gaps.length ? deepCoverageGaps(checkpoint.gaps) : [];
+  const interrupted = checkpoint.rawPurged === true;
+  // finishGap keeps earlier coverage limits in the checkpoint but records why
+  // the run stopped only in its last batch. A normal finish has a recap there.
+  if (interrupted || checkpoint.finish !== true || !saved.length) {
+    const last = interrupted ? undefined : reader.get<{ summary: string }>(
+      "SELECT substr(summary,1,401) AS summary FROM job_results WHERE job_id=? ORDER BY batch DESC LIMIT 1", row.id);
+    const [reason] = deepCoverageGaps(interrupted ? [] : [last?.summary], interrupted);
+    if (reason && (!saved.length || reason.label !== "Other checks")) {
+      return [reason, ...saved.filter(gap => gap.label !== reason.label)].slice(0, 24);
+    }
+  }
+  return saved.slice(0, 24);
 }
 
 export function readDeepAnalysis(location: LocationOptions, repoId: string, jobId?: string, unopened = false) {
@@ -108,33 +195,30 @@ export function readDeepAnalysis(location: LocationOptions, repoId: string, jobI
         ORDER BY (state IN ('done','done with gaps','cancelled')), created_at DESC,rowid DESC LIMIT 1`, repoId, LEARN_KIND);
     if (!row) return { run: null };
     const activity = deepActivity(reader, repoId, row.id);
-    const checkpoint = decode<{ recovered: number; outcome: DeepOutcome; wouldFire: WouldFireLine[] }>(row.checkpoint);
+    const checkpoint = decode<ReportCheckpoint>(row.checkpoint);
     const source = activity.source ?? activity.current;
     const current = row.state === "running" && displayDeepText(source?.subject, 160);
-    const outcome = checkpoint.outcome;
     const agent = decode<{ agent: string }>(row.params).agent;
     const finished = row.state === "done" || row.state === "done with gaps";
-    // Nothing is still being checked once the run is over.
-    const rules = row.state === "cancelled" ? [] : recentRules(reader, repoId, row.id).filter(rule => !finished || rule.status !== "checking");
-    const found = Math.max(0, outcome?.learned ?? row.results);
+    const stopped = row.state === "cancelled";
+    const ongoing = !finished && !stopped;
+    const { rules, incomplete } = stopped ? { rules: [], incomplete: false } : recentRules(reader, repoId, row.id, finished);
     return MachineDeepRunSchema.parse({ run: {
-      id: row.id, state: row.state, pending: row.request ?? undefined,
+      id: row.id, state: row.state, pending: ongoing ? row.request ?? undefined : undefined,
       agent: agent === "codex" ? "Codex" : agent === "claude" || agent === "claude-code" ? "Claude Code" : undefined,
-      stage: activity.stage === undefined ? undefined : DEEP_STAGES[activity.stage],
+      stage: ongoing && count(activity.stage) !== undefined ? DEEP_STAGES[activity.stage!] : undefined,
       current: current ? { subject: current, title: displayDeepTitle(source?.title) } : undefined,
-      progress: deepProgress(activity), wait: deepWaiting(reader, row, activity),
-      resumed: checkpoint.recovered === 1,
+      progress: ongoing ? deepProgress(activity) : undefined, wait: deepWaiting(reader, row, activity),
+      resumed: ongoing && checkpoint.recovered === 1,
       error: row.state === "failed" ? deepFailure(row.reason) : undefined,
       canRetry: row.state === "failed" && row.failures >= MAX_SAME_FAILURES,
       rules, questions: rules.filter(row => row.status === "question").slice(0, ASK_LIMIT),
-      outcome: finished ? {
-        sources: outcome?.sources ?? 0, learned: found, trials: outcome?.keptAutomatically ?? rules.filter(rule => rule.status === "trial").length,
-        dropped: Math.max(outcome?.dropped ?? 0, rules.filter(rule => rule.status === "dropped").length),
-      } : undefined,
+      gaps: reportGaps(reader, row, checkpoint),
+      ...(finished && runResults(reader, row, checkpoint, rules, incomplete)),
       wouldFire: finished && Array.isArray(checkpoint.wouldFire) ? checkpoint.wouldFire.slice(0, 3).flatMap(item => {
-        const path = displayDeepText(item.path, 160);
-        return path && /^[a-f0-9]{7,64}$/u.test(item.commit) && /^mx_[a-z0-9]{6,64}$/u.test(item.entryId)
-          ? [{ entryId: item.entryId, commit: item.commit.slice(0, 7), path, line: item.line }] : [];
+        const path = safePath(item?.path) && item.path.slice(0, 160);
+        return path && typeof item.commit === "string" && /^[a-f0-9]{7,64}$/u.test(item.commit) && isEntry(item.entryId)
+          ? [{ entryId: item.entryId, commit: item.commit.slice(0, 7), path, line: count(item.line) }] : [];
       }) : undefined,
     } });
   });

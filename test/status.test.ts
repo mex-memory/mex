@@ -6,6 +6,9 @@ import { afterEach, expect, it, vi } from "vitest";
 vi.mock("../src/hooks/shim/binary.js", async original => ({ ...await original<typeof import("../src/hooks/shim/binary.js")>(), selfTestBinary: () => ({ ok: true, version: "0.9.0-beta.2.1" }) }));
 import { formatStatus, readCodeMap, readStatus, statusProblems } from "../src/status.js";
 import { installAgents } from "../src/install/index.js";
+import { fixtureApprovals } from "../src/install/__tests__/codex-approval-fixture.js";
+import { checkHookGuard } from "../src/install/hook-guard.js";
+import { runHookGuardCli } from "../src/install/hook-guard-cli.js";
 import { openRecord } from "../src/record/index.js";
 import { setCaptureEnabled, setCheckoutEnabled } from "../src/controls/index.js";
 import { serializeEntry } from "../src/knowledge/entry.js";
@@ -48,7 +51,7 @@ it("reads installed agents, cached verdicts and last hook call without writing",
   expect(readFileSync(f.location.record)).toEqual(before);
   expect(formatStatus(view, { now })).toContain("last call 3 min ago");
   expect(formatStatus(view, { now: now - 2 * 60_000 - 1000 })).toContain("last call just now");
-  expect(formatStatus(view, { now })).toContain("Codex hook trust is unknown: open Codex, run /hooks.");
+  expect(formatStatus(view, { now })).toContain("Approve MEX hooks in this Codex profile with /hooks");
   expect(statusProblems(view)).toEqual([]);
   expect(JSON.parse(JSON.stringify(view))).toEqual(view);
   const settingsPath = join(f.env.CLAUDE_CONFIG_DIR, "settings.json");
@@ -58,6 +61,30 @@ it("reads installed agents, cached verdicts and last hook call without writing",
   const changed = readStatus(f.options);
   expect(changed.agents[0]).toMatchObject({ installed: false, events: 11 });
   expect(changed.agents[1]).toMatchObject({ installed: true, events: 9 });
+});
+
+it("install and doctor stop asking for approval as soon as this Codex profile trusts its current hooks", async () => {
+  const f = fixture();
+  const nativeBinary = join(f.base, "native"), entry = join(f.base, "cli.js"), fallbackFile = join(f.base, "fallback.cjs");
+  for (const path of [nativeBinary, entry, fallbackFile]) writeFileSync(path, "fixture");
+  const install = () => installAgents({ home: f.home, userHome: f.base, cwd: f.root, env: f.env,
+    available: agent => agent === "codex", nativeBinary, entry, fallbackFile, selfTest: () => ({ ok: true }) });
+  expect((await install()).notices.join(" ")).toContain("/hooks");
+  await checkHookGuard({ home: f.home, userHome: f.base, env: f.env, entry, trigger: "command" });
+  const config = join(f.env.CODEX_HOME, "config.toml");
+  const trusted = fixtureApprovals(realpathSync(join(f.env.CODEX_HOME, "hooks.json"))).join("\n");
+  writeFileSync(config, trusted);
+  const status = formatStatus(readStatus(f.options));
+  expect(status).toContain("Codex hooks approved for this profile.");
+  expect(status).not.toContain("/hooks");
+  const output: string[] = [];
+  await runHookGuardCli({ home: f.home, env: f.env, entry, write: line => output.push(line) });
+  expect(output.join(" ")).not.toContain("/hooks");
+  expect((await install()).notices.join(" ")).not.toContain("/hooks");
+  expect(readFileSync(config, "utf8")).toBe(trusted);
+  writeFileSync(config, trusted + "enabled = false\n");
+  expect(formatStatus(readStatus(f.options))).toContain("Hooks are turned off in this Codex profile.");
+  expect((await install()).notices.join(" ")).not.toContain("/hooks");
 });
 
 it("shows missing installations with fixes", () => {

@@ -214,6 +214,7 @@ export function replyFixtureQuestions(repo: MachineRepoSetup, reply?: { question
 
 export const emptyChooseRepos: ChooseRepoActions = {
   candidates: async () => MachineSetupCandidatesSchema.parse({ candidates: [] }),
+  pickFolder: async () => ({ status: "unavailable" }),
   folders: async () => MachineSetupFoldersSchema.parse({ current: null, crumbs: [], folders: [], next: null }),
   check: async () => ({ problem: "No folders are available in this preview." }),
   start: async () => ({ repos: [] }),

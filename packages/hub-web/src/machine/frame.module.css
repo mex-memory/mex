@@ -146,10 +146,6 @@
   font-weight: 600;
 }
 
-.footer { padding: 12px 9px 0; border-top: 1px solid var(--border); }
-.homePath { margin: 0; color: var(--muted-foreground); font-size: 12px; overflow-wrap: anywhere; }
-.homePath code { display: block; }
-
 .main {
   min-width: 0;
   min-height: 100dvh;

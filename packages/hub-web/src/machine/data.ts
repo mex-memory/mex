@@ -52,6 +52,7 @@ export interface ControlConnection {
   events: HubEventState;
   csrfToken: string;
   reportDataError: (error: unknown) => void;
+  onCodexChecked?: (agent?: MachineAgent) => void;
 }
 
 export function useAgents(events: HubEventState, enabled = true) {
@@ -98,6 +99,7 @@ export function useSettingsActions({ csrfToken, reportDataError }: ControlConnec
       .then(result => { refresh(); return result; }, error => { reportDataError(error); throw error; }),
     checkAgain: () => checkHealthAgain(credentials()).then(result => {
       client.setQueryData(["settings", "health"], { health: result.health });
+      void client.invalidateQueries({ queryKey: agentsKey });
       return result;
     }),
     restore: (date: string) => restoreCopy(date, credentials()).then(result => { void client.invalidateQueries(); return result; }),
@@ -140,15 +142,20 @@ export function useAgentRepair({ csrfToken, reportDataError }: ControlConnection
 }
 
 /** "Check again": re-detect the agents right now and show the answer everywhere that reads them. */
-export function useCheckAgentsAgain(live?: Pick<ControlConnection, "reportDataError">) {
+export function useCheckAgentsAgain(live?: Pick<ControlConnection, "reportDataError" | "onCodexChecked">, checkingCodex = true) {
   const client = useQueryClient();
   return useMutation({
     networkMode: "always", retry: false,
     mutationFn: () => checkAgentsAgain(),
-    onSuccess: (snapshot) => {
+    onSuccess: async (snapshot) => {
+      // A poll started before this check must not restore the old approval prompt.
+      await client.cancelQueries({ queryKey: agentsKey });
       client.setQueryData(agentsKey, snapshot);
+      const { agents, hookGuard, pathWarning, issue } = snapshot;
+      for (const agent of agents ?? []) client.setQueryData(agentKey(agent.id), { agent, hookGuard, pathWarning, issue });
       client.setQueryData<HookAnswered[]>(hookAnswersKey, []);
-      void client.invalidateQueries({ queryKey: ["agents"], exact: false, predicate: query => query.queryKey.length > 1 });
+      void client.invalidateQueries({ queryKey: ["settings", "health"] });
+      if (checkingCodex) live?.onCodexChecked?.(agents?.find(agent => agent.id === "codex"));
     },
     onError: (error) => live?.reportDataError(error),
   });

@@ -178,7 +178,7 @@ function toHubJob(reader: JobRead, job: JobRow): MachineJob {
   const finished = isFinished(job.state);
   const repoId = job.project_id ?? "";
   const activity = deep && repoId ? deepActivity(reader, repoId, job.id) : {};
-  const count = deepProgress(activity);
+  const count = finished || job.state === "cancelled" ? undefined : deepProgress(activity);
   const wait = waitFor(reader, job, deep, activity);
   const failure = failureFor(job, deep);
   const details = parseJson(job.checkpoint) as { recovered?: number } | undefined;

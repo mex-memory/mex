@@ -9,7 +9,7 @@ import { object } from "./settings.js";
 
 export type SettingsObject = Record<string, unknown>;
 export type GuardAgent = "claude-code" | "codex";
-export type PolicyCause = "managed-hooks-only" | "repo-hooks-disabled" | "agent-hooks-disabled" | "codex-approval-required";
+export type PolicyCause = "managed-hooks-only" | "repo-hooks-disabled" | "agent-hooks-disabled" | "codex-approval-required" | "codex-hook-disabled" | "codex-approval-unknown";
 export interface PolicyProblem { code: PolicyCause; path: string; message: string; }
 
 export function errorCode(error: unknown): string | undefined { return (error as NodeJS.ErrnoException).code; }
@@ -106,18 +106,27 @@ export function codexHookHash(event: string, handler: SettingsObject, platform: 
 
 export function codexApproval(config: SettingsObject, path: string, registrations: readonly CodexRegistration[],
   platform: NodeJS.Platform, complete: boolean): PolicyProblem | undefined {
-  const states = object(config.hooks) && object(config.hooks.state) ? config.hooks.state : {};
+  const file = join(dirname(path), "config.toml");
+  const unknown: PolicyProblem = { code: "codex-approval-unknown", path: file,
+    message: "MEX couldn't read the hook approvals in this Codex profile. Check the hook settings in Codex." };
+  if (config.hooks !== undefined && !object(config.hooks)) return unknown;
+  const states = config.hooks?.state ?? {};
+  if (!object(states)) return unknown;
+  let pending = false;
   for (const { event, group, index, handler, missing } of registrations) {
     const tuple = `${path}:${codexEvent(event)}:${group}:${index}`;
     const state = states[tuple] ?? states["file:" + tuple];
     const hash = codexHookHash(event, handler, platform);
     const paused = object(state) && state.enabled === false && (!missing || state.trusted_hash === undefined || state.trusted_hash === hash);
-    if (paused || (complete && (!object(state) || state.trusted_hash !== hash))) {
-      return { code: "codex-approval-required", path: join(dirname(path), "config.toml"),
-        message: "Waiting for your approval in Codex. Use /hooks in the CLI or Review hooks in the app. MEX can't approve hooks for you." };
-    }
+    // A turned-off hook must not be restored, or folded into an approval prompt.
+    if (paused) return { code: "codex-hook-disabled", path: file,
+      message: "A MEX hook is turned off in this Codex profile. Review it with /hooks in the CLI or Review hooks in the app." };
+    if (state !== undefined && (!object(state) || state.enabled !== undefined && typeof state.enabled !== "boolean"
+      || state.trusted_hash !== undefined && typeof state.trusted_hash !== "string")) return unknown;
+    if (complete && (!object(state) || state.trusted_hash !== hash)) pending = true;
   }
-  return undefined;
+  return pending ? { code: "codex-approval-required", path: file,
+    message: "Waiting for your approval in this Codex profile. Use /hooks in the CLI or Review hooks in the app. MEX can't approve hooks for you." } : undefined;
 }
 
 export interface PowerShellPolicy {

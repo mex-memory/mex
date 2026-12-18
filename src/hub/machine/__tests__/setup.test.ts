@@ -21,7 +21,7 @@ import * as learningQuote from "../../../learn-deeper/quote.js";
 import { LEARNING_DISMISSED } from "../../../learn-deeper/queue.js";
 import { activityKey, deepRulesKey } from "../../../learn-deeper/activity.js";
 import { learningRunPrefix } from "../../../record/learning-rows.js";
-import { initialState } from "../../../learn-deeper/pipeline.js";
+import { initialState, reviewRowsKey } from "../../../learn-deeper/pipeline.js";
 import { createLearnKind } from "../../../learn-deeper/job.js";
 import { ModelRunError } from "../../../model-runner/errors.js";
 import { SourceError } from "../../../learn-deeper/forge.js";
@@ -754,6 +754,120 @@ describe("Deep analysis live read", () => {
     expect(MachineJobsSchema.parse(JSON.parse(jobs))[0]?.progress).toEqual({ completed: 2, total: 5 });
     writer.db.prepare("UPDATE jobs SET state='done', owner=NULL WHERE id=?").run(id);
     expect((await liveAnalysis(repo))?.rules.filter(rule => rule.status === "checking")).toEqual([]);
+  });
+
+  it("restores all published rules past the mixed feed and groups coverage limits without adding batch counts", async () => {
+    const repo = project();
+    offerAccess();
+    const id = await startAnalysis(repo);
+    const rows = Array.from({ length: 56 }, (_, i) => ({ entryId: "mx_example" + i, claim: "Saved rule " + i, status: "active" }));
+    const save = writer.db.prepare("INSERT OR REPLACE INTO settings VALUES(?,?,?)");
+    save.run(repo.id, reviewRowsKey(id), JSON.stringify(rows));
+    save.run(repo.id, deepRulesKey(id), JSON.stringify([
+      ...rows.slice(-49).map(({ entryId, claim }, i) => ({ id: "rule-" + i, text: claim, entryId, status: "trial" })),
+      ...Array.from({ length: 11 }, (_, i) => ({ id: "drop-" + i, text: "Candidate " + i, status: "dropped" })),
+    ]));
+    save.run(repo.id, activityKey(id), JSON.stringify({ stage: 0, reading: { done: 2, total: 9, unit: "pull requests" } }));
+    writer.db.prepare("UPDATE jobs SET state='done with gaps', results=56, checkpoint=? WHERE id=?").run(JSON.stringify({
+      recovered: 1, outcome: { sources: 1517, learned: 56, keptAutomatically: 56, toConfirm: 0, dropped: 20 },
+      gaps: [
+        "Local history was limited to the newest 2000 commits.",
+        "Some changed paths exceeded the file page limit.",
+        "Some authors' write access could not be verified.",
+        "The thread page limit left 1 review threads unread.",
+        "Privacy checks withheld 2 source texts.",
+        "Privacy checks withheld 1 source text.",
+        "Some discussion comments or reviews exceeded the page limit.",
+        "The thread page limit left 2 review threads unread.",
+        "Privacy checks withheld 3 source texts.",
+        "Analyses 1,625 of the 2,089 pull requests with comments from people (the newest); the rest would pass the run's limit.",
+        "Recent merged pull requests could not be read, so process rules keep their last check.",
+      ],
+    }), id);
+    const run = await liveAnalysis(repo);
+    expect(run?.outcome).toEqual({ sources: 1517, learned: 56, trials: 56, dropped: 20 });
+    expect(run?.rulesIncomplete).toBe(false);
+    expect(run?.rules).toHaveLength(67);
+    expect(new Set(run?.rules.filter(rule => rule.status === "trial").map(rule => rule.entryId))).toEqual(new Set(rows.map(row => row.entryId)));
+    expect(run?.rules.filter(rule => rule.status === "dropped")).toHaveLength(11);
+    expect(run?.gaps?.map(row => row.label)).toEqual(["Pull requests", "Commit history", "Permissions", "Privacy", "Process rules", "Page limits"]);
+    expect(run?.gaps?.[0]?.detail).toMatch(/1,625 of 2,089.*464 older/u);
+    expect(run?.gaps?.[1]?.detail).toContain("2,000 commits");
+    expect(run?.gaps?.[3]?.detail).not.toMatch(/\d/u);
+    expect(run?.gaps?.[4]?.detail).toContain("recent merges");
+    expect(run?.gaps?.[5]?.detail).toMatch(/changed files.*review threads.*comments and reviews/u);
+    expect(run?.progress).toBeUndefined();
+    expect(run?.stage).toBeUndefined();
+    expect(run?.resumed).toBeFalsy();
+    expect(MachineJobsSchema.parse(await (await request("/jobs")).json()).find(job => job.id === id)?.progress).toBeUndefined();
+  });
+
+  it("flags a partial report beyond the saved review page, including a legacy run without totals", async () => {
+    const repo = project();
+    offerAccess();
+    const id = await startAnalysis(repo);
+    const rows = Array.from({ length: 205 }, (_, i) => ({ entryId: "mx_example" + i, claim: "Saved rule " + i, status: "active" }));
+    const save = writer.db.prepare("INSERT OR REPLACE INTO settings VALUES(?,?,?)");
+    save.run(repo.id, reviewRowsKey(id), JSON.stringify(rows.slice(-200)));
+    save.run(repo.id, reviewRowsKey(id) + ".overflow", JSON.stringify(rows.slice(0, 5)));
+    save.run(repo.id, deepRulesKey(id), JSON.stringify(Array.from({ length: 60 }, (_, i) =>
+      ({ id: "drop-" + i, text: "Candidate " + i, status: "dropped" }))));
+    const finish = writer.db.prepare("UPDATE jobs SET state='done', checkpoint=? WHERE id=?");
+    finish.run(JSON.stringify({ outcome: { learned: 205, keptAutomatically: 205, dropped: 3 } }), id);
+    const run = await liveAnalysis(repo);
+    expect(run?.rules).toHaveLength(260);
+    expect(run?.rulesIncomplete).toBe(true);
+    expect(run?.outcome).toMatchObject({ learned: 205, trials: 205, dropped: 60 });
+    finish.run(JSON.stringify({ v2: { counts: {
+      "harvested.doc": 6, "harvested.adr": 1, "gate.drop-stale": 47, "gate.drop-generic": 18, "gate.drop-invalid": -99,
+    } } }), id);
+    expect(await liveAnalysis(repo)).toMatchObject({ rulesIncomplete: true, outcome: { sources: 7, trials: 200, dropped: 65 } });
+  });
+
+  it("deduplicates legacy entries and withholds malformed gaps, private text and cancelled results", async () => {
+    const repo = project();
+    offerAccess();
+    const id = await startAnalysis(repo);
+    const save = writer.db.prepare("INSERT OR REPLACE INTO settings VALUES(?,?,?)");
+    const entryId = "mx_example1";
+    const saved = { entryId, status: "active", claim: "<private>private excerpt</private>", link: "internal-link" };
+    const drop = { id: "worker diagnostic", text: "Candidate", status: "dropped", reason: "password=private-reason" };
+    save.run(repo.id, reviewRowsKey(id), JSON.stringify([saved, saved, null, { entryId: "mx_example2", status: "active", claim: {} },
+      { entryId: "mx_example3", status: "proposed", claim: "New rule", source: "internal-link" }]));
+    save.run(repo.id, deepRulesKey(id), JSON.stringify([null, {}, drop, drop,
+      { id: "bad", status: "invalid", text: "worker diagnostic" },
+      { id: "trial1", status: "trial", entryId, text: "private excerpt" },
+      { id: "trial2", status: "trial", entryId, text: "private excerpt" },
+      { id: "checking", status: "checking", text: "worker diagnostic" }]));
+    writer.db.prepare("UPDATE jobs SET state='done with gaps', checkpoint=? WHERE id=?").run(JSON.stringify({
+      outcome: { sources: -1, learned: "unknown", keptAutomatically: -1, dropped: {} },
+      gaps: [null, "worker diagnostic", "Learning left out private excerpt to stay within its limit.",
+        "Local history was limited to the newest 3,00 commits."],
+      wouldFire: [null, { entryId, commit: "abcd123", path: "C:/private excerpt" },
+        { entryId, commit: "abc1234", path: "src/file.ts", line: -1 }],
+    }), id);
+    const run = await liveAnalysis(repo);
+    expect(run?.outcome).toEqual({ sources: 0, learned: 2, trials: 1, dropped: 1 });
+    expect(run?.rules).toHaveLength(3);
+    expect(run?.rulesIncomplete).toBe(true);
+    expect(run?.questions).toHaveLength(1);
+    expect(run?.wouldFire).toEqual([{ entryId, commit: "abc1234", path: "src/file.ts" }]);
+    expect(run?.gaps?.map(row => row.label)).toEqual(["Run limit", "Other checks"]);
+    expect(JSON.stringify(run)).not.toMatch(/private excerpt|private-reason|worker diagnostic|internal-link/u);
+    save.run(repo.id, reviewRowsKey(id), "{");
+    writer.db.prepare("UPDATE jobs SET checkpoint='{}' WHERE id=?").run(id);
+    const summary = writer.db.prepare("INSERT INTO job_results(job_id,batch,summary) VALUES(?,?,?)");
+    summary.run(id, 0, "worker diagnostic");
+    expect((await liveAnalysis(repo))?.gaps).toEqual([{ label: "Other checks", detail: expect.not.stringContaining("worker diagnostic") }]);
+    summary.run(id, 1, "Source access changed. Run mex learn to start it again.");
+    expect((await liveAnalysis(repo))?.gaps?.[0]?.label).toBe("Source access");
+    writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({ rawPurged: true }), id);
+    expect((await liveAnalysis(repo))?.gaps?.[0]?.label).toBe("Interrupted run");
+    writer.db.prepare("UPDATE jobs SET state='cancelled' WHERE id=?").run(id);
+    const stopped = await liveAnalysis(repo);
+    expect(stopped).toMatchObject({ state: "cancelled", rules: [], questions: [] });
+    expect(stopped?.gaps).toBeUndefined();
+    expect(stopped?.outcome).toBeUndefined();
   });
 
   it("L1 finishes the first repo before the second and keeps their order across worker restart", async () => {

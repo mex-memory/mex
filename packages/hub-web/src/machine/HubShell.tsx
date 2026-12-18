@@ -1,7 +1,7 @@
 import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { setupUnfinished, type MachineHookGuard, type MachineProject, type MachineRepoSetup } from "@mex/hub-contracts/machine";
 import { useQuery } from "@tanstack/react-query";
-import { Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, Route, Routes, useLocation, useNavigate } from "react-router-dom";
 import { Button } from "../components/primitives/button";
 import type { DashboardSession } from "./api";
 import { pageHash } from "./connection";
@@ -18,7 +18,7 @@ import { dashboardLocation, dashboardPath, dashboardRoutes, repoPrefix, routePat
 import { getSetup, type ChooseRepoActions } from "./setup-api";
 import { dashboardTitle } from "./title";
 import type { AgentsPreview, HomeOverview, HubJob, HubPreview, JobAction, KnowledgePreview, MachineAgent, ReviewPreview, SettingsPreview, SetupPreview } from "./types";
-import { HubBanners, type PageLoad } from "./ui";
+import { ControlToast, HubBanners, type PageLoad } from "./ui";
 import styles from "./machine.module.css";
 import "./activity-header.css";
 
@@ -115,6 +115,15 @@ export function HubShell(props: HubShellProps) {
   return <LiveHubShell {...props} scope={scope} onHome={page === "home"} />;
 }
 
+function codexCheckMessage(agent?: MachineAgent) {
+  if (agent?.state === "needsApproval") return; // The approval card stays visible with instructions.
+  if (agent?.trust === "approved") return "Codex hooks approved for this profile.";
+  if (agent?.problem?.code === "agent-hooks-disabled") return "Hooks are off in this Codex profile.";
+  if (agent?.problem?.code === "codex-hook-disabled") return "A mex hook is off in this Codex profile.";
+  if (agent?.problem?.code === "command-unavailable") return "The Codex hook command is unavailable.";
+  return "mex couldn’t verify hook approval in this Codex profile.";
+}
+
 function LiveHubShell({ checkSession, reportDataError, scope, onHome, ...props }: ShellProps & {
   scope: Scope;
   onHome: boolean;
@@ -136,6 +145,20 @@ function LiveHubShell({ checkSession, reportDataError, scope, onHome, ...props }
     enabled: !!repoId, placeholderData: undefined,
   });
   const changeJob = useJobActions(props.session.csrfToken, reportDataError);
+  // The approval card also disappears if a hook was disabled or couldn't be
+  // verified. Announce the result outside the card while it still matches.
+  const [checked, setChecked] = useState<string>();
+  const codex = agents.data?.agents?.find(agent => agent.id === "codex");
+  const warning = codex?.trust !== "approved";
+  const current = checked && checked === codexCheckMessage(codex);
+  const controlsLive = { events, csrfToken: props.session.csrfToken, reportDataError,
+    onCodexChecked: (agent?: MachineAgent) => setChecked(codexCheckMessage(agent)) };
+  useEffect(() => { setChecked(undefined); }, [pathname]);
+  useEffect(() => {
+    if (!checked || warning) return;
+    const timer = setTimeout(() => setChecked(undefined), 5_000);
+    return () => clearTimeout(timer);
+  }, [checked, warning]);
 
   useEffect(() => {
     for (const error of [home.error, jobs.error, waiting.error, agents.error, setup.error]) {
@@ -143,15 +166,19 @@ function LiveHubShell({ checkSession, reportDataError, scope, onHome, ...props }
     }
   }, [home.error, jobs.error, waiting.error, agents.error, setup.error, reportDataError]);
 
-  return <HubLayout {...props} events={events} scope={scope} data={{
+  return <><HubLayout {...props} events={events} scope={scope} data={{
     overview: home.data, jobs: jobs.data, changeJob, reviewCount: waiting.data,
     detectedAgents: agents.data?.agents, hookGuard: agents.data?.hookGuard, repoSetup: setup.data?.repo,
-    controlsLive: { events, csrfToken: props.session.csrfToken, reportDataError },
-    reviewLive: { events, csrfToken: props.session.csrfToken, reportDataError },
+    controlsLive, reviewLive: controlsLive,
     knowledgeLive: { events, csrfToken: props.session.csrfToken, reportDataError },
     homeLoad: { loading: home.isPending, error: home.isError, retry: () => void home.refetch() },
     jobsLoad: { loading: jobs.isPending, error: jobs.isError, retry: () => void jobs.refetch() },
-  }} />;
+  }} />
+    <ControlToast dismissLabel="Dismiss approval message" onDismiss={() => setChecked(undefined)} warning={warning}
+      message={current && (warning ? !pathname.startsWith(dashboardPath("agents")) && <>
+        {checked} <Link to={dashboardPath("agents") + "/codex"}>Review Codex settings</Link>
+      </> : checked)} />
+  </>;
 }
 
 function KnowledgeHeader({ title, action }: {
@@ -315,7 +342,7 @@ function HubLayout({ session, projects, projectsError, retryProjects, connection
 
   return (
     <DashboardFrame active={section} addRepo={() => navigate(addRepoHref)} main={main} project={scope.selected} projects={projects}
-      sectionHref={target => sectionPath(target, scope.selected?.id) + fixtureSearch} session={session}
+      sectionHref={target => sectionPath(target, scope.selected?.id) + fixtureSearch}
       setup={showSetup} switchRepo={switchRepo}>
       {page === "setup" ? setupNotices : notices}
       {projectsError && !connectionLost && (

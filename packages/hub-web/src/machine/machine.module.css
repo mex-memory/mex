@@ -399,6 +399,8 @@
   font-size: 13px;
 }
 
+.toast[data-warning] > svg { color: var(--warning); }
+.toast a { color: var(--link); text-underline-offset: 2px; }
 .toast > svg {
   width: 16px;
   height: 16px;

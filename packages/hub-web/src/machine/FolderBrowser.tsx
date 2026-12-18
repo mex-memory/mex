@@ -124,16 +124,19 @@ export function FolderBrowser({ id, list, selected, add, busy, chooseFolder }: {
         <ul className={styles.folders} role="list">
           {result.folders.map((folder, index) => {
             const picked = selected.has(folderKey(folder.path));
+            const place = !chooseFolder && !current && folder.canOpen;
             const status = chooseFolder ? (picked ? "Selected" : undefined) : folderStatus(folder);
             return (
               <li className={styles.folderRow} key={folder.path}>
                 {folder.canOpen
                   ? <button aria-label={`Open ${folder.name}`} className={styles.openFolder} disabled={pending || busy} aria-describedby={waitReason} type="button"
-                      ref={focus === index ? firstNew : undefined} onClick={() => void load(folder.path)}>{folder.name}</button>
+                      ref={focus === index ? firstNew : undefined} onClick={() => void load(folder.path)}>
+                      <ChevronRight aria-hidden="true" />{folder.name}
+                    </button>
                   : <span className={styles.openFolder}>{folder.name}</span>}
                 <div className={styles.folderActions}>
                   <span className={styles.rowDetail}>
-                    {status ?? (chooseFolder ? "" : picked ? "Selected" : folder.git ? "Git repository" : "Folder")}
+                    {place ? "Open" : status ?? (chooseFolder ? "" : picked ? "Selected" : folder.git ? "Git repository" : "Folder")}
                   </span>
                   {(chooseFolder ? folder.canOpen : folder.git && folder.canAdd) && !picked && <button className={styles.smallAction} disabled={pending || busy} aria-describedby={waitReason} type="button"
                     aria-label={`${chooseFolder ? "Use" : "Add"} ${folder.name}`} onClick={() => void pick(folder.path)}>{chooseFolder ? "Use" : "Add"}</button>}

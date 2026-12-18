@@ -17,13 +17,23 @@
 .reading span { min-width: 0; }
 .reading svg { color: var(--link); }
 .ruleList li { display: flex; justify-content: space-between; align-items: flex-start; gap: 7px 18px; flex-wrap: wrap; padding: 12px 16px; }
-.ruleText { flex: 1 1 280px; min-width: 0; }
+.ruleText { flex: 1 1 280px; min-width: 0; line-height: 1.5; }
+.ruleText code { font-family: var(--font-mono); font-size: .88em; }
+.ruleLink { color: var(--foreground); text-decoration: none; }
+.ruleLink svg { display: inline; vertical-align: -.12em; width: .94em; height: .94em; color: var(--link); }
+.ruleLink:hover, .ruleLink:focus-visible { color: var(--link); text-decoration: underline; text-underline-offset: .16em; }
 .ruleText p { font-size: 13px; color: var(--muted-foreground); margin: 3px 0 0; }
 .ruleText strong { font-weight: 500; }
 .ruleState { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--muted-foreground); }
 .ruleState[data-state="trial"] svg { color: var(--success); }
 .ruleState[data-state="question"] svg { color: var(--warning); }
 .ruleState[data-state="dropped"] svg { color: var(--destructive); }
+.coverage { border-top: 1px solid var(--border); padding-top: 12px; font-size: 14px; line-height: 1.5; }
+.coverage p strong { display: block; font-weight: 600; }
+.coverage summary { cursor: pointer; width: fit-content; color: var(--link); margin-top: 8px; }
+.coverage dl { display: grid; gap: 10px; margin: 10px 0 0; }
+.coverage dt { font-weight: 600; }
+.coverage dd { margin: 0; }
 .dropped summary { cursor: pointer; color: var(--link); padding-block: 8px; width: fit-content; }
 .dropped[open] summary { margin-bottom: 6px; }
 .stopAction { color: var(--foreground); background: var(--danger-soft); border-color: var(--destructive); }

@@ -127,7 +127,7 @@ function KnowledgeSummary({ counts, total, browseHref, onToggle, breakdown }: {
         {breakdown && <span className={styles.breakdown}>{[
           breakdown.personal && number.format(breakdown.personal) + " personal",
           breakdown.team && number.format(breakdown.team) + " team",
-          breakdown.trial && number.format(breakdown.trial) + " on trial",
+          breakdown.trial && number.format(breakdown.trial) + " temporary",
         ].filter(Boolean).join(" · ")}</span>}
         {browseHref && total > 0 && (
           <Link className={shared.textLink} to={browseHref}>View all items <ArrowRight aria-hidden="true" /></Link>
@@ -161,7 +161,7 @@ function KnowledgeRow({ item, href, repo, active }: { item: KnowledgeItem; href:
         <Link aria-current={active ? "page" : undefined} className={styles.itemLink} data-item-key={item.key} to={href}><CodeText text={item.oneLine} /></Link>
         <div className={styles.itemMeta}>
           {knowledgeSourceLabels[origin]}{repo && <> · {repo}</>}
-          {item.trial && <span className={styles.trialTag}>Trial</span>}
+          {item.trial && <span className={styles.trialTag}>{item.status === "upToDate" ? "Live" : "Temporary"}</span>}
         </div>
       </td>
       <td><KnowledgeStatusLabel className={styles.status} status={item.status} /></td>
@@ -220,7 +220,7 @@ function ForgottenView({ items, repoNames, backHref, titleRef, load, loadMore, f
       <Link className={`${shared.textLink} ${styles.back}`} to={backHref}><ArrowLeft aria-hidden="true" /> Knowledge</Link>
       <header className={styles.forgottenHeader}>
         <h2 ref={titleRef} tabIndex={-1}>Forgotten or dropped</h2>
-        <p className={shared.muted}>Agents no longer receive these items.{items.some(item => item.restorable) && " You can restore dropped trials."}</p>
+        <p className={shared.muted}>Agents no longer receive these items.{items.some(item => item.restorable) && " You can restore dropped items when a copy is available."}</p>
       </header>
       {load && <KnowledgeLoad label="forgotten or dropped items" load={load} />}
       <KnowledgePartial partial={partial} repoNames={repoNames} />
@@ -241,7 +241,7 @@ function ForgottenView({ items, repoNames, backHref, titleRef, load, loadMore, f
                     <td>
                       <strong>{disposition === "dropped" ? "Dropped" : "Forgotten"}</strong>{reason && <p>{reason}</p>}
                       {restorable && restore && <div className={styles.forgottenAction}>
-                        <Button size="sm" type="button" variant="outline" disabled={!!restoring && !restoring.error} title={busy ? "Restoring this trial…" : undefined}
+                        <Button size="sm" type="button" variant="outline" disabled={!!restoring && !restoring.error} title={busy ? "Restoring this item…" : undefined}
                           aria-label={`Restore ${oneLine ?? id}`}
                           onClick={() => {
                             setRestoring({ key });
@@ -446,7 +446,7 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
         const reply = await knowledge.restoreItem!({ key: `${item.repoId}:${item.audience}:${item.id}` }, onRetry);
         if (reply.type !== "ok") throw new Error("Trial changed");
         if (activeLocation.current !== location) return;
-        setNotice("Trial restored. mex gives it to your agents again.");
+        setNotice("Item restored to Knowledge.");
         navigate(itemHref(reply.item, browseParams));
       })} />
     {addDialog}
@@ -481,7 +481,7 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
             <FilterMenu all="All sources" choices={sourceOptions} label="Source" onSelect={(value) => changeFilter("source", value)} value={filters.source} />
             <FilterMenu all="Everyone" choices={audienceOptions} label="Who" onSelect={(value) => changeFilter("audience", value)} value={filters.audience} />
             <label className={styles.trialFilter}>
-              <input checked={Boolean(filters.trial)} onChange={event => changeFilter("trial", event.target.checked ? "true" : "")} type="checkbox" /> On trial
+              <input checked={Boolean(filters.trial)} onChange={event => changeFilter("trial", event.target.checked ? "true" : "")} type="checkbox" /> Temporary items
             </label>
             {!project && (
               <FilterMenu all="Workspace" choices={projects.map(({ id, name }) => ({ value: id, label: name }))} label="Repo" onSelect={(value) => changeFilter("repo", value)} value={filters.repoId} />

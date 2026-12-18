@@ -298,12 +298,14 @@ describe("mex dashboard", () => {
     expect(window.sessionStorage.getItem("mex-launch-folder")).toBeNull();
   });
 
-  it("O3 displays the custom mex home path only when the server marks it nondefault", async () => {
+  it("O3 keeps the custom mex home path out of the sidebar", async () => {
     const path = "\\\\wsl$\\Ubuntu\\home\\someone\\.mex";
     mockHub({ session: { ...liveSession, home: { path, isDefault: false } } });
     renderHub();
-    expect(await screen.findByText(path)).toBeVisible();
-    expect(screen.getByText("mex data folder")).toContainElement(screen.getByText(path));
+    const sidebar = await screen.findByRole("complementary", { name: "mex" });
+    expect(sidebar).not.toHaveTextContent("mex data folder");
+    expect(sidebar).not.toHaveTextContent(path);
+    expect(sidebar.querySelector("footer")).toBeNull();
   });
 
   it("O3 omits the path for a default mex home", async () => {

@@ -159,7 +159,7 @@ function KnowledgePanel({ summary, updating, href }: { summary?: Knowledge; upda
       <p className={styles.breakdown}>{[
         summary.onlyYou && `${number.format(summary.onlyYou)} personal`,
         summary.team && `${number.format(summary.team)} team`,
-        summary.onTrial && `${number.format(summary.onTrial)} on trial`,
+        summary.onTrial && `${number.format(summary.onTrial)} temporary`,
       ].filter(Boolean).join(" · ")}</p>
     </> : <div className={styles.empty}>
       <p>No knowledge saved yet.</p>
@@ -196,12 +196,13 @@ function FinishedRun({ run, repo, href }: { run: MachineDeepRun; repo?: string; 
   return <HomeCard className={styles.deep} title={analysisResultTitle(run)}>
     {repo && <p className={styles.muted}><code>{repo}</code></p>}
     {detail && <p>{detail}</p>}
-    {!!run.wouldFire?.length && <><h3>These would have fired on your last commits</h3><ul>
+    {run.state === "done with gaps" && <p>{run.gaps?.[0]?.detail ?? "Some sources or checks were skipped."}</p>}
+    {!!run.wouldFire?.length && <><h3>Where these rules would have applied</h3><ul>
       {run.wouldFire.map(({ entryId, commit, path, line }) => <li key={entryId}>
         {run.rules.find(rule => rule.entryId === entryId)?.text} <code>{commit} · {path}{line ? ":" + line : ""}</code></li>)}
     </ul></>}
     {!!run.questions.length && <><h3>Questions for you</h3><ul>{run.questions.map(question => <li key={question.id}>{question.text}</li>)}</ul></>}
-    <Link to={href}>{run.outcome?.learned ? "See the rules" : "View results"} <ArrowRight aria-hidden="true" /></Link>
+    <Link to={href}>{run.state === "done with gaps" ? "See results and gaps" : run.outcome?.learned ? "See the rules" : "View results"} <ArrowRight aria-hidden="true" /></Link>
   </HomeCard>;
 }
 

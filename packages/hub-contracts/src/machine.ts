@@ -590,7 +590,19 @@ export const MachineSetupFolderSchema = z.object({
 export const MachineSetupCandidateSchema = MachineSetupFolderSchema.extend({
   agents: z.array(z.object({ agent: z.enum(["claude-code", "codex"]), lastAt: isoTimeSchema })).max(2),
 });
-export const MachineSetupCandidatesSchema = z.object({ candidates: z.array(MachineSetupCandidateSchema).max(50).readonly() });
+export const MachineSetupCandidatesSchema = z.object({
+  candidates: z.array(MachineSetupCandidateSchema).max(50).readonly(),
+  nativePicker: z.boolean().optional(),
+});
+
+export const MachinePickFolderRequestSchema = z.object({}).strict();
+export const MachinePickFolderSchema = z.discriminatedUnion("status", [
+  z.object({ status: z.literal("picked"), path: setupPath }),
+  z.object({ status: z.literal("cancelled") }),
+  z.object({ status: z.literal("unavailable") }),
+  z.object({ status: z.literal("busy") }),
+]);
+export type MachinePickFolder = z.infer<typeof MachinePickFolderSchema>;
 
 /** `path: null` lists the starting places: drives on Windows, and the home folder and the root elsewhere. */
 export const MachineSetupFoldersRequestSchema = z.object({ path: setupPath.nullable(), after: z.string().min(1).max(1_024).optional() }).strict();
@@ -723,7 +735,7 @@ export const MachineAgentSchema = z.object({
   detected: z.boolean().optional(),
   statusNote: machineLabelSchema.optional(),
   /** blocked: something only the person or their administrator can change stops the hooks. */
-  state: z.enum(["working", "needsRepair", "needsApproval", "blocked", "notSetUp", "notFound"]),
+  state: z.enum(["working", "installed", "needsRepair", "needsApproval", "blocked", "notSetUp", "notFound"]),
   hooks: z.object({
     canVerify: z.boolean(),
     events: z.array(z.object({
@@ -731,6 +743,7 @@ export const MachineAgentSchema = z.object({
       status: z.enum(["installed", "missing", "unverified"]),
     })).max(32),
   }),
+  /** Current Codex profile approval. A hook seen in a past session is separate evidence. */
   trust: z.enum(["approved", "needsApproval", "unknown"]),
   lastFiredAt: isoTimeSchema.nullable(),
   errors: z.array(z.object({ at: isoTimeSchema, message: machineLabelSchema })).max(5),
@@ -1089,7 +1102,9 @@ export const MachineDeepRunSchema = z.object({
       ahead: z.object({ name: z.string() }).optional(),
     }).optional(),
     error: z.string().optional(), canRetry: z.boolean(),
-    rules: z.array(deepRule).max(60),
+    gaps: z.array(z.object({ label: z.string().max(64), detail: z.string().max(512) })).max(24).optional(),
+    rules: z.array(deepRule).max(260),
+    rulesIncomplete: z.boolean().optional(),
     questions: z.array(deepRule).max(5),
     outcome: z.object({ sources: countSchema, learned: countSchema, dropped: countSchema, trials: countSchema }).optional(),
     wouldFire: z.array(z.object({ entryId: z.string(), commit: z.string(), path: z.string(), line: countSchema.optional() })).max(3).optional(),

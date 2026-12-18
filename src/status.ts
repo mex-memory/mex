@@ -9,7 +9,8 @@ import { EVENTS, installSettings, object, parseSettings, type Agent } from "./in
 import { binaryFileName, selfTestBinary } from "./hooks/shim/binary.js";
 import { openHooksReadOnly, openRecordReadOnly, recordLocation, type CheckoutRow, type RecordReader } from "./record/index.js";
 import { HOOK_ERROR_CODES, readHookErrors, type HookErrors } from "./record/hook-errors.js";
-import { readHookGuardRecords } from "./install/hook-guard.js";
+import { currentGuardRecords } from "./install/hook-guard.js";
+import { diagnoseAgentHooks } from "./install/hook-diagnosis.js";
 import { realPath } from "./record/project.js";
 import type { LocationOptions } from "./record/location.js";
 import { listJobs, ownerPid, processAlive, type JobRow } from "./record/jobs.js";
@@ -43,6 +44,7 @@ export interface StatusView {
   defaultsReport?: DefaultsReport;
   repository: { state: Switch; capture: Switch } | null;
   agents: AgentStatus[];
+  codexApproval?: "approved" | "needsApproval" | "disabled" | "unknown";
   agentsComingLater?: string[];
   binary: { state: "native" | "missing" | "unknown"; version?: string };
   hookErrors: HookErrors | null;
@@ -135,8 +137,6 @@ export function readStatus(options: StatusOptions = {}): StatusView {
     knowledge: null, background: null, modelUse: null };
   const setAside = location ? attempt(() => readSetAside(location.directory)) : null;
   if (setAside?.length) view.hooksSetAside = setAside;
-  const questions = attempt(() => readHookGuardRecords({ ...options, env }).needsYou.length);
-  if (questions) view.hookQuestions = questions;
   try {
     view.outputLevers = (env.MEX_LEVERS === "on" || env.MEX_LEVERS !== "off" && reader?.setting("global", "levers.output") === "on") ? "on" : "off";
     const detected = detectAgents({ env, includeSessions: false }).filter(agent => agent.installed);
@@ -146,6 +146,15 @@ export function readStatus(options: StatusOptions = {}): StatusView {
     for (const agent of ["claude-code", "codex"] as const) {
       view.agents.push((rows && attempt(() => installedAgent(agent, rows))) || { agent, installed: null, events: null });
     }
+    const codex = view.agents.some(agent => agent.agent === "codex" && agent.installed)
+      ? attempt(() => diagnoseAgentHooks("codex", { ...options, env, powershell: () => undefined })) : null;
+    if (codex) {
+      const code = codex.cause?.code;
+      view.codexApproval = codex.codexApproved ? "approved" : code === "codex-approval-required" ? "needsApproval"
+        : code === "codex-hook-disabled" || code === "agent-hooks-disabled" ? "disabled" : "unknown";
+    }
+    const questions = attempt(() => currentGuardRecords({ ...options, env }, codex).needsYou.length);
+    if (questions) view.hookQuestions = questions;
     view.binary = attempt(() => {
       if (!location) throw new Error("Unknown location");
       const binary = env.MEX_HOOK_BINARY ?? join(location.home, "bin", binaryFileName());
@@ -377,7 +386,11 @@ export function formatStatus(view: StatusView, options: { now?: number; ascii?: 
     `Agent defaults ${view.agentDefaults}. Change with mex config set agent.defaults ${view.agentDefaults === "on" ? "off" : "on"}.`,
     ...(view.repository?.state === "on" && view.defaultsReport?.enabled ? [defaultsSummary(view.defaultsReport)] : []), "");
   lines.push("Agents");
-  for (const agent of view.agents) lines.push(`  ${agent.installed ? "✓" : "!"} ${NAMES[agent.agent]}: ${agent.installed === null ? "unknown" : agent.installed ? `hooks installed (${agent.events} events)` : `hooks not installed or incomplete (${agent.events} events)`}${agent.lastCall ? ` · last call ${ago(agent.lastCall, now)}` : ""}${agent.agent === "codex" && agent.installed ? " · trust them once in Codex (/hooks, or Review hooks in the app)" : ""}`);
+  for (const agent of view.agents) lines.push(`  ${agent.installed ? "✓" : "!"} ${NAMES[agent.agent]}: ${agent.installed === null ? "unknown" : agent.installed ? `hooks installed (${agent.events} events)` : `hooks not installed or incomplete (${agent.events} events)`}${agent.lastCall ? ` · last call ${ago(agent.lastCall, now)}` : ""}`);
+  if (view.codexApproval === "needsApproval") lines.push("  Approve MEX hooks in this Codex profile with /hooks or Review hooks in the app.");
+  if (view.codexApproval === "disabled") lines.push("  Hooks are turned off in this Codex profile.");
+  if (view.codexApproval === "unknown") lines.push("  MEX couldn’t verify hook approval in this Codex profile.");
+  if (view.codexApproval === "approved") lines.push("  Codex hooks approved for this profile.");
   for (const name of view.agentsComingLater ?? []) lines.push(`  ${name} ${AGENT_SUPPORT_LATER}`);
   lines.push(`  ${view.binary.state === "native" ? "✓" : "!"} Hook binary ${view.binary.state === "native" ? `${view.binary.version || "unknown version"} (native)` : view.binary.state}`);
   const errors = view.hookErrors;
@@ -422,7 +435,6 @@ export function formatStatus(view: StatusView, options: { now?: number; ascii?: 
   lines.push(u ? `  Model use for MEX this week: ${u.runs} runs, ${u.percent === null ? "share of your usage unknown" : `about ${u.percent.toFixed(1)}% of your usage`} (cap ${u.capPercent}%)` : "  Model use: unknown");
   const problems = statusProblems(view, now);
   lines.push("", "Problems", ...(problems.length ? problems.map(problem => `  ✗ ${problem}`) : ["  No recorded problems."]));
-  if (view.agents.some(agent => agent.agent === "codex" && agent.installed && !agent.lastCall)) lines.push("  Codex hook trust is unknown: open Codex, run /hooks.");
   lines.push("", view.repository ? 'Next: mex note "<fact>" adds a note · mex off turns MEX off here' : "Next: run mex in a repo to turn MEX on there");
   const text = lines.join("\n");
   return options.ascii ? text.replace(/·/gu, "-").replace(/✓/gu, "ok").replace(/✗/gu, "!") : text;

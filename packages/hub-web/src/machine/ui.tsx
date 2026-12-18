@@ -1,6 +1,6 @@
 import { OPEN_MEX_COMMAND } from "@mex/hub-contracts/machine";
 import { useState, type ReactNode, type Ref } from "react";
-import { Check, CircleCheck, Copy, Monitor, Moon, RefreshCw, Sun, Terminal, WifiOff, X } from "lucide-react";
+import { Check, CircleAlert, CircleCheck, Copy, Monitor, Moon, RefreshCw, Sun, Terminal, WifiOff, X } from "lucide-react";
 import type { HubEventState } from "./data";
 import { nextThemePreference, useThemePreference } from "./theme";
 import { Alert, AlertTitle } from "../components/primitives/alert";
@@ -140,12 +140,14 @@ export function HubBanners({ stopped, updatedTo, terminal = false, events }: {
   );
 }
 
-export function ControlToast({ message, dismissLabel, onDismiss }: { message: string; dismissLabel: string; onDismiss: () => void }) {
+export function ControlToast({ message, dismissLabel, onDismiss, warning }: {
+  message: ReactNode; dismissLabel: string; onDismiss: () => void; warning?: boolean;
+}) {
   return (
     <div aria-live="polite" className={styles.toastRegion}>
       {message && (
-        <div className={styles.toast}>
-          <CircleCheck aria-hidden="true" />
+        <div className={styles.toast} data-warning={warning || undefined}>
+          {warning ? <CircleAlert aria-hidden="true" /> : <CircleCheck aria-hidden="true" />}
           <span>{message}</span>
           <Button aria-label={dismissLabel} onClick={onDismiss} size="icon-sm" type="button" variant="ghost"><X aria-hidden="true" /></Button>
         </div>

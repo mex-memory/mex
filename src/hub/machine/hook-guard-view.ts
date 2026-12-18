@@ -1,7 +1,7 @@
 import type { MachineHookGuard, MachineHookGuardNeed, MachineHookProblems } from "@mex/hub-contracts/machine";
 import { homedir } from "node:os";
-import { GUARD_NAMES } from "../../install/hook-diagnosis.js";
-import { readHookGuardRecords, type HookGuardNeed } from "../../install/hook-guard.js";
+import { GUARD_NAMES, type HookDiagnosis } from "../../install/hook-diagnosis.js";
+import { currentGuardRecords, type HookGuardNeed } from "../../install/hook-guard.js";
 import type { GuardAgent } from "../../install/hook-policy.js";
 import { HOOK_DAY_MS, HOOK_ERROR_CODES, hookErrorEscalations, readHookErrors } from "../../record/hook-errors.js";
 import { recordLocation, type LocationOptions } from "../../record/location.js";
@@ -11,6 +11,7 @@ const AGENTS: readonly GuardAgent[] = ["claude-code", "codex"];
 
 /** Causes only the person, their agent or their administrator can change. MEX never edits around them. */
 const OUTSIDE_MEX = new Set(["managed-hooks-only", "repo-hooks-disabled", "agent-hooks-disabled", "codex-approval-required",
+  "codex-hook-disabled", "codex-approval-unknown",
   "settings-syntax", "settings-permission", "settings-protected", "powershell-blocked"]);
 
 export function fixableByMex(code: string): boolean {
@@ -20,6 +21,7 @@ export function fixableByMex(code: string): boolean {
 export interface HookViewOptions extends LocationOptions {
   env?: NodeJS.ProcessEnv;
   userHome?: string;
+  entry?: string;
   version?: string;
   platform?: NodeJS.Platform;
 }
@@ -57,10 +59,9 @@ function needView(need: HookGuardNeed, options: HookViewOptions): MachineHookGua
  * The dashboard's read of the hook guard: restores for Activity and open questions for "needs you".
  * Read-only; the background process and `mex` commands run the checks.
  */
-export function readHookGuardView(options: HookViewOptions): MachineHookGuard {
-  const home = recordLocation({ ...options, create: false }).home;
+export function readHookGuardView(options: HookViewOptions, codex?: HookDiagnosis | null): MachineHookGuard {
   try {
-    const records = readHookGuardRecords({ home, env: options.env });
+    const records = currentGuardRecords(options, codex);
     return {
       activity: records.activity.slice(0, 64).map(({ id, agent, at, events, message }) => ({ id, agent, at, events, message })),
       needsYou: records.needsYou.slice(0, 32).map(need => needView(need, options)),

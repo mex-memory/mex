@@ -39,7 +39,7 @@ function setup(changes: Partial<MachineRepoSetup> = {}): MachineRepoSetup {
   };
 }
 
-function app(path: string, mock: (url: string, init?: RequestInit) => Response | undefined, events?: typeof EventSource) {
+function app(path: string, mock: (url: string, init?: RequestInit) => Response | Promise<Response> | undefined, events?: typeof EventSource) {
   const fetch = vi.fn(async (url: string, init?: RequestInit) => {
     const response = mock(url, init);
     if (response) return response;
@@ -78,6 +78,114 @@ function problem(status: number, code: string, detail: string) {
 const steps = () => within(screen.getByRole("region", { name: "Setup steps" }));
 
 afterEach(() => { vi.unstubAllGlobals(); vi.restoreAllMocks(); vi.useRealTimers(); });
+
+const scan = {
+  runId: "shop", groupId: "selected", path: project.checkouts[0].path, displayPath: project.checkouts[0].path, name: project.name,
+  repoId: project.id, state: "done", git: true, revision, startedAt: graph.startedAt, updatedAt: graph.startedAt,
+  steps: [{ kind: "codeMap", state: "done", text: "Drew the code map" }],
+};
+
+class SetupEvents extends EventTarget {
+  static live: EventTarget;
+  constructor() { super(); SetupEvents.live = this; queueMicrotask(() => this.dispatchEvent(new Event("heartbeat"))); }
+  close() {}
+}
+
+it("recovers a missed completion event but waits for a fresh checkout before advancing", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let running = true, updating = true;
+  const fetch = app("/setup/quick", path => {
+    if (path === base + "/runs") return Response.json({ runs: [{ ...scan, state: running ? "running" : "done" }] });
+    if (path === scoped()) return Response.json({ repo: setup({ steps: [] }), updatingSince: updating ? graph.startedAt : undefined });
+    if (path === action("analysis-offer")) return Response.json({ revision, agents: [], blocked: "No connected account." });
+  }, SetupEvents as unknown as typeof EventSource);
+  expect(await screen.findByRole("heading", { name: "Scanning repositories" })).toBeVisible();
+  running = false;
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+  expect(await screen.findByText("Checking the repository folder…")).toBeVisible();
+  expect(screen.queryByRole("link", { name: /Continue/ })).not.toBeInTheDocument();
+  expect(fetch.mock.calls.some(([path]) => path === action("analysis-offer"))).toBe(false);
+  updating = false;
+  await act(() => vi.advanceTimersByTimeAsync(2_000));
+  expect(await screen.findByRole("heading", { name: "Deep analysis unavailable" })).toBeVisible();
+});
+
+it("keeps mixed batches on the scan page when an older scan finishes after a newer one", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  let running = true;
+  const fetch = app("/setup/quick", path => {
+    if (path === base + "/runs") return Response.json({ runs: [scan, {
+      ...scan, runId: "docs", groupId: "earlier", repoId: other.id, name: other.name,
+      path: other.checkouts[0].path, state: running ? "running" : "done",
+    }] });
+    if (path === scoped()) return Response.json({ repo: setup({ steps: [] }) });
+    if (path === scoped(other.id)) return Response.json({ repo: setup({ repoId: other.id, checkout: other.checkouts[0].path, steps: [] }) });
+  }, SetupEvents as unknown as typeof EventSource);
+  expect(await screen.findByRole("heading", { name: "Scanning repositories" })).toBeVisible();
+  running = false;
+  await act(() => vi.advanceTimersByTimeAsync(10_000));
+  expect(await screen.findByRole("link", { name: "Continue with Shop" })).toHaveAttribute("href", "/setup/deep-analysis");
+  const older = within(screen.getByRole("article", { name: other.name }));
+  expect(older.getByRole("link", { name: "Open repo Setup" })).toHaveAttribute("href", "/repos/" + other.id + "/setup");
+  expect(window.location.pathname).toBe("/setup/quick");
+  expect(fetch.mock.calls.some(([path]) => path.endsWith("/analysis-offer"))).toBe(false);
+});
+
+it("ignores a late setup response after leaving a partial retry", async () => {
+  const user = userEvent.setup();
+  const retryPath = other.checkouts[0].path;
+  let finish!: (response: Response) => void;
+  const retry = new Promise<Response>(resolve => { finish = resolve; });
+  let attempts = 0;
+  app("/setup/choose", path => {
+    if (path === base + "/candidates") return Response.json({ candidates: [project, other].map(repo => ({
+      path: repo.checkouts[0].path, displayPath: repo.checkouts[0].path, name: repo.name,
+      git: true, canOpen: true, canAdd: true, status: "new", agents: [],
+    })) });
+    if (path === base + "/start") return ++attempts === 1 ? Response.json({ repos: [
+      { path: scan.path, outcome: "queued", runId: scan.runId },
+      { path: retryPath, outcome: "refused", reason: "Setup is busy." },
+    ] }) : retry;
+  });
+  await user.click(await screen.findByRole("checkbox", { name: /Shop/ }));
+  await user.click(screen.getByRole("checkbox", { name: /Docs/ }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  expect(await screen.findByRole("link", { name: "Continue to Local scan" })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  expect(attempts).toBe(2);
+  expect(screen.queryByRole("link", { name: "Continue to Local scan" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("link", { name: "Back" }));
+  await waitFor(() => expect(window.location.pathname).toBe("/"));
+  await act(async () => {
+    finish(Response.json({ repos: [{ path: retryPath, outcome: "queued", runId: "docs" }] }));
+    await retry;
+  });
+  expect(window.location.pathname).toBe("/");
+});
+
+it("advances an instantly finished selection once, even when another batch starts before the first read", async () => {
+  const user = userEvent.setup();
+  const checkout = scan.path;
+  const fetch = app("/setup/choose", path => {
+    if (path === base + "/candidates") return Response.json({ candidates: [{
+      path: checkout, displayPath: checkout, name: project.name, git: true, canOpen: true, canAdd: true, status: "new", agents: [],
+    }] });
+    if (path === base + "/start") return Response.json({ repos: [{ path: checkout, outcome: "queued", runId: scan.runId }] });
+    if (path === base + "/runs") return Response.json({ runs: [
+      { ...scan, runId: "other", repoId: other.id, name: other.name, groupId: "later", state: "running" }, scan,
+    ] });
+    if (path === scoped()) return Response.json({ repo: setup({ steps: [] }) });
+    if (path === action("analysis-offer")) return Response.json({ revision, agents: [], blocked: "No connected account." });
+  });
+  await user.click(await screen.findByRole("checkbox", { name: /Shop/ }));
+  await user.click(screen.getByRole("button", { name: "Continue" }));
+  expect(await screen.findByRole("heading", { name: "Deep analysis unavailable" })).toBeVisible();
+  expect(fetch.mock.calls.some(([path]) => path === scoped(other.id) || path.endsWith("/learn") || path.endsWith("/skip-learning"))).toBe(false);
+  await user.click(screen.getByRole("link", { name: "Back" }));
+  expect(await screen.findByRole("heading", { name: "Local scan complete" })).toBeVisible();
+  expect(screen.getByRole("link", { name: "Continue" })).toHaveAttribute("href", "/setup/deep-analysis");
+  expect(screen.queryByRole("article", { name: other.name })).not.toBeInTheDocument();
+});
 
 it("repeats only free setup for the displayed checkout and explains a stale selection", async () => {
   const user = userEvent.setup();
@@ -127,11 +235,6 @@ it("opens live Setup, switches repos, and links to the Deep analysis offer witho
 it("sends step revisions, retries a busy job with the same key, and shows the batch request", async () => {
   const user = userEvent.setup();
   let step = graph, calls = 0;
-  const eventSource = class extends EventTarget {
-    static live: EventTarget;
-    constructor() { super(); eventSource.live = this; queueMicrotask(() => this.dispatchEvent(new Event("heartbeat"))); }
-    close() {}
-  };
   const fetch = app(url, path => {
     if (path === scoped()) return Response.json({ repo: setup({ steps: [step] }) });
     if (path === action("steps/map-job")) {
@@ -139,7 +242,7 @@ it("sends step revisions, retries a busy job with the same key, and shows the ba
       step = { ...step, pending: "pause", revision: "f".repeat(64) };
       return Response.json(step);
     }
-  }, eventSource as unknown as typeof EventSource);
+  }, SetupEvents as unknown as typeof EventSource);
   await user.click(await screen.findByRole("button", { name: "Pause" }));
   expect(await screen.findByText("mex is busy, retrying…")).toBeVisible();
   const pause = await steps().findByText(/Pausing after this batch/);
@@ -151,7 +254,7 @@ it("sends step revisions, retries a busy job with the same key, and shows the ba
   expect(JSON.parse(String(seen[1][1]?.body))).toEqual({ action: "pause", expectedRevision: revision });
 
   step = { ...step, state: "paused", pending: undefined };
-  act(() => eventSource.live.dispatchEvent(new MessageEvent("change", { data: JSON.stringify({ topics: ["setup"] }) })));
+  act(() => SetupEvents.live.dispatchEvent(new MessageEvent("change", { data: JSON.stringify({ topics: ["setup"] }) })));
   expect(await steps().findByRole("button", { name: "Resume" })).toBeEnabled();
 });
 

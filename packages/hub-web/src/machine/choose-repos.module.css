@@ -89,6 +89,7 @@
 .error { display: block; overflow-wrap: anywhere; }
 .startError { flex: 1 0 100%; }
 
+.browseHere { justify-self: start; color: var(--link); text-decoration: underline; text-underline-offset: .16em; }
 .pathForm { display: flex; align-items: stretch; flex-wrap: wrap; gap: 8px; }
 .pathLabel { flex: 1 1 240px; min-width: 0; display: flex; }
 .pathLabel input, .secondary, .primary, .smallAction {
@@ -98,7 +99,7 @@
   background: var(--card);
 }
 .pathLabel input { width: 100%; min-width: 0; padding: 0 12px; min-height: 42px; font: 400 14px/1.5 var(--font-mono, "IBM Plex Mono", monospace); }
-.pathLabel input::placeholder { color: var(--muted-foreground); }
+.pathLabel input::placeholder { color: var(--muted-foreground); font-family: var(--font-sans); }
 .secondary, .primary, .smallAction { display: inline-flex; justify-content: center; align-items: center; gap: 8px; white-space: nowrap; }
 .secondary { min-height: 42px; padding: 0 16px; font-size: 14px; }
 .secondary svg { width: 16px; height: 16px; }
@@ -139,6 +140,7 @@
 .crumbs button:hover:enabled, button.openFolder:hover:enabled, .browserMessage button:not(.secondary):hover:enabled, .rowDetail button:hover { text-decoration: underline; }
 .folders { padding: 0; margin: 0; list-style: none; }
 .folderRow {
+  position: relative;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -149,7 +151,12 @@
   border-bottom: 1px solid var(--border);
 }
 .folderRow:last-child { border-bottom: 0; }
-.folderRow:has(.smallAction):focus-within, .folderRow:has(.smallAction):hover { background: color-mix(in srgb, var(--brand) 7%, var(--card)); }
+.folderRow:focus-within, .folderRow:has(button.openFolder:enabled):hover { background: color-mix(in srgb, var(--brand) 7%, var(--card)); }
+button.openFolder { display: flex; align-items: center; gap: 6px; }
+button.openFolder svg { width: 14px; height: 14px; flex: none; color: var(--muted-foreground); }
+/* Make the whole row open the folder. Keep Add and Use separate targets. */
+button.openFolder::after { content: ""; position: absolute; inset: 0; }
+.folderActions .smallAction { position: relative; }
 .openFolder, button.openFolder { font: 400 14px/1.5 var(--font-mono, "IBM Plex Mono", monospace); color: var(--foreground); }
 span.openFolder { color: var(--muted-foreground); }
 .folderActions { display: flex; gap: 10px; align-items: center; flex-wrap: wrap; }

@@ -3,7 +3,7 @@ import type { MachineAgent } from "./types";
 
 // A past event can't confirm trust in another configuration folder.
 export function hasVerifiedHooks(agent: MachineAgent) {
-  return !!agent.lastFiredAt && agent.hooks.canVerify && (agent.id !== "codex" || agent.trust === "approved")
+  return agent.state === "working" && !!agent.lastFiredAt && agent.hooks.canVerify && (agent.id !== "codex" || agent.trust === "approved")
     && (agent.homes?.length ?? 0) <= 1;
 }
 
@@ -61,8 +61,18 @@ export function hookCardText(need: Pick<MachineHookGuardNeed, "agent" | "code" |
     case "agent-hooks-disabled": return {
       category: "Hooks turned off",
       claim: `${name}’s own hook switch is off, so it skips every hook, mex’s too.`,
-      reason: need.agent === "codex" ? "Turn hooks on in Codex, then approve mex’s hooks with /hooks or Review hooks."
+      reason: need.agent === "codex" ? "Turn hooks on in this Codex profile, then check again."
         : "Turn off disableAllHooks in Claude Code’s settings.",
+    };
+    case "codex-hook-disabled": return {
+      category: "Codex hook turned off",
+      claim: "A mex hook is off in this Codex profile.",
+      reason: "Open /hooks in Codex or Review hooks in the app to turn it on, then check again.",
+    };
+    case "codex-approval-unknown": return {
+      category: "Can’t check approval",
+      claim: "mex couldn’t read hook approval for this Codex profile.",
+      reason: "Check this profile’s hook settings in Codex, then check again.",
     };
     case "codex-approval-required": return {
       category: "Codex needs your approval",

@@ -26,8 +26,8 @@ function CodexFooter({ live, search }: { live?: ControlConnection; search: strin
     {(checking || !live) && <p id={checkId} role="status" className={styles.actionNote}>
       {checking ? "Checking Codex’s hooks…" : "Check again from your mex dashboard."}
     </p>}
-    {check.isSuccess && <p role="status" className={styles.actionNote}>
-      No connection detected yet. After approval, start a new Codex session and check again.
+    {check.isSuccess && check.data.agents?.some(agent => agent.id === "codex" && agent.state === "needsApproval") && <p role="status" className={styles.actionNote}>
+      Approval is still missing in this Codex profile. Open Review instructions to check the settings file.
     </p>}
     {check.isError && <p role="status" className={styles.actionError}>Couldn’t check Codex’s hooks. Try again.</p>}
   </div>;

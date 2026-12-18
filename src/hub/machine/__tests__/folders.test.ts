@@ -1,3 +1,4 @@
+import type { MachinePickFolder } from "@mex/hub-contracts/machine";
 import { execFileSync } from "node:child_process";
 import { accessSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import * as fs from "node:fs/promises";
@@ -321,10 +322,87 @@ describe("Choose repos folder service", () => {
     expect(classify).toHaveBeenCalledTimes(1);
   });
 
-  it("protects all three routes with sign-in, Origin and CSRF and keeps paths out of their URLs", async () => {
+  it("uses standard histories only on an explicit opt-in when agent settings are isolated", async () => {
+    const main = repo(work, "first");
+    const other = repo(work, "second");
+    const codex = join(userHome, ".codex", "sessions");
+    const claude = join(userHome, ".claude", "projects", "project");
+    const env = { CODEX_HOME: join(root, "disposable-codex"), CLAUDE_CONFIG_DIR: join(root, "disposable-claude") };
+    mkdirSync(codex, { recursive: true });
+    mkdirSync(claude, { recursive: true });
+    writeFileSync(join(codex, "one.jsonl"), JSON.stringify({ type: "session_meta", payload: { cwd: main, source: "cli" } }) + "\n");
+    writeFileSync(join(claude, "two.jsonl"), JSON.stringify({ cwd: other, message: "PRIVATE_CANARY" }) + "\n");
+    expect(await make({ env }).candidates()).toEqual([]);
+    const results = await make({ env: { ...env, MEX_SETUP_USE_DEFAULT_SESSIONS: "1" } }).candidates();
+    expect(results.map(item => item.name).sort()).toEqual(["first", "second"]);
+    expect(JSON.stringify(results)).not.toContain("PRIVATE_CANARY");
+    expect(await make({ env }).candidates()).toEqual([]);
+  });
+
+  it("opens one dialog per Hub and cancels pending picks when the Hub closes", async () => {
     const sessions = new HubSessions(home, () => now);
+    const { cookie, session } = sessions.create();
+    const host = "127.0.0.1:41917";
+    const origin = "http://" + host;
+    let finish!: (path: string) => void;
+    const pickFolder = vi.fn((signal: AbortSignal) => new Promise<MachinePickFolder>(resolve => {
+      finish = path => resolve({ status: "picked", path });
+      signal.addEventListener("abort", () => resolve({ status: "cancelled" }), { once: true });
+    }));
     const app = createMachineHubApp({
       sessions, home, cache: root, now: () => now, env: {}, version: "test-version",
+      homeId: "test", mode: "terminal", agentUserHome: userHome, pickFolder,
+    });
+    const pick = (body = "{}", query = "") => app.request(origin + "/api/v1/setup/pick-folder" + query, {
+      method: "POST", headers: { host, origin, cookie: sessions.cookieName + "=" + cookie,
+        "content-type": "application/json", "x-mex-csrf": session.csrfToken }, body,
+    });
+    try {
+      expect((await pick(JSON.stringify({ path: work }))).status).toBe(400);
+      expect((await pick("{}", "?path=elsewhere")).status).toBe(400);
+      expect(pickFolder).not.toHaveBeenCalled();
+      const first = pick();
+      await vi.waitFor(() => expect(pickFolder).toHaveBeenCalledOnce());
+      expect(await (await pick()).json()).toEqual({ status: "busy" });
+      finish(work);
+      const response = await first;
+      expect(response.headers.get("cache-control")).toBe("no-store");
+      expect(await response.json()).toEqual({ status: "picked", path: work });
+      const second = pick();
+      await vi.waitFor(() => expect(pickFolder).toHaveBeenCalledTimes(2));
+      app.close();
+      expect(await (await second).json()).toEqual({ status: "unavailable" });
+    } finally { app.close(); }
+  });
+
+  it("does not return a picked path to a session that expired while the dialog was open", async () => {
+    let clock = now;
+    const sessions = new HubSessions(home, () => clock);
+    const { cookie, session } = sessions.create();
+    const app = createMachineHubApp({
+      sessions, home, cache: root, now: () => clock, env: {}, version: "test-version",
+      homeId: "test", mode: "terminal", agentUserHome: userHome,
+      pickFolder: async () => {
+        clock = session.expiresAt;
+        return { status: "picked", path: join(work, "PRIVATE_CANARY") };
+      },
+    });
+    try {
+      const host = "127.0.0.1:41917";
+      const origin = "http://" + host;
+      const response = await app.request(origin + "/api/v1/setup/pick-folder", {
+        method: "POST", headers: { host, origin, cookie: sessions.cookieName + "=" + cookie,
+          "content-type": "application/json", "x-mex-csrf": session.csrfToken }, body: "{}",
+      });
+      expect(response.status).toBe(401);
+      expect(await response.text()).not.toContain("PRIVATE_CANARY");
+    } finally { app.close(); }
+  });
+
+  it("protects folder routes with sign-in, Origin and CSRF and keeps paths out of their URLs", async () => {
+    const sessions = new HubSessions(home, () => now);
+    const app = createMachineHubApp({
+      sessions, home, cache: root, now: () => now, env: { SSH_CONNECTION: "forwarded" }, version: "test-version",
       homeId: "test", mode: "terminal", agentUserHome: userHome,
     });
     const { cookie, session } = sessions.create();
@@ -332,7 +410,8 @@ describe("Choose repos folder service", () => {
     const origin = "http://" + host;
     const signedIn = sessions.cookieName + "=" + cookie;
     try {
-      for (const [name, body] of [["candidates", undefined], ["folders", { path: work }], ["check-path", { path: work }]] as const) {
+      const routes = [["candidates", undefined], ["folders", { path: work }], ["check-path", { path: work }], ["pick-folder", {}]] as const;
+      for (const [name, body] of routes) {
         const request = (headers: Record<string, string>) => app.request(origin + "/api/v1/setup/" + name, {
           method: body ? "POST" : "GET", headers: { host, "content-type": "application/json", ...headers },
           body: body && JSON.stringify(body),
@@ -346,6 +425,8 @@ describe("Choose repos folder service", () => {
         });
         expect(ok.status, name).toBe(200);
         expect(ok.headers.get("cache-control")).toBe("no-store");
+        if (name === "candidates") expect(await ok.json()).toMatchObject({ nativePicker: false });
+        if (name === "pick-folder") expect(await ok.json()).toEqual({ status: "unavailable" });
       }
       expect(readdirSync(home)).not.toContain("record.db");
       expect(readdirSync(home)).not.toContain("hooks.db");

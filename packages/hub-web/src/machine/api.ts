@@ -136,14 +136,36 @@ export function getJobs(job?: string) {
   return requestJson(job ? `/jobs?${new URLSearchParams({ job })}` : "/jobs", MachineJobsSchema);
 }
 
-export function postJobAction(
+/** Repeating a busy request must reuse the key for its current body. */
+export function jobActionRequest(
   id: string, action: MachineJobActionRequest["action"], expectedState: MachineJobActionRequest["expectedState"], csrfToken: string,
   idempotencyKey = crypto.randomUUID(),
 ) {
-  const body = MachineJobActionRequestSchema.parse({ action, expectedState });
-  return requestJson(`/jobs/${encodeURIComponent(id)}/actions`, MachineJobActionResponseSchema, {
-    method: "POST",
-    headers: { "x-mex-csrf": csrfToken, "content-type": "application/json", "idempotency-key": idempotencyKey },
-    body: JSON.stringify(body),
-  });
+  const send = () => {
+    const body = MachineJobActionRequestSchema.parse({ action, expectedState });
+    return requestJson(`/jobs/${encodeURIComponent(id)}/actions`, MachineJobActionResponseSchema, {
+      method: "POST",
+      headers: { "x-mex-csrf": csrfToken, "content-type": "application/json", "idempotency-key": idempotencyKey },
+      body: JSON.stringify(body),
+    });
+  };
+  return async () => {
+    try { return await send(); }
+    catch (error) {
+      // A worker can start the queued job between the last read and Pause.
+      // Only that transition still expresses the same request.
+      if (action !== "pause" || expectedState !== "queued" || !(error instanceof HubProblemError) || error.status !== 409) throw error;
+      const conflict = MachineJobConflictSchema.safeParse(error.problem);
+      if (!conflict.success || conflict.data.code !== "JOB_CONFLICT" || conflict.data.status !== 409) throw error;
+      const { job } = conflict.data;
+      if (job.id !== id || job.state.phase !== "running" || job.pending || job.state.pausing || job.state.stopping) throw error;
+      expectedState = "running";
+      idempotencyKey = crypto.randomUUID();
+      return send();
+    }
+  };
+}
+
+export function postJobAction(...args: Parameters<typeof jobActionRequest>) {
+  return jobActionRequest(...args)();
 }

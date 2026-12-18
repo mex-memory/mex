@@ -1,6 +1,7 @@
 import {
   MachineAgentIdSchema, MachineAgentRepairRequestSchema, MachineHookRestoreRequestSchema, MachineBriefFoldersRequestSchema, MachineJobActionRequestSchema, MachineSettingsApplyRequestSchema, OPEN_MEX_COMMAND,
   MachineRepoActionRequestSchema, MachineRestoreRequestSchema, MachineUninstallRequestSchema, type MachineHealth,
+  MachinePickFolderRequestSchema, MachinePickFolderSchema,
   MachineSetupCandidatesSchema, MachineSetupFoldersRequestSchema, MachineSetupFoldersSchema, MachineSetupPathRequestSchema, MachineSetupPathSchema,
   type MachineSession,
 } from "@mex/hub-contracts/machine";
@@ -21,6 +22,7 @@ import { backgroundStatus } from "../../record/background.js";
 import { ControlSnapshot } from "./control-snapshot.js";
 import { HubEvents } from "./events.js";
 import { SetupFolders } from "./folders.js";
+import { systemFolderPicker, type FolderPicker } from "./folder-picker.js";
 import { HomeData } from "./home.js";
 import { locateCheckout } from "./locate.js";
 import { homeLostOnRebuild } from "./home-durability.js";
@@ -80,6 +82,7 @@ export interface MachineHubOptions extends LocationOptions {
   readonly isRemoved?: () => boolean;
   readonly agentEntry?: string;
   readonly agentUserHome?: string;
+  readonly pickFolder?: FolderPicker;
   readonly reviewDependencies?: Partial<ReviewDependencies>;
 }
 
@@ -135,6 +138,8 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const uninstallRead = new ControlSnapshot(now, async signal => ({ ...await takeUninstallSnapshot(location, signal), issue: undefined }),
     "The install record couldn’t be read. Run mex uninstall --dry-run in your terminal.");
   const setup = new SetupData(location, now, options.env ?? process.env);
+  const pickFolder = options.pickFolder ?? systemFolderPicker(options.env ?? process.env);
+  let pendingPicker: AbortController | undefined;
   const folders = new SetupFolders({
     ...location, home: hubHome, recordDirectory: record.directory, now, userHome: options.agentUserHome, env: options.env,
   });
@@ -270,7 +275,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
       checkWrite(context.req.raw.headers, context.get("address"), session);
     }
     context.set("session", session);
-    if (!activity && !["/api/v1/setup", "/api/v1/setup/candidates", "/api/v1/setup/folders", "/api/v1/setup/check-path"].includes(context.req.path)
+    if (!activity && !["/api/v1/setup", "/api/v1/setup/candidates", "/api/v1/setup/folders", "/api/v1/setup/pick-folder", "/api/v1/setup/check-path"].includes(context.req.path)
       && context.req.path !== "/api/v1/knowledge/rules"
       && !(context.req.path === "/api/v1/jobs" && context.req.query("job") !== undefined)) {
       home.touch();
@@ -411,6 +416,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
       agentRead.get();
       const fresh = await takeAgentsSnapshot(agentOptions, AbortSignal.any([context.req.raw.signal, AbortSignal.timeout(45_000)]));
       agentRead.replace({ ...fresh, issue: fresh.issue });
+      healthRead.refresh();
     }
     return context.json(agentRead.get());
   });
@@ -528,6 +534,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   // Running the checks again only re-reads them; it changes nothing.
   app.post("/api/v1/settings/health/check", (context) => machinePost(context, async () => {
     healthRead.replace({ health: readHealth(healthOptions) });
+    agentRead.refresh();
     return { health: healthRead.get().health };
   }));
 
@@ -612,7 +619,25 @@ export function createMachineHubApp(options: MachineHubOptions) {
     if (!headers.has("origin") && headers.get("sec-fetch-site") === "same-origin") headers.set("origin", address.origin);
     checkWrite(headers, address, context.get("session"));
     readStrictQuery(context.req.raw, []);
-    return context.json(MachineSetupCandidatesSchema.parse({ candidates: await folders.candidates() }));
+    return context.json(MachineSetupCandidatesSchema.parse({ candidates: await folders.candidates(), nativePicker: !!pickFolder }));
+  });
+  app.post("/api/v1/setup/pick-folder", async (context) => {
+    readStrictQuery(context.req.raw, []);
+    if (!MachinePickFolderRequestSchema.safeParse(await readBoundedJson(context.req.raw, 1_024)).success) {
+      throw new HubRequestError(400, "INVALID_REQUEST", "Invalid folder request", "Use Browse to choose a folder.");
+    }
+    if (!pickFolder || closed) return context.json({ status: "unavailable" });
+    if (pendingPicker) return context.json({ status: "busy" });
+    pendingPicker = new AbortController();
+    try {
+      const signal = AbortSignal.any([pendingPicker.signal, context.req.raw.signal, AbortSignal.timeout(180_000)]);
+      const result = await pickFolder(signal);
+      // The session could have expired or been revoked while the dialog was open.
+      if (!options.sessions.verify(getCookie(context, options.sessions.cookieName))) {
+        throw new HubRequestError(401, "UNAUTHORIZED", "Sign in again", "Open mex from your terminal.");
+      }
+      return context.json(MachinePickFolderSchema.parse(signal.aborted ? { status: "unavailable" } : result));
+    } finally { pendingPicker = undefined; }
   });
   app.post("/api/v1/setup/folders", async (context) => {
     const parsed = MachineSetupFoldersRequestSchema.safeParse(await readBoundedJson(context.req.raw, 256 << 10));
@@ -750,6 +775,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
 
   return Object.assign(app, { close(reason?: "updated") {
     closed = true;
+    pendingPicker?.abort();
     events.close(reason);
     home.close();
     knowledge.close();

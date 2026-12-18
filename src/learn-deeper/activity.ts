@@ -1,9 +1,9 @@
-import { assertNoSecrets, stripHidden } from "../knowledge/gates.js";
 import { agentName, type AgentId } from "../model-runner/agents.js";
 import { openRecordReadOnly, type RecordReader } from "../record/index.js";
 import type { BatchContext } from "../record/jobs.js";
 import { learningRunPrefix } from "../record/learning-rows.js";
 import type { LocationOptions } from "../record/location.js";
+import { safeRaw } from "./harvest/evidence.js";
 import type { Candidate, HarvestCursor, HarvestPlan } from "./harvest/types.js";
 import type { PipelineState } from "./pipeline.js";
 import type { ReviewProgress } from "./review-read.js";
@@ -150,18 +150,18 @@ export function readDeepRules(reader: Pick<RecordReader, "setting">, project: st
   if (!value || value.length > 128_000) return [];
   try {
     const rows: unknown = JSON.parse(value);
-    return Array.isArray(rows) ? rows.slice(0, RULE_FEED_LIMIT) : [];
+    return Array.isArray(rows) ? rows.slice(0, RULE_FEED_LIMIT).filter(row =>
+      typeof row?.id === "string" && row.id && typeof row.text === "string"
+      && ["checking", "trial", "question", "dropped"].includes(row.status)) : [];
   } catch { return []; }
 }
 
 export function displayDeepText(value: unknown, limit = 400): string | undefined {
   if (typeof value !== "string") return;
-  // Match Review's secret gate, before truncating any text.
-  const clean = stripHidden(value).replace(/\s+/gu, " ").trim();
-  if (!clean) return;
-  try { assertNoSecrets(clean); }
-  catch { return "[Private text hidden]"; }
-  return clean.slice(0, limit);
+  // Check the entire string, including private markers, before truncation.
+  const clean = safeRaw(value.replace(/\s+/gu, " "));
+  if (clean === undefined) return "[Private text hidden]";
+  return clean.trim().slice(0, limit) || undefined;
 }
 
 /** A pull request title is the author's own words, so hide people it names. A scoped package stays readable. */

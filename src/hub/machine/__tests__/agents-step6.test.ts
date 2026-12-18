@@ -1,15 +1,16 @@
 // Step 6 server side: the Agents snapshot (sections O and M) and the hook guard routes (T, V).
 import {
-  MachineAgentsSnapshotSchema, MachineHookGuardSchema, MachineHookProblemsSchema, MachineHookRestoreResultSchema,
+  MachineAgentsSnapshotSchema, MachineHealthSnapshotSchema, MachineHookGuardSchema, MachineHookProblemsSchema, MachineHookRestoreResultSchema,
 } from "@mex/hub-contracts/machine";
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { installAgents } from "../../../install/index.js";
 import { checkHookGuard } from "../../../install/hook-guard.js";
+import { fixtureApprovals } from "../../../install/__tests__/codex-approval-fixture.js";
 import { EVENTS, parseSettings } from "../../../install/settings.js";
 import { openRecord, type RecordWriter } from "../../../record/index.js";
 import { createMachineHubApp } from "../app.js";
@@ -125,6 +126,64 @@ describe("Agents page data (O, M)", () => {
     for (const event of EVENTS["claude-code"]) expect(lines).toContain(`"${event}"`);
     expect(lines).not.toContain("KEEP_ME");
     expect(agents!.find(agent => agent.id === "codex")).toMatchObject({ state: "needsApproval", trust: "needsApproval" });
+  });
+
+  it("M4: rechecks this profile’s approval independently of activity and a stale guard on Agents and Health", async () => {
+    await install();
+    await guard();
+    const codex = async () => (await agentsNow()).agents!.find(agent => agent.id === "codex")!;
+    const health = async () => MachineHealthSnapshotSchema.parse(await (await post("/settings/health/check", {})).json()).health!;
+    expect((await agentsNow()).hookGuard!.needsYou).toContainEqual(expect.objectContaining({ code: "codex-approval-required" }));
+    expect((await health()).checks).toContainEqual(expect.objectContaining({ id: "codex", state: "warn" }));
+
+    const path = join(env.CODEX_HOME!, "hooks.json");
+    const config = join(env.CODEX_HOME!, "config.toml");
+    const approvals = fixtureApprovals(path);
+    writeFileSync(config, approvals.join("\n"));
+    const checked = await agentsNow();
+    expect(checked.agents!.find(agent => agent.id === "codex")).toMatchObject({ trust: "approved", state: "installed", lastFiredAt: null });
+    expect(checked.hookGuard!.needsYou.filter(need => need.agent === "codex")).toEqual([]);
+    const currentGuard = MachineHookGuardSchema.parse(await (await request("/hook-guard")).json());
+    expect(currentGuard.needsYou.filter(need => need.agent === "codex")).toEqual([]);
+    const healthy = await health();
+    expect(healthy.checks).toContainEqual(expect.objectContaining({ id: "codex", state: "ok" }));
+    expect(healthy.problems.some(problem => problem.code === "codex-approval-required")).toBe(false);
+    expect(readFileSync(config, "utf8")).toBe(approvals.join("\n"));
+
+    const fired = new Date(Date.now() + 1_000).toISOString();
+    hooks.prepare("INSERT INTO sessions(session_id,agent,project_id,checkout,started_at,last_seen_at) VALUES(?,?,?,?,?,?)")
+      .run("codex-session", "codex", "demo", base, fired, fired);
+    expect(await codex()).toMatchObject({ trust: "approved", state: "working" });
+    writeFileSync(config, approvals.slice(1).join("\n"));
+    expect(await codex()).toMatchObject({ trust: "needsApproval", state: "needsApproval" });
+    writeFileSync(config, approvals.join("\n") + "enabled = false\n");
+    expect(await codex()).toMatchObject({ trust: "unknown", state: "blocked", problem: { code: "codex-hook-disabled" } });
+    expect((await health()).checks).toContainEqual(expect.objectContaining({ id: "codex", state: "warn", text: expect.stringContaining("off") }));
+    writeFileSync(config, "[features]\nhooks = false\n");
+    expect(await codex()).toMatchObject({ trust: "unknown", state: "blocked", problem: { code: "agent-hooks-disabled" } });
+    writeFileSync(config, "[hooks]\nstate = 1\n");
+    expect(await codex()).toMatchObject({ trust: "unknown", state: "blocked", problem: { code: "codex-approval-unknown" } });
+    writeFileSync(config, approvals.join("\n"));
+    unlinkSync(entry);
+    expect(await codex()).toMatchObject({ trust: "unknown", state: "needsRepair", problem: { code: "command-unavailable" } });
+  });
+
+  it("M4: verifies intact Codex hooks without an install journal but cannot attribute an earlier session", async () => {
+    await install();
+    writer.db.prepare("DELETE FROM installs WHERE agent='codex' AND key='file-v1:settings'").run();
+    const codex = async () => (await agentsNow()).agents!.find(agent => agent.id === "codex")!;
+    const path = join(env.CODEX_HOME!, "hooks.json");
+    const config = join(env.CODEX_HOME!, "config.toml");
+    const fired = new Date().toISOString();
+    hooks.prepare("INSERT INTO sessions(session_id,agent,project_id,checkout,started_at,last_seen_at) VALUES(?,?,?,?,?,?)")
+      .run("earlier", "codex", "demo", base, fired, fired);
+    expect(await codex()).toMatchObject({ trust: "needsApproval", state: "needsApproval" });
+    writeFileSync(config, fixtureApprovals(path).join("\n"));
+    expect(await codex()).toMatchObject({ trust: "approved", state: "installed", lastFiredAt: fired });
+    writeFileSync(config, "[features]\nhooks = false\n");
+    expect(await codex()).toMatchObject({ trust: "unknown", state: "blocked", problem: { code: "agent-hooks-disabled" } });
+    writeFileSync(path, "{}");
+    expect(await codex()).toMatchObject({ trust: "unknown", state: "notSetUp" });
   });
 
   it("O2: each settings folder MEX installed into is listed with its own state", async () => {

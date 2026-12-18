@@ -24,6 +24,8 @@ export interface HookDiagnosis {
   /** null means the file could not be inspected. */
   inPlace: boolean | null;
   missingEvents: string[] | null;
+  /** Set only after checking all currently registered Codex handlers against this profile. */
+  codexApproved?: true;
   cause: HookCause | null;
 }
 export interface HookDiagnosisOptions extends LocationOptions {
@@ -197,6 +199,7 @@ export function inspectAgentHooks(agent: GuardAgent, options: HookDiagnosisOptio
     if (agent === "codex" && policy.codexConfig) {
       const problem = codexApproval(policy.codexConfig, path, codexRegistrations, platform, diagnosis.inPlace);
       if (problem) return fail(problem);
+      if (diagnosis.inPlace && codexRegistrations.length === EVENTS.codex.length) diagnosis.codexApproved = true;
     }
     if (missing.length) {
       const rewrite = evidence && result.missingGroups.length === missing.length;

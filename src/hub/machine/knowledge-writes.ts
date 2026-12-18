@@ -289,7 +289,7 @@ export class KnowledgeWrites {
     return this.#offThread("permanent", key, body, async () => {
       const identity = parseKnowledgeKey(key);
       const request = input(MachineKnowledgeItemRequestSchema, body);
-      if (identity.audience !== "onlyYou") throw badKnowledgeRequest("Only a personal trial can be made permanent.");
+      if (identity.audience !== "onlyYou") throw badKnowledgeRequest("Only a temporary personal item can be made permanent.");
       const options = this.#actionOptions(identity, request);
       return this.#resolveConflict(key, request, async () => {
         const trial = readStore(openRecordReadOnly, this.location, reader => {
@@ -298,7 +298,7 @@ export class KnowledgeWrites {
           if (current.revision !== request.expectedRevision) throw new KnowledgeError("STALE_ENTRY", "The item changed.");
           return itemTrial(current.entry);
         });
-        if (!trial) throw badKnowledgeRequest("This item is no longer on trial. Open it again.");
+        if (!trial) throw badKnowledgeRequest("This item is no longer temporary. Open it again.");
         tickLearned(identity.id, options, new Date(this.now()), request.expectedRevision);
         const repoId = await this.#finish(identity.repoId, options, false);
         return this.#detail(knowledgeKey(repoId, identity.audience, identity.id));
@@ -311,7 +311,7 @@ export class KnowledgeWrites {
     return this.#offThread("restore", key, body, async () => {
       const identity = parseKnowledgeKey(key);
       input(MachineKnowledgeRestoreRequestSchema, body ?? {});
-      if (identity.audience !== "onlyYou") throw badKnowledgeRequest("Only a dropped trial can be restored.");
+      if (identity.audience !== "onlyYou") throw badKnowledgeRequest("Only a dropped personal item can be restored.");
       const options = this.#options(identity.repoId);
       try { restoreDropped(identity.id, options); }
       catch (error) {

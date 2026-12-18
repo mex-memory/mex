@@ -1,7 +1,7 @@
 import { mexHomeDir } from "../global-config.js";
 import { cliEntryPath } from "../hooks/shim/launcher.js";
 import { GUARD_NAMES, GUARDED_AGENTS, type HookDiagnosisOptions } from "./hook-diagnosis.js";
-import { readHookGuardRecords, resolveHookRestore, type HookGuardNeed } from "./hook-guard.js";
+import { currentGuardRecords, readHookGuardRecords, resolveHookRestore, type HookGuardNeed } from "./hook-guard.js";
 import type { GuardAgent } from "./hook-policy.js";
 
 export interface HookGuardCliOptions {
@@ -63,7 +63,7 @@ export async function runHookGuardCli(options: HookGuardCliOptions = {}): Promis
     if (!resolved) process.exitCode = 1;
     return;
   }
-  const records = readHookGuardRecords({ ...options.diagnosis, home, env });
+  const records = currentGuardRecords({ ...options.diagnosis, home, env, entry: options.entry });
   if (options.json) {
     write(JSON.stringify({ needsYou: records.needsYou, activity: records.activity.slice(0, 10) }, null, 2));
     return;

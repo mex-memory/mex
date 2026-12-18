@@ -1,4 +1,4 @@
-import { useId, useRef, useState } from "react";
+import { useId, useRef, useState, type ReactNode } from "react";
 import type { MachineRepoSetup, MachineSetupRun } from "@mex/hub-contracts/machine";
 import { Check, Circle, CircleMinus, CirclePause, CircleX, LoaderCircle, TriangleAlert } from "lucide-react";
 import { useQueryClient } from "@tanstack/react-query";
@@ -30,7 +30,9 @@ const markers = {
   skipped: [CircleMinus, "Skipped"],
 } as const;
 
-export function SetupRunCard({ run, live, repo }: { run: MachineSetupRun; live?: ControlConnection; repo?: MachineRepoSetup }) {
+export function SetupRunCard({ run, live, repo, children }: {
+  run: MachineSetupRun; live?: ControlConnection; repo?: MachineRepoSetup; children?: ReactNode;
+}) {
   const client = useQueryClient();
   const heading = useRef<HTMLHeadingElement>(null);
   const id = useId();
@@ -93,6 +95,7 @@ export function SetupRunCard({ run, live, repo }: { run: MachineSetupRun; live?:
         })}
       </ul>
       {run.note && <p className={styles.cardNote} role="status">{run.note}</p>}
+      {children}
       {problem && <div className={styles.problem}>
         <TriangleAlert aria-hidden="true" />
         <div>

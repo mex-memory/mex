@@ -1,8 +1,8 @@
 import type { MachineHealth } from "@mex/hub-contracts/machine";
 import { statfsSync } from "node:fs";
 import { homedir, platform as osPlatform, arch } from "node:os";
-import { diagnoseAgentHooks, GUARD_NAMES, GUARDED_AGENTS } from "../../install/hook-diagnosis.js";
-import { readHookGuardRecords } from "../../install/hook-guard.js";
+import { diagnoseAgentHooks, GUARD_NAMES, GUARDED_AGENTS, type HookDiagnosis } from "../../install/hook-diagnosis.js";
+import { currentGuardRecords } from "../../install/hook-guard.js";
 import { detectAgents } from "../../model-runner/agents.js";
 import { backgroundStatus } from "../../record/background.js";
 import { lastRecordBackupAttempt } from "../../record/backups.js";
@@ -46,6 +46,8 @@ const HOOK_CAUSES: ReadonlyArray<readonly [string, string, string]> = [
   ["managed-hooks-only", "Your organization allows only its own hooks", "mex can’t change this. Ask your admin"],
   ["repo-hooks-disabled", "This repo’s own settings turn all hooks off", "Undo that setting in the repo to use mex there"],
   ["agent-hooks-disabled", "The agent’s hooks switch is off", "Turn hooks back on in the agent"],
+  ["codex-hook-disabled", "A mex hook is off in this Codex profile", "Open /hooks or Review hooks in this profile to enable it"],
+  ["codex-approval-unknown", "mex couldn’t check hook approval", "Check this profile’s hook settings in Codex"],
   ["codex-approval-required", "Codex waits for you to approve mex’s hooks", "In Codex, run /hooks, or open Review hooks in the app"],
 ];
 /** Codes the dashboard's own actions return. */
@@ -76,13 +78,13 @@ function agentName(id: string): string {
 }
 
 /** Health's problem list: the Agents page's hook problems this week (one reader for both) plus what the hook guard needs from the person. */
-export function readHealthProblems(options: LocationOptions & { env?: NodeJS.ProcessEnv }, now: number): MachineHealth["problems"] {
+export function readHealthProblems(options: LocationOptions & { env?: NodeJS.ProcessEnv }, now: number, codex?: HookDiagnosis | null): MachineHealth["problems"] {
   const problems = new Map<string, MachineHealth["problems"][number]>();
   for (const row of readHookProblems({ ...options, now }).problems) {
     problems.set(row.code + "\n" + row.agent, { code: row.code, agent: agentName(row.agent), meaning: row.meaning, action: plainAction(row.fix), times: row.count, last: row.lastAt });
   }
   let guard;
-  try { guard = readHookGuardRecords({ ...options, now }); } catch { guard = { needsYou: [], activity: [] }; }
+  try { guard = currentGuardRecords(options, codex); } catch { guard = { needsYou: [], activity: [] }; }
   for (const need of guard.needsYou) {
     const key = need.code + "\n" + need.agent;
     if (problems.has(key)) continue;
@@ -127,17 +129,21 @@ export function readHealth(options: HealthOptions): MachineHealth {
     ? { id: "database", state: "ok", text: "Its database reads and writes fine" }
     : { id: "database", state: "fail", text: "mex can’t read its database", action: { label: "Restore a copy", href: "/settings/health" } });
   let installed: Set<string>;
-  try { installed = new Set(detectAgents({ env, includeSessions: false }).filter(agent => agent.installed).map(agent => agent.id)); }
+  try { installed = new Set(detectAgents({ env, userHome: options.userHome, includeSessions: false }).filter(agent => agent.installed).map(agent => agent.id)); }
   catch { installed = new Set(); }
+  let codex: HookDiagnosis | null = null;
   for (const agent of GUARDED_AGENTS) {
     if (!installed.has(agent)) continue;
     const name = GUARD_NAMES[agent];
     let diagnosis;
     try { diagnosis = diagnoseAgentHooks(agent, { ...options, env, userHome: options.userHome, entry: options.entry }); } catch { diagnosis = undefined; }
+    if (agent === "codex") codex = diagnosis ?? null;
     const href = "/settings/agents/" + agent;
     if (!diagnosis || diagnosis.inPlace === null) checks.push({ id: agent, state: "warn", text: `${name}’s hooks couldn’t be checked`, action: { label: "Open Agents", href } });
     else if (diagnosis.cause?.code === "codex-approval-required") checks.push({ id: agent, state: "warn", text: `${name}’s hooks wait for your approval`, action: { label: "How to approve", href } });
-    else if (diagnosis.inPlace && !diagnosis.cause) checks.push({ id: agent, state: "ok", text: `${name}’s hooks are in place` });
+    else if (diagnosis.cause && ["codex-hook-disabled", "codex-approval-unknown", "agent-hooks-disabled"].includes(diagnosis.cause.code)) {
+      checks.push({ id: agent, state: "warn", text: causeWords.get(diagnosis.cause.code)!.meaning, action: { label: "Open Agents", href } });
+    } else if (diagnosis.inPlace && !diagnosis.cause) checks.push({ id: agent, state: "ok", text: `${name}’s hooks are in place` });
     else checks.push({ id: agent, state: "fail", text: `${name}’s hooks need a repair${diagnosis.cause ? ": " + (causeWords.get(diagnosis.cause.code)?.meaning ?? diagnosis.cause.message) : ""}`.slice(0, 512),
       action: { label: "Repair", href } });
   }
@@ -159,7 +165,7 @@ export function readHealth(options: HealthOptions): MachineHealth {
   } catch { /* Copies are listed with the database. */ }
   return {
     checkedAt: new Date(now).toISOString(), database, checks: checks.slice(0, 16),
-    problems: readHealthProblems({ ...options, env }, now), codes: healthCodes(),
+    problems: readHealthProblems({ ...options, env }, now, codex), codes: healthCodes(),
     ...(warning ? { pathWarning: { paths: warning.paths } } : {}),
   };
 }

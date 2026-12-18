@@ -4,7 +4,6 @@ import { Activity, ArrowLeft, BookOpen, Check, ChevronDown, ChevronRight, House,
 import { Link, useLocation, useNavigate, useNavigationType } from "react-router-dom";
 import { Button } from "../components/primitives/button";
 import shell from "../styles/shell.module.css";
-import type { DashboardSession } from "./api";
 import { sectionTabs, type DashboardPage, type DashboardSection } from "./routes";
 import { HubBrand, ThemeToggle } from "./ui";
 import styles from "./frame.module.css";
@@ -208,14 +207,13 @@ function Back({ home }: { home: string }) {
   </button>;
 }
 
-export function DashboardFrame({ active, children, main, project, projects, setup, session, sectionHref, switchRepo, addRepo }: {
+export function DashboardFrame({ active, children, main, project, projects, setup, sectionHref, switchRepo, addRepo }: {
   active: DashboardSection;
   children: ReactNode;
   main: RefObject<HTMLElement | null>;
   project?: MachineProject;
   projects?: MachineProject[];
   setup: boolean;
-  session: DashboardSession;
   sectionHref: (section: DashboardSection) => string;
   switchRepo: (id?: string) => void;
   addRepo: () => void;
@@ -261,11 +259,6 @@ export function DashboardFrame({ active, children, main, project, projects, setu
             ))}
           </ul>
         </nav>
-        {session.home && !session.home.isDefault && (
-          <footer className={styles.footer}>
-            <p className={styles.homePath}>mex data folder <code>{session.home.path}</code></p>
-          </footer>
-        )}
       </aside>
       <main className={styles.main} id="main-content" ref={main} tabIndex={-1}>
         <div className={styles.toolbar}>

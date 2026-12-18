@@ -102,12 +102,15 @@ async function firstDirectory(agent: CandidateAgent, path: string, io: SessionFs
 }
 
 export async function localSessionSightings(userHome: string, env: NodeJS.ProcessEnv, io: SessionFs, signal: AbortSignal): Promise<FolderSighting[]> {
+  // An isolated installation can explicitly use the user's standard histories
+  // for suggestions. Never fall back to a different profile just because one is empty.
+  const sessionEnv = env.MEX_SETUP_USE_DEFAULT_SESSIONS === "1" ? {} : env;
   const sightings: FolderSighting[] = [];
   for (const agent of candidateAgents) {
     const budget = AbortSignal.any([signal, AbortSignal.timeout(SCAN_MS)]);
     try {
       signal.throwIfAborted();
-      const home = dirname(agentSettingsPath(agent, userHome, env));
+      const home = dirname(agentSettingsPath(agent, userHome, sessionEnv));
       const root = await io.realpath(home);
       budget.throwIfAborted();
       if ((await io.lstat(home)).isSymbolicLink()) continue;

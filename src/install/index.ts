@@ -16,6 +16,7 @@ import { withContainedArtifactLock } from "../team/artifacts/filesystem.js";
 import { binaryFileName, findNativeBinary, selfTestBinary, type SelfTestResult } from "../hooks/shim/binary.js";
 import { cliEntryPath, launcherFile } from "../hooks/shim/launcher.js";
 import { assertUntracked, clearUntrackedCache, digest, equalSnapshot, installationTracking, installHome, installPath, isDigest, matchesRecorded, MAX_RUNTIME_BYTES, MAX_SETTINGS_BYTES, prepareUntracked, readSnapshot, replaceFile, samePath, snapshotBytes, type Recorded, type Snapshot } from "./files.js";
+import { inspectAgentHooks } from "./hook-diagnosis.js";
 import { purgeHome, purgeOnExit } from "./purge-home.js";
 import { agentSettings, agentSettingsPath, AGENT_COMMANDS, CODEX_TRUST_NOTICE, FAILURE_BLOCKS, installSettings, withoutSettings, isLegacyHandler, ownedHookGroups, parseSettings, removeHandlers, undoSettings, type Agent, type HookCommand } from "./settings.js";
 import { editSettingsDocument } from "./settings-document.js";
@@ -375,7 +376,11 @@ export async function installAgents(options: InstallOptions = {}): Promise<Insta
       }
       // The plugin is a runtime file: uninstall deletes it only while it is unchanged.
       if (pluginPath) put(pluginPath, Buffer.from(opencodePlugin(command)), "opencode", "runtime", 0o644);
-      if (agents.includes("codex")) result.notices.push(CODEX_TRUST_NOTICE);
+      if (writer && agents.includes("codex")) {
+        // Reinstalling or setting up another repo does not invalidate existing approvals.
+        const { diagnosis } = inspectAgentHooks("codex", { home: mexHome, userHome: user, env, platform, entry, powershell: () => undefined });
+        if (diagnosis.cause?.code === "codex-approval-required") result.notices.push(CODEX_TRUST_NOTICE);
+      }
       cleanLegacyProjectSettings(options.cwd ?? process.cwd(), result, writer, options);
       return result;
   };

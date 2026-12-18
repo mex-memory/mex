@@ -28,8 +28,9 @@ export function reviewAttention(projects: readonly MachineProject[], agents?: re
       reason: `Folder not found at ${missing[0].path}. Reconnect the drive or open repo settings.`,
     }] : [];
   });
-  const approval = agents?.some(agent => agent.id === "codex" && agent.state === "needsApproval")
-    || hookGuard?.needsYou.some(need => need.agent === "codex" && need.code === "codex-approval-required");
+  const codex = agents?.find(agent => agent.id === "codex");
+  const approval = codex ? codex.state === "needsApproval" && codex.trust === "needsApproval"
+    : hookGuard?.needsYou.some(need => need.agent === "codex" && need.code === "codex-approval-required");
   if (approval) {
     const text = hookCardText({ agent: "codex", code: "codex-approval-required", message: "", fixable: false });
     cards.push({ type: "codex", key: "codex-approval", ...text });

@@ -130,7 +130,7 @@ describe("Knowledge landing", () => {
   it("keeps review items in the Review tab and shows the breakdown on Items", async () => {
     renderFixture(landingPath);
     const totals = within(await screen.findByRole("region", { name: "Knowledge status totals" }));
-    expect(totals.getByText(/personal · .*team · [0-9]+ on trial/)).toBeVisible();
+    expect(totals.getByText(/personal · .*team · [0-9]+ temporary/)).toBeVisible();
     expect(totals.getByText(/holds back out-of-date items/)).toBeVisible();
     expect(screen.queryByRole("region", { name: /Needs a look/ })).toBeNull();
     expect(screen.getByRole("link", { name: /^Review/ })).toBeVisible();
@@ -349,7 +349,7 @@ describe("Knowledge fixtures", () => {
     expect(retired).toHaveTextContent("Dropped");
     await user.click(within(retired).getByRole("button", { name: `Restore ${claim}` }));
     expect(await screen.findByRole("heading", { name: claim })).toBeVisible();
-    expect(screen.getByText("Trial restored. mex gives it to your agents again.")).toBeInTheDocument();
+    expect(screen.getByText("Item restored to Knowledge.")).toBeInTheDocument();
   }, 12_000);
 
   it("J6 shows what each forgotten item said and preserves its repo scope", async () => {
@@ -376,7 +376,7 @@ describe("Knowledge fixtures", () => {
     await user.click(panel.getByRole("button", { name: "Check now" }));
     expect(await panel.findByText("Check finished")).toBeVisible();
     await user.click(panel.getByRole("button", { name: "Make permanent" }));
-    expect(panel.queryByText("On trial.")).toBeNull();
+    expect(panel.queryByText(/^(Live|Temporary)$/)).toBeNull();
     expect(panel.queryByRole("link", { name: "Share with team" })).toBeNull();
   });
 

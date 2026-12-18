@@ -39,6 +39,69 @@ function app(path: string, own: (url: string, init: RequestInit | undefined) => 
 
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers(); clearRemovedOutcome(); });
 
+it("rechecks Codex approval on the detail page and confirms it before the first session", async () => {
+  const user = userEvent.setup();
+  const pending = { ...missing.agents[1], detected: true, lastFiredAt: null };
+  let agent: MachineAgent = pending;
+  const fetch = app("/settings/agents/codex", url => {
+    if (url === "/api/v1/agents" || url === "/api/v1/agents?refresh=1") return Response.json({ agents: [agent] });
+    if (url === "/api/v1/agents/codex") return Response.json({ agent });
+  });
+  const card = within(await screen.findByRole("article", { name: "Codex" }));
+  const check = card.getByRole("button", { name: "I approved them, check again" });
+  await user.click(check);
+  expect(await card.findByText(/Approval is still missing in this Codex profile/)).toBeVisible();
+  agent = { ...pending, trust: "approved", state: "installed", statusNote: "mex hasn’t seen these hooks run since installation." };
+  await user.click(check);
+  expect(await screen.findByText("Codex hooks approved for this profile.")).toBeVisible();
+  expect(card.getByText("Hooks approved")).toBeVisible();
+  expect(card.getByText(/hasn’t seen these hooks run/)).toBeVisible();
+  expect(card.queryByText("Connected")).not.toBeInTheDocument();
+  expect(card.queryByText("Waiting for your approval")).not.toBeInTheDocument();
+
+  agent = { ...agent, state: "working", lastFiredAt: new Date().toISOString() };
+  await user.click(card.getByRole("button", { name: "Check again" }));
+  expect(await card.findByText("Connected")).toBeVisible();
+  expect(fetch.mock.calls.filter(([url]) => url === "/api/v1/agents?refresh=1")).toHaveLength(3);
+  expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+});
+
+it.each([
+  ["/", "codex-hook-disabled", "A mex hook is off in this Codex profile."],
+  ["/knowledge/review", "command-unavailable", "The Codex hook command is unavailable."],
+  ["/setup/done", "codex-approval-unknown", "mex couldn’t verify hook approval in this Codex profile."],
+] as const)("explains why the approval prompt disappeared after a recheck on %s", async (path, code, message) => {
+  const user = userEvent.setup();
+  const pending = { ...missing.agents[1], detected: true, lastFiredAt: null };
+  const repoId = "g-" + "a".repeat(24);
+  const at = "2026-11-25T08:00:00Z";
+  const fetch = app(path, url => {
+    if (url === "/api/v1/projects") return Response.json({ projects: data.projects });
+    if (url === "/api/v1/review") return Response.json({ cards: [], total: 0, byRepo: {}, nextCursor: null, oldest: null });
+    if (url === "/api/v1/agents") return Response.json({ agents: [pending] });
+    if (url === "/api/v1/agents?refresh=1") return Response.json({ agents: [{
+      ...pending, trust: "unknown", state: code === "command-unavailable" ? "needsRepair" : "blocked",
+      problem: { code, message, fixable: code === "command-unavailable" },
+    }] });
+    if (url === "/api/v1/setup/runs") return Response.json({ runs: [{
+      runId: "shop", groupId: "selected", path: "/shop", displayPath: "/shop", name: "Shop",
+      repoId, state: "done", git: true, revision, startedAt: at, updatedAt: at,
+      steps: [{ kind: "codeMap", state: "done", text: "Drew the code map" }],
+    }] });
+    if (url === "/api/v1/setup?repo=" + repoId) return Response.json({ repo: {
+      repoId, checkout: "/shop", steps: [], questions: [], summary: { findings: [] },
+    } });
+  });
+  await user.click(await screen.findByRole("button", { name: "Check again" }));
+  expect(await screen.findByText(message)).toBeVisible();
+  expect(screen.getByRole("link", { name: "Review Codex settings" })).toHaveAttribute("href", "/settings/agents/codex");
+  expect(screen.queryByText("Codex hooks approved for this profile.")).not.toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Check again" })).not.toBeInTheDocument();
+  await user.click(screen.getByRole("button", { name: "Dismiss approval message" }));
+  expect(screen.queryByText(message)).not.toBeInTheDocument();
+  expect(fetch.mock.calls.some(([, init]) => init?.method === "POST")).toBe(false);
+});
+
 it("uses a live agent preview, sends the reviewed revision and updates the warning dot and detail", async () => {
   const user = userEvent.setup();
   const claude = { ...missing.agents[0], detected: true, errors: [] };
