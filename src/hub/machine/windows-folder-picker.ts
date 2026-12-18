@@ -4,7 +4,7 @@
 export const windowsFolderPicker = String.raw`
 $ErrorActionPreference = "Stop"
 [Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false)
-Add-Type -ReferencedAssemblies System.Windows.Forms,System.Drawing -TypeDefinition @'
+Add-Type -TypeDefinition @'
 using System;
 using System.Runtime.InteropServices;
 
@@ -48,18 +48,10 @@ public static class MexFolderPicker {
         dialog.GetOptions(out flags);
         dialog.SetOptions(flags | PickFolders | ForceFileSystem | PathMustExist | DontAddToRecent);
         dialog.SetTitle("Choose a repository folder");
-        // The Hub runs without a console window. Give the dialog its own owner
-        // so it opens above the browser. Keep it on the taskbar so users can
-        // return to the dialog after switching back to the browser.
-        int result;
-        using (var owner = new System.Windows.Forms.Form {
-            Opacity = 0, Text = "Choose a repository folder", ShowInTaskbar = true, TopMost = true,
-            StartPosition = System.Windows.Forms.FormStartPosition.CenterScreen
-        }) {
-            owner.Show();
-            owner.TopMost = false; // Let the user switch to other apps.
-            result = dialog.Show(owner.Handle);
-        }
+        // The background helper has no visible owner. An invisible WinForms
+        // parent hides the shell dialog from the taskbar and Alt+Tab.
+        // Let the picker be its own top-level window.
+        int result = dialog.Show(IntPtr.Zero);
         if (result == unchecked((int)0x800704C7)) return ""; // Cancel
         Marshal.ThrowExceptionForHR(result);
         IShellItem folder;

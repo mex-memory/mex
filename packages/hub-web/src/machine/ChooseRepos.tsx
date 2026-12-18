@@ -74,7 +74,7 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
   const [launch, setLaunch] = useState<MachineSetupFolder>();
   const [added, setAdded] = useState<MachineSetupFolder[]>([]);
   const [selected, setSelected] = useState<Set<string>>(new Set());
-  const [browse, setBrowse] = useState<boolean>();
+  const [browse, setBrowse] = useState<boolean | "busy" | "unavailable">();
   const [nativePicker, setNativePicker] = useState<boolean>();
   const [picking, setPicking] = useState(false);
   const [path, setPath] = useState("");
@@ -145,8 +145,9 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
     rows.set(key, { ...previous, ...row, agents, canAdd: row.canAdd && status === "new", status });
   }
   const picked = [...rows.values()].filter(row => row.canAdd && selected.has(folderKey(row.path)));
-  const useDialog = nativePicker !== false && browse === undefined;
-  const browserOpen = browse ?? (!useDialog && (candidates?.length === 0 || suggestionError));
+  // A failed or abandoned dialog only opens the inline list for this attempt.
+  const useDialog = nativePicker !== false;
+  const browserOpen = browse === undefined ? !useDialog && (candidates?.length === 0 || suggestionError) : browse !== false;
 
   function toggle(key: string) {
     intent.current = null;
@@ -172,11 +173,12 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
     try {
       const fromDialog = value === null;
       if (value === null) {
+        setBrowse(false);
         setPicking(true);
         const result = await actions.pickFolder(controller.signal);
         if (controller.signal.aborted || result.status === "cancelled") return;
         if (result.status === "unavailable" || result.status === "busy") {
-          setBrowse(true);
+          setBrowse(result.status);
           return;
         }
         setPicking(false);
@@ -194,6 +196,7 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
         ? previous.map(row => folderKey(row.path) === key ? folder : row)
         : [...previous, folder]);
       setSelected(previous => new Set([...previous, key]));
+      setBrowse(previous => typeof previous === "string" ? true : previous);
       setOutcomes(previous => {
         if (!previous.has(key)) return previous;
         const next = new Map(previous);
@@ -212,7 +215,7 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
     } catch (error) {
       if (!controller.signal.aborted) {
         if (error instanceof HubProblemError) reportDataError?.(error);
-        if (value === null) setBrowse(true);
+        if (value === null) setBrowse("unavailable");
         else onProblem("Couldn't check this path. Try again.");
       }
     } finally {
@@ -334,7 +337,7 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
         </p>}
         <form onSubmit={paste} className={styles.pathForm}>
           <button type="button" className={styles.secondary} aria-expanded={useDialog ? undefined : browserOpen}
-            aria-controls={browserOpen ? browserId : undefined} onClick={openBrowser}
+            aria-controls={!useDialog && browserOpen ? browserId : undefined} onClick={openBrowser}
             disabled={starting || (checking && !useDialog)} aria-disabled={checking || undefined}>
             <Folder aria-hidden="true" />{picking ? "Opening…" : "Browse…"}
           </button>
@@ -352,6 +355,8 @@ export default function ChooseRepos({ csrfToken, initialFolder, homeHref, quickH
         </form>
         {picking && <button type="button" className={styles.browseHere} onClick={useFolderBrowser}>Browse here instead</button>}
         <p id={pathMessageId} role="status" className={pathInvalid ? styles.error : styles.rowDetail}>{pathMessage}</p>
+        {browse === "busy" && <p role="status" className={styles.rowDetail}>A folder window is already open. Switch to it or choose a folder below.</p>}
+        {browse === "unavailable" && <p role="status" className={styles.rowDetail}>Couldn’t open the folder window. Try Browse again or choose a folder below.</p>}
         {browserOpen && <FolderBrowser id={browserId} list={actions.folders} selected={selected} add={add} busy={starting || checking} />}
       </section>
       <div className={styles.footer}>

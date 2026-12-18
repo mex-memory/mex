@@ -227,13 +227,13 @@ test("native Browse preserves the form on cancel and checks each pick before add
 });
 
 test("a hard-to-find native dialog never traps the user or adds a late selection", async ({ page }) => {
-  const { starts } = await fixtures(page, { pick: () => ({ status: "picked", path: api.path }) });
+  const { starts } = await fixtures(page, { pick: () => ({ status: "picked", path: billing.path }) });
   let release!: () => void;
   const held = new Promise<void>(resolve => { release = resolve; });
   await page.route("**/setup/pick-folder", async route => {
     await held;
     await route.fulfill({ json: { status: "picked", path: api.path } });
-  });
+  }, { times: 1 });
   await open(page);
   await checkRepo(page, "acme/web");
   await pathBox(page).fill("unfinished");
@@ -246,6 +246,40 @@ test("a hard-to-find native dialog never traps the user or adds a late selection
   await expect(primary(page)).toBeEnabled();
   await expect(page.getByRole("checkbox", { name: /acme\/api/ })).not.toBeChecked();
   await expect(page.getByText("1 selected")).toBeVisible();
+  await browse(page).click();
+  await expect(page.getByRole("checkbox", { name: /billing-service/ })).toBeChecked();
+  await expect(page.getByRole("checkbox", { name: /acme\/api/ })).not.toBeChecked();
+  await expect(pathBox(page)).toHaveValue("unfinished");
+  await expect(browser(page)).toHaveCount(0);
+  expect(starts).toEqual([]);
+});
+
+test("Browse retries the system picker after a failed request, busy dialog or unavailable picker", async ({ page }) => {
+  const replies: MachinePickFolder[] = [
+    { status: "busy" }, { status: "unavailable" }, { status: "cancelled" }, { status: "picked", path: billing.path },
+  ];
+  const { starts } = await fixtures(page, { fresh: true, pick: () => replies.shift()! });
+  await page.route("**/setup/pick-folder", route => route.abort(), { times: 1 });
+  let checks = 0;
+  page.on("request", req => { if (req.url().endsWith("/setup/check-path")) checks++; });
+  await open(page);
+  await pathBox(page).fill("unfinished");
+  for (const message of [/open the folder window/, /already open/, /open the folder window/]) {
+    await browse(page).click();
+    await expect(page.getByRole("status").filter({ hasText: message })).toBeVisible();
+    await expect(browser(page)).toBeVisible();
+    await expect(browse(page)).not.toHaveAttribute("aria-expanded");
+    await expect(primary(page)).toBeDisabled();
+  }
+  await browse(page).click();
+  await expect(browse(page)).toBeEnabled();
+  await expect(browser(page)).toHaveCount(0);
+  await expect(pathBox(page)).toHaveValue("unfinished");
+  await expect(page.getByText("0 selected")).toBeVisible();
+  await browse(page).click();
+  await expect(page.getByRole("checkbox", { name: /billing-service/ })).toBeChecked();
+  expect(checks).toBe(1);
+  expect(replies).toHaveLength(0);
   expect(starts).toEqual([]);
 });
 
