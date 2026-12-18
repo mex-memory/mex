@@ -480,6 +480,25 @@ function renderLive(request: (url: URL, init?: RequestInit) => Response | Promis
 afterEach(() => { vi.unstubAllGlobals(); });
 
 describe("Live Knowledge", () => {
+  it.each([
+    { automatic: false, checkedAt: time, message: /No checks/ },
+    { automatic: true, checkedAt: null, message: /No saved result yet/ },
+    { automatic: true, checkedAt: time, message: /couldn’t verify this item. Last attempt/ },
+  ])("explains missing results with automatic checks=$automatic and checkedAt=$checkedAt", async ({ automatic, checkedAt, message }) => {
+    const note: KnowledgeDetail = {
+      ...item("mx_check123", "Check the payment handler"),
+      checkSummary: { status: "notChecked", checkedAt },
+      checks: automatic ? [{ kind: "source", target: "src/payment.ts", result: null, checkedAt: null }] : [],
+    };
+    const { user } = renderLive(url => url.pathname.includes("/items/") ? Response.json(note) : livePage([note]));
+    await user.click(await listLink(note.oneLine));
+    await screen.findByRole("heading", { name: note.oneLine });
+    const panel = detail(note.oneLine);
+    expect(panel.getByText(message)).toBeVisible();
+    expect(panel.queryByText(/Last checked/)).toBeNull();
+    expect(Boolean(panel.queryByRole("button", { name: "Check now" }))).toBe(automatic);
+  });
+
   it("keeps a note personal when an old review link is opened", async () => {
     const note = item("mx_first123", "Check the payment handler");
     const path = "/repos/" + repoId + "/knowledge/items/" + encodeURIComponent(note.key) + "?reviewForShare=" + note.id;

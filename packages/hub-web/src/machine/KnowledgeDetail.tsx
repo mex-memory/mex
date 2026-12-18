@@ -50,10 +50,17 @@ const checkKindLabels = {
 const checkStatuses = { held: "upToDate", changed: "codeChanged", broken: "outOfDate" } as const;
 
 function Checks({ checks, summary, now }: { checks: Detail["checks"]; summary: Detail["checkSummary"]; now: Date }) {
-  if (!checks.length && !summary?.checkedAt) return <p>No checks. mex can’t tell automatically if this goes out of date.</p>;
+  // A repo-wide check also timestamps items with no automatic check.
+  if (!checks.length && (!summary?.checkedAt || summary.status === "notChecked")) {
+    return <p>No checks. mex can’t tell automatically if this goes out of date.</p>;
+  }
   return (
     <>
-      {summary && <div className={styles.checkMeta}>
+      {summary?.status === "notChecked" ? (
+        <p>{summary.checkedAt
+          ? <>mex couldn’t verify this item. Last attempt <KnowledgeDate at={summary.checkedAt} relativeTo={now} />.</>
+          : "No saved result yet."}</p>
+      ) : summary && <div className={styles.checkMeta}>
         <KnowledgeStatusLabel className={styles.status} status={summary.status} />
         {summary.checkedAt && <span>Last checked <KnowledgeDate at={summary.checkedAt} relativeTo={now} /></span>}
       </div>}
