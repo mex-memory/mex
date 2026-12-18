@@ -27,6 +27,12 @@
 .add, .questions { display: inline-flex; align-items: center; gap: 6px; padding: 8px 12px; background: var(--card); color: var(--foreground); border-radius: 8px; border: 1px solid var(--border); font-size: .875rem; font-weight: 550; text-decoration: none; }
 .add:hover, .questions:hover { background: var(--accent); }
 .questions svg { margin-left: auto; }
+.proposals { display: flex; align-items: center; gap: 10px; padding: 16px 18px; border: 1px solid color-mix(in srgb, var(--warning) 40%, var(--border)); border-radius: 10px; background: color-mix(in srgb, var(--warning) 5%, var(--card)); color: var(--foreground); text-decoration: none; }
+.proposals > svg { color: var(--warning); width: 19px; height: 19px; flex: none; }
+.proposals strong { font-weight: 600; }
+.proposals span { margin-left: auto; display: inline-flex; align-items: center; gap: 6px; color: var(--link); font-size: .9rem; }
+.proposals span svg { width: 16px; height: 16px; }
+.proposals:hover span, .proposals:focus-visible span { text-decoration: underline; text-underline-offset: 3px; }
 .repositories { width: 100%; border-collapse: collapse; table-layout: fixed; font-size: .9rem; }
 .repositories tr { border-bottom: 1px solid var(--border); }
 .repositories :is(th, td) { text-align: left; padding: 12px 14px 12px 0; }
@@ -152,11 +158,6 @@
 .sessions tbody tr:is(:hover, :focus-within) { background: var(--surface-subtle); }
 .sessions tr:last-child td, .table tbody tr:last-child > * { border-bottom: 0; }
 .table caption { text-align: left; margin-bottom: 4px; color: var(--muted-foreground); font-size: .82rem; }
-.usageMeter { display: block; inline-size: 100%; }
-meter.usageMeter { block-size: 6px; appearance: none; }
-meter.usageMeter::-webkit-meter-bar { border: 0; border-radius: 4px; background: var(--muted); }
-meter.usageMeter::-webkit-meter-optimum-value { background: var(--foreground); }
-meter.usageMeter::-moz-meter-bar { background: var(--foreground); }
 .sessionNow::before {
   display: inline-block;
   width: 7px;

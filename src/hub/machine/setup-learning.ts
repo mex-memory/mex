@@ -76,6 +76,7 @@ export class SetupLearning {
   constructor(
     private readonly location: LocationOptions, private readonly now: () => number, private readonly env: NodeJS.ProcessEnv,
     private readonly entry?: string,
+    private readonly scheduleUsageRefresh?: () => void,
   ) {}
 
   async offer(repoId: string): Promise<MachineDeepOffer> {
@@ -161,6 +162,7 @@ export class SetupLearning {
       } finally { writer.close(); }
       this.#approvals.delete(quoteRevision);
       ensureBackground({ ...this.location, env: this.env, entry: this.entry });
+      this.scheduleUsageRefresh?.();
       return step;
     } catch (error) {
       if (error instanceof SourceError || error instanceof HubRequestError && error.status === 409) {

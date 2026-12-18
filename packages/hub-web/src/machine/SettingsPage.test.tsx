@@ -48,7 +48,7 @@ describe("General", () => {
     await user.click(limit.getByRole("radio", { name: "5%" }));
     expect(limit.getByRole("radio", { name: "5%" })).toBeChecked();
     expect(screen.getByText("Saved", { exact: true })).toBeVisible();
-    expect(screen.getByRole("radiogroup", { name: "Limit for mex’s own AI use" })).toHaveAccessibleDescription(/Right now: .*% of 5%/u);
+    expect(screen.getByRole("radiogroup", { name: "Limit for mex’s own AI use" })).toHaveAccessibleDescription(/automatic work across all repos over a rolling 7 days.*Deep analysis is separate.*last 7 days/u);
 
     for (const name of ["Background work", "Learn from what you type"]) {
       const control = toggle(name);

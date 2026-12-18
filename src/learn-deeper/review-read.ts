@@ -18,14 +18,12 @@ import { reviewWindow } from "./plan.js";
 import { repository, type Repository, type SourceWindow } from "./source.js";
 
 type Raw = Record<string, unknown>;
-const VERSION = 3;
+// Earlier snapshots kept only the first page of files, reviews and thread messages.
+const VERSION = 4;
 /** A finished read younger than this is used as it is; an older one is topped up with what changed since. */
 export const FRESH_MS = 15 * 60_000;
 // A reset this close is waited out on screen. A later one saves the read and stops until then.
 const WAIT_MS = 30_000;
-// Novu's whole 18 months take about 300 requests. This only stops a runaway read: GitHub's hourly allowance
-// stops a very large one first, and the next run continues it.
-const REQUESTS = 10_000;
 // GitHub asks clients to keep concurrent requests low. Six list pages and six queries stayed clear of its
 // secondary limits in every measured read (novu, Hono), at under 300 GraphQL points a minute.
 const LIST_IN_FLIGHT = 6;
@@ -285,14 +283,12 @@ async function together<T>(tasks: Promise<T>[], stop: AbortController): Promise<
 
 function clientFor(forge: ForgeClient, repo: Repository, signal: AbortSignal, progress: ReviewProgress,
   now: () => number, report?: () => void): ReadClient {
-  let requests = 0;
   const pace = requestPace(LIST_IN_FLIGHT + QUERIES_IN_FLIGHT, undefined, now, QUERIES_IN_FLIGHT, until => {
     progress.waitingUntil = until;
     report?.();
     return until - now() <= WAIT_MS;
   }, true);
   const run = <T>(task: () => Promise<T>, query = false) => pace.run(async () => {
-    if (++requests > REQUESTS) throw new SourceError("rate-limit", now() + 60 * 60_000);
     if (progress.waitingUntil !== undefined) {
       delete progress.waitingUntil;
       report?.();

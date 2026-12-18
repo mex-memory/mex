@@ -202,7 +202,7 @@ export async function performRules(operation: RulesOperation): Promise<RulesResu
         writer.db.exec("COMMIT");
       } catch (error) { writer.db.exec("ROLLBACK"); throw error; }
     });
-    view = { state: "updated", files: [], agents: [], message: "Rule files updated." };
+    view = { state: "updated", files: [], agents: [], message: view.files.length ? "Rule files updated." : "Saved rules refreshed." };
   }
   return { update: view, digest: revision };
 }

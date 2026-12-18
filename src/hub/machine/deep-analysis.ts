@@ -2,7 +2,8 @@ import { MachineDeepRunSchema, type MachineDeepRun } from "@mex/hub-contracts/ma
 import { DEEP_STAGES, activityKey, displayDeepText, displayDeepTitle, readDeepRules, type DeepActivity, type DeepOutcome, type DeepRule } from "../../learn-deeper/activity.js";
 import { safePath } from "../../learn-deeper/harvest/evidence.js";
 import { deepQueueAhead } from "../../learn-deeper/job.js";
-import { reviewRowsKey, type ReviewRow } from "../../learn-deeper/pipeline.js";
+import { learnedRefusalKey } from "../../knowledge/mutations.js";
+import { learnedTrialKey, reviewRowsKey, type ReviewRow } from "../../learn-deeper/pipeline.js";
 import { deepCoverageGaps } from "./deep-gaps.js";
 import { ASK_LIMIT, LEARN_KIND } from "../../learn-deeper/plan.js";
 import { readUsageLimit } from "../../learn-deeper/usage-limit.js";
@@ -138,6 +139,18 @@ function recentRules(reader: RecordReader, repoId: string, id: string, finished:
   return { rules: finished ? rules : rules.slice(0, 60), incomplete };
 }
 
+// A run's saved review rows are historical. Keep its original counters, but
+// stop asking about entries since accepted, edited, declined or retired.
+function pendingRules(reader: RecordReader, project: string, rules: DeepRule[]) {
+  const receiptKeys = (id: string) => [learnedTrialKey(id), learnedRefusalKey(id), "knowledge.retired." + id];
+  const keys = rules.flatMap(rule => rule.status === "question" && rule.entryId ? receiptKeys(rule.entryId) : []);
+  if (!keys.length) return rules;
+  const receipts = new Set(reader.all<{ key: string }>(
+    "SELECT key FROM settings WHERE scope=? AND key IN (SELECT value FROM json_each(?))",
+    project, JSON.stringify(keys)).map(row => row.key));
+  return rules.filter(rule => rule.status !== "question" || !rule.entryId || !receiptKeys(rule.entryId).some(key => receipts.has(key)));
+}
+
 // Older checkpoints may only have the counters used to build the final outcome.
 function previousTotal(counts: unknown, prefix: string) {
   if (!counts || typeof counts !== "object") return 0;
@@ -202,7 +215,10 @@ export function readDeepAnalysis(location: LocationOptions, repoId: string, jobI
     const finished = row.state === "done" || row.state === "done with gaps";
     const stopped = row.state === "cancelled";
     const ongoing = !finished && !stopped;
-    const { rules, incomplete } = stopped ? { rules: [], incomplete: false } : recentRules(reader, repoId, row.id, finished);
+    const { rules: history, incomplete } = stopped ? { rules: [], incomplete: false } : recentRules(reader, repoId, row.id, finished);
+    const rules = pendingRules(reader, repoId, history);
+    const gaps = reportGaps(reader, row, checkpoint);
+    const recovery = gaps?.find(item => ["Interrupted run", "Source access", "Repository changed", "Review history"].includes(item.label))?.detail;
     return MachineDeepRunSchema.parse({ run: {
       id: row.id, state: row.state, pending: ongoing ? row.request ?? undefined : undefined,
       agent: agent === "codex" ? "Codex" : agent === "claude" || agent === "claude-code" ? "Claude Code" : undefined,
@@ -213,8 +229,8 @@ export function readDeepAnalysis(location: LocationOptions, repoId: string, jobI
       error: row.state === "failed" ? deepFailure(row.reason) : undefined,
       canRetry: row.state === "failed" && row.failures >= MAX_SAME_FAILURES,
       rules, questions: rules.filter(row => row.status === "question").slice(0, ASK_LIMIT),
-      gaps: reportGaps(reader, row, checkpoint),
-      ...(finished && runResults(reader, row, checkpoint, rules, incomplete)),
+      gaps, recovery,
+      ...(finished && runResults(reader, row, checkpoint, history, incomplete)),
       wouldFire: finished && Array.isArray(checkpoint.wouldFire) ? checkpoint.wouldFire.slice(0, 3).flatMap(item => {
         const path = safePath(item?.path) && item.path.slice(0, 160);
         return path && typeof item.commit === "string" && /^[a-f0-9]{7,64}$/u.test(item.commit) && isEntry(item.entryId)

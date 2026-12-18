@@ -1,7 +1,7 @@
 import {
   MachineAgentIdSchema, MachineAgentRepairRequestSchema, MachineHookRestoreRequestSchema, MachineBriefFoldersRequestSchema, MachineJobActionRequestSchema, MachineSettingsApplyRequestSchema, OPEN_MEX_COMMAND,
   MachineRepoActionRequestSchema, MachineRestoreRequestSchema, MachineUninstallRequestSchema, type MachineHealth,
-  MachinePickFolderRequestSchema, MachinePickFolderSchema,
+  MachinePickFolderRequestSchema, MachinePickFolderSchema, MachineUsageRefreshRequestSchema,
   MachineSetupCandidatesSchema, MachineSetupFoldersRequestSchema, MachineSetupFoldersSchema, MachineSetupPathRequestSchema, MachineSetupPathSchema,
   type MachineSession,
 } from "@mex/hub-contracts/machine";
@@ -58,7 +58,7 @@ import { runBrowserUninstall } from "./uninstall-run.js";
 import { restoreRecordBackup } from "../../record/restore.js";
 import { applyRecordSetting, applyTelemetrySetting, refreshCheckoutRules } from "./settings-writes.js";
 import { takeUninstallSnapshot } from "./uninstall-snapshot.js";
-import { readActivityUsage } from "./usage.js";
+import { readActivityUsage, refreshActivityUsage } from "./usage.js";
 import { consumeBootstrap, isDefaultHome, keepHubOpen, TAB_KEEPALIVE_MS, type HubMode } from "./state.js";
 
 /**
@@ -119,9 +119,9 @@ export function createMachineHubApp(options: MachineHubOptions) {
     const reader = openRecordReadOnly(location);
     try { check(reader); } finally { reader?.close(); }
   };
-  const withWriter = <T>(use: (writer: RecordWriter) => T): T => {
+  const withWriter = <T>(use: (writer: RecordWriter) => T, busyTimeoutMs?: number): T => {
     requireHome();
-    const writer = openRecord({ ...location, existingOnly: true });
+    const writer = openRecord({ ...location, existingOnly: true, busyTimeoutMs });
     try { return use(writer); } finally { writer.close(); }
   };
 
@@ -143,7 +143,6 @@ export function createMachineHubApp(options: MachineHubOptions) {
   const folders = new SetupFolders({
     ...location, home: hubHome, recordDirectory: record.directory, now, userHome: options.agentUserHome, env: options.env,
   });
-  const setupLearning = new SetupLearning(location, now, options.env ?? process.env, options.agentEntry);
   const repair = new AgentRepair(agentOptions, now);
   const followUps = new Set<NodeJS.Immediate>();
   const presence = new FolderPresence();
@@ -159,6 +158,25 @@ export function createMachineHubApp(options: MachineHubOptions) {
   let hookCheckAt = Number.NEGATIVE_INFINITY;
   let hookCheck: Promise<void> | undefined;
   let closed = false;
+  const refreshUsage = (writer: RecordWriter, onApproval = false) => {
+    refreshActivityUsage(writer, now(), agentOptions, onApproval);
+    settingsRead.refresh();
+    events.activityChanged();
+  };
+  let usageQueued = false;
+  const setupLearning = new SetupLearning(location, now, options.env ?? process.env, options.agentEntry, () => {
+    if (usageQueued || closed) return;
+    usageQueued = true;
+    const followUp = setImmediate(() => {
+      followUps.delete(followUp);
+      usageQueued = false;
+      // Approval has returned. Never wait for the writer or interrupt the approved job.
+      try { withWriter(writer => refreshUsage(writer, true), 0); }
+      catch { /* A busy record or missing profile can be retried from Usage. */ }
+    });
+    followUp.unref();
+    followUps.add(followUp);
+  });
   const dashboardHookCheck = () => {
     if (options.mode !== "terminal" || hookCheck || closed || now() - hookCheckAt < HOOK_GUARD_PERIOD_MS) return;
     hookCheckAt = now();
@@ -257,7 +275,7 @@ export function createMachineHubApp(options: MachineHubOptions) {
   // These still answer when the database can't be read, so the page can show Health and restore a copy.
   const databaseFree = new Set(["/api/v1/session", "/api/v1/settings/health", "/api/v1/settings/health/report", "/api/v1/settings/health/restore", "/api/v1/settings/health/check"]);
   app.use("/api/*", async (context, next) => {
-    const activity = context.req.path === "/api/v1/usage" || /^\/api\/v1\/sessions(?:\/|$)/u.test(context.req.path);
+    const activity = context.req.path === "/api/v1/usage" || context.req.path === "/api/v1/usage/refresh" || /^\/api\/v1\/sessions(?:\/|$)/u.test(context.req.path);
     try { checkRecord(activity); }
     catch (error) {
       if (error instanceof HubRequestError) throw error;
@@ -744,6 +762,15 @@ export function createMachineHubApp(options: MachineHubOptions) {
     events.activityChanged();
     return context.json(session);
   });
+
+  app.post("/api/v1/usage/refresh", context => machinePost(context, async body => {
+    readStrictQuery(context.req.raw, []);
+    if (!MachineUsageRefreshRequestSchema.safeParse(body).success) {
+      throw new HubRequestError(400, "INVALID_REQUEST", "Invalid usage request", "Refresh usage from the dashboard.");
+    }
+    withWriter(refreshUsage);
+    return { refreshed: true };
+  }, 1024));
 
   app.get("/api/v1/usage", context => {
     const { repo } = readStrictQuery(context.req.raw, ["repo"]);

@@ -121,7 +121,8 @@ export interface HarvestOptions extends SourceWindow {
   agent: LearningPlan["agent"];
   mode?: "backfill" | "weekly";
   budget?: HarvestBudget;
-  requestBudget?: number;
+  /** An explicit caller limit, if any. Normal reads follow the forge's own paging and retry signals. */
+  requestBudget?: HarvestBudget;
   issues?: boolean;
   /** Pinned upstream default branch when it differs from the checkout's HEAD. */
   defaultHead?: string;
@@ -130,7 +131,7 @@ export interface HarvestPlan extends Omit<HarvestOptions, "mode" | "budget" | "r
   id: string;
   mode: "backfill" | "weekly";
   budget: HarvestBudget;
-  requestBudget: number;
+  requestBudget: HarvestBudget;
   defaultHead: string;
   estimate: number;
   ceiling: number;

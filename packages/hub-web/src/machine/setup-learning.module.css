@@ -5,7 +5,7 @@
   line-height: 1.55;
 }
 .order { margin: -3px 0 12px; }
-.repoList, .liveLinks { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
+.repoList { list-style: none; margin: 0; padding: 0; overflow-wrap: anywhere; }
 .repoList { border-block: 1px solid var(--border); }
 .repoList li { display: grid; gap: 4px; padding-block: 12px; }
 .repoList li + li { border-top: 1px solid var(--border); }
@@ -29,8 +29,7 @@
 .warning { display: flex; gap: 12px; padding: 13px 16px; background: var(--warning-soft); border: 1px solid var(--warning-border); border-radius: 9px; }
 .warning svg { width: 17px; height: 17px; flex: none; color: var(--warning); margin-top: 2px; }
 .warning p { margin: 3px 0 0; font-size: 13px; }
-.liveLinks { display: flex; gap: 10px 16px; flex-wrap: wrap; }
-.liveLinks a, .repoList a { color: var(--link); }
+.repoList a { color: var(--link); }
 .actions { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 12px; }
 .actions :is(button, a):not(.later) { font-size: 14px; }
 .actions :is(button, a):not(p *) { min-height: 40px; text-decoration: none; padding-inline: 12px; }

@@ -1,6 +1,6 @@
 import {
   MachineAgentSessionDetailSchema, MachineAgentSessionPauseRequestSchema, MachineAgentSessionSchema,
-  MachineAgentSessionsSchema, MachineUsageSchema,
+  MachineAgentSessionsSchema, MachineUsageSchema, MachineUsageRefreshResultSchema,
 } from "@mex/hub-contracts/machine";
 import { requestJson } from "./api";
 
@@ -35,4 +35,11 @@ export function postSessionPause(id: string, paused: boolean, csrfToken: string)
 export function getUsage(repo?: string, signal?: AbortSignal) {
   const query = repo ? "?" + new URLSearchParams({ repo }) : "";
   return requestJson("/usage" + query, MachineUsageSchema, { signal });
+}
+
+export function postUsageRefresh(csrfToken: string) {
+  return requestJson("/usage/refresh", MachineUsageRefreshResultSchema, {
+    method: "POST", body: "{}",
+    headers: { "content-type": "application/json", "x-mex-csrf": csrfToken, "idempotency-key": crypto.randomUUID() },
+  });
 }

@@ -10,26 +10,31 @@ import styles from "./knowledge-forms.module.css";
 
 type EditableNote = { oneLine: string; text: string; kind: KnowledgeKind; scope: string[] };
 
-export function KnowledgeEditFields<T extends EditableNote>({ draft, onChange, summaryLabel = "One-line summary", rows = 6 }: {
+export function KnowledgeEditFields<T extends EditableNote>({ draft, onChange, summaryLabel = "One-line summary", rows = 6, singleRule = false }: {
   draft: T;
   onChange: (draft: T) => void;
   summaryLabel?: string;
   rows?: number;
+  singleRule?: boolean;
 }) {
   const summaryId = useId();
   const textId = useId();
   const summary = useRef<HTMLInputElement>(null);
-  useLayoutEffect(() => { summary.current?.focus(); }, []);
+  const body = useRef<HTMLTextAreaElement>(null);
+  useLayoutEffect(() => { (summary.current ?? body.current)?.focus(); }, []);
 
   return (
     <>
-      <div className={styles.field}>
+      {!singleRule && <div className={styles.field}>
         <label htmlFor={summaryId}>{summaryLabel}</label>
         <Input id={summaryId} maxLength={1024} onChange={(event) => onChange({ ...draft, oneLine: event.target.value })} ref={summary} required value={draft.oneLine} />
-      </div>
+      </div>}
       <div className={styles.field}>
-        <label htmlFor={textId}>Note text</label>
-        <Textarea id={textId} maxLength={8192} onChange={(event) => onChange({ ...draft, text: event.target.value })} required rows={rows} value={draft.text} />
+        <label htmlFor={textId}>{singleRule ? "Rule" : "Note text"}</label>
+        <Textarea id={textId} maxLength={singleRule ? 1024 : 8192} onChange={(event) => {
+          const text = event.target.value;
+          onChange({ ...draft, text, ...(singleRule && { oneLine: text.replace(/\s+/gu, " ") }) });
+        }} ref={body} required rows={rows} value={draft.text} />
       </div>
       <KindSelect kind={draft.kind} onChange={(kind) => onChange({ ...draft, kind })} />
       <ScopeInputs onChange={(scope) => onChange({ ...draft, scope })} patterns={draft.scope} />

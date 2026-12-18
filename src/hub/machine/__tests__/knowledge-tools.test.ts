@@ -165,6 +165,21 @@ describe("Rule files", () => {
     expect(existsSync(cachePath(unreadable))).toBe(false);
   });
 
+  it("refreshes saved instructions without claiming a file update when the preview is empty", async () => {
+    const scope = repo();
+    const path = join(scope.checkout, "AGENTS.md");
+    put(path, RULE);
+    const preview = await update(scope, "preview");
+    expect(preview.files).toEqual([]);
+    expect(existsSync(cachePath(scope))).toBe(false);
+    expect(await update(scope, "apply", preview.revision)).toMatchObject({
+      state: "updated", files: [], message: "Saved rules refreshed.",
+    });
+    expect(readFileSync(path, "utf8")).toBe(RULE);
+    const saved = JSON.parse(readFileSync(cachePath(scope), "utf8")) as ruleCache.RuleCache;
+    expect(saved.files.map(file => file.path)).toEqual(["AGENTS.md"]);
+  });
+
   it("C2 reads each worktree independently and only applies to the selected one", async () => {
     const scope = repo();
     const checkout = join(base, "second worktree");
@@ -180,7 +195,7 @@ describe("Rule files", () => {
     expect(preview.files).toEqual([expect.objectContaining({ path: generatedPath, patch: expect.stringContaining("request ID") })]);
     expect(existsSync(cachePath(other))).toBe(false);
     expect((await post("/rules", { ...scope, action: "apply", revision: preview.revision })).status).toBe(409);
-    expect((await update(other, "apply", preview.revision)).state).toBe("updated");
+    expect(await update(other, "apply", preview.revision)).toMatchObject({ state: "updated", message: "Rule files updated." });
     expect(existsSync(join(scope.checkout, generatedPath))).toBe(false);
     expect(readFileSync(join(checkout, generatedPath), "utf8")).toContain("request ID");
     expect(readFileSync(join(scope.checkout, "AGENTS.md"), "utf8")).toBe(RULE);

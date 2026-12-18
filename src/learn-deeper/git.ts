@@ -65,10 +65,10 @@ export async function command(root: string, executable: string, args: string[], 
   return result.error || (requireQuiet && result.stderr) ? undefined : result.stdout;
 }
 
-/** Optional history may use complete records from the newest end of a bounded sample. */
-export async function historyPrefix(root: string, args: string[], limit: number, timeout: number):
+/** A bounded Git history read can return complete records from the beginning of a page. */
+export async function historyPrefix(root: string, args: string[], limit: number, timeout: number, signal?: AbortSignal):
 Promise<{ text: string; truncated: boolean } | undefined> {
-  const { error, stdout, stderr } = await git(root, "git", args, undefined, limit, timeout);
+  const { error, stdout, stderr } = await git(root, "git", args, undefined, limit, timeout, signal);
   if (!error) return { text: stdout, truncated: false };
   if (!stderr && error.code === "ERR_CHILD_PROCESS_STDIO_MAXBUFFER" && error.message.startsWith("stdout ")) {
     return { text: stdout, truncated: true };

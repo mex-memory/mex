@@ -45,7 +45,7 @@ export function statusLabel(job: HubJob): string {
     case "waiting": return "Waiting";
     case "queued": return "Queued";
     case "done": return "Done";
-    case "doneWithGaps": return "Done with gaps";
+    case "doneWithGaps": return job.kind === "learn-deeper" || job.kind === "learn-deeper-weekly" ? "Done" : "Done with gaps";
     case "failed": return "Failed";
     case "stopped": {
       const amount = jobResultAmount(job);
@@ -65,7 +65,8 @@ export function JobStateBadge({ phase, children }: { phase: HubJob["state"]["pha
 }
 
 export function JobStatus({ job }: { job: HubJob }) {
-  return <JobStateBadge phase={job.state.phase}>{statusLabel(job)}</JobStateBadge>;
+  const phase = job.state.phase === "doneWithGaps" && (job.kind === "learn-deeper" || job.kind === "learn-deeper-weekly") ? "done" : job.state.phase;
+  return <JobStateBadge phase={phase}>{statusLabel(job)}</JobStateBadge>;
 }
 
 export function JobProgress({ job }: { job: HubJob }) {

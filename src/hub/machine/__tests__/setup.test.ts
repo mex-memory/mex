@@ -444,7 +444,16 @@ describe("learning approval", () => {
     expect((await post(setupPath(repo, "learn"), { ...body, ceiling: "unlimited" })).status).toBe(400);
     expect(consent(repo)).toEqual([]);
     expect(writer.db.prepare("SELECT id FROM jobs WHERE kind='learn-deeper'").all()).toEqual([]);
+    expect(writer.setting("own-usage", "status.claude")).toBeUndefined();
+    const logs = join(base, "claude", "projects", "test");
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, "test.jsonl"), JSON.stringify({ timestamp: iso(), type: "assistant", requestId: "req",
+      message: { id: "reply", usage: { input_tokens: 1200, output_tokens: 100 } } }) + "\n");
     const [response, duplicate] = await Promise.all([post(setupPath(repo, "learn"), body, "learn"), post(setupPath(repo, "learn"), body, "learn")]);
+    // No session scan on the approval request itself. Only a later follow-up reads the profile.
+    expect(writer.setting("own-usage", "status.claude")).toBeUndefined();
+    await new Promise<void>(resolve => setImmediate(resolve));
+    expect(writer.db.prepare("SELECT input,output FROM own_usage WHERE agent='claude'").get()).toMatchObject({ input: 1200, output: 100 });
     expect(response.status).toBe(200);
     const raw = await response.text();
     const step = MachineSetupStepSchema.parse(JSON.parse(raw));
@@ -837,7 +846,7 @@ describe("Deep analysis live read", () => {
     expect(run?.gaps?.[1]?.detail).toContain("2,000 commits");
     expect(run?.gaps?.[3]?.detail).not.toMatch(/\d/u);
     expect(run?.gaps?.[4]?.detail).toContain("recent merges");
-    expect(run?.gaps?.[5]?.detail).toMatch(/changed files.*review threads.*comments and reviews/u);
+    expect(run?.gaps?.[5]?.detail).toMatch(/changed files.*review threads.*comments.*reviews/u);
     expect(run?.progress).toBeUndefined();
     expect(run?.stage).toBeUndefined();
     expect(run?.resumed).toBeFalsy();

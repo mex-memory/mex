@@ -22,9 +22,10 @@ const forgetCopy = {
   },
 };
 
-export function KnowledgeForgetDialog({ open, audience, reason, error, pending, status, showCost, wrong, finalFocus, onReason, onCancel, onConfirm }: {
+export function KnowledgeForgetDialog({ open, audience, proposal, reason, error, pending, status, showCost, wrong, finalFocus, onReason, onCancel, onConfirm }: {
   open: boolean;
   audience: KnowledgeAudience;
+  proposal?: boolean;
   reason: string;
   error?: string;
   pending?: boolean;
@@ -39,7 +40,10 @@ export function KnowledgeForgetDialog({ open, audience, reason, error, pending, 
   const cancel = useRef<HTMLButtonElement>(null);
   const reasonId = useId();
   const statusId = useId();
-  const { title, text } = wrong ? {
+  const { title, text } = proposal ? {
+    title: "Dismiss this suggestion?",
+    text: "mex won’t give this rule to your agents or suggest it again. You can still see it in Forgotten or dropped.",
+  } : wrong ? {
     title: "Mark this item wrong?",
     text: "mex will stop giving this item to your agents.",
   } : forgetCopy[audience];
@@ -75,7 +79,7 @@ export function KnowledgeForgetDialog({ open, audience, reason, error, pending, 
           <AlertDialogFooter className={styles.dialogFooter}>
             <AlertDialogCancel aria-describedby={pending ? statusId : undefined} disabled={pending} ref={cancel}>Cancel</AlertDialogCancel>
             <AlertDialogAction aria-describedby={pending ? statusId : blocked ? needInput : undefined} disabled={pending || blocked} className={audience === "team" ? undefined : styles.destructive} type="submit" variant={audience === "team" ? "default" : "destructive"}>
-              {audience === "team" ? "Review changes" : wrong ? "Mark wrong" : "Forget"}
+              {audience === "team" ? "Review changes" : wrong ? "Mark wrong" : proposal ? "Dismiss" : "Forget"}
             </AlertDialogAction>
           </AlertDialogFooter>
         </form>

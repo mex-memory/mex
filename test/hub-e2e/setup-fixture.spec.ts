@@ -41,7 +41,8 @@ test("Setup has a keyboard consent path and passes axe across its fixture states
     await scan();
     await start.focus();
     await page.keyboard.press("Enter");
-    await expect(page.getByRole("link", { name: "Open dashboard" })).toBeFocused();
+    await expect(page).toHaveURL(origin + storefront);
+    await expect(page.getByRole("link", { name: "View Deep analysis" })).toBeVisible();
 
     await page.emulateMedia({ colorScheme: "dark" });
     await open(storefront);

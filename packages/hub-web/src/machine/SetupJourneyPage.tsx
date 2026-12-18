@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { useQueryClient } from "@tanstack/react-query";
 import type { MachineRepoSetup, MachineSetupRun } from "@mex/hub-contracts/machine";
-import { ArrowRight, CircleAlert } from "lucide-react";
+import { ArrowRight, CircleAlert, CircleCheck, CirclePause, Clock3, GitPullRequest } from "lucide-react";
 import { Link, useNavigate } from "react-router-dom";
 import { Button } from "../components/primitives/button";
 import { useAgents, useCheckAgentsAgain, type ControlConnection } from "./data";
 import { dashboardPath } from "./routes";
+import { runHref } from "./job-links";
 import { SetupFrame } from "./SetupFrame";
 import { SetupRunCard } from "./SetupRunCard";
 import { scanResult, setupAdvancing, setupBlocked, setupInProgress } from "./setup-journey";
@@ -28,19 +29,31 @@ function findings(run: MachineSetupRun) {
   if (map?.state === "running") words.push("mapping code");
   if (map?.state === "gaps") words.push("code map has gaps");
   if (setupInProgress(run) && map?.state !== "running") words.push("scan in progress");
-  if (run.state === "doneWithGaps") words.push("scan completed with gaps");
-  return words.join(" · ") || (run.state === "done" ? "Local scan complete" : "Local scan in progress");
+  return words.join(" · ") || (run.state === "done" ? "Your agents can use the project files mex found." : "View the local scan for details.");
 }
 
-function analysis(repo: MachineRepoSetup | undefined, waiting: boolean, unread: boolean) {
-  const state = repo?.steps.find(step => step.kind === "learn-deeper")?.state;
-  if (!state && unread) return "Deep analysis · status unavailable";
-  if (!state && waiting) return "Deep analysis · checking status";
-  const text = {
-    queued: "next in line", running: "running", paused: "paused", waiting: "waiting",
-    done: "finished", "done with gaps": "finished with gaps", failed: "needs attention", cancelled: "stopped",
-  } as const;
-  return "Deep analysis · " + (state ? text[state] : "not started");
+function AnalysisResult({ repo, checking, unread, search }: {
+  repo?: MachineRepoSetup; checking: boolean; unread: boolean; search: string;
+}) {
+  const step = repo?.steps.find(step => step.kind === "learn-deeper");
+  const state = step?.state;
+  const finished = state === "done" || state === "done with gaps";
+  const blocked = state === "waiting" || state === "paused" || state === "failed";
+  const Icon = finished ? CircleCheck : state === "paused" ? CirclePause : state === "failed"
+    ? CircleAlert : state === "running" ? GitPullRequest : Clock3;
+  const status = {
+    queued: "Queued · Starts automatically", running: "In progress", paused: "Paused · Resume when you’re ready",
+    waiting: "Waiting to continue", done: "Finished", "done with gaps": "Finished", failed: "Needs attention", cancelled: "Stopped",
+  };
+  const detail = step?.pending === "cancel" ? "Stopping…" : step?.pending === "pause" ? "Pausing…"
+    : state ? status[state] : unread ? "Status unavailable" : checking ? "Checking status…" : "Not started";
+  return <div className={styles.resultRow} data-state={finished ? "done" : state}>
+    <Icon aria-hidden="true" />
+    <div><strong>Deep analysis</strong><p>{detail}</p></div>
+    {repo && step && <Link to={runHref(repo.repoId, search, step.jobId)}>
+      {finished ? "View results" : blocked || state === "cancelled" ? "Review run" : "View progress"} <ArrowRight aria-hidden="true" />
+    </Link>}
+  </div>;
 }
 
 /** A quiet stream can still be connected. Offer recovery without restarting work. */
@@ -125,7 +138,9 @@ export default function SetupJourneyPage({ page, live, notices, search }: {
   const quickTitle = active ? "Scanning repositories" : needsHelp ? "Local scan needs attention"
     : !ready ? "Local scan" : gaps ? "Local scan completed with gaps" : "Local scan complete";
   const summary = needsHelp ? "Some repositories need attention" : active ? "Setup is still running"
-    : ready ? "Your workspace is ready" : "Setup summary";
+    : ready ? runs.length === 1 ? `${runs[0]!.name} is ready` : "Your workspace is ready" : "Setup summary";
+  const background = rows.some(({ repo }) => repo?.steps.some(step =>
+    step.kind === "learn-deeper" && !step.pending && (step.state === "running" || step.state === "queued")));
 
   return (
     <SetupFrame title={page === "quick" ? quickTitle : summary}
@@ -133,7 +148,8 @@ export default function SetupJourneyPage({ page, live, notices, search }: {
         ? "mex is indexing files, reading available Git history and mapping your code."
         : ready ? "Your agents can use the project structure and commands found during the scan." : undefined
         : needsHelp ? "Review the local scan for each affected repository."
-        : runs.length ? "Track scans and manage deep analysis from your dashboard." : undefined}
+        : ready && background ? "You can start working now. Deep analysis will continue in the background."
+        : ready ? "You can start working now. Manage your repositories from the dashboard." : undefined}
       homeHref={href("home")} main={main}>
       {notices}
       <PageRequestState name="Setup" loading={!query.data && query.isPending} error={query.isError} retry={() => void query.refetch()} />
@@ -168,19 +184,24 @@ export default function SetupJourneyPage({ page, live, notices, search }: {
       ) : (
         <>
           <ul className={styles.results} role="list" aria-label="Setup results">
-            {rows.map(({ run, repo, checking, unread, result }) => (
-              <li className={styles.result} key={run.runId}>
-                <div>
-                  <h2 className={styles.repoName}>{run.name}</h2>
-                  <p>{result === "missing" ? "Repository folder missing." : result === "unavailable" ? "Couldn’t verify this repository." : findings(run)}</p>
-                  {(result === "blocked" || result === "unavailable") && <Link replace to={href("quick")} state={selection}>View local scan</Link>}
+            {rows.map(({ run, repo, checking, unread, result }) => {
+              const Icon = result === "done" ? CircleCheck : result === "active" || result === "checking" ? Clock3 : CircleAlert;
+              const local = result === "done" ? "Local scan complete" : result === "gaps" ? "Local scan finished with gaps"
+                : result === "active" ? "Local scan in progress" : result === "checking" ? "Checking local scan…" : "Local scan needs attention";
+              return <li className={styles.result} key={run.runId}>
+                {(runs.length > 1 || !ready) && <h2 className={styles.repoName}>{run.name}</h2>}
+                <div className={styles.resultRow} data-state={result}>
+                  <Icon aria-hidden="true" />
+                  <div>
+                    <strong>{local}</strong>
+                    <p>{result === "missing" ? "Repository folder missing." : result === "unavailable" ? "Couldn’t verify this repository." : findings(run)}</p>
+                  </div>
+                  {(result === "blocked" || result === "unavailable" || result === "gaps") && <Link replace to={href("quick")} state={selection}>View local scan</Link>}
                   {result === "missing" && repo && <Link to={dashboardPath("setup", repo.repoId) + search}>Open repo Setup</Link>}
                 </div>
-                <p className={styles.deepState} data-running={repo?.steps.some(step => step.kind === "learn-deeper" && step.state === "running") || undefined}>
-                  {analysis(repo, checking, unread || result === "unavailable")}
-                </p>
-              </li>
-            ))}
+                <AnalysisResult repo={repo} checking={checking} unread={unread || result === "unavailable"} search={search} />
+              </li>;
+            })}
           </ul>
           {needsApproval && <div className={styles.notice} role="note">
             <CircleAlert aria-hidden="true" />
@@ -194,7 +215,6 @@ export default function SetupJourneyPage({ page, live, notices, search }: {
             </div>
           </div>}
           <div className={styles.footer}>
-            <Link className={frame.back} replace to={href("deepOffer")} state={selection}>Back</Link>
             <Link className={frame.primary} replace to={href("home")}>Open dashboard <ArrowRight aria-hidden="true" /></Link>
           </div>
           <p className={styles.returnHint}>Run <code>mex</code> in a terminal to reopen your dashboard.</p>

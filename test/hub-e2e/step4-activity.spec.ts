@@ -505,7 +505,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     await open(page, usagePath);
     const showTable = page.getByRole("button", { name: "Show as table" });
     await expect(showTable).toBeVisible();
-    await expect(page.getByText("Limit 3%", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "Automatic work · 3% limit across all repos" })).toBeVisible();
     await expect(page.getByRole("heading", { name: "Speed" })).toBeVisible();
     await expect(page.getByText("(running)", { exact: true })).toBeVisible();
     await scan(page);

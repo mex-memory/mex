@@ -1,6 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type MouseEvent, type ReactNode } from "react";
 import type { MachineProject } from "@mex/hub-contracts/machine";
-import { ArrowLeft, ArrowRight, BookOpen, LockKeyhole, Plus, Search, Users } from "lucide-react";
+import { ArrowLeft, ArrowRight, BookOpen, CircleHelp, LockKeyhole, Plus, Search, Users } from "lucide-react";
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router-dom";
 import { Button } from "../components/primitives/button";
 import { Input } from "../components/primitives/input";
@@ -8,6 +8,7 @@ import { NativeSelect, NativeSelectOption } from "../components/primitives/nativ
 import { CodeText } from "./CodeText";
 import { HubProblemError } from "./api";
 import type { HubEventState } from "./data";
+import { proposalSearch } from "./deep-analysis-links";
 import { useForgotten, useKnowledgeActions, useKnowledgeItem, useKnowledgeLanding, useKnowledgePage } from "./knowledge-data";
 import { KnowledgeAddDialog } from "./KnowledgeAddDialog";
 import { KnowledgeBriefPage } from "./KnowledgeBrief";
@@ -15,7 +16,7 @@ import { KnowledgeDate, KnowledgeDetailPanel } from "./KnowledgeDetail";
 import { KnowledgeAreaGrid, KnowledgeGrouping, KnowledgeKindGrid, kindCopy } from "./KnowledgeGroups";
 import { KnowledgeRules } from "./KnowledgeRules";
 import { audienceLabels, kindLabels, knowledgeSourceLabels, scopeLabel } from "./knowledge-labels";
-import { KnowledgeStatusLabel, knowledgeStatuses } from "./KnowledgeStatus";
+import { KnowledgeStatusLabel, knowledgeStatuses, proposalStatus } from "./KnowledgeStatus";
 import { dashboardPath } from "./routes";
 import type { ForgottenItem, KnowledgeActions, KnowledgeDetail, KnowledgeFilters, KnowledgeItem, KnowledgeLandingData, KnowledgePreview, KnowledgeStatusCounts } from "./types";
 import type { PageLoad } from "./ui";
@@ -90,6 +91,7 @@ const statusOptions: readonly FilterOption[] = [
     value: slug, label, optionLabel: `${statusSymbols[key]} ${label}`,
     display: <KnowledgeStatusLabel className={styles.status} status={key} />,
   })),
+  { value: proposalStatus.slug, label: proposalStatus.label, display: <KnowledgeStatusLabel className={styles.status} status="proposed" /> },
 ];
 
 function FilterMenu({ label, all, value, choices, onSelect }: {
@@ -113,7 +115,12 @@ function FilterMenu({ label, all, value, choices, onSelect }: {
   );
 }
 
-function KnowledgeSummary({ counts, total, browseHref, onToggle, breakdown }: {
+function RefreshingItems() {
+  return <span className={styles.updating} role="status">Refreshing saved items and check results…</span>;
+}
+
+function KnowledgeSummary({ counts, total, browseHref, onToggle, breakdown, updating }: {
+  updating?: string;
   counts: KnowledgeStatusCounts;
   total: number;
   browseHref?: string;
@@ -148,6 +155,13 @@ function KnowledgeSummary({ counts, total, browseHref, onToggle, breakdown }: {
           </li>
         ))}
       </ul>
+      <div className={styles.checkInfo}>
+        <details>
+          <summary>When does mex check the code?</summary>
+          <p>mex runs available checks after setup and Deep analysis. It checks again when a connected agent starts a session and rechecks affected items when the agent reads or edits files. Refreshing this list only loads saved results.</p>
+        </details>
+        {updating && <RefreshingItems />}
+      </div>
       {counts.outOfDate > 0 && <p className={styles.statusHelp}>mex holds back out-of-date items until you fix or retire them.</p>}
     </section>
   );
@@ -164,11 +178,13 @@ function KnowledgeRow({ item, href, repo, active }: { item: KnowledgeItem; href:
           {item.trial && <span className={styles.trialTag}>{item.status === "upToDate" ? "Live" : "Temporary"}</span>}
         </div>
       </td>
-      <td><KnowledgeStatusLabel className={styles.status} status={item.status} /></td>
-      <td><span className={styles.audience} data-team={item.audience === "team"}>
-        {item.audience === "team" ? <Users aria-hidden /> : <LockKeyhole aria-hidden />}{audienceLabels[item.audience]}
-      </span></td>
-      <td className={styles.given}>{number.format(item.givenIn7Days ?? 0)}<span className={styles.givenLabel}> given in 7 days</span></td>
+      <td><KnowledgeStatusLabel className={styles.status} status={item.proposal ? "proposed" : item.status} /></td>
+      {!item.proposal && <>
+        <td><span className={styles.audience} data-team={item.audience === "team"}>
+          {item.audience === "team" ? <Users aria-hidden /> : <LockKeyhole aria-hidden />}{audienceLabels[item.audience]}
+        </span></td>
+        <td className={styles.given}>{number.format(item.givenIn7Days ?? 0)}<span className={styles.givenLabel}> given in 7 days</span></td>
+      </>}
     </tr>
   );
 }
@@ -275,8 +291,8 @@ function useKnowledgeRoute({ project, projects }: KnowledgeScope) {
   const hasFilters = filterNames.some((name) => params.get(name)?.trim());
   const showList = Boolean(entryKey || params.get("view") === "list" || hasFilters);
   const statusParam = params.get("status");
-  const activeStatus = knowledgeStatuses.find(({ slug }) => slug === statusParam);
-  const audience = params.get("audience");
+  const activeStatus = statusParam === proposalStatus.slug ? proposalStatus : knowledgeStatuses.find(({ slug }) => slug === statusParam);
+  const audience = activeStatus === proposalStatus ? null : params.get("audience");
   const q = params.get("q") ?? "";
   const filters: KnowledgeFilters = {
     scopeId: project?.id,
@@ -285,7 +301,7 @@ function useKnowledgeRoute({ project, projects }: KnowledgeScope) {
     audience: audienceOptions.find(({ value }) => value === (audience === "personal" ? "onlyYou" : audience))?.value as KnowledgeFilters["audience"],
     status: activeStatus?.key,
     source: sourceOptions.find(({ value }) => value === params.get("source"))?.value as KnowledgeFilters["source"],
-    trial: params.get("trial") === "true" || undefined,
+    trial: activeStatus !== proposalStatus && params.get("trial") === "true" || undefined,
     area: params.get("area") || undefined,
     query: q.slice(0, 256),
   };
@@ -302,6 +318,7 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
 }) {
   const { entryKey, params, showList, filters, activeStatus, q } = route;
   const statusFilter = activeStatus?.slug;
+  const proposals = statusFilter === "proposed";
   const { items, landing, detail, forgotten, load, detailLoad } = view;
   const narrow = useSyncExternalStore(subscribeToLayout, isNarrow);
   const navigate = useNavigate();
@@ -392,6 +409,10 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
     const search = query.trim();
     if (search) next.set("q", search);
     else next.delete("q");
+    if (name === "status" && value === "proposed") {
+      next.delete("trial");
+      next.delete("audience");
+    }
     if (value) next.set(name, value);
     else next.delete(name);
     if (!filterNames.some((filter) => next.has(filter))) next.set("view", "list");
@@ -457,14 +478,20 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
       <div className={styles.overview}>
         {header}
         {tabs}
-        {view.updating && <span className={styles.updating} role="status">Updating…</span>}
+        {!!landing?.proposalCount && <Link className={styles.proposals} to={itemsPath + proposalSearch(landingParams.toString())}>
+          <CircleHelp aria-hidden="true" />
+          {number.format(landing.proposalCount)} {landing.proposalCount === 1 ? "suggested rule needs" : "suggested rules need"} your input
+          <ArrowRight aria-hidden="true" />
+        </Link>}
         {showList ? <>
           <Link className={`${shared.textLink} ${styles.back}`} to={allKnowledgeHref}><ArrowLeft aria-hidden="true" /> All kinds and areas</Link>
           <div className={styles.listHeading}>
-            <h2>{filters.kind ? kindCopy[filters.kind].title : filters.area ? scopeLabel([filters.area]) : "Items"}</h2>
+            <h2>{proposals ? "Suggested rules" : filters.kind ? kindCopy[filters.kind].title : filters.area ? scopeLabel([filters.area]) : "Items"}</h2>
             <span>{number.format(view.total)} {view.total === 1 ? "item" : "items"}{filters.kind && <> · {kindCopy[filters.kind].description}</>}</span>
+            {view.updating && <RefreshingItems />}
           </div>
         </> : total > 0 && !load?.loading && <KnowledgeSummary
+          updating={view.updating}
           browseHref={browseHref}
           breakdown={landing?.breakdown}
           counts={view.counts}
@@ -477,12 +504,14 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
             <Input aria-label="Search knowledge" maxLength={256} onChange={(event) => setQuery(event.target.value)} placeholder="Search knowledge…" ref={searchInput} type="search" value={query} />
           </div>
           {showList ? <div className={styles.filters}>
-            <FilterMenu all="All statuses" choices={statusOptions} label="Status" onSelect={(value) => changeFilter("status", value)} value={statusFilter} />
+            <FilterMenu all="All saved items" choices={statusOptions} label="Status" onSelect={(value) => changeFilter("status", value)} value={statusFilter} />
             <FilterMenu all="All sources" choices={sourceOptions} label="Source" onSelect={(value) => changeFilter("source", value)} value={filters.source} />
-            <FilterMenu all="Everyone" choices={audienceOptions} label="Who" onSelect={(value) => changeFilter("audience", value)} value={filters.audience} />
-            <label className={styles.trialFilter}>
-              <input checked={Boolean(filters.trial)} onChange={event => changeFilter("trial", event.target.checked ? "true" : "")} type="checkbox" /> Temporary items
-            </label>
+            {!proposals && <>
+              <FilterMenu all="Everyone" choices={audienceOptions} label="Who" onSelect={(value) => changeFilter("audience", value)} value={filters.audience} />
+              <label className={styles.trialFilter}>
+                <input checked={Boolean(filters.trial)} onChange={event => changeFilter("trial", event.target.checked ? "true" : "")} type="checkbox" /> Temporary items
+              </label>
+            </>}
             {!project && (
               <FilterMenu all="Workspace" choices={projects.map(({ id, name }) => ({ value: id, label: name }))} label="Repo" onSelect={(value) => changeFilter("repo", value)} value={filters.repoId} />
             )}
@@ -502,7 +531,7 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
             </Link>}
           </div>}
         </div>}
-        {showList && activeStatus && items.length > 0 && <p className={styles.statusHelp} role="status">{activeStatus.help}</p>}
+        {showList && activeStatus && !(proposals && entryKey) && items.length > 0 && <p className={styles.statusHelp} role="status">{activeStatus.help}</p>}
         {showList && q && !statusFilter && !!view.heldBack && <p className={`${shared.muted} ${styles.heldBack}`} role="status">
           {number.format(view.heldBack)} out-of-date {view.heldBack === 1 ? "item" : "items"}{items.length ? " also" : ""} {view.heldBack === 1 ? "matches" : "match"}. mex holds {view.heldBack === 1 ? "it" : "them"} back from your agents.{" "}
           <button className={shared.textLink} type="button" onClick={() => changeFilter("status", "out-of-date")}>Show {view.heldBack === 1 ? "it" : "them"}</button>
@@ -531,8 +560,11 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
         {items.length > 0 ? (
           <section aria-label="Knowledge items" className={styles.listCard}>
             <div className={styles.itemTableWrap}>
-              <table aria-label="Items" className={styles.itemTable} data-many={live && items.length > 100}>
-                <thead><tr><th scope="col">Item</th><th scope="col">Status</th><th scope="col">Who</th><th scope="col">Given in 7 days</th></tr></thead>
+              <table aria-label="Items" className={styles.itemTable} data-proposals={proposals} data-many={live && items.length > 100}>
+                <thead><tr>
+                  <th scope="col">Item</th><th scope="col">Status</th>
+                  {!proposals && <><th scope="col">Who</th><th scope="col">Given in 7 days</th></>}
+                </tr></thead>
                 <tbody>
                   {items.map((item) => (
                     <KnowledgeRow
@@ -566,7 +598,11 @@ function KnowledgeBrowser({ project, projects, tabs, renderHeader, route, view, 
           <KnowledgeLoad label="Knowledge" load={load} />
         ) : !load?.error && (
           <section aria-label="Knowledge items" className={`${styles.listCard} ${styles.empty}`}>
-            {total === 0 && !route.hasFilters ? (
+            {proposals && !q && !filters.source && !filters.kind && !filters.area && !filters.repoId ? (
+              <><CircleHelp aria-hidden="true" /><p role="status">No suggested rules need your input.</p><Link className={shared.textLink} to={browseHref}>View saved items</Link></>
+            ) : !showList && landing?.proposalCount ? (
+              <p>Review the suggestions above to choose which rules your agents can use.</p>
+            ) : total === 0 && !route.hasFilters ? (
               <>
                 <BookOpen aria-hidden="true" />
                 {projects.length ? <p>Add a note about a command or rule your agents should know.</p> : <>
@@ -665,15 +701,16 @@ function LiveKnowledgePage({ live, ...scope }: KnowledgeScope & { live: Knowledg
   const forgottenItems = forgotten.data?.pages.flatMap((page) => page.items) ?? [];
   const detailMissing = detail.error instanceof HubProblemError && detail.error.status === 404;
   const item = !detailMissing && (!scope.project || detail.data?.repoId === scope.project.id) ? detail.data : undefined;
+  const hasLandingItems = Boolean(landing.data?.groups.byKind.length || landing.data?.proposalCount);
   const view: KnowledgeView = {
     items, total: firstPage?.total ?? 0, heldBack: firstPage?.heldBack, counts,
-    landing: !showList && !(landing.data?.updatingSince && landing.data.groups.byKind.length === 0) ? landing.data : undefined,
+    landing: !showList && !(landing.data?.updatingSince && !hasLandingItems) ? landing.data : undefined,
     areas: landing.data?.groups.byArea ?? [],
     detail: item, detailMissing, detailLoad: entryKey ? { loading: detail.isPending, error: detail.isError && !detailMissing, retry: () => void detail.refetch() } : undefined,
     forgotten: forgottenItems, forgottenCount: landing.data?.forgottenCount,
     updating: current?.updatingSince, partial: current?.partial,
     load: {
-      loading: active.isPending || Boolean(current?.updatingSince && (isForgotten ? !forgottenItems.length : showList ? !items.length : !landing.data?.groups.byKind.length)),
+      loading: active.isPending || Boolean(current?.updatingSince && (isForgotten ? !forgottenItems.length : showList ? !items.length : !hasLandingItems)),
       error: active.isError, retry: () => void active.refetch(),
     },
     loadMore: paging.hasNextPage ? () => void paging.fetchNextPage({ cancelRefetch: false }) : undefined,

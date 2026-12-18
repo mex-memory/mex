@@ -19,7 +19,7 @@ const querySchema = z.object({
   q: z.string().trim().max(KNOWLEDGE_LIMITS.queryCharacters).default(""),
   kind: MachineKnowledgeKindSchema.optional(),
   audience: MachineKnowledgeAudienceSchema.optional(),
-  status: MachineKnowledgeStatusSchema.optional(),
+  status: MachineKnowledgeStatusSchema.or(z.literal("proposed")).optional(),
   source: MachineKnowledgeSourceSchema.optional(),
   trial: z.literal("true").optional(),
   area: z.string().min(1).max(512).optional(),
@@ -79,8 +79,8 @@ export function partialNotes(snapshot: KnowledgeSnapshot | undefined, repo?: str
   return notes.length ? notes : undefined;
 }
 
-export function itemSummary({ key, id, repoId, audience, kind, oneLine, scope, revision, checkout, status, lastUsedAt, origin, trial, givenIn7Days, useCount30Days }: KnowledgeRow): Item {
-  return { key, id, repoId, audience, kind, oneLine, scope, revision, checkout, status, lastUsedAt, origin, trial, givenIn7Days, useCount30Days };
+export function itemSummary({ key, id, repoId, audience, kind, oneLine, scope, revision, checkout, status, lastUsedAt, origin, trial, proposal, givenIn7Days, useCount30Days }: KnowledgeRow): Item {
+  return { key, id, repoId, audience, kind, oneLine, scope, revision, checkout, status, lastUsedAt, origin, trial, proposal, givenIn7Days, useCount30Days };
 }
 
 export function compareRows(a: KnowledgeRow, b: KnowledgeRow): number {
@@ -176,14 +176,16 @@ export async function readKnowledgePage(data: KnowledgeData, query: Record<strin
   const matches: KnowledgeRow[] = [];
   let total = 0, heldBack = 0;
   for (const row of orderedRows(snapshot, repo)) {
-    counts.status[row.status]++;
+    // A suggested rule awaits a decision. It has no saved code check yet.
+    if (Boolean(row.proposal) !== (status === "proposed")) continue;
+    if (!row.proposal) counts.status[row.status]++;
     counts.kind[row.kind] = (counts.kind[row.kind] ?? 0) + 1;
     counts.audience[row.audience] = (counts.audience[row.audience] ?? 0) + 1;
     if (kind && row.kind !== kind || audience && row.audience !== audience && !(audience === "onlyYou" && row.audience === "hint") || area && !row.scope.includes(area)) continue;
-    if (status && row.status !== status || source && row.origin !== source || trial && !row.trial) continue;
+    if (status && status !== "proposed" && row.status !== status || source && row.origin !== source || trial && !row.trial) continue;
     // Recall's words, but a word may still be half typed: "check" also finds "checkout".
     if (q && row.id !== q && (!words.length || !words.every((word) => row.search.includes(" " + word)))) continue;
-    if (searching && row.status === "outOfDate" && status !== "outOfDate" && row.id !== q) { heldBack++; continue; }
+    if (searching && !row.proposal && row.status === "outOfDate" && status !== "outOfDate" && row.id !== q) { heldBack++; continue; }
     total++;
     if (searching) matches.push(row);
     else if (matches.length <= limit && (!after || compareRows(row, after) > 0)) matches.push(row);

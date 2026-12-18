@@ -40,7 +40,9 @@ export function readKnowledgeLanding(data: KnowledgeData, repo?: string): Landin
   const byKind = new Map<Kind, Group>();
   const breakdown = { personal: 0, team: 0, trial: 0 };
   let omittedAreas = false;
+  let proposalCount = 0;
   for (const row of scopedRows(snapshot, repo)) {
+    if (row.proposal) { proposalCount++; continue; }
     if (row.audience === "team") breakdown.team++;
     else breakdown.personal++;
     if (row.trial) breakdown.trial++;
@@ -65,7 +67,7 @@ export function readKnowledgeLanding(data: KnowledgeData, repo?: string): Landin
   if (omittedAreas || areas.size > MAX_SHOWN_AREAS) partial.push({ note: "Some areas aren’t shown. Browse all items to see their full scope." });
   return {
     generatedAt, updatingSince, partial: partial.length ? partial : undefined,
-    breakdown, forgottenCount: countForgotten(data, snapshot, repo),
+    breakdown, proposalCount, forgottenCount: countForgotten(data, snapshot, repo),
     groups: {
       byKind: kinds.flatMap((kind) => byKind.has(kind) ? [{ kind, ...summarize(byKind.get(kind)!) }] : []),
       byArea: [...areas.values()]

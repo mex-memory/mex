@@ -63,9 +63,14 @@
 .answerForm fieldset { margin: 0; padding: 0; border: 0; }
 .answerForm label { display: flex; align-items: baseline; gap: 8px; }
 .answerForm input { accent-color: var(--primary); }
-.generated li { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 14px; }
+.existing { display: grid; gap: 8px; min-width: 0; }
+.existing p, .fileGroup p { color: var(--muted-foreground); font-size: 13px; }
+.fileGroup { display: grid; gap: 5px; min-width: 0; }
+.fileGroup + .fileGroup { border-top: 1px solid var(--border); padding-top: 12px; }
+.fileGroup summary { color: var(--link); cursor: pointer; width: fit-content; font-size: 13px; }
+.fileGroup summary:hover { text-decoration: underline; text-underline-offset: 3px; }
+.fileGroup details[open] .generated { margin-top: 6px; }
 .generated li + li { margin-top: 4px; }
-.generated span { color: var(--muted-foreground); font-size: 13px; }
 .updateIntro { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding: 16px 18px; }
 .updateIntro > div { flex: 1 1 340px; }
 .updateIntro p { margin-top: 4px; }

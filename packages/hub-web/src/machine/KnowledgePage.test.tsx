@@ -420,7 +420,7 @@ describe("Knowledge fixtures", () => {
   it("clears a no-match search and keeps the list visible during an update", async () => {
     const user = renderFixture("/knowledge?fixture=updating&q=zigzag&kind=hint");
     expect(await screen.findByText("No items match these filters.")).toBeVisible();
-    expect(screen.getByText("Updating…")).toHaveAttribute("role", "status");
+    expect(screen.getByText("Refreshing saved items and check results…")).toHaveAttribute("role", "status");
     await user.click(screen.getByRole("button", { name: "Clear filters" }));
     expect(screen.getByText("Showing 20 of 40")).toBeVisible();
     expect(params().get("fixture")).toBe("updating");
@@ -479,7 +479,127 @@ function renderLive(request: (url: URL, init?: RequestInit) => Response | Promis
 
 afterEach(() => { vi.unstubAllGlobals(); });
 
+describe("Deep analysis decisions", () => {
+  const rule = "Keep route names unique.";
+  const suggestion: KnowledgeDetail = {
+    ...item("mx_deeprouter", rule), text: rule, proposal: true, origin: "reviews", scope: ["src/router/**"],
+    source: { type: "recorded", at: time, description: "Learned from code review" },
+    evidence: "Use distinct names.", sourceUrl: "https://github.com/example/repo/pull/42#issuecomment-111",
+  };
+  const path = "/repos/" + repoId + "/knowledge/items/" + encodeURIComponent(suggestion.key) + "?status=proposed";
+  const renderDecision = () => {
+    let current: KnowledgeDetail | undefined = suggestion;
+    const writes: { path: string; body: Record<string, unknown> }[] = [];
+    const { user } = renderLive((url, init) => {
+      if (init?.method === "POST") {
+        const body = JSON.parse(String(init.body));
+        writes.push({ path: url.pathname, body });
+        if (url.pathname.endsWith("/forget")) {
+          current = undefined;
+          return Response.json({ id: suggestion.id, repoId, audience: "onlyYou", at: time });
+        }
+        current = {
+          ...suggestion, proposal: undefined, revision: "b".repeat(64),
+          oneLine: body.oneLine ?? rule, text: body.text ?? rule, status: "upToDate",
+          checkSummary: { status: "upToDate", checkedAt: time },
+          checks: [{ kind: "source", target: suggestion.sourceUrl!, result: null, checkedAt: null }],
+        };
+      }
+      if (url.pathname.includes("/items/")) return current ? Response.json(current) : problem(404, "NOT_FOUND");
+      return livePage(current?.proposal ? [current] : []);
+    }, path);
+    return { user, writes };
+  };
+
+  it("accepts the linked suggestion and shows the resulting check without asking for another click", async () => {
+    const { user, writes } = renderDecision();
+    const accept = await screen.findByRole("button", { name: "Use rule" });
+    const panel = detail(rule);
+    expect(panel.getByText("Needs your input")).toBeVisible();
+    expect(panel.getByText("Use distinct names.")).toBeVisible();
+    expect(panel.getByRole("link", { name: "Open review comment" })).toHaveAttribute("href", suggestion.sourceUrl);
+    expect(panel.queryByText("Not checked")).toBeNull();
+    expect(panel.queryByRole("button", { name: /Check now|Mark wrong|Forget/ })).toBeNull();
+    await user.click(accept);
+    expect(await screen.findByText("Rule accepted")).toBeVisible();
+    expect(writes).toEqual([{ path: expect.stringMatching(/\/permanent$/u), body: { expectedRevision: suggestion.revision } }]);
+    expect(screen.getByRole("button", { name: "Check now" })).toBeVisible();
+    expect(screen.getByText("Source link")).toBeVisible();
+    expect(screen.queryByText(/issuecomment-111/)).toBeNull();
+  });
+
+  it("focuses the rule and saves the edited text and summary together only on confirmation", async () => {
+    const { user, writes } = renderDecision();
+    await user.click(await screen.findByRole("button", { name: "Edit" }));
+    const field = screen.getByRole("textbox", { name: "Rule" });
+    expect(field).toHaveFocus();
+    await user.clear(field);
+    await user.type(field, "Choose unique paths.");
+    expect(writes).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "Save and use" }));
+    expect(await screen.findByRole("heading", { name: "Choose unique paths." })).toBeVisible();
+    expect(writes).toEqual([{ path: expect.stringMatching(/\/edit$/u), body: {
+      expectedRevision: suggestion.revision, approveProposal: true, text: "Choose unique paths.",
+      oneLine: "Choose unique paths.", kind: "rule", scope: suggestion.scope,
+    } }]);
+  });
+
+  it("keeps the suggestion until dismissal is confirmed", async () => {
+    const { user, writes } = renderDecision();
+    await user.click(await screen.findByRole("button", { name: "Dismiss" }));
+    const dialog = await screen.findByRole("alertdialog", { name: "Dismiss this suggestion?" });
+    expect(dialog).toHaveTextContent("Forgotten or dropped");
+    expect(writes).toEqual([]);
+    await user.click(within(dialog).getByRole("button", { name: "Dismiss" }));
+    await waitFor(() => expect(window.location.pathname + window.location.search).toBe("/repos/" + repoId + "/knowledge?status=proposed"));
+    expect(writes).toEqual([{ path: expect.stringMatching(/\/forget$/u), body: {
+      expectedRevision: suggestion.revision, reason: "Dismissed after Deep analysis",
+    } }]);
+  });
+});
+
 describe("Live Knowledge", () => {
+  it("keeps a suggestion visible while refreshing an otherwise empty repo", async () => {
+    renderLive(() => Response.json({
+      generatedAt: time, updatingSince: time, proposalCount: 1, groups: { byKind: [], byArea: [] },
+    }), "/repos/" + repoId + "/knowledge");
+    expect(await screen.findByRole("link", { name: "1 suggested rule needs your input" })).toBeVisible();
+    expect(screen.queryByRole("region", { name: "Knowledge status totals" })).toBeNull();
+    expect(screen.queryByText(/Add a note about a command/)).toBeNull();
+  });
+
+  it.each(["", "/repos/" + repoId])("opens suggested rules separately from saved checks at %s", async prefix => {
+    const proposed = { ...item("mx_deeprule", "Match route segments"), proposal: true };
+    const active = { ...item("mx_liverule", "Use a trailing slash"), status: "upToDate" as const };
+    const group = { kind: "rule", count: 76, statusCounts: { ...statusCounts, upToDate: 76, notChecked: 0 }, topItems: [active] };
+    const { user, fetch } = renderLive(url => {
+      if (url.pathname.endsWith("/landing")) return Response.json({
+        generatedAt: time, proposalCount: 2, groups: { byKind: [group], byArea: [] },
+      });
+      return livePage(url.searchParams.get("status") === "proposed" ? [proposed] : [active]);
+    }, prefix + "/knowledge");
+    const link = await screen.findByRole("link", { name: "2 suggested rules need your input" });
+    expect(link).toHaveAttribute("href", prefix + "/knowledge/items?status=proposed");
+    const totals = card("Knowledge status totals");
+    expect(totals.getByRole("button", { name: "Up to date 76" })).toBeVisible();
+    expect(totals.queryByText("Not checked")).toBeNull();
+    await user.click(totals.getByText("When does mex check the code?"));
+    expect(totals.getByText(/after setup and Deep analysis/)).toBeVisible();
+    await user.click(link);
+    expect(await listLink(proposed.oneLine)).toBeVisible();
+    expect(list().getByText("Needs your input")).toBeVisible();
+    expect(list().queryByText("Not checked")).toBeNull();
+    expect(list().queryByText("Given in 7 days")).toBeNull();
+    const status = screen.getByRole("combobox", { name: "Status" });
+    expect(status).toHaveValue("proposed");
+    const request = fetch.mock.calls.map(([url]) => new URL(url, window.location.origin))
+      .find(url => url.searchParams.get("status") === "proposed");
+    expect(request?.searchParams.get("repo")).toBe(prefix ? repoId : null);
+    await user.selectOptions(status, "");
+    expect(await listLink(active.oneLine)).toBeVisible();
+    expect(list().queryByText(proposed.oneLine)).toBeNull();
+  });
+
   it.each([
     { automatic: false, checkedAt: time, message: /No checks/ },
     { automatic: true, checkedAt: null, message: /No saved result yet/ },

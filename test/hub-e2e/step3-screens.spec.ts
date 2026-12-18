@@ -401,8 +401,8 @@ test("M4 Done shows approval only when Codex is detected and needs it, and never
   const data = await fixture(page, [run(api, "done"), run(web, "doneWithGaps")]);
   await open(page, ready);
   await expect(heading(page)).toHaveText("Your workspace is ready");
-  await expect(page.getByText("Deep analysis · running")).toBeVisible();
-  await expect(page.getByText("Deep analysis · next in line")).toBeVisible();
+  await expect(page.getByRole("list", { name: "Setup results" }).getByText("In progress", { exact: true })).toBeVisible();
+  await expect(page.getByText("Queued · Starts automatically")).toBeVisible();
   await expect(page.getByRole("note")).toContainText("Review hooks");
   data.detected = false;
   await event(page);
@@ -509,7 +509,7 @@ test("captures the local scan states and the completion and repo recovery screen
   data.repos.set(web.id, setup(web, []));
   data.runs = [run(api, "done"), run(web, "done")];
   await event(page);
-  await expect(page.getByText("Deep analysis · not started")).toHaveCount(2);
+  await expect(page.getByRole("list", { name: "Setup results" }).getByText("Not started")).toHaveCount(2);
   await expect(page.getByRole("note")).toBeHidden();
   await shot(page, "ready-not-started-1440-light");
   for (const [repo, suffix, title] of [[unstarted, "not-started", /Setup hasn't run/], [moved, "missing", /The repo folder is missing/]] as const) {

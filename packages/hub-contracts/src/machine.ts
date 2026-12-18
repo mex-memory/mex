@@ -103,6 +103,7 @@ export const MachineKnowledgeItemSchema = knowledgeContentSchema.pick({ oneLine:
   givenIn7Days: countSchema.optional(),
   origin: MachineKnowledgeSourceSchema.optional(),
   trial: z.boolean().optional(),
+  proposal: z.boolean().optional(),
 });
 
 const knowledgeReadState = {
@@ -127,6 +128,7 @@ export const MachineKnowledgeLandingSchema = z.object({
     })),
   }),
   breakdown: z.object({ personal: countSchema, team: countSchema, trial: countSchema }).optional(),
+  proposalCount: countSchema.optional(),
   forgottenCount: countSchema.optional(),
 });
 
@@ -205,7 +207,7 @@ const teamApply = {
 export const MachineKnowledgeCreateRequestSchema = knowledgeContentSchema.partial({ oneLine: true, scope: true })
   .extend({ repoId: z.string().min(1).max(64) }).strict();
 export const MachineKnowledgeEditRequestSchema = knowledgeContentSchema.partial({ oneLine: true, kind: true, scope: true })
-  .extend({ expectedRevision: fileRevision, ...teamApply }).strict()
+  .extend({ expectedRevision: fileRevision, approveProposal: z.literal(true).optional(), ...teamApply }).strict()
   .refine(({ apply, previewRevision }) => Boolean(apply) === Boolean(previewRevision));
 export const MachineKnowledgeForgetRequestSchema = z.object({
   reason: z.string().trim().min(1).max(512).optional(), expectedRevision: fileRevision, ...teamApply,
@@ -392,6 +394,7 @@ export const MachineHomeSchema = homeMetricsSchema.extend({
   needsCount: z.record(z.object({ count: countSchema, oldest: isoTimeSchema })).readonly(),
   knowledge: z.record(MachineKnowledgeSummarySchema.extend({
     onTrial: countSchema.optional(),
+    proposals: countSchema.optional(),
     checkedAt: isoTimeSchema.optional(),
   })).readonly(),
 });
@@ -1102,7 +1105,11 @@ export const MachineDeepRunSchema = z.object({
       ahead: z.object({ name: z.string() }).optional(),
     }).optional(),
     error: z.string().optional(), canRetry: z.boolean(),
-    gaps: z.array(z.object({ label: z.string().max(64), detail: z.string().max(512) })).max(24).optional(),
+    recovery: z.string().max(512).optional(),
+    gaps: z.array(z.object({
+      label: z.string().max(64), detail: z.string().max(512),
+      cause: z.enum(["limit", "excluded", "unverified"]).optional(),
+    })).max(24).optional(),
     rules: z.array(deepRule).max(260),
     rulesIncomplete: z.boolean().optional(),
     questions: z.array(deepRule).max(5),
@@ -1173,16 +1180,21 @@ export const MachineAgentSessionDetailSchema = z.object({
 export const MachineAgentSessionPauseRequestSchema = z.object({ paused: z.boolean() }).strict();
 
 const sharePercent = z.number().finite().nonnegative().nullable();
+export const MachineUsageRefreshRequestSchema = z.object({}).strict();
+export const MachineUsageRefreshResultSchema = z.object({ refreshed: z.literal(true) });
 /** Shares only. Never token counts, prices or savings. */
 export const MachineUsageSchema = z.object({
   asOf: isoTimeSchema,
   limitPercent: z.number().positive(),
-  /** The last four weeks together, and each of them, oldest first. Null when the agents' own use can't be read. */
+  /** Only a summary of the current profile's local usage records. */
+  baseline: z.enum(["unmeasured", "empty", "partial", "unreadable"]).optional(),
+  /** The last four weeks together, and each of them, oldest first. Null without positive agent use. */
   percent: sharePercent,
   weeks: z.array(z.object({ from: z.string().date(), percent: sharePercent })).length(4).readonly(),
   jobs: z.array(z.object({
     id: z.string().min(1).max(128), label: machineLabelSchema, repoId: z.string().optional(), jobId: z.string().optional(),
     running: z.boolean().optional(), agents: z.array(activityAgentSchema).max(8), percent: sharePercent,
+    mode: z.enum(["requested", "automatic", "both"]).optional(),
   })).max(50).readonly(),
   /** True when some of MEX's runs didn't report exact use. */
   estimated: z.boolean(),

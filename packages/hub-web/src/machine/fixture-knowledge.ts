@@ -11,8 +11,8 @@ import type {
 const fixturePageSize = 20;
 const kindOrder: readonly KnowledgeKind[] = ["rule", "decision", "recipe", "pitfall", "procedure", "fact", "hint"];
 
-function listItem({ id, key, repoId, oneLine, kind, audience, status, lastUsedAt, scope, revision, origin, trial, givenIn7Days }: KnowledgeDetail): KnowledgeItem {
-  return { id, key, repoId, oneLine, kind, audience, status, lastUsedAt, scope, revision, origin, trial, givenIn7Days };
+function listItem({ id, key, repoId, oneLine, kind, audience, status, lastUsedAt, scope, revision, origin, trial, proposal, givenIn7Days }: KnowledgeDetail): KnowledgeItem {
+  return { id, key, repoId, oneLine, kind, audience, status, lastUsedAt, scope, revision, origin, trial, proposal, givenIn7Days };
 }
 
 function fixtureItems(fixture: KnowledgeFixture): KnowledgeFixture {
@@ -39,7 +39,8 @@ function summarizeGroup(items: readonly KnowledgeDetail[]) {
 }
 
 function landingOf(fixture: KnowledgeFixture, scopeId?: string): KnowledgeLandingData {
-  const items = fixture.items.filter(({ repoId }) => !scopeId || repoId === scopeId);
+  const scoped = fixture.items.filter(({ repoId }) => !scopeId || repoId === scopeId);
+  const items = scoped.filter(item => !item.proposal);
   const recentlyUsed = [...items].sort((a, b) => (b.lastUsedAt ?? "").localeCompare(a.lastUsedAt ?? ""));
   const byKind = kindOrder.flatMap((kind) => {
     const matching = recentlyUsed.filter((item) => item.kind === kind);
@@ -67,6 +68,7 @@ function landingOf(fixture: KnowledgeFixture, scopeId?: string): KnowledgeLandin
     if (item.trial) breakdown.trial++;
   }
   return { generatedAt: fixture.generatedAt, groups: { byKind, byArea }, breakdown,
+    proposalCount: scoped.length - items.length,
     forgottenCount: fixture.forgotten.filter(({ repoId }) => !scopeId || repoId === scopeId).length };
 }
 
@@ -80,13 +82,14 @@ function pageOf(fixture: KnowledgeFixture, filters: KnowledgeFilters, cursor?: s
   let heldBack = 0;
 
   for (const item of scoped) {
-    statusCounts[item.status]++;
+    if (Boolean(item.proposal) !== (filters.status === "proposed")) continue;
+    if (!item.proposal) statusCounts[item.status]++;
     kindCounts[item.kind] = (kindCounts[item.kind] ?? 0) + 1;
     audienceCounts[item.audience] = (audienceCounts[item.audience] ?? 0) + 1;
     if (filters.repoId && item.repoId !== filters.repoId) continue;
     if (filters.kind && item.kind !== filters.kind) continue;
     if (filters.audience && (item.audience === "hint" ? "onlyYou" : item.audience) !== filters.audience) continue;
-    if (filters.status && item.status !== filters.status || filters.source && item.origin !== filters.source || filters.trial && !item.trial) continue;
+    if (filters.status && filters.status !== "proposed" && item.status !== filters.status || filters.source && item.origin !== filters.source || filters.trial && !item.trial) continue;
     if (filters.area && !item.scope.includes(filters.area)) continue;
     const searchable = new Set(`${item.oneLine} ${item.text} ${item.kind} ${item.scope.join(" ")}`.normalize("NFKC").toLowerCase().match(/[\p{L}\p{N}_]+/gu));
     if (!filters.query || item.id === filters.query || words.length && words.every((word) => searchable.has(word))) {

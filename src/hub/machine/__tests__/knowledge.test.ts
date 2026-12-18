@@ -7,7 +7,8 @@ import { dirname, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { hash } from "../../../judge/evidence.js";
-import { KNOWLEDGE_LIMITS, serializeEntry, type KnowledgeEntry } from "../../../knowledge/entry.js";
+import { behaviorHookBinary } from "../../../hooks/__tests__/fixtures/behavior-hook.js";
+import { KNOWLEDGE_LIMITS, parseEntry, serializeEntry, type KnowledgeEntry } from "../../../knowledge/entry.js";
 import { readHints, refreshHints } from "../../../knowledge/hints.js";
 import { saveTombstone } from "../../../knowledge/state.js";
 import { finishLearnedReview } from "../../../knowledge/mutations.js";
@@ -199,6 +200,41 @@ function receipt(repo: ReturnType<typeof project>, id: string, time: string, act
 }
 
 describe("Knowledge list", () => {
+  it("keeps Deep analysis suggestions separate from saved items and scopes them before paging", async () => {
+    const repo = project("router"), other = project("tools");
+    const proposed = (id: string, text: string) => entry(id, text, {
+      status: "proposed", evidence: "review",
+      source: { type: "review", ref: "https://github.com/acme/api/pull/32", producer: "learn-deeper", quote: text },
+    });
+    save(repo, "onlyYou", proposed("mx_deepone", "Escape wildcards"));
+    save(repo, "onlyYou", proposed("mx_deeptwo", "Match route segments"));
+    save(other, "onlyYou", proposed("mx_deepother", "Use the fixture"));
+    save(repo, "onlyYou", entry("mx_savednote", "Keep this note"));
+    verdict(repo, "mx_deepone", "held");
+
+    const saved = await page();
+    expect(saved.items.map(item => item.id)).toEqual(["mx_savednote"]);
+    expect(saved.counts.status.notChecked).toBe(1);
+    expect((await page("?status=notChecked")).total).toBe(1);
+    expect((await page("?status=proposed")).total).toBe(3);
+    const query = "?repo=" + repo.id + "&status=proposed&limit=1";
+    const first = await page(query);
+    expect(first.total).toBe(2);
+    expect(first.items).toMatchObject([{ id: "mx_deepone", proposal: true }]);
+    expect(first.counts.status.notChecked).toBe(0);
+    const second = await page(query + "&cursor=" + first.nextCursor);
+    expect(second.items).toMatchObject([{ id: "mx_deeptwo", proposal: true }]);
+
+    const landing = MachineKnowledgeLandingSchema.parse(await (await get("/landing?repo=" + repo.id)).json());
+    expect(landing.proposalCount).toBe(2);
+    expect(landing.breakdown).toEqual({ personal: 1, team: 0, trial: 0 });
+    expect(landing.groups.byKind).toMatchObject([{ count: 1, statusCounts: { notChecked: 1 } }]);
+    expect(landing.groups.byArea).toMatchObject([{ count: 1, topItems: [{ id: "mx_savednote" }] }]);
+    const onlyProposals = MachineKnowledgeLandingSchema.parse(await (await get("/landing?repo=" + other.id)).json());
+    expect(onlyProposals.proposalCount).toBe(1);
+    expect(onlyProposals.groups).toEqual({ byArea: [], byKind: [] });
+  });
+
   it("combines filters and body search while keeping totals for the selected repo", async () => {
     const repo = project("repo");
     const other = project("other");
@@ -446,6 +482,137 @@ function post(path: string, body: unknown, idempotency: string = crypto.randomUU
       ...(idempotency ? { "Idempotency-Key": idempotency } : {}), ...overrides },
   });
 }
+
+describe("Deep analysis suggestions in Knowledge", () => {
+  const id = "mx_deep" + "a".repeat(32);
+  const text = "Keep route names unique.";
+  const suggestion = () => entry(id, text, {
+    status: "proposed", evidence: "review", scope: ["src/**"],
+    source: { producer: "learn-deeper", type: "review", ref: "https://github.com/example/repo/pull/42", quote: "Use distinct names." },
+    checks: [{ kind: "scope", target: { glob: "src/**" }, role: "complete", saw: { count: 1 }, files: {} }],
+  }, text);
+
+  it("links a single captured comment on the original pull request and otherwise keeps the safe PR link", async () => {
+    const repo = project("repo");
+    const entry = suggestion();
+    const base = entry.mex.source.ref;
+    async function link(...urls: string[]) {
+      entry.mex.checks = urls.map(url => ({ kind: "source", role: "supporting", target: { url }, files: {}, saw: { hash: hash("review") } }));
+      save(repo, "onlyYou", entry);
+      return (await detail(repo, "onlyYou", id)).sourceUrl;
+    }
+    for (const fragment of ["#issuecomment-5448384117", "#discussion_r123", "#pullrequestreview-42"]) {
+      expect(await link(base + fragment)).toBe(base + fragment);
+    }
+    expect(await link(base + "#issuecomment-1", base + "#issuecomment-2")).toBe(base);
+    expect(await link(base + "#discussion_r2?other=1")).toBe(base);
+    expect(await link(base + "9#issuecomment-1")).toBe(base);
+    expect(await link("https://other.example/pull/42#discussion_r1")).toBe(base);
+    entry.mex.source.ref = base + "?other=1";
+    expect(await link(base + "#issuecomment-1")).toBeUndefined();
+  });
+
+  it("offers a decision, never a previous check, and saves a real local check on approval", async () => {
+    const repo = project("repo", true);
+    mkdirSync(join(repo.path, "src"));
+    writeFileSync(join(repo.path, "src/routes.ts"), "export const routes = [];");
+    const file = save(repo, "onlyYou", suggestion());
+    verdict(repo, id, "broken");
+    const path = itemPath(repo, "onlyYou", id);
+    const opened = await detail(repo, "onlyYou", id);
+    expect(opened).toMatchObject({ proposal: true, checks: [], status: "notChecked", checkSummary: { checkedAt: null } });
+    expect(opened.editBlocked).toBeUndefined();
+    expect((await snapshot()).projects.get(repo.id)?.rows.get(opened.key)).toMatchObject({ proposal: true, status: "notChecked" });
+    const request = { expectedRevision: opened.revision };
+    const check = await post(path + "/check", request);
+    expect(check.status).toBe(400);
+    expect(await check.text()).toContain("Accept this suggestion first");
+    expect(parseEntry(readFileSync(file, "utf8")).mex.status).toBe("proposed");
+
+    vi.stubEnv("MEX_HOOK_BINARY", await behaviorHookBinary(base));
+    try {
+      const result = await post(path + "/permanent", request);
+      expect(result.status).toBe(200);
+      const accepted = MachineKnowledgeDetailSchema.parse(await result.json());
+      expect(accepted).toMatchObject({ id, trial: false, sourceUrl: suggestion().mex.source.ref, checks: [{ kind: "scope" }] });
+      expect(accepted.proposal).toBeUndefined();
+      expect(accepted.checkSummary?.checkedAt).toEqual(expect.any(String));
+      expect(accepted.checkSummary?.checkedAt).not.toBe(at(-DAY));
+      expect(parseEntry(readFileSync(file, "utf8")).mex.status).toBe("active");
+      expect(writer.setting(repo.id, "learning.deep.trial." + id)).toBe("permanent");
+    } finally { vi.unstubAllEnvs(); }
+  }, 300_000);
+
+  it("accepts an explicit edit atomically, with the person's words and no old evidence", async () => {
+    const repo = project("repo");
+    const file = save(repo, "onlyYou", suggestion());
+    const path = itemPath(repo, "onlyYou", id);
+    const { revision } = await detail(repo, "onlyYou", id);
+    const request = { expectedRevision: revision, text: "Choose unique names for router parameters." };
+    expect((await post(path + "/edit", request)).status).toBe(404);
+    expect(parseEntry(readFileSync(file, "utf8")).mex.status).toBe("proposed");
+    const result = await post(path + "/edit", { ...request, approveProposal: true });
+    expect(result.status).toBe(200);
+    const saved = MachineKnowledgeDetailSchema.parse(await result.json());
+    expect(saved).toMatchObject({ id, text: request.text, checks: [], source: { type: "note", edited: true } });
+    expect(saved.proposal).toBeUndefined();
+    expect(saved.sourceUrl).toBeUndefined();
+    expect(parseEntry(readFileSync(file, "utf8")).mex).toMatchObject({ status: "active", source: { type: "person", quote: request.text } });
+    expect(writer.setting(repo.id, "learning.deep.trial." + id)).toBe("permanent");
+  });
+
+  it("rejects stale approvals, edits and dismissals after a different tab accepts the proposal", async () => {
+    const repo = project("repo");
+    const file = save(repo, "onlyYou", suggestion());
+    const path = itemPath(repo, "onlyYou", id);
+    const request = { expectedRevision: (await detail(repo, "onlyYou", id)).revision };
+    expect((await post(path + "/permanent", request)).status).toBe(200);
+    const accepted = readFileSync(file, "utf8");
+    expect((await post(path + "/permanent", request)).status).toBe(409);
+    expect((await post(path + "/edit", { ...request, text: "A stale edit.", approveProposal: true })).status).toBe(409);
+    expect((await post(path + "/forget", request)).status).toBe(409);
+    expect(readFileSync(file, "utf8")).toBe(accepted);
+  });
+
+  it("rejects malformed revisions and never treats an active item or previous refusal as a new approval", async () => {
+    const repo = project("repo");
+    const file = save(repo, "onlyYou", suggestion());
+    const path = itemPath(repo, "onlyYou", id);
+    const opened = await detail(repo, "onlyYou", id);
+    const edit = { text: "A different statement.", approveProposal: true };
+    expect((await post(path + "/permanent", { expectedRevision: "invalid" })).status).toBe(400);
+    expect((await post(path + "/edit", edit)).status).toBe(400);
+    writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(repo.id, "learning.deep.refused." + id, "true");
+    expect((await post(path + "/permanent", { expectedRevision: opened.revision })).status).toBe(404);
+    expect((await post(path + "/edit", { ...edit, expectedRevision: opened.revision })).status).toBe(409);
+    expect(readFileSync(file, "utf8")).toBe(serializeEntry(suggestion()));
+    const active = suggestion();
+    active.mex.status = "active";
+    const other = project("other");
+    const activeFile = save(other, "onlyYou", active);
+    const activePath = itemPath(other, "onlyYou", id);
+    const expectedRevision = (await detail(other, "onlyYou", id)).revision;
+    expect((await post(activePath + "/permanent", { expectedRevision })).status).toBe(400);
+    expect((await post(activePath + "/edit", { ...edit, expectedRevision })).status).toBe(409);
+    expect(readFileSync(activeFile, "utf8")).toBe(serializeEntry(active));
+  });
+
+  it("dismisses a suggestion and hides earlier refusals without opening another question", async () => {
+    const repo = project("repo");
+    const file = save(repo, "onlyYou", suggestion());
+    const path = itemPath(repo, "onlyYou", id);
+    const { revision } = await detail(repo, "onlyYou", id);
+    expect((await post(path + "/forget", { expectedRevision: revision })).status).toBe(200);
+    expect(parseEntry(readFileSync(file, "utf8")).mex.status).toBe("retired");
+    expect(writer.setting(repo.id, "learning.deep.refused." + id)).toBeTruthy();
+    expect((await get(path)).status).toBe(404);
+    const another = project("another");
+    save(another, "onlyYou", suggestion());
+    writer.db.prepare("INSERT INTO settings(scope,key,value) VALUES(?,?,?)").run(another.id, "learning.deep.refused." + id, "true");
+    expect((await snapshot()).projects.get(another.id)?.rows.size).toBe(0);
+    expect((await get(itemPath(another, "onlyYou", id))).status).toBe(404);
+  });
+});
 
 describe("Knowledge writes", () => {
   it("creates a note in the selected home and replays identical concurrent requests once", async () => {

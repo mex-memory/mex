@@ -119,7 +119,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
     await expect(main.getByRole("table", { name: "Rule files" })).toContainText("Couldn’t read");
     await verify("files-rules-unreadable");
     await open(page, storefront + "/rule-files", "updating");
-    await expect(main.getByText("Updating rule files…", { exact: true })).toBeVisible();
+    await expect(main.getByText("Refreshing the file list…", { exact: true })).toBeVisible();
     await expect(main.getByRole("table", { name: "Rule files" })).toContainText("AGENTS.md");
     await verify("files-rules-updating");
     await open(page, storefront + "/rule-files", "rules-changed");

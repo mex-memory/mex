@@ -67,6 +67,7 @@ export function listingPath(slug: string, floor: string, page: number, all = fal
 export function listingPage(value: unknown, more: boolean, floor: string, page: number): { rows: Row[]; done: boolean; boundary?: string } {
   const found = rows(value);
   if (!more) return { rows: found, done: true };
+  if (!found.length) throw new SourceError("unavailable");
   if (page < PAGE_CAP) return { rows: found, done: false };
   const updated = time(found.at(-1)?.updated_at);
   const boundary = updated && secondBefore(updated);

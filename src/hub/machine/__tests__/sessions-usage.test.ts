@@ -74,7 +74,7 @@ beforeEach(() => {
   cookie = `${sessions.cookieName}=${signed.cookie}`;
   csrf = signed.session.csrfToken;
   app = createMachineHubApp({ ...location(), sessions, homeId: ensureHomeId(writer), version: "test",
-    mode: "background", now, env: nativeEnv() });
+    mode: "background", now, agentUserHome: join(base, "user"), env: { ...nativeEnv(), MEX_SETUP_USE_DEFAULT_SESSIONS: "1" } });
 });
 
 afterEach(async () => {
@@ -338,6 +338,46 @@ it("blocks pause for ended sessions and when MEX is switched off", async () => {
   expect((await pause("s", true)).status).toBe(409);
 });
 
+it("refreshes local usage on request, without reading profile suggestions or session text into the response", async () => {
+  const refresh = (key: string, body = "{}", header = csrf) => request("/usage/refresh", {
+    method: "POST", body, headers: { "content-type": "application/json", origin: ORIGIN, "x-mex-csrf": header, "idempotency-key": key },
+  });
+  const usage = async () => {
+    const response = await request("/usage");
+    expect(response.status).toBe(200);
+    const raw = await response.text();
+    expect(raw).not.toMatch(/PRIVATE|token|100000|projects|jsonl/iu);
+    return MachineUsageSchema.parse(JSON.parse(raw));
+  };
+  const sessionFile = (root: string) => {
+    const dir = join(root, "projects", "PRIVATE_PROJECT");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "PRIVATE_SESSION.jsonl"), JSON.stringify({ timestamp: at(), type: "assistant", requestId: "req",
+      message: { content: "PRIVATE_TEXT", id: "reply", usage: { input_tokens: 100000, output_tokens: 10 } } }) + "\n");
+  };
+  sessionFile(join(base, "user", ".claude"));
+  writer.db.prepare("INSERT INTO model_batches(id,agent,requested_model,automatic,state,owner,pid,created_at,reserved_units,charged_units,pricing) VALUES(1,'claude','opus',0,'done','owner',1,?,0,0,'{}')").run(at());
+  writer.db.prepare("INSERT INTO model_calls(ts,project_id,purpose,agent,model,input,cache_write,cache_read,output,estimated,kind,batch_id) VALUES(?,?,'learn-deeper','claude','opus',1000,0,0,0,0,'headless',1)").run(at(), repo.id);
+  expect(await usage()).toMatchObject({ baseline: "unmeasured", percent: null, jobs: [{ mode: "requested", percent: null }] });
+  expect((await refresh(crypto.randomUUID(), "{}", "bad")).status).toBe(403);
+  expect((await refresh(crypto.randomUUID(), JSON.stringify({ claudeConfigDir: join(base, "user", ".claude") }))).status).toBe(400);
+  expect(writer.setting("own-usage", "status.claude")).toBeUndefined();
+  const key = crypto.randomUUID();
+  expect(await (await refresh(key)).json()).toEqual({ refreshed: true });
+  expect(await usage()).toMatchObject({ baseline: "empty", percent: null });
+  sessionFile(join(base, "user"));
+  // Neither GET nor a replay reads the newly added file.
+  expect((await refresh(key)).status).toBe(200);
+  expect(await usage()).toMatchObject({ baseline: "empty", percent: null });
+  expect((await refresh(crypto.randomUUID())).status).toBe(200);
+  const after = await usage();
+  expect(after.baseline).toBeUndefined();
+  expect(after.percent).toBeGreaterThan(0);
+  expect(after.jobs[0].percent).toBe(after.percent);
+  expect(after.weeks[3].percent).toBe(after.percent);
+  expect(after.weeks[0].percent).toBeNull();
+});
+
 it("uses the cap's rolling UTC windows and exposes only headless shares, plain job labels and speed", async () => {
   clock = Date.parse("2026-12-12T15:00:00Z");
   const other = checkout("api");
@@ -378,7 +418,7 @@ it("uses the cap's rolling UTC windows and exposes only headless shares, plain j
   expect(usage.jobs.map(job => job.label)).toEqual([
     "Checks before your agent finishes", "Deep analysis · repo", "Weekly refresh · api",
   ]);
-  expect(usage.jobs[2]).toMatchObject({ running: true, jobId: "weekly", repoId: other.id, agents: [{ id: "claude-code" }] });
+  expect(usage.jobs[2]).toMatchObject({ mode: "automatic", running: true, jobId: "weekly", repoId: other.id, agents: [{ id: "claude-code" }] });
   const scoped = await get(`?repo=${other.id}`);
   expect(scoped.percent).toBeCloseTo(usage.percent! / 4);
   expect(scoped.speed).toBeUndefined();

@@ -1,9 +1,12 @@
-import { basename, win32 } from "node:path";
+import { homedir } from "node:os";
+import { basename, dirname, win32 } from "node:path";
 import { MachineUsageSchema, type MachineUsage } from "@mex/hub-contracts/machine";
+import { agentSettingsPath } from "../../install/settings.js";
+import { ownUsageStatus, refreshOwnUsage } from "../../record/own-usage.js";
 import { weightedTokens } from "../../model-runner/budget-policy.js";
 import { modelWeights } from "../../model-runner/budget-prices.js";
 import { modelBudgetSnapshot } from "../../model-runner/budget-queue.js";
-import { readRecordSnapshot, type RecordReader } from "../../record/index.js";
+import { readRecordSnapshot, type RecordReader, type RecordWriter } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 import type { Tokens } from "../../record/usage.js";
 import { modelCapPercent } from "../../settings/values.js";
@@ -18,6 +21,26 @@ const jobKinds = {
   "learn-deeper-weekly": "Weekly refresh",
   "learn-stop-check": "Checks before your agent finishes",
 } as const;
+
+/** Only on explicit refresh or approval. Suggestions may use other profiles, usage never does. */
+export function refreshActivityUsage(writer: RecordWriter, now: number,
+  { env = process.env, userHome = homedir() }: { env?: NodeJS.ProcessEnv; userHome?: string }, onApproval = false) {
+  refreshOwnUsage(writer, {
+    now: new Date(now),
+    claudeConfigDir: dirname(agentSettingsPath("claude-code", userHome, env)),
+    codexHome: dirname(agentSettingsPath("codex", userHome, env)),
+    // Match the CLI quote's short pass. A manual refresh can process a full bounded batch.
+    ...(onApproval ? { maxBytes: 512 << 10, maxFiles: 12, maxDiscoveryEntries: 256 } : {}),
+  });
+}
+
+function baselineStatus(reader: RecordReader, own: number | undefined): MachineUsage["baseline"] {
+  if (!reader.setting("own-usage", "status.claude") && !reader.setting("own-usage", "status.codex")) return "unmeasured";
+  const statuses = ownUsageStatus(reader);
+  if (statuses.some(status => status.pending || status.status === "partial")) return "partial";
+  if (statuses.some(status => status.reason === "unknown-format" || status.reason === "unreadable")) return "unreadable";
+  return own ? undefined : "empty";
+}
 
 function readSpeed(location: LocationOptions, repo: string | undefined, from: string, until: string) {
   return readActivityHooks(location, hooks => {
@@ -38,7 +61,7 @@ function readSpeed(location: LocationOptions, repo: string | undefined, from: st
 
 type Job = MachineUsage["jobs"][number];
 type Call = Tokens & {
-  day: string; agent: string; model: string; estimated: number;
+  day: string; agent: string; model: string; estimated: number; automatic: number | null;
   project_id: string | null; job_id: string | null; root_path: string | null;
   job_kind: string | null; purpose: string; state: string | null;
 };
@@ -52,7 +75,7 @@ function jobKind(job: string | null, purpose: string): keyof typeof jobKinds | u
 function jobRows(reader: RecordReader, from: string, until: string, repo: string | undefined) {
   return reader.all<Call>(`
     SELECT substr(c.ts,1,10) day,c.agent,CASE WHEN c.model='unknown' THEN coalesce(b.requested_model,c.model) ELSE c.model END model,
-      c.estimated,c.input,c.cache_write,c.cache_read,c.output,
+      b.automatic,c.estimated,c.input,c.cache_write,c.cache_read,c.output,
       c.project_id,j.id job_id,p.root_path,j.kind job_kind,c.purpose,j.state
     FROM model_calls c LEFT JOIN model_batches b ON b.id=c.batch_id
     LEFT JOIN jobs j ON j.id=b.job_id LEFT JOIN projects p ON p.id=c.project_id
@@ -88,6 +111,10 @@ function spend(reader: RecordReader, now: number, repo: string | undefined) {
         agents: [], percent: null }, used: 0 };
       groups.set(id, group);
     }
+    if (call.automatic !== null) {
+      const mode = call.automatic ? "automatic" : "requested";
+      group.job.mode = group.job.mode && group.job.mode !== mode ? "both" : mode;
+    }
     const agent = activityAgent(call.agent);
     if (group.job.agents.length < 8 && !group.job.agents.some(other => other.id === agent.id)) group.job.agents.push(agent);
     if (call.state === "running") {
@@ -98,7 +125,7 @@ function spend(reader: RecordReader, now: number, repo: string | undefined) {
   }
   const jobs = [...groups.values()].sort((a, b) => b.used - a.used || a.job.label.localeCompare(b.job.label)).slice(0, 50)
     .map(({ job, used }) => ({ ...job, percent: percent(used, own) }));
-  return { limitPercent: newest.capPercent, percent: percent(weeks.reduce((sum, week) => sum + week.used, 0), own),
+  return { limitPercent: newest.capPercent, baseline: baselineStatus(reader, own), percent: percent(weeks.reduce((sum, week) => sum + week.used, 0), own),
     weeks: weeks.map(week => ({ from: week.from, percent: percent(week.used, week.own) })), jobs, estimated };
 }
 
@@ -109,7 +136,7 @@ export function readActivityUsage(location: LocationOptions, repoFilter: string 
       reader.get("BEGIN");
       return spend(reader, now, repo);
     }
-    return { limitPercent: modelCapPercent(reader), percent: null, jobs: [], estimated: false,
+    return { limitPercent: modelCapPercent(reader), baseline: "unmeasured" as const, percent: null, jobs: [], estimated: false,
       weeks: Array.from({ length: 4 }, (_, i) => ({ from: date(now - (27 - i * 7) * ACTIVITY_DAY_MS), percent: null })) };
   });
   return MachineUsageSchema.parse({ asOf: new Date(now).toISOString(), ...data,

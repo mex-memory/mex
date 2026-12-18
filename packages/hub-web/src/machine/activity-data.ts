@@ -1,7 +1,7 @@
 import { useEffect } from "react";
 import { useInfiniteQuery, useMutation, useQuery, useQueryClient, type InfiniteData } from "@tanstack/react-query";
 import type { MachineAgentSessionDetail, MachineAgentSessions } from "@mex/hub-contracts/machine";
-import { getSessionDetail, getSessions, getUsage, postSessionPause, type SessionFilters } from "./activity-api";
+import { getSessionDetail, getSessions, getUsage, postSessionPause, postUsageRefresh, type SessionFilters } from "./activity-api";
 import { queryOptions, type ControlConnection } from "./data";
 
 const sessionsKey = ["sessions"] as const;
@@ -69,4 +69,17 @@ export function useUsage(repo: string | undefined, live: ControlConnection) {
   });
   useActivityError(query.error, live.reportDataError);
   return query;
+}
+
+export function useUsageRefresh({ csrfToken, reportDataError }: ControlConnection) {
+  const client = useQueryClient();
+  return useMutation({
+    networkMode: "always", retry: false,
+    mutationFn: () => postUsageRefresh(csrfToken),
+    onSuccess: async () => {
+      await client.invalidateQueries({ queryKey: ["usage"] }, { throwOnError: true });
+      void client.invalidateQueries({ queryKey: ["settings"], exact: true });
+    },
+    onError: reportDataError,
+  });
 }

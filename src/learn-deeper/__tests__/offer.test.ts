@@ -1107,7 +1107,7 @@ it("maps every harvest gap message, so a new one cannot disappear", () => {
   expect(messages.length).toBeGreaterThan(20);
   expect(messages).toContain("Review history requires an authenticated GitHub source.");
   expect(messages).toContain("Local history was limited to the newest 2000 commits.");
-  expect(messages).toContain("The thread page limit left 2000 review threads unread.");
+  expect(messages).toContain("GitHub returned an incomplete list of thread replies.");
   expect(messages).toContain("Review threads on changes the team later reverted were left out.");
   for (const message of messages) {
     const rows = groupLeftOut([message]);

@@ -44,28 +44,31 @@ function retireNote(writer: RecordWriter, project: string, entry: KnowledgeEntry
   return marker;
 }
 
-function noteReceipt(writer: RecordWriter, project: string, id: string): { hash?: unknown } | null {
+function noteReceipt(writer: Pick<RecordWriter, "setting">, project: string, id: string): { hash?: unknown } | null {
   const value = writer.setting(project, noteKey(id));
   if (!value || Buffer.byteLength(value) > 20_000) return null;
   try { return JSON.parse(value); } catch { return null; }
 }
 
 /** Older unticks changed only the file status, leaving the receipt for the active revision. */
-export function learnedRefused(writer: RecordWriter, project: string, entry: KnowledgeEntry, raw: string): boolean {
+export function learnedRefused(writer: Pick<RecordWriter, "setting">, project: string, entry: KnowledgeEntry, raw: string): boolean {
   if (writer.setting(project, learnedRefusalKey(entry.mex.id))) return true;
   if (entry.mex.status !== "proposed") return false;
   const proof = noteReceipt(writer, project, entry.mex.id);
   return !!proof && proof.hash !== sourceDigest(raw) && proof.hash === sourceDigest(serializeEntry({ ...entry, mex: { ...entry.mex, status: "active" } }));
 }
 
+function recordApproval(writer: RecordWriter, project: string, id: string, now: Date): void {
+  recordVerified(writer, project, id, "person", now);
+  putSetting(writer, project, "learning.deep.trial." + id, "permanent");
+  writer.db.prepare("DELETE FROM settings WHERE scope=? AND key IN (?,?)").run(project, learnedRefusalKey(id), learnedWaitingKey(id));
+}
+
 function recordStatusChange(writer: RecordWriter, project: string, entry: KnowledgeEntry,
   before: string, after: string, status: "active" | "proposed", now: Date): void {
   const id = entry.mex.id;
-  if (status === "active") {
-    recordVerified(writer, project, id, "person", now);
-    putSetting(writer, project, "learning.deep.trial." + id, "permanent");
-    writer.db.prepare("DELETE FROM settings WHERE scope=? AND key IN (?,?)").run(project, learnedRefusalKey(id), learnedWaitingKey(id));
-  } else recordRefusal(writer, project, entry);
+  if (status === "active") recordApproval(writer, project, id, now);
+  else recordRefusal(writer, project, entry);
   // A status-only change does not invalidate the source receipt. Only renew it
   // if it attested to the exact revision the person saw.
   const proof = noteReceipt(writer, project, id);
@@ -133,14 +136,16 @@ export function editedEntry(entry: KnowledgeEntry, input: NoteInput, now: Date):
 }
 
 export function edit(id: string, input: NoteInput, options: KnowledgeOptions, now = new Date(), expectedRevision?: string,
-  { replaceMasked = false }: { replaceMasked?: boolean } = {}): PersonalEntry {
+  { replaceMasked = false, approveProposal = false }: { replaceMasked?: boolean; approveProposal?: boolean } = {}): PersonalEntry {
   assertId(id);
+  if (approveProposal && (!expectedRevision || replaceMasked)) throw new KnowledgeError("INVALID_CHANGE", "Open this suggestion before accepting it.");
   // A replacement of a withheld note never returns the old text. Require
   // the exact byte revision and run the same gates on the new claim.
-  const before = personalSnapshot(id, options, undefined, undefined, !(replaceMasked && expectedRevision));
+  const before = personalSnapshot(id, options, undefined, undefined, !(replaceMasked && expectedRevision), approveProposal);
   const context = references(knowledgeProject(options).root);
   const changed = gateEntry(editedEntry(before.entry, input, now), context);
   assertPersonQuote(changed, sanitizeText(input.text, context));
+  if (approveProposal) return setLearnedStatus(id, options, "active", now, expectedRevision, { content: before.content, changed });
   const writer = openRecord(options);
   try {
     writer.db.exec("BEGIN IMMEDIATE");
@@ -255,24 +260,40 @@ export function untickLearned(id: string, options: KnowledgeOptions, now = new D
   return setLearnedStatus(id, options, "proposed", now);
 }
 
-function setLearnedStatus(id: string, options: KnowledgeOptions, to: "active" | "proposed", now: Date, expectedRevision?: string): PersonalEntry {
+function setLearnedStatus(id: string, options: KnowledgeOptions, to: "active" | "proposed", now: Date, expectedRevision?: string,
+  edit?: { content: string; changed: KnowledgeEntry }): PersonalEntry {
   assertId(id);
   const writer = openRecord(options);
   try {
     writer.db.exec("BEGIN IMMEDIATE");
     const from = to === "active" ? ["proposed", "active"] as const : ["active"] as const;
     const found = current(writer, options, id, from, expectedRevision);
+    // A dashboard decision is tied to the opened revision. Recheck refusal
+    // under the same lock, since an untick also records state outside the file.
+    if ((edit && (found.content !== edit.content || found.entry.mex.status !== "proposed")) ||
+      (expectedRevision && to === "active" && learnedRefused(writer, found.projectId, found.entry, found.content))) {
+      throw new KnowledgeError("STALE_ENTRY", "This suggestion changed. Open it again.");
+    }
     if (!isLearnedEntry(found.entry.mex) || (to === "active" && found.entry.mex.status === "active"
       && !found.entry.mex.source.label?.startsWith(LEARNED_TRIAL_LABEL))) {
       throw new KnowledgeError("INVALID_CHANGE", "Only a learned rule can be ticked or unticked on the review list.");
     }
-    const changed = reviewedStatus(found.entry, to);
+    // Saving an unchanged suggestion keeps its evidence and checks. A rewrite
+    // is the person's own claim. Never renew the old proof for the new words.
+    const original = found.entry;
+    const rewritten = edit && (edit.changed.text !== original.text || edit.changed.mex.one_line !== original.mex.one_line
+      || edit.changed.mex.kind !== original.mex.kind || JSON.stringify(edit.changed.mex.scope) !== JSON.stringify(original.mex.scope));
+    const changed = rewritten ? edit.changed : reviewedStatus(original, to);
     const before = snapshotNotes(writer, found.projectId);
     if (before.files.get(id) !== found.content) throw new KnowledgeError("STALE_ENTRY", "The entry changed; read it again.");
     const after = serializeEntry(changed);
     const files = new Map(before.files).set(id, after);
-    publishNotes(writer, found.projectId, before, files,
-      () => recordStatusChange(writer, found.projectId, found.entry, found.content, after, to, now), { locked: true });
+    publishNotes(writer, found.projectId, before, files, () => {
+      if (rewritten) {
+        recordApproval(writer, found.projectId, id, now);
+        forgetObservations(writer.db, found.projectId, id);
+      } else recordStatusChange(writer, found.projectId, original, found.content, after, to, now);
+    }, { locked: true });
     return { level: "personal", label: entryLabel(changed, "personal"), entry: changed };
   } finally {
     try { writer.db.exec("ROLLBACK"); } catch { /* already committed, or preserve the original failure */ }

@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
+import { trimObservations } from "./observations.js";
 import { publicationDropsKey, readPublicationDrops } from "./publication-drops.js";
 import { automaticCheckoutEnabled } from "../controls/index.js";
 import { refreshKnowledgeChecks } from "../knowledge/refresh-checks.js";
@@ -186,6 +187,7 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       const project = job.project_id;
       if (!project) return;
       clearLearningRows(db, project, job.id, true);
+      if (!weeklyMode) trimObservations(db, project);
       if (job.state === "failed" && !weeklyMode) {
         const state = checkpoint(job);
         db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify({
@@ -237,17 +239,23 @@ export function createLearnKind(dependencies: Partial<Dependencies> = {}, weekly
       if (backgroundStartup) {
         const project = job.project_id!;
         const state = checkpoint(job);
-        if (!state.rawPurged && (streamedRead(writer, job)
+        const params = JSON.parse(job.params) as LearningPlan;
+        const pipeline = PipelineState.safeParse(state.v2).data;
+        // A full-run approval is still valid after a restart. A serial stage has
+        // the same named replies, charge ledger and publication receipts as a
+        // parallel stage. Keep them until the job ends rather than buying it again.
+        const resumable = !weeklyMode && params.ceiling === "unlimited" && Plan.safeParse(params).success
+          && pipeline && !canTakeScreenRead(pipeline);
+        if (!state.rawPurged && (resumable || streamedRead(writer, job)
           || writer.db.prepare("SELECT 1 FROM model_batches WHERE job_id=? AND admitted_at IS NOT NULL AND json_extract(pricing,'$.parallel')=1").get(job.id))) {
-          return { ...resume(checkpoint(job)), progress: "Resuming from the last finished batch" };
+          return { ...resume(state), progress: publishedBatch(writer, job)
+            ? "Finishing the saved batch after interruption" : "Resuming from the last finished batch" };
         }
         // Sources can be read again for free. A paid batch may already have
         // run, so keep only durable results after clearing temporary data.
         const admitted = writer.db.prepare("SELECT 1 FROM model_batches WHERE job_id=? AND admitted_at IS NOT NULL").get(job.id);
         const saved = job.results || reviewRows(writer, project, job.id).length;
-        const params = JSON.parse(job.params) as LearningPlan;
         const screen = params.reviewRead && screenReview(writer, project, job.id);
-        const pipeline = PipelineState.safeParse(state.v2).data;
         if (!state.rawPurged && (!state.v2 || pipeline && canTakeScreenRead(pipeline))
           && !admitted && !saved && screen && screen.checkedAt === savedReviewCheckedAt(writer.db, project)
           && writer.setting(project, learningRunPrefix(job.id) + REVIEW_FILL_PROGRESS)) {

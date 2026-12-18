@@ -10,7 +10,7 @@ import {
 import type { MachineJobActionRequest } from "@mex/hub-contracts/machine";
 import { HubProblemError, jobActionRequest, postJobAction } from "./api";
 import type { ControlConnection } from "./data";
-import { analysisResultDetail, analysisResultTitle, deepOfferHref } from "./deep-analysis-links";
+import { analysisResultDetail, analysisResultTitle, deepOfferHref, proposalSearch } from "./deep-analysis-links";
 import { jobHash } from "./job-links";
 import { JobStateBadge } from "./JobStatus";
 import { dashboardPath } from "./routes";
@@ -26,7 +26,7 @@ const ruleStates = {
   checking: { icon: ScanLine, label: "Being checked" },
   trial: { icon: Check, label: "Live" },
   question: { icon: CircleHelp, label: "Needs your input" },
-  dropped: { icon: CircleMinus, label: "Dropped" },
+  dropped: { icon: CircleMinus, label: "Not added" },
 };
 
 function Progress({ run, compact, children }: { run: MachineDeepRun; compact?: boolean; children?: React.ReactNode }) {
@@ -53,19 +53,25 @@ function statusOf(run: MachineDeepRun) {
   return run.state === "queued" ? "Queued to start." : run.state === "running" ? run.stage ?? "Starting Deep analysis" : "";
 }
 
-function Coverage({ run }: { run: MachineDeepRun }) {
-  const [first, ...more] = run.gaps ?? [];
-  if (!first) return <p>Some sources or checks were skipped. Details weren’t saved for this run. Review the rules before relying on them.</p>;
-  return <div className={styles.coverage}>
-    <p><strong>{first.label}</strong> {first.detail}</p>
-    {more.length > 0 && <details>
-      <summary>What else was skipped</summary>
-      <dl>{more.map(({ label, detail }) => <div key={label}>
+function SourceDetails({ run }: { run: MachineDeepRun }) {
+  if (!run.gaps?.length) return null;
+  const sections = [
+    { cause: undefined, title: "Source availability" },
+    { cause: "limit", title: "Reading limits" },
+    { cause: "excluded", title: "Intentional exclusions" },
+    { cause: "unverified", title: "Unverified details" },
+  ].map(group => ({ ...group, items: run.gaps!.filter(item => item.cause === group.cause) }))
+    .filter(group => group.items.length);
+  return <details className={styles.coverage}>
+    <summary>Source details</summary>
+    {sections.map(({ title, items }) => <div key={title}>
+      {sections.length > 1 && <h4>{title}</h4>}
+      <dl>{items.map(({ label, detail }) => <div key={label}>
         <dt>{label}</dt>
         <dd>{detail}</dd>
       </div>)}</dl>
-    </details>}
-  </div>;
+    </div>)}
+  </details>;
 }
 
 function RuleRows({ rows, repoId, search }: { rows: MachineDeepRun["rules"]; repoId: string; search: string }) {
@@ -75,13 +81,13 @@ function RuleRows({ rows, repoId, search }: { rows: MachineDeepRun["rules"]; rep
       return <li key={id}>
         <div className={styles.ruleText}>
           {entryId && status !== "dropped" ?
-            <Link className={styles.ruleLink} to={`${dashboardPath("items", repoId)}/${encodeURIComponent(repoId + ":onlyYou:" + entryId)}${search}`}>
+            <Link className={styles.ruleLink} to={`${dashboardPath("items", repoId)}/${encodeURIComponent(repoId + ":onlyYou:" + entryId)}${status === "question" ? proposalSearch(search) : search}`}>
               <CodeText text={text} />{" "}<ArrowUpRight aria-hidden="true" />
             </Link> :
             <strong><CodeText text={text} /></strong>}
           {reason && <p>{reason}</p>}
         </div>
-        <span className={styles.ruleState} data-state={status}><Icon aria-hidden="true" />{label}</span>
+        <span className={styles.ruleState} data-state={status}><Icon aria-hidden="true" />{status === "question" && !entryId ? "Unresolved" : label}</span>
       </li>;
     })}
   </ul>;
@@ -133,13 +139,14 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
   const active = !done && !isStopped;
   const paused = run.state === "paused";
   const failed = run.state === "failed";
-  const phase = run.state === "done with gaps" ? "doneWithGaps"
+  const stoppedEarly = done && !!run.recovery;
+  const phase = stoppedEarly ? "stopped" : run.state === "done with gaps" ? "done"
     : run.state === "cancelled" ? "stopped" : run.wait?.ahead ? "waiting" : run.state;
   const controlsLocked = !!busy || !!run.pending;
   const quietStatus = done || (!message && !run.pending && !busy && (run.wait?.ahead || (run.state === "running" && !run.wait)));
   const stableStatus = run.wait?.ahead ? run.wait.reason : statusOf(run);
-  const shownRules = done ? run.rules.filter(rule =>
-    rule.status !== "dropped" && !run.questions.some(question => question.id === rule.id)) : run.rules;
+  const questions = run.rules.filter(rule => rule.status === "question" && rule.entryId);
+  const shownRules = run.rules.filter(rule => !(done && rule.status === "dropped") && !(rule.status === "question" && rule.entryId));
   const dropped = done && !compact ? run.rules.filter(rule => rule.status === "dropped") : [];
 
   async function action(kind: MachineJobActionRequest["action"]) {
@@ -180,14 +187,14 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
       action={!compact && <Link className={controls.textButton} to={dashboardPath("jobs", project.id) + search + jobHash(run.id)}>View job <ArrowRight aria-hidden="true" /></Link>} />
     <section className={styles.runCard} aria-label="Run status">
       {!compact && <div className={styles.runTop}>
-        <JobStateBadge phase={phase}>{run.state === "done with gaps" ? "Finished with gaps" : done ? "Finished" : isStopped ? "Stopped" : run.wait?.ahead ? "Waiting in line" : {
+        <JobStateBadge phase={phase}>{stoppedEarly ? "Stopped early" : done ? "Finished" : isStopped ? "Stopped" : run.wait?.ahead ? "Waiting in line" : {
           queued: "Queued", running: "Running", waiting: "Waiting", paused: "Paused", failed: "Failed",
         }[run.state as "queued" | "running" | "waiting" | "paused" | "failed"]}</JobStateBadge>
         {run.agent && <span className={controls.muted}>With {run.agent}</span>}
       </div>}
       {run.resumed && <p className={styles.recovered}>Resumed after sleep · 1 batch redone</p>}
       <p className={quietStatus ? styles.visuallyHidden : undefined} id={statusId} role="status" ref={status} tabIndex={-1}>
-        {active ? message || note || stableStatus : isStopped ? "Stopped. The rules added by this run were removed." : "Finished."}
+        {active ? message || note || stableStatus : stoppedEarly ? "Stopped early." : isStopped ? "Stopped. The rules added by this run were removed." : "Finished."}
       </p>
       {run.wait?.ahead && <p>{statusOf(run)} {run.wait.position ? `Place ${run.wait.position} in line.` : ""}</p>}
       {run.wait?.until && (() => {
@@ -202,9 +209,10 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
         </p>}
       </Progress>}
       {result && <p>{result}</p>}
-      {run.state === "done with gaps" && <Coverage run={run} />}
+      {done && run.recovery && <p role="alert">{run.recovery}</p>}
+      {done && !compact && <SourceDetails run={run} />}
       {done && run.rulesIncomplete && <p>Only part of this run’s rule list is available. <Link to={dashboardPath("items", project.id) + search}>See current items in Knowledge</Link></p>}
-      {missingDrops && !dropped.length && <p>Reasons for the dropped candidates weren’t saved.</p>}
+      {missingDrops && !dropped.length && <p>mex didn’t save why these suggestions weren’t added.</p>}
       {(isStopped || done) && <Link to={deepOfferHref(project.id, search)}>Run Deep analysis again</Link>}
       {active && <div className={controls.actions}>
         {compact && rulesHref && <Link className={controls.primary} to={rulesHref}>{shownRules.length ? "See the rules" : "View progress"}</Link>}
@@ -215,13 +223,14 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
           onClick={() => { confirmed.current = false; setDialog(true); }}>Stop</button>
       </div>}
     </section>
-    {!compact && !!shownRules.length && <section aria-label="Rules from this run">
-      <h3>{done ? "Rules when this run finished" : "Rules as mex finds them"}</h3>
-      <RuleRows rows={shownRules} repoId={project.id} search={search} />
-    </section>}
-    {!compact && done && !!run.questions.length && <section aria-label="Questions for you">
+    {!compact && !!questions.length && <section aria-label="Questions for you">
       <h3>Questions for you</h3>
-      <RuleRows rows={run.questions} repoId={project.id} search={search} />
+      <p className={styles.explainer}>Open a suggestion to use it, edit it or dismiss it. Your agents won’t use it until you approve it.</p>
+      <RuleRows rows={questions} repoId={project.id} search={search} />
+    </section>}
+    {!compact && !!shownRules.length && <section aria-label="Rules from this run">
+      <h3>{stoppedEarly ? "Rules saved before the interruption" : done ? "Rules when this run finished" : "Rules as mex finds them"}</h3>
+      <RuleRows rows={shownRules} repoId={project.id} search={search} />
     </section>}
     {!compact && !!run.wouldFire?.length && <section aria-label="Where these rules would have applied">
       <h3>Where these rules would have applied</h3>
@@ -235,8 +244,8 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
     </section>}
     {!!dropped.length && <details className={styles.dropped}>
       <summary>{missingDrops
-        ? `Why candidates were dropped (${dropped.length.toLocaleString()} of ${outcome.dropped.toLocaleString()} shown)`
-        : dropped.length === 1 ? "Why this candidate was dropped" : `Why these candidates were dropped (${dropped.length.toLocaleString()})`}</summary>
+        ? `Why suggestions weren’t added (${dropped.length.toLocaleString()} of ${outcome.dropped.toLocaleString()} shown)`
+        : dropped.length === 1 ? "Why this suggestion wasn’t added" : `Why these suggestions weren’t added (${dropped.length.toLocaleString()})`}</summary>
       <RuleRows rows={dropped} repoId={project.id} search={search} />
     </details>}
     <DeepStopDialog open={dialog} afterBatch={run.state === "running"} onOpenChange={setDialog} initialFocus={keep}

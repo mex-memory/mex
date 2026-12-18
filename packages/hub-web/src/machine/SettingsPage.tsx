@@ -10,6 +10,7 @@ import { BrowserSettings, ChoiceSetting, SettingRow, SettingsSection, ToggleSett
 import { useSettingsActions, type ControlConnection } from "./data";
 import { deepOfferHref } from "./deep-analysis-links";
 import { storageSize } from "./format-size";
+import { formatUsageShare } from "./usage-format";
 import { dashboardPath } from "./routes";
 import { useLiveSettings, useSettingsEdits, type SettingsEdits } from "./settings-source";
 import { useDeepRun } from "./useDeepRun";
@@ -24,7 +25,6 @@ export type SettingsTab = "repo" | "general" | "privacy";
 type Repo = MachineSettings["repos"][number];
 type RepoAction = NonNullable<SettingsPreview["repoAction"]>;
 
-const percent = new Intl.NumberFormat(undefined, { maximumFractionDigits: 1 });
 const noConnection: ControlConnection = { events: "open", csrfToken: "", reportDataError: () => {} };
 
 function RepoChooser({ repos, search }: { repos: Repo[]; search: string }) {
@@ -147,11 +147,11 @@ function GeneralSettings({ settings, edits, preview }: { settings: MachineSettin
   const [theme, chooseTheme] = useThemePreference();
   const { aiLimit, background, learnFromTyping } = settings.general;
   const used = settings.ai.percent;
-  const share = "mex’s own AI work stays under this share of your agent use.";
+  const share = "This limit covers automatic work across all repos over a rolling 7 days. Work you approve for Deep analysis is separate.";
   return (
     <>
       <SettingsSection icon={Sparkles} id="ai-use" title="AI use">
-        <ChoiceSetting description={used === null ? share : `Right now: ${percent.format(used)}% of ${aiLimit.percent}%. ${share}`}
+        <ChoiceSetting description={used === null ? share : `${share} All mex work was equivalent to ${formatUsageShare(used)} of your agent usage in the last 7 days.`}
           disabled={edits.disabled} disabledReason={aiLimit.disabledReason} label="Limit for mex’s own AI use"
           onChange={(value) => edits.save("aiLimit", { type: "aiLimit", percent: value })}
           options={([1, 3, 5, 10] as const).map(value => ({ value, label: value === 3 ? "3% (default)" : value + "%" }))}

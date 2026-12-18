@@ -3,7 +3,7 @@ import {
   MachineAgentSessionsSchema, type MachineAgentSession, type MachineDeepRun,
   type MachineProject, type MachineRepoSetup,
 } from "@mex/hub-contracts/machine";
-import { ArrowRight, BookOpen, Check, ChevronRight, Plus } from "lucide-react";
+import { ArrowRight, BookOpen, Check, ChevronRight, CircleHelp, Plus } from "lucide-react";
 import { lazy, Suspense, useEffect, useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import { Link, useLocation } from "react-router-dom";
 import { Badge } from "../components/primitives/badge";
@@ -12,7 +12,7 @@ import { getUsage } from "./activity-api";
 import { requestJson } from "./api";
 import { queryOptions, type ControlConnection } from "./data";
 import { useDeepRun } from "./useDeepRun";
-import { analysisResultDetail, analysisResultTitle, deepOfferHref } from "./deep-analysis-links";
+import { analysisResultDetail, analysisResultTitle, deepOfferHref, proposalSearch } from "./deep-analysis-links";
 import { ActivityChart, KnowledgeChart } from "./HomeCharts";
 import { jobHash, runHref } from "./job-links";
 import { jobIsActive, jobLabel, jobProgressPercent, JobStatus, statusLabel } from "./JobStatus";
@@ -196,13 +196,12 @@ function FinishedRun({ run, repo, href }: { run: MachineDeepRun; repo?: string; 
   return <HomeCard className={styles.deep} title={analysisResultTitle(run)}>
     {repo && <p className={styles.muted}><code>{repo}</code></p>}
     {detail && <p>{detail}</p>}
-    {run.state === "done with gaps" && <p>{run.gaps?.[0]?.detail ?? "Some sources or checks were skipped."}</p>}
+    {run.recovery && <p>{run.recovery}</p>}
     {!!run.wouldFire?.length && <><h3>Where these rules would have applied</h3><ul>
       {run.wouldFire.map(({ entryId, commit, path, line }) => <li key={entryId}>
         {run.rules.find(rule => rule.entryId === entryId)?.text} <code>{commit} · {path}{line ? ":" + line : ""}</code></li>)}
     </ul></>}
-    {!!run.questions.length && <><h3>Questions for you</h3><ul>{run.questions.map(question => <li key={question.id}>{question.text}</li>)}</ul></>}
-    <Link to={href}>{run.state === "done with gaps" ? "See results and gaps" : run.outcome?.learned ? "See the rules" : "View results"} <ArrowRight aria-hidden="true" /></Link>
+    <Link to={href}>{run.outcome?.learned ? "See the rules" : "View results"} <ArrowRight aria-hidden="true" /></Link>
   </HomeCard>;
 }
 
@@ -322,6 +321,7 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
   const checkedAt = summaries.reduce((last, item) => item.checkedAt && item.checkedAt > last ? item.checkedAt : last, "");
   const sessionsHref = dashboardPath("sessions", repoId) + search;
   const knowledgeHref = dashboardPath("knowledge", repoId) + search;
+  const proposals = summaries.reduce((count, item) => count + (item.proposals ?? 0), 0);
   const questions = setup?.questions.filter(question => !question.outcome).length ?? 0;
 
   useEffect(() => {
@@ -340,12 +340,17 @@ export function HomePage({ projects, project, overview, jobs = [], jobsHref, loa
       {project ? checkedAt && <p className={styles.checkStamp}>Last code check <time dateTime={checkedAt}>{relativeTime(new Date(checkedAt), new Date())}</time></p>
         : <Link className={styles.add} to={dashboardPath("setup") + "/choose" + search}><Plus aria-hidden="true" />Add repository</Link>}
     </header>
+    {proposals > 0 && <Link className={styles.proposals} to={dashboardPath("items", repoId) + proposalSearch(search)}>
+      <CircleHelp aria-hidden="true" />
+      <strong>{number.format(proposals)} {proposals === 1 ? "suggested rule needs" : "suggested rules need"} your input</strong>
+      <span>Review suggestions <ArrowRight aria-hidden="true" /></span>
+    </Link>}
     {!project && projects.length > 0 && <Workspace projects={projects} jobs={jobs} />}
     {project && questions > 0 && <Link className={styles.questions} to={dashboardPath("setup", project.id) + search}>
       {questions === 1 ? "1 setup question" : `${questions} setup questions`} for {project.name} <ArrowRight aria-hidden="true" />
     </Link>}
     <NeedsYou key={repoId ?? "all"} overview={overview} project={project} projects={projects} attention={attention}
-      live={live} fixture={fixtureReview} hasQuestions={questions > 0} />
+      live={live} fixture={fixtureReview} hasQuestions={questions > 0 || proposals > 0 || !!summary?.updatingSince || !!load?.error || !!live && summaries.length < scope.length} />
     {live && deepProject && deep.data?.run && ["queued", "running", "waiting", "paused", "failed"].includes(deep.data.run.state) &&
       <div className={styles.deep}>
         <Suspense fallback={<Link to={runHref(deepProject.id, search)}>View Deep analysis</Link>}>

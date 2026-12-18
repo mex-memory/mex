@@ -1,6 +1,7 @@
 import type { MachineHome } from "@mex/hub-contracts/machine";
 import { setImmediate } from "node:timers/promises";
-import { KNOWLEDGE_LIMITS, type KnowledgeEntry } from "../../knowledge/entry.js";
+import { learnedRefused } from "../../knowledge/mutations.js";
+import { isLearnedEntry, KNOWLEDGE_LIMITS, type KnowledgeEntry } from "../../knowledge/entry.js";
 import { containedDirectory } from "../../knowledge/files.js";
 import { entryInventory } from "../../knowledge/inventory.js";
 import { learnedTrialKey } from "../../learn-deeper/pipeline.js";
@@ -17,7 +18,7 @@ export const HOME_SNAPSHOT_BUDGET_MS = 5_000;
 
 type NeedsCount = MachineHome["needsCount"][string];
 type Knowledge = MachineHome["knowledge"][string];
-type StatusCounts = Omit<Knowledge, "total" | "onlyYou" | "team" | "updatingSince" | "byKind" | "checkedAt" | "onTrial">;
+type StatusCounts = Omit<Knowledge, "total" | "onlyYou" | "team" | "updatingSince" | "byKind" | "checkedAt" | "onTrial" | "proposals">;
 type Kind = keyof Knowledge["byKind"];
 type ScopedEntry = { id: string; kind: Kind; level: "onlyYou" | "team" };
 interface ProjectSnapshot {
@@ -41,7 +42,10 @@ function readKnowledge(reader: RecordReader, hooks: RecordReader | undefined, pr
   const collect = (level: ScopedEntry["level"]) => ({ mex: { id, kind } }: KnowledgeEntry) => {
     entries.push({ id, kind, level });
   };
-  scan(containedDirectory(home, ["projects", project, "notes"]), 0, collect("onlyYou"));
+  let proposals = 0;
+  scan(containedDirectory(home, ["projects", project, "notes"]), 0, collect("onlyYou"), (entry, raw) => {
+    if (isLearnedEntry(entry.mex) && !learnedRefused(reader, project, entry, raw)) proposals++;
+  });
   if (checkout) scan(containedDirectory(checkout, [".mex", "learned"]), 1, collect("team"));
 
   const ids = new Set(entries.map(({ id }) => id));
@@ -56,7 +60,7 @@ function readKnowledge(reader: RecordReader, hooks: RecordReader | undefined, pr
   prefix.length + 1, project, prefix + "*", KNOWLEDGE_LIMITS.entries + 1).map(({ id }) => id));
   const latest = verdictRows.reduce((last, row) => row.checked_at > last ? row.checked_at : last, "");
   const checkedAt = latest && Number.isFinite(Date.parse(latest)) ? new Date(latest).toISOString() : undefined;
-  const knowledge: Knowledge = { ...emptyCounts(), total: entries.length, onlyYou: 0, team: 0, byKind: {}, onTrial: 0, checkedAt };
+  const knowledge: Knowledge = { ...emptyCounts(), total: entries.length, onlyYou: 0, team: 0, byKind: {}, onTrial: 0, proposals, checkedAt };
   for (const { id, kind, level } of entries) {
     const field = knowledgeStatus(verdicts.get(id));
     checkTime();

@@ -130,6 +130,8 @@ function useKnowledgeMutation<T, R extends WriteResult>(
       if (current) client.setQueryData(detailKey(current.key), current);
       // Keep an unsaved check result in the panel until the next read.
       void client.invalidateQueries({ queryKey: key, predicate: (query) => !current?.checkNotSaved || query.queryKey[2] !== current.key });
+      // Pending Deep analysis questions also appear on Home, even in polling mode.
+      for (const queryKey of [["home"], ["deep-run"]]) void client.invalidateQueries({ queryKey });
     },
     onError: reportDataError,
   });

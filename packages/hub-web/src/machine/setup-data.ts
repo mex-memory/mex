@@ -117,7 +117,7 @@ export function useDeepOffers(repoIds: string[], agent: MachineDeepAgentId | und
         if (preview) {
           const offer = preview.data.repos.find(row => row.repoId === repoId)?.learnDeeper;
           if (offer?.state === "offered") return Promise.resolve({ state: "offered", quote: {
-            ...offer.quote, revision: "1".repeat(64), agent: selected === "codex" ? "Codex" : "Claude Code",
+            ...offer.quote, agent: selected === "codex" ? "Codex" : "Claude Code",
           } });
           return Promise.resolve(offer ?? { state: "unavailable", reason: "Deep analysis is unavailable for this repository." });
         }

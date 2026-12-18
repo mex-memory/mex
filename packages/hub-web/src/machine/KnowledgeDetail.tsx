@@ -49,6 +49,17 @@ const checkKindLabels = {
 };
 const checkStatuses = { held: "upToDate", changed: "codeChanged", broken: "outOfDate" } as const;
 
+function CheckTarget({ kind, target }: Pick<Detail["checks"][number], "kind" | "target">) {
+  if (kind === "source" && /^https?:\/\//u.test(target)) {
+    try {
+      const url = new URL(target);
+      const pull = /\/pull\/(\d+)\/?$/u.exec(url.pathname);
+      return <><span>Source link</span> · {url.hostname}{pull && ` · Pull request #${pull[1]}`}</>;
+    } catch { return <span>Source link</span>; }
+  }
+  return <><span>{checkKindLabels[kind]}</span> <span aria-hidden="true">·</span> <code>{target}</code></>;
+}
+
 function Checks({ checks, summary, now }: { checks: Detail["checks"]; summary: Detail["checkSummary"]; now: Date }) {
   // A repo-wide check also timestamps items with no automatic check.
   if (!checks.length && (!summary?.checkedAt || summary.status === "notChecked")) {
@@ -67,7 +78,7 @@ function Checks({ checks, summary, now }: { checks: Detail["checks"]; summary: D
       {checks.length > 0 && <ul className={styles.checks} role="list">
         {checks.map(({ kind, target, result, checkedAt }, index) => (
           <li key={index}>
-            <p className={styles.checkTarget}><span>{checkKindLabels[kind]}</span> <span aria-hidden="true">·</span> <code>{target}</code></p>
+            <p className={styles.checkTarget}><CheckTarget kind={kind} target={target} /></p>
             {result && <div className={styles.checkMeta}>
               <KnowledgeStatusLabel className={styles.status} status={result ? checkStatuses[result] : "notChecked"} />
               {checkedAt && <span>Last checked <KnowledgeDate at={checkedAt} relativeTo={now} /></span>}
@@ -125,11 +136,12 @@ function DetailSection({ title, narrow, children }: { title: string; narrow: boo
   return <div className={styles.detailSection}><Heading>{title}</Heading>{children}</div>;
 }
 
-function DetailActions({ item, canEditHint, pending, onEdit, onForget, onWrong, editRef, forgetRef, children }: {
+function DetailActions({ item, canEditHint, pending, onEdit, onAccept, onForget, onWrong, editRef, forgetRef, children }: {
   item: Detail;
   canEditHint?: boolean;
   pending?: boolean;
   onEdit: () => void;
+  onAccept: () => void;
   onForget: (event: MouseEvent<HTMLButtonElement>) => void;
   onWrong: (event: MouseEvent<HTMLButtonElement>) => void;
   editRef: Ref<HTMLButtonElement>;
@@ -143,11 +155,16 @@ function DetailActions({ item, canEditHint, pending, onEdit, onForget, onWrong, 
   return (
     <>
       <div className={styles.actionLine}>
+        {item.proposal && <Button aria-describedby={pending ? waiting : undefined} disabled={pending} onClick={onAccept} size="sm" type="button">
+          <Check aria-hidden="true" /> Use rule
+        </Button>}
         <Button aria-describedby={pending ? waiting : hint || editBlocked ? reason : undefined} disabled={pending || Boolean(editBlocked)} onClick={onEdit} ref={editRef} size="sm" type="button" variant="outline">
           <Pencil aria-hidden="true" /> Edit
         </Button>
-        <Button aria-describedby={pending ? waiting : undefined} aria-haspopup="dialog" disabled={pending} onClick={onWrong} size="sm" type="button" variant="outline">Mark wrong</Button>
-        <Button aria-describedby={pending ? waiting : undefined} aria-haspopup="dialog" className={styles.forgetAction} disabled={pending} onClick={onForget} ref={forgetRef} size="sm" type="button" variant="outline"><Trash2 aria-hidden="true" /> Forget</Button>
+        {!item.proposal && <Button aria-describedby={pending ? waiting : undefined} aria-haspopup="dialog" disabled={pending} onClick={onWrong} size="sm" type="button" variant="outline">Mark wrong</Button>}
+        <Button aria-describedby={pending ? waiting : undefined} aria-haspopup="dialog" className={item.proposal ? undefined : styles.forgetAction} disabled={pending} onClick={onForget} ref={forgetRef} size="sm" type="button" variant="outline">
+          {item.proposal ? "Dismiss" : <><Trash2 aria-hidden="true" /> Forget</>}
+        </Button>
       </div>
       {pending && <p className={styles.actionReason} id={waiting}>Change in progress…</p>}
       {(hint || editBlocked) && <p className={styles.actionReason} id={reason}>{editBlocked ?? "Saving an edit turns this hint into a personal note."}</p>}
@@ -159,8 +176,9 @@ function DetailActions({ item, canEditHint, pending, onEdit, onForget, onWrong, 
 type EditReview = { type: "preview"; preview: KnowledgeWritePreview; request: KnowledgeEdit } | EditConflict;
 type ForgetDraft = { request: KnowledgeForget; reason: string; wrong?: { allAlong?: boolean }; preview?: KnowledgeWritePreview; error?: string };
 
-function editDraft({ key, revision, oneLine, text, kind, scope, checkout, audience }: Detail): EditDraft {
-  return { key, expectedRevision: revision, oneLine, text, kind: audience === "hint" ? "rule" : kind, scope, checkout };
+function editDraft({ key, revision, oneLine, text, kind, scope, checkout, audience, proposal }: Detail): EditDraft {
+  return { key, expectedRevision: revision, oneLine, text, kind: audience === "hint" ? "rule" : kind, scope, checkout,
+    ...(proposal && { approveProposal: true as const }) };
 }
 
 function forgetDraft({ key, revision, checkout }: Detail): ForgetDraft {
@@ -240,8 +258,9 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
   useLayoutEffect(() => {
     if (draft || !restoreEdit.current) return;
     restoreEdit.current = false;
+    if (scroller.current) scroller.current.scrollTop = 0;
     bottomEdit.current?.focus();
-  }, [draft]);
+  }, [draft, item]);
 
   function beginEdit() {
     if (!item) return;
@@ -262,8 +281,11 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
     setError("");
     void write.run((retry) => knowledge.editNote(request, retry), (result) => {
       if (result.type === "ok") {
-        closeEditor("Saved");
+        closeEditor(request.approveProposal ? "Rule accepted" : "Saved");
         onUpdated(result.item);
+      } else if (result.type === "conflict" && request.approveProposal && !result.current.proposal) {
+        setReview(null);
+        onUpdated(result.current);
       } else {
         setReview(result.type === "preview" ? { type: "preview", preview: result, request } : result);
       }
@@ -299,7 +321,7 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
 
   function submitForget(confirmRevision?: string) {
     if (!forget) return;
-    const request = { ...forget.request, reason: forget.reason.trim() || undefined, confirmRevision };
+    const request = { ...forget.request, reason: forget.reason.trim() || (item?.proposal ? "Dismissed after Deep analysis" : undefined), confirmRevision };
     const wrong = forget.wrong;
     const markWrong = knowledge.markWrong;
     if (wrong && (!markWrong || wrong.allAlong === undefined || !request.reason || !request.expectedRevision)) return;
@@ -328,7 +350,8 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
     void write.run(retry => saveItem({ key: item.key, expectedRevision: item.revision, checkout: item.checkout }, retry), (result) => {
       if (result.type === "ok") {
         if (action === "check") setCheckRun(result.item);
-        setNotice(action === "check" ? "Check finished" : "Made permanent");
+        if (item.proposal) restoreEdit.current = true;
+        setNotice(action === "check" ? "Check finished" : item.proposal ? "Rule accepted" : "Made permanent");
         onUpdated(result.item);
       }
     }, (error) => setActionError(knowledgeSaveError(error, "Couldn’t finish. Reload the item and try again.")));
@@ -361,7 +384,7 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
                     {repo && <li dir="auto">{repo}</li>}
                     <li><Badge variant="outline">{kindLabels[item.kind]}</Badge></li>
                     <li><Badge variant="outline">{audienceLabels[item.audience]}</Badge></li>
-                    <li><Badge variant="outline"><KnowledgeStatusLabel className={styles.status} status={item.status} /></Badge></li>
+                    <li><Badge variant="outline"><KnowledgeStatusLabel className={styles.status} status={item.proposal ? "proposed" : item.status} /></Badge></li>
                     {item.origin && <li>{knowledgeSourceLabels[item.origin]}</li>}
                   </ul>
                 )}
@@ -372,14 +395,15 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
               </div>}
               {draft ? (
                 <div>
-                  {item && draft.expectedRevision !== item.revision && !review && <p role="status" className={styles.actionReason}>This item changed while you were editing. Save to compare both versions.</p>}
-                  <KnowledgeEditor draft={draft} error={error} unavailable={!item} pending={write.pending} status={review ? undefined : write.status} onCancel={() => closeEditor()} onChange={setDraft} onSave={saveDraft} saveRef={save} />
+                  {item && draft.expectedRevision !== item.revision && (!draft.approveProposal || item.proposal) && !review && <p role="status" className={styles.actionReason}>This item changed while you were editing. Save to compare both versions.</p>}
+                  <KnowledgeEditor draft={draft} error={error} unavailable={!item || (draft.approveProposal && !item.proposal)} pending={write.pending} status={review ? undefined : write.status} onCancel={() => closeEditor()} onChange={setDraft} onSave={saveDraft} saveRef={save} />
                 </div>
               ) : item ? (
                 <>
-                  <div className={styles.detailText}>
+                  {item.proposal && <p className={styles.detailText}>Your agents won’t use this rule until you accept it. mex checks it against the repo when you do.</p>}
+                  {(!item.proposal || item.oneLine !== item.text) && <div className={styles.detailText}>
                     {item.text.split(/\r?\n[\t ]*\r?\n/u).map((paragraph, index) => <p key={index}><CodeText text={paragraph} /></p>)}
-                  </div>
+                  </div>}
                   {item.trial && <div className={styles.trialBox}>
                     <p><strong>{item.status === "upToDate" ? "Live" : "Temporary"}</strong> · Given {number.format(item.useCount30Days)} {item.useCount30Days === 1 ? "time" : "times"} in the last 30 days{item.trialWrong === false ? ", never marked wrong" : item.trialWrong ? ", marked wrong before" : ""}.</p>
                     {item.audience === "onlyYou" && <Button aria-describedby={write.pending ? actionReason : undefined} disabled={write.pending} onClick={() => runItemAction("permanent")} size="sm" type="button">Make permanent</Button>}
@@ -389,15 +413,17 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
                     <DetailSection narrow={narrow} title="Where it came from">
                       <p><SourceDescription source={item.source} /></p>
                       {item.evidence && <blockquote>{item.evidence}</blockquote>}
-                      {item.sourceUrl && <a className={shared.textLink} href={item.sourceUrl} rel="noreferrer" target="_blank">Open source</a>}
+                      {item.sourceUrl && <a className={shared.textLink} href={item.sourceUrl} rel="noreferrer" target="_blank">
+                        {item.sourceUrl.includes("#") ? "Open review comment" : "Open source"}
+                      </a>}
                     </DetailSection>
-                    <DetailSection narrow={narrow} title="Check">
+                    {!item.proposal && <DetailSection narrow={narrow} title="Check">
                       <Checks checks={checked?.checks ?? item.checks} now={now} summary={checked?.checkSummary} />
                       {item.checks.length > 0 && <Button aria-describedby={write.pending ? actionReason : undefined} disabled={write.pending} onClick={() => runItemAction("check")} size="sm" type="button" variant="outline">Check now</Button>}
                       {checked?.checkNotSaved && <p>This result is shown here. mex couldn’t save it to the repo’s check history.</p>}
-                    </DetailSection>
+                    </DetailSection>}
                     <DetailSection narrow={narrow} title="History">
-                      <UseSummary item={item} now={now} />
+                      {!item.proposal && <UseSummary item={item} now={now} />}
                       <History events={item.history} />
                     </DetailSection>
                   </div>
@@ -411,6 +437,7 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
         {item && !draft && (
           <div className={styles.detailFooter}>
             <DetailActions item={item} canEditHint={canEditHint} editRef={bottomEdit} forgetRef={forgetTrigger} pending={write.pending} onEdit={beginEdit}
+              onAccept={() => runItemAction("permanent")}
               onForget={event => beginForget(event)} onWrong={event => beginForget(event, true)}>
               <span className={styles.saved} role="status">{notice && <><Check aria-hidden="true" />{notice}</>}</span>
             </DetailActions>
@@ -447,6 +474,7 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
       {item && (
         <KnowledgeForgetDialog
           audience={item.audience}
+          proposal={item.proposal}
           error={forget?.error}
           pending={write.pending}
           status={write.status}

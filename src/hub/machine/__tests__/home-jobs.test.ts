@@ -295,6 +295,12 @@ describe("machine Hub Home", () => {
     const rule = entry("personal1", "rule"), decision = entry("personal2", "decision"), recipe = entry("teamdoc1", "recipe");
     const pitfall = entry("teamdoc2", "pitfall"), fact = entry("teamdoc3", "fact"), procedure = entry("teamdoc4", "procedure");
     const retired = entry("personal3", "decision");
+    for (const id of ["waiting1", "waiting2", "declined"]) {
+      const suggestion = entry(id, "rule", "Proposed rule", "proposed");
+      suggestion.mex.source.producer = "learn-deeper";
+      saveEntry(notesDir(repo.id), suggestion);
+    }
+    writer.db.prepare("INSERT INTO settings VALUES(?,?,?)").run(repo.id, "learning.deep.refused.mx_declined", "true");
     for (const item of [rule, decision, retired, entry("pending1", "rule", "Proposed", "proposed"), entry("memory1", "hint")]) {
       saveEntry(notesDir(repo.id), item);
     }
@@ -316,7 +322,7 @@ describe("machine Hub Home", () => {
     const data = await waitForSnapshot();
     expect(data.pending).toBeUndefined();
     expect(data.knowledge[repo.id]).toMatchObject({
-      total: 7, onlyYou: 3, team: 4, upToDate: 1, codeChanged: 1, outOfDate: 1, notChecked: 4, onTrial: 1, checkedAt: at(),
+      total: 7, onlyYou: 3, team: 4, proposals: 2, upToDate: 1, codeChanged: 1, outOfDate: 1, notChecked: 4, onTrial: 1, checkedAt: at(),
       byKind: {
         rule: { upToDate: 1 }, decision: { codeChanged: 1 }, recipe: { outOfDate: 1 },
         pitfall: { notChecked: 1 }, fact: { notChecked: 1 }, procedure: { notChecked: 1 },

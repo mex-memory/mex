@@ -27,10 +27,12 @@
 .ruleState { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--muted-foreground); }
 .ruleState[data-state="trial"] svg { color: var(--success); }
 .ruleState[data-state="question"] svg { color: var(--warning); }
-.ruleState[data-state="dropped"] svg { color: var(--destructive); }
+
+.explainer { color: var(--muted-foreground); margin: -4px 0 12px; font-size: 14px; }
 .coverage { border-top: 1px solid var(--border); padding-top: 12px; font-size: 14px; line-height: 1.5; }
-.coverage p strong { display: block; font-weight: 600; }
-.coverage summary { cursor: pointer; width: fit-content; color: var(--link); margin-top: 8px; }
+.coverage summary { cursor: pointer; width: fit-content; color: var(--link); }
+.coverage h4 { font-weight: 600; font-size: 15px; margin: 16px 0 0; }
+.coverage h4 + dl { margin-left: 6px; padding-left: 12px; border-left: 2px solid var(--border); }
 .coverage dl { display: grid; gap: 10px; margin: 10px 0 0; }
 .coverage dt { font-weight: 600; }
 .coverage dd { margin: 0; }

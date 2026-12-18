@@ -42,11 +42,14 @@ import { LEARN_KIND, Plan } from "../plan.js";
 import { CURSOR_KEY, initialState, reviewRows } from "../pipeline.js";
 import { CHECKOUT_CHANGED } from "../screen-read.js";
 import { sourceDigest } from "../source.js";
+import { saveObservations } from "../observations.js";
+import { candidate, observation } from "./fixtures/observations.js";
+import { isNormPrompt } from "./fixtures/gate.js";
 import { DAY_MS, nextWeeklyAt, queueDueWeekly, saveWeeklySchedule, SESSION_IDLE_MS, sessionStamp, sessionsActive, WEEKLY_KIND, WEEKLY_OFF, weeklySchedule, weeklyWakeDue } from "../weekly-schedule.js";
 
 import {
   accept, advance, claim, commit, doc, docReply, due, fakeCli, fixture, fixtureModel, git, hook,
-  jobRow, mockGithub, notes, only, openWeekly, original, paraphrase, path, quote, rawRows, repo, sourceId, state,
+  jobRow, mockGithub, notes, only, openWeekly, original, paraphrase, path, quote, rawRows, reply, repo, sourceId, state,
   useLearningFixture,
 } from "./fixtures/learning.js";
 
@@ -640,7 +643,51 @@ it("waits for an active agent and requires a forge login before any weekly fetch
   } finally { writer.close(); }
 });
 
-it("keeps published rules when a dead writer stops with gaps on background startup", async () => {
+it("writes past the project observation cache in resumable pages and trims on completion", async () => {
+  await accept();
+  const model = vi.fn<typeof runModel>(async request => isNormPrompt(request.prompt) ? reply({ norms: [] }) : docReply(request));
+  registerJobKind(createLearnKind({ model }));
+  const writer = openRecord();
+  try {
+    const job = jobRow(writer), project = job.project_id!, prefix = "learning.deep.v2." + job.id + ".";
+    const writing = await advance(writer, job, row => row.state !== "queued" || state(row).v2?.phase === "write");
+    expect(writing.state).toBe("queued");
+    const checkpoint = state(writing);
+    const at = new Date(Date.now() - 60_000).toISOString();
+    const oldest = observation(12345, { at });
+    const count = () => writer.db.prepare("SELECT count(*) n FROM learning_observations WHERE project_id=?").get(project)?.n;
+    // Fill an entire page with newer, already handled observations.
+    writer.db.prepare(`WITH RECURSIVE n(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM n WHERE i<10000)
+      INSERT INTO learning_observations(project_id,id,at,payload,forgotten)
+      SELECT ?,printf('sha256:%064x',i),?,json_set(?,'$.id',printf('sha256:%064x',i)),1 FROM n`)
+      .run(project, new Date().toISOString(), JSON.stringify(observation(1)));
+    saveObservations(writer.db, project, [oldest], at, job.id);
+    expect(count()).toBe(10001);
+    const put = writer.db.prepare("INSERT INTO settings VALUES(?,?,?)");
+    put.run(project, prefix + "observations." + checkpoint.v2.triaged++, JSON.stringify([oldest.id]));
+    put.run(project, prefix + "cand." + checkpoint.v2.chunks++, JSON.stringify([candidate(12345, undefined, { at })]));
+    writer.db.prepare("UPDATE jobs SET checkpoint=? WHERE id=?").run(JSON.stringify(checkpoint), job.id);
+
+    const first = await advance(writer, job, row => row.state !== "queued" || state(row).v2?.written === 1);
+    expect(first).toMatchObject({ state: "queued", results: 1 });
+    expect(state(first).v2.phase).toBe("write");
+    expect(model).toHaveBeenCalledTimes(2); // Document and gate, processed just once.
+    writer.db.prepare("UPDATE jobs SET state='running',owner=? WHERE id=?").run(ownerId("background", 989898), job.id);
+    expect(recoverInterruptedJobs(writer, ownerId("background"), () => false, true)).toBe(1);
+    // A newer observation during the interruption must not shift the next page.
+    saveObservations(writer.db, project, [observation(98765, { at: new Date().toISOString() })], at);
+    expect(count()).toBe(10002);
+    const done = await advance(writer, job);
+    expect(done, String(done.reason)).toMatchObject({ state: "done", results: 1 });
+    expect(state(done).v2.written).toBe(2);
+    expect(model).toHaveBeenCalledTimes(3);
+    expect(model.mock.calls[2]![0].prompt).toContain(oldest.norm);
+    expect(rawRows(writer, job)).toEqual([]);
+    expect(count()).toBe(10000);
+  } finally { writer.close(); }
+}, 90_000);
+
+it("finishes a published full run without repeating model calls or publication on background startup", async () => {
   await accept();
   const model = fixtureModel(), kind = createLearnKind({ model });
   const publish = vi.spyOn(gateEngine, "propose");
@@ -663,13 +710,12 @@ it("keeps published rules when a dead writer stops with gaps on background start
     writer.close();
     writer = openRecord();
     expect(recoverInterruptedJobs(writer, ownerId("background"), () => false, true)).toBe(1);
-    expect(jobRow(writer).progress).toBe("Finishing after interrupted learning was cleared");
-    expect(rawRows(writer, job)).toEqual([]);
-    expect(await advance(writer, job)).toMatchObject({ state: "done with gaps", results: 1 });
+    expect(jobRow(writer).progress).toBe("Finishing the saved batch after interruption");
+    expect(rawRows(writer, job).length).toBeGreaterThan(0);
+    expect(await advance(writer, job)).toMatchObject({ state: "done", results: 1 });
     const completed = listJobs({ all: (sql, ...args) => writer.db.prepare(sql).all(...args) as never },
       50, { terminal: true }).find(item => item.id === job.id);
-    expect(completed?.summary).toContain("Learning stopped after an interruption.");
-    expect(completed?.summary).toContain("Run mex learn to start a new run.");
+    expect(completed?.summary).toContain("1 rule learned");
     expect(model).toHaveBeenCalledTimes(2);
     expect(publish).toHaveBeenCalledTimes(1);
     expect(reviewRows(writer, job.project_id!, job.id)).toHaveLength(1);

@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { expect, it } from "vitest";
+import { learnedTrialKey, reviewRowsKey } from "../../../learn-deeper/pipeline.js";
+import { learnedRefusalKey } from "../../../knowledge/mutations.js";
 import { LEARN_KIND } from "../../../learn-deeper/plan.js";
 import { openRecord } from "../../../record/index.js";
 import { readDeepAnalysis } from "../deep-analysis.js";
@@ -21,6 +23,51 @@ it("explains incomplete review context in full sentences without passing through
   expect(gaps[1]?.detail).toContain("final decision");
   expect(gaps[2]?.detail).toContain("mex couldn’t confirm file contents");
   expect(JSON.stringify(gaps)).not.toMatch(/hunk|left-side|private error/u);
+});
+
+it("distinguishes mex reading limits from intentional exclusions and unverified evidence", () => {
+  const gaps = deepCoverageGaps([
+    "Some changed paths exceeded the file page limit.",
+    "Some discussion comments or reviews exceeded the page limit.",
+    "Some thread replies exceeded the reply limit.",
+    "Some authors' write access could not be verified.",
+    "Review threads on changes the team later reverted were left out.",
+    "Privacy checks withheld 1 code region or hunk.",
+    "GitHub returned an incomplete list of thread replies.",
+  ]);
+  expect(gaps.filter(gap => gap.cause === "limit")).toMatchObject([
+    { detail: expect.stringContaining("first 4 messages") },
+    { detail: expect.stringMatching(/older run.*changed files.*comments.*reviews/u) },
+  ]);
+  expect(gaps.find(gap => gap.label === "Source availability")?.detail).toContain("thread replies");
+  expect(gaps.filter(gap => gap.cause === "excluded").map(gap => gap.label)).toEqual(["Reverted changes", "Privacy"]);
+  expect(gaps.filter(gap => gap.cause === "unverified").map(gap => gap.label)).toEqual(["Permissions"]);
+});
+
+it("clears resolved questions without rewriting the original outcome or flagging a partial report", () => {
+  const base = mkdtempSync(join(tmpdir(), "mex-deep-decisions-"));
+  const location = { home: join(base, ".mex"), isNetwork: () => false };
+  const writer = openRecord({ ...location, projectPath: base, git: () => { throw new Error("No git"); } });
+  try {
+    const repo = writer.checkout(base)!.project_id;
+    const job = randomUUID();
+    const at = new Date().toISOString();
+    const outcome = { sources: 5, learned: 2, keptAutomatically: 0, toConfirm: 2, dropped: 0 };
+    writer.db.prepare(`INSERT INTO jobs(id,project_id,kind,state,created_at,updated_at,params,checkpoint)
+      VALUES(?,?,?,'done',?,?,'{}',?)`).run(job, repo, LEARN_KIND, at, at, JSON.stringify({ outcome }));
+    const save = writer.db.prepare("INSERT INTO settings VALUES(?,?,?)");
+    save.run(repo, reviewRowsKey(job), JSON.stringify(["mx_example1", "mx_example2"].map(entryId =>
+      ({ entryId, status: "proposed", claim: "Check the input" }))));
+    const current = () => readDeepAnalysis(location, repo, job).run;
+    expect(current()?.questions).toHaveLength(2);
+    save.run(repo, learnedTrialKey("mx_example1"), "permanent");
+    expect(current()?.questions.map(row => row.entryId)).toEqual(["mx_example2"]);
+    save.run(repo, learnedRefusalKey("mx_example2"), "true");
+    expect(current()).toMatchObject({ questions: [], rules: [], rulesIncomplete: false, outcome: { learned: 2 } });
+  } finally {
+    writer.close();
+    rmSync(base, { recursive: true, force: true });
+  }
 });
 
 it("shows why Deep analysis stopped before earlier coverage limits, without exposing a worker summary", () => {

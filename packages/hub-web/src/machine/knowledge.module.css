@@ -69,9 +69,42 @@ div:has(> .page) {
   white-space: nowrap;
 }
 
-.title .updating {
-  font-size: 12px;
+.updating,
+.checkInfo {
+  color: var(--muted-foreground);
+  font-size: 13px;
 }
+
+.checkInfo {
+  display: flex;
+  align-items: baseline;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.checkInfo summary {
+  cursor: pointer;
+  width: fit-content;
+}
+
+.checkInfo summary:hover { color: var(--foreground); }
+.checkInfo p { max-width: 85ch; margin: 6px 0 0; line-height: 1.55; }
+
+.proposals {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  color: var(--link);
+  font-size: 14px;
+  font-weight: 550;
+  text-decoration: none;
+}
+
+.proposals svg { width: 16px; height: 16px; }
+.proposals svg:first-child { color: var(--warning); }
+.proposals:hover { text-decoration: underline; text-underline-offset: 3px; }
 
 .summary,
 .listCard,
@@ -195,6 +228,7 @@ div:has(> .page) {
 }
 
 .status[data-knowledge-status="upToDate"] { --status-ink: var(--success); }
+.status[data-knowledge-status="proposed"],
 .status[data-knowledge-status="codeChanged"] { --status-ink: var(--warning); }
 .status[data-knowledge-status="outOfDate"] { --status-ink: var(--danger); }
 .status[data-knowledge-status="notChecked"] { --status-ink: var(--chart-given); }
@@ -465,6 +499,11 @@ div:has(> .page) {
 .itemTable th:last-child,
 .itemTable .given {
   text-align: end;
+}
+
+@media (min-width: 1024px) {
+  .itemTable[data-proposals="true"] tr > :first-child { width: auto; }
+  .itemTable[data-proposals="true"] tr > :last-child { width: 1%; text-align: end; }
 }
 
 .itemTable tr[data-selected="true"] {

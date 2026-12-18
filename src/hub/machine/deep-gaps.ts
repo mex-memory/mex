@@ -10,12 +10,19 @@ function amount(value: string) {
   return Number.isSafeInteger(n) && n >= 0 ? n : undefined;
 }
 
+function gapCause(label: string) {
+  if (["Page limits", "Review replies", "Commit history", "Run limit", "Pull requests"].includes(label)) return "limit" as const;
+  if (label === "Privacy" || label === "Reverted changes") return "excluded" as const;
+  if (["Permissions", "Earlier code", "Unverified changes"].includes(label)) return "unverified" as const;
+}
+
 /** Checkpoints deduplicate messages across batches. Adding their privacy or
  * page counts would give a false total. Never send worker errors to the UI. */
 export function deepCoverageGaps(raw: unknown, interrupted = false) {
   const gaps = Array.isArray(raw) ? raw : [];
   const rows = new Map<string, string>();
   const pageLimits = new Set<string>();
+  const incomplete = new Set<string>();
   const other: string[] = [];
   let unknown = gaps.length > 24;
   if (interrupted) rows.set("Interrupted run", "Temporary sources were cleared after an interruption. Start a new run to check the remaining sources.");
@@ -23,7 +30,10 @@ export function deepCoverageGaps(raw: unknown, interrupted = false) {
     if (typeof gap !== "string" || !gap || gap.length > 400) { unknown = true; continue; }
     const pulls = pullLimit.exec(gap);
     const commits = commitLimit.exec(gap);
-    if (pulls) {
+    const partial = /^GitHub returned an incomplete list of (changed files|review threads|thread replies|comments|reviews|labels)\.$/u.exec(gap);
+    if (partial) {
+      incomplete.add(partial[1]!);
+    } else if (pulls) {
       const read = amount(pulls[1]!);
       const total = amount(pulls[2]!);
       if (read === undefined || total === undefined || read >= total) { unknown = true; continue; }
@@ -38,21 +48,23 @@ export function deepCoverageGaps(raw: unknown, interrupted = false) {
       || gap === "A process rule's check against recent merges could not be saved.") {
       rows.set("Process rules", "mex couldn’t update checks against recent merges. Some checks may be missing or out of date. Compare the rules with recent merges or check GitHub access and run again.");
     } else if (/^Privacy checks withheld \d+ (?:source texts?|code regions?)\b/u.test(gap)) {
-      rows.set("Privacy", "mex kept private excerpts out of the analysis. Review any conventions they contain locally.");
+      rows.set("Privacy", "mex kept private excerpts out of the analysis. You can review them locally.");
+    } else if (gap === "Review threads on changes the team later reverted were left out.") {
+      rows.set("Reverted changes", "mex skipped review threads on changes the team later undid.");
     } else if (/^The thread page limit left \d+ review threads unread\.$/u.test(gap)) {
       pageLimits.add("review threads");
     } else if (gap === "Some thread replies exceeded the reply limit.") {
-      rows.set("Review replies", "mex couldn’t read every reply in long review threads. Check the last replies for the team’s final decision.");
+      rows.set("Review replies", "This older run read only the first 4 messages in long threads. Later replies may contain the team’s final decision.");
     } else if (gap === "Some left-side review bases did not match the recorded hunk."
       || gap === "Some left-side review bases could not be recovered.") {
       rows.set("Earlier code", "mex couldn’t match some review comments to the original code. Compare the changes in those pull requests before applying the rules.");
     } else if (gap === "Some discussion comments or reviews exceeded the page limit.") {
       pageLimits.add("comments and reviews");
     } else if (gap === "Some changed paths exceeded the file page limit.") {
-      pageLimits.add("lists of changed files");
+      pageLimits.add("changed files");
     } else if (gap === "Some authors' write access could not be verified." || gap === "Some review authors' write access could not be checked."
       || gap === "Some author permissions exceeded the lookup limit.") {
-      rows.set("Permissions", "mex couldn’t verify which reviewers had write access in some discussions. Confirm their suggestions reflect team practice.");
+      rows.set("Permissions", "mex couldn’t tell whether some authors had write access to the repo. Check that their suggestions reflect team practice.");
     } else if (/^Analyses the newest [\d,]+ pull requests with comments from people; the rest would pass the run's limit\.$/u.test(gap)
       || gap === "Some pull requests with comments from people were left out; they would pass the run's limit.") {
       rows.set("Pull requests", "The old limit left out some pull requests. Run Deep analysis again to check those still in the 18-month window.");
@@ -94,10 +106,11 @@ export function deepCoverageGaps(raw: unknown, interrupted = false) {
     else unknown = true;
   }
   if (pageLimits.size) {
-    const items = new Intl.ListFormat("en").format(pageLimits);
-    rows.set("Page limits", `Some ${items} extended beyond the pages mex could read. Check long pull requests for missed decisions.`);
+    const items = new Intl.ListFormat("en").format([...pageLimits].flatMap(item => item === "comments and reviews" ? ["comments", "reviews"] : [item]));
+    rows.set("Page limits", `This older run read only part of some pull requests (${items}). Run Deep analysis again to read the rest.`);
   }
+  if (incomplete.size) rows.set("Source availability", `GitHub didn’t return every entry for ${new Intl.ListFormat("en").format(incomplete)}. Check the original discussions for details.`);
   if (unknown || !rows.size) rows.set("Other checks", "Details of some skipped sources or checks weren’t saved. Review the rules before relying on them.");
   return [...rows].sort(([a], [b]) => Number(b === "Pull requests") - Number(a === "Pull requests"))
-    .map(([label, detail]) => ({ label, detail }));
+    .map(([label, detail]) => ({ label, detail, cause: gapCause(label) }));
 }

@@ -23,17 +23,19 @@ export function KnowledgeEditor({ draft, onChange, onSave, onCancel, error, pend
   unavailable?: boolean;
 }) {
   const saving = useId();
+  const singleRule = useRef(draft.approveProposal && draft.oneLine === draft.text);
   return (
     <form className={`${styles.form} ${styles.editor}`} onSubmit={(event) => { event.preventDefault(); onSave(); }}>
-      {unavailable && <p className={styles.error} role="alert">This item was removed. Copy your changes before leaving this page.</p>}
+      {unavailable && <p className={styles.error} role="alert">{draft.approveProposal ? "This suggestion was already handled." : "This item was removed."} Copy your changes before leaving this page.</p>}
+      {draft.approveProposal && !unavailable && <p className={styles.help}>If you make changes, mex saves your version as a personal note. The original source and checks only apply to the original wording.</p>}
       <fieldset className={styles.form} disabled={pending}>
-        <KnowledgeEditFields draft={draft} onChange={onChange} />
+        <KnowledgeEditFields draft={draft} onChange={onChange} singleRule={singleRule.current} />
       </fieldset>
       {pending && <p id={saving} role="status">{status ?? "Saving…"}</p>}
       {error && !unavailable && <p className={styles.error} role="alert">{error}</p>}
       <div className={styles.formActions}>
         <Button aria-describedby={pending ? saving : undefined} disabled={pending} onClick={onCancel} type="button" variant="outline">{unavailable ? "Discard draft" : "Cancel"}</Button>
-        {!unavailable && <Button aria-describedby={pending ? saving : undefined} disabled={pending} ref={saveRef} type="submit">Save</Button>}
+        {!unavailable && <Button aria-describedby={pending ? saving : undefined} disabled={pending} ref={saveRef} type="submit">{draft.approveProposal ? "Save and use" : "Save"}</Button>}
       </div>
     </form>
   );

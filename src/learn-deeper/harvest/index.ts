@@ -10,9 +10,9 @@ import { cleanText, Gaps, mergeGapLines, rankCandidates, safeRaw } from "./evide
 import { templateLines } from "./description.js";
 import { Familiarity } from "./familiarity.js";
 import { byPoint, pendingReviews } from "./cursor.js";
-import { changeCandidates, changes, discussions, fillReviewGroup, observeAuthors, PREVIEW_WIDTH_CAP, PREVIEW_WIDTH_START, readyThreads, recentPull, revertDiscussion, reviewedFiles, ReviewRead, search, warmChanges, type ForgeItem } from "./forge.js";
+import { changeCandidates, changes, fillReviewGroup, observeAuthors, PREVIEW_WIDTH_CAP, PREVIEW_WIDTH_START, readyThreads, recentPull, revertDiscussion, reviewedFiles, ReviewRead, search, warmChanges, type ForgeItem } from "./forge.js";
 import { newestRecentPulls, recentInput, recentReservation } from "../recent-decisions.js";
-import { localCandidates, localInventory, readRevert, revertedPulls } from "./local.js";
+import { localCandidates, localInventory, readRevert, revertedPulls, revertReasonDiscussion } from "./local.js";
 import { oid, RegionReader } from "./regions.js";
 import type { Candidate, ForgeSource, HarvestBatch, HarvestCursor, HarvestDeps, HarvestLane, HarvestOptions, HarvestPlan,
   HarvestPoint, HarvestScan, HarvestSource, ReviewFillGroup, SearchPage } from "./types.js";
@@ -84,9 +84,6 @@ const FORGE_PER_BATCH = 4;
 // run still continues at the same pull request. A timeout splits the larger query and shrinks `width`.
 const LOCAL_PER_BATCH = 2;
 const SEARCHES_PER_BATCH = 6;
-// Novu needed hundreds of requests even with the old cut-off. The host's quota
-// handles ordinary pauses; this ceiling catches a runaway harvest.
-const DEFAULT_REQUEST_BUDGET = 10_000;
 const FORGE_BUDGET_GAP = "Learning reached its forge request budget.";
 const GITLAB_REVIEWS_GAP = "GitLab merge requests are not read in this version.";
 const GITHUB_SOURCE_GAP = "Review history requires an authenticated GitHub source.";
@@ -124,6 +121,10 @@ function clientFor(plan: Pick<HarvestOptions, "source">, deps: HarvestDeps) {
 
 function cacheKey(query: string, variables: Record<string, unknown>): string {
   return query + "\0" + JSON.stringify(variables);
+}
+
+function requestAvailable(plan: Pick<HarvestPlan, "requestBudget">, used: number) {
+  return plan.requestBudget === "unlimited" || used < plan.requestBudget;
 }
 
 function countedClient(client: NonNullable<HarvestDeps["client"]>, run: NonNullable<HarvestCursor["run"]>,
@@ -164,7 +165,7 @@ export async function practiceClient(plan: Pick<HarvestPlan, "id" | "source" | "
   if (signal?.aborted) throw new Stopped();
   const run = cursor?.run;
   if (plan.source.host !== "github.com" || !run || run.id !== plan.id) return;
-  const available = () => run.requests < plan.requestBudget;
+  const available = () => requestAvailable(plan, run.requests);
   if (!available()) return;
   const client = clientFor(plan, { client: await open() });
   if (client) return countedClient(client, run, available, new Gaps(), { signal });
@@ -182,24 +183,25 @@ export async function fillReviewBatch(plan: HarvestPlan, group: ReviewFillGroup,
   if (!deps.savedChange) return;
   const tree = await openTree(plan, deps);
   const run = cursor.run ??= { id: plan.id, evidence: emptyHarvestEvidence, requests: 0 };
-  const gaps = new Gaps(), available = () => run.requests < plan.requestBudget;
+  const gaps = new Gaps(), available = () => requestAvailable(plan, run.requests);
   const raw = clientFor(plan, deps), client = raw && countedClient(raw, run, available, gaps, deps);
-  const reader = new RegionReader(tree.root, client && reviewedFiles(client, available, gaps));
+  const reader = new RegionReader(tree.root, client && reviewedFiles(client, available, gaps), deps.signal);
   const familiarity = await Familiarity.open(plan.source.slug, tree, cursor.familiarity ??= {}, deps.teams);
   const evidence = await fillReviewGroup(plan, group, deps.savedChange, familiarity, reader, deps, gaps);
   if (!evidence) return;
-  if (reader.limitReached) gaps.messages.add("Some code regions exceeded the local read limit.");
   return { evidence, gaps: gaps.list() };
 }
 
 // Validate persisted plans as well as new requests. A missing or malformed
 // allowance on a resumed job must never grant unlimited work.
-function checkBudget(mode: HarvestPlan["mode"], budget: HarvestPlan["budget"], requestBudget: number) {
+function checkBudget(mode: HarvestPlan["mode"], budget: HarvestPlan["budget"], requestBudget: HarvestPlan["requestBudget"]) {
   if (mode !== "backfill" && mode !== "weekly") throw new Error("Invalid learning harvest mode.");
   if (budget === "unlimited" ? mode !== "backfill" : !Number.isSafeInteger(budget) || budget < 0) {
     throw new Error("Invalid learning token budget.");
   }
-  if (!Number.isSafeInteger(requestBudget) || requestBudget < 0) throw new Error("Invalid learning request budget.");
+  if (requestBudget !== "unlimited" && (!Number.isSafeInteger(requestBudget) || requestBudget < 0)) {
+    throw new Error("Invalid learning request budget.");
+  }
 }
 
 /** Inventory is measured at the pinned tree and forge. The token quote is a forecast. */
@@ -211,7 +213,7 @@ export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {
   const mode = options.mode === undefined ? "backfill" : options.mode;
   const budget = options.budget === undefined
     ? (mode === "weekly" ? DEFAULT_HARVEST_BUDGET : "unlimited") : options.budget;
-  const requestBudget = options.requestBudget === undefined ? DEFAULT_REQUEST_BUDGET : options.requestBudget;
+  const requestBudget = options.requestBudget === undefined ? "unlimited" : options.requestBudget;
   checkBudget(mode, budget, requestBudget);
   const normalized = { ...options, since: new Date(options.since).toISOString(), until: new Date(options.until).toISOString() };
   const prior = cursor?.[mode];
@@ -225,7 +227,7 @@ export async function planHarvest(options: HarvestOptions, deps: HarvestDeps = {
   const remote = !options.defaultHead && (await command(options.checkout, "git", ["rev-parse", "--verify", "refs/remotes/origin/HEAD^{commit}"], undefined, 64 << 10, GIT_METADATA_MS))?.trim();
   const defaultHead = options.defaultHead ?? (remote && oid.test(remote) ? remote : options.head);
   const sources: ForgeSource[] = [...(deps.reviewItems ? [] : ["merged", "closed"] as const), ...(options.issues ? ["issue"] as const : [])];
-  const requests = client && requestBudget > 0 ? sources.flatMap(source => bands(normalized).flatMap(window => {
+  const requests = client && requestBudget !== 0 ? sources.flatMap(source => bands(normalized).flatMap(window => {
     const boundary = sameWindow ? prior.boundary[source] : cursor?.sources[source]?.[mode === "weekly" ? "newest" : "oldest"];
     const clipped = intersects(window, mode === "weekly" ? boundary?.at : undefined);
     if (clipped && mode === "backfill" && boundary && boundary.at < clipped.until) clipped.until = boundary.at;
@@ -633,7 +635,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     budgetStopped = true;
     return result();
   }
-  const available = () => run.requests < plan.requestBudget;
+  const available = () => requestAvailable(plan, run.requests);
   const rawClient = blobClientFor(plan, deps);
   const blobClient = rawClient && countedClient(rawClient, run, available, gaps, deps);
   const client = plan.source.host === "github.com" ? blobClient : undefined;
@@ -706,14 +708,14 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     ? await openTree({ ...plan, head: scan.head }, deps) : tree;
   const read = client ? new ReviewRead(client, gaps, run.access ??= {}) : undefined;
   const reviewers = read?.reviewers ?? new Reviewers();
-  const reader = new RegionReader(tree.root, blobClient && reviewedFiles(blobClient, available, gaps));
+  const reader = new RegionReader(tree.root, blobClient && reviewedFiles(blobClient, available, gaps), deps.signal);
   // Local history and reviewed files can be read at different times while retaining their own bounds.
-  const reviewReader = new RegionReader(tree.root, client && reviewedFiles(client, available, gaps));
+  const reviewReader = new RegionReader(tree.root, client && reviewedFiles(client, available, gaps), deps.signal);
   const changesByPull = client ? await changes(client, forge, gaps, available) : [];
   const familiarity = !deps.censusOnly && changesByPull.some(change => change.item.source === "merged" && change.threads.length)
     ? await Familiarity.open(plan.source.slug, tree, next.familiarity ??= {}, deps.teams) : undefined;
   const reverts = new Map<string, Awaited<ReturnType<typeof readRevert>>>();
-  for (const item of work) if (item.source === "revert") reverts.set(item.point.id, await readRevert(plan, item.point));
+  for (const item of work) if (item.source === "revert") reverts.set(item.point.id, await readRevert(plan, item.point, deps.signal));
   const relatedPulls = [...new Set([...reverts.values()].flatMap(revert => revert && !revert.reason ? revert.reasonPulls : []))];
   if (client && relatedPulls.length && !available()) gaps.messages.add(FORGE_BUDGET_GAP);
   const related = client && available() ? await revertDiscussion(client, relatedPulls, gaps) : new Map();
@@ -730,12 +732,8 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
   for (const item of work) {
     const change = byItem.get(item as ForgeItem);
     const revert = reverts.get(item.point.id);
-    let discussion;
-    if (revert && !revert.reason && read) for (const pull of revert.reasonPulls) {
-      const pr = related.get(pull);
-      const comments = pr && await read.comments(discussions(pr), revert.record.at, plan.until);
-      if (comments?.length) { discussion = read.discussion(comments); break; }
-    }
+    const discussion = revert && !revert.reason && read
+      ? await revertReasonDiscussion(revert, related, read, plan.until) : undefined;
     const found = change && read ? await changeCandidates(plan, change, threads.get(itemKey(item)) ?? [], read, familiarity, reviewReader, deps, gaps,
         template, item.emitted.length ? undefined : descriptions)
       : await localCandidates(plan, item.source, item.point, docTree, reader, gaps, reviewers, revert, discussion);
@@ -747,7 +745,6 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
     const recent = changesByPull.flatMap(change => recentPull(change, plan, template, reviewers, gaps, read) ?? []);
     if (recent.length) next.recentPulls = newestRecentPulls([...recent, ...(next.recentPulls ?? [])], plan.until);
   }
-  if (reader.limitReached || reviewReader.limitReached) gaps.messages.add("Some code regions exceeded the local read limit.");
   const ranked = [...foundByItem].flatMap(([item, found]) =>
     found.filter(candidate => !item.emitted.includes(candidate.id)).map(candidate => ({ item, candidate })))
     .sort((a, b) => rankCandidates(a.candidate, b.candidate));
@@ -877,7 +874,7 @@ export async function harvestBatch(plan: HarvestPlan, cursor: HarvestCursor | un
 }
 
 /** Weekly harvests only new changes. Reread the older PRs that still fit the
- * recent sample by number, without a second search or any extra thread pages. */
+ * recent sample by number, without repeating the search. */
 export async function finishRecentPulls(plan: HarvestPlan, cursor: HarvestCursor, deps: HarvestDeps): Promise<string[]> {
   const current = cursor.recentPulls ?? [];
   const selected = newestRecentPulls([...current, ...(cursor.recentRefs ?? [])], plan.until);
@@ -885,7 +882,7 @@ export async function finishRecentPulls(plan: HarvestPlan, cursor: HarvestCursor
   const missing = selected.filter(item => !seen.has(item.point.id));
   const gaps = new Gaps();
   const raw = clientFor(plan, deps), run = cursor.run;
-  const available = () => !!run && run.requests < plan.requestBudget;
+  const available = () => !!run && requestAvailable(plan, run.requests);
   if (missing.length && raw && run) {
     const client = countedClient(raw, run, available, gaps, deps);
     const tree = await openTree(plan, deps), template = await templateLines(tree);
@@ -893,7 +890,7 @@ export async function finishRecentPulls(plan: HarvestPlan, cursor: HarvestCursor
     const read = new ReviewRead(client, gaps);
     for (let start = 0; start < missing.length && available(); start += PREVIEW_WIDTH_START) {
       let group;
-      try { group = await changes(client, missing.slice(start, start + PREVIEW_WIDTH_START), gaps, () => false); }
+      try { group = await changes(client, missing.slice(start, start + PREVIEW_WIDTH_START), gaps, available); }
       catch (error) {
         if (!(error instanceof SourceError)) throw error;
         gaps.messages.add("Some older pull requests could not be reread for recent decisions.");

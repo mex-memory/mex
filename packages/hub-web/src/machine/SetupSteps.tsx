@@ -139,7 +139,9 @@ export function SetupSteps({ repo, search, setup, disabled, deepOnly }: {
               <div className={styles.stepMain}>
                 <div className={styles.stepTitle}>
                   <h3>Deep analysis</h3>
-                  {step && <JobStateBadge phase={status[step.state][0]}>{step.state === "cancelled" ? "Stopped" : status[step.state][1]}</JobStateBadge>}
+                  {step && <JobStateBadge phase={step.state === "done with gaps" ? "done" : status[step.state][0]}>
+                    {step.state === "cancelled" ? "Stopped" : step.state === "done with gaps" ? "Done" : status[step.state][1]}
+                  </JobStateBadge>}
                 </div>
                 {!step && <p>{repo.learnDeeper?.state === "skipped" ? "Not started"
                   : repo.learnDeeper?.state === "unavailable" ? <CodeText text={repo.learnDeeper.reason} />

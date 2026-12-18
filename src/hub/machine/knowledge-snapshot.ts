@@ -1,9 +1,10 @@
 import { lstatSync, opendirSync, type Dirent } from "node:fs";
 import { join } from "node:path";
 import { setImmediate } from "node:timers/promises";
-import { ENTRY_KINDS, EntryIdSchema, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, type EntryKind } from "../../knowledge/entry.js";
+import { ENTRY_KINDS, EntryIdSchema, isLearnedEntry, KNOWLEDGE_LIMITS, KnowledgeError, parseEntry, type EntryKind } from "../../knowledge/entry.js";
 import { containedDirectory, personalReadGuard, readEntryRevision } from "../../knowledge/files.js";
 import { assertNoSecrets, hasSecret, stripHidden } from "../../knowledge/gates.js";
+import { learnedRefused } from "../../knowledge/mutations.js";
 import { recallWords } from "../../knowledge/store.js";
 import { LEARNED_TRIAL_LABEL } from "../../learn-deeper/trial-outcomes.js";
 import { localHintReader } from "../../knowledge/hints.js";
@@ -40,6 +41,7 @@ export interface KnowledgeRow {
   search: string;
   origin: "notes" | "reviews" | "code" | "ruleFiles" | "memory";
   trial: boolean;
+  proposal?: boolean;
   givenIn7Days?: number;
   useCount30Days?: number;
   lastUsedAt: string | null;
@@ -63,6 +65,12 @@ export function itemOrigin(entry: ReturnType<typeof parseEntry>): KnowledgeRow["
 export function itemTrial(entry: ReturnType<typeof parseEntry>) {
   return entry.mex.status === "active" && Boolean(entry.mex.source.label?.startsWith(LEARNED_TRIAL_LABEL));
 }
+
+/** Only a personal Deep analysis suggestion can be approved in Knowledge. */
+export function itemProposal(audience: Audience, entry: ReturnType<typeof parseEntry>) {
+  return audience === "onlyYou" && entry.mex.status === "proposed" && isLearnedEntry(entry.mex);
+}
+
 /** What the Forgotten list may show of an item's one line: never a possible secret. */
 export function retiredLine(oneLine: unknown, kind: unknown): Pick<RetiredRow, "oneLine" | "kind"> {
   const clean = typeof oneLine === "string" ? stripHidden(oneLine).replace(/\s+/gu, " ").trim().slice(0, 1024) : "";
@@ -221,6 +229,8 @@ async function projectKnowledge(
             if (!hint) continue;
             entry = hint.entry;
           } else assertNoSecrets(entry);
+          const proposal = itemProposal(audience, entry);
+          if (proposal && learnedRefused(reader, repoId, entry, found.content)) continue;
           const oneLine = stripHidden(entry.mex.one_line);
           const search = " " + [...new Set(recallWords(stripHidden([entry.text, oneLine, entry.mex.kind, ...entry.mex.scope].join(" "))))].join(" ") + " ";
           const scope = entry.mex.scope;
@@ -228,6 +238,7 @@ async function projectKnowledge(
           if (consumed + cost > available) throw new KnowledgeError("STORE_LIMIT", SCAN_NOTE);
           consumed += cost;
           rows.set(key, { key, id, repoId, audience, kind: entry.mex.kind, oneLine, scope, revision: found.revision, created: entry.mex.created,
+            ...(proposal ? { proposal: true } : {}),
             ...(audience === "team" ? { checkout } : {}), status: "notChecked", search, origin: itemOrigin(entry), trial: itemTrial(entry), lastUsedAt: null });
         } catch (error) {
           if (error instanceof KnowledgeError && ["STORE_LIMIT", "STORE_BUSY", "STORE_CHANGED"].includes(error.code)) throw error;
@@ -250,6 +261,7 @@ async function projectKnowledge(
       repoId, checkout, JSON.stringify(ids), MAX_SCANNED_ITEMS);
       const verdicts = new Map(saved.map((value) => [value.entry_id, value]));
       for (const row of rows.values()) {
+        if (row.proposal) continue; // A previous active revision may have a cached verdict.
         const verdict = verdicts.get(row.id);
         row.status = knowledgeStatus(verdict?.verdict);
       }

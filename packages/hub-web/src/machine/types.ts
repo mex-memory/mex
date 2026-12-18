@@ -92,7 +92,7 @@ export interface KnowledgeFilters {
   repoId?: string;
   kind?: KnowledgeKind;
   audience?: KnowledgeAudience;
-  status?: KnowledgeStatus;
+  status?: KnowledgeStatus | "proposed";
   source?: z.infer<typeof MachineKnowledgeSourceSchema>;
   trial?: boolean;
   area?: string;

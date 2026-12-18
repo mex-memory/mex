@@ -61,7 +61,7 @@ import { localFix } from "./draft-evidence.js";
 import { supportsEarlyRule } from "./early-replacement.js";
 import { localChoices } from "./local-choice.js";
 import { qualifyReviewDrafts, reviewTargets, type ReviewTarget } from "./review-target.js";
-import { observationCutoff, readObservations, saveObservations, supportObservations, type StoredObservation } from "./observations.js";
+import { observationCutoff, observationPage, readObservations, saveObservations, supportObservations, type StoredObservation } from "./observations.js";
 import { LEARN_KIND, promptEstimate, reviewWindow, type LearningPlan } from "./plan.js";
 import { chunkCandidates, REUSED_READ, REVIEW_FILL_PROGRESS, reviewFillGroup, screenMetaKey, ScreenReviewChanged, takeScreenRead, type ScreenTake } from "./screen-read.js";
 import { promptText, type PromptParts } from "./prompt-parts.js";
@@ -110,6 +110,7 @@ export const PipelineState = z.object({
     z.literal(DECISION_FIDELITY_VERSION), z.literal(COMPLETE_RECENT_VERSION), z.literal(RECENT_GROUNDING_VERSION), z.literal(RECENT_REVERT_VERSION),
     z.literal(CONDITIONAL_CHOICE_VERSION), z.literal(REVIEW_TARGET_VERSION), z.literal(DOCUMENT_EVIDENCE_VERSION), z.literal(DOCUMENT_CONTEXT_VERSION)]),
   phase: Phase, cursor: z.unknown().optional(),
+  observationCursor: z.object({ at: z.string().max(64), id: z.string().max(128) }).optional(),
   chunks: z.number().int().nonnegative(), harvestDone: z.boolean(), triaged: z.number().int().nonnegative(),
   early: z.boolean(), batches: z.number().int().nonnegative(), written: z.number().int().nonnegative(),
   counts: z.record(z.string().max(64), z.number().finite().nonnegative()),
@@ -166,12 +167,16 @@ export interface PipelineInput {
 }
 
 const key = (job: { id: string }, name: string) => learningRunPrefix(job.id) + name;
+// Preserve the original stage keys on page one. Later pages each get their
+// own model replies and publication receipt so a replay cannot repeat work.
+const windowName = (written: number) => written ? "window." + written : "window";
+
 export function publishedBatch(reader: Pick<RecordWriter, "setting">, job: Context["job"]): boolean {
   if (!job.checkpoint || !job.project_id) return false;
   const parsed = PipelineState.safeParse(JSON.parse(job.checkpoint).v2);
   if (!parsed.success) return false;
   const { phase, early } = parsed.data;
-  const name = phase === "write" ? "window" : phase === "triage" && !early ? "early" : undefined;
+  const name = phase === "write" ? windowName(parsed.data.written) : phase === "triage" && !early ? "early" : undefined;
   return !!name && !!reader.setting(job.project_id, key(job, name + ".done"));
 }
 
@@ -685,7 +690,8 @@ function saveChecked(input: PipelineInput, items: readonly Observation[]): void 
   db.exec("BEGIN IMMEDIATE");
   try {
     ensureOwner(input);
-    rememberObservations(input.context.writer, input.context.job, saveObservations(db, project, items, cutoff(input)));
+    const fullRun = !input.weekly && input.plan.ceiling === "unlimited" ? input.context.job.id : undefined;
+    rememberObservations(input.context.writer, input.context.job, saveObservations(db, project, items, cutoff(input), fullRun));
     db.exec("COMMIT");
   } catch (error) {
     db.exec("ROLLBACK");
@@ -693,9 +699,14 @@ function saveChecked(input: PipelineInput, items: readonly Observation[]): void 
   }
 }
 
-function allCandidates(context: Context, state: PipelineState): Candidate[] {
+function readCandidates(context: Context, state: PipelineState, pageSources?: ReadonlySet<string>): Candidate[] {
   const candidates = new Map<string, Candidate>();
-  for (let i = 0; i < state.chunks; i++) for (const value of load<Candidate[]>(context, "cand." + i) ?? []) candidates.set(value.id, value);
+  for (let i = 0; i < state.chunks; i++) for (const value of load<Candidate[]>(context, "cand." + i) ?? []) {
+    // Scan the stored chunks one at a time. The writer only needs sources
+    // cited by its current page and the separate, one-time document pass.
+    if (pageSources && !pageSources.has(value.id) && (state.written || value.kind !== "doc")) continue;
+    candidates.set(value.id, value);
+  }
   return [...candidates.values()];
 }
 
@@ -799,7 +810,7 @@ async function writeDrafts(input: PipelineInput, name: string, counts: PipelineS
   const drafts: Array<Draft & { model: WriterModel }> = [];
   const checkSources = input.state.version >= SOURCE_CHECK_VERSION;
   const decisions = input.state.version >= DECISION_ACTION_VERSION && !input.weekly;
-  const choices = decisions && name === "window" && observations.length
+  const choices = decisions && name !== "early" && observations.length
     ? await localChoices(observations.filter(item => !item.normId), map, input.deps.tree) : undefined;
   const options = { decisions, choices, sources };
   const norms = await runStageCalls(packObservations(observations, prior, legacy, checkSources, options).map((batch, i) => async stageControl => {
@@ -819,7 +830,7 @@ async function writeDrafts(input: PipelineInput, name: string, counts: PipelineS
     add(counts, "norms", parsed.drafts.length);
     drafts.push(...parsed.drafts.map(draft => ({ ...draft, model: reply.model })));
   }
-  const documents = name === "early" ? [] : candidates.filter(candidate => candidate.kind === "doc" && !candidate.document?.consumerUsage);
+  const documents = name !== "window" ? [] : candidates.filter(candidate => candidate.kind === "doc" && !candidate.document?.consumerUsage);
   const docs = await runStageCalls(packDocumentSources(documents).map((batch, i) => async stageControl => {
     const parts = docsParts(batch, input.state.version >= REPEATED_EVIDENCE_VERSION, input.state.version >= DOCUMENT_EVIDENCE_VERSION);
     const reply = await call({ ...input, stageControl, subject: sourceSubject(batch[0], "Contributor docs") }, "docs." + i, promptText(parts), "best", Math.min(48, batch.length), fixedOf(parts));
@@ -1107,8 +1118,10 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
       validate(gate) {
         ensureOwner(input, gate);
         if (gate.setting(project, key(context.job, name + ".done"))) throw new Error("Learning already saved this batch.");
-        const suppressed = new Set(readObservations(gate.db, project, cutoff(input)).filter(item => item.forgotten).map(item => item.id));
-        if (drafts.some(item => item.draft.support.observations.some(observation => suppressed.has(observation.id)))) {
+        // A supporting observation can belong to any page, and can be forgotten
+        // between sending a prompt and publishing the checked answer.
+        const suppressed = gate.db.prepare("SELECT 1 FROM learning_observations WHERE project_id=? AND id=? AND forgotten=1");
+        if (drafts.some(item => item.draft.support.observations.some(observation => suppressed.get(project, observation.id)))) {
           throw new Error("A supporting observation was forgotten while learning.");
         }
         // The note store is sealed for readers by the time the acceptance callback runs.
@@ -1166,7 +1179,7 @@ async function publishDrafts(input: PipelineInput, name: string, drafts: DraftTo
 }
 
 async function writeWindow(input: PipelineInput, state: PipelineState, name: string, candidates: readonly Candidate[],
-  observations: readonly Observation[]): Promise<number> {
+  observations: readonly Observation[], page?: StoredObservation[]): Promise<number> {
   const saved = load<{ saved: number; counts: PipelineState["counts"]; gaps: string[] }>(input.context, name + ".done");
   if (saved) {
     state.counts = { ...saved.counts };
@@ -1174,7 +1187,7 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
     return saved.saved;
   }
   const project = input.context.job.project_id!;
-  const stored = readObservations(input.context.writer.db, project, cutoff(input));
+  const stored = page ?? readObservations(input.context.writer.db, project, cutoff(input));
   const current = new Set(observations.map(observation => observation.id));
   const eligible = stored.filter(item => !item.forgotten && (!item.normId || current.has(item.id)));
   // Early publication reads only the first batch; the full window may
@@ -1193,7 +1206,7 @@ async function writeWindow(input: PipelineInput, state: PipelineState, name: str
   const sources = currentSources && writerSources(selected, currentSources, [...input.deps.tree.paths()]);
   const descriptions = state.version >= CONDITIONAL_CHOICE_VERSION ? currentSources : undefined;
   const drafts = await writeDrafts(input, name, counts, selected, candidates, earlier, legacy, sources);
-  const first = !input.weekly && name === "window" && state.version >= DECISION_ACTION_VERSION
+  const first = !input.weekly && name !== "early" && state.version >= DECISION_ACTION_VERSION
     ? new Map(reviewRows(input.context.writer, project, input.context.job.id).map(row => [row.entryId, row.claim])) : undefined;
   const unique = [...new Map(drafts.map(draft => [draft.support.key, draft])).values()];
   const targets = new Map<string, ReviewTarget>();
@@ -1721,7 +1734,7 @@ async function streamHarvest(input: PipelineInput, state: PipelineState): Promis
   }
   const saveRead = () => save(context, streamKey(context.job), { state, gaps: [...input.gaps] } satisfies ReadCheckpoint);
   if (!checkpoint) saveRead();
-  let candidates = allCandidates(context, state);
+  let candidates = readCandidates(context, state);
   const map = new Map(candidates.map(candidate => [candidate.id, candidate]));
   const first = state.triaged;
   const packedKeys = new Set<string>();
@@ -1816,7 +1829,7 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
           reused = taken;
         }
       }
-      const prior = allCandidates(context, state);
+      const prior = readCandidates(context, state);
       const fresh = await readHarvestWindow(input, state, prior, { reused });
       if (state.harvestDone || !input.weekly && !state.early) {
         const candidates = mergeCandidates(prior, fresh);
@@ -1834,7 +1847,7 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
     case "triage": {
       const units = load<PRUnit[]>(context, "triage.units." + state.triaged);
       if (!units) throw new Error("The run's sources were cleared. Start deep analysis again.");
-      const candidates = allCandidates(context, state);
+      const candidates = readCandidates(context, state);
       const map = new Map(candidates.map(candidate => [candidate.id, candidate]));
       if (modelParallelism(input) > 1 && state.early && state.harvestDone && state.batches - state.triaged > 1) {
         const calls = [];
@@ -1860,20 +1873,32 @@ export async function runPipelineBatch(input: PipelineInput): Promise<{ state: P
       return result("Sorted " + state.triaged + " batches of source units", saved);
     }
     case "write": {
-      const ids = new Set<string>();
-      for (let i = 0; i < state.triaged; i++) for (const id of load<string[]>(context, "observations." + i) ?? []) ids.add(id);
       const recent = plan.harvest.recentDecisions ? await readRecent(input) : undefined;
       const submission = recentProcess(recent?.process ?? []);
-      if (submission.observations.length) {
-        saveChecked(input, submission.observations);
-        for (const observation of submission.observations) ids.add(observation.id);
+      if (!state.written && submission.observations.length) saveChecked(input, submission.observations);
+      const page = observationPage(context.writer.db, project, cutoff(input), state.observationCursor);
+      const pending = new Map(page.items.map(item => [item.id, item]));
+      const observations: StoredObservation[] = [];
+      const include = (id: string) => {
+        const item = pending.get(id);
+        if (item) { observations.push(item); pending.delete(id); }
+      };
+      for (let i = 0; i < state.triaged && pending.size; i++) {
+        for (const id of load<string[]>(context, "observations." + i) ?? []) include(id);
       }
-      const observations = readObservations(context.writer.db, project, cutoff(input)).filter(item => ids.has(item.id));
-      const candidates = mergeCandidates(allCandidates(context, state), submission.candidates);
-      const saved = await writeWindow(input, state, "window", candidates, observations);
+      for (const observation of submission.observations) include(observation.id);
+      const full = !input.weekly && plan.ceiling === "unlimited";
+      const sources = full ? new Set(page.items.map(item => item.source.id)) : undefined;
+      const candidates = mergeCandidates(readCandidates(context, state, sources), submission.candidates);
+      const saved = await writeWindow(input, state, windowName(state.written), candidates, observations, page.items);
+      state.written++;
+      if (full && page.next) {
+        state.observationCursor = page.next;
+        return result("Checking more rules from the remaining sources", saved);
+      }
+      delete state.observationCursor;
       const decisions = recent ? await publishRecent(input, state, recent) : 0;
       state.phase = "finish";
-      state.written++;
       return result("Checked the learned rules", saved + decisions);
     }
     case "finish": {

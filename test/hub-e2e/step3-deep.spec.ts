@@ -90,7 +90,16 @@ async function fixtures(page: Page, options: Options = {}) {
     if (api === "jobs") return json(run?.state === "running" ? [
       { id: "analysis", label: "Deep analysis", kind: "learn-deeper", repoId: first.id, progress: { completed: 4, total: 10 }, state: { phase: "running" }, cost: null },
     ] : []);
-    if (api === "setup") return json({ repos: [], repo: null });
+    if (api === "setup") {
+      const project = projects.find(repo => repo.id === url.searchParams.get("repo"));
+      return json({ repos: [], repo: project ? {
+        repoId: project.id, checkout: project.checkouts[0]!.path, questions: [], summary: { findings: [] },
+        steps: requests.some(row => row.repo === project.id) ? [{
+          kind: "learn-deeper", jobId: "analysis", label: "Deep analysis", state: project.id === first.id ? "running" : "queued",
+          scope: null, startedAt: at, finishedAt: null,
+        }] : [],
+      } : null });
+    }
     if (api === "setup/runs") return json({ runs: projects.slice().reverse().map(repo => ({
       runId: "run-" + repo.id, groupId: "group", path: repo.checkouts[0]!.path, displayPath: repo.checkouts[0]!.path, name: repo.name,
       git: true, repoId: options.registering ? null : repo.id, state: options.registering ? "running" : "done", steps: [{ kind: "agents", state: "done", text: "Ready" }], revision, startedAt: at, updatedAt: at,
@@ -198,10 +207,16 @@ test("shows the private excerpt warning without a duration, then starts with the
   await expect(start(page)).toBeFocused();
   await page.keyboard.press("Enter");
   await page.keyboard.press("Enter");
-  await expect(page.getByRole("link", { name: "Continue" })).toBeFocused();
+  await expect(page).toHaveURL(url => url.pathname === "/setup/done");
   expect(sample.requests).toEqual([{ repo: first.id, body: { quoteRevision: "b".repeat(64) } }]);
-  await expect(page.getByRole("link", { name: "Continue" })).toHaveAttribute("href", "/setup/done");
-  await page.getByRole("link", { name: first.name, exact: true }).click();
+  await expect(page.getByRole("heading", { level: 1 })).toHaveText(first.name + " is ready");
+  await expect(page.getByText("Local scan complete")).toBeVisible();
+  await expect(page.getByRole("link", { name: "Continue" })).toHaveCount(0);
+  await expect(page.getByRole("link", { name: "Open dashboard" })).toHaveAttribute("href", "/");
+  await expect(page.getByRole("list", { name: "Setup results" }).getByText("In progress", { exact: true })).toBeVisible();
+  await capture(page, "deep-summary-one");
+  await axe(page);
+  await page.getByRole("link", { name: "View progress" }).click();
   await expect(page).toHaveURL(url => url.pathname === livePath);
   await expect(page.getByRole("article", { name: "Deep analysis" }).getByRole("button", { name: "Pause" })).toBeVisible();
 });
@@ -221,7 +236,9 @@ test("checks repositories independently and sends one start for each selected re
   await expect(page.getByRole("checkbox", { name: "acme/web" })).not.toBeChecked();
   await page.getByRole("checkbox", { name: "acme/web" }).check();
   await start(page).click();
-  await expect(page.getByRole("link", { name: "Continue" })).toBeFocused();
+  await expect(page).toHaveURL(url => url.pathname === "/setup/done");
+  await expect(page.getByRole("link", { name: "View progress" })).toHaveCount(2);
+  await expect(page.getByText("Queued · Starts automatically")).toBeVisible();
   expect(sample.requests.map(row => row.repo)).toEqual(repos.map(row => row.id));
 });
 
@@ -366,7 +383,7 @@ test("asks for a fresh confirmation after the analysis plan changes", async ({ p
   await expect(page.getByRole("main")).not.toContainText(/\b(?:estimate|estimated time|about \d+ min(?:utes?)?|\d+ min(?:utes?)? left)\b/iu);
   expect(sample.requests).toHaveLength(1);
   await start(page).click();
-  await expect(page.getByRole("link", { name: "Continue" })).toBeFocused();
+  await expect(page).toHaveURL(url => url.pathname === "/setup/done");
   expect(sample.requests.map(row => row.body.quoteRevision)).toEqual(["d".repeat(64), "e".repeat(64)]);
 });
 
@@ -431,14 +448,14 @@ for (const [name, run, label] of scenes) {
     if (name === "waiting") await expect(page.getByText(/Waiting for acme\/web to finish.*Place 2/)).toBeVisible();
     if (name === "failed") await expect(page.getByRole("button", { name: "Try again" })).toBeEnabled();
     if (name === "no new rules") {
-      await expect(page.locator('[data-phase="doneWithGaps"]').getByText("Finished with gaps", { exact: true })).toBeVisible();
+      await expect(page.locator('[data-phase="done"]').getByText("Finished", { exact: true })).toBeVisible();
       await expect(page.getByRole("link", { name: "View job" })).toHaveAttribute("href", /\/activity\/jobs.*#job-analysis$/);
-      await expect(page.getByText(/391 sources read · 42 candidates dropped/)).toBeVisible();
-      await expect(page.getByText(/Details weren’t saved for this run/)).toBeVisible();
+      await expect(page.getByText(/391 sources read · 42 suggestions not added/)).toBeVisible();
+      await expect(page.getByRole("main")).not.toContainText(/with gaps|skipped sources|details weren’t saved/iu);
       await expect(page.getByRole("region", { name: "Rules from this run" })).toHaveCount(0);
       const reason = page.getByText("It doesn’t say what to do or when.").last();
       await expect(reason).toBeHidden();
-      const summary = page.getByText("Why these candidates were dropped (42)");
+      const summary = page.getByText("Why these suggestions weren’t added (42)");
       await summary.focus();
       await page.keyboard.press("Enter");
       await expect(reason).toBeVisible();
@@ -447,10 +464,12 @@ for (const [name, run, label] of scenes) {
       await expect(page.getByRole("link", { name: "Run Deep analysis again" })).toBeVisible();
     }
     if (name === "finished") {
-      await expect(page.getByText("25 sources read · 1 live · 1 needs your input · 1 candidate dropped")).toBeVisible();
-      await expect(page.getByText("Why this candidate was dropped")).toBeVisible();
+      await expect(page.getByText("25 sources read · 1 live · 1 needs your input · 1 suggestion not added")).toBeVisible();
+      await expect(page.getByText("Why this suggestion wasn’t added")).toBeVisible();
       await expect(page.getByText("Keep names short.")).toBeHidden();
-      await expect(page.getByRole("region", { name: "Questions for you" })).toBeVisible();
+      const questions = page.getByRole("region", { name: "Questions for you" });
+      await expect(questions.getByRole("link")).toHaveAttribute("href", /mx_trial02\?status=proposed$/);
+      await expect(page.locator('section[aria-label="Questions for you"] + section')).toHaveAttribute("aria-label", "Rules from this run");
       const example = page.getByRole("region", { name: "Where these rules would have applied" });
       await expect(example.getByText("Leave migrations reversible.")).toBeVisible();
       await expect(example.locator("code")).toHaveCSS("font-family", /^"IBM Plex Mono"/u);
@@ -466,27 +485,43 @@ test("shows coverage separately from dropped candidates and discloses missing re
     outcome: { sources: 125, learned: 70, trials: 70, dropped: 8 },
     rules: [rules[1]!, rules[2]!],
     gaps: [
-      { label: "Pull requests", detail: "The run limit excluded 12 older pull requests." },
-      { label: "Privacy", detail: "Privacy checks kept some excerpts out of the analysis." },
+      { label: "Pull requests", cause: "limit", detail: "The run limit excluded 12 older pull requests." },
+      { label: "Privacy", cause: "excluded", detail: "Privacy checks kept some excerpts out of the analysis." },
     ],
   } });
   await open(page, livePath);
   const report = page.getByRole("article", { name: "Deep analysis" });
-  await expect(report.getByText("125 sources read · 70 live · 8 candidates dropped")).toBeVisible();
+  await expect(report.getByText("125 sources read · 70 live · 8 suggestions not added")).toBeVisible();
   await expect(report.getByRole("progressbar")).toHaveCount(0);
-  await expect(report.getByText(/excluded 12 older pull requests/)).toBeVisible();
+  await expect(report).not.toContainText(/with gaps|this run has gaps/iu);
   await expect(report.getByText(/Only part of this run’s rule list/)).toBeVisible();
   await expect(report.getByRole("link", { name: "See current items in Knowledge" })).toHaveAttribute("href", /\/knowledge\/items/u);
-  const more = report.getByText("What else was skipped");
+  const more = report.getByText("Source details");
+  await expect(report.getByText(/Privacy checks kept/)).toBeHidden();
   await more.focus();
   await page.keyboard.press("Enter");
+  await expect(report.getByRole("heading", { name: "Intentional exclusions" })).toBeVisible();
+  await expect(report.getByRole("heading", { name: "Reading limits" })).toBeVisible();
+  await expect(report.locator("dd").filter({ hasText: /excluded 12 older pull requests/ })).toBeVisible();
   await expect(report.getByText(/Privacy checks kept/)).toBeVisible();
-  await expect(report.getByText("Why candidates were dropped (1 of 8 shown)")).toBeVisible();
+  await expect(report.getByText("Why suggestions weren’t added (1 of 8 shown)")).toBeVisible();
   await expect(report.getByText("Live", { exact: true })).toBeVisible();
   await expect(report).not.toContainText(/\btrials?\b/iu);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
   await capture(page, "deep-partial");
   await axe(page);
+});
+
+test("distinguishes an interrupted analysis from a successful one", async ({ page }) => {
+  const recovery = "mex couldn’t continue this run. Start a new run to check the remaining sources.";
+  await fixtures(page, { run: { ...running, state: "done with gaps", recovery } });
+  await open(page, livePath);
+  const report = page.getByRole("article", { name: "Deep analysis" });
+  await expect(report.getByRole("heading", { name: "Deep analysis stopped early" })).toBeVisible();
+  await expect(report.getByText("Stopped early", { exact: true })).toBeVisible();
+  await expect(report.getByRole("alert")).toHaveText(recovery);
+  await expect(report.getByRole("link", { name: "Run Deep analysis again" })).toBeVisible();
+  await expect(report).not.toContainText(/Finished|with gaps/iu);
 });
 
 test("M2 links an empty live run back to the repo’s offer", async ({ page }) => {

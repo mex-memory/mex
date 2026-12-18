@@ -123,7 +123,7 @@ function sample() {
     repos: [api, web], rows: [...cards], state: undefined as JobPhase | undefined, opened: false,
     pending: undefined as MachineDeepRun["pending"], updating: false, sessions: true, speed: true, codexApproval: true,
     noUsage: false, homeBroken: false, hooksStopped: false, firstSession: false, trustUnknown: false,
-    noRulesYet: false, posts: [] as Array<{ action: string; idempotency: string }>,
+    noRulesYet: false, proposals: 0, posts: [] as Array<{ action: string; idempotency: string }>,
     sessionScopes: [] as Array<string | null>, external: [] as string[],
   };
 }
@@ -154,7 +154,7 @@ async function fixture(page: Page, data = sample()) {
       const snapshot = data.firstSession ? { ...metrics, activity: activity.map(({ day }) => ({ day, gave: 0, heldBack: 0, sessions: 0 })) } : metrics;
       return data.homeBroken ? route.fulfill({ status: 503 }) : json(MachineHomeSchema.parse({
         ...snapshot, generatedAt: at(), activityReady: true, activityUpdating: data.updating, byRepo: { [api.id]: snapshot, [web.id]: snapshot },
-        needs: [], needsCount: {}, knowledge: data.updating ? { ...knowledge, [api.id]: { ...summary, updatingSince: at() } } : knowledge,
+        needs: [], needsCount: {}, knowledge: { ...knowledge, [api.id]: { ...summary, proposals: data.proposals, ...(data.updating && { updatingSince: at() }) } },
       }));
     }
     if (path === "review") {
@@ -233,6 +233,29 @@ const open = (page: Page, path: string) => page.goto(origin + path);
 const refresh = (page: Page, ...topics: string[]) => page.evaluate(topics => window.dispatchEvent(new CustomEvent("step4-refresh", { detail: topics })), topics);
 const deepCard = (page: Page) => page.getByRole("article", { name: "Deep analysis", exact: true });
 const jobsRow = (page: Page, name = "Deep analysis · acme/api") => page.getByRole("listitem", { name, exact: true });
+
+test("keeps unreviewed suggestions above the fold after a report was opened, until the last decision", async ({ page }) => {
+  const data = await fixture(page);
+  data.rows = [];
+  data.codexApproval = false;
+  data.opened = true;
+  data.state = "done";
+  data.proposals = 2;
+  for (const path of ["/", home]) {
+    await open(page, path);
+    const review = page.getByRole("link", { name: /2 suggested rules need your input/ });
+    await expect(review).toBeInViewport();
+    await expect(review).toHaveAttribute("href", (path === "/" ? "" : path) + "/knowledge/items?status=proposed");
+    await expect(page.getByText("Nothing needs you right now.")).toHaveCount(0);
+  }
+  data.proposals = 1;
+  await refresh(page, "home");
+  await expect(page.getByRole("link", { name: /1 suggested rule needs your input/ })).toBeVisible();
+  data.proposals = 0;
+  await refresh(page, "home");
+  await expect(page.getByText("Nothing needs you right now.")).toBeVisible();
+  await expect(page.getByRole("link", { name: /Review suggestions/ })).toHaveCount(0);
+});
 
 test("an interrupted page download keeps navigation usable and reload recovers", async ({ page }) => {
   await fixture(page);
@@ -454,7 +477,7 @@ test("G5 G6 L1 L6 M7 shares live action reasons, Stop confirmation and finished-
   await expect(page.getByRole("heading", { name: "Deep analysis finished: 31 rules" })).toBeVisible();
   await expect(page.getByText("212 sources read · 30 live")).toBeVisible();
   await expect(page.getByText("Where these rules would have applied")).toBeVisible();
-  await expect(page.getByText("Should every route validate a response body?")).toBeVisible();
+  await expect(page.getByText("Should every route validate a response body?")).toHaveCount(0);
   await expect(page.getByRole("listitem").filter({ hasText: "abcdef1" })).toContainText(ruleText);
   await open(second, home);
   await expect(second.getByRole("heading", { name: "Deep analysis finished: 31 rules" })).toBeVisible();

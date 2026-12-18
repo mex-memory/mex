@@ -13,15 +13,16 @@ import { confirmHint, forgetHint } from "../../knowledge/hints.js";
 import { edit, forget, wrong, recordWrong, restoreDropped, tickLearned } from "../../knowledge/mutations.js";
 import { rebuildNative } from "../../knowledge/native.js";
 import { queueNativeRebuild } from "../../knowledge/native-queue.js";
+import { refreshKnowledgeChecks } from "../../knowledge/refresh-checks.js";
 import { note, type KnowledgeOptions } from "../../knowledge/store.js";
 import { applyTeamWrite, type TeamPreview } from "../../knowledge/team.js";
 import { knowledgeProject } from "../../knowledge/context.js";
-import { openRecordReadOnly, projectIdentity } from "../../record/index.js";
+import { openRecord, openRecordReadOnly, projectIdentity } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 import { revisionOf } from "../../team/artifacts/revision.js";
 import { knowledgeTarget, readKnowledgeEntry, readKnowledgeItem, type ItemIdentity, type KnowledgeDetail } from "./knowledge-detail.js";
 import { badKnowledgeRequest, knowledgeMissing, parseKnowledgeKey } from "./knowledge-list.js";
-import { knowledgeKey, midnight, itemTrial, retirementDetails, PROJECT_ID } from "./knowledge-snapshot.js";
+import { knowledgeKey, midnight, itemProposal, itemTrial, retirementDetails, PROJECT_ID } from "./knowledge-snapshot.js";
 import { knowledgeStatus, readStore } from "./read.js";
 import { HubRequestError } from "./security.js";
 
@@ -178,8 +179,17 @@ export class KnowledgeWrites {
     } catch { return original; }
   }
 
-  async #finish(repoId: string, options: KnowledgeOptions, shared: boolean) {
+  async #finish(repoId: string, options: KnowledgeOptions, shared: boolean, approved = false) {
     const published = shared ? repoId : this.#publishedRepo(options, repoId);
+    if (approved) {
+      // Proposals were skipped by the evaluator. Give a newly active item the
+      // same local check as setup before refreshing the dashboard.
+      try {
+        const writer = openRecord(options);
+        try { await refreshKnowledgeChecks(writer, published, options.projectPath, AbortSignal.timeout(20_000)); }
+        finally { writer.close(); }
+      } catch { /* Approval committed. A missing checker must not retry the decision. */ }
+    }
     try {
       if (shared) rebuildNative(options, { sharedOnly: true, force: true });
       else queueNativeRebuild(options.projectPath, { local: true }, options);
@@ -217,7 +227,8 @@ export class KnowledgeWrites {
     const request = input(MachineKnowledgeEditRequestSchema, body);
     assertNoSecrets([request.text, request.oneLine ?? "", request.checkout ?? "", ...(request.scope ?? [])].map(stripHidden));
     const options = this.#actionOptions(identity, request);
-    const { expectedRevision, apply, previewRevision, checkout: _checkout, ...fields } = request;
+    const { expectedRevision, apply, previewRevision, checkout: _checkout, approveProposal, ...fields } = request;
+    if (approveProposal && audience !== "onlyYou") throw badKnowledgeRequest("Only a personal suggestion can be accepted here.");
     const at = new Date(this.now());
     return this.#resolveConflict(key, request, async () => {
       if (audience === "team") {
@@ -229,9 +240,9 @@ export class KnowledgeWrites {
       } else if (audience === "hint") {
         confirmHint(id, fields, options, at, expectedRevision);
       } else {
-        edit(id, fields, options, at, expectedRevision);
+        edit(id, fields, options, at, expectedRevision, { approveProposal });
       }
-      const published = await this.#finish(repoId, options, audience === "team");
+      const published = await this.#finish(repoId, options, audience === "team", approveProposal);
       return this.#detail(knowledgeKey(published, audience === "hint" ? "onlyYou" : audience, id), audience === "team" ? options.projectPath : undefined);
     });
   }
@@ -288,18 +299,19 @@ export class KnowledgeWrites {
     return this.#offThread("permanent", key, body, async () => {
       const identity = parseKnowledgeKey(key);
       const request = input(MachineKnowledgeItemRequestSchema, body);
-      if (identity.audience !== "onlyYou") throw badKnowledgeRequest("Only a temporary personal item can be made permanent.");
+      if (identity.audience !== "onlyYou") throw badKnowledgeRequest("Only a personal suggestion or temporary item can be made permanent.");
       const options = this.#actionOptions(identity, request);
       return this.#resolveConflict(key, request, async () => {
-        const trial = readStore(openRecordReadOnly, this.location, reader => {
+        const proposal = readStore(openRecordReadOnly, this.location, reader => {
           const target = knowledgeTarget(reader, this.location, identity.repoId, this.now(), this.env, options.projectPath);
           const current = readKnowledgeEntry(reader!, target, identity, this.now());
           if (current.revision !== request.expectedRevision) throw new KnowledgeError("STALE_ENTRY", "The item changed.");
-          return itemTrial(current.entry);
+          if (itemProposal(identity.audience, current.entry)) return true;
+          if (!itemTrial(current.entry)) throw badKnowledgeRequest("This item is no longer waiting for approval. Open it again.");
+          return false;
         });
-        if (!trial) throw badKnowledgeRequest("This item is no longer temporary. Open it again.");
         tickLearned(identity.id, options, new Date(this.now()), request.expectedRevision);
-        const repoId = await this.#finish(identity.repoId, options, false);
+        const repoId = await this.#finish(identity.repoId, options, false, proposal);
         return this.#detail(knowledgeKey(repoId, identity.audience, identity.id));
       });
     });
@@ -333,6 +345,7 @@ export class KnowledgeWrites {
       return this.#resolveConflict(key, request, async () => {
         const current = await this.#detail(key, request.checkout);
         if (current.revision !== request.expectedRevision) throw new KnowledgeError("STALE_ENTRY", "The item changed.");
+        if (current.proposal) throw badKnowledgeRequest("Accept this suggestion first. mex checks it when you do.");
         if (!current.checks.length) throw badKnowledgeRequest("This item has no recorded checks.");
         const binary = nativeBinary(options.env);
         if (!binary) throw new HubRequestError(503, "CHECKS_UNAVAILABLE", "Checks are unavailable", "Reinstall mex to restore the check tool.");

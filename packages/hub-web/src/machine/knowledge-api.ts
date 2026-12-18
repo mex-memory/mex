@@ -77,7 +77,8 @@ function applyFields(revision: string | undefined) {
 export async function postKnowledgeEdit(input: KnowledgeEdit, headers: WriteHeaders): Promise<KnowledgeEditResult> {
   const { key, confirmRevision, ...fields } = input;
   try {
-    const reply = await write(itemPath(key) + "/edit", MachineKnowledgeEditResponseSchema, MachineKnowledgeEditRequestSchema.parse({ ...fields, ...applyFields(confirmRevision) }), headers);
+    const reply = await write(itemPath(key) + "/edit", MachineKnowledgeEditResponseSchema, MachineKnowledgeEditRequestSchema.parse({ ...fields, ...applyFields(confirmRevision) }), headers,
+      undefined, fields.approveProposal ? 45_000 : undefined);
     return "preview" in reply ? { type: "preview", ...reply.preview } : { type: "ok", item: reply };
   } catch (error) {
     const current = conflict(error);
@@ -116,6 +117,7 @@ export async function postKnowledgeRestore({ key }: { key: string }, headers: Wr
 }
 
 export async function postKnowledgeItemAction(action: "permanent" | "check", { key, ...fields }: KnowledgeItemRequest, headers: WriteHeaders) {
-  const item = await write(itemPath(key) + "/" + action, MachineKnowledgeDetailSchema, MachineKnowledgeItemRequestSchema.parse(fields), headers);
+  const item = await write(itemPath(key) + "/" + action, MachineKnowledgeDetailSchema, MachineKnowledgeItemRequestSchema.parse(fields), headers,
+    undefined, action === "check" ? 135_000 : 45_000);
   return { type: "ok" as const, item };
 }

@@ -2,11 +2,12 @@ import { useState } from "react";
 import type { MachineUsage } from "@mex/hub-contracts/machine";
 import { Link } from "react-router-dom";
 import { Button } from "../components/primitives/button";
-import { useUsage } from "./activity-data";
+import { useUsage, useUsageRefresh } from "./activity-data";
 import type { ControlConnection } from "./data";
 import { jobHash } from "./job-links";
 import { dashboardPath } from "./routes";
 import { utcWeekNote } from "./local-time";
+import { formatUsageShare as share } from "./usage-format";
 import { ChartData } from "./ChartData";
 import shared from "./machine.module.css";
 import styles from "./usage.module.css";
@@ -14,14 +15,13 @@ import styles from "./usage.module.css";
 const number = new Intl.NumberFormat(undefined, { maximumFractionDigits: 2 });
 const weekDate = new Intl.DateTimeFormat(undefined, { day: "numeric", month: "short", timeZone: "UTC" });
 const weekLabel = (from: string) => weekDate.format(new Date(from + "T00:00:00Z"));
-const share = (value: number | null) => value === null ? "Unknown" : value > 0 && value < 0.01 ? "<0.01%" : number.format(value) + "%";
 const weekHeaders = ["Week of", "Share of your agents’ use"] as const;
 
-function WeeklyChart({ weeks, limitPercent }: Pick<MachineUsage, "weeks" | "limitPercent">) {
+function WeeklyChart({ weeks }: Pick<MachineUsage, "weeks">) {
   const top = 18;
   const bottom = 138;
   const height = 186;
-  const peak = Math.max(limitPercent, ...weeks.map(({ percent }) => percent ?? 0));
+  const peak = Math.max(0, ...weeks.map(({ percent }) => percent ?? 0));
   const half = Math.max(0.01, peak * 0.625);
   const power = 10 ** Math.floor(Math.log10(half));
   const tick = ([1, 2, 2.5, 5, 10].find(unit => unit * power >= half) ?? 10) * power;
@@ -41,7 +41,7 @@ function WeeklyChart({ weeks, limitPercent }: Pick<MachineUsage, "weeks" | "limi
             const size = percent === null ? 0 : Math.max(1, bottom - y(percent));
             return <g key={from}>
               <svg x={center} overflow="visible">
-                {percent === null ? <text y={bottom - 5} textAnchor="middle">—<title>{weekLabel(from)} · Unknown</title></text>
+                {percent === null ? <text y={bottom - 5} textAnchor="middle">—<title>{weekLabel(from)} · No comparison</title></text>
                   : <rect x="-12" y={bottom - size} width="24" height={size} rx="3" className={styles.bar}>
                     <title>{weekLabel(from)} · {share(percent)}</title>
                   </rect>}
@@ -49,8 +49,6 @@ function WeeklyChart({ weeks, limitPercent }: Pick<MachineUsage, "weeks" | "limi
               <text x={center} y={bottom + 21} textAnchor="middle">{weekLabel(from)}</text>
             </g>;
           })}
-          <line x1="0" x2="100%" y1={y(limitPercent)} y2={y(limitPercent)} className={styles.limitLine} />
-          <text className={styles.limitLabel} x="100%" y={y(limitPercent) - 6} textAnchor="end">Limit {share(limitPercent)}</text>
         </svg>
       </div>
       <ChartData caption="Weekly share of your agents’ use" headers={weekHeaders}
@@ -70,46 +68,85 @@ function WeeklyTable({ weeks }: Pick<MachineUsage, "weeks">) {
   );
 }
 
-export function UsageContent({ usage, scoped }: { usage: MachineUsage; scoped: boolean }) {
+const workMode = { requested: "At your request", automatic: "Automatic", both: "Requested and automatic" };
+
+function comparisonNote({ baseline, percent }: MachineUsage) {
+  if (baseline === "partial") return "mex has read only part of your session history. Refresh usage again to include more.";
+  if (baseline === "unreadable") return "mex couldn’t read some session totals. Check that your agent saves usage locally, then refresh usage.";
+  if (percent !== null) return undefined;
+  if (baseline === "unmeasured") return "To see mex’s share, refresh usage from this profile’s local Claude Code and Codex sessions.";
+  if (baseline === "empty") return "No other agent use was found in this profile. Use Claude Code or Codex here, then refresh usage to see mex’s share.";
+  return "mex couldn’t read your agents’ own usage for the last 4 weeks.";
+}
+
+export function UsageContent({ usage, scoped, refresh }: {
+  usage: MachineUsage;
+  scoped: boolean;
+  refresh?: ReturnType<typeof useUsageRefresh>;
+}) {
   const [table, showTable] = useState(false);
   const haveWeeks = usage.weeks.some(({ percent }) => percent !== null);
   const { percent, limitPercent, weeks, jobs, estimated, speed } = usage;
+  const haveModes = jobs.some(job => job.mode);
+  const comparison = comparisonNote(usage);
   return (
     <>
       <section className={styles.weekly} aria-labelledby="weekly-usage-title">
         <div className={styles.heading}>
-          <h2 id="weekly-usage-title">mex’s own AI use, per week, as a share of your agents’ use</h2>
+          <h2 id="weekly-usage-title">mex’s AI use, last 4 weeks</h2>
           {haveWeeks && <Button variant="link" size="sm" type="button" onClick={() => showTable(value => !value)}>
             {table ? "Show chart" : "Show as table"}
           </Button>}
         </div>
-        <p>{percent === null ? "mex couldn’t read your agents’ own usage for the last 4 weeks."
-          : <>Last 4 weeks{scoped && " in this repo"}: <strong>{share(percent)}</strong>.</>}{" "}
-          Your limit is <strong>{share(limitPercent)}</strong>{scoped && " across the workspace"}. Past it, mex’s background work waits.{" "}
-          <Link to={dashboardPath("general") + "#ai-use"}>Change the limit</Link>
-        </p>
-        {haveWeeks && (table ? <WeeklyTable weeks={weeks} /> : <WeeklyChart weeks={weeks} limitPercent={limitPercent} />)}
+        {percent !== null && <p>mex’s work{scoped && " in this repo"} was equivalent to <strong>{share(percent)}</strong> of your agent usage across all repos.</p>}
+        {percent === null && !jobs.length && <p>No AI work from mex recorded in this period.</p>}
+        {haveWeeks && (table ? <WeeklyTable weeks={weeks} /> : <WeeklyChart weeks={weeks} />)}
         {(haveWeeks || percent !== null) && <p className={styles.note}>
           {estimated ? "These shares are approximate because some runs didn’t report exact use."
-            : "Counted from your agents’ own usage records after each run."}
+            : "Shares are estimated from local usage records."}
           {haveWeeks && <> {utcWeekNote(new Date(usage.asOf))}</>}
         </p>}
+        <div className={styles.refresh}>
+          <div>
+            <p>{comparison ?? "Refresh usage from this profile’s local Claude Code and Codex sessions."}</p>
+            {refresh?.isError && <p role="alert">Couldn’t refresh usage. Try again.</p>}
+            {refresh?.isSuccess && <p role="status" className={styles.note}>Usage refreshed.</p>}
+          </div>
+          {refresh && <Button type="button" variant="outline" size="sm" disabled={refresh.isPending}
+            onClick={() => refresh.mutate()}>{refresh.isPending ? "Refreshing…" : "Refresh usage"}</Button>}
+        </div>
+        <div className={styles.limit}>
+          <div className={styles.heading}>
+            <h3>Automatic work · {share(limitPercent)} limit across all repos</h3>
+            <Link to={dashboardPath("general") + "#ai-use"}>Change the limit</Link>
+          </div>
+          <p>This limit covers a rolling 7 days. Work you approve for Deep analysis appears in usage and is separate from this limit.</p>
+          <details>
+            <summary>How the limit works</summary>
+            <p>mex uses the higher of your agent use over the last 7 days and your weekly average over the last 4 weeks.
+              {" "}With little or no usage history, some small tasks can still run. Weekly refreshes wait for enough recorded use.</p>
+          </details>
+        </div>
       </section>
       {jobs.length > 0 && <section className={styles.jobs} aria-labelledby="job-usage-title">
         <h2 id="job-usage-title">By job, last 4 weeks</h2>
         <table className={styles.table} aria-labelledby="job-usage-title">
-          <thead><tr><th scope="col">Job</th><th scope="col">Agent</th><th scope="col">Share of your use</th></tr></thead>
+          <thead><tr><th scope="col">Job</th><th scope="col">Agent</th>
+            {haveModes && <th scope="col">How it ran</th>}
+            {percent !== null && <th scope="col">Share of your use</th>}
+          </tr></thead>
           <tbody>{jobs.map(job => (
             <tr key={job.id}>
               <th scope="row">
                 {job.jobId ? <Link to={dashboardPath("jobs", job.repoId) + jobHash(job.jobId)}>{job.label}</Link> : job.label}
                 {job.running && <small> (running)</small>}
               </th>
-              <td>{job.agents.map(({ name }) => name).join(", ") || "Unknown"}</td>
-              <td>{share(job.percent)}</td>
+              <td>{job.agents.map(({ name }) => name).join(", ") || "—"}</td>
+              {haveModes && <td>{job.mode ? workMode[job.mode] : "—"}</td>}
+              {percent !== null && <td>{share(job.percent)}</td>}
             </tr>
           ))}</tbody>
-          <tfoot><tr><th scope="row" colSpan={2}>Total</th><td>{share(percent)}</td></tr></tfoot>
+          {percent !== null && <tfoot><tr><th scope="row" colSpan={haveModes ? 3 : 2}>Total</th><td>{share(percent)}</td></tr></tfoot>}
         </table>
       </section>}
       {speed && <section className={styles.speed} aria-labelledby="speed-title">
@@ -124,7 +161,8 @@ export function UsageContent({ usage, scoped }: { usage: MachineUsage; scoped: b
 
 function LiveUsage({ repoId, live }: { repoId?: string; live: ControlConnection }) {
   const query = useUsage(repoId, live);
-  if (query.data) return <UsageContent usage={query.data} scoped={!!repoId} />;
+  const refresh = useUsageRefresh(live);
+  if (query.data) return <UsageContent usage={query.data} scoped={!!repoId} refresh={refresh} />;
   if (query.isError) return <div className={shared.pageState}>
     <p>Couldn’t load usage.</p>
     <Button onClick={() => void query.refetch()} size="sm" type="button" variant="outline">Try again</Button>
@@ -135,6 +173,6 @@ function LiveUsage({ repoId, live }: { repoId?: string; live: ControlConnection 
 export default function UsagePage({ repoId, live }: { repoId?: string; live?: ControlConnection }) {
   return <div className={styles.page}>
     {live ? <LiveUsage repoId={repoId} live={live} />
-      : <p className={shared.pageState}>mex couldn’t read your agents’ own usage for the last 4 weeks.</p>}
+      : <p className={shared.pageState}>Connect to mex to see usage for this profile.</p>}
   </div>;
 }

@@ -9,10 +9,11 @@ import { containedDirectory, readEntryRevision } from "../../knowledge/files.js"
 import { assertNoSecrets, hasSecret, stripHidden } from "../../knowledge/gates.js";
 import { localHintReader } from "../../knowledge/hints.js";
 import { savedByAgent, statementDate } from "../../knowledge/labels.js";
+import { learnedRefused } from "../../knowledge/mutations.js";
 import { openHooksReadOnly, openRecordReadOnly, recordLocation, type RecordReader } from "../../record/index.js";
 import type { LocationOptions } from "../../record/location.js";
 import { knowledgeMissing, parseKnowledgeKey, repoMissing } from "./knowledge-list.js";
-import { isRetired, itemOrigin, itemTrial, midnight, registeredCheckout, representativeCheckout } from "./knowledge-snapshot.js";
+import { isRetired, itemOrigin, itemProposal, itemTrial, midnight, registeredCheckout, representativeCheckout } from "./knowledge-snapshot.js";
 import { knowledgePageUsage, noUse, useKey } from "./knowledge-usage.js";
 import { boundedSetting, checkoutCollation, knowledgeStatus, readStore } from "./read.js";
 
@@ -72,6 +73,7 @@ export function readKnowledgeEntry(reader: RecordReader, target: KnowledgeTarget
   if (!snapshot) throw knowledgeMissing();
   const entry = parseEntry(snapshot.content);
   if (entry.mex.id !== id || entry.mex.status === "retired") throw knowledgeMissing();
+  if (itemProposal(audience, entry) && learnedRefused(reader, target.repoId, entry, snapshot.content)) throw knowledgeMissing();
   assertNoSecrets(entry);
   const hint = audience === "hint" && checkout
     ? localHintReader(reader, target.repoId, { ...target, projectPath: checkout }, now)(entry) : undefined;
@@ -92,6 +94,22 @@ function sourceLink(ref: string): string | undefined {
     if (url.protocol === "https:" && !url.username && !url.password && !url.search && !url.hash) return url.href;
   } catch { /* Only link a valid source URL. */ }
   return undefined;
+}
+
+/** The personal review check keeps the comment anchor that the shared PR reference omits. */
+function reviewLink(entry: KnowledgeEntry, base: string): string {
+  if (!/^https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/[1-9]\d*$/u.test(base)) return base;
+  const matches = new Set<string>();
+  for (const check of entry.mex.checks) {
+    if (check.kind !== "source" || !("url" in check.target)) continue;
+    const { url } = check.target;
+    if (url === base || url.startsWith(base + "#")) matches.add(url);
+  }
+  // Never guess which of several comments supports the quote. Only allow
+  // the numeric GitHub anchors produced by the review importer on this PR.
+  const [url] = matches;
+  return matches.size === 1 && url && !hasSecret(url) && /^#(?:issuecomment-|discussion_r|pullrequestreview-)[1-9]\d{0,19}$/u.test(url.slice(base.length))
+    ? url : base;
 }
 
 function checkTarget(check: EntryCheck): string {
@@ -204,7 +222,8 @@ export async function readKnowledgeItem(
   let cached: { verdict: string; checked_at: string } | undefined;
   let trialWrong: boolean | undefined;
   const trial = itemTrial(point.entry);
-  if (target.checkout) {
+  const proposal = itemProposal(audience, point.entry);
+  if (target.checkout && !proposal) {
     try {
       readStore(openHooksReadOnly, location, (hooks) => {
         if (!hooks) return;
@@ -225,18 +244,21 @@ export async function readKnowledgeItem(
   const use = knowledgePageUsage(location, [identity], undefined, now);
   const tracked = point.path && target.checkout && await gitHistory(target.checkout, point.path);
   const history = tracked && tracked.length ? tracked : sampled.history;
-  const sourceUrl = sourceLink(mex.source.ref);
+  const base = sourceLink(mex.source.ref);
+  const sourceUrl = base && audience === "onlyYou" && mex.source.type === "review" ? reviewLink(point.entry, base) : base;
   const evidence = safeText(mex.source.quote ?? (audience !== "hint" && !sourceUrl ? mex.source.ref : ""), 8192);
   return {
     ...identity, key, kind: mex.kind, status, revision: point.revision, checkout: audience === "team" ? target.checkout : undefined,
     oneLine: stripHidden(mex.one_line).trim() || mex.one_line, scope: mex.scope, text: stripHidden(text),
     source: sourceFor(point.entry, target, point, learnedAt), evidence: evidence || undefined, sourceUrl, trial, trialWrong, origin: itemOrigin(point.entry),
-    checks: mex.checks.map((check) => ({ kind: check.kind, target: safeText(checkTarget(check), 2048) || "Saved check",
+    // The evaluator skips proposals. Don't offer checks or show stale results for them.
+    checks: mex.status === "proposed" ? [] : mex.checks.map((check) => ({ kind: check.kind, target: safeText(checkTarget(check), 2048) || "Saved check",
       result: null, checkedAt: null })),
     checkSummary: { status, checkedAt: checkedAt.success ? checkedAt.data : null },
     ...(use.items.get(useKey(identity)) ?? noUse),
     useNote: use.partial,
-    editBlocked: mex.status === "proposed" ? "This item is still proposed." : undefined,
+    ...(proposal ? { proposal: true } : {}),
+    editBlocked: mex.status === "proposed" && !proposal ? "This item is still proposed." : undefined,
     history,
   };
 }

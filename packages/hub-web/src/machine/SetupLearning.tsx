@@ -2,7 +2,7 @@ import { useQueryClient } from "@tanstack/react-query";
 import type { MachineDeepAgentId, MachineProject, MachineSetupQuote } from "@mex/hub-contracts/machine";
 import { AlertTriangle, ArrowLeft, ChevronDown } from "lucide-react";
 import { type ReactNode, type Ref, useEffect, useId, useRef, useState } from "react";
-import { Link, useLocation, useNavigate } from "react-router-dom";
+import { Link, Navigate, useLocation, useNavigate } from "react-router-dom";
 import { HubProblemError } from "./api";
 import type { ControlConnection } from "./data";
 import { knowledgeSaveError, retryKnowledgeBusy } from "./knowledge-write-state";
@@ -78,12 +78,10 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
   const [excluded, setExcluded] = useState<Set<string>>(new Set());
   const [started, setStarted] = useState<string[]>([]);
   const [offline, setOffline] = useState(!navigator.onLine);
-  const [complete, setComplete] = useState(false);
   const [saving, setSaving] = useState(false);
   const [feedback, setFeedback] = useState("");
   const [rowNotes, setRowNotes] = useState<Record<string, string>>({});
   const inFlight = useRef(false);
-  const next = useRef<HTMLAnchorElement>(null);
   const message = useRef<HTMLParagraphElement>(null);
   const reasonId = useId();
   const { agents, selected, metadata, quotes } = useDeepOffers(projects.map(repo => repo.id), agent, live, preview);
@@ -116,9 +114,8 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
   const ready = picked.filter(row => row.shown);
   const privateRows = rows.filter(row => row.shown?.privateRepo && !excluded.has(row.repo.id) && !row.active);
   const single = rows.length === 1;
-  const activeRows = rows.filter(row => row.active);
-  const including = activeRows.length > 0;
-  const allStarted = rows.length > 0 && activeRows.length === rows.length;
+  const including = rows.some(row => row.active);
+  const allStarted = including && rows.every(row => row.active);
   const checking = preparing || rows.some(row => row.checking && !excluded.has(row.repo.id));
   const canRecheck = !saving && !offline && !checking && (!!retry || !account || rows.some(row => row.reason && !excluded.has(row.repo.id)));
   const reason = saving ? "Saving your choice…" : offline ? browserOffline
@@ -147,8 +144,8 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
     window.addEventListener("online", update);
     return () => { window.removeEventListener("offline", update); window.removeEventListener("online", update); };
   }, [client]);
-  useEffect(() => { if (complete) next.current?.focus(); }, [complete]);
-  useEffect(() => { if (feedback && !complete) message.current?.focus(); }, [feedback, complete]);
+  useEffect(() => { if (feedback) message.current?.focus(); }, [feedback]);
+  const startedHref = scopedRepo ? live ? liveHref(scopedRepo) : backHref : nextHref;
 
   async function choose(start: boolean) {
     if (inFlight.current || start && reason) return;
@@ -191,8 +188,7 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
       setRowNotes(problems);
       if (Object.keys(problems).length) {
         setFeedback(changed ? "Review the updated analysis details before starting." : "Some choices couldn’t be saved. Check the repos above.");
-      } else if (start) setComplete(true);
-      else navigate(nextHref, { replace: true, state: journey });
+      } else navigate(start ? startedHref : nextHref, { replace: true, state: journey });
     } finally {
       setSaving(false);
       inFlight.current = false;
@@ -209,6 +205,8 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
       void client.invalidateQueries({ queryKey: ["setup-quote", row.repo.id] }, { cancelRefetch: false });
     }
   }
+
+  if (allStarted && !saving && !feedback) return <Navigate to={startedHref} replace state={journey} />;
 
   // A missing checkout or remote cannot be fixed by switching agent accounts.
   if (!preparing && !retry && rows.length && rows.every(row => !row.active && !row.meta?.data?.preparing && (row.meta?.data?.blocked || row.quote?.data?.state === "no-review-remote"))) {
@@ -233,8 +231,7 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
   }
 
   return <SetupFrame homeHref={homeHref} main={main} title="Deep analysis"
-    description={allStarted || complete ? "Track progress, pause or resume analysis from your dashboard."
-      : "mex learns project conventions from code reviews, past fixes and documentation."}>
+    description="mex learns project conventions from code reviews, past fixes and documentation.">
     {notices}
     {loading && <p role="status">Loading repos…</p>}
     {!loading && !rows.length && <>
@@ -247,7 +244,7 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
         <Link className={controls.primary} replace to={nextHref} state={journey}>{scopedRepo ? "Open dashboard" : "Continue"}</Link>
       </div>
     </>}
-    {!!rows.length && !complete && !allStarted && <>
+    {!!rows.length && !allStarted && <>
       <section aria-label="Repos for Deep analysis">
         <h2>Repositories</h2>
         {rows.length > 1 && <p className={styles.order}>Selected repositories run one at a time, in the order shown.</p>}
@@ -295,19 +292,15 @@ function Offer({ projects, homeHref, notices, main, live, preview, loading, prep
     </>}
     {!!rows.length && <div className={styles.actions}>
       {back}
-      {!complete && !allStarted && <button className={styles.later} type="button" disabled={saving || metadata.some(row => row.isPending)}
+      {!allStarted && <button className={styles.later} type="button" disabled={saving || metadata.some(row => row.isPending)}
         onClick={() => void choose(false)}>Later</button>}
-      {complete || including && !ready.length && !picked.length ? <Link replace ref={next} className={controls.primary} to={nextHref} state={journey}>{scopedRepo ? "Open dashboard" : "Continue"}</Link> :
+      {including && !picked.length && !saving ? <Link replace className={controls.primary} to={nextHref} state={journey}>{scopedRepo ? "Open dashboard" : "Continue"}</Link> :
         <button className={controls.primary} type="button" disabled={!!reason} aria-describedby={reason ? reasonId : undefined}
           onClick={() => void choose(true)}>Start analysis</button>}
-      {reason && !complete && !allStarted && <p id={reasonId} className={styles.actionNote} role="status">
+      {reason && !allStarted && <p id={reasonId} className={styles.actionNote} role="status">
         {reason}{canRecheck && <> <button className={controls.textButton} type="button" onClick={recheck}>Check again</button></>}
       </p>}
     </div>}
     {feedback && <p ref={message} tabIndex={-1} role="status">{feedback}</p>}
-    {including && <section aria-label="Live Deep analysis">
-      <h2>Follow Deep analysis</h2>
-      <ul className={styles.liveLinks} role="list">{activeRows.map(({ repo }) => <li key={repo.id}><Link to={liveHref(repo.id)}>{repo.name}</Link></li>)}</ul>
-    </section>}
   </SetupFrame>;
 }

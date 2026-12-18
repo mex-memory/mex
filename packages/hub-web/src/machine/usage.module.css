@@ -25,11 +25,17 @@
 .heading { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 4px 12px; }
 .heading button { min-height: 24px; padding: 0; color: var(--link); font-size: 13px; }
 
+.refresh { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+.refresh > div { flex: 1 1 26rem; }
+.refresh [role="alert"] { color: var(--destructive); }
+.limit { display: grid; gap: 6px; border-top: 1px solid var(--border); padding-top: 12px; }
+.limit h3 { margin: 0; font-size: 14px; font-weight: 600; }
+.limit summary { color: var(--link); cursor: pointer; }
+.limit details[open] summary { margin-bottom: 4px; }
+
 .chart { display: grid; grid-template-columns: auto minmax(0, 1fr); margin-top: 4px; }
 .chart text { fill: var(--muted-foreground); font-family: inherit; font-size: 11px; }
-.chart .limitLabel { fill: var(--text-secondary); font-size: 12px; }
 .gridLine { stroke: var(--border-strong); }
-.limitLine { stroke: var(--brand); stroke-width: 1.5; stroke-dasharray: 5 3; }
 .bar { fill: var(--chart-given); }
 .axis { overflow: visible; }
 

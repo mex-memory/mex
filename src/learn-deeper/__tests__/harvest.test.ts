@@ -305,9 +305,13 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
     if (query.includes("HarvestThreadPages(")) {
       const rest = data.merged.reviewThreads.nodes.slice(4);
       if (deep) {
-        // Page after page: the last thread is on the third, and the pages never end.
+        // The only extra human thread is on the final page, past the old five-page limit.
         const at = Number(/^page-(\d+)$/u.exec(variables.a0 ?? "")?.[1] ?? 1);
-        return Response.json({ data: { repository: { p0: { reviewThreads: { nodes: at === 3 ? [{ ...data.merged.reviewThreads.nodes[0], id: "PRRT_fixture9" }] : [], totalCount: 99, pageInfo: { hasNextPage: true, endCursor: `page-${at + 1}` } } } } } });
+        const nodes = Array.from({ length: at === 8 ? 3 : 12 }, (_, index) => at === 8 && index === 2
+          ? { ...data.merged.reviewThreads.nodes[0], id: "PRRT_fixture9" }
+          : { id: `empty_${at}_${index}`, comments: { nodes: [] } });
+        return Response.json({ data: { repository: { p0: { reviewThreads: { nodes, totalCount: 99,
+          pageInfo: { hasNextPage: at < 8, endCursor: `page-${at + 1}` } } } } } });
       }
       expect(variables.a0).toBe("fixture-page");
       return Response.json({ data: { repository: { p0: { reviewThreads: { nodes: rest,
@@ -324,7 +328,7 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
         ] } }]));
       return Response.json({ data: { repository } });
     }
-    if (query.includes("reviewThreads") && query.includes("mergeCommit{oid}")) {
+    if (query.includes("reviewThreads") && query.includes("mergeCommit{oid parents(")) {
       expect(query).toContain("pullRequestReview{authorCanPushToRepository author{login}}");
       expect(query).toContain("id path isOutdated line originalLine startLine originalStartLine diffSide");
     }
@@ -333,7 +337,7 @@ function forge({ paging = false, weekly = false, issue = false, reverts = false,
       expect(query).toContain("id path isOutdated isResolved");
     }
     // A merged change asks for its merge and head commits; a closed one only for its state.
-    if (query.includes("pullRequest(number:")) expect(query).toMatch(/mergeCommit\{oid\} headRefOid|closedAt state/u);
+    if (query.includes("pullRequest(number:")) expect(query).toMatch(/mergeCommit\{oid parents\(first:1\)\{nodes\{oid\}\}\} headRefOid|closedAt state/u);
     const repository = Object.fromEntries([...query.matchAll(/p(\d+):(?:pullRequest|issue)\(number:(\d+)\)/gu)].map(([, index, value]) => {
       const row = [...merged, ...data.closed, ...issues].find(row => row.number === Number(value));
       if (paging && row?.number === 31) {
@@ -612,6 +616,7 @@ describe("harvest", () => {
     const opts = options({ ...reviewWindow, agent: "codex" });
     const plan = await planHarvest(opts, deps);
     expect(plan.budget).toBe("unlimited");
+    expect(plan.requestBudget).toBe("unlimited");
     expect(Number.isSafeInteger(plan.estimate)).toBe(true);
     expect(Number.isSafeInteger(plan.ceiling)).toBe(true);
     const capture: harvestIndex.HarvestCapture = {
@@ -686,12 +691,12 @@ describe("harvest", () => {
     expect(both.gaps.some(gap => gap.includes("share of the estimated token budget"))).toBe(false);
   }, GIT_FIXTURE_TIMEOUT);
 
-  it("reads a long change's threads page by page, and stops at the fifth", async () => {
+  it("reads all of a long change's thread pages, including a final decision beyond the fifth", async () => {
     const deps = forge({ paging: true, deep: true });
     const { candidates, gaps } = await drain(options(reviewWindow), deps);
     expect(candidates.some(candidate => candidate.id === "gh:thread:PRRT_fixture9")).toBe(true);
-    expect(deps.captures.filter(query => query === "query HarvestThreadPages")).toHaveLength(4);
-    expect(gaps.some(gap => /^The thread page limit left \d+ review threads unread\.$/u.test(gap))).toBe(true);
+    expect(deps.captures.filter(query => query === "query HarvestThreadPages")).toHaveLength(8);
+    expect(gaps.some(gap => gap.includes("review threads unread") || gap.includes("incomplete list"))).toBe(false);
     // Nothing is asked for once the request budget is spent.
     const short = forge({ paging: true, deep: true });
     await drain(options({ ...reviewWindow, requestBudget: 4 }), short);
@@ -776,7 +781,7 @@ it("counts presentation characters and charges review pairs and document input t
   expect(projectHarvestSpend(longer, "claude")).toBeGreaterThan(projectHarvestSpend(bare, "claude"));
 });
 
-it("caps reviewed-file requests per batch and caches missing files", async () => {
+it("reads every distinct reviewed file in a batch and caches missing files", async () => {
   const gaps = new Gaps();
   const get = vi.fn(async (_path: string) => undefined);
   const read = reviewedFiles({ repo: source, get }, () => true, gaps);
@@ -784,9 +789,9 @@ it("caps reviewed-file requests per batch and caches missing files", async () =>
   await read(commit, "src/first.ts");
   await read(commit, "src/first.ts");
   for (let i = 0; i < 8; i++) await read(commit, `src/example-${i}.ts`);
-  expect(get).toHaveBeenCalledTimes(8);
+  expect(get).toHaveBeenCalledTimes(9);
   expect(get.mock.calls.filter(([path]) => path.includes("first.ts"))).toHaveLength(1);
-  expect(gaps.list()).toContain("Some reviewed files exceeded the forge request budget.");
+  expect(gaps.list()).toEqual(["Some reviewed files could not be read from GitHub."]);
 });
 
 it("estimates each v2.2 stage and has no baseline spend for an empty run", () => {
