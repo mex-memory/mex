@@ -927,6 +927,9 @@ div:has(> .page) {
     --detail-gap: 16px;
     position: sticky;
     top: var(--detail-top);
+    align-content: start;
+    min-height: min(var(--detail-height, 0px), max(220px, calc(100vh - var(--detail-top) - var(--detail-gap))));
+    min-height: min(var(--detail-height, 0px), max(220px, calc(100dvh - var(--detail-top) - var(--detail-gap))));
   }
 
   .detailCard {
@@ -958,6 +961,8 @@ div:has(> .page) {
   .detailScroll {
     min-height: 0;
     overflow-y: auto;
+    overflow-anchor: none;
+    scrollbar-gutter: stable;
     scrollbar-width: thin;
     scrollbar-color: var(--border-strong) transparent;
   }

@@ -68,7 +68,7 @@ function WeeklyTable({ weeks }: Pick<MachineUsage, "weeks">) {
   );
 }
 
-const workMode = { requested: "At your request", automatic: "Automatic", both: "Requested and automatic" };
+const workMode = { requested: "You", automatic: "mex (automatic)", both: "You and mex" };
 
 function comparisonNote({ baseline, percent }: MachineUsage) {
   if (baseline === "partial") return "mex has read only part of your session history. Refresh usage again to include more.";
@@ -132,7 +132,7 @@ export function UsageContent({ usage, scoped, refresh }: {
         <h2 id="job-usage-title">By job, last 4 weeks</h2>
         <table className={styles.table} aria-labelledby="job-usage-title">
           <thead><tr><th scope="col">Job</th><th scope="col">Agent</th>
-            {haveModes && <th scope="col">How it ran</th>}
+            {haveModes && <th scope="col">Started by</th>}
             {percent !== null && <th scope="col">Share of your use</th>}
           </tr></thead>
           <tbody>{jobs.map(job => (

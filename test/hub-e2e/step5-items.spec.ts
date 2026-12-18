@@ -228,6 +228,47 @@ async function saveEdit(page: Page, text: string, oneLine: string) {
   await page.getByRole("button", { name: "Save", exact: true }).click();
 }
 
+test("scrolling the Knowledge list keeps a stable page and a readable panel for suggestions and saved rules", async ({ page }) => {
+  const f = fixture();
+  try {
+    const repo = f.repo("one-result");
+    const suggestion = "Keep the component API consistent with the other adapters by returning an element directly and letting the renderer handle its children.";
+    const saved = "Validate inputs before rendering.";
+    const body = "Check the existing adapters and verify the renderer against the integration tests. ".repeat(8);
+    f.seed(repo, "mx_deep" + "a".repeat(32), body, { mex: {
+      one_line: suggestion, status: "proposed", evidence: "review",
+      source: { type: "review", producer: "learn-deeper", ref: "https://github.com/example/repo/pull/42", quote: suggestion },
+    } });
+    f.seed(repo, "mx_saved" + "b".repeat(32), body, { mex: { one_line: saved } });
+    await page.setViewportSize({ width: 1366, height: 680 });
+    const base = await f.start(page, repo);
+    for (const [title, query] of [[suggestion, "status=proposed"], [saved, "view=list"]] as const) {
+      await page.goto(base + "/items?" + query);
+      await table(page).getByRole("link", { name: title, exact: true }).click();
+      const detail = panel(page, title);
+      const reader = detail.getByRole("group", { name: "Read item" });
+      const edit = detail.getByRole("button", { name: "Edit", exact: true });
+      await expect(edit).toBeInViewport({ ratio: 1 });
+      await page.evaluate(async () => { await document.fonts.ready; window.scrollTo(0, 0); });
+      const bounds = () => page.evaluate(() => document.documentElement.scrollHeight - window.innerHeight);
+      const extent = await bounds();
+      expect(extent).toBeGreaterThan(120);
+      await table(page).hover();
+      await page.mouse.wheel(0, 120);
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBeGreaterThanOrEqual(119);
+      await expect(edit).toBeInViewport({ ratio: 1 });
+      expect(await bounds()).toBe(extent);
+      expect(await reader.evaluate(el => el.scrollTop)).toBe(0);
+      await reader.evaluate(el => { el.scrollTop = 80; });
+      await page.mouse.wheel(0, -120);
+      await expect.poll(() => page.evaluate(() => window.scrollY)).toBe(0);
+      expect(await reader.evaluate(el => el.scrollTop)).toBe(80);
+      expect(await bounds()).toBe(extent);
+      await expect(edit).toBeInViewport({ ratio: 1 });
+    }
+  } finally { await f.close(); }
+});
+
 // Live saves finish after the worker writes and the hub refreshes the checkout.
 // Give those assertions the same budget as the equivalent CLI command.
 const afterWrite = { timeout: 12_000 };

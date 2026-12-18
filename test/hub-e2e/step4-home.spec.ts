@@ -474,20 +474,20 @@ test("G5 G6 L1 L6 M7 shares live action reasons, Stop confirmation and finished-
   await page.keyboard.press("Escape");
   data.state = "done";
   await refresh(page, "jobs");
-  await expect(page.getByRole("heading", { name: "Deep analysis finished: 31 rules" })).toBeVisible();
-  await expect(page.getByText("212 sources read · 30 live")).toBeVisible();
+  await expect(page.getByRole("heading", { name: "Deep analysis finished" })).toBeVisible();
+  await expect(page.getByText("30 live rules · 212 sources read")).toBeVisible();
   await expect(page.getByText("Where these rules would have applied")).toBeVisible();
   await expect(page.getByText("Should every route validate a response body?")).toHaveCount(0);
   await expect(page.getByRole("listitem").filter({ hasText: "abcdef1" })).toContainText(ruleText);
   await open(second, home);
-  await expect(second.getByRole("heading", { name: "Deep analysis finished: 31 rules" })).toBeVisible();
+  await expect(second.getByRole("heading", { name: "Deep analysis finished" })).toBeVisible();
   await page.getByRole("link", { name: "See the rules" }).click();
   await expect.poll(() => data.opened).toBe(true);
   await refresh(second, "jobs");
-  await expect(second.getByRole("heading", { name: "Deep analysis finished: 31 rules" })).toHaveCount(0);
+  await expect(second.getByRole("heading", { name: "Deep analysis finished" })).toHaveCount(0);
   await open(second, home);
   await expect(second.getByRole("heading", { name: "Latest sessions" })).toBeVisible();
-  await expect(second.getByRole("heading", { name: "Deep analysis finished: 31 rules" })).toHaveCount(0);
+  await expect(second.getByRole("heading", { name: "Deep analysis finished" })).toHaveCount(0);
 });
 
 test("L2–L7 uses plain job descriptions, safe copy details, progress counts and an idle schedule", async ({ page, context }) => {
@@ -541,7 +541,7 @@ for (const [width, theme] of [[1440, "light"], [1440, "dark"], [360, "light"], [
       await expect(page.getByRole("heading", { name: variant === "all-repos" ? "Workspace" : api.name, exact: true })).toBeVisible();
       await expect(page.getByText("Up to date", { exact: true })).toBeVisible();
       if (variant === "live") await expect(deepCard(page)).toBeVisible();
-      if (variant === "finished") await expect(page.getByRole("heading", { name: "Deep analysis finished: 31 rules" })).toBeVisible();
+      if (variant === "finished") await expect(page.getByRole("heading", { name: "Deep analysis finished" })).toBeVisible();
       if (variant === "updating") await expect(page.getByText("Activity updating…")).toBeVisible();
       if (variant === "just-set-up") {
         await expect(page.getByText("No agent sessions in the last 7 days.")).toBeVisible();

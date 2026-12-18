@@ -1,6 +1,6 @@
 import { useQueryClient } from "@tanstack/react-query";
 import type { MachineDeepRun, MachineProject } from "@mex/hub-contracts/machine";
-import { ArrowRight, ArrowUpRight, BookOpen, Check, CircleHelp, CircleMinus, GitPullRequest, ScanLine } from "lucide-react";
+import { ArrowRight, ArrowUpRight, BookOpen, Check, GitPullRequest, ScanLine } from "lucide-react";
 import { useEffect, useId, useRef, useState, type RefObject } from "react";
 import { Link, useLocation } from "react-router-dom";
 import {
@@ -10,7 +10,7 @@ import {
 import type { MachineJobActionRequest } from "@mex/hub-contracts/machine";
 import { HubProblemError, jobActionRequest, postJobAction } from "./api";
 import type { ControlConnection } from "./data";
-import { analysisResultDetail, analysisResultTitle, deepOfferHref, proposalSearch } from "./deep-analysis-links";
+import { analysisResultDetail, analysisResultTitle, deepOfferHref, liveExamples, proposalSearch } from "./deep-analysis-links";
 import { jobHash } from "./job-links";
 import { JobStateBadge } from "./JobStatus";
 import { dashboardPath } from "./routes";
@@ -21,13 +21,6 @@ import { HubPageHeader } from "./ui";
 import { resumeTime } from "./local-time";
 import controls from "./analysis-actions.module.css";
 import styles from "./deep-analysis.module.css";
-
-const ruleStates = {
-  checking: { icon: ScanLine, label: "Being checked" },
-  trial: { icon: Check, label: "Live" },
-  question: { icon: CircleHelp, label: "Needs your input" },
-  dropped: { icon: CircleMinus, label: "Not added" },
-};
 
 function Progress({ run, compact, children }: { run: MachineDeepRun; compact?: boolean; children?: React.ReactNode }) {
   const { state, progress, stage, current } = run;
@@ -53,41 +46,24 @@ function statusOf(run: MachineDeepRun) {
   return run.state === "queued" ? "Queued to start." : run.state === "running" ? run.stage ?? "Starting Deep analysis" : "";
 }
 
-function SourceDetails({ run }: { run: MachineDeepRun }) {
-  if (!run.gaps?.length) return null;
-  const sections = [
-    { cause: undefined, title: "Source availability" },
-    { cause: "limit", title: "Reading limits" },
-    { cause: "excluded", title: "Intentional exclusions" },
-    { cause: "unverified", title: "Unverified details" },
-  ].map(group => ({ ...group, items: run.gaps!.filter(item => item.cause === group.cause) }))
-    .filter(group => group.items.length);
-  return <details className={styles.coverage}>
-    <summary>Source details</summary>
-    {sections.map(({ title, items }) => <div key={title}>
-      {sections.length > 1 && <h4>{title}</h4>}
-      <dl>{items.map(({ label, detail }) => <div key={label}>
-        <dt>{label}</dt>
-        <dd>{detail}</dd>
-      </div>)}</dl>
-    </div>)}
-  </details>;
+function itemHref(repoId: string, entryId: string, search: string) {
+  return dashboardPath("items", repoId) + "/" + encodeURIComponent(repoId + ":onlyYou:" + entryId) + search;
 }
 
 function RuleRows({ rows, repoId, search }: { rows: MachineDeepRun["rules"]; repoId: string; search: string }) {
   return <ul className={styles.ruleList} role="list">
-    {rows.map(({ id, text, status, reason, entryId }) => {
-      const { icon: Icon, label } = ruleStates[status];
+    {rows.map(({ id, text, status, entryId }) => {
+      if (status !== "trial" && status !== "checking") return null;
+      const Icon = status === "trial" ? Check : ScanLine;
       return <li key={id}>
         <div className={styles.ruleText}>
-          {entryId && status !== "dropped" ?
-            <Link className={styles.ruleLink} to={`${dashboardPath("items", repoId)}/${encodeURIComponent(repoId + ":onlyYou:" + entryId)}${status === "question" ? proposalSearch(search) : search}`}>
+          {entryId ?
+            <Link className={styles.ruleLink} to={itemHref(repoId, entryId, search)}>
               <CodeText text={text} />{" "}<ArrowUpRight aria-hidden="true" />
             </Link> :
             <strong><CodeText text={text} /></strong>}
-          {reason && <p>{reason}</p>}
         </div>
-        <span className={styles.ruleState} data-state={status}><Icon aria-hidden="true" />{status === "question" && !entryId ? "Unresolved" : label}</span>
+        <span className={styles.ruleState} data-state={status}><Icon aria-hidden="true" />{status === "trial" ? "Live" : "Being checked"}</span>
       </li>;
     })}
   </ul>;
@@ -132,6 +108,7 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
   const keep = useRef<HTMLButtonElement>(null);
   const status = useRef<HTMLParagraphElement>(null);
   const statusId = useId();
+  const reviewId = useId();
   const title = useRef<HTMLHeadingElement>(null);
   const confirmed = useRef(false);
   const done = run.state === "done" || run.state === "done with gaps";
@@ -145,9 +122,9 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
   const controlsLocked = !!busy || !!run.pending;
   const quietStatus = done || (!message && !run.pending && !busy && (run.wait?.ahead || (run.state === "running" && !run.wait)));
   const stableStatus = run.wait?.ahead ? run.wait.reason : statusOf(run);
-  const questions = run.rules.filter(rule => rule.status === "question" && rule.entryId);
-  const shownRules = run.rules.filter(rule => !(done && rule.status === "dropped") && !(rule.status === "question" && rule.entryId));
-  const dropped = done && !compact ? run.rules.filter(rule => rule.status === "dropped") : [];
+  const questions = run.rules.flatMap(rule => rule.status === "question" && rule.entryId ? [{ ...rule, entryId: rule.entryId }] : []);
+  const shownRules = run.rules.filter(rule => rule.status === "trial" || (!done && rule.status === "checking"));
+  const examples = compact ? [] : liveExamples(run);
 
   async function action(kind: MachineJobActionRequest["action"]) {
     if (inFlight.current || controlsLocked) return;
@@ -174,8 +151,6 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
     }
   }
 
-  const outcome = run.outcome;
-  const missingDrops = done && !compact && outcome && outcome.dropped > dropped.length;
   const result = done && analysisResultDetail(run);
   const heading = done ? analysisResultTitle(run) : compact && run.state === "running" && !run.wait ? "Deep analysis is learning your team’s rules" : "Deep analysis";
   const note = busy === "stop" ? "Stopping and removing the rules added by this run."
@@ -210,10 +185,8 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
       </Progress>}
       {result && <p>{result}</p>}
       {done && run.recovery && <p role="alert">{run.recovery}</p>}
-      {done && !compact && <SourceDetails run={run} />}
       {done && run.rulesIncomplete && <p>Only part of this run’s rule list is available. <Link to={dashboardPath("items", project.id) + search}>See current items in Knowledge</Link></p>}
-      {missingDrops && !dropped.length && <p>mex didn’t save why these suggestions weren’t added.</p>}
-      {(isStopped || done) && <Link to={deepOfferHref(project.id, search)}>Run Deep analysis again</Link>}
+      {(isStopped || stoppedEarly) && <Link to={deepOfferHref(project.id, search)}>Run Deep analysis again</Link>}
       {active && <div className={controls.actions}>
         {compact && rulesHref && <Link className={controls.primary} to={rulesHref}>{shownRules.length ? "See the rules" : "View progress"}</Link>}
         {failed ? run.canRetry && <button className={controls.primary} aria-describedby={controlsLocked ? statusId : undefined} disabled={controlsLocked} type="button" onClick={() => void action("reset")}>Try again</button>
@@ -223,31 +196,31 @@ export function LiveRun({ project, run, live, compact, showRepo, rulesFound, rul
           onClick={() => { confirmed.current = false; setDialog(true); }}>Stop</button>
       </div>}
     </section>
-    {!compact && !!questions.length && <section aria-label="Questions for you">
-      <h3>Questions for you</h3>
-      <p className={styles.explainer}>Open a suggestion to use it, edit it or dismiss it. Your agents won’t use it until you approve it.</p>
-      <RuleRows rows={questions} repoId={project.id} search={search} />
+    {!compact && !!questions.length && <section aria-labelledby={reviewId}>
+      <h3 id={reviewId}>{questions.length.toLocaleString()} {questions.length === 1 ? "suggestion needs" : "suggestions need"} your input</h3>
+      <p className={styles.explainer}>You can edit or dismiss each suggestion. Your agents only use the ones you accept.</p>
+      <ul className={styles.ruleList} role="list">
+        {questions.map(({ id, text, entryId }) => <li className={styles.suggestion} key={id}>
+          <Link className={styles.reviewLink} to={itemHref(project.id, entryId, proposalSearch(search))}>
+            <span className={styles.ruleText}><CodeText text={text} /></span>
+            <span className={styles.ruleState}>Review <ArrowRight aria-hidden="true" /></span>
+          </Link>
+        </li>)}
+      </ul>
     </section>}
     {!compact && !!shownRules.length && <section aria-label="Rules from this run">
       <h3>{stoppedEarly ? "Rules saved before the interruption" : done ? "Rules when this run finished" : "Rules as mex finds them"}</h3>
       <RuleRows rows={shownRules} repoId={project.id} search={search} />
     </section>}
-    {!compact && !!run.wouldFire?.length && <section aria-label="Where these rules would have applied">
+    {!!examples.length && <section aria-label="Where these rules would have applied">
       <h3>Where these rules would have applied</h3>
-      <ul className={styles.ruleList} role="list">{run.wouldFire.map(({ entryId, path, commit, line }) => {
-        const rule = run.rules.find(item => item.entryId === entryId)?.text;
-        return <li key={entryId}><div className={styles.ruleText}>
-          {rule && <strong><CodeText text={rule} /></strong>}
+      <ul className={styles.ruleList} role="list">{examples.map(({ entryId, text, path, commit, line }) => (
+        <li key={entryId}><div className={styles.ruleText}>
+          <strong><CodeText text={text} /></strong>
           <p><code>{commit} · {path}{line ? `:${line}` : ""}</code></p>
-        </div></li>;
-      })}</ul>
+        </div></li>
+      ))}</ul>
     </section>}
-    {!!dropped.length && <details className={styles.dropped}>
-      <summary>{missingDrops
-        ? `Why suggestions weren’t added (${dropped.length.toLocaleString()} of ${outcome.dropped.toLocaleString()} shown)`
-        : dropped.length === 1 ? "Why this suggestion wasn’t added" : `Why these suggestions weren’t added (${dropped.length.toLocaleString()})`}</summary>
-      <RuleRows rows={dropped} repoId={project.id} search={search} />
-    </details>}
     <DeepStopDialog open={dialog} afterBatch={run.state === "running"} onOpenChange={setDialog} initialFocus={keep}
       finalFocus={() => confirmed.current ? title.current : stop.current} onConfirm={() => {
         confirmed.current = true;

@@ -398,6 +398,7 @@ test("K1 follows progress without announcing each count and restores keyboard fo
   await expect(page.getByRole("link", { name: "Leave migrations reversible." })).toHaveAttribute("href", /onlyYou%3Amx_trial01/u);
   await expect(page.getByText("Live", { exact: true })).toBeVisible();
   await expect(page.getByRole("main")).not.toContainText(/\btrials?\b/iu);
+  await expect(page.getByRole("main")).not.toContainText(/Keep names short|Not added|It doesn’t say what to do/iu);
   await capture(page, "deep-live-running");
   await axe(page);
   const pause = page.getByRole("button", { name: "Pause", exact: true });
@@ -436,7 +437,7 @@ const scenes: Array<[string, MachineDeepRun, string]> = [
   ["waiting", { ...running, state: "queued", current: undefined, progress: undefined, rules: [], wait: { reason: "Another repo is first in line.", ahead: { name: "acme/web" }, position: 2 } }, "Waiting in line"],
   ["limit", { ...running, state: "waiting", current: undefined, wait: { reason: "Limit reached.", until: at } }, "Limit reached."],
   ["finished", { ...running, state: "done", current: undefined, progress: undefined, outcome: { sources: 25, learned: 2, trials: 1, dropped: 1 }, rules: rules.slice(1), questions: [rules[3]!],
-    wouldFire: [{ entryId: "mx_trial01", path: "src/api.ts", commit: "aabbccd" }] }, "Deep analysis finished: 2 rules"],
+    wouldFire: [{ entryId: "mx_trial01", path: "src/api.ts", commit: "aabbccd" }] }, "Deep analysis finished"],
   ["failed", { ...running, state: "failed", current: undefined, progress: undefined, error: "The selected agent took too long to answer.", canRetry: true }, "The selected agent took too long to answer."],
 ];
 for (const [name, run, label] of scenes) {
@@ -450,26 +451,16 @@ for (const [name, run, label] of scenes) {
     if (name === "no new rules") {
       await expect(page.locator('[data-phase="done"]').getByText("Finished", { exact: true })).toBeVisible();
       await expect(page.getByRole("link", { name: "View job" })).toHaveAttribute("href", /\/activity\/jobs.*#job-analysis$/);
-      await expect(page.getByText(/391 sources read · 42 suggestions not added/)).toBeVisible();
-      await expect(page.getByRole("main")).not.toContainText(/with gaps|skipped sources|details weren’t saved/iu);
+      await expect(page.getByText("391 sources read")).toBeVisible();
+      await expect(page.getByRole("main")).not.toContainText(/with gaps|skipped sources|details weren’t saved|not added|Keep names short|It doesn’t say|Run Deep analysis again|Source details/iu);
       await expect(page.getByRole("region", { name: "Rules from this run" })).toHaveCount(0);
-      const reason = page.getByText("It doesn’t say what to do or when.").last();
-      await expect(reason).toBeHidden();
-      const summary = page.getByText("Why these suggestions weren’t added (42)");
-      await summary.focus();
-      await page.keyboard.press("Enter");
-      await expect(reason).toBeVisible();
-      await page.keyboard.press("Enter");
-      await expect(reason).toBeHidden();
-      await expect(page.getByRole("link", { name: "Run Deep analysis again" })).toBeVisible();
     }
     if (name === "finished") {
-      await expect(page.getByText("25 sources read · 1 live · 1 needs your input · 1 suggestion not added")).toBeVisible();
-      await expect(page.getByText("Why this suggestion wasn’t added")).toBeVisible();
-      await expect(page.getByText("Keep names short.")).toBeHidden();
-      const questions = page.getByRole("region", { name: "Questions for you" });
-      await expect(questions.getByRole("link")).toHaveAttribute("href", /mx_trial02\?status=proposed$/);
-      await expect(page.locator('section[aria-label="Questions for you"] + section')).toHaveAttribute("aria-label", "Rules from this run");
+      await expect(page.getByText("1 live rule · 25 sources read")).toBeVisible();
+      await expect(page.getByRole("main")).not.toContainText(/not added|weren’t added|Keep names short|Run Deep analysis again/iu);
+      const questions = page.getByRole("region", { name: "1 suggestion needs your input" });
+      await expect(questions.getByRole("link", { name: /Should queue workers retry a timeout twice.*Review/ })).toHaveAttribute("href", /mx_trial02\?status=proposed$/);
+      await expect(page.getByRole("heading", { level: 3 }).first()).toHaveText("1 suggestion needs your input");
       const example = page.getByRole("region", { name: "Where these rules would have applied" });
       await expect(example.getByText("Leave migrations reversible.")).toBeVisible();
       await expect(example.locator("code")).toHaveCSS("font-family", /^"IBM Plex Mono"/u);
@@ -478,7 +469,39 @@ for (const [name, run, label] of scenes) {
   });
 }
 
-test("shows coverage separately from dropped candidates and discloses missing results", async ({ page }) => {
+test("offers review for the three pending suggestions without asking about rejected ones", async ({ page }) => {
+  const pending = ["Validate route parameters.", "Encode named paths.", "Keep empty segments."].map((text, index) =>
+    ({ ...rules[3]!, id: "pending-" + index, entryId: "mx_pending" + index, text }));
+  const rejected = Array.from({ length: 14 }, (_, index) =>
+    ({ ...rules[2]!, id: "drop-" + index, entryId: "mx_ignored" + index }));
+  const live = Array.from({ length: 44 }, (_, index) =>
+    ({ ...rules[1]!, id: "live-" + index, entryId: "mx_saved" + index, text: "Verify route " + index }));
+  await fixtures(page, { run: {
+    ...running, state: "done with gaps", progress: undefined, current: undefined,
+    outcome: { sources: 887, learned: 47, trials: 44, dropped: 14 },
+    rules: [...rejected, ...live, ...pending], questions: pending,
+    gaps: [{ label: "Permissions", cause: "unverified", detail: "Unable to check reviewer permissions." }],
+    wouldFire: [{ entryId: "mx_ignored1", path: "ignored.ts", commit: "aabbccd" }],
+  } });
+  await open(page, livePath);
+  const report = page.getByRole("article", { name: "Deep analysis" });
+  await expect(report.getByText("44 live rules · 887 sources read")).toBeVisible();
+  const review = report.getByRole("region", { name: "3 suggestions need your input" });
+  await expect(review.getByRole("link")).toHaveCount(3);
+  for (const [index, rule] of pending.entries()) {
+    const link = review.getByRole("link").nth(index);
+    await expect(link).toContainText(rule.text);
+    await expect(link).toContainText("Review");
+    await expect(link).toHaveAttribute("href", "/repos/" + first.id + "/knowledge/items/" +
+      encodeURIComponent(first.id + ":onlyYou:" + rule.entryId) + "?status=proposed");
+  }
+  await expect(review.getByRole("link").first()).toBeInViewport();
+  await expect(report.getByRole("region", { name: "Rules from this run" }).getByRole("link")).toHaveCount(44);
+  await expect(report).not.toContainText(/Source details|permissions|47 rules|not added|Keep names short|ignored.ts|Run Deep analysis again/iu);
+  await axe(page);
+});
+
+test("keeps internal exclusions out of completed runs and links to the available rules", async ({ page }) => {
   await page.setViewportSize({ width: 360, height: 900 });
   await fixtures(page, { run: {
     ...running, state: "done with gaps", rulesIncomplete: true,
@@ -491,20 +514,12 @@ test("shows coverage separately from dropped candidates and discloses missing re
   } });
   await open(page, livePath);
   const report = page.getByRole("article", { name: "Deep analysis" });
-  await expect(report.getByText("125 sources read · 70 live · 8 suggestions not added")).toBeVisible();
+  await expect(report.getByText("70 live rules · 125 sources read")).toBeVisible();
   await expect(report.getByRole("progressbar")).toHaveCount(0);
   await expect(report).not.toContainText(/with gaps|this run has gaps/iu);
   await expect(report.getByText(/Only part of this run’s rule list/)).toBeVisible();
   await expect(report.getByRole("link", { name: "See current items in Knowledge" })).toHaveAttribute("href", /\/knowledge\/items/u);
-  const more = report.getByText("Source details");
-  await expect(report.getByText(/Privacy checks kept/)).toBeHidden();
-  await more.focus();
-  await page.keyboard.press("Enter");
-  await expect(report.getByRole("heading", { name: "Intentional exclusions" })).toBeVisible();
-  await expect(report.getByRole("heading", { name: "Reading limits" })).toBeVisible();
-  await expect(report.locator("dd").filter({ hasText: /excluded 12 older pull requests/ })).toBeVisible();
-  await expect(report.getByText(/Privacy checks kept/)).toBeVisible();
-  await expect(report.getByText("Why suggestions weren’t added (1 of 8 shown)")).toBeVisible();
+  await expect(report).not.toContainText(/Source details|Privacy checks|Reading limits|Intentional exclusions|Unverified details|Keep names short|Not added|weren’t added|Run Deep analysis again/iu);
   await expect(report.getByText("Live", { exact: true })).toBeVisible();
   await expect(report).not.toContainText(/\btrials?\b/iu);
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);

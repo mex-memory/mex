@@ -19,7 +19,8 @@ it("keeps real job information and separates the weekly automatic limit when a p
   const jobs = within(screen.getByRole("table", { name: "By job, last 4 weeks" }));
   expect(jobs.getByText("Deep analysis · hono")).toBeVisible();
   expect(jobs.getByText("Claude Code")).toBeVisible();
-  expect(jobs.getByText("At your request")).toBeVisible();
+  expect(jobs.getByRole("columnheader", { name: "Started by" })).toBeVisible();
+  expect(jobs.getByRole("cell", { name: "You" })).toBeVisible();
   expect(jobs.queryByText(/Unknown|Share of your use|Total|0%/u)).toBeNull();
   expect(screen.getByText(/No other agent use was found in this profile/u)).toBeVisible();
   expect(screen.getByRole("heading", { name: "Automatic work · 3% limit across all repos" })).toBeVisible();

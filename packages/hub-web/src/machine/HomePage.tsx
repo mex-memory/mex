@@ -12,7 +12,7 @@ import { getUsage } from "./activity-api";
 import { requestJson } from "./api";
 import { queryOptions, type ControlConnection } from "./data";
 import { useDeepRun } from "./useDeepRun";
-import { analysisResultDetail, analysisResultTitle, deepOfferHref, proposalSearch } from "./deep-analysis-links";
+import { analysisResultDetail, analysisResultTitle, deepOfferHref, liveExamples, proposalSearch } from "./deep-analysis-links";
 import { ActivityChart, KnowledgeChart } from "./HomeCharts";
 import { jobHash, runHref } from "./job-links";
 import { jobIsActive, jobLabel, jobProgressPercent, JobStatus, statusLabel } from "./JobStatus";
@@ -193,13 +193,14 @@ function SessionRows({ sessions, repos, href, setUpAt }: {
 
 function FinishedRun({ run, repo, href }: { run: MachineDeepRun; repo?: string; href: string }) {
   const detail = analysisResultDetail(run);
+  const examples = liveExamples(run);
   return <HomeCard className={styles.deep} title={analysisResultTitle(run)}>
     {repo && <p className={styles.muted}><code>{repo}</code></p>}
     {detail && <p>{detail}</p>}
     {run.recovery && <p>{run.recovery}</p>}
-    {!!run.wouldFire?.length && <><h3>Where these rules would have applied</h3><ul>
-      {run.wouldFire.map(({ entryId, commit, path, line }) => <li key={entryId}>
-        {run.rules.find(rule => rule.entryId === entryId)?.text} <code>{commit} · {path}{line ? ":" + line : ""}</code></li>)}
+    {!!examples.length && <><h3>Where these rules would have applied</h3><ul>
+      {examples.map(({ entryId, text, commit, path, line }) => <li key={entryId}>
+        {text} <code>{commit} · {path}{line ? ":" + line : ""}</code></li>)}
     </ul></>}
     <Link to={href}>{run.outcome?.learned ? "See the rules" : "View results"} <ArrowRight aria-hidden="true" /></Link>
   </HomeCard>;

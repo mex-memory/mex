@@ -26,18 +26,14 @@
 .ruleText strong { font-weight: 500; }
 .ruleState { display: inline-flex; align-items: center; gap: 5px; font-size: 13px; color: var(--muted-foreground); }
 .ruleState[data-state="trial"] svg { color: var(--success); }
-.ruleState[data-state="question"] svg { color: var(--warning); }
+.ruleList .suggestion { padding: 0; }
+.reviewLink { display: flex; align-items: center; gap: 8px 18px; flex-wrap: wrap; width: 100%; padding: 12px 16px; color: var(--foreground); text-decoration: none; }
+.reviewLink .ruleState { color: var(--link); font-weight: 500; }
+.reviewLink:hover, .reviewLink:focus-visible { background: var(--surface-subtle); }
+.reviewLink:focus-visible { outline: 2px solid var(--ring); outline-offset: -3px; border-radius: 8px; }
+.reviewLink:hover .ruleState, .reviewLink:focus-visible .ruleState { text-decoration: underline; text-underline-offset: 3px; }
 
 .explainer { color: var(--muted-foreground); margin: -4px 0 12px; font-size: 14px; }
-.coverage { border-top: 1px solid var(--border); padding-top: 12px; font-size: 14px; line-height: 1.5; }
-.coverage summary { cursor: pointer; width: fit-content; color: var(--link); }
-.coverage h4 { font-weight: 600; font-size: 15px; margin: 16px 0 0; }
-.coverage h4 + dl { margin-left: 6px; padding-left: 12px; border-left: 2px solid var(--border); }
-.coverage dl { display: grid; gap: 10px; margin: 10px 0 0; }
-.coverage dt { font-weight: 600; }
-.coverage dd { margin: 0; }
-.dropped summary { cursor: pointer; color: var(--link); padding-block: 8px; width: fit-content; }
-.dropped[open] summary { margin-bottom: 6px; }
 .stopAction { color: var(--foreground); background: var(--danger-soft); border-color: var(--destructive); }
 .stopAction:hover { color: var(--foreground); background: var(--muted); }
 

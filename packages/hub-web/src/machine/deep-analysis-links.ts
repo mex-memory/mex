@@ -15,20 +15,23 @@ export function proposalSearch(search: string) {
 
 export function analysisResultTitle(run: MachineDeepRun) {
   if (run.recovery) return "Deep analysis stopped early";
-  const count = run.outcome?.learned ?? 0;
-  if (!count) return "Deep analysis found no new rules";
-  return `Deep analysis finished: ${count.toLocaleString()} ${count === 1 ? "rule" : "rules"}`;
+  return run.outcome?.learned === 0 ? "Deep analysis found no new rules" : "Deep analysis finished";
 }
 
 export function analysisResultDetail(run: MachineDeepRun) {
-  const outcome = run.outcome;
-  if (!outcome) return "";
-  const { sources, dropped, trials } = outcome;
-  const pending = run.rules.filter(rule => rule.status === "question" && rule.entryId).length;
+  if (!run.outcome) return "";
+  const { sources, trials } = run.outcome;
   return [
+    trials && `${trials.toLocaleString()} live ${trials === 1 ? "rule" : "rules"}`,
     sources && `${sources.toLocaleString()} ${sources === 1 ? "source" : "sources"} read`,
-    trials && `${trials.toLocaleString()} live`,
-    pending && `${pending.toLocaleString()} ${pending === 1 ? "needs" : "need"} your input`,
-    dropped && `${dropped.toLocaleString()} ${dropped === 1 ? "suggestion" : "suggestions"} not added`,
   ].filter(Boolean).join(" · ");
+}
+
+// Examples can reference a suggestion that was declined or never published.
+export function liveExamples(run: MachineDeepRun) {
+  const live = new Map(run.rules.filter(rule => rule.status === "trial" && rule.entryId).map(rule => [rule.entryId, rule.text]));
+  return (run.wouldFire ?? []).flatMap(example => {
+    const text = live.get(example.entryId);
+    return text ? [{ ...example, text }] : [];
+  });
 }

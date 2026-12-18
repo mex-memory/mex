@@ -216,18 +216,34 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
   const dialogTrigger = useRef<HTMLButtonElement | null>(null);
   const forgetTrigger = useRef<HTMLButtonElement>(null);
   const column = useRef<HTMLDivElement>(null);
+  const card = useRef<HTMLElement>(null);
   const scroller = useRef<HTMLDivElement>(null);
   const content = useRef<HTMLDivElement>(null);
   const [moreBelow, setMoreBelow] = useState(false);
+
   const measureScroll = useCallback(() => {
-    const panel = column.current;
     const element = scroller.current;
-    if (!narrow && panel) {
-      const offset = Math.ceil(panel.getBoundingClientRect().top) + "px";
-      if (panel.style.getPropertyValue("--detail-offset") !== offset) panel.style.setProperty("--detail-offset", offset);
-    }
     setMoreBelow(!narrow && !!element && element.scrollHeight - element.clientHeight - element.scrollTop > 1);
   }, [narrow]);
+
+  const positionPanel = useCallback(() => {
+    const panel = column.current;
+    if (!panel || narrow) return;
+    const offset = Math.ceil(panel.getBoundingClientRect().top) + "px";
+    if (panel.style.getPropertyValue("--detail-offset") !== offset) panel.style.setProperty("--detail-offset", offset);
+  }, [narrow]);
+
+  const measurePanel = useCallback(() => {
+    const panel = column.current, box = card.current, reader = scroller.current;
+    if (!narrow && panel && box && reader) {
+      // Reserve the card's full footprint before scrolling. Otherwise the page
+      // grows one wheel tick at a time as the visible part of the card expands.
+      const height = box.offsetHeight + reader.scrollHeight - reader.clientHeight + "px";
+      if (panel.style.getPropertyValue("--detail-height") !== height) panel.style.setProperty("--detail-height", height);
+    }
+    measureScroll();
+    positionPanel();
+  }, [narrow, measureScroll, positionPanel]);
 
   useLayoutEffect(() => {
     if (item) return;
@@ -235,20 +251,21 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
     setForget(null);
     setReview(null);
   }, [item]);
-  useLayoutEffect(measureScroll);
+  useLayoutEffect(measurePanel);
   useLayoutEffect(() => {
     if (narrow) return;
-    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measureScroll);
+    const observer = typeof ResizeObserver === "undefined" ? undefined : new ResizeObserver(measurePanel);
+    if (card.current) observer?.observe(card.current);
     if (scroller.current) observer?.observe(scroller.current);
     if (content.current) observer?.observe(content.current);
-    window.addEventListener("scroll", measureScroll, { passive: true });
-    window.addEventListener("resize", measureScroll);
+    window.addEventListener("scroll", positionPanel, { passive: true });
+    window.addEventListener("resize", measurePanel);
     return () => {
       observer?.disconnect();
-      window.removeEventListener("scroll", measureScroll);
-      window.removeEventListener("resize", measureScroll);
+      window.removeEventListener("scroll", positionPanel);
+      window.removeEventListener("resize", measurePanel);
     };
-  }, [measureScroll, narrow]);
+  }, [measurePanel, narrow, positionPanel]);
 
   const returnToTrigger = () => {
     const trigger = dialogTrigger.current ?? forgetTrigger.current;
@@ -366,7 +383,7 @@ export function KnowledgeDetailPanel({ item, repo, backHref, titleRef, knowledge
   return (
     <div className={styles.detailColumn} ref={column}>
       {narrow && <Link className={`${shared.textLink} ${styles.back}`} to={backHref}><ArrowLeft aria-hidden="true" /> Knowledge</Link>}
-      <section aria-labelledby={titleId} className={styles.detailCard}>
+      <section aria-labelledby={titleId} className={styles.detailCard} ref={card}>
         <div className={styles.detailBody} data-more-below={moreBelow}>
           <div aria-label="Read item" className={styles.detailScroll} onScroll={measureScroll} ref={scroller} role="group" tabIndex={narrow ? undefined : 0}>
             <div ref={content}>
