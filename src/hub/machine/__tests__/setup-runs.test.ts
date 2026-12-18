@@ -5,7 +5,7 @@ import { once } from "node:events";
 import * as fs from "node:fs";
 import { tmpdir } from "node:os";
 import { join, parse, resolve } from "node:path";
-import { afterEach, beforeEach, expect, it, vi } from "vitest";
+import { afterEach, beforeAll, beforeEach, expect, it, vi } from "vitest";
 import { discoverFiles } from "../../../file-index/discover.js";
 import { buildIndex } from "../../../file-index/build.js";
 import { openIndex } from "../../../file-index/read.js";
@@ -57,6 +57,15 @@ function connect() {
   headers = { host: new URL(ADDRESS).host, origin: ADDRESS, "x-mex-csrf": session.csrfToken, "content-type": "application/json", cookie: `${sessions.cookieName}=${cookie}` };
   app = createMachineHubApp({ home, sessions, homeId: "test-setup-runs", version: "test", mode: "terminal", agentEntry: cli });
 }
+
+// Compile before redirecting HOME. Go's read-only module cache belongs
+// outside the temporary profile that each test removes.
+let setupBinary: string;
+beforeAll(async () => {
+  const directory = fs.mkdtempSync(join(tmpdir(), "mex-setup-hook-"));
+  setupBinary = await behaviorHookBinary(directory);
+  return () => fs.rmSync(directory, { recursive: true, force: true, maxRetries: 5 });
+}, 300_000);
 
 beforeEach(() => {
   temp = fs.realpathSync(fs.mkdtempSync(join(tmpdir(), "mex-quick-setup-")));
@@ -534,7 +543,7 @@ it("checks machine hooks once for a group and checks again when a later repo is 
 });
 
 it("saves checks before the first session for dashboard, terminal and handed-off setup", async () => {
-  vi.stubEnv("MEX_HOOK_BINARY", await behaviorHookBinary(temp));
+  vi.stubEnv("MEX_HOOK_BINARY", setupBinary);
   expect(fs.existsSync(writer.location.hooks)).toBe(false);
   for (const mode of ["browser", "terminal", "no-wait"] as const) {
     const path = repo(mode);
